@@ -124,7 +124,14 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		defer cancel()
 	}
 	used := make(map[string]bool)
-	for round := 0; ; round++ {
+	appendUser := func(batch []string) {
+		for _, text := range batch {
+			input.Messages = append(input.Messages, openAIMessage{Role: "user", Content: &text})
+		}
+	}
+	rounds := 0
+	for {
+		appendUser(conversation.TakeFollowUps(ctx))
 		body, err := input.encode()
 		if err != nil {
 			return "", err
@@ -133,13 +140,17 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		if err != nil {
 			return "", err
 		}
+		if batch := conversation.TakeFollowUps(ctx); len(batch) != 0 {
+			appendUser(batch)
+			continue
+		}
 		if enabled {
 			calls, err := choice.toolCalls()
 			if err != nil {
 				return "", err
 			}
 			if len(calls) != 0 {
-				if round >= tools.MaxRounds || len(calls) > tools.MaxCallsPerTurn-len(used) {
+				if rounds >= tools.MaxRounds || len(calls) > tools.MaxCallsPerTurn-len(used) {
 					return "", errors.New("model tool call limit exceeded")
 				}
 				// Validate the entire batch before the first Execute, including
@@ -150,9 +161,12 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 					}
 					used[call.ID] = true
 				}
-				if err := p.appendToolRound(ctx, &input, choice.Message.Content, calls); err != nil {
+				rounds++
+				batch, err := p.appendToolRound(ctx, &input, choice.Message.Content, calls)
+				if err != nil {
 					return "", err
 				}
+				appendUser(batch)
 				continue
 			}
 		}
@@ -206,7 +220,7 @@ func (r openAIRequest) encode() ([]byte, error) {
 	return body, nil
 }
 
-func (p *OpenAI) appendToolRound(ctx context.Context, input *openAIRequest, content string, calls []openAIToolCall) error {
+func (p *OpenAI) appendToolRound(ctx context.Context, input *openAIRequest, content string, calls []openAIToolCall) ([]string, error) {
 	assistant := openAIMessage{Role: "assistant", ToolCalls: calls}
 	if content != "" {
 		assistant.Content = &content
@@ -216,22 +230,29 @@ func (p *OpenAI) appendToolRound(ctx context.Context, input *openAIRequest, cont
 	// Reserve space for all result envelopes (and their fallback content)
 	// before executing anything. Bound actual output by its JSON wire size.
 	fallback := `{"error":"tool result exceeds size limit"}`
+	skipped := `{"error":"skipped: newer user input"}`
 	for _, call := range calls {
 		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &fallback, ToolCallID: call.ID})
 	}
 	body, err := input.encode()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	remaining := maxToolRequestBytes - len(body)
 	fallbackJSON, _ := json.Marshal(fallback)
 	for i, call := range calls {
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
+		}
+		if batch := conversation.TakeFollowUps(ctx); len(batch) != 0 {
+			for j := i; j < len(calls); j++ {
+				input.Messages[firstResult+j].Content = &skipped
+			}
+			return batch, nil
 		}
 		result := p.tools.Execute(ctx, call.Function.Name, call.Function.Arguments)
 		if err := ctx.Err(); err != nil {
-			return err
+			return nil, err
 		}
 		if len(result) <= maxToolResultBytes {
 			resultJSON, _ := json.Marshal(result)
@@ -242,7 +263,7 @@ func (p *OpenAI) appendToolRound(ctx context.Context, input *openAIRequest, cont
 			}
 		}
 	}
-	return nil
+	return nil, nil
 }
 
 func (p *OpenAI) chat(ctx context.Context, body []byte, toolsEnabled bool) (openAIChoice, error) {

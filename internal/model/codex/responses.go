@@ -63,6 +63,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	for i := range history {
 		input[i] = history[i]
 	}
+	appendFollowUps := func(followUps []string) {
+		for _, text := range followUps {
+			input = append(input, userInput(text))
+		}
+	}
 	req := map[string]any{
 		"model": m.name, "store": false, "stream": true, "instructions": m.prompt,
 		"text": map[string]string{"verbosity": "low"}, "include": []string{"reasoning.encrypted_content"},
@@ -86,18 +91,28 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 	}
 	seen := map[string]bool{}
-	for round := 0; ; round++ {
+	firstRequest := true
+	for round := 0; ; {
+		appendFollowUps(conversation.TakeFollowUps(ctx))
 		req["input"] = input
 		completed, err := m.completeRound(ctx, req)
-		var rejected *summaryParameterError
-		if round == 0 && errors.As(err, &rejected) {
-			// Fall back only on an explicit pre-stream validation error,
-			// before any tool calls have run. Keep summaries off for this turn.
-			delete(req, "reasoning")
-			completed, err = m.completeRound(ctx, req)
+		if firstRequest {
+			firstRequest = false
+			var rejected *summaryParameterError
+			if errors.As(err, &rejected) {
+				// Fall back only on an explicit pre-stream validation error
+				// on the first request. Poll again before the fallback request.
+				delete(req, "reasoning")
+				continue
+			}
 		}
 		if err != nil {
 			return "", err
+		}
+		if followUps := conversation.TakeFollowUps(ctx); len(followUps) != 0 {
+			appendFollowUps(followUps)
+			// Nothing from this generation has been committed yet.
+			continue
 		}
 		calls := completed.calls()
 		if len(calls) == 0 {
@@ -122,15 +137,25 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				input = append(input, item)
 			}
 		}
+		var followUps []string
 		for _, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
+			output := `{"error":"tool call not executed due to a newer user message"}`
+			if len(followUps) == 0 {
+				followUps = conversation.TakeFollowUps(ctx)
+			}
+			if len(followUps) == 0 {
+				output = m.tools.Execute(ctx, call.Name, *call.Arguments)
+			}
 			input = append(input, map[string]string{
-				"type": "function_call_output", "call_id": call.CallID,
-				"output": m.tools.Execute(ctx, call.Name, *call.Arguments),
+				"type": "function_call_output", "call_id": call.CallID, "output": output,
 			})
 		}
+		// Every replayed call needs an output before adding a new user message.
+		appendFollowUps(followUps)
+		round++
 	}
 }
 
@@ -179,7 +204,7 @@ func encodeMessages(messages []conversation.Message) ([]inputItem, error) {
 		item := inputItem{Type: "message", Role: msg.Role}
 		switch msg.Role {
 		case "user":
-			item.Content = []map[string]any{{"type": "input_text", "text": msg.Content}}
+			item = userInput(msg.Content)
 		case "assistant":
 			item.Status = "completed"
 			item.Content = []map[string]any{{"type": "output_text", "text": msg.Content, "annotations": []any{}}}
@@ -189,6 +214,10 @@ func encodeMessages(messages []conversation.Message) ([]inputItem, error) {
 		out = append(out, item)
 	}
 	return out, nil
+}
+
+func userInput(text string) inputItem {
+	return inputItem{Type: "message", Role: "user", Content: []map[string]any{{"type": "input_text", "text": text}}}
 }
 
 // responseItem keeps fields needed for a stateless continuation. In

@@ -26,14 +26,32 @@ const (
 // startTurnProgress coalesces public summaries and tool activities. Its context
 // is the topic worker's, so finish can flush after the model turn ends.
 func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
+	return startProgressSegment(ctx, b, k, messageID, nil, "")
+}
+
+func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
 	workerCtx, cancel := context.WithCancel(ctx)
-	lines := make(chan string, turnProgressMaxLines)
+	lineLimit := turnProgressMaxLines
+	if initialLine != "" {
+		lineLimit++
+	}
+	lines := make(chan string, lineLimit)
+	if initialLine != "" {
+		lines <- initialLine
+	}
 	finishing := make(chan struct{})
 	done := make(chan struct{})
 	telemetry := newSummaryTelemetry()
 	go func() {
 		defer close(done)
 		defer cancel()
+		if previous != nil {
+			select {
+			case <-previous:
+			case <-workerCtx.Done():
+				return
+			}
+		}
 		runTurnProgress(workerCtx, b, k, messageID, lines, finishing, telemetry)
 	}()
 
@@ -118,7 +136,8 @@ func reasoningSummaryLine(text string) string {
 }
 
 func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {
-	lines := make([]string, 0, turnProgressMaxLines)
+	lineLimit := cap(reports)
+	lines := make([]string, 0, lineLimit)
 	var summaryID, published int
 	disablePreview := true
 	preview := &models.LinkPreviewOptions{IsDisabled: &disablePreview}
@@ -182,7 +201,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 		return true
 	}
 	drain := func() {
-		for len(lines) < turnProgressMaxLines {
+		for len(lines) < lineLimit {
 			select {
 			case line := <-reports:
 				lines = append(lines, line)
@@ -210,12 +229,12 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 		case <-edit:
 			edit = nil
 			drain()
-			if !publish() || len(lines) == turnProgressMaxLines {
+			if !publish() || len(lines) == lineLimit {
 				return
 			}
 		case line := <-reports:
 			lines = append(lines, line)
-			if len(lines) == turnProgressMaxLines {
+			if len(lines) == lineLimit {
 				reports = nil // Keep the pending edit, but never accumulate more lines.
 			}
 			if summaryID == 0 {
