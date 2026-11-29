@@ -98,12 +98,12 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 				}
 				switch tc.sendOutcome {
 				case "timeout":
-					// Only the summary stalls. Its 450 ms deadline must beat
+					// Only the summary stalls. Its request deadline must beat
 					// this response. Bound the wait if the client never cancels.
 					select {
 					case <-r.Context().Done():
 						return
-					case <-time.After(800 * time.Millisecond):
+					case <-time.After(reasoningSummaryRequestTimeout + 500*time.Millisecond):
 					}
 				case "api_error":
 					reject(w)

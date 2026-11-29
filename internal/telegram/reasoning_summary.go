@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -16,8 +17,8 @@ const (
 	reasoningSummaryMaxRunes       = 20
 	reasoningSummaryMaxLines       = 24
 	reasoningSummaryEditInterval   = time.Second
-	reasoningSummaryRequestTimeout = 450 * time.Millisecond
-	reasoningSummaryFinishTimeout  = 650 * time.Millisecond
+	reasoningSummaryRequestTimeout = 3 * time.Second
+	reasoningSummaryFinishTimeout  = 4 * time.Second
 )
 
 // startReasoningSummary accepts only summaries explicitly intended for display.
@@ -71,22 +72,43 @@ func startReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, 
 	return report, finish
 }
 
+// Provider summaries sometimes begin with Markdown, even though the progress
+// message is plain text. Strip common decoration before taking the visible line.
+var (
+	summaryLineBreaks  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+	summaryLinks       = regexp.MustCompile(`!?\[([^]\[]+)\]\([^)]*\)`)
+	summaryEmphasis    = regexp.MustCompile(`\*([^*]+)\*`)
+	summaryDecorations = strings.NewReplacer("**", "", "__", "", "~~", "", "\x60", "")
+)
+
 func reasoningSummaryLine(text string) string {
-	// Trimming the whole report skips leading blank lines and ensures any
-	// remaining line break really does hide nonblank content.
-	text = strings.TrimSpace(text)
-	count := 0
-	for i, r := range text {
-		switch r {
-		case '\r', '\n', '\v', '\f', '\u0085', '\u2028', '\u2029':
-			return strings.TrimSpace(text[:i]) + "…"
+	text = summaryLineBreaks.Replace(strings.TrimSpace(text))
+	for text != "" {
+		raw, rest, _ := strings.Cut(text, "\n")
+		text = rest
+		line := strings.TrimSpace(raw)
+		if mark, rest, ok := strings.Cut(line, " "); ok && (mark == ">" || mark == "-" || mark == "*" || (mark != "" && strings.Trim(mark, "#") == "")) {
+			line = rest
 		}
-		if count == reasoningSummaryMaxRunes {
-			return text[:i] + "…"
+		line = summaryLinks.ReplaceAllString(line, "$1")
+		line = summaryDecorations.Replace(line)
+		line = strings.TrimSpace(summaryEmphasis.ReplaceAllString(line, "$1"))
+		if line == "" {
+			continue
 		}
-		count++
+		count := 0
+		for i := range line {
+			if count == reasoningSummaryMaxRunes {
+				return strings.TrimSpace(line[:i]) + "…"
+			}
+			count++
+		}
+		if strings.TrimSpace(rest) != "" {
+			return line + "…"
+		}
+		return strings.Clone(line)
 	}
-	return strings.Clone(text)
+	return ""
 }
 
 func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {

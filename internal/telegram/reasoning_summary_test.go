@@ -104,7 +104,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		report("\r\n \t\n　")
 		noReasoningSummaryCall(t, calls)
 
-		const first = "先看 *输入* 🙂…"
+		const first = "先看 输入 🙂…"
 		const second = "🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九…"
 		report(" \n \t\r\n　先看 *输入* 🙂  \r\n  忽略第二行 ")
 		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
@@ -267,6 +267,24 @@ func TestReasoningSummaryFinishHasOneShortBudget(t *testing.T) {
 		nextReasoningSummaryCall(t, calls, "editMessageText")
 		if err := <-cancelled; err != context.Canceled {
 			t.Errorf("edit context error = %v, want context canceled", err)
+		}
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, func(context.Context, string) (int, string, error) {
+			time.Sleep(850 * time.Millisecond)
+			return http.StatusOK, reasoningSummaryTestOK, nil
+		})
+		report, finish := startReasoningSummary(t.Context(), b, reasoningSummaryTestTopic, 19)
+		report("**Calculating replay lag**")
+		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != reasoningSummaryHeader+"\nCalculating replay l…" {
+			t.Errorf("unexpected progress text %q", text)
+		}
+		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
+			t.Errorf("unexpected delivery result %+v", result)
 		}
 		noReasoningSummaryCall(t, calls)
 	})
