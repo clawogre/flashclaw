@@ -20,9 +20,9 @@ type summaryOperation struct {
 }
 
 type summaryDelivery struct {
-	segments   int
-	send, edit summaryOperation
-	finish     string
+	segments, activities int
+	send, edit           summaryOperation
+	finish               string
 }
 
 // Keep a bounded snapshot even if the finish budget expires with an API call
@@ -39,10 +39,15 @@ func newSummaryTelemetry() *summaryTelemetry {
 	}}
 }
 
-func (t *summaryTelemetry) receive() {
+func (t *summaryTelemetry) receive(activity bool) int {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if activity {
+		t.delivery.activities++
+		return t.delivery.activities
+	}
 	t.delivery.segments++
-	t.mu.Unlock()
+	return t.delivery.segments
 }
 
 func (t *summaryTelemetry) begin(op *summaryOperation) func(outcome string) {
@@ -106,7 +111,7 @@ func (d summaryDelivery) log(logger *zap.Logger) {
 		level = zap.WarnLevel
 	}
 	logger.Log(level, "Telegram reasoning summary",
-		zap.Int("segments_received", d.segments),
+		zap.Int("segments_received", d.segments), zap.Int("operations_received", d.activities),
 		zap.String("send_outcome", d.send.outcome), zap.Int("send_attempts", d.send.attempts), zap.Int64("send_elapsed_ms", d.send.elapsed.Milliseconds()),
 		zap.String("edit_outcome", d.edit.outcome), zap.Int("edit_attempts", d.edit.attempts), zap.Int64("edit_elapsed_ms", d.edit.elapsed.Milliseconds()),
 		zap.String("finish_outcome", d.finish),

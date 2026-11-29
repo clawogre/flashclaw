@@ -10,13 +10,13 @@ Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。�
 
 Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在输入」。如果聊天不允许反应或状态提示，Bot 仍会照常回复。
 
-Codex 后端明确提供可展示的思考摘要时，Bot 在同一条「思考摘要」消息内追加简要内容。每段只显示首个非空行的前 20 个字符，省略时加「…」；正式回复单独发送。没有摘要时不发占位消息。摘要不写入 SQLite，不替代正式回复；当前 OpenAI-compatible 后端不展示此类摘要。
+每轮最多用一条「处理进度」消息，按顺序追加 Codex 提供的可展示思考摘要与实际调用的工具。摘要标记 🧠，去掉常见 Markdown 标记后取首个非空行的前 20 个字符；工具显示文件短路径、技能名或 Shell 简短描述，不显示命令、文件内容或工具输出。没有可展示事件时不发占位。进度不写入 SQLite，正式回复另发；OpenAI-compatible 也显示工具操作，但不提供 Codex 摘要。
 
 正式回复使用 Telegram 富消息渲染 Markdown（包含表格）；Telegram 明确拒绝富消息时降级为普通文本。发送超时或结果不明时不再发送第二条，避免重复回复。
 
 ## 服务日志
 
-诊断日志以 JSON 写到 stderr，systemd 部署可用 `journalctl -u <服务名> -o cat` 查看。每轮 Telegram 处理记录一条 `Telegram reasoning summary` 事件，使用临时的 `turn_id` 关联模型、历史或正式回复错误。查看 `segments_received`、`send_outcome`、`edit_outcome` 和 `finish_outcome`，可区分没收到可展示摘要、Telegram 请求超时或被拒绝、以及等待摘要刷新超时。诊断事件不含消息正文、摘要内容、聊天 ID 或凭据。
+诊断日志以 JSON 写到 stderr，systemd 部署可用 `journalctl -u <服务名> -o cat` 查看。每轮 Telegram 处理记录一条 `Telegram reasoning summary` 事件，使用临时的 `turn_id` 关联模型、历史或正式回复错误。查看 `segments_received`、`operations_received`、`send_outcome`、`edit_outcome` 和 `finish_outcome`，可区分没收到可展示摘要、Telegram 请求超时或被拒绝、以及等待摘要刷新超时。诊断事件不含消息正文、摘要内容、聊天 ID 或凭据。
 
 ## 数据与凭据路径
 

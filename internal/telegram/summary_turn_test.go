@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
 )
@@ -31,7 +34,7 @@ func (h summaryTurnHistory) Append(ctx context.Context, _ conversation.Key, turn
 	}
 }
 
-func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
+func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
 	defer cancel()
 	type display struct{ method, text, messageID, topic string }
@@ -77,6 +80,18 @@ func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	const first, second, answer = "先核对输入", "再核对边界条件", "最终回复"
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte("private-file-content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	skill := filepath.Join(workspace, "skills", "web-search")
+	if err := os.MkdirAll(skill, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: web-search\ndescription: Test skill\n---\nprivate-skill-content"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	registry := tools.New(workspace)
 	release := make(chan struct{})
 	model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 		conversation.ReportReasoningSummary(ctx, first)
@@ -85,7 +100,12 @@ func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
 		case <-ctx.Done():
 			return "", ctx.Err()
 		}
+		registry.Execute(ctx, "read_file", `{"path":".gitignore"}`)
+		registry.Execute(ctx, "write_file", `{"path":"made.txt","create":true,"content":"private-write-content"}`)
+		registry.Execute(ctx, "run_shell", `{"command":"printf private-shell-output","description":"检查工作区"}`)
 		conversation.ReportReasoningSummary(ctx, second)
+		registry.Execute(ctx, "list_skills", "{}")
+		registry.Execute(ctx, "load_skill", `{"name":"web-search"}`)
 		return answer, nil
 	})
 	history := summaryTurnHistory{make(chan conversation.Turn, 2)}
@@ -118,7 +138,9 @@ func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
 		t.Fatalf("first send = %+v", d)
 	}
 	close(release)
-	if d := next(); d.method != "editMessageText" || d.messageID != "71" || !strings.Contains(d.text, first+"\n"+second) {
+	want := strings.Join([]string{turnProgressHeader, "🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 made.txt",
+		"⌨️ 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}, "\n")
+	if d := next(); d.method != "editMessageText" || d.messageID != "71" || d.text != want {
 		t.Fatalf("summary edit = %+v", d)
 	}
 	if d := next(); d.method != "sendRichMessage" || d.text != answer || d.topic != "42" {

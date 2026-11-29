@@ -7,6 +7,6 @@ import (
 	"errors"
 )
 
-func runShell(context.Context, string, ShellArgs) (any, error) {
+func runShellCommand(context.Context, string, string) (any, error) {
 	return nil, errors.New("shell execution requires Unix")
 }

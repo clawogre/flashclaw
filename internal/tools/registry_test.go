@@ -1,11 +1,14 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestRegistryVersionWireContract(t *testing.T) {
@@ -39,5 +42,127 @@ func TestRegistryVersionWireContract(t *testing.T) {
 	version, _ := written["version"].(string)
 	if err != nil || string(data) != "xabc" || len(version) != 8 || version == "ba7816bf" || written["sha256"] != nil {
 		t.Fatalf("wrong write result (%v, error %v, new version present %t)", written, err, len(version) == 8)
+	}
+}
+
+func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
+	workspace := t.TempDir()
+	// The destination includes a component omitted from the report and a
+	// character replaced for display; neither change may affect execution.
+	path := filepath.Join("omitted", "nested", "fi\u2028xture.txt")
+	filename := filepath.Join(workspace, path)
+	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
+		t.Fatal(err)
+	}
+	putPrimitiveFile(t, filepath.Join(workspace, "skills", "sample-skill", "SKILL.md"),
+		"---\nname: sample-skill\ndescription: internal fixture\n---\nprivate skill instructions\n", 0600)
+
+	type activity struct{ name, detail string }
+	var got []activity
+	ctx := WithActivitySink(t.Context(), func(name, detail string) {
+		if name == "write_file" {
+			if _, err := os.Stat(filename); !os.IsNotExist(err) {
+				t.Fatalf("write report did not precede dispatch: stat error %v", err)
+			}
+		}
+		got = append(got, activity{name, detail})
+	})
+	r := New(workspace)
+	calls := []struct {
+		name string
+		args any
+		want string
+	}{
+		{"write_file", WriteArgs{Path: filepath.ToSlash(path), Content: primitivePtr("private file text"), Create: true}, `"created":true`},
+		{"read_file", ReadArgs{Path: filename}, `"content":"private file text"`},
+		{"list_skills", struct{}{}, `"name":"sample-skill"`},
+		{"load_skill", LoadSkillArgs{Name: "sample-skill"}, "private skill instructions"},
+	}
+	for _, call := range calls {
+		args, err := json.Marshal(call.args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if result := r.Execute(ctx, call.name, string(args)); !strings.Contains(result, call.want) {
+			t.Fatalf("%s result = %s, want %q", call.name, result, call.want)
+		}
+	}
+	want := []activity{
+		{"write_file", "…/nested/fi�xture.txt"},
+		{"read_file", "…/nested/fi�xture.txt"},
+		{"list_skills", ""},
+		{"load_skill", "sample-skill"},
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("activity = %#v, want %#v", got, want)
+	}
+}
+
+func TestRegistryDoesNotReportUndispatchedCalls(t *testing.T) {
+	r := New(t.TempDir())
+	ctx := WithActivitySink(t.Context(), func(name, detail string) {
+		t.Errorf("unexpected activity %q %q", name, detail)
+	})
+	for _, call := range []struct{ name, args string }{
+		{"unknown", `{}`},
+		{"read_file", `["fixture.txt"]`},
+		{"read_file", `{"path":true}`},
+		{"read_file", `{"path":"fixture.txt"} {}`},
+		{"read_file", `{}`},
+		{"list_skills", `{"unexpected":"sensitive argument"}`},
+		{"write_file", `{"path":"fixture.txt","create":true}`},
+		{"load_skill", `{"name":"../not-a-skill"}`},
+	} {
+		if result := r.Execute(ctx, call.name, call.args); !strings.Contains(result, `"error":`) {
+			t.Errorf("%s %s was not rejected: %s", call.name, call.args, result)
+		}
+	}
+	canceled, cancel := context.WithCancel(ctx)
+	cancel()
+	if result := r.Execute(canceled, "list_skills", "{}"); !strings.Contains(result, "tool call canceled") {
+		t.Fatalf("canceled tool result = %s", result)
+	}
+	if result := r.Execute(WithActivitySink(ctx, nil), "list_skills", "{}"); !strings.Contains(result, `"skills":[]`) {
+		t.Fatalf("nil sink tool result = %s", result)
+	}
+}
+
+func TestActivityPathIsBoundedAndOneLine(t *testing.T) {
+	longPath := "hidden/subdir/" + strings.Repeat("猫", 100) + "\n\x1b\u0085\u2029\u202e.txt"
+	detail := activityPath(longPath)
+	if !utf8.ValidString(detail) || utf8.RuneCountInString(detail) != 80 ||
+		strings.ContainsFunc(detail, invalidActivityRune) || !strings.HasPrefix(detail, "…") ||
+		!strings.HasSuffix(detail, "�����.txt") {
+		t.Fatalf("invalid activity path %q", detail)
+	}
+	for _, path := range []string{"fixture.txt", "nested/fixture.txt"} {
+		if got := activityPath(path); got != path {
+			t.Errorf("activityPath(%q) = %q", path, got)
+		}
+	}
+}
+
+func TestShellSchemaRequiresDescription(t *testing.T) {
+	var schema struct {
+		Required   []string
+		Properties map[string]struct {
+			Type                 string
+			MinLength, MaxLength int
+		}
+	}
+	for _, def := range New(t.TempDir()).Definitions() {
+		if def.Name == "run_shell" {
+			if err := json.Unmarshal(def.Parameters, &schema); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	if !slices.Contains(schema.Required, "command") || !slices.Contains(schema.Required, "description") {
+		t.Fatalf("wrong required properties: %v", schema.Required)
+	}
+	description := schema.Properties["description"]
+	if description.Type != "string" || description.MinLength != 1 || description.MaxLength != 80 {
+		t.Fatalf("wrong description schema: %+v", description)
 	}
 }

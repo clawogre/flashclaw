@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,14 +21,14 @@ func TestRunShellWorkspaceAndPipe(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("FLASHCLAW_SHELL_TEST_VALUE", "hello world")
-	result, err := runShell(t.Context(), workspace, ShellArgs{`pwd -P; printf '%s\n' "$FLASHCLAW_SHELL_TEST_VALUE" | cat`})
+	result, err := runShell(t.Context(), workspace, ShellArgs{Command: `pwd -P; printf '%s\n' "$FLASHCLAW_SHELL_TEST_VALUE" | cat`, Description: "Check shell workspace and pipeline"})
 	if want := (shellResult{Stdout: resolved + "\nhello world\n"}); err != nil || result != want {
 		t.Fatalf("runShell = %#v, %v; want %#v", result, err, want)
 	}
 }
 
 func TestRunShellNonzero(t *testing.T) {
-	result, err := runShell(t.Context(), t.TempDir(), ShellArgs{`printf 'out'; printf 'err' >&2; exit 7`})
+	result, err := runShell(t.Context(), t.TempDir(), ShellArgs{Command: `printf 'out'; printf 'err' >&2; exit 7`, Description: "Check shell exit status"})
 	if want := (shellResult{ExitCode: 7, Stdout: "out", Stderr: "err"}); err != nil || result != want {
 		t.Fatalf("runShell = %#v, %v; want %#v", result, err, want)
 	}
@@ -35,7 +36,7 @@ func TestRunShellNonzero(t *testing.T) {
 
 func TestRunShellTruncatesOutput(t *testing.T) {
 	command := fmt.Sprintf(`printf '%%0*d' %d 0; printf '%%0*d' %d 0 >&2; exit 7`, maxShellOutputBytes+1, maxShellOutputBytes+1)
-	value, err := runShell(t.Context(), t.TempDir(), ShellArgs{command})
+	value, err := runShell(t.Context(), t.TempDir(), ShellArgs{Command: command, Description: "Check shell output limits"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +49,7 @@ func TestRunShellTruncatesOutput(t *testing.T) {
 }
 
 func TestRunShellBlankCommand(t *testing.T) {
-	if result, err := runShell(t.Context(), t.TempDir(), ShellArgs{" \n\t"}); err == nil || result != nil {
+	if result, err := runShell(t.Context(), t.TempDir(), ShellArgs{Command: " \n\t", Description: "Check blank command validation"}); err == nil || result != nil {
 		t.Fatalf("runShell = %#v, %v; want an error for blank command", result, err)
 	}
 }
@@ -63,7 +64,7 @@ func TestRunShellDeadline(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
 			start := time.Now()
-			result, err := runShell(ctx, workspace, ShellArgs{tt.command})
+			result, err := runShell(ctx, workspace, ShellArgs{Command: tt.command, Description: "Check shell cancellation"})
 			if !errors.Is(err, context.DeadlineExceeded) || result != nil {
 				t.Fatalf("runShell = %#v, %v; want deadline exceeded", result, err)
 			}
@@ -76,7 +77,7 @@ func TestRunShellDeadline(t *testing.T) {
 
 func TestRegistryRunsShell(t *testing.T) {
 	r := New(t.TempDir())
-	args, err := json.Marshal(ShellArgs{Command: "printf 'registry ok'; exit 3"})
+	args, err := json.Marshal(ShellArgs{Command: "printf 'registry ok'; exit 3", Description: "Check registry shell dispatch"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -86,5 +87,84 @@ func TestRegistryRunsShell(t *testing.T) {
 	}
 	if want := (shellResult{ExitCode: 3, Stdout: "registry ok"}); result != want {
 		t.Fatalf("got %#v, want %#v", result, want)
+	}
+}
+
+func TestRegistryReportsShellDescriptionBeforeExecution(t *testing.T) {
+	workspace := t.TempDir()
+	marker := filepath.Join(workspace, "marker")
+	description := strings.Repeat("检", 80)
+	var reports int
+	ctx := WithActivitySink(t.Context(), func(name, detail string) {
+		reports++
+		if name != "run_shell" || detail != description {
+			t.Errorf("shell activity = %q %q; want only the trimmed description", name, detail)
+		}
+		if _, err := os.Stat(marker); !os.IsNotExist(err) {
+			t.Fatalf("shell report did not precede execution: stat error %v", err)
+		}
+	})
+	args, err := json.Marshal(ShellArgs{
+		Command:     "printf 'private command output'; printf marker > marker",
+		Description: " \u3000" + description + "  ",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	result := New(workspace).Execute(ctx, "run_shell", string(args))
+	if !strings.Contains(result, `"stdout":"private command output"`) || reports != 1 {
+		t.Fatalf("result = %s; shell reports = %d, want one report", result, reports)
+	}
+	if data, err := os.ReadFile(marker); err != nil || string(data) != "marker" {
+		t.Fatalf("shell marker = %q, error %v", data, err)
+	}
+}
+
+func TestRegistryRejectsInvalidShellDescriptionBeforeReportingOrExecution(t *testing.T) {
+	workspace := t.TempDir()
+	ctx := WithActivitySink(t.Context(), func(name, detail string) {
+		t.Errorf("unexpected activity for invalid description: %q %q", name, detail)
+	})
+	r := New(workspace)
+	check := func(t *testing.T, args string) {
+		t.Helper()
+		if result := r.Execute(ctx, "run_shell", args); !strings.Contains(result, `"error":`) {
+			t.Fatalf("invalid shell description was accepted: %s", result)
+		}
+		if _, err := os.Stat(filepath.Join(workspace, "marker")); !os.IsNotExist(err) {
+			t.Fatalf("invalid shell description reached execution: stat error %v", err)
+		}
+	}
+	const command = "printf marker > marker"
+	check(t, `{"command":"printf marker > marker"}`)
+	check(t, `{"command":"printf marker > marker","description":null}`)
+	check(t, `{"command":"printf marker > marker","description":27}`)
+	for _, tc := range []struct{ name, description string }{
+		{"empty", ""},
+		{"blank", " \u3000 "},
+		{"too long", strings.Repeat("检", 81)},
+		{"newline", "first\nsecond"},
+		{"trailing newline", "trailing\n"},
+		{"carriage return", "leading\r"},
+		{"tab", "leading\t"},
+		{"escape", "escape\x1b"},
+		{"next line", "next\u0085line"},
+		{"line separator", "line\u2028separator"},
+		{"paragraph separator", "separator\u2029"},
+		{"direction override", "override\u202e"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			args, err := json.Marshal(ShellArgs{Command: command, Description: tc.description})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check(t, string(args))
+		})
+	}
+	if result, err := runShell(ctx, workspace, ShellArgs{Command: command}); err == nil || result != nil {
+		t.Fatalf("direct runShell accepted missing description: %#v, %v", result, err)
+	}
+	if _, err := os.Stat(filepath.Join(workspace, "marker")); !os.IsNotExist(err) {
+		t.Fatalf("direct runShell reached execution: stat error %v", err)
 	}
 }

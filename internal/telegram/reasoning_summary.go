@@ -8,41 +8,37 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )
 
 const (
-	reasoningSummaryHeader         = "思考摘要"
+	turnProgressHeader             = "处理进度"
 	reasoningSummaryMaxRunes       = 20
 	reasoningSummaryMaxLines       = 24
+	turnProgressMaxLines           = reasoningSummaryMaxLines + tools.MaxCallsPerTurn
 	reasoningSummaryEditInterval   = time.Second
 	reasoningSummaryRequestTimeout = 3 * time.Second
 	reasoningSummaryFinishTimeout  = 4 * time.Second
 )
 
-// startReasoningSummary accepts only summaries explicitly intended for display.
-// Its context is the topic worker's, not the model turn's: finish can flush a
-// pending update after the turn ends, before the worker sends the real reply.
-func startReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int) (report func(string), finish func() summaryDelivery) {
+// startTurnProgress coalesces public summaries and tool activities. Its context
+// is the topic worker's, so finish can flush after the model turn ends.
+func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
 	workerCtx, cancel := context.WithCancel(ctx)
-	lines := make(chan string, reasoningSummaryMaxLines)
+	lines := make(chan string, turnProgressMaxLines)
 	finishing := make(chan struct{})
 	done := make(chan struct{})
 	telemetry := newSummaryTelemetry()
 	go func() {
 		defer close(done)
 		defer cancel()
-		runReasoningSummary(workerCtx, b, k, messageID, lines, finishing, telemetry)
+		runTurnProgress(workerCtx, b, k, messageID, lines, finishing, telemetry)
 	}()
 
 	var once sync.Once
-	report = func(summary string) {
-		line := reasoningSummaryLine(summary)
-		if line == "" {
-			return
-		}
-		telemetry.receive()
+	queueLine := func(line string) {
 		select {
 		case <-workerCtx.Done():
 			return
@@ -52,7 +48,17 @@ func startReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, 
 		}
 		select {
 		case lines <- line:
-		default: // The buffer is large enough to hold all displayable lines.
+		default: // The buffer can hold every displayable line in a turn.
+		}
+	}
+	reportSummary = func(summary string) {
+		if line := reasoningSummaryLine(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
+			queueLine("🧠 " + line)
+		}
+	}
+	reportActivity = func(name, detail string) {
+		if line := toolActivityLine(name, detail); line != "" && telemetry.receive(true) <= tools.MaxCallsPerTurn {
+			queueLine(line)
 		}
 	}
 	finish = func() summaryDelivery {
@@ -69,7 +75,7 @@ func startReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, 
 			return telemetry.snapshot("timeout")
 		}
 	}
-	return report, finish
+	return reportSummary, reportActivity, finish
 }
 
 // Provider summaries sometimes begin with Markdown, even though the progress
@@ -111,8 +117,8 @@ func reasoningSummaryLine(text string) string {
 	return ""
 }
 
-func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {
-	lines := make([]string, 0, reasoningSummaryMaxLines)
+func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {
+	lines := make([]string, 0, turnProgressMaxLines)
 	var summaryID, published int
 	disablePreview := true
 	preview := &models.LinkPreviewOptions{IsDisabled: &disablePreview}
@@ -125,7 +131,7 @@ func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, or
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, reasoningSummaryRequestTimeout)
 		defer cancel()
-		text := reasoningSummaryHeader + "\n" + strings.Join(lines, "\n")
+		text := turnProgressHeader + "\n" + strings.Join(lines, "\n")
 		if summaryID == 0 {
 			observe := telemetry.begin(&telemetry.delivery.send)
 			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
@@ -158,7 +164,7 @@ func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, or
 		return true
 	}
 	drain := func() {
-		for len(lines) < reasoningSummaryMaxLines {
+		for len(lines) < turnProgressMaxLines {
 			select {
 			case line := <-reports:
 				lines = append(lines, line)
@@ -186,12 +192,12 @@ func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, or
 		case <-edit:
 			edit = nil
 			drain()
-			if !publish() || len(lines) == reasoningSummaryMaxLines {
+			if !publish() || len(lines) == turnProgressMaxLines {
 				return
 			}
 		case line := <-reports:
 			lines = append(lines, line)
-			if len(lines) == reasoningSummaryMaxLines {
+			if len(lines) == turnProgressMaxLines {
 				reports = nil // Keep the pending edit, but never accumulate more lines.
 			}
 			if summaryID == 0 {

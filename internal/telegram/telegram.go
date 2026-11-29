@@ -12,6 +12,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
@@ -136,13 +137,14 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 					keepTyping(turnCtx, b, k, typingRefresh)
 				}()
 			}
-			reportSummary, finishSummary := startReasoningSummary(ctx, b, k, item.messageID)
-			reply, err := session.Reply(conversation.WithReasoningSummarySink(turnCtx, reportSummary), item.text)
+			reportSummary, reportActivity, finishProgress := startTurnProgress(ctx, b, k, item.messageID)
+			progressCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, reportSummary), reportActivity)
+			reply, err := session.Reply(progressCtx, item.text)
 			cancel()
 			if typingDone != nil {
 				<-typingDone
 			}
-			finishSummary().log(turnLogger)
+			finishProgress().log(turnLogger)
 			if ctx.Err() != nil {
 				return
 			}

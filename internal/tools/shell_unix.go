@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
-	"strings"
 	"syscall"
 	"time"
 )
@@ -22,16 +21,13 @@ type shellResult struct {
 	Truncated bool   `json:"truncated"`
 }
 
-func runShell(ctx context.Context, workspace string, a ShellArgs) (any, error) {
-	if strings.TrimSpace(a.Command) == "" {
-		return nil, errors.New("command is required")
-	}
+func runShellCommand(ctx context.Context, workspace, command string) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 
 	var stdout, stderr shellOutput
-	cmd := exec.Command("/bin/sh", "-c", a.Command)
+	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = workspace
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
