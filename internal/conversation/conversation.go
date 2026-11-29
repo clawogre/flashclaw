@@ -3,7 +3,7 @@ package conversation
 import (
 	"context"
 	"errors"
-	"slices"
+	"fmt"
 	"strings"
 	"unicode/utf16"
 )
@@ -20,20 +20,49 @@ type Model interface {
 	Complete(context.Context, []Message) (string, error)
 }
 
-// Session stores recent successful turns. Its owner calls Reply serially.
-type Session struct {
-	model   Model
-	history []Message
+type Key struct {
+	ChatID   int64
+	ThreadID int
 }
 
-func New(model Model) *Session { return &Session{model: model} }
+type Turn struct {
+	User      string
+	Assistant string
+}
+
+// History returns the most recent turns in chronological order, oldest first.
+type History interface {
+	Recent(context.Context, Key, int) ([]Turn, error)
+	Append(context.Context, Key, Turn) error
+}
+
+var ErrHistory = errors.New("conversation history unavailable")
+
+// Session coordinates one conversation. Its owner calls Reply serially.
+type Session struct {
+	model   Model
+	history History
+	key     Key
+}
+
+func New(model Model, history History, key Key) *Session {
+	return &Session{model: model, history: history, key: key}
+}
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
-	user := Message{Role: "user", Content: limit(strings.TrimSpace(text))}
-	if user.Content == "" {
+	text = limit(strings.TrimSpace(text))
+	if text == "" {
 		return "", errors.New("empty user message")
 	}
-	request := append(slices.Clone(s.history), user)
+	turns, err := s.history.Recent(ctx, s.key, maxTurns)
+	if err != nil {
+		return "", fmt.Errorf("read: %w", ErrHistory)
+	}
+	request := make([]Message, 0, 2*len(turns)+1)
+	for _, turn := range turns {
+		request = append(request, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
+	}
+	request = append(request, Message{Role: "user", Content: text})
 	reply, err := s.model.Complete(ctx, request)
 	if err != nil {
 		return "", err
@@ -42,11 +71,8 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	if reply == "" {
 		return "", errors.New("empty model reply")
 	}
-	s.history = append(s.history, user, Message{Role: "assistant", Content: reply})
-	if len(s.history) > 2*maxTurns {
-		n := copy(s.history, s.history[len(s.history)-2*maxTurns:])
-		clear(s.history[n:])
-		s.history = s.history[:n]
+	if err := s.history.Append(ctx, s.key, Turn{User: text, Assistant: reply}); err != nil {
+		return "", fmt.Errorf("write: %w", ErrHistory)
 	}
 	return reply, nil
 }

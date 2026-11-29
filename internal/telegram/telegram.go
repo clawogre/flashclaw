@@ -23,10 +23,6 @@ const (
 	sendTimeout  = 12 * time.Second
 )
 
-type key struct {
-	chat   int64
-	thread int
-}
 type incoming struct {
 	messageID int
 	text      string
@@ -34,15 +30,15 @@ type incoming struct {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, logger *slog.Logger) error {
-	return run(ctx, token, chatID, userID, model, logger)
+func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *slog.Logger) error {
+	return run(ctx, token, chatID, userID, model, history, logger)
 }
 
-func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, logger *slog.Logger, opts ...bot.Option) error {
+func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *slog.Logger, opts ...bot.Option) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var workers sync.WaitGroup
-	topics := make(map[key]chan incoming)
+	topics := make(map[conversation.Key]chan incoming)
 	recent := make(map[int64]struct{})
 	var ids [dedupeWindow]int64
 	nextID := 0
@@ -62,7 +58,7 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			}
 			queue = make(chan incoming, topicQueue)
 			topics[k] = queue
-			workers.Go(func() { serve(ctx, b, k, queue, model, logger) })
+			workers.Go(func() { serve(ctx, b, k, queue, model, history, logger) })
 		}
 		select {
 		case queue <- item:
@@ -100,25 +96,25 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	return nil
 }
 
-func route(m *models.Message, chatID, userID int64) (key, incoming, bool) {
+func route(m *models.Message, chatID, userID int64) (conversation.Key, incoming, bool) {
 	if m == nil || m.Chat.ID != chatID || m.From == nil || m.From.ID != userID || m.From.IsBot || m.SenderChat != nil || m.ID <= 0 {
-		return key{}, incoming{}, false
+		return conversation.Key{}, incoming{}, false
 	}
 	text := strings.TrimSpace(m.Text)
 	if text == "" || strings.HasPrefix(text, "/") {
-		return key{}, incoming{}, false
+		return conversation.Key{}, incoming{}, false
 	}
 	// Omit message_thread_id in General / non-topic chats; reply_parameters
 	// still ties the response to the original message.
-	k := key{chat: m.Chat.ID}
+	k := conversation.Key{ChatID: m.Chat.ID}
 	if m.IsTopicMessage && m.MessageThreadID > 1 {
-		k.thread = m.MessageThreadID
+		k.ThreadID = m.MessageThreadID
 	}
 	return k, incoming{messageID: m.ID, text: text}, true
 }
 
-func serve(ctx context.Context, b *bot.Bot, k key, queue <-chan incoming, model conversation.Model, logger *slog.Logger) {
-	session := conversation.New(model)
+func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.History, logger *slog.Logger) {
+	session := conversation.New(model, history, k)
 	for ctx.Err() == nil {
 		select {
 		case <-ctx.Done():
@@ -131,13 +127,18 @@ func serve(ctx context.Context, b *bot.Bot, k key, queue <-chan incoming, model 
 				return
 			}
 			if err != nil {
-				logger.Warn("model reply failed", "error_type", fmt.Sprintf("%T", err))
-				reply = "模型暂时没能回复，请稍后重试。"
+				if errors.Is(err, conversation.ErrHistory) {
+					logger.Warn("conversation history failed", "operation", err.Error())
+					reply = "暂时无法读写对话记录，请稍后重试。"
+				} else {
+					logger.Warn("model reply failed", "error_type", fmt.Sprintf("%T", err))
+					reply = "模型暂时没能回复，请稍后重试。"
+				}
 			}
 			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 			_, err = b.SendMessage(sendCtx, &bot.SendMessageParams{
-				ChatID:          k.chat,
-				MessageThreadID: k.thread,
+				ChatID:          k.ChatID,
+				MessageThreadID: k.ThreadID,
 				Text:            reply,
 				ReplyParameters: &models.ReplyParameters{MessageID: item.messageID},
 			})

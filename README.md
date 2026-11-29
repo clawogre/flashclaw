@@ -7,9 +7,9 @@
 参考 [golang-standards/project-layout](https://github.com/golang-standards/project-layout) 和 Go 官方的 [Organizing a Go module](https://go.dev/doc/modules/layout)。只使用当前需要的目录，不照搬完整模板。
 
 - `cmd/flashclaw/`：程序入口，负责配置加载和组件装配。
-- `internal/`：仅供本模块使用的实现。首版按需区分对话逻辑、Telegram 接入和模型接入；测试放在被测包旁。
+- `internal/`：仅供本模块使用的实现，包含对话逻辑、Telegram、模型和 SQLite 存储；测试放在被测包旁。
 
-等实际功能需要时再新增持久化、脚本和部署目录。没有供外部模块复用的包时不建 `pkg/`，也不提前建立空目录。
+没有供外部模块复用的包时不建 `pkg/`，也不提前建立空目录。
 
 ## 第一版：Telegram 对话
 
@@ -23,6 +23,7 @@
 | `FLASHCLAW_MODEL_BASE_URL` | OpenAI-compatible HTTPS API 根路径，例如 `https://api.openai.com/v1`；FlashClaw 会追加 `/chat/completions` |
 | `FLASHCLAW_MODEL` | 供应商的模型或推理接入点 ID |
 | `FLASHCLAW_MODEL_API_KEY` | 模型供应商 API key |
+| `FLASHCLAW_DB_PATH` | 可选，SQLite 文件路径；默认 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则为 `~/.local/state/flashclaw/history.sqlite3` |
 
 通过部署环境注入 token 和 API key，不要把真实值写进仓库。配置后运行：
 
@@ -30,6 +31,11 @@
 go run ./cmd/flashclaw
 ~~~
 
-无凭据验证：`go test -race ./...`。集成测试在本机模拟 Telegram API，并使用 fake model。
+无凭据验证：`go test -race ./...`。集成测试在本机模拟 Telegram API 和模型，使用临时 SQLite 数据库。修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
 
-当前上下文只存在内存：一个 Topic 保留最近 10 轮成功的模型往返，进程重启即丢失。每个进程最多接受 32 个 Topic；每个 Topic 最多排队 8 条，满了会记日志并跳过新消息。当前没有持久消息投递保证，不支持技能、文件操作或命令执行。
+## 对话历史
+
+- SQLite 按 chat 和 Topic 持久化成功的问答；General 使用独立的会话键。重启后使用同一数据库可以续聊。每次只向模型发送该会话最近 10 轮（20 条消息）和当前输入；这个限制不删除历史，当前没有自动清理。
+- 让数据库放在服务账号的私有目录（`0700`）；主库和 WAL 辅助文件不得向组或其他用户开放（常规文件以 `0600` 创建）。不要提交到 Git 或纳入常规导出；如需备份，用 SQLite 在线备份 API 或 `sqlite3 .backup`，不要在运行时只复制主库文件。不同实例、Bot 或白名单配置必须使用不同数据库；会话键不含 Bot 和用户 ID。
+- 模型报错或返回空内容不写历史。问答先写 SQLite，再向 Telegram 发送；发送失败可能留下未送达的回复。当前不保证持久投递、重启后去重或 exactly-once。
+- 每个进程最多接受 32 个 Topic，每个 Topic 最多排队 8 条；满了会记日志并跳过新消息。当前不支持技能、文件操作或命令执行。

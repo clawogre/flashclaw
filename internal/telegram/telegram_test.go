@@ -3,18 +3,22 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )
@@ -34,7 +38,7 @@ type sent struct {
 	} `json:"reply_parameters"`
 }
 
-func TestPollingTopicIsolationAndOrder(t *testing.T) {
+func TestPollingWithSQLite(t *testing.T) {
 	const chatID int64 = -1001234567890
 	const userID int64 = 12345
 	messages := []models.Update{
@@ -46,6 +50,9 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 		update(14, 15, 0, chatID, userID, "general second"),
 		update(15, 16, 20, chatID, userID+1, "not allowed"),
 		update(16, 17, 20, chatID+1, userID, "wrong chat"),
+		update(17, 18, 20, chatID, userID, "b fail"),
+		update(18, 19, 20, chatID, userID, "b empty"),
+		update(19, 20, 20, chatID, userID, "b second"),
 	}
 	// A normal reply in General may carry a thread ID without is_topic_message.
 	// It must share General history and not send that stray ID back to Telegram.
@@ -54,7 +61,7 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 			upd.Message.MessageThreadID = 777
 		}
 	}
-	var polls atomic.Int64
+	var initialBatch, restartBatch atomic.Bool
 	replies := make(chan sent, 12)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -63,8 +70,12 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 		case "/bot100:test/getMe":
 			respond(models.User{ID: 100, IsBot: true, FirstName: "FlashClaw", Username: "flashclaw_test_bot"})
 		case "/bot100:test/getUpdates":
-			if polls.Add(1) == 1 {
+			if initialBatch.CompareAndSwap(false, true) {
 				respond(messages)
+				return
+			}
+			if restartBatch.CompareAndSwap(true, false) {
+				respond([]models.Update{update(20, 21, 10, chatID, userID, "a after restart")})
 				return
 			}
 			select {
@@ -103,12 +114,15 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 			w.WriteHeader(404)
 		}
 	}))
-	defer srv.Close()
-	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
-	defer cancel()
+	t.Cleanup(srv.Close)
 	release := make(chan struct{})
 	provider := modelFunc(func(ctx context.Context, m []conversation.Message) (string, error) {
-		if m[len(m)-1].Content == "a first" {
+		switch m[len(m)-1].Content {
+		case "b fail":
+			return "", errors.New("test model failure")
+		case "b empty":
+			return " ", nil
+		case "a first":
 			select {
 			case <-release:
 			case <-ctx.Done():
@@ -123,26 +137,55 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 		}
 		return strings.Join(inputs, " | "), nil
 	})
-	done := make(chan error, 1)
-	go func() {
-		done <- run(ctx, "100:test", chatID, userID, provider, slog.New(slog.NewTextHandler(io.Discard, nil)), bot.WithServerURL(srv.URL))
-	}()
-	next := func() sent {
+	path := filepath.Join(t.TempDir(), "state", "history.sqlite3")
+	start := func() (next func() sent, stop func()) {
 		t.Helper()
-		select {
-		case got := <-replies:
-			return got
-		case err := <-done:
-			t.Fatalf("bot exited early: %v", err)
-		case <-ctx.Done():
-			t.Fatal("timed out waiting for reply")
+		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		history, err := sqlite.Open(ctx, path)
+		if err != nil {
+			cancel()
+			t.Fatal(err)
 		}
-		return sent{}
+		done := make(chan struct{})
+		var runErr error
+		go func() {
+			defer close(done)
+			runErr = run(ctx, "100:test", chatID, userID, provider, history, slog.New(slog.NewTextHandler(io.Discard, nil)), bot.WithServerURL(srv.URL))
+		}()
+		stop = sync.OnceFunc(func() {
+			cancel()
+			select {
+			case <-done:
+				if runErr != nil {
+					t.Error(runErr)
+				}
+			case <-time.After(time.Second):
+				t.Error("bot did not stop")
+			}
+			if err := history.Close(); err != nil {
+				t.Error(err)
+			}
+		})
+		t.Cleanup(stop)
+		next = func() sent {
+			t.Helper()
+			select {
+			case got := <-replies:
+				return got
+			case <-done:
+				t.Fatalf("bot exited early: %v", runErr)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for reply")
+			}
+			return sent{}
+		}
+		return next, stop
 	}
+	next, stop := start()
 	seen := map[int]sent{}
 	var ids []int
 	add := func(got sent) {
-		if got.ChatID != chatID || got.Reply.ID < 11 || got.Reply.ID > 15 {
+		if got.ChatID != chatID || got.Reply.ID < 11 || got.Reply.ID > 20 || got.Reply.ID == 16 || got.Reply.ID == 17 {
 			t.Fatalf("unexpected destination: %+v", got)
 		}
 		if _, ok := seen[got.Reply.ID]; ok {
@@ -159,7 +202,7 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 		add(got)
 	}
 	close(release)
-	for len(seen) < 5 {
+	for len(seen) < 8 {
 		add(next())
 	}
 	for _, tt := range []struct {
@@ -168,6 +211,8 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 	}{
 		{11, 10, "a first"}, {12, 10, "a first | a second"}, {13, 20, "b first"},
 		{14, 0, "general first"}, {15, 0, "general first | general second"},
+		{18, 20, "模型暂时没能回复，请稍后重试。"}, {19, 20, "模型暂时没能回复，请稍后重试。"},
+		{20, 20, "b first | b second"},
 	} {
 		got := seen[tt.id]
 		if got.Text != tt.text || (tt.thread == 0 && got.Thread != nil) || (tt.thread != 0 && (got.Thread == nil || *got.Thread != tt.thread)) {
@@ -177,20 +222,26 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 	if slices.Index(ids, 11) > slices.Index(ids, 12) || slices.Index(ids, 14) > slices.Index(ids, 15) {
 		t.Fatalf("in-topic order broken: %v", ids)
 	}
-	cancel()
-	select {
-	case err := <-done:
-		if err != nil {
-			t.Fatal(err)
+	assertNoExtraReply := func() {
+		t.Helper()
+		select {
+		case got := <-replies:
+			t.Fatalf("extra reply: %+v", got)
+		default:
 		}
-	case <-time.After(time.Second):
-		t.Fatal("bot did not stop")
 	}
-	select {
-	case got := <-replies:
-		t.Fatalf("extra reply: %+v", got)
-	default:
+	stop()
+	assertNoExtraReply()
+
+	// Start a fresh polling run against the same file, with no in-memory session.
+	restartBatch.Store(true)
+	next, stop = start()
+	got := next()
+	if got.ChatID != chatID || got.Reply.ID != 21 || got.Thread == nil || *got.Thread != 10 || got.Text != "a first | a second | a after restart" {
+		t.Fatalf("restart did not resume persisted history: %+v", got)
 	}
+	stop()
+	assertNoExtraReply()
 }
 
 func update(id int64, msgID, thread int, chatID, userID int64, text string) models.Update {
