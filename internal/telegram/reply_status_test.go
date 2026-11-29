@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,6 +15,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
+	"go.uber.org/zap"
 )
 
 type replyStatusTransport func(*http.Request) (*http.Response, error)
@@ -130,7 +130,7 @@ func TestServeReplyStatus(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, replyStatusHistory{}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, replyStatusHistory{}, zap.NewNop())
 			}()
 			defer func() {
 				cancel()

@@ -23,19 +23,25 @@ const (
 // startReasoningSummary accepts only summaries explicitly intended for display.
 // Its context is the topic worker's, not the model turn's: finish can flush a
 // pending update after the turn ends, before the worker sends the real reply.
-func startReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int) (report func(string), finish func()) {
+func startReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int) (report func(string), finish func() summaryDelivery) {
 	workerCtx, cancel := context.WithCancel(ctx)
 	lines := make(chan string, reasoningSummaryMaxLines)
 	finishing := make(chan struct{})
 	done := make(chan struct{})
+	telemetry := newSummaryTelemetry()
 	go func() {
 		defer close(done)
 		defer cancel()
-		runReasoningSummary(workerCtx, b, k, messageID, lines, finishing)
+		runReasoningSummary(workerCtx, b, k, messageID, lines, finishing, telemetry)
 	}()
 
 	var once sync.Once
 	report = func(summary string) {
+		line := reasoningSummaryLine(summary)
+		if line == "" {
+			return
+		}
+		telemetry.receive()
 		select {
 		case <-workerCtx.Done():
 			return
@@ -43,22 +49,23 @@ func startReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, 
 			return
 		default:
 		}
-		if line := reasoningSummaryLine(summary); line != "" {
-			select {
-			case lines <- line:
-			default: // The buffer is large enough to hold all displayable lines.
-			}
+		select {
+		case lines <- line:
+		default: // The buffer is large enough to hold all displayable lines.
 		}
 	}
-	finish = func() {
+	finish = func() summaryDelivery {
 		once.Do(func() { close(finishing) })
 		timer := time.NewTimer(reasoningSummaryFinishTimeout)
 		defer timer.Stop()
 		select {
 		case <-done:
+			return telemetry.snapshot("completed")
 		case <-ctx.Done():
+			return telemetry.snapshot("canceled")
 		case <-timer.C:
 			cancel() // This optional display must not hold up the real reply.
+			return telemetry.snapshot("timeout")
 		}
 	}
 	return report, finish
@@ -82,7 +89,7 @@ func reasoningSummaryLine(text string) string {
 	return strings.Clone(text)
 }
 
-func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reports <-chan string, finishing <-chan struct{}) {
+func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {
 	lines := make([]string, 0, reasoningSummaryMaxLines)
 	var summaryID, published int
 	disablePreview := true
@@ -98,6 +105,7 @@ func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, or
 		defer cancel()
 		text := reasoningSummaryHeader + "\n" + strings.Join(lines, "\n")
 		if summaryID == 0 {
+			observe := telemetry.begin(&telemetry.delivery.send)
 			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
 				ChatID:             k.ChatID,
 				MessageThreadID:    k.ThreadID,
@@ -105,17 +113,21 @@ func runReasoningSummary(ctx context.Context, b *bot.Bot, k conversation.Key, or
 				ReplyParameters:    &models.ReplyParameters{MessageID: originalID},
 				LinkPreviewOptions: preview,
 			})
+			observe(summaryRequestOutcome(err, m != nil && m.ID > 0, "sent"))
 			if err != nil || m == nil || m.ID <= 0 {
 				return false // A failed send may still have reached the chat. Never send twice.
 			}
 			summaryID = m.ID
 		} else {
-			if _, err := b.EditMessageText(requestCtx, &bot.EditMessageTextParams{
+			observe := telemetry.begin(&telemetry.delivery.edit)
+			_, err := b.EditMessageText(requestCtx, &bot.EditMessageTextParams{
 				ChatID:             k.ChatID,
 				MessageID:          summaryID,
 				Text:               text,
 				LinkPreviewOptions: preview,
-			}); err != nil {
+			})
+			observe(summaryRequestOutcome(err, true, "edited"))
+			if err != nil {
 				// Best effort: stop on rejection, including forbidden and rate limiting.
 				return false
 			}

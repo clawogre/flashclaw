@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -22,14 +21,22 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 )
 
+func newLogger(out io.Writer) *zap.Logger {
+	encoder := zap.NewProductionEncoderConfig()
+	encoder.EncodeTime = zapcore.RFC3339NanoTimeEncoder
+	return zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(encoder), zapcore.Lock(zapcore.AddSync(out)), zap.InfoLevel))
+}
+
 func main() {
-	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	logger := newLogger(os.Stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := dispatch(ctx, logger, os.Args[1:], os.Stdin, os.Stdout); err != nil {
-		logger.Error("FlashClaw stopped", "reason", err.Error())
+		logger.Error("FlashClaw stopped", zap.String("reason", err.Error()))
 		stop()
 		os.Exit(1)
 	}
@@ -37,7 +44,7 @@ func main() {
 
 const usage = "usage: flashclaw [--workspace dir] [login|ask]"
 
-func dispatch(ctx context.Context, logger *slog.Logger, args []string, in io.Reader, out io.Writer) error {
+func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("workspace", ".", "workspace directory")
@@ -108,7 +115,7 @@ func codexSession(cfg config.Codex) (*codex.Session, error) {
 	return codex.NewSession(path)
 }
 
-func run(ctx context.Context, logger *slog.Logger, cfg config.Config, prompt string, registry *tools.Registry) error {
+func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry) error {
 	token := strings.TrimSpace(cfg.Telegram.Token)
 	if token == "" || strings.ContainsAny(token, "\r\n") {
 		return errors.New("telegram.token must be a non-empty single line")
