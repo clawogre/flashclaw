@@ -14,6 +14,8 @@ Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在
 
 正式回复使用 Telegram 富消息渲染 Markdown（包含表格）；Telegram 明确拒绝富消息时降级为普通文本。发送超时或结果不明时不再发送第二条，避免重复回复。
 
+同一聊天的所有 Topic 共用消息额度：发送和编辑之间至少间隔 1 秒，群聊每分钟最多 20 次，其中最后 4 个额度只留给正式回复。进度编辑会合并，等不到额度时可省略；Telegram 返回 429 时遵循其 `retry_after`，不会立即重试。反应和输入状态在冷却期间也会暂停。
+
 ## 服务日志
 
 诊断日志以 JSON 写到 stderr，systemd 部署可用 `journalctl -u <服务名> -o cat` 查看。每轮 Telegram 处理记录一条 `Telegram reasoning summary` 事件，使用临时的 `turn_id` 关联模型、历史或正式回复错误。查看 `segments_received`、`operations_received`、`send_outcome`、`edit_outcome` 和 `finish_outcome`，可区分没收到可展示摘要、Telegram 请求超时或被拒绝、以及等待摘要刷新超时。诊断事件不含消息正文、摘要内容、聊天 ID 或凭据。

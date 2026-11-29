@@ -64,6 +64,12 @@ func (t *summaryTelemetry) begin(op *summaryOperation) func(outcome string) {
 	}
 }
 
+func (t *summaryTelemetry) skip(op *summaryOperation, outcome string) {
+	t.mu.Lock()
+	op.outcome = outcome
+	t.mu.Unlock()
+}
+
 func (t *summaryTelemetry) snapshot(finish string) summaryDelivery {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -72,7 +78,7 @@ func (t *summaryTelemetry) snapshot(finish string) summaryDelivery {
 	return result
 }
 
-func summaryRequestOutcome(err error, valid bool, success string) string {
+func telegramRequestOutcome(err error, valid bool, success string) string {
 	if err == nil {
 		if !valid {
 			return "invalid_response"
@@ -81,6 +87,8 @@ func summaryRequestOutcome(err error, valid bool, success string) string {
 	}
 	var netErr net.Error
 	switch {
+	case errors.Is(err, errTelegramPaced):
+		return "paced"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -92,10 +100,13 @@ func summaryRequestOutcome(err error, valid bool, success string) string {
 		return "invalid_response"
 	}
 	var rateLimit *bot.TooManyRequestsError
+	if errors.As(err, &rateLimit) {
+		return "rate_limited"
+	}
 	var migrate *bot.MigrateError
 	switch {
 	case errors.Is(err, bot.ErrorBadRequest), errors.Is(err, bot.ErrorForbidden), errors.Is(err, bot.ErrorUnauthorized),
-		errors.Is(err, bot.ErrorNotFound), errors.Is(err, bot.ErrorConflict), errors.As(err, &rateLimit), errors.As(err, &migrate),
+		errors.Is(err, bot.ErrorNotFound), errors.Is(err, bot.ErrorConflict), errors.As(err, &migrate),
 		strings.HasPrefix(err.Error(), "error response from telegram for method "):
 		// The SDK uses an untyped error for unrecognized API status codes.
 		return "api_error"

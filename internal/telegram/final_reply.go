@@ -12,6 +12,9 @@ import (
 )
 
 func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reply string, logger *zap.Logger) error {
+	if err := paceTelegramMessage(ctx, false); err != nil {
+		return err
+	}
 	replyTo := &models.ReplyParameters{MessageID: originalID}
 	_, err := b.SendRichMessage(ctx, &bot.SendRichMessageParams{
 		ChatID:          k.ChatID,
@@ -19,8 +22,8 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, origina
 		RichMessage:     models.InputRichMessage{Markdown: reply},
 		ReplyParameters: replyTo,
 	})
-	if err == nil {
-		return nil
+	if noteTelegramThrottle(ctx, err) || err == nil {
+		return err
 	}
 	reason := finalReplyFallbackReason(err)
 	if reason == "" || ctx.Err() != nil {
@@ -29,12 +32,16 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, origina
 	if logger != nil {
 		logger.Warn("Telegram rich reply rejected; falling back to plain text", zap.String("reason", reason))
 	}
+	if err := paceTelegramMessage(ctx, false); err != nil {
+		return err
+	}
 	_, err = b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		Text:            reply,
 		ReplyParameters: replyTo,
 	})
+	noteTelegramThrottle(ctx, err)
 	return err
 }
 

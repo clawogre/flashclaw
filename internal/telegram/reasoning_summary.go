@@ -131,9 +131,17 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, reasoningSummaryRequestTimeout)
 		defer cancel()
+		op := &telemetry.delivery.edit
+		if summaryID == 0 {
+			op = &telemetry.delivery.send
+		}
+		if err := paceTelegramMessage(requestCtx, true); err != nil {
+			telemetry.skip(op, telegramRequestOutcome(err, false, ""))
+			return false
+		}
 		text := turnProgressHeader + "\n" + strings.Join(lines, "\n")
 		if summaryID == 0 {
-			observe := telemetry.begin(&telemetry.delivery.send)
+			observe := telemetry.begin(op)
 			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
 				ChatID:             k.ChatID,
 				MessageThreadID:    k.ThreadID,
@@ -141,20 +149,22 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 				ReplyParameters:    &models.ReplyParameters{MessageID: originalID},
 				LinkPreviewOptions: preview,
 			})
-			observe(summaryRequestOutcome(err, m != nil && m.ID > 0, "sent"))
+			noteTelegramThrottle(ctx, err)
+			observe(telegramRequestOutcome(err, m != nil && m.ID > 0, "sent"))
 			if err != nil || m == nil || m.ID <= 0 {
 				return false // A failed send may still have reached the chat. Never send twice.
 			}
 			summaryID = m.ID
 		} else {
-			observe := telemetry.begin(&telemetry.delivery.edit)
+			observe := telemetry.begin(op)
 			_, err := b.EditMessageText(requestCtx, &bot.EditMessageTextParams{
 				ChatID:             k.ChatID,
 				MessageID:          summaryID,
 				Text:               text,
 				LinkPreviewOptions: preview,
 			})
-			observe(summaryRequestOutcome(err, true, "edited"))
+			noteTelegramThrottle(ctx, err)
+			observe(telegramRequestOutcome(err, true, "edited"))
 			if err != nil {
 				// Best effort: stop on rejection, including forbidden and rate limiting.
 				return false

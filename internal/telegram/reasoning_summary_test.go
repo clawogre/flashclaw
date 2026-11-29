@@ -40,7 +40,7 @@ func newReasoningSummaryTestBot(t *testing.T, respond func(context.Context, stri
 	client := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		method, ok := strings.CutPrefix(r.URL.String(), testURL+"/bot"+testToken+"/")
-		if !ok || r.Method != http.MethodPost || (method != "sendMessage" && method != "editMessageText") {
+		if !ok || r.Method != http.MethodPost || (method != "sendMessage" && method != "editMessageText" && method != "sendRichMessage") {
 			t.Errorf("unexpected Bot API request: %s %s", r.Method, r.URL)
 			return nil, errors.New("unexpected Bot API request")
 		}
@@ -285,6 +285,28 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 		}
 		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
 			t.Errorf("unexpected delivery result %+v", result)
+		}
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		summary, activity, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic, 19)
+		summary("first")
+		nextReasoningSummaryCall(t, calls, "sendMessage")
+		for range reasoningSummaryMaxLines + 4 {
+			summary("**Summary**")
+		}
+		for range turnProgressMaxLines - reasoningSummaryMaxLines {
+			activity("list_skills", "")
+		}
+		result := finish()
+		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
+		lines := strings.Split(edit.Get("text"), "\n")
+		if result.segments != reasoningSummaryMaxLines+5 || result.activities != turnProgressMaxLines-reasoningSummaryMaxLines || len(lines) != turnProgressMaxLines+1 || lines[len(lines)-1] != "📚 查询技能列表" {
+			t.Fatalf("unexpected capped progress: %+v, %v", result, lines)
 		}
 		noReasoningSummaryCall(t, calls)
 	})

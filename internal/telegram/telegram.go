@@ -40,6 +40,7 @@ func Run(ctx context.Context, token string, chatID, userID int64, model conversa
 func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, opts ...bot.Option) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	ctx = withMessagePacer(ctx, chatID < 0)
 	var workers sync.WaitGroup
 	topics := make(map[conversation.Key]chan incoming)
 	recent := make(map[int64]struct{})
@@ -85,6 +86,7 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
 			if ctx.Err() == nil {
+				noteTelegramThrottle(ctx, err)
 				logger.Warn("Telegram polling failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}))
@@ -172,7 +174,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			err = sendFinalReply(sendCtx, b, k, item.messageID, reply, turnLogger)
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				turnLogger.Warn("Telegram reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+				turnLogger.Warn("Telegram reply failed", zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}
 	}
