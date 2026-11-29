@@ -6,11 +6,14 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
+	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
 )
 
@@ -46,5 +49,31 @@ func run(ctx context.Context, logger *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	return telegram.Run(ctx, token, chatID, userID, provider, logger)
+	path, err := historyPath()
+	if err != nil {
+		return err
+	}
+	startupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	history, err := sqlite.Open(startupCtx, path)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer history.Close()
+	return telegram.Run(ctx, token, chatID, userID, provider, history, logger)
+}
+
+func historyPath() (string, error) {
+	if configured := strings.TrimSpace(os.Getenv("FLASHCLAW_DB_PATH")); configured != "" {
+		return configured, nil
+	}
+	state := os.Getenv("XDG_STATE_HOME")
+	if !filepath.IsAbs(state) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", errors.New("set FLASHCLAW_DB_PATH or provide a home directory")
+		}
+		state = filepath.Join(home, ".local", "state")
+	}
+	return filepath.Join(state, "flashclaw", "history.sqlite3"), nil
 }
