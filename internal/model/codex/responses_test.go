@@ -89,8 +89,8 @@ func TestFailureNeverReturnsPartialText(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			v, err := readResponse(&http.Response{StatusCode: tt.status, Header: http.Header{"Content-Type": {tt.typ}}, Body: io.NopCloser(strings.NewReader(tt.body))})
-			if v != "" || !errors.Is(err, tt.want) || strings.Contains(err.Error(), "private error") {
-				t.Fatalf("got %q, %v", v, err)
+			if v.text != "" || !errors.Is(err, tt.want) || strings.Contains(err.Error(), "private error") {
+				t.Fatalf("got %q, %v", v.text, err)
 			}
 		})
 	}

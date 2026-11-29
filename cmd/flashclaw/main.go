@@ -20,6 +20,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
 )
 
@@ -69,10 +70,11 @@ func dispatch(ctx context.Context, logger *slog.Logger, args []string, in io.Rea
 	if err != nil {
 		return err
 	}
+	registry := tools.New(*dir)
 	if command == "ask" {
-		return ask(ctx, cfg, prompt, in, out)
+		return ask(ctx, cfg, prompt, registry, in, out)
 	}
-	return run(ctx, logger, cfg, prompt)
+	return run(ctx, logger, cfg, prompt, registry)
 }
 
 func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
@@ -106,7 +108,7 @@ func codexSession(cfg config.Codex) (*codex.Session, error) {
 	return codex.NewSession(path)
 }
 
-func run(ctx context.Context, logger *slog.Logger, cfg config.Config, prompt string) error {
+func run(ctx context.Context, logger *slog.Logger, cfg config.Config, prompt string, registry *tools.Registry) error {
 	token := strings.TrimSpace(cfg.Telegram.Token)
 	if token == "" || strings.ContainsAny(token, "\r\n") {
 		return errors.New("telegram.token must be a non-empty single line")
@@ -117,7 +119,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg config.Config, prompt str
 	if cfg.Telegram.UserID <= 0 {
 		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
-	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt)
+	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry)
 	if err != nil {
 		return err
 	}
@@ -135,17 +137,25 @@ func run(ctx context.Context, logger *slog.Logger, cfg config.Config, prompt str
 	return telegram.Run(ctx, token, cfg.Telegram.ChatID, cfg.Telegram.UserID, provider, history, logger)
 }
 
-func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string) (conversation.Model, error) {
+func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry) (conversation.Model, error) {
 	name := strings.TrimSpace(cfg.Name)
 	switch strings.TrimSpace(cfg.Backend) {
 	case "", "openai-compatible":
-		return model.NewOpenAI(strings.TrimSpace(cfg.BaseURL), name, strings.TrimSpace(cfg.APIKey), prompt, nil)
+		provider, err := model.NewOpenAI(strings.TrimSpace(cfg.BaseURL), name, strings.TrimSpace(cfg.APIKey), prompt, nil)
+		if err != nil {
+			return nil, err
+		}
+		return provider.WithTools(registry), nil
 	case "codex-oauth":
 		session, err := codexSession(oauth)
 		if err != nil {
 			return nil, err
 		}
-		return codex.NewModel(session, name, prompt)
+		provider, err := codex.NewModel(session, name, prompt)
+		if err != nil {
+			return nil, err
+		}
+		return provider.WithTools(registry), nil
 	default:
 		return nil, errors.New("model.backend must be openai-compatible or codex-oauth")
 	}
@@ -153,7 +163,7 @@ func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string) (conve
 
 // ask exercises the normal conversation path without a Telegram bot. An
 // explicit database path avoids accidentally writing to the default bot DB.
-func ask(ctx context.Context, cfg config.Config, prompt string, in io.Reader, out io.Writer) error {
+func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.Registry, in io.Reader, out io.Writer) error {
 	path := strings.TrimSpace(cfg.Storage.DBPath)
 	if path == "" || !filepath.IsAbs(path) {
 		return errors.New("flashclaw ask requires an absolute storage.db_path for local conversation history")
@@ -166,7 +176,7 @@ func ask(ctx context.Context, cfg config.Config, prompt string, in io.Reader, ou
 	if len(data) > maxInput {
 		return errors.New("prompt exceeds stdin size limit")
 	}
-	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt)
+	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry)
 	if err != nil {
 		return err
 	}
