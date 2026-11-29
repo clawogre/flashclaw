@@ -24,6 +24,7 @@ const (
 var definitions = []Definition{
 	{"read_file", "Read a UTF-8 text file. Absolute paths are allowed; relative paths are based on the workspace. Choose at most one starting position. Returns a version (the first eight hex characters of the whole file's SHA-256) and a continuation position if truncated.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1,"description":"One-based line number."},"start_char":{"type":"integer","minimum":1,"description":"One-based Unicode character position."},"start_text":{"type":"string","description":"Start at a literal string that occurs exactly once."},"max_chars":{"type":"integer","minimum":1,"maximum":20000,"default":5000}}}`)},
 	{"write_file", "Insert text in a workspace file before the specified position. Existing files require the eight-character expected_version from read_file. To create a new file pass create=true; to replace the entire file pass overwrite=true. Do not combine those modes or give a position for a whole-file write.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path","content"],"properties":{"path":{"type":"string","description":"Workspace-relative path."},"content":{"type":"string"},"start_line":{"type":"integer","minimum":1},"start_char":{"type":"integer","minimum":1},"start_text":{"type":"string"},"create":{"type":"boolean"},"overwrite":{"type":"boolean"},"expected_version":{"type":"string","pattern":"^[0-9a-f]{8}$","description":"First eight lowercase hexadecimal characters of the whole-file SHA-256 returned as version by read_file."}}}`)},
+	{"run_shell", "Execute a shell command with /bin/sh in the workspace using FlashClaw's system account and environment. Returns the exit code, stdout and stderr.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["command"],"properties":{"command":{"type":"string","minLength":1}}}`)},
 	{"list_skills", "List installed workspace skill names and short descriptions. Use load_skill for the actual instructions.", json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)},
 	{"load_skill", "Read the SKILL.md for a workspace skill by name. This does not execute the skill's scripts.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string"},"max_chars":{"type":"integer","minimum":1,"maximum":20000,"default":5000}}}`)},
 }
@@ -61,6 +62,8 @@ func (r *Registry) Execute(ctx context.Context, name, args string) string {
 			}
 			return writeFile(r.workspace, a)
 		})
+	case "run_shell":
+		return invoke(args, func(a ShellArgs) (any, error) { return runShell(ctx, r.workspace, a) })
 	case "list_skills":
 		return invoke(args, func(struct{}) (any, error) { return listSkills(r.workspace) })
 	case "load_skill":
