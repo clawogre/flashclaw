@@ -21,7 +21,6 @@ const (
 	maxResponseBytes    = 1 << 20
 	maxToolRequestBytes = 1 << 20
 	maxToolResultBytes  = 256 << 10
-	toolTurnTimeout     = 2 * time.Minute
 )
 
 // OpenAI implements the OpenAI-compatible Chat Completions API.
@@ -118,11 +117,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	enabled := len(input.Tools) > 0
-	if enabled {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, toolTurnTimeout)
-		defer cancel()
-	}
 	used := make(map[string]bool)
 	appendUser := func(batch []string) {
 		for _, text := range batch {

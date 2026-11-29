@@ -22,7 +22,6 @@ const (
 	topicQueue   = 8
 	maxFollowUps = 8
 	dedupeWindow = 256
-	modelTimeout = 45 * time.Second
 	sendTimeout  = 12 * time.Second
 )
 
@@ -129,7 +128,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			if ctx.Err() != nil {
 				return
 			}
-			turnCtx, cancel := context.WithTimeout(ctx, modelTimeout)
+			turnCtx, cancel := context.WithCancel(ctx)
 			var typingDone chan struct{}
 			if allowTyping {
 				typingDone = make(chan struct{})
