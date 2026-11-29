@@ -26,16 +26,17 @@ var (
 type Model struct {
 	session *Session
 	name    string
+	prompt  string
 }
 
-func NewModel(session *Session, name string) (*Model, error) {
+func NewModel(session *Session, name, prompt string) (*Model, error) {
 	if session == nil {
 		return nil, errors.New("Codex OAuth session is required")
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("model.name is required")
 	}
-	return &Model{session: session, name: name}, nil
+	return &Model{session: session, name: name, prompt: prompt}, nil
 }
 
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (string, error) {
@@ -44,7 +45,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		return "", err
 	}
 	req := map[string]any{
-		"model": m.name, "store": false, "stream": true, "instructions": "You are a helpful assistant.", "input": input,
+		"model": m.name, "store": false, "stream": true, "instructions": m.prompt, "input": input,
 		"text": map[string]string{"verbosity": "low"}, "include": []string{"reasoning.encrypted_content"},
 	}
 	b, err := json.Marshal(req)

@@ -14,6 +14,8 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
+const testPrompt = "Workspace test system prompt.\n\n- Keep formatting."
+
 func TestOpenAIRequest(t *testing.T) {
 	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/v3/chat/completions" || r.Header.Get("Authorization") != "Bearer test-key" {
@@ -25,7 +27,7 @@ func TestOpenAIRequest(t *testing.T) {
 			Model    string
 			Messages []conversation.Message
 		}
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "test-model" || len(input.Messages) != 1 || input.Messages[0] != (conversation.Message{Role: "user", Content: "ping"}) {
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "test-model" || len(input.Messages) != 2 || input.Messages[0] != (conversation.Message{Role: "system", Content: testPrompt}) || input.Messages[1] != (conversation.Message{Role: "user", Content: "ping"}) {
 			t.Errorf("wrong request: %+v, %v", input, err)
 			w.WriteHeader(400)
 			return
@@ -33,7 +35,7 @@ func TestOpenAIRequest(t *testing.T) {
 		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"pong"}}]}`)
 	}))
 	defer svc.Close()
-	client, err := NewOpenAI(svc.URL+"/api/v3/", "test-model", "test-key", svc.Client())
+	client, err := NewOpenAI(svc.URL+"/api/v3/", "test-model", "test-key", testPrompt, svc.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +57,7 @@ func TestOpenAIRejectsRedirectAndOmitsBodyFromErrors(t *testing.T) {
 		}
 	}))
 	defer svc.Close()
-	client, err := NewOpenAI(svc.URL, "test-model", "test-key", svc.Client())
+	client, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +87,7 @@ func TestOpenAIResponseFailures(t *testing.T) {
 				fmt.Fprint(w, tt.body)
 			}))
 			defer svc.Close()
-			client, err := NewOpenAI(svc.URL, "test-model", "test-key", svc.Client())
+			client, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -101,7 +103,7 @@ func TestOpenAICanceledContext(t *testing.T) {
 	var entered atomic.Bool
 	svc := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { entered.Store(true) }))
 	defer svc.Close()
-	client, err := NewOpenAI(svc.URL, "test-model", "test-key", svc.Client())
+	client, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
 	if err != nil {
 		t.Fatal(err)
 	}

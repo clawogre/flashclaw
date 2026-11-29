@@ -22,10 +22,11 @@ type OpenAI struct {
 	endpoint string
 	name     string
 	key      string
+	prompt   string
 	http     *http.Client
 }
 
-func NewOpenAI(baseURL, name, key string, client *http.Client) (*OpenAI, error) {
+func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
 		return nil, errors.New("model.base_url must be an HTTPS API base URL without credentials, query or fragment")
@@ -41,14 +42,17 @@ func NewOpenAI(baseURL, name, key string, client *http.Client) (*OpenAI, error) 
 		c = *client
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &OpenAI{endpoint: base.JoinPath("chat", "completions").String(), name: name, key: key, http: &c}, nil
+	return &OpenAI{endpoint: base.JoinPath("chat", "completions").String(), name: name, key: key, prompt: prompt, http: &c}, nil
 }
 
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (string, error) {
+	input := make([]conversation.Message, 1, len(messages)+1)
+	input[0] = conversation.Message{Role: "system", Content: p.prompt}
+	input = append(input, messages...)
 	body, err := json.Marshal(struct {
 		Model    string                 `json:"model"`
 		Messages []conversation.Message `json:"messages"`
-	}{p.name, messages})
+	}{p.name, input})
 	if err != nil {
 		return "", errors.New("encode model request")
 	}
