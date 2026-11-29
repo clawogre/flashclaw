@@ -20,6 +20,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
+	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
 )
 
 func main() {
@@ -33,12 +34,12 @@ func main() {
 	}
 }
 
-const usage = "usage: flashclaw [--config path] [login|ask]"
+const usage = "usage: flashclaw [--workspace dir] [login|ask]"
 
 func dispatch(ctx context.Context, logger *slog.Logger, args []string, in io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
-	path := flags.String("config", config.DefaultPath, "YAML configuration file")
+	dir := flags.String("workspace", ".", "workspace directory")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err := fmt.Fprintln(out, usage)
 		return err
@@ -54,18 +55,24 @@ func dispatch(ctx context.Context, logger *slog.Logger, args []string, in io.Rea
 	} else if flags.NArg() != 0 {
 		return errors.New(usage)
 	}
-	cfg, err := config.Load(*path)
+	if *dir == "" {
+		return errors.New("--workspace requires a non-empty directory")
+	}
+	cfg, err := config.Load(filepath.Join(*dir, config.DefaultPath))
 	if err != nil {
 		return err
 	}
-	switch command {
-	case "ask":
-		return ask(ctx, cfg, in, out)
-	case "login":
+	if command == "login" {
 		return login(ctx, cfg.Codex, out)
-	default:
-		return run(ctx, logger, cfg)
 	}
+	prompt, err := workspace.ReadDefaultPrompt(*dir)
+	if err != nil {
+		return err
+	}
+	if command == "ask" {
+		return ask(ctx, cfg, prompt, in, out)
+	}
+	return run(ctx, logger, cfg, prompt)
 }
 
 func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
@@ -99,7 +106,7 @@ func codexSession(cfg config.Codex) (*codex.Session, error) {
 	return codex.NewSession(path)
 }
 
-func run(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
+func run(ctx context.Context, logger *slog.Logger, cfg config.Config, prompt string) error {
 	token := strings.TrimSpace(cfg.Telegram.Token)
 	if token == "" || strings.ContainsAny(token, "\r\n") {
 		return errors.New("telegram.token must be a non-empty single line")
@@ -110,7 +117,7 @@ func run(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	if cfg.Telegram.UserID <= 0 {
 		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
-	provider, err := modelFromConfig(cfg.Model, cfg.Codex)
+	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt)
 	if err != nil {
 		return err
 	}
@@ -128,17 +135,17 @@ func run(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
 	return telegram.Run(ctx, token, cfg.Telegram.ChatID, cfg.Telegram.UserID, provider, history, logger)
 }
 
-func modelFromConfig(cfg config.Model, oauth config.Codex) (conversation.Model, error) {
+func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string) (conversation.Model, error) {
 	name := strings.TrimSpace(cfg.Name)
 	switch strings.TrimSpace(cfg.Backend) {
 	case "", "openai-compatible":
-		return model.NewOpenAI(strings.TrimSpace(cfg.BaseURL), name, strings.TrimSpace(cfg.APIKey), nil)
+		return model.NewOpenAI(strings.TrimSpace(cfg.BaseURL), name, strings.TrimSpace(cfg.APIKey), prompt, nil)
 	case "codex-oauth":
 		session, err := codexSession(oauth)
 		if err != nil {
 			return nil, err
 		}
-		return codex.NewModel(session, name)
+		return codex.NewModel(session, name, prompt)
 	default:
 		return nil, errors.New("model.backend must be openai-compatible or codex-oauth")
 	}
@@ -146,7 +153,7 @@ func modelFromConfig(cfg config.Model, oauth config.Codex) (conversation.Model, 
 
 // ask exercises the normal conversation path without a Telegram bot. An
 // explicit database path avoids accidentally writing to the default bot DB.
-func ask(ctx context.Context, cfg config.Config, in io.Reader, out io.Writer) error {
+func ask(ctx context.Context, cfg config.Config, prompt string, in io.Reader, out io.Writer) error {
 	path := strings.TrimSpace(cfg.Storage.DBPath)
 	if path == "" || !filepath.IsAbs(path) {
 		return errors.New("flashclaw ask requires an absolute storage.db_path for local conversation history")
@@ -159,7 +166,7 @@ func ask(ctx context.Context, cfg config.Config, in io.Reader, out io.Writer) er
 	if len(data) > maxInput {
 		return errors.New("prompt exceeds stdin size limit")
 	}
-	provider, err := modelFromConfig(cfg.Model, cfg.Codex)
+	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt)
 	if err != nil {
 		return err
 	}

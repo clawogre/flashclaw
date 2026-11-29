@@ -16,6 +16,7 @@ import (
 )
 
 func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
+	const prompt = "Workspace test instructions.\n\n- Keep formatting."
 	access := mockAccess("workspace")
 	s := testSession(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer "+access || r.Header.Get("ChatGPT-Account-Id") != "workspace" || r.Header.Get("originator") != "flashclaw" || r.Header.Get("Accept") != "text/event-stream" {
@@ -30,7 +31,7 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 			Tools              json.RawMessage
 			PreviousResponseID string `json:"previous_response_id"`
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "test-model" || req.Store == nil || *req.Store || !req.Stream || req.Instructions == "" || req.Tools != nil || req.PreviousResponseID != "" || len(req.Input) != 3 {
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "test-model" || req.Store == nil || *req.Store || !req.Stream || req.Instructions != prompt || req.Tools != nil || req.PreviousResponseID != "" || len(req.Input) != 3 {
 			t.Error("wrong request body")
 			w.WriteHeader(400)
 			return
@@ -61,7 +62,7 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 	if err := writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	m, err := NewModel(s, "test-model")
+	m, err := NewModel(s, "test-model", prompt)
 	if err != nil {
 		t.Fatal(err)
 	}

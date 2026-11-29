@@ -19,17 +19,17 @@ import (
 func TestSelectModelBackend(t *testing.T) {
 	cfg := config.Model{Name: "test-model", BaseURL: "https://example.test/v1", APIKey: "test-key"}
 	oauth := config.Codex{StateDir: filepath.Join(t.TempDir(), "credentials")}
-	p, err := modelFromConfig(cfg, oauth)
+	p, err := modelFromConfig(cfg, oauth, "Test prompt.")
 	if _, ok := p.(*model.OpenAI); err != nil || !ok {
 		t.Fatalf("default backend %T: %v", p, err)
 	}
 	cfg.Backend, cfg.BaseURL, cfg.APIKey = "codex-oauth", ":ignored", ""
-	p, err = modelFromConfig(cfg, oauth)
+	p, err = modelFromConfig(cfg, oauth, "Test prompt.")
 	if _, ok := p.(*codex.Model); err != nil || !ok {
 		t.Fatalf("Codex backend %T: %v", p, err)
 	}
 	cfg.Backend = "invalid"
-	if p, err := modelFromConfig(cfg, oauth); p != nil || err == nil {
+	if p, err := modelFromConfig(cfg, oauth, "Test prompt."); p != nil || err == nil {
 		t.Fatalf("invalid backend should not fall back: %T, %v", p, err)
 	}
 }
@@ -38,13 +38,15 @@ func TestDispatchAskUsesYAMLWithoutTelegramOrFallback(t *testing.T) {
 	root := t.TempDir()
 	db := filepath.Join(root, "db", "history.sqlite3")
 	creds := filepath.Join(root, "credentials")
-	path := filepath.Join(root, "custom.yaml")
+	selected := filepath.Join(root, "selected")
+	createPrompt(t, selected)
+	path := filepath.Join(selected, config.DefaultPath)
 	t.Setenv("FLASHCLAW_MODEL_BACKEND", "openai-compatible")
 	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", "invalid-legacy-path")
 	t.Setenv("FLASHCLAW_DB_PATH", filepath.Join(root, "legacy.sqlite3"))
 	writeConfig(t, path, fmt.Sprintf("model: {backend: codex-oauth, name: test-model, api_key: unused-key}\nstorage: {db_path: %q}\ncodex: {state_dir: %q}\n", db, creds))
 	var out bytes.Buffer
-	err := dispatch(t.Context(), quietLogger(), []string{"--config", path, "ask"}, strings.NewReader("hi"), &out)
+	err := dispatch(t.Context(), quietLogger(), []string{"--workspace", selected, "ask"}, strings.NewReader("hi"), &out)
 	if !errors.Is(err, codex.ErrLoginRequired) || out.Len() != 0 {
 		t.Fatalf("expected login error without any output, got %q, %v", out.String(), err)
 	}
@@ -69,6 +71,7 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 		}
 	}
 	writeConfig(t, config.DefaultPath, "codex: {state_dir: relative-path}\n")
+	createPrompt(t, root)
 	for _, tt := range []struct {
 		args []string
 		want string
@@ -86,7 +89,8 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 
 func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
 	root := t.TempDir()
-	path := filepath.Join(root, "bot.yaml")
+	createPrompt(t, root)
+	path := filepath.Join(root, config.DefaultPath)
 	db := filepath.Join(root, "unused.sqlite3")
 	for _, tt := range []struct {
 		chat, user int64
@@ -97,7 +101,7 @@ func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
 		{-1009876543210, 9876543210, "model.base_url"},
 	} {
 		writeConfig(t, path, fmt.Sprintf("telegram: {token: fake, chat_id: %d, user_id: %d}\nstorage: {db_path: %q}\n", tt.chat, tt.user, db))
-		err := dispatch(t.Context(), quietLogger(), []string{"--config", path}, strings.NewReader(""), io.Discard)
+		err := dispatch(t.Context(), quietLogger(), []string{"--workspace", root}, strings.NewReader(""), io.Discard)
 		if err == nil || !strings.Contains(err.Error(), tt.field) {
 			t.Errorf("wanted %q, got %v", tt.field, err)
 		}
@@ -138,5 +142,36 @@ func writeConfig(t *testing.T, path, contents string) {
 	t.Helper()
 	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func createPrompt(t *testing.T, dir string) {
+	t.Helper()
+	path := filepath.Join(dir, "prompts", "DEFAULT.md")
+	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("Workspace fixture.\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDispatchWorkspaceRequiresPromptOnlyForModelCommands(t *testing.T) {
+	dir := t.TempDir()
+	writeConfig(t, filepath.Join(dir, config.DefaultPath), "codex: {state_dir: relative-path}\n")
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"--workspace", dir}, "missing prompts/DEFAULT.md"},
+		{[]string{"--workspace", dir, "ask"}, "missing prompts/DEFAULT.md"},
+		{[]string{"--workspace", dir, "login"}, "codex.state_dir must be an absolute path"},
+		{[]string{"--config", filepath.Join(dir, config.DefaultPath)}, usage},
+		{[]string{"--workspace", ""}, "requires a non-empty directory"},
+	} {
+		err := dispatch(t.Context(), quietLogger(), tt.args, strings.NewReader("hi"), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("args %v: wanted %q, got %v", tt.args, tt.want, err)
+		}
 	}
 }
