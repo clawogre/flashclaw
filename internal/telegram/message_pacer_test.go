@@ -70,7 +70,7 @@ func TestProgressThrottleDelaysFinalReplyInAnotherTopic(t *testing.T) {
 		finalCtx, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		begin := time.Now()
-		if err := sendFinalReply(finalCtx, b, otherTopic, 20, "final", nil); err != nil {
+		if err := sendFinalReply(finalCtx, b, otherTopic, "final", nil); err != nil {
 			t.Fatal(err)
 		}
 		if time.Since(begin) != 5*time.Second || !telegramStatusAllowed(ctx) {

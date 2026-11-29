@@ -14,7 +14,6 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
-	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -176,13 +175,9 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 				}
 			}
 			reply := nextReasoningSummaryCall(t, calls, "sendRichMessage")
-			var params models.ReplyParameters
-			if err := json.Unmarshal([]byte(reply.Get("reply_parameters")), &params); err != nil {
-				t.Fatal(err)
-			}
 			if testRichMarkdown(t, reply.Get("rich_message")) != answer || reply.Get("chat_id") != strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10) ||
-				reply.Get("message_thread_id") != strconv.Itoa(reasoningSummaryTestTopic.ThreadID) || params.MessageID != messageID {
-				t.Errorf("final reply = %v; reply parameters = %+v", reply, params)
+				reply.Get("message_thread_id") != strconv.Itoa(reasoningSummaryTestTopic.ThreadID) || reply.Has("reply_parameters") {
+				t.Errorf("unexpected final reply: %v", reply)
 			}
 			select {
 			case extra := <-calls:

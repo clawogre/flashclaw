@@ -32,9 +32,6 @@ type sent struct {
 	ChatID int64  `json:"chat_id"`
 	Thread *int   `json:"message_thread_id"`
 	Text   string `json:"text"`
-	Reply  struct {
-		ID int `json:"message_id"`
-	} `json:"reply_parameters"`
 }
 
 func TestPollingWithSQLite(t *testing.T) {
@@ -105,8 +102,8 @@ func TestPollingWithSQLite(t *testing.T) {
 				}
 				payload.Thread = &id
 			}
-			if err := json.Unmarshal([]byte(r.FormValue("reply_parameters")), &payload.Reply); err != nil {
-				t.Error(err)
+			if r.MultipartForm.Value["reply_parameters"] != nil {
+				t.Error("formal reply used quote metadata")
 			}
 			replies <- payload
 			respond(map[string]any{"message_id": 99})
@@ -183,45 +180,41 @@ func TestPollingWithSQLite(t *testing.T) {
 		return next, stop
 	}
 	next, stop := start()
-	seen := map[int]sent{}
-	var ids []int
+	seen := map[int][]string{}
+	count := 0
 	add := func(got sent) {
-		if got.ChatID != chatID || got.Reply.ID < 11 || got.Reply.ID > 20 || got.Reply.ID == 16 || got.Reply.ID == 17 {
+		thread := 0
+		if got.Thread != nil {
+			thread = *got.Thread
+			if thread != 10 && thread != 20 {
+				t.Fatalf("unexpected topic: %+v", got)
+			}
+		}
+		if got.ChatID != chatID {
 			t.Fatalf("unexpected destination: %+v", got)
 		}
-		if _, ok := seen[got.Reply.ID]; ok {
-			t.Fatalf("duplicate reply: %+v", got)
-		}
-		seen[got.Reply.ID] = got
-		ids = append(ids, got.Reply.ID)
+		seen[thread] = append(seen[thread], got.Text)
+		count++
 	}
-	for seen[13].Text == "" {
+	for len(seen[20]) == 0 {
 		got := next()
-		if got.Reply.ID == 11 || got.Reply.ID == 12 {
+		if got.Thread != nil && *got.Thread == 10 {
 			t.Fatal("topic A advanced before release")
 		}
 		add(got)
 	}
 	close(release)
-	for len(seen) < 8 {
+	for count < 8 {
 		add(next())
 	}
-	for _, tt := range []struct {
-		id, thread int
-		text       string
-	}{
-		{11, 10, "a first"}, {12, 10, "a first | a second"}, {13, 20, "b first"},
-		{14, 0, "general first"}, {15, 0, "general first | general second"},
-		{18, 20, "模型暂时没能回复，请稍后重试。"}, {19, 20, "模型暂时没能回复，请稍后重试。"},
-		{20, 20, "b first | b second"},
+	for thread, want := range map[int][]string{
+		0:  {"general first", "general first | general second"},
+		10: {"a first", "a first | a second"},
+		20: {"b first", "模型暂时没能回复，请稍后重试。", "模型暂时没能回复，请稍后重试。", "b first | b second"},
 	} {
-		got := seen[tt.id]
-		if got.Text != tt.text || (tt.thread == 0 && got.Thread != nil) || (tt.thread != 0 && (got.Thread == nil || *got.Thread != tt.thread)) {
-			t.Errorf("reply to %d: %+v, want thread %d text %q", tt.id, got, tt.thread, tt.text)
+		if !slices.Equal(seen[thread], want) {
+			t.Errorf("topic %d replies = %q, want %q", thread, seen[thread], want)
 		}
-	}
-	if slices.Index(ids, 11) > slices.Index(ids, 12) || slices.Index(ids, 14) > slices.Index(ids, 15) {
-		t.Fatalf("in-topic order broken: %v", ids)
 	}
 	assertNoExtraReply := func() {
 		t.Helper()
@@ -238,7 +231,7 @@ func TestPollingWithSQLite(t *testing.T) {
 	restartBatch.Store(true)
 	next, stop = start()
 	got := next()
-	if got.ChatID != chatID || got.Reply.ID != 21 || got.Thread == nil || *got.Thread != 10 || got.Text != "a first | a second | a after restart" {
+	if got.ChatID != chatID || got.Thread == nil || *got.Thread != 10 || got.Text != "a first | a second | a after restart" {
 		t.Fatalf("restart did not resume persisted history: %+v", got)
 	}
 	stop()

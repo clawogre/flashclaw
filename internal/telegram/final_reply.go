@@ -11,16 +11,14 @@ import (
 	"go.uber.org/zap"
 )
 
-func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reply string, logger *zap.Logger) error {
+func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, logger *zap.Logger) error {
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return err
 	}
-	replyTo := &models.ReplyParameters{MessageID: originalID}
 	_, err := b.SendRichMessage(ctx, &bot.SendRichMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		RichMessage:     models.InputRichMessage{Markdown: reply},
-		ReplyParameters: replyTo,
 	})
 	if noteTelegramThrottle(ctx, err) || err == nil {
 		return err
@@ -39,7 +37,6 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, origina
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		Text:            reply,
-		ReplyParameters: replyTo,
 	})
 	noteTelegramThrottle(ctx, err)
 	return err
