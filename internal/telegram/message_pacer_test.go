@@ -55,7 +55,7 @@ func TestProgressThrottleDelaysFinalReplyInAnotherTopic(t *testing.T) {
 		_, activity, finish := startTurnProgress(ctx, b, reasoningSummaryTestTopic, 19)
 		activity("read_file", "…/workspace/.gitignore")
 		first := nextReasoningSummaryCall(t, calls, "sendMessage")
-		if text := first.Get("text"); text != turnProgressHeader+"\n🔍 查看 …/workspace/.gitignore" {
+		if text := first.Get("text"); text != "🔍 查看 …/workspace/.gitignore" {
 			t.Fatalf("unexpected progress line: %q", text)
 		}
 		if got := finish(); got.send.attempts != 1 || got.send.outcome != "rate_limited" {

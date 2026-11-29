@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -14,7 +15,6 @@ import (
 )
 
 const (
-	turnProgressHeader             = "处理进度"
 	reasoningSummaryMaxRunes       = 20
 	reasoningSummaryMaxLines       = 24
 	turnProgressMaxLines           = reasoningSummaryMaxLines + tools.MaxCallsPerTurn
@@ -139,13 +139,20 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 			telemetry.skip(op, telegramRequestOutcome(err, false, ""))
 			return false
 		}
-		text := turnProgressHeader + "\n" + strings.Join(lines, "\n")
+		text := strings.Join(lines, "\n")
+		// Telegram entity ranges use UTF-16 code units, including the emoji.
+		length := 0
+		for _, r := range text {
+			length += utf16.RuneLen(r)
+		}
+		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: length}}
 		if summaryID == 0 {
 			observe := telemetry.begin(op)
 			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
 				ChatID:             k.ChatID,
 				MessageThreadID:    k.ThreadID,
 				Text:               text,
+				Entities:           entities,
 				ReplyParameters:    &models.ReplyParameters{MessageID: originalID},
 				LinkPreviewOptions: preview,
 			})
@@ -161,6 +168,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 				ChatID:             k.ChatID,
 				MessageID:          summaryID,
 				Text:               text,
+				Entities:           entities,
 				LinkPreviewOptions: preview,
 			})
 			noteTelegramThrottle(ctx, err)
