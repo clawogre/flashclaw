@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -121,6 +122,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 		case <-ctx.Done():
 			return
 		case item := <-queue:
+			turnLogger := logger.With(zap.String("turn_id", rand.Text()))
 			allowTyping := markReceived(ctx, b, k, item.messageID)
 			if ctx.Err() != nil {
 				return
@@ -140,16 +142,16 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			if typingDone != nil {
 				<-typingDone
 			}
-			finishSummary()
+			finishSummary().log(turnLogger)
 			if ctx.Err() != nil {
 				return
 			}
 			if err != nil {
 				if errors.Is(err, conversation.ErrHistory) {
-					logger.Warn("conversation history failed", zap.String("operation", err.Error()))
+					turnLogger.Warn("conversation history failed", zap.String("operation", err.Error()))
 					reply = "暂时无法读写对话记录，请稍后重试。"
 				} else {
-					logger.Warn("model reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+					turnLogger.Warn("model reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 					switch {
 					case errors.Is(err, codex.ErrLoginRequired):
 						reply = "Codex 登录已失效，请重新运行 flashclaw login。"
@@ -173,7 +175,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			})
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				logger.Warn("Telegram reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+				turnLogger.Warn("Telegram reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}
 	}

@@ -1,0 +1,114 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/go-telegram/bot"
+	"go.uber.org/zap"
+)
+
+type summaryOperation struct {
+	outcome  string
+	attempts int
+	elapsed  time.Duration
+}
+
+type summaryDelivery struct {
+	segments   int
+	send, edit summaryOperation
+	finish     string
+}
+
+// Keep a bounded snapshot even if the finish budget expires with an API call
+// still running. The mutex never covers a network call or logging.
+type summaryTelemetry struct {
+	mu       sync.Mutex
+	delivery summaryDelivery
+}
+
+func newSummaryTelemetry() *summaryTelemetry {
+	return &summaryTelemetry{delivery: summaryDelivery{
+		send: summaryOperation{outcome: "not_attempted"},
+		edit: summaryOperation{outcome: "not_attempted"},
+	}}
+}
+
+func (t *summaryTelemetry) receive() {
+	t.mu.Lock()
+	t.delivery.segments++
+	t.mu.Unlock()
+}
+
+func (t *summaryTelemetry) begin(op *summaryOperation) func(outcome string) {
+	start := time.Now()
+	t.mu.Lock()
+	op.attempts++
+	op.outcome = "pending"
+	t.mu.Unlock()
+	return func(outcome string) {
+		t.mu.Lock()
+		op.elapsed += time.Since(start)
+		op.outcome = outcome
+		t.mu.Unlock()
+	}
+}
+
+func (t *summaryTelemetry) snapshot(finish string) summaryDelivery {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	result := t.delivery
+	result.finish = finish
+	return result
+}
+
+func summaryRequestOutcome(err error, valid bool, success string) string {
+	if err == nil {
+		if !valid {
+			return "invalid_response"
+		}
+		return success
+	}
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	}
+	var badJSON *json.SyntaxError
+	var badType *json.UnmarshalTypeError
+	if errors.As(err, &badJSON) || errors.As(err, &badType) {
+		return "invalid_response"
+	}
+	var rateLimit *bot.TooManyRequestsError
+	var migrate *bot.MigrateError
+	switch {
+	case errors.Is(err, bot.ErrorBadRequest), errors.Is(err, bot.ErrorForbidden), errors.Is(err, bot.ErrorUnauthorized),
+		errors.Is(err, bot.ErrorNotFound), errors.Is(err, bot.ErrorConflict), errors.As(err, &rateLimit), errors.As(err, &migrate),
+		strings.HasPrefix(err.Error(), "error response from telegram for method "):
+		// The SDK uses an untyped error for unrecognized API status codes.
+		return "api_error"
+	default:
+		return "transport_error"
+	}
+}
+
+func (d summaryDelivery) log(logger *zap.Logger) {
+	level := zap.InfoLevel
+	if d.finish == "timeout" || (d.send.outcome != "not_attempted" && d.send.outcome != "sent") ||
+		(d.edit.outcome != "not_attempted" && d.edit.outcome != "edited") {
+		level = zap.WarnLevel
+	}
+	logger.Log(level, "Telegram reasoning summary",
+		zap.Int("segments_received", d.segments),
+		zap.String("send_outcome", d.send.outcome), zap.Int("send_attempts", d.send.attempts), zap.Int64("send_elapsed_ms", d.send.elapsed.Milliseconds()),
+		zap.String("edit_outcome", d.edit.outcome), zap.Int("edit_attempts", d.edit.attempts), zap.Int64("edit_elapsed_ms", d.edit.elapsed.Milliseconds()),
+		zap.String("finish_outcome", d.finish),
+	)
+}

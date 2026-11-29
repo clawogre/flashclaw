@@ -12,6 +12,10 @@ Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在
 
 Codex 后端明确提供可展示的思考摘要时，Bot 在同一条「思考摘要」消息内追加简要内容。每段只显示首个非空行的前 20 个字符，省略时加「…」；正式回复单独发送。没有摘要时不发占位消息。摘要不写入 SQLite，不替代正式回复；当前 OpenAI-compatible 后端不展示此类摘要。
 
+## 服务日志
+
+诊断日志以 JSON 写到 stderr，systemd 部署可用 `journalctl -u <服务名> -o cat` 查看。每轮 Telegram 处理记录一条 `Telegram reasoning summary` 事件，使用临时的 `turn_id` 关联模型、历史或正式回复错误。查看 `segments_received`、`send_outcome`、`edit_outcome` 和 `finish_outcome`，可区分没收到可展示摘要、Telegram 请求超时或被拒绝、以及等待摘要刷新超时。诊断事件不含消息正文、摘要内容、聊天 ID 或凭据。
+
 ## 数据与凭据路径
 
 选择工作区不会改变 SQLite 或 OAuth 凭据的位置，也不会迁移任何状态文件：
