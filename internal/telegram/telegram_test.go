@@ -83,6 +83,8 @@ func TestPollingWithSQLite(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 				respond([]models.Update{})
 			}
+		case "/bot100:test/setMessageReaction", "/bot100:test/sendChatAction":
+			respond(true)
 		case "/bot100:test/sendMessage":
 			if err := r.ParseMultipartForm(1 << 16); err != nil {
 				t.Error(err)

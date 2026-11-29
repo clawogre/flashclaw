@@ -121,9 +121,24 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 		case <-ctx.Done():
 			return
 		case item := <-queue:
+			allowTyping := markReceived(ctx, b, k, item.messageID)
+			if ctx.Err() != nil {
+				return
+			}
 			turnCtx, cancel := context.WithTimeout(ctx, modelTimeout)
+			var typingDone chan struct{}
+			if allowTyping {
+				typingDone = make(chan struct{})
+				go func() {
+					defer close(typingDone)
+					keepTyping(turnCtx, b, k, typingRefresh)
+				}()
+			}
 			reply, err := session.Reply(turnCtx, item.text)
 			cancel()
+			if typingDone != nil {
+				<-typingDone
+			}
 			if ctx.Err() != nil {
 				return
 			}
