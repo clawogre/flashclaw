@@ -1,7 +1,9 @@
 package model
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -60,5 +62,52 @@ func TestOpenAIRejectsRedirectAndOmitsBodyFromErrors(t *testing.T) {
 	_, err = client.Complete(t.Context(), nil)
 	if err == nil || !strings.Contains(err.Error(), "307") || strings.Contains(err.Error(), "private-response-marker") || redirected.Load() {
 		t.Fatalf("unsafe redirect handling: %v", err)
+	}
+}
+
+func TestOpenAIResponseFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		status int
+		body   string
+		want   string
+	}{
+		{"unauthorized", 401, "private-response-marker", "model HTTP status 401"},
+		{"rate-limited", 429, "private-response-marker", "model HTTP status 429"},
+		{"upstream-error", 503, "private-response-marker", "model HTTP status 503"},
+		{"invalid-json", 200, "private-response-marker", "invalid model response"},
+		{"empty-choices", 200, `{"choices":[]}`, "model returned no text"},
+		{"empty-content", 200, `{"choices":[{"message":{"content":" "}}]}`, "model returned no text"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(tt.status)
+				fmt.Fprint(w, tt.body)
+			}))
+			defer svc.Close()
+			client, err := NewOpenAI(svc.URL, "test-model", "test-key", svc.Client())
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := client.Complete(t.Context(), nil)
+			if got != "" || err == nil || err.Error() != tt.want {
+				t.Fatalf("reply=%q error=%v", got, err)
+			}
+		})
+	}
+}
+
+func TestOpenAICanceledContext(t *testing.T) {
+	var entered atomic.Bool
+	svc := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { entered.Store(true) }))
+	defer svc.Close()
+	client, err := NewOpenAI(svc.URL, "test-model", "test-key", svc.Client())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := client.Complete(ctx, nil); !errors.Is(err, context.Canceled) || entered.Load() {
+		t.Fatalf("canceled request: err=%v reached server=%v", err, entered.Load())
 	}
 }

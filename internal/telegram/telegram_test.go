@@ -47,6 +47,13 @@ func TestPollingTopicIsolationAndOrder(t *testing.T) {
 		update(15, 16, 20, chatID, userID+1, "not allowed"),
 		update(16, 17, 20, chatID+1, userID, "wrong chat"),
 	}
+	// A normal reply in General may carry a thread ID without is_topic_message.
+	// It must share General history and not send that stray ID back to Telegram.
+	for _, upd := range messages {
+		if upd.Message.ID == 15 {
+			upd.Message.MessageThreadID = 777
+		}
+	}
 	var polls atomic.Int64
 	replies := make(chan sent, 12)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
