@@ -71,7 +71,8 @@ func (f followUpTestTool) Execute(ctx context.Context, name, args string) string
 	return f(ctx, name, args)
 }
 
-func TestCodexFollowUpsDiscardStalePlanAndFinalWithoutSpendingToolRounds(t *testing.T) {
+func TestCodexFollowUpsDiscardStalePlanAndFinal(t *testing.T) {
+	const liveBatches = 2
 	ctx, add := followUpTestSource(t.Context())
 	add <- "before first request"
 	var requests atomic.Int32
@@ -87,13 +88,13 @@ func TestCodexFollowUpsDiscardStalePlanAndFinalWithoutSpendingToolRounds(t *test
 			checkFollowUpUsers(t, input, "test", "before first request", "during stale tool plan")
 			add <- "during stale final"
 			emitCompletion(w, followUpTestAnswer("stale final"))
-		case n <= tools.MaxRounds+2:
+		case n <= liveBatches+2:
 			if n == 3 {
 				checkFollowUpUsers(t, input, "test", "before first request", "during stale tool plan", "during stale final")
 			}
 			// The first live plan can reuse the ID of the discarded call.
 			emitCompletion(w, functionCall(fmt.Sprintf("round_%d", n-3), "read_file", `{"path":"fresh"}`))
-		case n == tools.MaxRounds+3:
+		case n == liveBatches+3:
 			emitCompletion(w, followUpTestAnswer("fresh final"))
 		default:
 			t.Error("unexpected additional request")
@@ -109,7 +110,7 @@ func TestCodexFollowUpsDiscardStalePlanAndFinalWithoutSpendingToolRounds(t *test
 		return "{}"
 	})
 	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "fresh final" || executions != tools.MaxRounds || requests.Load() != tools.MaxRounds+3 {
+	if err != nil || got != "fresh final" || executions != liveBatches || requests.Load() != liveBatches+3 {
 		t.Fatalf("completion = %q, %v; tools = %d, requests = %d", got, err, executions, requests.Load())
 	}
 }

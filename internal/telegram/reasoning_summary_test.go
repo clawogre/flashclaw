@@ -308,14 +308,72 @@ func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
 		for range reasoningSummaryMaxLines + 4 {
 			summary("**Summary**")
 		}
-		for range turnProgressMaxLines - reasoningSummaryMaxLines {
+		const toolEvents = 14
+		for range toolEvents {
 			activity("list_skills", "")
 		}
 		result := finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 		lines := strings.Split(edit.Get("text"), "\n")
-		if result.segments != reasoningSummaryMaxLines+5 || result.activities != turnProgressMaxLines-reasoningSummaryMaxLines || len(lines) != turnProgressMaxLines || lines[len(lines)-1] != "📚 查询技能列表" {
+		if result.segments != reasoningSummaryMaxLines+5 || result.activities != toolEvents || len(lines) != reasoningSummaryMaxLines+toolEvents || lines[len(lines)-1] != "📚 查询技能列表" {
 			t.Fatalf("unexpected capped progress: %+v, %v", result, lines)
+		}
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		_, activity, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
+		defer finish()
+		activity("run_shell", "step 0")
+		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
+		want := sent.Get("text")
+		for i := 1; i <= 10; i++ {
+			detail := fmt.Sprintf("step %d", i)
+			activity("run_shell", detail)
+			want += "\n⌨️ " + detail
+			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
+			if edit.Get("message_id") != "815" || edit.Get("text") != want {
+				t.Fatalf("edit %d changed target or dropped text: %v", i, edit)
+			}
+		}
+		finish()
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		_, activity, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
+		defer finish()
+		// 26 lines of 156 UTF-16 units plus 25 newlines = 4081.
+		detail := strings.Repeat("🙂", 76) + "X"
+		line := "⌨️ " + detail
+		activity("run_shell", detail)
+		nextReasoningSummaryCall(t, calls, "sendMessage")
+		for range 25 {
+			activity("run_shell", detail)
+		}
+		activity("run_shell", strings.Repeat("x", 11)) // Exactly 4096 including separator.
+		full := nextReasoningSummaryCall(t, calls, "editMessageText")
+		want := strings.Repeat(line+"\n", 26) + "⌨️ " + strings.Repeat("x", 11)
+		if got := full.Get("text"); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
+			t.Fatalf("first message should fit exactly: target=%q units=%d", full.Get("message_id"), len(utf16.Encode([]rune(got))))
+		}
+		noReasoningSummaryCall(t, calls)
+		activity("run_shell", "next step")
+		finish()
+		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
+		want = strings.Repeat(line+"\n", 25) + "⌨️ " + strings.Repeat("x", 11) + "\n⌨️ next step"
+		if edit.Get("message_id") != "815" || edit.Get("text") != want || edit.Has("reply_parameters") {
+			t.Fatalf("overflow should trim the oldest line and edit in place: %v", edit)
+		}
+		var entities []struct{ Length int }
+		if err := json.Unmarshal([]byte(edit.Get("entities")), &entities); err != nil || len(entities) != 1 || entities[0].Length != len(utf16.Encode([]rune(want))) {
+			t.Fatalf("overflow edit entity: %s", edit.Get("entities"))
 		}
 		noReasoningSummaryCall(t, calls)
 	})

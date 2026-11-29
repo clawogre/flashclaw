@@ -54,11 +54,6 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 	return m
 }
 
-const budgetSynthesisInstructions = "The local tool budget for this turn is exhausted. Do not call any tools. " +
-	"Answer the latest user request using only the available conversation and existing tool results. " +
-	"Clearly report what was completed, what remains undone, and the next steps, if any. " +
-	"Do not claim that unexecuted steps were completed."
-
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (string, error) {
 	history, err := encodeMessages(messages)
 	if err != nil {
@@ -97,19 +92,12 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	seen := map[string]bool{}
 	firstRequest := true
-	var budget protocolReason
-	for round := 0; ; {
+	for {
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
 		appendFollowUps(conversation.TakeFollowUps(ctx))
 		req["input"] = input
-		if budget != "" {
-			// Match the established tool-free request shape. A provider
-			// that still proposes a call cannot make it run locally.
-			delete(req, "tools")
-			req["instructions"] = m.prompt + "\n\n" + budgetSynthesisInstructions
-		}
 		completed, err := m.completeRound(ctx, req)
 		if err := ctx.Err(); err != nil {
 			return "", err
@@ -129,14 +117,10 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if followUps := conversation.TakeFollowUps(ctx); len(followUps) != 0 {
 			appendFollowUps(followUps)
-			// Discard an outdated answer even during synthesis. The next
-			// generation remains tools-off and keeps the same turn deadline.
+			// Discard the outdated completion and continue on the same turn.
 			continue
 		}
 		calls := completed.calls()
-		if budget != "" && len(calls) != 0 {
-			return "", budget
-		}
 		if len(calls) == 0 {
 			return completed.text, nil
 		}
@@ -157,12 +141,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				return "", toolUnavailable
 			}
 			batch[call.CallID] = true
-		}
-		if len(calls) > tools.MaxCallsPerTurn-len(seen) {
-			// No part of this batch was executed. Discard the proposal,
-			// leaving the committed history intact for the final answer.
-			budget = toolBudgetBatchLimit
-			continue
 		}
 		for id := range batch {
 			seen[id] = true
@@ -193,13 +171,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		// Every replayed call needs an output before adding a new user message.
 		appendFollowUps(followUps)
-		round++
-		switch {
-		case len(seen) >= tools.MaxCallsPerTurn:
-			budget = toolBudgetCallLimit
-		case round >= tools.MaxRounds:
-			budget = toolBudgetRoundLimit
-		}
 	}
 }
 
