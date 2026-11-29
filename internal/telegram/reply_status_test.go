@@ -199,11 +199,8 @@ func TestServeReplyStatus(t *testing.T) {
 			if got := testRichMarkdown(t, reply.Get("rich_message")); got != "model answer" {
 				t.Errorf("reply text = %q, want model answer", got)
 			}
-			var params struct {
-				ID int `json:"message_id"`
-			}
-			if raw := reply.Get("reply_parameters"); json.Unmarshal([]byte(raw), &params) != nil || params.ID != messageID {
-				t.Errorf("reply_parameters = %q, want message_id %d", raw, messageID)
+			if reply.Has("reply_parameters") {
+				t.Errorf("formal reply used quote metadata: %q", reply.Get("reply_parameters"))
 			}
 		})
 	}

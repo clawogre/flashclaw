@@ -15,7 +15,6 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
-	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -29,7 +28,6 @@ func TestSendFinalReply(t *testing.T) {
 		serverURL = "https://bot-api.invalid"
 		token     = "123:final-reply-test"
 		chatID    = int64(-1001234567890)
-		original  = 314
 		reply     = "**Results**\n\n| Item | Count |\n| --- | ---: |\n| Apples | 2 |\n"
 		success   = `{"ok":true,"result":{"message_id":900}}`
 		badReply  = `{"ok":false,"error_code":400,"description":"Bad Request: can't parse rich content: private body"}`
@@ -90,9 +88,8 @@ func TestSendFinalReply(t *testing.T) {
 				if got := form["message_thread_id"]; !slices.Equal(got, wantThread) {
 					t.Errorf("%s message_thread_id = %q, want %q", method, got, wantThread)
 				}
-				var replyTo models.ReplyParameters
-				if raw := form.Get("reply_parameters"); json.Unmarshal([]byte(raw), &replyTo) != nil || replyTo.MessageID != original {
-					t.Errorf("%s reply_parameters = %q, want message_id %d", method, raw, original)
+				if form.Has("reply_parameters") {
+					t.Errorf("formal reply used quote metadata: %q", form.Get("reply_parameters"))
 				}
 				if form.Has("parse_mode") {
 					t.Errorf("%s unexpectedly set parse_mode", method)
@@ -132,7 +129,7 @@ func TestSendFinalReply(t *testing.T) {
 			}
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core).With(zap.String("turn_id", "test"))
-			if err := sendFinalReply(t.Context(), b, key, original, reply, logger); (err != nil) != tc.wantErr {
+			if err := sendFinalReply(t.Context(), b, key, reply, logger); (err != nil) != tc.wantErr {
 				t.Errorf("sendFinalReply error = %v, want error %t", err, tc.wantErr)
 			}
 			wantCalls := []string{"sendRichMessage"}

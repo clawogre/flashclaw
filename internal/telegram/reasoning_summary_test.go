@@ -13,6 +13,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
@@ -117,14 +118,23 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		}
 		checkText := func(form url.Values, want string) {
 			t.Helper()
-			if form.Get("text") != want || form.Has("parse_mode") || form.Has("entities") {
-				t.Errorf("expected plain text %q, got %v", want, form)
+			if form.Get("text") != want || form.Has("parse_mode") {
+				t.Errorf("expected verbatim quote text %q, got %v", want, form)
+			}
+			var entities []struct {
+				Type   string `json:"type"`
+				Offset int    `json:"offset"`
+				Length int    `json:"length"`
+			}
+			if err := json.Unmarshal([]byte(form.Get("entities")), &entities); err != nil || len(entities) != 1 ||
+				entities[0].Type != "blockquote" || entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(want))) {
+				t.Errorf("entities = %q, want one blockquote covering %q in UTF-16", form.Get("entities"), want)
 			}
 			if form.Get("chat_id") != strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10) {
 				t.Errorf("wrong chat_id in %v", form)
 			}
 		}
-		checkText(sent, turnProgressHeader+"\n🧠 "+first)
+		checkText(sent, "🧠 "+first)
 
 		report("🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十")
 		report(" 检查边界 \n\n \t")
@@ -138,7 +148,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 				t.Errorf("edit routing = %v", form)
 			}
 		}
-		want := turnProgressHeader + "\n🧠 " + first + "\n🧠 " + second + "\n🧠 检查边界"
+		want := "🧠 " + first + "\n🧠 " + second + "\n🧠 检查边界"
 		checkEdit(edit, want)
 
 		report("末行\u2028不显示")
@@ -173,10 +183,10 @@ func TestReasoningSummaryEmptyAndLineCap(t *testing.T) {
 		}
 		finish()
 		got := strings.Split(nextReasoningSummaryCall(t, calls, "editMessageText").Get("text"), "\n")
-		if len(got) != 25 {
-			t.Fatalf("got %d lines including header, want 25", len(got))
+		if len(got) != reasoningSummaryMaxLines {
+			t.Fatalf("got %d lines, want %d", len(got), reasoningSummaryMaxLines)
 		}
-		for i, line := range got[1:] {
+		for i, line := range got {
 			if line != "🧠 "+strconv.Itoa(i+1) {
 				t.Errorf("line %d = %q", i+1, line)
 			}
@@ -280,7 +290,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 		})
 		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic, 19)
 		report("**Calculating replay lag**")
-		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != turnProgressHeader+"\n🧠 Calculating replay l…" {
+		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "🧠 Calculating replay l…" {
 			t.Errorf("unexpected progress text %q", text)
 		}
 		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
@@ -305,7 +315,7 @@ func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
 		result := finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 		lines := strings.Split(edit.Get("text"), "\n")
-		if result.segments != reasoningSummaryMaxLines+5 || result.activities != turnProgressMaxLines-reasoningSummaryMaxLines || len(lines) != turnProgressMaxLines+1 || lines[len(lines)-1] != "📚 查询技能列表" {
+		if result.segments != reasoningSummaryMaxLines+5 || result.activities != turnProgressMaxLines-reasoningSummaryMaxLines || len(lines) != turnProgressMaxLines || lines[len(lines)-1] != "📚 查询技能列表" {
 			t.Fatalf("unexpected capped progress: %+v, %v", result, lines)
 		}
 		noReasoningSummaryCall(t, calls)

@@ -109,8 +109,7 @@ func route(m *models.Message, chatID, userID int64) (conversation.Key, incoming,
 	if text == "" || strings.HasPrefix(text, "/") {
 		return conversation.Key{}, incoming{}, false
 	}
-	// Omit message_thread_id in General / non-topic chats; reply_parameters
-	// still ties the response to the original message.
+	// Omit message_thread_id in General and non-topic chats.
 	k := conversation.Key{ChatID: m.Chat.ID}
 	if m.IsTopicMessage && m.MessageThreadID > 1 {
 		k.ThreadID = m.MessageThreadID
@@ -171,7 +170,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 				}
 			}
 			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-			err = sendFinalReply(sendCtx, b, k, item.messageID, reply, turnLogger)
+			err = sendFinalReply(sendCtx, b, k, reply, turnLogger)
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				turnLogger.Warn("Telegram reply failed", zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
