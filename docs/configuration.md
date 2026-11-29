@@ -1,31 +1,34 @@
 # 配置与启动
 
-需要 Go 1.27 或更新版本。运行时只读取一个 YAML：默认是当前目录下的 `flashclaw.yaml`，也可用 `--config /path/to/file.yaml` 指定（放在子命令前）。不再读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。未知字段、重复字段、多文档或解析失败会阻止启动。
+默认将进程当前目录作为工作区；可用 `--workspace DIR` 指定其他目录，如 `flashclaw --workspace /path/to/workspace ask`。有 `login` 或 `ask` 子命令时，参数必须放在子命令前。旧 `--config` 已移除，没有别名。
 
-~~~sh
-(umask 077; cp -n flashclaw.example.yaml flashclaw.yaml)
-chmod 600 flashclaw.yaml
-# 编辑 flashclaw.yaml 后启动
-go run ./cmd/flashclaw --config flashclaw.yaml
-~~~
+从[示例工作区](../examples/workspace/)复制模板。配置文件固定为工作区根目录的 `flashclaw.yaml`；未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
-用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 中指定的一个 chat 和一个用户的普通文本，不回复 `/start` 等命令；单聊时两项通常填写同一个用户 ID。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把含 `telegram.token` 或 `model.api_key` 的本地文件权限设为 `0600`，不要提交。仓库忽略根目录的 `flashclaw.yaml` 和 `flashclaw.*.yaml`（示例除外）；其他命名的配置建议放在仓库外。
+Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件必须是 UTF-8 文本，不能只有空白，且不得超过 64 KiB；改动后须重启 Bot，或重新运行 `ask`。`login` 只需 YAML，不读取提示。`skills/`、`data/skills/` 和 `memory/` 目前只是占位目录，FlashClaw 不扫描或写入它们。
 
-## 从环境变量迁移
+用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 指定的一个 chat 和一个用户发送的普通文本，不回复 `/start` 等命令；单聊时两项通常是同一个用户 ID，超级群 chat ID 通常以 `-100` 开头。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
 
-| 旧环境变量 | YAML 字段 | 用途 |
-| --- | --- | --- |
-| `FLASHCLAW_TELEGRAM_TOKEN` | `telegram.token` | Telegram Bot token |
-| `FLASHCLAW_CHAT_ID` | `telegram.chat_id` | 数字 chat ID，超级群通常以 `-100` 开头 |
-| `FLASHCLAW_USER_ID` | `telegram.user_id` | 允许发起对话的 Telegram 用户数字 ID |
-| `FLASHCLAW_MODEL_BACKEND` | `model.backend` | 默认 `openai-compatible`，另支持 `codex-oauth` |
-| `FLASHCLAW_MODEL` | `model.name` | 供应商的模型或推理接入点 ID |
-| `FLASHCLAW_MODEL_BASE_URL` | `model.base_url` | OpenAI-compatible HTTPS API 根路径，程序追加 `/chat/completions` |
-| `FLASHCLAW_MODEL_API_KEY` | `model.api_key` | OpenAI-compatible API key；Codex 后端不用 |
-| `FLASHCLAW_DB_PATH` | `storage.db_path` | SQLite 文件路径。Bot 默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`；相对路径以启动目录为准 |
-| `FLASHCLAW_CODEX_STATE_DIR` | `codex.state_dir` | Codex 凭据目录的绝对路径，默认用户配置目录下的 `flashclaw/codex` |
+## 数据与凭据路径
 
-已有实例迁移时填回原 SQLite 和 Codex 凭据路径，不需要移动文件或重新授权。SQLite 数据和 OAuth 令牌不会写入 YAML。
+选择工作区不会改变 SQLite 或 OAuth 凭据的位置，也不会迁移任何状态文件：
 
+- `storage.db_path`：Bot 默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。`ask` 必须显式填写绝对路径，建议用独立测试数据库。
+- `codex.state_dir`：显式填写时必须是绝对路径；省略则沿用系统用户配置目录下的 `flashclaw/codex`。见 [Codex OAuth](codex-oauth.md)。
 
-使用 ChatGPT 账号授权时，见 [Codex OAuth](codex-oauth.md)。
+## 从 `--config` 升级（systemd）
+
+先准备好工作区：保留原 YAML 的配置，以 `flashclaw.yaml` 为文件名，并放好非空的 UTF-8 `prompts/DEFAULT.md`，再切换服务。默认只把单元 `ExecStart=` 里的 `--config /path/to/file.yaml` 替换为 `--workspace /path/to/workspace`，其余设置不变。也可以删掉旧参数并让 `WorkingDirectory=` 指向工作区；如果这会改变进程当前目录，先将相对 `storage.db_path` 改为原数据库的绝对路径，避免打开另一份库。不需要移动数据库或 OAuth 凭据，也不需要为升级重新授权。
+
+## 旧环境变量对照
+
+| 旧环境变量 | YAML 字段 |
+| --- | --- |
+| `FLASHCLAW_TELEGRAM_TOKEN` | `telegram.token` |
+| `FLASHCLAW_CHAT_ID` | `telegram.chat_id` |
+| `FLASHCLAW_USER_ID` | `telegram.user_id` |
+| `FLASHCLAW_MODEL_BACKEND` | `model.backend`：默认 `openai-compatible`，也可用 `codex-oauth` |
+| `FLASHCLAW_MODEL` | `model.name`：模型或推理接入点 ID |
+| `FLASHCLAW_MODEL_BASE_URL` | `model.base_url`：OpenAI-compatible HTTPS API 根路径，程序追加 `/chat/completions` |
+| `FLASHCLAW_MODEL_API_KEY` | `model.api_key`：Codex 后端不用 |
+| `FLASHCLAW_DB_PATH` | `storage.db_path` |
+| `FLASHCLAW_CODEX_STATE_DIR` | `codex.state_dir` |

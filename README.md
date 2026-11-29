@@ -6,17 +6,27 @@ FlashClaw 是一个用 Go 编写的轻量个人助理。它通过 Telegram 接�
 
 需要 Go 1.27 或更新版本，以及一个独立 Telegram Bot。
 
-1. 首次使用时，将 `flashclaw.example.yaml` 复制为 `flashclaw.yaml`，权限设为 `0600`。按 [配置指南](docs/configuration.md) 填写 Bot、会话和模型设置。
-2. 如果选择 `codex-oauth`，先执行 `go run ./cmd/flashclaw login`，完成 [设备授权](docs/codex-oauth.md)。
-3. 启动 Bot，然后给它发普通文本：
+1. 在仓库根目录执行以下命令，将[示例工作区](examples/workspace/)复制到仓库外的新目录：
 
-~~~sh
-go run ./cmd/flashclaw
-~~~
+   ~~~sh
+   workspace="$HOME/flashclaw-workspace"
+   (umask 077; mkdir "$workspace" && cp -R examples/workspace/. "$workspace/") &&
+     chmod 600 "$workspace/flashclaw.yaml"
+   ~~~
+
+2. 按[配置指南](docs/configuration.md)填写工作区的 `flashclaw.yaml`。Bot 启动需要非空的 UTF-8 系统提示 `prompts/DEFAULT.md`，可直接用示例。
+3. 如果选择 `codex-oauth`，先运行 `go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace" login`，完成[设备授权](docs/codex-oauth.md)。
+4. 启动 Bot，然后给它发普通文本：
+
+   ~~~sh
+   go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace"
+   ~~~
+
+不传 `--workspace` 时使用进程当前目录；旧 `--config` 参数已移除。
 
 ## 文档
 
-- [配置与旧环境变量迁移](docs/configuration.md)
+- [配置与 systemd 升级](docs/configuration.md)
 - [Codex OAuth 与命令行多轮测试](docs/codex-oauth.md)
 - [对话历史、备份与限制](docs/history.md)
 - [开发、测试与代码生成](docs/development.md)
