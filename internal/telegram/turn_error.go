@@ -3,12 +3,14 @@ package telegram
 import (
 	"context"
 	"errors"
+	"fmt"
 	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
 )
 
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
@@ -47,4 +49,12 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, detail s
 	// This is already a native Telegram message; never resend an uncertain result.
 	noteTelegramThrottle(ctx, err)
 	return err
+}
+
+func turnErrorFields(err error, reason string) []zap.Field {
+	fields := []zap.Field{zap.String("reason", reason), zap.String("error_type", fmt.Sprintf("%T", err))}
+	if protocol := codex.ProtocolReason(err); protocol != "" {
+		fields = append(fields, zap.String("protocol_reason", protocol))
+	}
+	return fields
 }

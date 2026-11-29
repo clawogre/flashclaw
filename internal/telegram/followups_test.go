@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -20,9 +21,9 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	defer cancel()
 	type display struct {
 		method, text, topic string
-		replyTo             int
 	}
 	displays := make(chan display, 8)
+	var nextMessageID atomic.Int32
 	afterCheckpoint := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
@@ -37,23 +38,15 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			}
 			defer r.MultipartForm.RemoveAll()
 			d := display{method: method, text: r.FormValue("text"), topic: r.FormValue("message_thread_id")}
-			if method == "sendMessage" {
-				var params struct {
-					MessageID int `json:"message_id"`
-				}
-				if err := json.Unmarshal([]byte(r.FormValue("reply_parameters")), &params); err != nil {
-					t.Errorf("progress reply parameters: %v", err)
-				}
-				d.replyTo = params.MessageID
+			if r.MultipartForm.Value["reply_parameters"] != nil {
+				t.Errorf("%s unexpectedly quoted the user", method)
 			}
 			if method == "sendRichMessage" {
 				d.text = testRichMarkdown(t, r.FormValue("rich_message"))
-				if r.FormValue("reply_parameters") != "" {
-					t.Error("formal reply unexpectedly quoted the user")
-				}
+
 			}
 			displays <- d
-			if d.replyTo == 19 {
+			if d.text == "🧠 before" {
 				// Hold up the old progress response until the model has accepted the
 				// supplement. The display transport must not gate model work.
 				select {
@@ -63,7 +56,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 					return
 				}
 			}
-			result = map[string]int{"message_id": 100 + d.replyTo}
+			result = map[string]int{"message_id": 100 + int(nextMessageID.Add(1))}
 		default:
 			t.Errorf("unexpected API method %q", method)
 			w.WriteHeader(http.StatusNotFound)
@@ -115,22 +108,22 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			return display{}
 		}
 	}
-	if got, want := next(), (display{"sendMessage", "🧠 before", "42", 19}); got != want {
+	if got, want := next(), (display{"sendMessage", "🧠 before", "42"}); got != want {
 		t.Fatalf("first progress: %+v, want %+v", got, want)
 	}
 	queue <- incoming{messageID: 20, text: "update one"}
 	queue <- incoming{messageID: 21, text: "update two"}
 	close(release)
 	got := next()
-	if got.method != "sendMessage" || got.topic != "42" || got.replyTo != 21 || !strings.HasPrefix(got.text, "↪️ 已接入补充") {
-		t.Fatalf("separate progress anchored to newest update: %+v", got)
+	if got.method != "sendMessage" || got.topic != "42" || !strings.HasPrefix(got.text, "↪️ 已接入补充") {
+		t.Fatalf("separate progress in the same topic: %+v", got)
 	}
 	if !strings.HasSuffix(got.text, "🧠 after") {
 		if got := next(); got.method != "editMessageText" || got.text != "↪️ 已接入补充\n🧠 after" {
 			t.Fatalf("continued progress: %+v", got)
 		}
 	}
-	if got, want := next(), (display{"sendRichMessage", "single final", "42", 0}); got != want {
+	if got, want := next(), (display{"sendRichMessage", "single final", "42"}); got != want {
 		t.Fatalf("final: %+v, want %+v", got, want)
 	}
 	select {
@@ -153,11 +146,11 @@ func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {
 	queue <- incoming{messageID: 19, text: "one"}
 	queue <- incoming{messageID: 20, text: "two"}
 	queue <- incoming{messageID: 21, text: "later"}
-	if got, latest := drainFollowUps(queue, 2); !slices.Equal(got, []string{"one", "two"}) || latest != 20 {
-		t.Fatalf("batch=%v latest=%d", got, latest)
+	if got := drainFollowUps(queue, 2); !slices.Equal(got, []string{"one", "two"}) {
+		t.Fatalf("batch=%v", got)
 	}
-	if got, latest := drainFollowUps(queue, 0); len(got) != 0 || latest != 0 {
-		t.Fatalf("cap exhausted: batch=%v latest=%d", got, latest)
+	if got := drainFollowUps(queue, 0); len(got) != 0 {
+		t.Fatalf("cap exhausted: batch=%v", got)
 	}
 	if got := <-queue; got != (incoming{messageID: 21, text: "later"}) {
 		t.Fatalf("next turn message: %+v", got)

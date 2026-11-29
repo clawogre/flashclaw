@@ -100,7 +100,7 @@ func noReasoningSummaryCall(t *testing.T, calls <-chan reasoningSummaryWireCall)
 func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
-		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic, 19)
+		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		defer finish()
 		report("\r\n \t\n　")
 		noReasoningSummaryCall(t, calls)
@@ -112,9 +112,8 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		if sent.Get("message_thread_id") != "42" || sent.Has("message_id") {
 			t.Errorf("send routing = %v", sent)
 		}
-		var params map[string]int
-		if err := json.Unmarshal([]byte(sent.Get("reply_parameters")), &params); err != nil || params["message_id"] != 19 {
-			t.Errorf("reply_parameters = %q, want message_id 19", sent.Get("reply_parameters"))
+		if sent.Has("reply_parameters") {
+			t.Errorf("progress unexpectedly quoted a user message: %q", sent.Get("reply_parameters"))
 		}
 		checkText := func(form url.Values, want string) {
 			t.Helper()
@@ -167,12 +166,12 @@ func TestReasoningSummaryEmptyAndLineCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
 		general := conversation.Key{ChatID: reasoningSummaryTestTopic.ChatID}
-		report, _, finish := startTurnProgress(t.Context(), b, general, 19)
+		report, _, finish := startTurnProgress(t.Context(), b, general)
 		report("\n\r\n \t　")
 		finish()
 		noReasoningSummaryCall(t, calls)
 
-		report, _, finish = startTurnProgress(t.Context(), b, general, 19)
+		report, _, finish = startTurnProgress(t.Context(), b, general)
 		defer finish()
 		report("1")
 		if sent := nextReasoningSummaryCall(t, calls, "sendMessage"); sent.Has("message_thread_id") {
@@ -208,7 +207,7 @@ func TestReasoningSummaryStopsAfterAPIFailure(t *testing.T) {
 					}
 					return status, fmt.Sprintf("{\"ok\":false,\"error_code\":%d,\"parameters\":{\"retry_after\":1}}", status), nil
 				})
-				report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic, 19)
+				report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 				defer finish()
 				report("first")
 				nextReasoningSummaryCall(t, calls, "sendMessage")
@@ -238,7 +237,7 @@ func TestReasoningSummaryServiceCancellation(t *testing.T) {
 		})
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
-		report, _, finish := startTurnProgress(ctx, b, reasoningSummaryTestTopic, 19)
+		report, _, finish := startTurnProgress(ctx, b, reasoningSummaryTestTopic)
 		report("first")
 		nextReasoningSummaryCall(t, calls, "sendMessage")
 		report("second")
@@ -265,7 +264,7 @@ func TestReasoningSummaryFinishHasOneShortBudget(t *testing.T) {
 			cancelled <- ctx.Err()
 			return 0, "", ctx.Err()
 		})
-		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic, 19)
+		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report("first")
 		nextReasoningSummaryCall(t, calls, "sendMessage")
 		report("second")
@@ -288,7 +287,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 			time.Sleep(850 * time.Millisecond)
 			return http.StatusOK, reasoningSummaryTestOK, nil
 		})
-		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic, 19)
+		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report("**Calculating replay lag**")
 		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "🧠 Calculating replay l…" {
 			t.Errorf("unexpected progress text %q", text)
@@ -303,7 +302,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
-		summary, activity, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic, 19)
+		summary, activity, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		summary("first")
 		nextReasoningSummaryCall(t, calls, "sendMessage")
 		for range reasoningSummaryMaxLines + 4 {

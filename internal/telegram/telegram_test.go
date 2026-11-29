@@ -262,7 +262,8 @@ func TestPollingWithSQLite(t *testing.T) {
 	if logs.FilterMessage("Telegram reply acknowledged").FilterField(zap.String("kind", "system_error")).Len() != 2 {
 		t.Error("expected two acknowledged system error notices")
 	}
-	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", "codex_protocol")).Len() != 1 {
+	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", "codex_protocol")).
+		FilterField(zap.String("protocol_reason", "unspecified")).Len() != 1 {
 		t.Error("expected one classified protocol failure")
 	}
 	for _, entry := range logs.All() {
