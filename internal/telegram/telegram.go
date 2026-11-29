@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )
@@ -132,7 +133,18 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 					reply = "暂时无法读写对话记录，请稍后重试。"
 				} else {
 					logger.Warn("model reply failed", "error_type", fmt.Sprintf("%T", err))
-					reply = "模型暂时没能回复，请稍后重试。"
+					switch {
+					case errors.Is(err, codex.ErrLoginRequired):
+						reply = "Codex 登录已失效，请重新运行 flashclaw login。"
+					case errors.Is(err, codex.ErrQuota):
+						reply = "Codex 额度已用尽，或当前套餐不包含此用量。"
+					case errors.Is(err, codex.ErrRateLimited):
+						reply = "Codex 请求过于频繁，请稍后重试。"
+					case errors.Is(err, codex.ErrProtocol):
+						reply = "Codex 返回了无法完成的响应，请检查模型后端。"
+					default:
+						reply = "模型暂时没能回复，请稍后重试。"
+					}
 				}
 			}
 			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
