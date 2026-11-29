@@ -3,17 +3,18 @@ package main
 import (
 	"context"
 	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"log/slog"
 	"os"
 	"os/signal"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
@@ -32,25 +33,43 @@ func main() {
 	}
 }
 
+const usage = "usage: flashclaw [--config path] [login|ask]"
+
 func dispatch(ctx context.Context, logger *slog.Logger, args []string, in io.Reader, out io.Writer) error {
-	if len(args) == 0 {
-		return run(ctx, logger)
+	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	path := flags.String("config", config.DefaultPath, "YAML configuration file")
+	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
+		_, err := fmt.Fprintln(out, usage)
+		return err
+	} else if err != nil {
+		return errors.New(usage)
 	}
-	if len(args) != 1 {
-		return errors.New("usage: flashclaw [login|ask]")
+	command := ""
+	if flags.NArg() == 1 {
+		command = flags.Arg(0)
+		if command != "ask" && command != "login" {
+			return errors.New(usage)
+		}
+	} else if flags.NArg() != 0 {
+		return errors.New(usage)
 	}
-	switch args[0] {
+	cfg, err := config.Load(*path)
+	if err != nil {
+		return err
+	}
+	switch command {
 	case "ask":
-		return ask(ctx, in, out)
+		return ask(ctx, cfg, in, out)
 	case "login":
-		return login(ctx, out)
+		return login(ctx, cfg.Codex, out)
 	default:
-		return errors.New("usage: flashclaw [login|ask]")
+		return run(ctx, logger, cfg)
 	}
 }
 
-func login(ctx context.Context, out io.Writer) error {
-	session, err := codexSession()
+func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
+	session, err := codexSession(cfg)
 	if err != nil {
 		return err
 	}
@@ -65,36 +84,37 @@ func login(ctx context.Context, out io.Writer) error {
 	return err
 }
 
-func codexSession() (*codex.Session, error) {
-	path := strings.TrimSpace(os.Getenv("FLASHCLAW_CODEX_STATE_DIR"))
+func codexSession(cfg config.Codex) (*codex.Session, error) {
+	path := strings.TrimSpace(cfg.StateDir)
 	if path == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil {
-			return nil, errors.New("set FLASHCLAW_CODEX_STATE_DIR or provide a user config directory")
+			return nil, errors.New("set codex.state_dir or provide a user config directory")
 		}
 		path = filepath.Join(dir, "flashclaw", "codex")
+	}
+	if !filepath.IsAbs(path) {
+		return nil, errors.New("codex.state_dir must be an absolute path")
 	}
 	return codex.NewSession(path)
 }
 
-func run(ctx context.Context, logger *slog.Logger) error {
-	token := strings.TrimSpace(os.Getenv("FLASHCLAW_TELEGRAM_TOKEN"))
-	if token == "" {
-		return errors.New("FLASHCLAW_TELEGRAM_TOKEN is required")
+func run(ctx context.Context, logger *slog.Logger, cfg config.Config) error {
+	token := strings.TrimSpace(cfg.Telegram.Token)
+	if token == "" || strings.ContainsAny(token, "\r\n") {
+		return errors.New("telegram.token must be a non-empty single line")
 	}
-	chatID, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("FLASHCLAW_CHAT_ID")), 10, 64)
-	if err != nil || chatID == 0 {
-		return errors.New("FLASHCLAW_CHAT_ID must be a non-zero Telegram chat ID")
+	if cfg.Telegram.ChatID == 0 {
+		return errors.New("telegram.chat_id must be a non-zero Telegram chat ID")
 	}
-	userID, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("FLASHCLAW_USER_ID")), 10, 64)
-	if err != nil || userID <= 0 {
-		return errors.New("FLASHCLAW_USER_ID must be a positive Telegram user ID")
+	if cfg.Telegram.UserID <= 0 {
+		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
-	provider, err := modelFromEnv()
+	provider, err := modelFromConfig(cfg.Model, cfg.Codex)
 	if err != nil {
 		return err
 	}
-	path, err := historyPath()
+	path, err := historyPath(cfg.Storage)
 	if err != nil {
 		return err
 	}
@@ -105,35 +125,31 @@ func run(ctx context.Context, logger *slog.Logger) error {
 		return err
 	}
 	defer history.Close()
-	return telegram.Run(ctx, token, chatID, userID, provider, history, logger)
+	return telegram.Run(ctx, token, cfg.Telegram.ChatID, cfg.Telegram.UserID, provider, history, logger)
 }
 
-func modelFromEnv() (conversation.Model, error) {
-	name := strings.TrimSpace(os.Getenv("FLASHCLAW_MODEL"))
-	switch strings.TrimSpace(os.Getenv("FLASHCLAW_MODEL_BACKEND")) {
+func modelFromConfig(cfg config.Model, oauth config.Codex) (conversation.Model, error) {
+	name := strings.TrimSpace(cfg.Name)
+	switch strings.TrimSpace(cfg.Backend) {
 	case "", "openai-compatible":
-		return model.NewOpenAI(
-			strings.TrimSpace(os.Getenv("FLASHCLAW_MODEL_BASE_URL")),
-			name,
-			strings.TrimSpace(os.Getenv("FLASHCLAW_MODEL_API_KEY")), nil,
-		)
+		return model.NewOpenAI(strings.TrimSpace(cfg.BaseURL), name, strings.TrimSpace(cfg.APIKey), nil)
 	case "codex-oauth":
-		session, err := codexSession()
+		session, err := codexSession(oauth)
 		if err != nil {
 			return nil, err
 		}
 		return codex.NewModel(session, name)
 	default:
-		return nil, errors.New("FLASHCLAW_MODEL_BACKEND must be openai-compatible or codex-oauth")
+		return nil, errors.New("model.backend must be openai-compatible or codex-oauth")
 	}
 }
 
 // ask exercises the normal conversation path without a Telegram bot. An
 // explicit database path avoids accidentally writing to the default bot DB.
-func ask(ctx context.Context, in io.Reader, out io.Writer) error {
-	path := strings.TrimSpace(os.Getenv("FLASHCLAW_DB_PATH"))
+func ask(ctx context.Context, cfg config.Config, in io.Reader, out io.Writer) error {
+	path := strings.TrimSpace(cfg.Storage.DBPath)
 	if path == "" || !filepath.IsAbs(path) {
-		return errors.New("flashclaw ask requires an absolute FLASHCLAW_DB_PATH for local conversation history")
+		return errors.New("flashclaw ask requires an absolute storage.db_path for local conversation history")
 	}
 	const maxInput = 64 << 10
 	data, err := io.ReadAll(io.LimitReader(in, maxInput+1))
@@ -143,7 +159,7 @@ func ask(ctx context.Context, in io.Reader, out io.Writer) error {
 	if len(data) > maxInput {
 		return errors.New("prompt exceeds stdin size limit")
 	}
-	provider, err := modelFromEnv()
+	provider, err := modelFromConfig(cfg.Model, cfg.Codex)
 	if err != nil {
 		return err
 	}
@@ -164,15 +180,15 @@ func ask(ctx context.Context, in io.Reader, out io.Writer) error {
 	return err
 }
 
-func historyPath() (string, error) {
-	if configured := strings.TrimSpace(os.Getenv("FLASHCLAW_DB_PATH")); configured != "" {
+func historyPath(cfg config.Storage) (string, error) {
+	if configured := strings.TrimSpace(cfg.DBPath); configured != "" {
 		return configured, nil
 	}
 	state := os.Getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(state) {
 		home, err := os.UserHomeDir()
 		if err != nil {
-			return "", errors.New("set FLASHCLAW_DB_PATH or provide a home directory")
+			return "", errors.New("set storage.db_path or provide a home directory")
 		}
 		state = filepath.Join(home, ".local", "state")
 	}

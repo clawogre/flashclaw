@@ -11,27 +11,34 @@
 
 没有供外部模块复用的包时不建 `pkg/`，也不提前建立空目录。
 
-## 第一版：Telegram 对话
+## 配置与启动
 
-需要 Go 1.27 或更新版本。用独立测试 bot 和测试群，不复用已有 OpenClaw bot。要接收群内未提及 bot 的普通文本，需要在 BotFather 关闭该测试 bot 的 Group Privacy，并按要求重新加入测试群。FlashClaw 只接受下面配置的一个 chat 和一个用户的普通文本消息。
-
-| 环境变量 | 用途 |
-| --- | --- |
-| `FLASHCLAW_TELEGRAM_TOKEN` | 独立测试 bot 的 token |
-| `FLASHCLAW_CHAT_ID` | 测试群的数字 chat ID（超级群通常以 `-100` 开头） |
-| `FLASHCLAW_USER_ID` | 允许发起对话的 Telegram 用户数字 ID |
-| `FLASHCLAW_MODEL_BASE_URL` | OpenAI-compatible HTTPS API 根路径，例如 `https://api.openai.com/v1`；FlashClaw 会追加 `/chat/completions` |
-| `FLASHCLAW_MODEL_BACKEND` | 可选，默认 `openai-compatible`；显式设为 `codex-oauth` 则使用 ChatGPT 账号授权 |
-| `FLASHCLAW_MODEL` | 供应商的模型或推理接入点 ID |
-| `FLASHCLAW_MODEL_API_KEY` | OpenAI-compatible 后端的 API key，Codex OAuth 后端不读取 |
-| `FLASHCLAW_CODEX_STATE_DIR` | 可选，Codex 私有凭据目录的绝对路径，默认用户配置目录下的 `flashclaw/codex` |
-| `FLASHCLAW_DB_PATH` | 可选，SQLite 文件路径；默认 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则为 `~/.local/state/flashclaw/history.sqlite3` |
-
-通过部署环境注入 token 和 API key，不要把真实值写进仓库。配置后运行：
+需要 Go 1.27 或更新版本。运行时只读取一个 YAML：默认是当前目录下的 `flashclaw.yaml`，也可用 `--config /path/to/file.yaml` 指定（放在子命令前）。不再读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。未知字段、重复字段、多文档或解析失败会阻止启动。
 
 ~~~sh
-go run ./cmd/flashclaw
+(umask 077; cp -n flashclaw.example.yaml flashclaw.yaml)
+chmod 600 flashclaw.yaml
+# 编辑 flashclaw.yaml 后启动
+go run ./cmd/flashclaw --config flashclaw.yaml
 ~~~
+
+用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 中指定的一个 chat 和一个用户的普通文本；单聊时两项通常填写同一个用户 ID。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把含 `telegram.token` 或 `model.api_key` 的本地文件权限设为 `0600`，不要提交。仓库忽略根目录的 `flashclaw.yaml` 和 `flashclaw.*.yaml`（示例除外）；其他命名的配置建议放在仓库外。
+
+### 从环境变量迁移
+
+| 旧环境变量 | YAML 字段 | 用途 |
+| --- | --- | --- |
+| `FLASHCLAW_TELEGRAM_TOKEN` | `telegram.token` | Telegram Bot token |
+| `FLASHCLAW_CHAT_ID` | `telegram.chat_id` | 数字 chat ID，超级群通常以 `-100` 开头 |
+| `FLASHCLAW_USER_ID` | `telegram.user_id` | 允许发起对话的 Telegram 用户数字 ID |
+| `FLASHCLAW_MODEL_BACKEND` | `model.backend` | 默认 `openai-compatible`，另支持 `codex-oauth` |
+| `FLASHCLAW_MODEL` | `model.name` | 供应商的模型或推理接入点 ID |
+| `FLASHCLAW_MODEL_BASE_URL` | `model.base_url` | OpenAI-compatible HTTPS API 根路径，程序追加 `/chat/completions` |
+| `FLASHCLAW_MODEL_API_KEY` | `model.api_key` | OpenAI-compatible API key；Codex 后端不用 |
+| `FLASHCLAW_DB_PATH` | `storage.db_path` | SQLite 文件路径。Bot 默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`；相对路径以启动目录为准 |
+| `FLASHCLAW_CODEX_STATE_DIR` | `codex.state_dir` | Codex 凭据目录的绝对路径，默认用户配置目录下的 `flashclaw/codex` |
+
+已有实例迁移时填回原 SQLite 和 Codex 凭据路径，不需要移动文件或重新授权。SQLite 数据和 OAuth 令牌不会写入 YAML。
 
 无凭据验证：`go test -race ./...`。集成测试在本机模拟 Telegram API 和模型，使用临时 SQLite 数据库。修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
 
@@ -39,18 +46,27 @@ go run ./cmd/flashclaw
 
 以运行 FlashClaw 的同一系统账号执行 `flashclaw login`，按终端提示打开 OpenAI 官方设备授权页并输入一次性验证码。如果页面提示设备授权未启用，先在 ChatGPT 的安全设置中检查设备授权。不要把验证码、令牌或真实对话写进日志、Git 或备份；凭据目录应保持 `0700`，令牌文件为 `0600`。不要复制 OpenClaw、官方 Codex 或其他实例的令牌；刷新中断且旧令牌失效时须重新登录。
 
-不需要 Telegram Bot 即可测试多轮（两次命令使用同一个独立测试数据库）：
+`login` 和 `ask` 与 Bot 使用同一 YAML 加载器，但不要求填写 `telegram`。`login` 只使用 `codex.state_dir`（可省略）；`ask` 读取模型后端，并要求显式填写绝对 `storage.db_path`，避免误写 Bot 的默认数据库。
 
-~~~sh
-export FLASHCLAW_MODEL_BACKEND=codex-oauth
-export FLASHCLAW_MODEL=gpt-6.2-sol  # 换成当前账号可用的模型
-export FLASHCLAW_DB_PATH=/absolute/private/test/history.sqlite3
-flashclaw login
-printf '%s\n' '记住这个词：雪山。只回复收到。' | flashclaw ask
-printf '%s\n' '刚才那个词是什么？只回复那个词。' | flashclaw ask
+不需要 Telegram Bot 即可测试多轮。把下面内容保存成 `flashclaw.ask.yaml`，替换模型与路径；两次请求用同一个独立测试 SQLite 文件：
+
+~~~yaml
+model:
+  backend: codex-oauth
+  name: gpt-6.2-sol
+storage:
+  db_path: /absolute/private/test/history.sqlite3
+codex:
+  state_dir: /absolute/private/test/codex
 ~~~
 
-Codex 模式不使用 `FLASHCLAW_MODEL_BASE_URL` 或 API key，不自动切换后端，不发送工具。FlashClaw 自己向 ChatGPT Codex 后端发送请求，不运行 OpenClaw 或 Codex 子进程。这里使用的是 Codex OAuth 路线，不是 FlashClaw 获得独立注册资格的 Sign in with ChatGPT；后端兼容性和可用模型不保证。账号实际额度或积分以 ChatGPT 用量页面为准。
+~~~sh
+flashclaw --config flashclaw.ask.yaml login
+printf '%s\n' '记住这个词：雪山。只回复收到。' | flashclaw --config flashclaw.ask.yaml ask
+printf '%s\n' '刚才那个词是什么？只回复那个词。' | flashclaw --config flashclaw.ask.yaml ask
+~~~
+
+Codex 模式不使用 `model.base_url` 或 `model.api_key`，不自动切换后端，不发送工具。FlashClaw 自己向 ChatGPT Codex 后端发送请求，不运行 OpenClaw 或 Codex 子进程。这里使用的是 Codex OAuth 路线，不是 FlashClaw 获得独立注册资格的 Sign in with ChatGPT；后端兼容性和可用模型不保证。账号实际额度或积分以 ChatGPT 用量页面为准。
 
 ## 对话历史
 

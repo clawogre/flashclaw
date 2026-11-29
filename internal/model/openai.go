@@ -28,10 +28,13 @@ type OpenAI struct {
 func NewOpenAI(baseURL, name, key string, client *http.Client) (*OpenAI, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
-		return nil, errors.New("FLASHCLAW_MODEL_BASE_URL must be an HTTPS API base URL without credentials, query or fragment")
+		return nil, errors.New("model.base_url must be an HTTPS API base URL without credentials, query or fragment")
 	}
-	if strings.TrimSpace(name) == "" || strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
-		return nil, errors.New("FLASHCLAW_MODEL and FLASHCLAW_MODEL_API_KEY are required")
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("model.name is required")
+	}
+	if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
+		return nil, errors.New("model.api_key must be a non-empty single line")
 	}
 	c := http.Client{Timeout: 45 * time.Second}
 	if client != nil {

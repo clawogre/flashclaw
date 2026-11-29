@@ -3,47 +3,140 @@ package main
 import (
 	"bytes"
 	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
 
 func TestSelectModelBackend(t *testing.T) {
-	t.Setenv("FLASHCLAW_MODEL_BACKEND", "")
-	t.Setenv("FLASHCLAW_MODEL", "test-model")
-	t.Setenv("FLASHCLAW_MODEL_BASE_URL", "https://example.test/v1")
-	t.Setenv("FLASHCLAW_MODEL_API_KEY", "test-key")
-	p, err := modelFromEnv()
+	cfg := config.Model{Name: "test-model", BaseURL: "https://example.test/v1", APIKey: "test-key"}
+	oauth := config.Codex{StateDir: filepath.Join(t.TempDir(), "credentials")}
+	p, err := modelFromConfig(cfg, oauth)
 	if _, ok := p.(*model.OpenAI); err != nil || !ok {
 		t.Fatalf("default backend %T: %v", p, err)
 	}
-	t.Setenv("FLASHCLAW_MODEL_BACKEND", "codex-oauth")
-	t.Setenv("FLASHCLAW_MODEL_BASE_URL", ":ignored")
-	t.Setenv("FLASHCLAW_MODEL_API_KEY", "")
-	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", filepath.Join(t.TempDir(), "credentials"))
-	p, err = modelFromEnv()
+	cfg.Backend, cfg.BaseURL, cfg.APIKey = "codex-oauth", ":ignored", ""
+	p, err = modelFromConfig(cfg, oauth)
 	if _, ok := p.(*codex.Model); err != nil || !ok {
 		t.Fatalf("Codex backend %T: %v", p, err)
 	}
-	t.Setenv("FLASHCLAW_MODEL_BACKEND", "invalid")
-	if p, err := modelFromEnv(); p != nil || err == nil {
+	cfg.Backend = "invalid"
+	if p, err := modelFromConfig(cfg, oauth); p != nil || err == nil {
 		t.Fatalf("invalid backend should not fall back: %T, %v", p, err)
 	}
 }
 
-func TestLocalAskWithMissingCodexSessionDoesNotFallBack(t *testing.T) {
-	t.Setenv("FLASHCLAW_MODEL_BACKEND", "codex-oauth")
-	t.Setenv("FLASHCLAW_MODEL", "test-model")
-	t.Setenv("FLASHCLAW_MODEL_API_KEY", "a-key-that-must-not-be-used")
-	t.Setenv("FLASHCLAW_MODEL_BASE_URL", "https://example.test/v1")
-	t.Setenv("FLASHCLAW_DB_PATH", filepath.Join(t.TempDir(), "history.sqlite3"))
-	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", filepath.Join(t.TempDir(), "credentials"))
+func TestDispatchAskUsesYAMLWithoutTelegramOrFallback(t *testing.T) {
+	root := t.TempDir()
+	db := filepath.Join(root, "db", "history.sqlite3")
+	creds := filepath.Join(root, "credentials")
+	path := filepath.Join(root, "custom.yaml")
+	t.Setenv("FLASHCLAW_MODEL_BACKEND", "openai-compatible")
+	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", "invalid-legacy-path")
+	t.Setenv("FLASHCLAW_DB_PATH", filepath.Join(root, "legacy.sqlite3"))
+	writeConfig(t, path, fmt.Sprintf("model: {backend: codex-oauth, name: test-model, api_key: unused-key}\nstorage: {db_path: %q}\ncodex: {state_dir: %q}\n", db, creds))
 	var out bytes.Buffer
-	err := ask(t.Context(), strings.NewReader("hi"), &out)
+	err := dispatch(t.Context(), quietLogger(), []string{"--config", path, "ask"}, strings.NewReader("hi"), &out)
 	if !errors.Is(err, codex.ErrLoginRequired) || out.Len() != 0 {
 		t.Fatalf("expected login error without any output, got %q, %v", out.String(), err)
+	}
+	if _, err := os.Stat(db); err != nil {
+		t.Fatalf("YAML-selected database was not opened: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "legacy.sqlite3")); !os.IsNotExist(err) {
+		t.Fatalf("legacy database should not be used: %v", err)
+	}
+}
+
+func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
+	root := t.TempDir()
+	t.Chdir(root)
+	t.Setenv("FLASHCLAW_TELEGRAM_TOKEN", "legacy-value")
+	t.Setenv("FLASHCLAW_DB_PATH", filepath.Join(root, "legacy.sqlite3"))
+	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", filepath.Join(root, "legacy-codex"))
+	for _, args := range [][]string{nil, {"login"}, {"ask"}} {
+		err := dispatch(t.Context(), quietLogger(), args, strings.NewReader("hi"), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), "configuration file not found") {
+			t.Errorf("args %v: missing config should not fall back to the environment, got %v", args, err)
+		}
+	}
+	writeConfig(t, config.DefaultPath, "codex: {state_dir: relative-path}\n")
+	for _, tt := range []struct {
+		args []string
+		want string
+	}{
+		{nil, "telegram.token"},
+		{[]string{"login"}, "codex.state_dir must be an absolute path"},
+		{[]string{"ask"}, "requires an absolute storage.db_path"},
+	} {
+		err := dispatch(t.Context(), quietLogger(), tt.args, strings.NewReader("hi"), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("args %v: wanted %q, got %v", tt.args, tt.want, err)
+		}
+	}
+}
+
+func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "bot.yaml")
+	db := filepath.Join(root, "unused.sqlite3")
+	for _, tt := range []struct {
+		chat, user int64
+		field      string
+	}{
+		{0, 5, "telegram.chat_id"},
+		{-1009876543210, -5, "telegram.user_id"},
+		{-1009876543210, 9876543210, "model.base_url"},
+	} {
+		writeConfig(t, path, fmt.Sprintf("telegram: {token: fake, chat_id: %d, user_id: %d}\nstorage: {db_path: %q}\n", tt.chat, tt.user, db))
+		err := dispatch(t.Context(), quietLogger(), []string{"--config", path}, strings.NewReader(""), io.Discard)
+		if err == nil || !strings.Contains(err.Error(), tt.field) {
+			t.Errorf("wanted %q, got %v", tt.field, err)
+		}
+	}
+	if _, err := os.Stat(db); !os.IsNotExist(err) {
+		t.Fatalf("configuration error should not create the database: %v", err)
+	}
+}
+
+func TestHistoryPathKeepsXDGDefault(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("HOME", root)
+	t.Setenv("XDG_STATE_HOME", "relative-path")
+	t.Setenv("FLASHCLAW_DB_PATH", "legacy-ignored.sqlite3")
+	for _, tt := range []struct {
+		cfg  config.Storage
+		want string
+	}{
+		{config.Storage{}, filepath.Join(root, ".local", "state", "flashclaw", "history.sqlite3")},
+		{config.Storage{DBPath: "explicit.sqlite3"}, "explicit.sqlite3"},
+	} {
+		got, err := historyPath(tt.cfg)
+		if err != nil || got != tt.want {
+			t.Errorf("wanted %q, got %q, %v", tt.want, got, err)
+		}
+	}
+	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "xdg"))
+	if got, err := historyPath(config.Storage{}); err != nil || got != filepath.Join(root, "xdg", "flashclaw", "history.sqlite3") {
+		t.Fatalf("XDG history path: %q, %v", got, err)
+	}
+}
+
+func quietLogger() *slog.Logger {
+	return slog.New(slog.NewTextHandler(io.Discard, nil))
+}
+
+func writeConfig(t *testing.T, path, contents string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
+		t.Fatal(err)
 	}
 }
