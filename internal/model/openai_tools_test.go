@@ -329,8 +329,8 @@ func TestOpenAIToolCancellationStopsBatch(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	stub := &openAIToolStub{execute: func(callCtx context.Context, _, _ string) string {
-		if _, ok := callCtx.Deadline(); !ok {
-			t.Error("tool call has no deadline")
+		if deadline, ok := callCtx.Deadline(); ok {
+			t.Errorf("provider imposed an unexpected turn deadline: %v", deadline)
 		}
 		cancel()
 		return "private-output-marker"

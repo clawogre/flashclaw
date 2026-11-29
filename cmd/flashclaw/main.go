@@ -194,9 +194,7 @@ func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.
 		return err
 	}
 	defer history.Close()
-	turn, stop := context.WithTimeout(ctx, 75*time.Second)
-	defer stop()
-	reply, err := conversation.New(provider, history, conversation.Key{}).Reply(turn, string(data))
+	reply, err := conversation.New(provider, history, conversation.Key{}).Reply(ctx, string(data))
 	if err != nil {
 		return err
 	}
