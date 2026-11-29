@@ -1,0 +1,18 @@
+# 复制为 flashclaw.yaml 并先执行 chmod 600，再填写真实值。
+telegram:
+  token: 'YOUR_TELEGRAM_BOT_TOKEN'
+  chat_id: 123456789
+  user_id: 123456789
+
+model:
+  backend: codex-oauth
+  name: gpt-6.2-sol
+  # 使用 OpenAI-compatible 后端时，改为 openai-compatible，填入模型名并取消下两项的注释。
+  # base_url: https://api.openai.com/v1
+  # api_key: 'YOUR_MODEL_API_KEY'
+
+# 不填则采用系统默认目录。建议使用绝对路径。
+# storage:
+#   db_path: /absolute/private/history.sqlite3
+# codex:
+#   state_dir: /absolute/private/codex

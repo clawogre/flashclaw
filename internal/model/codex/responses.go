@@ -29,8 +29,11 @@ type Model struct {
 }
 
 func NewModel(session *Session, name string) (*Model, error) {
-	if session == nil || strings.TrimSpace(name) == "" {
-		return nil, errors.New("Codex OAuth session and FLASHCLAW_MODEL are required")
+	if session == nil {
+		return nil, errors.New("Codex OAuth session is required")
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("model.name is required")
 	}
 	return &Model{session: session, name: name}, nil
 }
