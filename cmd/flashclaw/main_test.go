@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"go.uber.org/zap"
 )
 
 func TestSelectModelBackend(t *testing.T) {
@@ -134,8 +134,8 @@ func TestHistoryPathKeepsXDGDefault(t *testing.T) {
 	}
 }
 
-func quietLogger() *slog.Logger {
-	return slog.New(slog.NewTextHandler(io.Discard, nil))
+func quietLogger() *zap.Logger {
+	return zap.NewNop()
 }
 
 func writeConfig(t *testing.T, path, contents string) {

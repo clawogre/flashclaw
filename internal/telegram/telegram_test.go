@@ -4,8 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -21,6 +19,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
@@ -152,7 +151,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		var runErr error
 		go func() {
 			defer close(done)
-			runErr = run(ctx, "100:test", chatID, userID, provider, history, slog.New(slog.NewTextHandler(io.Discard, nil)), bot.WithServerURL(srv.URL))
+			runErr = run(ctx, "100:test", chatID, userID, provider, history, zap.NewNop(), bot.WithServerURL(srv.URL))
 		}()
 		stop = sync.OnceFunc(func() {
 			cancel()

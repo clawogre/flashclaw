@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -14,6 +13,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
 )
 
 const (
@@ -31,11 +31,11 @@ type incoming struct {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *slog.Logger) error {
+func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger) error {
 	return run(ctx, token, chatID, userID, model, history, logger)
 }
 
-func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *slog.Logger, opts ...bot.Option) error {
+func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, opts ...bot.Option) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	var workers sync.WaitGroup
@@ -83,7 +83,7 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
 			if ctx.Err() == nil {
-				logger.Warn("Telegram polling failed", "error_type", fmt.Sprintf("%T", err))
+				logger.Warn("Telegram polling failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}))
 	b, err := bot.New(token, opts...)
@@ -114,7 +114,7 @@ func route(m *models.Message, chatID, userID int64) (conversation.Key, incoming,
 	return k, incoming{messageID: m.ID, text: text}, true
 }
 
-func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.History, logger *slog.Logger) {
+func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.History, logger *zap.Logger) {
 	session := conversation.New(model, history, k)
 	for ctx.Err() == nil {
 		select {
@@ -146,10 +146,10 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			}
 			if err != nil {
 				if errors.Is(err, conversation.ErrHistory) {
-					logger.Warn("conversation history failed", "operation", err.Error())
+					logger.Warn("conversation history failed", zap.String("operation", err.Error()))
 					reply = "暂时无法读写对话记录，请稍后重试。"
 				} else {
-					logger.Warn("model reply failed", "error_type", fmt.Sprintf("%T", err))
+					logger.Warn("model reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 					switch {
 					case errors.Is(err, codex.ErrLoginRequired):
 						reply = "Codex 登录已失效，请重新运行 flashclaw login。"
@@ -173,7 +173,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			})
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				logger.Warn("Telegram reply failed", "error_type", fmt.Sprintf("%T", err))
+				logger.Warn("Telegram reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}
 	}

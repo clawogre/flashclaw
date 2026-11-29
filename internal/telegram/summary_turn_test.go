@@ -3,8 +3,6 @@ package telegram
 import (
 	"context"
 	"encoding/json"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +11,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
+	"go.uber.org/zap"
 )
 
 type summaryTurnHistory struct {
@@ -91,7 +90,7 @@ func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, model, history, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, model, history, zap.NewNop())
 	}()
 	defer func() {
 		cancel()
