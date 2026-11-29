@@ -134,11 +134,13 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 					keepTyping(turnCtx, b, k, typingRefresh)
 				}()
 			}
-			reply, err := session.Reply(turnCtx, item.text)
+			reportSummary, finishSummary := startReasoningSummary(ctx, b, k, item.messageID)
+			reply, err := session.Reply(conversation.WithReasoningSummarySink(turnCtx, reportSummary), item.text)
 			cancel()
 			if typingDone != nil {
 				<-typingDone
 			}
+			finishSummary()
 			if ctx.Err() != nil {
 				return
 			}

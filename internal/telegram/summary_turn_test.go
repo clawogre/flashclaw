@@ -1,0 +1,132 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"github.com/go-telegram/bot"
+)
+
+type summaryTurnHistory struct {
+	saved chan conversation.Turn
+}
+
+func (h summaryTurnHistory) Recent(context.Context, conversation.Key, int) ([]conversation.Turn, error) {
+	return nil, nil
+}
+
+func (h summaryTurnHistory) Append(ctx context.Context, _ conversation.Key, turn conversation.Turn) error {
+	select {
+	case h.saved <- turn:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+	defer cancel()
+	type display struct{ method, text, messageID, topic string }
+	displays := make(chan display, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		const prefix = "/bot100:summary-test/"
+		method, ok := strings.CutPrefix(r.URL.Path, prefix)
+		if !ok {
+			t.Errorf("wrong API path %q", r.URL.Path)
+			http.Error(w, "unexpected API path", http.StatusNotFound)
+			return
+		}
+		var result any = true
+		switch method {
+		case "setMessageReaction", "sendChatAction":
+		case "sendMessage", "editMessageText":
+			if err := r.ParseMultipartForm(1 << 16); err != nil {
+				t.Error(err)
+				http.Error(w, "bad form", http.StatusBadRequest)
+				return
+			}
+			defer r.MultipartForm.RemoveAll()
+			select {
+			case displays <- display{method, r.FormValue("text"), r.FormValue("message_id"), r.FormValue("message_thread_id")}:
+			case <-r.Context().Done():
+				return
+			}
+			result = map[string]int{"message_id": 71}
+		default:
+			t.Errorf("unexpected API method %q", method)
+			http.Error(w, "unexpected API method", http.StatusNotFound)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
+	}))
+	defer srv.Close()
+	b, err := bot.New("100:summary-test", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, srv.Client()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const first, second, answer = "先核对输入", "再核对边界条件", "最终回复"
+	release := make(chan struct{})
+	model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+		conversation.ReportReasoningSummary(ctx, first)
+		select {
+		case <-release:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+		conversation.ReportReasoningSummary(ctx, second)
+		return answer, nil
+	})
+	history := summaryTurnHistory{make(chan conversation.Turn, 2)}
+	queue := make(chan incoming, 1)
+	queue <- incoming{messageID: 19, text: "测试问题"}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, model, history, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	}()
+	defer func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(time.Second):
+			t.Error("Telegram worker did not shut down")
+		}
+	}()
+	next := func() display {
+		t.Helper()
+		select {
+		case d := <-displays:
+			return d
+		case <-ctx.Done():
+			t.Fatal("timed out waiting for Telegram display")
+			return display{}
+		}
+	}
+	if d := next(); d.method != "sendMessage" || !strings.Contains(d.text, first) || strings.Contains(d.text, second) || d.topic != "42" {
+		t.Fatalf("first send = %+v", d)
+	}
+	close(release)
+	if d := next(); d.method != "editMessageText" || d.messageID != "71" || !strings.Contains(d.text, first+"\n"+second) {
+		t.Fatalf("summary edit = %+v", d)
+	}
+	if d := next(); d.method != "sendMessage" || d.text != answer || d.topic != "42" {
+		t.Fatalf("separate final reply = %+v", d)
+	}
+	select {
+	case turn := <-history.saved:
+		if turn != (conversation.Turn{User: "测试问题", Assistant: answer}) {
+			t.Fatalf("unexpected saved turn: %+v", turn)
+		}
+	case <-ctx.Done():
+		t.Fatal("no turn was saved")
+	}
+}
