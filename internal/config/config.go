@@ -1,0 +1,93 @@
+// Package config loads the operator-supplied FlashClaw settings.
+package config
+
+import (
+	"bytes"
+	"errors"
+	"io"
+	"os"
+
+	"go.yaml.in/yaml/v3"
+)
+
+const (
+	DefaultPath = "flashclaw.yaml"
+	maxFileSize = 64 << 10
+)
+
+type Config struct {
+	Telegram Telegram `yaml:"telegram"`
+	Model    Model    `yaml:"model"`
+	Storage  Storage  `yaml:"storage"`
+	Codex    Codex    `yaml:"codex"`
+}
+
+type Telegram struct {
+	Token  string `yaml:"token"`
+	ChatID int64  `yaml:"chat_id"`
+	UserID int64  `yaml:"user_id"`
+}
+
+type Model struct {
+	Backend string `yaml:"backend"`
+	Name    string `yaml:"name"`
+	BaseURL string `yaml:"base_url"`
+	APIKey  string `yaml:"api_key"`
+}
+
+type Storage struct {
+	DBPath string `yaml:"db_path"`
+}
+
+type Codex struct {
+	StateDir string `yaml:"state_dir"`
+}
+
+// Load reads one YAML document. Required fields depend on the selected command
+// and backend; callers validate those before opening any state or network connection.
+func Load(path string) (Config, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return Config{}, errors.New("configuration file not found; provide flashclaw.yaml or use --config")
+	}
+	if err != nil {
+		return Config{}, errors.New("cannot access configuration file")
+	}
+	if !info.Mode().IsRegular() {
+		return Config{}, errors.New("configuration file must be a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return Config{}, errors.New("cannot open configuration file")
+	}
+	defer f.Close()
+	info, err = f.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return Config{}, errors.New("cannot validate configuration file")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxFileSize+1))
+	if err != nil {
+		return Config{}, errors.New("cannot read configuration file")
+	}
+	if len(data) > maxFileSize {
+		return Config{}, errors.New("configuration file exceeds 64 KiB")
+	}
+	decoder := yaml.NewDecoder(bytes.NewReader(data))
+	decoder.KnownFields(true)
+	var cfg *Config
+	if err := decoder.Decode(&cfg); errors.Is(err, io.EOF) || (err == nil && cfg == nil) {
+		return Config{}, errors.New("configuration file must contain a YAML mapping")
+	} else if err != nil {
+		// Parser errors can include raw scalar values or misspelled keys that
+		// contain secrets. Never attach an underlying parser error to a log.
+		return Config{}, errors.New("invalid YAML configuration: check syntax, field names, duplicates and value types")
+	}
+	var extra yaml.Node
+	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
+		return Config{}, errors.New("configuration file must contain exactly one YAML document")
+	}
+	if (cfg.Telegram.Token != "" || cfg.Model.APIKey != "") && info.Mode().Perm() != 0600 {
+		return Config{}, errors.New("configuration file with telegram.token or model.api_key must have mode 0600 (chmod 600)")
+	}
+	return *cfg, nil
+}
