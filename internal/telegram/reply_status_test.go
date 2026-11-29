@@ -87,13 +87,13 @@ func TestServeReplyStatus(t *testing.T) {
 				status, body := http.StatusOK, `{"ok":true,"result":true}`
 				switch method {
 				case "setMessageReaction", "sendChatAction":
-				case "sendMessage":
+				case "sendRichMessage":
 					body = `{"ok":true,"result":{"message_id":900}}`
 				default:
 					t.Errorf("unexpected Bot API method: %s", method)
 					return nil, errors.New("unexpected Bot API method")
 				}
-				if tc.statusErr && method != "sendMessage" {
+				if tc.statusErr && method != "sendRichMessage" {
 					status, body = http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"mock status rejection"}`
 				}
 				// Signal after the SDK reads the response, including the API-error case.
@@ -194,9 +194,9 @@ func TestServeReplyStatus(t *testing.T) {
 			checkThread(typing)
 			close(release)
 
-			reply := next("sendMessage")
+			reply := next("sendRichMessage")
 			checkThread(reply)
-			if got := reply.Get("text"); got != "model answer" {
+			if got := testRichMarkdown(t, reply.Get("rich_message")); got != "model answer" {
 				t.Errorf("reply text = %q, want model answer", got)
 			}
 			var params struct {

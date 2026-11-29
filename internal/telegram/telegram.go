@@ -12,6 +12,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
@@ -39,6 +40,7 @@ func Run(ctx context.Context, token string, chatID, userID int64, model conversa
 func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, opts ...bot.Option) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
+	ctx = withMessagePacer(ctx, chatID < 0)
 	var workers sync.WaitGroup
 	topics := make(map[conversation.Key]chan incoming)
 	recent := make(map[int64]struct{})
@@ -84,6 +86,7 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
 			if ctx.Err() == nil {
+				noteTelegramThrottle(ctx, err)
 				logger.Warn("Telegram polling failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}))
@@ -136,13 +139,14 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 					keepTyping(turnCtx, b, k, typingRefresh)
 				}()
 			}
-			reportSummary, finishSummary := startReasoningSummary(ctx, b, k, item.messageID)
-			reply, err := session.Reply(conversation.WithReasoningSummarySink(turnCtx, reportSummary), item.text)
+			reportSummary, reportActivity, finishProgress := startTurnProgress(ctx, b, k, item.messageID)
+			progressCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, reportSummary), reportActivity)
+			reply, err := session.Reply(progressCtx, item.text)
 			cancel()
 			if typingDone != nil {
 				<-typingDone
 			}
-			finishSummary().log(turnLogger)
+			finishProgress().log(turnLogger)
 			if ctx.Err() != nil {
 				return
 			}
@@ -167,15 +171,10 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 				}
 			}
 			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-			_, err = b.SendMessage(sendCtx, &bot.SendMessageParams{
-				ChatID:          k.ChatID,
-				MessageThreadID: k.ThreadID,
-				Text:            reply,
-				ReplyParameters: &models.ReplyParameters{MessageID: item.messageID},
-			})
+			err = sendFinalReply(sendCtx, b, k, item.messageID, reply, turnLogger)
 			cancel()
 			if err != nil && ctx.Err() == nil {
-				turnLogger.Warn("Telegram reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+				turnLogger.Warn("Telegram reply failed", zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}
 	}

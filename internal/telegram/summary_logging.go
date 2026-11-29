@@ -20,9 +20,9 @@ type summaryOperation struct {
 }
 
 type summaryDelivery struct {
-	segments   int
-	send, edit summaryOperation
-	finish     string
+	segments, activities int
+	send, edit           summaryOperation
+	finish               string
 }
 
 // Keep a bounded snapshot even if the finish budget expires with an API call
@@ -39,10 +39,15 @@ func newSummaryTelemetry() *summaryTelemetry {
 	}}
 }
 
-func (t *summaryTelemetry) receive() {
+func (t *summaryTelemetry) receive(activity bool) int {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	if activity {
+		t.delivery.activities++
+		return t.delivery.activities
+	}
 	t.delivery.segments++
-	t.mu.Unlock()
+	return t.delivery.segments
 }
 
 func (t *summaryTelemetry) begin(op *summaryOperation) func(outcome string) {
@@ -59,6 +64,12 @@ func (t *summaryTelemetry) begin(op *summaryOperation) func(outcome string) {
 	}
 }
 
+func (t *summaryTelemetry) skip(op *summaryOperation, outcome string) {
+	t.mu.Lock()
+	op.outcome = outcome
+	t.mu.Unlock()
+}
+
 func (t *summaryTelemetry) snapshot(finish string) summaryDelivery {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -67,7 +78,7 @@ func (t *summaryTelemetry) snapshot(finish string) summaryDelivery {
 	return result
 }
 
-func summaryRequestOutcome(err error, valid bool, success string) string {
+func telegramRequestOutcome(err error, valid bool, success string) string {
 	if err == nil {
 		if !valid {
 			return "invalid_response"
@@ -76,6 +87,8 @@ func summaryRequestOutcome(err error, valid bool, success string) string {
 	}
 	var netErr net.Error
 	switch {
+	case errors.Is(err, errTelegramPaced):
+		return "paced"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -87,10 +100,13 @@ func summaryRequestOutcome(err error, valid bool, success string) string {
 		return "invalid_response"
 	}
 	var rateLimit *bot.TooManyRequestsError
+	if errors.As(err, &rateLimit) {
+		return "rate_limited"
+	}
 	var migrate *bot.MigrateError
 	switch {
 	case errors.Is(err, bot.ErrorBadRequest), errors.Is(err, bot.ErrorForbidden), errors.Is(err, bot.ErrorUnauthorized),
-		errors.Is(err, bot.ErrorNotFound), errors.Is(err, bot.ErrorConflict), errors.As(err, &rateLimit), errors.As(err, &migrate),
+		errors.Is(err, bot.ErrorNotFound), errors.Is(err, bot.ErrorConflict), errors.As(err, &migrate),
 		strings.HasPrefix(err.Error(), "error response from telegram for method "):
 		// The SDK uses an untyped error for unrecognized API status codes.
 		return "api_error"
@@ -106,7 +122,7 @@ func (d summaryDelivery) log(logger *zap.Logger) {
 		level = zap.WarnLevel
 	}
 	logger.Log(level, "Telegram reasoning summary",
-		zap.Int("segments_received", d.segments),
+		zap.Int("segments_received", d.segments), zap.Int("operations_received", d.activities),
 		zap.String("send_outcome", d.send.outcome), zap.Int("send_attempts", d.send.attempts), zap.Int64("send_elapsed_ms", d.send.elapsed.Milliseconds()),
 		zap.String("edit_outcome", d.edit.outcome), zap.Int("edit_attempts", d.edit.attempts), zap.Int64("edit_elapsed_ms", d.edit.elapsed.Milliseconds()),
 		zap.String("finish_outcome", d.finish),

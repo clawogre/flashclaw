@@ -6,7 +6,7 @@ Bot 和 `ask` 向支持函数调用的后端提供五个工具。工具在 Flash
 | --- | --- |
 | `read_file` | 读取系统权限允许的 UTF-8 普通文本。支持绝对路径；相对路径以工作区为基准，也可以指向工作区外。不绕过操作系统权限；读到的内容会交给配置的模型，因此不要请求读取凭据。 |
 | `write_file` | 在工作区内按位置插入文本。用 `create: true` 创建不存在的文件；用 `overwrite: true` 全文替换。配置文件、`prompts/` 和 `skills/` 不能用此工具改。 |
-| `run_shell` | 在工作区用 `/bin/sh -c` 执行命令，返回退出码及 stdout/stderr。使用 FlashClaw 运行账号和现有系统权限，不额外加沙箱、命令过滤或网络隔离。 |
+| `run_shell` | 在工作区用 `/bin/sh -c` 执行命令，返回退出码及 stdout/stderr。必填 `description`，用一行不超过 80 个字符说明要做什么；Telegram 只展示这句，不展示命令或输出。使用 FlashClaw 运行账号和现有系统权限，不额外加沙箱、命令过滤或网络隔离。 |
 | `list_skills` | 列出 `skills/<name>/SKILL.md` 的 YAML 头部中声明的名称和描述；单条描述最多 100 个字符。 |
 | `load_skill` | 按名称读取对应的 `SKILL.md`；不运行脚本。 |
 

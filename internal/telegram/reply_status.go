@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -17,6 +16,9 @@ const (
 
 // markReceived attempts a single reaction and reports whether typing should be attempted.
 func markReceived(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int) bool {
+	if !telegramStatusAllowed(ctx) {
+		return false
+	}
 	ctx, cancel := context.WithTimeout(ctx, replyStatusTimeout)
 	defer cancel()
 	// A chat may disallow this reaction. Status feedback is best effort.
@@ -29,14 +31,13 @@ func markReceived(ctx context.Context, b *bot.Bot, k conversation.Key, messageID
 		}},
 	})
 	// Avoid sending optional chat actions after Telegram rate-limits this turn.
-	var rateLimit *bot.TooManyRequestsError
-	return !errors.As(err, &rateLimit)
+	return !noteTelegramThrottle(ctx, err)
 }
 
 func keepTyping(ctx context.Context, b *bot.Bot, k conversation.Key, refresh time.Duration) {
 	ticker := time.NewTicker(refresh)
 	defer ticker.Stop()
-	for ctx.Err() == nil {
+	for ctx.Err() == nil && telegramStatusAllowed(ctx) {
 		requestCtx, cancel := context.WithTimeout(ctx, replyStatusTimeout)
 		ok, err := b.SendChatAction(requestCtx, &bot.SendChatActionParams{
 			ChatID:          k.ChatID,
@@ -44,6 +45,7 @@ func keepTyping(ctx context.Context, b *bot.Bot, k conversation.Key, refresh tim
 			Action:          models.ChatActionTyping,
 		})
 		cancel()
+		noteTelegramThrottle(ctx, err)
 		if err != nil || !ok {
 			return
 		}
