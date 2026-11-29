@@ -92,10 +92,16 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	seen := map[string]bool{}
 	firstRequest := true
-	for round := 0; ; {
+	for {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		appendFollowUps(conversation.TakeFollowUps(ctx))
 		req["input"] = input
 		completed, err := m.completeRound(ctx, req)
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 		if firstRequest {
 			firstRequest = false
 			var rejected *summaryParameterError
@@ -111,23 +117,33 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if followUps := conversation.TakeFollowUps(ctx); len(followUps) != 0 {
 			appendFollowUps(followUps)
-			// Nothing from this generation has been committed yet.
+			// Discard the outdated completion and continue on the same turn.
 			continue
 		}
 		calls := completed.calls()
 		if len(calls) == 0 {
 			return completed.text, nil
 		}
-		if len(known) == 0 || round >= tools.MaxRounds || len(seen)+len(calls) > tools.MaxCallsPerTurn {
-			return "", fmt.Errorf("%w: tool call not enabled or budget exhausted", ErrProtocol)
+		if len(known) == 0 {
+			return "", toolCallsDisabled
 		}
+		batch := make(map[string]bool, len(calls))
 		for _, call := range calls {
-			if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || seen[call.CallID] ||
-				!known[call.Name] || call.Arguments == nil || !strings.HasPrefix(strings.TrimSpace(*call.Arguments), "{") ||
+			if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || strings.TrimSpace(call.Name) == "" ||
+				call.Arguments == nil || !strings.HasPrefix(strings.TrimSpace(*call.Arguments), "{") ||
 				!json.Valid([]byte(*call.Arguments)) || (call.Status != "" && call.Status != "completed") {
-				return "", fmt.Errorf("%w: invalid or duplicate tool call", ErrProtocol)
+				return "", toolCallInvalid
 			}
-			seen[call.CallID] = true
+			if seen[call.CallID] || batch[call.CallID] {
+				return "", toolCallDuplicate
+			}
+			if !known[call.Name] {
+				return "", toolUnavailable
+			}
+			batch[call.CallID] = true
+		}
+		for id := range batch {
+			seen[id] = true
 		}
 		// Replay the provider's output and results using call_id, without
 		// previous_response_id or storing these items in SQLite.
@@ -155,7 +171,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		// Every replayed call needs an output before adding a new user message.
 		appendFollowUps(followUps)
-		round++
 	}
 }
 
@@ -320,7 +335,7 @@ func readResponseWithSummary(resp *http.Response, report func(string)) (completi
 	if bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte(":")) {
 		return readCompletion(body, report)
 	}
-	return completion{}, fmt.Errorf("%w: expected an event stream", ErrProtocol)
+	return completion{}, sseExpectedStream
 }
 
 const (
@@ -416,7 +431,8 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 
 func readCompletion(body io.Reader, report func(string)) (completion, error) {
 	summaries := summaryRound{report: report}
-	s := bufio.NewScanner(io.LimitReader(body, 8<<20))
+	limited := &io.LimitedReader{R: body, N: 8 << 20}
+	s := bufio.NewScanner(limited)
 	s.Buffer(make([]byte, 8192), 512<<10)
 	var frame, deltas strings.Builder
 	for s.Scan() {
@@ -428,7 +444,7 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 				}
 				frame.WriteString(strings.TrimPrefix(data, " "))
 				if frame.Len() > 512<<10 {
-					return completion{}, fmt.Errorf("%w: event exceeds size limit", ErrProtocol)
+					return completion{}, sseEventSizeLimit
 				}
 			}
 			continue
@@ -442,14 +458,14 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 			continue
 		}
 		var ev streamEvent
-		if json.Unmarshal([]byte(data), &ev) != nil {
-			return completion{}, fmt.Errorf("%w: invalid event", ErrProtocol)
+		if json.Unmarshal([]byte(data), &ev) != nil || ev.Type == "" {
+			return completion{}, sseInvalidEvent
 		}
 		switch ev.Type {
 		case "response.output_text.delta":
 			deltas.WriteString(ev.Delta)
 			if deltas.Len() > 128<<10 {
-				return completion{}, fmt.Errorf("%w: text exceeds size limit", ErrProtocol)
+				return completion{}, sseTextSizeLimit
 			}
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
@@ -458,7 +474,7 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 					return completion{}, e
 				}
-				return completion{}, fmt.Errorf("%w: terminal status was not completed", ErrProtocol)
+				return completion{}, sseTerminalStatus
 			}
 			result := completion{output: ev.Response.Output}
 			var final strings.Builder
@@ -468,7 +484,7 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 				}
 				var parts []struct{ Type, Text string }
 				if len(item.Content) > 0 && json.Unmarshal(item.Content, &parts) != nil {
-					return completion{}, fmt.Errorf("%w: invalid message content", ErrProtocol)
+					return completion{}, sseInvalidContent
 				}
 				for _, part := range parts {
 					if part.Type == "output_text" {
@@ -481,7 +497,7 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 				result.text = strings.TrimSpace(deltas.String())
 			}
 			if result.text == "" && len(result.calls()) == 0 {
-				return completion{}, fmt.Errorf("%w: no completed assistant text or tool calls", ErrProtocol)
+				return completion{}, sseEmptyCompletion
 			}
 			summaries.readCompletedOutput(result.output)
 			return result, nil
@@ -489,14 +505,29 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 			if e := classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 				return completion{}, e
 			}
-			return completion{}, fmt.Errorf("%w: %s", ErrProtocol, ev.Type)
+			switch ev.Type {
+			case "response.failed":
+				return completion{}, sseResponseFailed
+			case "response.incomplete":
+				return completion{}, sseResponseIncomplete
+			case "response.cancelled":
+				return completion{}, sseResponseCancelled
+			default:
+				return completion{}, sseErrorEvent
+			}
 		}
 	}
 	if err := s.Err(); err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return completion{}, err
 		}
-		return completion{}, fmt.Errorf("%w: stream read failed", ErrProtocol)
+		if errors.Is(err, bufio.ErrTooLong) {
+			return completion{}, sseEventSizeLimit
+		}
+		return completion{}, sseReadFailed
 	}
-	return completion{}, fmt.Errorf("%w: stream ended before completion", ErrProtocol)
+	if limited.N == 0 {
+		return completion{}, sseStreamSizeLimit
+	}
+	return completion{}, sseUnexpectedEOF
 }

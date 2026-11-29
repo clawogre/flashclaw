@@ -9,7 +9,6 @@ import (
 	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )
@@ -17,7 +16,8 @@ import (
 const (
 	reasoningSummaryMaxRunes       = 20
 	reasoningSummaryMaxLines       = 24
-	turnProgressMaxLines           = reasoningSummaryMaxLines + tools.MaxCallsPerTurn
+	turnProgressMaxUTF16           = 4096 // Conservative text limit, also used for entity ranges.
+	turnProgressQueueLines         = 256
 	reasoningSummaryEditInterval   = time.Second
 	reasoningSummaryRequestTimeout = 3 * time.Second
 	reasoningSummaryFinishTimeout  = 4 * time.Second
@@ -25,17 +25,13 @@ const (
 
 // startTurnProgress coalesces public summaries and tool activities. Its context
 // is the topic worker's, so finish can flush after the model turn ends.
-func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
-	return startProgressSegment(ctx, b, k, messageID, nil, "")
+func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
+	return startProgressSegment(ctx, b, k, nil, "")
 }
 
-func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, messageID int, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
+func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
 	workerCtx, cancel := context.WithCancel(ctx)
-	lineLimit := turnProgressMaxLines
-	if initialLine != "" {
-		lineLimit++
-	}
-	lines := make(chan string, lineLimit)
+	lines := make(chan string, turnProgressQueueLines)
 	if initialLine != "" {
 		lines <- initialLine
 	}
@@ -52,7 +48,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, m
 				return
 			}
 		}
-		runTurnProgress(workerCtx, b, k, messageID, lines, finishing, telemetry)
+		runTurnProgress(workerCtx, b, k, lines, finishing, telemetry)
 	}()
 
 	var once sync.Once
@@ -66,7 +62,8 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, m
 		}
 		select {
 		case lines <- line:
-		default: // The buffer can hold every displayable line in a turn.
+		default:
+			telemetry.dropLine() // A slow publisher must never stall a tool call.
 		}
 	}
 	reportSummary = func(summary string) {
@@ -75,7 +72,8 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, m
 		}
 	}
 	reportActivity = func(name, detail string) {
-		if line := toolActivityLine(name, detail); line != "" && telemetry.receive(true) <= tools.MaxCallsPerTurn {
+		if line := toolActivityLine(name, detail); line != "" {
+			telemetry.receive(true)
 			queueLine(line)
 		}
 	}
@@ -135,17 +133,39 @@ func reasoningSummaryLine(text string) string {
 	return ""
 }
 
-func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, originalID int, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {
-	lineLimit := cap(reports)
-	lines := make([]string, 0, lineLimit)
-	var summaryID, published int
+func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {
+	var lines []string
+	var summaryID, textUnits int
+	dirty := false
+	utf16Units := func(line string) int {
+		units := 0
+		for _, r := range line {
+			units += utf16.RuneLen(r)
+		}
+		return units
+	}
+	appendLine := func(line string) {
+		textUnits += utf16Units(line)
+		if len(lines) != 0 {
+			textUnits++ // Newline separator.
+		}
+		lines = append(lines, line)
+		// Individual progress labels are already bounded. Preserve complete
+		// recent lines and keep the same message when older lines overflow.
+		for textUnits > turnProgressMaxUTF16 && len(lines) > 1 {
+			textUnits -= utf16Units(lines[0]) + 1
+			lines[0] = ""
+			lines = lines[1:]
+		}
+		dirty = true
+	}
 	disablePreview := true
 	preview := &models.LinkPreviewOptions{IsDisabled: &disablePreview}
 	publish := func() bool {
 		if ctx.Err() != nil {
 			return false
 		}
-		if len(lines) == published {
+		if !dirty {
 			return true
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, reasoningSummaryRequestTimeout)
@@ -159,12 +179,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 			return false
 		}
 		text := strings.Join(lines, "\n")
-		// Telegram entity ranges use UTF-16 code units, including the emoji.
-		length := 0
-		for _, r := range text {
-			length += utf16.RuneLen(r)
-		}
-		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: length}}
+		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: textUnits}}
 		if summaryID == 0 {
 			observe := telemetry.begin(op)
 			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
@@ -172,7 +187,6 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 				MessageThreadID:    k.ThreadID,
 				Text:               text,
 				Entities:           entities,
-				ReplyParameters:    &models.ReplyParameters{MessageID: originalID},
 				LinkPreviewOptions: preview,
 			})
 			noteTelegramThrottle(ctx, err)
@@ -197,18 +211,19 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 				return false
 			}
 		}
-		published = len(lines)
+		dirty = false
 		return true
 	}
-	drain := func() {
-		for len(lines) < lineLimit {
+	flush := func() bool {
+		for i := 0; i < turnProgressQueueLines; i++ {
 			select {
 			case line := <-reports:
-				lines = append(lines, line)
+				appendLine(line)
 			default:
-				return
+				return publish()
 			}
 		}
+		return publish()
 	}
 
 	var timer *time.Timer
@@ -223,20 +238,15 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, origin
 		case <-ctx.Done():
 			return
 		case <-finishing:
-			drain()
-			publish() // Bypass the edit window when there is a final pending update.
+			flush()
 			return
 		case <-edit:
 			edit = nil
-			drain()
-			if !publish() || len(lines) == lineLimit {
+			if !flush() {
 				return
 			}
 		case line := <-reports:
-			lines = append(lines, line)
-			if len(lines) == lineLimit {
-				reports = nil // Keep the pending edit, but never accumulate more lines.
-			}
+			appendLine(line)
 			if summaryID == 0 {
 				if !publish() {
 					return

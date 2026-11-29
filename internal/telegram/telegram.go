@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -140,7 +139,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 				}()
 			}
 			progressCtx, stopProgress := context.WithCancel(ctx)
-			reportSummary, reportActivity, finishProgress := startTurnProgress(progressCtx, b, k, item.messageID)
+			reportSummary, reportActivity, finishProgress := startTurnProgress(progressCtx, b, k)
 			modelCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, func(text string) {
 				reportSummary(text)
 			}), func(name, detail string) {
@@ -149,7 +148,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			accepted := 0
 			var retired sync.WaitGroup
 			modelCtx = conversation.WithFollowUpSource(modelCtx, func() []string {
-				batch, newest := drainFollowUps(queue, maxFollowUps-accepted)
+				batch := drainFollowUps(queue, maxFollowUps-accepted)
 				if len(batch) != 0 {
 					accepted += len(batch)
 					// Finalize the old segment without delaying model work. The
@@ -159,7 +158,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 						defer close(done)
 						old().log(turnLogger)
 					})
-					reportSummary, reportActivity, finishProgress = startProgressSegment(progressCtx, b, k, newest, done, "↪️ 已接入补充")
+					reportSummary, reportActivity, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
 				}
 				return batch
 			})
@@ -174,31 +173,24 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			if ctx.Err() != nil {
 				return
 			}
-			if err != nil {
-				if errors.Is(err, conversation.ErrHistory) {
-					turnLogger.Warn("conversation history failed", zap.String("operation", err.Error()))
-					reply = "暂时无法读写对话记录，请稍后重试。"
-				} else {
-					turnLogger.Warn("model reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))
-					switch {
-					case errors.Is(err, codex.ErrLoginRequired):
-						reply = "Codex 登录已失效，请重新运行 flashclaw login。"
-					case errors.Is(err, codex.ErrQuota):
-						reply = "Codex 额度已用尽，或当前套餐不包含此用量。"
-					case errors.Is(err, codex.ErrRateLimited):
-						reply = "Codex 请求过于频繁，请稍后重试。"
-					case errors.Is(err, codex.ErrProtocol):
-						reply = "Codex 返回了无法完成的响应，请检查模型后端。"
-					default:
-						reply = "模型暂时没能回复，请稍后重试。"
-					}
-				}
-			}
 			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-			err = sendFinalReply(sendCtx, b, k, reply, turnLogger)
+			deliveryKind := "answer"
+			sendStarted := time.Now()
+			if err != nil {
+				deliveryKind = "system_error"
+				reason, detail := turnErrorDetails(err)
+				turnLogger.Warn("turn failed", turnErrorFields(err, reason)...)
+				err = sendTurnError(sendCtx, b, k, detail)
+			} else {
+				err = sendFinalReply(sendCtx, b, k, reply, turnLogger)
+			}
 			cancel()
-			if err != nil && ctx.Err() == nil {
-				turnLogger.Warn("Telegram reply failed", zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
+			duration := zap.Int64("elapsed_ms", time.Since(sendStarted).Milliseconds())
+			if err == nil {
+				turnLogger.Info("Telegram reply acknowledged", zap.String("kind", deliveryKind), duration)
+			} else if ctx.Err() == nil {
+				turnLogger.Warn("Telegram reply failed", zap.String("kind", deliveryKind), duration,
+					zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}
 	}
@@ -206,15 +198,14 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 
 // Drain only the messages already available at this checkpoint. Messages
 // arriving after the final checkpoint or exceeding the cap start a later turn.
-func drainFollowUps(queue <-chan incoming, remaining int) (texts []string, newest int) {
+func drainFollowUps(queue <-chan incoming, remaining int) (texts []string) {
 	for range remaining {
 		select {
 		case item := <-queue:
 			texts = append(texts, item.text)
-			newest = item.messageID
 		default:
-			return texts, newest
+			return texts
 		}
 	}
-	return texts, newest
+	return texts
 }

@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -112,38 +113,106 @@ func (x *countTool) Execute(context.Context, string, string) string {
 
 func TestCodexDoesNotExecuteUncommittedOrDuplicateCalls(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		h    http.HandlerFunc
+		name, reason string
+		h            http.HandlerFunc
 	}{
-		{"uncommitted", func(w http.ResponseWriter, _ *http.Request) {
+		{"uncommitted", "sse_unexpected_eof", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			fmt.Fprint(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"only\",\"name\":\"read_file\",\"arguments\":\"{}\"}}\n\n")
 		}},
-		{"duplicate", func(w http.ResponseWriter, _ *http.Request) {
+		{"duplicate", "tool_call_duplicate", func(w http.ResponseWriter, _ *http.Request) {
 			emitCompletion(w, functionCall("dup", "read_file", "{}"), functionCall("dup", "read_file", "{}"))
 		}},
-		{"unnamed", func(w http.ResponseWriter, _ *http.Request) {
+		{"unnamed", "tool_call_invalid", func(w http.ResponseWriter, _ *http.Request) {
 			emitCompletion(w, functionCall("ok", "read_file", "{}"), functionCall("bad", "", "{}"))
 		}},
-		{"malformed arguments", func(w http.ResponseWriter, _ *http.Request) {
+		{"malformed arguments", "tool_call_invalid", func(w http.ResponseWriter, _ *http.Request) {
 			emitCompletion(w, functionCall("ok", "read_file", "{}"), functionCall("bad", "read_file", "[1]"))
 		}},
-		{"budget", func(w http.ResponseWriter, _ *http.Request) {
-			var batch []map[string]any
-			for range tools.MaxCallsPerTurn + 1 {
-				batch = append(batch, functionCall(fmt.Sprintf("call_%d", len(batch)), "read_file", "{}"))
-			}
+		{"unknown at end of large batch", "tool_unavailable", func(w http.ResponseWriter, _ *http.Request) {
+			batch := testToolBatch(0, 10)
+			batch = append(batch, functionCall("last", "private_tool_name", "{}"))
 			emitCompletion(w, batch...)
+		}},
+		{"tools disabled", "tool_calls_disabled", func(w http.ResponseWriter, _ *http.Request) {
+			emitCompletion(w, functionCall("one", "read_file", "{}"))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			m := fixtureModel(t, tc.h)
+			var requests atomic.Int32
+			m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) == 1 {
+					tc.h(w, r)
+				} else {
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
 			runner := &countTool{}
-			m.tools = runner
+			if tc.reason != "tool_calls_disabled" {
+				m.tools = runner
+			}
 			got, err := m.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "Use a tool."}})
-			if got != "" || !errors.Is(err, ErrProtocol) || runner.invocations.Load() != 0 {
-				t.Fatalf("unexpected result: %q, %v, executions=%d", got, err, runner.invocations.Load())
+			if got != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("outer: %w", err)) != tc.reason ||
+				strings.Contains(err.Error(), "private_tool_name") || runner.invocations.Load() != 0 || requests.Load() != 1 {
+				t.Fatalf("unexpected result: %q, %v, executions=%d, requests=%d", got, err, runner.invocations.Load(), requests.Load())
 			}
 		})
+	}
+}
+
+func TestCodexDoesNotRetryAfterToolContinuationFailure(t *testing.T) {
+	const firstBatchSize = 10
+	for _, tc := range []struct {
+		name, reason string
+		next         func(http.ResponseWriter)
+	}{
+		{"duplicate from an earlier batch", "tool_call_duplicate", func(w http.ResponseWriter) {
+			emitCompletion(w, functionCall("new", "read_file", "{}"), functionCall("call_0", "read_file", "{}"))
+		}},
+		{"malformed stream", "sse_invalid_event", func(w http.ResponseWriter) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, "data: {malformed}\n\n")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			m := fixtureModel(t, func(w http.ResponseWriter, _ *http.Request) {
+				switch requests.Add(1) {
+				case 1:
+					emitCompletion(w, testToolBatch(0, firstBatchSize)...)
+				case 2:
+					tc.next(w)
+				default:
+					w.WriteHeader(http.StatusInternalServerError)
+				}
+			})
+			runner := &countTool{}
+			m.tools = runner
+			got, err := summaryTestComplete(t.Context(), m)
+			if got != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(err) != tc.reason ||
+				runner.invocations.Load() != firstBatchSize || requests.Load() != 2 {
+				t.Fatalf("completion = %q, %v, want %q; executions = %d, requests = %d", got, err, tc.reason, runner.invocations.Load(), requests.Load())
+			}
+		})
+	}
+}
+
+func TestCodexRejectsToolContinuationThatExceedsRequestSize(t *testing.T) {
+	var requests atomic.Int32
+	m := fixtureModel(t, func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) != 1 {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		emitCompletion(w, functionCall("one", "read_file", "{}"))
+	})
+	executions := 0
+	m.tools = followUpTestTool(func(context.Context, string, string) string {
+		executions++
+		return strings.Repeat("x", 2<<20)
+	})
+	got, err := summaryTestComplete(t.Context(), m)
+	if got != "" || err == nil || err.Error() != "Codex request exceeds size limit" || executions != 1 || requests.Load() != 1 {
+		t.Fatalf("completion = %q, %v; executions = %d, requests = %d", got, err, executions, requests.Load())
 	}
 }

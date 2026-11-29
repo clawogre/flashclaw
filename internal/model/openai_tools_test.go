@@ -214,63 +214,56 @@ func TestOpenAIAmbiguousToolMetadataDoesNotExecute(t *testing.T) {
 	}
 }
 
-func TestOpenAIToolCapsAndDuplicateIDs(t *testing.T) {
-	batch := func(round, count int) string {
-		calls := make([]openAIToolCall, count)
-		for i := range calls {
-			calls[i] = fakeOpenAICall(fmt.Sprintf("call_%d_%d", round, i), `{}`)
+func TestOpenAIToolCallsContinuePastFormerLimits(t *testing.T) {
+	batches := []int{10, 1, 1, 1, 1, 1}
+	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
+		if i > len(batches) {
+			t.Error("unexpected extra request")
+			return finalOpenAIResponse
+		}
+		var results []string
+		for _, message := range req.Messages {
+			if message.Role == "tool" {
+				results = append(results, message.ToolCallID)
+			}
+		}
+		var want []string
+		for j, count := range batches[:i] {
+			for k := range count {
+				want = append(want, fmt.Sprintf("call_%d_%d", j, k))
+			}
+		}
+		if !reflect.DeepEqual(results, want) {
+			t.Errorf("request %d results = %v, want %v", i, results, want)
+		}
+		if i == len(batches) {
+			return finalOpenAIResponse
+		}
+		calls := make([]openAIToolCall, batches[i])
+		for j := range calls {
+			calls[j] = fakeOpenAICall(fmt.Sprintf("call_%d_%d", i, j), "{}")
 		}
 		return fakeOpenAIBatch(calls...)
+	})
+	stub := &openAIToolStub{}
+	p.tools = stub
+	if got, err := p.Complete(t.Context(), nil); err != nil || got != "plain answer" || len(stub.calls) != 15 || requests.Load() != int32(len(batches)+1) {
+		t.Fatalf("reply = %q, err = %v, tool calls = %d, requests = %d", got, err, len(stub.calls), requests.Load())
 	}
-	for _, tt := range []struct {
-		name                 string
-		respond              func(int) string
-		wantErr              string
-		wantCalls, wantPosts int
-	}{
-		{"batch limit", func(i int) string { return batch(i, tools.MaxCallsPerTurn+1) }, "model tool call limit exceeded", 0, 1},
-		{"cumulative limit", func(i int) string {
-			if i == 0 {
-				return batch(i, tools.MaxCallsPerTurn-1)
-			}
-			return batch(i, 2)
-		}, "model tool call limit exceeded", tools.MaxCallsPerTurn - 1, 2},
-		{"round limit", func(i int) string { return batch(i, 1) }, "model tool call limit exceeded", tools.MaxRounds, tools.MaxRounds + 1},
-		{"exact call limit allows final text", func(i int) string {
-			if i == 0 {
-				return batch(i, tools.MaxCallsPerTurn)
-			}
-			return finalOpenAIResponse
-		}, "", tools.MaxCallsPerTurn, 2},
-		{"exact round limit allows final text", func(i int) string {
-			if i < tools.MaxRounds {
-				return batch(i, 1)
-			}
-			return finalOpenAIResponse
-		}, "", tools.MaxRounds, tools.MaxRounds + 1},
-		{"reused previous ID", func(i int) string {
-			if i == 0 {
-				return batch(i, 1)
-			}
-			return fakeOpenAIBatch(fakeOpenAICall("would_run_first", `{}`), fakeOpenAICall("call_0_0", `{}`))
-		}, "invalid model tool call", 1, 2},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			p, requests := newMockOpenAI(t, func(i int, _ openAIRequest) string { return tt.respond(i) })
-			stub := &openAIToolStub{}
-			p.tools = stub
-			got, err := p.Complete(t.Context(), nil)
-			if tt.wantErr == "" {
-				if err != nil || got != "plain answer" {
-					t.Fatalf("reply = %q, err = %v", got, err)
-				}
-			} else if got != "" || err == nil || err.Error() != tt.wantErr {
-				t.Fatalf("reply = %q, err = %v, want %q", got, err, tt.wantErr)
-			}
-			if len(stub.calls) != tt.wantCalls || int(requests.Load()) != tt.wantPosts {
-				t.Fatalf("calls = %d, requests = %d; want %d calls, %d requests", len(stub.calls), requests.Load(), tt.wantCalls, tt.wantPosts)
-			}
-		})
+}
+
+func TestOpenAIRejectsDuplicateIDsFromEarlierBatches(t *testing.T) {
+	call := fakeOpenAICall("already_used", "{}")
+	p, requests := newMockOpenAI(t, func(i int, _ openAIRequest) string {
+		if i == 0 {
+			return fakeOpenAIBatch(call)
+		}
+		return fakeOpenAIBatch(fakeOpenAICall("would_run_first", "{}"), call)
+	})
+	stub := &openAIToolStub{}
+	p.tools = stub
+	if got, err := p.Complete(t.Context(), nil); got != "" || !errors.Is(err, errInvalidOpenAIToolCall) || len(stub.calls) != 1 || requests.Load() != 2 {
+		t.Fatalf("reply = %q, err = %v, tool calls = %d, requests = %d", got, err, len(stub.calls), requests.Load())
 	}
 }
 

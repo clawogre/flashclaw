@@ -129,7 +129,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			input.Messages = append(input.Messages, openAIMessage{Role: "user", Content: &text})
 		}
 	}
-	rounds := 0
 	for {
 		appendUser(conversation.TakeFollowUps(ctx))
 		body, err := input.encode()
@@ -150,9 +149,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				return "", err
 			}
 			if len(calls) != 0 {
-				if rounds >= tools.MaxRounds || len(calls) > tools.MaxCallsPerTurn-len(used) {
-					return "", errors.New("model tool call limit exceeded")
-				}
 				// Validate the entire batch before the first Execute, including
 				// IDs from prior rounds and functions we did not advertise.
 				for _, call := range calls {
@@ -161,7 +157,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 					}
 					used[call.ID] = true
 				}
-				rounds++
 				batch, err := p.appendToolRound(ctx, &input, choice.Message.Content, calls)
 				if err != nil {
 					return "", err

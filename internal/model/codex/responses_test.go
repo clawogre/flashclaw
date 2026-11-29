@@ -1,6 +1,7 @@
 package codex
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -93,5 +95,52 @@ func TestFailureNeverReturnsPartialText(t *testing.T) {
 				t.Fatalf("got %q, %v", v.text, err)
 			}
 		})
+	}
+}
+
+func TestProtocolReasonForStreamFailures(t *testing.T) {
+	const secret = "private response payload"
+	frame := func(data string) string { return "data: " + data + "\n\n" }
+	for _, tc := range []struct {
+		name, typ, body, reason string
+	}{
+		{"not SSE", "text/plain", secret, "sse_expected_stream"},
+		{"not JSON", "text/event-stream", frame(secret), "sse_invalid_event"},
+		{"no event type", "text/event-stream", frame("{}"), "sse_invalid_event"},
+		{"oversized line", "text/event-stream", frame(strings.Repeat("x", 512<<10)), "sse_event_size_limit"},
+		{"oversized frame", "text/event-stream", "data: " + strings.Repeat("x", 300<<10) + "\ndata: " + strings.Repeat("x", 300<<10) + "\n\n", "sse_event_size_limit"},
+		{"oversized delta", "text/event-stream", frame(fmt.Sprintf("{\"type\":\"response.output_text.delta\",\"delta\":%q}", strings.Repeat("x", (128<<10)+1))), "sse_text_size_limit"},
+		{"stream limit", "text/event-stream", strings.Repeat(":a\n\n", (8<<20)/4+1), "sse_stream_size_limit"},
+		{"wrong terminal status", "text/event-stream", frame("{\"type\":\"response.completed\",\"response\":{\"status\":\"in_progress\"}}"), "sse_terminal_not_completed"},
+		{"wrong message content", "text/event-stream", frame("{\"type\":\"response.completed\",\"response\":{\"output\":[{\"type\":\"message\",\"content\":{}}]}}"), "sse_invalid_message_content"},
+		{"empty completion", "text/event-stream", frame("{\"type\":\"response.completed\"}"), "sse_empty_completion"},
+		{"failed", "text/event-stream", frame("{\"type\":\"response.failed\"}"), "sse_response_failed"},
+		{"incomplete", "text/event-stream", frame("{\"type\":\"response.incomplete\"}"), "sse_response_incomplete"},
+		{"cancelled", "text/event-stream", frame("{\"type\":\"response.cancelled\"}"), "sse_response_cancelled"},
+		{"error", "text/event-stream", frame(fmt.Sprintf("{\"type\":\"error\",\"code\":%q}", secret)), "sse_error_event"},
+		{"EOF before completion", "text/event-stream", frame("[DONE]"), "sse_unexpected_eof"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := readResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {tc.typ}}, Body: io.NopCloser(strings.NewReader(tc.body))})
+			if result.text != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("wrapped: %w", err)) != tc.reason || strings.Contains(err.Error(), secret) {
+				t.Fatalf("result text = %q, error = %v, reason = %q, want %q", result.text, err, ProtocolReason(err), tc.reason)
+			}
+		})
+	}
+	_, err := readCompletion(iotest.ErrReader(errors.New(secret)), nil)
+	if !errors.Is(err, ErrProtocol) || ProtocolReason(err) != "sse_read_failed" || strings.Contains(err.Error(), secret) {
+		t.Fatalf("read fault = %v (%q)", err, ProtocolReason(err))
+	}
+	_, err = readCompletion(iotest.ErrReader(context.DeadlineExceeded), nil)
+	if !errors.Is(err, context.DeadlineExceeded) || ProtocolReason(err) != "" {
+		t.Fatalf("read deadline = %v (%q)", err, ProtocolReason(err))
+	}
+	for _, err := range []error{nil, ErrQuota, ErrRateLimited, ErrLoginRequired, errors.New(secret)} {
+		if reason := ProtocolReason(err); reason != "" {
+			t.Errorf("unrelated error %v got reason %q", err, reason)
+		}
+	}
+	if got := ProtocolReason(ErrProtocol); got != "unspecified" {
+		t.Errorf("bare sentinel reason = %q", got)
 	}
 }

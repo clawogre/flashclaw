@@ -20,9 +20,9 @@ type summaryOperation struct {
 }
 
 type summaryDelivery struct {
-	segments, activities int
-	send, edit           summaryOperation
-	finish               string
+	segments, activities, dropped int
+	send, edit                    summaryOperation
+	finish                        string
 }
 
 // Keep a bounded snapshot even if the finish budget expires with an API call
@@ -48,6 +48,12 @@ func (t *summaryTelemetry) receive(activity bool) int {
 	}
 	t.delivery.segments++
 	return t.delivery.segments
+}
+
+func (t *summaryTelemetry) dropLine() {
+	t.mu.Lock()
+	t.delivery.dropped++
+	t.mu.Unlock()
 }
 
 func (t *summaryTelemetry) begin(op *summaryOperation) func(outcome string) {
@@ -117,12 +123,12 @@ func telegramRequestOutcome(err error, valid bool, success string) string {
 
 func (d summaryDelivery) log(logger *zap.Logger) {
 	level := zap.InfoLevel
-	if d.finish == "timeout" || (d.send.outcome != "not_attempted" && d.send.outcome != "sent") ||
+	if d.dropped > 0 || d.finish == "timeout" || (d.send.outcome != "not_attempted" && d.send.outcome != "sent") ||
 		(d.edit.outcome != "not_attempted" && d.edit.outcome != "edited") {
 		level = zap.WarnLevel
 	}
 	logger.Log(level, "Telegram reasoning summary",
-		zap.Int("segments_received", d.segments), zap.Int("operations_received", d.activities),
+		zap.Int("segments_received", d.segments), zap.Int("operations_received", d.activities), zap.Int("lines_dropped_queue_full", d.dropped),
 		zap.String("send_outcome", d.send.outcome), zap.Int("send_attempts", d.send.attempts), zap.Int64("send_elapsed_ms", d.send.elapsed.Milliseconds()),
 		zap.String("edit_outcome", d.edit.outcome), zap.Int("edit_attempts", d.edit.attempts), zap.Int64("edit_elapsed_ms", d.edit.elapsed.Milliseconds()),
 		zap.String("finish_outcome", d.finish),
