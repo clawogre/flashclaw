@@ -1,0 +1,61 @@
+package tools
+
+import (
+	"errors"
+	"os"
+)
+
+// Walk one name at a time without following symlinks, and verify that the
+// opened directory has the identity checked before OpenRoot.
+func openChildDir(root *os.Root, name string) (*os.Root, os.FileInfo, error) {
+	expected, err := root.Lstat(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	if !expected.IsDir() || expected.Mode()&os.ModeSymlink != 0 {
+		return nil, nil, errors.New("path components must be real directories, not symlinks")
+	}
+	child, err := root.OpenRoot(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	actual, err := child.Lstat(".")
+	if err != nil || !os.SameFile(expected, actual) {
+		child.Close()
+		return nil, nil, errors.New("directory changed while opening it")
+	}
+	return child, actual, nil
+}
+
+func openRootedText(root *os.Root, name string) (*os.File, error) {
+	expected, err := root.Lstat(name)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkReadable(expected); err != nil {
+		return nil, err
+	}
+	f, err := root.OpenFile(name, os.O_RDONLY|nonblockingRead, 0)
+	if err != nil {
+		return nil, err
+	}
+	actual, err := f.Stat()
+	if err != nil || !os.SameFile(expected, actual) {
+		f.Close()
+		return nil, errors.New("file changed while opening it")
+	}
+	if err := checkReadable(actual); err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func readRootedText(root *os.Root, name string) ([]byte, os.FileInfo, error) {
+	f, err := openRootedText(root, name)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	return readText(f)
+}

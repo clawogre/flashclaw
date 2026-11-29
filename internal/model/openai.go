@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -13,17 +14,29 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
-const maxResponseBytes = 1 << 20
+const (
+	maxResponseBytes    = 1 << 20
+	maxToolRequestBytes = 1 << 20
+	maxToolResultBytes  = 256 << 10
+	toolTurnTimeout     = 2 * time.Minute
+)
 
-// OpenAI implements the text-only OpenAI-compatible Chat Completions API.
+// OpenAI implements the OpenAI-compatible Chat Completions API.
 type OpenAI struct {
 	endpoint string
 	name     string
 	key      string
 	prompt   string
 	http     *http.Client
+	tools    openAIToolRegistry
+}
+
+type openAIToolRegistry interface {
+	Definitions() []tools.Definition
+	Execute(ctx context.Context, name, args string) string
 }
 
 func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI, error) {
@@ -45,51 +58,237 @@ func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI,
 	return &OpenAI{endpoint: base.JoinPath("chat", "completions").String(), name: name, key: key, prompt: prompt, http: &c}, nil
 }
 
+// WithTools configures optional function calling. Call it before using the
+// provider concurrently. A nil registry leaves the provider in text-only mode.
+func (p *OpenAI) WithTools(registry *tools.Registry) *OpenAI {
+	p.tools = nil
+	if registry != nil {
+		p.tools = registry
+	}
+	return p
+}
+
+type openAIRequest struct {
+	Model    string          `json:"model"`
+	Messages []openAIMessage `json:"messages"`
+	Tools    []openAITool    `json:"tools,omitempty"`
+}
+
+type openAIMessage struct {
+	Role       string           `json:"role"`
+	Content    *string          `json:"content"`
+	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
+	ToolCallID string           `json:"tool_call_id,omitempty"`
+}
+
+type openAITool struct {
+	Type     string           `json:"type"`
+	Function tools.Definition `json:"function"`
+}
+
+type openAIToolCall struct {
+	ID       string `json:"id"`
+	Type     string `json:"type"`
+	Function struct {
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
+	} `json:"function"`
+}
+
+type openAIChoice struct {
+	Message struct {
+		conversation.Message
+		ToolCalls          json.RawMessage `json:"tool_calls"`
+		LegacyFunctionCall json.RawMessage `json:"function_call"`
+	} `json:"message"`
+	FinishReason json.RawMessage `json:"finish_reason"`
+}
+
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (string, error) {
-	input := make([]conversation.Message, 1, len(messages)+1)
-	input[0] = conversation.Message{Role: "system", Content: p.prompt}
-	input = append(input, messages...)
-	body, err := json.Marshal(struct {
-		Model    string                 `json:"model"`
-		Messages []conversation.Message `json:"messages"`
-	}{p.name, input})
+	input := openAIRequest{Model: p.name, Messages: make([]openAIMessage, 0, len(messages)+1)}
+	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
+	for _, m := range messages {
+		input.Messages = append(input.Messages, openAIMessage{Role: m.Role, Content: &m.Content})
+	}
+	allowed := make(map[string]bool)
+	if p.tools != nil {
+		for _, def := range p.tools.Definitions() {
+			input.Tools = append(input.Tools, openAITool{Type: "function", Function: def})
+			allowed[def.Name] = true
+		}
+	}
+	enabled := len(input.Tools) > 0
+	if enabled {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, toolTurnTimeout)
+		defer cancel()
+	}
+	used := make(map[string]bool)
+	for round := 0; ; round++ {
+		body, err := input.encode()
+		if err != nil {
+			return "", err
+		}
+		choice, err := p.chat(ctx, body, enabled)
+		if err != nil {
+			return "", err
+		}
+		if enabled {
+			calls, err := choice.toolCalls()
+			if err != nil {
+				return "", err
+			}
+			if len(calls) != 0 {
+				if round >= tools.MaxRounds || len(calls) > tools.MaxCallsPerTurn-len(used) {
+					return "", errors.New("model tool call limit exceeded")
+				}
+				// Validate the entire batch before the first Execute, including
+				// IDs from prior rounds and functions we did not advertise.
+				for _, call := range calls {
+					if used[call.ID] || !call.valid(allowed) {
+						return "", errInvalidOpenAIToolCall
+					}
+					used[call.ID] = true
+				}
+				if err := p.appendToolRound(ctx, &input, choice.Message.Content, calls); err != nil {
+					return "", err
+				}
+				continue
+			}
+		}
+		if strings.TrimSpace(choice.Message.Content) == "" {
+			return "", errors.New("model returned no text")
+		}
+		return choice.Message.Content, nil
+	}
+}
+
+var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
+
+func (c openAIToolCall) valid(allowed map[string]bool) bool {
+	args := strings.TrimSpace(c.Function.Arguments)
+	return c.ID != "" && strings.TrimSpace(c.ID) == c.ID &&
+		c.Type == "function" && allowed[c.Function.Name] &&
+		strings.HasPrefix(args, "{") && json.Valid([]byte(c.Function.Arguments))
+}
+
+func (c openAIChoice) toolCalls() ([]openAIToolCall, error) {
+	var calls []openAIToolCall
+	var finish string
+	if len(c.FinishReason) > 0 && json.Unmarshal(c.FinishReason, &finish) != nil {
+		return nil, errInvalidOpenAIToolCall
+	}
+	if finish == "function_call" || (len(c.Message.LegacyFunctionCall) > 0 && string(c.Message.LegacyFunctionCall) != "null") {
+		return nil, errInvalidOpenAIToolCall
+	}
+	if len(c.Message.ToolCalls) > 0 && json.Unmarshal(c.Message.ToolCalls, &calls) != nil {
+		return nil, errInvalidOpenAIToolCall
+	}
+	if len(calls) == 0 {
+		if finish == "tool_calls" {
+			return nil, errInvalidOpenAIToolCall
+		}
+	} else if c.Message.Role != "assistant" || (finish != "" && finish != "tool_calls" && finish != "stop") {
+		// Do not execute a partial/filtered response or a non-assistant call.
+		return nil, errInvalidOpenAIToolCall
+	}
+	return calls, nil
+}
+
+func (r openAIRequest) encode() ([]byte, error) {
+	body, err := json.Marshal(r)
 	if err != nil {
-		return "", errors.New("encode model request")
+		return nil, errors.New("encode model request")
+	}
+	if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {
+		return nil, errors.New("model tool request exceeds size limit")
+	}
+	return body, nil
+}
+
+func (p *OpenAI) appendToolRound(ctx context.Context, input *openAIRequest, content string, calls []openAIToolCall) error {
+	assistant := openAIMessage{Role: "assistant", ToolCalls: calls}
+	if content != "" {
+		assistant.Content = &content
+	}
+	input.Messages = append(input.Messages, assistant)
+	firstResult := len(input.Messages)
+	// Reserve space for all result envelopes (and their fallback content)
+	// before executing anything. Bound actual output by its JSON wire size.
+	fallback := `{"error":"tool result exceeds size limit"}`
+	for _, call := range calls {
+		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &fallback, ToolCallID: call.ID})
+	}
+	body, err := input.encode()
+	if err != nil {
+		return err
+	}
+	remaining := maxToolRequestBytes - len(body)
+	fallbackJSON, _ := json.Marshal(fallback)
+	for i, call := range calls {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		result := p.tools.Execute(ctx, call.Function.Name, call.Function.Arguments)
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if len(result) <= maxToolResultBytes {
+			resultJSON, _ := json.Marshal(result)
+			extra := len(resultJSON) - len(fallbackJSON)
+			if len(resultJSON) <= maxToolResultBytes && extra <= remaining {
+				input.Messages[firstResult+i].Content = &result
+				remaining -= extra
+			}
+		}
+	}
+	return nil
+}
+
+func (p *OpenAI) chat(ctx context.Context, body []byte, toolsEnabled bool) (openAIChoice, error) {
+	var choice openAIChoice
+	if err := ctx.Err(); err != nil {
+		return choice, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
 	if err != nil {
-		return "", errors.New("create model request")
+		return choice, errors.New("create model request")
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	resp, err := p.http.Do(req)
 	if err != nil {
 		if ctx.Err() != nil {
-			return "", ctx.Err()
+			return choice, ctx.Err()
 		}
-		return "", errors.New("model request failed")
+		return choice, errors.New("model request failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("model HTTP status %d", resp.StatusCode)
+		return choice, fmt.Errorf("model HTTP status %d", resp.StatusCode)
 	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
-		return "", errors.New("read model response")
+		return choice, errors.New("read model response")
 	}
 	if len(b) > maxResponseBytes {
-		return "", errors.New("model response exceeds size limit")
+		return choice, errors.New("model response exceeds size limit")
 	}
 	var result struct {
-		Choices []struct {
-			Message conversation.Message `json:"message"`
-		} `json:"choices"`
+		Choices []openAIChoice `json:"choices"`
 	}
-	if err := json.Unmarshal(b, &result); err != nil {
-		return "", errors.New("invalid model response")
+	if toolsEnabled {
+		// Strict decoding rejects ambiguous duplicate fields before they can
+		// influence tool execution. Keep the legacy parser in text-only mode.
+		err = jsonv2.Unmarshal(b, &result)
+	} else {
+		err = json.Unmarshal(b, &result)
 	}
-	if len(result.Choices) == 0 || strings.TrimSpace(result.Choices[0].Message.Content) == "" {
-		return "", errors.New("model returned no text")
+	if err != nil {
+		return choice, errors.New("invalid model response")
 	}
-	return result.Choices[0].Message.Content, nil
+	if len(result.Choices) > 0 {
+		choice = result.Choices[0]
+	}
+	return choice, nil
 }

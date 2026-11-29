@@ -19,17 +19,17 @@ import (
 func TestSelectModelBackend(t *testing.T) {
 	cfg := config.Model{Name: "test-model", BaseURL: "https://example.test/v1", APIKey: "test-key"}
 	oauth := config.Codex{StateDir: filepath.Join(t.TempDir(), "credentials")}
-	p, err := modelFromConfig(cfg, oauth, "Test prompt.")
+	p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil)
 	if _, ok := p.(*model.OpenAI); err != nil || !ok {
 		t.Fatalf("default backend %T: %v", p, err)
 	}
 	cfg.Backend, cfg.BaseURL, cfg.APIKey = "codex-oauth", ":ignored", ""
-	p, err = modelFromConfig(cfg, oauth, "Test prompt.")
+	p, err = modelFromConfig(cfg, oauth, "Test prompt.", nil)
 	if _, ok := p.(*codex.Model); err != nil || !ok {
 		t.Fatalf("Codex backend %T: %v", p, err)
 	}
 	cfg.Backend = "invalid"
-	if p, err := modelFromConfig(cfg, oauth, "Test prompt."); p != nil || err == nil {
+	if p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil); p != nil || err == nil {
 		t.Fatalf("invalid backend should not fall back: %T, %v", p, err)
 	}
 }

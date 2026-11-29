@@ -1,0 +1,99 @@
+// Package tools implements the local tools advertised to model providers.
+package tools
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"strings"
+	"sync"
+)
+
+type Definition struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"`
+}
+
+const (
+	MaxCallsPerTurn = 8
+	MaxRounds       = 4
+)
+
+var definitions = []Definition{
+	{"read_file", "Read a UTF-8 text file. Absolute paths are allowed; relative paths are based on the workspace. Choose at most one starting position. Returns a version (the first eight hex characters of the whole file's SHA-256) and a continuation position if truncated.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1,"description":"One-based line number."},"start_char":{"type":"integer","minimum":1,"description":"One-based Unicode character position."},"start_text":{"type":"string","description":"Start at a literal string that occurs exactly once."},"max_chars":{"type":"integer","minimum":1,"maximum":20000,"default":5000}}}`)},
+	{"write_file", "Insert text in a workspace file before the specified position. Existing files require the eight-character expected_version from read_file. To create a new file pass create=true; to replace the entire file pass overwrite=true. Do not combine those modes or give a position for a whole-file write.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path","content"],"properties":{"path":{"type":"string","description":"Workspace-relative path."},"content":{"type":"string"},"start_line":{"type":"integer","minimum":1},"start_char":{"type":"integer","minimum":1},"start_text":{"type":"string"},"create":{"type":"boolean"},"overwrite":{"type":"boolean"},"expected_version":{"type":"string","pattern":"^[0-9a-f]{8}$","description":"First eight lowercase hexadecimal characters of the whole-file SHA-256 returned as version by read_file."}}}`)},
+	{"list_skills", "List installed workspace skill names and short descriptions. Use load_skill for the actual instructions.", json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`)},
+	{"load_skill", "Read the SKILL.md for a workspace skill by name. This does not execute the skill's scripts.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string"},"max_chars":{"type":"integer","minimum":1,"maximum":20000,"default":5000}}}`)},
+}
+
+// Registry is shared across conversations in the same process. Its mutex
+// serializes read-check-replace writes made through these tools.
+type Registry struct {
+	workspace string
+	writeMu   sync.Mutex
+}
+
+func New(workspace string) *Registry {
+	return &Registry{workspace: workspace}
+}
+
+func (r *Registry) Definitions() []Definition {
+	return definitions
+}
+
+// Execute returns a JSON tool result. Tool failures are data for the model,
+// not failures of the provider transport.
+func (r *Registry) Execute(ctx context.Context, name, args string) string {
+	if ctx.Err() != nil {
+		return resultJSON(nil, errors.New("tool call canceled"))
+	}
+	switch name {
+	case "read_file":
+		return invoke(args, func(a ReadArgs) (any, error) { return readFile(r.workspace, a) })
+	case "write_file":
+		return invoke(args, func(a WriteArgs) (any, error) {
+			r.writeMu.Lock()
+			defer r.writeMu.Unlock()
+			if err := ctx.Err(); err != nil {
+				return nil, errors.New("tool call canceled")
+			}
+			return writeFile(r.workspace, a)
+		})
+	case "list_skills":
+		return invoke(args, func(struct{}) (any, error) { return listSkills(r.workspace) })
+	case "load_skill":
+		return invoke(args, func(a LoadSkillArgs) (any, error) { return loadSkill(r.workspace, a) })
+	default:
+		return resultJSON(nil, errors.New("unknown tool"))
+	}
+}
+
+func invoke[T any](args string, run func(T) (any, error)) string {
+	badArgs := errors.New("invalid tool arguments; use one JSON object matching the tool schema")
+	if len(args) > 1<<20 {
+		return resultJSON(nil, errors.New("tool arguments exceed 1 MiB"))
+	}
+	if !strings.HasPrefix(strings.TrimSpace(args), "{") {
+		return resultJSON(nil, badArgs)
+	}
+	var input T
+	dec := json.NewDecoder(strings.NewReader(args))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&input); err != nil || dec.Decode(new(any)) != io.EOF {
+		return resultJSON(nil, badArgs)
+	}
+	return resultJSON(run(input))
+}
+
+func resultJSON(value any, err error) string {
+	if err != nil {
+		value = map[string]string{"error": err.Error()}
+	}
+	b, err := json.Marshal(value)
+	if err != nil {
+		return `{"error":"cannot encode tool result"}`
+	}
+	return string(b)
+}

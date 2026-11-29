@@ -4,7 +4,7 @@
 
 从[示例工作区](../examples/workspace/)复制模板。配置文件固定为工作区根目录的 `flashclaw.yaml`；未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
-Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件必须是 UTF-8 文本，不能只有空白，且不得超过 64 KiB；改动后须重启 Bot，或重新运行 `ask`。`login` 只需 YAML，不读取提示。`skills/`、`data/skills/` 和 `memory/` 目前只是占位目录，FlashClaw 不扫描或写入它们。
+Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件必须是 UTF-8 文本，不能只有空白，且不得超过 64 KiB；改动后须重启 Bot，或重新运行 `ask`。`login` 只需 YAML，不读取提示。`skills/`、`data/skills/` 和 `memory/` 中，只有 skills 通过 [技能工具](tools.md) 按需读取；不会自动执行脚本。其它目录的专用行为尚未实现。
 
 用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 指定的一个 chat 和一个用户发送的普通文本，不回复 `/start` 等命令；单聊时两项通常是同一个用户 ID，超级群 chat ID 通常以 `-100` 开头。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
 
