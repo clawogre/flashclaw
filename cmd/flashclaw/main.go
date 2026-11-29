@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
 )
@@ -21,11 +24,45 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, logger); err != nil {
+	if err := dispatch(ctx, logger, os.Args[1:], os.Stdout); err != nil {
 		logger.Error("FlashClaw stopped", "reason", err.Error())
 		stop()
 		os.Exit(1)
 	}
+}
+
+func dispatch(ctx context.Context, logger *slog.Logger, args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return run(ctx, logger)
+	}
+	if len(args) != 1 || args[0] != "login" {
+		return errors.New("usage: flashclaw [login]")
+	}
+	session, err := codexSession()
+	if err != nil {
+		return err
+	}
+	err = session.Login(ctx, func(v codex.Verification) error {
+		_, err := fmt.Fprintf(out, "Open %s and enter the one-time code %s. Do not share it.\n", v.URL, v.Code)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(out, "Codex login completed")
+	return err
+}
+
+func codexSession() (*codex.Session, error) {
+	path := strings.TrimSpace(os.Getenv("FLASHCLAW_CODEX_STATE_DIR"))
+	if path == "" {
+		dir, err := os.UserConfigDir()
+		if err != nil {
+			return nil, errors.New("set FLASHCLAW_CODEX_STATE_DIR or provide a user config directory")
+		}
+		path = filepath.Join(dir, "flashclaw", "codex")
+	}
+	return codex.NewSession(path)
 }
 
 func run(ctx context.Context, logger *slog.Logger) error {
