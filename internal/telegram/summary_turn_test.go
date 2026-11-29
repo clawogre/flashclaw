@@ -47,15 +47,19 @@ func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
 		var result any = true
 		switch method {
 		case "setMessageReaction", "sendChatAction":
-		case "sendMessage", "editMessageText":
+		case "sendMessage", "editMessageText", "sendRichMessage":
 			if err := r.ParseMultipartForm(1 << 16); err != nil {
 				t.Error(err)
 				http.Error(w, "bad form", http.StatusBadRequest)
 				return
 			}
 			defer r.MultipartForm.RemoveAll()
+			text := r.FormValue("text")
+			if method == "sendRichMessage" {
+				text = testRichMarkdown(t, r.FormValue("rich_message"))
+			}
 			select {
-			case displays <- display{method, r.FormValue("text"), r.FormValue("message_id"), r.FormValue("message_thread_id")}:
+			case displays <- display{method, text, r.FormValue("message_id"), r.FormValue("message_thread_id")}:
 			case <-r.Context().Done():
 				return
 			}
@@ -117,7 +121,7 @@ func TestServeDisplaysOneSeparateSummaryWithoutPersistingIt(t *testing.T) {
 	if d := next(); d.method != "editMessageText" || d.messageID != "71" || !strings.Contains(d.text, first+"\n"+second) {
 		t.Fatalf("summary edit = %+v", d)
 	}
-	if d := next(); d.method != "sendMessage" || d.text != answer || d.topic != "42" {
+	if d := next(); d.method != "sendRichMessage" || d.text != answer || d.topic != "42" {
 		t.Fatalf("separate final reply = %+v", d)
 	}
 	select {

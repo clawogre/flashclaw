@@ -84,7 +84,7 @@ func TestPollingWithSQLite(t *testing.T) {
 			}
 		case "/bot100:test/setMessageReaction", "/bot100:test/sendChatAction":
 			respond(true)
-		case "/bot100:test/sendMessage":
+		case "/bot100:test/sendRichMessage":
 			if err := r.ParseMultipartForm(1 << 16); err != nil {
 				t.Error(err)
 				w.WriteHeader(400)
@@ -97,7 +97,7 @@ func TestPollingWithSQLite(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			payload.Text = r.FormValue("text")
+			payload.Text = testRichMarkdown(t, r.FormValue("rich_message"))
 			if raw := r.FormValue("message_thread_id"); raw != "" {
 				id, err := strconv.Atoi(raw)
 				if err != nil {
@@ -250,4 +250,13 @@ func update(id int64, msgID, thread int, chatID, userID int64, text string) mode
 		ID: msgID, MessageThreadID: thread, IsTopicMessage: thread != 0,
 		From: &models.User{ID: userID}, Chat: models.Chat{ID: chatID, Type: models.ChatTypeSupergroup}, Text: text,
 	}}
+}
+
+func testRichMarkdown(t *testing.T, raw string) string {
+	t.Helper()
+	var rich models.InputRichMessage
+	if err := json.Unmarshal([]byte(raw), &rich); err != nil || rich.Markdown == "" {
+		t.Errorf("invalid rich Markdown payload: %q (decode error: %v)", raw, err)
+	}
+	return rich.Markdown
 }

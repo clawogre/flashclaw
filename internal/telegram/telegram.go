@@ -167,12 +167,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 				}
 			}
 			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-			_, err = b.SendMessage(sendCtx, &bot.SendMessageParams{
-				ChatID:          k.ChatID,
-				MessageThreadID: k.ThreadID,
-				Text:            reply,
-				ReplyParameters: &models.ReplyParameters{MessageID: item.messageID},
-			})
+			err = sendFinalReply(sendCtx, b, k, item.messageID, reply, turnLogger)
 			cancel()
 			if err != nil && ctx.Err() == nil {
 				turnLogger.Warn("Telegram reply failed", zap.String("error_type", fmt.Sprintf("%T", err)))

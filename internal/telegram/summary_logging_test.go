@@ -61,7 +61,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 				case "setMessageReaction", "sendChatAction":
 					_, _ = io.WriteString(w, `{"ok":true,"result":true}`)
 					return
-				case "sendMessage", "editMessageText":
+				case "sendMessage", "editMessageText", "sendRichMessage":
 					if err := r.ParseMultipartForm(1 << 16); err != nil {
 						t.Errorf("parse Telegram form: %v", err)
 						http.Error(w, "bad form", http.StatusBadRequest)
@@ -82,7 +82,10 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 					reject(w)
 					return
 				}
-				if r.FormValue("text") == answer {
+				if method == "sendRichMessage" {
+					if got := testRichMarkdown(t, r.FormValue("rich_message")); got != answer {
+						t.Errorf("final reply = %q, want %q", got, answer)
+					}
 					if _, err := io.WriteString(w, reasoningSummaryTestOK); err != nil {
 						t.Errorf("write final Telegram response: %v", err)
 					}
@@ -172,12 +175,12 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 					t.Errorf("summary edit = %v", edit)
 				}
 			}
-			reply := nextReasoningSummaryCall(t, calls, "sendMessage")
+			reply := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 			var params models.ReplyParameters
 			if err := json.Unmarshal([]byte(reply.Get("reply_parameters")), &params); err != nil {
 				t.Fatal(err)
 			}
-			if reply.Get("text") != answer || reply.Get("chat_id") != strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10) ||
+			if testRichMarkdown(t, reply.Get("rich_message")) != answer || reply.Get("chat_id") != strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10) ||
 				reply.Get("message_thread_id") != strconv.Itoa(reasoningSummaryTestTopic.ThreadID) || params.MessageID != messageID {
 				t.Errorf("final reply = %v; reply parameters = %+v", reply, params)
 			}
