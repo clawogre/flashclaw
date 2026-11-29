@@ -21,6 +21,7 @@ import (
 const (
 	maxTopics    = 32
 	topicQueue   = 8
+	maxFollowUps = 8
 	dedupeWindow = 256
 	modelTimeout = 45 * time.Second
 	sendTimeout  = 12 * time.Second
@@ -138,14 +139,38 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 					keepTyping(turnCtx, b, k, typingRefresh)
 				}()
 			}
-			reportSummary, reportActivity, finishProgress := startTurnProgress(ctx, b, k, item.messageID)
-			progressCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, reportSummary), reportActivity)
-			reply, err := session.Reply(progressCtx, item.text)
+			progressCtx, stopProgress := context.WithCancel(ctx)
+			reportSummary, reportActivity, finishProgress := startTurnProgress(progressCtx, b, k, item.messageID)
+			modelCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, func(text string) {
+				reportSummary(text)
+			}), func(name, detail string) {
+				reportActivity(name, detail)
+			})
+			accepted := 0
+			var retired sync.WaitGroup
+			modelCtx = conversation.WithFollowUpSource(modelCtx, func() []string {
+				batch, newest := drainFollowUps(queue, maxFollowUps-accepted)
+				if len(batch) != 0 {
+					accepted += len(batch)
+					// Finalize the old segment without delaying model work. The
+					// next segment waits its turn to publish, not to collect lines.
+					old, done := finishProgress, make(chan struct{})
+					retired.Go(func() {
+						defer close(done)
+						old().log(turnLogger)
+					})
+					reportSummary, reportActivity, finishProgress = startProgressSegment(progressCtx, b, k, newest, done, "↪️ 已接入补充")
+				}
+				return batch
+			})
+			reply, err := session.Reply(modelCtx, item.text)
 			cancel()
 			if typingDone != nil {
 				<-typingDone
 			}
 			finishProgress().log(turnLogger)
+			stopProgress()
+			retired.Wait()
 			if ctx.Err() != nil {
 				return
 			}
@@ -177,4 +202,19 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			}
 		}
 	}
+}
+
+// Drain only the messages already available at this checkpoint. Messages
+// arriving after the final checkpoint or exceeding the cap start a later turn.
+func drainFollowUps(queue <-chan incoming, remaining int) (texts []string, newest int) {
+	for range remaining {
+		select {
+		case item := <-queue:
+			texts = append(texts, item.text)
+			newest = item.messageID
+		default:
+			return texts, newest
+		}
+	}
+	return texts, newest
 }

@@ -63,6 +63,20 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 		request = append(request, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
 	}
 	request = append(request, Message{Role: "user", Content: text})
+	userInputs := []string{text}
+	if _, ok := ctx.Value(followUpKey{}).(func() []string); ok {
+		sourceCtx := ctx
+		ctx = WithFollowUpSource(ctx, func() []string {
+			var batch []string
+			for _, raw := range TakeFollowUps(sourceCtx) {
+				if message := limit(strings.TrimSpace(raw)); message != "" {
+					batch = append(batch, message)
+				}
+			}
+			userInputs = append(userInputs, batch...)
+			return batch
+		})
+	}
 	reply, err := s.model.Complete(ctx, request)
 	if err != nil {
 		return "", err
@@ -71,7 +85,7 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	if reply == "" {
 		return "", errors.New("empty model reply")
 	}
-	if err := s.history.Append(ctx, s.key, Turn{User: text, Assistant: reply}); err != nil {
+	if err := s.history.Append(ctx, s.key, Turn{User: strings.Join(userInputs, "\n\n"), Assistant: reply}); err != nil {
 		return "", fmt.Errorf("write: %w", ErrHistory)
 	}
 	return reply, nil

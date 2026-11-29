@@ -347,3 +347,69 @@ func TestOpenAIToolCancellationStopsBatch(t *testing.T) {
 		t.Fatalf("reply = %q, err = %v, calls = %d, requests = %d", got, err, len(stub.calls), requests.Load())
 	}
 }
+
+func TestOpenAIFollowUpsPreserveCompletedTools(t *testing.T) {
+	pending := make(chan string, 1)
+	obsolete := fakeOpenAICall("obsolete", "{}")
+	first := fakeOpenAICall("first", "{\"step\":1}")
+	second := fakeOpenAICall("second", "{\"step\":2}")
+	p, count := newMockOpenAI(t, func(i int, req openAIRequest) string {
+		want := []openAIMessage{textMessage("system", testPrompt), textMessage("user", "initial")}
+		if i >= 1 {
+			want = append(want, textMessage("user", "correct the plan"))
+		}
+		if i >= 2 {
+			toolResult := func(id, text string) openAIMessage {
+				m := textMessage("tool", text)
+				m.ToolCallID = id
+				return m
+			}
+			want = append(want, openAIMessage{Role: "assistant", ToolCalls: []openAIToolCall{first, second}},
+				toolResult(first.ID, "completed without interruption"),
+				toolResult(second.ID, "{\"error\":\"skipped: newer user input\"}"),
+				textMessage("user", "change remaining work"))
+		}
+		if i >= 3 {
+			want = append(want, textMessage("user", "refine the answer"))
+		}
+		if !reflect.DeepEqual(want, req.Messages) {
+			got, _ := json.Marshal(req.Messages)
+			expected, _ := json.Marshal(want)
+			t.Errorf("request %d messages = %s, want %s", i, got, expected)
+		}
+		switch i {
+		case 0:
+			pending <- "correct the plan"
+			return fakeOpenAIBatch(obsolete)
+		case 1:
+			return fakeOpenAIBatch(first, second)
+		case 2:
+			pending <- "refine the answer"
+			return strings.Replace(finalOpenAIResponse, "plain answer", "obsolete answer", 1)
+		default:
+			return finalOpenAIResponse
+		}
+	})
+	stub := &openAIToolStub{execute: func(ctx context.Context, _, args string) string {
+		if args == first.Function.Arguments {
+			pending <- "change remaining work"
+		}
+		if err := ctx.Err(); err != nil {
+			t.Errorf("in-flight tool was canceled: %v", err)
+		}
+		return "completed without interruption"
+	}}
+	p.tools = stub
+	ctx := conversation.WithFollowUpSource(t.Context(), func() []string {
+		select {
+		case text := <-pending:
+			return []string{text}
+		default:
+			return nil
+		}
+	})
+	got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "initial"}})
+	if err != nil || got != "plain answer" || count.Load() != 4 || !reflect.DeepEqual(stub.calls, []string{first.Function.Arguments}) {
+		t.Fatalf("reply=%q, err=%v, requests=%d, tools=%v", got, err, count.Load(), stub.calls)
+	}
+}
