@@ -67,6 +67,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		"model": m.name, "store": false, "stream": true, "instructions": m.prompt,
 		"text": map[string]string{"verbosity": "low"}, "include": []string{"reasoning.encrypted_content"},
 	}
+	if conversation.HasReasoningSummarySink(ctx) {
+		req["reasoning"] = map[string]string{"summary": "auto"}
+	}
 	known := map[string]bool{}
 	if m.tools != nil {
 		defs := m.tools.Definitions()
@@ -86,6 +89,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	for round := 0; ; round++ {
 		req["input"] = input
 		completed, err := m.completeRound(ctx, req)
+		var rejected *summaryParameterError
+		if round == 0 && errors.As(err, &rejected) {
+			// Fall back only on an explicit pre-stream validation error,
+			// before any tool calls have run. Keep summaries off for this turn.
+			delete(req, "reasoning")
+			completed, err = m.completeRound(ctx, req)
+		}
 		if err != nil {
 			return "", err
 		}
@@ -147,6 +157,9 @@ func (m *Model) completeRound(ctx context.Context, req map[string]any) (completi
 		return completion{}, fmt.Errorf("Codex inference request: %w", err)
 	}
 	defer resp.Body.Close()
+	if _, requested := req["reasoning"]; requested && conversation.HasReasoningSummarySink(ctx) {
+		return readResponseWithSummary(resp, func(text string) { conversation.ReportReasoningSummary(ctx, text) })
+	}
 	return readResponse(resp)
 }
 
@@ -242,28 +255,138 @@ func classifyError(status int, codes ...string) error {
 	return nil
 }
 
+// summaryParameterError is internal retry metadata and retains the normal HTTP error text.
+type summaryParameterError struct{ status int }
+
+func (e *summaryParameterError) Error() string {
+	return fmt.Sprintf("Codex inference HTTP %d", e.status)
+}
+
 func readResponse(resp *http.Response) (completion, error) {
+	return readResponseWithSummary(resp, nil)
+}
+
+func readResponseWithSummary(resp *http.Response, report func(string)) (completion, error) {
+	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode != http.StatusOK {
-		var payload struct{ Error upstreamError }
-		_ = decodeJSONBody(resp.Body, &payload)
+		var payload struct {
+			Error struct{ Code, Type, Param string }
+		}
+		decodeErr := decodeJSONBody(resp.Body, &payload)
 		if e := classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", e, resp.StatusCode)
 		}
+		if report != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
+			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
+			return completion{}, &summaryParameterError{status: resp.StatusCode}
+		}
 		return completion{}, fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)
 	}
-	if mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type")); mt == "text/event-stream" {
-		return readCompletion(resp.Body)
+	if mt == "text/event-stream" {
+		return readCompletion(resp.Body, report)
 	}
 	// Accept a rewritten content type only if the body starts with SSE framing.
 	body := bufio.NewReader(resp.Body)
 	b, _ := body.Peek(8)
 	if bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte(":")) {
-		return readCompletion(body)
+		return readCompletion(body, report)
 	}
 	return completion{}, fmt.Errorf("%w: expected an event stream", ErrProtocol)
 }
 
-func readCompletion(body io.Reader) (completion, error) {
+const (
+	maxReasoningSummaryParts = 32
+	maxReasoningSummaryBytes = 16 << 10
+)
+
+type summaryPart struct{ Type, Text string }
+
+type summaryKey struct {
+	itemID string
+	index  int
+}
+
+// summaryRound only publishes provider-designated, completed summary parts.
+// Its deduplication and byte budgets are independent of reply text and tools.
+type summaryRound struct {
+	report func(string)
+	seen   map[summaryKey]struct{}
+	bytes  int
+}
+
+func (s *summaryRound) enabled() bool {
+	return s.report != nil && len(s.seen) < maxReasoningSummaryParts && s.bytes < maxReasoningSummaryBytes
+}
+
+func (s *summaryRound) publish(itemID string, index int, text string) {
+	if !s.enabled() || itemID == "" || len(itemID) > 256 || index < 0 {
+		return
+	}
+	key := summaryKey{itemID, index}
+	text = strings.TrimSpace(text)
+	if _, duplicate := s.seen[key]; duplicate || text == "" || len(text) > maxReasoningSummaryBytes-s.bytes {
+		return
+	}
+	if s.seen == nil {
+		s.seen = make(map[summaryKey]struct{})
+	}
+	s.seen[key] = struct{}{}
+	s.bytes += len(text)
+	s.report(text)
+}
+
+func (s *summaryRound) readDoneEvent(typ, data string) {
+	if !s.enabled() {
+		return
+	}
+	var event struct {
+		ItemID       string `json:"item_id"`
+		SummaryIndex *int   `json:"summary_index"`
+		Text, Status string
+		Part         summaryPart
+	}
+	if json.Unmarshal([]byte(data), &event) != nil || event.SummaryIndex == nil ||
+		(event.Status != "" && event.Status != "completed") {
+		return
+	}
+	// The text-done event has an explicitly typed event name and top-level
+	// text; part-done additionally labels the nested part as summary_text.
+	switch typ {
+	case "response.reasoning_summary_text.done":
+		s.publish(event.ItemID, *event.SummaryIndex, event.Text)
+	case "response.reasoning_summary_part.done":
+		if event.Part.Type == "summary_text" {
+			s.publish(event.ItemID, *event.SummaryIndex, event.Part.Text)
+		}
+	}
+}
+
+func (s *summaryRound) readCompletedOutput(output []responseItem) {
+	for _, item := range output {
+		if !s.enabled() {
+			return
+		}
+		if item.Type != "reasoning" || item.ID == "" || (item.Status != "" && item.Status != "completed") {
+			continue
+		}
+		var parts []json.RawMessage
+		if json.Unmarshal(item.Summary, &parts) != nil {
+			continue
+		}
+		for index, raw := range parts {
+			if !s.enabled() {
+				return
+			}
+			var part summaryPart
+			if json.Unmarshal(raw, &part) == nil && part.Type == "summary_text" {
+				s.publish(item.ID, index, part.Text)
+			}
+		}
+	}
+}
+
+func readCompletion(body io.Reader, report func(string)) (completion, error) {
+	summaries := summaryRound{report: report}
 	s := bufio.NewScanner(io.LimitReader(body, 8<<20))
 	s.Buffer(make([]byte, 8192), 512<<10)
 	var frame, deltas strings.Builder
@@ -299,6 +422,8 @@ func readCompletion(body io.Reader) (completion, error) {
 			if deltas.Len() > 128<<10 {
 				return completion{}, fmt.Errorf("%w: text exceeds size limit", ErrProtocol)
 			}
+		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
+			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed", "response.done":
 			if ev.Response.Status != "" && ev.Response.Status != "completed" {
 				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
@@ -329,6 +454,7 @@ func readCompletion(body io.Reader) (completion, error) {
 			if result.text == "" && len(result.calls()) == 0 {
 				return completion{}, fmt.Errorf("%w: no completed assistant text or tool calls", ErrProtocol)
 			}
+			summaries.readCompletedOutput(result.output)
 			return result, nil
 		case "response.failed", "response.incomplete", "response.cancelled", "error":
 			if e := classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
