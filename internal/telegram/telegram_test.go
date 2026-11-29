@@ -3,7 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -14,12 +14,15 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
@@ -81,7 +84,7 @@ func TestPollingWithSQLite(t *testing.T) {
 			}
 		case "/bot100:test/setMessageReaction", "/bot100:test/sendChatAction":
 			respond(true)
-		case "/bot100:test/sendRichMessage":
+		case "/bot100:test/sendRichMessage", "/bot100:test/sendMessage":
 			if err := r.ParseMultipartForm(1 << 16); err != nil {
 				t.Error(err)
 				w.WriteHeader(400)
@@ -94,7 +97,23 @@ func TestPollingWithSQLite(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			payload.Text = testRichMarkdown(t, r.FormValue("rich_message"))
+			if strings.HasSuffix(r.URL.Path, "/sendRichMessage") {
+				payload.Text = testRichMarkdown(t, r.FormValue("rich_message"))
+				if strings.HasPrefix(payload.Text, turnErrorHeading) {
+					t.Error("system error sent as a model answer")
+				}
+			} else {
+				payload.Text = r.FormValue("text")
+				heading, _, _ := strings.Cut(payload.Text, "\n")
+				var entities []models.MessageEntity
+				if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil || heading != "⚠️ FlashClaw 未完成本轮" ||
+					len(entities) != 1 || entities[0].Type != "bold" || entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(heading))) {
+					t.Errorf("invalid warning heading or entity: %q %v", heading, entities)
+				}
+				if r.MultipartForm.Value["parse_mode"] != nil {
+					t.Error("system error was parsed as Markdown")
+				}
+			}
 			if raw := r.FormValue("message_thread_id"); raw != "" {
 				id, err := strconv.Atoi(raw)
 				if err != nil {
@@ -117,7 +136,7 @@ func TestPollingWithSQLite(t *testing.T) {
 	provider := modelFunc(func(ctx context.Context, m []conversation.Message) (string, error) {
 		switch m[len(m)-1].Content {
 		case "b fail":
-			return "", errors.New("test model failure")
+			return "", fmt.Errorf("untrusted upstream details: %w", codex.ErrProtocol)
 		case "b empty":
 			return " ", nil
 		case "a first":
@@ -135,6 +154,8 @@ func TestPollingWithSQLite(t *testing.T) {
 		}
 		return strings.Join(inputs, " | "), nil
 	})
+	core, logs := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
 	path := filepath.Join(t.TempDir(), "state", "history.sqlite3")
 	start := func() (next func() sent, stop func()) {
 		t.Helper()
@@ -148,7 +169,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		var runErr error
 		go func() {
 			defer close(done)
-			runErr = run(ctx, "100:test", chatID, userID, provider, history, zap.NewNop(), bot.WithServerURL(srv.URL))
+			runErr = run(ctx, "100:test", chatID, userID, provider, history, logger, bot.WithServerURL(srv.URL))
 		}()
 		stop = sync.OnceFunc(func() {
 			cancel()
@@ -210,7 +231,7 @@ func TestPollingWithSQLite(t *testing.T) {
 	for thread, want := range map[int][]string{
 		0:  {"general first", "general first | general second"},
 		10: {"a first", "a first | a second"},
-		20: {"b first", "模型暂时没能回复，请稍后重试。", "模型暂时没能回复，请稍后重试。", "b first | b second"},
+		20: {"b first", "⚠️ FlashClaw 未完成本轮\n未收到可用的 Codex 最终答复。若工具已经执行，操作不会自动回滚。", "⚠️ FlashClaw 未完成本轮\n模型暂时没能给出答复。", "b first | b second"},
 	} {
 		if !slices.Equal(seen[thread], want) {
 			t.Errorf("topic %d replies = %q, want %q", thread, seen[thread], want)
@@ -224,8 +245,31 @@ func TestPollingWithSQLite(t *testing.T) {
 		default:
 		}
 	}
+	// Acknowledgments are emitted after HTTP success, not when the request
+	// starts, so wait for the last response acknowledgment before stopping.
+	deadline := time.After(time.Second)
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
+	for logs.FilterMessage("Telegram reply acknowledged").Len() < 8 {
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatal("missing Telegram acknowledgments")
+		}
+	}
 	stop()
 	assertNoExtraReply()
+	if logs.FilterMessage("Telegram reply acknowledged").FilterField(zap.String("kind", "system_error")).Len() != 2 {
+		t.Error("expected two acknowledged system error notices")
+	}
+	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", "codex_protocol")).Len() != 1 {
+		t.Error("expected one classified protocol failure")
+	}
+	for _, entry := range logs.All() {
+		if strings.Contains(fmt.Sprint(entry.ContextMap()), "untrusted upstream details") {
+			t.Error("logs contained the wrapped upstream error")
+		}
+	}
 
 	// Start a fresh polling run against the same file, with no in-memory session.
 	restartBatch.Store(true)

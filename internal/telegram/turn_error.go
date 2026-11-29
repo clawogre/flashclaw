@@ -1,0 +1,50 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"unicode/utf16"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+)
+
+const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
+
+func turnErrorDetails(err error) (reason, detail string) {
+	switch {
+	case errors.Is(err, conversation.ErrHistory):
+		return "history_unavailable", "暂时无法读写对话记录。"
+	case errors.Is(err, codex.ErrLoginRequired):
+		return "codex_login_required", "Codex 登录已失效，请重新运行 flashclaw login。"
+	case errors.Is(err, codex.ErrQuota):
+		return "codex_quota", "Codex 额度已用尽，或当前套餐不包含此用量。"
+	case errors.Is(err, codex.ErrRateLimited):
+		return "codex_rate_limited", "Codex 请求过于频繁，请稍后再发。"
+	case errors.Is(err, codex.ErrProtocol):
+		return "codex_protocol", "未收到可用的 Codex 最终答复。若工具已经执行，操作不会自动回滚。"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline_exceeded", "处理超时。若工具已经执行，操作不会自动回滚。"
+	default:
+		return "model_error", "模型暂时没能给出答复。"
+	}
+}
+
+func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, detail string) error {
+	if err := paceTelegramMessage(ctx, false); err != nil {
+		return err
+	}
+	_, err := b.SendMessage(ctx, &bot.SendMessageParams{
+		ChatID:          k.ChatID,
+		MessageThreadID: k.ThreadID,
+		Text:            turnErrorHeading + "\n" + detail,
+		Entities: []models.MessageEntity{{
+			Type: models.MessageEntityTypeBold, Length: len(utf16.Encode([]rune(turnErrorHeading))),
+		}},
+	})
+	// This is already a native Telegram message; never resend an uncertain result.
+	noteTelegramThrottle(ctx, err)
+	return err
+}
