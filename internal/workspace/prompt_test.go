@@ -23,6 +23,29 @@ func TestReadDefaultPrompt(t *testing.T) {
 	}
 }
 
+func TestTelegramPromptAppendsEmbeddedRules(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, defaultPromptPath)
+	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
+		t.Fatal(err)
+	}
+	const markdown = "\tUser instructions\r\n\r\n  trailing spaces  "
+	if err := os.WriteFile(path, []byte(markdown), 0600); err != nil {
+		t.Fatal(err)
+	}
+	prompt, err := ReadDefaultPrompt(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := TelegramPrompt(prompt)
+	if got != markdown+"\n\n"+telegramPrompt || !strings.Contains(telegramPrompt, "## Telegram") || !strings.Contains(telegramPrompt, "`ask_question`") {
+		t.Fatalf("unexpected Telegram prompt: %q", got)
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != markdown {
+		t.Fatalf("workspace prompt file changed: %q, %v", data, err)
+	}
+}
+
 func TestReadDefaultPromptRejectsInvalidFiles(t *testing.T) {
 	for _, tt := range []struct {
 		name, contents, want string

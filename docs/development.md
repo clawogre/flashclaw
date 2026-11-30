@@ -18,7 +18,7 @@
 
 ## 接入工具与模型
 
-- 新增工具时，在 `internal/tools/` 配套修改模型可见的描述、JSON schema 和 `Registry.Execute` 派发。验证正常调用、参数错误和输出形状。需要展示进度时，使用简短的操作说明并核对 Telegram 进度消息。[工具说明](tools.md)
+- 新增通用工具时，在 `internal/tools/` 配套修改模型可见的描述、JSON schema 和 `Registry.Execute` 派发。Telegram 专用工具由 Bot 在回合内绑定。验证正常调用、参数错误和输出形状。需要展示进度时，使用简短的操作说明并核对 Telegram 进度消息。[工具说明](tools.md)
 - 新增模型时，实现 `conversation.Model` 并在 `cmd/flashclaw/` 装配。用本地协议夹具验证补充消息使旧计划失效、已完成的工具结果仍可用、重复调用被拒绝，以及取消后停止。修改共享回合行为时，对两种既有后端运行同一组场景。
 
 ## 构建与版本

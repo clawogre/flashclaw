@@ -10,6 +10,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -172,19 +173,32 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				input = append(input, item)
 			}
 		}
-		for _, call := range calls {
+		terminalIndex := slices.IndexFunc(calls, func(call responseItem) bool {
+			return turnTools.IsTerminal(call.Name)
+		})
+		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			output := `{"error":"tool call not executed due to a newer user message"}`
-			if len(followUps) == 0 {
-				followUps, err = conversation.TakeFollowUps(ctx)
-				if err != nil {
-					return "", err
+			output := tools.SkippedForTerminal
+			if terminalIndex < 0 || i == terminalIndex {
+				output = `{"error":"tool call not executed due to a newer user message"}`
+				if len(followUps) == 0 {
+					followUps, err = conversation.TakeFollowUps(ctx)
+					if err != nil {
+						return "", err
+					}
 				}
-			}
-			if len(followUps) == 0 {
-				output = turnTools.Execute(ctx, call.Name, *call.Arguments)
+				if len(followUps) == 0 {
+					result := turnTools.Execute(ctx, call.Name, *call.Arguments)
+					if err := ctx.Err(); err != nil {
+						return "", err
+					}
+					if result.Terminal != nil {
+						return result.Terminal.Text, nil
+					}
+					output = result.Output
+				}
 			}
 			input = append(input, map[string]string{
 				"type": "function_call_output", "call_id": call.CallID, "output": output,

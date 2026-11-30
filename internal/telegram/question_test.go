@@ -1,0 +1,447 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+)
+
+const (
+	questionTestChat  = -1002020
+	questionTestUser  = 710
+	questionTestTopic = 42
+	questionTestLabel = "🌧️ A *literal* option"
+	questionTestOther = "B，按原计划"
+)
+
+type questionTestEvent struct {
+	method string
+	models.Message
+}
+
+type questionBotTest struct {
+	t        *testing.T
+	ctx      context.Context
+	updates  chan []models.Update
+	requests chan []conversation.Message
+	output   chan questionTestEvent
+	acks     chan string
+	release  chan struct{}
+	stop     func()
+	updateID int64
+}
+
+func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questionBotTest {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	f := &questionBotTest{
+		t: t, ctx: ctx, updates: make(chan []models.Update, 1), requests: make(chan []conversation.Message, 20),
+		output: make(chan questionTestEvent, 20), acks: make(chan string, 32), release: make(chan struct{}),
+	}
+	var sentID atomic.Int32
+	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		switch method {
+		case "getUpdates":
+			var updates []string
+			if err := json.Unmarshal([]byte(r.FormValue("allowed_updates")), &updates); err != nil || !slices.Equal(updates, []string{"message", "callback_query"}) {
+				t.Errorf("allowed_updates=%v, err=%v", updates, err)
+			}
+			select {
+			case batch := <-f.updates:
+				telegramOK(w, batch)
+			case <-r.Context().Done():
+				telegramOK(w, []models.Update{})
+			}
+		case "answerCallbackQuery":
+			f.acks <- r.FormValue("callback_query_id")
+			telegramOK(w, true)
+		case "sendMessage", "sendRichMessage", "editMessageReplyMarkup":
+			chat, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
+			thread, _ := strconv.Atoi(r.FormValue("message_thread_id"))
+			if chat != questionTestChat || r.FormValue("parse_mode") != "" {
+				t.Errorf("unexpected chat or parse_mode for %s", method)
+			}
+			m := models.Message{
+				Date: 123, Chat: models.Chat{ID: chat}, From: &models.User{ID: 100, IsBot: true}, Text: r.FormValue("text"),
+			}
+			if method == "editMessageReplyMarkup" {
+				m.ID, _ = strconv.Atoi(r.FormValue("message_id"))
+				thread = questionTestTopic
+			} else {
+				m.ID = 1000 + int(sentID.Add(1))
+			}
+			m.MessageThreadID, m.IsTopicMessage = thread, thread > 1
+			if raw := r.FormValue("reply_markup"); raw != "" {
+				if err := json.Unmarshal([]byte(raw), &m.ReplyMarkup); err != nil {
+					t.Errorf("bad keyboard: %v", err)
+				}
+			}
+			if raw := r.FormValue("entities"); raw != "" {
+				if err := json.Unmarshal([]byte(raw), &m.Entities); err != nil {
+					t.Errorf("bad entities: %v", err)
+				}
+			}
+			if method == "sendRichMessage" {
+				m.Text = testRichMarkdown(t, r.FormValue("rich_message"))
+			}
+			f.output <- questionTestEvent{method, m}
+			if strings.HasPrefix(m.Text, "Unconfirmed question\n") {
+				telegramOK(w, models.Message{})
+			} else {
+				telegramOK(w, m)
+			}
+		case "setMyCommands", "sendChatAction", "setMessageReaction":
+			telegramOK(w, true)
+		default:
+			t.Errorf("unexpected Bot API method %q", method)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	model := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		f.requests <- messages
+		input := messages[len(messages)-1].Content
+		if args, ok := strings.CutPrefix(input, "ask:"); ok {
+			mode, text, _ := strings.Cut(args, ":")
+			set := tools.ForTurn(ctx, nil)
+			defs := set.Definitions()
+			if len(defs) != 2 || defs[0].Name != "send_telegram_media" || defs[1].Name != "ask_question" {
+				t.Errorf("unexpected Bot turn tools: %+v", defs)
+			}
+			payload, err := json.Marshal(tools.TelegramQuestion{Text: text, Options: []string{questionTestLabel, questionTestOther}, Mode: tools.QuestionMode(mode)})
+			if err != nil {
+				return "", err
+			}
+			result := set.Execute(ctx, "ask_question", string(payload))
+			if result.Terminal == nil {
+				return "", fmt.Errorf("test question did not stage: %s", result.Output)
+			}
+			return result.Terminal.Text, nil
+		}
+		if input == "busy" {
+			select {
+			case <-f.release:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			if got, err := conversation.TakeFollowUps(ctx); len(got) != 0 || err != nil {
+				t.Errorf("question interaction entered the busy turn: %q, %v", got, err)
+			}
+		}
+		return "reply: " + input, nil
+	})
+	done := make(chan error, 1)
+	workspace := t.TempDir()
+	go func() {
+		done <- run(ctx, contextTestToken, questionTestChat, questionTestUser, model, store, zap.NewNop(), workspace, opts...)
+	}()
+	f.stop = sync.OnceFunc(func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	})
+	return f
+}
+
+func (f *questionBotTest) push(updates ...models.Update) {
+	f.t.Helper()
+	select {
+	case f.updates <- updates:
+	case <-f.ctx.Done():
+		f.t.Fatal("timed out feeding updates")
+	}
+	synctest.Wait()
+}
+
+func (f *questionBotTest) msg(input string, reply *models.Message) models.Update {
+	f.updateID++
+	u := update(f.updateID, int(f.updateID), questionTestTopic, questionTestChat, questionTestUser, input)
+	u.Message.ReplyToMessage = reply
+	return u
+}
+
+func (f *questionBotTest) click(m models.Message, row int) models.Update {
+	f.updateID++
+	return models.Update{ID: f.updateID, CallbackQuery: &models.CallbackQuery{
+		ID: fmt.Sprint(f.updateID), From: models.User{ID: questionTestUser}, Data: m.ReplyMarkup.InlineKeyboard[row][0].CallbackData,
+		Message: models.MaybeInaccessibleMessage{Message: &m},
+	}}
+}
+
+func (f *questionBotTest) ack(updates ...models.Update) {
+	f.t.Helper()
+	want := make(map[string]int)
+	for _, u := range updates {
+		want[u.CallbackQuery.ID]++
+	}
+	for range updates {
+		select {
+		case id := <-f.acks:
+			if want[id] <= 0 {
+				f.t.Fatalf("unexpected callback acknowledgment %q", id)
+			}
+			want[id]--
+		case <-f.ctx.Done():
+			f.t.Fatal("callback was not promptly acknowledged")
+		}
+	}
+}
+
+func (f *questionBotTest) expect(method string) models.Message {
+	f.t.Helper()
+	select {
+	case got := <-f.output:
+		if got.method != method || got.MessageThreadID != questionTestTopic {
+			f.t.Fatalf("expected %s in the question topic, got %+v", method, got)
+		}
+		return got.Message
+	case <-f.ctx.Done():
+		f.t.Fatalf("timed out waiting for %s", method)
+		return models.Message{}
+	}
+}
+
+func (f *questionBotTest) request(input string) []conversation.Message {
+	f.t.Helper()
+	select {
+	case got := <-f.requests:
+		if last := got[len(got)-1]; last != (conversation.Message{Role: "user", Content: input}) {
+			f.t.Fatalf("unexpected user message %+v, want %q", last, input)
+		}
+		return got
+	case <-f.ctx.Done():
+		f.t.Fatal("timed out waiting for a model request")
+		return nil
+	}
+}
+
+func (f *questionBotTest) ask(mode, text string) models.Message {
+	f.t.Helper()
+	input := "ask:" + mode + ":" + text
+	f.push(f.msg(input, nil))
+	f.request(input)
+	m := f.expect("sendMessage")
+	want := text + "\n\n1. " + questionTestLabel + "\n2. " + questionTestOther + "\n\n也可直接回复此消息。"
+	if m.Text != want || !isQuestionMessage(&m) || m.ReplyMarkup == nil {
+		f.t.Fatalf("unexpected question message: %+v", m)
+	}
+	rows := m.ReplyMarkup.InlineKeyboard
+	wantRows := 2
+	if mode == "multi" {
+		wantRows++
+	}
+	if len(rows) != wantRows || len(rows[0]) != 1 || len(rows[1]) != 1 || rows[0][0].Text != questionTestLabel || rows[1][0].Text != questionTestOther {
+		f.t.Fatalf("unexpected keyboard: %+v", m.ReplyMarkup)
+	}
+	for _, row := range rows {
+		if data := row[0].CallbackData; data == "" || len(data) > 64 || strings.Contains(data, row[0].Text) {
+			f.t.Fatalf("unsafe callback payload: %q", data)
+		}
+	}
+	return m
+}
+
+func (f *questionBotTest) answered(m models.Message, input string) {
+	f.t.Helper()
+	cleared := f.expect("editMessageReplyMarkup")
+	if cleared.ID != m.ID || cleared.ReplyMarkup == nil || len(cleared.ReplyMarkup.InlineKeyboard) != 0 {
+		f.t.Fatalf("keyboard was not cleared: %+v", cleared)
+	}
+	request := f.request(input)
+	if len(request) < 3 || request[len(request)-2] != (conversation.Message{Role: "assistant", Content: m.Text}) {
+		f.t.Fatalf("the fresh answer turn lost the displayed question: %+v", request)
+	}
+	if got := f.expect("sendRichMessage"); got.Text != "reply: "+input {
+		f.t.Fatalf("unexpected final reply: %q", got.Text)
+	}
+}
+
+func (f *questionBotTest) quiet() {
+	f.t.Helper()
+	time.Sleep(2 * chatMessageSpacing)
+	synctest.Wait()
+	if len(f.requests) != 0 || len(f.output) != 0 || len(f.acks) != 0 {
+		f.t.Fatalf("unexpected pending requests=%d messages=%d acknowledgments=%d", len(f.requests), len(f.output), len(f.acks))
+	}
+}
+
+func TestPollingAskQuestion(t *testing.T) {
+	key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
+	t.Run("single with prompt acknowledgment and text race", func(t *testing.T) {
+		store := openContextTestStore(t)
+		synctest.Test(t, func(t *testing.T) {
+			f := startQuestionBotTest(t, store)
+			defer f.stop()
+			q := f.ask("single", "🌧️ Which option?")
+			_, rows := loadContextTestTurns(t, store, key)
+			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:single:🌧️ Which option?", Assistant: q.Text}})
+			f.quiet()
+
+			f.push(f.msg("busy", nil))
+			f.request("busy")
+			wrongUser, wrongChat, wrongTopic := f.click(q, 0), f.click(q, 0), f.click(q, 0)
+			wrongUser.CallbackQuery.From.ID++
+			wrongChat.CallbackQuery.Message.Message.Chat.ID--
+			wrongTopic.CallbackQuery.Message.Message.MessageThreadID++
+			missing, inaccessible, forged, otherMessage := f.click(q, 0), f.click(q, 0), f.click(q, 0), f.click(q, 0)
+			missing.CallbackQuery.Message.Message = nil
+			inaccessible.CallbackQuery.Message = models.MaybeInaccessibleMessage{
+				Type: models.MaybeInaccessibleMessageTypeInaccessibleMessage, InaccessibleMessage: &models.InaccessibleMessage{Chat: q.Chat, MessageID: q.ID},
+			}
+			forged.CallbackQuery.Data = "fcq:forged:1"
+			otherMessage.CallbackQuery.Message.Message.ID++
+			badAction := f.click(q, 0)
+			badAction.CallbackQuery.Data += "99"
+			click := f.click(q, 1)
+			duplicate := click
+			f.updateID++
+			duplicate.ID = f.updateID
+			clicks := []models.Update{wrongUser, wrongChat, wrongTopic, missing, inaccessible, forged, otherMessage, badAction, click, duplicate}
+			f.push(append(clicks, f.msg("racing text reply", &q))...)
+			f.ack(clicks...)
+			f.quiet()
+			close(f.release)
+			if got := f.expect("sendRichMessage"); got.Text != "reply: busy" {
+				t.Fatalf("busy turn received an unexpected answer: %q", got.Text)
+			}
+			const answer = "通过 Telegram 按钮选择了第 2 项。"
+			f.answered(q, answer)
+			late := f.click(q, 0)
+			f.push(late)
+			f.ack(late)
+			f.quiet()
+			_, rows = loadContextTestTurns(t, store, key)
+			checkContextTestArchive(t, rows, []conversation.Turn{
+				{User: "ask:single:🌧️ Which option?", Assistant: q.Text}, {User: "busy", Assistant: "reply: busy"}, {User: answer, Assistant: "reply: " + answer},
+			})
+		})
+	})
+	t.Run("multi toggle and submit", func(t *testing.T) {
+		store := openContextTestStore(t)
+		synctest.Test(t, func(t *testing.T) {
+			f := startQuestionBotTest(t, store)
+			defer f.stop()
+			q := f.ask("multi", "Which topics?")
+			empty := f.click(q, 2)
+			f.push(empty)
+			f.ack(empty)
+			f.quiet()
+			first := f.click(q, 0)
+			f.push(first, first)
+			f.ack(first, first)
+			one := f.expect("editMessageReplyMarkup")
+			if rows := one.ReplyMarkup.InlineKeyboard; one.ID != q.ID || rows[0][0].Text != "✓ "+questionTestLabel || rows[1][0].Text != questionTestOther {
+				t.Fatalf("first toggle did not update the correct keyboard: %+v", one)
+			}
+			f.quiet()
+			second := f.click(one, 1)
+			f.push(second)
+			f.ack(second)
+			two := f.expect("editMessageReplyMarkup")
+			if rows := two.ReplyMarkup.InlineKeyboard; two.ID != q.ID || rows[0][0].Text != "✓ "+questionTestLabel || rows[1][0].Text != "✓ "+questionTestOther {
+				t.Fatalf("second toggle did not retain both choices: %+v", two)
+			}
+			stale := f.click(one, 2)
+			f.push(stale)
+			f.ack(stale)
+			f.quiet()
+			submit := f.click(two, 2)
+			f.push(submit)
+			f.ack(submit)
+			const answer = "通过 Telegram 按钮选择了第 1、2 项。"
+			f.answered(q, answer)
+			f.quiet()
+			_, rows := loadContextTestTurns(t, store, key)
+			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:multi:Which topics?", Assistant: q.Text}, {User: answer, Assistant: "reply: " + answer}})
+		})
+	})
+	t.Run("direct reply, replacement and reset", func(t *testing.T) {
+		store := openContextTestStore(t)
+		synctest.Test(t, func(t *testing.T) {
+			f := startQuestionBotTest(t, store)
+			defer f.stop()
+			old := f.ask("single", "First question")
+			q := f.ask("multi", "Replacement question")
+			stale := f.click(old, 0)
+			old.ReplyMarkup, old.Entities, old.Text = nil, nil, ""
+			wrongTopic, wrongUser := f.msg("wrong topic", nil), f.msg("wrong user", &q)
+			wrongTopic.Message.MessageThreadID++
+			wrongTopic.Message.ExternalReply = &models.ExternalReplyInfo{
+				Chat: &q.Chat, MessageID: q.ID,
+				Origin: models.MessageOrigin{Type: models.MessageOriginTypeUser, MessageOriginUser: &models.MessageOriginUser{SenderUser: *q.From}},
+			}
+			wrongUser.Message.From.ID++
+			f.push(stale, f.msg("stale text", &old), wrongTopic, wrongUser)
+			f.ack(stale)
+			f.quiet()
+			f.push(f.msg("busy", nil))
+			f.request("busy")
+			f.push(f.msg("/a/path", &q))
+			close(f.release)
+			f.expect("sendRichMessage")
+			f.answered(q, "/a/path")
+
+			reset := f.ask("single", "Reset question")
+			f.updateID++
+			f.push(commandUpdate(f.updateID, questionTestTopic, questionTestChat, questionTestUser, "/new"))
+			if got := f.expect("sendMessage"); got.Text != "已开启新对话。" {
+				t.Fatalf("unexpected reset notice %q", got.Text)
+			}
+			late := f.click(reset, 0)
+			f.push(late, f.msg("late direct reply", &reset))
+			f.ack(late)
+			f.quiet()
+			ordinary := models.Message{ID: 888, Chat: q.Chat, From: q.From, Text: "ordinary bot message", MessageThreadID: questionTestTopic, IsTopicMessage: true}
+			f.push(f.msg("new user input", &ordinary))
+			if got := f.request("new user input"); len(got) != 1 {
+				t.Fatalf("reset retained prior messages: %+v", got)
+			}
+			f.expect("sendRichMessage")
+			f.quiet()
+		})
+	})
+	t.Run("unconfirmed delivery and restart", func(t *testing.T) {
+		store := openContextTestStore(t)
+		synctest.Test(t, func(t *testing.T) {
+			f := startQuestionBotTest(t, store)
+			defer f.stop()
+			q := f.ask("single", "Question before restart")
+			failed := f.ask("single", "Unconfirmed question")
+			press := f.click(failed, 0)
+			f.push(press, f.msg("answer to unconfirmed question", &failed))
+			f.ack(press)
+			f.quiet()
+			f.stop()
+
+			restarted := startQuestionBotTest(t, store)
+			defer restarted.stop()
+			press = restarted.click(q, 1)
+			q.ReplyMarkup = nil // The bot text still identifies the expired question.
+			restarted.push(press, restarted.msg("stale reply after restart", &q))
+			restarted.ack(press)
+			restarted.quiet()
+			restarted.push(restarted.msg("ordinary after restart", nil))
+			request := restarted.request("ordinary after restart")
+			if len(request) != 5 || request[1].Content != q.Text || request[3].Content != failed.Text {
+				t.Fatalf("restart lost saved questions or injected an answer: %+v", request)
+			}
+			restarted.expect("sendRichMessage")
+			restarted.quiet()
+		})
+	})
+}

@@ -188,10 +188,10 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			return "received", nil
 		}
 		args, _ := json.Marshal(map[string]any{"kind": data.Type, "path": "media/outbound/" + out, "caption": "plain <caption>"})
-		if result := set.Execute(ctx, "send_telegram_media", string(args)); !strings.Contains(result, "\"sent\":true") {
+		if result := set.Execute(ctx, "send_telegram_media", string(args)).Output; !strings.Contains(result, "\"sent\":true") {
 			t.Errorf("unexpected send result: %s", result)
 		}
-		if result := set.Execute(ctx, "send_telegram_media", string(args)); !strings.Contains(result, "already attempted") {
+		if result := set.Execute(ctx, "send_telegram_media", string(args)).Output; !strings.Contains(result, "already attempted") {
 			t.Errorf("duplicate send result: %s", result)
 		}
 		return "received", nil
@@ -353,7 +353,7 @@ func TestMediaUploadsDoNotHaveATurnCountLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 		args, _ := json.Marshal(tools.TelegramMediaArgs{Kind: "document", Path: "media/outbound/" + name})
-		if res := set.Execute(ctx, "send_telegram_media", string(args)); !strings.Contains(res, "\"sent\":true") {
+		if res := set.Execute(ctx, "send_telegram_media", string(args)).Output; !strings.Contains(res, "\"sent\":true") {
 			t.Fatalf("upload %d: %s", i, res)
 		}
 	}
@@ -388,7 +388,7 @@ func TestMediaUploadDoesNotRetryUncertainDelivery(t *testing.T) {
 	turn, cancel := context.WithCancel(withMessagePacer(t.Context(), true))
 	defer cancel()
 	set := tools.ForTurn(newMediaTransport(ws, client).withSender(turn, b, conversation.Key{ChatID: 123}), nil)
-	call := func(args string) string { return set.Execute(t.Context(), "send_telegram_media", args) }
+	call := func(args string) string { return set.Execute(t.Context(), "send_telegram_media", args).Output }
 	if got := call(`{"kind":"document","path":"media/outbound/note.txt","chat_id":-987}`); !strings.Contains(got, "invalid tool arguments") {
 		t.Error(got)
 	}
@@ -412,16 +412,16 @@ func TestAttachmentIsFollowUpBarrier(t *testing.T) {
 	queue <- incoming{text: "before"}
 	queue <- incoming{attachment: &attachment{kind: "photo"}}
 	queue <- incoming{text: "after"}
-	if got := drainFollowUps(queue, 8, pending); len(got) != 1 || got[0] != "before" {
+	if got := drainFollowUps(queue, 8, pending, nil); len(got) != 1 || got[0] != "before" {
 		t.Fatalf("first checkpoint = %v", got)
 	}
-	if got := drainFollowUps(queue, 8, pending); len(got) != 0 || len(pending) != 1 {
+	if got := drainFollowUps(queue, 8, pending, nil); len(got) != 0 || len(pending) != 1 {
 		t.Fatalf("passed pending attachment: %v", got)
 	}
 	if got := <-pending; got.attachment.kind != "photo" {
 		t.Fatalf("unexpected pending item: %+v", got)
 	}
-	if got := drainFollowUps(queue, 8, pending); len(got) != 1 || got[0] != "after" {
+	if got := drainFollowUps(queue, 8, pending, nil); len(got) != 1 || got[0] != "after" {
 		t.Fatalf("after attachment: %v", got)
 	}
 }

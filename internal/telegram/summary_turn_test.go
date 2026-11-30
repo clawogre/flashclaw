@@ -211,7 +211,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, model, history, zap.NewNop(), nil)
+		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, model, history, zap.NewNop(), nil, nil)
 	}()
 	defer func() {
 		cancel()

@@ -28,8 +28,8 @@ type TelegramMediaArgs struct {
 }
 
 func WithTelegramMediaSender(ctx context.Context, send func(context.Context, TelegramMediaArgs) (int, error)) context.Context {
-	return withTurnTool(ctx, telegramMedia, func(ctx context.Context, args string) string {
-		return invoke(args, func(a TelegramMediaArgs) (any, error) {
+	return withTurnTool(ctx, turnTool{def: telegramMedia, execute: func(ctx context.Context, args string) TurnResult {
+		output := invoke(args, func(a TelegramMediaArgs) (any, error) {
 			id, err := send(ctx, a)
 			if err != nil {
 				return nil, err
@@ -37,7 +37,8 @@ func WithTelegramMediaSender(ctx context.Context, send func(context.Context, Tel
 			reportActivity(ctx, telegramMedia.Name, "")
 			return map[string]any{"sent": true, "message_id": id}, nil
 		})
-	})
+		return TurnResult{Output: output}
+	}})
 }
 
 // SaveTelegramInbound creates a private, unique directory for this attachment.

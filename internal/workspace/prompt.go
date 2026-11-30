@@ -2,6 +2,7 @@ package workspace
 
 import (
 	"bytes"
+	_ "embed"
 	"errors"
 	"io"
 	"os"
@@ -12,6 +13,14 @@ const (
 	defaultPromptPath = "prompts/DEFAULT.md"
 	maxPromptBytes    = 64 << 10
 )
+
+//go:embed FLASHCLAW.md
+var telegramPrompt string
+
+// TelegramPrompt appends the shipped Bot instructions to the workspace prompt.
+func TelegramPrompt(prompt string) string {
+	return prompt + "\n\n" + telegramPrompt
+}
 
 // ReadDefaultPrompt loads the workspace's system prompt as UTF-8 Markdown.
 // It returns the bytes as written, including indentation and newlines.

@@ -499,7 +499,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				go func() {
 					defer close(done)
 					serveTurn(ctx, b, key, conversation.New(model, history, key), nil, nil,
-						incoming{messageID: 1, text: "new question"}, zap.New(core), nil)
+						incoming{messageID: 1, text: "new question"}, zap.New(core), nil, nil)
 				}()
 				defer func() { cancel(); <-done }()
 				synctest.Wait()

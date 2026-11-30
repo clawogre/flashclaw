@@ -143,7 +143,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if cfg.Telegram.UserID <= 0 {
 		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
-	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry)
+	provider, err := modelFromConfig(cfg.Model, cfg.Codex, workspace.TelegramPrompt(prompt), registry)
 	if err != nil {
 		return err
 	}

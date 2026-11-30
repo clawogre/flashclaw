@@ -20,6 +20,18 @@ type Model interface {
 	Complete(context.Context, []Message) (string, error)
 }
 
+type replyTargetKey struct{}
+
+// WithReplyTarget supplies an already displayed assistant message for a user
+// replying to it. This preserves the reference through intervening turns or
+// compaction without writing the target into the new user input or history.
+func WithReplyTarget(ctx context.Context, assistantText string) context.Context {
+	if assistantText == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, replyTargetKey{}, assistantText)
+}
+
 type Key struct {
 	ChatID   int64
 	ThreadID int
