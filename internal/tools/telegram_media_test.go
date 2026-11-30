@@ -8,6 +8,28 @@ import (
 	"testing"
 )
 
+func TestSaveTelegramInboundSameFilename(t *testing.T) {
+	ws := t.TempDir()
+	const name = "同名 文档.txt"
+	first, err := SaveTelegramInbound(ws, "document", name, strings.NewReader("first"), 100, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := SaveTelegramInbound(ws, "document", name, strings.NewReader("second"), 100, 6)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Dir(first) == filepath.Dir(second) || filepath.Base(first) != name || filepath.Base(second) != name {
+		t.Fatalf("expected a separate directory for each %q, got %q and %q", name, first, second)
+	}
+	for path, want := range map[string]string{first: "first", second: "second"} {
+		got, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(path)))
+		if err != nil || string(got) != want {
+			t.Errorf("saved data at %q = %q, %v", path, got, err)
+		}
+	}
+}
+
 func TestTelegramMediaPathConfinement(t *testing.T) {
 	ws, outside := t.TempDir(), t.TempDir()
 	out := filepath.Join(ws, "media", "outbound")
@@ -61,8 +83,12 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 		}
 	}
 	if os.Symlink(outside, filepath.Join(ws, "media", "inbound")) == nil {
-		if path, err := SaveTelegramInbound(ws, "photo", strings.NewReader("data"), 20, 4); err == nil || path != "" {
+		if path, err := SaveTelegramInbound(ws, "document", "../report.txt", strings.NewReader("data"), 20, 4); err == nil || path != "" {
 			t.Errorf("saved inbound through symlink: %q %v", path, err)
+		}
+		entries, err := os.ReadDir(outside)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "secret" {
+			t.Fatalf("inbound save reached the symlink target: %v, %v", entries, err)
 		}
 	}
 	ws2 := t.TempDir()

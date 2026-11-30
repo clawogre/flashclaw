@@ -5,10 +5,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"unicode"
 )
@@ -41,12 +43,30 @@ func WithTelegramMediaSender(ctx context.Context, send func(context.Context, Tel
 	}})
 }
 
-// SaveTelegramInbound creates a private, unique directory for this attachment.
-// File names and directories never come from Telegram input or the model.
-func SaveTelegramInbound(workspace, kind string, src io.Reader, maxBytes, expectedBytes int64) (string, error) {
-	name := "document.bin"
-	if kind == "photo" {
-		name = "photo.jpg"
+const inboundDocumentFallback = "document.bin"
+
+func inboundDocumentName(original string) string {
+	const maxNameBytes = 255 // Common filesystem component limit, in bytes.
+	name := original[strings.LastIndexAny(original, `/\`)+1:]
+	if len(name) > maxNameBytes || name == "." || strings.TrimSpace(name) == "" ||
+		strings.Contains(name, ":") || strings.ContainsFunc(name, invalidActivityRune) {
+		return inboundDocumentFallback
+	}
+	if _, err := filepath.Localize(name); err != nil {
+		return inboundDocumentFallback
+	}
+	if runtime.GOOS == "windows" && (strings.ContainsAny(name, `<>"|?*`) || strings.TrimRight(name, " .") != name) {
+		return inboundDocumentFallback
+	}
+	return name
+}
+
+// SaveTelegramInbound creates a private, unique directory for this attachment
+// and uses the document's final filename segment if it is safe.
+func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxBytes, expectedBytes int64) (string, error) {
+	name := "photo.jpg"
+	if kind != "photo" {
+		name = inboundDocumentName(fileName)
 	}
 	inbound, err := openMediaDir(workspace, "inbound", true)
 	if err != nil {
@@ -62,7 +82,11 @@ func SaveTelegramInbound(workspace, kind string, src io.Reader, maxBytes, expect
 		_ = inbound.Remove(dirname)
 		return "", err
 	}
-	const incomplete = ".partial"
+	incomplete := ".partial"
+	// Use a distinct staging name even on case-insensitive filesystems.
+	if strings.EqualFold(incomplete, name) {
+		incomplete = ".download"
+	}
 	saved := false
 	defer func() {
 		if !saved {
@@ -83,8 +107,14 @@ func SaveTelegramInbound(workspace, kind string, src io.Reader, maxBytes, expect
 	if n == 0 || n > maxBytes || (expectedBytes > 0 && n != expectedBytes) || copyErr != nil || closeErr != nil {
 		return "", errors.New("inbound file is empty, too large or incomplete")
 	}
-	if err := dir.Rename(incomplete, name); err != nil {
-		return "", err
+	err = dir.Rename(incomplete, name)
+	if err != nil && kind != "photo" && name != inboundDocumentFallback {
+		// The workspace filesystem may have additional filename restrictions.
+		name = inboundDocumentFallback
+		err = dir.Rename(incomplete, name)
+	}
+	if err != nil {
+		return "", fmt.Errorf("finalize inbound attachment: %w", err)
 	}
 	saved = true
 	return "media/inbound/" + dirname + "/" + name, nil
