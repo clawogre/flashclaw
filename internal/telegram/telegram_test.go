@@ -16,13 +16,14 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
@@ -37,7 +38,11 @@ func (emptyContextStore) LoadContext(ctx context.Context, _ conversation.Key) (c
 	return conversation.ContextState{}, ctx.Err()
 }
 
-func (emptyContextStore) Append(ctx context.Context, _ conversation.Key, _ conversation.Turn) error {
+func (emptyContextStore) BeginTurn(ctx context.Context, _ conversation.Key, _ string) (int64, error) {
+	return 1, ctx.Err()
+}
+
+func (emptyContextStore) FinishTurn(ctx context.Context, _ conversation.Key, _ int64, _ string) error {
 	return ctx.Err()
 }
 
@@ -144,11 +149,26 @@ func TestPollingWithSQLite(t *testing.T) {
 	t.Cleanup(srv.Close)
 	release := make(chan struct{})
 	provider := modelFunc(func(ctx context.Context, m []conversation.Message) (string, error) {
-		switch m[len(m)-1].Content {
+		current := m[len(m)-1].Content
+		switch current {
 		case "b fail":
 			return "", fmt.Errorf("untrusted upstream details: %w", codex.ErrProtocol)
 		case "b empty":
 			return " ", nil
+		case "b second":
+			if len(m) != 5 || m[0] != (conversation.Message{Role: "user", Content: "b first"}) ||
+				m[1] != (conversation.Message{Role: "assistant", Content: "b first"}) {
+				t.Errorf("unexpected history before b second: %+v", m)
+				return "b second", nil
+			}
+			for i, text := range []string{"b fail", "b empty"} {
+				msg := m[i+2]
+				marker, quoted, _ := strings.Cut(msg.Content, "\n\n")
+				if msg.Role != "user" || !strings.HasPrefix(marker, "Unfinished historical user input") || quoted != strconv.Quote(text) {
+					t.Errorf("unfinished history record = %+v", msg)
+				}
+			}
+			return "b first | b second", nil
 		case "a first":
 			select {
 			case <-release:

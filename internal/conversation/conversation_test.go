@@ -21,17 +21,21 @@ type fakeHistory struct {
 	turns      []StoredTurn
 	state      ContextState
 	readErr    error
-	writeErr   error
+	beginErr   error
+	finishErr  error
 	readKey    Key
 	writeKey   Key
+	loads      int
 	oldestRead int
-	writes     int
+	begins     int
+	finishes   int
 	saves      int
 	beforeSave func()
 }
 
 func (h *fakeHistory) LoadContext(_ context.Context, key Key) (ContextState, error) {
 	h.readKey = key
+	h.loads++
 	return h.state, h.readErr
 }
 
@@ -80,14 +84,45 @@ func (h *fakeHistory) seed(turn Turn) {
 	h.turns = append(h.turns, StoredTurn{ID: h.state.LastID, Turn: turn})
 }
 
-func (h *fakeHistory) Append(_ context.Context, key Key, turn Turn) error {
+func (h *fakeHistory) BeginTurn(_ context.Context, key Key, input string) (int64, error) {
 	h.writeKey = key
-	h.writes++
-	if h.writeErr != nil {
-		return h.writeErr
+	h.begins++
+	if h.beginErr != nil {
+		return 0, h.beginErr
 	}
-	h.seed(turn)
+	h.seed(Turn{User: input})
+	return h.state.LastID, nil
+}
+
+func (h *fakeHistory) AddTurnInputs(_ context.Context, _ Key, id int64, batch string) error {
+	turn, err := h.unfinishedTurn(id)
+	if err != nil {
+		return err
+	}
+	turn.User += "\n\n" + batch
 	return nil
+}
+
+func (h *fakeHistory) FinishTurn(_ context.Context, _ Key, id int64, answer string) error {
+	h.finishes++
+	if h.finishErr != nil {
+		return h.finishErr
+	}
+	turn, err := h.unfinishedTurn(id)
+	if err != nil {
+		return err
+	}
+	turn.Assistant = answer
+	return nil
+}
+
+func (h *fakeHistory) unfinishedTurn(id int64) (*Turn, error) {
+	for i := range h.turns {
+		if h.turns[i].ID == id && h.turns[i].Assistant == "" {
+			return &h.turns[i].Turn, nil
+		}
+	}
+	return nil, fmt.Errorf("no unfinished turn with ID %d", id)
 }
 
 func TestActiveHistoryAndFailedTurn(t *testing.T) {
@@ -97,7 +132,11 @@ func TestActiveHistoryAndFailedTurn(t *testing.T) {
 	var request []Message
 	session := New(modelFunc(func(_ context.Context, got []Message) (string, error) {
 		request = got
-		switch got[len(got)-1].Content {
+		input := got[len(got)-1].Content
+		if row := history.turns[len(history.turns)-1]; row.Turn != (Turn{User: input}) {
+			t.Fatalf("input was not saved before inference: %+v", row)
+		}
+		switch input {
 		case "fail":
 			return "", errors.New("test failure")
 		case "empty":
@@ -115,8 +154,8 @@ func TestActiveHistoryAndFailedTurn(t *testing.T) {
 			t.Fatalf("input %q: reply=%q err=%v, want failure", input, got, err)
 		}
 	}
-	if history.writes != turnCount || len(history.turns) != turnCount {
-		t.Fatalf("model failure wrote history: attempts=%d turns=%d", history.writes, len(history.turns))
+	if history.finishes != turnCount || len(history.turns) != turnCount+2 {
+		t.Fatalf("finish attempts=%d turns=%d", history.finishes, len(history.turns))
 	}
 	readsBefore := history.oldestRead
 	if _, err := session.Reply(t.Context(), " next "); err != nil {
@@ -129,7 +168,8 @@ func TestActiveHistoryAndFailedTurn(t *testing.T) {
 	for i := range turnCount {
 		want = append(want, Message{Role: "user", Content: fmt.Sprint(i)}, Message{Role: "assistant", Content: "answer"})
 	}
-	want = append(want, Message{Role: "user", Content: "next"})
+	want = append(want, Message{Role: "user", Content: unfinishedHistoryHeading + `"fail"`},
+		Message{Role: "user", Content: unfinishedHistoryHeading + `"empty"`}, Message{Role: "user", Content: "next"})
 	if !slices.Equal(request, want) {
 		t.Fatalf("model context = %+v, want %+v", request, want)
 	}
@@ -141,15 +181,18 @@ func TestActiveHistoryAndFailedTurn(t *testing.T) {
 func TestHistoryFailures(t *testing.T) {
 	diskErr := errors.New("test storage failure")
 	for _, tc := range []struct {
-		name                  string
-		readErr, writeErr     error
-		wantModel, wantWrites int
+		name                      string
+		beginErr, readErr         error
+		finishErr                 error
+		wantLoads, wantModel      int
+		wantFinishes, wantHistory int
 	}{
-		{name: "read", readErr: diskErr},
-		{name: "write", writeErr: diskErr, wantModel: 1, wantWrites: 1},
+		{name: "begin", beginErr: diskErr},
+		{name: "read", readErr: diskErr, wantLoads: 1, wantHistory: 1},
+		{name: "finish", finishErr: diskErr, wantLoads: 1, wantModel: 1, wantFinishes: 1, wantHistory: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			history := &fakeHistory{readErr: tc.readErr, writeErr: tc.writeErr}
+			history := &fakeHistory{beginErr: tc.beginErr, readErr: tc.readErr, finishErr: tc.finishErr}
 			modelCalls := 0
 			session := New(modelFunc(func(context.Context, []Message) (string, error) {
 				modelCalls++
@@ -159,12 +202,18 @@ func TestHistoryFailures(t *testing.T) {
 			if got != "" || !errors.Is(err, ErrHistory) || !errors.Is(err, diskErr) {
 				t.Fatalf("reply=%q err=%v, want empty reply and ErrHistory", got, err)
 			}
-			if modelCalls != tc.wantModel || history.writes != tc.wantWrites || len(history.turns) != 0 {
-				t.Fatalf("model calls=%d write attempts=%d stored turns=%d", modelCalls, history.writes, len(history.turns))
+			if history.begins != 1 || history.loads != tc.wantLoads || modelCalls != tc.wantModel ||
+				history.finishes != tc.wantFinishes || len(history.turns) != tc.wantHistory {
+				t.Fatalf("begin attempts=%d loads=%d model calls=%d finish attempts=%d turns=%d",
+					history.begins, history.loads, modelCalls, history.finishes, len(history.turns))
+			}
+			if tc.wantHistory != 0 && history.turns[0].Turn != (Turn{User: "question"}) {
+				t.Fatalf("failed turn was changed: %+v", history.turns[0])
 			}
 		})
 	}
 }
+
 func TestTextLimit(t *testing.T) {
 	for _, input := range []string{strings.Repeat("a", 4096), strings.Repeat("a", 4097), strings.Repeat("a", 4095) + "😀", strings.Repeat("😀", 2100)} {
 		output := limit(input)

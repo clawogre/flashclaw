@@ -180,20 +180,20 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithCompactionObserver(modelCtx, reportCompaction)
 	accepted := 0
 	var retired sync.WaitGroup
-	modelCtx = conversation.WithFollowUpSource(modelCtx, func() []string {
+	modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
 		batch := drainFollowUps(queue, maxFollowUps-accepted, pending)
-		if len(batch) != 0 {
-			accepted += len(batch)
-			// Finalize the old segment without delaying model work. The
-			// next segment waits its turn to publish, not to collect lines.
-			old, done := finishProgress, make(chan struct{})
-			retired.Go(func() {
-				defer close(done)
-				old().log(turnLogger)
-			})
-			reportSummary, reportActivity, _, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
-		}
-		return batch
+		accepted += len(batch)
+		return batch, nil
+	})
+	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
+		// Finalize the old segment asynchronously. The next segment can
+		// collect progress immediately and publishes after the prior segment.
+		old, done := finishProgress, make(chan struct{})
+		retired.Go(func() {
+			defer close(done)
+			old().log(turnLogger)
+		})
+		reportSummary, reportActivity, _, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
 	})
 	var reply string
 	if item.attachment != nil {

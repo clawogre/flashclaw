@@ -72,7 +72,8 @@ func TestReplyCompactionThreshold(t *testing.T) {
 						wantPrevious = "short summary"
 					}
 					parts++
-					if summarized || got.PreviousSummary != wantPrevious || len(got.Turns) != 1 || got.Continuation == nil || got.Continuation.Part != parts {
+					if summarized || got.PreviousSummary != wantPrevious || len(got.Turns) != 1 ||
+						got.Turns[0].Unfinished || got.Continuation == nil || got.Continuation.Part != parts {
 						t.Fatal("invalid continuation sequence for the large turn")
 					}
 					user.WriteString(got.Turns[0].User)
@@ -97,16 +98,28 @@ func TestEstimateMessage(t *testing.T) {
 	}
 }
 
+func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
+	turn := Turn{User: "\x00雪\n\""}
+	want := estimateMessage(unfinishedHistoryHeading, `"\u0000雪\n\""`)
+	if got := estimateTurn(turn); got != want {
+		t.Fatalf("unfinished estimate = %d, want %d", got, want)
+	}
+}
+
 func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 	const priorSummary = "summary from a prior compaction"
+	const initialInput = "initial input"
 	history := &fakeHistory{}
 	history.seed(Turn{User: "archived question", Assistant: "archived reply"})
 	history.state.ThroughID, history.state.Summary = history.state.LastID, priorSummary
-	var prefix []Turn
+	var prefix []transcriptTurn
 	for i := range 112 {
 		turn := Turn{User: fmt.Sprintf("turn %d %s", i, strings.Repeat("x", 3800)), Assistant: strings.Repeat("y", 3850)}
+		if i == 0 {
+			turn.Assistant = ""
+		}
 		history.seed(turn)
-		prefix = append(prefix, turn)
+		prefix = append(prefix, transcriptTurn{Turn: turn, Unfinished: i == 0})
 	}
 	wantThrough := history.state.LastID
 	var tail []Turn
@@ -116,16 +129,23 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 		tail = append(tail, turn)
 	}
 	snapshot := history.state
-	concurrent := Turn{User: "arrived after the snapshot", Assistant: "still raw"}
-	history.beforeSave = func() { history.seed(concurrent) }
+	currentIndex := len(history.turns)
+	// Simulate a same-key insert that bypasses the serial session. The new
+	// row is ordered after the current input and belongs to a later snapshot.
+	later := Turn{User: "arrived after the current input", Assistant: "still raw"}
+	history.beforeSave = func() { history.seed(later) }
 
 	var events []string
 	var batchCount, visited, followUps int
 	rolling := priorSummary
 	model := summarizingModel{
 		summarize: func(_ context.Context, transcript string) (string, error) {
-			if len(events) == 0 || events[0] != "start" || history.saves != 0 || history.state != snapshot || followUps != 0 {
+			if len(events) == 0 || events[0] != "start" || history.saves != 0 || history.state.ThroughID != snapshot.ThroughID ||
+				history.state.Summary != snapshot.Summary || followUps != 0 {
 				t.Fatal("compaction advanced state or consumed follow-ups during summarization")
+			}
+			if len(history.turns) != currentIndex+1 || history.turns[currentIndex].Turn != (Turn{User: initialInput}) {
+				t.Fatal("current input was not saved before compaction")
 			}
 			got := decodeTranscript(t, transcript)
 			end := visited + len(got.Turns)
@@ -146,19 +166,20 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 		modelFunc: func(ctx context.Context, request []Message) (string, error) {
 			events = append(events, "reply")
 			want := []Message{{Role: "assistant", Content: summaryHistoryHeading + rolling}}
-			for _, turn := range append(slices.Clone(tail), concurrent) {
+			for _, turn := range tail {
 				want = append(want, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
 			}
-			want = append(want, Message{Role: "user", Content: "initial input"})
-			if !slices.Equal(request, want) || !slices.Equal(TakeFollowUps(ctx), []string{"follow-up"}) {
+			want = append(want, Message{Role: "user", Content: initialInput})
+			batch, err := TakeFollowUps(ctx)
+			if err != nil || !slices.Equal(request, want) || !slices.Equal(batch, []string{"follow-up"}) {
 				t.Fatalf("rebuilt request = %+v", request)
 			}
 			return "answer", nil
 		},
 	}
-	ctx := WithFollowUpSource(t.Context(), func() []string {
+	ctx := WithFollowUpSource(t.Context(), func() ([]string, error) {
 		followUps++
-		return []string{" follow-up "}
+		return []string{" follow-up "}, nil
 	})
 	ctx = WithCompactionObserver(ctx, func(progress CompactionProgress) {
 		switch progress.Phase {
@@ -175,7 +196,7 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 			}
 			before := estimateSummary(priorSummary) + tailTokens
 			for _, turn := range prefix {
-				before += estimateTurn(turn)
+				before += estimateTurn(turn.Turn)
 			}
 			want := CompactionResult{CompactionApplied, before, estimateSummary(rolling) + tailTokens}
 			if progress.Result != want {
@@ -183,12 +204,14 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 			}
 		}
 	})
-	reply, err := New(model, history, Key{}).Reply(ctx, "initial input")
+	reply, err := New(model, history, Key{}).Reply(ctx, initialInput)
 	if err != nil || reply != "answer" || batchCount < 2 || visited != len(prefix) || !slices.Equal(events, []string{"start", "finish", "reply"}) {
 		t.Fatalf("reply=%q err=%v batches=%d visited=%d events=%v", reply, err, batchCount, visited, events)
 	}
-	if got := history.turns[len(history.turns)-1].Turn; followUps != 1 || history.writes != 1 || got != (Turn{User: "initial input\n\nfollow-up", Assistant: "answer"}) {
-		t.Fatalf("saved turn = %+v, follow-ups = %d, writes = %d", got, followUps, history.writes)
+	if got := history.turns[currentIndex].Turn; followUps != 1 || history.begins != 1 || history.finishes != 1 ||
+		got != (Turn{User: initialInput + "\n\nfollow-up", Assistant: "answer"}) ||
+		len(history.turns) != currentIndex+2 || history.turns[currentIndex+1].Turn != later {
+		t.Fatalf("saved turn = %+v, follow-ups = %d, begins = %d, finishes = %d", got, followUps, history.begins, history.finishes)
 	}
 }
 
@@ -220,9 +243,10 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 	session := New(model, history, Key{})
 	compact := func(turns ...Turn) {
 		t.Helper()
-		want = compactionTranscript{PreviousSummary: history.state.Summary, Turns: turns}
+		want = compactionTranscript{PreviousSummary: history.state.Summary}
 		for _, turn := range turns {
 			history.seed(turn)
+			want.Turns = append(want.Turns, transcriptTurn{Turn: turn, Unfinished: turn.Assistant == ""})
 		}
 		result, err := session.Compact(t.Context())
 		if err != nil || result.Outcome != CompactionApplied || result.AfterTokens >= result.BeforeTokens || history.state.ThroughID != history.state.LastID {
@@ -237,7 +261,7 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 	if err != nil || result != wantEmpty || history.state != state || calls != 1 {
 		t.Fatalf("manual no-op result=%+v state=%+v calls=%d err=%v", result, history.state, calls, err)
 	}
-	compact(Turn{User: strings.Repeat("second ", 60), Assistant: "second reply"}, Turn{User: "third", Assistant: "third reply"})
+	compact(Turn{User: strings.Repeat("second ", 60), Assistant: "second reply"}, Turn{User: "unfinished third"})
 	if len(history.turns) != 3 || history.saves != 2 || calls != 2 || history.state.Summary != "summary 2" {
 		t.Fatalf("manual calls=%d saves=%d state=%+v archive size=%d", calls, history.saves, history.state, len(history.turns))
 	}
@@ -246,27 +270,31 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 	const providerDetail = "private upstream response"
 	providerErr := errors.New(providerDetail)
+	readErr := errors.New("test context reload error")
 	for _, tc := range []struct {
 		name        string
-		newTurn     bool
+		failReload  bool
 		summaryErr  error
 		wantErr     error
 		wantCommits int
 	}{
 		{name: "provider fails", summaryErr: providerErr, wantErr: providerErr},
-		{name: "reloaded history exceeds budget", newTurn: true, wantErr: errContextOverBudget, wantCommits: 1},
+		{name: "reload fails after save", failReload: true, wantErr: readErr, wantCommits: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{}
 			large := Turn{User: strings.Repeat("雪", contextTokenBudget+1), Assistant: "a reply"}
 			history.seed(large)
 			original := history.state
+			if tc.failReload {
+				history.beforeSave = func() { history.readErr = readErr }
+			}
 			calls := 0
 			final := false
 			var summarized strings.Builder
 			model := summarizingModel{
 				modelFunc: func(context.Context, []Message) (string, error) {
-					t.Fatal("normal completion used an over-budget context")
+					t.Fatal("normal completion ran after a context failure")
 					return "", nil
 				},
 				summarize: func(_ context.Context, transcript string) (string, error) {
@@ -277,9 +305,6 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 					}
 					final = got.Continuation.Final
 					summarized.WriteString(got.Turns[0].User)
-					if tc.newTurn && calls == 1 {
-						history.seed(large)
-					}
 					return "short summary", tc.summaryErr
 				},
 			}
@@ -290,8 +315,10 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 			if errors.Is(err, ErrCompactionRebuild) != (tc.wantCommits != 0) {
 				t.Fatalf("compaction rebuild category = %v for %d commits", err, tc.wantCommits)
 			}
-			if history.saves != tc.wantCommits || history.writes != 0 || (tc.wantCommits == 0 && (history.state != original || calls != 1)) {
-				t.Fatalf("calls=%d saves=%d writes=%d state=%+v", calls, history.saves, history.writes, history.state)
+			if history.saves != tc.wantCommits || history.finishes != 0 || len(history.turns) != 2 ||
+				history.turns[1].Turn != (Turn{User: "input"}) ||
+				(tc.wantCommits == 0 && (history.state.ThroughID != original.ThroughID || history.state.Summary != original.Summary || calls != 1)) {
+				t.Fatalf("calls=%d saves=%d finishes=%d state=%+v", calls, history.saves, history.finishes, history.state)
 			}
 			if tc.wantCommits != 0 && (calls < 2 || !final || summarized.String() != large.User) {
 				t.Fatal("did not finish the original snapshot before checking the rebuilt history")

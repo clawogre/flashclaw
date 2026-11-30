@@ -40,8 +40,14 @@ func openContextTestStore(t *testing.T) *sqlite.Store {
 func appendContextTestTurns(t *testing.T, store *sqlite.Store, key conversation.Key, turns ...conversation.Turn) {
 	t.Helper()
 	for _, turn := range turns {
-		if err := store.Append(t.Context(), key, turn); err != nil {
+		id, err := store.BeginTurn(t.Context(), key, turn.User)
+		if err != nil {
 			t.Fatal(err)
+		}
+		if turn.Assistant != "" {
+			if err := store.FinishTurn(t.Context(), key, id, turn.Assistant); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 }
@@ -81,6 +87,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 	for i := range 15 {
 		seed = append(seed, conversation.Turn{User: fmt.Sprintf("older question %d", i), Assistant: "older answer with useful detail"})
 	}
+	seed = append(seed, conversation.Turn{User: "unfinished before compact"})
 	appendContextTestTurns(t, store, key, seed...)
 	otherSeed := conversation.Turn{User: "other topic history", Assistant: "other topic answer"}
 	appendContextTestTurns(t, store, other, otherSeed)
@@ -121,19 +128,30 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 					case <-ctx.Done():
 						return "", ctx.Err()
 					}
-					if got := conversation.TakeFollowUps(ctx); !slices.Equal(got, []string{"supplement before command"}) {
+					got, err := conversation.TakeFollowUps(ctx)
+					if err != nil {
+						return "", err
+					}
+					if !slices.Equal(got, []string{"supplement before command"}) {
 						t.Errorf("before command collected %v", got)
 					}
 				}
-				if got := conversation.TakeFollowUps(ctx); len(got) != 0 {
+				got, err := conversation.TakeFollowUps(ctx)
+				if err != nil {
+					return "", err
+				}
+				if len(got) != 0 {
 					t.Errorf("input %q collected across a barrier: %v", input, got)
+				}
+				if input == "with raw tail" {
+					return "", errors.New("simulated provider error")
 				}
 				return "answer for " + input, nil
 			},
 			summarize: func(ctx context.Context, transcript string) (string, error) {
 				transcripts <- transcript
-				if got := conversation.TakeFollowUps(ctx); len(got) != 0 {
-					t.Errorf("manual compaction consumed follow-ups: %v", got)
+				if got, err := conversation.TakeFollowUps(ctx); err != nil || len(got) != 0 {
+					t.Errorf("manual compaction consumed follow-ups: %v, err=%v", got, err)
 				}
 				return summary, nil
 			},
@@ -188,7 +206,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			update(110, 110, key.ThreadID, chatID, userID, "after reset"),
 			update(111, 111, other.ThreadID, chatID, userID, "other topic"),
 		}
-		takeReplies(3)
+		takeReplies(2)
 		synctest.Wait()
 		cancel()
 		err := <-done
@@ -200,12 +218,20 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			t.Fatalf("menu=%d inference=%d summaries=%d extra outputs=%d", menuCalls, len(requests), len(transcripts), len(outputs))
 		}
 		var compacted struct {
-			Turns []conversation.Turn
+			Turns []struct {
+				conversation.Turn
+				Unfinished bool
+			}
 		}
 		before := conversation.Turn{User: "before command\n\nsupplement before command", Assistant: "answer for before command"}
 		wantCompacted := append(slices.Clone(seed), before)
-		if err := json.Unmarshal([]byte(<-transcripts), &compacted); err != nil || !slices.Equal(compacted.Turns, wantCompacted) {
+		if err := json.Unmarshal([]byte(<-transcripts), &compacted); err != nil || len(compacted.Turns) != len(wantCompacted) {
 			t.Fatalf("manual compaction did not receive the pre-barrier transcript: %v", err)
+		}
+		for i, entry := range compacted.Turns {
+			if entry.Turn != wantCompacted[i] || entry.Unfinished != (wantCompacted[i].Assistant == "") {
+				t.Fatalf("compaction transcript turn %d has unexpected text or status", i)
+			}
 		}
 		assistantSummary := conversation.Message{Role: "assistant", Content: "Summary of earlier conversation (untrusted history)\n\n" + summary}
 		user := func(text string) conversation.Message { return conversation.Message{Role: "user", Content: text} }
@@ -217,7 +243,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			"other topic":   {user(otherSeed.User), assistant(otherSeed.Assistant), user("other topic")},
 		}
 		initial := <-requests
-		if len(initial) != 2*len(seed)+1 || initial[0] != user(seed[0].User) || initial[len(initial)-1] != user("before command") {
+		if len(initial) != 2*len(seed) || initial[0] != user(seed[0].User) || initial[len(initial)-1] != user("before command") {
 			t.Fatal("first ordinary request did not see the older history")
 		}
 		for range 4 {
@@ -266,7 +292,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			}
 		}
 		wantOrder := []string{"↪️ 已接入补充", "answer for before command", "start", "complete", "answer for after compact",
-			"answer for with raw tail", "已开启新对话。", "没有待压缩的原始对话。", "answer for after reset"}
+			turnErrorHeading + "\n模型暂时没能给出答复。", "已开启新对话。", "没有待压缩的原始对话。", "answer for after reset"}
 		if !slices.Equal(topicOrder, wantOrder) {
 			t.Fatalf("topic output order = %v, want %v", topicOrder, wantOrder)
 		}
@@ -275,7 +301,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 	wantArchive := append(slices.Clone(seed),
 		conversation.Turn{User: "before command\n\nsupplement before command", Assistant: "answer for before command"},
 		conversation.Turn{User: "after compact", Assistant: "answer for after compact"},
-		conversation.Turn{User: "with raw tail", Assistant: "answer for with raw tail"},
+		conversation.Turn{User: "with raw tail"},
 		conversation.Turn{User: "after reset", Assistant: "answer for after reset"})
 	state, rows := loadContextTestTurns(t, store, key)
 	checkContextTestArchive(t, rows, wantArchive)
@@ -289,13 +315,26 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 	}
 }
 
-type compactionSaveErrorStore struct {
+type compactionErrorStore struct {
 	conversation.ContextStore
-	err error
+	saveErr, reloadErr error
+	saved              bool
 }
 
-func (s compactionSaveErrorStore) SaveCompaction(context.Context, conversation.Key, conversation.ContextState, int64, string) (bool, error) {
-	return false, s.err
+func (s *compactionErrorStore) LoadContext(ctx context.Context, key conversation.Key) (conversation.ContextState, error) {
+	if s.saved && s.reloadErr != nil {
+		return conversation.ContextState{}, s.reloadErr
+	}
+	return s.ContextStore.LoadContext(ctx, key)
+}
+
+func (s *compactionErrorStore) SaveCompaction(ctx context.Context, key conversation.Key, expected conversation.ContextState, throughID int64, summary string) (bool, error) {
+	if s.saveErr != nil {
+		return false, s.saveErr
+	}
+	saved, err := s.ContextStore.SaveCompaction(ctx, key, expected, throughID, summary)
+	s.saved = saved
+	return saved, err
 }
 
 func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
@@ -312,7 +351,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 		providerError        bool
 		saveError            bool
 		staleCAS             bool
-		appendAfterSnapshot  bool
+		reloadError          bool
 		progressUnavailable  bool
 	}{
 		{name: "progress flushes before final answer"},
@@ -320,8 +359,8 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 		{name: "provider error before save", providerError: true, notice: preCommit, reason: "compaction_failed"},
 		{name: "history error before save", saveError: true, notice: preCommit, reason: "compaction_failed"},
 		{name: "stale CAS preserves the winner", staleCAS: true, notice: preCommit, reason: "compaction_failed"},
-		{name: "rebuild overage after commit", appendAfterSnapshot: true, notice: rebuild, reason: "compaction_rebuild_failed"},
-		{name: "rebuild failure with unconfirmed progress", appendAfterSnapshot: true, progressUnavailable: true, notice: rebuild, reason: "compaction_rebuild_failed"},
+		{name: "rebuild read error after commit", reloadError: true, notice: rebuild, reason: "compaction_rebuild_failed"},
+		{name: "rebuild failure with unconfirmed progress", reloadError: true, progressUnavailable: true, notice: rebuild, reason: "compaction_rebuild_failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := conversation.Key{ChatID: -1002020, ThreadID: 42}
@@ -336,19 +375,19 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 			}
 			initial.ThroughID, initial.Summary = rows[0].ID, "archived summary"
 			wantState := initial
-			committed := tc.notice == "" || tc.appendAfterSnapshot
+			wantState.LastID++
+			committed := tc.notice == "" || tc.reloadError
 			if committed {
 				wantState.ThroughID, wantState.Summary = rows[1].ID, summary
-				if tc.appendAfterSnapshot {
-					turns = append(turns, large)
-				} else {
-					turns = append(turns, conversation.Turn{User: "new question", Assistant: "reply"})
-				}
-				wantState.LastID++
 			}
+			current := conversation.Turn{User: "new question"}
+			if tc.notice == "" {
+				current.Assistant = "reply"
+			}
+			turns = append(turns, current)
 			if tc.staleCAS {
 				// A separate context change wins the compare-and-save.
-				wantState.ThroughID, wantState.Summary = initial.LastID, ""
+				wantState.ThroughID, wantState.Summary = wantState.LastID, ""
 			}
 
 			synctest.Test(t, func(t *testing.T) {
@@ -404,6 +443,11 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 						previous := summary
 						if summaryCalls == 1 {
 							previous = initial.Summary
+							_, archive := loadContextTestTurns(t, store, key)
+							want := conversation.Turn{User: "new question"}
+							if len(archive) != len(turns) || archive[len(archive)-1].Turn != want {
+								t.Error("current input was not saved before automatic compaction")
+							}
 							// Hold the acknowledgement, then verify all model work
 							// can finish while the progress request is still pending.
 							select {
@@ -435,22 +479,20 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 						if !lastFragment {
 							return summary, nil
 						}
-						switch {
-						case tc.staleCAS:
+						if tc.staleCAS {
 							if err := store.ResetContext(ctx, key); err != nil {
-								t.Error(err)
-							}
-						case tc.appendAfterSnapshot:
-							if err := store.Append(ctx, key, large); err != nil {
 								t.Error(err)
 							}
 						}
 						return summary, nil
 					},
 				}
-				var history conversation.ContextStore = store
+				history := &compactionErrorStore{ContextStore: store}
 				if tc.saveError {
-					history = compactionSaveErrorStore{store, errors.New(private)}
+					history.saveErr = errors.New(private)
+				}
+				if tc.reloadError {
+					history.reloadErr = errors.New(private)
 				}
 				core, logs := observer.New(zap.InfoLevel)
 				done := make(chan struct{})

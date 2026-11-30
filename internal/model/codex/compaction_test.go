@@ -100,9 +100,9 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 			}
 			tool := &countTool{}
 			model.tools = tool
-			ctx := conversation.WithFollowUpSource(t.Context(), func() []string {
+			ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) {
 				t.Error("summary request polled follow-ups")
-				return nil
+				return nil, nil
 			})
 			ctx = conversation.WithReasoningSummarySink(ctx, func(string) { t.Error("summary request reported reasoning") })
 			ctx = conversation.WithCompactionObserver(ctx, func(conversation.CompactionProgress) {

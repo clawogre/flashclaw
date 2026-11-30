@@ -284,7 +284,11 @@ func TestTraceCodexAttempts(t *testing.T) {
 	}
 	defer store.Close()
 	key := conversation.Key{}
-	if err := store.Append(ctx, key, conversation.Turn{User: strings.Repeat("fixture archived history ", 8), Assistant: "fixture archived reply"}); err != nil {
+	id, err := store.BeginTurn(ctx, key, strings.Repeat("fixture archived history ", 8))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.FinishTurn(ctx, key, id, "fixture archived reply"); err != nil {
 		t.Fatal(err)
 	}
 	session := conversation.New(provider, store, key)
@@ -293,6 +297,12 @@ func TestTraceCodexAttempts(t *testing.T) {
 	}
 	turnCtx, turn := tracing.StartTurn(ctx, "fixture.turn", "synthetic-turn-id")
 	turnCtx = conversation.WithReasoningSummarySink(turnCtx, func(string) { t.Error("disabled fallback summary reached presentation") })
+	batch := []string{"fixture follow-up"}
+	turnCtx = conversation.WithFollowUpSource(turnCtx, func() ([]string, error) {
+		pending := batch
+		batch = nil
+		return pending, nil
+	})
 	reply, err := session.Reply(turnCtx, "fixture question "+testBotToken)
 	turn.End(err)
 	if err != nil || reply != "fixture final answer" || stub.arguments != toolArgs || combinedRequests != 5 {
@@ -309,8 +319,14 @@ func TestTraceCodexAttempts(t *testing.T) {
 		t.Fatal("compaction generation or persistence event is missing")
 	}
 	root, attempts = traceAttempts(t, spans, "fixture.turn", 3)
-	if len(root.Events) != 1 || root.Events[0].Name != "history.append" || attr(root, traceMetadata+"turn_id") != "synthetic-turn-id" {
+	if len(root.Events) != 3 || root.Events[0].Name != "history.begin" || root.Events[1].Name != "history.add_inputs" ||
+		root.Events[2].Name != "history.finish" || attr(root, traceMetadata+"turn_id") != "synthetic-turn-id" {
 		t.Fatal("reply persistence did not share the turn")
+	}
+	for _, event := range root.Events {
+		if len(event.Attributes) != 1 || event.Attributes[0].Key != "outcome" || event.Attributes[0].Value.GetStringValue() != "saved" {
+			t.Fatal("persistence event did not contain just the fixed outcome")
+		}
 	}
 	failed, tool, final := attempts[0], attempts[1], attempts[2]
 	if failed.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR || attr(failed, traceMetadata+"http_status") != "400" ||
@@ -491,7 +507,7 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 	}
 	defer history.Close()
 	key := conversation.Key{}
-	if err := history.Append(ctx, key, conversation.Turn{User: strings.Repeat("雪", 201_000), Assistant: "archived reply"}); err != nil {
+	if _, err := history.BeginTurn(ctx, key, strings.Repeat("雪", 201_000)); err != nil {
 		t.Fatal(err)
 	}
 	if reply, err := conversation.New(p, history, key).Reply(ctx, "fixture user message"); err != nil || reply != "automatic reply fixture" {
@@ -508,7 +524,8 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 			t.Fatal("compaction batch did not share the parent reply")
 		}
 	}
-	if len(root.Events) != 2 || root.Events[0].Name != "history.compaction" || root.Events[1].Name != "history.append" ||
+	if len(root.Events) != 3 || root.Events[0].Name != "history.begin" || root.Events[1].Name != "history.compaction" ||
+		root.Events[2].Name != "history.finish" ||
 		!strings.Contains(attr(attempts[batches], traceInput), "automatic summary fixture") {
 		t.Fatal("compaction and reply persistence were not correlated with rebuilt input")
 	}

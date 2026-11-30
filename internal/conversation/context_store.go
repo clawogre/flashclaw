@@ -15,8 +15,16 @@ type StoredTurn struct {
 	Turn
 }
 
-// ContextStore stores active context and immutable turn history.
+// ContextStore stores active context and turn history. An empty assistant
+// answer marks an unfinished turn. A reply can update its own row until finished.
 type ContextStore interface {
+	// BeginTurn saves the initial input and returns the ID of the unfinished turn.
+	BeginTurn(ctx context.Context, key Key, input string) (int64, error)
+	// AddTurnInputs atomically appends a batch joined by blank lines to the
+	// scoped unfinished turn, separated from the prior inputs by a blank line.
+	AddTurnInputs(ctx context.Context, key Key, id int64, batch string) error
+	// FinishTurn records a nonblank assistant answer on the scoped unfinished turn.
+	FinishTurn(ctx context.Context, key Key, id int64, answer string) error
 	LoadContext(ctx context.Context, key Key) (ContextState, error)
 	// OldestTurns and NewestTurns read (afterID, lastID] in ascending and
 	// descending ID order respectively. A positive limit bounds the page.
@@ -25,13 +33,13 @@ type ContextStore interface {
 	NewestTurns(ctx context.Context, key Key, afterID, lastID int64, limit int) ([]StoredTurn, error)
 	// SaveCompaction saves a nonempty summary and advances the boundary to a
 	// scoped turn in the snapshot.
-	// The expected state must come from LoadContext for the same key.
-	// Appends after the snapshot do not invalidate it.
+	// The expected state must come from LoadContext for the same key, with
+	// LastID optionally narrowed to exclude a newer part of the history.
+	// Turns begun after the snapshot do not invalidate it.
 	// It returns false if the expected boundary or summary has changed, or
 	// if throughID does not identify a turn in this conversation.
 	SaveCompaction(ctx context.Context, key Key, expected ContextState, throughID int64, summary string) (bool, error)
 	// ResetContext clears the summary and moves the boundary to the latest
 	// turn for the key, or zero when the conversation is empty.
 	ResetContext(ctx context.Context, key Key) error
-	Append(ctx context.Context, key Key, turn Turn) error
 }

@@ -16,15 +16,18 @@ func TestCompactionBudgetsEscapedJSON(t *testing.T) {
 	escaped := strings.Repeat("\x00", 6_000)
 	summary := "prior summary " + escaped
 	history.state.Summary = summary
-	var turns []Turn
+	var turns []transcriptTurn
 	const literal = "<file>&\u2028\u2029"
 	for i := range 100 {
 		turn := Turn{
 			User:      fmt.Sprintf("turn %d %s%s", i, literal, strings.Repeat("\x01\"\\\n", 80)),
 			Assistant: "answer",
 		}
+		if i%2 == 0 {
+			turn.Assistant = ""
+		}
 		history.seed(turn)
-		turns = append(turns, turn)
+		turns = append(turns, transcriptTurn{Turn: turn, Unfinished: i%2 == 0})
 	}
 	var seen, calls int
 	model := summarizingModel{summarize: func(_ context.Context, transcript string) (string, error) {
@@ -50,27 +53,31 @@ func TestCompactionBudgetsEscapedJSON(t *testing.T) {
 
 func TestCompactionContinuesLongTurnsInOrder(t *testing.T) {
 	for _, tc := range []struct {
-		name string
-		turn Turn
+		name       string
+		turn       Turn
+		unfinished bool
 	}{
 		{name: "JSON escape expansion", turn: Turn{User: strings.Repeat("\x00", 20_000), Assistant: "after the controls"}},
 		{name: "multilingual user and assistant", turn: Turn{
 			User:      strings.Repeat("用户🙂é\"\n", 8_000),
 			Assistant: strings.Repeat("رد雪🦊\\\t", 10_000),
 		}},
+		{name: "unfinished batch of inputs", unfinished: true, turn: Turn{
+			User: strings.Repeat(strings.Repeat("用户🙂\x00\n", 600)+"\n\n", 9),
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{}
-			want := []Turn{
-				{User: "preceding question", Assistant: "preceding answer"},
-				tc.turn,
-				{User: "following question", Assistant: "following answer"},
-				{User: "last question", Assistant: "last answer"},
+			want := []transcriptTurn{
+				{Turn: Turn{User: "preceding question", Assistant: "preceding answer"}},
+				{Turn: tc.turn, Unfinished: tc.unfinished},
+				{Turn: Turn{User: "following question", Assistant: "following answer"}},
+				{Turn: Turn{User: "last question", Assistant: "last answer"}},
 			}
 			for _, turn := range want {
-				history.seed(turn)
+				history.seed(turn.Turn)
 			}
-			var seen []Turn
+			var seen []transcriptTurn
 			var user, assistant strings.Builder
 			var parts, calls int
 			final := false
@@ -91,15 +98,16 @@ func TestCompactionContinuesLongTurnsInOrder(t *testing.T) {
 						t.Fatal("unexpected turn or continuation sequence")
 					}
 					fragment := got.Turns[0]
-					if fragment == (Turn{}) || (assistant.Len() > 0 && fragment.User != "") ||
+					if fragment.Unfinished != tc.unfinished || fragment.Turn == (Turn{}) ||
+						(assistant.Len() > 0 && fragment.User != "") ||
 						(fragment.Assistant != "" && user.Len()+len(fragment.User) != len(tc.turn.User)) {
-						t.Fatal("a continuation lost the order of user and assistant text")
+						t.Fatal("a continuation changed the turn status or text order")
 					}
 					user.WriteString(fragment.User)
 					assistant.WriteString(fragment.Assistant)
 					final = got.Continuation.Final
 					if final {
-						seen = append(seen, Turn{User: user.String(), Assistant: assistant.String()})
+						seen = append(seen, transcriptTurn{Turn: Turn{User: user.String(), Assistant: assistant.String()}, Unfinished: fragment.Unfinished})
 					}
 				}
 				calls++

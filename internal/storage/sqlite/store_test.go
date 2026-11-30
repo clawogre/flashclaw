@@ -31,8 +31,14 @@ func openTestStore(t *testing.T, path string) *Store {
 
 func appendTestTurn(t *testing.T, s *Store, key conversation.Key, turn conversation.Turn) {
 	t.Helper()
-	if err := s.Append(t.Context(), key, turn); err != nil {
-		t.Fatalf("append to %+v: %v", key, err)
+	id, err := s.BeginTurn(t.Context(), key, turn.User)
+	if err != nil {
+		t.Fatalf("begin turn in %+v: %v", key, err)
+	}
+	if turn.Assistant != "" {
+		if err := s.FinishTurn(t.Context(), key, id, turn.Assistant); err != nil {
+			t.Fatalf("finish turn in %+v: %v", key, err)
+		}
 	}
 }
 
@@ -127,6 +133,56 @@ func TestStoreMigrationPersistenceAndIsolation(t *testing.T) {
 		appendTestTurn(t, s, primary, primaryTurns[2])
 		checkNewestTurns(t, s, primary, 10, primaryTurns[2], primaryTurns[1], primaryTurns[0])
 	})
+}
+
+func TestTurnWritesRequireScopedUnfinishedRow(t *testing.T) {
+	s := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	ctx := t.Context()
+	key := conversation.Key{ChatID: -20, ThreadID: 5}
+	id, err := s.BeginTurn(ctx, key, "initial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkContext(t, s, key, conversation.ContextState{LastID: id})
+	checkNewestTurns(t, s, key, 10, conversation.Turn{User: "initial"})
+
+	for _, target := range []struct {
+		key conversation.Key
+		id  int64
+	}{
+		{conversation.Key{ChatID: key.ChatID, ThreadID: 6}, id},
+		{conversation.Key{ChatID: -21, ThreadID: key.ThreadID}, id},
+		{key, id + 1},
+	} {
+		if err := s.AddTurnInputs(ctx, target.key, target.id, "other input"); err == nil {
+			t.Fatalf("appended to an unmatched turn at %+v", target)
+		}
+		if err := s.FinishTurn(ctx, target.key, target.id, "other answer"); err == nil {
+			t.Fatalf("finished an unmatched turn at %+v", target)
+		}
+	}
+	if err := s.FinishTurn(ctx, key, id, " \t "); err == nil {
+		t.Fatal("finished turn with a blank reply")
+	}
+	for _, batch := range []string{"one\n\ntwo", "three"} {
+		if err := s.AddTurnInputs(ctx, key, id, batch); err != nil {
+			t.Fatal(err)
+		}
+	}
+	turn := conversation.Turn{User: "initial\n\none\n\ntwo\n\nthree"}
+	checkNewestTurns(t, s, key, 10, turn)
+	if err := s.FinishTurn(ctx, key, id, "answer"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddTurnInputs(ctx, key, id, "late input"); err == nil {
+		t.Fatal("appended to completed turn")
+	}
+	if err := s.FinishTurn(ctx, key, id, "replacement"); err == nil {
+		t.Fatal("overwrote completed answer")
+	}
+	checkContext(t, s, key, conversation.ContextState{LastID: id})
+	turn.Assistant = "answer"
+	checkNewestTurns(t, s, key, 10, turn)
 }
 
 // pageQueryRecorder forwards the generated sqlc query to SQLite and records

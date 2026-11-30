@@ -32,7 +32,7 @@ type Turn struct {
 
 var ErrHistory = errors.New("conversation history unavailable")
 
-// Session coordinates one conversation. Its owner calls its methods serially.
+// Session coordinates one conversation. Calls for the same key are serial.
 type Session struct {
 	model Model
 	store ContextStore
@@ -50,37 +50,33 @@ func (s *Session) Reply(ctx context.Context, text string) (reply string, err err
 	if text == "" {
 		return "", errors.New("empty user message")
 	}
-	request, err := s.replyMessages(ctx, text)
+	id, err := s.store.BeginTurn(ctx, s.key, text)
+	if err != nil {
+		tracing.Persistence(ctx, "history.begin", "failed")
+		return "", &sessionError{ErrHistory, "begin turn", err}
+	}
+	tracing.Persistence(ctx, "history.begin", "saved")
+
+	request, err := s.replyMessages(ctx, id, text)
 	if err != nil {
 		return "", err
 	}
-	userInputs := []string{text}
-	if _, ok := ctx.Value(followUpKey{}).(func() []string); ok {
-		sourceCtx := ctx
-		ctx = WithFollowUpSource(ctx, func() []string {
-			var batch []string
-			for _, raw := range TakeFollowUps(sourceCtx) {
-				if message := limit(strings.TrimSpace(raw)); message != "" {
-					batch = append(batch, message)
-				}
-			}
-			userInputs = append(userInputs, batch...)
-			return batch
-		})
-	}
-	reply, err = s.model.Complete(ctx, request)
+	reply, err = s.model.Complete(s.withPersistedFollowUps(ctx, id), request)
 	if err != nil {
+		return "", err
+	}
+	if err := ctx.Err(); err != nil {
 		return "", err
 	}
 	reply = limit(strings.TrimSpace(reply))
 	if reply == "" {
 		return "", errors.New("empty model reply")
 	}
-	if err := s.store.Append(ctx, s.key, Turn{User: strings.Join(userInputs, "\n\n"), Assistant: reply}); err != nil {
-		tracing.Persistence(ctx, "history.append", "failed")
-		return "", &sessionError{ErrHistory, "write turn", err}
+	if err := s.store.FinishTurn(ctx, s.key, id, reply); err != nil {
+		tracing.Persistence(ctx, "history.finish", "failed")
+		return "", &sessionError{ErrHistory, "finish turn", err}
 	}
-	tracing.Persistence(ctx, "history.append", "saved")
+	tracing.Persistence(ctx, "history.finish", "saved")
 	return reply, nil
 }
 

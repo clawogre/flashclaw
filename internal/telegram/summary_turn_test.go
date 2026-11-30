@@ -3,11 +3,13 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,17 +20,110 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
-type summaryTurnHistory struct {
-	emptyContextStore
-	saved chan conversation.Turn
+type pendingSummaryTurn struct {
+	key conversation.Key
+	id  int64
 }
 
-func (h summaryTurnHistory) Append(ctx context.Context, _ conversation.Key, turn conversation.Turn) error {
+type summaryTurnHistory struct {
+	emptyContextStore
+	mu      sync.Mutex
+	lastID  int64
+	pending map[pendingSummaryTurn]string
+	saved   chan conversation.Turn
+}
+
+func (h *summaryTurnHistory) BeginTurn(ctx context.Context, key conversation.Key, input string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.pending == nil {
+		h.pending = make(map[pendingSummaryTurn]string)
+	}
+	h.lastID++
+	h.pending[pendingSummaryTurn{key, h.lastID}] = input
+	return h.lastID, nil
+}
+
+func (h *summaryTurnHistory) AddTurnInputs(ctx context.Context, key conversation.Key, id int64, batch string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	scope := pendingSummaryTurn{key, id}
+	input, ok := h.pending[scope]
+	if !ok {
+		return fmt.Errorf("add inputs to test turn %d in %+v: no pending turn", id, key)
+	}
+	h.pending[scope] = input + "\n\n" + batch
+	return nil
+}
+
+func (h *summaryTurnHistory) FinishTurn(ctx context.Context, key conversation.Key, id int64, answer string) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	scope := pendingSummaryTurn{key, id}
+	input, ok := h.pending[scope]
+	if !ok {
+		return fmt.Errorf("finish test turn %d in %+v: no pending turn", id, key)
+	}
 	select {
-	case h.saved <- turn:
+	case h.saved <- conversation.Turn{User: input, Assistant: answer}:
+		delete(h.pending, scope)
 		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	default:
+		return fmt.Errorf("finish test turn %d: saved channel is full", id)
+	}
+}
+
+func TestSummaryTurnHistoryScopesConcurrentTurns(t *testing.T) {
+	keys := []conversation.Key{{ChatID: 40}, {ChatID: 40, ThreadID: 42}}
+	history := &summaryTurnHistory{saved: make(chan conversation.Turn, len(keys))}
+	begun := make(chan struct{}, len(keys))
+	proceed := make(chan struct{})
+	var workers sync.WaitGroup
+	for i, key := range keys {
+		workers.Go(func() {
+			ctx := t.Context()
+			id, err := history.BeginTurn(ctx, key, fmt.Sprintf("input %d", i))
+			begun <- struct{}{}
+			<-proceed
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if err := history.AddTurnInputs(ctx, keys[1-i], id, "wrong topic"); err == nil {
+				t.Errorf("appended to turn %d from another topic", id)
+			}
+			if err := history.AddTurnInputs(ctx, key, id, fmt.Sprintf("supplement %d", i)); err != nil {
+				t.Error(err)
+			}
+			if err := history.FinishTurn(ctx, key, id, fmt.Sprintf("reply %d", i)); err != nil {
+				t.Error(err)
+			}
+		})
+	}
+	for range keys {
+		<-begun
+	}
+	close(proceed)
+	workers.Wait()
+	close(history.saved)
+	want := map[string]string{"reply 0": "input 0\n\nsupplement 0", "reply 1": "input 1\n\nsupplement 1"}
+	for turn := range history.saved {
+		if input, ok := want[turn.Assistant]; !ok || turn.User != input {
+			t.Errorf("unexpected saved turn %+v", turn)
+		}
+		delete(want, turn.Assistant)
+	}
+	if len(want) != 0 {
+		t.Errorf("missing saved turns %v", want)
 	}
 }
 
@@ -110,7 +205,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		registry.Execute(ctx, "load_skill", `{"name":"web-search"}`)
 		return answer, nil
 	})
-	history := summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
+	history := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	queue := make(chan incoming, 1)
 	queue <- incoming{messageID: 19, text: "测试问题"}
 	done := make(chan struct{})

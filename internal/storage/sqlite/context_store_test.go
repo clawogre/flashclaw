@@ -9,9 +9,9 @@ import (
 	"slices"
 	"testing"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
 	"github.com/pressly/goose/v3"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 func checkContext(t *testing.T, s *Store, key conversation.Key, want conversation.ContextState) conversation.ContextState {
@@ -70,9 +70,11 @@ func TestContextStoreUpgradeAndRestart(t *testing.T) {
 		if _, err := provider.UpTo(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}
-		s := &Store{conn: conn, q: db.New(conn)}
 		for i := 1; i <= 15; i++ {
-			appendTestTurn(t, s, key, conversation.Turn{User: fmt.Sprintf("turn %d", i), Assistant: "reply"})
+			if _, err := conn.ExecContext(t.Context(), "INSERT INTO turns (chat_id, thread_id, user_text, assistant_text) VALUES (?, ?, ?, ?)",
+				key.ChatID, key.ThreadID, fmt.Sprintf("turn %d", i), "reply"); err != nil {
+				t.Fatal(err)
+			}
 		}
 	})
 

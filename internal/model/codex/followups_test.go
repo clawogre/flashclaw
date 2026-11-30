@@ -3,26 +3,29 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
 func followUpTestSource(ctx context.Context) (context.Context, chan<- string) {
 	pending := make(chan string, 8)
-	return conversation.WithFollowUpSource(ctx, func() []string {
+	return conversation.WithFollowUpSource(ctx, func() ([]string, error) {
 		var messages []string
 		for {
 			select {
 			case text := <-pending:
 				messages = append(messages, text)
 			default:
-				return messages
+				return messages, nil
 			}
 		}
 	}), pending
@@ -218,5 +221,86 @@ func TestCodexFollowUpsAroundSummaryFallback(t *testing.T) {
 	got, err := summaryTestComplete(ctx, m)
 	if err != nil || got != "fresh final" || requests.Load() != 3 {
 		t.Fatalf("completion = %q, %v; requests = %d", got, err, requests.Load())
+	}
+}
+
+type rejectingFollowUpStore struct {
+	conversation.ContextStore
+	reject func() error
+}
+
+func (s rejectingFollowUpStore) AddTurnInputs(context.Context, conversation.Key, int64, string) error {
+	return s.reject()
+}
+
+func TestCodexFollowUpWriteFailureStopsTurn(t *testing.T) {
+	for _, tc := range []struct {
+		checkpoint              string
+		wantRequests, wantTools int32
+		cancelDuringWrite       bool
+	}{
+		{checkpoint: "before request"},
+		{checkpoint: "before accepting final answer", wantRequests: 1, cancelDuringWrite: true},
+		{checkpoint: "between tools", wantRequests: 1, wantTools: 1},
+	} {
+		t.Run(tc.checkpoint, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			ctx, add := followUpTestSource(ctx)
+			const supplement = "unsaved supplement"
+			if tc.wantRequests == 0 {
+				add <- supplement
+			}
+			var requests, executed atomic.Int32
+			m := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
+				if requests.Add(1) > tc.wantRequests {
+					t.Error("request after follow-up write failure")
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				checkFollowUpUsers(t, followUpTestRequest(t, r, false), "question")
+				if tc.wantTools != 0 {
+					emitCompletion(w, functionCall("first", "read_file", "{}"), functionCall("second", "read_file", "{}"))
+				} else {
+					add <- supplement
+					emitCompletion(w, followUpTestAnswer("discard this answer"))
+				}
+			})
+			m.reasoningEffort = ""
+			m.tools = followUpTestTool(func(context.Context, string, string) string {
+				if executed.Add(1) == 1 {
+					add <- supplement
+				}
+				return "{}"
+			})
+
+			store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			diskErr := errors.New("simulated follow-up write error")
+			attempts := 0
+			history := rejectingFollowUpStore{store, func() error {
+				attempts++
+				if tc.cancelDuringWrite {
+					cancel()
+				}
+				return diskErr
+			}}
+			ctx = conversation.WithFollowUpObserver(ctx, func() { t.Error("announced an unsaved supplement") })
+			key := conversation.Key{ChatID: 40, ThreadID: 5}
+			reply, err := conversation.New(m, history, key).Reply(ctx, "question")
+			if reply != "" || !errors.Is(err, conversation.ErrHistory) || !errors.Is(err, diskErr) {
+				t.Fatalf("reply=%q, err=%v, want history write error", reply, err)
+			}
+			if requests.Load() != tc.wantRequests || executed.Load() != tc.wantTools || attempts != 1 {
+				t.Fatalf("requests=%d, tools=%d, follow-up writes=%d", requests.Load(), executed.Load(), attempts)
+			}
+			rows, err := store.OldestTurns(t.Context(), key, 0, 10, 10)
+			if err != nil || len(rows) != 1 || rows[0].Turn != (conversation.Turn{User: "question"}) {
+				t.Fatalf("history=%+v, err=%v, want original unfinished input", rows, err)
+			}
+		})
 	}
 }

@@ -125,20 +125,23 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	for {
-		appendUser(conversation.TakeFollowUps(ctx))
+		followUps, err := conversation.TakeFollowUps(ctx)
+		if err != nil {
+			return "", err
+		}
+		appendUser(followUps)
 		body, err := input.encode()
 		if err != nil {
 			return "", err
 		}
-		var followUps []string
 		var calls []openAIToolCall
 		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
-			followUps = conversation.TakeFollowUps(ctx)
-			if len(followUps) != 0 {
-				return nil
+			var err error
+			followUps, err = conversation.TakeFollowUps(ctx)
+			if err != nil || len(followUps) != 0 {
+				return err
 			}
 			if enabled {
-				var err error
 				calls, err = choice.toolCalls()
 				if err != nil {
 					return err
@@ -272,10 +275,11 @@ func appendToolRound(ctx context.Context, turnTools tools.ToolSet, input *openAI
 	remaining := maxToolRequestBytes - len(body)
 	fallbackJSON, _ := json.Marshal(fallback)
 	for i, call := range calls {
-		if err := ctx.Err(); err != nil {
+		batch, err := conversation.TakeFollowUps(ctx)
+		if err != nil {
 			return nil, err
 		}
-		if batch := conversation.TakeFollowUps(ctx); len(batch) != 0 {
+		if len(batch) != 0 {
 			for j := i; j < len(calls); j++ {
 				input.Messages[firstResult+j].Content = &skipped
 			}

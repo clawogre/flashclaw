@@ -1,0 +1,267 @@
+package model
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"math"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+)
+
+func openModelHistory(t *testing.T, path string) *sqlite.Store {
+	t.Helper()
+	store, err := sqlite.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return store
+}
+
+func modelHistoryRows(t *testing.T, store *sqlite.Store, key conversation.Key) []conversation.StoredTurn {
+	t.Helper()
+	rows, err := store.OldestTurns(t.Context(), key, 0, math.MaxInt64, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rows
+}
+
+func newOpenAIHistoryProvider(t *testing.T, handle func(context.Context, openAIRequest) (*http.Response, error)) *OpenAI {
+	t.Helper()
+	client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var req openAIRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		return handle(r.Context(), req)
+	})}
+	provider, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provider
+}
+
+func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
+	for _, failure := range []string{"provider error", "timeout"} {
+		t.Run(failure, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
+				store := openModelHistory(t, path)
+				key := conversation.Key{ChatID: 40, ThreadID: 5}
+				id, err := store.BeginTurn(t.Context(), key, "old question")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := store.FinishTurn(t.Context(), key, id, "old answer"); err != nil {
+					t.Fatal(err)
+				}
+				const initial = "initial request"
+				const first = `"quoted supplement"`
+				const second = "another supplement"
+				const joined = initial + "\n\n" + first + "\n\n" + second
+				var pending []string
+				effects := 0
+				tool := &openAIToolStub{execute: func(context.Context, string, string) string {
+					effects++
+					pending = []string{" " + first + " ", " \t ", " " + second}
+					return "transient tool result"
+				}}
+				priorMessages := []openAIMessage{textMessage("system", testPrompt), textMessage("user", "old question"), textMessage("assistant", "old answer")}
+				requests := 0
+				var unfinishedID int64
+				provider := newOpenAIHistoryProvider(t, func(ctx context.Context, req openAIRequest) (*http.Response, error) {
+					requests++
+					w := httptest.NewRecorder()
+					switch requests {
+					case 1:
+						rows := modelHistoryRows(t, store, key)
+						if len(rows) != 2 || rows[1].Turn != (conversation.Turn{User: initial}) {
+							t.Fatalf("first inference was missing saved initial input: %+v", rows)
+						}
+						unfinishedID = rows[1].ID
+						if want := append(slices.Clone(priorMessages), textMessage("user", initial)); !reflect.DeepEqual(req.Messages, want) {
+							t.Fatal("first inference did not see old history followed by the current input once")
+						}
+						io.WriteString(w, fakeOpenAIBatch(fakeOpenAICall("attempted-call", "{}")))
+					case 2:
+						rows := modelHistoryRows(t, store, key)
+						want := conversation.StoredTurn{ID: unfinishedID, Turn: conversation.Turn{User: joined}}
+						if len(rows) != 2 || rows[1] != want {
+							t.Fatalf("supplements were missing at the next request: %+v", rows)
+						}
+						if len(req.Messages) != 8 || req.Messages[5].Role != "tool" || req.Messages[5].ToolCallID != "attempted-call" ||
+							!reflect.DeepEqual(req.Messages[6:], []openAIMessage{textMessage("user", first), textMessage("user", second)}) {
+							t.Fatal("tool result and normalized supplements were out of order")
+						}
+						if failure == "timeout" {
+							<-ctx.Done()
+							return nil, ctx.Err()
+						}
+						w.WriteHeader(http.StatusServiceUnavailable)
+					case 3:
+						if len(req.Messages) != 5 || !reflect.DeepEqual(req.Messages[:3], priorMessages) ||
+							!reflect.DeepEqual(req.Messages[4], textMessage("user", "new request")) {
+							t.Fatal("wrong history after restart or unexpected tool replay")
+						}
+						msg := req.Messages[3]
+						if msg.Role != "user" || msg.Content == nil || len(msg.ToolCalls) != 0 || msg.ToolCallID != "" {
+							t.Fatal("unfinished input did not have a plain user-message envelope")
+						}
+						marker, quoted, _ := strings.Cut(*msg.Content, "\n\n")
+						var input string
+						if !strings.HasPrefix(marker, "Unfinished historical user input") ||
+							!strings.Contains(marker, "Tool effects may already have occurred") ||
+							!strings.Contains(marker, "authorization to resume") ||
+							json.Unmarshal([]byte(quoted), &input) != nil || input != joined {
+							t.Fatalf("wrong unfinished record: %q", *msg.Content)
+						}
+						io.WriteString(w, finalOpenAIResponse)
+					default:
+						t.Fatal("unexpected retry or replay")
+					}
+					return w.Result(), nil
+				})
+				provider.tools = tool
+				ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+				defer cancel()
+				ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+					batch := pending
+					pending = nil
+					return batch, nil
+				})
+				reply, err := conversation.New(provider, store, key).Reply(ctx, " "+initial+" ")
+				if reply != "" || err == nil || requests != 2 || effects != 1 {
+					t.Fatalf("failed turn: reply=%q err=%v requests=%d tool effects=%d", reply, err, requests, effects)
+				}
+				if failure == "timeout" && !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("expected timeout, got %v", err)
+				}
+				if failure == "provider error" && err.Error() != "model HTTP status 503" {
+					t.Fatalf("expected provider failure, got %v", err)
+				}
+				if err := store.Close(); err != nil {
+					t.Fatal(err)
+				}
+				store = openModelHistory(t, path)
+				reply, err = conversation.New(provider, store, key).Reply(t.Context(), "new request")
+				if reply != "plain answer" || err != nil || requests != 3 || effects != 1 {
+					t.Fatalf("new turn: reply=%q err=%v requests=%d tool effects=%d", reply, err, requests, effects)
+				}
+				rows := modelHistoryRows(t, store, key)
+				if len(rows) != 3 || rows[1] != (conversation.StoredTurn{ID: unfinishedID, Turn: conversation.Turn{User: joined}}) ||
+					rows[2].ID <= unfinishedID || rows[2].Turn != (conversation.Turn{User: "new request", Assistant: "plain answer"}) {
+					t.Fatalf("wrong archive after new turn: %+v", rows)
+				}
+			})
+		})
+	}
+}
+
+type rejectingFollowUpStore struct {
+	conversation.ContextStore
+	reject func() error
+}
+
+func (s rejectingFollowUpStore) AddTurnInputs(context.Context, conversation.Key, int64, string) error {
+	return s.reject()
+}
+
+func TestOpenAIFollowUpWriteFailureStopsTurn(t *testing.T) {
+	for _, tc := range []struct {
+		checkpoint        string
+		requests, tools   int
+		cancelDuringWrite bool
+	}{
+		{checkpoint: "before request"},
+		{checkpoint: "before accepting final answer", requests: 1, cancelDuringWrite: true},
+		{checkpoint: "between tools", requests: 1, tools: 1},
+	} {
+		t.Run(tc.checkpoint, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			pending := make(chan string, 1)
+			const supplement = "unsaved supplement"
+			if tc.requests == 0 {
+				pending <- supplement
+			}
+			ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+				select {
+				case text := <-pending:
+					return []string{text}, nil
+				default:
+					return nil, nil
+				}
+			})
+			requests := 0
+			p := newOpenAIHistoryProvider(t, func(_ context.Context, req openAIRequest) (*http.Response, error) {
+				requests++
+				if requests > tc.requests {
+					t.Error("request after follow-up write failure")
+					return nil, errors.New("unexpected model request")
+				}
+				if want := []openAIMessage{textMessage("system", testPrompt), textMessage("user", "question")}; !reflect.DeepEqual(req.Messages, want) {
+					t.Error("request contained unexpected messages")
+				}
+				body := finalOpenAIResponse
+				if tc.tools == 0 {
+					pending <- supplement
+				} else {
+					body = fakeOpenAIBatch(fakeOpenAICall("first", "{}"), fakeOpenAICall("second", "{}"))
+				}
+				w := httptest.NewRecorder()
+				io.WriteString(w, body)
+				return w.Result(), nil
+			})
+			tool := &openAIToolStub{execute: func(context.Context, string, string) string {
+				select {
+				case pending <- supplement:
+				default:
+				}
+				return "{}"
+			}}
+			p.tools = tool
+			store := openModelHistory(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+			diskErr := errors.New("simulated follow-up write error")
+			attempts := 0
+			history := rejectingFollowUpStore{store, func() error {
+				attempts++
+				if tc.cancelDuringWrite {
+					cancel()
+				}
+				return diskErr
+			}}
+			ctx = conversation.WithFollowUpObserver(ctx, func() { t.Error("announced an unsaved supplement") })
+			key := conversation.Key{ChatID: 40, ThreadID: 5}
+			reply, err := conversation.New(p, history, key).Reply(ctx, "question")
+			if reply != "" || !errors.Is(err, conversation.ErrHistory) || !errors.Is(err, diskErr) {
+				t.Fatalf("reply=%q, err=%v, want history write error", reply, err)
+			}
+			if requests != tc.requests || len(tool.calls) != tc.tools || attempts != 1 {
+				t.Fatalf("requests=%d, tools=%d, follow-up writes=%d", requests, len(tool.calls), attempts)
+			}
+			rows := modelHistoryRows(t, store, key)
+			if len(rows) != 1 || rows[0].Turn != (conversation.Turn{User: "question"}) {
+				t.Fatalf("history=%+v, want original unfinished input", rows)
+			}
+		})
+	}
+}

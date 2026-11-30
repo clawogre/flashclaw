@@ -168,7 +168,7 @@ func TestCodexFollowUpsAfterLargeBatchPreserveResultsAndDeadline(t *testing.T) {
 	if err != nil || got != "final answer" || requests.Load() != 3 || executions != callCount {
 		t.Fatalf("completion = %q, %v; tools = %d, requests = %d", got, err, executions, requests.Load())
 	}
-	if pending := conversation.TakeFollowUps(ctx); len(pending) != 0 {
-		t.Fatalf("pending follow-ups = %q", pending)
+	if pending, err := conversation.TakeFollowUps(ctx); err != nil || len(pending) != 0 {
+		t.Fatalf("pending follow-ups = %q, err=%v", pending, err)
 	}
 }

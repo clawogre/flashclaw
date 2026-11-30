@@ -14,11 +14,12 @@ import (
 	"testing"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
 func telegramOK(w http.ResponseWriter, result any) {
@@ -197,7 +198,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	done := make(chan error, 1)
-	hist := summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
+	hist := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	go func() {
 		done <- run(ctx, "100:media", chatID, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL(srv.URL))
 	}()
