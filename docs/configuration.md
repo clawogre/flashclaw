@@ -20,6 +20,8 @@ Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在
 
 ## 服务日志
 
+Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `commit`。也可用 `flashclaw --version` 查询二进制。
+
 诊断日志以 JSON 写到 stderr，systemd 部署可用 `journalctl -u <服务名> -o cat` 查看。每轮 Telegram 处理记录一条 `Telegram reasoning summary` 事件，使用临时的 `turn_id` 关联模型、历史或正式回复错误。查看 `segments_received`、`operations_received`、`send_outcome`、`edit_outcome` 和 `finish_outcome`，可区分没收到可展示摘要、Telegram 请求超时或被拒绝、以及等待摘要刷新超时。诊断事件不含消息正文、摘要内容、聊天 ID 或凭据。
 
 ## 数据与凭据路径
