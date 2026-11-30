@@ -313,7 +313,7 @@ func TestReasoningSummaryRoundLimitsDoNotChangeFinalText(t *testing.T) {
 			}
 			summaryTestEvents(&body, summaryTestFinal)
 			parts, bytes := 0, 0
-			got, err := readCompletion(strings.NewReader(body.String()), func(text string) { parts++; bytes += len(text) })
+			got, err := readCompletion(strings.NewReader(body.String()), responseOptions{reportSummary: func(text string) { parts++; bytes += len(text) }})
 			if err != nil || got.text != "final answer" || parts != tc.wantParts || bytes != tc.wantBytes {
 				t.Fatalf("completion = %q, %v; summaries = %d parts and %d bytes", got.text, err, parts, bytes)
 			}

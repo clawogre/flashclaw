@@ -107,7 +107,7 @@ func TestFailureNeverReturnsPartialText(t *testing.T) {
 		{"rate", "application/json", `{"error":{"code":"rate_limit_exceeded"}}`, 429, ErrRateLimited},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			v, err := readResponse(&http.Response{StatusCode: tt.status, Header: http.Header{"Content-Type": {tt.typ}}, Body: io.NopCloser(strings.NewReader(tt.body))})
+			v, err := readResponse(&http.Response{StatusCode: tt.status, Header: http.Header{"Content-Type": {tt.typ}}, Body: io.NopCloser(strings.NewReader(tt.body))}, responseOptions{})
 			if v.text != "" || !errors.Is(err, tt.want) || strings.Contains(err.Error(), "private error") {
 				t.Fatalf("got %q, %v", v.text, err)
 			}
@@ -138,17 +138,17 @@ func TestProtocolReasonForStreamFailures(t *testing.T) {
 		{"EOF before completion", "text/event-stream", frame("[DONE]"), "sse_unexpected_eof"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			result, err := readResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {tc.typ}}, Body: io.NopCloser(strings.NewReader(tc.body))})
+			result, err := readResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {tc.typ}}, Body: io.NopCloser(strings.NewReader(tc.body))}, responseOptions{})
 			if result.text != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("wrapped: %w", err)) != tc.reason || strings.Contains(err.Error(), secret) {
 				t.Fatalf("result text = %q, error = %v, reason = %q, want %q", result.text, err, ProtocolReason(err), tc.reason)
 			}
 		})
 	}
-	_, err := readCompletion(iotest.ErrReader(errors.New(secret)), nil)
+	_, err := readCompletion(iotest.ErrReader(errors.New(secret)), responseOptions{})
 	if !errors.Is(err, ErrProtocol) || ProtocolReason(err) != "sse_read_failed" || strings.Contains(err.Error(), secret) {
 		t.Fatalf("read fault = %v (%q)", err, ProtocolReason(err))
 	}
-	_, err = readCompletion(iotest.ErrReader(context.DeadlineExceeded), nil)
+	_, err = readCompletion(iotest.ErrReader(context.DeadlineExceeded), responseOptions{})
 	if !errors.Is(err, context.DeadlineExceeded) || ProtocolReason(err) != "" {
 		t.Fatalf("read deadline = %v (%q)", err, ProtocolReason(err))
 	}

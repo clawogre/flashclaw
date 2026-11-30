@@ -19,6 +19,10 @@ func turnErrorDetails(err error) (reason, detail string) {
 	switch {
 	case errors.Is(err, errReceiveMedia):
 		return "telegram_attachment_unavailable", "未能保存 Telegram 附件。请确认文件不超过 20 MiB，稍后重新发送。"
+	case errors.Is(err, conversation.ErrCompactionRebuild):
+		return "compaction_rebuild_failed", "上下文压缩已保存，本轮暂时无法使用更新后的上下文回复。"
+	case errors.Is(err, conversation.ErrCompaction):
+		return "compaction_failed", "上下文压缩失败，本次压缩未生效。"
 	case errors.Is(err, conversation.ErrHistory):
 		return "history_unavailable", "暂时无法读写对话记录。"
 	case errors.Is(err, codex.ErrLoginRequired):

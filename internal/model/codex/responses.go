@@ -115,7 +115,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		appendFollowUps(conversation.TakeFollowUps(ctx))
 		req["input"] = input
-		completed, err := m.completeRound(ctx, req, reasoning["summary"] != "")
+		var options responseOptions
+		if reasoning["summary"] != "" {
+			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
+		}
+		completed, err := m.completeRound(ctx, req, options)
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -194,7 +198,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 }
 
-func (m *Model) completeRound(ctx context.Context, req map[string]any, reportSummary bool) (completion, error) {
+func (m *Model) completeRound(ctx context.Context, req map[string]any, options responseOptions) (completion, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return completion{}, errors.New("encode Codex request")
@@ -217,10 +221,7 @@ func (m *Model) completeRound(ctx context.Context, req map[string]any, reportSum
 		return completion{}, fmt.Errorf("Codex inference request: %w", err)
 	}
 	defer resp.Body.Close()
-	if reportSummary {
-		return readResponseWithSummary(resp, func(text string) { conversation.ReportReasoningSummary(ctx, text) })
-	}
-	return readResponse(resp)
+	return readResponse(resp, options)
 }
 
 type inputItem struct {
@@ -326,11 +327,12 @@ func (e *summaryParameterError) Error() string {
 	return fmt.Sprintf("Codex inference HTTP %d", e.status)
 }
 
-func readResponse(resp *http.Response) (completion, error) {
-	return readResponseWithSummary(resp, nil)
+type responseOptions struct {
+	reportSummary func(string)
+	compaction    bool
 }
 
-func readResponseWithSummary(resp *http.Response, report func(string)) (completion, error) {
+func readResponse(resp *http.Response, options responseOptions) (completion, error) {
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode != http.StatusOK {
 		var payload struct {
@@ -340,20 +342,20 @@ func readResponseWithSummary(resp *http.Response, report func(string)) (completi
 		if e := classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", e, resp.StatusCode)
 		}
-		if report != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
+		if options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, &summaryParameterError{status: resp.StatusCode}
 		}
 		return completion{}, fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)
 	}
 	if mt == "text/event-stream" {
-		return readCompletion(resp.Body, report)
+		return readCompletion(resp.Body, options)
 	}
 	// Accept a rewritten content type only if the body starts with SSE framing.
 	body := bufio.NewReader(resp.Body)
 	b, _ := body.Peek(8)
 	if bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte(":")) {
-		return readCompletion(body, report)
+		return readCompletion(body, options)
 	}
 	return completion{}, sseExpectedStream
 }
@@ -449,8 +451,8 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 	}
 }
 
-func readCompletion(body io.Reader, report func(string)) (completion, error) {
-	summaries := summaryRound{report: report}
+func readCompletion(body io.Reader, options responseOptions) (completion, error) {
+	summaries := summaryRound{report: options.reportSummary}
 	limited := &io.LimitedReader{R: body, N: 8 << 20}
 	s := bufio.NewScanner(limited)
 	s.Buffer(make([]byte, 8192), 512<<10)
@@ -481,6 +483,9 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 		if json.Unmarshal([]byte(data), &ev) != nil || ev.Type == "" {
 			return completion{}, sseInvalidEvent
 		}
+		if options.compaction && hasNonTextOutput(ev.Type, data) {
+			return completion{}, sseNonTextCompaction
+		}
 		switch ev.Type {
 		case "response.output_text.delta":
 			deltas.WriteString(ev.Delta)
@@ -490,30 +495,19 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed", "response.done":
-			if ev.Response.Status != "" && ev.Response.Status != "completed" {
+			if ev.Response.Status != "completed" && (options.compaction || ev.Response.Status != "") {
 				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 					return completion{}, e
 				}
 				return completion{}, sseTerminalStatus
 			}
 			result := completion{output: ev.Response.Output}
-			var final strings.Builder
-			for _, item := range result.output {
-				if item.Type != "message" {
-					continue
-				}
-				var parts []struct{ Type, Text string }
-				if len(item.Content) > 0 && json.Unmarshal(item.Content, &parts) != nil {
-					return completion{}, sseInvalidContent
-				}
-				for _, part := range parts {
-					if part.Type == "output_text" {
-						final.WriteString(part.Text)
-					}
-				}
+			text, err := completedText(result.output, options.compaction)
+			if err != nil {
+				return completion{}, err
 			}
-			result.text = strings.TrimSpace(final.String())
-			if result.text == "" {
+			result.text = text
+			if result.text == "" && !options.compaction {
 				result.text = strings.TrimSpace(deltas.String())
 			}
 			if result.text == "" && len(result.calls()) == 0 {
@@ -550,4 +544,34 @@ func readCompletion(body io.Reader, report func(string)) (completion, error) {
 		return completion{}, sseStreamSizeLimit
 	}
 	return completion{}, sseUnexpectedEOF
+}
+
+func completedText(output []responseItem, compaction bool) (string, error) {
+	var text strings.Builder
+	for _, item := range output {
+		if compaction && item.Status != "" && item.Status != "completed" {
+			return "", sseTerminalStatus
+		}
+		if item.Type != "message" {
+			if compaction && item.Type != "reasoning" {
+				return "", sseNonTextCompaction
+			}
+			continue
+		}
+		if compaction && item.Role != "assistant" {
+			return "", sseNonTextCompaction
+		}
+		var parts []struct{ Type, Text string }
+		if len(item.Content) > 0 && json.Unmarshal(item.Content, &parts) != nil {
+			return "", sseInvalidContent
+		}
+		for _, part := range parts {
+			if part.Type == "output_text" {
+				text.WriteString(part.Text)
+			} else if compaction {
+				return "", sseNonTextCompaction
+			}
+		}
+	}
+	return strings.TrimSpace(text.String()), nil
 }

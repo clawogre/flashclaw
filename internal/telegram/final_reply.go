@@ -30,10 +30,14 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	if logger != nil {
 		logger.Warn("Telegram rich reply rejected; falling back to plain text", zap.String("reason", reason))
 	}
+	return sendPlainReply(ctx, b, k, reply)
+}
+
+func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) error {
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return err
 	}
-	_, err = b.SendMessage(ctx, &bot.SendMessageParams{
+	_, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		Text:            reply,

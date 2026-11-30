@@ -30,15 +30,16 @@ type incoming struct {
 	messageID  int
 	text       string
 	attachment *attachment
+	command    contextCommand
 }
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, workspace string) error {
+func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string) error {
 	return run(ctx, token, chatID, userID, model, history, logger, workspace)
 }
 
-func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, workspace string, opts ...bot.Option) error {
+func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	ctx = withMessagePacer(ctx, chatID < 0)
@@ -53,8 +54,8 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	recent := make(map[int64]struct{})
 	var ids [dedupeWindow]int64
 	nextID := 0
-	handle := func(_ context.Context, b *bot.Bot, u *models.Update) {
-		k, item, ok := route(u.Message, chatID, userID)
+	enqueue := func(b *bot.Bot, u *models.Update, command contextCommand) {
+		k, item, ok := route(u.Message, chatID, userID, command)
 		if !ok || ctx.Err() != nil {
 			return
 		}
@@ -83,7 +84,8 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	}
 	opts = append([]bot.Option{bot.WithHTTPClient(50*time.Second, mediaAPIClient{httpClient})}, opts...)
 	opts = append(opts, bot.WithWorkers(1), bot.WithNotAsyncHandlers(),
-		bot.WithAllowedUpdates(bot.AllowedUpdates{"message"}), bot.WithDefaultHandler(handle),
+		bot.WithAllowedUpdates(bot.AllowedUpdates{"message"}),
+		bot.WithDefaultHandler(func(_ context.Context, b *bot.Bot, u *models.Update) { enqueue(b, u, "") }),
 		bot.WithErrorsHandler(func(err error) {
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
@@ -96,6 +98,8 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	if err != nil {
 		return errors.New("Telegram getMe failed; check the test bot token and connectivity")
 	}
+	registerContextCommands(b, enqueue)
+	setContextCommandMenu(ctx, b, chatID, userID, logger)
 	logger.Info("FlashClaw polling started")
 	b.Start(ctx)
 	stop()
@@ -103,13 +107,16 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	return nil
 }
 
-func route(m *models.Message, chatID, userID int64) (conversation.Key, incoming, bool) {
+func route(m *models.Message, chatID, userID int64, command contextCommand) (conversation.Key, incoming, bool) {
 	if m == nil || m.Chat.ID != chatID || m.From == nil || m.From.ID != userID || m.From.IsBot || m.SenderChat != nil || m.ID <= 0 {
 		return conversation.Key{}, incoming{}, false
 	}
 	text := strings.TrimSpace(m.Text)
 	a := messageAttachment(m)
-	if a == nil && (text == "" || strings.HasPrefix(text, "/")) {
+	item := incoming{messageID: m.ID, text: text, attachment: a}
+	if command != "" && a == nil && standaloneCommand(m) {
+		item.command, item.text = command, ""
+	} else if a == nil && (text == "" || strings.HasPrefix(text, "/")) {
 		return conversation.Key{}, incoming{}, false
 	}
 	// Omit message_thread_id in General and non-topic chats.
@@ -117,13 +124,13 @@ func route(m *models.Message, chatID, userID int64) (conversation.Key, incoming,
 	if m.IsTopicMessage && m.MessageThreadID > 1 {
 		k.ThreadID = m.MessageThreadID
 	}
-	return k, incoming{messageID: m.ID, text: text, attachment: a}, true
+	return k, item, true
 }
 
-func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.History, logger *zap.Logger, media *mediaTransport) {
+func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, media *mediaTransport) {
 	session := conversation.New(model, history, k)
-	// Hold the first attachment seen by the follow-up checkpoint so it
-	// starts a new turn before any text queued behind it.
+	// Hold the first attachment or command seen by the follow-up checkpoint
+	// so it runs before any text queued behind it.
 	pending := make(chan incoming, 1)
 	for ctx.Err() == nil {
 		next := queue
@@ -134,7 +141,11 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 		case <-ctx.Done():
 			return
 		case item := <-next:
-			serveTurn(ctx, b, k, session, queue, pending, item, logger, media)
+			if item.command != "" {
+				serveContextCommand(ctx, b, k, session, item.command, logger)
+			} else {
+				serveTurn(ctx, b, k, session, queue, pending, item, logger, media)
+			}
 		}
 	}
 }
@@ -155,12 +166,13 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}()
 	}
 	progressCtx, stopProgress := context.WithCancel(ctx)
-	reportSummary, reportActivity, finishProgress := startTurnProgress(progressCtx, b, k)
+	reportSummary, reportActivity, reportCompaction, finishProgress := startTurnProgress(progressCtx, b, k)
 	modelCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, func(text string) {
 		reportSummary(text)
 	}), func(name, detail string) {
 		reportActivity(name, detail)
 	})
+	modelCtx = conversation.WithCompactionObserver(modelCtx, reportCompaction)
 	accepted := 0
 	var retired sync.WaitGroup
 	modelCtx = conversation.WithFollowUpSource(modelCtx, func() []string {
@@ -174,7 +186,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				defer close(done)
 				old().log(turnLogger)
 			})
-			reportSummary, reportActivity, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
+			reportSummary, reportActivity, _, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
 		}
 		return batch
 	})
@@ -193,19 +205,24 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	finishProgress().log(turnLogger)
 	stopProgress()
 	retired.Wait()
+	deliverTurn(ctx, b, k, "answer", reply, err, turnLogger)
+}
+
+func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind, reply string, err error, turnLogger *zap.Logger) {
 	if ctx.Err() != nil {
 		return
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-	deliveryKind := "answer"
 	sendStarted := time.Now()
 	if err != nil {
 		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
 		turnLogger.Warn("turn failed", turnErrorFields(err, reason)...)
 		err = sendTurnError(sendCtx, b, k, detail)
-	} else {
+	} else if deliveryKind == "answer" {
 		err = sendFinalReply(sendCtx, b, k, reply, turnLogger)
+	} else {
+		err = sendPlainReply(sendCtx, b, k, reply)
 	}
 	cancel()
 	duration := zap.Int64("elapsed_ms", time.Since(sendStarted).Milliseconds())
@@ -220,15 +237,14 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 // Drain only the messages already available at this checkpoint. Messages
 // arriving after the final checkpoint or exceeding the cap start a later turn.
 func drainFollowUps(queue <-chan incoming, remaining int, pending chan<- incoming) (texts []string) {
-	// Media always starts a new turn. Preserve the first attachment and do
-	// not pull any text from behind it into the current model turn.
+	// Preserve the first attachment or command and leave all later items queued.
 	if len(pending) != 0 {
 		return nil
 	}
 	for range remaining {
 		select {
 		case item := <-queue:
-			if item.attachment != nil {
+			if item.attachment != nil || item.command != "" {
 				pending <- item
 				return texts
 			}

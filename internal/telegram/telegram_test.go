@@ -31,6 +31,16 @@ func (f modelFunc) Complete(ctx context.Context, m []conversation.Message) (stri
 	return f(ctx, m)
 }
 
+type emptyContextStore struct{ conversation.ContextStore }
+
+func (emptyContextStore) LoadContext(ctx context.Context, _ conversation.Key) (conversation.ContextState, error) {
+	return conversation.ContextState{}, ctx.Err()
+}
+
+func (emptyContextStore) Append(ctx context.Context, _ conversation.Key, _ conversation.Turn) error {
+	return ctx.Err()
+}
+
 type sent struct {
 	ChatID int64  `json:"chat_id"`
 	Thread *int   `json:"message_thread_id"`
@@ -82,7 +92,7 @@ func TestPollingWithSQLite(t *testing.T) {
 			case <-time.After(10 * time.Millisecond):
 				respond([]models.Update{})
 			}
-		case "/bot100:test/setMessageReaction", "/bot100:test/sendChatAction":
+		case "/bot100:test/setMyCommands", "/bot100:test/setMessageReaction", "/bot100:test/sendChatAction":
 			respond(true)
 		case "/bot100:test/sendRichMessage", "/bot100:test/sendMessage":
 			if err := r.ParseMultipartForm(1 << 16); err != nil {

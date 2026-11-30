@@ -34,16 +34,6 @@ func (r replyStatusResponse) Close() error {
 	return nil
 }
 
-type replyStatusHistory struct{}
-
-func (replyStatusHistory) Recent(ctx context.Context, _ conversation.Key, _ int) ([]conversation.Turn, error) {
-	return nil, ctx.Err()
-}
-
-func (replyStatusHistory) Append(ctx context.Context, _ conversation.Key, _ conversation.Turn) error {
-	return ctx.Err()
-}
-
 func TestServeReplyStatus(t *testing.T) {
 	const (
 		chatID    int64 = -1001234567890
@@ -130,7 +120,7 @@ func TestServeReplyStatus(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, replyStatusHistory{}, zap.NewNop(), nil)
+				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, emptyContextStore{}, zap.NewNop(), nil)
 			}()
 			defer func() {
 				cancel()

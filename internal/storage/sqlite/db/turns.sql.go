@@ -31,35 +31,95 @@ func (q *Queries) InsertTurn(ctx context.Context, arg InsertTurnParams) error {
 	return err
 }
 
-const listRecentTurns = `-- name: ListRecentTurns :many
-SELECT user_text, assistant_text
+const listNewestTurns = `-- name: ListNewestTurns :many
+SELECT id, user_text, assistant_text
 FROM turns
-WHERE chat_id = ? AND thread_id = ?
+WHERE chat_id = ? AND thread_id = ? AND id > ?3 AND id <= ?4
 ORDER BY id DESC
-LIMIT ?3
+LIMIT ?5
 `
 
-type ListRecentTurnsParams struct {
+type ListNewestTurnsParams struct {
 	ChatID    int64
 	ThreadID  int64
+	AfterID   int64
+	ThroughID int64
 	TurnLimit int64
 }
 
-type ListRecentTurnsRow struct {
+type ListNewestTurnsRow struct {
+	ID            int64
 	UserText      string
 	AssistantText string
 }
 
-func (q *Queries) ListRecentTurns(ctx context.Context, arg ListRecentTurnsParams) ([]ListRecentTurnsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listRecentTurns, arg.ChatID, arg.ThreadID, arg.TurnLimit)
+func (q *Queries) ListNewestTurns(ctx context.Context, arg ListNewestTurnsParams) ([]ListNewestTurnsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listNewestTurns,
+		arg.ChatID,
+		arg.ThreadID,
+		arg.AfterID,
+		arg.ThroughID,
+		arg.TurnLimit,
+	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListRecentTurnsRow
+	var items []ListNewestTurnsRow
 	for rows.Next() {
-		var i ListRecentTurnsRow
-		if err := rows.Scan(&i.UserText, &i.AssistantText); err != nil {
+		var i ListNewestTurnsRow
+		if err := rows.Scan(&i.ID, &i.UserText, &i.AssistantText); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listOldestTurns = `-- name: ListOldestTurns :many
+SELECT id, user_text, assistant_text
+FROM turns
+WHERE chat_id = ? AND thread_id = ? AND id > ?3 AND id <= ?4
+ORDER BY id ASC
+LIMIT ?5
+`
+
+type ListOldestTurnsParams struct {
+	ChatID    int64
+	ThreadID  int64
+	AfterID   int64
+	ThroughID int64
+	TurnLimit int64
+}
+
+type ListOldestTurnsRow struct {
+	ID            int64
+	UserText      string
+	AssistantText string
+}
+
+func (q *Queries) ListOldestTurns(ctx context.Context, arg ListOldestTurnsParams) ([]ListOldestTurnsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listOldestTurns,
+		arg.ChatID,
+		arg.ThreadID,
+		arg.AfterID,
+		arg.ThroughID,
+		arg.TurnLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListOldestTurnsRow
+	for rows.Next() {
+		var i ListOldestTurnsRow
+		if err := rows.Scan(&i.ID, &i.UserText, &i.AssistantText); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -23,13 +23,13 @@ const (
 	reasoningSummaryFinishTimeout  = 4 * time.Second
 )
 
-// startTurnProgress coalesces public summaries and tool activities. Its context
-// is the topic worker's, so finish can flush after the model turn ends.
-func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
+// startTurnProgress coalesces public summaries, tool activity and compaction
+// progress. Its context outlives inference so finish can flush the display.
+func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) (func(string), func(string, string), func(conversation.CompactionProgress), func() summaryDelivery) {
 	return startProgressSegment(ctx, b, k, nil, "")
 }
 
-func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), finish func() summaryDelivery) {
+func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), reportCompaction func(conversation.CompactionProgress), finish func() summaryDelivery) {
 	workerCtx, cancel := context.WithCancel(ctx)
 	lines := make(chan string, turnProgressQueueLines)
 	if initialLine != "" {
@@ -77,6 +77,11 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			queueLine(line)
 		}
 	}
+	reportCompaction = func(event conversation.CompactionProgress) {
+		if line := compactionProgressLine(event); line != "" {
+			queueLine(line)
+		}
+	}
 	finish = func() summaryDelivery {
 		once.Do(func() { close(finishing) })
 		timer := time.NewTimer(reasoningSummaryFinishTimeout)
@@ -91,7 +96,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			return telemetry.snapshot("timeout")
 		}
 	}
-	return reportSummary, reportActivity, finish
+	return reportSummary, reportActivity, reportCompaction, finish
 }
 
 // Provider summaries sometimes begin with Markdown, even though the progress
