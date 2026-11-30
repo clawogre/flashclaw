@@ -94,6 +94,7 @@ type openAIChoice struct {
 		conversation.Message
 		ToolCalls          json.RawMessage `json:"tool_calls"`
 		LegacyFunctionCall json.RawMessage `json:"function_call"`
+		Refusal            json.RawMessage `json:"refusal"`
 	} `json:"message"`
 	FinishReason json.RawMessage `json:"finish_reason"`
 }
@@ -160,6 +161,36 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 		return choice.Message.Content, nil
 	}
+}
+
+// Summarize makes one text-only request for a compaction transcript.
+func (p *OpenAI) Summarize(ctx context.Context, transcript string) (string, error) {
+	prompt := conversation.CompactionPrompt
+	input := openAIRequest{Model: p.name, Messages: []openAIMessage{
+		{Role: "system", Content: &prompt},
+		{Role: "user", Content: &transcript},
+	}}
+	body, err := input.encode()
+	if err != nil {
+		return "", err
+	}
+	choice, err := p.chat(ctx, body, true)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
+		return "", err
+	}
+	var finish, refusal string
+	refusalField := choice.Message.Refusal
+	if json.Unmarshal(choice.FinishReason, &finish) != nil || finish != "stop" || choice.Message.Role != "assistant" ||
+		(len(refusalField) != 0 && (json.Unmarshal(refusalField, &refusal) != nil || refusal != "")) {
+		return "", errors.New("model did not return a completed text summary")
+	}
+	if calls, err := choice.toolCalls(); err != nil || len(calls) != 0 {
+		return "", errInvalidOpenAIToolCall
+	}
+	return conversation.ValidateCompactionSummary(choice.Message.Content)
 }
 
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
@@ -251,7 +282,7 @@ func appendToolRound(ctx context.Context, turnTools tools.ToolSet, input *openAI
 	return nil, nil
 }
 
-func (p *OpenAI) chat(ctx context.Context, body []byte, toolsEnabled bool) (openAIChoice, error) {
+func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool) (openAIChoice, error) {
 	var choice openAIChoice
 	if err := ctx.Err(); err != nil {
 		return choice, err
@@ -283,9 +314,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, toolsEnabled bool) (open
 	var result struct {
 		Choices []openAIChoice `json:"choices"`
 	}
-	if toolsEnabled {
-		// Strict decoding rejects ambiguous duplicate fields before they can
-		// influence tool execution. Keep the legacy parser in text-only mode.
+	if strict {
+		// Duplicate fields could affect tool execution or a compaction commit.
+		// Keep the legacy parser for ordinary text-only replies.
 		err = jsonv2.Unmarshal(b, &result)
 	} else {
 		err = json.Unmarshal(b, &result)

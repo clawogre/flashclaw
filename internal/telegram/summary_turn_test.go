@@ -19,11 +19,8 @@ import (
 )
 
 type summaryTurnHistory struct {
+	emptyContextStore
 	saved chan conversation.Turn
-}
-
-func (h summaryTurnHistory) Recent(context.Context, conversation.Key, int) ([]conversation.Turn, error) {
-	return nil, nil
 }
 
 func (h summaryTurnHistory) Append(ctx context.Context, _ conversation.Key, turn conversation.Turn) error {
@@ -113,7 +110,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		registry.Execute(ctx, "load_skill", `{"name":"web-search"}`)
 		return answer, nil
 	})
-	history := summaryTurnHistory{make(chan conversation.Turn, 2)}
+	history := summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	queue := make(chan incoming, 1)
 	queue <- incoming{messageID: 19, text: "测试问题"}
 	done := make(chan struct{})

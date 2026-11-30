@@ -36,14 +36,22 @@ func appendTestTurn(t *testing.T, s *Store, key conversation.Key, turn conversat
 	}
 }
 
-func checkRecent(t *testing.T, s *Store, key conversation.Key, limit int, want []conversation.Turn) {
+func checkNewestTurns(t *testing.T, s *Store, key conversation.Key, limit int, want ...conversation.Turn) {
 	t.Helper()
-	got, err := s.Recent(t.Context(), key, limit)
+	state, err := s.LoadContext(t.Context(), key)
 	if err != nil {
-		t.Fatalf("recent turns for %+v: %v", key, err)
+		t.Fatalf("load context for %+v: %v", key, err)
+	}
+	rows, err := s.NewestTurns(t.Context(), key, state.ThroughID, state.LastID, limit)
+	if err != nil {
+		t.Fatalf("newest turns for %+v: %v", key, err)
+	}
+	got := make([]conversation.Turn, 0, len(rows))
+	for _, row := range rows {
+		got = append(got, row.Turn)
 	}
 	if !slices.Equal(got, want) {
-		t.Fatalf("recent %d for %+v = %+v, want %+v", limit, key, got, want)
+		t.Fatalf("newest %d for %+v = %+v, want %+v", limit, key, got, want)
 	}
 }
 
@@ -87,13 +95,13 @@ func TestStoreMigrationPersistenceAndIsolation(t *testing.T) {
 	t.Run("fresh database", func(t *testing.T) {
 		s := openTestStore(t, path)
 		checkFirstMigrationAppliedOnce(t, s)
-		checkRecent(t, s, primary, 10, nil)
+		checkNewestTurns(t, s, primary, 10)
 		appendTestTurn(t, s, primary, primaryTurns[0])
 		appendTestTurn(t, s, otherThread, threadTurn)
 		appendTestTurn(t, s, otherChat, chatTurn)
 		appendTestTurn(t, s, primary, primaryTurns[1])
-		checkRecent(t, s, primary, 10, primaryTurns[:2])
-		checkRecent(t, s, primary, 1, primaryTurns[1:2])
+		checkNewestTurns(t, s, primary, 10, primaryTurns[1], primaryTurns[0])
+		checkNewestTurns(t, s, primary, 1, primaryTurns[1])
 
 		var journalMode string
 		if err := s.conn.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&journalMode); err != nil {
@@ -112,29 +120,29 @@ func TestStoreMigrationPersistenceAndIsolation(t *testing.T) {
 	t.Run("reopened database", func(t *testing.T) {
 		s := openTestStore(t, path)
 		checkFirstMigrationAppliedOnce(t, s)
-		checkRecent(t, s, primary, 10, primaryTurns[:2])
-		checkRecent(t, s, otherThread, 10, []conversation.Turn{threadTurn})
-		checkRecent(t, s, otherChat, 10, []conversation.Turn{chatTurn})
-		checkRecent(t, s, conversation.Key{ChatID: otherChat.ChatID, ThreadID: otherThread.ThreadID}, 10, nil)
+		checkNewestTurns(t, s, primary, 10, primaryTurns[1], primaryTurns[0])
+		checkNewestTurns(t, s, otherThread, 10, threadTurn)
+		checkNewestTurns(t, s, otherChat, 10, chatTurn)
+		checkNewestTurns(t, s, conversation.Key{ChatID: otherChat.ChatID, ThreadID: otherThread.ThreadID}, 10)
 		appendTestTurn(t, s, primary, primaryTurns[2])
-		checkRecent(t, s, primary, 10, primaryTurns)
+		checkNewestTurns(t, s, primary, 10, primaryTurns[2], primaryTurns[1], primaryTurns[0])
 	})
 }
 
-// recentQueryRecorder forwards the generated sqlc query to SQLite and records
+// pageQueryRecorder forwards the generated sqlc query to SQLite and records
 // the actual SQL and bindings for EXPLAIN, so the plan check cannot drift.
-type recentQueryRecorder struct {
+type pageQueryRecorder struct {
 	*sql.DB
 	query string
 	args  []any
 }
 
-func (r *recentQueryRecorder) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+func (r *pageQueryRecorder) QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	r.query, r.args = query, slices.Clone(args)
 	return r.DB.QueryContext(ctx, query, args...)
 }
 
-func TestStoreRecentUsesConversationIndex(t *testing.T) {
+func TestStorePagesUseConversationIndex(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
 	const (
 		rowCount    = 100_000
@@ -165,22 +173,41 @@ ORDER BY n
 		t.Fatalf("seeded rows = %d, err = %v, want %d rows", n, err, rowCount)
 	}
 
-	recorder := &recentQueryRecorder{DB: s.conn}
+	recorder := &pageQueryRecorder{DB: s.conn}
 	s.q = db.New(recorder)
-	want := make([]conversation.Turn, 0, limit)
-	for id := lastSparse - (limit-1)*sparseEvery; id <= lastSparse; id += sparseEvery {
-		want = append(want, conversation.Turn{
-			User: fmt.Sprintf("user %d", id), Assistant: fmt.Sprintf("assistant %d", id),
+	for _, page := range []struct {
+		name    string
+		read    func(context.Context, conversation.Key, int64, int64, int) ([]conversation.StoredTurn, error)
+		firstID int64
+		step    int64
+	}{
+		{"oldest", s.OldestTurns, 15_000, sparseEvery},
+		{"newest", s.NewestTurns, 85_000, -sparseEvery},
+	} {
+		t.Run(page.name, func(t *testing.T) {
+			turns, err := page.read(t.Context(), key, 10_000, 85_000, limit)
+			if err != nil || len(turns) != limit {
+				t.Fatalf("page length = %d, err = %v, want %d", len(turns), err, limit)
+			}
+			for i, turn := range turns {
+				id := page.firstID + int64(i)*page.step
+				if turn.ID != id || turn.User != fmt.Sprintf("user %d", id) || turn.Assistant != fmt.Sprintf("assistant %d", id) {
+					t.Fatalf("turn %d = %+v, want row %d", i, turn, id)
+				}
+			}
+			checkPagePlan(t, recorder)
 		})
 	}
-	checkRecent(t, s, key, limit, want)
+}
 
+func checkPagePlan(t *testing.T, recorder *pageQueryRecorder) {
+	t.Helper()
 	if recorder.query == "" {
-		t.Fatal("Store.Recent did not issue the sqlc query")
+		t.Fatal("page read did not issue the sqlc query")
 	}
-	rows, err := s.conn.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+recorder.query, recorder.args...)
+	rows, err := recorder.DB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+recorder.query, recorder.args...)
 	if err != nil {
-		t.Fatalf("explain recent query: %v", err)
+		t.Fatalf("explain page query: %v", err)
 	}
 	defer rows.Close()
 
@@ -198,7 +225,7 @@ ORDER BY n
 			t.Errorf("unexpected scan or temp sort: %s", detail)
 		}
 		if strings.HasPrefix(upper, "SEARCH TURNS USING ") &&
-			strings.Contains(upper, " INDEX TURNS_BY_CONVERSATION (CHAT_ID=? AND THREAD_ID=?)") {
+			strings.Contains(upper, " INDEX TURNS_BY_CONVERSATION (CHAT_ID=? AND THREAD_ID=? AND ID>? AND ID<?)") {
 			indexedSearch = true
 		}
 	}
@@ -206,7 +233,7 @@ ORDER BY n
 		t.Fatalf("read query plan: %v", err)
 	}
 	if !indexedSearch {
-		t.Fatalf("expected indexed search on both conversation keys, plan = %v", details)
+		t.Fatalf("expected indexed search on both conversation keys and ID bounds, plan = %v", details)
 	}
-	t.Logf("recent query plan: %v", details)
+	t.Logf("page query plan: %v", details)
 }

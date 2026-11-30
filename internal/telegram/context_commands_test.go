@@ -1,0 +1,281 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+)
+
+const contextTestToken = "100:context-test"
+
+const contextTestURL = "https://bot-api.invalid"
+
+// Use the SDK's actual request and update handling with an in-process API.
+func contextTestOptions(t *testing.T, handle func(http.ResponseWriter, *http.Request, string)) []bot.Option {
+	t.Helper()
+	client := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		method, ok := strings.CutPrefix(r.URL.String(), contextTestURL+"/bot"+contextTestToken+"/")
+		if !ok || r.Method != http.MethodPost {
+			return nil, fmt.Errorf("unexpected fixture endpoint")
+		}
+		if r.Header.Get("Content-Type") != "" {
+			if err := r.ParseMultipartForm(64 << 10); err != nil {
+				return nil, fmt.Errorf("parse %s fixture form: %w", method, err)
+			}
+			defer r.MultipartForm.RemoveAll()
+		}
+		rec := httptest.NewRecorder()
+		if method == "getMe" {
+			telegramOK(rec, models.BotFullInfo{
+				ID: 100, IsBot: true, Username: "flashclaw_test_bot", ActiveUsernames: []string{"flashclaw_alias_bot"},
+			})
+		} else {
+			handle(rec, r, method)
+		}
+		return rec.Result(), nil
+	})}
+	return []bot.Option{bot.WithServerURL(contextTestURL), bot.WithHTTPClient(time.Minute, client)}
+}
+
+func commandUpdate(id int64, thread int, chatID, userID int64, text string) models.Update {
+	u := update(id, int(id), thread, chatID, userID, text)
+	u.Message.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeBotCommand, Length: len(text)}}
+	return u
+}
+
+func TestTelegramContextCommandRouting(t *testing.T) {
+	const chatID, userID = -1002020, 710
+	for _, tc := range []struct {
+		name, text string
+		edit       func(*models.Message)
+		command    contextCommand
+		routed     bool
+		attachment bool
+		general    bool
+	}{
+		{name: "bare compact", text: "/compact", command: commandCompact, routed: true},
+		{name: "bare new", text: "/new", command: commandNew, routed: true},
+		{name: "primary username", text: "/new@FlashClaw_Test_Bot", command: commandNew, routed: true},
+		{name: "active username", text: "/compact@flashclaw_alias_bot", command: commandCompact, routed: true},
+		{name: "General ignores a stray thread ID", text: "/new", command: commandNew, routed: true, general: true,
+			edit: func(m *models.Message) { m.IsTopicMessage = false }},
+		{name: "another bot", text: "/new@another_bot"},
+		{name: "username prefix", text: "/compact@flashclaw_test_bot_two"},
+		{name: "unknown", text: "/start"},
+		{name: "command prefix", text: "/newer"},
+		{name: "arguments", text: "/compact now", edit: func(m *models.Message) { m.Entities[0].Length = len("/compact") }},
+		{name: "trailing space", text: "/new ", edit: func(m *models.Message) { m.Entities[0].Length = len("/new") }},
+		{name: "plain pasted text", text: "/new", edit: func(m *models.Message) { m.Entities = nil }},
+		{name: "in prose", text: "try /new", routed: true, edit: func(m *models.Message) {
+			m.Entities[0].Offset, m.Entities[0].Length = len("try "), len("/new")
+		}},
+		{name: "formatted quote", text: "/new", edit: func(m *models.Message) {
+			m.Entities = append(m.Entities, models.MessageEntity{Type: models.MessageEntityTypeBlockquote, Length: len(m.Text)})
+		}},
+		{name: "forwarded command", text: "/new", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }},
+		{name: "quoted reply", text: "/new", routed: true, edit: func(m *models.Message) {
+			m.Quote = &models.TextQuote{Text: m.Text, Entities: m.Entities}
+			m.Text, m.Entities = "comment on quote", nil
+		}},
+		{name: "caption", text: "/compact", routed: true, attachment: true, edit: func(m *models.Message) {
+			m.Caption, m.CaptionEntities = m.Text, m.Entities
+			m.Text, m.Entities = "", nil
+			m.Document = &models.Document{FileID: "fixture-document"}
+		}},
+		{name: "wrong user", text: "/new", edit: func(m *models.Message) { m.From.ID++ }},
+		{name: "wrong chat", text: "/new", edit: func(m *models.Message) { m.Chat.ID-- }},
+		{name: "bot sender", text: "/new", edit: func(m *models.Message) { m.From.IsBot = true }},
+		{name: "anonymous sender", text: "/new", edit: func(m *models.Message) { m.SenderChat = &models.Chat{} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got incoming
+			var key conversation.Key
+			var routed bool
+			enqueue := func(_ *bot.Bot, u *models.Update, command contextCommand) {
+				key, got, routed = route(u.Message, chatID, userID, command)
+			}
+			opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
+				t.Errorf("unexpected API call %s", method)
+				w.WriteHeader(http.StatusBadRequest)
+			})
+			b, err := bot.New(contextTestToken, append(opts, bot.WithNotAsyncHandlers(),
+				bot.WithDefaultHandler(func(_ context.Context, b *bot.Bot, u *models.Update) { enqueue(b, u, "") }))...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			registerContextCommands(b, enqueue)
+			u := commandUpdate(1, 42, chatID, userID, tc.text)
+			if tc.edit != nil {
+				tc.edit(u.Message)
+			}
+			b.ProcessUpdate(t.Context(), &u)
+			if routed != tc.routed || got.command != tc.command || (got.attachment != nil) != tc.attachment {
+				t.Fatalf("routed=%v item=%+v", routed, got)
+			}
+			if got.command != "" && got.text != "" {
+				t.Fatalf("command carried prompt text: %q", got.text)
+			}
+			wantThread := 42
+			if tc.general {
+				wantThread = 0
+			}
+			if routed && key != (conversation.Key{ChatID: chatID, ThreadID: wantThread}) {
+				t.Fatalf("routed key = %+v", key)
+			}
+		})
+	}
+}
+
+func checkContextCommandMenu(t *testing.T, r *http.Request, scopeType string, chatID, userID int64) {
+	t.Helper()
+	var scope struct {
+		Type   string
+		ChatID int64 `json:"chat_id"`
+		UserID int64 `json:"user_id"`
+	}
+	if err := json.Unmarshal([]byte(r.FormValue("scope")), &scope); err != nil ||
+		scope.Type != scopeType || scope.ChatID != chatID || scope.UserID != userID {
+		t.Errorf("command scope = %q, err=%v", r.FormValue("scope"), err)
+	}
+	var commands []models.BotCommand
+	if err := json.Unmarshal([]byte(r.FormValue("commands")), &commands); err != nil || len(commands) != 2 ||
+		commands[0].Command != "compact" || commands[1].Command != "new" || commands[0].Description == "" || commands[1].Description == "" {
+		t.Errorf("command menu = %+v, err=%v", commands, err)
+	}
+	if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > commandMenuTimeout {
+		t.Error("menu request lacks the short setup timeout")
+	}
+}
+
+func TestTelegramPrivateCommandMenuFailureStillPolls(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chatID, userID = 710, 710
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		setupCalls, polls := 0, 0
+		opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+			switch method {
+			case "setMyCommands":
+				setupCalls++
+				checkContextCommandMenu(t, r, "chat", chatID, 0)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"ok": false, "error_code": http.StatusForbidden, "description": contextTestURL + "/bot" + contextTestToken,
+				})
+			case "getUpdates":
+				polls++
+				cancel()
+				telegramOK(w, []models.Update{})
+			default:
+				t.Errorf("unexpected API call %s", method)
+				w.WriteHeader(http.StatusBadRequest)
+			}
+		})
+		core, logs := observer.New(zap.WarnLevel)
+		if err := run(ctx, contextTestToken, chatID, userID, nil, nil, zap.New(core), t.TempDir(), opts...); err != nil {
+			t.Fatal(err)
+		}
+		warnings := logs.FilterMessage("Telegram command menu setup failed").All()
+		if setupCalls != 1 || polls != 1 || len(warnings) != 1 || warnings[0].ContextMap()["outcome"] != "api_error" {
+			t.Fatalf("menu setup calls=%d polls=%d warnings=%v", setupCalls, polls, warnings)
+		}
+		logged := fmt.Sprint(logs.All())
+		if strings.Contains(logged, contextTestToken) || strings.Contains(logged, contextTestURL) {
+			t.Fatal("menu failure logged URL or token")
+		}
+	})
+}
+
+func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
+	queue, pending := make(chan incoming, 6), make(chan incoming, 1)
+	queue <- incoming{text: "before command"}
+	queue <- incoming{command: commandNew}
+	queue <- incoming{text: "between command and media"}
+	queue <- incoming{attachment: &attachment{kind: "document"}}
+	queue <- incoming{command: commandCompact}
+	queue <- incoming{text: "after media and command"}
+	for _, tc := range []struct {
+		text    []string
+		command contextCommand
+		media   bool
+	}{
+		{text: []string{"before command"}, command: commandNew},
+		{text: []string{"between command and media"}, media: true},
+		{command: commandCompact},
+	} {
+		if got := drainFollowUps(queue, maxFollowUps, pending); !slices.Equal(got, tc.text) {
+			t.Fatalf("follow-ups=%v, want %v", got, tc.text)
+		}
+		if got := drainFollowUps(queue, maxFollowUps, pending); len(got) != 0 || len(pending) != 1 {
+			t.Fatalf("checkpoint passed a pending barrier: %v", got)
+		}
+		item := <-pending
+		if item.command != tc.command || (item.attachment != nil) != tc.media {
+			t.Fatalf("pending item=%+v, want command=%q, media=%v", item, tc.command, tc.media)
+		}
+	}
+	if got := drainFollowUps(queue, maxFollowUps, pending); !slices.Equal(got, []string{"after media and command"}) {
+		t.Fatalf("last follow-up = %v", got)
+	}
+}
+
+func TestFormatEstimatedTokens(t *testing.T) {
+	for _, tc := range []struct {
+		tokens int64
+		want   string
+	}{
+		{0, "0k"},
+		{1, "0.001k"},
+		{42, "0.042k"},
+		{1_000, "1k"},
+		{2_234, "2.2k"},
+		{200_100, "200.1k"},
+	} {
+		if got := formatEstimatedTokens(tc.tokens); got != tc.want {
+			t.Errorf("%d tokens formatted as %q, want %q", tc.tokens, got, tc.want)
+		}
+	}
+}
+
+type contextTestModel struct {
+	modelFunc
+	summarize func(context.Context, string) (string, error)
+}
+
+func (m contextTestModel) Summarize(ctx context.Context, transcript string) (string, error) {
+	return m.summarize(ctx, transcript)
+}
+
+type contextTestOutput struct {
+	method string
+	form   url.Values
+}
+
+func contextTestReply(t *testing.T, w http.ResponseWriter, r *http.Request, method string, outputs chan<- contextTestOutput) {
+	t.Helper()
+	switch method {
+	case "setMessageReaction", "sendChatAction":
+		telegramOK(w, true)
+	case "sendMessage", "editMessageText", "sendRichMessage":
+		outputs <- contextTestOutput{method, r.MultipartForm.Value}
+		telegramOK(w, models.Message{ID: 801})
+	default:
+		t.Errorf("unexpected Bot API method %s", method)
+		w.WriteHeader(http.StatusBadRequest)
+	}
+}

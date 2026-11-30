@@ -10,7 +10,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -26,8 +25,6 @@ type Store struct {
 	conn *sql.DB
 	q    *db.Queries
 }
-
-var _ conversation.History = (*Store)(nil)
 
 func Open(ctx context.Context, path string) (*Store, error) {
 	if path == "" {
@@ -114,24 +111,6 @@ func privateFiles(path string) error {
 }
 
 func (s *Store) Close() error { return s.conn.Close() }
-
-func (s *Store) Recent(ctx context.Context, key conversation.Key, limit int) ([]conversation.Turn, error) {
-	if limit <= 0 {
-		return nil, errors.New("positive history limit required")
-	}
-	rows, err := s.q.ListRecentTurns(ctx, db.ListRecentTurnsParams{
-		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), TurnLimit: int64(limit),
-	})
-	if err != nil {
-		return nil, err
-	}
-	turns := make([]conversation.Turn, 0, len(rows))
-	for _, row := range rows {
-		turns = append(turns, conversation.Turn{User: row.UserText, Assistant: row.AssistantText})
-	}
-	slices.Reverse(turns)
-	return turns, nil
-}
 
 func (s *Store) Append(ctx context.Context, key conversation.Key, turn conversation.Turn) error {
 	return s.q.InsertTurn(ctx, db.InsertTurnParams{

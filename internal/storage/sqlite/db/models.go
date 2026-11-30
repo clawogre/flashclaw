@@ -4,6 +4,13 @@
 
 package db
 
+type ConversationContext struct {
+	ChatID    int64
+	ThreadID  int64
+	ThroughID int64
+	Summary   string
+}
+
 type Turn struct {
 	ID            int64
 	ChatID        int64

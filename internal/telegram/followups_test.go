@@ -89,7 +89,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 		close(afterCheckpoint)
 		return "single final", nil
 	})
-	history := summaryTurnHistory{make(chan conversation.Turn, 2)}
+	history := summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	queue := make(chan incoming, topicQueue)
 	queue <- incoming{messageID: 19, text: "original"}
 	done := make(chan struct{})

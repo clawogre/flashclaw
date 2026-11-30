@@ -32,6 +32,7 @@ const (
 	sseInvalidEvent       protocolReason = "sse_invalid_event"
 	sseTerminalStatus     protocolReason = "sse_terminal_not_completed"
 	sseInvalidContent     protocolReason = "sse_invalid_message_content"
+	sseNonTextCompaction  protocolReason = "sse_non_text_compaction"
 	sseEmptyCompletion    protocolReason = "sse_empty_completion"
 	sseResponseFailed     protocolReason = "sse_response_failed"
 	sseResponseIncomplete protocolReason = "sse_response_incomplete"

@@ -77,7 +77,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			case <-time.After(15 * time.Millisecond):
 				telegramOK(w, []models.Update{})
 			}
-		case "/bot100:media/setMessageReaction", "/bot100:media/sendChatAction":
+		case "/bot100:media/setMyCommands", "/bot100:media/setMessageReaction", "/bot100:media/sendChatAction":
 			telegramOK(w, true)
 		case "/bot100:media/getFile":
 			getFiles.Add(1)
@@ -197,7 +197,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	done := make(chan error, 1)
-	hist := summaryTurnHistory{make(chan conversation.Turn, 2)}
+	hist := summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	go func() {
 		done <- run(ctx, "100:media", chatID, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL(srv.URL))
 	}()

@@ -3,12 +3,9 @@ package conversation
 import (
 	"context"
 	"errors"
-	"fmt"
 	"strings"
 	"unicode/utf16"
 )
-
-const maxTurns = 10
 
 const maxTextUnits = 4096
 
@@ -27,27 +24,21 @@ type Key struct {
 }
 
 type Turn struct {
-	User      string
-	Assistant string
-}
-
-// History returns the most recent turns in chronological order, oldest first.
-type History interface {
-	Recent(context.Context, Key, int) ([]Turn, error)
-	Append(context.Context, Key, Turn) error
+	User      string `json:"user"`
+	Assistant string `json:"assistant"`
 }
 
 var ErrHistory = errors.New("conversation history unavailable")
 
-// Session coordinates one conversation. Its owner calls Reply serially.
+// Session coordinates one conversation. Its owner calls its methods serially.
 type Session struct {
-	model   Model
-	history History
-	key     Key
+	model Model
+	store ContextStore
+	key   Key
 }
 
-func New(model Model, history History, key Key) *Session {
-	return &Session{model: model, history: history, key: key}
+func New(model Model, store ContextStore, key Key) *Session {
+	return &Session{model: model, store: store, key: key}
 }
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
@@ -55,15 +46,10 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	if text == "" {
 		return "", errors.New("empty user message")
 	}
-	turns, err := s.history.Recent(ctx, s.key, maxTurns)
+	request, err := s.replyMessages(ctx, text)
 	if err != nil {
-		return "", fmt.Errorf("read: %w", ErrHistory)
+		return "", err
 	}
-	request := make([]Message, 0, 2*len(turns)+1)
-	for _, turn := range turns {
-		request = append(request, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
-	}
-	request = append(request, Message{Role: "user", Content: text})
 	userInputs := []string{text}
 	if _, ok := ctx.Value(followUpKey{}).(func() []string); ok {
 		sourceCtx := ctx
@@ -86,8 +72,8 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	if reply == "" {
 		return "", errors.New("empty model reply")
 	}
-	if err := s.history.Append(ctx, s.key, Turn{User: strings.Join(userInputs, "\n\n"), Assistant: reply}); err != nil {
-		return "", fmt.Errorf("write: %w", ErrHistory)
+	if err := s.store.Append(ctx, s.key, Turn{User: strings.Join(userInputs, "\n\n"), Assistant: reply}); err != nil {
+		return "", &sessionError{ErrHistory, "write turn", err}
 	}
 	return reply, nil
 }

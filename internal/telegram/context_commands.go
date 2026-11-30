@@ -1,0 +1,89 @@
+package telegram
+
+import (
+	"context"
+	"crypto/rand"
+	"strings"
+	"time"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
+)
+
+type contextCommand string
+
+const (
+	commandCompact contextCommand = "compact"
+	commandNew     contextCommand = "new"
+
+	commandMenuTimeout = 2 * time.Second
+)
+
+var contextCommands = []models.BotCommand{
+	{Command: string(commandCompact), Description: "压缩当前对话上下文"},
+	{Command: string(commandNew), Description: "在此话题开启新对话"},
+}
+
+func registerContextCommands(b *bot.Bot, enqueue func(*bot.Bot, *models.Update, contextCommand)) {
+	for _, command := range contextCommands {
+		b.RegisterHandler(bot.HandlerTypeMessageText, command.Command, bot.MatchTypeCommandStartOnly,
+			func(_ context.Context, b *bot.Bot, u *models.Update) {
+				enqueue(b, u, contextCommand(command.Command))
+			})
+	}
+}
+
+// The SDK has already checked the command name and addressed username. Require
+// the entity to cover the entire ASCII command, with no formatting or forward.
+func standaloneCommand(m *models.Message) bool {
+	if m.ForwardOrigin != nil || len(m.Entities) != 1 || !strings.HasPrefix(m.Text, "/") {
+		return false
+	}
+	entity := m.Entities[0]
+	return entity.Type == models.MessageEntityTypeBotCommand && entity.Offset == 0 && entity.Length == len(m.Text)
+}
+
+func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64, logger *zap.Logger) {
+	var scope models.BotCommandScope = &models.BotCommandScopeChat{ChatID: chatID}
+	// Group and supergroup chat IDs are negative.
+	if chatID < 0 {
+		scope = &models.BotCommandScopeChatMember{ChatID: chatID, UserID: userID}
+	}
+	setupCtx, cancel := context.WithTimeout(ctx, commandMenuTimeout)
+	defer cancel()
+	ok, err := b.SetMyCommands(setupCtx, &bot.SetMyCommandsParams{Commands: contextCommands, Scope: scope})
+	if ctx.Err() == nil && (err != nil || !ok) {
+		logger.Warn("Telegram command menu setup failed", zap.String("outcome", telegramRequestOutcome(err, ok, "registered")))
+	}
+}
+
+func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) {
+	turnLogger := logger.With(zap.String("turn_id", rand.Text()))
+	var notice string
+	var err error
+	switch command {
+	case commandNew:
+		err = session.Reset(ctx)
+		notice = "已开启新对话。"
+	case commandCompact:
+		_, _, report, finish := startTurnProgress(ctx, b, k)
+		var result conversation.CompactionResult
+		result, err = session.Compact(conversation.WithCompactionObserver(ctx, report))
+		finish().log(turnLogger)
+		if err == nil {
+			switch result.Outcome {
+			case conversation.CompactionNoRawTurns:
+				notice = "没有待压缩的原始对话。"
+			case conversation.CompactionNoSavings:
+				notice = "压缩未能缩短上下文，已保留原样。"
+			case conversation.CompactionApplied:
+				return // The progress message carries the confirmation.
+			}
+		}
+	default:
+		return
+	}
+	deliverTurn(ctx, b, k, "context_command", notice, err, turnLogger)
+}
