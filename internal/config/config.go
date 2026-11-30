@@ -29,10 +29,11 @@ type Telegram struct {
 }
 
 type Model struct {
-	Backend string `yaml:"backend"`
-	Name    string `yaml:"name"`
-	BaseURL string `yaml:"base_url"`
-	APIKey  string `yaml:"api_key"`
+	Backend         string `yaml:"backend"`
+	Name            string `yaml:"name"`
+	BaseURL         string `yaml:"base_url"`
+	APIKey          string `yaml:"api_key"`
+	ReasoningEffort string `yaml:"reasoning_effort"`
 }
 
 type Storage struct {

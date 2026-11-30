@@ -25,20 +25,27 @@ var (
 // Model implements the Codex Responses transport without creating server-side
 // conversation state. Intermediate tool items are retained for one turn only.
 type Model struct {
-	session *Session
-	name    string
-	prompt  string
-	tools   tools.ToolSet
+	session         *Session
+	name            string
+	prompt          string
+	tools           tools.ToolSet
+	reasoningEffort string
 }
 
-func NewModel(session *Session, name, prompt string) (*Model, error) {
+func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, error) {
 	if session == nil {
 		return nil, errors.New("Codex OAuth session is required")
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("model.name is required")
 	}
-	return &Model{session: session, name: name, prompt: prompt}, nil
+	reasoningEffort = strings.ToLower(strings.TrimSpace(reasoningEffort))
+	switch reasoningEffort {
+	case "", "none", "minimal", "low", "medium", "high", "xhigh":
+	default:
+		return nil, errors.New("model.reasoning_effort must be one of none, minimal, low, medium, high, xhigh, or unset")
+	}
+	return &Model{session: session, name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
 }
 
 // WithTools configures local function calling before the model is shared.
@@ -67,8 +74,15 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		"model": m.name, "store": false, "stream": true, "instructions": m.prompt,
 		"text": map[string]string{"verbosity": "low"}, "include": []string{"reasoning.encrypted_content"},
 	}
+	reasoning := map[string]string{}
+	if m.reasoningEffort != "" {
+		reasoning["effort"] = m.reasoningEffort
+	}
 	if conversation.HasReasoningSummarySink(ctx) {
-		req["reasoning"] = map[string]string{"summary": "auto"}
+		reasoning["summary"] = "auto"
+	}
+	if len(reasoning) != 0 {
+		req["reasoning"] = reasoning
 	}
 	known := map[string]bool{}
 	turnTools := tools.ForTurn(ctx, m.tools)
@@ -94,7 +108,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		appendFollowUps(conversation.TakeFollowUps(ctx))
 		req["input"] = input
-		completed, err := m.completeRound(ctx, req)
+		completed, err := m.completeRound(ctx, req, reasoning["summary"] != "")
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -104,7 +118,10 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			if errors.As(err, &rejected) {
 				// Fall back only on an explicit pre-stream validation error
 				// on the first request. Poll again before the fallback request.
-				delete(req, "reasoning")
+				delete(reasoning, "summary")
+				if len(reasoning) == 0 {
+					delete(req, "reasoning")
+				}
 				continue
 			}
 		}
@@ -170,7 +187,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 }
 
-func (m *Model) completeRound(ctx context.Context, req map[string]any) (completion, error) {
+func (m *Model) completeRound(ctx context.Context, req map[string]any, reportSummary bool) (completion, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return completion{}, errors.New("encode Codex request")
@@ -193,7 +210,7 @@ func (m *Model) completeRound(ctx context.Context, req map[string]any) (completi
 		return completion{}, fmt.Errorf("Codex inference request: %w", err)
 	}
 	defer resp.Body.Close()
-	if _, requested := req["reasoning"]; requested && conversation.HasReasoningSummarySink(ctx) {
+	if reportSummary {
 		return readResponseWithSummary(resp, func(text string) { conversation.ReportReasoningSummary(ctx, text) })
 	}
 	return readResponse(resp)

@@ -39,6 +39,38 @@ func TestSelectModelBackend(t *testing.T) {
 	}
 }
 
+func TestModelReasoningEffortConfig(t *testing.T) {
+	for _, tc := range []struct{ backend, effort, wantError string }{
+		{"codex-oauth", "xhigh", ""},
+		{"codex-oauth", "not-a-level", "must be one of"},
+		{"openai-compatible", "xhigh", "requires the codex-oauth backend"},
+	} {
+		t.Run(tc.backend+"/"+tc.effort, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, config.DefaultPath)
+			body := fmt.Sprintf("model: {backend: %s, name: test-model, reasoning_effort: %s}\n", tc.backend, tc.effort)
+			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := config.Load(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.Model.ReasoningEffort != tc.effort {
+				t.Fatal("YAML reasoning effort was not loaded")
+			}
+			provider, err := modelFromConfig(cfg.Model, config.Codex{StateDir: filepath.Join(dir, "codex")}, "Test prompt.", nil)
+			if tc.wantError == "" {
+				if _, ok := provider.(*codex.Model); err != nil || !ok {
+					t.Fatalf("expected a Codex model, got %T: %v", provider, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "not-a-level") {
+				t.Fatalf("unexpected diagnostic: %v", err)
+			}
+		})
+	}
+}
+
 func TestDispatchAsk(t *testing.T) {
 	t.Run("YAML without Telegram or fallback", testDispatchAskUsesYAMLWithoutTelegramOrFallback)
 	t.Run("write outside the workspace", testDispatchAskWritesOutsideWorkspace)

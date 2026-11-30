@@ -7,6 +7,8 @@ telegram:
 model:
   backend: codex-oauth
   name: gpt-6.2-sol
+  # 仅 Codex OAuth 支持，不填则使用上游默认值。
+  # reasoning_effort: xhigh  # ExtraHigh
   # 使用 OpenAI-compatible 后端时，改为 openai-compatible，填入模型名并取消下两项的注释。
   # base_url: https://api.openai.com/v1
   # api_key: 'YOUR_MODEL_API_KEY'

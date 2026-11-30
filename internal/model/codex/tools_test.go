@@ -29,7 +29,7 @@ func fixtureModel(t *testing.T, h http.HandlerFunc) *Model {
 	if err := writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	m, err := NewModel(s, "test-model", "System prompt")
+	m, err := NewModel(s, "test-model", "System prompt", "")
 	if err != nil {
 		t.Fatal(err)
 	}

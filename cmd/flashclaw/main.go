@@ -157,6 +157,9 @@ func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, regist
 	name := strings.TrimSpace(cfg.Name)
 	switch strings.TrimSpace(cfg.Backend) {
 	case "", "openai-compatible":
+		if strings.TrimSpace(cfg.ReasoningEffort) != "" {
+			return nil, errors.New("model.reasoning_effort requires the codex-oauth backend")
+		}
 		provider, err := model.NewOpenAI(strings.TrimSpace(cfg.BaseURL), name, strings.TrimSpace(cfg.APIKey), prompt, nil)
 		if err != nil {
 			return nil, err
@@ -167,7 +170,7 @@ func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, regist
 		if err != nil {
 			return nil, err
 		}
-		provider, err := codex.NewModel(session, name, prompt)
+		provider, err := codex.NewModel(session, name, prompt, cfg.ReasoningEffort)
 		if err != nil {
 			return nil, err
 		}

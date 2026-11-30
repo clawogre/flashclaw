@@ -64,7 +64,7 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 	if err := writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	m, err := NewModel(s, "test-model", prompt)
+	m, err := NewModel(s, "test-model", prompt, "")
 	if err != nil {
 		t.Fatal(err)
 	}

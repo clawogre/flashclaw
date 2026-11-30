@@ -10,6 +10,17 @@ Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。�
 
 Bot 和 `ask` 使用相同的文件工具。相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
 
+## 模型思考等级
+
+`model.reasoning_effort` 仅适用于 `codex-oauth` 后端，Bot 和 `ask` 都会使用该设置。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
+
+```yaml
+model:
+  backend: codex-oauth
+  name: gpt-6.2-sol
+  reasoning_effort: xhigh
+```
+
 ## Telegram Bot
 
 用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 指定的一个 chat 和一个用户发送的普通文本、[照片和文档](telegram-media.md)，不回复 `/start` 等命令；单聊时两项通常是同一个用户 ID，超级群 chat ID 通常以 `-100` 开头。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
