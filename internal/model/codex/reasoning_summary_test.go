@@ -141,6 +141,51 @@ func TestReasoningSummaryDoesNotOptInWithoutSink(t *testing.T) {
 	}
 }
 
+func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
+	for _, withSummary := range []bool{false, true} {
+		t.Run(fmt.Sprintf("summary=%t", withSummary), func(t *testing.T) {
+			var requests atomic.Int32
+			fixture := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+				firstWithSummary := requests.Add(1) == 1 && withSummary
+				want := map[string]string{"effort": "xhigh"}
+				if firstWithSummary {
+					want["summary"] = "auto"
+				}
+				var req struct{ Reasoning map[string]string }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || !reflect.DeepEqual(req.Reasoning, want) {
+					t.Errorf("reasoning = %v, want %v (decode: %v)", req.Reasoning, want, err)
+				}
+				if firstWithSummary {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusBadRequest)
+					fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`)
+					return
+				}
+				w.Header().Set("Content-Type", "text/event-stream")
+				summaryTestEvents(w,
+					`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":0,"text":"unsolicited"}`,
+					summaryTestFinal)
+			})
+			m, err := NewModel(fixture.session, "test-model", "Test prompt", " XHIGH ")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := t.Context()
+			wantRequests := int32(1)
+			if withSummary {
+				wantRequests++
+				ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { t.Errorf("unexpected summary %q", text) })
+			}
+			if got, err := summaryTestComplete(ctx, m); err != nil || got != "final answer" {
+				t.Fatalf("completion = %q, %v", got, err)
+			}
+			if got := requests.Load(); got != wantRequests {
+				t.Fatalf("requests = %d, want %d", got, wantRequests)
+			}
+		})
+	}
+}
+
 func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *testing.T) {
 	const unsupported = `{"error":{"code":"unsupported_parameter","param":"reasoning.summary","message":"private rejection"}}`
 	for _, tc := range []struct {
