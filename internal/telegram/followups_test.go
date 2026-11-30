@@ -95,7 +95,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, provider, history, zap.NewNop())
+		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, provider, history, zap.NewNop(), nil)
 	}()
 	defer func() { cancel(); <-done }()
 	next := func() display {
@@ -146,10 +146,10 @@ func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {
 	queue <- incoming{messageID: 19, text: "one"}
 	queue <- incoming{messageID: 20, text: "two"}
 	queue <- incoming{messageID: 21, text: "later"}
-	if got := drainFollowUps(queue, 2); !slices.Equal(got, []string{"one", "two"}) {
+	if got := drainFollowUps(queue, 2, make(chan incoming, 1)); !slices.Equal(got, []string{"one", "two"}) {
 		t.Fatalf("batch=%v", got)
 	}
-	if got := drainFollowUps(queue, 0); len(got) != 0 {
+	if got := drainFollowUps(queue, 0, make(chan incoming, 1)); len(got) != 0 {
 		t.Fatalf("cap exhausted: batch=%v", got)
 	}
 	if got := <-queue; got != (incoming{messageID: 21, text: "later"}) {

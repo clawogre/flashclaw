@@ -17,6 +17,8 @@ const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
 
 func turnErrorDetails(err error) (reason, detail string) {
 	switch {
+	case errors.Is(err, errReceiveMedia):
+		return "telegram_attachment_unavailable", "未能保存 Telegram 附件。请确认文件不超过 20 MiB，稍后重新发送。"
 	case errors.Is(err, conversation.ErrHistory):
 		return "history_unavailable", "暂时无法读写对话记录。"
 	case errors.Is(err, codex.ErrLoginRequired):

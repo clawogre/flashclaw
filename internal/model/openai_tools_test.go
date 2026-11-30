@@ -406,3 +406,49 @@ func TestOpenAIFollowUpsPreserveCompletedTools(t *testing.T) {
 		t.Fatalf("reply=%q, err=%v, requests=%d, tools=%v", got, err, count.Load(), stub.calls)
 	}
 }
+
+func TestOpenAITelegramToolOnlyAdvertisedInBoundTurn(t *testing.T) {
+	const name = "send_telegram_media"
+	const args = `{"kind":"document","path":"media/outbound/example"}`
+	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
+		if i == 2 {
+			for _, tool := range req.Tools {
+				if tool.Function.Name == name {
+					t.Error("standalone request advertised Telegram upload")
+				}
+			}
+			return finalOpenAIResponse
+		}
+		if len(req.Tools) != 6 || req.Tools[5].Function.Name != name {
+			t.Errorf("missing scoped tool: %+v", req.Tools)
+		}
+		if i == 0 {
+			call := fakeOpenAICall("upload", args)
+			call.Function.Name = name
+			return fakeOpenAIBatch(call)
+		}
+		last := req.Messages[len(req.Messages)-1]
+		if last.Role != "tool" || last.ToolCallID != "upload" || last.Content == nil || !strings.Contains(*last.Content, `"message_id":123`) {
+			t.Errorf("wrong upload tool result message: %+v", last)
+		}
+		return finalOpenAIResponse
+	})
+	p.WithTools(tools.New(t.TempDir()))
+	sends := 0
+	ctx := tools.WithTelegramMediaSender(t.Context(), func(_ context.Context, got tools.TelegramMediaArgs) (int, error) {
+		sends++
+		if got.Kind != "document" || got.Path != "media/outbound/example" {
+			t.Errorf("wrong tool arguments: %+v", got)
+		}
+		return 123, nil
+	})
+	messages := []conversation.Message{{Role: "user", Content: "send example"}}
+	for _, requestCtx := range []context.Context{ctx, t.Context()} {
+		if got, err := p.Complete(requestCtx, messages); err != nil || got != "plain answer" {
+			t.Fatalf("reply %q, %v", got, err)
+		}
+	}
+	if requests.Load() != 3 || sends != 1 {
+		t.Fatalf("got %d requests and %d uploads", requests.Load(), sends)
+	}
+}
