@@ -1,5 +1,7 @@
 # FlashClaw
 
+<img src="docs/assets/flashclaw-logo.png" alt="FlashClaw logo" width="160">
+
 FlashClaw 是一个用 Go 编写的轻量个人助理。它通过 Telegram 接收消息，使用 Codex OAuth 或 OpenAI-compatible 后端生成回复，并用 SQLite 保存对话。
 
 ## 快速开始
