@@ -30,6 +30,7 @@ FlashClaw 是一个用 Go 编写的轻量个人助理。它通过 Telegram 接�
 - [Codex OAuth 与命令行多轮测试](docs/codex-oauth.md)
 - [对话历史、备份与限制](docs/history.md)
 - [开发、测试与代码生成](docs/development.md)
+- [自维护、升级与故障恢复交接](docs/maintenance.md)
 - [文件与技能工具](docs/tools.md)
 - [Telegram 照片与文档](docs/telegram-media.md)
 - [RPM 构建与 Gitea 软件包分发](docs/rpm.md)
