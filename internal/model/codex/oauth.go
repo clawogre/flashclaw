@@ -109,13 +109,14 @@ func (c client) post(ctx context.Context, uri, contentType string, body io.Reade
 	return c.http.Do(req)
 }
 
+const maxJSONResponseBytes = 256 << 10
+
 func decodeJSONBody(body io.Reader, out any) error {
-	const max = 256 << 10
-	b, err := io.ReadAll(io.LimitReader(body, max+1))
+	b, err := io.ReadAll(io.LimitReader(body, maxJSONResponseBytes+1))
 	if err != nil {
 		return err
 	}
-	if len(b) > max {
+	if len(b) > maxJSONResponseBytes {
 		return errors.New("response body exceeded limit")
 	}
 	return json.Unmarshal(b, out)

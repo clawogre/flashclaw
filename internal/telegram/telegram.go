@@ -16,6 +16,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 const (
@@ -151,11 +152,15 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 }
 
 func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue <-chan incoming, pending chan<- incoming, item incoming, logger *zap.Logger, media *mediaTransport) {
-	turnLogger := logger.With(zap.String("turn_id", rand.Text()))
 	allowTyping := markReceived(ctx, b, k, item.messageID)
 	if ctx.Err() != nil {
 		return
 	}
+	turnID := rand.Text()
+	turnLogger := logger.With(zap.String("turn_id", turnID))
+	ctx, turn := tracing.StartTurn(ctx, "telegram.turn", turnID)
+	var err error
+	defer func() { turn.End(err) }()
 	turnCtx, cancel := context.WithCancel(ctx)
 	var typingDone chan struct{}
 	if allowTyping {
@@ -191,7 +196,6 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		return batch
 	})
 	var reply string
-	var err error
 	if item.attachment != nil {
 		item.text, err = media.receive(turnCtx, b, item.attachment)
 	}

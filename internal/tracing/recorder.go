@@ -1,0 +1,169 @@
+// Package tracing records explicitly enabled model content with a private OpenTelemetry provider.
+package tracing
+
+import (
+	"context"
+	"encoding/base64"
+	"errors"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/sdk/resource"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
+	"go.opentelemetry.io/otel/trace"
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+)
+
+const (
+	tracesPath      = "/api/public/otel/v1/traces"
+	defaultEndpoint = "https://jp.cloud.langfuse.com" + tracesPath
+	metadata        = "langfuse.observation.metadata."
+)
+
+type Recorder struct {
+	provider *sdktrace.TracerProvider
+	tracer   trace.Tracer
+	queue    *exportQueue
+	client   *http.Client
+	secrets  []string
+}
+
+// New returns nil when content tracing is disabled. The optional HTTP client
+// allows a local transport in tests. Creating the exporter does not dial it.
+func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
+	if !cfg.CaptureContent {
+		return nil, nil
+	}
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if endpoint == "" {
+		endpoint = defaultEndpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+		u.Fragment != "" || u.RawPath != "" || !strings.HasSuffix(u.Path, tracesPath) {
+		return nil, errors.New("tracing.endpoint must be an HTTPS OTLP traces URL ending in /api/public/otel/v1/traces without credentials, query or fragment")
+	}
+	if !validKey(cfg.PublicKey) || !validKey(cfg.SecretKey) || strings.Contains(cfg.PublicKey, ":") {
+		return nil, errors.New("tracing.public_key and tracing.secret_key must be valid single-line Langfuse keys")
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte(cfg.PublicKey + ":" + cfg.SecretKey))
+	transport := &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 1, MaxResponseHeaderBytes: 64 << 10}
+	httpClient := http.Client{Transport: transport}
+	if client != nil {
+		httpClient = *client
+	}
+	httpClient.Timeout = exportTimeout
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	exporter, err := otlptracehttp.New(context.Background(),
+		otlptracehttp.WithEndpointURL(endpoint),
+		otlptracehttp.WithHeaders(map[string]string{"Authorization": "Basic " + auth, "X-Langfuse-Ingestion-Version": "4"}),
+		otlptracehttp.WithHTTPClient(&httpClient),
+		otlptracehttp.WithEncoding(otlptracehttp.EncodingProtobuf),
+		otlptracehttp.WithCompression(otlptracehttp.GzipCompression),
+		otlptracehttp.WithMaxRequestSize(maxExportBytes),
+		otlptracehttp.WithMaxResponseSize(64<<10),
+		otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
+	)
+	if err != nil {
+		return nil, errors.New("initialize model trace exporter")
+	}
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	var archive *payloadArchive
+	archiveUnavailable := "archive_not_configured"
+	if cfg.ArchiveDir != "" {
+		archive = openArchive(cfg.ArchiveDir, workspace)
+		if archive == nil {
+			archiveUnavailable = "archive_invalid"
+			logger.Warn("Model trace archive unavailable", zap.String("reason", archiveUnavailable))
+		}
+	}
+	queue := newExportQueue(exporter, logger, archive, archiveUnavailable)
+	provider := sdktrace.NewTracerProvider(
+		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{
+			AttributeValueLengthLimit: -1, AttributeCountLimit: -1, EventCountLimit: -1, AttributePerEventCountLimit: -1,
+		}),
+		sdktrace.WithSpanProcessor(queue),
+	)
+	return &Recorder{provider: provider, tracer: provider.Tracer("flashclaw"), queue: queue, client: &httpClient,
+		secrets: append([]string{cfg.PublicKey, cfg.SecretKey, auth}, secrets...)}, nil
+}
+
+func validKey(key string) bool {
+	return key != "" && len(key) <= 1024 && strings.IndexFunc(key, func(r rune) bool { return r <= ' ' || r > '~' }) == -1
+}
+
+type recorderKey struct{}
+
+type turnKey struct{}
+
+func (r *Recorder) Context(ctx context.Context) context.Context {
+	if r == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, recorderKey{}, r)
+}
+
+func (r *Recorder) Close() {
+	if r == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	defer r.client.CloseIdleConnections()
+	if err := r.provider.Shutdown(ctx); err != nil {
+		// Close the queue even if the SDK's deadline expired before visiting it.
+		_ = r.queue.Shutdown(ctx)
+		r.queue.logger.Warn("Model trace shutdown incomplete", zap.Int("queued_spans", len(r.queue.spans)))
+	}
+}
+
+type Turn struct {
+	span     trace.Span
+	id       string
+	attempts atomic.Int64
+}
+
+// StartTurn opens a logical request only if one is not already in scope. The
+// owner gets a non-nil handle; nested entry points leave its lifetime alone.
+func StartTurn(ctx context.Context, kind, id string) (context.Context, *Turn) {
+	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
+	if recorder == nil || ctx.Value(turnKey{}) != nil {
+		return ctx, nil
+	}
+	ctx, span := recorder.tracer.Start(ctx, kind, trace.WithNewRoot())
+	if id == "" {
+		id = span.SpanContext().TraceID().String()
+	}
+	span.SetAttributes(attribute.String(metadata+"turn_id", id))
+	turn := &Turn{span: span, id: id}
+	return context.WithValue(ctx, turnKey{}, turn), turn
+}
+
+func (t *Turn) End(err error) {
+	if t == nil {
+		return
+	}
+	if err != nil {
+		t.span.SetStatus(codes.Error, "request_failed")
+	}
+	t.span.End()
+}
+
+// Persistence annotates the existing turn with a fixed operation and result.
+func Persistence(ctx context.Context, operation, outcome string) {
+	if t, _ := ctx.Value(turnKey{}).(*Turn); t != nil {
+		t.span.AddEvent(operation, trace.WithAttributes(attribute.String("outcome", outcome)))
+	}
+}

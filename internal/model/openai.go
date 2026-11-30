@@ -15,12 +15,14 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 const (
 	maxResponseBytes    = 1 << 20
 	maxToolRequestBytes = 1 << 20
 	maxToolResultBytes  = 256 << 10
+	errorBodyTimeout    = 250 * time.Millisecond
 )
 
 // OpenAI implements the OpenAI-compatible Chat Completions API.
@@ -99,7 +101,9 @@ type openAIChoice struct {
 	FinishReason json.RawMessage `json:"finish_reason"`
 }
 
-func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (string, error) {
+func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
+	ctx, turn := tracing.StartTurn(ctx, "openai.complete", "")
+	defer func() { turn.End(err) }()
 	input := openAIRequest{Model: p.name, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	for _, m := range messages {
@@ -126,45 +130,56 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		if err != nil {
 			return "", err
 		}
-		choice, err := p.chat(ctx, body, enabled)
-		if err != nil {
-			return "", err
-		}
-		if batch := conversation.TakeFollowUps(ctx); len(batch) != 0 {
-			appendUser(batch)
-			continue
-		}
-		if enabled {
-			calls, err := choice.toolCalls()
-			if err != nil {
-				return "", err
+		var followUps []string
+		var calls []openAIToolCall
+		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
+			followUps = conversation.TakeFollowUps(ctx)
+			if len(followUps) != 0 {
+				return nil
 			}
-			if len(calls) != 0 {
+			if enabled {
+				var err error
+				calls, err = choice.toolCalls()
+				if err != nil {
+					return err
+				}
 				// Validate the entire batch before the first Execute, including
 				// IDs from prior rounds and functions we did not advertise.
 				for _, call := range calls {
 					if used[call.ID] || !call.valid(allowed) {
-						return "", errInvalidOpenAIToolCall
+						return errInvalidOpenAIToolCall
 					}
 					used[call.ID] = true
 				}
-				batch, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls)
-				if err != nil {
-					return "", err
-				}
-				appendUser(batch)
-				continue
 			}
+			if len(calls) == 0 && strings.TrimSpace(choice.Message.Content) == "" {
+				return errors.New("model returned no text")
+			}
+			return nil
+		})
+		if err != nil {
+			return "", err
 		}
-		if strings.TrimSpace(choice.Message.Content) == "" {
-			return "", errors.New("model returned no text")
+		if len(followUps) != 0 {
+			appendUser(followUps)
+			continue
+		}
+		if len(calls) != 0 {
+			batch, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls)
+			if err != nil {
+				return "", err
+			}
+			appendUser(batch)
+			continue
 		}
 		return choice.Message.Content, nil
 	}
 }
 
 // Summarize makes one text-only request for a compaction transcript.
-func (p *OpenAI) Summarize(ctx context.Context, transcript string) (string, error) {
+func (p *OpenAI) Summarize(ctx context.Context, transcript string) (summary string, err error) {
+	ctx, turn := tracing.StartTurn(ctx, "openai.summarize", "")
+	defer func() { turn.End(err) }()
 	prompt := conversation.CompactionPrompt
 	input := openAIRequest{Model: p.name, Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
@@ -174,23 +189,23 @@ func (p *OpenAI) Summarize(ctx context.Context, transcript string) (string, erro
 	if err != nil {
 		return "", err
 	}
-	choice, err := p.chat(ctx, body, true)
+	_, err = p.chat(ctx, body, true, "model.compaction", func(choice openAIChoice) error {
+		var finish, refusal string
+		refusalField := choice.Message.Refusal
+		if json.Unmarshal(choice.FinishReason, &finish) != nil || finish != "stop" || choice.Message.Role != "assistant" ||
+			(len(refusalField) != 0 && (json.Unmarshal(refusalField, &refusal) != nil || refusal != "")) {
+			return errors.New("model did not return a completed text summary")
+		}
+		if calls, err := choice.toolCalls(); err != nil || len(calls) != 0 {
+			return errInvalidOpenAIToolCall
+		}
+		summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
+		return err
+	})
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if err != nil {
-		return "", err
-	}
-	var finish, refusal string
-	refusalField := choice.Message.Refusal
-	if json.Unmarshal(choice.FinishReason, &finish) != nil || finish != "stop" || choice.Message.Role != "assistant" ||
-		(len(refusalField) != 0 && (json.Unmarshal(refusalField, &refusal) != nil || refusal != "")) {
-		return "", errors.New("model did not return a completed text summary")
-	}
-	if calls, err := choice.toolCalls(); err != nil || len(calls) != 0 {
-		return "", errInvalidOpenAIToolCall
-	}
-	return conversation.ValidateCompactionSummary(choice.Message.Content)
+	return summary, err
 }
 
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
@@ -282,8 +297,7 @@ func appendToolRound(ctx context.Context, turnTools tools.ToolSet, input *openAI
 	return nil, nil
 }
 
-func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool) (openAIChoice, error) {
-	var choice openAIChoice
+func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	if err := ctx.Err(); err != nil {
 		return choice, err
 	}
@@ -293,24 +307,63 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool) (openAIChoi
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.key)
+	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body, p.key)
+	var cancel context.CancelCauseFunc
+	if generation != nil {
+		var requestCtx context.Context
+		requestCtx, cancel = context.WithCancelCause(ctx)
+		defer cancel(nil)
+		req = req.WithContext(requestCtx)
+	}
+	phase := "request"
+	defer func() {
+		if err == nil {
+			phase = ""
+		} else {
+			generation.Interrupted(err)
+		}
+		generation.End(phase, "")
+	}()
 	resp, err := p.http.Do(req)
 	if err != nil {
+		generation.Interrupted(err)
 		if ctx.Err() != nil {
 			return choice, ctx.Err()
 		}
 		return choice, errors.New("model request failed")
 	}
 	defer resp.Body.Close()
+	generation.HTTPStatus(resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
+		phase = "http_status"
+		if generation != nil {
+			timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
+			b, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(generation.CaptureLimit())+1))
+			timer.Stop()
+			if readErr != nil {
+				generation.Interrupted(readErr)
+				generation.Interrupted(context.Cause(req.Context()))
+				generation.LoseOutput("read_error")
+			}
+			generation.Output(b)
+		}
 		return choice, fmt.Errorf("model HTTP status %d", resp.StatusCode)
 	}
+	phase = "read_response"
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
+		generation.Interrupted(err)
+		generation.Interrupted(ctx.Err())
+		generation.Output(b)
+		generation.LoseOutput("read_error")
 		return choice, errors.New("read model response")
 	}
 	if len(b) > maxResponseBytes {
+		generation.LoseOutput("upstream_body_limit")
 		return choice, errors.New("model response exceeds size limit")
 	}
+	generation.Output(b)
+	phase = "decode_response"
 	var result struct {
 		Choices []openAIChoice `json:"choices"`
 	}
@@ -327,5 +380,6 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool) (openAIChoi
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
 	}
-	return choice, nil
+	phase = "validate_response"
+	return choice, validate(choice)
 }

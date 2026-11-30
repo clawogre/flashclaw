@@ -13,6 +13,9 @@ import (
 	"syscall"
 	"time"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
@@ -20,9 +23,8 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
 )
 
 func newLogger(out io.Writer) *zap.Logger {
@@ -85,6 +87,12 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	if err != nil {
 		return err
 	}
+	recorder, err := tracing.New(cfg.Tracing, *dir, logger, nil, strings.TrimSpace(cfg.Telegram.Token), strings.TrimSpace(cfg.Model.APIKey))
+	if err != nil {
+		return err
+	}
+	defer recorder.Close()
+	ctx = recorder.Context(ctx)
 	registry := tools.New(*dir)
 	if command == "ask" {
 		return ask(ctx, cfg, prompt, registry, in, out)
@@ -182,7 +190,7 @@ func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, regist
 
 // ask exercises the normal conversation path without a Telegram bot. An
 // explicit database path avoids accidentally writing to the default bot DB.
-func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.Registry, in io.Reader, out io.Writer) error {
+func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.Registry, in io.Reader, out io.Writer) (err error) {
 	path := strings.TrimSpace(cfg.Storage.DBPath)
 	if path == "" || !filepath.IsAbs(path) {
 		return errors.New("flashclaw ask requires an absolute storage.db_path for local conversation history")
@@ -206,6 +214,8 @@ func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.
 		return err
 	}
 	defer history.Close()
+	ctx, turn := tracing.StartTurn(ctx, "cli.ask", "")
+	defer func() { turn.End(err) }()
 	reply, err := conversation.New(provider, history, conversation.Key{}).Reply(ctx, string(data))
 	if err != nil {
 		return err

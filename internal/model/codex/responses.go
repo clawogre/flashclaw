@@ -15,6 +15,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 var (
@@ -63,7 +64,9 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 	return m
 }
 
-func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (string, error) {
+func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
+	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
+	defer func() { turn.End(err) }()
 	history, err := encodeMessages(messages)
 	if err != nil {
 		return "", err
@@ -119,7 +122,16 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
-		completed, err := m.completeRound(ctx, req, options)
+		var followUps []string
+		var calls []responseItem
+		completed, err := m.completeRound(ctx, req, options, func(completed completion) error {
+			followUps = conversation.TakeFollowUps(ctx)
+			if len(followUps) != 0 {
+				return nil
+			}
+			calls = completed.calls()
+			return validateCalls(calls, known, seen)
+		})
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -139,35 +151,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if err != nil {
 			return "", err
 		}
-		if followUps := conversation.TakeFollowUps(ctx); len(followUps) != 0 {
+		if len(followUps) != 0 {
 			appendFollowUps(followUps)
 			// Discard the outdated completion and continue on the same turn.
 			continue
 		}
-		calls := completed.calls()
 		if len(calls) == 0 {
 			return completed.text, nil
-		}
-		if len(known) == 0 {
-			return "", toolCallsDisabled
-		}
-		batch := make(map[string]bool, len(calls))
-		for _, call := range calls {
-			if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || strings.TrimSpace(call.Name) == "" ||
-				call.Arguments == nil || !strings.HasPrefix(strings.TrimSpace(*call.Arguments), "{") ||
-				!json.Valid([]byte(*call.Arguments)) || (call.Status != "" && call.Status != "completed") {
-				return "", toolCallInvalid
-			}
-			if seen[call.CallID] || batch[call.CallID] {
-				return "", toolCallDuplicate
-			}
-			if !known[call.Name] {
-				return "", toolUnavailable
-			}
-			batch[call.CallID] = true
-		}
-		for id := range batch {
-			seen[id] = true
 		}
 		// Replay the provider's output and results using call_id, without
 		// previous_response_id or storing these items in SQLite.
@@ -177,7 +167,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				input = append(input, item)
 			}
 		}
-		var followUps []string
 		for _, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
@@ -198,7 +187,28 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 }
 
-func (m *Model) completeRound(ctx context.Context, req map[string]any, options responseOptions) (completion, error) {
+func validateCalls(calls []responseItem, known, seen map[string]bool) error {
+	if len(calls) != 0 && len(known) == 0 {
+		return toolCallsDisabled
+	}
+	for _, call := range calls {
+		if strings.TrimSpace(call.CallID) == "" || len(call.CallID) > 256 || strings.TrimSpace(call.Name) == "" ||
+			call.Arguments == nil || !strings.HasPrefix(strings.TrimSpace(*call.Arguments), "{") ||
+			!json.Valid([]byte(*call.Arguments)) || (call.Status != "" && call.Status != "completed") {
+			return toolCallInvalid
+		}
+		if seen[call.CallID] {
+			return toolCallDuplicate
+		}
+		if !known[call.Name] {
+			return toolUnavailable
+		}
+		seen[call.CallID] = true
+	}
+	return nil
+}
+
+func (m *Model) completeRound(ctx context.Context, req map[string]any, options responseOptions, validate func(completion) error) (result completion, err error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return completion{}, errors.New("encode Codex request")
@@ -210,6 +220,42 @@ func (m *Model) completeRound(ctx context.Context, req map[string]any, options r
 	if err != nil {
 		return completion{}, err
 	}
+	if err := ctx.Err(); err != nil {
+		return completion{}, err
+	}
+	operation := "model.complete"
+	if options.compaction {
+		operation = "model.compaction"
+	}
+	generation := tracing.StartGeneration(ctx, "codex-oauth", operation, m.name, b, cred.Access, cred.Refresh, cred.Account)
+	options.generation = generation
+	phase := "request"
+	defer func() {
+		if generation == nil {
+			return
+		}
+		if err == nil {
+			phase = ""
+		} else {
+			generation.Interrupted(err)
+			generation.Interrupted(ctx.Err())
+		}
+		reason := ProtocolReason(err)
+		var summary *summaryParameterError
+		switch {
+		case errors.Is(err, sseEventSizeLimit), errors.Is(err, sseTextSizeLimit), errors.Is(err, sseStreamSizeLimit):
+			generation.LoseOutput("upstream_stream_limit")
+		case errors.As(err, &summary):
+			reason = "reasoning_summary_rejected"
+		case errors.Is(err, ErrRateLimited):
+			reason = "rate_limited"
+		case errors.Is(err, ErrQuota):
+			reason = "quota"
+		case errors.Is(err, ErrLoginRequired):
+			reason = "login_required"
+		}
+		generation.End(phase, reason)
+	}()
 	c := m.inference
 	resp, err := c.post(ctx, c.endpoints.responses, "application/json", bytes.NewReader(b), map[string]string{
 		"Authorization": "Bearer " + cred.Access, "ChatGPT-Account-Id": cred.Account, "OpenAI-Beta": "responses=experimental", "Accept": "text/event-stream",
@@ -221,7 +267,20 @@ func (m *Model) completeRound(ctx context.Context, req map[string]any, options r
 		return completion{}, fmt.Errorf("Codex inference request: %w", err)
 	}
 	defer resp.Body.Close()
-	return readResponse(resp, options)
+	generation.HTTPStatus(resp.StatusCode)
+	phase = "stream"
+	if resp.StatusCode != http.StatusOK {
+		phase = "http_status"
+	}
+	result, err = readResponse(resp, options)
+	if err != nil {
+		return completion{}, err
+	}
+	phase = "validate_response"
+	if err := ctx.Err(); err != nil {
+		return completion{}, err
+	}
+	return result, validate(result)
 }
 
 type inputItem struct {
@@ -330,6 +389,7 @@ func (e *summaryParameterError) Error() string {
 type responseOptions struct {
 	reportSummary func(string)
 	compaction    bool
+	generation    *tracing.Generation
 }
 
 func readResponse(resp *http.Response, options responseOptions) (completion, error) {
@@ -338,7 +398,18 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		var payload struct {
 			Error struct{ Code, Type, Param string }
 		}
-		decodeErr := decodeJSONBody(resp.Body, &payload)
+		var recorded bytes.Buffer
+		var body io.Reader = resp.Body
+		if options.generation != nil {
+			body = io.TeeReader(body, &recorded)
+		}
+		decodeErr := decodeJSONBody(body, &payload)
+		options.generation.Interrupted(decodeErr)
+		if recorded.Len() > maxJSONResponseBytes {
+			options.generation.LoseOutput("upstream_body_limit")
+		} else {
+			options.generation.Output(recorded.Bytes())
+		}
 		if e := classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", e, resp.StatusCode)
 		}
@@ -353,7 +424,8 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 	}
 	// Accept a rewritten content type only if the body starts with SSE framing.
 	body := bufio.NewReader(resp.Body)
-	b, _ := body.Peek(8)
+	b, err := body.Peek(8)
+	options.generation.Interrupted(err)
 	if bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte(":")) {
 		return readCompletion(body, options)
 	}
@@ -453,6 +525,8 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 
 func readCompletion(body io.Reader, options responseOptions) (completion, error) {
 	summaries := summaryRound{report: options.reportSummary}
+	capture := newStreamCapture(options.generation)
+	defer capture.finish()
 	limited := &io.LimitedReader{R: body, N: 8 << 20}
 	s := bufio.NewScanner(limited)
 	s.Buffer(make([]byte, 8192), 512<<10)
@@ -476,6 +550,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		}
 		data := frame.String()
 		frame.Reset()
+		options.generation.FirstEvent()
 		if data == "[DONE]" {
 			continue
 		}
@@ -483,6 +558,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		if json.Unmarshal([]byte(data), &ev) != nil || ev.Type == "" {
 			return completion{}, sseInvalidEvent
 		}
+		capture.event(ev.Type, data)
 		if options.compaction && hasNonTextOutput(ev.Type, data) {
 			return completion{}, sseNonTextCompaction
 		}
@@ -531,7 +607,17 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 		}
 	}
+	if capture != nil && frame.Len() != 0 {
+		// Preserve a final complete JSON value if the SSE delimiter was lost.
+		// Only the ordinary parser can accept a terminal event as success.
+		var tail struct{ Type string }
+		if json.Unmarshal([]byte(frame.String()), &tail) == nil && tail.Type != "" {
+			options.generation.FirstEvent()
+			capture.event(tail.Type, frame.String())
+		}
+	}
 	if err := s.Err(); err != nil {
+		options.generation.Interrupted(err)
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 			return completion{}, err
 		}

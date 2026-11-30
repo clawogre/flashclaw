@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf16"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 const maxTextUnits = 4096
@@ -41,7 +43,9 @@ func New(model Model, store ContextStore, key Key) *Session {
 	return &Session{model: model, store: store, key: key}
 }
 
-func (s *Session) Reply(ctx context.Context, text string) (string, error) {
+func (s *Session) Reply(ctx context.Context, text string) (reply string, err error) {
+	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
+	defer func() { turn.End(err) }()
 	text = limit(strings.TrimSpace(text))
 	if text == "" {
 		return "", errors.New("empty user message")
@@ -64,7 +68,7 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 			return batch
 		})
 	}
-	reply, err := s.model.Complete(ctx, request)
+	reply, err = s.model.Complete(ctx, request)
 	if err != nil {
 		return "", err
 	}
@@ -73,8 +77,10 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 		return "", errors.New("empty model reply")
 	}
 	if err := s.store.Append(ctx, s.key, Turn{User: strings.Join(userInputs, "\n\n"), Assistant: reply}); err != nil {
+		tracing.Persistence(ctx, "history.append", "failed")
 		return "", &sessionError{ErrHistory, "write turn", err}
 	}
+	tracing.Persistence(ctx, "history.append", "saved")
 	return reply, nil
 }
 

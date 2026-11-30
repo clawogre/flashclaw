@@ -1,0 +1,534 @@
+package codex
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
+	"go.uber.org/zap"
+	"google.golang.org/protobuf/proto"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+)
+
+const (
+	traceMetadata   = "langfuse.observation.metadata."
+	traceInput      = "langfuse.observation.input"
+	traceOutput     = "langfuse.observation.output"
+	traceParameters = "langfuse.observation.model.parameters"
+	traceModel      = "langfuse.observation.model.name"
+	traceUsage      = "langfuse.observation.usage_details"
+	testPublicKey   = "pk-lf-test-only"
+	testSecretKey   = "sk-lf-test-only"
+	testBotToken    = "10012345:fake-telegram-token"
+	testAPIKey      = "synthetic-model-key-value"
+	testAccess      = "synthetic-codex-access"
+	testRefresh     = "synthetic-codex-refresh"
+	testAccount     = "synthetic-codex-account"
+)
+
+type traceSink struct {
+	mu    sync.Mutex
+	spans []*tracepb.Span
+}
+
+func tracedContext(t *testing.T, enabled bool) (context.Context, *tracing.Recorder, *traceSink) {
+	t.Helper()
+	return tracedContextWithArchive(t, enabled, "", "")
+}
+
+func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace string) (context.Context, *tracing.Recorder, *traceSink) {
+	t.Helper()
+	sink := &traceSink{}
+	client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		user, password, ok := r.BasicAuth()
+		if r.Method != http.MethodPost || r.URL.String() != "https://jp.cloud.langfuse.com/api/public/otel/v1/traces" ||
+			!ok || user != testPublicKey || password != testSecretKey || r.Header.Get("X-Langfuse-Ingestion-Version") != "4" ||
+			r.Header.Get("Content-Type") != "application/x-protobuf" || r.Header.Get("Content-Encoding") != "gzip" ||
+			r.Header.Get("X-Unwanted") != "" {
+			t.Error("incorrect trace exporter request")
+		}
+		z, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer z.Close()
+		body, err := io.ReadAll(z)
+		if err != nil {
+			return nil, err
+		}
+		packet := new(collector.ExportTraceServiceRequest)
+		if err := proto.Unmarshal(body, packet); err != nil {
+			return nil, err
+		}
+		for _, secret := range []string{testPublicKey, testSecretKey, testAPIKey, testBotToken, testAccess, testRefresh, testAccount,
+			r.Header.Get("Authorization"), "header-only-marker", "embedded-test-password", "opaque-reasoning-fixture"} {
+			if bytes.Contains(body, []byte(secret)) {
+				t.Errorf("trace packet contains a fixture credential or forbidden metadata (%d bytes)", len(secret))
+			}
+		}
+		sink.mu.Lock()
+		for _, resource := range packet.ResourceSpans {
+			for _, scope := range resource.ScopeSpans {
+				sink.spans = append(sink.spans, scope.Spans...)
+			}
+		}
+		sink.mu.Unlock()
+		return httptest.NewRecorder().Result(), nil
+	})}
+	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, PublicKey: testPublicKey, SecretKey: testSecretKey,
+		ArchiveDir: archive}, workspace, zap.NewNop(), client, testBotToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(recorder.Close)
+	return recorder.Context(t.Context()), recorder, sink
+}
+
+func attr(span *tracepb.Span, key string) string {
+	for _, a := range span.GetAttributes() {
+		if a.Key == key {
+			return a.Value.GetStringValue()
+		}
+	}
+	return ""
+}
+
+func (s *traceSink) snapshot() []*tracepb.Span {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]*tracepb.Span(nil), s.spans...)
+}
+
+func traceAttempts(t *testing.T, spans []*tracepb.Span, rootName string, want int) (*tracepb.Span, []*tracepb.Span) {
+	t.Helper()
+	var root *tracepb.Span
+	for _, span := range spans {
+		if span.Name == rootName {
+			if root != nil || len(span.ParentSpanId) != 0 {
+				t.Fatal("logical request does not have one root span")
+			}
+			root = span
+		}
+	}
+	if root == nil {
+		t.Fatalf("missing root %q", rootName)
+	}
+	var children []*tracepb.Span
+	for _, span := range spans {
+		if bytes.Equal(span.TraceId, root.TraceId) && span != root {
+			if !bytes.Equal(span.ParentSpanId, root.SpanId) || attr(span, "langfuse.observation.type") != "generation" ||
+				attr(span, traceMetadata+"turn_id") == "" || attr(span, traceMetadata+"turn_id") != attr(root, traceMetadata+"turn_id") ||
+				span.EndTimeUnixNano < span.StartTimeUnixNano || span.EndTimeUnixNano > root.EndTimeUnixNano {
+				t.Fatal("generation has incorrect parent, turn ID, type or timing")
+			}
+			children = append(children, span)
+		}
+	}
+	sort.Slice(children, func(i, j int) bool { return children[i].StartTimeUnixNano < children[j].StartTimeUnixNano })
+	if len(children) != want {
+		t.Fatalf("%s has %d generations, want %d", rootName, len(children), want)
+	}
+	for i, child := range children {
+		if attr(child, traceMetadata+"attempt") != strconv.Itoa(i+1) {
+			t.Fatal("generation has incorrect attempt number")
+		}
+	}
+	return root, children
+}
+
+func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model {
+	t.Helper()
+	state := t.TempDir()
+	session, err := NewSession(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expires := time.Now().Add(time.Hour)
+	if refresh {
+		expires = time.Now().Add(-time.Hour)
+	}
+	if err := writePrivate(filepath.Join(state, tokenFile), credentials{Access: testAccess, Refresh: testRefresh, Account: testAccount, Expires: expires}); err != nil {
+		t.Fatal(err)
+	}
+	session.client.endpoints = endpoints{auth: "https://upstream.invalid", responses: "https://upstream.invalid/responses"}
+	session.client.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		w := httptest.NewRecorder()
+		handler(w, r)
+		return w.Result(), nil
+	})
+	p, err := NewModel(session, "synthetic-codex-model", "workspace fixture prompt", "xhigh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func sse(w http.ResponseWriter, event map[string]any) {
+	w.Header().Set("Content-Type", "text/event-stream")
+	body, _ := json.Marshal(event)
+	fmt.Fprintf(w, "data: %s\n\n", body)
+}
+
+func responseEvent(w http.ResponseWriter, output ...map[string]any) {
+	sse(w, map[string]any{"type": "response.completed", "response": map[string]any{
+		"status": "completed", "model": "returned-model", "output": output,
+		"custom_visible": "kept",
+		"usage": map[string]any{"input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
+			"input_tokens_details": map[string]int{"cached_tokens": 3}, "output_tokens_details": map[string]int{"reasoning_tokens": 2}},
+	}})
+}
+
+type tracingTool struct{ arguments string }
+
+func (t *tracingTool) Definitions() []tools.Definition {
+	return []tools.Definition{{Name: "read_file", Parameters: json.RawMessage("{}")}}
+}
+
+func (t *tracingTool) Execute(_ context.Context, _ string, args string) string {
+	t.arguments = args
+	return `{"value":"fixture tool result","auth_token":"embedded-test-password"}`
+}
+
+func TestTraceCodexAttempts(t *testing.T) {
+	t.Setenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "https://wrong.invalid")
+	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "X-Unwanted=header-only-marker")
+	t.Setenv("OTEL_TRACES_SAMPLER", "always_off")
+	t.Setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "8")
+	ctx, recorder, sink := tracedContext(t, true)
+	const compacted = "fixture saved summary"
+	const toolArgs = `{"path":"synthetic.txt","api_key":"embedded-test-password"}`
+	access := mockAccess(testAccount)
+	var combinedRequests, inferenceRequests int
+	provider := syntheticCodex(t, true, func(w http.ResponseWriter, r *http.Request) {
+		combinedRequests++
+		if r.URL.Path == "/oauth/token" {
+			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":3600}`, access, testRefresh)
+			return
+		}
+		inferenceRequests++
+		if r.Header.Get("Authorization") != "Bearer "+access {
+			t.Error("unexpected synthetic OAuth credential")
+		}
+		var request map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			t.Error(err)
+		}
+		switch inferenceRequests {
+		case 1:
+			if request["instructions"] != conversation.CompactionPrompt || request["reasoning"] != nil {
+				t.Error("compaction request has wrong settings")
+			}
+			responseEvent(w, followUpTestAnswer(compacted))
+		case 2:
+			reasoning, _ := request["reasoning"].(map[string]any)
+			if reasoning["summary"] != "auto" || reasoning["effort"] != "xhigh" {
+				t.Error("summary request has wrong settings")
+			}
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprintf(w, `{"error":{"param":"reasoning.summary","message":%q}}`, access)
+		case 3:
+			reasoning, _ := request["reasoning"].(map[string]any)
+			if reasoning["summary"] != nil || reasoning["effort"] != "xhigh" {
+				t.Error("fallback request has wrong settings")
+			}
+			sse(w, map[string]any{"type": "response.reasoning_summary_text.done", "item_id": "r1", "summary_index": 0, "text": "returned summary fixture"})
+			responseEvent(w, map[string]any{"type": "reasoning", "id": "r1", "encrypted_content": "opaque-reasoning-fixture",
+				"summary": []map[string]string{{"type": "summary_text", "text": "returned summary fixture"}}},
+				functionCall("lookup", "read_file", toolArgs))
+		case 4:
+			raw, _ := json.Marshal(request)
+			if !bytes.Contains(raw, []byte("fixture tool result")) || !bytes.Contains(raw, []byte("opaque-reasoning-fixture")) {
+				t.Error("tracing changed the actual tool continuation")
+			}
+			responseEvent(w, followUpTestAnswer("fixture final answer"))
+		default:
+			t.Error("extra synthetic request")
+		}
+	})
+	stub := new(tracingTool)
+	provider.tools = stub
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "synthetic.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	key := conversation.Key{}
+	if err := store.Append(ctx, key, conversation.Turn{User: strings.Repeat("fixture archived history ", 8), Assistant: "fixture archived reply"}); err != nil {
+		t.Fatal(err)
+	}
+	session := conversation.New(provider, store, key)
+	if result, err := session.Compact(ctx); err != nil || result.Outcome != conversation.CompactionApplied {
+		t.Fatalf("compact = %+v, %v", result, err)
+	}
+	turnCtx, turn := tracing.StartTurn(ctx, "fixture.turn", "synthetic-turn-id")
+	turnCtx = conversation.WithReasoningSummarySink(turnCtx, func(string) { t.Error("disabled fallback summary reached presentation") })
+	reply, err := session.Reply(turnCtx, "fixture question "+testBotToken)
+	turn.End(err)
+	if err != nil || reply != "fixture final answer" || stub.arguments != toolArgs || combinedRequests != 5 {
+		t.Fatalf("unexpected reply or request count (%d), err=%v", combinedRequests, err)
+	}
+	recorder.Close()
+	spans := sink.snapshot()
+	if len(spans) != 6 {
+		t.Fatalf("got %d spans, want two logical requests and four inference POSTs", len(spans))
+	}
+	root, attempts := traceAttempts(t, spans, "conversation.compact", 1)
+	if attempts[0].Name != "model.compaction" || !strings.Contains(attr(attempts[0], traceInput), "fixture archived history") ||
+		!strings.Contains(attr(attempts[0], traceOutput), compacted) || len(root.Events) != 1 || root.Events[0].Name != "history.compaction" {
+		t.Fatal("compaction generation or persistence event is missing")
+	}
+	root, attempts = traceAttempts(t, spans, "fixture.turn", 3)
+	if len(root.Events) != 1 || root.Events[0].Name != "history.append" || attr(root, traceMetadata+"turn_id") != "synthetic-turn-id" {
+		t.Fatal("reply persistence did not share the turn")
+	}
+	failed, tool, final := attempts[0], attempts[1], attempts[2]
+	if failed.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR || attr(failed, traceMetadata+"http_status") != "400" ||
+		attr(failed, traceMetadata+"failure_reason") != "reasoning_summary_rejected" || !strings.Contains(attr(failed, traceParameters), `"reasoning.summary":"auto"`) ||
+		strings.Contains(attr(failed, traceOutput), access) {
+		t.Fatal("fallback's failed generation is missing status, options or redaction")
+	}
+	if params := attr(tool, traceParameters); params != `{"reasoning.effort":"xhigh","store":false,"stream":true,"text.verbosity":"low"}` ||
+		strings.Count(attr(tool, traceOutput), "returned summary fixture") != 1 || !strings.Contains(attr(tool, traceOutput), "synthetic.txt") {
+		t.Fatal("retry settings, summary deduplication or tool call are incorrect")
+	}
+	if input := attr(final, traceInput); !strings.Contains(input, compacted) || !strings.Contains(input, "workspace fixture prompt") ||
+		!strings.Contains(input, "fixture tool result") || strings.Contains(input, "fixture archived history") {
+		t.Fatal("final input did not capture the actual compacted history and tool continuation")
+	}
+	if attr(final, traceMetadata+"first_event_ms") == "" || attr(final, "langfuse.observation.completion_start_time") == "" ||
+		attr(final, traceUsage) != `{"input":7,"input_cached_tokens":3,"output":3,"output_reasoning_tokens":2,"total":15}` ||
+		attr(final, traceModel) != "returned-model" || !strings.Contains(attr(final, traceOutput), "custom_visible") {
+		t.Fatal("final generation is missing model, usage, timing or extra output")
+	}
+}
+
+func TestTraceCodexFailedStreams(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		status       int
+		want         error
+	}{
+		{"429", "rate_limited", http.StatusTooManyRequests, ErrRateLimited},
+		{"truncated", "sse_unexpected_eof", http.StatusOK, ErrProtocol},
+		{"error event", "sse_error_event", http.StatusOK, ErrProtocol},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, recorder, sink := tracedContext(t, true)
+			p := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("X-Private", "header-only-marker")
+				if tc.status != http.StatusOK {
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"error":{"message":%q}}`, testAccess)
+					return
+				}
+				sse(w, map[string]any{"type": "response.created", "response": map[string]any{"model": "partial-model"}})
+				for _, chunk := range []string{"partial content ", testAccess[:8], testAccess[8:]} {
+					sse(w, map[string]any{"type": "response.output_text.delta", "item_id": "partial-msg", "output_index": 0, "delta": chunk})
+				}
+				for _, chunk := range []string{`{"path":"partial.txt","credential":`, `"` + testRefresh[:8], testRefresh[8:] + `"}`} {
+					sse(w, map[string]any{"type": "response.function_call_arguments.delta", "item_id": "partial-call", "output_index": 1, "delta": chunk})
+				}
+				if tc.name == "error event" {
+					sse(w, map[string]any{"type": "error", "message": "exception Bearer " + testRefresh})
+				} else {
+					fmt.Fprint(w, "data: {\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs\",\"text\":\"partial summary\"}\n")
+				}
+			})
+			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture input"}})
+			if !errors.Is(err, tc.want) || reply != "" {
+				t.Fatalf("reply = %q, err = %v", reply, err)
+			}
+			recorder.Close()
+			_, attempts := traceAttempts(t, sink.snapshot(), "codex.complete", 1)
+			generation := attempts[0]
+			if generation.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR ||
+				attr(generation, traceMetadata+"http_status") != strconv.Itoa(tc.status) || attr(generation, traceMetadata+"failure_reason") != tc.reason {
+				t.Fatal("failed generation status or failure reason is missing")
+			}
+			if tc.status == http.StatusOK {
+				out := attr(generation, traceOutput)
+				if !strings.Contains(out, "partial content") || !strings.Contains(out, "partial.txt") || attr(generation, traceModel) != "partial-model" ||
+					attr(generation, traceMetadata+"first_event_ms") == "" || attr(generation, traceMetadata+"failure_phase") != "stream" {
+					t.Fatal("partial SSE output or timing is missing")
+				}
+				if tc.name == "truncated" && !strings.Contains(out, "partial summary") {
+					t.Fatal("last complete event payload was lost with its delimiter")
+				}
+			}
+		})
+	}
+}
+
+func TestTraceOpenAIToolRounds(t *testing.T) {
+	var baseline []string
+	for _, enabled := range []bool{false, true} {
+		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
+			ctx, recorder, sink := tracedContext(t, enabled)
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("fixture file contains "+testSecretKey), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var sent []string
+			client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				sent = append(sent, string(body))
+				if r.URL.Path != "/v1/chat/completions" || r.Header.Get("Authorization") != "Bearer "+testAPIKey {
+					t.Error("incorrect model request")
+				}
+				w := httptest.NewRecorder()
+				switch len(sent) {
+				case 1:
+					fmt.Fprint(w, `{"model":"chat-version","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`)
+				case 2:
+					fmt.Fprintf(w, `{"model":"chat-version","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},"choices":[{"message":{"role":"assistant","content":"fixture chat reply","new_field":%q},"finish_reason":"stop"}]}`, "provider extra "+testAPIKey)
+				default:
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture chat summary"},"finish_reason":"stop"}]}`)
+				}
+				return w.Result(), nil
+			})}
+			p, err := model.NewOpenAI("https://upstream.invalid/v1", "fixture-chat-model", testAPIKey, "synthetic chat prompt", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.WithTools(tools.New(dir))
+			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture chat question"}})
+			if reply != "fixture chat reply" || err != nil {
+				t.Fatalf("reply = %q, error = %v", reply, err)
+			}
+			summary, err := p.Summarize(ctx, `{"turns":[{"user":"synthetic transcript"}]}`)
+			if summary != "fixture chat summary" || err != nil || len(sent) != 3 {
+				t.Fatalf("summary = %q, error = %v, requests = %d", summary, err, len(sent))
+			}
+			recorder.Close()
+			spans := sink.snapshot()
+			if !enabled {
+				baseline = sent
+				if len(spans) != 0 {
+					t.Fatal("disabled tracing exported spans")
+				}
+				return
+			}
+			if strings.Join(sent, "\n") != strings.Join(baseline, "\n") || len(spans) != 5 {
+				t.Fatal("tracing changed model requests or their number")
+			}
+			_, attempts := traceAttempts(t, spans, "openai.complete", 2)
+			_, compact := traceAttempts(t, spans, "openai.summarize", 1)
+			if !strings.Contains(attr(attempts[0], traceInput), "synthetic chat prompt") ||
+				!strings.Contains(attr(attempts[0], traceOutput), "note.txt") ||
+				!strings.Contains(attr(attempts[1], traceInput), "fixture file contains") ||
+				!strings.Contains(attr(attempts[1], traceOutput), "provider extra") ||
+				attr(attempts[1], traceModel) != "chat-version" || attr(attempts[1], traceUsage) != `{"input":5,"output":2,"total":7}` ||
+				!strings.Contains(attr(compact[0], traceInput), "synthetic transcript") || compact[0].Name != "model.compaction" {
+				t.Fatal("chat generations did not retain prompts, tool results, output, model, usage or compaction")
+			}
+		})
+	}
+}
+
+func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
+	ctx, recorder, sink := tracedContext(t, true)
+	var batches int
+	httpClient := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var input struct{ Messages []conversation.Message }
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil {
+			return nil, err
+		}
+		w := httptest.NewRecorder()
+		if input.Messages[0].Content == conversation.CompactionPrompt {
+			batches++
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"automatic summary fixture"},"finish_reason":"stop"}]}`)
+		} else {
+			if len(input.Messages) != 3 || !strings.Contains(input.Messages[1].Content, "automatic summary fixture") {
+				t.Error("final request did not use rebuilt history")
+			}
+			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"automatic reply fixture"},"finish_reason":"stop"}]}`)
+		}
+		return w.Result(), nil
+	})}
+	p, err := model.NewOpenAI("https://upstream.invalid", "fixture-model", testAPIKey, "fixture prompt", httpClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	history, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "automatic.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer history.Close()
+	key := conversation.Key{}
+	if err := history.Append(ctx, key, conversation.Turn{User: strings.Repeat("雪", 201_000), Assistant: "archived reply"}); err != nil {
+		t.Fatal(err)
+	}
+	if reply, err := conversation.New(p, history, key).Reply(ctx, "fixture user message"); err != nil || reply != "automatic reply fixture" {
+		t.Fatalf("reply = %q, err = %v", reply, err)
+	}
+	recorder.Close()
+	spans := sink.snapshot()
+	if batches < 2 || len(spans) != batches+2 {
+		t.Fatalf("expected one turn and one generation per request, got %d spans for %d batches", len(spans), batches)
+	}
+	root, attempts := traceAttempts(t, spans, "conversation.reply", batches+1)
+	for _, span := range attempts[:batches] {
+		if span.Name != "model.compaction" {
+			t.Fatal("compaction batch did not share the parent reply")
+		}
+	}
+	if len(root.Events) != 2 || root.Events[0].Name != "history.compaction" || root.Events[1].Name != "history.append" ||
+		!strings.Contains(attr(attempts[batches], traceInput), "automatic summary fixture") {
+		t.Fatal("compaction and reply persistence were not correlated with rebuilt input")
+	}
+}
+
+func TestTraceOpenAIPayloadLimit(t *testing.T) {
+	ctx, recorder, sink := tracedContext(t, true)
+	large := strings.Repeat("z", tracing.PayloadLimit)
+	httpClient := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		w := httptest.NewRecorder()
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, large)
+		return w.Result(), nil
+	})}
+	p, err := model.NewOpenAI("https://upstream.invalid", "fixture-model", testAPIKey, "fixture prompt", httpClient)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: large}}); err == nil {
+		t.Fatal("oversized upstream response should fail")
+	}
+	recorder.Close()
+	_, attempts := traceAttempts(t, sink.snapshot(), "openai.complete", 1)
+	generation := attempts[0]
+	if attr(generation, traceMetadata+"input_loss") != "archive_not_configured" || attr(generation, traceMetadata+"output_loss") != "upstream_body_limit" ||
+		attr(generation, traceInput) != "" || attr(generation, traceOutput) != "" || attr(generation, traceModel) != "fixture-model" ||
+		generation.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR {
+		t.Fatal("oversized payload did not leave a generation with explicit loss")
+	}
+}

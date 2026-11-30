@@ -20,6 +20,7 @@ type Config struct {
 	Model    Model    `yaml:"model"`
 	Storage  Storage  `yaml:"storage"`
 	Codex    Codex    `yaml:"codex"`
+	Tracing  Tracing  `yaml:"tracing"`
 }
 
 type Telegram struct {
@@ -42,6 +43,14 @@ type Storage struct {
 
 type Codex struct {
 	StateDir string `yaml:"state_dir"`
+}
+
+type Tracing struct {
+	CaptureContent bool   `yaml:"capture_content"`
+	Endpoint       string `yaml:"endpoint"`
+	PublicKey      string `yaml:"public_key"`
+	SecretKey      string `yaml:"secret_key"`
+	ArchiveDir     string `yaml:"archive_dir"`
 }
 
 // Load reads one YAML document. Required fields depend on the selected command
@@ -87,8 +96,8 @@ func Load(path string) (Config, error) {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("configuration file must contain exactly one YAML document")
 	}
-	if (cfg.Telegram.Token != "" || cfg.Model.APIKey != "") && info.Mode().Perm() != 0600 {
-		return Config{}, errors.New("configuration file with telegram.token or model.api_key must have mode 0600 (chmod 600)")
+	if (cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
+		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
 	return *cfg, nil
 }
