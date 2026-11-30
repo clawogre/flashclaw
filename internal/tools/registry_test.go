@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 func TestRegistryVersionWireContract(t *testing.T) {
@@ -47,9 +46,8 @@ func TestRegistryVersionWireContract(t *testing.T) {
 
 func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 	workspace := t.TempDir()
-	// The destination includes a component omitted from the report and a
-	// character replaced for display; neither change may affect execution.
-	path := filepath.Join("omitted", "nested", "fi\u2028xture.txt")
+	// The actual filename contains a line separator that changes in the report.
+	path := filepath.Join("project", "nested", "fi\u2028xture.txt")
 	filename := filepath.Join(workspace, path)
 	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
 		t.Fatal(err)
@@ -87,9 +85,12 @@ func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 			t.Fatalf("%s result = %s, want %q", call.name, result, call.want)
 		}
 	}
+	if data, err := os.ReadFile(filename); err != nil || string(data) != "private file text" {
+		t.Fatalf("file contents = %q, error %v", data, err)
+	}
 	want := []activity{
-		{"write_file", "…/nested/fi�xture.txt"},
-		{"read_file", "…/nested/fi�xture.txt"},
+		{"write_file", "project/nested/fi�xture.txt"},
+		{"read_file", activityPath(filename)},
 		{"list_skills", ""},
 		{"load_skill", "sample-skill"},
 	}
@@ -128,17 +129,26 @@ func TestRegistryDoesNotReportUndispatchedCalls(t *testing.T) {
 }
 
 func TestActivityPathIsBoundedAndOneLine(t *testing.T) {
-	longPath := "hidden/subdir/" + strings.Repeat("猫", 100) + "\n\x1b\u0085\u2029\u202e.txt"
-	detail := activityPath(longPath)
-	if !utf8.ValidString(detail) || utf8.RuneCountInString(detail) != 80 ||
-		strings.ContainsFunc(detail, invalidActivityRune) || !strings.HasPrefix(detail, "…") ||
-		!strings.HasSuffix(detail, "�����.txt") {
-		t.Fatalf("invalid activity path %q", detail)
-	}
-	for _, path := range []string{"fixture.txt", "nested/fixture.txt"} {
-		if got := activityPath(path); got != path {
-			t.Errorf("activityPath(%q) = %q", path, got)
-		}
+	atLimit := "dir/" + strings.Repeat("猫", 92) + ".txt"
+	head := strings.Repeat("猫", 43)
+	tail := strings.Repeat("🐾", 40)
+	longStart := "/root/\n" + head
+	longEnd := tail + "\x1b\u0085\u2028\u2029\u202e\u2066.txt"
+	shortened := "/root/�" + head + "…" + tail + "������.txt"
+
+	for _, tc := range []struct{ name, path, want string }{
+		{"relative path", "./project//nested/../fixture.txt", "./project//nested/../fixture.txt"},
+		{"absolute path", "/var/tmp/fixture.txt", "/var/tmp/fixture.txt"},
+		{"100 code points", atLimit, atLimit},
+		{"101 code points", longStart + "/" + longEnd, shortened},
+		{"long path", longStart + "/discarded/目录/" + longEnd, shortened},
+		{"malformed UTF-8", "nested/fi\xff\xfexture.txt", "nested/fi��xture.txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := activityPath(tc.path); got != tc.want {
+				t.Errorf("activityPath(%q) = %q, want %q", tc.path, got, tc.want)
+			}
+		})
 	}
 }
 
