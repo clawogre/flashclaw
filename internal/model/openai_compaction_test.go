@@ -76,6 +76,7 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 				return nil, nil
 			})
 			ctx = conversation.WithReasoningSummarySink(ctx, func(string) { t.Error("summary request reported reasoning") })
+			ctx = conversation.WithToolRoundTextSink(ctx, func(string) { t.Error("summary request reported tool round text") })
 			ctx = conversation.WithCompactionObserver(ctx, func(conversation.CompactionProgress) {
 				t.Error("single summary request reported session-level compaction progress")
 			})

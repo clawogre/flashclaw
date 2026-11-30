@@ -3,9 +3,27 @@ package telegram
 import (
 	"strconv"
 	"strings"
+	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
+
+func toolRoundTextLine(text string) string {
+	// Leave room in the progress message for the timestamp and nearby records.
+	const maxUnits = turnProgressMaxUTF16 / 2
+	line := strings.Join(strings.Fields(text), " ")
+	units, ellipsis := 0, 0
+	for i, r := range line {
+		if units < maxUnits {
+			ellipsis = i
+		}
+		units += utf16.RuneLen(r)
+		if units > maxUnits {
+			return strings.TrimRight(line[:ellipsis], " ") + "…"
+		}
+	}
+	return line
+}
 
 func compactionProgressLine(event conversation.CompactionProgress) string {
 	switch event.Phase {

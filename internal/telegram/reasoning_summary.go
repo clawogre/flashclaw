@@ -34,13 +34,21 @@ var beijingLocation = func() *time.Location {
 	return time.FixedZone("Asia/Shanghai", 8*60*60)
 }()
 
-// startTurnProgress coalesces public summaries, tool activity and compaction
-// progress. Its context outlives inference so finish can flush the display.
-func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) (func(string), func(string, string), func(conversation.CompactionProgress), func() summaryDelivery) {
+type progressSegment struct {
+	reportSummary       func(string)
+	reportToolRoundText func(string)
+	reportActivity      func(string, string)
+	reportCompaction    func(conversation.CompactionProgress)
+	finish              func() summaryDelivery
+}
+
+// startTurnProgress coalesces progress for a turn. Its context outlives
+// inference so finish can flush the display.
+func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) progressSegment {
 	return startProgressSegment(ctx, b, k, nil, "")
 }
 
-func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), reportCompaction func(conversation.CompactionProgress), finish func() summaryDelivery) {
+func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) progressSegment {
 	workerCtx, cancel := context.WithCancel(ctx)
 	lines := make(chan progressLine, turnProgressQueueLines)
 	finishing := make(chan struct{})
@@ -82,24 +90,29 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	if tickers := tickersIn(ctx); tickers != nil {
 		detach = tickers.setProgress(queueLine)
 	}
-	reportSummary = func(summary string) {
+	reportSummary := func(summary string) {
 		if line := reasoningSummaryLine(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
 			queueLine(progressLine{text: "🧠 " + line})
 		}
 	}
-	reportActivity = func(name, detail string) {
+	reportToolRoundText := func(text string) {
+		if line := toolRoundTextLine(text); line != "" {
+			queueLine(progressLine{text: line})
+		}
+	}
+	reportActivity := func(name, detail string) {
 		if line := toolActivityLine(name, detail); line != "" {
 			telemetry.receive(true)
 			queueLine(progressLine{text: line})
 		}
 	}
-	reportCompaction = func(event conversation.CompactionProgress) {
+	reportCompaction := func(event conversation.CompactionProgress) {
 		if line := compactionProgressLine(event); line != "" {
 			queueLine(progressLine{text: line})
 		}
 	}
 	var once sync.Once
-	finish = func() summaryDelivery {
+	finish := func() summaryDelivery {
 		once.Do(func() {
 			if detach != nil {
 				detach()
@@ -118,7 +131,13 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			return telemetry.snapshot("timeout")
 		}
 	}
-	return reportSummary, reportActivity, reportCompaction, finish
+	return progressSegment{
+		reportSummary:       reportSummary,
+		reportToolRoundText: reportToolRoundText,
+		reportActivity:      reportActivity,
+		reportCompaction:    reportCompaction,
+		finish:              finish,
+	}
 }
 
 // Provider summaries sometimes begin with Markdown, even though the progress

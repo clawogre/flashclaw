@@ -52,7 +52,8 @@ func TestProgressThrottleDelaysFinalReplyInAnotherTopic(t *testing.T) {
 			}
 			return http.StatusOK, reasoningSummaryTestOK, nil
 		})
-		_, activity, _, finish := startTurnProgress(ctx, b, reasoningSummaryTestTopic)
+		progress := startTurnProgress(ctx, b, reasoningSummaryTestTopic)
+		activity, finish := progress.reportActivity, progress.finish
 		activity("read_file", "…/workspace/.gitignore")
 		first := nextReasoningSummaryCall(t, calls, "sendMessage")
 		if text := first.Get("text"); text != "08:00 🔍 查看 …/workspace/.gitignore" {
