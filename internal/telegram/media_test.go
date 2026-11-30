@@ -200,7 +200,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	done := make(chan error, 1)
 	hist := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	go func() {
-		done <- run(ctx, "100:media", chatID, userID, provider, hist, nil, zap.NewNop(), ws, bot.WithServerURL(srv.URL))
+		done <- run(ctx, "100:media", chatID, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL(srv.URL))
 	}()
 	defer func() {
 		cancel()
@@ -253,7 +253,7 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 				case "/bot100:media/getFile":
 					gotMetadata.Add(1)
 					if tc.download == "big JSON" {
-						_, _ = io.WriteString(w, strings.Repeat(" ", maxSmallAPIResponse+1))
+						_, _ = io.WriteString(w, strings.Repeat(" ", maxMediaAPIResponse+1))
 						return
 					}
 					telegramOK(w, models.File{FilePath: tc.path, FileSize: tc.reported})
@@ -291,7 +291,7 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 			}))
 			defer srv.Close()
 			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, telegramAPIClient{client}))
+			b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -340,7 +340,7 @@ func TestMediaUploadsDoNotHaveATurnCountLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := srv.Client()
-	b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, telegramAPIClient{client}))
+	b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestMediaUploadDoesNotRetryUncertainDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	client := srv.Client()
-	b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, telegramAPIClient{client}))
+	b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
 	if err != nil {
 		t.Fatal(err)
 	}

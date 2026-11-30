@@ -3,7 +3,6 @@ package tools
 import (
 	"context"
 	"errors"
-	"slices"
 )
 
 // ToolSet is the function-calling surface shared by the model providers.
@@ -13,7 +12,6 @@ type ToolSet interface {
 }
 
 type turnToolKey struct{}
-
 type turnTool struct {
 	ctx     context.Context
 	def     Definition
@@ -23,58 +21,40 @@ type turnTool struct {
 // withTurnTool binds a transport capability to one foreground turn. It is
 // never added to the workspace registry or advertised by a standalone ask.
 func withTurnTool(ctx context.Context, def Definition, execute func(context.Context, string) string) context.Context {
-	previous, _ := ctx.Value(turnToolKey{}).([]turnTool)
-	return context.WithValue(ctx, turnToolKey{}, append(slices.Clone(previous), turnTool{ctx, def, execute}))
-}
-
-func WithTurnFunction[T any](ctx context.Context, def Definition, execute func(context.Context, T) (any, error)) context.Context {
-	return withTurnTool(ctx, def, func(ctx context.Context, args string) string {
-		return invoke(args, func(input T) (any, error) { return execute(ctx, input) })
-	})
+	return context.WithValue(ctx, turnToolKey{}, turnTool{ctx, def, execute})
 }
 
 func ForTurn(ctx context.Context, base ToolSet) ToolSet {
-	tools, _ := ctx.Value(turnToolKey{}).([]turnTool)
-	for _, tool := range tools {
-		if tool.ctx.Err() == nil {
-			return turnTools{base, tools}
-		}
+	tool, ok := ctx.Value(turnToolKey{}).(turnTool)
+	if !ok || tool.ctx.Err() != nil {
+		return base
 	}
-	return base
+	return turnTools{base, tool}
 }
 
 type turnTools struct {
-	base  ToolSet
-	tools []turnTool
+	base ToolSet
+	tool turnTool
 }
 
 func (t turnTools) Definitions() []Definition {
-	var definitions []Definition
-	if t.base != nil {
-		definitions = slices.Clone(t.base.Definitions())
+	if t.base == nil {
+		return []Definition{t.tool.def}
 	}
-	for _, tool := range t.tools {
-		if tool.ctx.Err() == nil {
-			definitions = append(definitions, tool.def)
-		}
-	}
-	return definitions
+	return append(append([]Definition(nil), t.base.Definitions()...), t.tool.def)
 }
 
 func (t turnTools) Execute(ctx context.Context, name, args string) string {
-	for _, tool := range t.tools {
-		if name != tool.def.Name {
-			continue
-		}
-		if tool.ctx.Err() != nil || ctx.Err() != nil {
+	if name == t.tool.def.Name {
+		if t.tool.ctx.Err() != nil || ctx.Err() != nil {
 			return resultJSON(nil, errors.New("tool call canceled"))
 		}
 		// Even a caller with an unrelated context cannot outlive the turn.
-		callCtx, cancel := context.WithCancel(tool.ctx)
+		callCtx, cancel := context.WithCancel(t.tool.ctx)
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
-		return tool.execute(callCtx, args)
+		return t.tool.execute(callCtx, args)
 	}
 	if t.base != nil {
 		return t.base.Execute(ctx, name, args)

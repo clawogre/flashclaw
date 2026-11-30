@@ -4,22 +4,6 @@
 
 package db
 
-type BackgroundTask struct {
-	ID              int64
-	ChatID          int64
-	ThreadID        int64
-	UserID          int64
-	MessageID       int64
-	Description     string
-	Status          string
-	Step            string
-	CancelRequested int64
-	Diagnostic      string
-	ExitCode        int64
-	ResultUrl       string
-	Notification    string
-}
-
 type ConversationContext struct {
 	ChatID    int64
 	ThreadID  int64

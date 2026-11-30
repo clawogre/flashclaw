@@ -14,11 +14,11 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
-type commandName string
+type contextCommand string
 
 const (
-	commandCompact commandName = "compact"
-	commandNew     commandName = "new"
+	commandCompact contextCommand = "compact"
+	commandNew     contextCommand = "new"
 
 	commandMenuTimeout = 2 * time.Second
 )
@@ -28,11 +28,11 @@ var contextCommands = []models.BotCommand{
 	{Command: string(commandNew), Description: "在此话题开启新对话"},
 }
 
-func registerCommands(b *bot.Bot, commands []models.BotCommand, enqueue func(*bot.Bot, *models.Update, commandName)) {
-	for _, command := range commands {
+func registerContextCommands(b *bot.Bot, enqueue func(*bot.Bot, *models.Update, contextCommand)) {
+	for _, command := range contextCommands {
 		b.RegisterHandler(bot.HandlerTypeMessageText, command.Command, bot.MatchTypeCommandStartOnly,
 			func(_ context.Context, b *bot.Bot, u *models.Update) {
-				enqueue(b, u, commandName(command.Command))
+				enqueue(b, u, contextCommand(command.Command))
 			})
 	}
 }
@@ -47,7 +47,7 @@ func standaloneCommand(m *models.Message) bool {
 	return entity.Type == models.MessageEntityTypeBotCommand && entity.Offset == 0 && entity.Length == len(m.Text)
 }
 
-func setCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64, commands []models.BotCommand, logger *zap.Logger) {
+func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64, logger *zap.Logger) {
 	var scope models.BotCommandScope = &models.BotCommandScopeChat{ChatID: chatID}
 	// Group and supergroup chat IDs are negative.
 	if chatID < 0 {
@@ -55,13 +55,13 @@ func setCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64, comma
 	}
 	setupCtx, cancel := context.WithTimeout(ctx, commandMenuTimeout)
 	defer cancel()
-	ok, err := b.SetMyCommands(setupCtx, &bot.SetMyCommandsParams{Commands: commands, Scope: scope})
+	ok, err := b.SetMyCommands(setupCtx, &bot.SetMyCommandsParams{Commands: contextCommands, Scope: scope})
 	if ctx.Err() == nil && (err != nil || !ok) {
 		logger.Warn("Telegram command menu setup failed", zap.String("outcome", telegramRequestOutcome(err, ok, "registered")))
 	}
 }
 
-func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command commandName, logger *zap.Logger) {
+func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) {
 	turnID := rand.Text()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
 	ctx, turn := tracing.StartTurn(ctx, "telegram."+string(command), turnID)

@@ -43,13 +43,7 @@ func New(model Model, store ContextStore, key Key) *Session {
 	return &Session{model: model, store: store, key: key}
 }
 
-func (s *Session) Reply(ctx context.Context, text string) (string, error) {
-	return s.ReplyWithModelContext(ctx, text, nil)
-}
-
-// ReplyWithModelContext binds turn capabilities only during the normal model
-// completion, after history persistence and any automatic compaction.
-func (s *Session) ReplyWithModelContext(ctx context.Context, text string, prepare func(context.Context) context.Context) (reply string, err error) {
+func (s *Session) Reply(ctx context.Context, text string) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() { turn.End(err) }()
 	text = limit(strings.TrimSpace(text))
@@ -67,7 +61,7 @@ func (s *Session) ReplyWithModelContext(ctx context.Context, text string, prepar
 	if err != nil {
 		return "", err
 	}
-	reply, err = s.complete(s.withPersistedFollowUps(ctx, id), request, prepare)
+	reply, err = s.model.Complete(s.withPersistedFollowUps(ctx, id), request)
 	if err != nil {
 		return "", err
 	}
@@ -84,16 +78,6 @@ func (s *Session) ReplyWithModelContext(ctx context.Context, text string, prepar
 	}
 	tracing.Persistence(ctx, "history.finish", "saved")
 	return reply, nil
-}
-
-func (s *Session) complete(ctx context.Context, request []Message, prepare func(context.Context) context.Context) (string, error) {
-	if prepare != nil {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithCancel(ctx)
-		defer cancel()
-		ctx = prepare(ctx)
-	}
-	return s.model.Complete(ctx, request)
 }
 
 // Telegram and CLI turns use the same UTF-16 limit for each input and the reply.
