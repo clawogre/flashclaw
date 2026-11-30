@@ -101,9 +101,19 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 				}
 				return "this effect occurred, but the result write will fail"
 			}}
-			reply, err := conversation.New(p, failingToolHistory{store, failRound, diskErr}, key).Reply(t.Context(), initial)
+			reports := 0
+			ctx := conversation.WithToolRoundTextSink(t.Context(), func(text string) {
+				reports++
+				if text != preamble || failRound {
+					t.Errorf("unexpected tool round report %q", text)
+				}
+			})
+			reply, err := conversation.New(p, failingToolHistory{store, failRound, diskErr}, key).Reply(ctx, initial)
 			if reply != "" || !errors.Is(err, conversation.ErrHistory) || !errors.Is(err, diskErr) || strings.Contains(err.Error(), diskErr.Error()) || requests != 1 {
 				t.Fatalf("reply = %q, error = %v, requests = %d", reply, err, requests)
+			}
+			if !failRound && reports != 1 {
+				t.Errorf("tool round reports = %d, want 1", reports)
 			}
 			if err := store.Close(); err != nil {
 				t.Fatal(err)
@@ -163,7 +173,7 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 		case requests == 1:
 			io.WriteString(w, fakeOpenAIBatch(before, ask, after))
 		case requests <= 1+len(rejected):
-			io.WriteString(w, fakeOpenAIBatch(rejected[requests-2].calls...))
+			io.WriteString(w, strings.Replace(fakeOpenAIBatch(rejected[requests-2].calls...), `"content":null`, `"content":"rejected assistant text"`, 1))
 		case requests == 2+len(rejected):
 			last := len(questionHistory) + len(rejected)
 			if len(req.Messages) != last+1 || !reflect.DeepEqual(req.Messages[:len(questionHistory)], questionHistory) ||
@@ -189,8 +199,9 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 	if reply, err := conversation.New(p, store, key).Reply(ctx, "ask me"); err != nil || reply != display {
 		t.Fatalf("terminal reply = %q, error = %v", reply, err)
 	}
+	ctx = conversation.WithToolRoundTextSink(t.Context(), func(text string) { t.Errorf("rejected round reported %q", text) })
 	for _, batch := range rejected {
-		if reply, err := conversation.New(p, store, key).Reply(t.Context(), batch.input); reply != "" || !errors.Is(err, errInvalidOpenAIToolCall) {
+		if reply, err := conversation.New(p, store, key).Reply(ctx, batch.input); reply != "" || !errors.Is(err, errInvalidOpenAIToolCall) {
 			t.Fatalf("%s: reply = %q, error = %v", batch.input, reply, err)
 		}
 	}

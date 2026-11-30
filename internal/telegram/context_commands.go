@@ -76,10 +76,10 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 		err = session.Reset(ctx)
 		notice = "已开启新对话。"
 	case commandCompact:
-		_, _, report, finish := startTurnProgress(ctx, b, k)
+		progress := startTurnProgress(ctx, b, k)
 		var result conversation.CompactionResult
-		result, err = session.Compact(conversation.WithCompactionObserver(ctx, report))
-		finish().log(turnLogger)
+		result, err = session.Compact(conversation.WithCompactionObserver(ctx, progress.reportCompaction))
+		progress.finish().log(turnLogger)
 		if err == nil {
 			switch result.Outcome {
 			case conversation.CompactionNoRawTurns:

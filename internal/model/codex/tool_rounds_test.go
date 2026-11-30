@@ -5,12 +5,84 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
+
+func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
+	const visible = " Checking the first source.\nThen I’ll compare the results. "
+	const endpoint = "https://model.invalid/responses"
+	session, err := NewSession(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	cred := credentials{Access: mockAccess("test"), Refresh: "test-refresh", Account: "test", Expires: time.Now().Add(time.Hour)}
+	if err := writePrivate(filepath.Join(session.state, tokenFile), cred); err != nil {
+		t.Fatal(err)
+	}
+	ctx, add := followUpTestSource(t.Context())
+	requests := 0
+	session.client.endpoints = endpoints{responses: endpoint}
+	session.client.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		if r.URL.String() != endpoint {
+			return nil, fmt.Errorf("unexpected test endpoint %s", r.URL)
+		}
+		input := followUpTestRequest(t, r, false)
+		w := httptest.NewRecorder()
+		requests++
+		switch requests {
+		case 1:
+			add <- "use this update"
+			emitCompletion(w, followUpTestAnswer("discarded text"), functionCall("stale", "read_file", "{}"))
+		case 2:
+			checkFollowUpUsers(t, input, "test", "use this update")
+			reasoning := map[string]any{
+				"type": "reasoning", "id": "rs_test",
+				"summary": []map[string]string{{"type": "summary_text", "text": "separate reasoning summary"}},
+			}
+			emitCompletion(w, reasoning, followUpTestAnswer(visible), functionCall("a", "read_file", "{}"), functionCall("b", "read_file", "{}"))
+		case 3:
+			if !slices.ContainsFunc(input, func(item followUpTestItem) bool {
+				return item.Role == "assistant" && len(item.Content) == 1 && item.Content[0].Text == visible
+			}) {
+				t.Errorf("continuation omitted the original assistant text: %+v", input)
+			}
+			emitCompletion(w, functionCall("c", "read_file", "{}"))
+		case 4:
+			emitCompletion(w, followUpTestAnswer(" \t\n\u3000"), functionCall("d", "read_file", "{}"))
+		case 5:
+			emitCompletion(w, followUpTestAnswer("final answer"))
+		default:
+			return nil, fmt.Errorf("unexpected model request %d", requests)
+		}
+		return w.Result(), nil
+	})
+	m, err := NewModel(session, "test-model", "System prompt", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reported []string
+	ctx = conversation.WithToolRoundTextSink(ctx, func(text string) { reported = append(reported, text) })
+	executions := 0
+	m.tools = followUpTestTool(func(context.Context, string, string) string {
+		executions++
+		if !slices.Equal(reported, []string{visible}) {
+			t.Errorf("text reported before tool %d = %q, want one report of %q", executions, reported, visible)
+		}
+		return "tool result"
+	})
+	got, err := summaryTestComplete(ctx, m)
+	if err != nil || got != "final answer" || executions != 4 || requests != 5 || !slices.Equal(reported, []string{visible}) {
+		t.Fatalf("completion = %q, %v; tools = %d, requests = %d, reported = %q", got, err, executions, requests, reported)
+	}
+}
 
 func testToolBatch(first, count int) []map[string]any {
 	batch := make([]map[string]any, 0, count)

@@ -320,13 +320,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}()
 	}
 	progressCtx, stopProgress := context.WithCancel(ctx)
-	reportSummary, reportActivity, reportCompaction, finishProgress := startTurnProgress(progressCtx, b, k)
-	modelCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, func(text string) {
-		reportSummary(text)
-	}), func(name, detail string) {
-		reportActivity(name, detail)
+	progress := startTurnProgress(progressCtx, b, k)
+	modelCtx := conversation.WithReasoningSummarySink(turnCtx, func(text string) {
+		progress.reportSummary(text)
 	})
-	modelCtx = conversation.WithCompactionObserver(modelCtx, reportCompaction)
+	modelCtx = conversation.WithToolRoundTextSink(modelCtx, func(text string) {
+		progress.reportToolRoundText(text)
+	})
+	modelCtx = tools.WithActivitySink(modelCtx, func(name, detail string) {
+		progress.reportActivity(name, detail)
+	})
+	modelCtx = conversation.WithCompactionObserver(modelCtx, progress.reportCompaction)
 	modelCtx = media.withSender(modelCtx, b, k)
 	tickers := tickersIn(ctx)
 	var handled []*tickerNotice
@@ -355,12 +359,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
 			// Finalize the old segment asynchronously. The next segment can
 			// collect progress immediately and publishes after the prior segment.
-			old, done := finishProgress, make(chan struct{})
+			old, done := progress.finish, make(chan struct{})
 			retired.Go(func() {
 				defer close(done)
 				old().log(turnLogger)
 			})
-			reportSummary, reportActivity, _, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
+			progress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
 		})
 		if tickers != nil && canManage {
 			modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
@@ -403,7 +407,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if typingDone != nil {
 		<-typingDone
 	}
-	finishProgress().log(turnLogger)
+	progress.finish().log(turnLogger)
 	stopProgress()
 	retired.Wait()
 	if silent && err == nil {
