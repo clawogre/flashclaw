@@ -498,7 +498,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					serveTurn(ctx, b, key, conversation.New(model, history, key), nil, nil,
+					serveTurn(ctx, b, key, conversation.New(model, history, key), newTopicInbox(),
 						incoming{messageID: 1, text: "new question"}, zap.New(core), nil, nil)
 				}()
 				defer func() { cancel(); <-done }()

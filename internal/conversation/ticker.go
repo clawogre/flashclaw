@@ -58,6 +58,7 @@ type TickerStore interface {
 	ResumeTickers(context.Context, int64, time.Time, int) ([]int, error)
 	FireTickers(context.Context, int64, time.Time, int) (int, error)
 	PendingTickerTopics(context.Context, int64, int) ([]int, error)
+	HasPendingTickerEvents(context.Context, Key) (bool, error)
 	AnnounceTickerEvents(context.Context, Key, int) ([]TickerEvent, error)
 	TakeTickerEvents(context.Context, Key, int) ([]TickerEvent, error)
 }

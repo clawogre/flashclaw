@@ -513,20 +513,20 @@ func TestMediaUploadDoesNotRetryUncertainDelivery(t *testing.T) {
 }
 
 func TestAttachmentIsFollowUpBarrier(t *testing.T) {
-	queue, pending := make(chan incoming, 3), make(chan incoming, 1)
-	queue <- incoming{text: "before"}
-	queue <- incoming{attachment: &attachment{kind: "photo"}}
-	queue <- incoming{text: "after"}
-	if got := drainFollowUps(queue, 8, pending, nil); len(got) != 1 || got[0] != "before" {
+	queue := newTopicInbox()
+	queue.enqueue(incoming{text: "before"})
+	queue.enqueue(incoming{attachment: &attachment{kind: "photo"}})
+	queue.enqueue(incoming{text: "after"})
+	if got := queue.drainFollowUps(8, nil); len(got) != 1 || got[0] != "before" {
 		t.Fatalf("first checkpoint = %v", got)
 	}
-	if got := drainFollowUps(queue, 8, pending, nil); len(got) != 0 || len(pending) != 1 {
+	if got := queue.drainFollowUps(8, nil); len(got) != 0 || queue.pending == (incoming{}) {
 		t.Fatalf("passed pending attachment: %v", got)
 	}
-	if got := <-pending; got.attachment.kind != "photo" {
+	if got := queue.next(); got.attachment.kind != "photo" {
 		t.Fatalf("unexpected pending item: %+v", got)
 	}
-	if got := drainFollowUps(queue, 8, pending, nil); len(got) != 1 || got[0] != "after" {
+	if got := queue.drainFollowUps(8, nil); len(got) != 1 || got[0] != "after" {
 		t.Fatalf("after attachment: %v", got)
 	}
 }

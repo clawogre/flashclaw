@@ -206,8 +206,8 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		return answer, nil
 	})
 	history := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
-	queue := make(chan incoming, 1)
-	queue <- incoming{messageID: 19, text: "测试问题"}
+	queue := newTopicInbox()
+	queue.enqueue(incoming{messageID: 19, text: "测试问题"})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)

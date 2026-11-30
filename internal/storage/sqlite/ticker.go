@@ -145,6 +145,14 @@ func (s *Store) PendingTickerTopics(ctx context.Context, chatID int64, limit int
 	return topicIDs(threads), nil
 }
 
+func (s *Store) HasPendingTickerEvents(ctx context.Context, key conversation.Key) (bool, error) {
+	pending, err := s.q.HasPendingTickerEvents(ctx, db.HasPendingTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
+	if err != nil {
+		return false, fmt.Errorf("check pending timer events: %w", err)
+	}
+	return pending, nil
+}
+
 func topicIDs(threads []int64) []int {
 	ids := make([]int, len(threads))
 	for i, id := range threads {

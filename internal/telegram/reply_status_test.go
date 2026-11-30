@@ -116,8 +116,8 @@ func TestServeReplyStatus(t *testing.T) {
 					return "", ctx.Err()
 				}
 			})
-			queue := make(chan incoming, 1)
-			queue <- incoming{messageID: messageID, text: "question"}
+			queue := newTopicInbox()
+			queue.enqueue(incoming{messageID: messageID, text: "question"})
 			done := make(chan struct{})
 			go func() {
 				defer close(done)

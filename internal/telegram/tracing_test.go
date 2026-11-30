@@ -94,7 +94,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	key := conversation.Key{ChatID: 1}
 	store := openContextTestStore(t)
 	session := conversation.New(provider, store, key)
-	serveTurn(ctx, b, key, session, nil, nil, incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil, nil)
+	serveTurn(ctx, b, key, session, newTopicInbox(), incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil, nil)
 	delivery := logs.FilterMessage("Telegram reply acknowledged").All()
 	if _, saved := loadContextTestTurns(t, store, key); len(delivery) != 1 || len(saved) != 1 {
 		t.Fatal("expected one saved and delivered turn")

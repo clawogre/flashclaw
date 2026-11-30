@@ -81,7 +81,7 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 			{"remove report", "定时器命令无效"},
 			{"list with arguments", "定时器命令无效"},
 		} {
-			queue <- incoming{command: commandTicker, text: step.args}
+			queue.enqueue(incoming{command: commandTicker, text: step.args})
 			got := waitTicker(t, ctx, outputs)
 			if got.method != "sendMessage" || !strings.HasPrefix(got.form.Get("text"), step.prefix) {
 				t.Fatalf("command %q got %s %q, want prefix %q", step.args, got.method, got.form.Get("text"), step.prefix)
@@ -125,19 +125,19 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 				},
 			}
 			queue, outputs, tickers := startTickerTopic(t, ctx, model, store, store)
-			queue <- incoming{messageID: 1, text: "foreground request"}
+			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			waitTicker(t, ctx, requests)
 			at := tickerTestStart.Add(5 * time.Minute)
 			pollTestTicker(t, ctx, tickers, at)
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
-			queue <- incoming{command: command}
+			queue.enqueue(incoming{command: command})
 			close(release)
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer with enough text to save in the summary", "")
 			if command == commandNew {
 				checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "已开启新对话。", "")
 				// A scheduler wake already read before the reset may arrive late.
 				tickers.notify()
-				queue <- incoming{messageID: 2, text: "new conversation"}
+				queue.enqueue(incoming{messageID: 2, text: "new conversation"})
 				if got := waitTicker(t, ctx, requests); len(got) != 1 || got[0].Content != "new conversation" {
 					t.Fatalf("old timer or history crossed /new: %+v", got)
 				}
