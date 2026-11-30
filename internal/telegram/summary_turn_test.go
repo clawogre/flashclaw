@@ -235,10 +235,17 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		t.Fatalf("first send = %+v", d)
 	}
 	close(release)
-	want := strings.Join([]string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
-		"🛠️ 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}, "\n")
-	if d := next(); d.method != "editMessageText" || d.messageID != "71" || d.text != want {
-		t.Fatalf("summary edit = %+v", d)
+	want := []string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
+		"🛠️ 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}
+	// Slow tools may let the pacer publish intermediate edits. Each edit must
+	// extend the same ordered message, with all records present before the reply.
+	for seen := 1; seen < len(want); {
+		d := next()
+		n := strings.Count(d.text, "\n") + 1
+		if d.method != "editMessageText" || d.messageID != "71" || n <= seen || n > len(want) || d.text != strings.Join(want[:n], "\n") {
+			t.Fatalf("summary edit after %d lines = %+v", seen, d)
+		}
+		seen = n
 	}
 	if d := next(); d.method != "sendRichMessage" || d.text != answer || d.topic != "42" {
 		t.Fatalf("separate final reply = %+v", d)
