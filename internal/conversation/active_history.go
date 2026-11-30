@@ -118,8 +118,8 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 		messages = append(messages, Message{Role: "assistant", Content: summaryHistoryHeading + state.Summary})
 	}
 	if err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
-		for _, message := range historyMessages(turn.Turn) {
-			tokens += estimateMessage(message.Content)
+		for _, message := range historyMessages(turn) {
+			tokens += estimateHistoryMessage(message)
 			if tokens > contextTokenBudget {
 				return errContextOverBudget
 			}
@@ -141,16 +141,46 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	return append(messages, Message{Role: "user", Content: text}), nil
 }
 
-func historyMessages(turn Turn) []Message {
+func historyMessages(turn StoredTurn) []Message {
+	messages := turnMessages(turn)
 	if turn.Assistant == "" {
-		quoted, _ := json.Marshal(turn.User)
-		return []Message{{Role: "user", Content: unfinishedHistoryHeading + string(quoted)}}
+		for i := range messages {
+			if messages[i].Role == "user" {
+				quoted, _ := json.Marshal(messages[i].Content)
+				messages[i].Content = unfinishedHistoryHeading + string(quoted)
+			}
+		}
 	}
-	return []Message{{Role: "user", Content: turn.User}, {Role: "assistant", Content: turn.Assistant}}
+	return messages
+}
+
+func turnMessages(turn StoredTurn) []Message {
+	messages := make([]Message, 0, 2+2*len(turn.ToolRounds))
+	offset := 0
+	appendInput := func(end int) {
+		if offset != 0 {
+			if offset == end {
+				return
+			}
+			offset += len("\n\n") // The separator added by AddTurnInputs.
+		}
+		messages = append(messages, Message{Role: "user", Content: turn.User[offset:end]})
+		offset = end
+	}
+	for i := range turn.ToolRounds {
+		round := &turn.ToolRounds[i]
+		appendInput(round.InputBytes)
+		messages = append(messages, Message{Role: "assistant", Content: round.Text, ToolRound: &round.ToolRound})
+	}
+	appendInput(len(turn.User))
+	if turn.Assistant != "" {
+		messages = append(messages, Message{Role: "assistant", Content: turn.Assistant})
+	}
+	return messages
 }
 
 // This estimate covers history and the initial user message. Provider prompts,
-// tool scratch, and follow-ups have their own limits.
+// current tool rounds, and live follow-ups have their own limits.
 func estimateMessage(parts ...string) int64 {
 	return (estimateTextUnits(parts...)+tokenUnitsPerToken-1)/tokenUnitsPerToken + messageFramingTokens
 }
@@ -178,10 +208,37 @@ func runeTokenUnits(r rune) int64 {
 	}
 }
 
-func estimateTurn(turn Turn) int64 {
+func estimateHistoryMessage(message Message) int64 {
+	if message.ToolRound == nil {
+		return estimateMessage(message.Content)
+	}
+	tokens := estimateWireMessage(`{"role":"assistant","content":"","tool_calls":[]}`, message.Content)
+	for _, call := range message.ToolRound.Calls {
+		tokens += estimateWireMessage(`{"type":"function","id":"","function":{"name":"","arguments":""}}`, call.ID, call.Name, call.Arguments)
+		tokens += estimateWireMessage(`{"role":"tool","tool_call_id":"","content":""}`, call.ID, call.HistoryResult())
+	}
+	return tokens
+}
+
+func estimateWireMessage(envelope string, fields ...string) int64 {
+	units := int64(len(envelope))
+	for _, field := range fields {
+		for _, r := range field {
+			switch r {
+			case '<', '>', '&', '\u2028', '\u2029':
+				units += 6 // The providers use encoding/json's default escaping.
+			default:
+				units += escapedRuneUnits(r)
+			}
+		}
+	}
+	return (units+tokenUnitsPerToken-1)/tokenUnitsPerToken + messageFramingTokens
+}
+
+func estimateTurn(turn StoredTurn) int64 {
 	var tokens int64
 	for _, message := range historyMessages(turn) {
-		tokens += estimateMessage(message.Content)
+		tokens += estimateHistoryMessage(message)
 	}
 	return tokens
 }

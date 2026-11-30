@@ -48,7 +48,7 @@ func WithTelegramQuestion(ctx context.Context, stage func(TelegramQuestion) stri
 		if ctx.Err() != nil {
 			return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
 		}
-		return TurnResult{Terminal: &TerminalReply{Text: stage(q)}}
+		return TurnResult{Output: `{"status":"staged"}`, Terminal: &TerminalReply{Text: stage(q)}}
 	}})
 }
 

@@ -230,7 +230,8 @@ ORDER BY n
 	}
 
 	recorder := &pageQueryRecorder{DB: s.conn}
-	s.q = db.New(recorder)
+	queries := db.New(recorder)
+	bounds := db.ListOldestTurnsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), AfterID: 10_000, ThroughID: 85_000, TurnLimit: limit}
 	for _, page := range []struct {
 		name    string
 		read    func(context.Context, conversation.Key, int64, int64, int) ([]conversation.StoredTurn, error)
@@ -241,7 +242,7 @@ ORDER BY n
 		{"newest", s.NewestTurns, 85_000, -sparseEvery},
 	} {
 		t.Run(page.name, func(t *testing.T) {
-			turns, err := page.read(t.Context(), key, 10_000, 85_000, limit)
+			turns, err := page.read(t.Context(), key, bounds.AfterID, bounds.ThroughID, limit)
 			if err != nil || len(turns) != limit {
 				t.Fatalf("page length = %d, err = %v, want %d", len(turns), err, limit)
 			}
@@ -250,6 +251,15 @@ ORDER BY n
 				if turn.ID != id || turn.User != fmt.Sprintf("user %d", id) || turn.Assistant != fmt.Sprintf("assistant %d", id) {
 					t.Fatalf("turn %d = %+v, want row %d", i, turn, id)
 				}
+			}
+			// Inspect the generated query used inside the store's read transaction.
+			if page.step > 0 {
+				_, err = queries.ListOldestTurns(t.Context(), bounds)
+			} else {
+				_, err = queries.ListNewestTurns(t.Context(), db.ListNewestTurnsParams(bounds))
+			}
+			if err != nil {
+				t.Fatal(err)
 			}
 			checkPagePlan(t, recorder)
 		})

@@ -116,6 +116,14 @@ func (h *fakeHistory) FinishTurn(_ context.Context, _ Key, id int64, answer stri
 	return nil
 }
 
+func (h *fakeHistory) SaveToolRound(context.Context, Key, int64, string, []ToolCall) (int64, error) {
+	return 0, errors.New("unexpected tool round")
+}
+
+func (h *fakeHistory) SaveToolResult(context.Context, Key, int64, int64, int, string) error {
+	return errors.New("unexpected tool result")
+}
+
 func (h *fakeHistory) unfinishedTurn(id int64) (*Turn, error) {
 	for i := range h.turns {
 		if h.turns[i].ID == id && h.turns[i].Assistant == "" {

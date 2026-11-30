@@ -94,7 +94,8 @@ type openAIToolCall struct {
 
 type openAIChoice struct {
 	Message struct {
-		conversation.Message
+		Role               string          `json:"role"`
+		Content            string          `json:"content"`
 		ToolCalls          json.RawMessage `json:"tool_calls"`
 		LegacyFunctionCall json.RawMessage `json:"function_call"`
 		Refusal            json.RawMessage `json:"refusal"`
@@ -107,8 +108,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	defer func() { turn.End(err) }()
 	input := openAIRequest{Model: p.name, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
+	var ids conversation.ToolCallIDs
 	for _, m := range messages {
-		input.Messages = append(input.Messages, openAIMessage{Role: m.Role, Content: &m.Content})
+		input.appendHistory(m, &ids)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -169,7 +171,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			continue
 		}
 		if len(calls) != 0 {
-			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls)
+			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids)
 			if err != nil {
 				return "", err
 			}
@@ -217,6 +219,31 @@ func (p *OpenAI) Summarize(ctx context.Context, transcript string) (summary stri
 
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
 
+func (r *openAIRequest) appendHistory(message conversation.Message, ids *conversation.ToolCallIDs) {
+	if message.ToolRound == nil {
+		r.Messages = append(r.Messages, openAIMessage{Role: message.Role, Content: &message.Content})
+		return
+	}
+	calls := make([]openAIToolCall, len(message.ToolRound.Calls))
+	for i, call := range message.ToolRound.Calls {
+		calls[i].ID, calls[i].Type = ids.Add(call.ID), "function"
+		calls[i].Function.Name, calls[i].Function.Arguments = call.Name, call.Arguments
+	}
+	r.Messages = append(r.Messages, toolAssistantMessage(message.Content, calls))
+	for i, call := range message.ToolRound.Calls {
+		output := call.HistoryResult()
+		r.Messages = append(r.Messages, openAIMessage{Role: "tool", Content: &output, ToolCallID: calls[i].ID})
+	}
+}
+
+func openAIHistoryCalls(calls []openAIToolCall) []conversation.ToolCall {
+	history := make([]conversation.ToolCall, len(calls))
+	for i, call := range calls {
+		history[i] = conversation.ToolCall{ID: call.ID, Name: call.Function.Name, Arguments: call.Function.Arguments}
+	}
+	return history
+}
+
 func (c openAIToolCall) valid(allowed map[string]bool) bool {
 	args := strings.TrimSpace(c.Function.Arguments)
 	return c.ID != "" && strings.TrimSpace(c.ID) == c.ID &&
@@ -258,12 +285,20 @@ func (r openAIRequest) encode() ([]byte, error) {
 	return body, nil
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall) ([]string, *tools.TerminalReply, error) {
+func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage {
 	assistant := openAIMessage{Role: "assistant", ToolCalls: calls}
 	if content != "" {
 		assistant.Content = &content
 	}
-	input.Messages = append(input.Messages, assistant)
+	return assistant
+}
+
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs) ([]string, *tools.TerminalReply, error) {
+	wireCalls := slices.Clone(calls)
+	for i := range wireCalls {
+		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
+	}
+	input.Messages = append(input.Messages, toolAssistantMessage(content, wireCalls))
 	firstResult := len(input.Messages)
 	// Reserve space for all result envelopes (and their fallback content)
 	// before executing anything. Bound actual output by its JSON wire size.
@@ -272,7 +307,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	terminalIndex := slices.IndexFunc(calls, func(call openAIToolCall) bool {
 		return turnTools.IsTerminal(call.Function.Name)
 	})
-	for i, call := range calls {
+	for i, call := range wireCalls {
 		output := fallback
 		if terminalIndex >= 0 && i != terminalIndex {
 			output = tools.SkippedForTerminal
@@ -285,28 +320,42 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	}
 	remaining := maxToolRequestBytes - len(body)
 	fallbackJSON, _ := json.Marshal(fallback)
+	record, err := conversation.RecordToolRound(ctx, content, openAIHistoryCalls(calls))
+	if err != nil {
+		return nil, nil, err
+	}
+	var batch []string
+	var terminal *tools.TerminalReply
 	for i, call := range calls {
 		if terminalIndex >= 0 && i != terminalIndex {
+			if err := record(i, tools.SkippedForTerminal); err != nil {
+				return nil, nil, err
+			}
 			continue
 		}
-		batch, err := conversation.TakeFollowUps(ctx)
-		if err != nil {
-			return nil, nil, err
+		if len(batch) == 0 {
+			batch, err = conversation.TakeFollowUps(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
 		}
 		if len(batch) != 0 {
-			for j := i; j < len(calls); j++ {
-				if terminalIndex < 0 || j == terminalIndex {
-					input.Messages[firstResult+j].Content = &skipped
-				}
+			if err := record(i, skipped); err != nil {
+				return nil, nil, err
 			}
-			return batch, nil, nil
+			input.Messages[firstResult+i].Content = &skipped
+			continue
 		}
 		result := turnTools.Execute(ctx, call.Function.Name, call.Function.Arguments)
+		if err := record(i, result.Output); err != nil {
+			return nil, nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
 		if result.Terminal != nil {
-			return nil, result.Terminal, nil
+			terminal = result.Terminal
+			continue
 		}
 		if len(result.Output) <= maxToolResultBytes {
 			resultJSON, _ := json.Marshal(result.Output)
@@ -317,7 +366,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			}
 		}
 	}
-	return nil, nil, nil
+	return batch, terminal, nil
 }
 
 func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, validate func(openAIChoice) error) (choice openAIChoice, err error) {

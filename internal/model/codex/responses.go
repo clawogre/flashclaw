@@ -26,7 +26,7 @@ var (
 )
 
 // Model implements the Codex Responses transport without creating server-side
-// conversation state. Intermediate tool items are retained for one turn only.
+// conversation state. Provider reasoning items are retained for one turn only.
 type Model struct {
 	session         *Session
 	inference       client
@@ -68,13 +68,10 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
-	history, err := encodeMessages(messages)
+	var ids conversation.ToolCallIDs
+	input, err := encodeMessages(messages, &ids)
 	if err != nil {
 		return "", err
-	}
-	input := make([]any, len(history))
-	for i := range history {
-		input[i] = history[i]
 	}
 	appendFollowUps := func(followUps []string) {
 		for _, text := range followUps {
@@ -163,19 +160,28 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			continue
 		}
 		if len(calls) == 0 {
-			return completed.text, nil
+			return strings.TrimSpace(completed.text), nil
 		}
-		// Replay the provider's output and results using call_id, without
-		// previous_response_id or storing these items in SQLite.
+		record, err := conversation.RecordToolRound(ctx, completed.text, codexHistoryCalls(calls))
+		if err != nil {
+			return "", err
+		}
+		// Keep the provider's continuation items in memory and pair outputs by call_id.
+		wireIDs := make([]string, 0, len(calls))
 		for _, item := range completed.output {
 			switch item.Type {
-			case "function_call", "reasoning", "message":
+			case "function_call":
+				item.CallID = ids.Add(item.CallID)
+				wireIDs = append(wireIDs, item.CallID)
+				input = append(input, item)
+			case "reasoning", "message":
 				input = append(input, item)
 			}
 		}
 		terminalIndex := slices.IndexFunc(calls, func(call responseItem) bool {
 			return turnTools.IsTerminal(call.Name)
 		})
+		var terminal *tools.TerminalReply
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
@@ -191,22 +197,31 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				}
 				if len(followUps) == 0 {
 					result := turnTools.Execute(ctx, call.Name, *call.Arguments)
-					if err := ctx.Err(); err != nil {
-						return "", err
-					}
-					if result.Terminal != nil {
-						return result.Terminal.Text, nil
-					}
-					output = result.Output
+					output, terminal = result.Output, result.Terminal
 				}
 			}
-			input = append(input, map[string]string{
-				"type": "function_call_output", "call_id": call.CallID, "output": output,
-			})
+			if err := record(i, output); err != nil {
+				return "", err
+			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
+			input = append(input, functionOutput(wireIDs[i], output))
+		}
+		if terminal != nil {
+			return terminal.Text, nil
 		}
 		// Every replayed call needs an output before adding a new user message.
 		appendFollowUps(followUps)
 	}
+}
+
+func codexHistoryCalls(calls []responseItem) []conversation.ToolCall {
+	history := make([]conversation.ToolCall, len(calls))
+	for i, call := range calls {
+		history[i] = conversation.ToolCall{ID: call.CallID, Name: call.Name, Arguments: *call.Arguments}
+	}
+	return history
 }
 
 func validateCalls(calls []responseItem, known, seen map[string]bool) error {
@@ -312,25 +327,46 @@ type inputItem struct {
 	Content []map[string]any `json:"content"`
 }
 
-func encodeMessages(messages []conversation.Message) ([]inputItem, error) {
+func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs) ([]any, error) {
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
 		return nil, errors.New("Codex input must end with a user message")
 	}
-	out := make([]inputItem, 0, len(messages))
+	out := make([]any, 0, len(messages))
 	for _, msg := range messages {
-		item := inputItem{Type: "message", Role: msg.Role}
+		if msg.ToolRound != nil {
+			if msg.Content != "" {
+				out = append(out, assistantInput(msg.Content))
+			}
+			outputs := make([]any, 0, len(msg.ToolRound.Calls))
+			for _, call := range msg.ToolRound.Calls {
+				id := ids.Add(call.ID)
+				out = append(out, responseItem{Type: "function_call", Status: "completed", CallID: id, Name: call.Name, Arguments: &call.Arguments})
+				outputs = append(outputs, functionOutput(id, call.HistoryResult()))
+			}
+			out = append(out, outputs...)
+			continue
+		}
 		switch msg.Role {
 		case "user":
-			item = userInput(msg.Content)
+			out = append(out, userInput(msg.Content))
 		case "assistant":
-			item.Status = "completed"
-			item.Content = []map[string]any{{"type": "output_text", "text": msg.Content, "annotations": []any{}}}
+			out = append(out, assistantInput(msg.Content))
 		default:
 			return nil, errors.New("Codex input contains an unsupported role")
 		}
-		out = append(out, item)
 	}
 	return out, nil
+}
+
+func assistantInput(text string) inputItem {
+	return inputItem{
+		Type: "message", Role: "assistant", Status: "completed",
+		Content: []map[string]any{{"type": "output_text", "text": text, "annotations": []any{}}},
+	}
+}
+
+func functionOutput(id, output string) map[string]string {
+	return map[string]string{"type": "function_call_output", "call_id": id, "output": output}
 }
 
 func userInput(text string) inputItem {
@@ -605,10 +641,10 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				return completion{}, err
 			}
 			result.text = text
-			if result.text == "" && !options.compaction {
-				result.text = strings.TrimSpace(deltas.String())
+			if strings.TrimSpace(result.text) == "" && !options.compaction && deltas.Len() != 0 {
+				result.text = deltas.String()
 			}
-			if result.text == "" && len(result.calls()) == 0 {
+			if strings.TrimSpace(result.text) == "" && len(result.calls()) == 0 {
 				return completion{}, sseEmptyCompletion
 			}
 			summaries.readCompletedOutput(result.output)
@@ -681,5 +717,5 @@ func completedText(output []responseItem, compaction bool) (string, error) {
 			}
 		}
 	}
-	return strings.TrimSpace(text.String()), nil
+	return text.String(), nil
 }

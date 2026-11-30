@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -66,35 +67,55 @@ func (s *Store) LoadContext(ctx context.Context, key conversation.Key) (conversa
 }
 
 func (s *Store) OldestTurns(ctx context.Context, key conversation.Key, afterID, lastID int64, limit int) ([]conversation.StoredTurn, error) {
-	if limit <= 0 {
-		return nil, errors.New("positive history limit required")
-	}
-	rows, err := s.q.ListOldestTurns(ctx, db.ListOldestTurnsParams{
-		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), AfterID: afterID, ThroughID: lastID, TurnLimit: int64(limit),
+	return s.readTurns(ctx, key, limit, func(q *db.Queries) ([]conversation.StoredTurn, error) {
+		rows, err := q.ListOldestTurns(ctx, db.ListOldestTurnsParams{
+			ChatID: key.ChatID, ThreadID: int64(key.ThreadID), AfterID: afterID, ThroughID: lastID, TurnLimit: int64(limit),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list oldest turns: %w", err)
+		}
+		turns := make([]conversation.StoredTurn, 0, len(rows))
+		for _, row := range rows {
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+		}
+		return turns, nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("list oldest turns: %w", err)
-	}
-	turns := make([]conversation.StoredTurn, 0, len(rows))
-	for _, row := range rows {
-		turns = append(turns, conversation.StoredTurn{ID: row.ID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
-	}
-	return turns, nil
 }
 
 func (s *Store) NewestTurns(ctx context.Context, key conversation.Key, afterID, lastID int64, limit int) ([]conversation.StoredTurn, error) {
+	return s.readTurns(ctx, key, limit, func(q *db.Queries) ([]conversation.StoredTurn, error) {
+		rows, err := q.ListNewestTurns(ctx, db.ListNewestTurnsParams{
+			ChatID: key.ChatID, ThreadID: int64(key.ThreadID), AfterID: afterID, ThroughID: lastID, TurnLimit: int64(limit),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("list newest turns: %w", err)
+		}
+		turns := make([]conversation.StoredTurn, 0, len(rows))
+		for _, row := range rows {
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+		}
+		return turns, nil
+	})
+}
+
+func (s *Store) readTurns(ctx context.Context, key conversation.Key, limit int, read func(*db.Queries) ([]conversation.StoredTurn, error)) ([]conversation.StoredTurn, error) {
 	if limit <= 0 {
 		return nil, errors.New("positive history limit required")
 	}
-	rows, err := s.q.ListNewestTurns(ctx, db.ListNewestTurnsParams{
-		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), AfterID: afterID, ThroughID: lastID, TurnLimit: int64(limit),
-	})
+	// The tool round input boundaries refer to the version of user_text read
+	// with them. Read both queries from the same SQLite snapshot.
+	tx, err := s.conn.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
-		return nil, fmt.Errorf("list newest turns: %w", err)
+		return nil, fmt.Errorf("begin history read: %w", err)
 	}
-	turns := make([]conversation.StoredTurn, 0, len(rows))
-	for _, row := range rows {
-		turns = append(turns, conversation.StoredTurn{ID: row.ID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+	defer tx.Rollback()
+	q := s.q.WithTx(tx)
+	turns, err := read(q)
+	if err != nil {
+		return nil, err
+	}
+	if err := attachToolRounds(ctx, q, key, turns); err != nil {
+		return nil, err
 	}
 	return turns, nil
 }

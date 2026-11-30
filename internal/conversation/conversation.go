@@ -12,8 +12,9 @@ import (
 const maxTextUnits = 4096
 
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role      string     `json:"role"`
+	Content   string     `json:"content"`
+	ToolRound *ToolRound `json:"tool_round,omitempty"`
 }
 
 type Model interface {
@@ -73,7 +74,8 @@ func (s *Session) Reply(ctx context.Context, text string) (reply string, err err
 	if err != nil {
 		return "", err
 	}
-	reply, err = s.model.Complete(s.withPersistedFollowUps(ctx, id), request)
+	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
+	reply, err = s.model.Complete(ctx, request)
 	if err != nil {
 		return "", err
 	}

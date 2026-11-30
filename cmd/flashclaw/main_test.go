@@ -125,6 +125,10 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 				Role       string `json:"role"`
 				Content    string `json:"content"`
 				ToolCallID string `json:"tool_call_id"`
+				ToolCalls  []struct {
+					ID       string
+					Function struct{ Name, Arguments string }
+				} `json:"tool_calls"`
 			} `json:"messages"`
 			Tools []struct {
 				Function struct{ Name string } `json:"function"`
@@ -150,11 +154,22 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 				{"id":"write","type":"function","function":{"name":"write_file",
 				"arguments":"{\"path\":\"../note.txt\",\"content\":\"updated\",\"overwrite\":true,\"expected_version\":\"ba7816bf\"}"}}
 			]}}]}`
-		case 2:
-			last := req.Messages[len(req.Messages)-1]
+		case 2, 3:
+			if n := len(req.Messages); n != 4 && n != 6 {
+				t.Fatalf("ask sent %d messages", n)
+			}
+			if requests.Load() == 3 && (len(req.Messages) != 6 || req.Messages[4].Content != "Done" || req.Messages[5].Content != "What changed?") {
+				t.Fatal("second ask lost the saved turn or put its history out of order")
+			}
+			call := req.Messages[2]
+			if call.Role != "assistant" || len(call.ToolCalls) != 1 || call.ToolCalls[0].ID != "write" || call.ToolCalls[0].Function.Name != "write_file" ||
+				!strings.Contains(call.ToolCalls[0].Function.Arguments, `"expected_version":"ba7816bf"`) {
+				t.Fatal("CLI request lost the original tool call")
+			}
+			resultMessage := req.Messages[3]
 			var result struct{ Version string }
-			if err := json.Unmarshal([]byte(last.Content), &result); err != nil || last.Role != "tool" || last.ToolCallID != "write" || len(result.Version) != 8 {
-				t.Errorf("write result not replayed: %+v, %v", last, err)
+			if err := json.Unmarshal([]byte(resultMessage.Content), &result); err != nil || resultMessage.Role != "tool" || resultMessage.ToolCallID != "write" || len(result.Version) != 8 {
+				t.Errorf("write result not replayed: %+v, %v", resultMessage, err)
 			}
 			response = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done"}}]}`
 		default:
@@ -181,7 +196,11 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Update the note."), &out); err != nil || out.String() != "Done\n" {
 		t.Fatalf("ask output = %q, %v", out.String(), err)
 	}
-	if data, err := os.ReadFile(target); err != nil || string(data) != "updated" || requests.Load() != 2 {
+	out.Reset()
+	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("What changed?"), &out); err != nil || out.String() != "Done\n" {
+		t.Fatalf("second ask output = %q, %v", out.String(), err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "updated" || requests.Load() != 3 {
 		t.Fatalf("file outside the workspace = %q, %v, requests = %d", data, err, requests.Load())
 	}
 }

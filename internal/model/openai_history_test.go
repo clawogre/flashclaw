@@ -104,8 +104,7 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 						io.WriteString(w, fakeOpenAIBatch(fakeOpenAICall("attempted-call", "{}")))
 					case 2:
 						rows := modelHistoryRows(t, store, key)
-						want := conversation.StoredTurn{ID: unfinishedID, Turn: conversation.Turn{User: joined}}
-						if len(rows) != 2 || rows[1] != want {
+						if len(rows) != 2 || rows[1].ID != unfinishedID || rows[1].Turn != (conversation.Turn{User: joined}) {
 							t.Fatalf("supplements were missing at the next request: %+v", rows)
 						}
 						if len(req.Messages) != 8 || req.Messages[5].Role != "tool" || req.Messages[5].ToolCallID != "attempted-call" ||
@@ -118,21 +117,16 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 						}
 						w.WriteHeader(http.StatusServiceUnavailable)
 					case 3:
-						if len(req.Messages) != 5 || !reflect.DeepEqual(req.Messages[:3], priorMessages) ||
-							!reflect.DeepEqual(req.Messages[4], textMessage("user", "new request")) {
-							t.Fatal("wrong history after restart or unexpected tool replay")
+						if len(req.Messages) != 8 || !reflect.DeepEqual(req.Messages[:3], priorMessages) ||
+							!reflect.DeepEqual(req.Messages[7], textMessage("user", "new request")) {
+							t.Fatal("wrong history after restart")
 						}
-						msg := req.Messages[3]
-						if msg.Role != "user" || msg.Content == nil || len(msg.ToolCalls) != 0 || msg.ToolCallID != "" {
-							t.Fatal("unfinished input did not have a plain user-message envelope")
-						}
-						marker, quoted, _ := strings.Cut(*msg.Content, "\n\n")
-						var input string
-						if !strings.HasPrefix(marker, "Unfinished historical user input") ||
-							!strings.Contains(marker, "Tool effects may already have occurred") ||
-							!strings.Contains(marker, "authorization to resume") ||
-							json.Unmarshal([]byte(quoted), &input) != nil || input != joined {
-							t.Fatalf("wrong unfinished record: %q", *msg.Content)
+						checkUnfinishedOpenAIInput(t, req.Messages[3], initial)
+						checkUnfinishedOpenAIInput(t, req.Messages[6], first+"\n\n"+second)
+						call := fakeOpenAICall("attempted-call", "{}")
+						want := []openAIMessage{toolAssistantMessage("", []openAIToolCall{call}), {Role: "tool", Content: new("transient tool result"), ToolCallID: call.ID}}
+						if !reflect.DeepEqual(req.Messages[4:6], want) {
+							t.Fatal("restart lost the tool call or its result")
 						}
 						io.WriteString(w, finalOpenAIResponse)
 					default:
@@ -167,12 +161,27 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 					t.Fatalf("new turn: reply=%q err=%v requests=%d tool effects=%d", reply, err, requests, effects)
 				}
 				rows := modelHistoryRows(t, store, key)
-				if len(rows) != 3 || rows[1] != (conversation.StoredTurn{ID: unfinishedID, Turn: conversation.Turn{User: joined}}) ||
+				if len(rows) != 3 || rows[1].ID != unfinishedID || rows[1].Turn != (conversation.Turn{User: joined}) ||
 					rows[2].ID <= unfinishedID || rows[2].Turn != (conversation.Turn{User: "new request", Assistant: "plain answer"}) {
 					t.Fatalf("wrong archive after new turn: %+v", rows)
 				}
 			})
 		})
+	}
+}
+
+func checkUnfinishedOpenAIInput(t *testing.T, msg openAIMessage, want string) {
+	t.Helper()
+	if msg.Role != "user" || msg.Content == nil || len(msg.ToolCalls) != 0 || msg.ToolCallID != "" {
+		t.Fatal("unfinished input did not have a plain user-message envelope")
+	}
+	marker, quoted, _ := strings.Cut(*msg.Content, "\n\n")
+	var input string
+	if !strings.HasPrefix(marker, "Unfinished historical user input") ||
+		!strings.Contains(marker, "Tool effects may already have occurred") ||
+		!strings.Contains(marker, "authorization to resume") ||
+		json.Unmarshal([]byte(quoted), &input) != nil || input != want {
+		t.Fatalf("wrong unfinished record: %q", *msg.Content)
 	}
 }
 

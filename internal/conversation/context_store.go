@@ -13,6 +13,7 @@ type ContextState struct {
 type StoredTurn struct {
 	ID int64
 	Turn
+	ToolRounds []StoredToolRound
 }
 
 // ContextStore stores active context and turn history. An empty assistant
@@ -25,10 +26,16 @@ type ContextStore interface {
 	AddTurnInputs(ctx context.Context, key Key, id int64, batch string) error
 	// FinishTurn records a nonblank assistant answer on the scoped unfinished turn.
 	FinishTurn(ctx context.Context, key Key, id int64, answer string) error
+	// SaveToolRound records the ordered calls and the current input boundary in
+	// the scoped unfinished turn in one transaction.
+	SaveToolRound(ctx context.Context, key Key, turnID int64, text string, calls []ToolCall) (int64, error)
+	// SaveToolResult records the output once for a call by its position in the round.
+	SaveToolResult(ctx context.Context, key Key, turnID, roundID int64, position int, output string) error
 	LoadContext(ctx context.Context, key Key) (ContextState, error)
 	// OldestTurns and NewestTurns read (afterID, lastID] in ascending and
 	// descending ID order respectively. A positive limit bounds the page.
-	// A short page means the interval has been exhausted.
+	// A short page means the interval has been exhausted. Tool rounds and calls
+	// are returned in their original order within each turn.
 	OldestTurns(ctx context.Context, key Key, afterID, lastID int64, limit int) ([]StoredTurn, error)
 	NewestTurns(ctx context.Context, key Key, afterID, lastID int64, limit int) ([]StoredTurn, error)
 	// SaveCompaction saves a nonempty summary and advances the boundary to a

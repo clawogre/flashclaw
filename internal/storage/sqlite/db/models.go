@@ -4,11 +4,31 @@
 
 package db
 
+import (
+	"database/sql"
+)
+
 type ConversationContext struct {
 	ChatID    int64
 	ThreadID  int64
 	ThroughID int64
 	Summary   string
+}
+
+type ToolCall struct {
+	RoundID   int64
+	Position  int64
+	CallID    string
+	Name      string
+	Arguments string
+	Result    sql.NullString
+}
+
+type ToolRound struct {
+	ID            int64
+	TurnID        int64
+	InputBytes    int64
+	AssistantText string
 }
 
 type Turn struct {
