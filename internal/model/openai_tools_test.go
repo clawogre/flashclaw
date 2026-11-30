@@ -393,12 +393,12 @@ func TestOpenAIFollowUpsPreserveCompletedTools(t *testing.T) {
 		return "completed without interruption"
 	}}
 	p.tools = stub
-	ctx := conversation.WithFollowUpSource(t.Context(), func() []string {
+	ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) {
 		select {
 		case text := <-pending:
-			return []string{text}
+			return []string{text}, nil
 		default:
-			return nil
+			return nil, nil
 		}
 	})
 	got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "initial"}})

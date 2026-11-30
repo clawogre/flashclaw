@@ -12,10 +12,10 @@ import (
 	"path/filepath"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
 )
 
 //go:embed migrations/*.sql
@@ -111,9 +111,3 @@ func privateFiles(path string) error {
 }
 
 func (s *Store) Close() error { return s.conn.Close() }
-
-func (s *Store) Append(ctx context.Context, key conversation.Key, turn conversation.Turn) error {
-	return s.q.InsertTurn(ctx, db.InsertTurnParams{
-		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: turn.User, AssistantText: turn.Assistant,
-	})
-}

@@ -9,15 +9,20 @@ import (
 
 const (
 	compactionBatchUnits = (compactionBatchTokens - messageFramingTokens) * tokenUnitsPerToken
-	emptyTurnUnits       = int64(len(`{"user":"","assistant":""}`))
+	emptyTurnUnits       = int64(len(`{"user":"","assistant":"","unfinished":false}`))
 )
 
 var errTranscriptOverBudget = errors.New("compaction transcript exceeds estimated token budget")
 
 type compactionTranscript struct {
 	PreviousSummary string            `json:"previous_summary,omitempty"`
-	Turns           []Turn            `json:"turns"`
+	Turns           []transcriptTurn  `json:"turns"`
 	Continuation    *turnContinuation `json:"continuation,omitempty"`
+}
+
+type transcriptTurn struct {
+	Turn
+	Unfinished bool `json:"unfinished"`
 }
 
 type turnContinuation struct {
@@ -30,12 +35,13 @@ type turnContinuation struct {
 type compactionBatch struct {
 	summarizer Summarizer
 	summary    string
-	turns      []Turn
+	turns      []transcriptTurn
 	remaining  int64
 	started    bool
 }
 
 func (b *compactionBatch) addTurn(ctx context.Context, turn Turn) error {
+	// Reserve the status field using its longer spelling (false).
 	cost := emptyTurnUnits + escapedTextUnits(turn.User) + escapedTextUnits(turn.Assistant)
 	if len(b.turns) != 0 && cost+1 > b.remaining {
 		if err := b.flush(ctx); err != nil {
@@ -51,10 +57,11 @@ func (b *compactionBatch) addTurn(ctx context.Context, turn Turn) error {
 	} else {
 		cost++ // Comma between turns.
 	}
+	entry := transcriptTurn{Turn: turn, Unfinished: turn.Assistant == ""}
 	if cost > b.remaining {
-		return b.summarizeLongTurn(ctx, turn)
+		return b.summarizeLongTurn(ctx, entry)
 	}
-	b.turns = append(b.turns, turn)
+	b.turns = append(b.turns, entry)
 	b.remaining -= cost
 	return nil
 }
@@ -71,10 +78,10 @@ func (b *compactionBatch) flush(ctx context.Context) error {
 	return nil
 }
 
-func (b *compactionBatch) summarizeLongTurn(ctx context.Context, turn Turn) error {
+func (b *compactionBatch) summarizeLongTurn(ctx context.Context, turn transcriptTurn) error {
 	for part := 1; ; part++ {
 		continuation := turnContinuation{Part: part}
-		var fragment [1]Turn
+		fragment := [1]transcriptTurn{{Unfinished: turn.Unfinished}}
 		// Measure the actual envelope with empty strings. Reserve space for
 		// false, since true in the final part is one byte shorter.
 		available, err := b.availableUnits(fragment[:], &continuation)
@@ -87,10 +94,10 @@ func (b *compactionBatch) summarizeLongTurn(ctx context.Context, turn Turn) erro
 			n, _ := fittingJSONPrefix(turn.Assistant, available)
 			fragment[0].Assistant, turn.Assistant = turn.Assistant[:n], turn.Assistant[n:]
 		}
-		if fragment[0] == (Turn{}) {
+		if fragment[0].Turn == (Turn{}) {
 			return &sessionError{ErrCompaction, "fit turn continuation", errTranscriptOverBudget}
 		}
-		continuation.Final = turn == (Turn{})
+		continuation.Final = turn.Turn == (Turn{})
 		if err := b.submit(ctx, fragment[:], &continuation); err != nil {
 			return err
 		}
@@ -100,7 +107,7 @@ func (b *compactionBatch) summarizeLongTurn(ctx context.Context, turn Turn) erro
 	}
 }
 
-func (b *compactionBatch) availableUnits(turns []Turn, continuation *turnContinuation) (int64, error) {
+func (b *compactionBatch) availableUnits(turns []transcriptTurn, continuation *turnContinuation) (int64, error) {
 	envelope, err := b.encode(turns, continuation)
 	if err != nil {
 		return 0, err
@@ -108,7 +115,7 @@ func (b *compactionBatch) availableUnits(turns []Turn, continuation *turnContinu
 	return compactionBatchUnits - estimateTextUnits(envelope), nil
 }
 
-func (b *compactionBatch) encode(turns []Turn, continuation *turnContinuation) (string, error) {
+func (b *compactionBatch) encode(turns []transcriptTurn, continuation *turnContinuation) (string, error) {
 	// JSON v2 leaves characters such as <, > and & unescaped in this transcript.
 	body, err := jsonv2.Marshal(compactionTranscript{
 		PreviousSummary: b.summary, Turns: turns, Continuation: continuation,
@@ -119,7 +126,7 @@ func (b *compactionBatch) encode(turns []Turn, continuation *turnContinuation) (
 	return string(body), nil
 }
 
-func (b *compactionBatch) submit(ctx context.Context, turns []Turn, continuation *turnContinuation) error {
+func (b *compactionBatch) submit(ctx context.Context, turns []transcriptTurn, continuation *turnContinuation) error {
 	if err := ctx.Err(); err != nil {
 		return &sessionError{ErrCompaction, "interrupted", err}
 	}
@@ -151,7 +158,7 @@ func (b *compactionBatch) submit(ctx context.Context, turns []Turn, continuation
 	b.summary = next
 	// A summary must leave room for any source rune in later continuations,
 	// even with the longest part number.
-	room, err := b.availableUnits([]Turn{{}}, &turnContinuation{Part: math.MaxInt})
+	room, err := b.availableUnits([]transcriptTurn{{}}, &turnContinuation{Part: math.MaxInt})
 	if err != nil {
 		return err
 	}

@@ -132,8 +132,8 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		if turnID == "" || id != turnID {
 			t.Fatal("export and delivery logs do not share a turn ID")
 		}
-		if span.Name == "telegram.turn" && (len(span.Events) != 1 || span.Events[0].Name != "history.append") {
-			t.Fatal("root turn is missing its persistence event")
+		if span.Name == "telegram.turn" && (len(span.Events) != 2 || span.Events[0].Name != "history.begin" || span.Events[1].Name != "history.finish") {
+			t.Fatal("root turn is missing its persistence events")
 		}
 	}
 }

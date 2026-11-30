@@ -12,6 +12,51 @@ import (
 
 var _ conversation.ContextStore = (*Store)(nil)
 
+func (s *Store) BeginTurn(ctx context.Context, key conversation.Key, input string) (int64, error) {
+	if strings.TrimSpace(input) == "" {
+		return 0, errors.New("nonempty turn input required")
+	}
+	id, err := s.q.BeginTurn(ctx, db.BeginTurnParams{
+		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("begin turn: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Store) AddTurnInputs(ctx context.Context, key conversation.Key, id int64, batch string) error {
+	if strings.TrimSpace(batch) == "" {
+		return errors.New("nonempty turn input batch required")
+	}
+	n, err := s.q.AddTurnInputs(ctx, db.AddTurnInputsParams{
+		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ID: id, Inputs: batch,
+	})
+	if err != nil {
+		return fmt.Errorf("add turn inputs: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("add turn inputs: expected 1 affected row, got %d", n)
+	}
+	return nil
+}
+
+func (s *Store) FinishTurn(ctx context.Context, key conversation.Key, id int64, answer string) error {
+	if strings.TrimSpace(answer) == "" {
+		return errors.New("nonempty turn answer required")
+	}
+	n, err := s.q.FinishTurn(ctx, db.FinishTurnParams{
+		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ID: id, AssistantText: answer,
+	})
+	if err != nil {
+		return fmt.Errorf("finish turn: %w", err)
+	}
+	if n != 1 {
+		return fmt.Errorf("finish turn: expected 1 affected row, got %d", n)
+	}
+	return nil
+}
+
 func (s *Store) LoadContext(ctx context.Context, key conversation.Key) (conversation.ContextState, error) {
 	row, err := s.q.LoadContext(ctx, db.LoadContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
 	if err != nil {

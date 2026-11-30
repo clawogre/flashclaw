@@ -9,9 +9,10 @@ import (
 	"testing/synctest"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 func TestServeTurnHasNoInternalDeadlineAndHonorsShutdown(t *testing.T) {
@@ -57,7 +58,7 @@ func TestServeTurnHasNoInternalDeadlineAndHonorsShutdown(t *testing.T) {
 						return "", ctx.Err()
 					}
 				})
-				history := summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
+				history := &summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
 				queue := make(chan incoming, 1)
 				queue <- incoming{messageID: 1, text: "wait"}
 				done := make(chan struct{})
@@ -82,7 +83,7 @@ func TestServeTurnHasNoInternalDeadlineAndHonorsShutdown(t *testing.T) {
 					cancel()
 					<-done
 					if err := <-stopped; err != context.Canceled || len(history.saved) != 0 || len(answers) != 0 {
-						t.Fatalf("shutdown should cancel without saving or replying: %v", err)
+						t.Fatalf("shutdown should cancel without finishing or replying: %v", err)
 					}
 				}
 				cancel()

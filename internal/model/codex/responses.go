@@ -113,25 +113,30 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	seen := map[string]bool{}
 	firstRequest := true
 	for {
-		if err := ctx.Err(); err != nil {
+		followUps, err := conversation.TakeFollowUps(ctx)
+		if err != nil {
 			return "", err
 		}
-		appendFollowUps(conversation.TakeFollowUps(ctx))
+		appendFollowUps(followUps)
 		req["input"] = input
 		var options responseOptions
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
-		var followUps []string
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, req, options, func(completed completion) error {
-			followUps = conversation.TakeFollowUps(ctx)
-			if len(followUps) != 0 {
-				return nil
+			var err error
+			followUps, err = conversation.TakeFollowUps(ctx)
+			if err != nil || len(followUps) != 0 {
+				return err
 			}
 			calls = completed.calls()
 			return validateCalls(calls, known, seen)
 		})
+		// A validation checkpoint may fail to save input as the context ends.
+		if errors.Is(err, conversation.ErrHistory) {
+			return "", err
+		}
 		if err := ctx.Err(); err != nil {
 			return "", err
 		}
@@ -173,7 +178,10 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			output := `{"error":"tool call not executed due to a newer user message"}`
 			if len(followUps) == 0 {
-				followUps = conversation.TakeFollowUps(ctx)
+				followUps, err = conversation.TakeFollowUps(ctx)
+				if err != nil {
+					return "", err
+				}
 			}
 			if len(followUps) == 0 {
 				output = turnTools.Execute(ctx, call.Name, *call.Arguments)

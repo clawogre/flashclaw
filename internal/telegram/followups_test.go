@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -11,9 +12,10 @@ import (
 	"testing"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
@@ -82,14 +84,18 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			t.Errorf("generation was interrupted: %v", ctx.Err())
 			return "", ctx.Err()
 		}
-		if more := conversation.TakeFollowUps(ctx); !slices.Equal(more, []string{"update one", "update two"}) {
+		more, err := conversation.TakeFollowUps(ctx)
+		if err != nil {
+			return "", err
+		}
+		if !slices.Equal(more, []string{"update one", "update two"}) {
 			t.Errorf("follow-ups: %v", more)
 		}
 		conversation.ReportReasoningSummary(ctx, "after")
 		close(afterCheckpoint)
 		return "single final", nil
 	})
-	history := summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
+	history := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	queue := make(chan incoming, topicQueue)
 	queue <- incoming{messageID: 19, text: "original"}
 	done := make(chan struct{})
@@ -139,6 +145,49 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	if len(queue) != 0 || len(displays) != 0 || len(history.saved) != 0 {
 		t.Fatal("follow-ups left a separate turn or extra reply")
 	}
+}
+
+type followUpWriteErrorStore struct{ conversation.ContextStore }
+
+func (followUpWriteErrorStore) AddTurnInputs(context.Context, conversation.Key, int64, string) error {
+	return errors.New("simulated storage write failure")
+}
+
+func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
+	var messages []string
+	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		switch method {
+		case "sendMessage", "editMessageText", "sendRichMessage":
+			messages = append(messages, r.FormValue("text"))
+			telegramOK(w, map[string]int{"message_id": 10})
+		case "setMessageReaction", "sendChatAction":
+			telegramOK(w, true)
+		default:
+			t.Errorf("unexpected method %q", method)
+		}
+	})
+	b, err := bot.New(contextTestToken, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := openContextTestStore(t)
+	key := conversation.Key{ChatID: 40, ThreadID: 5}
+	queue := make(chan incoming, 1)
+	queue <- incoming{messageID: 2, text: "supplement"}
+	model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+		batch, err := conversation.TakeFollowUps(ctx)
+		if len(batch) != 0 || !errors.Is(err, conversation.ErrHistory) {
+			t.Errorf("checkpoint returned %v, %v", batch, err)
+		}
+		return "", err
+	})
+	serveTurn(t.Context(), b, key, conversation.New(model, followUpWriteErrorStore{store}, key), queue, nil,
+		incoming{messageID: 1, text: "original"}, zap.NewNop(), nil)
+	if want := []string{turnErrorHeading + "\n暂时无法读写对话记录。"}; !slices.Equal(messages, want) {
+		t.Fatalf("displayed %q, want only a history error notice", messages)
+	}
+	_, archive := loadContextTestTurns(t, store, key)
+	checkContextTestArchive(t, archive, []conversation.Turn{{User: "original"}})
 }
 
 func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {

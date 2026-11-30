@@ -12,11 +12,12 @@ import (
 	"testing"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 func TestServeReasoningSummaryLog(t *testing.T) {
@@ -138,7 +139,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 				}
 				return answer, nil
 			})
-			history := summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
+			history := &summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
 			queue := make(chan incoming, 1)
 			queue <- incoming{messageID: messageID, text: question}
 			core, logs := observer.New(zap.DebugLevel)
