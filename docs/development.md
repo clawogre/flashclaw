@@ -24,3 +24,14 @@
 pid=$(systemctl show --value -p MainPID flashclaw-beta.service)
 "/proc/$pid/exe" --version
 ~~~
+
+### 创建发布 tag
+
+在测试通过的 `origin/main` 提交上（允许 detached HEAD）从仓库根目录执行：
+
+~~~sh
+./scripts/tag-release.sh        # 只预览下一个 tag 和它指向的提交
+./scripts/tag-release.sh --push # 创建 annotated tag，仅推送这个 tag
+~~~
+
+脚本按北京时间取年月，从远端该月最大序号加一（没有则从 `1` 开始），要求工作树干净且 HEAD 等于远端 `main`。同一提交已打过发布 tag 时拒绝重复发布；不覆盖 tag、不推分支。推送后回读标签和提交；如果推送没有确认，保留本地 tag，先核对远端再处理，不要重跑或强推。
