@@ -9,7 +9,7 @@ func toolActivityLine(name, detail string) string {
 	case "write_file":
 		label = "✏️ 编辑"
 	case "run_shell":
-		return "⌨️ " + detail
+		return "💻 " + detail
 	case "list_skills":
 		return "📚 查询技能列表"
 	case "load_skill":

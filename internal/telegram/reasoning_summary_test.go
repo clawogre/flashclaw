@@ -333,7 +333,7 @@ func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
 		for i := 1; i <= 10; i++ {
 			detail := fmt.Sprintf("step %d", i)
 			activity("run_shell", detail)
-			want += "\n⌨️ " + detail
+			want += "\n💻 " + detail
 			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 			if edit.Get("message_id") != "815" || edit.Get("text") != want {
 				t.Fatalf("edit %d changed target or dropped text: %v", i, edit)
@@ -351,7 +351,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		defer finish()
 		// 26 lines of 156 UTF-16 units plus 25 newlines = 4081.
 		detail := strings.Repeat("🙂", 76) + "X"
-		line := "⌨️ " + detail
+		line := "💻 " + detail
 		activity("run_shell", detail)
 		nextReasoningSummaryCall(t, calls, "sendMessage")
 		for range 25 {
@@ -359,7 +359,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		}
 		activity("run_shell", strings.Repeat("x", 11)) // Exactly 4096 including separator.
 		full := nextReasoningSummaryCall(t, calls, "editMessageText")
-		want := strings.Repeat(line+"\n", 26) + "⌨️ " + strings.Repeat("x", 11)
+		want := strings.Repeat(line+"\n", 26) + "💻 " + strings.Repeat("x", 11)
 		if got := full.Get("text"); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
 			t.Fatalf("first message should fit exactly: target=%q units=%d", full.Get("message_id"), len(utf16.Encode([]rune(got))))
 		}
@@ -367,7 +367,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		activity("run_shell", "next step")
 		finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
-		want = strings.Repeat(line+"\n", 25) + "⌨️ " + strings.Repeat("x", 11) + "\n⌨️ next step"
+		want = strings.Repeat(line+"\n", 25) + "💻 " + strings.Repeat("x", 11) + "\n💻 next step"
 		if edit.Get("message_id") != "815" || edit.Get("text") != want || edit.Has("reply_parameters") {
 			t.Fatalf("overflow should trim the oldest line and edit in place: %v", edit)
 		}
