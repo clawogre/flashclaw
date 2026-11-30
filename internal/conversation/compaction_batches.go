@@ -10,6 +10,7 @@ import (
 const (
 	compactionBatchUnits = (compactionBatchTokens - messageFramingTokens) * tokenUnitsPerToken
 	emptyTurnUnits       = int64(len(`{"user":"","assistant":"","unfinished":false}`))
+	toolHistoryField     = int64(len(`,"tool_history":""`))
 )
 
 var errTranscriptOverBudget = errors.New("compaction transcript exceeds estimated token budget")
@@ -22,7 +23,8 @@ type compactionTranscript struct {
 
 type transcriptTurn struct {
 	Turn
-	Unfinished bool `json:"unfinished"`
+	Unfinished  bool   `json:"unfinished"`
+	ToolHistory string `json:"tool_history,omitempty"`
 }
 
 type turnContinuation struct {
@@ -40,9 +42,24 @@ type compactionBatch struct {
 	started    bool
 }
 
-func (b *compactionBatch) addTurn(ctx context.Context, turn Turn) error {
+func (b *compactionBatch) addTurn(ctx context.Context, turn StoredTurn) error {
+	entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Assistant == ""}
 	// Reserve the status field using its longer spelling (false).
-	cost := emptyTurnUnits + escapedTextUnits(turn.User) + escapedTextUnits(turn.Assistant)
+	cost := emptyTurnUnits + escapedTextUnits(entry.Assistant)
+	if len(turn.ToolRounds) != 0 {
+		messages := turnMessages(turn)
+		if !entry.Unfinished {
+			messages = messages[:len(messages)-1]
+		}
+		entry.User = messages[0].Content
+		body, err := jsonv2.Marshal(messages[1:])
+		if err != nil {
+			return &sessionError{ErrCompaction, "encode tool history", err}
+		}
+		entry.ToolHistory = string(body)
+		cost += toolHistoryField + escapedTextUnits(entry.ToolHistory)
+	}
+	cost += escapedTextUnits(entry.User)
 	if len(b.turns) != 0 && cost+1 > b.remaining {
 		if err := b.flush(ctx); err != nil {
 			return err
@@ -57,7 +74,6 @@ func (b *compactionBatch) addTurn(ctx context.Context, turn Turn) error {
 	} else {
 		cost++ // Comma between turns.
 	}
-	entry := transcriptTurn{Turn: turn, Unfinished: turn.Assistant == ""}
 	if cost > b.remaining {
 		return b.summarizeLongTurn(ctx, entry)
 	}
@@ -90,14 +106,21 @@ func (b *compactionBatch) summarizeLongTurn(ctx context.Context, turn transcript
 		}
 		n, available := fittingJSONPrefix(turn.User, available)
 		fragment[0].User, turn.User = turn.User[:n], turn.User[n:]
-		if turn.User == "" {
+		if turn.User == "" && turn.ToolHistory != "" {
+			n, remaining := fittingJSONPrefix(turn.ToolHistory, available-toolHistoryField)
+			if n != 0 {
+				fragment[0].ToolHistory, turn.ToolHistory = turn.ToolHistory[:n], turn.ToolHistory[n:]
+				available = remaining
+			}
+		}
+		if turn.User == "" && turn.ToolHistory == "" {
 			n, _ := fittingJSONPrefix(turn.Assistant, available)
 			fragment[0].Assistant, turn.Assistant = turn.Assistant[:n], turn.Assistant[n:]
 		}
-		if fragment[0].Turn == (Turn{}) {
+		if fragment[0].Turn == (Turn{}) && fragment[0].ToolHistory == "" {
 			return &sessionError{ErrCompaction, "fit turn continuation", errTranscriptOverBudget}
 		}
-		continuation.Final = turn.Turn == (Turn{})
+		continuation.Final = turn.Turn == (Turn{}) && turn.ToolHistory == ""
 		if err := b.submit(ctx, fragment[:], &continuation); err != nil {
 			return err
 		}

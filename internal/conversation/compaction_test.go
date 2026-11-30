@@ -101,7 +101,7 @@ func TestEstimateMessage(t *testing.T) {
 func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
 	turn := Turn{User: "\x00雪\n\""}
 	want := estimateMessage(unfinishedHistoryHeading, `"\u0000雪\n\""`)
-	if got := estimateTurn(turn); got != want {
+	if got := estimateTurn(StoredTurn{Turn: turn}); got != want {
 		t.Fatalf("unfinished estimate = %d, want %d", got, want)
 	}
 }
@@ -192,11 +192,11 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 			}
 			var tailTokens int64
 			for _, turn := range tail {
-				tailTokens += estimateTurn(turn)
+				tailTokens += estimateTurn(StoredTurn{Turn: turn})
 			}
 			before := estimateSummary(priorSummary) + tailTokens
 			for _, turn := range prefix {
-				before += estimateTurn(turn.Turn)
+				before += estimateTurn(StoredTurn{Turn: turn.Turn})
 			}
 			want := CompactionResult{CompactionApplied, before, estimateSummary(rolling) + tailTokens}
 			if progress.Result != want {
@@ -222,7 +222,7 @@ func TestCompactionTailStopsBeforeOversizedPair(t *testing.T) {
 	history.seed(Turn{User: "newest", Assistant: "recent reply"})
 	session := New(nil, history, Key{})
 	lastID, tokens, err := session.compactionPrefix(t.Context(), history.state)
-	if err != nil || lastID != history.turns[2].ID-1 || tokens != estimateTurn(history.turns[2].Turn) {
+	if err != nil || lastID != history.turns[2].ID-1 || tokens != estimateTurn(history.turns[2]) {
 		t.Fatalf("prefix ends at %d, tail tokens=%d, err=%v", lastID, tokens, err)
 	}
 }

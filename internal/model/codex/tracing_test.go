@@ -319,11 +319,14 @@ func TestTraceCodexAttempts(t *testing.T) {
 		t.Fatal("compaction generation or persistence event is missing")
 	}
 	root, attempts = traceAttempts(t, spans, "fixture.turn", 3)
-	if len(root.Events) != 3 || root.Events[0].Name != "history.begin" || root.Events[1].Name != "history.add_inputs" ||
-		root.Events[2].Name != "history.finish" || attr(root, traceMetadata+"turn_id") != "synthetic-turn-id" {
+	wantEvents := []string{"history.begin", "history.add_inputs", "history.tool_round", "history.tool_result", "history.finish"}
+	if len(root.Events) != len(wantEvents) || attr(root, traceMetadata+"turn_id") != "synthetic-turn-id" {
 		t.Fatal("reply persistence did not share the turn")
 	}
-	for _, event := range root.Events {
+	for i, event := range root.Events {
+		if event.Name != wantEvents[i] {
+			t.Fatalf("persistence event %d = %q, want %q", i, event.Name, wantEvents[i])
+		}
 		if len(event.Attributes) != 1 || event.Attributes[0].Key != "outcome" || event.Attributes[0].Value.GetStringValue() != "saved" {
 			t.Fatal("persistence event did not contain just the fixed outcome")
 		}
