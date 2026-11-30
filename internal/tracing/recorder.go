@@ -26,6 +26,7 @@ const (
 	tracesPath      = "/api/public/otel/v1/traces"
 	defaultEndpoint = "https://jp.cloud.langfuse.com" + tracesPath
 	metadata        = "langfuse.observation.metadata."
+	traceName       = "langfuse.trace.name"
 )
 
 type Recorder struct {
@@ -132,6 +133,7 @@ func (r *Recorder) Close() {
 type Turn struct {
 	span     trace.Span
 	id       string
+	name     string
 	attempts atomic.Int64
 }
 
@@ -146,8 +148,8 @@ func StartTurn(ctx context.Context, kind, id string) (context.Context, *Turn) {
 	if id == "" {
 		id = span.SpanContext().TraceID().String()
 	}
-	span.SetAttributes(attribute.String(metadata+"turn_id", id))
-	turn := &Turn{span: span, id: id}
+	span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, kind))
+	turn := &Turn{span: span, id: id, name: kind}
 	return context.WithValue(ctx, turnKey{}, turn), turn
 }
 

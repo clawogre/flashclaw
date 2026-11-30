@@ -33,6 +33,7 @@ import (
 )
 
 const (
+	traceName       = "langfuse.trace.name"
 	traceMetadata   = "langfuse.observation.metadata."
 	traceInput      = "langfuse.observation.input"
 	traceOutput     = "langfuse.observation.output"
@@ -136,6 +137,9 @@ func traceAttempts(t *testing.T, spans []*tracepb.Span, rootName string, want in
 	if root == nil {
 		t.Fatalf("missing root %q", rootName)
 	}
+	if got := attr(root, traceName); got != rootName {
+		t.Errorf("root trace name = %q, want %q", got, rootName)
+	}
 	var children []*tracepb.Span
 	for _, span := range spans {
 		if bytes.Equal(span.TraceId, root.TraceId) && span != root {
@@ -143,6 +147,9 @@ func traceAttempts(t *testing.T, spans []*tracepb.Span, rootName string, want in
 				attr(span, traceMetadata+"turn_id") == "" || attr(span, traceMetadata+"turn_id") != attr(root, traceMetadata+"turn_id") ||
 				span.EndTimeUnixNano < span.StartTimeUnixNano || span.EndTimeUnixNano > root.EndTimeUnixNano {
 				t.Fatal("generation has incorrect parent, turn ID, type or timing")
+			}
+			if got := attr(span, traceName); got != rootName {
+				t.Errorf("generation %q trace name = %q, want %q", span.Name, got, rootName)
 			}
 			children = append(children, span)
 		}
