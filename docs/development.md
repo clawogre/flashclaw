@@ -14,6 +14,11 @@
 
 无凭据验证：`go test -race ./...`。集成测试在本机模拟 Telegram API 和模型，使用临时 SQLite 数据库。修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
 
+## 接入工具与模型
+
+- 新增工具时，在 `internal/tools/` 配套修改模型可见的描述、JSON schema 和 `Registry.Execute` 派发。验证正常调用、参数错误和输出形状。需要展示进度时，使用简短的操作说明并核对 Telegram 进度消息。[工具说明](tools.md)
+- 新增模型时，实现 `conversation.Model` 并在 `cmd/flashclaw/` 装配。用本地协议夹具验证补充消息使旧计划失效、已完成的工具结果仍可用、重复调用被拒绝，以及取消后停止。修改共享回合行为时，对两种既有后端运行同一组场景。
+
 ## 构建与版本
 
 版本格式为 `v年.月.当月序号`，年份取后两位，序号每月从 `1` 起。发布时在干净的发布 tag 上，从仓库根目录执行 `./scripts/build.sh`（可传入输出路径）。脚本将该 tag 注入二进制，并保留 Go 的 Git 提交元数据；未打发布 tag 或工作树有改动时显示 `dev`。直接用 `go build` 不会注入发布版本。
@@ -24,6 +29,10 @@
 pid=$(systemctl show --value -p MainPID flashclaw-beta.service)
 "/proc/$pid/exe" --version
 ~~~
+
+### 测试部署验收
+
+运行 `go test -race ./...` 和 `go vet ./...`。用独立测试 Bot、临时工作区和绝对路径的独立 `storage.db_path` 启动待验收二进制，确认 `--version` 返回预期版本与提交。请求 Bot 写入工作区外的临时文件，检查磁盘内容和正式回复，并在日志中核对 `Telegram reply acknowledged` 事件的 `kind` 为 `answer`。用 `ask` 和独立的测试库验证同样的写入行为。
 
 ### 创建发布 tag
 

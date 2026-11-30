@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 )
 
 type WriteArgs struct {
@@ -28,16 +27,14 @@ type writeResult struct {
 	Created bool   `json:"created"`
 }
 
-var reservedWorkspacePaths = [...]string{"flashclaw.yaml", "prompts", "skills"}
-
 func writeFile(workspace string, a WriteArgs) (any, error) {
-	parts, err := writePath(a.Path)
+	path, err := workspaceFilePath(workspace, a.Path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve write path: %w", err)
 	}
 	pos := position{a.StartLine, a.StartChar, a.StartText}
 	if err := pos.validate(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("validate write position: %w", err)
 	}
 	if a.Content == nil {
 		return nil, errors.New("content is required")
@@ -59,54 +56,39 @@ func writeFile(workspace string, a WriteArgs) (any, error) {
 		return nil, errors.New("expected_version must be exactly eight lowercase hexadecimal characters")
 	}
 
-	root, err := os.OpenRoot(workspace)
+	target, err := resolveWriteTarget(path, a.Create)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("resolve write target: %w", err)
 	}
-	defer root.Close()
-	protected, err := protectedIdentities(root)
+	parent, err := os.OpenRoot(target.dir)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("open write directory: %w", err)
 	}
-	parents, name := parts[:len(parts)-1], parts[len(parts)-1]
-	parent, err := openWriteParent(root, parents, protected)
-	if err != nil {
-		return nil, err
-	}
-	defer parent.Close()
+	defer func() { _ = parent.Close() }()
 
-	var original os.FileInfo
 	var priorDigest [sha256.Size]byte
 	next := *a.Content
 	mode := os.FileMode(0600)
 	if a.Create {
-		if _, err := parent.Lstat(name); !errors.Is(err, fs.ErrNotExist) {
+		if _, err := parent.Lstat(target.name); !errors.Is(err, fs.ErrNotExist) {
 			if err != nil {
-				return nil, err
+				return nil, fmt.Errorf("inspect create target: %w", err)
 			}
-			return nil, errors.New("create requires a missing file")
+			return nil, errors.New("write conflict: create requires a missing file")
 		}
 	} else {
-		priorInfo, err := parent.Lstat(name)
+		prior, info, err := readRootedText(parent, target.name, os.O_RDWR)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("open and read write target: %w", err)
 		}
-		if matchesProtected(priorInfo, protected) {
-			return nil, errors.New("path aliases a reserved workspace location")
+		if !os.SameFile(target.info, info) || target.info.Mode() != info.Mode() {
+			return nil, errors.New("write conflict: file changed while opening it; read it again")
 		}
-		prior, info, err := readRootedText(parent, name)
-		if err != nil {
-			return nil, err
-		}
-		if matchesProtected(info, protected) {
-			return nil, errors.New("path aliases a reserved workspace location")
-		}
-		original = info
 		priorDigest = sha256.Sum256(prior)
 		if versionToken(priorDigest) != *a.ExpectedVersion {
 			return nil, errors.New("write conflict: expected_version does not match the current file; read it again")
 		}
-		mode = original.Mode() & (os.ModePerm | os.ModeSetuid | os.ModeSetgid | os.ModeSticky)
+		mode = info.Mode().Perm()
 		if !a.Overwrite {
 			if len(prior)+len(next) > maxFileBytes {
 				return nil, errors.New("result would exceed the 1 MiB byte limit")
@@ -122,67 +104,104 @@ func writeFile(workspace string, a WriteArgs) (any, error) {
 
 	tmpName, tmp, err := openWriteTemp(parent)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("create temporary write file: %w", err)
 	}
-	defer parent.Remove(tmpName)
-	defer tmp.Close()
+	defer func() { _ = parent.Remove(tmpName) }()
+	defer func() { _ = tmp.Close() }()
 	if _, err := io.WriteString(tmp, next); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("write temporary file: %w", err)
 	}
 	if err := tmp.Chmod(mode); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("set temporary file permissions: %w", err)
 	}
 	if err := tmp.Sync(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("sync temporary file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("close temporary file: %w", err)
 	}
 
 	// Registry serializes its own writes. These checks catch observable changes
 	// by other processes, but a portable filesystem rename is not an external CAS.
-	latestProtected, err := protectedIdentities(root)
-	if err != nil {
-		return nil, err
+	if !a.Create {
+		current, info, err := readRootedText(parent, target.name, os.O_RDWR)
+		if err != nil {
+			return nil, fmt.Errorf("write conflict: recheck file before replacement: %w", err)
+		}
+		if !os.SameFile(target.info, info) || target.info.Mode() != info.Mode() || sha256.Sum256(current) != priorDigest {
+			return nil, errors.New("write conflict: file changed before replacement; read it again")
+		}
 	}
-	if !sameWriteParent(root, parents, latestProtected, parent) {
-		return nil, errors.New("write conflict: parent directory changed")
+	if err := target.recheck(path, parent); err != nil {
+		return nil, fmt.Errorf("write conflict: %w", err)
 	}
 	if a.Create {
 		// Link installs the already-written file without ever replacing an entry
 		// another process may have created since Lstat.
-		if err := parent.Link(tmpName, name); err != nil {
+		if err := parent.Link(tmpName, target.name); err != nil {
 			if errors.Is(err, fs.ErrExist) {
-				return nil, errors.New("write conflict: path is no longer missing")
+				return nil, fmt.Errorf("write conflict: path is no longer missing: %w", err)
 			}
-			return nil, err
+			return nil, fmt.Errorf("install new file: %w", err)
 		}
-	} else {
-		current, info, err := readRootedText(parent, name)
-		if err != nil || !os.SameFile(original, info) || original.Mode() != info.Mode() || sha256.Sum256(current) != priorDigest || matchesProtected(info, latestProtected) {
-			return nil, errors.New("write conflict: file changed before replacement; read it again")
-		}
-		if err := parent.Rename(tmpName, name); err != nil {
-			return nil, err
-		}
+	} else if err := parent.Rename(tmpName, target.name); err != nil {
+		return nil, fmt.Errorf("replace file: %w", err)
 	}
 	return writeResult{Version: versionToken(sha256.Sum256([]byte(next))), Created: a.Create}, nil
 }
 
-func writePath(path string) ([]string, error) {
-	if path == "." || !fs.ValidPath(path) || strings.ContainsAny(path, "\\:\x00") {
-		return nil, errors.New("path must be a safe workspace-relative file path")
-	}
-	if _, err := filepath.Localize(path); err != nil {
-		return nil, errors.New("path must be a safe workspace-relative file path")
-	}
-	parts := strings.Split(path, "/")
-	for _, name := range reservedWorkspacePaths {
-		if strings.EqualFold(strings.TrimRight(parts[0], ". "), name) {
-			return nil, errors.New("path is reserved and cannot be written")
+type writeTarget struct {
+	dir, name string
+	info      os.FileInfo
+}
+
+func resolveWriteTarget(path string, create bool) (writeTarget, error) {
+	var target writeTarget
+	if !create {
+		// Stat checks the original path before EvalSymlinks normalizes it.
+		info, err := os.Stat(path)
+		if err != nil {
+			return writeTarget{}, fmt.Errorf("stat existing target: %w", err)
 		}
+		if err := checkReadable(info); err != nil {
+			return writeTarget{}, fmt.Errorf("validate existing target: %w", err)
+		}
+		resolved, err := filepath.EvalSymlinks(path)
+		if err != nil {
+			return writeTarget{}, fmt.Errorf("resolve target links: %w", err)
+		}
+		path, target.info = resolved, info
 	}
-	return parts, nil
+	target.dir, target.name = filepath.Split(path)
+	if target.name == "" || target.name == "." || target.name == ".." {
+		return writeTarget{}, errors.New("path must identify a file")
+	}
+	if target.dir == "" {
+		target.dir = "."
+	}
+	return target, nil
+}
+
+func (t writeTarget) recheck(path string, parent *os.Root) error {
+	current, err := resolveWriteTarget(path, t.info == nil)
+	if err != nil {
+		return fmt.Errorf("resolve destination again: %w", err)
+	}
+	if current.name != t.name || (t.info != nil && (!os.SameFile(t.info, current.info) || t.info.Mode() != current.info.Mode())) {
+		return errors.New("destination changed; read it again")
+	}
+	openedParent, err := parent.Stat(".")
+	if err != nil {
+		return fmt.Errorf("stat opened directory: %w", err)
+	}
+	currentParent, err := os.Stat(current.dir)
+	if err != nil {
+		return fmt.Errorf("stat resolved directory: %w", err)
+	}
+	if !os.SameFile(openedParent, currentParent) {
+		return errors.New("parent directory changed")
+	}
+	return nil
 }
 
 func validVersionToken(s string) bool {
@@ -195,77 +214,6 @@ func validVersionToken(s string) bool {
 		}
 	}
 	return true
-}
-
-func protectedIdentities(root *os.Root) ([]os.FileInfo, error) {
-	var protected []os.FileInfo
-	for _, name := range reservedWorkspacePaths {
-		info, err := root.Lstat(name)
-		if errors.Is(err, fs.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, err
-		}
-		if info.Mode()&os.ModeSymlink != 0 {
-			info, err = root.Stat(name)
-			if err != nil {
-				return nil, fmt.Errorf("cannot verify reserved workspace path %s: %w", name, err)
-			}
-		}
-		protected = append(protected, info)
-	}
-	return protected, nil
-}
-
-func matchesProtected(info os.FileInfo, protected []os.FileInfo) bool {
-	for _, item := range protected {
-		if os.SameFile(info, item) {
-			return true
-		}
-	}
-	return false
-}
-
-func openWriteParent(root *os.Root, parts []string, protected []os.FileInfo) (*os.Root, error) {
-	info, err := root.Lstat(".")
-	if err != nil {
-		return nil, err
-	}
-	if matchesProtected(info, protected) {
-		return nil, errors.New("workspace root aliases a reserved workspace location")
-	}
-	parent, err := root.OpenRoot(".")
-	if err != nil {
-		return nil, err
-	}
-	for _, part := range parts {
-		child, info, err := openChildDir(parent, part)
-		parent.Close()
-		if err != nil {
-			return nil, err
-		}
-		if matchesProtected(info, protected) {
-			child.Close()
-			return nil, errors.New("parent aliases a reserved workspace location")
-		}
-		parent = child
-	}
-	return parent, nil
-}
-
-func sameWriteParent(root *os.Root, parts []string, protected []os.FileInfo, original *os.Root) bool {
-	parent, err := openWriteParent(root, parts, protected)
-	if err != nil {
-		return false
-	}
-	defer parent.Close()
-	oldInfo, err := original.Lstat(".")
-	if err != nil {
-		return false
-	}
-	newInfo, err := parent.Lstat(".")
-	return err == nil && os.SameFile(oldInfo, newInfo)
 }
 
 func openWriteTemp(root *os.Root) (string, *os.File, error) {

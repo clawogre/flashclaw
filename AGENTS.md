@@ -1,0 +1,27 @@
+# Repository Guidelines
+
+## 项目结构
+
+FlashClaw 是用 Go 编写的 Telegram 个人助理。`cmd/flashclaw/` 装配服务，`internal/telegram/` 处理消息，`internal/conversation/` 管理对话，`internal/model/` 接入 OpenAI 兼容与 Codex OAuth 后端。工作区工具和 SQLite 历史分别位于 `internal/tools/` 和 `internal/storage/sqlite/`。`docs/` 存放文档，`examples/workspace/` 提供配置和提示词模板。
+
+## 构建与本地运行
+
+- 使用 Go 1.27 或更高版本。`go build ./cmd/flashclaw` 构建开发版。在干净的发布标签上用 `./scripts/build.sh` 构建发布版，运行 `./flashclaw --version` 查看版本和提交。[开发指南](docs/development.md)
+- 将 `examples/workspace/` 复制到 `~/flashclaw-workspace`，填写 `flashclaw.yaml`，保留非空的 `prompts/DEFAULT.md`。含凭据的 YAML 权限设为 `0600`，真实配置和数据放在仓库外。[配置指南](docs/configuration.md)
+- 运行 `go run ./cmd/flashclaw --workspace ~/flashclaw-workspace` 启动测试 Bot。使用 Codex OAuth 时，先在同一命令末尾加 `login` 完成授权。
+- 修改 SQLite 的迁移或查询 SQL 后，用 sqlc v1.31.1 执行 `sqlc generate`，将 `internal/storage/sqlite/db/` 中的生成代码一并纳入变更。
+
+## 编码风格
+
+Go 代码用制表符缩进，包名沿用简短小写风格。用 `goimportsreviser` 格式化改动的 Go 文件。注释使用英文，返回错误时用 `fmt.Errorf` 补充操作上下文，服务日志沿用 Zap。
+
+## 测试
+
+使用标准库 `testing`，测试与实现同目录，文件名为 `*_test.go`，函数名以 `Test` 开头。同一函数的多个场景用 `t.Run` 组织。集成测试使用本地模拟服务和临时 SQLite 数据库。
+
+- `go test -race ./...` 运行全量测试并检测竞态。
+- `go test ./internal/telegram -run '^TestPollingWithSQLite$'` 单独运行 Telegram 与 SQLite 集成测试。
+
+## 提交与 Pull Request
+
+提交标题用简短英文祈使句，例如 `Run shell commands through login Bash`。PR 通常合入 `main`，说明行为变化和验证结果，按需关联 issue。涉及 Telegram 展示的变更可附脱敏截图。代理提交、推送或改写历史前须获得明确授权。
