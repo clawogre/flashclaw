@@ -27,7 +27,7 @@ func openChildDir(root *os.Root, name string) (*os.Root, os.FileInfo, error) {
 	return child, actual, nil
 }
 
-func openRootedText(root *os.Root, name string) (*os.File, error) {
+func openRootedText(root *os.Root, name string, access int) (*os.File, error) {
 	expected, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
@@ -35,7 +35,7 @@ func openRootedText(root *os.Root, name string) (*os.File, error) {
 	if err := checkReadable(expected); err != nil {
 		return nil, err
 	}
-	f, err := root.OpenFile(name, os.O_RDONLY|nonblockingRead, 0)
+	f, err := root.OpenFile(name, access|nonblockingRead, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -51,8 +51,8 @@ func openRootedText(root *os.Root, name string) (*os.File, error) {
 	return f, nil
 }
 
-func readRootedText(root *os.Root, name string) ([]byte, os.FileInfo, error) {
-	f, err := openRootedText(root, name)
+func readRootedText(root *os.Root, name string, access int) ([]byte, os.FileInfo, error) {
+	f, err := openRootedText(root, name, access)
 	if err != nil {
 		return nil, nil, err
 	}

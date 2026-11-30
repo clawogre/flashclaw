@@ -2,18 +2,23 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
+
+	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"go.uber.org/zap"
 )
 
 func TestSelectModelBackend(t *testing.T) {
@@ -34,7 +39,12 @@ func TestSelectModelBackend(t *testing.T) {
 	}
 }
 
-func TestDispatchAskUsesYAMLWithoutTelegramOrFallback(t *testing.T) {
+func TestDispatchAsk(t *testing.T) {
+	t.Run("YAML without Telegram or fallback", testDispatchAskUsesYAMLWithoutTelegramOrFallback)
+	t.Run("write outside the workspace", testDispatchAskWritesOutsideWorkspace)
+}
+
+func testDispatchAskUsesYAMLWithoutTelegramOrFallback(t *testing.T) {
 	root := t.TempDir()
 	db := filepath.Join(root, "db", "history.sqlite3")
 	creds := filepath.Join(root, "credentials")
@@ -55,6 +65,68 @@ func TestDispatchAskUsesYAMLWithoutTelegramOrFallback(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, "legacy.sqlite3")); !os.IsNotExist(err) {
 		t.Fatalf("legacy database should not be used: %v", err)
+	}
+}
+
+func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
+	root := t.TempDir()
+	workspace := filepath.Join(root, "workspace")
+	createPrompt(t, workspace)
+	target := filepath.Join(root, "note.txt")
+	if err := os.WriteFile(target, []byte("abc"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var requests atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Messages []struct {
+				Role       string `json:"role"`
+				Content    string `json:"content"`
+				ToolCallID string `json:"tool_call_id"`
+			} `json:"messages"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) == 0 {
+			t.Errorf("read model request: %v", err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		var response string
+		switch requests.Add(1) {
+		case 1:
+			response = `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+				{"id":"write","type":"function","function":{"name":"write_file",
+				"arguments":"{\"path\":\"../note.txt\",\"content\":\"updated\",\"overwrite\":true,\"expected_version\":\"ba7816bf\"}"}}
+			]}}]}`
+		case 2:
+			last := req.Messages[len(req.Messages)-1]
+			var result struct{ Version string }
+			if err := json.Unmarshal([]byte(last.Content), &result); err != nil || last.Role != "tool" || last.ToolCallID != "write" || len(result.Version) != 8 {
+				t.Errorf("write result not replayed: %+v, %v", last, err)
+			}
+			response = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done"}}]}`
+		default:
+			t.Error("unexpected additional model request")
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		if _, err := io.WriteString(w, response); err != nil {
+			t.Error(err)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	// Trust the local fixture certificate when dispatch constructs its HTTP client.
+	transport := http.DefaultTransport
+	http.DefaultTransport = srv.Client().Transport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+
+	db := filepath.Join(root, "db", "history.sqlite3")
+	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: %q, api_key: test-key}\nstorage: {db_path: %q}\n", srv.URL, db))
+	var out bytes.Buffer
+	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Update the note."), &out); err != nil || out.String() != "Done\n" {
+		t.Fatalf("ask output = %q, %v", out.String(), err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "updated" || requests.Load() != 2 {
+		t.Fatalf("file outside the workspace = %q, %v, requests = %d", data, err, requests.Load())
 	}
 }
 

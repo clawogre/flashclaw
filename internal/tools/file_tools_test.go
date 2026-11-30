@@ -2,6 +2,7 @@ package tools
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -140,7 +141,16 @@ func TestWorkspaceReadLimitsAndInvalidSelectors(t *testing.T) {
 	}
 }
 
-func TestWorkspaceWriteCreateInsertOverwrite(t *testing.T) {
+func TestWriteFile(t *testing.T) {
+	t.Run("create insert overwrite", testWriteFileCreateInsertOverwrite)
+	t.Run("invalid operations", testWriteFileRejectsInvalidOperations)
+	t.Run("workspace and outside paths", testWriteFilePaths)
+	t.Run("symbolic links", testWriteFileSymlinks)
+	t.Run("system permissions", testWriteFilePermissions)
+	t.Run("concurrent create", testWriteFileConcurrentCreate)
+}
+
+func testWriteFileCreateInsertOverwrite(t *testing.T) {
 	ws := t.TempDir()
 	path := "note"
 	out := writePrimitive(t, ws, WriteArgs{Path: path, Create: true, Content: primitivePtr("abc")})
@@ -191,11 +201,9 @@ func TestWorkspaceWriteCreateInsertOverwrite(t *testing.T) {
 	}
 }
 
-func TestWorkspaceWriteRejectsUnsafeOperations(t *testing.T) {
+func testWriteFileRejectsInvalidOperations(t *testing.T) {
 	ws := t.TempDir()
 	putPrimitiveFile(t, filepath.Join(ws, "old"), "abc", 0600)
-	putPrimitiveFile(t, filepath.Join(ws, "flashclaw.yaml"), "test fixture only", 0600)
-	putPrimitiveFile(t, filepath.Join(ws, "prompts", "base"), "test fixture only", 0600)
 	content := primitivePtr("new")
 	version := primitivePtr("ba7816bf")
 	for _, tc := range []struct {
@@ -213,11 +221,9 @@ func TestWorkspaceWriteRejectsUnsafeOperations(t *testing.T) {
 		{WriteArgs{Path: "new", Content: content, Create: true, ExpectedVersion: version}, "create cannot"},
 		{WriteArgs{Path: "new", Create: true}, "content is required"},
 		{WriteArgs{Path: "new", Content: primitivePtr("bad\x00"), Create: true}, "invalid content"},
-		{WriteArgs{Path: "../escape", Content: content, Create: true}, "safe workspace-relative"},
-		{WriteArgs{Path: filepath.Join(ws, "absolute"), Content: content, Create: true}, "safe workspace-relative"},
-		{WriteArgs{Path: "flashclaw.yaml", Content: content, Create: true}, "reserved"},
-		{WriteArgs{Path: "prompts/anything", Content: content, Create: true}, "reserved"},
-		{WriteArgs{Path: "skills/anything", Content: content, Create: true}, "reserved"},
+		{WriteArgs{Content: content, Create: true}, "path is required"},
+		{WriteArgs{Path: ".", Content: content, Create: true}, "identify a file"},
+		{WriteArgs{Path: ".", Content: content, Overwrite: true, ExpectedVersion: version}, "regular file"},
 	} {
 		_, err := writeFile(ws, tc.args)
 		primitiveError(t, err, tc.message)
@@ -226,24 +232,192 @@ func TestWorkspaceWriteRejectsUnsafeOperations(t *testing.T) {
 	capVersion := readPrimitive(t, ws, ReadArgs{Path: "max-size"}).Version
 	_, err := writeFile(ws, WriteArgs{Path: "max-size", Content: content, StartChar: primitivePtr(1), ExpectedVersion: &capVersion})
 	primitiveError(t, err, "result would exceed")
-	if err := os.Symlink("prompts", filepath.Join(ws, "alias")); err != nil {
-		t.Skipf("symlinks unavailable: %v", err)
-	}
-	_, err = writeFile(ws, WriteArgs{Path: "alias/escape", Content: content, Create: true})
-	primitiveError(t, err, "real directories")
-	if err := os.Symlink("old", filepath.Join(ws, "file-alias")); err != nil {
-		t.Fatal(err)
-	}
-	_, err = writeFile(ws, WriteArgs{Path: "file-alias", Content: content, Overwrite: true, ExpectedVersion: version})
-	primitiveError(t, err, "regular file")
-	putPrimitiveFile(t, filepath.Join(ws, "nested", "actual-skills", "keep"), "test fixture only", 0600)
-	if err := os.Symlink("nested/actual-skills", filepath.Join(ws, "skills")); err != nil {
-		t.Fatal(err)
-	}
-	_, err = writeFile(ws, WriteArgs{Path: "nested/actual-skills/escape", Content: content, Create: true})
-	primitiveError(t, err, "reserved workspace location")
 	if current := readPrimitive(t, ws, ReadArgs{Path: "old"}).Content; current != "abc" {
 		t.Fatalf("unexpected write: %q", current)
+	}
+}
+
+func testWriteFilePaths(t *testing.T) {
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(ws, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, path, target string }{
+		{"outside via relative path", "../relative.txt", filepath.Join(dir, "relative.txt")},
+		{"outside via absolute path", filepath.Join(dir, "absolute.txt"), filepath.Join(dir, "absolute.txt")},
+		{"configuration", "flashclaw.yaml", filepath.Join(ws, "flashclaw.yaml")},
+		{"prompt", "prompts/DEFAULT.md", filepath.Join(ws, "prompts", "DEFAULT.md")},
+		{"skill", "skills/note/SKILL.md", filepath.Join(ws, "skills", "note", "SKILL.md")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.MkdirAll(filepath.Dir(tc.target), 0700); err != nil {
+				t.Fatal(err)
+			}
+			created := writePrimitive(t, ws, WriteArgs{Path: tc.path, Create: true, Content: primitivePtr("abc")})
+			if !created.Created || created.Version != "ba7816bf" {
+				t.Fatalf("create = %+v", created)
+			}
+			current := readPrimitive(t, ws, ReadArgs{Path: tc.path})
+			updated := writePrimitive(t, ws, WriteArgs{Path: tc.path, Overwrite: true, Content: primitivePtr("updated"), ExpectedVersion: &current.Version})
+			got := readPrimitive(t, ws, ReadArgs{Path: tc.target})
+			if updated.Created || got.Content != "updated" || got.Version != updated.Version || got.Version == created.Version {
+				t.Fatalf("write = %+v, read = %+v", updated, got)
+			}
+		})
+	}
+}
+
+func testWriteFileSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	ws := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(ws, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "outside", "note.txt")
+	putPrimitiveFile(t, target, "abc", 0600)
+	const aliasTarget = "../outside/note.txt"
+	alias := filepath.Join(ws, "alias")
+	if err := os.Symlink(aliasTarget, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	version := readPrimitive(t, ws, ReadArgs{Path: "alias"}).Version
+	updated := writePrimitive(t, ws, WriteArgs{Path: "alias", Overwrite: true, Content: primitivePtr("updated"), ExpectedVersion: &version})
+	if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "updated" || updated.Version != got.Version {
+		t.Fatalf("linked write = %+v, target = %+v", updated, got)
+	}
+	_, err := writeFile(ws, WriteArgs{Path: "alias", Create: true, Content: primitivePtr("duplicate")})
+	primitiveError(t, err, "write conflict")
+	if got, err := os.Readlink(alias); err != nil || got != aliasTarget {
+		t.Fatalf("alias = %q, %v", got, err)
+	}
+
+	nested := filepath.Join(dir, "outside", "nested")
+	if err := os.Mkdir(nested, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(nested, filepath.Join(ws, "nested")); err != nil {
+		t.Fatal(err)
+	}
+	writePrimitive(t, ws, WriteArgs{Path: "nested/../note.txt", StartChar: primitivePtr(1), Content: primitivePtr("!"), ExpectedVersion: &updated.Version})
+	if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "!updated" {
+		t.Fatalf("write through a linked directory and .. = %+v", got)
+	}
+	writePrimitive(t, ws, WriteArgs{Path: "nested/../made.txt", Create: true, Content: primitivePtr("new")})
+	if got := readPrimitive(t, ws, ReadArgs{Path: filepath.Join(dir, "outside", "made.txt")}); got.Content != "new" {
+		t.Fatalf("create through a linked directory and .. = %+v", got)
+	}
+
+	missing := filepath.Join(dir, "missing.txt")
+	dangling := filepath.Join(ws, "dangling")
+	if err := os.Symlink(missing, dangling); err != nil {
+		t.Fatal(err)
+	}
+	_, err = writeFile(ws, WriteArgs{Path: "dangling", Create: true, Content: primitivePtr("new")})
+	primitiveError(t, err, "write conflict")
+	if _, err := writeFile(ws, WriteArgs{Path: "dangling", Overwrite: true, Content: primitivePtr("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("overwrite dangling link = %v", err)
+	}
+	if got, err := os.Readlink(dangling); err != nil || got != missing {
+		t.Fatalf("dangling link = %q, %v", got, err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("dangling target should remain missing: %v", err)
+	}
+}
+
+func testWriteFilePermissions(t *testing.T) {
+	t.Run("read-only target", func(t *testing.T) {
+		ws := t.TempDir()
+		target := filepath.Join(ws, "note.txt")
+		putPrimitiveFile(t, target, "abc", 0400)
+		if f, err := os.OpenFile(target, os.O_RDWR, 0); !errors.Is(err, os.ErrPermission) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = f.Close()
+			t.Skip("the test account can open a read-only file for writing")
+		}
+		version := readPrimitive(t, ws, ReadArgs{Path: target}).Version
+		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: primitivePtr("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("write read-only target = %v", err)
+		}
+		if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "abc" {
+			t.Fatalf("read-only target was modified: %+v", got)
+		}
+	})
+	t.Run("read-only parent", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("chmod does not remove directory write access on Windows")
+		}
+		ws := t.TempDir()
+		target := filepath.Join(ws, "note.txt")
+		putPrimitiveFile(t, target, "abc", 0600)
+		if err := os.Chmod(ws, 0500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			if err := os.Chmod(ws, 0700); err != nil {
+				t.Error(err)
+			}
+		})
+		probe, err := os.CreateTemp(ws, "permission-check-")
+		if !errors.Is(err, os.ErrPermission) {
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = probe.Close()
+			t.Skip("the test account can write in a read-only directory")
+		}
+		version := readPrimitive(t, ws, ReadArgs{Path: target}).Version
+		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: primitivePtr("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
+			t.Fatalf("write in read-only directory = %v", err)
+		}
+		if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "abc" {
+			t.Fatalf("file in read-only directory was modified: %+v", got)
+		}
+	})
+}
+
+func testWriteFileConcurrentCreate(t *testing.T) {
+	const workers = 8
+	ws := t.TempDir()
+	start := make(chan struct{})
+	type outcome struct {
+		content string
+		value   any
+		err     error
+	}
+	outcomes := make(chan outcome, workers)
+	for i := range workers {
+		go func() {
+			<-start
+			content := fmt.Sprintf("writer %d", i)
+			value, err := writeFile(ws, WriteArgs{Path: "shared.txt", Create: true, Content: &content})
+			outcomes <- outcome{content, value, err}
+		}()
+	}
+	close(start)
+	var winners []outcome
+	for range workers {
+		result := <-outcomes
+		if result.err == nil {
+			winners = append(winners, result)
+		} else if !strings.Contains(result.err.Error(), "write conflict") {
+			t.Errorf("unexpected create failure: %v", result.err)
+		}
+	}
+	if len(winners) != 1 {
+		t.Fatalf("successful creates = %d, want 1", len(winners))
+	}
+	winner := winners[0]
+	result := winner.value.(writeResult)
+	if got := readPrimitive(t, ws, ReadArgs{Path: "shared.txt"}); !result.Created || got.Content != winner.content || got.Version != result.Version {
+		t.Fatalf("winning create = %+v, file = %+v", winner, got)
+	}
+	entries, err := os.ReadDir(ws)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("write temp files leaked: %v, %v", entries, err)
 	}
 }
 

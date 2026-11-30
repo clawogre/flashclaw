@@ -40,8 +40,9 @@ type textResult struct {
 }
 
 func readFile(workspace string, a ReadArgs) (any, error) {
-	if a.Path == "" {
-		return nil, errors.New("path is required")
+	path, err := workspaceFilePath(workspace, a.Path)
+	if err != nil {
+		return nil, fmt.Errorf("resolve read path: %w", err)
 	}
 	pos := position{a.StartLine, a.StartChar, a.StartText}
 	if err := pos.validate(); err != nil {
@@ -50,17 +51,6 @@ func readFile(workspace string, a ReadArgs) (any, error) {
 	limit, err := textLimit(a.MaxChars)
 	if err != nil {
 		return nil, err
-	}
-	path := a.Path
-	if !filepath.IsAbs(path) {
-		if filepath.VolumeName(path) != "" {
-			return nil, errors.New("path must be absolute or relative to the workspace")
-		}
-		if workspace == "" {
-			workspace = "."
-		}
-		// Do not clean the path: x/../y follows OS resolution if x is a symlink.
-		path = workspace + string(os.PathSeparator) + path
 	}
 	info, err := os.Stat(path)
 	if err != nil {
@@ -79,6 +69,23 @@ func readFile(workspace string, a ReadArgs) (any, error) {
 		return nil, err
 	}
 	return excerpt(data, pos, limit)
+}
+
+func workspaceFilePath(workspace, path string) (string, error) {
+	if path == "" {
+		return "", errors.New("path is required")
+	}
+	if filepath.IsAbs(path) {
+		return path, nil
+	}
+	if filepath.VolumeName(path) != "" {
+		return "", errors.New("path must be absolute or relative to the workspace")
+	}
+	if workspace == "" {
+		workspace = "."
+	}
+	// Keep x/../y intact so the OS resolves .. after following a symlink at x.
+	return workspace + string(os.PathSeparator) + path, nil
 }
 
 func checkReadable(info os.FileInfo) error {

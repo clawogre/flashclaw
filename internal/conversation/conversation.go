@@ -9,6 +9,7 @@ import (
 )
 
 const maxTurns = 10
+
 const maxTextUnits = 4096
 
 type Message struct {
@@ -91,7 +92,7 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	return reply, nil
 }
 
-// Keep the reply within Telegram's limit even for non-BMP characters.
+// Telegram and CLI turns use the same UTF-16 limit for each input and the reply.
 func limit(text string) string {
 	units, ellipsis := 0, 0
 	for i, r := range text {

@@ -47,8 +47,12 @@ func functionCall(id, name, data string) map[string]any {
 }
 
 func TestCodexReplaysToolResultsWithoutPersistingProviderState(t *testing.T) {
-	workspace := t.TempDir()
-	path := filepath.Join(workspace, "note.txt")
+	dir := t.TempDir()
+	workspace := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "note.txt")
 	const original = "markdown: 雪山\n"
 	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
 		t.Fatal(err)
@@ -70,7 +74,7 @@ func TestCodexReplaysToolResultsWithoutPersistingProviderState(t *testing.T) {
 		}
 		switch requests.Add(1) {
 		case 1:
-			emitCompletion(w, map[string]any{"type": "reasoning", "id": "rs_test", "summary": []any{}, "encrypted_content": "opaque"}, functionCall("read1", "read_file", "{\"path\":\"note.txt\"}"))
+			emitCompletion(w, map[string]any{"type": "reasoning", "id": "rs_test", "summary": []any{}, "encrypted_content": "opaque"}, functionCall("read1", "read_file", `{"path":"../note.txt"}`))
 		case 2:
 			if len(req.Input) != 4 || req.Input[1]["encrypted_content"] != "opaque" || req.Input[2]["call_id"] != "read1" || req.Input[3]["call_id"] != "read1" || req.Input[3]["type"] != "function_call_output" {
 				t.Error("missing turn-local continuation items")
@@ -82,7 +86,13 @@ func TestCodexReplaysToolResultsWithoutPersistingProviderState(t *testing.T) {
 			if json.Unmarshal([]byte(output), &result) != nil || result["version"] != version || result["content"] != original || result["sha256"] != nil {
 				t.Error("file result did not contain its exact short version and text")
 			}
-			emitCompletion(w, functionCall("write1", "write_file", fmt.Sprintf("{\"path\":\"note.txt\",\"start_char\":1,\"content\":\"# \",\"expected_version\":%q}", version)))
+			args, err := json.Marshal(tools.WriteArgs{Path: path, StartChar: new(1), Content: new("# "), ExpectedVersion: &version})
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			emitCompletion(w, functionCall("write1", "write_file", string(args)))
 		case 3:
 			if len(req.Input) != 6 || req.Input[5]["call_id"] != "write1" || req.Input[5]["type"] != "function_call_output" {
 				t.Error("missing write output")
@@ -160,7 +170,7 @@ func TestCodexDoesNotExecuteUncommittedOrDuplicateCalls(t *testing.T) {
 	}
 }
 
-func TestCodexDoesNotRetryAfterToolContinuationFailure(t *testing.T) {
+func TestCodexStopsToolRoundsOnError(t *testing.T) {
 	const firstBatchSize = 10
 	for _, tc := range []struct {
 		name, reason string
@@ -195,6 +205,27 @@ func TestCodexDoesNotRetryAfterToolContinuationFailure(t *testing.T) {
 			}
 		})
 	}
+	t.Run("cancellation stops remaining tools", func(t *testing.T) {
+		var requests atomic.Int32
+		m := fixtureModel(t, func(w http.ResponseWriter, _ *http.Request) {
+			if requests.Add(1) != 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+				return
+			}
+			emitCompletion(w, testToolBatch(0, 2)...)
+		})
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		executed := 0
+		m.tools = followUpTestTool(func(context.Context, string, string) string {
+			executed++
+			cancel()
+			return `{"completed":true}`
+		})
+		if got, err := summaryTestComplete(ctx, m); got != "" || !errors.Is(err, context.Canceled) || executed != 1 || requests.Load() != 1 {
+			t.Fatalf("completion = %q, %v, executions = %d, requests = %d", got, err, executed, requests.Load())
+		}
+	})
 }
 
 func TestCodexRejectsToolContinuationThatExceedsRequestSize(t *testing.T) {
