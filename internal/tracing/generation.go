@@ -38,6 +38,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 		trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(
 			attribute.String("langfuse.observation.type", "generation"),
+			attribute.String(traceName, turn.name),
 			attribute.String(metadata+"turn_id", turn.id),
 			attribute.String(metadata+"backend", backend),
 			attribute.String(metadata+"attempt", strconv.FormatInt(turn.attempts.Add(1), 10)),

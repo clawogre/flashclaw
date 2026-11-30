@@ -27,7 +27,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		switch method {
 		case "setMessageReaction", "sendChatAction":
 			telegramOK(w, true)
-		case "sendRichMessage":
+		case "sendRichMessage", "sendMessage", "editMessageText":
 			telegramOK(w, models.Message{ID: 2})
 		default:
 			t.Errorf("unexpected synthetic Telegram method %q", method)
@@ -40,14 +40,21 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	modelHTTP := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		w := httptest.NewRecorder()
-		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"synthetic answer"}}]}`)
+		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"synthetic answer"},"finish_reason":"stop"}]}`)
 		return w.Result(), nil
 	})}
 	provider, err := model.NewOpenAI("https://model.invalid", "test-model", "test-model-key", "test prompt", modelHTTP)
 	if err != nil {
 		t.Fatal(err)
 	}
-	spans := make(chan *tracepb.Span, 2)
+	wantTraceNames := map[string]string{
+		"telegram.turn":    "telegram.turn",
+		"model.complete":   "telegram.turn",
+		"telegram.compact": "telegram.compact",
+		"model.compaction": "telegram.compact",
+		"telegram.new":     "telegram.new",
+	}
+	spans := make(chan *tracepb.Span, len(wantTraceNames))
 	exportHTTP := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		z, err := gzip.NewReader(r.Body)
@@ -85,22 +92,42 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	t.Cleanup(recorder.Close)
 	ctx := recorder.Context(t.Context())
 	key := conversation.Key{ChatID: 1}
-	store := summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
+	store := openContextTestStore(t)
 	session := conversation.New(provider, store, key)
-	serveTurn(ctx, b, key, session, nil, nil, incoming{messageID: 1, text: "synthetic question"}, logger, nil)
-	recorder.Close()
+	serveTurn(ctx, b, key, session, nil, nil, incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil)
 	delivery := logs.FilterMessage("Telegram reply acknowledged").All()
-	if len(delivery) != 1 || len(spans) != 2 || len(store.saved) != 1 {
-		t.Fatal("expected one saved and delivered turn with a single attempt")
+	if _, saved := loadContextTestTurns(t, store, key); len(delivery) != 1 || len(saved) != 1 {
+		t.Fatal("expected one saved and delivered turn")
 	}
+	serveContextCommand(ctx, b, key, session, commandCompact, logger)
+	serveContextCommand(ctx, b, key, session, commandNew, logger)
+	recorder.Close()
+	if got := len(spans); got != len(wantTraceNames) {
+		t.Fatalf("exported %d spans, want %d", got, len(wantTraceNames))
+	}
+
 	turnID, _ := delivery[0].ContextMap()["turn_id"].(string)
-	for range 2 {
+	for range len(wantTraceNames) {
 		span := <-spans
-		var id string
+		want, ok := wantTraceNames[span.Name]
+		if !ok {
+			t.Fatalf("unexpected span %q", span.Name)
+		}
+		delete(wantTraceNames, span.Name)
+		var id, traceName string
 		for _, attr := range span.Attributes {
-			if strings.HasSuffix(attr.Key, ".turn_id") {
+			switch attr.Key {
+			case "langfuse.trace.name":
+				traceName = attr.Value.GetStringValue()
+			case "langfuse.observation.metadata.turn_id":
 				id = attr.Value.GetStringValue()
 			}
+		}
+		if traceName != want {
+			t.Errorf("span %q has trace name %q, want %q", span.Name, traceName, want)
+		}
+		if want != "telegram.turn" {
+			continue
 		}
 		if turnID == "" || id != turnID {
 			t.Fatal("export and delivery logs do not share a turn ID")
