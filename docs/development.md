@@ -12,7 +12,9 @@
 
 ## 验证与生成代码
 
-无凭据验证：`go test -race ./...`。集成测试在本机模拟 Telegram API 和模型，使用临时 SQLite 数据库。修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
+提交前运行 `./scripts/check.sh`（依赖 Bash、Go、Git 和 ShellCheck）。它依次检查 Go 格式、`go vet`、仓库中所有已跟踪的 Shell 脚本语法与 ShellCheck，以及全量竞态测试；不需要配置模型或 Telegram 凭据。新建脚本先用 `git add` 加入索引才会纳入检查。
+
+只运行测试：`go test -race ./...`。集成测试在本机模拟 Telegram API 和模型，使用临时 SQLite 数据库。修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
 
 ## 构建与版本
 
