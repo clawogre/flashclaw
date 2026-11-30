@@ -28,13 +28,13 @@ const (
 var errReceiveMedia = errors.New("Telegram attachment unavailable")
 
 type attachment struct {
-	kind, id, caption string
-	size              int64
+	kind, id, fileName, caption string
+	size                        int64
 }
 
 func messageAttachment(m *models.Message) *attachment {
 	if d := m.Document; d != nil && d.FileID != "" {
-		return &attachment{kind: "document", id: d.FileID, size: d.FileSize, caption: m.Caption}
+		return &attachment{kind: "document", id: d.FileID, size: d.FileSize, fileName: d.FileName, caption: m.Caption}
 	}
 	var best models.PhotoSize
 	bestArea := int64(0)
@@ -107,7 +107,7 @@ func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment)
 		(resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
 		return "", errReceiveMedia
 	}
-	path, err := tools.SaveTelegramInbound(m.workspace, a.kind, resp.Body, maxDownloadBytes, file.FileSize)
+	path, err := tools.SaveTelegramInbound(m.workspace, a.kind, a.fileName, resp.Body, maxDownloadBytes, file.FileSize)
 	if err != nil {
 		return "", errReceiveMedia
 	}
