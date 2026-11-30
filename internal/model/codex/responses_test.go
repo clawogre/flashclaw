@@ -17,6 +17,23 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
+func TestCodexRequestTimeouts(t *testing.T) {
+	s, err := NewSession(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := NewModel(s, "test-model", "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.client.http.Timeout, 75*time.Second; got != want {
+		t.Errorf("OAuth request timeout = %v, want %v", got, want)
+	}
+	if got, want := m.inference.http.Timeout, 10*time.Minute; got != want {
+		t.Errorf("inference request timeout = %v, want %v", got, want)
+	}
+}
+
 func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 	const prompt = "Workspace test instructions.\n\n- Keep formatting."
 	access := mockAccess("workspace")
