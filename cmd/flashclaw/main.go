@@ -42,17 +42,25 @@ func main() {
 	}
 }
 
-const usage = "usage: flashclaw [--workspace dir] [login|ask]"
+const usage = "usage: flashclaw [--workspace dir] [login|ask] | flashclaw --version"
 
 func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("workspace", ".", "workspace directory")
+	showVersion := flags.Bool("version", false, "print the build version and exit")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err := fmt.Fprintln(out, usage)
 		return err
 	} else if err != nil {
 		return errors.New(usage)
+	}
+	if *showVersion {
+		if flags.NArg() != 0 {
+			return errors.New(usage)
+		}
+		_, err := fmt.Fprintf(out, "flashclaw %s (commit %s)\n", version, buildCommit())
+		return err
 	}
 	command := ""
 	if flags.NArg() == 1 {
@@ -81,6 +89,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	if command == "ask" {
 		return ask(ctx, cfg, prompt, registry, in, out)
 	}
+	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
 	return run(ctx, logger, cfg, prompt, registry)
 }
 
