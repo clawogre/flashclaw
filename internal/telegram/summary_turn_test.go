@@ -236,7 +236,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 	}
 	close(release)
 	want := strings.Join([]string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
-		"💻 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}, "\n")
+		"🛠️ 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}, "\n")
 	if d := next(); d.method != "editMessageText" || d.messageID != "71" || d.text != want {
 		t.Fatalf("summary edit = %+v", d)
 	}
