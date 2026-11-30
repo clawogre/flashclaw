@@ -10,11 +10,12 @@ import (
 	"sync"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
 const (
@@ -123,75 +124,79 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 		case <-ctx.Done():
 			return
 		case item := <-queue:
-			turnLogger := logger.With(zap.String("turn_id", rand.Text()))
-			allowTyping := markReceived(ctx, b, k, item.messageID)
-			if ctx.Err() != nil {
-				return
-			}
-			turnCtx, cancel := context.WithCancel(ctx)
-			var typingDone chan struct{}
-			if allowTyping {
-				typingDone = make(chan struct{})
-				go func() {
-					defer close(typingDone)
-					keepTyping(turnCtx, b, k, typingRefresh)
-				}()
-			}
-			progressCtx, stopProgress := context.WithCancel(ctx)
-			reportSummary, reportActivity, finishProgress := startTurnProgress(progressCtx, b, k)
-			modelCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, func(text string) {
-				reportSummary(text)
-			}), func(name, detail string) {
-				reportActivity(name, detail)
-			})
-			accepted := 0
-			var retired sync.WaitGroup
-			modelCtx = conversation.WithFollowUpSource(modelCtx, func() []string {
-				batch := drainFollowUps(queue, maxFollowUps-accepted)
-				if len(batch) != 0 {
-					accepted += len(batch)
-					// Finalize the old segment without delaying model work. The
-					// next segment waits its turn to publish, not to collect lines.
-					old, done := finishProgress, make(chan struct{})
-					retired.Go(func() {
-						defer close(done)
-						old().log(turnLogger)
-					})
-					reportSummary, reportActivity, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
-				}
-				return batch
-			})
-			reply, err := session.Reply(modelCtx, item.text)
-			cancel()
-			if typingDone != nil {
-				<-typingDone
-			}
-			finishProgress().log(turnLogger)
-			stopProgress()
-			retired.Wait()
-			if ctx.Err() != nil {
-				return
-			}
-			sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
-			deliveryKind := "answer"
-			sendStarted := time.Now()
-			if err != nil {
-				deliveryKind = "system_error"
-				reason, detail := turnErrorDetails(err)
-				turnLogger.Warn("turn failed", turnErrorFields(err, reason)...)
-				err = sendTurnError(sendCtx, b, k, detail)
-			} else {
-				err = sendFinalReply(sendCtx, b, k, reply, turnLogger)
-			}
-			cancel()
-			duration := zap.Int64("elapsed_ms", time.Since(sendStarted).Milliseconds())
-			if err == nil {
-				turnLogger.Info("Telegram reply acknowledged", zap.String("kind", deliveryKind), duration)
-			} else if ctx.Err() == nil {
-				turnLogger.Warn("Telegram reply failed", zap.String("kind", deliveryKind), duration,
-					zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
-			}
+			serveTurn(ctx, b, k, session, queue, item, logger)
 		}
+	}
+}
+
+func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue <-chan incoming, item incoming, logger *zap.Logger) {
+	turnLogger := logger.With(zap.String("turn_id", rand.Text()))
+	allowTyping := markReceived(ctx, b, k, item.messageID)
+	if ctx.Err() != nil {
+		return
+	}
+	turnCtx, cancel := context.WithCancel(ctx)
+	var typingDone chan struct{}
+	if allowTyping {
+		typingDone = make(chan struct{})
+		go func() {
+			defer close(typingDone)
+			keepTyping(turnCtx, b, k, typingRefresh)
+		}()
+	}
+	progressCtx, stopProgress := context.WithCancel(ctx)
+	reportSummary, reportActivity, finishProgress := startTurnProgress(progressCtx, b, k)
+	modelCtx := tools.WithActivitySink(conversation.WithReasoningSummarySink(turnCtx, func(text string) {
+		reportSummary(text)
+	}), func(name, detail string) {
+		reportActivity(name, detail)
+	})
+	accepted := 0
+	var retired sync.WaitGroup
+	modelCtx = conversation.WithFollowUpSource(modelCtx, func() []string {
+		batch := drainFollowUps(queue, maxFollowUps-accepted)
+		if len(batch) != 0 {
+			accepted += len(batch)
+			// Finalize the old segment without delaying model work. The
+			// next segment waits its turn to publish, not to collect lines.
+			old, done := finishProgress, make(chan struct{})
+			retired.Go(func() {
+				defer close(done)
+				old().log(turnLogger)
+			})
+			reportSummary, reportActivity, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
+		}
+		return batch
+	})
+	reply, err := session.Reply(modelCtx, item.text)
+	cancel()
+	if typingDone != nil {
+		<-typingDone
+	}
+	finishProgress().log(turnLogger)
+	stopProgress()
+	retired.Wait()
+	if ctx.Err() != nil {
+		return
+	}
+	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
+	deliveryKind := "answer"
+	sendStarted := time.Now()
+	if err != nil {
+		deliveryKind = "system_error"
+		reason, detail := turnErrorDetails(err)
+		turnLogger.Warn("turn failed", turnErrorFields(err, reason)...)
+		err = sendTurnError(sendCtx, b, k, detail)
+	} else {
+		err = sendFinalReply(sendCtx, b, k, reply, turnLogger)
+	}
+	cancel()
+	duration := zap.Int64("elapsed_ms", time.Since(sendStarted).Milliseconds())
+	if err == nil {
+		turnLogger.Info("Telegram reply acknowledged", zap.String("kind", deliveryKind), duration)
+	} else if ctx.Err() == nil {
+		turnLogger.Warn("Telegram reply failed", zap.String("kind", deliveryKind), duration,
+			zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 }
 

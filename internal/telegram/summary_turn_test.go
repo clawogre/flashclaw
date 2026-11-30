@@ -11,10 +11,11 @@ import (
 	"testing"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
 type summaryTurnHistory struct {
@@ -80,7 +81,11 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		t.Fatal(err)
 	}
 	const first, second, answer = "先核对输入", "再核对边界条件", "最终回复"
-	workspace := t.TempDir()
+	dir := t.TempDir()
+	workspace := filepath.Join(dir, "workspace")
+	if err := os.Mkdir(workspace, 0700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte("private-file-content"), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -101,7 +106,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 			return "", ctx.Err()
 		}
 		registry.Execute(ctx, "read_file", `{"path":".gitignore"}`)
-		registry.Execute(ctx, "write_file", `{"path":"made.txt","create":true,"content":"private-write-content"}`)
+		registry.Execute(ctx, "write_file", `{"path":"../made.txt","create":true,"content":"private-write-content"}`)
 		registry.Execute(ctx, "run_shell", `{"command":"printf private-shell-output","description":"检查工作区"}`)
 		conversation.ReportReasoningSummary(ctx, second)
 		registry.Execute(ctx, "list_skills", "{}")
@@ -138,13 +143,16 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		t.Fatalf("first send = %+v", d)
 	}
 	close(release)
-	want := strings.Join([]string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 made.txt",
+	want := strings.Join([]string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
 		"⌨️ 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}, "\n")
 	if d := next(); d.method != "editMessageText" || d.messageID != "71" || d.text != want {
 		t.Fatalf("summary edit = %+v", d)
 	}
 	if d := next(); d.method != "sendRichMessage" || d.text != answer || d.topic != "42" {
 		t.Fatalf("separate final reply = %+v", d)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "made.txt")); err != nil || string(data) != "private-write-content" {
+		t.Fatalf("file outside the workspace = %q, %v", data, err)
 	}
 	select {
 	case turn := <-history.saved:

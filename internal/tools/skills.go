@@ -96,7 +96,7 @@ func loadSkill(workspace string, a LoadSkillArgs) (any, error) {
 		return nil, err
 	}
 	defer skill.Close()
-	data, _, err := readRootedText(skill, "SKILL.md")
+	data, _, err := readRootedText(skill, "SKILL.md", os.O_RDONLY)
 	if err != nil {
 		return nil, err
 	}
@@ -125,7 +125,7 @@ func summarizeSkill(skills *os.Root, name string) (skillSummary, bool) {
 		return skillSummary{}, false
 	}
 	defer skill.Close()
-	f, err := openRootedText(skill, "SKILL.md")
+	f, err := openRootedText(skill, "SKILL.md", os.O_RDONLY)
 	if err != nil {
 		return skillSummary{}, false
 	}
