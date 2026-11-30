@@ -5,26 +5,29 @@ import (
 	"encoding/json"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 // Summarize makes one text-only inference request using the normal OAuth transport.
-func (m *Model) Summarize(ctx context.Context, transcript string) (string, error) {
+func (m *Model) Summarize(ctx context.Context, transcript string) (summary string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	ctx, turn := tracing.StartTurn(ctx, "codex.summarize", "")
+	defer func() { turn.End(err) }()
 	req := map[string]any{
 		"model": m.name, "store": false, "stream": true,
 		"instructions": conversation.CompactionPrompt,
 		"input":        []inputItem{userInput(transcript)},
 	}
-	completed, err := m.completeRound(ctx, req, responseOptions{compaction: true})
+	_, err = m.completeRound(ctx, req, responseOptions{compaction: true}, func(completed completion) error {
+		summary, err = conversation.ValidateCompactionSummary(completed.text)
+		return err
+	})
 	if ctx.Err() != nil {
 		return "", ctx.Err()
 	}
-	if err != nil {
-		return "", err
-	}
-	return conversation.ValidateCompactionSummary(completed.text)
+	return summary, err
 }
 
 func hasNonTextOutput(typ, data string) bool {

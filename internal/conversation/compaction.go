@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"unicode/utf8"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 const (
@@ -98,13 +100,17 @@ func ValidateCompactionSummary(summary string) (string, error) {
 // Reset opens a fresh context for this conversation while retaining its archive.
 func (s *Session) Reset(ctx context.Context) error {
 	if err := s.store.ResetContext(ctx, s.key); err != nil {
+		tracing.Persistence(ctx, "history.reset", "failed")
 		return &sessionError{ErrHistory, "reset context", err}
 	}
+	tracing.Persistence(ctx, "history.reset", "saved")
 	return nil
 }
 
 // Compact summarizes all raw turns visible in one snapshot if they can be shortened.
-func (s *Session) Compact(ctx context.Context) (CompactionResult, error) {
+func (s *Session) Compact(ctx context.Context) (result CompactionResult, err error) {
+	ctx, turn := tracing.StartTurn(ctx, "conversation.compact", "")
+	defer func() { turn.End(err) }()
 	state, err := s.loadContext(ctx)
 	if err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "load context to compact", err}
@@ -165,12 +171,15 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	}
 	saved, err := s.store.SaveCompaction(ctx, s.key, state, throughID, batch.summary)
 	if err != nil {
+		tracing.Persistence(ctx, "history.compaction", "failed")
 		historyErr := &sessionError{ErrHistory, "save summary", err}
 		return CompactionResult{}, &sessionError{ErrCompaction, "save summary", historyErr}
 	}
 	if !saved {
+		tracing.Persistence(ctx, "history.compaction", "conflict")
 		return CompactionResult{}, &sessionError{ErrCompaction, errCompactionConflict.Error(), errCompactionConflict}
 	}
+	tracing.Persistence(ctx, "history.compaction", "saved")
 
 	result := CompactionResult{CompactionApplied, before, after}
 	reportCompaction(ctx, CompactionProgress{Phase: CompactionCompleted, Result: result})

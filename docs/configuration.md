@@ -21,6 +21,10 @@ model:
   reasoning_effort: xhigh
 ```
 
+## 模型内容追踪
+
+`tracing.capture_content` 默认关闭。获准处理对话内容的环境可以用 Langfuse 记录 FlashClaw 实际发出的模型请求。配置项、可见数据、访问权限、保留期和丢失告警见[模型内容追踪](model-tracing.md)。
+
 ## Telegram Bot
 
 用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 指定的一个 chat 和一个用户发送的普通文本、[照片和文档](telegram-media.md)，以及单独发送的 [`/compact` 和 `/new`](history.md)。其余命令（如 `/start`）会忽略。命令菜单在群聊中仅为指定用户注册，在单聊中只为指定聊天注册。单聊的 chat ID 和用户 ID 通常相同，超级群 chat ID 通常以 `-100` 开头。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
