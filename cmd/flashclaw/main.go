@@ -90,7 +90,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 		return ask(ctx, cfg, prompt, registry, in, out)
 	}
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
-	return run(ctx, logger, cfg, prompt, registry)
+	return run(ctx, logger, cfg, prompt, registry, *dir)
 }
 
 func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
@@ -124,7 +124,7 @@ func codexSession(cfg config.Codex) (*codex.Session, error) {
 	return codex.NewSession(path)
 }
 
-func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry) error {
+func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, workspaceDir string) error {
 	token := strings.TrimSpace(cfg.Telegram.Token)
 	if token == "" || strings.ContainsAny(token, "\r\n") {
 		return errors.New("telegram.token must be a non-empty single line")
@@ -150,7 +150,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 		return err
 	}
 	defer history.Close()
-	return telegram.Run(ctx, token, cfg.Telegram.ChatID, cfg.Telegram.UserID, provider, history, logger)
+	return telegram.Run(ctx, token, cfg.Telegram.ChatID, cfg.Telegram.UserID, provider, history, logger, workspaceDir)
 }
 
 func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry) (conversation.Model, error) {

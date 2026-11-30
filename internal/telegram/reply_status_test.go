@@ -130,7 +130,7 @@ func TestServeReplyStatus(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, replyStatusHistory{}, zap.NewNop())
+				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, replyStatusHistory{}, zap.NewNop(), nil)
 			}()
 			defer func() {
 				cancel()

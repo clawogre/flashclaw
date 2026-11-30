@@ -169,7 +169,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		var runErr error
 		go func() {
 			defer close(done)
-			runErr = run(ctx, "100:test", chatID, userID, provider, history, logger, bot.WithServerURL(srv.URL))
+			runErr = run(ctx, "100:test", chatID, userID, provider, history, logger, filepath.Dir(path), bot.WithServerURL(srv.URL))
 		}()
 		stop = sync.OnceFunc(func() {
 			cancel()

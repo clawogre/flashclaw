@@ -22,18 +22,13 @@ var (
 	ErrProtocol    = errors.New("invalid or incomplete Codex response")
 )
 
-type localTools interface {
-	Definitions() []tools.Definition
-	Execute(context.Context, string, string) string
-}
-
 // Model implements the Codex Responses transport without creating server-side
 // conversation state. Intermediate tool items are retained for one turn only.
 type Model struct {
 	session *Session
 	name    string
 	prompt  string
-	tools   localTools
+	tools   tools.ToolSet
 }
 
 func NewModel(session *Session, name, prompt string) (*Model, error) {
@@ -76,8 +71,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		req["reasoning"] = map[string]string{"summary": "auto"}
 	}
 	known := map[string]bool{}
-	if m.tools != nil {
-		defs := m.tools.Definitions()
+	turnTools := tools.ForTurn(ctx, m.tools)
+	if turnTools != nil {
+		defs := turnTools.Definitions()
 		functions := make([]map[string]any, 0, len(defs))
 		for _, def := range defs {
 			functions = append(functions, map[string]any{
@@ -163,7 +159,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				followUps = conversation.TakeFollowUps(ctx)
 			}
 			if len(followUps) == 0 {
-				output = m.tools.Execute(ctx, call.Name, *call.Arguments)
+				output = turnTools.Execute(ctx, call.Name, *call.Arguments)
 			}
 			input = append(input, map[string]string{
 				"type": "function_call_output", "call_id": call.CallID, "output": output,
