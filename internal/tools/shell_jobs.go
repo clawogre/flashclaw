@@ -29,7 +29,7 @@ var startShell = Definition{
 
 var shellStatus = Definition{
 	Name:        "shell_status",
-	Description: "Get the current state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. Use its ID from start_shell.",
+	Description: "Get the current state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. Use the ID from start_shell or a shell completion event.",
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^[A-Z2-7]{26,}$"}}}`),
 }
 
@@ -61,6 +61,7 @@ type BackgroundShells struct {
 	chatID    int64
 	workspace string
 	logger    *zap.Logger
+	wake      func(conversation.Key)
 
 	mu        sync.Mutex
 	active    map[string]*activeShellJob
@@ -68,7 +69,7 @@ type BackgroundShells struct {
 	closed    bool
 }
 
-func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatID int64, workspace string, logger *zap.Logger) (*BackgroundShells, error) {
+func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatID int64, workspace string, logger *zap.Logger, wake func(conversation.Key)) (*BackgroundShells, error) {
 	recovery, cancel := context.WithTimeout(ctx, shellJobWriteTimeout)
 	defer cancel()
 	// Closing the previous instance's pipes tells its guards to stop their groups.
@@ -77,26 +78,33 @@ func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, 
 		return nil, fmt.Errorf("recover background shell jobs: %w", err)
 	}
 	m := &BackgroundShells{
-		lifetime: ctx, store: store, chatID: chatID, workspace: workspace, logger: logger,
+		lifetime: ctx, store: store, chatID: chatID, workspace: workspace, logger: logger, wake: wake,
 		active: make(map[string]*activeShellJob), resetting: make(map[conversation.Key]bool),
 	}
 	context.AfterFunc(ctx, m.Close)
 	return m, nil
 }
 
-// WithTools binds access to the topic's current persisted generation for this turn.
-func (m *BackgroundShells) WithTools(ctx context.Context, key conversation.Key, canStart func() bool) context.Context {
+// Scope captures the topic's persisted generation for a new foreground turn.
+func (m *BackgroundShells) Scope(ctx context.Context, key conversation.Key) (conversation.ShellJobScope, bool) {
 	if key.ChatID != m.chatID {
-		return ctx
+		return conversation.ShellJobScope{}, false
 	}
 	generation, err := m.store.ShellGeneration(ctx, key)
 	if err != nil {
 		if ctx.Err() == nil {
 			m.logger.Warn("Background shell tools unavailable")
 		}
+		return conversation.ShellJobScope{}, false
+	}
+	return conversation.ShellJobScope{Key: key, Generation: generation}, true
+}
+
+// WithTools binds job access to the turn's original persisted generation.
+func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.ShellJobScope, canStart func() bool) context.Context {
+	if scope.ChatID != m.chatID {
 		return ctx
 	}
-	scope := conversation.ShellJobScope{Key: key, Generation: generation}
 	ctx = withTurnTool(ctx, turnTool{def: shellStatus, execute: func(ctx context.Context, args string) TurnResult {
 		type input struct {
 			ID string `json:"id"`
@@ -174,8 +182,12 @@ func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJ
 		m.mu.Unlock()
 		return conversation.ShellJob{}, conversation.ErrShellJobNotFound
 	}
-	if job := m.active[id]; job != nil && job.scope == scope {
-		output := job.process.output()
+	active := m.active[id]
+	tracked := active != nil && active.scope == scope
+	// Once wait has returned, prefer SQLite. Its exit can already have been
+	// claimed while this entry is still in the active map.
+	if tracked && !active.finished {
+		output := active.process.output()
 		m.mu.Unlock()
 		return conversation.ShellJob{ID: id, State: conversation.ShellRunning, ShellJobOutput: output}, nil
 	}
@@ -184,8 +196,14 @@ func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJ
 	if errors.Is(err, conversation.ErrShellJobNotFound) {
 		return conversation.ShellJob{}, err
 	}
-	if err != nil || job.State == conversation.ShellRunning {
+	if err != nil {
 		return conversation.ShellJob{}, errShellJobsUnavailable
+	}
+	if job.State == conversation.ShellRunning {
+		if !tracked {
+			return conversation.ShellJob{}, errShellJobsUnavailable
+		}
+		job.ShellJobOutput = active.process.output()
 	}
 	return job, nil
 }
@@ -230,6 +248,13 @@ func (m *BackgroundShells) finish(id string, job *activeShellJob, result convers
 func (m *BackgroundShells) save(scope conversation.ShellJobScope, job conversation.ShellJob) error {
 	ctx, cancel := context.WithTimeout(context.Background(), shellJobWriteTimeout)
 	defer cancel()
+	if store, ok := m.store.(conversation.ShellCompletionStore); ok && job.State == conversation.ShellExited {
+		queued, err := store.RecordShellExit(ctx, scope, job)
+		if err == nil && queued && m.wake != nil && m.lifetime.Err() == nil {
+			m.wake(scope.Key)
+		}
+		return err
+	}
 	return m.store.SaveShellJob(ctx, scope, job)
 }
 

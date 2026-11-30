@@ -45,3 +45,14 @@ type ShellJobStore interface {
 	SaveShellJob(context.Context, ShellJobScope, ShellJob) error
 	InterruptShellJobs(context.Context, int64) error
 }
+
+type ShellCompletionStore interface {
+	ShellJobStore
+	// RecordShellExit saves the wait result for a tracked command. It returns
+	// true if the job's generation was still current and a completion was queued.
+	RecordShellExit(context.Context, ShellJobScope, ShellJob) (bool, error)
+	PendingShellCompletionTopics(context.Context, int64, int) ([]int, error)
+	// TakeShellCompletions claims a bounded batch from the current generation.
+	// A claim is final even if delivery fails or its outcome is unknown.
+	TakeShellCompletions(context.Context, ShellJobScope, int) ([]ShellCompletion, error)
+}

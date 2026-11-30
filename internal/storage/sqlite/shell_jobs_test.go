@@ -114,7 +114,7 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 					t.Fatalf("shell job schema after down = %d, %v", count, err)
 				}
 			} else {
-				applied, err := provider.Up(ctx)
+				applied, err := provider.UpTo(ctx, 6)
 				if err != nil || len(applied) != 1 || applied[0].Source.Version != 6 {
 					t.Fatalf("applied = %v, %v", applied, err)
 				}

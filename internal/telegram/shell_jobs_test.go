@@ -102,7 +102,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			if got := query(strings.TrimPrefix(current, "after reset ")); !strings.Contains(got, "not found in this session") {
 				t.Errorf("new session retrieved old ID: %s", got)
 			}
-			result = start("exit 0")
+			result = start("exec sleep 30")
 		case strings.HasPrefix(current, "“FlashClaw timer events”") || current == "forwarded command":
 			if hasStart || !strings.Contains(start("printf denied > denied"), "unknown tool") {
 				t.Errorf("untrusted input exposed shell launch: %q", current)

@@ -37,6 +37,7 @@ type incoming struct {
 	replyTo         questionTarget
 	questionContext string
 	ticker          *tickerNotice
+	completion      *shellCompletionNotice
 	indirect        bool
 }
 
@@ -54,8 +55,9 @@ type updateIdentity struct {
 }
 
 type topicWorker struct {
-	queue   *topicInbox
-	tickers *topicTickers
+	queue       *topicInbox
+	tickers     *topicTickers
+	completions *topicShellCompletions
 }
 
 type backgroundShellsKey struct{}
@@ -73,26 +75,27 @@ func Run(ctx context.Context, token string, chatID, userID int64, model conversa
 
 func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
 	ctx, stop := context.WithCancel(ctx)
-	defer stop()
 	ctx = withMessagePacer(ctx, chatID < 0)
-	if store, ok := history.(conversation.ShellJobStore); ok {
-		shells, err := tools.NewBackgroundShells(ctx, store, chatID, workspace, logger)
-		if err != nil {
-			return err
-		}
-		defer shells.Close()
-		ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
-	}
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
 		Timeout:       55 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	media := newMediaTransport(workspace, httpClient)
+	var b *bot.Bot
+	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
+	defer func() {
+		stop()
+		if shells != nil {
+			shells.Close()
+		}
+		workers.Wait()
+	}()
 	var topicsMu sync.Mutex
 	topics := make(map[conversation.Key]*topicWorker)
 	tickerStore, _ := history.(conversation.TickerStore)
+	completionStore, _ := history.(conversation.ShellCompletionStore)
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool) *topicWorker {
 		topicsMu.Lock()
@@ -110,9 +113,26 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			topicCtx = withTopicTickers(ctx, tickerStore, k, time.Now)
 			worker.tickers = tickersIn(topicCtx)
 		}
+		if completionStore != nil {
+			topicCtx = withTopicShellCompletions(topicCtx, completionStore, k)
+			worker.completions = shellCompletionsIn(topicCtx)
+		}
 		topics[k] = worker
 		workers.Go(func() { serve(topicCtx, b, k, worker.queue, model, history, logger, media, issued) })
 		return worker
+	}
+	wakeShellTopic := func(k conversation.Key) {
+		if worker := topic(b, k, true); worker != nil && worker.completions != nil {
+			worker.completions.signal()
+		}
+	}
+	if store, ok := history.(conversation.ShellJobStore); ok {
+		var err error
+		shells, err = tools.NewBackgroundShells(ctx, store, chatID, workspace, logger, wakeShellTopic)
+		if err != nil {
+			return err
+		}
+		ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	}
 	ackSlots := make(chan struct{}, maxCallbackAcks)
 	recent := make(map[int64]struct{})
@@ -204,6 +224,20 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	}
 	registerContextCommands(b, enqueueMessage)
 	setContextCommandMenu(ctx, b, chatID, userID, logger)
+	if completionStore != nil {
+		startup, cancel := context.WithTimeout(ctx, sendTimeout)
+		threads, err := completionStore.PendingShellCompletionTopics(startup, chatID, maxTopics)
+		cancel()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return fmt.Errorf("recover pending shell completions: %w", err)
+		}
+		for _, thread := range threads {
+			wakeShellTopic(conversation.Key{ChatID: chatID, ThreadID: thread})
+		}
+	}
 	if tickerStore != nil {
 		lookup := func(thread int) *topicTickers {
 			if worker := topic(b, conversation.Key{ChatID: chatID, ThreadID: thread}, true); worker != nil {
@@ -221,8 +255,6 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	}
 	logger.Info("FlashClaw polling started")
 	b.Start(ctx)
-	stop()
-	workers.Wait()
 	return nil
 }
 
@@ -261,6 +293,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 	session := conversation.New(model, history, k)
 	var active *pendingQuestion
 	tickers := tickersIn(ctx)
+	completions := shellCompletionsIn(ctx)
 	if tickers != nil {
 		announceCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -270,9 +303,9 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 		}()
 		defer func() { cancel(); <-done }()
 	}
-	preferUser := false
+	preferUser, preferShell := false, false
 	for ctx.Err() == nil {
-		item, ok := nextTopicItem(ctx, queue, tickers, preferUser, logger)
+		item, ok := nextTopicItem(ctx, queue, preferUser, preferShell, logger)
 		if !ok {
 			return
 		}
@@ -304,17 +337,26 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 			item.questionContext = answered.text
 			answered.editKeyboard(ctx, b, models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}}, logger)
 		}
-		if sent := serveTurn(ctx, b, k, session, queue, item, logger, media, active); sent != nil {
+		if item.completion != nil {
+			serveShellCompletion(ctx, b, session, queue, item.completion, logger)
+			preferShell = false
+		} else if sent := serveTurn(ctx, b, k, session, queue, item, logger, media, active); sent != nil {
 			active = sent
 			issued.remember(sent.messageID)
 		}
-		// A backlog gets its immediate follow-on after a user turn. A queued
-		// user can then take the next turn and consume further events there.
-		preferUser = item.ticker != nil
+		// Alternate queued user work with automatic turns, and give the other
+		// event source priority when both have a backlog.
+		preferUser = item.ticker != nil || item.completion != nil
+		if item.ticker != nil {
+			preferShell = true
+		}
 		if tickers != nil {
 			// Check SQLite at handoff even when the scheduler has committed
 			// an event but its wakeup has not reached this worker yet.
 			tickers.signal()
+		}
+		if completions != nil {
+			completions.signal()
 		}
 	}
 }
@@ -363,7 +405,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		item.text = conversation.TickerInput([]conversation.TickerEvent{item.ticker.event})
 		modelCtx = tools.WithTickerCompletion(modelCtx, func() { silent = true })
 	} else {
-		text, quoted := conversation.QuoteTickerInput(item.text)
+		text, quoted := quoteEventInput(item.text)
 		item.text = text
 		canManage := !quoted && item.attachment == nil
 		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
@@ -371,7 +413,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			batch, indirect := queue.drainFollowUps(maxFollowUps-accepted, active)
 			accepted += len(batch)
 			for i, text := range batch {
-				protected, quoted := conversation.QuoteTickerInput(text)
+				protected, quoted := quoteEventInput(text)
 				batch[i] = protected
 				canManage = canManage && !quoted
 			}
@@ -421,10 +463,14 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var staged *pendingQuestion
 	if item.attachment != nil {
 		item.text, err = media.receive(turnCtx, b, item.attachment)
+		item.text, _ = quoteEventInput(item.text)
 	}
 	if err == nil {
 		if shells := backgroundShellsIn(ctx); shells != nil {
-			modelCtx = shells.WithTools(modelCtx, k, allowShellStart.Load)
+			if scope, ok := shells.Scope(turnCtx, k); ok {
+				modelCtx = shells.WithTools(modelCtx, scope, allowShellStart.Load)
+				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func() { allowShellStart.Store(false) })
+			}
 		}
 		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {
 			return queue.waitFor(ctx, tickers, item.ticker == nil && accepted < maxFollowUps, active, turnLogger)

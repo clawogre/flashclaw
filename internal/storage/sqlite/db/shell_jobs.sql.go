@@ -10,6 +10,20 @@ import (
 	"database/sql"
 )
 
+const clearShellCompletions = `-- name: ClearShellCompletions :exec
+UPDATE shell_jobs SET completion_pending = 0 WHERE chat_id = ? AND thread_id = ? AND completion_pending = 1
+`
+
+type ClearShellCompletionsParams struct {
+	ChatID   int64
+	ThreadID int64
+}
+
+func (q *Queries) ClearShellCompletions(ctx context.Context, arg ClearShellCompletionsParams) error {
+	_, err := q.db.ExecContext(ctx, clearShellCompletions, arg.ChatID, arg.ThreadID)
+	return err
+}
+
 const createShellJob = `-- name: CreateShellJob :execrows
 INSERT INTO shell_jobs (id, chat_id, thread_id, generation)
 SELECT ?1, ?2, ?3, ?4
@@ -44,6 +58,42 @@ UPDATE shell_jobs SET state = 'interrupted_by_restart' WHERE chat_id = ? AND sta
 func (q *Queries) InterruptShellJobs(ctx context.Context, chatID int64) error {
 	_, err := q.db.ExecContext(ctx, interruptShellJobs, chatID)
 	return err
+}
+
+const pendingShellCompletionTopics = `-- name: PendingShellCompletionTopics :many
+SELECT DISTINCT job.thread_id FROM shell_jobs AS job
+WHERE job.chat_id = ?1 AND job.completion_pending = 1
+  AND job.generation = CAST(COALESCE((SELECT c.shell_generation FROM conversation_contexts AS c
+      WHERE c.chat_id = job.chat_id AND c.thread_id = job.thread_id), 0) AS INTEGER)
+ORDER BY job.thread_id LIMIT ?2
+`
+
+type PendingShellCompletionTopicsParams struct {
+	ChatID     int64
+	TopicLimit int64
+}
+
+func (q *Queries) PendingShellCompletionTopics(ctx context.Context, arg PendingShellCompletionTopicsParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, pendingShellCompletionTopics, arg.ChatID, arg.TopicLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var thread_id int64
+		if err := rows.Scan(&thread_id); err != nil {
+			return nil, err
+		}
+		items = append(items, thread_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const readShellJob = `-- name: ReadShellJob :one
@@ -86,6 +136,43 @@ func (q *Queries) ReadShellJob(ctx context.Context, arg ReadShellJobParams) (Rea
 		&i.Truncated,
 	)
 	return i, err
+}
+
+const recordShellExit = `-- name: RecordShellExit :one
+UPDATE shell_jobs SET state = 'exited', exit_code = ?1,
+    stdout = ?2, stderr = ?3, truncated = ?4,
+    completion_pending = (shell_jobs.generation = CAST(COALESCE((SELECT c.shell_generation FROM conversation_contexts AS c
+        WHERE c.chat_id = ?5 AND c.thread_id = ?6), 0) AS INTEGER))
+WHERE shell_jobs.id = ?7 AND shell_jobs.chat_id = ?5 AND shell_jobs.thread_id = ?6
+  AND shell_jobs.generation = ?8 AND shell_jobs.state = 'running'
+RETURNING completion_pending
+`
+
+type RecordShellExitParams struct {
+	ExitCode   sql.NullInt64
+	Stdout     []byte
+	Stderr     []byte
+	Truncated  int64
+	ChatID     int64
+	ThreadID   int64
+	ID         string
+	Generation int64
+}
+
+func (q *Queries) RecordShellExit(ctx context.Context, arg RecordShellExitParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, recordShellExit,
+		arg.ExitCode,
+		arg.Stdout,
+		arg.Stderr,
+		arg.Truncated,
+		arg.ChatID,
+		arg.ThreadID,
+		arg.ID,
+		arg.Generation,
+	)
+	var completion_pending int64
+	err := row.Scan(&completion_pending)
+	return completion_pending, err
 }
 
 const saveShellJob = `-- name: SaveShellJob :execrows
@@ -140,4 +227,57 @@ func (q *Queries) ShellGeneration(ctx context.Context, arg ShellGenerationParams
 	var generation int64
 	err := row.Scan(&generation)
 	return generation, err
+}
+
+const takeShellCompletions = `-- name: TakeShellCompletions :many
+UPDATE shell_jobs SET completion_pending = 0
+WHERE id IN (
+    SELECT job.id FROM shell_jobs AS job
+    WHERE job.chat_id = ?1 AND job.thread_id = ?2
+      AND job.generation = ?3 AND job.completion_pending = 1
+      AND job.generation = CAST(COALESCE((SELECT c.shell_generation FROM conversation_contexts AS c
+          WHERE c.chat_id = ?1 AND c.thread_id = ?2), 0) AS INTEGER)
+    ORDER BY job.id LIMIT ?4
+)
+RETURNING id, exit_code
+`
+
+type TakeShellCompletionsParams struct {
+	ChatID     int64
+	ThreadID   int64
+	Generation int64
+	EventLimit int64
+}
+
+type TakeShellCompletionsRow struct {
+	ID       string
+	ExitCode sql.NullInt64
+}
+
+func (q *Queries) TakeShellCompletions(ctx context.Context, arg TakeShellCompletionsParams) ([]TakeShellCompletionsRow, error) {
+	rows, err := q.db.QueryContext(ctx, takeShellCompletions,
+		arg.ChatID,
+		arg.ThreadID,
+		arg.Generation,
+		arg.EventLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []TakeShellCompletionsRow
+	for rows.Next() {
+		var i TakeShellCompletionsRow
+		if err := rows.Scan(&i.ID, &i.ExitCode); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }

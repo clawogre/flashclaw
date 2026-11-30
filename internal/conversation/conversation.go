@@ -56,14 +56,18 @@ func New(model Model, store ContextStore, key Key) *Session {
 	return &Session{model: model, store: store, key: key}
 }
 
-func (s *Session) Reply(ctx context.Context, text string) (reply string, err error) {
+func (s *Session) Reply(ctx context.Context, text string) (string, error) {
+	text = limit(strings.TrimSpace(text))
+	return s.reply(ctx, text, text)
+}
+
+func (s *Session) reply(ctx context.Context, text, storedInput string) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() { turn.End(err) }()
-	text = limit(strings.TrimSpace(text))
 	if text == "" {
 		return "", errors.New("empty user message")
 	}
-	id, err := s.store.BeginTurn(ctx, s.key, text)
+	id, err := s.store.BeginTurn(ctx, s.key, storedInput)
 	if err != nil {
 		tracing.Persistence(ctx, "history.begin", "failed")
 		return "", &sessionError{ErrHistory, "begin turn", err}
@@ -76,6 +80,7 @@ func (s *Session) Reply(ctx context.Context, text string) (reply string, err err
 	}
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
 	ctx = s.withPersistedTickerInputs(ctx, id)
+	ctx = s.withPersistedShellCompletions(ctx, id)
 	reply, err = s.model.Complete(ctx, request)
 	if err != nil {
 		return "", err

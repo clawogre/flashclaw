@@ -153,6 +153,9 @@ func (s *Store) ResetContext(ctx context.Context, key conversation.Key) error {
 	if err := q.ClearTickerEvents(ctx, db.ClearTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
 		return fmt.Errorf("clear session timer events: %w", err)
 	}
+	if err := q.ClearShellCompletions(ctx, db.ClearShellCompletionsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
+		return fmt.Errorf("clear session shell completions: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit context reset: %w", err)
 	}

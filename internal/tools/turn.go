@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 )
@@ -46,10 +47,14 @@ func withTurnTool(ctx context.Context, tool turnTool) context.Context {
 }
 
 func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
+	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
+	if completionOnly {
+		base = nil
+	}
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
 	var active []turnTool
 	for _, tool := range bound {
-		if tool.ctx.Err() == nil {
+		if tool.ctx.Err() == nil && (!completionOnly || tool.def.Name == shellStatus.Name || tool.def.Name == "do_nothing") {
 			active = append(active, tool)
 		}
 	}
@@ -57,6 +62,31 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 		return nil
 	}
 	return &TurnTools{base, active}
+}
+
+type shellCompletionTurnKey struct{}
+
+// WithShellCompletion limits the turn to shell status and silent completion.
+func WithShellCompletion(ctx context.Context, finish func()) context.Context {
+	ctx = context.WithValue(ctx, shellCompletionTurnKey{}, true)
+	return withSilentCompletion(ctx, "Finish this shell completion turn silently if no Telegram reply is needed. Call this tool on its own.",
+		"Shell completion handled without a Telegram reply.", finish)
+}
+
+func withSilentCompletion(ctx context.Context, description, text string, finish func()) context.Context {
+	def := Definition{
+		Name: "do_nothing", Description: description,
+		Parameters: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`),
+	}
+	return withTurnTool(ctx, turnTool{def: def, terminal: true, execute: func(_ context.Context, args string) TurnResult {
+		var terminal *TerminalReply
+		output := invoke(args, func(struct{}) (any, error) {
+			finish()
+			terminal = &TerminalReply{Text: text}
+			return map[string]string{"status": "handled"}, nil
+		})
+		return TurnResult{Output: output, Terminal: terminal}
+	}})
 }
 
 type TurnTools struct {
