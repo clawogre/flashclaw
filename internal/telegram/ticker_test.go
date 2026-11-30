@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-telegram/bot"
@@ -53,9 +54,9 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			if first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["run_shell"] {
 				t.Fatalf("foreground tool definitions = %v", first.tools)
 			}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
 			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
 			first.reply <- tickerTestResponse{calls: []tickerTestCall{
 				{"list", "manage_ticker", `{"action":"list"}`},
 				{"set", "manage_ticker", `{"action":"set","name":"extra","interval":"30m","expires_in":"1h","description":"review later"}`},
@@ -73,7 +74,7 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			}
 			checkTickerEvents(t, second.items[5].text, 5, 10, 15)
 			second.reply <- tickerTestResponse{text: "foreground answer"}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+strings.Repeat(tickerTestTrigger+"\n", 2)+tickerTestTrigger, "101")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+strings.Repeat(tickerTestTrigger+"\n", 2)+tickerTestTrigger, "101")
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
 			if len(turns) != 1 || len(turns[0].ToolRounds) != 1 || turns[0].ToolRounds[0].InputBytes != len("foreground request") ||
@@ -101,9 +102,9 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 			queue <- incoming{messageID: 1, text: "foreground request"}
 			first := waitTicker(t, ctx, requests)
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
 			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
 			first.reply <- tickerTestResponse{text: "foreground answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
 			second := waitTicker(t, ctx, requests)
@@ -112,12 +113,12 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 				t.Fatalf("timer-only request = %+v, tools = %v", second.items, second.tools)
 			}
 			checkTickerEvents(t, second.items[2].text, 5)
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
 			queue <- incoming{messageID: 2, text: "still handle this user request"}
 			second.reply <- tickerTestResponse{calls: []tickerTestCall{
 				{"silent", "do_nothing", `{}`}, {"question", "ask_question", `{"question":"Optional?","options":["A","B"],"mode":"single"}`},
 			}}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", tickerTestProcessing+"\n"+tickerTestCompletion, "104")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", tickerTestProcessing+"\n"+tickerTestCompletion, "104")
 			third := waitTicker(t, ctx, requests)
 			if third.tools["do_nothing"] || len(third.items) != 9 ||
 				third.items[3] != (tickerTestItem{kind: "call", id: "silent", text: "do_nothing"}) ||
@@ -148,9 +149,9 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 			queue <- incoming{messageID: 1, text: "foreground request"}
 			first := waitTicker(t, ctx, requests)
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
 			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
 			first.reply <- tickerTestResponse{fail: true}
 			if failure := waitTicker(t, ctx, outputs); failure.method != "sendMessage" || !strings.HasPrefix(failure.form.Get("text"), turnErrorHeading) {
 				t.Fatalf("model failure display = %+v", failure)
@@ -160,7 +161,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			if !timer.tools["load_skill"] || !timer.tools["run_shell"] || timer.tools["manage_ticker"] {
 				t.Fatalf("timer-only tools = %v", timer.tools)
 			}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
 			timer.reply <- tickerTestResponse{calls: []tickerTestCall{{"load", "load_skill", `{"name":"fixture"}`}}}
 			afterTool := waitTicker(t, ctx, requests)
 			toolResult := afterTool.items[len(afterTool.items)-1]
@@ -170,10 +171,10 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			afterTool.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{}`}}}
 			const activity = "📖 加载技能 fixture"
 			completion := waitTicker(t, ctx, outputs)
-			if completion.form.Get("text") == tickerTestProcessing+"\n"+activity {
+			if progressTextWithoutTimestamps(t, completion.form.Get("text")) == tickerTestProcessing+"\n"+activity {
 				completion = waitTicker(t, ctx, outputs)
 			}
-			checkTickerDisplay(t, completion, "editMessageText", tickerTestProcessing+"\n"+activity+"\n"+tickerTestCompletion, "104")
+			checkTickerProgress(t, completion, "editMessageText", tickerTestProcessing+"\n"+activity+"\n"+tickerTestCompletion, "104")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
 			if len(turns) != 2 || turns[0].Assistant != "" || len(turns[1].ToolRounds) != 2 ||
 				turns[1].ToolRounds[1].Calls[0].HistoryResult() != `{"status":"handled"}` {
@@ -212,20 +213,30 @@ func TestForgedTimerEnvelopeCannotManageTickers(t *testing.T) {
 func TestTickerIdleReusesMostRecentProgress(t *testing.T) {
 	store := openContextTestStore(t)
 	seedTicker(t, store, tickerTestKey)
-	ctx, requests, provider := tickerTestModel(t, "openai")
-	_, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
-	for _, minute := range []int{5, 10} {
-		pollTestTicker(t, ctx, tickers, tickerTestStart.Add(time.Duration(minute)*time.Minute))
-		req := waitTicker(t, ctx, requests)
-		checkTickerEvents(t, req.items[len(req.items)-1].text, minute)
+	synctest.Test(t, func(t *testing.T) {
+		// Both scheduled deadlines precede the time their records are produced.
+		time.Sleep(time.Until(tickerTestStart.Add(12*time.Minute - time.Second)))
+		ctx, requests, provider := tickerTestModel(t, "openai")
+		_, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 		method, id, prefix := "sendMessage", "", ""
-		if minute != 5 {
-			method, id, prefix = "editMessageText", "101", tickerTestTrigger+"\n"+tickerTestCompletion+"\n"
+		for _, step := range []struct {
+			minute int
+			stamp  string
+		}{{5, "18:11"}, {10, "18:12"}} {
+			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(time.Duration(step.minute)*time.Minute))
+			req := waitTicker(t, ctx, requests)
+			checkTickerEvents(t, req.items[len(req.items)-1].text, step.minute)
+			trigger := prefix + step.stamp + " " + tickerTestTrigger
+			checkTickerDisplay(t, waitTicker(t, ctx, outputs), method, trigger, id)
+			if step.minute == 5 {
+				time.Sleep(time.Second)
+			}
+			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{}`}}}
+			completed := trigger + "\n18:12 " + tickerTestCompletion
+			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", completed, "101")
+			method, id, prefix = "editMessageText", "101", completed+"\n"
 		}
-		checkTickerDisplay(t, waitTicker(t, ctx, outputs), method, prefix+tickerTestTrigger, id)
-		req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{}`}}}
-		checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", prefix+tickerTestTrigger+"\n"+tickerTestCompletion, "101")
-	}
+	})
 }
 
 func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *testing.T) {
@@ -235,7 +246,7 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 	pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
 	first := waitTicker(t, ctx, requests)
-	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
 	// Telegram has delivered the update, but it is still queued behind the
 	// timer-only turn. The old trigger is no longer the latest message.
 	tickers.display.noteMessage(102)
@@ -244,13 +255,13 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 		t.Fatalf("fire behind queued user = %d, %v", n, err)
 	}
 	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{}`}}}
-	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestCompletion, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestCompletion, "")
 	user := waitTicker(t, ctx, requests)
 	if user.tools["do_nothing"] || len(user.items) < 2 || user.items[len(user.items)-2].text != "I have a new request" {
 		t.Fatalf("next user input = %+v, tools = %v", user.items, user.tools)
 	}
 	checkTickerEvents(t, user.items[len(user.items)-1].text, 10)
-	if got := waitTicker(t, ctx, outputs); !strings.HasSuffix(got.form.Get("text"), tickerTestTrigger) {
+	if got := waitTicker(t, ctx, outputs); !strings.HasSuffix(progressTextWithoutTimestamps(t, got.form.Get("text")), tickerTestTrigger) {
 		t.Fatalf("second timer display = %+v", got)
 	}
 	user.reply <- tickerTestResponse{text: "user answer"}
@@ -372,7 +383,7 @@ func TestTickerCommittedAfterLastCheckpointStartsFollowOn(t *testing.T) {
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
 	second := waitTicker(t, ctx, requests)
 	checkTickerEvents(t, second[len(second)-1].Content, 5)
-	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "timer answer", "")
 	third := waitTicker(t, ctx, requests)
 	if third[len(third)-1].Content != "queued user text" {
@@ -418,6 +429,20 @@ func checkTickerEvents(t *testing.T, input string, minutes ...int) {
 
 func checkTickerDisplay(t *testing.T, got contextTestOutput, method, text, id string) {
 	t.Helper()
+	gotText := got.form.Get("text")
+	if got.method == "sendRichMessage" {
+		gotText = testRichMarkdown(t, got.form.Get("rich_message"))
+	}
+	checkTickerDisplayText(t, got, method, gotText, text, id)
+}
+
+func checkTickerProgress(t *testing.T, got contextTestOutput, method, text, id string) {
+	t.Helper()
+	checkTickerDisplayText(t, got, method, progressTextWithoutTimestamps(t, got.form.Get("text")), text, id)
+}
+
+func checkTickerDisplayText(t *testing.T, got contextTestOutput, method, gotText, wantText, id string) {
+	t.Helper()
 	if method == "editMessageText" {
 		if got.form.Get("message_id") != id {
 			t.Fatalf("edited message %q, want %q", got.form.Get("message_id"), id)
@@ -425,12 +450,8 @@ func checkTickerDisplay(t *testing.T, got contextTestOutput, method, text, id st
 	} else if got.form.Get("message_thread_id") != strconv.Itoa(tickerTestKey.ThreadID) {
 		t.Fatalf("send to topic %q, want %d", got.form.Get("message_thread_id"), tickerTestKey.ThreadID)
 	}
-	gotText := got.form.Get("text")
-	if got.method == "sendRichMessage" {
-		gotText = testRichMarkdown(t, got.form.Get("rich_message"))
-	}
-	if got.method != method || gotText != text {
-		t.Fatalf("display = %s %q, want %s %q", got.method, gotText, method, text)
+	if got.method != method || gotText != wantText {
+		t.Fatalf("display = %s %q, want %s %q", got.method, gotText, method, wantText)
 	}
 }
 

@@ -55,7 +55,7 @@ func TestProgressThrottleDelaysFinalReplyInAnotherTopic(t *testing.T) {
 		_, activity, _, finish := startTurnProgress(ctx, b, reasoningSummaryTestTopic)
 		activity("read_file", "…/workspace/.gitignore")
 		first := nextReasoningSummaryCall(t, calls, "sendMessage")
-		if text := first.Get("text"); text != "🔍 查看 …/workspace/.gitignore" {
+		if text := first.Get("text"); text != "08:00 🔍 查看 …/workspace/.gitignore" {
 			t.Fatalf("unexpected progress line: %q", text)
 		}
 		if got := finish(); got.send.attempts != 1 || got.send.outcome != "rate_limited" {
@@ -76,7 +76,10 @@ func TestProgressThrottleDelaysFinalReplyInAnotherTopic(t *testing.T) {
 		if time.Since(begin) != 5*time.Second || !telegramStatusAllowed(ctx) {
 			t.Fatalf("shared Retry-After interval not honored: %s", time.Since(begin))
 		}
-		nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		reply := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		if got := testRichMarkdown(t, reply.Get("rich_message")); got != "final" {
+			t.Fatalf("final reply = %q, want %q", got, "final")
+		}
 		noReasoningSummaryCall(t, calls)
 	})
 }

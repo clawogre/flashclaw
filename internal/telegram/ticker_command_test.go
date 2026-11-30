@@ -129,7 +129,7 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 			waitTicker(t, ctx, requests)
 			at := tickerTestStart.Add(5 * time.Minute)
 			pollTestTicker(t, ctx, tickers, at)
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
 			queue <- incoming{command: command}
 			close(release)
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer with enough text to save in the summary", "")
@@ -203,7 +203,7 @@ func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 			t.Error(err)
 		}
 	})
-	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "resumed timer answer", "")
 	if recovery.attempts.Load() != 2 {
 		t.Fatalf("startup recovery attempts = %d", recovery.attempts.Load())

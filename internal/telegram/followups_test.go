@@ -48,7 +48,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 
 			}
 			displays <- d
-			if d.text == "🧠 before" {
+			if strings.HasSuffix(d.text, " 🧠 before") {
 				// Hold up the old progress response until the model has accepted the
 				// supplement. The display transport must not gate model work.
 				select {
@@ -114,19 +114,22 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			return display{}
 		}
 	}
-	if got, want := next(), (display{"sendMessage", "🧠 before", "42"}); got != want {
-		t.Fatalf("first progress: %+v, want %+v", got, want)
+	if got := next(); got.method != "sendMessage" || progressTextWithoutTimestamps(t, got.text) != "🧠 before" || got.topic != "42" {
+		t.Fatalf("first progress: %+v", got)
 	}
 	queue <- incoming{messageID: 20, text: "update one"}
 	queue <- incoming{messageID: 21, text: "update two"}
 	close(release)
 	got := next()
-	if got.method != "sendMessage" || got.topic != "42" || !strings.HasPrefix(got.text, "↪️ 已接入补充") {
+	const header = "↪️ 已接入补充"
+	const continued = header + "\n🧠 after"
+	body := progressTextWithoutTimestamps(t, got.text)
+	if got.method != "sendMessage" || got.topic != "42" || (body != header && body != continued) {
 		t.Fatalf("separate progress in the same topic: %+v", got)
 	}
-	if !strings.HasSuffix(got.text, "🧠 after") {
-		if got := next(); got.method != "editMessageText" || got.text != "↪️ 已接入补充\n🧠 after" {
-			t.Fatalf("continued progress: %+v", got)
+	if body == header {
+		if edit := next(); edit.method != "editMessageText" || !strings.HasPrefix(edit.text, got.text+"\n") || progressTextWithoutTimestamps(t, edit.text) != continued {
+			t.Fatalf("continued progress: %+v", edit)
 		}
 	}
 	if got, want := next(), (display{"sendRichMessage", "single final", "42"}); got != want {
