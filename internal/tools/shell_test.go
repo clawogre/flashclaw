@@ -14,8 +14,31 @@ import (
 	"time"
 )
 
+func shellTestWorkspace(t *testing.T) string {
+	t.Helper()
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BASH_ENV", "")
+	return t.TempDir()
+}
+
+func TestRunShellLoadsLoginProfile(t *testing.T) {
+	workspace := shellTestWorkspace(t)
+	home := os.Getenv("HOME")
+	profile := filepath.Join(home, ".bash_profile")
+	if err := os.WriteFile(profile, []byte("export FLASHCLAW_TEST_LOGIN_PROFILE=loaded\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	result, err := runShell(t.Context(), workspace, ShellArgs{
+		Command:     `shopt -q login_shell && printf '%s\n' "$HOME" "$FLASHCLAW_TEST_LOGIN_PROFILE"`,
+		Description: "Check normal Bash login profile loading",
+	})
+	if want := (shellResult{Stdout: home + "\nloaded\n"}); err != nil || result != want {
+		t.Fatalf("runShell = %#v, %v; want %#v", result, err, want)
+	}
+}
+
 func TestRunShellWorkspaceAndPipe(t *testing.T) {
-	workspace := t.TempDir()
+	workspace := shellTestWorkspace(t)
 	resolved, err := filepath.EvalSymlinks(workspace)
 	if err != nil {
 		t.Fatal(err)
@@ -28,7 +51,7 @@ func TestRunShellWorkspaceAndPipe(t *testing.T) {
 }
 
 func TestRunShellNonzero(t *testing.T) {
-	result, err := runShell(t.Context(), t.TempDir(), ShellArgs{Command: `printf 'out'; printf 'err' >&2; exit 7`, Description: "Check shell exit status"})
+	result, err := runShell(t.Context(), shellTestWorkspace(t), ShellArgs{Command: `printf 'out'; printf 'err' >&2; exit 7`, Description: "Check shell exit status"})
 	if want := (shellResult{ExitCode: 7, Stdout: "out", Stderr: "err"}); err != nil || result != want {
 		t.Fatalf("runShell = %#v, %v; want %#v", result, err, want)
 	}
@@ -36,7 +59,7 @@ func TestRunShellNonzero(t *testing.T) {
 
 func TestRunShellTruncatesOutput(t *testing.T) {
 	command := fmt.Sprintf(`printf '%%0*d' %d 0; printf '%%0*d' %d 0 >&2; exit 7`, maxShellOutputBytes+1, maxShellOutputBytes+1)
-	value, err := runShell(t.Context(), t.TempDir(), ShellArgs{Command: command, Description: "Check shell output limits"})
+	value, err := runShell(t.Context(), shellTestWorkspace(t), ShellArgs{Command: command, Description: "Check shell output limits"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +72,7 @@ func TestRunShellTruncatesOutput(t *testing.T) {
 }
 
 func TestRunShellBlankCommand(t *testing.T) {
-	if result, err := runShell(t.Context(), t.TempDir(), ShellArgs{Command: " \n\t", Description: "Check blank command validation"}); err == nil || result != nil {
+	if result, err := runShell(t.Context(), shellTestWorkspace(t), ShellArgs{Command: " \n\t", Description: "Check blank command validation"}); err == nil || result != nil {
 		t.Fatalf("runShell = %#v, %v; want an error for blank command", result, err)
 	}
 }
@@ -60,7 +83,7 @@ func TestRunShellDeadline(t *testing.T) {
 		{"exited shell", "sleep 20 &"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			workspace := t.TempDir()
+			workspace := shellTestWorkspace(t)
 			ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
 			defer cancel()
 			start := time.Now()
@@ -76,7 +99,7 @@ func TestRunShellDeadline(t *testing.T) {
 }
 
 func TestRegistryRunsShell(t *testing.T) {
-	r := New(t.TempDir())
+	r := New(shellTestWorkspace(t))
 	args, err := json.Marshal(ShellArgs{Command: "printf 'registry ok'; exit 3", Description: "Check registry shell dispatch"})
 	if err != nil {
 		t.Fatal(err)
@@ -91,7 +114,7 @@ func TestRegistryRunsShell(t *testing.T) {
 }
 
 func TestRegistryReportsShellDescriptionBeforeExecution(t *testing.T) {
-	workspace := t.TempDir()
+	workspace := shellTestWorkspace(t)
 	marker := filepath.Join(workspace, "marker")
 	description := strings.Repeat("检", 80)
 	var reports int
@@ -121,7 +144,7 @@ func TestRegistryReportsShellDescriptionBeforeExecution(t *testing.T) {
 }
 
 func TestRegistryRejectsInvalidShellDescriptionBeforeReportingOrExecution(t *testing.T) {
-	workspace := t.TempDir()
+	workspace := shellTestWorkspace(t)
 	ctx := WithActivitySink(t.Context(), func(name, detail string) {
 		t.Errorf("unexpected activity for invalid description: %q %q", name, detail)
 	})

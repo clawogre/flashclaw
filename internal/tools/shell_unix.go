@@ -27,7 +27,7 @@ func runShellCommand(ctx context.Context, workspace, command string) (any, error
 	}
 
 	var stdout, stderr shellOutput
-	cmd := exec.Command("/bin/sh", "-c", command)
+	cmd := exec.Command("/bin/bash", "-lc", command)
 	cmd.Dir = workspace
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
