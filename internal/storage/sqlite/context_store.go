@@ -138,8 +138,23 @@ func (s *Store) SaveCompaction(ctx context.Context, key conversation.Key, expect
 }
 
 func (s *Store) ResetContext(ctx context.Context, key conversation.Key) error {
-	if err := s.q.ResetContext(ctx, db.ResetContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
+	tx, err := s.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin context reset: %w", err)
+	}
+	defer tx.Rollback()
+	q := s.q.WithTx(tx)
+	if err := q.ResetContext(ctx, db.ResetContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
 		return fmt.Errorf("reset context: %w", err)
+	}
+	if err := q.ClearTickers(ctx, db.ClearTickersParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
+		return fmt.Errorf("clear session timers: %w", err)
+	}
+	if err := q.ClearTickerEvents(ctx, db.ClearTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
+		return fmt.Errorf("clear session timer events: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit context reset: %w", err)
 	}
 	return nil
 }

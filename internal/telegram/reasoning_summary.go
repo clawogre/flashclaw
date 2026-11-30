@@ -3,14 +3,16 @@ package telegram
 import (
 	"context"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf16"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 const (
@@ -31,9 +33,9 @@ func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) (fun
 
 func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), reportCompaction func(conversation.CompactionProgress), finish func() summaryDelivery) {
 	workerCtx, cancel := context.WithCancel(ctx)
-	lines := make(chan string, turnProgressQueueLines)
+	lines := make(chan progressLine, turnProgressQueueLines)
 	if initialLine != "" {
-		lines <- initialLine
+		lines <- progressLine{text: initialLine}
 	}
 	finishing := make(chan struct{})
 	done := make(chan struct{})
@@ -52,7 +54,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}()
 
 	var once sync.Once
-	queueLine := func(line string) {
+	queueLine := func(line progressLine) {
 		select {
 		case <-workerCtx.Done():
 			return
@@ -66,24 +68,33 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			telemetry.dropLine() // A slow publisher must never stall a tool call.
 		}
 	}
+	var detach func()
+	if tickers := tickersIn(ctx); tickers != nil {
+		detach = tickers.setProgress(queueLine)
+	}
 	reportSummary = func(summary string) {
 		if line := reasoningSummaryLine(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
-			queueLine("🧠 " + line)
+			queueLine(progressLine{text: "🧠 " + line})
 		}
 	}
 	reportActivity = func(name, detail string) {
 		if line := toolActivityLine(name, detail); line != "" {
 			telemetry.receive(true)
-			queueLine(line)
+			queueLine(progressLine{text: line})
 		}
 	}
 	reportCompaction = func(event conversation.CompactionProgress) {
 		if line := compactionProgressLine(event); line != "" {
-			queueLine(line)
+			queueLine(progressLine{text: line})
 		}
 	}
 	finish = func() summaryDelivery {
-		once.Do(func() { close(finishing) })
+		once.Do(func() {
+			if detach != nil {
+				detach()
+			}
+			close(finishing)
+		})
 		timer := time.NewTimer(reasoningSummaryFinishTimeout)
 		defer timer.Stop()
 		select {
@@ -135,31 +146,44 @@ func reasoningSummaryLine(text string) string {
 	return ""
 }
 
-func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports <-chan string, finishing <-chan struct{}, telemetry *summaryTelemetry) {
-	var lines []string
-	var summaryID, textUnits int
-	dirty := false
-	utf16Units := func(line string) int {
-		units := 0
-		for _, r := range line {
-			units += utf16.RuneLen(r)
-		}
-		return units
+func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) {
+	tickers := tickersIn(ctx)
+	message := new(progressMessage)
+	var current progressMessage
+	var batch []progressLine
+	trackLatest := false
+	queue := func(line progressLine) {
+		batch = append(batch, line)
+		trackLatest = trackLatest || line.ticker != nil
 	}
-	appendLine := func(line string) {
-		textUnits += utf16Units(line)
-		if len(lines) != 0 {
-			textUnits++ // Newline separator.
+	// Snapshot again after pacing. A later visible message may arrive while
+	// this publisher waits for its Telegram send slot.
+	prepare := func() (progressMessage, map[*tickerNotice]bool, bool) {
+		if trackLatest {
+			latest, snapshot := tickers.display.latestProgress()
+			if latest != nil {
+				message, current = latest, snapshot
+			} else if current.id != 0 {
+				message, current = new(progressMessage), progressMessage{}
+			}
 		}
-		lines = append(lines, line)
-		// Individual progress labels are already bounded. Preserve complete
-		// recent lines and keep the same message when older lines overflow.
-		for textUnits > turnProgressMaxUTF16 && len(lines) > 1 {
-			textUnits -= utf16Units(lines[0]) + 1
-			lines[0] = ""
-			lines = lines[1:]
+		next := progressMessage{id: current.id, lines: slices.Clone(current.lines), units: current.units}
+		var notices map[*tickerNotice]bool
+		changed := false
+		for _, line := range batch {
+			if line.ticker != nil {
+				if line.resume && (line.ticker.display.Load() == message || notices[line.ticker]) {
+					continue
+				}
+				if notices == nil {
+					notices = make(map[*tickerNotice]bool)
+				}
+				notices[line.ticker] = true
+			}
+			next.append(line.text)
+			changed = true
 		}
-		dirty = true
+		return next, notices, changed
 	}
 	disablePreview := true
 	preview := &models.LinkPreviewOptions{IsDisabled: &disablePreview}
@@ -167,23 +191,38 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		if ctx.Err() != nil {
 			return false
 		}
-		if !dirty {
+		if len(batch) == 0 {
+			return true
+		}
+		next, notices, changed := prepare()
+		if !changed {
+			clear(batch)
+			batch = batch[:0]
 			return true
 		}
 		requestCtx, cancel := context.WithTimeout(ctx, reasoningSummaryRequestTimeout)
 		defer cancel()
 		op := &telemetry.delivery.edit
-		if summaryID == 0 {
+		if current.id == 0 {
 			op = &telemetry.delivery.send
 		}
 		if err := paceTelegramMessage(requestCtx, true); err != nil {
 			telemetry.skip(op, telegramRequestOutcome(err, false, ""))
 			return false
 		}
-		text := strings.Join(lines, "\n")
-		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: textUnits}}
-		if summaryID == 0 {
-			observe := telemetry.begin(op)
+		if trackLatest {
+			next, notices, changed = prepare()
+			if !changed {
+				clear(batch)
+				batch = batch[:0]
+				return true
+			}
+		}
+		text := strings.Join(next.lines, "\n")
+		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: next.units}}
+		sent := next.id == 0
+		if sent {
+			observe := telemetry.begin(&telemetry.delivery.send)
 			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
 				ChatID:             k.ChatID,
 				MessageThreadID:    k.ThreadID,
@@ -192,16 +231,17 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				LinkPreviewOptions: preview,
 			})
 			noteTelegramThrottle(ctx, err)
-			observe(telegramRequestOutcome(err, m != nil && m.ID > 0, "sent"))
-			if err != nil || m == nil || m.ID <= 0 {
+			confirmed := acknowledgesTopic(m, k)
+			observe(telegramRequestOutcome(err, confirmed, "sent"))
+			if err != nil || !confirmed {
 				return false // A failed send may still have reached the chat. Never send twice.
 			}
-			summaryID = m.ID
+			next.id = m.ID
 		} else {
-			observe := telemetry.begin(op)
+			observe := telemetry.begin(&telemetry.delivery.edit)
 			_, err := b.EditMessageText(requestCtx, &bot.EditMessageTextParams{
 				ChatID:             k.ChatID,
-				MessageID:          summaryID,
+				MessageID:          next.id,
 				Text:               text,
 				Entities:           entities,
 				LinkPreviewOptions: preview,
@@ -213,14 +253,22 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				return false
 			}
 		}
-		dirty = false
+		if tickers != nil {
+			tickers.display.published(message, next.id, next.lines, next.units, sent)
+			for notice := range notices {
+				notice.display.Store(message)
+			}
+		}
+		current = next
+		clear(batch)
+		batch = batch[:0]
 		return true
 	}
 	flush := func() bool {
 		for i := 0; i < turnProgressQueueLines; i++ {
 			select {
 			case line := <-reports:
-				appendLine(line)
+				queue(line)
 			default:
 				return publish()
 			}
@@ -248,8 +296,8 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				return
 			}
 		case line := <-reports:
-			appendLine(line)
-			if summaryID == 0 {
+			queue(line)
+			if current.id == 0 {
 				if !publish() {
 					return
 				}
@@ -263,4 +311,26 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			}
 		}
 	}
+}
+
+func (p *progressMessage) append(line string) {
+	p.units += utf16Units(line)
+	if len(p.lines) != 0 {
+		p.units++
+	}
+	p.lines = append(p.lines, line)
+	// Keep complete recent lines when the message reaches Telegram's limit.
+	for p.units > turnProgressMaxUTF16 && len(p.lines) > 1 {
+		p.units -= utf16Units(p.lines[0]) + 1
+		p.lines[0] = ""
+		p.lines = p.lines[1:]
+	}
+}
+
+func utf16Units(text string) int {
+	units := 0
+	for _, r := range text {
+		units += utf16.RuneLen(r)
+	}
+	return units
 }

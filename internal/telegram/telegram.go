@@ -35,6 +35,7 @@ type incoming struct {
 	callback        *questionCallback
 	replyTo         questionTarget
 	questionContext string
+	ticker          *tickerNotice
 }
 
 func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
@@ -44,6 +45,11 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 type updateIdentity struct {
 	updateID   int64
 	callbackID string
+}
+
+type topicWorker struct {
+	queue   chan incoming
+	tickers *topicTickers
 }
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
@@ -63,8 +69,30 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	}
 	media := newMediaTransport(workspace, httpClient)
 	var workers sync.WaitGroup
-	topics := make(map[conversation.Key]chan incoming)
+	var topicsMu sync.Mutex
+	topics := make(map[conversation.Key]*topicWorker)
+	tickerStore, _ := history.(conversation.TickerStore)
 	issued := new(questionMessages)
+	topic := func(b *bot.Bot, k conversation.Key, create bool) *topicWorker {
+		topicsMu.Lock()
+		defer topicsMu.Unlock()
+		if worker := topics[k]; worker != nil || !create || ctx.Err() != nil {
+			return worker
+		}
+		if len(topics) >= maxTopics {
+			logger.Warn("topic limit reached; update skipped")
+			return nil
+		}
+		worker := &topicWorker{queue: make(chan incoming, topicQueue)}
+		topicCtx := ctx
+		if tickerStore != nil {
+			topicCtx = withTopicTickers(ctx, tickerStore, k, time.Now)
+			worker.tickers = tickersIn(topicCtx)
+		}
+		topics[k] = worker
+		workers.Go(func() { serve(topicCtx, b, k, worker.queue, model, history, logger, media, issued) })
+		return worker
+	}
 	ackSlots := make(chan struct{}, maxCallbackAcks)
 	recent := make(map[int64]struct{})
 	recentCallbacks := make(map[string]struct{})
@@ -80,21 +108,16 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 		if _, seen := recentCallbacks[id.callbackID]; seen {
 			return
 		}
-		queue := topics[k]
-		if queue == nil {
-			if item.callback != nil || item.replyTo.marked && item.command == "" {
-				return // There is no live question in a topic without a worker.
-			}
-			if len(topics) >= maxTopics {
-				logger.Warn("topic limit reached; message skipped")
-				return
-			}
-			queue = make(chan incoming, topicQueue)
-			topics[k] = queue
-			workers.Go(func() { serve(ctx, b, k, queue, model, history, logger, media, issued) })
+		// There is no live question in a topic without a worker.
+		worker := topic(b, k, item.callback == nil && (!item.replyTo.marked || item.command != ""))
+		if worker == nil {
+			return
+		}
+		if worker.tickers != nil {
+			worker.tickers.display.noteMessage(item.messageID)
 		}
 		select {
-		case queue <- item:
+		case worker.queue <- item:
 			delete(recent, ids[nextID].updateID)
 			delete(recentCallbacks, ids[nextID].callbackID)
 			ids[nextID] = id
@@ -110,6 +133,12 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	enqueueMessage := func(b *bot.Bot, u *models.Update, command contextCommand) {
 		if k, item, ok := route(u.Message, chatID, userID, b.ID(), command, issued); ok {
 			enqueue(b, k, item, updateIdentity{updateID: u.ID})
+		} else if m := u.Message; m != nil && m.Chat.ID == chatID && m.From != nil && !m.From.IsBot {
+			// Even a visible message that does not enter inference can make
+			// a previous progress message in this topic stale.
+			if worker := topic(b, messageKey(m), false); worker != nil && worker.tickers != nil {
+				worker.tickers.display.noteMessage(m.ID)
+			}
 		}
 	}
 	handleUpdate := func(_ context.Context, b *bot.Bot, u *models.Update) {
@@ -155,6 +184,21 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	}
 	registerContextCommands(b, enqueueMessage)
 	setContextCommandMenu(ctx, b, chatID, userID, logger)
+	if tickerStore != nil {
+		lookup := func(thread int) *topicTickers {
+			if worker := topic(b, conversation.Key{ChatID: chatID, ThreadID: thread}, true); worker != nil {
+				return worker.tickers
+			}
+			return nil
+		}
+		resumeAt := time.Now()
+		if err := resumeTickers(ctx, tickerStore, chatID, resumeAt, lookup); err == nil {
+			resumeAt = time.Time{}
+		} else if ctx.Err() == nil {
+			logger.Warn("session timer recovery will retry", zap.Error(err))
+		}
+		workers.Go(func() { runTickers(ctx, tickerStore, chatID, resumeAt, lookup, logger) })
+	}
 	logger.Info("FlashClaw polling started")
 	b.Start(ctx)
 	stop()
@@ -169,7 +213,13 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	text := strings.TrimSpace(m.Text)
 	a := messageAttachment(m)
 	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued)}
-	if command != "" && a == nil && standaloneCommand(m) {
+	if command == commandTicker && a == nil {
+		args, ok := tickerArguments(m)
+		if !ok {
+			return conversation.Key{}, incoming{}, false
+		}
+		item.command, item.text = command, args
+	} else if command != "" && a == nil && standaloneCommand(m) {
 		item.command, item.text = command, ""
 	} else if a == nil && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
 		return conversation.Key{}, incoming{}, false
@@ -191,39 +241,61 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 	// Hold the first item that needs separate handling ahead of later text.
 	pending := make(chan incoming, 1)
 	var active *pendingQuestion
+	tickers := tickersIn(ctx)
+	if tickers != nil {
+		announceCtx, cancel := context.WithCancel(ctx)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			tickers.runAnnouncements(announceCtx, logger)
+		}()
+		defer func() { cancel(); <-done }()
+	}
+	preferUser := false
 	for ctx.Err() == nil {
-		next := queue
-		if len(pending) != 0 {
-			next = pending
-		}
-		select {
-		case <-ctx.Done():
+		item, ok := nextTopicItem(ctx, queue, pending, tickers, preferUser, logger)
+		if !ok {
 			return
-		case item := <-next:
-			if item.command != "" {
-				if serveContextCommand(ctx, b, k, session, item.command, logger) {
-					active = nil
+		}
+		if tickers != nil {
+			tickers.display.noteMessage(item.messageID)
+		}
+		if item.command != "" {
+			if item.command == commandTicker {
+				serveTickerCommand(ctx, b, k, item.text, tickers, logger)
+			} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
+				active = nil
+				if tickers != nil {
+					tickers.reset()
 				}
+			}
+			continue
+		}
+		if item.isQuestionInteraction(active) {
+			if item.callback != nil {
+				item.text = active.click(ctx, b, *item.callback, logger)
+			} else if !item.replyTo.matches(active) || item.attachment != nil {
 				continue
 			}
-			if item.isQuestionInteraction(active) {
-				if item.callback != nil {
-					item.text = active.click(ctx, b, *item.callback, logger)
-				} else if !item.replyTo.matches(active) || item.attachment != nil {
-					continue
-				}
-				if item.text == "" {
-					continue
-				}
-				answered := active
-				active = nil
-				item.questionContext = answered.text
-				answered.editKeyboard(ctx, b, models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}}, logger)
+			if item.text == "" {
+				continue
 			}
-			if sent := serveTurn(ctx, b, k, session, queue, pending, item, logger, media, active); sent != nil {
-				active = sent
-				issued.remember(sent.messageID)
-			}
+			answered := active
+			active = nil
+			item.questionContext = answered.text
+			answered.editKeyboard(ctx, b, models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}}, logger)
+		}
+		if sent := serveTurn(ctx, b, k, session, queue, pending, item, logger, media, active); sent != nil {
+			active = sent
+			issued.remember(sent.messageID)
+		}
+		// A backlog gets its immediate follow-on after a user turn. A queued
+		// user can then take the next turn and consume further events there.
+		preferUser = item.ticker != nil
+		if tickers != nil {
+			// Check SQLite at handoff even when the scheduler has committed
+			// an event but its wakeup has not reached this worker yet.
+			tickers.signal()
 		}
 	}
 }
@@ -255,34 +327,77 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		reportActivity(name, detail)
 	})
 	modelCtx = conversation.WithCompactionObserver(modelCtx, reportCompaction)
-	accepted := 0
+	modelCtx = media.withSender(modelCtx, b, k)
+	tickers := tickersIn(ctx)
+	var handled []*tickerNotice
+	silent := false
 	var retired sync.WaitGroup
-	modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
-		batch := drainFollowUps(queue, maxFollowUps-accepted, pending, active)
-		accepted += len(batch)
-		return batch, nil
-	})
-	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
-		// Finalize the old segment asynchronously. The next segment can
-		// collect progress immediately and publishes after the prior segment.
-		old, done := finishProgress, make(chan struct{})
-		retired.Go(func() {
-			defer close(done)
-			old().log(turnLogger)
+	if item.ticker != nil {
+		tickers.start(item.ticker)
+		handled = append(handled, item.ticker)
+		item.text = conversation.TickerInput([]conversation.TickerEvent{item.ticker.event})
+		modelCtx = tools.WithTickerCompletion(modelCtx, func() { silent = true })
+	} else {
+		text, quoted := conversation.QuoteTickerInput(item.text)
+		item.text = text
+		canManage := !quoted && item.attachment == nil
+		accepted := 0
+		modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
+			batch := drainFollowUps(queue, maxFollowUps-accepted, pending, active)
+			accepted += len(batch)
+			for i, text := range batch {
+				protected, quoted := conversation.QuoteTickerInput(text)
+				batch[i] = protected
+				canManage = canManage && !quoted
+			}
+			return batch, nil
 		})
-		reportSummary, reportActivity, _, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
-	})
+		modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
+			// Finalize the old segment asynchronously. The next segment can
+			// collect progress immediately and publishes after the prior segment.
+			old, done := finishProgress, make(chan struct{})
+			retired.Go(func() {
+				defer close(done)
+				old().log(turnLogger)
+			})
+			reportSummary, reportActivity, _, finishProgress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
+		})
+		if tickers != nil && canManage {
+			modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+				if !canManage {
+					return conversation.TickerResult{}, errors.New("timer management requires direct Telegram user input")
+				}
+				return tickers.manage(ctx, cmd)
+			})
+		}
+	}
+	if tickers != nil {
+		modelCtx = conversation.WithTickerSource(modelCtx, func(limit int) ([]conversation.TickerEvent, error) {
+			notices, err := tickers.take(turnCtx, limit)
+			events := make([]conversation.TickerEvent, 0, len(notices))
+			for _, notice := range notices {
+				events = append(events, notice.event)
+			}
+			if item.ticker != nil {
+				handled = append(handled, notices...)
+			}
+			return events, err
+		})
+	}
 	var reply string
 	var staged *pendingQuestion
 	if item.attachment != nil {
 		item.text, err = media.receive(turnCtx, b, item.attachment)
 	}
 	if err == nil {
-		modelCtx = tools.WithTelegramQuestion(media.withSender(modelCtx, b, k), func(spec tools.TelegramQuestion) string {
+		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
 			staged = newPendingQuestion(k, spec)
 			return staged.text
 		})
 		reply, err = session.Reply(conversation.WithReplyTarget(modelCtx, item.questionContext), item.text)
+	}
+	if silent && err == nil {
+		tickers.complete(handled)
 	}
 	cancel()
 	if typingDone != nil {
@@ -291,6 +406,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	finishProgress().log(turnLogger)
 	stopProgress()
 	retired.Wait()
+	if silent && err == nil {
+		return nil
+	}
 	if deliverTurn(ctx, b, k, "answer", reply, err, staged, turnLogger) && err == nil {
 		return staged
 	}

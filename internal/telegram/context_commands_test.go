@@ -154,8 +154,9 @@ func checkContextCommandMenu(t *testing.T, r *http.Request, scopeType string, ch
 		t.Errorf("command scope = %q, err=%v", r.FormValue("scope"), err)
 	}
 	var commands []models.BotCommand
-	if err := json.Unmarshal([]byte(r.FormValue("commands")), &commands); err != nil || len(commands) != 2 ||
-		commands[0].Command != "compact" || commands[1].Command != "new" || commands[0].Description == "" || commands[1].Description == "" {
+	if err := json.Unmarshal([]byte(r.FormValue("commands")), &commands); err != nil || len(commands) != 3 ||
+		commands[0].Command != "compact" || commands[1].Command != "new" || commands[2].Command != "ticker" ||
+		commands[0].Description == "" || commands[1].Description == "" || commands[2].Description == "" {
 		t.Errorf("command menu = %+v, err=%v", commands, err)
 	}
 	if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > commandMenuTimeout {

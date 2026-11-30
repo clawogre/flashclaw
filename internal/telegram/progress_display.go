@@ -1,0 +1,74 @@
+package telegram
+
+import (
+	"context"
+	"slices"
+	"sync"
+
+	"github.com/go-telegram/bot/models"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+)
+
+type progressLine struct {
+	text   string
+	ticker *tickerNotice
+	resume bool
+}
+
+// A progress message can outlive its segment. Keep its acknowledged text for
+// a later trigger or completion while it remains the latest visible message.
+type progressMessage struct {
+	id    int
+	lines []string
+	units int
+}
+
+type topicDisplay struct {
+	mu       sync.Mutex
+	latestID int
+	latest   *progressMessage
+}
+
+func (d *topicDisplay) latestProgress() (*progressMessage, progressMessage) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.latest == nil {
+		return nil, progressMessage{}
+	}
+	return d.latest, *d.latest
+}
+
+func (d *topicDisplay) published(target *progressMessage, id int, lines []string, units int, sent bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	*target = progressMessage{id: id, lines: slices.Clone(lines), units: units}
+	if sent && id >= d.latestID {
+		d.latestID, d.latest = id, target
+	}
+}
+
+func (d *topicDisplay) noteMessage(id int) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if id > 0 && id >= d.latestID {
+		d.latestID, d.latest = id, nil
+	}
+}
+
+func noteBotMessage(ctx context.Context, m *models.Message, err error) {
+	t := tickersIn(ctx)
+	if t == nil || err != nil || !acknowledgesTopic(m, t.key) {
+		return
+	}
+	t.display.noteMessage(m.ID)
+}
+
+func acknowledgesTopic(m *models.Message, key conversation.Key) bool {
+	if m == nil || m.ID <= 0 || (m.Chat.ID != 0 && m.Chat.ID != key.ChatID) {
+		return false
+	}
+	// The send request was already scoped. An omitted thread in its reply
+	// is acceptable, but an explicit different topic cannot be reused.
+	return m.MessageThreadID <= 1 || m.MessageThreadID == key.ThreadID || (key.ThreadID == 0 && !m.IsTopicMessage)
+}

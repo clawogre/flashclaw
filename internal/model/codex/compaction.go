@@ -20,7 +20,11 @@ func (m *Model) Summarize(ctx context.Context, transcript string) (summary strin
 		"instructions": conversation.CompactionPrompt,
 		"input":        []inputItem{userInput(transcript)},
 	}
-	_, err = m.completeRound(ctx, req, responseOptions{compaction: true}, func(completed completion) error {
+	body, err := encodeRequest(req)
+	if err != nil {
+		return "", err
+	}
+	_, err = m.completeRound(ctx, body, responseOptions{compaction: true}, func(completed completion) error {
 		summary, err = conversation.ValidateCompactionSummary(completed.text)
 		return err
 	})

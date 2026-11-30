@@ -1,0 +1,222 @@
+package sqlite
+
+import (
+	"io/fs"
+	"math"
+	"path/filepath"
+	"slices"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/pressly/goose/v3"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+)
+
+func TestTickerRestartKeepsFutureAndUnclaimedEvents(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	var s *Store
+	ctx := t.Context()
+	announced := conversation.Key{ChatID: -30, ThreadID: 11}
+	undispatched := conversation.Key{ChatID: -30, ThreadID: 12}
+	claimed := conversation.Key{ChatID: -30, ThreadID: 13}
+	expired := conversation.Key{ChatID: -30, ThreadID: 14}
+	other := conversation.Key{ChatID: -31, ThreadID: 12}
+	t.Run("live", func(t *testing.T) {
+		s = openTestStore(t, path)
+		for _, key := range []conversation.Key{announced, undispatched, claimed, expired, other} {
+			lifetime := "1h"
+			if key == expired {
+				lifetime = "5m"
+			}
+			cmd := conversation.TickerCommand{Action: "set", Name: "jobs", Interval: "5m", ExpiresIn: lifetime, Description: "check jobs"}
+			if _, err := cmd.Execute(ctx, s, key, start); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n, err := s.FireTickers(ctx, announced.ChatID, start.Add(5*time.Minute-time.Nanosecond), 32); err != nil || n != 0 {
+			t.Fatalf("early firing = %d, %v", n, err)
+		}
+		if n, err := s.FireTickers(ctx, announced.ChatID, start.Add(5*time.Minute), 32); err != nil || n != 4 {
+			t.Fatalf("firing = %d, %v", n, err)
+		}
+		if events, err := s.AnnounceTickerEvents(ctx, announced, 32); err != nil || len(events) != 1 || !events[0].Announced {
+			t.Fatalf("progress announcements = %+v, %v", events, err)
+		}
+		if events, err := s.AnnounceTickerEvents(ctx, announced, 32); err != nil || len(events) != 0 {
+			t.Fatalf("duplicate progress announcements = %+v, %v", events, err)
+		}
+		if events, err := s.TakeTickerEvents(ctx, claimed, 32); err != nil || len(events) != 1 {
+			t.Fatalf("claimed events = %+v, %v", events, err)
+		}
+	})
+	t.Run("restart", func(t *testing.T) {
+		s = openTestStore(t, path)
+		now := start.Add(20 * time.Minute)
+		threads, err := s.ResumeTickers(ctx, announced.ChatID, now, 32)
+		if err != nil || !slices.Equal(threads, []int{11, 12, 13, 14}) {
+			t.Fatalf("resumed topics = %v, %v", threads, err)
+		}
+		if events, err := s.TakeTickerEvents(ctx, claimed, 32); err != nil || len(events) != 0 {
+			t.Fatalf("replayed a claimed event: %+v, %v", events, err)
+		}
+		for _, key := range []conversation.Key{announced, undispatched, expired} {
+			events, err := s.TakeTickerEvents(ctx, key, 32)
+			if err != nil || len(events) != 1 || !events[0].ScheduledAt.Equal(start.Add(5*time.Minute)) || events[0].Announced != (key == announced) {
+				t.Fatalf("lost the emitted event for %v: %+v, %v", key, events, err)
+			}
+		}
+		if timers, err := s.ListTickers(ctx, expired, now); err != nil || len(timers) != 0 {
+			t.Fatalf("expired timers = %+v, %v", timers, err)
+		}
+		if timers, err := s.ListTickers(ctx, other, now); err != nil || len(timers) != 1 || !timers[0].NextAt.Equal(start.Add(5*time.Minute)) {
+			t.Fatalf("another chat's timers = %+v, %v", timers, err)
+		}
+		if n, err := s.FireTickers(ctx, announced.ChatID, now, 32); err != nil || n != 0 {
+			t.Fatalf("caught up downtime fires: %d, %v", n, err)
+		}
+		if n, err := s.FireTickers(ctx, announced.ChatID, now.Add(5*time.Minute), 32); err != nil || n != 3 {
+			t.Fatalf("first future fires = %d, %v", n, err)
+		}
+	})
+}
+
+func TestTickerBacklogIsBoundedAndDrainsInOrder(t *testing.T) {
+	store := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	ctx := t.Context()
+	start := time.Date(2026, 11, 30, 0, 0, 0, 0, time.UTC)
+	now := start.Add(24 * time.Hour)
+	busy := conversation.Key{ChatID: 19, ThreadID: 1}
+	other := conversation.Key{ChatID: 19, ThreadID: 2}
+	cmd := conversation.TickerCommand{Action: "set", Name: "job", Interval: "5m", ExpiresIn: "1d", Description: "check a report"}
+	if _, err := cmd.Execute(ctx, store, busy, start); err != nil {
+		t.Fatal(err)
+	}
+	cmd.ExpiresIn = "5m"
+	if _, err := cmd.Execute(ctx, store, other, now.Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.FireTickers(ctx, busy.ChatID, now, 64); n != 64 || err != nil {
+		t.Fatalf("first batch = %d, %v", n, err)
+	}
+	if events, err := store.TakeTickerEvents(ctx, other, 8); len(events) != 1 || err != nil || !events[0].ScheduledAt.Equal(now) {
+		t.Fatalf("large backlog blocked another topic: %+v, %v", events, err)
+	}
+	total := 63
+	for total < maxPendingTickerEvents {
+		n, err := store.FireTickers(ctx, busy.ChatID, now, 64)
+		if n == 0 || err != nil {
+			t.Fatalf("fill batch = %d, %v at %d events", n, err, total)
+		}
+		total += n
+	}
+	if n, err := store.FireTickers(ctx, busy.ChatID, now, 64); n != 0 || err != nil || total != maxPendingTickerEvents {
+		t.Fatalf("full backlog allowed %d more at %d events: %v", n, total, err)
+	}
+	first, err := store.TakeTickerEvents(ctx, busy, 128)
+	if len(first) != 128 || err != nil {
+		t.Fatalf("first claim = %d, %v", len(first), err)
+	}
+	const slots = 288
+	if n, err := store.FireTickers(ctx, busy.ChatID, now, 64); n != slots-maxPendingTickerEvents || err != nil {
+		t.Fatalf("deferred slots = %d, %v", n, err)
+	}
+	remaining, err := store.TakeTickerEvents(ctx, busy, maxPendingTickerEvents)
+	events := append(first, remaining...)
+	if len(events) != slots || err != nil {
+		t.Fatalf("live slots = %d, %v", len(events), err)
+	}
+	for i, event := range events {
+		if want := start.Add(time.Duration(i+1) * 5 * time.Minute); !event.ScheduledAt.Equal(want) {
+			t.Fatalf("slot %d = %v, want %v", i, event.ScheduledAt, want)
+		}
+	}
+}
+
+func TestTickerDurationAndClockBounds(t *testing.T) {
+	store := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	key := conversation.Key{ChatID: 19}
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name, interval, life string
+		now                  time.Time
+		valid                bool
+	}{
+		{"exact limits", "5m", "30d", start, true},
+		{"exact final deadline", "30d", "30d", start, true},
+		{"below minimum", "4m", "30d", start, false},
+		{"expired before first slot", "1h", "59m", start, false},
+		{"overflowing input", "99999999999999999999d", "30d", start, false},
+		{"five digit duration out of range", "5m", "99999d", start, false},
+		{"unrepresentable deadline", "5m", "5m", time.Unix(0, math.MaxInt64).Add(-time.Minute), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := conversation.TickerCommand{Action: "set", Name: "bounds", Interval: tc.interval, ExpiresIn: tc.life, Description: "check time bounds"}
+			got, err := cmd.Execute(t.Context(), store, key, tc.now)
+			if (err == nil) != tc.valid {
+				t.Fatalf("set = %+v, %v", got, err)
+			}
+			if tc.valid && (len(got.Tickers) != 1 || got.Tickers[0].NextAt.Sub(start) < 5*time.Minute || got.Tickers[0].ExpiresAt.Sub(start) != 30*24*time.Hour) {
+				t.Fatalf("valid schedule = %+v", got)
+			}
+		})
+	}
+}
+
+func TestTickerMigrationIsAdditive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
+	s := openTestStore(t, path)
+	ctx := t.Context()
+	key := conversation.Key{ChatID: 100, ThreadID: 3}
+	oldMigrations := make(fstest.MapFS)
+	for _, name := range []string{"00001_turns.sql", "00002_conversation_contexts.sql", "00004_tool_history.sql"} {
+		body, err := fs.ReadFile(migrationFiles, "migrations/"+name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oldMigrations[name] = &fstest.MapFile{Data: body}
+	}
+	old, err := goose.NewProvider(goose.DialectSQLite3, s.conn, oldMigrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if applied, err := old.Up(ctx); err != nil || len(applied) != 0 {
+		t.Fatalf("version 4 could not open version 5: %v, %v", applied, err)
+	}
+	id, err := s.BeginTurn(ctx, key, "legacy user")
+	if err != nil {
+		t.Fatal(err)
+	}
+	round, err := s.SaveToolRound(ctx, key, id, "", []conversation.ToolCall{{ID: "call", Name: "read_file", Arguments: "{}"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SaveToolResult(ctx, key, id, round, 0, "legacy result"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishTurn(ctx, key, id, "legacy reply"); err != nil {
+		t.Fatal(err)
+	}
+	allMigrations, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	current, err := goose.NewProvider(goose.DialectSQLite3, s.conn, allMigrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := current.Down(ctx); err != nil {
+		t.Fatal(err)
+	}
+	var count int
+	if err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name LIKE 'session_ticker%'`).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("ticker objects left after Down: %d, %v", count, err)
+	}
+	rows, err := s.OldestTurns(ctx, key, 0, id, 10)
+	if err != nil || len(rows) != 1 || rows[0].Assistant != "legacy reply" || len(rows[0].ToolRounds) != 1 ||
+		rows[0].ToolRounds[0].Calls[0].HistoryResult() != "legacy result" {
+		t.Fatalf("version 4 history after Down = %+v, %v", rows, err)
+	}
+}

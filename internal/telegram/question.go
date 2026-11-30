@@ -83,6 +83,7 @@ func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot, text string) err
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
 		ReplyMarkup:        q.keyboard(),
 	})
+	noteBotMessage(ctx, m, err)
 	noteTelegramThrottle(ctx, err)
 	if err != nil {
 		return err

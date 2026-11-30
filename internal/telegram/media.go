@@ -12,10 +12,11 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
 const (
@@ -239,6 +240,7 @@ func (m *mediaTransport) withSender(ctx context.Context, b *bot.Bot, k conversat
 		} else {
 			msg, err = b.SendDocument(ctx, &bot.SendDocumentParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Document: input, Caption: a.Caption})
 		}
+		noteBotMessage(ctx, msg, err)
 		if noteTelegramThrottle(ctx, err) {
 			return 0, errors.New("Telegram rate-limited this upload; do not retry in this turn")
 		}
