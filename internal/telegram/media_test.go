@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -320,6 +321,43 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 				t.Fatalf("left behind partial download: %v %v", entries, err)
 			}
 		})
+	}
+}
+
+func TestMediaUploadsDoNotHaveATurnCountLimit(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/bot100:media/sendDocument" {
+			t.Errorf("unexpected API method: %s", r.URL.Path)
+		}
+		telegramOK(w, models.Message{ID: int(requests.Add(1))})
+	}))
+	defer srv.Close()
+	ws := t.TempDir()
+	out := filepath.Join(ws, "media", "outbound")
+	if err := os.MkdirAll(out, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	client := srv.Client()
+	b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	set := tools.ForTurn(newMediaTransport(ws, client).withSender(ctx, b, conversation.Key{ChatID: 123}), nil)
+	const count = 6
+	for i := range count {
+		name := fmt.Sprintf("note-%d.txt", i)
+		if err := os.WriteFile(filepath.Join(out, name), []byte("test"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		args, _ := json.Marshal(tools.TelegramMediaArgs{Kind: "document", Path: "media/outbound/" + name})
+		if res := set.Execute(ctx, "send_telegram_media", string(args)); !strings.Contains(res, "\"sent\":true") {
+			t.Fatalf("upload %d: %s", i, res)
+		}
+	}
+	if got := requests.Load(); got != count {
+		t.Fatalf("expected %d uploads, got %d", count, got)
 	}
 }
 

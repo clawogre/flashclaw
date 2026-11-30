@@ -12,7 +12,7 @@ Bot 和 `ask` 使用相同的文件工具。相对路径以工作区为基准，
 
 ## Telegram Bot
 
-用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 指定的一个 chat 和一个用户发送的普通文本，不回复 `/start` 等命令；单聊时两项通常是同一个用户 ID，超级群 chat ID 通常以 `-100` 开头。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
+用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 指定的一个 chat 和一个用户发送的普通文本、[照片和文档](telegram-media.md)，不回复 `/start` 等命令；单聊时两项通常是同一个用户 ID，超级群 chat ID 通常以 `-100` 开头。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
 
 Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在输入」。如果聊天不允许反应或状态提示，Bot 仍会照常回复。
 

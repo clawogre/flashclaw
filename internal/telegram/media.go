@@ -22,7 +22,6 @@ const (
 	maxDownloadBytes    = 20 << 20
 	maxMediaAPIResponse = 64 << 10
 	mediaTimeout        = 15 * time.Second
-	maxTurnUploads      = 4
 )
 
 var errReceiveMedia = errors.New("Telegram attachment unavailable")
@@ -187,7 +186,7 @@ func (m *mediaTransport) withSender(ctx context.Context, b *bot.Bot, k conversat
 		return ctx
 	}
 	turnSlot := make(chan struct{}, 1)
-	attempted := make(map[string]os.FileInfo, maxTurnUploads)
+	attempted := make(map[string]os.FileInfo)
 	return tools.WithTelegramMediaSender(ctx, func(ctx context.Context, a tools.TelegramMediaArgs) (int, error) {
 		ctx, cancel := context.WithTimeout(ctx, mediaTimeout)
 		defer cancel()
@@ -195,9 +194,6 @@ func (m *mediaTransport) withSender(ctx context.Context, b *bot.Bot, k conversat
 			return 0, errors.New("Telegram media upload did not start before timeout")
 		}
 		defer func() { <-turnSlot }()
-		if len(attempted) >= maxTurnUploads {
-			return 0, errors.New("Telegram media upload limit for this turn reached")
-		}
 		if _, ok := attempted[a.Path]; ok {
 			return 0, errors.New("already attempted this file in this turn; do not resend")
 		}
