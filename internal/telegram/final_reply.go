@@ -5,10 +5,11 @@ import (
 	"errors"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, logger *zap.Logger) error {
@@ -34,16 +35,22 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 }
 
 func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) error {
+	_, err := sendPlainText(ctx, b, k, reply, nil)
+	return err
+}
+
+func sendPlainText(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, preview *models.LinkPreviewOptions) (*models.Message, error) {
 	if err := paceTelegramMessage(ctx, false); err != nil {
-		return err
+		return nil, err
 	}
-	_, err := b.SendMessage(ctx, &bot.SendMessageParams{
-		ChatID:          k.ChatID,
-		MessageThreadID: k.ThreadID,
-		Text:            reply,
+	msg, err := b.SendMessage(ctx, &bot.SendMessageParams{
+		ChatID:             k.ChatID,
+		MessageThreadID:    k.ThreadID,
+		Text:               reply,
+		LinkPreviewOptions: preview,
 	})
 	noteTelegramThrottle(ctx, err)
-	return err
+	return msg, err
 }
 
 func finalReplyFallbackReason(err error) string {
