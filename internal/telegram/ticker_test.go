@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -25,7 +26,6 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
@@ -470,7 +470,7 @@ func (s *tickerListGate) ListTickers(ctx context.Context, key conversation.Key, 
 	return s.TickerStore.ListTickers(ctx, key, now)
 }
 
-func startTickerTopic(t *testing.T, ctx context.Context, provider conversation.Model, store *sqlite.Store, tickerStore conversation.TickerStore) (*topicInbox, <-chan contextTestOutput, *topicTickers) {
+func startTickerTopic(t *testing.T, ctx context.Context, provider conversation.Model, store conversation.ContextStore, tickerStore conversation.TickerStore) (*topicInbox, <-chan contextTestOutput, *topicTickers) {
 	t.Helper()
 	outputs := make(chan contextTestOutput, 16)
 	var nextID atomic.Int32
@@ -530,9 +530,15 @@ type tickerTestRequest struct {
 	items []tickerTestItem
 	tools map[string]bool
 	reply chan tickerTestResponse
+	bytes int
 }
 
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
+	t.Helper()
+	return tickerTestModelWithPrompt(t, backend, "test prompt")
+}
+
+func tickerTestModelWithPrompt(t *testing.T, backend, prompt string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	t.Cleanup(cancel)
@@ -547,13 +553,17 @@ func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tick
 				Function struct{ Name string }
 			}
 		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		data, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal(data, &body); err != nil {
 			return nil, err
 		}
 		if p := r.URL.Path; p != "/chat/completions" && p != "/backend-api/codex/responses" {
 			return nil, fmt.Errorf("unexpected test model endpoint %q", p)
 		}
-		req := tickerTestRequest{tools: make(map[string]bool), reply: make(chan tickerTestResponse, 1)}
+		req := tickerTestRequest{tools: make(map[string]bool), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
 		for _, def := range body.Tools {
 			name := def.Name
 			if name == "" {
@@ -603,13 +613,13 @@ func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tick
 		if err != nil {
 			t.Fatal(err)
 		}
-		provider, err := codex.NewModel(session, "fixture", "test prompt", "")
+		provider, err := codex.NewModel(session, "fixture", prompt, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		p = provider.WithTools(registry)
 	} else {
-		provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-key", "test prompt", &http.Client{Transport: transport})
+		provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-key", prompt, &http.Client{Transport: transport})
 		if err != nil {
 			t.Fatal(err)
 		}

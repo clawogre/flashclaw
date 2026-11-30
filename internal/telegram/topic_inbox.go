@@ -1,6 +1,11 @@
 package telegram
 
-import "sync"
+import (
+	"context"
+	"sync"
+
+	"go.uber.org/zap"
+)
 
 // The polling handler enqueues updates. Only the topic worker removes them.
 type topicInbox struct {
@@ -53,6 +58,15 @@ func (q *topicInbox) next() incoming {
 	return q.pop()
 }
 
+func (q *topicInbox) nextIsReset() bool {
+	if q.pending != (incoming{}) {
+		return q.pending.command == commandNew
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return len(q.items) != 0 && q.items[0].command == commandNew
+}
+
 // Drain only the messages already available at this checkpoint. Messages
 // arriving after the final checkpoint or exceeding the cap start a later turn.
 func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (texts []string, indirect bool) {
@@ -72,4 +86,74 @@ func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (tex
 		indirect = indirect || item.indirect
 	}
 	return texts, indirect
+}
+
+func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShell bool, logger *zap.Logger) (incoming, bool) {
+	tickers, completions := tickersIn(ctx), shellCompletionsIn(ctx)
+	var tickerWake, shellWake <-chan struct{}
+	if tickers != nil {
+		tickerWake = tickers.wake
+	}
+	if completions != nil {
+		shellWake = completions.wake
+	}
+	tickerReady, shellReady := false, false
+	defer func() {
+		// Preserve a consumed wake when a command or another event wins.
+		if tickerReady {
+			tickers.signal()
+		}
+		if shellReady {
+			completions.signal()
+		}
+	}()
+	for ctx.Err() == nil {
+		item := queue.next()
+		if item.command != "" || preferUser && item != (incoming{}) {
+			return item, true
+		}
+		select {
+		case <-tickerWake:
+			tickerReady = true
+		default:
+		}
+		select {
+		case <-shellWake:
+			shellReady = true
+		default:
+		}
+		for _, shell := range [2]bool{preferShell, !preferShell} {
+			var event incoming
+			switch {
+			case shell && shellReady:
+				shellReady = false
+				event.completion = completions.takeNext(ctx, logger)
+			case !shell && tickerReady:
+				tickerReady = false
+				notices, err := tickers.take(ctx, 1)
+				if err != nil && ctx.Err() == nil {
+					logger.Warn("session timer claim failed", zap.Error(err))
+				}
+				if len(notices) != 0 {
+					event.ticker = notices[0]
+				}
+			}
+			if event != (incoming{}) {
+				queue.pending = item
+				return event, true
+			}
+		}
+		if item != (incoming{}) {
+			return item, true
+		}
+		select {
+		case <-ctx.Done():
+		case <-queue.arrived:
+		case <-tickerWake:
+			tickerReady = true
+		case <-shellWake:
+			shellReady = true
+		}
+	}
+	return incoming{}, false
 }

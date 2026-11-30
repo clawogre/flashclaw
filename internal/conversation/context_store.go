@@ -49,6 +49,7 @@ type ContextStore interface {
 	// ResetContext clears the summary and moves the boundary to the latest
 	// turn for the key, or zero when the conversation is empty. Stores with
 	// timers clear the schedules and pending events in the same operation.
-	// Stores with shell jobs advance the topic's shell session atomically.
+	// Stores with shell jobs clear pending completions and advance the topic's
+	// shell session in the same operation.
 	ResetContext(ctx context.Context, key Key) error
 }

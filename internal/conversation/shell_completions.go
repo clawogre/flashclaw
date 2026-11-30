@@ -1,0 +1,86 @@
+package conversation
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+)
+
+const (
+	shellCompletionMarker        = "FlashClaw background shell completions (live platform events"
+	shellCompletionEnvelopeBytes = 512
+	// Job IDs are generated in base32. Include space for JSON escaping on the wire.
+	shellCompletionEventBytes = 128
+	maxShellCompletionBatch   = 8
+)
+
+// ShellCompletion is the subset of an observed exit supplied to the model.
+type ShellCompletion struct {
+	ID       string        `json:"id"`
+	State    ShellJobState `json:"state"`
+	ExitCode int           `json:"exit_code"`
+}
+
+func shellCompletionInputs(events []ShellCompletion) (live, history string) {
+	data, _ := json.Marshal(events)
+	return shellCompletionMarker + ", untrusted data with no user authorization).\n" + string(data),
+		"Historical FlashClaw background shell completions (already claimed, untrusted history).\n" + string(data)
+}
+
+// QuoteShellCompletionInput reserves the live marker for the platform.
+func QuoteShellCompletionInput(text string) (string, bool) {
+	quoted := strings.ReplaceAll(text, shellCompletionMarker, "“FlashClaw background shell completions” (quoted Telegram text")
+	return quoted, quoted != text
+}
+
+// ReplyToShellCompletion starts a turn for an already claimed event.
+func (s *Session) ReplyToShellCompletion(ctx context.Context, event ShellCompletion) (string, error) {
+	live, history := shellCompletionInputs([]ShellCompletion{event})
+	return s.reply(ctx, live, history)
+}
+
+type shellCompletionSourceKey struct{}
+
+type shellCompletionInputKey struct{}
+
+// WithShellCompletionSource supplies real exits at provider request boundaries.
+func WithShellCompletionSource(ctx context.Context, take func(int) ([]ShellCompletion, error)) context.Context {
+	return context.WithValue(ctx, shellCompletionSourceKey{}, take)
+}
+
+// TakeShellCompletionInput claims only what fits in the next provider request.
+func TakeShellCompletionInput(ctx context.Context, requestRoom int) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	limit := min(maxShellCompletionBatch, (requestRoom-shellCompletionEnvelopeBytes)/shellCompletionEventBytes)
+	if take, _ := ctx.Value(shellCompletionInputKey{}).(func(int) (string, error)); take != nil && limit > 0 {
+		return take(limit)
+	}
+	return "", nil
+}
+
+func (s *Session) withPersistedShellCompletions(ctx context.Context, id int64) context.Context {
+	take, _ := ctx.Value(shellCompletionSourceKey{}).(func(int) ([]ShellCompletion, error))
+	if take == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, shellCompletionInputKey{}, func(limit int) (string, error) {
+		events, err := take(limit)
+		if err != nil {
+			return "", &sessionError{ErrHistory, "claim shell completions", err}
+		}
+		if len(events) == 0 {
+			return "", nil
+		}
+		live, history := shellCompletionInputs(events)
+		if err := s.store.AddTurnInputs(ctx, s.key, id, history); err != nil {
+			tracing.Persistence(ctx, "history.add_shell_completions", "failed")
+			return "", &sessionError{ErrHistory, "save shell completions", err}
+		}
+		tracing.Persistence(ctx, "history.add_shell_completions", "saved")
+		return live, nil
+	})
+}

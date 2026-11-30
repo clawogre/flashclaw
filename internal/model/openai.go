@@ -148,6 +148,17 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				return "", err
 			}
 		}
+		shellInput, err := conversation.TakeShellCompletionInput(ctx, maxToolRequestBytes-len(body))
+		if err != nil {
+			return "", err
+		}
+		if shellInput != "" {
+			appendUser([]string{shellInput})
+			body, err = input.encode()
+			if err != nil {
+				return "", err
+			}
+		}
 		var calls []openAIToolCall
 		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
 			var err error

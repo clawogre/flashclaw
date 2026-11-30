@@ -135,6 +135,18 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				return "", err
 			}
 		}
+		shellInput, err := conversation.TakeShellCompletionInput(ctx, maxCodexRequestBytes-len(body))
+		if err != nil {
+			return "", err
+		}
+		if shellInput != "" {
+			input = append(input, userInput(shellInput))
+			req["input"] = input
+			body, err = encodeRequest(req)
+			if err != nil {
+				return "", err
+			}
+		}
 		var options responseOptions
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }

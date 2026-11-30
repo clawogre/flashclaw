@@ -28,20 +28,7 @@ func WithTickerManager(ctx context.Context, run func(context.Context, conversati
 	}})
 }
 
-var doNothing = Definition{
-	Name:        "do_nothing",
-	Description: "Finish this timer-only turn without a Telegram reply when the timer events require no further action. Call this tool on its own.",
-	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`),
-}
-
 func WithTickerCompletion(ctx context.Context, finish func()) context.Context {
-	return withTurnTool(ctx, turnTool{def: doNothing, terminal: true, execute: func(_ context.Context, args string) TurnResult {
-		var terminal *TerminalReply
-		output := invoke(args, func(struct{}) (any, error) {
-			finish()
-			terminal = &TerminalReply{Text: "Timer turn completed without a Telegram reply."}
-			return map[string]string{"status": "handled"}, nil
-		})
-		return TurnResult{Output: output, Terminal: terminal}
-	}})
+	return withSilentCompletion(ctx, "Finish this timer-only turn without a Telegram reply when the timer events require no further action. Call this tool on its own.",
+		"Timer turn completed without a Telegram reply.", finish)
 }

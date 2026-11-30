@@ -37,7 +37,7 @@ func openShellTestStore(t *testing.T, path string) *sqlite.Store {
 
 func newTestBackgroundShells(t *testing.T, lifetime context.Context, store conversation.ShellJobStore, workspace string) *BackgroundShells {
 	t.Helper()
-	shells, err := NewBackgroundShells(lifetime, store, shellTestScope.ChatID, workspace, zap.NewNop())
+	shells, err := NewBackgroundShells(lifetime, store, shellTestScope.ChatID, workspace, zap.NewNop(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 	defer cancel()
 	var progress []string
 	turn = WithActivitySink(turn, func(name, detail string) { progress = append(progress, name+" "+detail) })
-	set := ForTurn(shells.WithTools(turn, shellTestScope.Key, func() bool { return true }), registry)
+	set := ForTurn(shells.WithTools(turn, shellTestScope, func() bool { return true }), registry)
 	bad := set.Execute(turn, "start_shell", `{"command":"printf invalid > invalid","description":"bad\nline"}`)
 	if !strings.Contains(bad.Output, "description must be one nonblank line") || len(progress) != 0 {
 		t.Fatalf("invalid start = %s, progress = %v", bad.Output, progress)
@@ -113,7 +113,7 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	}
 
 	ctx := t.Context()
-	readOnly := ForTurn(shells.WithTools(ctx, shellTestScope.Key, nil), registry)
+	readOnly := ForTurn(shells.WithTools(ctx, shellTestScope, nil), registry)
 	if got := readOnly.Execute(ctx, "start_shell", `{}`); got.Output != `{"error":"unknown tool"}` {
 		t.Fatalf("read-only turn exposed launch: %s", got.Output)
 	}
@@ -162,6 +162,9 @@ func TestBackgroundShellAdmission(t *testing.T) {
 		got, err := store.ReadShellJob(t.Context(), shellTestScope, job.ID)
 		if err != nil || got.State != conversation.ShellLaunchFailed || got.ExitCode != nil || got.Stdout != "" || got.Stderr != "" {
 			t.Fatalf("persisted launch failure = %+v, %v", got, err)
+		}
+		if topics, err := store.PendingShellCompletionTopics(t.Context(), shellTestScope.ChatID, 1); err != nil || len(topics) != 0 {
+			t.Fatalf("failed launch queued completion = %v, %v", topics, err)
 		}
 	})
 	t.Run("running job cap and failed reset", func(t *testing.T) {
@@ -367,7 +370,7 @@ func TestBackgroundShellShutdownAndRestart(t *testing.T) {
 	}
 	reopened := openShellTestStore(t, path)
 	current := newTestBackgroundShells(t, ctx, reopened, workspace)
-	set := ForTurn(current.WithTools(ctx, shellTestScope.Key, nil), nil)
+	set := ForTurn(current.WithTools(ctx, shellTestScope, nil), nil)
 	interrupted := shellToolCall[conversation.ShellJob](t, ctx, set, "shell_status", map[string]string{"id": running.ID})
 	if interrupted.State != conversation.ShellInterruptedRestart || interrupted.ExitCode == nil || *interrupted.ExitCode != -1 || interrupted.Stdout != "partial" {
 		t.Fatalf("interrupted job = %+v", interrupted)

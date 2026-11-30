@@ -37,15 +37,16 @@ type SessionTickerEvent struct {
 }
 
 type ShellJob struct {
-	ID         string
-	ChatID     int64
-	ThreadID   int64
-	Generation int64
-	State      string
-	ExitCode   sql.NullInt64
-	Stdout     []byte
-	Stderr     []byte
-	Truncated  int64
+	ID                string
+	ChatID            int64
+	ThreadID          int64
+	Generation        int64
+	State             string
+	ExitCode          sql.NullInt64
+	Stdout            []byte
+	Stderr            []byte
+	Truncated         int64
+	CompletionPending int64
 }
 
 type ToolCall struct {

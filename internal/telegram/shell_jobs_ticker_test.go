@@ -53,7 +53,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	ctx, requests, provider := tickerTestModel(t, backend)
-	shells, err := tools.NewBackgroundShells(ctx, store, tickerTestKey.ChatID, workspace, zap.NewNop())
+	shells, err := tools.NewBackgroundShells(ctx, store, tickerTestKey.ChatID, workspace, zap.NewNop(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
