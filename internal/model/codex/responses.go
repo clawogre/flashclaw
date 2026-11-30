@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -26,6 +27,7 @@ var (
 // conversation state. Intermediate tool items are retained for one turn only.
 type Model struct {
 	session         *Session
+	inference       client
 	name            string
 	prompt          string
 	tools           tools.ToolSet
@@ -45,7 +47,12 @@ func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, e
 	default:
 		return nil, errors.New("model.reasoning_effort must be one of none, minimal, low, medium, high, xhigh, or unset")
 	}
-	return &Model{session: session, name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
+	// Reuse the transport and redirect policy without extending the OAuth timeout.
+	inference := session.client
+	httpClient := *inference.http
+	httpClient.Timeout = 10 * time.Minute
+	inference.http = &httpClient
+	return &Model{session: session, inference: inference, name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
 }
 
 // WithTools configures local function calling before the model is shared.
@@ -199,7 +206,7 @@ func (m *Model) completeRound(ctx context.Context, req map[string]any, reportSum
 	if err != nil {
 		return completion{}, err
 	}
-	c := m.session.client
+	c := m.inference
 	resp, err := c.post(ctx, c.endpoints.responses, "application/json", bytes.NewReader(b), map[string]string{
 		"Authorization": "Bearer " + cred.Access, "ChatGPT-Account-Id": cred.Account, "OpenAI-Beta": "responses=experimental", "Accept": "text/event-stream",
 	})
