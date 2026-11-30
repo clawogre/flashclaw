@@ -30,12 +30,7 @@ type OpenAI struct {
 	key      string
 	prompt   string
 	http     *http.Client
-	tools    openAIToolRegistry
-}
-
-type openAIToolRegistry interface {
-	Definitions() []tools.Definition
-	Execute(ctx context.Context, name, args string) string
+	tools    tools.ToolSet
 }
 
 func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI, error) {
@@ -110,8 +105,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		input.Messages = append(input.Messages, openAIMessage{Role: m.Role, Content: &m.Content})
 	}
 	allowed := make(map[string]bool)
-	if p.tools != nil {
-		for _, def := range p.tools.Definitions() {
+	turnTools := tools.ForTurn(ctx, p.tools)
+	if turnTools != nil {
+		for _, def := range turnTools.Definitions() {
 			input.Tools = append(input.Tools, openAITool{Type: "function", Function: def})
 			allowed[def.Name] = true
 		}
@@ -151,7 +147,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 					}
 					used[call.ID] = true
 				}
-				batch, err := p.appendToolRound(ctx, &input, choice.Message.Content, calls)
+				batch, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls)
 				if err != nil {
 					return "", err
 				}
@@ -209,7 +205,7 @@ func (r openAIRequest) encode() ([]byte, error) {
 	return body, nil
 }
 
-func (p *OpenAI) appendToolRound(ctx context.Context, input *openAIRequest, content string, calls []openAIToolCall) ([]string, error) {
+func appendToolRound(ctx context.Context, turnTools tools.ToolSet, input *openAIRequest, content string, calls []openAIToolCall) ([]string, error) {
 	assistant := openAIMessage{Role: "assistant", ToolCalls: calls}
 	if content != "" {
 		assistant.Content = &content
@@ -239,7 +235,7 @@ func (p *OpenAI) appendToolRound(ctx context.Context, input *openAIRequest, cont
 			}
 			return batch, nil
 		}
-		result := p.tools.Execute(ctx, call.Function.Name, call.Function.Arguments)
+		result := turnTools.Execute(ctx, call.Function.Name, call.Function.Arguments)
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}

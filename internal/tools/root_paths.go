@@ -28,11 +28,16 @@ func openChildDir(root *os.Root, name string) (*os.Root, os.FileInfo, error) {
 }
 
 func openRootedText(root *os.Root, name string, access int) (*os.File, error) {
+	return openRootedRegular(root, name, access, checkReadable)
+}
+
+// The caller supplies the file type and size rules, applied before and after OpenFile.
+func openRootedRegular(root *os.Root, name string, access int, check func(os.FileInfo) error) (*os.File, error) {
 	expected, err := root.Lstat(name)
 	if err != nil {
 		return nil, err
 	}
-	if err := checkReadable(expected); err != nil {
+	if err := check(expected); err != nil {
 		return nil, err
 	}
 	f, err := root.OpenFile(name, access|nonblockingRead, 0)
@@ -44,7 +49,7 @@ func openRootedText(root *os.Root, name string, access int) (*os.File, error) {
 		f.Close()
 		return nil, errors.New("file changed while opening it")
 	}
-	if err := checkReadable(actual); err != nil {
+	if err := check(actual); err != nil {
 		f.Close()
 		return nil, err
 	}
