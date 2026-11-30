@@ -47,6 +47,7 @@ type ContextStore interface {
 	// if throughID does not identify a turn in this conversation.
 	SaveCompaction(ctx context.Context, key Key, expected ContextState, throughID int64, summary string) (bool, error)
 	// ResetContext clears the summary and moves the boundary to the latest
-	// turn for the key, or zero when the conversation is empty.
+	// turn for the key, or zero when the conversation is empty. Stores with
+	// timers clear the schedules and pending events in the same operation.
 	ResetContext(ctx context.Context, key Key) error
 }

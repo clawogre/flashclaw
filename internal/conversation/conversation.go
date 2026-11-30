@@ -75,6 +75,7 @@ func (s *Session) Reply(ctx context.Context, text string) (reply string, err err
 		return "", err
 	}
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
+	ctx = s.withPersistedTickerInputs(ctx, id)
 	reply, err = s.model.Complete(ctx, request)
 	if err != nil {
 		return "", err

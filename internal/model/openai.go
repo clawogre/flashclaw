@@ -137,6 +137,17 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		if err != nil {
 			return "", err
 		}
+		tickerInput, err := conversation.TakeTickerInput(ctx, maxToolRequestBytes-len(body))
+		if err != nil {
+			return "", err
+		}
+		if tickerInput != "" {
+			appendUser([]string{tickerInput})
+			body, err = input.encode()
+			if err != nil {
+				return "", err
+			}
+		}
 		var calls []openAIToolCall
 		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
 			var err error
@@ -307,10 +318,14 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	terminalIndex := slices.IndexFunc(calls, func(call openAIToolCall) bool {
 		return turnTools.IsTerminal(call.Function.Name)
 	})
+	var skippedForTerminal string
+	if terminalIndex >= 0 {
+		skippedForTerminal = tools.SkipTerminalPeers(calls[terminalIndex].Function.Name)
+	}
 	for i, call := range wireCalls {
 		output := fallback
 		if terminalIndex >= 0 && i != terminalIndex {
-			output = tools.SkippedForTerminal
+			output = skippedForTerminal
 		}
 		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &output, ToolCallID: call.ID})
 	}
@@ -328,7 +343,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	var terminal *tools.TerminalReply
 	for i, call := range calls {
 		if terminalIndex >= 0 && i != terminalIndex {
-			if err := record(i, tools.SkippedForTerminal); err != nil {
+			if err := record(i, skippedForTerminal); err != nil {
 				return nil, nil, err
 			}
 			continue

@@ -24,6 +24,10 @@ type TurnResult struct {
 
 const SkippedForTerminal = `{"error":"skipped: ask_question must run on its own"}`
 
+func SkipTerminalPeers(name string) string {
+	return resultJSON(nil, errors.New("skipped: "+name+" must run on its own"))
+}
+
 type turnToolKey struct{}
 
 type turnTool struct {
@@ -33,7 +37,7 @@ type turnTool struct {
 	execute  func(context.Context, string) TurnResult
 }
 
-// withTurnTool binds a transport capability to one foreground turn. It is
+// withTurnTool binds a transport capability to one transport turn. It is
 // never added to the workspace registry or advertised by a standalone ask.
 func withTurnTool(ctx context.Context, tool turnTool) context.Context {
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)

@@ -15,6 +15,26 @@ type ConversationContext struct {
 	Summary   string
 }
 
+type SessionTicker struct {
+	ChatID      int64
+	ThreadID    int64
+	Name        string
+	Description string
+	IntervalNs  int64
+	ExpiresAt   int64
+	NextAt      int64
+}
+
+type SessionTickerEvent struct {
+	ID          int64
+	ChatID      int64
+	ThreadID    int64
+	Name        string
+	Description string
+	ScheduledAt int64
+	Announced   int64
+}
+
 type ToolCall struct {
 	RoundID   int64
 	Position  int64

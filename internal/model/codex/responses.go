@@ -25,6 +25,8 @@ var (
 	ErrProtocol    = errors.New("invalid or incomplete Codex response")
 )
 
+const maxCodexRequestBytes = 2 << 20
+
 // Model implements the Codex Responses transport without creating server-side
 // conversation state. Provider reasoning items are retained for one turn only.
 type Model struct {
@@ -117,12 +119,28 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		appendFollowUps(followUps)
 		req["input"] = input
+		body, err := encodeRequest(req)
+		if err != nil {
+			return "", err
+		}
+		tickerInput, err := conversation.TakeTickerInput(ctx, maxCodexRequestBytes-len(body))
+		if err != nil {
+			return "", err
+		}
+		if tickerInput != "" {
+			input = append(input, userInput(tickerInput))
+			req["input"] = input
+			body, err = encodeRequest(req)
+			if err != nil {
+				return "", err
+			}
+		}
 		var options responseOptions
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem
-		completed, err := m.completeRound(ctx, req, options, func(completed completion) error {
+		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
 			var err error
 			followUps, err = conversation.TakeFollowUps(ctx)
 			if err != nil || len(followUps) != 0 {
@@ -181,12 +199,16 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		terminalIndex := slices.IndexFunc(calls, func(call responseItem) bool {
 			return turnTools.IsTerminal(call.Name)
 		})
+		var skippedForTerminal string
+		if terminalIndex >= 0 {
+			skippedForTerminal = tools.SkipTerminalPeers(calls[terminalIndex].Name)
+		}
 		var terminal *tools.TerminalReply
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			output := tools.SkippedForTerminal
+			output := skippedForTerminal
 			if terminalIndex < 0 || i == terminalIndex {
 				output = `{"error":"tool call not executed due to a newer user message"}`
 				if len(followUps) == 0 {
@@ -245,14 +267,18 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 	return nil
 }
 
-func (m *Model) completeRound(ctx context.Context, req map[string]any, options responseOptions, validate func(completion) error) (result completion, err error) {
+func encodeRequest(req map[string]any) ([]byte, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
-		return completion{}, errors.New("encode Codex request")
+		return nil, errors.New("encode Codex request")
 	}
-	if len(b) > 2<<20 {
-		return completion{}, errors.New("Codex request exceeds size limit")
+	if len(b) > maxCodexRequestBytes {
+		return nil, errors.New("Codex request exceeds size limit")
 	}
+	return b, nil
+}
+
+func (m *Model) completeRound(ctx context.Context, b []byte, options responseOptions, validate func(completion) error) (result completion, err error) {
 	cred, err := m.session.credentials(ctx)
 	if err != nil {
 		return completion{}, err
