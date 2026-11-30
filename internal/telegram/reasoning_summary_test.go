@@ -97,6 +97,23 @@ func noReasoningSummaryCall(t *testing.T, calls <-chan reasoningSummaryWireCall)
 	}
 }
 
+func TestReasoningSummaryFirstLineLength(t *testing.T) {
+	under := strings.Repeat("界", 99)
+	exact := under + "🙂"
+	for _, tc := range []struct{ name, input, want string }{
+		{"short multiline", "Searching for another source\nExtra details", "Searching for another source"},
+		{"99 characters", under, under},
+		{"100 characters with Markdown", "**" + exact + "**\nSecond line", exact},
+		{"101 characters", exact + "字", exact + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reasoningSummaryLine(tc.input); got != tc.want {
+				t.Errorf("reasoningSummaryLine() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
@@ -105,8 +122,8 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		report("\r\n \t\n　")
 		noReasoningSummaryCall(t, calls)
 
-		const first = "先看 输入 🙂…"
-		const second = "🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九…"
+		const first = "先看 输入 🙂"
+		const second = "🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
 		report(" \n \t\r\n　先看 *输入* 🙂  \r\n  忽略第二行 ")
 		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
 		if sent.Get("message_thread_id") != "42" || sent.Has("message_id") {
@@ -156,7 +173,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		if time.Since(began) != 0 {
 			t.Error("finish waited for the edit coalescing window")
 		}
-		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"\n🧠 末行…")
+		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"\n🧠 末行")
 		report("after finish")
 		noReasoningSummaryCall(t, calls)
 	})
@@ -289,7 +306,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 		})
 		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report("**Calculating replay lag**")
-		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "🧠 Calculating replay l…" {
+		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "🧠 Calculating replay lag" {
 			t.Errorf("unexpected progress text %q", text)
 		}
 		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
@@ -333,7 +350,7 @@ func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
 		for i := 1; i <= 10; i++ {
 			detail := fmt.Sprintf("step %d", i)
 			activity("run_shell", detail)
-			want += "\n⌨️ " + detail
+			want += "\n💻 " + detail
 			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 			if edit.Get("message_id") != "815" || edit.Get("text") != want {
 				t.Fatalf("edit %d changed target or dropped text: %v", i, edit)
@@ -351,7 +368,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		defer finish()
 		// 26 lines of 156 UTF-16 units plus 25 newlines = 4081.
 		detail := strings.Repeat("🙂", 76) + "X"
-		line := "⌨️ " + detail
+		line := "💻 " + detail
 		activity("run_shell", detail)
 		nextReasoningSummaryCall(t, calls, "sendMessage")
 		for range 25 {
@@ -359,7 +376,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		}
 		activity("run_shell", strings.Repeat("x", 11)) // Exactly 4096 including separator.
 		full := nextReasoningSummaryCall(t, calls, "editMessageText")
-		want := strings.Repeat(line+"\n", 26) + "⌨️ " + strings.Repeat("x", 11)
+		want := strings.Repeat(line+"\n", 26) + "💻 " + strings.Repeat("x", 11)
 		if got := full.Get("text"); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
 			t.Fatalf("first message should fit exactly: target=%q units=%d", full.Get("message_id"), len(utf16.Encode([]rune(got))))
 		}
@@ -367,7 +384,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		activity("run_shell", "next step")
 		finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
-		want = strings.Repeat(line+"\n", 25) + "⌨️ " + strings.Repeat("x", 11) + "\n⌨️ next step"
+		want = strings.Repeat(line+"\n", 25) + "💻 " + strings.Repeat("x", 11) + "\n💻 next step"
 		if edit.Get("message_id") != "815" || edit.Get("text") != want || edit.Has("reply_parameters") {
 			t.Fatalf("overflow should trim the oldest line and edit in place: %v", edit)
 		}
