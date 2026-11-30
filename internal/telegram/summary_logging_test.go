@@ -165,13 +165,13 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 			}
 
 			if tc.segments > 0 {
-				if got := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); got != "🧠 "+first {
+				if got := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); progressTextWithoutTimestamps(t, got) != "🧠 "+first {
 					t.Errorf("initial summary text = %q", got)
 				}
 			}
 			if tc.editOutcome != "not_attempted" {
 				edit := nextReasoningSummaryCall(t, calls, "editMessageText")
-				if edit.Get("message_id") != "815" || !strings.Contains(edit.Get("text"), second) {
+				if edit.Get("message_id") != "815" || !strings.Contains(progressTextWithoutTimestamps(t, edit.Get("text")), second) {
 					t.Errorf("summary edit = %v", edit)
 				}
 			}

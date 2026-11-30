@@ -231,21 +231,23 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 			return display{}
 		}
 	}
-	if d := next(); d.method != "sendMessage" || !strings.Contains(d.text, first) || strings.Contains(d.text, second) || d.topic != "42" {
-		t.Fatalf("first send = %+v", d)
+	sent := next()
+	if sent.method != "sendMessage" || progressTextWithoutTimestamps(t, sent.text) != "🧠 "+first || sent.topic != "42" {
+		t.Fatalf("first send = %+v", sent)
 	}
 	close(release)
 	want := []string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
 		"🛠️ 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}
 	// Slow tools may let the pacer publish intermediate edits. Each edit must
 	// extend the same ordered message, with all records present before the reply.
-	for seen := 1; seen < len(want); {
+	for seen, previous := 1, sent.text; seen < len(want); {
 		d := next()
 		n := strings.Count(d.text, "\n") + 1
-		if d.method != "editMessageText" || d.messageID != "71" || n <= seen || n > len(want) || d.text != strings.Join(want[:n], "\n") {
+		if d.method != "editMessageText" || d.messageID != "71" || n <= seen || n > len(want) ||
+			!strings.HasPrefix(d.text, previous+"\n") || progressTextWithoutTimestamps(t, d.text) != strings.Join(want[:n], "\n") {
 			t.Fatalf("summary edit after %d lines = %+v", seen, d)
 		}
-		seen = n
+		seen, previous = n, d.text
 	}
 	if d := next(); d.method != "sendRichMessage" || d.text != answer || d.topic != "42" {
 		t.Fatalf("separate final reply = %+v", d)

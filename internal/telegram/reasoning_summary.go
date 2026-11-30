@@ -25,6 +25,15 @@ const (
 	reasoningSummaryFinishTimeout  = 4 * time.Second
 )
 
+var beijingLocation = func() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	// Keep Beijing time independent of the server's local zone even if the
+	// deployed environment has no IANA time zone data.
+	return time.FixedZone("Asia/Shanghai", 8*60*60)
+}()
+
 // startTurnProgress coalesces public summaries, tool activity and compaction
 // progress. Its context outlives inference so finish can flush the display.
 func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) (func(string), func(string, string), func(conversation.CompactionProgress), func() summaryDelivery) {
@@ -34,12 +43,28 @@ func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) (fun
 func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) (reportSummary func(string), reportActivity func(string, string), reportCompaction func(conversation.CompactionProgress), finish func() summaryDelivery) {
 	workerCtx, cancel := context.WithCancel(ctx)
 	lines := make(chan progressLine, turnProgressQueueLines)
-	if initialLine != "" {
-		lines <- progressLine{text: initialLine}
-	}
 	finishing := make(chan struct{})
 	done := make(chan struct{})
 	telemetry := newSummaryTelemetry()
+	queueLine := func(line progressLine) {
+		select {
+		case <-workerCtx.Done():
+			return
+		case <-finishing:
+			return
+		default:
+		}
+		// Preserve the record's time through batching and later edits.
+		line.text = time.Now().In(beijingLocation).Format("15:04") + " " + line.text
+		select {
+		case lines <- line:
+		default:
+			telemetry.dropLine() // A slow publisher must never stall a tool call.
+		}
+	}
+	if initialLine != "" {
+		queueLine(progressLine{text: initialLine})
+	}
 	go func() {
 		defer close(done)
 		defer cancel()
@@ -53,21 +78,6 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		runTurnProgress(workerCtx, b, k, lines, finishing, telemetry)
 	}()
 
-	var once sync.Once
-	queueLine := func(line progressLine) {
-		select {
-		case <-workerCtx.Done():
-			return
-		case <-finishing:
-			return
-		default:
-		}
-		select {
-		case lines <- line:
-		default:
-			telemetry.dropLine() // A slow publisher must never stall a tool call.
-		}
-	}
 	var detach func()
 	if tickers := tickersIn(ctx); tickers != nil {
 		detach = tickers.setProgress(queueLine)
@@ -88,6 +98,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			queueLine(progressLine{text: line})
 		}
 	}
+	var once sync.Once
 	finish = func() summaryDelivery {
 		once.Do(func() {
 			if detach != nil {
