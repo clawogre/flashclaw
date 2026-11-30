@@ -168,7 +168,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 		done := make(chan error, 1)
 		workspace := t.TempDir()
 		go func() {
-			done <- run(ctx, contextTestToken, chatID, userID, model, store, nil, zap.NewNop(), workspace, opts...)
+			done <- run(ctx, contextTestToken, chatID, userID, model, store, zap.NewNop(), workspace, opts...)
 		}()
 		var stopped bool
 		defer func() {

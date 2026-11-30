@@ -201,7 +201,7 @@ func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {
 	if got := drainFollowUps(queue, 0, make(chan incoming, 1)); len(got) != 0 {
 		t.Fatalf("cap exhausted: batch=%v", got)
 	}
-	if got := <-queue; got.messageID != 21 || got.text != "later" || got.command != "" || got.attachment != nil {
+	if got := <-queue; got != (incoming{messageID: 21, text: "later"}) {
 		t.Fatalf("next turn message: %+v", got)
 	}
 }

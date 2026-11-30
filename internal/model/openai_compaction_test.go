@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tasks"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
@@ -35,7 +34,6 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "unexpected tool finish", message: output, finish: "tool_calls"},
 		{name: "unexpected tool call", message: output + "," + call, finish: "stop"},
 		{name: "telegram sender call", message: output + "," + strings.Replace(call, "lookup", "send_telegram_media", 1), finish: "stop"},
-		{name: "background task call", message: output + "," + strings.Replace(call, "lookup", "start_background_task", 1), finish: "stop"},
 		{name: "legacy function", message: output + `,"function_call":{"name":"lookup","arguments":"{}"}`, finish: "stop"},
 		{name: "refusal", message: output + `,"refusal":"private refusal marker"`, finish: "stop"},
 		{name: "oversized", message: `"role":"assistant","content":"` + strings.Repeat("雪", 8_001) + `"`, finish: "stop"},
@@ -84,10 +82,6 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 			ctx = tools.WithActivitySink(ctx, func(string, string) { t.Error("summary request reported tool activity") })
 			ctx = tools.WithTelegramMediaSender(ctx, func(context.Context, tools.TelegramMediaArgs) (int, error) {
 				t.Error("summary request invoked the Telegram sender")
-				return 0, nil
-			})
-			ctx = tasks.WithStarter(ctx, func(context.Context, tasks.Spec) (int64, error) {
-				t.Error("summary request registered a background task")
 				return 0, nil
 			})
 			got, err := model.Summarize(ctx, transcript)

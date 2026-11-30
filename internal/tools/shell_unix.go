@@ -3,37 +3,38 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"os/exec"
 	"syscall"
 	"time"
 )
 
-func runBash(ctx context.Context, workspace, command string, stdout, stderr io.Writer, synchronous bool) (int, error) {
+const maxShellOutputBytes = 16 << 10 // per stream
+
+type shellResult struct {
+	ExitCode  int    `json:"exit_code"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Truncated bool   `json:"truncated"`
+}
+
+func runShellCommand(ctx context.Context, workspace, command string) (any, error) {
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return nil, err
 	}
 
+	var stdout, stderr shellOutput
 	cmd := exec.Command("/bin/bash", "-lc", command)
 	cmd.Dir = workspace
-	cmd.Stdout, cmd.Stderr = stdout, stderr
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Don't hang after shell exit if a background process still holds a pipe.
 	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
-		return 0, fmt.Errorf("start shell: %w", err)
-	}
-	group := -cmd.Process.Pid
-	signalGroup := func(sig syscall.Signal) error { return syscall.Kill(group, sig) }
-	stableGroup := false
-	if synchronous {
-		if signal, release := processGroupHandle(cmd.Process.Pid); signal != nil {
-			signalGroup, stableGroup = signal, true
-			defer release()
-		}
+		return nil, fmt.Errorf("start shell: %w", err)
 	}
 
 	done := make(chan error, 1)
@@ -44,36 +45,34 @@ func runBash(ctx context.Context, workspace, command string, stdout, stderr io.W
 	case <-ctx.Done():
 		// Keep cancellation active while output drains, even if the shell
 		// itself already exited. Signal its group so pipelines stop together.
-		if synchronous && !stableGroup {
-			select {
-			case <-done:
-				return 0, ctx.Err()
-			default:
-			}
-		}
-		_ = signalGroup(syscall.SIGKILL)
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		<-done
-		return 0, ctx.Err()
+		return nil, ctx.Err()
 	}
 
-	if synchronous {
-		// A process can survive shell exit even after redirecting both streams.
-		// A detached process holding a pipe is detected by WaitDelay instead.
-		if probe := signalGroup(0); !errors.Is(probe, syscall.ESRCH) || errors.Is(err, exec.ErrWaitDelay) {
-			// A numeric ID is useful for detection, but may have been
-			// recycled after Wait. Only a stable handle can clean it up.
-			if stableGroup {
-				_ = signalGroup(syscall.SIGKILL)
-			}
-			return 0, ErrShellAsynchronous
-		}
-	}
 	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		err = nil
+	if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) {
+		return nil, fmt.Errorf("wait for shell: %w", err)
 	}
-	if err != nil && !errors.Is(err, exec.ErrWaitDelay) {
-		return 0, fmt.Errorf("wait for shell: %w", err)
+	return shellResult{
+		ExitCode:  cmd.ProcessState.ExitCode(),
+		Stdout:    stdout.buf.String(),
+		Stderr:    stderr.buf.String(),
+		Truncated: stdout.truncated || stderr.truncated || errors.Is(err, exec.ErrWaitDelay),
+	}, nil
+}
+
+type shellOutput struct {
+	buf       bytes.Buffer
+	truncated bool
+}
+
+func (o *shellOutput) Write(p []byte) (int, error) {
+	n := min(len(p), maxShellOutputBytes-o.buf.Len())
+	if n < len(p) {
+		o.truncated = true
 	}
-	return cmd.ProcessState.ExitCode(), err
+	_, _ = o.buf.Write(p[:n])
+	// Drain everything so reaching the capture limit doesn't break the command.
+	return len(p), nil
 }
