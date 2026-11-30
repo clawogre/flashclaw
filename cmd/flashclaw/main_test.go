@@ -104,23 +104,44 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	root := t.TempDir()
 	workspace := filepath.Join(root, "workspace")
 	createPrompt(t, workspace)
+	const prompt = "\tWorkspace fixture.\r\n  "
+	if err := os.WriteFile(filepath.Join(workspace, "prompts", "DEFAULT.md"), []byte(prompt), 0600); err != nil {
+		t.Fatal(err)
+	}
 	target := filepath.Join(root, "note.txt")
 	if err := os.WriteFile(target, []byte("abc"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	var requests atomic.Int32
-	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	const baseURL = "https://model.invalid/v1"
+	handle := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.String() != baseURL+"/chat/completions" {
+			t.Error("CLI used an unexpected endpoint")
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
 		var req struct {
 			Messages []struct {
 				Role       string `json:"role"`
 				Content    string `json:"content"`
 				ToolCallID string `json:"tool_call_id"`
 			} `json:"messages"`
+			Tools []struct {
+				Function struct{ Name string } `json:"function"`
+			} `json:"tools"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req.Messages) == 0 {
 			t.Errorf("read model request: %v", err)
 			w.WriteHeader(http.StatusBadRequest)
 			return
+		}
+		if first := req.Messages[0]; first.Role != "system" || first.Content != prompt {
+			t.Errorf("CLI system prompt = %q, want the workspace bytes", first.Content)
+		}
+		for _, tool := range req.Tools {
+			if tool.Function.Name == "ask_question" || tool.Function.Name == "send_telegram_media" {
+				t.Errorf("CLI advertised %q", tool.Function.Name)
+			}
 		}
 		var response string
 		switch requests.Add(1) {
@@ -144,15 +165,18 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 		if _, err := io.WriteString(w, response); err != nil {
 			t.Error(err)
 		}
-	}))
-	t.Cleanup(srv.Close)
-	// Trust the local fixture certificate when dispatch constructs its HTTP client.
+	})
 	transport := http.DefaultTransport
-	http.DefaultTransport = srv.Client().Transport
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		rec := httptest.NewRecorder()
+		handle.ServeHTTP(rec, r)
+		return rec.Result(), nil
+	})
 	t.Cleanup(func() { http.DefaultTransport = transport })
 
 	db := filepath.Join(root, "db", "history.sqlite3")
-	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: %q, api_key: test-key}\nstorage: {db_path: %q}\n", srv.URL, db))
+	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: %q, api_key: test-key}\nstorage: {db_path: %q}\n", baseURL, db))
 	var out bytes.Buffer
 	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Update the note."), &out); err != nil || out.String() != "Done\n" {
 		t.Fatalf("ask output = %q, %v", out.String(), err)
@@ -161,6 +185,10 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 		t.Fatalf("file outside the workspace = %q, %v, requests = %d", data, err, requests.Load())
 	}
 }
+
+type dispatchTestTransport func(*http.Request) (*http.Response, error)
+
+func (f dispatchTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	root := t.TempDir()

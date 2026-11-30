@@ -107,8 +107,8 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 			var got incoming
 			var key conversation.Key
 			var routed bool
-			enqueue := func(_ *bot.Bot, u *models.Update, command contextCommand) {
-				key, got, routed = route(u.Message, chatID, userID, command)
+			enqueue := func(b *bot.Bot, u *models.Update, command contextCommand) {
+				key, got, routed = route(u.Message, chatID, userID, b.ID(), command, nil)
 			}
 			opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
 				t.Errorf("unexpected API call %s", method)
@@ -218,10 +218,10 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 		{text: []string{"between command and media"}, media: true},
 		{command: commandCompact},
 	} {
-		if got := drainFollowUps(queue, maxFollowUps, pending); !slices.Equal(got, tc.text) {
+		if got := drainFollowUps(queue, maxFollowUps, pending, nil); !slices.Equal(got, tc.text) {
 			t.Fatalf("follow-ups=%v, want %v", got, tc.text)
 		}
-		if got := drainFollowUps(queue, maxFollowUps, pending); len(got) != 0 || len(pending) != 1 {
+		if got := drainFollowUps(queue, maxFollowUps, pending, nil); len(got) != 0 || len(pending) != 1 {
 			t.Fatalf("checkpoint passed a pending barrier: %v", got)
 		}
 		item := <-pending
@@ -229,7 +229,7 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 			t.Fatalf("pending item=%+v, want command=%q, media=%v", item, tc.command, tc.media)
 		}
 	}
-	if got := drainFollowUps(queue, maxFollowUps, pending); !slices.Equal(got, []string{"after media and command"}) {
+	if got := drainFollowUps(queue, maxFollowUps, pending, nil); !slices.Equal(got, []string{"after media and command"}) {
 		t.Fatalf("last follow-up = %v", got)
 	}
 }

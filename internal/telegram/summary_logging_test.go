@@ -146,7 +146,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				serve(ctx, b, reasoningSummaryTestTopic, queue, model, history, zap.New(core), nil)
+				serve(ctx, b, reasoningSummaryTestTopic, queue, model, history, zap.New(core), nil, nil)
 			}()
 			t.Cleanup(func() {
 				cancel()

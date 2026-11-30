@@ -61,7 +61,8 @@ func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64
 	}
 }
 
-func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) {
+// serveContextCommand reports whether the current conversation was reset.
+func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) bool {
 	turnID := rand.Text()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
 	ctx, turn := tracing.StartTurn(ctx, "telegram."+string(command), turnID)
@@ -84,11 +85,12 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 			case conversation.CompactionNoSavings:
 				notice = "压缩未能缩短上下文，已保留原样。"
 			case conversation.CompactionApplied:
-				return // The progress message carries the confirmation.
+				return false // The progress message carries the confirmation.
 			}
 		}
 	default:
-		return
+		return false
 	}
-	deliverTurn(ctx, b, k, "context_command", notice, err, turnLogger)
+	deliverTurn(ctx, b, k, "context_command", notice, err, nil, turnLogger)
+	return command == commandNew && err == nil
 }

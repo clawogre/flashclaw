@@ -13,9 +13,10 @@ import (
 	"testing"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 type replyStatusTransport func(*http.Request) (*http.Response, error)
@@ -120,7 +121,7 @@ func TestServeReplyStatus(t *testing.T) {
 			done := make(chan struct{})
 			go func() {
 				defer close(done)
-				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, emptyContextStore{}, zap.NewNop(), nil)
+				serve(ctx, b, conversation.Key{ChatID: chatID, ThreadID: tc.thread}, queue, model, emptyContextStore{}, zap.NewNop(), nil, nil)
 			}()
 			defer func() {
 				cancel()

@@ -64,7 +64,7 @@ func TestServeTurnHasNoInternalDeadlineAndHonorsShutdown(t *testing.T) {
 				done := make(chan struct{})
 				go func() {
 					defer close(done)
-					serve(ctx, b, conversation.Key{ChatID: 1}, queue, provider, history, zap.NewNop(), nil)
+					serve(ctx, b, conversation.Key{ChatID: 1}, queue, provider, history, zap.NewNop(), nil, nil)
 				}()
 				<-started
 				time.Sleep(3 * time.Minute) // Virtual time, beyond all former turn deadlines.

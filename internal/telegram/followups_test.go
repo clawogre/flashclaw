@@ -101,7 +101,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, provider, history, zap.NewNop(), nil)
+		serve(ctx, b, conversation.Key{ChatID: -1001234567890, ThreadID: 42}, queue, provider, history, zap.NewNop(), nil, nil)
 	}()
 	defer func() { cancel(); <-done }()
 	next := func() display {
@@ -182,7 +182,7 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 		return "", err
 	})
 	serveTurn(t.Context(), b, key, conversation.New(model, followUpWriteErrorStore{store}, key), queue, nil,
-		incoming{messageID: 1, text: "original"}, zap.NewNop(), nil)
+		incoming{messageID: 1, text: "original"}, zap.NewNop(), nil, nil)
 	if want := []string{turnErrorHeading + "\n暂时无法读写对话记录。"}; !slices.Equal(messages, want) {
 		t.Fatalf("displayed %q, want only a history error notice", messages)
 	}
@@ -195,10 +195,10 @@ func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {
 	queue <- incoming{messageID: 19, text: "one"}
 	queue <- incoming{messageID: 20, text: "two"}
 	queue <- incoming{messageID: 21, text: "later"}
-	if got := drainFollowUps(queue, 2, make(chan incoming, 1)); !slices.Equal(got, []string{"one", "two"}) {
+	if got := drainFollowUps(queue, 2, make(chan incoming, 1), nil); !slices.Equal(got, []string{"one", "two"}) {
 		t.Fatalf("batch=%v", got)
 	}
-	if got := drainFollowUps(queue, 0, make(chan incoming, 1)); len(got) != 0 {
+	if got := drainFollowUps(queue, 0, make(chan incoming, 1), nil); len(got) != 0 {
 		t.Fatalf("cap exhausted: batch=%v", got)
 	}
 	if got := <-queue; got != (incoming{messageID: 21, text: "later"}) {

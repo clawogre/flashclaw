@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -168,9 +169,12 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			continue
 		}
 		if len(calls) != 0 {
-			batch, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls)
+			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls)
 			if err != nil {
 				return "", err
+			}
+			if terminal != nil {
+				return terminal.Text, nil
 			}
 			appendUser(batch)
 			continue
@@ -254,7 +258,7 @@ func (r openAIRequest) encode() ([]byte, error) {
 	return body, nil
 }
 
-func appendToolRound(ctx context.Context, turnTools tools.ToolSet, input *openAIRequest, content string, calls []openAIToolCall) ([]string, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall) ([]string, *tools.TerminalReply, error) {
 	assistant := openAIMessage{Role: "assistant", ToolCalls: calls}
 	if content != "" {
 		assistant.Content = &content
@@ -265,40 +269,55 @@ func appendToolRound(ctx context.Context, turnTools tools.ToolSet, input *openAI
 	// before executing anything. Bound actual output by its JSON wire size.
 	fallback := `{"error":"tool result exceeds size limit"}`
 	skipped := `{"error":"skipped: newer user input"}`
-	for _, call := range calls {
-		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &fallback, ToolCallID: call.ID})
+	terminalIndex := slices.IndexFunc(calls, func(call openAIToolCall) bool {
+		return turnTools.IsTerminal(call.Function.Name)
+	})
+	for i, call := range calls {
+		output := fallback
+		if terminalIndex >= 0 && i != terminalIndex {
+			output = tools.SkippedForTerminal
+		}
+		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &output, ToolCallID: call.ID})
 	}
 	body, err := input.encode()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	remaining := maxToolRequestBytes - len(body)
 	fallbackJSON, _ := json.Marshal(fallback)
 	for i, call := range calls {
+		if terminalIndex >= 0 && i != terminalIndex {
+			continue
+		}
 		batch, err := conversation.TakeFollowUps(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if len(batch) != 0 {
 			for j := i; j < len(calls); j++ {
-				input.Messages[firstResult+j].Content = &skipped
+				if terminalIndex < 0 || j == terminalIndex {
+					input.Messages[firstResult+j].Content = &skipped
+				}
 			}
-			return batch, nil
+			return batch, nil, nil
 		}
 		result := turnTools.Execute(ctx, call.Function.Name, call.Function.Arguments)
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		if len(result) <= maxToolResultBytes {
-			resultJSON, _ := json.Marshal(result)
+		if result.Terminal != nil {
+			return nil, result.Terminal, nil
+		}
+		if len(result.Output) <= maxToolResultBytes {
+			resultJSON, _ := json.Marshal(result.Output)
 			extra := len(resultJSON) - len(fallbackJSON)
 			if len(resultJSON) <= maxToolResultBytes && extra <= remaining {
-				input.Messages[firstResult+i].Content = &result
+				input.Messages[firstResult+i].Content = &result.Output
 				remaining -= extra
 			}
 		}
 	}
-	return nil, nil
+	return nil, nil, nil
 }
 
 func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, validate func(openAIChoice) error) (choice openAIChoice, err error) {
