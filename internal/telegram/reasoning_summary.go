@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	reasoningSummaryMaxRunes       = 20
+	reasoningSummaryMaxRunes       = 100
 	reasoningSummaryMaxLines       = 24
 	turnProgressMaxUTF16           = 4096 // Conservative text limit, also used for entity ranges.
 	turnProgressQueueLines         = 256
@@ -124,9 +124,6 @@ func reasoningSummaryLine(text string) string {
 				return strings.TrimSpace(line[:i]) + "…"
 			}
 			count++
-		}
-		if strings.TrimSpace(rest) != "" {
-			return line + "…"
 		}
 		return strings.Clone(line)
 	}

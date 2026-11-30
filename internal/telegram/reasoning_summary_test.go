@@ -97,6 +97,23 @@ func noReasoningSummaryCall(t *testing.T, calls <-chan reasoningSummaryWireCall)
 	}
 }
 
+func TestReasoningSummaryFirstLineLength(t *testing.T) {
+	under := strings.Repeat("界", 99)
+	exact := under + "🙂"
+	for _, tc := range []struct{ name, input, want string }{
+		{"short multiline", "Searching for another source\nExtra details", "Searching for another source"},
+		{"99 characters", under, under},
+		{"100 characters with Markdown", "**" + exact + "**\nSecond line", exact},
+		{"101 characters", exact + "字", exact + "…"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := reasoningSummaryLine(tc.input); got != tc.want {
+				t.Errorf("reasoningSummaryLine() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
@@ -105,8 +122,8 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		report("\r\n \t\n　")
 		noReasoningSummaryCall(t, calls)
 
-		const first = "先看 输入 🙂…"
-		const second = "🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九…"
+		const first = "先看 输入 🙂"
+		const second = "🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
 		report(" \n \t\r\n　先看 *输入* 🙂  \r\n  忽略第二行 ")
 		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
 		if sent.Get("message_thread_id") != "42" || sent.Has("message_id") {
@@ -156,7 +173,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		if time.Since(began) != 0 {
 			t.Error("finish waited for the edit coalescing window")
 		}
-		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"\n🧠 末行…")
+		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"\n🧠 末行")
 		report("after finish")
 		noReasoningSummaryCall(t, calls)
 	})
@@ -289,7 +306,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 		})
 		report, _, finish := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report("**Calculating replay lag**")
-		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "🧠 Calculating replay l…" {
+		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "🧠 Calculating replay lag" {
 			t.Errorf("unexpected progress text %q", text)
 		}
 		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
