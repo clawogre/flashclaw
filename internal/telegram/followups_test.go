@@ -198,10 +198,10 @@ func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {
 	queue.enqueue(incoming{messageID: 19, text: "one"})
 	queue.enqueue(incoming{messageID: 20, text: "two"})
 	queue.enqueue(incoming{messageID: 21, text: "later"})
-	if got := queue.drainFollowUps(2, nil); !slices.Equal(got, []string{"one", "two"}) {
+	if got, _ := queue.drainFollowUps(2, nil); !slices.Equal(got, []string{"one", "two"}) {
 		t.Fatalf("batch=%v", got)
 	}
-	if got := queue.drainFollowUps(0, nil); len(got) != 0 {
+	if got, _ := queue.drainFollowUps(0, nil); len(got) != 0 {
 		t.Fatalf("cap exhausted: batch=%v", got)
 	}
 	if got := queue.next(); got != (incoming{messageID: 21, text: "later"}) {

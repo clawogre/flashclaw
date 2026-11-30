@@ -37,10 +37,11 @@ func (q *Queries) LoadContext(ctx context.Context, arg LoadContextParams) (LoadC
 }
 
 const resetContext = `-- name: ResetContext :exec
-INSERT INTO conversation_contexts (chat_id, thread_id, through_id, summary)
-SELECT ?1, ?2, COALESCE(MAX(id), 0), ''
+INSERT INTO conversation_contexts (chat_id, thread_id, through_id, summary, shell_generation)
+SELECT ?1, ?2, COALESCE(MAX(id), 0), '', 1
 FROM turns WHERE turns.chat_id = ?1 AND turns.thread_id = ?2
-ON CONFLICT(chat_id, thread_id) DO UPDATE SET through_id = excluded.through_id, summary = ''
+ON CONFLICT(chat_id, thread_id) DO UPDATE SET through_id = excluded.through_id, summary = '',
+    shell_generation = conversation_contexts.shell_generation + 1
 `
 
 type ResetContextParams struct {

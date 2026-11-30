@@ -10,3 +10,7 @@ import (
 func runShellCommand(context.Context, string, string) (any, error) {
 	return nil, errors.New("shell execution requires Unix")
 }
+
+func startBackgroundProcess(string, string, chan<- struct{}) (backgroundProcess, error) {
+	return nil, errors.New("shell execution requires Unix")
+}

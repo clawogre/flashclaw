@@ -73,7 +73,11 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 	defer func() { turn.End(err) }()
 	switch command {
 	case commandNew:
-		err = session.Reset(ctx)
+		if shells := backgroundShellsIn(ctx); shells != nil {
+			err = shells.ResetTopic(ctx, k, session.Reset)
+		} else {
+			err = session.Reset(ctx)
+		}
 		notice = "已开启新对话。"
 	case commandCompact:
 		progress := startTurnProgress(ctx, b, k)

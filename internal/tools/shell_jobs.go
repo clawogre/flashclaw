@@ -1,0 +1,283 @@
+package tools
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+)
+
+const (
+	maxBackgroundShells  = 8
+	shellJobWriteTimeout = 5 * time.Second
+)
+
+var errShellJobsUnavailable = errors.New("shell job state is unavailable")
+
+var startShell = Definition{
+	Name:        "start_shell",
+	Description: "Start one explicit Bash command in the background for this Telegram session and return its job ID immediately. Uses the same workspace, login startup and permissions as run_shell. Use only for a current Telegram user's explicit request to run a command in the background.",
+	Parameters:  shellParameters,
+}
+
+var shellStatus = Definition{
+	Name:        "shell_status",
+	Description: "Get the current state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. Use its ID from start_shell.",
+	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^[A-Z2-7]{26,}$"}}}`),
+}
+
+type shellStartResult struct {
+	ID    string                     `json:"id"`
+	State conversation.ShellJobState `json:"state"`
+}
+
+type backgroundProcess interface {
+	output() conversation.ShellJobOutput
+	wait() conversation.ShellJob
+	stop()
+}
+
+type activeShellJob struct {
+	scope       conversation.ShellJobScope
+	process     backgroundProcess
+	done        chan struct{}
+	interrupted conversation.ShellJobState
+	finished    bool
+}
+
+// BackgroundShells owns the live jobs of one Telegram service. The mutex
+// serializes admission, interruption and completion; no wait for a process
+// holds it.
+type BackgroundShells struct {
+	lifetime  context.Context
+	store     conversation.ShellJobStore
+	chatID    int64
+	workspace string
+	logger    *zap.Logger
+
+	mu        sync.Mutex
+	active    map[string]*activeShellJob
+	resetting map[conversation.Key]bool
+	closed    bool
+}
+
+func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatID int64, workspace string, logger *zap.Logger) (*BackgroundShells, error) {
+	recovery, cancel := context.WithTimeout(ctx, shellJobWriteTimeout)
+	defer cancel()
+	// Closing the previous instance's pipes tells its guards to stop their groups.
+	// Recovery only changes persisted state, with no saved command or PID.
+	if err := store.InterruptShellJobs(recovery, chatID); err != nil {
+		return nil, fmt.Errorf("recover background shell jobs: %w", err)
+	}
+	m := &BackgroundShells{
+		lifetime: ctx, store: store, chatID: chatID, workspace: workspace, logger: logger,
+		active: make(map[string]*activeShellJob), resetting: make(map[conversation.Key]bool),
+	}
+	context.AfterFunc(ctx, m.Close)
+	return m, nil
+}
+
+// WithTools binds access to the topic's current persisted generation for this turn.
+func (m *BackgroundShells) WithTools(ctx context.Context, key conversation.Key, canStart func() bool) context.Context {
+	if key.ChatID != m.chatID {
+		return ctx
+	}
+	generation, err := m.store.ShellGeneration(ctx, key)
+	if err != nil {
+		if ctx.Err() == nil {
+			m.logger.Warn("Background shell tools unavailable")
+		}
+		return ctx
+	}
+	scope := conversation.ShellJobScope{Key: key, Generation: generation}
+	ctx = withTurnTool(ctx, turnTool{def: shellStatus, execute: func(ctx context.Context, args string) TurnResult {
+		type input struct {
+			ID string `json:"id"`
+		}
+		return TurnResult{Output: invoke(args, func(a input) (any, error) { return m.status(ctx, scope, a.ID) })}
+	}})
+	if canStart == nil || !canStart() {
+		return ctx
+	}
+	return withTurnTool(ctx, turnTool{def: startShell, execute: func(ctx context.Context, args string) TurnResult {
+		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
+			if !canStart() {
+				return nil, errors.New("starting a shell job requires a direct Telegram user request")
+			}
+			description, err := a.activityDescription()
+			if err != nil {
+				return nil, err
+			}
+			reportActivity(ctx, startShell.Name, description)
+			return m.start(ctx, scope, a.Command)
+		})}
+	}})
+}
+
+func (m *BackgroundShells) start(ctx context.Context, scope conversation.ShellJobScope, command string) (shellStartResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return shellStartResult{}, err
+	}
+	if m.closed || m.lifetime.Err() != nil {
+		return shellStartResult{}, errors.New("background shell service is stopping")
+	}
+	if m.resetting[scope.Key] {
+		return shellStartResult{}, errors.New("shell session is resetting")
+	}
+	if len(m.active) >= maxBackgroundShells {
+		return shellStartResult{}, fmt.Errorf("background shell limit reached (%d active jobs)", maxBackgroundShells)
+	}
+
+	id := rand.Text()
+	created, err := m.store.CreateShellJob(ctx, scope, id)
+	if err != nil {
+		return shellStartResult{}, errShellJobsUnavailable
+	}
+	if !created {
+		return shellStartResult{}, errors.New("shell session has changed")
+	}
+	state := conversation.ShellLaunchFailed
+	if m.lifetime.Err() != nil {
+		state = conversation.ShellInterruptedRestart
+	} else if ctx.Err() == nil {
+		changed := make(chan struct{}, 1)
+		process, err := startBackgroundProcess(m.workspace, command, changed)
+		if err == nil {
+			job := &activeShellJob{scope: scope, process: process, done: make(chan struct{})}
+			m.active[id] = job
+			go m.track(id, job, changed)
+			return shellStartResult{ID: id, State: conversation.ShellRunning}, nil
+		}
+	}
+
+	if err := m.save(scope, conversation.ShellJob{ID: id, State: state}); err != nil {
+		m.logger.Warn("Background shell launch state write failed")
+	}
+	return shellStartResult{ID: id, State: state}, nil
+}
+
+func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, error) {
+	if len(id) < 26 {
+		return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+	}
+	m.mu.Lock()
+	if m.resetting[scope.Key] {
+		m.mu.Unlock()
+		return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+	}
+	if job := m.active[id]; job != nil && job.scope == scope {
+		output := job.process.output()
+		m.mu.Unlock()
+		return conversation.ShellJob{ID: id, State: conversation.ShellRunning, ShellJobOutput: output}, nil
+	}
+	m.mu.Unlock()
+	job, err := m.store.ReadShellJob(ctx, scope, id)
+	if errors.Is(err, conversation.ErrShellJobNotFound) {
+		return conversation.ShellJob{}, err
+	}
+	if err != nil || job.State == conversation.ShellRunning {
+		return conversation.ShellJob{}, errShellJobsUnavailable
+	}
+	return job, nil
+}
+
+func (m *BackgroundShells) track(id string, job *activeShellJob, changed <-chan struct{}) {
+	waited := make(chan conversation.ShellJob, 1)
+	go func() { waited <- job.process.wait() }()
+	reported := false
+	for {
+		select {
+		case <-changed:
+			result := conversation.ShellJob{ID: id, State: conversation.ShellRunning, ShellJobOutput: job.process.output()}
+			if err := m.save(job.scope, result); err != nil && !reported {
+				m.logger.Warn("Background shell output write failed")
+				reported = true
+			}
+		case result := <-waited:
+			m.finish(id, job, result)
+			return
+		}
+	}
+}
+
+func (m *BackgroundShells) finish(id string, job *activeShellJob, result conversation.ShellJob) {
+	m.mu.Lock()
+	job.finished = true
+	if job.interrupted != "" {
+		result.State = job.interrupted
+	}
+	m.mu.Unlock()
+
+	result.ID = id
+	if err := m.save(job.scope, result); err != nil {
+		m.logger.Warn("Background shell final state write failed")
+	}
+	m.mu.Lock()
+	delete(m.active, id)
+	close(job.done)
+	m.mu.Unlock()
+}
+
+func (m *BackgroundShells) save(scope conversation.ShellJobScope, job conversation.ShellJob) error {
+	ctx, cancel := context.WithTimeout(context.Background(), shellJobWriteTimeout)
+	defer cancel()
+	return m.store.SaveShellJob(ctx, scope, job)
+}
+
+// ResetTopic blocks shell admission for the topic until its context reset has
+// committed and the old processes have stopped. A failed reset leaves them live.
+func (m *BackgroundShells) ResetTopic(ctx context.Context, key conversation.Key, reset func(context.Context) error) error {
+	m.mu.Lock()
+	if m.resetting[key] {
+		m.mu.Unlock()
+		return errors.New("shell session is already resetting")
+	}
+	m.resetting[key] = true
+	m.mu.Unlock()
+	defer func() {
+		m.mu.Lock()
+		delete(m.resetting, key)
+		m.mu.Unlock()
+	}()
+	if err := reset(ctx); err != nil {
+		return err
+	}
+	m.interrupt(&key, conversation.ShellInterruptedReset)
+	return nil
+}
+
+// Close stops all process groups and waits for their final state writes.
+func (m *BackgroundShells) Close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	m.interrupt(nil, conversation.ShellInterruptedRestart)
+}
+
+func (m *BackgroundShells) interrupt(key *conversation.Key, state conversation.ShellJobState) {
+	m.mu.Lock()
+	var done []chan struct{}
+	for _, job := range m.active {
+		if key != nil && job.scope.Key != *key {
+			continue
+		}
+		if !job.finished && job.interrupted == "" {
+			job.interrupted = state
+			job.process.stop()
+		}
+		done = append(done, job.done)
+	}
+	m.mu.Unlock()
+	for _, ch := range done {
+		<-ch
+	}
+}

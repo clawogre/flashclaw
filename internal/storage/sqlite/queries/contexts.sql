@@ -18,7 +18,8 @@ WHERE COALESCE(c.through_id, 0) = CAST(sqlc.arg(expected_through_id) AS INTEGER)
 ON CONFLICT(chat_id, thread_id) DO UPDATE SET through_id = excluded.through_id, summary = excluded.summary;
 
 -- name: ResetContext :exec
-INSERT INTO conversation_contexts (chat_id, thread_id, through_id, summary)
-SELECT sqlc.arg(chat_id), sqlc.arg(thread_id), COALESCE(MAX(id), 0), ''
+INSERT INTO conversation_contexts (chat_id, thread_id, through_id, summary, shell_generation)
+SELECT sqlc.arg(chat_id), sqlc.arg(thread_id), COALESCE(MAX(id), 0), '', 1
 FROM turns WHERE turns.chat_id = sqlc.arg(chat_id) AND turns.thread_id = sqlc.arg(thread_id)
-ON CONFLICT(chat_id, thread_id) DO UPDATE SET through_id = excluded.through_id, summary = '';
+ON CONFLICT(chat_id, thread_id) DO UPDATE SET through_id = excluded.through_id, summary = '',
+    shell_generation = conversation_contexts.shell_generation + 1;
