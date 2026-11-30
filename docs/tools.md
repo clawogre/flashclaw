@@ -1,6 +1,6 @@
 # 工作区工具
 
-Telegram Bot 和 `ask` 向支持函数调用的后端提供五个通用工具。Telegram 专用工具包括 [`send_telegram_media`](telegram-media.md)、[`ask_question`](#telegram-问答)、[`wait_for`](#telegram-回合内等待) 以及[会话定时器工具](tickers.md)。普通工具在 FlashClaw 本机执行，结果发给当前模型，用于完成本轮回复。SQLite 保存用户消息和最终回复。Bot 和 `ask` 均不设整轮超时、工具批次或次数上限。单次模型请求仍受网络超时及大小限制。
+Telegram Bot 和 `ask` 向支持函数调用的后端提供五个通用工具。Telegram 专用工具包括 [`send_telegram_media`](telegram-media.md)、[`ask_question`](#telegram-问答)、[`wait_for`](#telegram-回合内等待)、[后台 Shell](#telegram-后台-shell)以及[会话定时器工具](tickers.md)。普通工具在 FlashClaw 本机执行，结果发给当前模型，用于完成本轮回复。SQLite 保存用户消息和最终回复。Bot 和 `ask` 均不设整轮超时、工具批次或次数上限。单次模型请求仍受网络超时及大小限制。
 
 | 工具 | 用法 |
 | --- | --- |
@@ -32,6 +32,14 @@ Bot 需要用户补充信息、选择或确认才能继续时，优先使用 `as
 | `timeout` | 等待时间已到。 |
 
 成功时工具结果只包含 `reason`。当前回合继续，由后续正常模型请求的检查点接入并保存补充消息和定时器事件。命令留在队列中，按原顺序单独处理。
+
+## Telegram 后台 Shell
+
+在当前话题直接要求 Bot 在后台运行一条命令。模型用 `start_shell` 启动并返回 ID，参数与 `run_shell` 相同。命令沿用工作区、Bash 登录环境和服务账号的权限。每个服务实例最多同时运行 8 个后台命令。一旦本轮任一模型请求接入定时器事件，该轮后续调用 `start_shell` 会被拒绝，仍可用 `shell_status` 查询。
+
+用 ID 询问进度时，模型通过 `shell_status` 查询当前会话的状态、退出码和输出。stdout 和 stderr 各保留前 16 KiB，超出上限时以 `truncated` 标记。也可以用[会话定时器](tickers.md)定期查询已有 ID。SQLite 在运行期间保存已捕获的输出，并在退出后记录最终状态及退出码。
+
+后台命令可以跨回合继续运行。成功执行 `/new` 时会停止本话题旧会话的命令进程组，此后查询使用新会话。服务退出时停止后台命令进程组。重启后，同一会话可查询原 ID，未完成的命令显示 `interrupted_by_restart`。主动脱离进程组的进程仍受操作系统和服务部署的限制。
 
 ## 文件读写
 

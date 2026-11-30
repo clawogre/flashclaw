@@ -9,10 +9,11 @@ import (
 )
 
 type ConversationContext struct {
-	ChatID    int64
-	ThreadID  int64
-	ThroughID int64
-	Summary   string
+	ChatID          int64
+	ThreadID        int64
+	ThroughID       int64
+	Summary         string
+	ShellGeneration int64
 }
 
 type SessionTicker struct {
@@ -33,6 +34,18 @@ type SessionTickerEvent struct {
 	Description string
 	ScheduledAt int64
 	Announced   int64
+}
+
+type ShellJob struct {
+	ID         string
+	ChatID     int64
+	ThreadID   int64
+	Generation int64
+	State      string
+	ExitCode   sql.NullInt64
+	Stdout     []byte
+	Stderr     []byte
+	Truncated  int64
 }
 
 type ToolCall struct {

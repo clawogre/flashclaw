@@ -55,20 +55,21 @@ func (q *topicInbox) next() incoming {
 
 // Drain only the messages already available at this checkpoint. Messages
 // arriving after the final checkpoint or exceeding the cap start a later turn.
-func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (texts []string) {
+func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (texts []string, indirect bool) {
 	if q.pending != (incoming{}) {
-		return nil
+		return nil, false
 	}
 	for range remaining {
 		item := q.pop()
 		if item == (incoming{}) {
-			return texts
+			break
 		}
 		if item.blocksFollowUps(active) {
 			q.pending = item
-			return texts
+			break
 		}
 		texts = append(texts, item.text)
+		indirect = indirect || item.indirect
 	}
-	return texts
+	return texts, indirect
 }

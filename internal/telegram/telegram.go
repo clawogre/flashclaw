@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/go-telegram/bot"
@@ -36,6 +37,7 @@ type incoming struct {
 	replyTo         questionTarget
 	questionContext string
 	ticker          *tickerNotice
+	indirect        bool
 }
 
 func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
@@ -56,6 +58,13 @@ type topicWorker struct {
 	tickers *topicTickers
 }
 
+type backgroundShellsKey struct{}
+
+func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
+	shells, _ := ctx.Value(backgroundShellsKey{}).(*tools.BackgroundShells)
+	return shells
+}
+
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
 func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string) error {
@@ -66,6 +75,14 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	ctx = withMessagePacer(ctx, chatID < 0)
+	if store, ok := history.(conversation.ShellJobStore); ok {
+		shells, err := tools.NewBackgroundShells(ctx, store, chatID, workspace, logger)
+		if err != nil {
+			return err
+		}
+		defer shells.Close()
+		ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
+	}
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
 		Timeout:       55 * time.Second,
@@ -216,6 +233,7 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	text := strings.TrimSpace(m.Text)
 	a := messageAttachment(m)
 	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued)}
+	item.indirect = m.ForwardOrigin != nil || m.ViaBot != nil
 	if command == commandTicker && a == nil {
 		args, ok := tickerArguments(m)
 		if !ok {
@@ -338,6 +356,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	silent := false
 	accepted := 0
 	var retired sync.WaitGroup
+	var allowShellStart atomic.Bool
 	if item.ticker != nil {
 		tickers.start(item.ticker)
 		handled = append(handled, item.ticker)
@@ -347,13 +366,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		text, quoted := conversation.QuoteTickerInput(item.text)
 		item.text = text
 		canManage := !quoted && item.attachment == nil
+		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
 		modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
-			batch := queue.drainFollowUps(maxFollowUps-accepted, active)
+			batch, indirect := queue.drainFollowUps(maxFollowUps-accepted, active)
 			accepted += len(batch)
 			for i, text := range batch {
 				protected, quoted := conversation.QuoteTickerInput(text)
 				batch[i] = protected
 				canManage = canManage && !quoted
+			}
+			if indirect || !canManage {
+				allowShellStart.Store(false)
 			}
 			return batch, nil
 		})
@@ -379,6 +402,11 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if tickers != nil {
 		modelCtx = conversation.WithTickerSource(modelCtx, func(limit int) ([]conversation.TickerEvent, error) {
 			notices, err := tickers.take(turnCtx, limit)
+			if len(notices) != 0 {
+				// Providers build the tool set before taking ticker input.
+				// The start_shell handler checks this flag on each call.
+				allowShellStart.Store(false)
+			}
 			events := make([]conversation.TickerEvent, 0, len(notices))
 			for _, notice := range notices {
 				events = append(events, notice.event)
@@ -395,6 +423,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		item.text, err = media.receive(turnCtx, b, item.attachment)
 	}
 	if err == nil {
+		if shells := backgroundShellsIn(ctx); shells != nil {
+			modelCtx = shells.WithTools(modelCtx, k, allowShellStart.Load)
+		}
 		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {
 			return queue.waitFor(ctx, tickers, item.ticker == nil && accepted < maxFollowUps, active, turnLogger)
 		})

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -27,12 +28,8 @@ func runShellCommand(ctx context.Context, workspace, command string) (any, error
 	}
 
 	var stdout, stderr shellOutput
-	cmd := exec.Command("/bin/bash", "-lc", command)
-	cmd.Dir = workspace
+	cmd := newShellCommand(workspace, command)
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	// Don't hang after shell exit if a background process still holds a pipe.
-	cmd.WaitDelay = 2 * time.Second
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start shell: %w", err)
 	}
@@ -54,25 +51,51 @@ func runShellCommand(ctx context.Context, workspace, command string) (any, error
 	if err != nil && !errors.As(err, &exitErr) && !errors.Is(err, exec.ErrWaitDelay) {
 		return nil, fmt.Errorf("wait for shell: %w", err)
 	}
+	out, outTruncated := stdout.snapshot()
+	errOut, errTruncated := stderr.snapshot()
 	return shellResult{
 		ExitCode:  cmd.ProcessState.ExitCode(),
-		Stdout:    stdout.buf.String(),
-		Stderr:    stderr.buf.String(),
-		Truncated: stdout.truncated || stderr.truncated || errors.Is(err, exec.ErrWaitDelay),
+		Stdout:    out,
+		Stderr:    errOut,
+		Truncated: outTruncated || errTruncated || errors.Is(err, exec.ErrWaitDelay),
 	}, nil
 }
 
+func newShellCommand(workspace, command string) *exec.Cmd {
+	cmd := exec.Command("/bin/bash", "-lc", command)
+	cmd.Dir = workspace
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// Bound the time spent waiting on inherited output pipes after shell exit.
+	cmd.WaitDelay = 2 * time.Second
+	return cmd
+}
+
 type shellOutput struct {
+	mu        sync.Mutex
 	buf       bytes.Buffer
 	truncated bool
+	changed   chan<- struct{}
 }
 
 func (o *shellOutput) Write(p []byte) (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
 	n := min(len(p), maxShellOutputBytes-o.buf.Len())
-	if n < len(p) {
-		o.truncated = true
+	overflow := n < len(p)
+	if n != 0 || (overflow && !o.truncated) {
+		o.truncated = o.truncated || overflow
+		_, _ = o.buf.Write(p[:n])
+		select {
+		case o.changed <- struct{}{}:
+		default:
+		}
 	}
-	_, _ = o.buf.Write(p[:n])
 	// Drain everything so reaching the capture limit doesn't break the command.
 	return len(p), nil
+}
+
+func (o *shellOutput) snapshot() (string, bool) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.buf.String(), o.truncated
 }

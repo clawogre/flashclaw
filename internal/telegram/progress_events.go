@@ -53,7 +53,7 @@ func toolActivityLine(name, detail string) string {
 		label = "🔍 查看"
 	case "write_file":
 		label = "✏️ 编辑"
-	case "run_shell":
+	case "run_shell", "start_shell":
 		return "🛠️ " + detail
 	case "send_telegram_media":
 		return "📎 发送 Telegram 附件"

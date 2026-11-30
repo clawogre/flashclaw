@@ -207,7 +207,7 @@ func TestTickerMigrationIsAdditive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := current.Down(ctx); err != nil {
+	if _, err := current.DownTo(ctx, 4); err != nil {
 		t.Fatal(err)
 	}
 	var count int
