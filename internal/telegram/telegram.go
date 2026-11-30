@@ -27,20 +27,27 @@ const (
 )
 
 type incoming struct {
-	messageID int
-	text      string
+	messageID  int
+	text       string
+	attachment *attachment
 }
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger) error {
-	return run(ctx, token, chatID, userID, model, history, logger)
+func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, workspace string) error {
+	return run(ctx, token, chatID, userID, model, history, logger, workspace)
 }
 
-func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, opts ...bot.Option) error {
+func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.History, logger *zap.Logger, workspace string, opts ...bot.Option) error {
 	ctx, stop := context.WithCancel(ctx)
 	defer stop()
 	ctx = withMessagePacer(ctx, chatID < 0)
+	// Telegram embeds the bot token in request URLs. Never follow redirects.
+	httpClient := &http.Client{
+		Timeout:       55 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	media := newMediaTransport(workspace, httpClient)
 	var workers sync.WaitGroup
 	topics := make(map[conversation.Key]chan incoming)
 	recent := make(map[int64]struct{})
@@ -62,7 +69,7 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			}
 			queue = make(chan incoming, topicQueue)
 			topics[k] = queue
-			workers.Go(func() { serve(ctx, b, k, queue, model, history, logger) })
+			workers.Go(func() { serve(ctx, b, k, queue, model, history, logger, media) })
 		}
 		select {
 		case queue <- item:
@@ -74,12 +81,7 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			logger.Warn("topic queue full; message skipped")
 		}
 	}
-	// Telegram embeds the bot token in request URLs. Never follow redirects.
-	httpClient := &http.Client{
-		Timeout:       55 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
-	opts = append([]bot.Option{bot.WithHTTPClient(50*time.Second, httpClient)}, opts...)
+	opts = append([]bot.Option{bot.WithHTTPClient(50*time.Second, mediaAPIClient{httpClient})}, opts...)
 	opts = append(opts, bot.WithWorkers(1), bot.WithNotAsyncHandlers(),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message"}), bot.WithDefaultHandler(handle),
 		bot.WithErrorsHandler(func(err error) {
@@ -106,7 +108,8 @@ func route(m *models.Message, chatID, userID int64) (conversation.Key, incoming,
 		return conversation.Key{}, incoming{}, false
 	}
 	text := strings.TrimSpace(m.Text)
-	if text == "" || strings.HasPrefix(text, "/") {
+	a := messageAttachment(m)
+	if a == nil && (text == "" || strings.HasPrefix(text, "/")) {
 		return conversation.Key{}, incoming{}, false
 	}
 	// Omit message_thread_id in General and non-topic chats.
@@ -114,22 +117,29 @@ func route(m *models.Message, chatID, userID int64) (conversation.Key, incoming,
 	if m.IsTopicMessage && m.MessageThreadID > 1 {
 		k.ThreadID = m.MessageThreadID
 	}
-	return k, incoming{messageID: m.ID, text: text}, true
+	return k, incoming{messageID: m.ID, text: text, attachment: a}, true
 }
 
-func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.History, logger *zap.Logger) {
+func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.History, logger *zap.Logger, media *mediaTransport) {
 	session := conversation.New(model, history, k)
+	// Hold the first attachment seen by the follow-up checkpoint so it
+	// starts a new turn before any text queued behind it.
+	pending := make(chan incoming, 1)
 	for ctx.Err() == nil {
+		next := queue
+		if len(pending) != 0 {
+			next = pending
+		}
 		select {
 		case <-ctx.Done():
 			return
-		case item := <-queue:
-			serveTurn(ctx, b, k, session, queue, item, logger)
+		case item := <-next:
+			serveTurn(ctx, b, k, session, queue, pending, item, logger, media)
 		}
 	}
 }
 
-func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue <-chan incoming, item incoming, logger *zap.Logger) {
+func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue <-chan incoming, pending chan<- incoming, item incoming, logger *zap.Logger, media *mediaTransport) {
 	turnLogger := logger.With(zap.String("turn_id", rand.Text()))
 	allowTyping := markReceived(ctx, b, k, item.messageID)
 	if ctx.Err() != nil {
@@ -154,7 +164,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	accepted := 0
 	var retired sync.WaitGroup
 	modelCtx = conversation.WithFollowUpSource(modelCtx, func() []string {
-		batch := drainFollowUps(queue, maxFollowUps-accepted)
+		batch := drainFollowUps(queue, maxFollowUps-accepted, pending)
 		if len(batch) != 0 {
 			accepted += len(batch)
 			// Finalize the old segment without delaying model work. The
@@ -168,7 +178,14 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		return batch
 	})
-	reply, err := session.Reply(modelCtx, item.text)
+	var reply string
+	var err error
+	if item.attachment != nil {
+		item.text, err = media.receive(turnCtx, b, item.attachment)
+	}
+	if err == nil {
+		reply, err = session.Reply(media.withSender(modelCtx, b, k), item.text)
+	}
 	cancel()
 	if typingDone != nil {
 		<-typingDone
@@ -202,10 +219,19 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 
 // Drain only the messages already available at this checkpoint. Messages
 // arriving after the final checkpoint or exceeding the cap start a later turn.
-func drainFollowUps(queue <-chan incoming, remaining int) (texts []string) {
+func drainFollowUps(queue <-chan incoming, remaining int, pending chan<- incoming) (texts []string) {
+	// Media always starts a new turn. Preserve the first attachment and do
+	// not pull any text from behind it into the current model turn.
+	if len(pending) != 0 {
+		return nil
+	}
 	for range remaining {
 		select {
 		case item := <-queue:
+			if item.attachment != nil {
+				pending <- item
+				return texts
+			}
 			texts = append(texts, item.text)
 		default:
 			return texts

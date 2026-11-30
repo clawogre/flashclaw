@@ -247,3 +247,58 @@ func TestCodexRejectsToolContinuationThatExceedsRequestSize(t *testing.T) {
 		t.Fatalf("completion = %q, %v; executions = %d, requests = %d", got, err, executions, requests.Load())
 	}
 }
+
+func TestCodexTelegramToolOnlyAdvertisedInBoundTurn(t *testing.T) {
+	const name = "send_telegram_media"
+	var requests atomic.Int32
+	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Tools []map[string]any
+			Input []map[string]any
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		i := requests.Add(1)
+		if i == 3 {
+			for _, tool := range req.Tools {
+				if tool["name"] == name {
+					t.Error("standalone request advertised Telegram upload")
+				}
+			}
+		} else if len(req.Tools) != 6 || req.Tools[5]["name"] != name {
+			t.Errorf("missing Telegram turn tool: %+v", req.Tools)
+		}
+		if i == 1 {
+			emitCompletion(w, functionCall("upload", name, `{"kind":"photo","path":"media/outbound/example.jpg"}`))
+			return
+		}
+		if i == 2 {
+			last := req.Input[len(req.Input)-1]
+			output, _ := last["output"].(string)
+			if last["call_id"] != "upload" || !strings.Contains(output, `"message_id":456`) {
+				t.Errorf("wrong upload continuation: %+v", last)
+			}
+		}
+		emitCompletion(w, map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": "Done"}}})
+	}).WithTools(tools.New(t.TempDir()))
+	sends := 0
+	ctx := tools.WithTelegramMediaSender(t.Context(), func(_ context.Context, got tools.TelegramMediaArgs) (int, error) {
+		sends++
+		if got.Kind != "photo" || got.Path != "media/outbound/example.jpg" {
+			t.Errorf("wrong tool arguments: %+v", got)
+		}
+		return 456, nil
+	})
+	messages := []conversation.Message{{Role: "user", Content: "send example"}}
+	for _, requestCtx := range []context.Context{ctx, t.Context()} {
+		if got, err := m.Complete(requestCtx, messages); err != nil || got != "Done" {
+			t.Fatalf("reply %q, %v", got, err)
+		}
+	}
+	if requests.Load() != 3 || sends != 1 {
+		t.Fatalf("got %d requests and %d uploads", requests.Load(), sends)
+	}
+}
