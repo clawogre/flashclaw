@@ -1,0 +1,313 @@
+package telegram
+
+import (
+	"context"
+	"net/http"
+	"slices"
+	"strconv"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+)
+
+func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := openContextTestStore(t)
+				ctx, requests, provider := tickerTestModel(t, backend)
+				ctx, cancel := context.WithCancel(ctx)
+				batches := make(chan []models.Update, 1)
+				outputs := make(chan contextTestOutput, 16)
+				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+					switch method {
+					case "setMyCommands":
+						telegramOK(w, true)
+					case "getUpdates":
+						select {
+						case batch := <-batches:
+							telegramOK(w, batch)
+						case <-r.Context().Done():
+							telegramOK(w, []models.Update{})
+						}
+					default:
+						contextTestReply(t, w, r, method, outputs)
+					}
+				})
+				key := tickerTestKey
+				const userID = 9
+				workspace := t.TempDir()
+				done := make(chan error, 1)
+				go func() {
+					done <- run(ctx, contextTestToken, key.ChatID, userID, provider, store, zap.NewNop(), workspace, opts...)
+				}()
+				defer func() {
+					cancel()
+					if err := <-done; err != nil {
+						t.Error(err)
+					}
+				}()
+
+				const original = "wait for a supplement"
+				batches <- []models.Update{update(1, 1, key.ThreadID, key.ChatID, userID, original)}
+				first := waitTicker(t, ctx, requests)
+				startWaitFor(t, first, "follow", `{}`)
+
+				batches <- []models.Update{
+					update(2, 2, key.ThreadID, key.ChatID, userID+1, "wrong user"),
+					update(3, 3, key.ThreadID, key.ChatID+1, userID, "wrong chat"),
+					commandUpdate(4, key.ThreadID, key.ChatID, userID+1, "/new"),
+					update(5, 5, key.ThreadID+1, key.ChatID, userID, "another topic"),
+				}
+				other := waitTicker(t, ctx, requests)
+				if !slices.Equal(other.items, []tickerTestItem{{kind: "user", text: "another topic"}}) {
+					t.Fatalf("unrelated updates released the wait: %+v", other.items)
+				}
+				other.reply <- tickerTestResponse{text: "other reply"}
+				out := waitTicker(t, ctx, outputs)
+				if out.method != "sendRichMessage" || out.form.Get("message_thread_id") != strconv.Itoa(key.ThreadID+1) ||
+					testRichMarkdown(t, out.form.Get("rich_message")) != "other reply" {
+					t.Fatalf("unrelated topic reply = %+v", out)
+				}
+				synctest.Wait()
+				if len(requests) != 0 {
+					t.Fatal("unrelated updates started another model request in the waiting topic")
+				}
+
+				const supplement = "authorized supplement"
+				u := update(6, 6, key.ThreadID, key.ChatID, userID, supplement)
+				batches <- []models.Update{u, u}
+				second := waitTicker(t, ctx, requests)
+				want := []tickerTestItem{
+					{kind: "user", text: original}, {"call", "follow", "wait_for"}, {"result", "follow", `{"reason":"follow_up"}`},
+					{kind: "user", text: supplement},
+				}
+				if !slices.Equal(second.items, want) {
+					t.Fatalf("follow-up continuation = %+v, want %+v", second.items, want)
+				}
+				_, rows := loadContextTestTurns(t, store, key)
+				checkContextTestArchive(t, rows, []conversation.Turn{{User: original + "\n\n" + supplement}})
+				startWaitFor(t, second, "reset", `{"seconds":60}`)
+
+				batches <- []models.Update{
+					commandUpdate(7, key.ThreadID, key.ChatID, userID, "/new"),
+					update(8, 8, key.ThreadID, key.ChatID, userID, "after reset"),
+					update(9, 9, key.ThreadID, key.ChatID, userID, "second after reset"),
+				}
+				third := waitTicker(t, ctx, requests)
+				want = append(want, tickerTestItem{"call", "reset", "wait_for"}, tickerTestItem{"result", "reset", `{"reason":"command"}`})
+				if !slices.Equal(third.items, want) {
+					t.Fatalf("command continuation = %+v, want %+v", third.items, want)
+				}
+				synctest.Wait() // Admit the whole batch before allowing the old turn to finish.
+				third.reply <- tickerTestResponse{text: "old reply"}
+				fourth := waitTicker(t, ctx, requests)
+				want = []tickerTestItem{{kind: "user", text: "after reset"}, {kind: "user", text: "second after reset"}}
+				if !slices.Equal(fourth.items, want) {
+					t.Fatalf("first request after reset = %+v, want %+v", fourth.items, want)
+				}
+				fourth.reply <- tickerTestResponse{text: "new reply"}
+				var replies []string
+				for len(replies) < 3 {
+					out := waitTicker(t, ctx, outputs)
+					switch {
+					case out.method == "sendRichMessage":
+						replies = append(replies, testRichMarkdown(t, out.form.Get("rich_message")))
+					case out.form.Get("text") == "已开启新对话。":
+						replies = append(replies, out.form.Get("text"))
+					}
+				}
+				if !slices.Equal(replies, []string{"old reply", "已开启新对话。", "new reply"}) {
+					t.Fatalf("reply order = %v", replies)
+				}
+				_, rows = loadContextTestTurns(t, store, key)
+				checkContextTestArchive(t, rows, []conversation.Turn{
+					{User: original + "\n\n" + supplement, Assistant: "old reply"},
+					{User: "after reset\n\nsecond after reset", Assistant: "new reply"},
+				})
+			})
+		})
+	}
+}
+
+func TestTelegramWaitForTicker(t *testing.T) {
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				store := openContextTestStore(t)
+				other := conversation.Key{ChatID: tickerTestKey.ChatID, ThreadID: tickerTestKey.ThreadID + 1}
+				seedTicker(t, store, other)
+				gate := &waitForClaimGate{TickerStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+				ctx, requests, provider := tickerTestModel(t, backend)
+				queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, gate)
+				const original = "wait for the due timer"
+				queue.enqueue(incoming{messageID: 1, text: original})
+				first := waitTicker(t, ctx, requests)
+				gate.armed.Store(true)
+				startWaitFor(t, first, "wait", `{"seconds":60}`)
+
+				pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
+				tickers.signal() // A stale local signal while only the other topic has an event.
+				synctest.Wait()
+				select {
+				case <-gate.entered:
+					t.Fatal("a stale signal caused a claim before the wait ended")
+				case got := <-requests:
+					t.Fatalf("a stale signal ended the wait: %+v", got.items)
+				default:
+				}
+
+				seedTicker(t, store, tickerTestKey)
+				pollTestTicker(t, ctx, tickers, tickerTestStart.Add(10*time.Minute))
+				waitTicker(t, ctx, gate.entered)
+				_, rows := loadContextTestTurns(t, store, tickerTestKey)
+				checkContextTestArchive(t, rows, []conversation.Turn{{User: original}})
+				if pending, err := store.HasPendingTickerEvents(ctx, tickerTestKey); err != nil || !pending {
+					t.Fatalf("no durable event at the next checkpoint: %t, %v", pending, err)
+				}
+				if rounds := rows[0].ToolRounds; len(rounds) != 1 || len(rounds[0].Calls) != 1 ||
+					rounds[0].Calls[0].HistoryResult() != `{"reason":"ticker"}` {
+					t.Fatalf("wait result was not recorded before claiming events: %+v", rounds)
+				}
+				close(gate.release)
+
+				second := waitTicker(t, ctx, requests)
+				want := []tickerTestItem{{kind: "user", text: original}, {"call", "wait", "wait_for"}, {"result", "wait", `{"reason":"ticker"}`}}
+				if len(second.items) != 4 || !slices.Equal(second.items[:3], want) || second.items[3].kind != "user" {
+					t.Fatalf("timer continuation = %+v", second.items)
+				}
+				payload := second.items[3].text
+				checkTickerEvents(t, payload, 5, 10)
+				second.reply <- tickerTestResponse{text: "timer observed"}
+				for {
+					if out := waitTicker(t, ctx, outputs); out.method == "sendRichMessage" {
+						checkTickerDisplay(t, out, "sendRichMessage", "timer observed", "")
+						break
+					}
+				}
+				synctest.Wait()
+				if len(requests) != 0 {
+					t.Fatal("the claimed event started another turn")
+				}
+				_, rows = loadContextTestTurns(t, store, tickerTestKey)
+				checkContextTestArchive(t, rows, []conversation.Turn{{User: original + "\n\n" + payload, Assistant: "timer observed"}})
+				if pending, err := store.HasPendingTickerEvents(ctx, other); err != nil || !pending {
+					t.Fatalf("other topic lost its events: %t, %v", pending, err)
+				}
+			})
+		})
+	}
+}
+
+type waitForClaimGate struct {
+	conversation.TickerStore
+	armed            atomic.Bool
+	entered, release chan struct{}
+}
+
+func (s *waitForClaimGate) TakeTickerEvents(ctx context.Context, key conversation.Key, limit int) ([]conversation.TickerEvent, error) {
+	if s.armed.CompareAndSwap(true, false) {
+		close(s.entered)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return s.TickerStore.TakeTickerEvents(ctx, key, limit)
+}
+
+func startWaitFor(t *testing.T, req tickerTestRequest, id, args string) {
+	t.Helper()
+	if !req.tools["wait_for"] {
+		t.Fatal("Telegram request did not advertise wait_for")
+	}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{{id, "wait_for", args}}}
+	synctest.Wait()
+}
+
+func TestTelegramWaitForPrequeuedInput(t *testing.T) {
+	t.Run("eligible follow-ups", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			queue := newTopicInbox()
+			queue.enqueue(incoming{text: "first"})
+			queue.enqueue(incoming{text: "second"})
+			<-queue.arrived // The queue itself suffices even after a notification was read.
+			ctx := bindWaitForTest(t.Context(), queue)
+			start := time.Now()
+			if got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{}`); got.Output != `{"reason":"follow_up"}` || time.Since(start) != 0 {
+				t.Fatalf("wait with queued input = %+v after %s", got, time.Since(start))
+			}
+			if got := queue.drainFollowUps(maxFollowUps, nil); !slices.Equal(got, []string{"first", "second"}) || queue.next() != (incoming{}) {
+				t.Fatalf("checkpoint after the wait = %v", got)
+			}
+		})
+	})
+	t.Run("command behind an attachment", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			queue := newTopicInbox()
+			attachment := incoming{attachment: &attachment{kind: "photo"}}
+			text := incoming{text: "after the attachment"}
+			command := incoming{command: commandNew}
+			queue.enqueue(attachment)
+			queue.enqueue(text)
+			ctx := bindWaitForTest(t.Context(), queue)
+			turn := tools.ForTurn(ctx, nil)
+			if got := turn.Execute(ctx, "wait_for", `{"seconds":1}`); got.Output != `{"reason":"timeout"}` {
+				t.Fatalf("ineligible input released the wait: %+v", got)
+			}
+			queue.enqueue(command)
+			if got := turn.Execute(ctx, "wait_for", `{}`); got.Output != `{"reason":"command"}` {
+				t.Fatalf("queued command did not release the wait: %+v", got)
+			}
+			for _, want := range []incoming{attachment, text, command} {
+				if got := queue.next(); got != want {
+					t.Fatalf("queue item = %+v, want %+v", got, want)
+				}
+			}
+		})
+	})
+}
+
+func TestTelegramWaitForCancellation(t *testing.T) {
+	for _, source := range []string{"turn", "caller"} {
+		t.Run(source, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				turnCtx, cancelTurn := context.WithCancel(t.Context())
+				defer cancelTurn()
+				callerCtx, cancelCall := context.WithCancel(t.Context())
+				defer cancelCall()
+				turn := tools.ForTurn(bindWaitForTest(turnCtx, newTopicInbox()), nil)
+				result := make(chan tools.TurnResult, 1)
+				go func() { result <- turn.Execute(callerCtx, "wait_for", `{"seconds":60}`) }()
+				synctest.Wait()
+				if len(result) != 0 {
+					t.Fatal("wait exited before cancellation")
+				}
+				start := time.Now()
+				if source == "turn" {
+					cancelTurn()
+				} else {
+					cancelCall()
+				}
+				got := <-result
+				if got.Output != `{"error":"tool call canceled"}` || got.Terminal != nil || time.Since(start) != 0 {
+					t.Fatalf("canceled wait = %+v after %s", got, time.Since(start))
+				}
+			})
+		})
+	}
+}
+
+func bindWaitForTest(ctx context.Context, queue *topicInbox) context.Context {
+	return tools.WithTelegramWait(ctx, func(ctx context.Context) tools.WaitReason {
+		return queue.waitFor(ctx, nil, true, nil, zap.NewNop())
+	})
+}

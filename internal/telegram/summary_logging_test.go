@@ -140,8 +140,8 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 				return answer, nil
 			})
 			history := &summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
-			queue := make(chan incoming, 1)
-			queue <- incoming{messageID: messageID, text: question}
+			queue := newTopicInbox()
+			queue.enqueue(incoming{messageID: messageID, text: question})
 			core, logs := observer.New(zap.DebugLevel)
 			done := make(chan struct{})
 			go func() {

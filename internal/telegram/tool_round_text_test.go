@@ -149,12 +149,12 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 			})
 			return provider.Complete(ctx, messages)
 		})
-		queue := make(chan incoming, 1)
+		queue := newTopicInbox()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
 			session := conversation.New(wrapped, store, key)
-			serveTurn(ctx, b, key, session, queue, nil, incoming{messageID: 19, text: "Send my notes"}, zap.NewNop(), nil, nil)
+			serveTurn(ctx, b, key, session, queue, incoming{messageID: 19, text: "Send my notes"}, zap.NewNop(), nil, nil)
 		}()
 		defer func() { cancel(); <-done }()
 
@@ -174,7 +174,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		default:
 			t.Fatal("the tool did not start while progress was published")
 		}
-		queue <- incoming{messageID: 20, text: "Also check skills"}
+		queue.enqueue(incoming{messageID: 20, text: "Also check skills"})
 		close(releaseTool)
 		checkProgress("editMessageText", "101", summary+"\n"+displayText+"\n📎 发送 Telegram 附件")
 		checkProgress("sendMessage", "", header)

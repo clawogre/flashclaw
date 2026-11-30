@@ -85,6 +85,10 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 				t.Error("summary request invoked the Telegram sender")
 				return 0, nil
 			})
+			ctx = tools.WithTelegramWait(ctx, func(context.Context) tools.WaitReason {
+				t.Error("summary request invoked wait_for")
+				return tools.WaitFollowUp
+			})
 			got, err := model.Summarize(ctx, transcript)
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("summary = %q, err = %v, want %q", got, err, tc.want)

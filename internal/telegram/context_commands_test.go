@@ -203,13 +203,13 @@ func TestTelegramPrivateCommandMenuFailureStillPolls(t *testing.T) {
 }
 
 func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
-	queue, pending := make(chan incoming, 6), make(chan incoming, 1)
-	queue <- incoming{text: "before command"}
-	queue <- incoming{command: commandNew}
-	queue <- incoming{text: "between command and media"}
-	queue <- incoming{attachment: &attachment{kind: "document"}}
-	queue <- incoming{command: commandCompact}
-	queue <- incoming{text: "after media and command"}
+	queue := newTopicInbox()
+	queue.enqueue(incoming{text: "before command"})
+	queue.enqueue(incoming{command: commandNew})
+	queue.enqueue(incoming{text: "between command and media"})
+	queue.enqueue(incoming{attachment: &attachment{kind: "document"}})
+	queue.enqueue(incoming{command: commandCompact})
+	queue.enqueue(incoming{text: "after media and command"})
 	for _, tc := range []struct {
 		text    []string
 		command contextCommand
@@ -219,18 +219,18 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 		{text: []string{"between command and media"}, media: true},
 		{command: commandCompact},
 	} {
-		if got := drainFollowUps(queue, maxFollowUps, pending, nil); !slices.Equal(got, tc.text) {
+		if got := queue.drainFollowUps(maxFollowUps, nil); !slices.Equal(got, tc.text) {
 			t.Fatalf("follow-ups=%v, want %v", got, tc.text)
 		}
-		if got := drainFollowUps(queue, maxFollowUps, pending, nil); len(got) != 0 || len(pending) != 1 {
+		if got := queue.drainFollowUps(maxFollowUps, nil); len(got) != 0 || queue.pending == (incoming{}) {
 			t.Fatalf("checkpoint passed a pending barrier: %v", got)
 		}
-		item := <-pending
+		item := queue.next()
 		if item.command != tc.command || (item.attachment != nil) != tc.media {
 			t.Fatalf("pending item=%+v, want command=%q, media=%v", item, tc.command, tc.media)
 		}
 	}
-	if got := drainFollowUps(queue, maxFollowUps, pending, nil); !slices.Equal(got, []string{"after media and command"}) {
+	if got := queue.drainFollowUps(maxFollowUps, nil); !slices.Equal(got, []string{"after media and command"}) {
 		t.Fatalf("last follow-up = %v", got)
 	}
 }

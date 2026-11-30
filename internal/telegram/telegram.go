@@ -42,13 +42,17 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 	return item.callback != nil || item.replyTo.marked || item.replyTo.matches(active)
 }
 
+func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
+	return item.attachment != nil || item.command != "" || item.isQuestionInteraction(active)
+}
+
 type updateIdentity struct {
 	updateID   int64
 	callbackID string
 }
 
 type topicWorker struct {
-	queue   chan incoming
+	queue   *topicInbox
 	tickers *topicTickers
 }
 
@@ -83,7 +87,7 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			logger.Warn("topic limit reached; update skipped")
 			return nil
 		}
-		worker := &topicWorker{queue: make(chan incoming, topicQueue)}
+		worker := &topicWorker{queue: newTopicInbox()}
 		topicCtx := ctx
 		if tickerStore != nil {
 			topicCtx = withTopicTickers(ctx, tickerStore, k, time.Now)
@@ -116,19 +120,18 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 		if worker.tickers != nil {
 			worker.tickers.display.noteMessage(item.messageID)
 		}
-		select {
-		case worker.queue <- item:
-			delete(recent, ids[nextID].updateID)
-			delete(recentCallbacks, ids[nextID].callbackID)
-			ids[nextID] = id
-			recent[id.updateID] = struct{}{}
-			if id.callbackID != "" {
-				recentCallbacks[id.callbackID] = struct{}{}
-			}
-			nextID = (nextID + 1) % dedupeWindow
-		default:
+		if !worker.queue.enqueue(item) {
 			logger.Warn("topic queue full; update skipped")
+			return
 		}
+		delete(recent, ids[nextID].updateID)
+		delete(recentCallbacks, ids[nextID].callbackID)
+		ids[nextID] = id
+		recent[id.updateID] = struct{}{}
+		if id.callbackID != "" {
+			recentCallbacks[id.callbackID] = struct{}{}
+		}
+		nextID = (nextID + 1) % dedupeWindow
 	}
 	enqueueMessage := func(b *bot.Bot, u *models.Update, command contextCommand) {
 		if k, item, ok := route(u.Message, chatID, userID, b.ID(), command, issued); ok {
@@ -236,10 +239,8 @@ func messageKey(m *models.Message) conversation.Key {
 	return k
 }
 
-func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan incoming, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, media *mediaTransport, issued *questionMessages) {
+func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbox, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, media *mediaTransport, issued *questionMessages) {
 	session := conversation.New(model, history, k)
-	// Hold the first item that needs separate handling ahead of later text.
-	pending := make(chan incoming, 1)
 	var active *pendingQuestion
 	tickers := tickersIn(ctx)
 	if tickers != nil {
@@ -253,7 +254,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 	}
 	preferUser := false
 	for ctx.Err() == nil {
-		item, ok := nextTopicItem(ctx, queue, pending, tickers, preferUser, logger)
+		item, ok := nextTopicItem(ctx, queue, tickers, preferUser, logger)
 		if !ok {
 			return
 		}
@@ -285,7 +286,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 			item.questionContext = answered.text
 			answered.editKeyboard(ctx, b, models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}}, logger)
 		}
-		if sent := serveTurn(ctx, b, k, session, queue, pending, item, logger, media, active); sent != nil {
+		if sent := serveTurn(ctx, b, k, session, queue, item, logger, media, active); sent != nil {
 			active = sent
 			issued.remember(sent.messageID)
 		}
@@ -300,7 +301,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue <-chan inc
 	}
 }
 
-func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue <-chan incoming, pending chan<- incoming, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) *pendingQuestion {
+func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue *topicInbox, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) *pendingQuestion {
 	allowTyping := item.messageID == 0 || markReceived(ctx, b, k, item.messageID)
 	if ctx.Err() != nil {
 		return nil
@@ -335,6 +336,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	tickers := tickersIn(ctx)
 	var handled []*tickerNotice
 	silent := false
+	accepted := 0
 	var retired sync.WaitGroup
 	if item.ticker != nil {
 		tickers.start(item.ticker)
@@ -345,9 +347,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		text, quoted := conversation.QuoteTickerInput(item.text)
 		item.text = text
 		canManage := !quoted && item.attachment == nil
-		accepted := 0
 		modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
-			batch := drainFollowUps(queue, maxFollowUps-accepted, pending, active)
+			batch := queue.drainFollowUps(maxFollowUps-accepted, active)
 			accepted += len(batch)
 			for i, text := range batch {
 				protected, quoted := conversation.QuoteTickerInput(text)
@@ -394,6 +395,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		item.text, err = media.receive(turnCtx, b, item.attachment)
 	}
 	if err == nil {
+		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {
+			return queue.waitFor(ctx, tickers, item.ticker == nil && accepted < maxFollowUps, active, turnLogger)
+		})
 		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
 			staged = newPendingQuestion(k, spec)
 			return staged.text
@@ -447,25 +451,4 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 			zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 	return err == nil
-}
-
-// Drain only the messages already available at this checkpoint. Messages
-// arriving after the final checkpoint or exceeding the cap start a later turn.
-func drainFollowUps(queue <-chan incoming, remaining int, pending chan<- incoming, active *pendingQuestion) (texts []string) {
-	if len(pending) != 0 {
-		return nil
-	}
-	for range remaining {
-		select {
-		case item := <-queue:
-			if item.attachment != nil || item.command != "" || item.isQuestionInteraction(active) {
-				pending <- item
-				return texts
-			}
-			texts = append(texts, item.text)
-		default:
-			return texts
-		}
-	}
-	return texts
 }

@@ -143,7 +143,8 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 			t.Errorf("CLI system prompt = %q, want the workspace bytes", first.Content)
 		}
 		for _, tool := range req.Tools {
-			if tool.Function.Name == "ask_question" || tool.Function.Name == "send_telegram_media" {
+			switch tool.Function.Name {
+			case "ask_question", "send_telegram_media", "wait_for":
 				t.Errorf("CLI advertised %q", tool.Function.Name)
 			}
 		}

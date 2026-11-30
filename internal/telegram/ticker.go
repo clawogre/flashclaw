@@ -218,22 +218,14 @@ func runTickers(ctx context.Context, store conversation.TickerStore, chatID int6
 	}
 }
 
-func nextTopicItem(ctx context.Context, queue <-chan incoming, pending chan incoming, t *topicTickers, preferUser bool, logger *zap.Logger) (incoming, bool) {
+func nextTopicItem(ctx context.Context, queue *topicInbox, t *topicTickers, preferUser bool, logger *zap.Logger) (incoming, bool) {
 	var wake <-chan struct{}
 	if t != nil {
 		wake = t.wake
 	}
 	ready := false
 	for ctx.Err() == nil {
-		next := queue
-		if len(pending) != 0 {
-			next = pending
-		}
-		var item incoming
-		select {
-		case item = <-next:
-		default:
-		}
+		item := queue.next()
 		// A queued command at the head of the topic can reset or compact
 		// the old context before we select a follow-on timer turn.
 		if item.command != "" || preferUser && item != (incoming{}) {
@@ -251,9 +243,7 @@ func nextTopicItem(ctx context.Context, queue <-chan incoming, pending chan inco
 				logger.Warn("session timer claim failed", zap.Error(err))
 			}
 			if len(notices) != 0 {
-				if item != (incoming{}) {
-					pending <- item
-				}
+				queue.pending = item
 				return incoming{ticker: notices[0]}, true
 			}
 		}
@@ -262,8 +252,7 @@ func nextTopicItem(ctx context.Context, queue <-chan incoming, pending chan inco
 		}
 		select {
 		case <-ctx.Done():
-		case item = <-queue:
-			pending <- item
+		case <-queue.arrived:
 		case <-wake:
 			ready = true
 		}

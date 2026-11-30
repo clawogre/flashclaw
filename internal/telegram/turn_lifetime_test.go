@@ -59,8 +59,8 @@ func TestServeTurnHasNoInternalDeadlineAndHonorsShutdown(t *testing.T) {
 					}
 				})
 				history := &summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
-				queue := make(chan incoming, 1)
-				queue <- incoming{messageID: 1, text: "wait"}
+				queue := newTopicInbox()
+				queue.enqueue(incoming{messageID: 1, text: "wait"})
 				done := make(chan struct{})
 				go func() {
 					defer close(done)

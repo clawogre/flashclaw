@@ -42,6 +42,9 @@ ORDER BY thread_id LIMIT sqlc.arg(topic_limit);
 SELECT DISTINCT thread_id FROM session_ticker_events WHERE chat_id = ?
 ORDER BY thread_id LIMIT sqlc.arg(topic_limit);
 
+-- name: HasPendingTickerEvents :one
+SELECT EXISTS (SELECT 1 FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?);
+
 -- name: DueTickerTopics :many
 SELECT DISTINCT thread_id FROM session_tickers
 WHERE chat_id = ? AND next_at <= sqlc.arg(now) AND next_at <= expires_at

@@ -171,6 +171,22 @@ func (q *Queries) DueTickerTopics(ctx context.Context, arg DueTickerTopicsParams
 	return items, nil
 }
 
+const hasPendingTickerEvents = `-- name: HasPendingTickerEvents :one
+SELECT EXISTS (SELECT 1 FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?)
+`
+
+type HasPendingTickerEventsParams struct {
+	ChatID   int64
+	ThreadID int64
+}
+
+func (q *Queries) HasPendingTickerEvents(ctx context.Context, arg HasPendingTickerEventsParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasPendingTickerEvents, arg.ChatID, arg.ThreadID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
+}
+
 const insertTickerEvent = `-- name: InsertTickerEvent :exec
 INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at) VALUES (?, ?, ?, ?, ?)
 `
