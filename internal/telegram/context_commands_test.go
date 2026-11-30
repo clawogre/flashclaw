@@ -50,7 +50,7 @@ func contextTestOptions(t *testing.T, handle func(http.ResponseWriter, *http.Req
 		}
 		return rec.Result(), nil
 	})}
-	return []bot.Option{bot.WithServerURL(contextTestURL), bot.WithHTTPClient(time.Minute, client)}
+	return []bot.Option{bot.WithServerURL(contextTestURL), bot.WithHTTPClient(time.Minute, telegramAPIClient{client})}
 }
 
 func commandUpdate(id int64, thread int, chatID, userID int64, text string) models.Update {
@@ -64,7 +64,7 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 	for _, tc := range []struct {
 		name, text string
 		edit       func(*models.Message)
-		command    contextCommand
+		command    commandName
 		routed     bool
 		attachment bool
 		general    bool
@@ -107,7 +107,7 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 			var got incoming
 			var key conversation.Key
 			var routed bool
-			enqueue := func(_ *bot.Bot, u *models.Update, command contextCommand) {
+			enqueue := func(_ *bot.Bot, u *models.Update, command commandName) {
 				key, got, routed = route(u.Message, chatID, userID, command)
 			}
 			opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
@@ -119,7 +119,7 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			registerContextCommands(b, enqueue)
+			registerCommands(b, contextCommands, enqueue)
 			u := commandUpdate(1, 42, chatID, userID, tc.text)
 			if tc.edit != nil {
 				tc.edit(u.Message)
@@ -187,7 +187,7 @@ func TestTelegramPrivateCommandMenuFailureStillPolls(t *testing.T) {
 			}
 		})
 		core, logs := observer.New(zap.WarnLevel)
-		if err := run(ctx, contextTestToken, chatID, userID, nil, nil, zap.New(core), t.TempDir(), opts...); err != nil {
+		if err := run(ctx, contextTestToken, chatID, userID, nil, nil, nil, zap.New(core), t.TempDir(), opts...); err != nil {
 			t.Fatal(err)
 		}
 		warnings := logs.FilterMessage("Telegram command menu setup failed").All()
@@ -202,21 +202,23 @@ func TestTelegramPrivateCommandMenuFailureStillPolls(t *testing.T) {
 }
 
 func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
-	queue, pending := make(chan incoming, 6), make(chan incoming, 1)
+	queue, pending := make(chan incoming, 7), make(chan incoming, 1)
 	queue <- incoming{text: "before command"}
 	queue <- incoming{command: commandNew}
 	queue <- incoming{text: "between command and media"}
 	queue <- incoming{attachment: &attachment{kind: "document"}}
 	queue <- incoming{command: commandCompact}
+	queue <- incoming{command: commandTaskStart, text: "run a separate task"}
 	queue <- incoming{text: "after media and command"}
 	for _, tc := range []struct {
 		text    []string
-		command contextCommand
+		command commandName
 		media   bool
 	}{
 		{text: []string{"before command"}, command: commandNew},
 		{text: []string{"between command and media"}, media: true},
 		{command: commandCompact},
+		{command: commandTaskStart},
 	} {
 		if got := drainFollowUps(queue, maxFollowUps, pending); !slices.Equal(got, tc.text) {
 			t.Fatalf("follow-ups=%v, want %v", got, tc.text)

@@ -12,15 +12,16 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
 const (
 	maxDownloadBytes    = 20 << 20
-	maxMediaAPIResponse = 64 << 10
+	maxSmallAPIResponse = 64 << 10
 	mediaTimeout        = 15 * time.Second
 )
 
@@ -149,35 +150,41 @@ func attachmentText(path string, a *attachment) string {
 	}
 }
 
-// The Bot SDK buffers API JSON before decoding it. Bound the media methods'
-// small responses without changing the polling limits for other updates.
-type mediaAPIClient struct{ *http.Client }
+// The Bot SDK buffers API JSON before decoding it. Bound media and task
+// responses without changing the limits of polling and foreground replies.
+type telegramAPIClient struct{ *http.Client }
 
-func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
+func (c telegramAPIClient) Do(req *http.Request) (*http.Response, error) {
 	resp, err := c.Client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	switch req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:] {
 	case "getFile", "sendPhoto", "sendDocument":
-		defer resp.Body.Close()
-		if (resp.StatusCode >= 300 && resp.StatusCode < 400) || resp.ContentLength > maxMediaAPIResponse {
-			return nil, errors.New("invalid Telegram media API response")
+	case "sendMessage":
+		if req.Context().Value(taskReplyKey{}) != true {
+			return resp, nil
 		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaAPIResponse+1))
-		if err != nil || len(data) > maxMediaAPIResponse {
-			return nil, errors.New("invalid Telegram media API response")
-		}
-		if resp.StatusCode != http.StatusOK {
-			// Keep Telegram's typed error JSON (notably 429), but a
-			// failed HTTP status can never confirm an upload or download.
-			var status struct{ OK bool }
-			if json.Unmarshal(data, &status) == nil && status.OK {
-				return nil, errors.New("invalid Telegram media API status")
-			}
-		}
-		resp.Body = io.NopCloser(bytes.NewReader(data))
+	default:
+		return resp, nil
 	}
+	defer resp.Body.Close()
+	if (resp.StatusCode >= 300 && resp.StatusCode < 400) || resp.ContentLength > maxSmallAPIResponse {
+		return nil, errors.New("invalid Telegram API response")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxSmallAPIResponse+1))
+	if err != nil || len(data) > maxSmallAPIResponse {
+		return nil, errors.New("invalid Telegram API response")
+	}
+	if resp.StatusCode != http.StatusOK {
+		// Keep Telegram's typed errors, including 429. Failed HTTP statuses
+		// cannot confirm a send or file request.
+		var status struct{ OK bool }
+		if json.Unmarshal(data, &status) == nil && status.OK {
+			return nil, errors.New("invalid Telegram API status")
+		}
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
 	return resp, nil
 }
 

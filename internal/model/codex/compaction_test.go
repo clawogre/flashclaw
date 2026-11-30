@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tasks"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
@@ -44,6 +45,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "incomplete message", output: []map[string]any{{"type": "message", "status": "incomplete"}, text}, protocol: true},
 		{name: "terminal tool", output: []map[string]any{text, functionCall("one", "read_file", "{}")}, protocol: true},
 		{name: "terminal sender", output: []map[string]any{text, functionCall("one", "send_telegram_media", "{}")}, protocol: true},
+		{name: "terminal task", output: []map[string]any{text, functionCall("one", "start_background_task", "{}")}, protocol: true},
 		{name: "suggested tool", events: "data: {\"type\":\"response.output_item.added\",\"item\":{\"type\":\"function_call\"}}\n\n", output: []map[string]any{text}, protocol: true},
 		{name: "incomplete message event", events: "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"incomplete\"}}\n\n", output: []map[string]any{text}, protocol: true},
 		{name: "refusal event", events: "data: {\"type\":\"response.refusal.delta\",\"delta\":\"private refusal\"}\n\n", output: []map[string]any{text}, protocol: true},
@@ -111,6 +113,10 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 			ctx = tools.WithActivitySink(ctx, func(string, string) { t.Error("summary request reported tool activity") })
 			ctx = tools.WithTelegramMediaSender(ctx, func(context.Context, tools.TelegramMediaArgs) (int, error) {
 				t.Error("summary request invoked the Telegram sender")
+				return 0, nil
+			})
+			ctx = tasks.WithStarter(ctx, func(context.Context, tasks.Spec) (int64, error) {
+				t.Error("summary request registered a background task")
 				return 0, nil
 			})
 			got, err := model.Summarize(ctx, transcript)

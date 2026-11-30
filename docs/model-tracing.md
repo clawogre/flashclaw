@@ -19,6 +19,7 @@ tracing:
 - Generation 输入来自实际发送的 JSON，包括系统提示、原始与压缩后历史、模型选项、实际工具定义、调用参数和结果。输出保留可解析的回复、工具调用、上游返回的思考摘要及其他可见 JSON 字段。记录请求或上游返回的模型名、实际发送的选项和上游报告的用量。缓存和推理 token 采用互斥的用量计数。 [字段映射](https://langfuse.com/integrations/native/opentelemetry#attribute-mapping) · [用量规则](https://langfuse.com/docs/observability/features/token-and-cost-tracking)
 - 每次尝试记录 HTTP 状态、失败阶段和从发出请求到完成解析的耗时。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及首个生成内容的时间。即使 HTTP 为 200，流截断、流内报错或响应未完成也会标记为失败，保留已解析的部分输出。SSE 输出以终止响应为主，缺失的文字、工具参数或摘要使用已拼接的片段补充。OpenAI-compatible 的非 200 响应最多额外读取 250 毫秒，保留通过校验和脱敏的 JSON。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。
+- `/task_start` 的每次模型请求及响应同样按上述规则记录。脱敏后的 `start_background_task` 工具参数可能包含阶段命令，后续请求也会记录返回的任务 ID。后台阶段的 stdout 和 stderr 留在独立执行器，模型只收到登记结果。请使用环境或已配置的凭据来源，避免在工作流命令中内联密钥。[后台任务](background-tasks.md)
 
 ## 访问与保留
 
