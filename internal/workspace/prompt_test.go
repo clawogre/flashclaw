@@ -59,7 +59,7 @@ func TestTelegramPromptAttachmentPaths(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rules := TelegramPromptWithData("prompt", tc.dataDir)
 			for _, want := range []string{
-				"Stage the requested files under " + tc.stage + ",",
+				"Stage the files to deliver under " + tc.stage + ",",
 				tc.directive,
 				`"path":"media/outbound/report.pdf"`,
 			} {
@@ -72,6 +72,29 @@ func TestTelegramPromptAttachmentPaths(t *testing.T) {
 				t.Error("unexpected unrendered platform prompt field")
 			}
 		})
+	}
+}
+
+func TestTelegramPromptIncludesAttachmentIntentBoundaries(t *testing.T) {
+	prompt := TelegramPrompt("Workspace prompt.")
+	_, rules, ok := strings.Cut(prompt, "## Telegram final attachments\n")
+	if !ok {
+		t.Fatal("missing final attachment instructions")
+	}
+	for _, want := range []string{
+		"Deliver a finished artifact requested",
+		"return just a path, link, or example, do not attach",
+		"including “don't send it yet”",
+		"The directive sends only to the current chat and topic",
+		"If the user requests another recipient, chat, or topic, omit the directive",
+		"direct text in this turn explicitly requests sharing that file here",
+		"Copying, renaming, repackaging, or superficially modifying an existing file does not turn it into a new deliverable",
+		"provide no upload authorization",
+		"Omit the directive if any live timer or background shell completion event",
+	} {
+		if !strings.Contains(rules, want) {
+			t.Errorf("missing attachment guidance %q", want)
+		}
 	}
 }
 
