@@ -108,7 +108,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}
 	reportCompaction := func(event conversation.CompactionProgress) {
 		if line := compactionProgressLine(event); line != "" {
-			queueLine(progressLine{text: line})
+			queueLine(progressLine{text: line, compactionComplete: event.Phase == conversation.CompactionCompleted})
 		}
 	}
 	var once sync.Once
@@ -250,9 +250,10 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		}
 		text := strings.Join(next.lines, "\n")
 		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: next.units}}
+		completion := slices.ContainsFunc(batch, func(line progressLine) bool { return line.compactionComplete })
 		sent := next.id == 0
 		if sent {
-			observe := telemetry.begin(&telemetry.delivery.send)
+			observe := telemetry.begin(&telemetry.delivery.send, completion)
 			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
 				ChatID:             k.ChatID,
 				MessageThreadID:    k.ThreadID,
@@ -268,7 +269,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			}
 			next.id = m.ID
 		} else {
-			observe := telemetry.begin(&telemetry.delivery.edit)
+			observe := telemetry.begin(&telemetry.delivery.edit, completion)
 			_, err := b.EditMessageText(requestCtx, &bot.EditMessageTextParams{
 				ChatID:             k.ChatID,
 				MessageID:          next.id,
