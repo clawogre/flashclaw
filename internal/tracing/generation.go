@@ -21,6 +21,7 @@ type Generation struct {
 	requestModel    string
 	request, output []byte
 	inputLoss       string
+	outputOmitted   bool
 	outputLoss      string
 	interruption    string
 	start, first    time.Time
@@ -28,11 +29,18 @@ type Generation struct {
 }
 
 type omitInputKey struct{}
+type omitVisionKey struct{}
 
 // OmitWorkspaceMemoryInput prevents a chat request that includes shared memory
 // from being stored or exported by the tracing pipeline.
 func OmitWorkspaceMemoryInput(ctx context.Context) context.Context {
 	return context.WithValue(ctx, omitInputKey{}, true)
+}
+
+// OmitVisionContent excludes both request bodies with images and potentially
+// image-bearing responses (including errors) from diagnostic capture.
+func OmitVisionContent(ctx context.Context) context.Context {
+	return context.WithValue(ctx, omitVisionKey{}, true)
 }
 
 // StartGeneration is called once per inference POST, after acquiring credentials.
@@ -58,8 +66,13 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 		body = nil
 		inputLoss = "workspace_memory"
 	}
+	omitVision, _ := ctx.Value(omitVisionKey{}).(bool)
+	if omitVision {
+		body = nil
+		inputLoss = "vision_input"
+	}
 	allSecrets := append(append([]string(nil), recorder.secrets...), secrets...)
-	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body, inputLoss: inputLoss, secrets: newScrubber(allSecrets)}
+	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body, inputLoss: inputLoss, outputOmitted: omitVision, secrets: newScrubber(allSecrets)}
 }
 
 func (g *Generation) HTTPStatus(code int) {
@@ -80,14 +93,17 @@ func (g *Generation) CompletionStarted() {
 	}
 }
 
+// CapturesOutput reports whether the caller should collect response content.
+func (g *Generation) CapturesOutput() bool { return g != nil && !g.outputOmitted }
+
 func (g *Generation) Output(body []byte) {
-	if g != nil {
+	if g.CapturesOutput() {
 		g.output = body
 	}
 }
 
 func (g *Generation) LoseOutput(reason string) {
-	if g != nil {
+	if g.CapturesOutput() {
 		g.outputLoss = reason
 	}
 }
@@ -143,6 +159,9 @@ func (g *Generation) End(phase, reason string) {
 		g.span.SetAttributes(attribute.String(metadata+"input_omitted", g.inputLoss))
 	}
 	output := g.recordPayload("output", g.output, g.outputLoss)
+	if g.outputOmitted {
+		g.span.SetAttributes(attribute.String(metadata+"output_omitted", "vision_input"))
+	}
 	model, _ := output["model"].(string)
 	if model == "" {
 		model = g.secrets.text(g.requestModel)

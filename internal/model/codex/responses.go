@@ -19,6 +19,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 var (
@@ -73,8 +74,15 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
+	imageURL, err := conversation.ModelImageURL(ctx, messages)
+	if err != nil {
+		return "", err
+	}
+	if imageURL != "" {
+		ctx = tracing.OmitVisionContent(ctx)
+	}
 	var ids conversation.ToolCallIDs
-	input, err := encodeMessages(messages, &ids)
+	input, err := encodeMessages(messages, &ids, imageURL)
 	if err != nil {
 		return "", err
 	}
@@ -91,7 +99,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if m.reasoningEffort != "" {
 		reasoning["effort"] = m.reasoningEffort
 	}
-	if conversation.HasReasoningSummarySink(ctx) {
+	// Do not stream partial reasoning from a visual request to Telegram before
+	// the completed response has been validated.
+	if imageURL == "" && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -131,6 +141,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
+			if imageURL != "" {
+				if err := completed.rejectImageEcho(imageURL); err != nil {
+					return err
+				}
+			}
 			var err error
 			followUps, err = conversation.TakeFollowUps(ctx)
 			if err != nil || len(followUps) != 0 {
@@ -352,12 +367,12 @@ type inputItem struct {
 	Content []map[string]any `json:"content"`
 }
 
-func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs) ([]any, error) {
+func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, imageURL string) ([]any, error) {
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
 		return nil, errors.New("Codex input must end with a user message")
 	}
 	out := make([]any, 0, len(messages))
-	for _, msg := range messages {
+	for index, msg := range messages {
 		if msg.ToolRound != nil {
 			if msg.Content != "" {
 				out = append(out, assistantInput(msg.Content))
@@ -373,7 +388,14 @@ func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallI
 		}
 		switch msg.Role {
 		case "user":
-			out = append(out, userInput(msg.Content))
+			item := userInput(msg.Content)
+			if imageURL != "" && index == len(messages)-1 {
+				if msg.Content == "" {
+					item.Content = nil
+				}
+				item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": imageURL, "detail": "auto"})
+			}
+			out = append(out, item)
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
 		default:
@@ -418,6 +440,28 @@ type completion struct {
 	text      string
 	output    []responseItem
 	completed bool
+}
+
+func (c completion) rejectImageEcho(url string) error {
+	if err := vision.RejectEcho(url, c.text); err != nil {
+		return err
+	}
+	for _, item := range c.output {
+		if err := vision.RejectEcho(url, item.Type, item.ID, item.Status, item.Role, item.Phase, item.CallID, item.Name, item.EncryptedContent); err != nil {
+			return err
+		}
+		for _, raw := range []json.RawMessage{item.Content, item.Summary} {
+			if err := vision.RejectJSONEcho(url, string(raw)); err != nil {
+				return err
+			}
+		}
+		if item.Arguments != nil {
+			if err := vision.RejectJSONEcho(url, *item.Arguments); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (c completion) finalAssistantText() string {
@@ -522,7 +566,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		var recorded bytes.Buffer
 		var body io.Reader = resp.Body
-		if options.generation != nil {
+		if options.generation.CapturesOutput() {
 			body = io.TeeReader(body, &recorded)
 		}
 		decodeErr := decodeJSONBody(body, &payload)

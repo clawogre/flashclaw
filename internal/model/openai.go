@@ -17,6 +17,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const (
@@ -66,9 +67,11 @@ func (p *OpenAI) WithTools(registry *tools.Registry) *OpenAI {
 }
 
 type openAIRequest struct {
-	Model    string          `json:"model"`
-	Messages []openAIMessage `json:"messages"`
-	Tools    []openAITool    `json:"tools,omitempty"`
+	Model      string          `json:"model"`
+	Messages   []openAIMessage `json:"messages"`
+	Tools      []openAITool    `json:"tools,omitempty"`
+	imageIndex int
+	imageParts []openAIContentPart
 }
 
 type openAIMessage struct {
@@ -76,6 +79,16 @@ type openAIMessage struct {
 	Content    *string          `json:"content"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string           `json:"tool_call_id,omitempty"`
+}
+
+type openAIContentPart struct {
+	Type     string          `json:"type"`
+	Text     string          `json:"text,omitempty"`
+	ImageURL *openAIImageURL `json:"image_url,omitempty"`
+}
+
+type openAIImageURL struct {
+	URL string `json:"url"`
 }
 
 type openAITool struct {
@@ -107,11 +120,25 @@ type openAIChoice struct {
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.complete", "")
 	defer func() { turn.End(err) }()
+	imageURL, err := conversation.ModelImageURL(ctx, messages)
+	if err != nil {
+		return "", err
+	}
+	if imageURL != "" {
+		ctx = tracing.OmitVisionContent(ctx)
+	}
 	input := openAIRequest{Model: p.name, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
 	for _, m := range messages {
 		input.appendHistory(m, &ids)
+	}
+	if imageURL != "" {
+		input.imageIndex = len(input.Messages) - 1
+		if text := messages[len(messages)-1].Content; text != "" {
+			input.imageParts = append(input.imageParts, openAIContentPart{Type: "text", Text: text})
+		}
+		input.imageParts = append(input.imageParts, openAIContentPart{Type: "image_url", ImageURL: &openAIImageURL{URL: imageURL}})
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -136,6 +163,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		var followUps []string
 		var calls []openAIToolCall
 		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
+			if err := vision.RejectEcho(imageURL, choice.Message.Content); err != nil {
+				return err
+			}
 			var err error
 			followUps, err = conversation.TakeFollowUps(ctx)
 			if err != nil || len(followUps) != 0 {
@@ -149,6 +179,12 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				// Validate the entire batch before the first Execute, including
 				// IDs from prior rounds and functions we did not advertise.
 				for _, call := range calls {
+					if err := vision.RejectEcho(imageURL, call.ID, call.Function.Name); err != nil {
+						return err
+					}
+					if err := vision.RejectJSONEcho(imageURL, call.Function.Arguments); err != nil {
+						return err
+					}
 					if used[call.ID] || !call.valid(allowed) {
 						return errInvalidOpenAIToolCall
 					}
@@ -296,9 +332,30 @@ func (c openAIChoice) toolCalls() ([]openAIToolCall, error) {
 }
 
 func (r openAIRequest) encode() ([]byte, error) {
-	body, err := json.Marshal(r)
+	var request any = r
+	if len(r.imageParts) != 0 {
+		messages := make([]any, len(r.Messages))
+		for i, message := range r.Messages {
+			messages[i] = message
+		}
+		// The multimodal user message has array content; keep every other
+		// message on the unchanged scalar-content wire path.
+		messages[r.imageIndex] = struct {
+			Role    string              `json:"role"`
+			Content []openAIContentPart `json:"content"`
+		}{Role: "user", Content: r.imageParts}
+		request = struct {
+			Model    string       `json:"model"`
+			Messages []any        `json:"messages"`
+			Tools    []openAITool `json:"tools,omitempty"`
+		}{r.Model, messages, r.Tools}
+	}
+	body, err := json.Marshal(request)
 	if err != nil {
 		return nil, errors.New("encode model request")
+	}
+	if len(r.imageParts) != 0 && len(body) > maxToolRequestBytes {
+		return nil, errors.New("model image request exceeds size limit")
 	}
 	if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {
 		return nil, errors.New("model tool request exceeds size limit")
@@ -436,7 +493,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		phase = "http_status"
 		tooLarge := compaction && resp.StatusCode == http.StatusRequestEntityTooLarge
 		var limit int
-		if generation != nil {
+		if generation.CapturesOutput() {
 			limit = generation.CaptureLimit()
 		}
 		if compaction && !tooLarge {

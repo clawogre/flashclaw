@@ -59,7 +59,7 @@ type capturedPart struct {
 }
 
 func newStreamCapture(generation *tracing.Generation) *streamCapture {
-	if generation == nil {
+	if !generation.CapturesOutput() {
 		return nil
 	}
 	return &streamCapture{generation: generation, items: make(map[outputSlot]capturedItem), parts: make(map[partKey]*capturedPart)}
