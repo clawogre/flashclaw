@@ -195,25 +195,61 @@ func resumeTickers(ctx context.Context, store conversation.TickerStore, chatID i
 	return nil
 }
 
-func runTickers(ctx context.Context, store conversation.TickerStore, chatID int64, resumeAt time.Time, topic func(int) *topicTickers, logger *zap.Logger) {
+// Each chat keeps at most one queued wake. A busy or recovering chat does not
+// hold up dispatch to other chats, and each still has its own firing batch.
+func runTickerDispatch(ctx context.Context, store conversation.TickerStore, chatIDs []int64, wakes map[int64]chan struct{}, logger *zap.Logger) {
 	clock := time.NewTicker(time.Second)
 	defer clock.Stop()
 	for ctx.Err() == nil {
-		var err error
-		if !resumeAt.IsZero() {
-			if err = resumeTickers(ctx, store, chatID, resumeAt, topic); err == nil {
-				resumeAt = time.Time{}
+		active, err := store.ActiveTickerChats(ctx, chatIDs, time.Now())
+		if err != nil && ctx.Err() == nil {
+			logger.Warn("discover active session timer chats failed", zap.Error(err))
+		}
+		for _, chatID := range active {
+			select {
+			case wakes[chatID] <- struct{}{}:
+			default:
 			}
 		}
-		if err == nil {
-			err = pollTickers(ctx, store, chatID, time.Now(), topic)
+		select {
+		case <-ctx.Done():
+		case <-clock.C:
 		}
-		if err != nil && ctx.Err() == nil {
+	}
+}
+
+func retryTickerRecovery(ctx context.Context, store conversation.TickerStore, chatID int64, resumeAt time.Time, topic func(int) *topicTickers, logger *zap.Logger) bool {
+	clock := time.NewTicker(time.Second)
+	defer clock.Stop()
+	for ctx.Err() == nil {
+		if err := resumeTickers(ctx, store, chatID, resumeAt, topic); err == nil {
+			return true
+		} else if ctx.Err() == nil {
 			logger.Warn("session timer poll failed", zap.Error(err))
 		}
 		select {
 		case <-ctx.Done():
 		case <-clock.C:
+		}
+	}
+	return false
+}
+
+func runTickerChat(ctx context.Context, store conversation.TickerStore, chatID int64, resumeAt time.Time, topic func(int) *topicTickers, wake <-chan struct{}, logger *zap.Logger) {
+	if !resumeAt.IsZero() && !retryTickerRecovery(ctx, store, chatID, resumeAt, topic, logger) {
+		return
+	}
+	for ctx.Err() == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err := pollTickers(ctx, store, chatID, time.Now(), topic); err != nil && ctx.Err() == nil {
+			logger.Warn("session timer poll failed", zap.Error(err))
 		}
 	}
 }

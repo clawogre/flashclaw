@@ -47,6 +47,16 @@ ORDER BY thread_id LIMIT sqlc.arg(topic_limit);
 -- name: HasPendingTickerEvents :one
 SELECT EXISTS (SELECT 1 FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?);
 
+-- name: ActiveTickerChats :many
+SELECT CAST(allowed.value AS INTEGER) AS chat_id
+FROM json_each(CAST(sqlc.arg(allowed_chat_ids) AS TEXT)) AS allowed
+WHERE EXISTS (
+    SELECT 1 FROM session_tickers AS t
+    WHERE t.chat_id = allowed.value AND t.next_at <= sqlc.arg(now) AND t.next_at <= t.expires_at
+) OR EXISTS (
+    SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = allowed.value
+);
+
 -- name: DueTickerTopics :many
 SELECT DISTINCT thread_id FROM session_tickers
 WHERE chat_id = ? AND next_at <= sqlc.arg(now) AND next_at <= expires_at

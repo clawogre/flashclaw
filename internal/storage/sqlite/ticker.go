@@ -112,6 +112,21 @@ func (s *Store) ResumeTickers(ctx context.Context, chatID int64, now time.Time, 
 	return topicIDs(threads), nil
 }
 
+func (s *Store) ActiveTickerChats(ctx context.Context, allowed []int64, now time.Time) ([]int64, error) {
+	if len(allowed) == 0 {
+		return nil, nil
+	}
+	encoded, err := json.Marshal(allowed)
+	if err != nil {
+		return nil, fmt.Errorf("encode allowed timer chats: %w", err)
+	}
+	chats, err := s.q.ActiveTickerChats(ctx, db.ActiveTickerChatsParams{AllowedChatIds: string(encoded), Now: now.UnixNano()})
+	if err != nil {
+		return nil, fmt.Errorf("list active timer chats: %w", err)
+	}
+	return chats, nil
+}
+
 func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, limit int) (int, error) {
 	if limit <= 0 {
 		return 0, fmt.Errorf("positive timer firing limit required")

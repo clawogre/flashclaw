@@ -314,6 +314,10 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		return errors.New("Telegram getMe failed; check the test bot token and connectivity")
 	}
 	registerContextCommands(b, enqueueMessage)
+	var tickerWakes map[int64]chan struct{}
+	if tickerStore != nil {
+		tickerWakes = make(map[int64]chan struct{}, len(chatIDs))
+	}
 	for _, chatID := range chatIDs {
 		setContextCommandMenu(ctx, b, chatID, userID, logger)
 		if completionStore != nil {
@@ -343,8 +347,13 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			} else if ctx.Err() == nil {
 				logger.Warn("session timer recovery will retry", zap.Error(err))
 			}
-			workers.Go(func() { runTickers(ctx, tickerStore, chatID, resumeAt, lookup, logger) })
+			wake := make(chan struct{}, 1)
+			tickerWakes[chatID] = wake
+			workers.Go(func() { runTickerChat(ctx, tickerStore, chatID, resumeAt, lookup, wake, logger) })
 		}
+	}
+	if tickerStore != nil {
+		workers.Go(func() { runTickerDispatch(ctx, tickerStore, chatIDs, tickerWakes, logger) })
 	}
 	workers.Go(func() { runAccessNotices(ctx, b, notices, pacers, noticePacer) })
 	logger.Info("FlashClaw polling started")
