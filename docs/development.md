@@ -12,7 +12,7 @@
 
 ## 验证与生成代码
 
-提交前运行 `./scripts/check.sh`（依赖 Bash、Go、Git 和 ShellCheck）。它依次检查 Go 格式、`go vet`、仓库中所有已跟踪的 Shell 脚本语法与 ShellCheck，以及全量竞态测试；不需要配置模型或 Telegram 凭据。新建脚本先用 `git add` 加入索引才会纳入检查。
+提交前运行 `./scripts/check.sh`（依赖 Bash、Go、Git 和 ShellCheck）。它依次检查 Go 格式、`go vet`、仓库中所有已跟踪的 Shell 脚本语法与 ShellCheck、RPM 发布流程的离线模拟测试，以及全量竞态测试；不需要配置模型、Telegram 或 Gitea Package 凭据。新建脚本先用 `git add` 加入索引才会纳入检查。
 
 只运行测试：`go test -race ./...`。集成测试在本机模拟 Telegram API 和模型，使用临时 SQLite 数据库。修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
 
@@ -46,3 +46,5 @@ pid=$(systemctl show --value -p MainPID flashclaw-beta.service)
 ~~~
 
 脚本按北京时间取年月，从远端该月最大序号加一（没有则从 `1` 开始），要求工作树干净且 HEAD 等于远端 `main`。同一提交已打过发布 tag 时拒绝重复发布；不覆盖 tag、不推分支。推送后回读标签和提交；如果推送没有确认，保留本地 tag，先核对远端再处理，不要重跑或强推。
+
+发布 RPM 请另行使用 [RPM 发布脚本](rpm.md#上传到-gitea-generic-packages)。
