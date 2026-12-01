@@ -9,20 +9,25 @@ import (
 )
 
 func toolRoundTextLine(text string) string {
-	// Leave room in the progress message for the timestamp and nearby records.
+	// The marker counts toward the line budget; leave room for the timestamp
+	// and nearby records in the progress message.
 	const maxUnits = turnProgressMaxUTF16 / 2
+	const prefix = "💬 "
 	line := strings.Join(strings.Fields(text), " ")
-	units, ellipsis := 0, 0
+	if line == "" {
+		return ""
+	}
+	units, ellipsis := len(utf16.Encode([]rune(prefix))), 0
 	for i, r := range line {
 		if units < maxUnits {
 			ellipsis = i
 		}
 		units += utf16.RuneLen(r)
 		if units > maxUnits {
-			return strings.TrimRight(line[:ellipsis], " ") + "…"
+			return prefix + strings.TrimRight(line[:ellipsis], " ") + "…"
 		}
 	}
-	return line
+	return prefix + line
 }
 
 func compactionProgressLine(event conversation.CompactionProgress) string {
