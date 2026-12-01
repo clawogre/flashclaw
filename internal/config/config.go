@@ -131,7 +131,7 @@ func Load(path string) (Config, error) {
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	var cfg *Config
+	cfg := &Config{Memory: Memory{Enabled: true}}
 	if err := decoder.Decode(&cfg); errors.Is(err, io.EOF) || (err == nil && cfg == nil) {
 		return Config{}, errors.New("configuration file must contain a YAML mapping")
 	} else if err != nil {

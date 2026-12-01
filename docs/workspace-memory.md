@@ -1,6 +1,6 @@
 # 工作区记忆设计
 
-在 `flashclaw.yaml` 中设置 `memory.enabled: true` 可启用工作区记忆，默认关闭。现有对话归档和压缩见[对话历史与数据存放](history.md)。Bot 持续生成并加载记忆；`ask` 可加载这些 Markdown，不启动后台队列。未开启前的 SQLite 历史不回填为新记忆，但会保留当前话题已有活动历史作为理解前文的参考。
+工作区记忆默认启用；在 `flashclaw.yaml` 中设置 `memory.enabled: false` 可关闭生成和加载。现有对话归档和压缩见[对话历史与数据存放](history.md)。Bot 持续生成并加载记忆；`ask` 可加载这些 Markdown，不启动后台队列。启用前的 SQLite 历史不回填为新记忆，但会保留当前话题已有活动历史作为理解前文的参考。
 
 ## 回合与上下文代
 

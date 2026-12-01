@@ -22,9 +22,9 @@ model:
 #   base_url: https://summary-provider.example/v1
 #   api_key: 'YOUR_SUMMARY_API_KEY'
 
-# 显式开启才生成和加载记忆。私聊、授权群和话题共用 Markdown 记忆。
+# 默认生成和加载记忆，私聊、授权群和话题共用 Markdown 记忆。取消下两行的注释可关闭。
 # memory:
-#   enabled: true
+#   enabled: false
 
 # 不填则采用系统默认目录。建议使用绝对路径。
 # storage:

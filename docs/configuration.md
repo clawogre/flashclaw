@@ -6,7 +6,7 @@
 
 从[示例工作区](../examples/workspace/)复制模板。配置文件固定为工作区根目录的 `flashclaw.yaml`；未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
-Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。改动后须重启 Bot 或重新运行 `ask`。Bot 原样保留用户提示，在其后追加二进制内置的 `FLASHCLAW.md`。现有工作区可直接使用。命令行 `ask` 的系统提示仅来自 `prompts/DEFAULT.md`，`login` 只读取 YAML。`skills/` 和 `data/skills/` 通过[技能工具](tools.md)按需读取，不会自动执行脚本。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
+Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。改动后须重启 Bot 或重新运行 `ask`。Bot 原样保留用户提示，在其后追加二进制内置的 `FLASHCLAW.md`。现有工作区可直接使用。`ask` 不追加 Telegram 内置提示；记忆开启时，Bot 和 `ask` 都追加记忆使用说明。`login` 只读取 YAML。`skills/` 和 `data/skills/` 通过[技能工具](tools.md)按需读取，不会自动执行脚本。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
 
 Bot 和 `ask` 使用相同的文件工具。相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
 
@@ -25,7 +25,7 @@ model:
 
 可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的后端和模型；显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
 
-`memory.enabled` 默认 `false`。开启后，私聊和所有获准群聊共用按日、周、月的增订和 `memory/MEMORY.md`；群回复可能用到私聊沉淀的记忆。这不会合并原始对话历史。配置变更需重启。详见[工作区记忆](workspace-memory.md)。
+`memory.enabled` 默认 `true`，无需添加配置；如不需要，在 `flashclaw.yaml` 中将其设为 `false`。开启时，私聊和所有获准群聊共用按日、周、月的增订和 `memory/MEMORY.md`；群回复可能用到私聊沉淀的记忆。这不会合并原始对话历史。配置变更需重启。详见[工作区记忆](workspace-memory.md)。
 
 ## 模型内容追踪
 
