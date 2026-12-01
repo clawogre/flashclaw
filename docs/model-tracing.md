@@ -20,9 +20,11 @@ tracing:
 - 每次尝试记录 HTTP 状态、失败阶段和从发出请求到完成解析的耗时。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及首个生成内容的时间。即使 HTTP 为 200，流截断、流内报错或响应未完成也会标记为失败，保留已解析的部分输出。SSE 输出以终止响应为主，缺失的文字、工具参数或摘要使用已拼接的片段补充。OpenAI-compatible 的非 200 响应最多额外读取 250 毫秒，保留通过校验和脱敏的 JSON。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.tool_round` 和 `history.tool_result` 记录工具批次和单个结果的写入状态。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。
 
+- Langfuse 的 Trace Name 在 Telegram 群里显示群名，在私聊显示个人显示名，不加操作名；Span、Generation 的名称和 `turn_id` 不变。群名按聊天保存在本地 SQLite，各个话题共用；重启后定时器等自动回合沿用上次记录的名字。收到新群名只影响后续 trace。没有已知群名时，首次需要才调用一次 `getChat`；查不到就沿用该操作的固定名称，等后续消息提供群名。私聊没有可用的显示名时也沿用固定名称。关闭追踪时不采集这些名字，也不会为命名调用 Telegram。
+
 ## 访问与保留
 
-追踪内容可能包含对话、文件内容、命令结果等受限数据。仅对获准采集的数据启用，并用访问受限的项目与最小必要权限。为项目设置实际删除数据的保留期，确认当前方案支持相应设置，避免复制到保留策略不同的数据集或导出位置。关闭采集只影响后续请求。 [项目权限](https://langfuse.com/docs/administration/rbac) · [数据保留](https://langfuse.com/docs/administration/data-retention)
+追踪内容可能包含对话、文件内容、命令结果、群名和个人显示名等受限数据。仅对获准采集的数据启用，并用访问受限的项目与最小必要权限。为项目设置实际删除数据的保留期，确认当前方案支持相应设置，避免复制到保留策略不同的数据集或导出位置。关闭采集只影响后续请求。 [项目权限](https://langfuse.com/docs/administration/rbac) · [数据保留](https://langfuse.com/docs/administration/data-retention)
 
 传输头部和账户标识不会从 HTTP 传输复制到 span。记录前会移除凭据字段和 Codex 的加密推理内容，并遮蔽正文里的已知凭据和常见凭据格式，包括工具参数里的序列化 JSON 和拼接后的 SSE 片段。任意格式的未知凭据和其他受限信息仍可能出现在内容中。请先确认允许传输的内容范围。
 

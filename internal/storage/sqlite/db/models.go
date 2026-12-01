@@ -49,6 +49,11 @@ type ShellJob struct {
 	CompletionPending int64
 }
 
+type TelegramGroupTraceName struct {
+	ChatID int64
+	Name   string
+}
+
 type ToolCall struct {
 	RoundID   int64
 	Position  int64

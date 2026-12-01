@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"compress/gzip"
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -48,10 +49,10 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantTraceNames := map[string]string{
-		"telegram.turn":    "telegram.turn",
-		"model.complete":   "telegram.turn",
-		"telegram.compact": "telegram.compact",
-		"model.compaction": "telegram.compact",
+		"telegram.turn":    "项目讨论",
+		"model.complete":   "项目讨论",
+		"telegram.compact": "改名后的群",
+		"model.compaction": "改名后的群",
 		"telegram.new":     "telegram.new",
 	}
 	spans := make(chan *tracepb.Span, len(wantTraceNames))
@@ -91,15 +92,19 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	}
 	t.Cleanup(recorder.Close)
 	ctx := recorder.Context(t.Context())
-	key := conversation.Key{ChatID: 1}
+	key := conversation.Key{ChatID: -101, ThreadID: 20}
 	store := openContextTestStore(t)
+	label := &chatTraceName{chatID: key.ChatID, store: store}
+	label.observe(ctx, "项目讨论")
 	session := conversation.New(provider, store, key)
-	serveTurn(ctx, b, key, session, newTopicInbox(), incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil, nil)
+	named := context.WithValue(ctx, chatTraceNameKey{}, label)
+	serveTurn(named, b, key, session, newTopicInbox(), incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil, nil)
 	delivery := logs.FilterMessage("Telegram reply acknowledged").All()
 	if _, saved := loadContextTestTurns(t, store, key); len(delivery) != 1 || len(saved) != 1 {
 		t.Fatal("expected one saved and delivered turn")
 	}
-	serveContextCommand(ctx, b, key, session, commandCompact, logger)
+	label.observe(ctx, "改名后的群")
+	serveContextCommand(named, b, key, session, commandCompact, logger)
 	serveContextCommand(ctx, b, key, session, commandNew, logger)
 	recorder.Close()
 	if got := len(spans); got != len(wantTraceNames) {
@@ -126,7 +131,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		if traceName != want {
 			t.Errorf("span %q has trace name %q, want %q", span.Name, traceName, want)
 		}
-		if want != "telegram.turn" {
+		if span.Name != "telegram.turn" && span.Name != "model.complete" {
 			continue
 		}
 		if turnID == "" || id != turnID {
