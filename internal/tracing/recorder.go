@@ -170,6 +170,7 @@ func (r *Recorder) Close() {
 
 type Turn struct {
 	span     trace.Span
+	now      func() time.Time
 	id       string
 	name     string
 	attempts atomic.Int64
@@ -187,7 +188,11 @@ func StartTurnWithName(ctx context.Context, kind, id, name string) (context.Cont
 	if recorder == nil || ctx.Value(turnKey{}) != nil {
 		return ctx, nil
 	}
-	ctx, span := recorder.tracer.Start(ctx, kind, trace.WithNewRoot())
+	start := time.Now()
+	// Project every timestamp from the same wall-clock anchor using monotonic
+	// elapsed time. A later wall-clock change must not reorder related spans.
+	now := func() time.Time { return start.Add(time.Since(start)) }
+	ctx, span := recorder.tracer.Start(ctx, kind, trace.WithNewRoot(), trace.WithTimestamp(start))
 	if id == "" {
 		id = span.SpanContext().TraceID().String()
 	}
@@ -195,7 +200,7 @@ func StartTurnWithName(ctx context.Context, kind, id, name string) (context.Cont
 		name = kind
 	}
 	span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, name))
-	turn := &Turn{span: span, id: id, name: name}
+	turn := &Turn{span: span, now: now, id: id, name: name}
 	return context.WithValue(ctx, turnKey{}, turn), turn
 }
 
@@ -203,15 +208,16 @@ func (t *Turn) End(err error) {
 	if t == nil {
 		return
 	}
+	finished := t.now()
 	if err != nil {
 		t.span.SetStatus(codes.Error, "request_failed")
 	}
-	t.span.End()
+	t.span.End(trace.WithTimestamp(finished))
 }
 
 // Persistence annotates the existing turn with a fixed operation and result.
 func Persistence(ctx context.Context, operation, outcome string) {
 	if t, _ := ctx.Value(turnKey{}).(*Turn); t != nil {
-		t.span.AddEvent(operation, trace.WithAttributes(attribute.String("outcome", outcome)))
+		t.span.AddEvent(operation, trace.WithTimestamp(t.now()), trace.WithAttributes(attribute.String("outcome", outcome)))
 	}
 }
