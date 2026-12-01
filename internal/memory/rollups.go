@@ -67,7 +67,7 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 		target := weekName(d)
 		if err := w.rollup(ctx, "week", f.Name(), target); err != nil {
 			pending[target] = true
-			w.log.Error("Memory weekly rollup failed", zap.String("period", f.Name()), zap.String("stage", err.Error()))
+			w.log.Error("Memory weekly rollup failed", memoryFailureFields(err, zap.String("period", f.Name()))...)
 		}
 	}
 	entries, err = listDir(w.files)
@@ -84,7 +84,7 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 			continue
 		}
 		if err := w.rollup(ctx, "month", f.Name(), start.Format("2006-01")+".md"); err != nil {
-			w.log.Error("Memory monthly rollup failed", zap.String("period", f.Name()), zap.String("stage", err.Error()))
+			w.log.Error("Memory monthly rollup failed", memoryFailureFields(err, zap.String("period", f.Name()))...)
 		}
 	}
 }

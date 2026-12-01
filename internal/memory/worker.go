@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
 
 const (
@@ -247,15 +248,23 @@ func (w *Worker) drain(ctx context.Context) {
 		}
 		id := int64(binary.LittleEndian.Uint64(b))
 		if err := w.extract(ctx, id, civilDay(time.Now().In(w.loc))); err != nil {
-			fields := []zap.Field{zap.Int64("epoch_id", id), zap.String("stage", err.Error())}
-			var page *epochPageError
-			if errors.As(err, &page) {
-				fields = append(fields, zap.String("reason", page.reason),
-					zap.Int64("after_turn_id", page.afterTurnID), zap.Int64("target_version", page.targetVersion))
-			}
-			w.log.Error("Memory extraction failed", fields...)
+			w.log.Error("Memory extraction failed", memoryFailureFields(err, zap.Int64("epoch_id", id))...)
 		}
 	}
+}
+
+func memoryFailureFields(err error, fields ...zap.Field) []zap.Field {
+	fields = append(fields, zap.String("stage", err.Error()))
+	var page *epochPageError
+	var summary *summaryRequestError
+	switch {
+	case errors.As(err, &page):
+		fields = append(fields, zap.String("reason", page.reason),
+			zap.Int64("after_turn_id", page.afterTurnID), zap.Int64("target_version", page.targetVersion))
+	case errors.As(err, &summary):
+		fields = append(fields, zap.String("reason", summary.reason))
+	}
+	return fields
 }
 
 // epochPageError retains only the safe diagnostic fields, never the query error.
@@ -380,6 +389,26 @@ func stage(name string, err error) error {
 	return errors.New(name)
 }
 
+// summaryRequestError retains a fixed diagnostic reason, not the backend error.
+type summaryRequestError struct{ reason string }
+
+func (*summaryRequestError) Error() string { return "summary_request" }
+
+func newSummaryRequestError(err error) *summaryRequestError {
+	reason := "unknown"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "request_timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "request_canceled"
+	case errors.Is(err, codex.ErrLoginRequired):
+		reason = "codex_login_required"
+	case errors.Is(err, conversation.ErrCompactionInputTooLarge):
+		reason = "input_too_large"
+	}
+	return &summaryRequestError{reason: reason}
+}
+
 func (w *Worker) request(ctx context.Context, kind string, payload any) (string, error) {
 	b, err := json.Marshal(payload)
 	if err != nil || !fitsRequest(b) {
@@ -389,7 +418,7 @@ func (w *Worker) request(ctx context.Context, kind string, payload any) (string,
 	defer cancel()
 	result, err := w.summarize(request, kind, string(b))
 	if err != nil {
-		return "", errors.New("summary_request")
+		return "", newSummaryRequestError(err)
 	}
 	result = strings.TrimSpace(result)
 	if result == noChange {
