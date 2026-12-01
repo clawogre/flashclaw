@@ -12,6 +12,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
@@ -23,16 +24,22 @@ import (
 
 func TestToolRoundTextLine(t *testing.T) {
 	const maxUnits = turnProgressMaxUTF16 / 2
-	exact := strings.Repeat("🙂", maxUnits/2)
+	emoji := strings.Repeat("🙂", (maxUnits-3)/2)
+	exact := emoji + "字"
 	for _, tc := range []struct{ name, input, want string }{
 		{"blank", " \t\n\u3000", ""},
-		{"multiline", "  **Check** x_y.md\r\n   and <notes>\u2028 as well. ", "**Check** x_y.md and <notes> as well."},
-		{"exact budget", exact, exact},
-		{"overflow with emoji", exact + "字", strings.Repeat("🙂", maxUnits/2-1) + "…"},
+		{"multiline", "  **Check** x_y.md\r\n   and <notes>\u2028 as well. ", "💬 **Check** x_y.md and <notes> as well."},
+		{"exact budget", exact, "💬 " + exact},
+		{"overflow after exact budget", exact + "字", "💬 " + emoji + "…"},
+		{"emoji straddles the limit", emoji + "🙂", "💬 " + emoji + "…"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := toolRoundTextLine(tc.input); got != tc.want {
+			got := toolRoundTextLine(tc.input)
+			if got != tc.want {
 				t.Errorf("toolRoundTextLine() = %q, want %q", got, tc.want)
+			}
+			if units := len(utf16.Encode([]rune(got))); units > maxUnits {
+				t.Errorf("progress line uses %d UTF-16 code units, want at most %d", units, maxUnits)
 			}
 		})
 	}
@@ -171,7 +178,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		}
 		const summary = "🧠 Plan ready"
 		checkProgress("sendMessage", "", summary)
-		checkProgress("editMessageText", "101", summary+"\n"+displayText)
+		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText)
 		synctest.Wait()
 		select {
 		case <-toolStarted:
@@ -180,9 +187,9 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		}
 		queue.enqueue(incoming{messageID: 20, text: "Also check skills"})
 		close(releaseTool)
-		checkProgress("editMessageText", "101", summary+"\n"+displayText+"\n📚 查询技能列表")
+		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n📚 查询技能列表")
 		checkProgress("sendMessage", "", header)
-		checkProgress("editMessageText", "102", header+"\n"+updateText+"\n📚 查询技能列表\n📚 查询技能列表")
+		checkProgress("editMessageText", "102", header+"\n💬 "+updateText+"\n📚 查询技能列表\n📚 查询技能列表")
 		if form := nextReasoningSummaryCall(t, calls, "sendRichMessage"); testRichMarkdown(t, form.Get("rich_message")) != reply || form.Get("message_thread_id") != "42" {
 			t.Fatalf("final reply = %v, want %q in topic 42", form, reply)
 		}
