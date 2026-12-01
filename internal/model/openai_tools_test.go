@@ -407,48 +407,72 @@ func TestOpenAIFollowUpsPreserveCompletedTools(t *testing.T) {
 	}
 }
 
-func TestOpenAITelegramToolOnlyAdvertisedInBoundTurn(t *testing.T) {
+func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 	const name = "send_telegram_media"
 	const args = `{"kind":"document","path":"media/outbound/example"}`
-	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
-		if i == 2 {
-			for _, tool := range req.Tools {
-				if tool.Function.Name == name {
-					t.Error("standalone request advertised Telegram upload")
-				}
-			}
-			return finalOpenAIResponse
-		}
-		if len(req.Tools) != 6 || req.Tools[5].Function.Name != name {
-			t.Errorf("missing scoped tool: %+v", req.Tools)
-		}
-		if i == 0 {
-			call := fakeOpenAICall("upload", args)
-			call.Function.Name = name
-			return fakeOpenAIBatch(call)
-		}
-		last := req.Messages[len(req.Messages)-1]
-		if last.Role != "tool" || last.ToolCallID != "upload" || last.Content == nil || !strings.Contains(*last.Content, `"message_id":123`) {
-			t.Errorf("wrong upload tool result message: %+v", last)
-		}
-		return finalOpenAIResponse
-	})
-	p.WithTools(tools.New(t.TempDir()))
-	sends := 0
-	ctx := tools.WithTelegramMediaSender(t.Context(), func(_ context.Context, got tools.TelegramMediaArgs) (int, error) {
-		sends++
-		if got.Kind != "document" || got.Path != "media/outbound/example" {
-			t.Errorf("wrong tool arguments: %+v", got)
-		}
-		return 123, nil
-	})
-	messages := []conversation.Message{{Role: "user", Content: "send example"}}
-	for _, requestCtx := range []context.Context{ctx, t.Context()} {
-		if got, err := p.Complete(requestCtx, messages); err != nil || got != "plain answer" {
-			t.Fatalf("reply %q, %v", got, err)
-		}
+	output := `{"sent":true,"message_id":123}`
+	messages := []conversation.Message{
+		{Role: "user", Content: "earlier request"},
+		{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
+			{ToolCall: conversation.ToolCall{ID: "past", Name: name, Arguments: args}, Result: &output},
+		}}},
+		{Role: "assistant", Content: "already sent"},
+		{Role: "user", Content: "current request"},
 	}
-	if requests.Load() != 3 || sends != 1 {
-		t.Fatalf("got %d requests and %d uploads", requests.Load(), sends)
+	for _, telegram := range []bool{true, false} {
+		t.Run(fmt.Sprintf("telegram=%t", telegram), func(t *testing.T) {
+			requests := 0
+			client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var req openAIRequest
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Fatal(err)
+				}
+				wantTools := 1
+				if telegram {
+					wantTools++
+				}
+				if len(req.Tools) != wantTools {
+					t.Fatalf("unexpected tools: %+v", req.Tools)
+				}
+				for _, tool := range req.Tools {
+					if tool.Function.Name == name {
+						t.Fatalf("advertised %q", name)
+					}
+				}
+				wantCall := fakeOpenAICall("past", args)
+				wantCall.Function.Name = name
+				if len(req.Messages) != 6 || !reflect.DeepEqual(req.Messages[2].ToolCalls, []openAIToolCall{wantCall}) ||
+					!reflect.DeepEqual(req.Messages[3], openAIMessage{Role: "tool", ToolCallID: "past", Content: &output}) {
+					t.Fatalf("lost historical call/result: %+v", req.Messages)
+				}
+				body := finalOpenAIResponse
+				if requests == 1 {
+					wantCall.ID = "fresh"
+					body = fakeOpenAIBatch(wantCall)
+				}
+				requests++
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
+			})}
+			p, err := NewOpenAI("https://model.invalid", "test-model", "fake-key", testPrompt, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			stub := &openAIToolStub{}
+			p.tools = stub
+			ctx := t.Context()
+			if telegram {
+				ctx = tools.WithTelegramQuestion(ctx, func(tools.TelegramQuestion) string { return "" })
+			}
+			if got, err := p.Complete(ctx, messages); err != nil || got != "plain answer" {
+				t.Fatalf("replay returned %q, %v", got, err)
+			}
+			if got, err := p.Complete(ctx, messages); got != "" || !errors.Is(err, errInvalidOpenAIToolCall) {
+				t.Fatalf("fresh call returned %q, %v", got, err)
+			}
+			if requests != 2 || len(stub.calls) != 0 {
+				t.Fatalf("requests = %d, executed = %q", requests, stub.calls)
+			}
+		})
 	}
 }

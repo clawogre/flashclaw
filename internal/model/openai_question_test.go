@@ -1,7 +1,6 @@
 package model
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -31,8 +30,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			question := fakeOpenAICall("question", tc.firstArgs)
 			question.Function.Name = "ask_question"
-			media := fakeOpenAICall("upload", `{"kind":"document","path":"media/outbound/example"}`)
-			media.Function.Name = "send_telegram_media"
+			after := fakeOpenAICall("after", `{"q":"later"}`)
 			corrected := fakeOpenAICall("corrected", valid)
 			corrected.Function.Name = "ask_question"
 			requests := 0
@@ -46,7 +44,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 				for _, tool := range req.Tools {
 					names = append(names, tool.Function.Name)
 				}
-				want := []string{"lookup", "send_telegram_media", "ask_question"}
+				want := []string{"lookup", "ask_question"}
 				if tc.unavailable {
 					want = want[:1]
 				}
@@ -59,7 +57,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 				case 1:
 					calls := []openAIToolCall{fakeOpenAICall("before", `{}`), question}
 					if !tc.unavailable {
-						calls = append(calls, media)
+						calls = append(calls, after)
 					}
 					body = strings.Replace(fakeOpenAIBatch(calls...), `"content":null`, `"content":"duplicate prose"`, 1)
 				case 2:
@@ -70,7 +68,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 						t.Fatalf("continuation lost the original question call: %+v", calls)
 					}
 					for i, want := range []struct{ id, output string }{
-						{"before", tools.SkippedForTerminal}, {"question", tc.toolError}, {"upload", tools.SkippedForTerminal},
+						{"before", tools.SkippedForTerminal}, {"question", tc.toolError}, {"after", tools.SkippedForTerminal},
 					} {
 						got := req.Messages[3+i]
 						if got.Role != "tool" || got.ToolCallID != want.id || got.Content == nil || !strings.Contains(*got.Content, want.output) {
@@ -90,12 +88,12 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 			stub := &openAIToolStub{}
 			p.tools = stub
 			ctx := t.Context()
-			staged, uploads := 0, 0
+			ctx = conversation.WithFinalReplyFilter(ctx, func(text string) string {
+				t.Error("terminal question entered the final reply filter")
+				return text
+			})
+			staged := 0
 			if !tc.unavailable {
-				ctx = tools.WithTelegramMediaSender(ctx, func(context.Context, tools.TelegramMediaArgs) (int, error) {
-					uploads++
-					return 1, nil
-				})
 				ctx = tools.WithTelegramQuestion(ctx, func(q tools.TelegramQuestion) string {
 					staged++
 					if q.Text != "Choose a plan" || q.Mode != tools.QuestionSingle || !slices.Equal(q.Options, []string{"Fast", "Thorough"}) {
@@ -105,7 +103,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 				})
 			}
 			got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Plan this"}})
-			if uploads != 0 || len(stub.calls) != 0 {
+			if len(stub.calls) != 0 {
 				t.Fatal("a sibling tool executed")
 			}
 			if tc.wantErr != nil {

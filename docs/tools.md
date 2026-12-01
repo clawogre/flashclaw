@@ -1,6 +1,6 @@
 # 工作区工具
 
-Telegram Bot 和 `ask` 向支持函数调用的后端提供五个通用工具。Telegram 专用工具包括 [`send_telegram_media`](telegram-media.md)、[`ask_question`](#telegram-问答)、[`wait_for`](#telegram-回合内等待)、[后台 Shell](#telegram-后台-shell)以及[会话定时器工具](tickers.md)。普通工具在 FlashClaw 本机执行，结果发给当前模型，用于完成本轮回复。SQLite 保存用户消息和最终回复。Bot 和 `ask` 均不设整轮超时、工具批次或次数上限。单次模型请求仍受网络超时及大小限制。
+Telegram Bot 和 `ask` 向支持函数调用的后端提供五个通用工具。Telegram 专用工具包括 [`ask_question`](#telegram-问答)、[`wait_for`](#telegram-回合内等待)、[后台 Shell](#telegram-后台-shell)以及[会话定时器工具](tickers.md)。[Telegram 附件](telegram-media.md)随最终回复发送。普通工具在 FlashClaw 本机执行，结果发给当前模型，用于完成本轮回复。SQLite 保存用户消息和最终回复。Bot 和 `ask` 均不设整轮超时、工具批次或次数上限。单次模型请求仍受网络超时及大小限制。
 
 | 工具 | 用法 |
 | --- | --- |

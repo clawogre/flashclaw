@@ -1,0 +1,224 @@
+package telegram
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+)
+
+func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
+	const prose = "Here is the requested report."
+	const input = "Please send the report as a file."
+	marker := testAttachmentMarker("document", "media/outbound/report.txt", "")
+	for _, backend := range []string{"openai", "codex"} {
+		for _, tc := range []struct {
+			name, event, when string
+			only, silent      bool
+		}{
+			{name: "dry checkpoints"},
+			{name: "timer first", event: "timer", when: "first"},
+			{name: "timer later", event: "timer", when: "later"},
+			{name: "completion first", event: "shell", when: "first"},
+			{name: "completion later", event: "shell", when: "later"},
+			{name: "completion only", event: "shell", when: "first", only: true},
+			{name: "silent completion", event: "shell", when: "first", only: true, silent: true},
+			{name: "silent timer", event: "timer", when: "first", only: true, silent: true},
+			{name: "superseded reply"},
+		} {
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				ctx, requests, model := tickerTestModel(t, backend)
+				ctx, cancel := context.WithCancel(ctx)
+				defer cancel()
+				scope := conversation.ShellJobScope{Key: tickerTestKey}
+				key := scope.Key
+				store := openContextTestStore(t)
+				media := attachmentTestWorkspace(t, map[string]string{"report.txt": "local report"})
+				logger := zap.NewNop()
+				ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
+				ctx = withTopicShellCompletions(ctx, store, key)
+				shells, err := tools.NewBackgroundShells(ctx, store, key.ChatID, media.workspace, logger, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer shells.Close()
+				ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
+
+				// Record a fixture event in SQLite without running any shell command.
+				exit := shellEvent(strings.Repeat("A", 26), 0)
+				addEvent := func() {
+					switch tc.event {
+					case "timer":
+						seedTicker(t, store, key)
+						n, err := store.FireTickers(ctx, key.ChatID, tickerTestStart.Add(5*time.Minute), 1)
+						if n != 1 || err != nil {
+							t.Fatalf("seed timer event = %d, %v", n, err)
+						}
+						tickersIn(ctx).signal()
+					case "shell":
+						ok, err := store.CreateShellJob(ctx, scope, exit.ID)
+						if !ok || err != nil {
+							t.Fatalf("seed shell job = %t, %v", ok, err)
+						}
+						ok, err = store.RecordShellExit(ctx, scope, conversation.ShellJob{ID: exit.ID, State: exit.State, ExitCode: &exit.ExitCode})
+						if !ok || err != nil {
+							t.Fatalf("seed completion = %t, %v", ok, err)
+						}
+					}
+				}
+				if tc.when == "first" {
+					addEvent()
+				}
+				message := update(1, 17, key.ThreadID, key.ChatID, 710, input).Message
+				_, item, ok := route(message, key.ChatID, 710, 100, "", nil)
+				if !ok || !item.directText {
+					t.Fatal("direct fixture did not route")
+				}
+				if tc.only {
+					var ok bool
+					item, ok = nextTopicItem(ctx, newTopicInbox(), false, tc.event == "shell", logger)
+					if !ok || (item.completion == nil && item.ticker == nil) {
+						t.Fatal("live fixture event did not route")
+					}
+				}
+				var deliveries []string
+				b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+					w := httptest.NewRecorder()
+					switch method {
+					case "sendChatAction", "setMessageReaction":
+						telegramOK(w, true)
+						return w.Result(), nil
+					case "sendRichMessage":
+						if testRichMarkdown(t, r.FormValue("rich_message")) != prose || len(r.MultipartForm.File) != 0 {
+							t.Errorf("unexpected final reply: %v", r.Form)
+						}
+						deliveries = append(deliveries, "text")
+					case "sendDocument":
+						if got := testMultipartFile(t, r, "document"); got.content != "local report" {
+							t.Errorf("unexpected document: %+v", got)
+						}
+						deliveries = append(deliveries, "file")
+					case "sendMessage", "editMessageText":
+						if text := r.FormValue("text"); text == attachmentContextNotice {
+							deliveries = append(deliveries, "notice")
+						} else if len(r.MultipartForm.File) != 0 || !(strings.Contains(text, "定时器 report") ||
+							strings.Contains(text, "已接入补充") || strings.Contains(text, "查询技能列表") || strings.Contains(text, "定时器已处理")) {
+							t.Errorf("unexpected text or attachment: %q", text)
+						}
+					default:
+						t.Errorf("unexpected API method %s", method)
+					}
+					if method != "editMessageText" {
+						checkAttachmentTopic(t, method, r, key)
+					}
+					telegramOK(w, models.Message{ID: 50})
+					return w.Result(), nil
+				})
+				queue := newTopicInbox()
+				session := conversation.New(model, store, key)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					if item.completion != nil {
+						serveShellCompletion(ctx, b, session, queue, item.completion, logger)
+					} else {
+						serveTurn(ctx, b, key, session, queue, item, logger, media, nil)
+					}
+				}()
+				defer func() { cancel(); <-done }()
+
+				checkRequest := func(req tickerTestRequest, event string) {
+					t.Helper()
+					if req.tools["send_telegram_media"] {
+						t.Error("advertised the removed Telegram upload tool")
+					}
+					if !tc.only && (!req.tools["shell_status"] || !req.tools["start_shell"] || !req.tools["wait_for"] || !req.tools["manage_ticker"] || !req.tools["ask_question"]) {
+						t.Errorf("foreground tools changed: %v", req.tools)
+					}
+					if tc.only && tc.event == "shell" {
+						checkCompletionTools(t, req)
+					}
+					var timerInputs []string
+					for _, item := range req.items {
+						if item.kind == "user" && strings.HasPrefix(item.text, "FlashClaw timer events (platform-generated") {
+							timerInputs = append(timerInputs, item.text)
+						}
+					}
+					if event == "timer" && len(timerInputs) == 1 {
+						checkTickerEvents(t, timerInputs[0], 5)
+					} else if event == "timer" || len(timerInputs) != 0 {
+						t.Fatalf("unexpected live timer payload: %q", timerInputs)
+					}
+					if event == "shell" {
+						checkLiveShellEvents(t, req, exit)
+					} else {
+						checkLiveShellEvents(t, req)
+					}
+				}
+				req := waitTicker(t, ctx, requests)
+				event := ""
+				if tc.when == "first" {
+					event = tc.event
+				}
+				checkRequest(req, event)
+				if tc.when == "later" || tc.name == "dry checkpoints" {
+					addEvent()
+					req.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "list_skills", "{}"}}}
+					req = waitTicker(t, ctx, requests)
+					checkRequest(req, tc.event)
+				}
+				final := prose + "\n\n" + marker
+				switch {
+				case tc.silent:
+					req.reply <- tickerTestResponse{text: final, calls: []tickerTestCall{{"silent", "do_nothing", "{}"}}}
+				case tc.name == "superseded reply":
+					next := update(2, 18, key.ThreadID, key.ChatID, 710, "Cancel the attachment request.").Message
+					_, followUp, ok := route(next, key.ChatID, 710, 100, "", nil)
+					if !ok || !queue.enqueue(followUp) {
+						t.Fatal("did not admit the cancellation")
+					}
+					req.reply <- tickerTestResponse{text: final}
+					req = waitTicker(t, ctx, requests)
+					checkRequest(req, "")
+					if last := req.items[len(req.items)-1]; last.kind != "user" || last.text != next.Text {
+						t.Fatalf("newer input was not honored: %+v", last)
+					}
+					req.reply <- tickerTestResponse{text: prose}
+				default:
+					req.reply <- tickerTestResponse{text: final}
+				}
+				select {
+				case <-done:
+				case <-ctx.Done():
+					t.Fatal("turn did not finish")
+				}
+				want := []string{"text"}
+				switch {
+				case tc.silent:
+					want = nil
+				case tc.event != "":
+					want = append(want, "notice")
+				case tc.name == "dry checkpoints":
+					want = append(want, "file")
+				}
+				if !slices.Equal(deliveries, want) {
+					t.Fatalf("deliveries = %v, want %v", deliveries, want)
+				}
+				_, turns := loadContextTestTurns(t, store, key)
+				if len(turns) != 1 || (!tc.silent && turns[0].Assistant != prose) ||
+					(tc.silent && (turns[0].Assistant == "" || strings.Contains(turns[0].Assistant, attachmentMarker))) {
+					t.Fatalf("unexpected final history: %+v", turns)
+				}
+			})
+		}
+	}
+}

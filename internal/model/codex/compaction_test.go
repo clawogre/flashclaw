@@ -110,9 +110,9 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				t.Error("single summary request reported session-level compaction progress")
 			})
 			ctx = tools.WithActivitySink(ctx, func(string, string) { t.Error("summary request reported tool activity") })
-			ctx = tools.WithTelegramMediaSender(ctx, func(context.Context, tools.TelegramMediaArgs) (int, error) {
-				t.Error("summary request invoked the Telegram sender")
-				return 0, nil
+			ctx = conversation.WithFinalReplyFilter(ctx, func(text string) string {
+				t.Error("summary request invoked the final reply filter")
+				return text
 			})
 			ctx = tools.WithTelegramWait(ctx, func(context.Context) tools.WaitReason {
 				t.Error("summary request invoked wait_for")

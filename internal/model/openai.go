@@ -95,6 +95,7 @@ type openAIToolCall struct {
 type openAIChoice struct {
 	Message struct {
 		Role               string          `json:"role"`
+		Phase              string          `json:"phase"`
 		Content            string          `json:"content"`
 		ToolCalls          json.RawMessage `json:"tool_calls"`
 		LegacyFunctionCall json.RawMessage `json:"function_call"`
@@ -203,6 +204,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			appendUser(batch)
 			continue
 		}
+		if choice.isFinalAssistant() {
+			return conversation.FilterFinalReply(ctx, choice.Message.Content), nil
+		}
 		return choice.Message.Content, nil
 	}
 }
@@ -240,6 +244,19 @@ func (p *OpenAI) Summarize(ctx context.Context, transcript string) (summary stri
 }
 
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
+
+func (c openAIChoice) isFinalAssistant() bool {
+	var finish, refusal string
+	if c.Message.Role != "assistant" || (c.Message.Phase != "" && c.Message.Phase != "final_answer") ||
+		json.Unmarshal(c.FinishReason, &finish) != nil || finish != "stop" {
+		return false
+	}
+	if len(c.Message.Refusal) != 0 && (json.Unmarshal(c.Message.Refusal, &refusal) != nil || refusal != "") {
+		return false
+	}
+	calls, err := c.toolCalls()
+	return err == nil && len(calls) == 0
+}
 
 func (r *openAIRequest) appendHistory(message conversation.Message, ids *conversation.ToolCallIDs) {
 	if message.ToolRound == nil {
