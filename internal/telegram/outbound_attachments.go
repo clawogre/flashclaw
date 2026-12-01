@@ -54,7 +54,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		msg, err = sendRichReply(uploadCtx, b, k, richPhotoReply(reply, files))
 		if reason := finalReplyFallbackReason(err); reason != "" && ctx.Err() == nil {
 			logger.Warn("Telegram rejected the rich photo reply", zap.String("reason", reason))
-			msg, err = sendPlainReply(ctx, b, k, reply)
+			_, err = sendPlainReply(ctx, b, k, reply)
 		} else {
 			if err := confirmRichPhotos(k, msg, len(files), err); err != nil {
 				return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", err)
@@ -62,9 +62,9 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 			return "", nil
 		}
 	} else {
-		msg, err = sendFinalReply(ctx, b, k, reply, logger)
+		_, err = sendFinalReply(ctx, b, k, reply, logger)
 	}
-	if err := confirmSend(k, msg, err); err != nil {
+	if err != nil {
 		return attachmentNotStartedNotice, fmt.Errorf("send text before attachments: %w", err)
 	}
 	for _, file := range files {
@@ -167,13 +167,6 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 	noteBotMessage(ctx, msg, err)
 	noteTelegramThrottle(ctx, err)
 	return confirmSend(k, msg, err)
-}
-
-func confirmSend(k conversation.Key, msg *models.Message, err error) error {
-	if err == nil && !acknowledgesTopic(msg, k) {
-		return errors.New("Telegram did not acknowledge the message")
-	}
-	return err
 }
 
 func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err error) error {

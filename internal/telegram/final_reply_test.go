@@ -56,7 +56,7 @@ func TestSendFinalReply(t *testing.T) {
 		{name: "ambiguous server failure", status: 500, body: `{"ok":false,"error_code":500,"description":"Internal Server Error"}`, wantErr: true},
 		{name: "non-Telegram bad request", status: 400, body: "<html>Bad Request</html>", wantErr: true},
 		{name: "malformed success result", status: 200, body: `{"ok":true,"result":"unexpected","error_code":400}`, wantErr: true},
-		{name: "success with empty message", status: 200, body: `{"ok":true,"result":{}}`},
+		{name: "success with empty message", status: 200, body: `{"ok":true,"result":{}}`, wantErr: true},
 		{name: "timeout after request", transportErr: context.DeadlineExceeded, wantErr: true},
 		{name: "transport error wrapping API sentinel", transportErr: bot.ErrorBadRequest, wantErr: true},
 	} {
@@ -147,6 +147,74 @@ func TestSendFinalReply(t *testing.T) {
 			}
 			if !slices.Equal(calls, wantCalls) {
 				t.Errorf("Bot API methods = %v, want %v", calls, wantCalls)
+			}
+		})
+	}
+}
+
+func TestDeliverTurnRequiresTelegramReceipt(t *testing.T) {
+	const (
+		confirmed = `{"message_id":900}`
+		missingID = `{"message_id":0,"text":"private receipt fixture"}`
+	)
+	for _, tc := range []struct {
+		name, result   string
+		plainFallback  bool
+		contextCommand bool
+		wantAccepted   bool
+	}{
+		{name: "omitted topic is compatible", result: confirmed, wantAccepted: true},
+		{name: "matching topic", result: `{"message_id":900,"message_thread_id":42,"chat":{"id":-1001234}}`, wantAccepted: true},
+		{name: "no result ID", result: missingID},
+		{name: "wrong topic", result: `{"message_id":900,"message_thread_id":43,"is_topic_message":true}`},
+		{name: "wrong chat", result: `{"message_id":900,"chat":{"id":-1001235}}`},
+		{name: "confirmed fallback", result: confirmed, plainFallback: true, wantAccepted: true},
+		{name: "unconfirmed fallback", result: missingID, plainFallback: true},
+		{name: "unconfirmed context reply", result: missingID, contextCommand: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls []string
+			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
+				calls = append(calls, method)
+				if method == "sendRichMessage" && tc.plainFallback {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"bad request"}`)
+					return
+				}
+				telegramOK(w, json.RawMessage(tc.result))
+			})...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			core, logs := observer.New(zap.InfoLevel)
+			key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+			kind := "answer"
+			wantCalls := []string{"sendRichMessage"}
+			if tc.contextCommand {
+				kind, wantCalls = "context_command", []string{"sendMessage"}
+			} else if tc.plainFallback {
+				wantCalls = append(wantCalls, "sendMessage")
+			}
+			if got := deliverTurn(t.Context(), b, key, kind, finalReply{text: "sample reply"}, nil, "turn-fixture", zap.New(core)); got != tc.wantAccepted {
+				t.Errorf("deliverTurn = %t, want %t", got, tc.wantAccepted)
+			}
+			if !slices.Equal(calls, wantCalls) {
+				t.Errorf("Bot API methods = %v, want %v (no resend after uncertain results)", calls, wantCalls)
+			}
+			acked := logs.FilterMessage("Telegram reply acknowledged")
+			unconfirmed := logs.FilterMessage("Telegram reply unconfirmed")
+			if tc.wantAccepted {
+				if acked.Len() != 1 || unconfirmed.Len() != 0 {
+					t.Errorf("acknowledged=%d unconfirmed=%d, want 1/0", acked.Len(), unconfirmed.Len())
+				}
+			} else if acked.Len() != 0 || unconfirmed.FilterField(zap.String("outcome", "invalid_response")).Len() != 1 {
+				t.Errorf("acknowledged=%d unconfirmed=%v, want one invalid_response warning and no acknowledgment", acked.Len(), unconfirmed.All())
+			}
+			for _, entry := range logs.All() {
+				fields, _ := json.Marshal(entry.ContextMap())
+				if strings.Contains(entry.Message+string(fields), "private receipt fixture") {
+					t.Error("log exposed receipt contents")
+				}
 			}
 		})
 	}

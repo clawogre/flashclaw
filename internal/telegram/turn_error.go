@@ -59,7 +59,7 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, detail, 
 	noteBotMessage(ctx, m, err)
 	// This is already a native Telegram message; never resend an uncertain result.
 	noteTelegramThrottle(ctx, err)
-	return err
+	return confirmSend(k, m, err)
 }
 
 func turnErrorFields(err error, reason string) []zap.Field {

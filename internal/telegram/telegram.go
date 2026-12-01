@@ -644,7 +644,11 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	if err == nil {
 		turnLogger.Info("Telegram reply acknowledged", zap.String("kind", deliveryKind), duration)
 	} else if ctx.Err() == nil {
-		turnLogger.Warn("Telegram reply failed", zap.String("kind", deliveryKind), duration,
+		message := "Telegram reply failed"
+		if errors.Is(err, errTelegramUnconfirmed) {
+			message = "Telegram reply unconfirmed"
+		}
+		turnLogger.Warn(message, zap.String("kind", deliveryKind), duration,
 			zap.String("outcome", telegramRequestOutcome(err, false, "")), zap.String("error_type", fmt.Sprintf("%T", err)))
 	}
 	return err == nil
