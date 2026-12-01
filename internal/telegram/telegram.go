@@ -300,7 +300,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 				for _, pacer := range pacers {
 					noteTelegramThrottle(context.WithValue(ctx, messagePacerKey{}, pacer), err)
 				}
-				logger.Warn("Telegram polling failed", zap.String("error_type", fmt.Sprintf("%T", err)))
+				logger.Warn("Telegram polling failed", zap.String("reason", pollingFailureReason(err)))
 			}
 		}))
 	b, err := bot.New(token, opts...)
