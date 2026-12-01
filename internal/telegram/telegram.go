@@ -115,6 +115,14 @@ func run(ctx context.Context, token string, chatIDs []int64, userID int64, model
 			return fmt.Errorf("revoke removed group timers: %w", err)
 		}
 	}
+	var traceNames map[int64]*chatTraceName
+	if tracing.Enabled(ctx) {
+		store, _ := history.(groupTraceNameStore)
+		traceNames = make(map[int64]*chatTraceName, len(chatIDs))
+		for _, chatID := range chatIDs {
+			traceNames[chatID] = &chatTraceName{chatID: chatID, store: store}
+		}
+	}
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool) *topicWorker {
 		pacer := pacers[k.ChatID]
@@ -132,6 +140,9 @@ func run(ctx context.Context, token string, chatIDs []int64, userID int64, model
 		}
 		worker := &topicWorker{queue: newTopicInbox()}
 		topicCtx := context.WithValue(ctx, messagePacerKey{}, pacer)
+		if label := traceNames[k.ChatID]; label != nil {
+			topicCtx = context.WithValue(topicCtx, chatTraceNameKey{}, label)
+		}
 		if tickerStore != nil {
 			topicCtx = withTopicTickers(topicCtx, tickerStore, k, time.Now)
 			worker.tickers = tickersIn(topicCtx)
@@ -224,6 +235,9 @@ func run(ctx context.Context, token string, chatIDs []int64, userID int64, model
 			noteVisible(b, m)
 			return
 		}
+		if label := traceNames[m.Chat.ID]; label != nil {
+			label.observeMessage(ctx, m)
+		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
 			enqueue(b, k, item, updateIdentity{updateID: u.ID})
 		} else {
@@ -263,6 +277,9 @@ func run(ctx context.Context, token string, chatIDs []int64, userID int64, model
 			logger.Warn("Telegram callback acknowledgment limit reached")
 		}
 		if allowed {
+			if label := traceNames[k.ChatID]; label != nil {
+				label.observeUser(ctx, &q.From)
+			}
 			enqueue(b, k, incoming{callback: &click}, updateIdentity{updateID: u.ID, callbackID: q.ID})
 		}
 	}
@@ -443,7 +460,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	turnID := rand.Text()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
-	ctx, turn := tracing.StartTurn(ctx, "telegram.turn", turnID)
+	ctx, turn := startTelegramTurn(ctx, b, "telegram.turn", turnID)
 	var err error
 	defer func() { turn.End(err) }()
 	turnCtx, cancel := context.WithCancel(ctx)

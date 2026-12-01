@@ -11,7 +11,6 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 type contextCommand string
@@ -67,7 +66,7 @@ func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64
 func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) bool {
 	turnID := rand.Text()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
-	ctx, turn := tracing.StartTurn(ctx, "telegram."+string(command), turnID)
+	ctx, turn := startTelegramTurn(ctx, b, "telegram."+string(command), turnID)
 	var notice string
 	var err error
 	defer func() { turn.End(err) }()

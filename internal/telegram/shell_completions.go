@@ -9,7 +9,6 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 type shellCompletionTopicKey struct{}
@@ -86,7 +85,7 @@ func (c *topicShellCompletions) withSource(ctx context.Context, queue *topicInbo
 func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, logger *zap.Logger) {
 	turnID := rand.Text()
 	logger = logger.With(zap.String("turn_id", turnID))
-	ctx, turn := tracing.StartTurn(ctx, "telegram.shell_completion", turnID)
+	ctx, turn := startTelegramTurn(ctx, b, "telegram.shell_completion", turnID)
 	var err error
 	defer func() { turn.End(err) }()
 

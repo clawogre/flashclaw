@@ -52,7 +52,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 	for _, step := range []string{"up", "down", "up again"} {
 		t.Run(step, func(t *testing.T) {
 			if step == "down" {
-				if _, err := provider.Down(ctx); err != nil {
+				if _, err := provider.DownTo(ctx, 6); err != nil {
 					t.Fatal(err)
 				}
 				var count int
@@ -62,7 +62,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 					t.Fatalf("completion schema after down = %d, %v", count, err)
 				}
 			} else {
-				applied, err := provider.Up(ctx)
+				applied, err := provider.UpTo(ctx, 7)
 				if err != nil || len(applied) != 1 || applied[0].Source.Version != 7 {
 					t.Fatalf("applied = %v, %v", applied, err)
 				}

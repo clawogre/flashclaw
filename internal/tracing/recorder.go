@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -30,11 +31,12 @@ const (
 )
 
 type Recorder struct {
-	provider *sdktrace.TracerProvider
-	tracer   trace.Tracer
-	queue    *exportQueue
-	client   *http.Client
-	secrets  []string
+	provider     *sdktrace.TracerProvider
+	tracer       trace.Tracer
+	queue        *exportQueue
+	client       *http.Client
+	secrets      []string
+	nameScrubber scrubber
 }
 
 // New returns nil when content tracing is disabled. The optional HTTP client
@@ -97,8 +99,9 @@ func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.
 		}),
 		sdktrace.WithSpanProcessor(queue),
 	)
+	secrets = append([]string{cfg.PublicKey, cfg.SecretKey, auth}, secrets...)
 	return &Recorder{provider: provider, tracer: provider.Tracer("flashclaw"), queue: queue, client: &httpClient,
-		secrets: append([]string{cfg.PublicKey, cfg.SecretKey, auth}, secrets...)}, nil
+		secrets: secrets, nameScrubber: newScrubber(secrets)}, nil
 }
 
 func validKey(key string) bool {
@@ -114,6 +117,40 @@ func (r *Recorder) Context(ctx context.Context) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, recorderKey{}, r)
+}
+
+// Enabled reports whether this context has a content trace recorder.
+func Enabled(ctx context.Context) bool {
+	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
+	return recorder != nil
+}
+
+// CleanTraceName bounds a display label and scrubs it before persisting or exporting it.
+func CleanTraceName(ctx context.Context, name string) string {
+	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
+	if recorder == nil || name == "" {
+		return ""
+	}
+	name = recorder.nameScrubber.text(name)
+	name = strings.Map(func(r rune) rune {
+		switch r {
+		case '\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069':
+			return -1
+		}
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, name)
+	name = recorder.nameScrubber.text(strings.Join(strings.Fields(name), " "))
+	n := 0
+	for i := range name {
+		if n == 160 {
+			return strings.TrimSpace(name[:i])
+		}
+		n++
+	}
+	return name
 }
 
 func (r *Recorder) Close() {
@@ -140,6 +177,11 @@ type Turn struct {
 // StartTurn opens a logical request only if one is not already in scope. The
 // owner gets a non-nil handle; nested entry points leave its lifetime alone.
 func StartTurn(ctx context.Context, kind, id string) (context.Context, *Turn) {
+	return StartTurnWithName(ctx, kind, id, "")
+}
+
+// StartTurnWithName overrides the Langfuse trace label without renaming the root span.
+func StartTurnWithName(ctx context.Context, kind, id, name string) (context.Context, *Turn) {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
 	if recorder == nil || ctx.Value(turnKey{}) != nil {
 		return ctx, nil
@@ -148,8 +190,11 @@ func StartTurn(ctx context.Context, kind, id string) (context.Context, *Turn) {
 	if id == "" {
 		id = span.SpanContext().TraceID().String()
 	}
-	span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, kind))
-	turn := &Turn{span: span, id: id, name: kind}
+	if name = CleanTraceName(ctx, name); name == "" {
+		name = kind
+	}
+	span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, name))
+	turn := &Turn{span: span, id: id, name: name}
 	return context.WithValue(ctx, turnKey{}, turn), turn
 }
 
