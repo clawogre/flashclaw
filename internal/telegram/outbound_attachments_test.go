@@ -210,7 +210,7 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 				}
 				return w.Result(), nil
 			})
-			ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, zap.NewNop())
+			ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", zap.NewNop())
 			want := []string{"sendRichMessage"}
 			if tc.fallback {
 				want = append(want, "sendMessage", "sendPhoto", "sendPhoto")
@@ -291,7 +291,7 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 				telegramOK(w, models.Message{ID: len(methods)})
 				return w.Result(), nil
 			})
-			ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, zap.NewNop())
+			ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", zap.NewNop())
 			if !slices.Equal(methods, tc.want) || ok != (tc.notice == "") {
 				t.Fatalf("delivery outcome = %t, methods = %v, want %v", ok, methods, tc.want)
 			}
@@ -367,7 +367,7 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 			telegramOK(w, models.Message{ID: 50})
 			return w.Result(), nil
 		})
-		if ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, zap.NewNop()); ok ||
+		if ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", zap.NewNop()); ok ||
 			!slices.Equal(methods, []string{"sendRichMessage", "sendMessage"}) {
 			t.Fatalf("rejected delivery outcome = %t, methods = %v", ok, methods)
 		}
@@ -407,7 +407,7 @@ func TestFinalAttachmentTimeoutStillReportsUncertainty(t *testing.T) {
 		})
 		ok := deliverTurn(t.Context(), b, k, "answer", finalReply{
 			text: "Here is the photo.", media: media, attachments: []outboundAttachment{{"photo", "media/outbound/photo.jpg", ""}},
-		}, nil, zap.NewNop())
+		}, nil, "", zap.NewNop())
 		if ok || !slices.Equal(calls, []string{"sendRichMessage", "sendMessage"}) {
 			t.Fatalf("delivery outcome = %t, calls = %v", ok, calls)
 		}

@@ -167,8 +167,9 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 		}
 		done := make(chan error, 1)
 		workspace := t.TempDir()
+		core, logs := observer.New(zap.WarnLevel)
 		go func() {
-			done <- run(ctx, contextTestToken, []int64{chatID}, userID, model, store, zap.NewNop(), workspace, opts...)
+			done <- run(ctx, contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
 		}()
 		var stopped bool
 		defer func() {
@@ -294,7 +295,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			}
 		}
 		wantOrder := []string{"08:00 ↪️ 已接入补充", "answer for before command", "start", "complete", "answer for after compact",
-			turnErrorHeading + "\n模型暂时没能给出答复。", "已开启新对话。", "没有待压缩的原始对话。", "answer for after reset"}
+			loggedTurnErrorNotice(t, logs, "模型暂时没能给出答复。", "model_error"), "已开启新对话。", "没有待压缩的原始对话。", "answer for after reset"}
 		if !slices.Equal(topicOrder, wantOrder) {
 			t.Fatalf("topic output order = %v, want %v", topicOrder, wantOrder)
 		}
@@ -365,13 +366,14 @@ func TestTelegramManualCompactionReportsContextOverflow(t *testing.T) {
 	}}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	serveContextCommand(ctx, b, key, conversation.New(model, store, key), commandCompact, zap.NewNop())
+	core, logs := observer.New(zap.WarnLevel)
+	serveContextCommand(ctx, b, key, conversation.New(model, store, key), commandCompact, zap.New(core))
 	if calls != 1 || len(outputs) != 2 {
 		t.Fatalf("summary calls=%d, outgoing messages=%d", calls, len(outputs))
 	}
 	progress, final := <-outputs, <-outputs
 	if progress.method != "sendMessage" || !strings.Contains(progress.form.Get("text"), "正在压缩上下文") ||
-		final.method != "sendMessage" || final.form.Get("text") != turnErrorHeading+"\n上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。" {
+		final.method != "sendMessage" || final.form.Get("text") != loggedTurnErrorNotice(t, logs, "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。", "compaction_input_too_large") {
 		t.Fatal("manual command did not show a safe overflow notice after progress")
 	}
 	state, archive := loadContextTestTurns(t, store, key)
@@ -574,8 +576,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 					if final.method != "sendRichMessage" || testRichMarkdown(t, final.form.Get("rich_message")) != "reply" {
 						t.Fatalf("bad ordinary reply: %+v", final)
 					}
-				} else if final.method != "sendMessage" || final.form.Get("text") != turnErrorHeading+"\n"+tc.notice ||
-					logs.FilterMessage("turn failed").FilterField(zap.String("reason", tc.reason)).Len() != 1 {
+				} else if final.method != "sendMessage" || final.form.Get("text") != loggedTurnErrorNotice(t, logs, tc.notice, tc.reason) {
 					t.Fatalf("wrong compaction error notice or reason: %+v", final)
 				}
 				if strings.Contains(fmt.Sprint(logs.All()), private) {

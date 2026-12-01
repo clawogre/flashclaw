@@ -110,7 +110,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		return
 	}
 	if !silent {
-		deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, logger)
+		deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
 	}
 }
 

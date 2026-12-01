@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -184,9 +185,10 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 		}
 		return "", err
 	})
+	core, logs := observer.New(zap.WarnLevel)
 	serveTurn(t.Context(), b, key, conversation.New(model, followUpWriteErrorStore{store}, key), queue,
-		incoming{messageID: 1, text: "original"}, zap.NewNop(), nil, nil)
-	if want := []string{turnErrorHeading + "\n暂时无法读写对话记录。"}; !slices.Equal(messages, want) {
+		incoming{messageID: 1, text: "original"}, zap.New(core), nil, nil)
+	if want := []string{loggedTurnErrorNotice(t, logs, "暂时无法读写对话记录。", "history_unavailable")}; !slices.Equal(messages, want) {
 		t.Fatalf("displayed %q, want only a history error notice", messages)
 	}
 	_, archive := loadContextTestTurns(t, store, key)

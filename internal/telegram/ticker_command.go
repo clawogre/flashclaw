@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -66,7 +67,7 @@ func parseTickerCommand(args string) conversation.TickerCommand {
 
 func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, args string, tickers *topicTickers, logger *zap.Logger) {
 	if tickers == nil {
-		deliverTurn(ctx, b, key, "context_command", finalReply{text: "当前对话无法管理定时器。"}, nil, logger)
+		deliverTurn(ctx, b, key, "context_command", finalReply{text: "当前对话无法管理定时器。"}, nil, "", logger)
 		return
 	}
 	cmd := parseTickerCommand(args)
@@ -74,7 +75,8 @@ func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, a
 	var reply string
 	switch {
 	case errors.Is(err, conversation.ErrHistory):
-		deliverTurn(ctx, b, key, "context_command", finalReply{}, err, logger)
+		turnID := rand.Text()
+		deliverTurn(ctx, b, key, "context_command", finalReply{}, err, turnID, logger.With(zap.String("turn_id", turnID)))
 		return
 	case err != nil:
 		reply = "定时器命令无效\n" + err.Error() + "\n\n" + tickerUsage
@@ -93,7 +95,7 @@ func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, a
 		}
 		reply = text.String()
 	}
-	deliverTurn(ctx, b, key, "context_command", finalReply{text: reply}, nil, logger)
+	deliverTurn(ctx, b, key, "context_command", finalReply{text: reply}, nil, "", logger)
 }
 
 func formatTicker(ticker conversation.Ticker) string {

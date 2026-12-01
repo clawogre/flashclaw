@@ -265,7 +265,9 @@ func TestPollingWithSQLite(t *testing.T) {
 	for thread, want := range map[int][]string{
 		0:  {"general first", "general first | general second"},
 		10: {"a first", "a first | a second"},
-		20: {"b first", "⚠️ FlashClaw 未完成本轮\n未收到可用的 Codex 最终答复。若工具已经执行，操作不会自动回滚。", "⚠️ FlashClaw 未完成本轮\n模型暂时没能给出答复。", "b first | b second"},
+		20: {"b first",
+			loggedTurnErrorNotice(t, logs, "未收到可用的 Codex 最终答复。若工具已经执行，操作不会自动回滚。", "codex_protocol"),
+			loggedTurnErrorNotice(t, logs, "模型暂时没能给出答复。", "model_error"), "b first | b second"},
 	} {
 		if !slices.Equal(seen[thread], want) {
 			t.Errorf("topic %d replies = %q, want %q", thread, seen[thread], want)
