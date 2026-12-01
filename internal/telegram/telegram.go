@@ -19,6 +19,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const (
@@ -33,6 +34,7 @@ type incoming struct {
 	messageID       int
 	text            string
 	directText      bool
+	directPhoto     bool
 	attachment      *attachment
 	command         contextCommand
 	callback        *questionCallback
@@ -71,15 +73,15 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir)
+func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, visionChatIDs []int64) error {
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir, visionChatIDs)
 }
 
 func run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, "", opts...)
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, "", nil, opts...)
 }
 
-func runWithData(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
+func runWithData(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, visionChatIDs []int64, opts ...bot.Option) error {
 	if len(chatIDs) == 0 || userID <= 0 {
 		return errors.New("Telegram requires an allowed chat and user")
 	}
@@ -90,6 +92,13 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 		pacers[id] = &messagePacer{group: id < 0}
 	}
+	visionChats := make(map[int64]bool, len(visionChatIDs))
+	for _, id := range visionChatIDs {
+		if pacers[id] == nil || visionChats[id] {
+			return errors.New("invalid or duplicate Telegram vision chat")
+		}
+		visionChats[id] = true
+	}
 	ctx, stop := context.WithCancel(ctx)
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
@@ -98,6 +107,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	}
 	media := newMediaTransport(workspace, httpClient)
 	media.dataDir = dataDir
+	media.visionChats = visionChats
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
@@ -380,8 +390,9 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	} else if a == nil && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
 		return conversation.Key{}, incoming{}, false
 	}
-	item.directText = item.command == "" && a == nil && text != "" && m.Quote == nil &&
-		m.ForwardOrigin == nil && !m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline &&
+	direct := m.Quote == nil && m.ForwardOrigin == nil && !m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline
+	item.directPhoto = a != nil && a.kind == "photo" && direct
+	item.directText = item.command == "" && a == nil && text != "" && direct &&
 		!slices.ContainsFunc(m.Entities, func(e models.MessageEntity) bool {
 			switch e.Type {
 			case models.MessageEntityTypeBlockquote, models.MessageEntityTypeExpandableBlockquote, models.MessageEntityTypePre:
@@ -504,6 +515,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		progress.reportActivity(name, detail)
 	})
 	modelCtx = conversation.WithCompactionObserver(modelCtx, progress.reportCompaction)
+	visualPhoto := item.attachment != nil && item.attachment.kind == "photo" && media != nil && media.visionChats[k.ChatID]
 	tickers := tickersIn(ctx)
 	var handled []*tickerNotice
 	silent := false
@@ -560,7 +572,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			})
 		}
 	}
-	if tickers != nil {
+	if tickers != nil && !visualPhoto {
 		modelCtx = conversation.WithTickerSource(modelCtx, func(limit int) ([]conversation.TickerEvent, error) {
 			notices, err := tickers.take(turnCtx, limit)
 			if len(notices) != 0 {
@@ -578,6 +590,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return events, err
 		})
 	}
+	var visualImage vision.Image
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		// This gate tracks origin only. The model judges whether the current
@@ -588,11 +601,23 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		return reply.prepareAttachments(text, nil)
 	})
 	if item.attachment != nil {
-		item.text, err = media.receive(turnCtx, b, item.attachment)
-		item.text, _ = quoteEventInput(item.text)
+		if visualPhoto {
+			if !item.directPhoto {
+				err = errVisualPhotoSource
+			} else {
+				visualImage, err = media.receiveVisualPhoto(turnCtx, b, item.attachment)
+				if errors.Is(err, errReceiveMedia) {
+					err = errVisualPhotoUnavailable
+				}
+				item.text, _ = quoteEventInput(item.attachment.caption)
+			}
+		} else {
+			item.text, err = media.receive(turnCtx, b, item.attachment)
+			item.text, _ = quoteEventInput(item.text)
+		}
 	}
 	if err == nil {
-		if shells := backgroundShellsIn(ctx); shells != nil {
+		if shells := backgroundShellsIn(ctx); shells != nil && !visualPhoto {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
 				modelCtx = shells.WithTools(modelCtx, scope, allowShellStart.Load)
 				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, onLiveEvent)
@@ -605,7 +630,16 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			reply.question = newPendingQuestion(k, spec)
 			return reply.question.text
 		})
-		reply.text, err = session.Reply(conversation.WithReplyTarget(modelCtx, item.questionContext), item.text)
+		modelCtx = conversation.WithReplyTarget(modelCtx, item.questionContext)
+		if visualImage.Valid() {
+			modelCtx = conversation.WithWorkspaceMemory(modelCtx, nil)
+			reply.text, err = session.ReplyWithImage(tools.WithoutTurnTools(modelCtx), item.text, visualImage)
+			if err != nil {
+				err = &visualPhotoModelError{err}
+			}
+		} else {
+			reply.text, err = session.Reply(modelCtx, item.text)
+		}
 	}
 	if silent && err == nil {
 		tickers.complete(handled)

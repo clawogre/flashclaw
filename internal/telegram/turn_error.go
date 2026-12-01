@@ -12,12 +12,32 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
 
+var (
+	errVisualPhotoSource      = errors.New("Telegram visual photo requires a direct message")
+	errVisualPhotoUnavailable = errors.New("Telegram visual photo could not be downloaded")
+)
+
+type visualPhotoModelError struct{ cause error }
+
+func (*visualPhotoModelError) Error() string   { return "visual model request failed" }
+func (e *visualPhotoModelError) Unwrap() error { return e.cause }
+
 func turnErrorDetails(err error) (reason, detail string) {
+	var visualFailure *visualPhotoModelError
 	switch {
+	case errors.Is(err, errVisualPhotoSource):
+		return "visual_photo_source", "只处理你在当前会话直接发送的照片。请不要转发或引用照片。"
+	case errors.Is(err, errVisualPhotoUnavailable):
+		return "visual_photo_unavailable", "未能从 Telegram 下载照片，模型没有看到图片。"
+	case errors.Is(err, vision.ErrImageLimit):
+		return "visual_photo_limit", "照片超过视觉输入的文件大小或像素上限。请缩小后再发。"
+	case errors.Is(err, vision.ErrInvalidImage):
+		return "visual_photo_format", "未能读取照片。请发送有效的 JPEG 或 PNG。"
 	case errors.Is(err, errReceiveMedia):
 		return "telegram_attachment_unavailable", "未能保存 Telegram 附件。请确认文件不超过 20 MiB，稍后重新发送。"
 	case errors.Is(err, conversation.ErrCompactionRebuild):
@@ -41,6 +61,8 @@ func turnErrorDetails(err error) (reason, detail string) {
 		return "codex_protocol", "未收到可用的 Codex 最终答复。若工具已经执行，操作不会自动回滚。"
 	case errors.Is(err, context.DeadlineExceeded):
 		return "deadline_exceeded", "处理超时。若工具已经执行，操作不会自动回滚。"
+	case errors.As(err, &visualFailure):
+		return "visual_model_error", "没有收到图片分析结果。请检查配置的模型是否支持图片输入；本轮未回退到纯文字。"
 	default:
 		return "model_error", "模型暂时没能给出答复。"
 	}

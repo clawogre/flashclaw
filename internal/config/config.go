@@ -27,26 +27,27 @@ type Config struct {
 }
 
 type Telegram struct {
-	Token        string       `yaml:"token"`
-	ChatID       int64        `yaml:"chat_id"`
-	UserID       int64        `yaml:"user_id"`
-	GroupChatIDs groupChatIDs `yaml:"group_chat_ids"`
+	Token         string     `yaml:"token"`
+	ChatID        int64      `yaml:"chat_id"`
+	UserID        int64      `yaml:"user_id"`
+	GroupChatIDs  chatIDList `yaml:"group_chat_ids"`
+	VisionChatIDs chatIDList `yaml:"vision_chat_ids"`
 }
 
-type groupChatIDs []int64
+type chatIDList []int64
 
-func (ids *groupChatIDs) UnmarshalYAML(node *yaml.Node) error {
+func (ids *chatIDList) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.SequenceNode {
-		return errors.New("group chat IDs must be a list")
+		return errors.New("chat IDs must be a list")
 	}
-	decoded := make(groupChatIDs, 0, len(node.Content))
+	decoded := make(chatIDList, 0, len(node.Content))
 	for _, entry := range node.Content {
 		if entry.Kind == yaml.AliasNode {
 			entry = entry.Alias
 		}
 		// The YAML decoder can coerce floats to integers and skip null entries.
 		if entry.Kind != yaml.ScalarNode || entry.ShortTag() != "!!int" {
-			return errors.New("group chat IDs must be integers")
+			return errors.New("chat IDs must be integers")
 		}
 		var id int64
 		if err := entry.Decode(&id); err != nil {
@@ -58,7 +59,7 @@ func (ids *groupChatIDs) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-func (t Telegram) validateGroupChatIDs() error {
+func (t Telegram) validateChatIDs() error {
 	seen := map[int64]struct{}{t.ChatID: {}}
 	for i, id := range t.GroupChatIDs {
 		if id >= 0 {
@@ -68,6 +69,16 @@ func (t Telegram) validateGroupChatIDs() error {
 			return fmt.Errorf("telegram.group_chat_ids entry %d duplicates an allowed chat ID", i+1)
 		}
 		seen[id] = struct{}{}
+	}
+	vision := make(map[int64]bool, len(t.VisionChatIDs))
+	for i, id := range t.VisionChatIDs {
+		if _, allowed := seen[id]; id == 0 || !allowed {
+			return fmt.Errorf("telegram.vision_chat_ids entry %d must be an allowed Telegram chat ID", i+1)
+		}
+		if vision[id] {
+			return fmt.Errorf("telegram.vision_chat_ids entry %d duplicates a vision chat ID", i+1)
+		}
+		vision[id] = true
 	}
 	return nil
 }
@@ -143,7 +154,7 @@ func Load(path string) (Config, error) {
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("configuration file must contain exactly one YAML document")
 	}
-	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
+	if err := cfg.Telegram.validateChatIDs(); err != nil {
 		return Config{}, err
 	}
 	summaryKey := cfg.SummaryModel != nil && cfg.SummaryModel.APIKey != ""

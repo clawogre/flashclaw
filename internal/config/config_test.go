@@ -144,3 +144,34 @@ func TestLoadGroupChatIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadVisionChatIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name, field, diagnostic string
+		want                    []int64
+	}{
+		{name: "default off"},
+		{name: "allow only existing chats", field: "[123, -987]", want: []int64{123, -987}},
+		{name: "unknown", field: "[-999]", diagnostic: "must be an allowed Telegram chat ID"},
+		{name: "zero", field: "[0]", diagnostic: "must be an allowed Telegram chat ID"},
+		{name: "duplicate", field: "[123, 123]", diagnostic: "duplicates"},
+		{name: "malformed", field: "[true]", diagnostic: "invalid YAML"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			config := "telegram:\n  chat_id: 123\n  group_chat_ids: [-987]\n"
+			if tc.field != "" {
+				config += "  vision_chat_ids: " + tc.field + "\n"
+			}
+			got, err := Load(configFile(t, config, 0600))
+			if tc.diagnostic != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+					t.Fatalf("expected %q, got %v", tc.diagnostic, err)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(got.Telegram.VisionChatIDs, tc.want) {
+				t.Fatalf("unexpected vision opt-in, got %v, %v", got.Telegram.VisionChatIDs, err)
+			}
+		})
+	}
+}

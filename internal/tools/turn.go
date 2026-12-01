@@ -46,7 +46,17 @@ func withTurnTool(ctx context.Context, tool turnTool) context.Context {
 	return context.WithValue(ctx, turnToolKey{}, append(slices.Clone(bound), tool))
 }
 
+type noTurnToolsKey struct{}
+
+// WithoutTurnTools makes this call observation-only, including bound tools.
+func WithoutTurnTools(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noTurnToolsKey{}, true)
+}
+
 func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
+	if disabled, _ := ctx.Value(noTurnToolsKey{}).(bool); disabled {
+		return nil
+	}
 	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
 	if completionOnly {
 		base = nil
