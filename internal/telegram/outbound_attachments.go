@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -54,6 +55,9 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		msg, err = sendRichReply(uploadCtx, b, k, richPhotoReply(reply, files))
 		if reason := finalReplyFallbackReason(err); reason != "" && ctx.Err() == nil {
 			logger.Warn("Telegram rejected the rich photo reply", zap.String("reason", reason))
+			if p := messagePacerFrom(ctx); p != nil && p.group {
+				return sendGroupPhotoFallback(ctx, p, b, k, reply, files)
+			}
 			_, err = sendPlainReply(ctx, b, k, reply)
 		} else {
 			if err := confirmRichPhotos(k, msg, len(files), err); err != nil {
@@ -73,6 +77,73 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		}
 	}
 	return "", nil
+}
+
+func sendGroupPhotoFallback(ctx context.Context, p *messagePacer, b *bot.Bot, k conversation.Key, reply string, files []preparedAttachment) (string, error) {
+	slots, err := p.paceGroupReply(ctx, len(files))
+	if err != nil {
+		return attachmentNotStartedNotice, fmt.Errorf("pace text before photos: %w", err)
+	}
+	defer slots.release()
+	count := slots.remaining
+	// A reservation protects quota only. The next send can still be interrupted
+	// by upload latency, chat spacing, or a Retry-After learned in another topic.
+	var notices []string
+	if count > 0 {
+		notices = append(notices, photoRange(1, count)+"将另行尝试发送，以实际收到为准。")
+	}
+	if count < len(files) {
+		notices = append(notices, photoBudgetNotice(count+1, len(files)))
+	}
+	reply = appendPhotoBudgetNotice(reply, strings.Join(notices, "\n"))
+	if _, err := sendPacedPlainReply(ctx, b, k, reply); err != nil {
+		return attachmentNotStartedNotice, fmt.Errorf("send text before photos: %w", err)
+	}
+	for i, file := range files[:count] {
+		if err := slots.pace(ctx); err != nil {
+			notice := "⚠️ 发送窗口内未能尝试发送" + photoRange(i+1, count) + "。"
+			return notice, fmt.Errorf("pace separate photo: %w", err)
+		}
+		if err := sendPacedSeparateAttachment(ctx, b, k, file); err != nil {
+			return attachmentUnconfirmedNotice, fmt.Errorf("send separate photo: %w", err)
+		}
+	}
+	if count < len(files) {
+		// The text already contains the notice; no additional send is needed.
+		return "", fmt.Errorf("omit %d photos in group fallback: %w", len(files)-count, errTelegramPaced)
+	}
+	return "", nil
+}
+
+func photoBudgetNotice(first, last int) string {
+	return "⚠️ 群聊发送额度不足，" + photoRange(first, last) + "未发送。"
+}
+
+func photoRange(first, last int) string {
+	if first == last {
+		return fmt.Sprintf("第 %d 张照片", first)
+	}
+	return fmt.Sprintf("第 %d 至第 %d 张照片", first, last)
+}
+
+func appendPhotoBudgetNotice(reply, notice string) string {
+	if strings.TrimSpace(reply) == "" {
+		return notice
+	}
+	const maxUnits = 4096
+	suffix := "\n\n" + notice
+	room := maxUnits - len(utf16.Encode([]rune(suffix)))
+	units, cut := 0, 0
+	for i, r := range reply {
+		if units < room {
+			cut = i // Leave one UTF-16 unit for an ellipsis if we overflow.
+		}
+		units += utf16.RuneLen(r)
+		if units > room {
+			return reply[:cut] + "…" + suffix
+		}
+	}
+	return reply + suffix
 }
 
 func readOutboundAttachments(ctx context.Context, workspace string, attachments []outboundAttachment) ([]preparedAttachment, error) {
@@ -156,6 +227,11 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return err
 	}
+	return sendPacedSeparateAttachment(ctx, b, k, file)
+}
+
+// sendPacedSeparateAttachment is used only after the caller acquires a message slot.
+func sendPacedSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key, file preparedAttachment) error {
 	input := &models.InputFileUpload{Filename: file.info.Name(), Data: bytes.NewReader(file.data)}
 	var msg *models.Message
 	var err error

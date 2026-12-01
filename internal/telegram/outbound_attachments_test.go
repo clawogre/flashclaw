@@ -17,6 +17,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -221,6 +222,123 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 				t.Fatalf("delivery outcome = %t, methods = %v, want %v", ok, methods, want)
 			}
 		})
+	}
+}
+
+func TestGroupPhotoFallbackReportsPacedAttachments(t *testing.T) {
+	const prose = "Here are the three requested photos."
+	jpg, _ := testAttachmentPhotos(t)
+	media := attachmentTestWorkspace(t, map[string]string{"one.jpg": jpg, "two.jpg": jpg, "three.jpg": jpg})
+	files := []outboundAttachment{
+		{kind: "photo", path: "media/outbound/one.jpg"},
+		{kind: "photo", path: "media/outbound/two.jpg"},
+		{kind: "photo", path: "media/outbound/three.jpg"},
+	}
+	key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+	for _, tc := range []struct {
+		name        string
+		exhausted   bool
+		richSuccess bool
+		unconfirmed bool
+		cooldown    bool
+	}{
+		{name: "exhausted progress with rejection", exhausted: true},
+		{name: "unconfirmed photo is not replayed", exhausted: true, unconfirmed: true},
+		{name: "new cooldown blocks planned photos and notice", exhausted: true, cooldown: true},
+		{name: "available budget with rejection"},
+		{name: "exhausted progress with rich success", exhausted: true, richSuccess: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := withMessagePacer(t.Context(), true)
+				if tc.exhausted {
+					for range groupProgressQuota {
+						if err := paceTelegramMessage(ctx, true); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				var methods, texts, photos []string
+				b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+					methods = append(methods, method)
+					checkAttachmentTopic(t, method, r, key)
+					w := httptest.NewRecorder()
+					switch method {
+					case "sendRichMessage":
+						if tc.richSuccess {
+							_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":50,"rich_message":{"blocks":[`+strings.TrimSuffix(strings.Repeat(`{"type":"photo","photo":[{"file_id":"photo"}]},`, 3), ",")+`]}}}`)
+						} else {
+							w.WriteHeader(http.StatusNotFound)
+							_, _ = io.WriteString(w, `{"ok":false,"error_code":404,"description":"Not Found: unknown method"}`)
+						}
+						return w.Result(), nil
+					case "sendMessage":
+						texts = append(texts, r.FormValue("text"))
+						if tc.cooldown {
+							// Simulate another topic learning a cooldown after the text was admitted.
+							noteTelegramThrottle(ctx, &bot.TooManyRequestsError{RetryAfter: 60})
+						}
+					case "sendPhoto":
+						photos = append(photos, testMultipartFile(t, r, "photo").name)
+						if tc.unconfirmed {
+							return nil, io.ErrUnexpectedEOF
+						}
+					default:
+						t.Fatalf("unexpected Bot API call %s", method)
+					}
+					_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":51}}`)
+					return w.Result(), nil
+				})
+				ok := deliverTurn(ctx, b, key, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", zap.NewNop())
+				switch {
+				case tc.richSuccess:
+					if !ok || !slices.Equal(methods, []string{"sendRichMessage"}) {
+						t.Fatalf("rich outcome = %t, calls = %v", ok, methods)
+					}
+				case tc.unconfirmed:
+					if ok || !slices.Equal(methods, []string{"sendRichMessage", "sendMessage", "sendPhoto", "sendMessage"}) ||
+						!slices.Equal(photos, []string{"one.jpg"}) || len(texts) != 2 || texts[1] != attachmentUnconfirmedNotice {
+						t.Fatalf("uncertain fallback: outcome = %t, calls = %v, texts = %q, photos = %v", ok, methods, texts, photos)
+					}
+				case tc.cooldown:
+					if ok || !slices.Equal(methods, []string{"sendRichMessage", "sendMessage"}) || len(photos) != 0 || len(texts) != 1 ||
+						!strings.Contains(texts[0], "第 1 至第 2 张照片将另行尝试发送，以实际收到为准") ||
+						!strings.Contains(texts[0], "第 3 张照片未发送") {
+						t.Fatalf("cooldown fallback: outcome = %t, calls = %v, texts = %q, photos = %v", ok, methods, texts, photos)
+					}
+				case !tc.exhausted:
+					if !ok || !slices.Equal(methods, []string{"sendRichMessage", "sendMessage", "sendPhoto", "sendPhoto", "sendPhoto"}) ||
+						!slices.Equal(texts, []string{prose + "\n\n第 1 至第 3 张照片将另行尝试发送，以实际收到为准。"}) || !slices.Equal(photos, []string{"one.jpg", "two.jpg", "three.jpg"}) {
+						t.Fatalf("unpaced fallback: outcome = %t, calls = %v, texts = %q, photos = %v", ok, methods, texts, photos)
+					}
+				default:
+					if ok || !slices.Equal(methods, []string{"sendRichMessage", "sendMessage", "sendPhoto", "sendPhoto"}) ||
+						!slices.Equal(photos, []string{"one.jpg", "two.jpg"}) || len(texts) != 1 ||
+						!strings.HasPrefix(texts[0], prose+"\n\n") || !strings.Contains(texts[0], "第 3 张照片未发送") {
+						t.Fatalf("paced fallback: outcome = %t, calls = %v, texts = %q, photos = %v", ok, methods, texts, photos)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestAppendPhotoBudgetNoticeKeepsTextWithinTelegramLimit(t *testing.T) {
+	notice := photoBudgetNotice(2, 3)
+	if got := appendPhotoBudgetNotice(" ", notice); got != notice {
+		t.Fatalf("attachment-only notice = %q", got)
+	}
+	suffix := "\n\n" + notice
+	room := 4096 - len(utf16.Encode([]rune(suffix)))
+	for _, tail := range []string{"x", "🚀"} {
+		text := strings.Repeat("a", room-len(utf16.Encode([]rune(tail)))) + tail
+		if got := appendPhotoBudgetNotice(text, notice); got != text+suffix {
+			t.Fatal("exactly fitting text was cut")
+		}
+		if got := appendPhotoBudgetNotice(text+"🚀", notice); !strings.HasSuffix(got, "…"+suffix) ||
+			len(utf16.Encode([]rune(got))) > 4096 || strings.ContainsRune(got, '\uFFFD') {
+			t.Fatal("truncation split a rune, lost the notice or exceeded the limit")
+		}
 	}
 }
 
