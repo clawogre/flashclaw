@@ -454,7 +454,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 			preferShell = false
 		} else if sent := serveTurn(ctx, b, k, session, queue, item, logger, media, active); sent != nil {
 			active = sent
-			issued.remember(sent.messageID)
+			issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
 		}
 		// Alternate queued user work with automatic turns, and give the other
 		// event source priority when both have a backlog.
