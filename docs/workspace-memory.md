@@ -47,6 +47,8 @@ SQLite 仍是历史和上下文代内容的来源；磁盘队列不是历史副�
 
 通知从 `ReadChan()` 取出即消费，不做业务 ACK，不因处理失败自动回灌。可观测的失败记 `error`，不记录对话正文。后续若有同一 ID 的通知，未推进的版本仍可被发现；如果没有后续通知，则接受漏记。进程突然退出造成的丢失不保证有日志。
 
+`Memory extraction failed` 的 `stage=read_epoch_turns` 表示读取回合分页失败。`reason` 为 `query_timeout`（查询超时）、`query_canceled`（查询取消）、`query_failed`（其他查询错误）或 `unexpected_empty_page`（查询成功，但到达目标版本前返回空页）。可用 `epoch_id`、`after_turn_id`（本次游标）及 `target_version` 定位；这些日志不含原始异常或对话正文。
+
 ## 周记、月记和长期记忆
 
 - 每天 00:00 后处理昨天：用昨天已写入的日记和其所属周的周记生成增订；午夜后才处理的旧回合不补写昨天日记。增订追加到 `memory/YYYY-MM-wNN.md`。年月取该周周一日期的年月，`NN` 是两位 ISO 周号。

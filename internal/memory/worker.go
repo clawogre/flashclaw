@@ -247,9 +247,36 @@ func (w *Worker) drain(ctx context.Context) {
 		}
 		id := int64(binary.LittleEndian.Uint64(b))
 		if err := w.extract(ctx, id, civilDay(time.Now().In(w.loc))); err != nil {
-			w.log.Error("Memory extraction failed", zap.Int64("epoch_id", id), zap.String("stage", err.Error()))
+			fields := []zap.Field{zap.Int64("epoch_id", id), zap.String("stage", err.Error())}
+			var page *epochPageError
+			if errors.As(err, &page) {
+				fields = append(fields, zap.String("reason", page.reason),
+					zap.Int64("after_turn_id", page.afterTurnID), zap.Int64("target_version", page.targetVersion))
+			}
+			w.log.Error("Memory extraction failed", fields...)
 		}
 	}
+}
+
+// epochPageError retains only the safe diagnostic fields, never the query error.
+type epochPageError struct {
+	reason                     string
+	afterTurnID, targetVersion int64
+}
+
+func (*epochPageError) Error() string { return "read_epoch_turns" }
+
+func newEpochPageError(err error, afterTurnID, targetVersion int64) *epochPageError {
+	reason := "query_failed"
+	switch {
+	case err == nil:
+		reason = "unexpected_empty_page"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "query_timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "query_canceled"
+	}
+	return &epochPageError{reason: reason, afterTurnID: afterTurnID, targetVersion: targetVersion}
 }
 
 type memoryTurn struct {
@@ -294,7 +321,7 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 		for pos := e.BaseThroughID; pos < e.CurrentVersion; {
 			rows, err := w.source.EpochTurns(read, e, pos, pageSize)
 			if err != nil || len(rows) == 0 {
-				return errors.New("read_epoch_turns")
+				return newEpochPageError(err, pos, e.CurrentVersion)
 			}
 			for _, row := range rows {
 				if row.ID <= pos || row.ID > e.CurrentVersion {
