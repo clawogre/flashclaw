@@ -2,12 +2,15 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -15,6 +18,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
 
 var turnIDPattern = regexp.MustCompile(`^[A-Z2-7]{26,}$`)
@@ -93,5 +97,53 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 				t.Error("notice exposed the storage diagnostic")
 			}
 		})
+	}
+}
+
+func TestCodexLoginErrorNotice(t *testing.T) {
+	const turnID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	const reason = "codex_login_required"
+	const privateDetail = "private OAuth diagnostic"
+	core, logs := observer.New(zap.InfoLevel)
+	calls := 0
+	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		calls++
+		if method != "sendMessage" {
+			t.Errorf("method = %q, want sendMessage", method)
+		}
+		text := r.FormValue("text")
+		for _, want := range []string{
+			"与服务相同的系统用户和工作目录",
+			"在 flashclaw 的启动命令末尾加上 login，保留原有的 --workspace 和 --data-dir 参数。",
+			"未设置这两个参数时，可从服务的工作目录运行 flashclaw login。",
+			"docs/rpm.md 的「Codex 重新登录」",
+			"排障编号：" + turnID + " · " + reason,
+		} {
+			if !strings.Contains(text, want) {
+				t.Errorf("notice = %q, missing %q", text, want)
+			}
+		}
+		if strings.Contains(text, privateDetail) {
+			t.Error("notice exposed the OAuth diagnostic")
+		}
+		var entities []models.MessageEntity
+		if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil ||
+			len(entities) != 1 || entities[0].Type != models.MessageEntityTypePre ||
+			entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(text))) {
+			t.Errorf("want one code block covering the full notice; got %v (decode error: %v)", entities, err)
+		}
+		telegramOK(w, models.Message{ID: 50})
+	})
+	b, err := bot.New(contextTestToken, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logger := zap.New(core).With(zap.String("turn_id", turnID))
+	failure := fmt.Errorf("%s: %w", privateDetail, codex.ErrLoginRequired)
+	if !deliverTurn(t.Context(), b, conversation.Key{ChatID: 40}, "answer", finalReply{}, failure, turnID, logger) || calls != 1 {
+		t.Fatalf("want one confirmed error notice, got %d requests", calls)
+	}
+	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", reason)).Len() != 1 {
+		t.Error("login failure should retain the original log reason")
 	}
 }

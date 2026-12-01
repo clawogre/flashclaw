@@ -29,7 +29,10 @@ func turnErrorDetails(err error) (reason, detail string) {
 	case errors.Is(err, conversation.ErrHistory):
 		return "history_unavailable", "暂时无法读写对话记录。"
 	case errors.Is(err, codex.ErrLoginRequired):
-		return "codex_login_required", "Codex 登录已失效，请重新运行 flashclaw login。"
+		return "codex_login_required", "Codex 登录已失效。请让服务管理员用与服务相同的系统用户和工作目录重新登录。\n" +
+			"在 flashclaw 的启动命令末尾加上 login，保留原有的 --workspace 和 --data-dir 参数。\n" +
+			"未设置这两个参数时，可从服务的工作目录运行 flashclaw login。\n" +
+			"RPM 部署示例见仓库 docs/rpm.md 的「Codex 重新登录」。"
 	case errors.Is(err, codex.ErrQuota):
 		return "codex_quota", "Codex 额度已用尽，或当前套餐不包含此用量。"
 	case errors.Is(err, codex.ErrRateLimited):
