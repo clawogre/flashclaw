@@ -40,12 +40,6 @@ DELETE FROM session_tickers WHERE chat_id = ? AND expires_at <= sqlc.arg(now);
 -- name: DeleteExhaustedTickers :exec
 DELETE FROM session_tickers WHERE chat_id = ? AND next_at > expires_at;
 
--- name: TickerTopics :many
-SELECT t.thread_id FROM session_tickers AS t WHERE t.chat_id = sqlc.arg(chat_id)
-UNION
-SELECT e.thread_id FROM session_ticker_events AS e WHERE e.chat_id = sqlc.arg(chat_id)
-ORDER BY thread_id LIMIT sqlc.arg(topic_limit);
-
 -- name: PendingTickerTopics :many
 SELECT DISTINCT thread_id FROM session_ticker_events WHERE chat_id = ?
 ORDER BY thread_id LIMIT sqlc.arg(topic_limit);
