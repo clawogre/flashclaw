@@ -36,6 +36,6 @@ Fedora 系统服务的 RPM 安装、初始化和升级见 [RPM 指南](docs/rpm.
 - [开发、测试与代码生成](docs/development.md)
 - [自维护、升级与故障恢复交接](docs/maintenance.md)
 - [文件与技能工具](docs/tools.md)
-- [Telegram 照片与文档](docs/telegram-media.md)
+- [Telegram 照片、文档与语音](docs/telegram-media.md)
 - [Telegram 会话定时器](docs/tickers.md)
 - [RPM 构建与 Gitea 软件包分发](docs/rpm.md)

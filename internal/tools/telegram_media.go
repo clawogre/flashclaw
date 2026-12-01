@@ -34,10 +34,22 @@ func inboundDocumentName(original string) string {
 }
 
 // SaveTelegramInbound creates a private, unique directory for this attachment
-// and uses the document's final filename segment if it is safe.
+// and chooses a safe local filename.
 func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxBytes, expectedBytes int64) (string, error) {
-	name := "photo.jpg"
-	if kind != "photo" {
+	var name string
+	useDocumentName := false
+	switch kind {
+	case "photo":
+		name = "photo.jpg"
+	case "voice":
+		switch ext := strings.ToLower(filepath.Ext(fileName)); ext {
+		case ".oga", ".ogg", ".opus", ".m4a", ".mp3":
+			name = "voice" + ext
+		default:
+			name = "voice.bin"
+		}
+	default:
+		useDocumentName = true
 		name = inboundDocumentName(fileName)
 	}
 	inbound, err := openMediaDir(workspace, "inbound", true)
@@ -80,7 +92,7 @@ func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxByt
 		return "", errors.New("inbound file is empty, too large or incomplete")
 	}
 	err = dir.Rename(incomplete, name)
-	if err != nil && kind != "photo" && name != inboundDocumentFallback {
+	if err != nil && useDocumentName && name != inboundDocumentFallback {
 		// The workspace filesystem may have additional filename restrictions.
 		name = inboundDocumentFallback
 		err = dir.Rename(incomplete, name)

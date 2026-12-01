@@ -46,10 +46,13 @@ func messageAttachment(m *models.Message) *attachment {
 			best, bestArea = p, area
 		}
 	}
-	if best.FileID == "" {
-		return nil
+	if best.FileID != "" {
+		return &attachment{kind: "photo", id: best.FileID, size: int64(best.FileSize), caption: m.Caption}
 	}
-	return &attachment{kind: "photo", id: best.FileID, size: int64(best.FileSize), caption: m.Caption}
+	if v := m.Voice; v != nil {
+		return &attachment{kind: "voice", id: v.FileID, size: v.FileSize, caption: m.Caption}
+	}
+	return nil
 }
 
 type mediaTransport struct {
@@ -83,7 +86,7 @@ func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
 }
 
 func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
-	if m == nil || a.size < 0 || a.size > maxDownloadBytes || len(a.id) > 512 {
+	if m == nil || a.size < 0 || a.size > maxDownloadBytes || a.id == "" || len(a.id) > 512 {
 		return "", errReceiveMedia
 	}
 	ctx, cancel := context.WithTimeout(ctx, mediaTimeout)
@@ -114,7 +117,11 @@ func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment)
 		(resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
 		return "", errReceiveMedia
 	}
-	path, err := tools.SaveTelegramInbound(m.mediaRoot(), a.kind, a.fileName, resp.Body, maxDownloadBytes, file.FileSize)
+	fileName := a.fileName
+	if a.kind == "voice" {
+		fileName = file.FilePath // The saver uses only a recognized extension.
+	}
+	path, err := tools.SaveTelegramInbound(m.mediaRoot(), a.kind, fileName, resp.Body, maxDownloadBytes, file.FileSize)
 	if err != nil {
 		return "", errReceiveMedia
 	}
