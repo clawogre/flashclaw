@@ -63,6 +63,7 @@ func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.
 	if client != nil {
 		httpClient = *client
 	}
+	httpClient.Transport = exportHTTPTransport{transport: httpClient.Transport}
 	httpClient.Timeout = exportTimeout
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	exporter, err := otlptracehttp.New(context.Background(),
