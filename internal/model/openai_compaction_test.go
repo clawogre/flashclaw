@@ -3,6 +3,7 @@ package model
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -20,7 +21,7 @@ func (f summaryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
-	const transcript = `{"previous_summary":"earlier decision","turns":[{"user":"Review \"<chunk>\"\n雪","assistant":""}],"continuation":{"part":2,"final":false}}`
+	const transcript = `{"previous_summary":"earlier decision","turns":[{"user":"Review \"<chunk>\"\n雪","assistant":"","unfinished":true}]}`
 	const output = `"role":"assistant","content":"private output marker"`
 	call := `"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`
 	for _, tc := range []struct {
@@ -98,6 +99,36 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 			}
 			if requests != 1 || len(tool.calls) != 0 {
 				t.Fatalf("requests = %d, tool calls = %d", requests, len(tool.calls))
+			}
+		})
+	}
+}
+
+func TestOpenAISummarizeReportsExplicitInputOverflow(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		tooLarge   bool
+	}{
+		{"context limit", `{"error":{"code":"context_length_exceeded","message":"private diagnostic"}}`, http.StatusBadRequest, true},
+		{"request body limit", `private diagnostic`, http.StatusRequestEntityTooLarge, true},
+		{"generic bad request", `{"error":{"code":"invalid_request","message":"private diagnostic mentions context_length_exceeded"}}`, http.StatusBadRequest, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int
+			client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				calls++
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			p, err := NewOpenAI("https://model.invalid/v1", "test-model", "fake-key", testPrompt, client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := p.Summarize(t.Context(), `{"turns":[{"user":"the full transcript"}]}`)
+			if got != "" || err == nil || errors.Is(err, conversation.ErrCompactionInputTooLarge) != tc.tooLarge ||
+				strings.Contains(err.Error(), "private") || calls != 1 {
+				t.Fatalf("summary=%q, err=%v, calls=%d", got, err, calls)
 			}
 		})
 	}

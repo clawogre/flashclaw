@@ -481,7 +481,7 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 
 func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 	ctx, recorder, sink := tracedContext(t, true)
-	var batches int
+	var summaryCalls int
 	httpClient := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		var input struct{ Messages []conversation.Message }
@@ -490,7 +490,7 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 		}
 		w := httptest.NewRecorder()
 		if input.Messages[0].Content == conversation.CompactionPrompt {
-			batches++
+			summaryCalls++
 			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"automatic summary fixture"},"finish_reason":"stop"}]}`)
 		} else {
 			if len(input.Messages) != 3 || !strings.Contains(input.Messages[1].Content, "automatic summary fixture") {
@@ -518,18 +518,16 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 	}
 	recorder.Close()
 	spans := sink.snapshot()
-	if batches < 2 || len(spans) != batches+2 {
-		t.Fatalf("expected one turn and one generation per request, got %d spans for %d batches", len(spans), batches)
+	if summaryCalls != 1 || len(spans) != 3 {
+		t.Fatalf("expected one compaction, one answer, and one parent span; got %d compaction calls and %d spans", summaryCalls, len(spans))
 	}
-	root, attempts := traceAttempts(t, spans, "conversation.reply", batches+1)
-	for _, span := range attempts[:batches] {
-		if span.Name != "model.compaction" {
-			t.Fatal("compaction batch did not share the parent reply")
-		}
+	root, attempts := traceAttempts(t, spans, "conversation.reply", 2)
+	if attempts[0].Name != "model.compaction" || attempts[1].Name != "model.complete" {
+		t.Fatal("expected one compaction Generation followed by a separate normal reply Generation")
 	}
 	if len(root.Events) != 3 || root.Events[0].Name != "history.begin" || root.Events[1].Name != "history.compaction" ||
 		root.Events[2].Name != "history.finish" ||
-		!strings.Contains(attr(attempts[batches], traceInput), "automatic summary fixture") {
+		!strings.Contains(attr(attempts[1], traceInput), "automatic summary fixture") {
 		t.Fatal("compaction and reply persistence were not correlated with rebuilt input")
 	}
 }

@@ -337,18 +337,61 @@ func (s *compactionErrorStore) SaveCompaction(ctx context.Context, key conversat
 	return saved, err
 }
 
+func TestTelegramManualCompactionReportsContextOverflow(t *testing.T) {
+	const private = "private provider diagnostic"
+	key := conversation.Key{ChatID: -1002020, ThreadID: 42}
+	store := openContextTestStore(t)
+	turns := []conversation.Turn{{User: strings.Repeat("雪", 25_000), Assistant: "previous answer"}, {User: "latest question", Assistant: "latest answer"}}
+	appendContextTestTurns(t, store, key, turns...)
+	initial, _ := loadContextTestTurns(t, store, key)
+	outputs := make(chan contextTestOutput, 8)
+	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		contextTestReply(t, w, r, method, outputs)
+	})
+	b, err := bot.New(contextTestToken, opts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	model := contextTestModel{summarize: func(_ context.Context, transcript string) (string, error) {
+		calls++
+		var body struct{ Turns []conversation.Turn }
+		if err := json.Unmarshal([]byte(transcript), &body); err != nil || !slices.Equal(body.Turns, turns) {
+			t.Errorf("manual snapshot did not include the complete history: %v", err)
+		}
+		return "", fmt.Errorf("%w: %s", conversation.ErrCompactionInputTooLarge, private)
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	serveContextCommand(ctx, b, key, conversation.New(model, store, key), commandCompact, zap.NewNop())
+	if calls != 1 || len(outputs) != 2 {
+		t.Fatalf("summary calls=%d, outgoing messages=%d", calls, len(outputs))
+	}
+	progress, final := <-outputs, <-outputs
+	if progress.method != "sendMessage" || !strings.Contains(progress.form.Get("text"), "正在压缩上下文") ||
+		final.method != "sendMessage" || final.form.Get("text") != turnErrorHeading+"\n上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。" {
+		t.Fatal("manual command did not show a safe overflow notice after progress")
+	}
+	state, archive := loadContextTestTurns(t, store, key)
+	if state != initial {
+		t.Fatal("overflow changed the manual compaction state")
+	}
+	checkContextTestArchive(t, archive, turns)
+}
+
 func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 	const (
 		summary    = "model-only new summary"
 		private    = "sensitive upstream diagnostic"
 		startLine  = "08:00 📂 正在压缩上下文…"
 		finishLine = "08:00 📁 上下文压缩完成 "
+		tooLarge   = "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。"
 		preCommit  = "上下文压缩失败，本次压缩未生效。"
 		rebuild    = "上下文压缩已保存，本轮暂时无法使用更新后的上下文回复。"
 	)
 	for _, tc := range []struct {
 		name, notice, reason string
-		providerError        bool
+		providerError        error
 		saveError            bool
 		staleCAS             bool
 		reloadError          bool
@@ -356,7 +399,8 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 	}{
 		{name: "progress flushes before final answer"},
 		{name: "unconfirmed progress still allows answer", progressUnavailable: true},
-		{name: "provider error before save", providerError: true, notice: preCommit, reason: "compaction_failed"},
+		{name: "provider error before save", providerError: codex.ErrQuota, notice: preCommit, reason: "compaction_failed"},
+		{name: "context overflow before save", providerError: conversation.ErrCompactionInputTooLarge, notice: tooLarge, reason: "compaction_input_too_large"},
 		{name: "history error before save", saveError: true, notice: preCommit, reason: "compaction_failed"},
 		{name: "stale CAS preserves the winner", staleCAS: true, notice: preCommit, reason: "compaction_failed"},
 		{name: "rebuild read error after commit", reloadError: true, notice: rebuild, reason: "compaction_rebuild_failed"},
@@ -396,8 +440,6 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				progressCalled, releaseProgress := make(chan struct{}), make(chan struct{})
 				outputs := make(chan contextTestOutput, 10)
 				modelCalls, summaryCalls := 0, 0
-				var user, assistant strings.Builder
-				lastFragment := false
 				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 					if method == "sendMessage" && strings.HasPrefix(r.FormValue("text"), startLine) {
 						outputs <- contextTestOutput{method, r.MultipartForm.Value}
@@ -440,44 +482,27 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 					},
 					summarize: func(ctx context.Context, transcript string) (string, error) {
 						summaryCalls++
-						previous := summary
-						if summaryCalls == 1 {
-							previous = initial.Summary
-							_, archive := loadContextTestTurns(t, store, key)
-							want := conversation.Turn{User: "new question"}
-							if len(archive) != len(turns) || archive[len(archive)-1].Turn != want {
-								t.Error("current input was not saved before automatic compaction")
-							}
-							// Hold the acknowledgement, then verify all model work
-							// can finish while the progress request is still pending.
-							select {
-							case <-progressCalled:
-							case <-ctx.Done():
-								return "", ctx.Err()
-							}
+						_, archive := loadContextTestTurns(t, store, key)
+						want := conversation.Turn{User: "new question"}
+						if len(archive) != len(turns) || archive[len(archive)-1].Turn != want {
+							t.Error("current input was not saved before automatic compaction")
 						}
-						var batch struct {
+						// The model may finish while the progress request is still pending.
+						select {
+						case <-progressCalled:
+						case <-ctx.Done():
+							return "", ctx.Err()
+						}
+						var body struct {
 							PreviousSummary string `json:"previous_summary"`
 							Turns           []conversation.Turn
-							Continuation    *struct {
-								Part  int
-								Final bool
-							}
 						}
-						if err := json.Unmarshal([]byte(transcript), &batch); err != nil || lastFragment ||
-							batch.PreviousSummary != previous || len(batch.Turns) != 1 ||
-							batch.Continuation == nil || batch.Continuation.Part != summaryCalls {
-							t.Error("compaction did not send a new sequential fragment")
+						if err := json.Unmarshal([]byte(transcript), &body); err != nil || body.PreviousSummary != initial.Summary || !slices.Equal(body.Turns, []conversation.Turn{large}) {
+							t.Error("compaction did not send the prior summary and the full large turn only")
 							return "", errors.New("unexpected compaction transcript")
 						}
-						user.WriteString(batch.Turns[0].User)
-						assistant.WriteString(batch.Turns[0].Assistant)
-						lastFragment = batch.Continuation.Final
-						if tc.providerError {
-							return "", fmt.Errorf("%w: %s", codex.ErrQuota, private)
-						}
-						if !lastFragment {
-							return summary, nil
+						if tc.providerError != nil {
+							return "", fmt.Errorf("%w: %s", tc.providerError, private)
 						}
 						if tc.staleCAS {
 							if err := store.ResetContext(ctx, key); err != nil {
@@ -510,12 +535,8 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				if modelCalls != wantModel || len(outputs) != 1 {
 					t.Fatalf("summary calls=%d normal calls=%d outgoing requests=%d before progress resolved", summaryCalls, modelCalls, len(outputs))
 				}
-				if tc.providerError {
-					if summaryCalls != 1 || lastFragment {
-						t.Fatal("compaction retried the failed summary request")
-					}
-				} else if summaryCalls < 2 || !lastFragment || user.String() != large.User || assistant.String() != large.Assistant {
-					t.Fatal("compaction did not send every part of the large turn before progress resolved")
+				if summaryCalls != 1 {
+					t.Fatal("compaction did not make exactly one request before progress resolved")
 				}
 				state, archive := loadContextTestTurns(t, store, key)
 				if state != wantState {

@@ -227,8 +227,14 @@ func estimateWireMessage(envelope string, fields ...string) int64 {
 			switch r {
 			case '<', '>', '&', '\u2028', '\u2029':
 				units += 6 // The providers use encoding/json's default escaping.
+			case '"', '\\', '\b', '\f', '\n', '\r', '\t':
+				units += 2
 			default:
-				units += escapedRuneUnits(r)
+				if r < 0x20 {
+					units += 6 // A \u00XX escape.
+				} else {
+					units += runeTokenUnits(r)
+				}
 			}
 		}
 	}

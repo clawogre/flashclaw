@@ -235,34 +235,27 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 	big := fakeOpenAICall("big", `{"path":"large"}`)
 	keep := fakeOpenAICall("keep", `{"path":"small"}`)
 	raw := "raw start " + strings.Repeat("<", 140_000) + " raw end\n雪"
-	var transcript strings.Builder
-	var requests, batches int
-	var sawFinalPart bool
+	var toolHistory string
+	var requests, summaryCalls int
 	p := newOpenAIHistoryProvider(t, func(_ context.Context, req openAIRequest) (*http.Response, error) {
 		w := httptest.NewRecorder()
 		if *req.Messages[0].Content == conversation.CompactionPrompt {
-			batches++
-			var part struct {
+			summaryCalls++
+			var transcript struct {
 				Turns []struct {
 					conversation.Turn
 					Unfinished  bool
 					ToolHistory string `json:"tool_history"`
 				}
-				Continuation struct {
-					Part  int
-					Final bool
-				}
 			}
-			if len(req.Tools) != 0 || len(req.Messages) != 2 || json.Unmarshal([]byte(*req.Messages[1].Content), &part) != nil ||
-				len(part.Turns) != 1 || part.Continuation.Part != batches || sawFinalPart {
-				t.Fatal("unexpected compaction batch")
+			if len(req.Tools) != 0 || len(req.Messages) != 2 || json.Unmarshal([]byte(*req.Messages[1].Content), &transcript) != nil || len(transcript.Turns) != 1 {
+				t.Fatal("unexpected compaction transcript")
 			}
-			entry := part.Turns[0]
-			if entry.Unfinished || (batches == 1 && entry.User != oldInput) || (batches > 1 && entry.User != "") {
-				t.Fatal("compaction changed the turn input or status")
+			entry := transcript.Turns[0]
+			if entry.Unfinished || entry.User != oldInput || entry.Assistant != "plain answer" {
+				t.Fatal("compaction changed the full turn or its status")
 			}
-			transcript.WriteString(entry.ToolHistory)
-			sawFinalPart = part.Continuation.Final
+			toolHistory = entry.ToolHistory
 			io.WriteString(w, strings.Replace(finalOpenAIResponse, "plain answer", summary, 1))
 			return w.Result(), nil
 		}
@@ -325,10 +318,10 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 		t.Fatalf("compacted reply = %q, error = %v", reply, err)
 	}
 	var history []conversation.Message
-	if batches < 2 || !sawFinalPart || json.Unmarshal([]byte(transcript.String()), &history) != nil || len(history) != 1 ||
+	if summaryCalls != 1 || json.Unmarshal([]byte(toolHistory), &history) != nil || len(history) != 1 ||
 		history[0].ToolRound == nil || len(history[0].ToolRound.Calls) != 1 || history[0].ToolRound.Calls[0].HistoryResult() != raw ||
 		history[0].ToolRound.Calls[0].ToolCall != openAIHistoryCalls([]openAIToolCall{big})[0] {
-		t.Fatal("compaction batches lost raw tool traffic")
+		t.Fatal("single compaction request lost raw tool traffic")
 	}
 	if err := store.Close(); err != nil {
 		t.Fatal(err)

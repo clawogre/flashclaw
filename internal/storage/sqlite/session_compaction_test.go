@@ -30,15 +30,13 @@ func TestSessionCompactionFailurePreservesSQLiteContext(t *testing.T) {
 		cancel        bool
 		reset         bool
 		noSavings     bool
-		fragmented    bool
 	}{
-		{name: "second batch fails", cause: providerErr},
-		{name: "canceled in second batch", cause: context.Canceled, cancel: true},
-		{name: "second fragment fails after a complete batch", cause: providerErr, fragmented: true},
-		{name: "canceled in second fragment", cause: context.Canceled, cancel: true, fragmented: true},
-		{name: "empty final summary", summary: " \t "},
-		{name: "oversized final summary", summary: strings.Repeat("雪", 8_001)},
-		{name: "final summary leaves no room after escaping", summary: strings.Repeat("\x00", 16_100)},
+		{name: "provider error", cause: providerErr},
+		{name: "request timeout", cause: context.DeadlineExceeded},
+		{name: "context overflow", cause: conversation.ErrCompactionInputTooLarge},
+		{name: "canceled during request", cause: context.Canceled, cancel: true},
+		{name: "empty summary", summary: " \t "},
+		{name: "oversized summary", summary: strings.Repeat("雪", 8_001)},
 		{name: "reset races with save", summary: "stale summary", reset: true},
 		{name: "summary would grow context", summary: strings.Repeat("long summary ", 50), noSavings: true},
 	} {
@@ -48,19 +46,11 @@ func TestSessionCompactionFailurePreservesSQLiteContext(t *testing.T) {
 			writer := openTestStore(t, path)
 			key := conversation.Key{ChatID: -20, ThreadID: 5}
 			turns := []conversation.Turn{{User: "archived", Assistant: "archived answer"}}
-			wantCalls := 2
-			switch {
-			case tc.noSavings:
-				wantCalls = 1
+			if tc.noSavings {
 				turns = append(turns, conversation.Turn{User: "short", Assistant: "answer"})
-			case tc.fragmented:
-				wantCalls = 3
-				turns = append(turns, conversation.Turn{User: "ordinary", Assistant: "ordinary answer"},
-					conversation.Turn{User: strings.Repeat("雪😀\x00", 18_000), Assistant: "complete this later"},
-					conversation.Turn{User: "later question", Assistant: "later answer"})
-			default:
-				turns = append(turns, conversation.Turn{User: strings.Repeat("雪", 15_000), Assistant: "first raw reply"},
-					conversation.Turn{User: strings.Repeat("海", 15_000), Assistant: "second raw reply"})
+			} else {
+				turns = append(turns, conversation.Turn{User: "earlier", Assistant: "earlier answer"},
+					conversation.Turn{User: strings.Repeat("雪😀\x00", 80_000), Assistant: "last answer"})
 			}
 			for _, turn := range turns {
 				appendTestTurn(t, store, key, turn)
@@ -77,20 +67,12 @@ func TestSessionCompactionFailurePreservesSQLiteContext(t *testing.T) {
 			model := compactionModel(func(_ context.Context, transcript string) (string, error) {
 				checkContext(t, writer, key, initial)
 				calls++
-				if tc.fragmented && calls >= 2 {
-					var body struct {
-						Continuation *struct {
-							Part  int
-							Final bool
-						}
-					}
-					if err := json.Unmarshal([]byte(transcript), &body); err != nil || body.Continuation == nil ||
-						body.Continuation.Part != calls-1 || body.Continuation.Final {
-						t.Fatalf("call %d did not contain the expected unfinished fragment: %v", calls, err)
-					}
+				var body struct {
+					PreviousSummary string `json:"previous_summary"`
+					Turns           []conversation.Turn
 				}
-				if calls < wantCalls {
-					return "intermediate summary", nil
+				if err := json.Unmarshal([]byte(transcript), &body); err != nil || body.PreviousSummary != initial.Summary || !slices.Equal(body.Turns, turns[1:]) {
+					t.Fatalf("manual request lost history or prior summary: %v", err)
 				}
 				switch {
 				case tc.reset:
@@ -114,7 +96,7 @@ func TestSessionCompactionFailurePreservesSQLiteContext(t *testing.T) {
 			} else if !errors.Is(err, conversation.ErrCompaction) || (tc.cause != nil && !errors.Is(err, tc.cause)) {
 				t.Fatalf("manual result = %+v, err = %v", result, err)
 			}
-			if calls != wantCalls || !slices.Equal(phases, []conversation.CompactionPhase{conversation.CompactionStarted}) {
+			if calls != 1 || !slices.Equal(phases, []conversation.CompactionPhase{conversation.CompactionStarted}) {
 				t.Fatalf("summaries = %d, progress phases = %v", calls, phases)
 			}
 			if tc.reset {

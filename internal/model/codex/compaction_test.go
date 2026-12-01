@@ -25,7 +25,7 @@ func (f summaryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 
 func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 	const (
-		transcript = `{"previous_summary":"earlier decision","turns":[{"user":"Review \"<chunk>\"\n雪","assistant":""}],"continuation":{"part":2,"final":false}}`
+		transcript = `{"previous_summary":"earlier decision","turns":[{"user":"Review \"<chunk>\"\n雪","assistant":"","unfinished":true}]}`
 		persona    = "Workspace persona and skills"
 		delta      = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"private partial text\"}\n\n"
 		progress   = "data: {\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs_1\",\"summary_index\":0,\"text\":\"private reasoning\"}\n\n"
@@ -34,12 +34,20 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 	text := followUpTestAnswer(" compact facts ")
 	for _, tc := range []struct {
 		name, events string
+		status       int
+		tooLarge     bool
 		output       []map[string]any
 		protocol     bool
 		want         string
 	}{
 		{name: "complete", events: delta, output: []map[string]any{{"type": "reasoning", "id": "rs_1"}, text}, want: "compact facts"},
 		{name: "incomplete", events: delta + "data: {\"type\":\"response.incomplete\"}\n\n", protocol: true},
+		{name: "HTTP context limit", status: http.StatusBadRequest, events: `{"error":{"code":"context_length_exceeded","message":"private diagnostic"}}`, tooLarge: true},
+		{name: "HTTP request body limit", status: http.StatusRequestEntityTooLarge, events: `private diagnostic`, tooLarge: true},
+		{name: "generic bad request", status: http.StatusBadRequest, events: `{"error":{"code":"invalid_request","message":"private diagnostic mentions context_length_exceeded"}}`},
+		{name: "stream failed context limit", events: `data: {"type":"response.failed","response":{"error":{"code":"context_length_exceeded","message":"private diagnostic"}}}` + "\n\n", tooLarge: true},
+		{name: "stream incomplete context limit", events: `data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"context_length_exceeded"}}}` + "\n\n", tooLarge: true},
+		{name: "stream incomplete output limit", events: `data: {"type":"response.incomplete","response":{"incomplete_details":{"reason":"max_output_tokens"}}}` + "\n\n", protocol: true},
 		{name: "draft only", events: delta, protocol: true},
 		{name: "incomplete message", output: []map[string]any{{"type": "message", "status": "incomplete"}, text}, protocol: true},
 		{name: "terminal tool", output: []map[string]any{text, functionCall("one", "read_file", "{}")}, protocol: true},
@@ -89,6 +97,11 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 					t.Error("summary request did not send just the transcript")
 				}
 				rec := httptest.NewRecorder()
+				if tc.status != 0 {
+					rec.WriteHeader(tc.status)
+					fmt.Fprint(rec, tc.events)
+					return rec.Result(), nil
+				}
 				rec.Header().Set("Content-Type", "text/event-stream")
 				fmt.Fprint(rec, progress, tc.events)
 				emitCompletion(rec, tc.output...)
@@ -119,7 +132,8 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				return tools.WaitFollowUp
 			})
 			got, err := model.Summarize(ctx, transcript)
-			if got != tc.want || (err != nil) != (tc.want == "") || errors.Is(err, ErrProtocol) != tc.protocol {
+			if got != tc.want || (err != nil) != (tc.want == "") || errors.Is(err, ErrProtocol) != tc.protocol ||
+				errors.Is(err, conversation.ErrCompactionInputTooLarge) != tc.tooLarge {
 				t.Fatalf("summary = %q, err = %v, want %q", got, err, tc.want)
 			}
 			if err != nil && strings.Contains(err.Error(), "private") {
@@ -129,5 +143,14 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				t.Fatalf("requests = %d, tool calls = %d", requests, tool.invocations.Load())
 			}
 		})
+	}
+}
+
+func TestCodexSummarizeReportsLocalRequestSizeLimit(t *testing.T) {
+	// The size guard must reject the request before reading credentials or calling the backend.
+	p := &Model{name: "test-model"}
+	got, err := p.Summarize(t.Context(), strings.Repeat("x", maxCodexRequestBytes))
+	if got != "" || !errors.Is(err, conversation.ErrCompactionInputTooLarge) {
+		t.Fatalf("summary=%q, err=%v", got, err)
 	}
 }

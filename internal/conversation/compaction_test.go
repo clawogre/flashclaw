@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
 
 type summarizingModel struct {
@@ -22,11 +21,10 @@ func (m summarizingModel) Summarize(ctx context.Context, transcript string) (str
 
 func decodeTranscript(t *testing.T, transcript string) compactionTranscript {
 	t.Helper()
-	if tokens := estimateMessage(transcript); tokens > compactionBatchTokens || !utf8.ValidString(transcript) {
-		t.Fatalf("invalid transcript or over budget (%d estimated tokens)", tokens)
-	}
 	var got compactionTranscript
-	if err := json.Unmarshal([]byte(transcript), &got); err != nil {
+	decoder := json.NewDecoder(strings.NewReader(transcript))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&got); err != nil {
 		t.Fatalf("decode transcript: %v", err)
 	}
 	return got
@@ -48,16 +46,14 @@ func TestReplyCompactionThreshold(t *testing.T) {
 			budget := contextTokenBudget - estimateMessage(question) - estimateMessage(past.Assistant) - messageFramingTokens
 			past.User = strings.Repeat("a", 4*int(budget)+tc.extra)
 			history.seed(past)
-			var user, assistant strings.Builder
-			var parts int
-			var summarized bool
+			var calls int
 			model := summarizingModel{
 				modelFunc: func(_ context.Context, messages []Message) (string, error) {
-					if summarized != tc.summarize {
-						t.Fatalf("normal completion started with summarized=%v", summarized)
+					if (calls == 1) != tc.summarize {
+						t.Fatalf("normal completion started after %d summary requests", calls)
 					}
 					want := []Message{{Role: "user", Content: past.User}, {Role: "assistant", Content: past.Assistant}, {Role: "user", Content: question}}
-					if summarized {
+					if tc.summarize {
 						want = []Message{{Role: "assistant", Content: summaryHistoryHeading + "short summary"}, {Role: "user", Content: question}}
 					}
 					if !slices.Equal(messages, want) {
@@ -66,27 +62,16 @@ func TestReplyCompactionThreshold(t *testing.T) {
 					return "reply", nil
 				},
 				summarize: func(_ context.Context, transcript string) (string, error) {
+					calls++
 					got := decodeTranscript(t, transcript)
-					wantPrevious := ""
-					if parts != 0 {
-						wantPrevious = "short summary"
+					if calls != 1 || got.PreviousSummary != "" || !slices.Equal(got.Turns, []transcriptTurn{{Turn: past}}) {
+						t.Fatal("large turn did not arrive intact in a single request")
 					}
-					parts++
-					if summarized || got.PreviousSummary != wantPrevious || len(got.Turns) != 1 ||
-						got.Turns[0].Unfinished || got.Continuation == nil || got.Continuation.Part != parts {
-						t.Fatal("invalid continuation sequence for the large turn")
-					}
-					user.WriteString(got.Turns[0].User)
-					assistant.WriteString(got.Turns[0].Assistant)
-					summarized = got.Continuation.Final
 					return "short summary", nil
 				},
 			}
 			if _, err := New(model, history, Key{}).Reply(t.Context(), question); err != nil {
 				t.Fatal(err)
-			}
-			if tc.summarize && (parts < 2 || user.String() != past.User || assistant.String() != past.Assistant) {
-				t.Fatal("compaction did not send the entire large turn in bounded fragments")
 			}
 		})
 	}
@@ -106,8 +91,9 @@ func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
 	}
 }
 
-func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
+func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 	const priorSummary = "summary from a prior compaction"
+	const newSummary = "summary of all eligible turns"
 	const initialInput = "initial input"
 	history := &fakeHistory{}
 	history.seed(Turn{User: "archived question", Assistant: "archived reply"})
@@ -136,10 +122,10 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 	history.beforeSave = func() { history.seed(later) }
 
 	var events []string
-	var batchCount, visited, followUps int
-	rolling := priorSummary
+	var calls, followUps int
 	model := summarizingModel{
 		summarize: func(_ context.Context, transcript string) (string, error) {
+			calls++
 			if len(events) == 0 || events[0] != "start" || history.saves != 0 || history.state.ThroughID != snapshot.ThroughID ||
 				history.state.Summary != snapshot.Summary || followUps != 0 {
 				t.Fatal("compaction advanced state or consumed follow-ups during summarization")
@@ -148,24 +134,17 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 				t.Fatal("current input was not saved before compaction")
 			}
 			got := decodeTranscript(t, transcript)
-			end := visited + len(got.Turns)
-			if end > len(prefix) || end == visited || !slices.Equal(got.Turns, prefix[visited:end]) {
-				t.Fatalf("wrong raw pair range in batch %d (%d:%d)", batchCount, visited, end)
+			if calls != 1 || !slices.Equal(got.Turns, prefix) {
+				t.Fatalf("summary request %d contained %d raw turns, want %d in order", calls, len(got.Turns), len(prefix))
 			}
-			if got.PreviousSummary != rolling || strings.Count(transcript, rolling) != 1 {
-				t.Fatalf("batch %d did not include the previous summary exactly once", batchCount)
+			if got.PreviousSummary != priorSummary || strings.Count(transcript, priorSummary) != 1 {
+				t.Fatal("summary request did not include the previous summary exactly once")
 			}
-			if got.Continuation != nil {
-				t.Fatalf("ordinary batch %d contained a continuation", batchCount)
-			}
-			visited = end
-			batchCount++
-			rolling = fmt.Sprintf("summary batch %d", batchCount)
-			return rolling, nil
+			return newSummary, nil
 		},
 		modelFunc: func(ctx context.Context, request []Message) (string, error) {
 			events = append(events, "reply")
-			want := []Message{{Role: "assistant", Content: summaryHistoryHeading + rolling}}
+			want := []Message{{Role: "assistant", Content: summaryHistoryHeading + newSummary}}
 			for _, turn := range tail {
 				want = append(want, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
 			}
@@ -187,7 +166,7 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 			events = append(events, "start")
 		case CompactionCompleted:
 			events = append(events, "finish")
-			if history.saves != 1 || history.state.ThroughID != wantThrough || history.state.Summary != rolling {
+			if history.saves != 1 || history.state.ThroughID != wantThrough || history.state.Summary != newSummary {
 				t.Fatalf("completion before save or cursor on wrong turn: %+v", history.state)
 			}
 			var tailTokens int64
@@ -198,15 +177,15 @@ func TestReplyAutoCompactsInBatchesAndRebuilds(t *testing.T) {
 			for _, turn := range prefix {
 				before += estimateTurn(StoredTurn{Turn: turn.Turn})
 			}
-			want := CompactionResult{CompactionApplied, before, estimateSummary(rolling) + tailTokens}
+			want := CompactionResult{CompactionApplied, before, estimateSummary(newSummary) + tailTokens}
 			if progress.Result != want {
 				t.Fatalf("progress result = %+v, want %+v", progress.Result, want)
 			}
 		}
 	})
 	reply, err := New(model, history, Key{}).Reply(ctx, initialInput)
-	if err != nil || reply != "answer" || batchCount < 2 || visited != len(prefix) || !slices.Equal(events, []string{"start", "finish", "reply"}) {
-		t.Fatalf("reply=%q err=%v batches=%d visited=%d events=%v", reply, err, batchCount, visited, events)
+	if err != nil || reply != "answer" || calls != 1 || !slices.Equal(events, []string{"start", "finish", "reply"}) {
+		t.Fatalf("reply=%q err=%v calls=%d events=%v", reply, err, calls, events)
 	}
 	if got := history.turns[currentIndex].Turn; followUps != 1 || history.begins != 1 || history.finishes != 1 ||
 		got != (Turn{User: initialInput + "\n\nfollow-up", Assistant: "answer"}) ||
@@ -234,7 +213,7 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 	model := summarizingModel{summarize: func(_ context.Context, transcript string) (string, error) {
 		calls++
 		got := decodeTranscript(t, transcript)
-		if got.Continuation != nil || got.PreviousSummary != want.PreviousSummary || !slices.Equal(got.Turns, want.Turns) ||
+		if got.PreviousSummary != want.PreviousSummary || !slices.Equal(got.Turns, want.Turns) ||
 			(want.PreviousSummary != "" && strings.Count(transcript, want.PreviousSummary) != 1) {
 			t.Fatal("manual compaction summarized the wrong history")
 		}
@@ -267,9 +246,40 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 	}
 }
 
+func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
+	history := &fakeHistory{}
+	history.seed(Turn{User: "already archived", Assistant: "old answer"})
+	prior := "prior summary " + strings.Repeat("\x00", 16_100)
+	history.state.ThroughID, history.state.Summary = history.state.LastID, prior
+	want := []transcriptTurn{
+		{Turn: Turn{User: "preceding question", Assistant: "preceding answer"}},
+		{Turn: Turn{User: strings.Repeat("<file>用户🙂\x00\n", 27_000), Assistant: strings.Repeat("رد雪🦊\\\t", 1_000)}},
+		{Turn: Turn{User: "last unfinished question"}, Unfinished: true},
+	}
+	for _, turn := range want {
+		history.seed(turn.Turn)
+	}
+	snapshot := history.state
+	var calls int
+	model := summarizingModel{summarize: func(_ context.Context, transcript string) (string, error) {
+		calls++
+		got := decodeTranscript(t, transcript)
+		if calls != 1 || history.state != snapshot || got.PreviousSummary != prior || !slices.Equal(got.Turns, want) {
+			t.Fatal("manual compaction did not send the full active snapshot before saving")
+		}
+		return "compact facts", nil
+	}}
+	result, err := New(model, history, Key{}).Compact(t.Context())
+	if err != nil || result.Outcome != CompactionApplied || calls != 1 || history.saves != 1 ||
+		history.state.ThroughID != snapshot.LastID || len(history.turns) != len(want)+1 {
+		t.Fatalf("manual result=%+v calls=%d saves=%d err=%v", result, calls, history.saves, err)
+	}
+}
+
 func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 	const providerDetail = "private upstream response"
 	providerErr := errors.New(providerDetail)
+	overflowErr := fmt.Errorf("%w: %s", ErrCompactionInputTooLarge, providerDetail)
 	readErr := errors.New("test context reload error")
 	for _, tc := range []struct {
 		name        string
@@ -279,6 +289,7 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 		wantCommits int
 	}{
 		{name: "provider fails", summaryErr: providerErr, wantErr: providerErr},
+		{name: "backend rejects the context", summaryErr: overflowErr, wantErr: ErrCompactionInputTooLarge},
 		{name: "reload fails after save", failReload: true, wantErr: readErr, wantCommits: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -290,8 +301,6 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 				history.beforeSave = func() { history.readErr = readErr }
 			}
 			calls := 0
-			final := false
-			var summarized strings.Builder
 			model := summarizingModel{
 				modelFunc: func(context.Context, []Message) (string, error) {
 					t.Fatal("normal completion ran after a context failure")
@@ -300,11 +309,9 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 				summarize: func(_ context.Context, transcript string) (string, error) {
 					calls++
 					got := decodeTranscript(t, transcript)
-					if final || got.Continuation == nil || got.Continuation.Part != calls || len(got.Turns) != 1 {
-						t.Fatal("compaction repeated or skipped part of the large turn")
+					if calls != 1 || !slices.Equal(got.Turns, []transcriptTurn{{Turn: large}}) {
+						t.Fatal("compaction did not submit the large turn intact in one request")
 					}
-					final = got.Continuation.Final
-					summarized.WriteString(got.Turns[0].User)
 					return "short summary", tc.summaryErr
 				},
 			}
@@ -315,13 +322,10 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 			if errors.Is(err, ErrCompactionRebuild) != (tc.wantCommits != 0) {
 				t.Fatalf("compaction rebuild category = %v for %d commits", err, tc.wantCommits)
 			}
-			if history.saves != tc.wantCommits || history.finishes != 0 || len(history.turns) != 2 ||
+			if calls != 1 || history.saves != tc.wantCommits || history.finishes != 0 || len(history.turns) != 2 ||
 				history.turns[1].Turn != (Turn{User: "input"}) ||
-				(tc.wantCommits == 0 && (history.state.ThroughID != original.ThroughID || history.state.Summary != original.Summary || calls != 1)) {
+				(tc.wantCommits == 0 && (history.state.ThroughID != original.ThroughID || history.state.Summary != original.Summary)) {
 				t.Fatalf("calls=%d saves=%d finishes=%d state=%+v", calls, history.saves, history.finishes, history.state)
-			}
-			if tc.wantCommits != 0 && (calls < 2 || !final || summarized.String() != large.User) {
-				t.Fatal("did not finish the original snapshot before checking the rebuilt history")
 			}
 		})
 	}
