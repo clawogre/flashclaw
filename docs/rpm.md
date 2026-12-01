@@ -52,13 +52,13 @@ RPM 版本去掉发布 tag 的 `v` 前缀；二进制 `flashclaw --version` 仍�
 
 ## 上传到 Gitea Generic Packages
 
-直接下载链接由 [Gitea Generic Package Registry](https://docs.gitea.com/usage/packages/generic/) 提供，不需要注册 RPM 软件源。以 `clawogre/flashclaw` 的一个版本为例：
+FlashClaw 发布到 `clawogre/flashclaw` 的 [Gitea Generic Package Registry](https://docs.gitea.com/usage/packages/generic/)，不需要注册 RPM 软件源。先按[开发指南](development.md#创建发布-tag)发布 tag。用包含 `publish-rpm.sh` 的源码检出运行下面的命令，将干净的 tag 检出和已有的输出目录作为参数（输出目录应在 tag 检出之外）：
 
 ~~~bash
-version=26.12.7
-file="flashclaw-$version-1.x86_64.rpm"
-url="https://git.wolfogre.com/api/packages/clawogre/generic/flashclaw/$version/$file"
-curl --fail-with-body --user "$GITEA_USER" --upload-file "$file" "$url"
+./scripts/publish-rpm.sh v26.12.8 /path/to/tag-checkout /path/to/rpm-output
+./scripts/publish-rpm.sh --publish v26.12.8 /path/to/tag-checkout /path/to/rpm-output
 ~~~
 
-`curl` 交互式提示输入密码或有写包权限的 token；不要把 token 放进命令行、下载链接、日志或仓库。HTTP 201 表示上传成功；遇到 409 先比对现有文件，不覆盖或删除已有版本。发布时重新下载校验 SHA-256，并从验收主机确认链接不需要额外认证，才能直接 `dnf install "$url"`。如果包必须保持私有且 DNF 无法直接认证，先用 `curl --user "$GITEA_USER" --output "$file" "$url"` 下载再 `sudo dnf install "./$file"`；这时不能声称已达到「只用直链即可安装」的验收条件。
+两种模式都会确认本地附注标签和 `origin` 的标签一致、检出的提交正是该标签指向的提交。默认只构建或检查已有 RPM，不访问 Package Registry；`--publish` 才会上传。发布前通过环境配置有 `write:package` 权限的 `GITEA_PACKAGE_TOKEN`，不要把令牌放进命令行、下载链接、日志或仓库。重复执行时保留已校验的本地 RPM（重建的 RPM 不保证字节相同）。远端同名文件 SHA-256 一致时不再上传；不一致时停止，不覆盖、不删除。上传后会重新下载并校验 SHA-256。脚本不会打 tag、安装构建依赖、部署或重启服务。
+
+下载 URL 的格式为 `https://git.wolfogre.com/api/packages/clawogre/generic/flashclaw/<版本>/<RPM 文件名>`（URL 中的版本不带 `v`）。是否可用 `dnf install "$url"` 取决于能否匿名下载；发布脚本的认证回下载不代表该链接对匿名用户开放。私有包先用 `curl --fail --user "$GITEA_USER" --output "$file" "$url"` 下载，在提示时输入有读包权限的令牌，再用 `sudo dnf install "./$file"` 安装。

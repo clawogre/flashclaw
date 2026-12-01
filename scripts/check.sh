@@ -19,4 +19,5 @@ for script in "${scripts[@]}"; do
     bash -n -- "$script"
 done
 shellcheck -- "${scripts[@]}"
+./scripts/test-publish-rpm.sh
 go test -race ./...
