@@ -74,6 +74,11 @@ func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return nil, err
 	}
+	return sendPacedPlainReply(ctx, b, k, reply)
+}
+
+// sendPacedPlainReply is used only after the caller acquires a message slot.
+func sendPacedPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) (*models.Message, error) {
 	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
