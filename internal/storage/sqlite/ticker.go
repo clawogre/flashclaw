@@ -100,11 +100,11 @@ func (s *Store) ResumeTickers(ctx context.Context, chatID int64, now time.Time, 
 	if err := q.DeleteExhaustedTickers(ctx, chatID); err != nil {
 		return nil, fmt.Errorf("prune exhausted timers: %w", err)
 	}
-	// Announcements track Telegram delivery only. A model claim removes the
-	// event separately, so both announced and unannounced rows can resume.
-	threads, err := q.TickerTopics(ctx, db.TickerTopicsParams{ChatID: chatID, TopicLimit: int64(limit)})
+	// Polling wakes future-only topics after enqueueing their first event.
+	// Announcements are not claims: both announced and unannounced events resume.
+	threads, err := q.PendingTickerTopics(ctx, db.PendingTickerTopicsParams{ChatID: chatID, TopicLimit: int64(limit)})
 	if err != nil {
-		return nil, fmt.Errorf("list timer topics: %w", err)
+		return nil, fmt.Errorf("list topics with pending timer events: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
 		return nil, fmt.Errorf("commit timer recovery: %w", err)

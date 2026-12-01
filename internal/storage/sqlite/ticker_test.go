@@ -56,8 +56,9 @@ func TestTickerRestartKeepsFutureAndUnclaimedEvents(t *testing.T) {
 		s = openTestStore(t, path)
 		now := start.Add(20 * time.Minute)
 		threads, err := s.ResumeTickers(ctx, announced.ChatID, now, 32)
-		if err != nil || !slices.Equal(threads, []int{11, 12, 13, 14}) {
-			t.Fatalf("resumed topics = %v, %v", threads, err)
+		want := []int{announced.ThreadID, undispatched.ThreadID, expired.ThreadID}
+		if err != nil || !slices.Equal(threads, want) {
+			t.Fatalf("resumed topics = %v, %v; want %v", threads, err, want)
 		}
 		if events, err := s.TakeTickerEvents(ctx, claimed, 32); err != nil || len(events) != 0 {
 			t.Fatalf("replayed a claimed event: %+v, %v", events, err)

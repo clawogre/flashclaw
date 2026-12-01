@@ -268,6 +268,74 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "user answer", "")
 }
 
+func TestTickerRecoveryLooksUpOnlyPendingTopics(t *testing.T) {
+	ctx := t.Context()
+	store := openContextTestStore(t)
+	const chatID int64 = -30
+	const firstFutureThread = 2
+	pending := conversation.Key{ChatID: chatID, ThreadID: maxTopics + firstFutureThread + 1}
+	start := tickerTestStart
+	boot := start.Add(5 * time.Minute)
+	cmd := conversation.TickerCommand{Action: "set", Name: "report", Interval: "5m", ExpiresIn: "1h", Description: tickerTestDescription}
+	if _, err := cmd.Execute(ctx, store, pending, start); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.FireTickers(ctx, chatID, boot, 1); err != nil || n != 1 {
+		t.Fatalf("seed pending event = %d, %v", n, err)
+	}
+	// More future-only topics than the worker cap, all sorting before the
+	// pending event. Only the first future topic is due at boot+5m.
+	for i := range maxTopics + 1 {
+		if i > 0 {
+			cmd.Interval = "10m"
+		}
+		key := conversation.Key{ChatID: chatID, ThreadID: firstFutureThread + i}
+		if _, err := cmd.Execute(ctx, store, key, boot); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var lookups []int
+	topics := make(map[int]*topicTickers)
+	lookup := func(thread int) *topicTickers {
+		lookups = append(lookups, thread)
+		if topics[thread] == nil {
+			key := conversation.Key{ChatID: chatID, ThreadID: thread}
+			topics[thread] = tickersIn(withTopicTickers(ctx, store, key, func() time.Time { return boot }))
+		}
+		return topics[thread]
+	}
+	if err := resumeTickers(ctx, store, chatID, boot, lookup); err != nil || !slices.Equal(lookups, []int{pending.ThreadID}) {
+		t.Fatalf("startup topic lookups = %v, %v; want only %d", lookups, err, pending.ThreadID)
+	}
+	events, err := store.TakeTickerEvents(ctx, pending, 1)
+	if err != nil || len(events) != 1 || !events[0].ScheduledAt.Equal(boot) {
+		t.Fatalf("pending event after startup = %v, %v", events, err)
+	}
+	// Remove the recovered topic's schedule so only the first future topic
+	// can generate a new event at the next deadline.
+	if removed, err := store.RemoveTicker(ctx, pending, cmd.Name); err != nil || !removed {
+		t.Fatalf("remove recovered schedule = %v, %v", removed, err)
+	}
+	lookups = nil
+	due := boot.Add(5 * time.Minute)
+	if err := pollTickers(ctx, store, chatID, due.Add(-time.Nanosecond), lookup); err != nil || len(lookups) != 0 {
+		t.Fatalf("early poll topic lookups = %v, %v", lookups, err)
+	}
+	if err := pollTickers(ctx, store, chatID, due, lookup); err != nil || !slices.Equal(lookups, []int{firstFutureThread}) {
+		t.Fatalf("due poll topic lookups = %v, %v; want only %d", lookups, err, firstFutureThread)
+	}
+	topic := topics[firstFutureThread]
+	select {
+	case <-topic.wake:
+	default:
+		t.Fatal("newly due worker was not notified")
+	}
+	events, err = store.TakeTickerEvents(ctx, topic.key, 1)
+	if err != nil || len(events) != 1 || !events[0].ScheduledAt.Equal(due) {
+		t.Fatalf("first future event = %v, %v; want exactly the event due at %s", events, err, due)
+	}
+}
+
 func TestTickerPollRetriesAndKeepsOtherTopicsMoving(t *testing.T) {
 	store := openContextTestStore(t)
 	first, second := tickerTestKey, conversation.Key{ChatID: tickerTestKey.ChatID, ThreadID: 43}
