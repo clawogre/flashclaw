@@ -6,6 +6,8 @@ FlashClaw 是一个用 Go 编写的轻量个人助理。它通过 Telegram 接�
 
 ## 快速开始
 
+Fedora 系统服务的 RPM 安装、初始化和升级见 [RPM 指南](docs/rpm.md)。下方是从源码运行的方式。
+
 需要 Go 1.27 或更新版本，以及一个独立 Telegram Bot。
 
 1. 在仓库根目录执行以下命令，将[示例工作区](examples/workspace/)复制到仓库外的新目录：
