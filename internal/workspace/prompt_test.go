@@ -3,6 +3,7 @@ package workspace
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -29,7 +30,7 @@ func TestTelegramPromptAppendsEmbeddedRules(t *testing.T) {
 	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
 		t.Fatal(err)
 	}
-	const markdown = "\tUser instructions\r\n\r\n  trailing spaces  "
+	const markdown = "\tUser instructions {{.AttachmentStagingPath}}\r\n\r\n  trailing spaces  "
 	if err := os.WriteFile(path, []byte(markdown), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -38,11 +39,39 @@ func TestTelegramPromptAppendsEmbeddedRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := TelegramPrompt(prompt)
-	if got != markdown+"\n\n"+telegramPrompt || !strings.Contains(telegramPrompt, "## Telegram") || !strings.Contains(telegramPrompt, "`ask_question`") {
+	rules, ok := strings.CutPrefix(got, markdown+"\n\n")
+	if !ok || !strings.Contains(rules, "## Telegram") || !strings.Contains(rules, "`ask_question`") {
 		t.Fatalf("unexpected Telegram prompt: %q", got)
 	}
 	if data, err := os.ReadFile(path); err != nil || string(data) != markdown {
 		t.Fatalf("workspace prompt file changed: %q, %v", data, err)
+	}
+}
+
+func TestTelegramPromptAttachmentPaths(t *testing.T) {
+	data := filepath.Join(t.TempDir(), "data with spaces {{.AttachmentStagingPath}}")
+	for _, tc := range []struct {
+		name, dataDir, stage, directive string
+	}{
+		{"workspace", "", "`media/outbound/`", "Paths are relative to the workspace."},
+		{"separate data", data, strconv.Quote(filepath.Join(data, "media", "outbound")), "In the directive, use the logical `media/outbound/` prefix, not the absolute staging path."},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rules := TelegramPromptWithData("prompt", tc.dataDir)
+			for _, want := range []string{
+				"Stage the requested files under " + tc.stage + ",",
+				tc.directive,
+				`"path":"media/outbound/report.pdf"`,
+			} {
+				if !strings.Contains(rules, want) {
+					t.Errorf("Telegram prompt missing %q", want)
+				}
+			}
+			remaining := strings.Replace(rules, tc.stage, "", 1)
+			if strings.Contains(remaining, "{{.Attachment") {
+				t.Error("unexpected unrendered platform prompt field")
+			}
+		})
 	}
 }
 
