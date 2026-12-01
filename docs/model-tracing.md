@@ -36,4 +36,4 @@ tracing:
 
 后台写入脱敏 JSON，文件权限为 `0600`，关闭后原子重命名。Generation 的 `input_archive_ref` 或 `output_archive_ref` 记录 trace ID、span ID 和方向组成的相对文件名，对应的 `_archive_sha256` 可校验内容。只有有权访问归档目录的操作者才能读取文件。文件仍可能包含受限内容，服务账号及以其权限运行的工具也须受同样的访问约束。导出失败时，已写入的文件继续遵守本地保留期。
 
-目录未配置或无效、超出限额、数据无法安全解析以及部分流内容丢失时，span 会带有 `input_loss` 或 `output_loss`。上游模型解析的大小限制仍然适用。stderr 的 `Model trace data loss` 日志记录丢弃的 span、失败批次所含 span 和不完整载荷的累计计数。远端部分拒收时，失败计数涵盖整个批次。诊断使用固定原因和计数。
+目录未配置或无效、超出限额、数据无法安全解析以及部分流内容丢失时，span 会带有 `input_loss` 或 `output_loss`。上游模型解析的大小限制仍然适用。stderr 的 `Model trace data loss` 日志记录丢弃的 span、失败批次所含 span 和不完整载荷的累计计数。远端部分拒收时，失败计数涵盖整个批次，不等于远端实际丢失数量。该限频告警在发生过导出失败后，还包含最近一个失败批次的 `last_export_failure`（`timeout`、`canceled`、`network_error`、`http_error` 或 `unknown`）；对于 `http_error`，另有 `last_export_http_status`。最近一次失败原因不代表全部累计批次；不记录请求 URL、认证头、响应正文或原始异常。

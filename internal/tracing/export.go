@@ -23,8 +23,8 @@ const (
 	archiveQueueLimit = 32 << 20
 )
 
-// exportQueue keeps overflow observable and discards exporter errors, which
-// may embed request URLs or arbitrary response bodies. Only its worker does I/O.
+// exportQueue keeps overflow observable without logging raw exporter errors,
+// which may embed URLs or response bodies. Only its worker does I/O.
 type exportQueue struct {
 	spans              chan queuedSpan
 	done               chan struct{}
@@ -193,6 +193,7 @@ func (q *exportQueue) run(ctx context.Context, exporter sdktrace.SpanExporter) {
 	defer close(q.done)
 	defer q.cancel()
 	var lastReport time.Time
+	var lastFailure exportDiagnostic
 	var reported [3]uint64
 	report := func(force bool) {
 		counts := [3]uint64{q.dropped.Load(), q.failed.Load(), q.omitted.Load()}
@@ -204,6 +205,12 @@ func (q *exportQueue) run(ctx context.Context, exporter sdktrace.SpanExporter) {
 			zap.Uint64("spans_in_failed_exports", counts[1]), zap.Uint64("incomplete_payloads", counts[2])}
 		if reason, _ := q.lastPayloadLoss.Load().(string); reason != "" {
 			fields = append(fields, zap.String("last_payload_loss", reason))
+		}
+		if lastFailure.reason != "" {
+			fields = append(fields, zap.String("last_export_failure", lastFailure.reason))
+			if lastFailure.httpStatus != 0 {
+				fields = append(fields, zap.Int("last_export_http_status", lastFailure.httpStatus))
+			}
 		}
 		q.logger.Warn("Model trace data loss", fields...)
 	}
@@ -231,9 +238,12 @@ func (q *exportQueue) run(ctx context.Context, exporter sdktrace.SpanExporter) {
 			q.dropped.Add(uint64(len(batch)))
 		} else {
 			sendCtx, cancel := context.WithTimeout(ctx, exportTimeout)
-			err := exporter.ExportSpans(sendCtx, batch)
+			// The synchronous OTLP request carries a status slot for this batch only.
+			var status int
+			err := exporter.ExportSpans(context.WithValue(sendCtx, exportAttemptKey{}, &status), batch)
 			cancel()
 			if err != nil {
+				lastFailure = classifyExportFailure(err, status)
 				q.failed.Add(uint64(len(batch)))
 			}
 		}
