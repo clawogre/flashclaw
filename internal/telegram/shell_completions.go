@@ -97,7 +97,11 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		modelCtx = shells.WithTools(modelCtx, notice.scope, nil)
 	}
 	modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, notice.scope, nil)
-	reply, err := session.ReplyToShellCompletion(modelCtx, notice.event)
+	var reply finalReply
+	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		return reply.prepareAttachments(text, nil)
+	})
+	reply.text, err = session.ReplyToShellCompletion(modelCtx, notice.event)
 	cancel()
 	if err != nil {
 		if ctx.Err() == nil {
@@ -107,7 +111,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		return
 	}
 	if !silent {
-		deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, nil, logger)
+		deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, logger)
 	}
 }
 

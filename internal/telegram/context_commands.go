@@ -97,6 +97,6 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 	default:
 		return false
 	}
-	deliverTurn(ctx, b, k, "context_command", notice, err, nil, turnLogger)
+	deliverTurn(ctx, b, k, "context_command", finalReply{text: notice}, err, turnLogger)
 	return command == commandNew && err == nil
 }

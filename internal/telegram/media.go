@@ -4,18 +4,16 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"net/http"
-	"os"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
@@ -154,101 +152,65 @@ func attachmentText(path string, a *attachment) string {
 // small responses without changing the polling limits for other updates.
 type mediaAPIClient struct{ *http.Client }
 
+type richPhotoUploadKey struct{}
+
 func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
+	method := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+	upload := method == "sendPhoto" || method == "sendDocument" ||
+		(method == "sendRichMessage" && req.Context().Value(richPhotoUploadKey{}) != nil)
+	if upload {
+		// The SDK provides a rewindable body. Keep uploads as one attempt,
+		// including at the HTTP transport layer.
+		req = req.Clone(req.Context())
+		req.GetBody = nil
+	}
 	resp, err := c.Client.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	switch req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:] {
-	case "getFile", "sendPhoto", "sendDocument":
-		defer resp.Body.Close()
-		if (resp.StatusCode >= 300 && resp.StatusCode < 400) || resp.ContentLength > maxMediaAPIResponse {
-			return nil, errors.New("invalid Telegram media API response")
-		}
-		data, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaAPIResponse+1))
-		if err != nil || len(data) > maxMediaAPIResponse {
-			return nil, errors.New("invalid Telegram media API response")
-		}
-		if resp.StatusCode != http.StatusOK {
-			// Keep Telegram's typed error JSON (notably 429), but a
-			// failed HTTP status can never confirm an upload or download.
-			var status struct{ OK bool }
-			if json.Unmarshal(data, &status) == nil && status.OK {
-				return nil, errors.New("invalid Telegram media API status")
-			}
-		}
-		resp.Body = io.NopCloser(bytes.NewReader(data))
+	if !upload && method != "getFile" {
+		return resp, nil
 	}
+	defer resp.Body.Close()
+	if (resp.StatusCode >= 300 && resp.StatusCode < 400) || resp.ContentLength > maxMediaAPIResponse {
+		return nil, errors.New("invalid Telegram media API response")
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaAPIResponse+1))
+	if err != nil || len(data) > maxMediaAPIResponse {
+		return nil, errors.New("invalid Telegram media API response")
+	}
+	if upload {
+		// Only a coherent Bot API rejection can allow a later fallback.
+		// The SDK itself uses the JSON error code regardless of HTTP status.
+		if !validUploadResponse(resp.StatusCode, data) {
+			return nil, errors.New("invalid Telegram upload response")
+		}
+	} else if resp.StatusCode != http.StatusOK {
+		var status struct{ OK bool }
+		if json.Unmarshal(data, &status) == nil && status.OK {
+			return nil, errors.New("invalid Telegram media API status")
+		}
+	}
+	resp.Body = io.NopCloser(bytes.NewReader(data))
 	return resp, nil
 }
 
-func (m *mediaTransport) withSender(ctx context.Context, b *bot.Bot, k conversation.Key) context.Context {
-	if m == nil {
-		return ctx
+func validUploadResponse(statusCode int, data []byte) bool {
+	var envelope struct {
+		OK          *bool           `json:"ok"`
+		ErrorCode   int             `json:"error_code"`
+		Description string          `json:"description"`
+		Result      json.RawMessage `json:"result"`
+		Parameters  json.RawMessage `json:"parameters"`
 	}
-	turnSlot := make(chan struct{}, 1)
-	attempted := make(map[string]os.FileInfo)
-	return tools.WithTelegramMediaSender(ctx, func(ctx context.Context, a tools.TelegramMediaArgs) (int, error) {
-		ctx, cancel := context.WithTimeout(ctx, mediaTimeout)
-		defer cancel()
-		if err := acquireMediaSlot(ctx, turnSlot); err != nil {
-			return 0, errors.New("Telegram media upload did not start before timeout")
-		}
-		defer func() { <-turnSlot }()
-		if _, ok := attempted[a.Path]; ok {
-			return 0, errors.New("already attempted this file in this turn; do not resend")
-		}
-		if a.Kind != "photo" && a.Kind != "document" {
-			return 0, errors.New("kind must be photo or document")
-		}
-		if len(a.Caption) > 4096 || len(utf16.Encode([]rune(a.Caption))) > 1024 {
-			return 0, errors.New("caption exceeds 1024 UTF-16 code units")
-		}
-		if err := acquireMediaSlot(ctx, m.slots); err != nil {
-			return 0, errors.New("Telegram media upload did not start before timeout")
-		}
-		defer func() { <-m.slots }()
-		f, info, err := tools.OpenTelegramOutbound(m.workspace, a.Path)
-		if err != nil {
-			return 0, err
-		}
-		defer f.Close()
-		for _, prior := range attempted {
-			if os.SameFile(info, prior) {
-				return 0, errors.New("already attempted this file in this turn; do not resend")
-			}
-		}
-		// Read from the checked descriptor, and cap the actual bytes again in
-		// case local edits changed the size. The SDK buffers the multipart body.
-		data, err := io.ReadAll(io.LimitReader(contextReader{ctx, f}, tools.MaxTelegramUploadBytes+1))
-		if err != nil || len(data) == 0 || len(data) > tools.MaxTelegramUploadBytes || int64(len(data)) != info.Size() {
-			return 0, errors.New("could not read a complete outbound file within the upload limit")
-		}
-		if a.Kind == "photo" {
-			if mime := http.DetectContentType(data); mime != "image/jpeg" && mime != "image/png" {
-				return 0, errors.New("photo must be a JPEG or PNG; use document for other files")
-			}
-		}
-		if err := paceTelegramMessage(ctx, false); err != nil || ctx.Err() != nil {
-			return 0, errors.New("Telegram media upload did not start before timeout or rate limit")
-		}
-		attempted[a.Path] = info // Do not retry an uncertain request, even with a different kind or caption.
-		input := &models.InputFileUpload{Filename: info.Name(), Data: bytes.NewReader(data)}
-		var msg *models.Message
-		if a.Kind == "photo" {
-			msg, err = b.SendPhoto(ctx, &bot.SendPhotoParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Photo: input, Caption: a.Caption})
-		} else {
-			msg, err = b.SendDocument(ctx, &bot.SendDocumentParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Document: input, Caption: a.Caption})
-		}
-		noteBotMessage(ctx, msg, err)
-		if noteTelegramThrottle(ctx, err) {
-			return 0, errors.New("Telegram rate-limited this upload; do not retry in this turn")
-		}
-		if err != nil || msg == nil || msg.ID <= 0 {
-			return 0, errors.New("Telegram did not confirm the upload; it may have been delivered, do not retry")
-		}
-		return msg.ID, nil
-	})
+	if jsonv2.Unmarshal(data, &envelope, jsonv2.RejectUnknownMembers(true)) != nil || envelope.OK == nil {
+		return false
+	}
+	if *envelope.OK {
+		return statusCode == http.StatusOK && envelope.ErrorCode == 0
+	}
+	return statusCode >= 400 && statusCode == envelope.ErrorCode && strings.TrimSpace(envelope.Description) != "" &&
+		(len(envelope.Result) == 0 || string(envelope.Result) == "null")
 }
 
 type contextReader struct {

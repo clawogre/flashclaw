@@ -1,9 +1,7 @@
 package tools
 
 import (
-	"context"
 	"crypto/rand"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,32 +14,6 @@ import (
 )
 
 const MaxTelegramUploadBytes = 8 << 20
-
-var telegramMedia = Definition{
-	Name:        "send_telegram_media",
-	Description: "Send a local file to the current Telegram chat and topic, only when the user requested a file. Use photo for a JPEG or PNG, or document for any regular file. The file must be staged under media/outbound/ (workspace-relative), at most 8 MiB. Use a plain-text optional caption. Do not retry an uncertain upload or send a file again after success.",
-	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["kind","path"],"properties":{"kind":{"type":"string","enum":["photo","document"]},"path":{"type":"string","description":"Workspace-relative file under media/outbound/. No URLs or absolute paths."},"caption":{"type":"string","description":"Optional plain text, up to 1024 UTF-16 code units."}}}`),
-}
-
-type TelegramMediaArgs struct {
-	Kind    string `json:"kind"`
-	Path    string `json:"path"`
-	Caption string `json:"caption"`
-}
-
-func WithTelegramMediaSender(ctx context.Context, send func(context.Context, TelegramMediaArgs) (int, error)) context.Context {
-	return withTurnTool(ctx, turnTool{def: telegramMedia, execute: func(ctx context.Context, args string) TurnResult {
-		output := invoke(args, func(a TelegramMediaArgs) (any, error) {
-			id, err := send(ctx, a)
-			if err != nil {
-				return nil, err
-			}
-			reportActivity(ctx, telegramMedia.Name, "")
-			return map[string]any{"sent": true, "message_id": id}, nil
-		})
-		return TurnResult{Output: output}
-	}})
-}
 
 const inboundDocumentFallback = "document.bin"
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -248,57 +249,71 @@ func TestCodexRejectsToolContinuationThatExceedsRequestSize(t *testing.T) {
 	}
 }
 
-func TestCodexTelegramToolOnlyAdvertisedInBoundTurn(t *testing.T) {
+func TestCodexReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 	const name = "send_telegram_media"
-	var requests atomic.Int32
-	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
-		var req struct {
-			Tools []map[string]any
-			Input []map[string]any
-		}
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			t.Error(err)
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
-		i := requests.Add(1)
-		if i == 3 {
-			for _, tool := range req.Tools {
-				if tool["name"] == name {
-					t.Error("standalone request advertised Telegram upload")
-				}
-			}
-		} else if len(req.Tools) != 6 || req.Tools[5]["name"] != name {
-			t.Errorf("missing Telegram turn tool: %+v", req.Tools)
-		}
-		if i == 1 {
-			emitCompletion(w, functionCall("upload", name, `{"kind":"photo","path":"media/outbound/example.jpg"}`))
-			return
-		}
-		if i == 2 {
-			last := req.Input[len(req.Input)-1]
-			output, _ := last["output"].(string)
-			if last["call_id"] != "upload" || !strings.Contains(output, `"message_id":456`) {
-				t.Errorf("wrong upload continuation: %+v", last)
-			}
-		}
-		emitCompletion(w, map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": "Done"}}})
-	}).WithTools(tools.New(t.TempDir()))
-	sends := 0
-	ctx := tools.WithTelegramMediaSender(t.Context(), func(_ context.Context, got tools.TelegramMediaArgs) (int, error) {
-		sends++
-		if got.Kind != "photo" || got.Path != "media/outbound/example.jpg" {
-			t.Errorf("wrong tool arguments: %+v", got)
-		}
-		return 456, nil
-	})
-	messages := []conversation.Message{{Role: "user", Content: "send example"}}
-	for _, requestCtx := range []context.Context{ctx, t.Context()} {
-		if got, err := m.Complete(requestCtx, messages); err != nil || got != "Done" {
-			t.Fatalf("reply %q, %v", got, err)
-		}
+	const args = `{"kind":"photo","path":"media/outbound/example.jpg"}`
+	output := `{"sent":true,"message_id":456}`
+	messages := []conversation.Message{
+		{Role: "user", Content: "earlier request"},
+		{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
+			{ToolCall: conversation.ToolCall{ID: "past", Name: name, Arguments: args}, Result: &output},
+		}}},
+		{Role: "assistant", Content: "already sent"},
+		{Role: "user", Content: "current request"},
 	}
-	if requests.Load() != 3 || sends != 1 {
-		t.Fatalf("got %d requests and %d uploads", requests.Load(), sends)
+	for _, telegram := range []bool{true, false} {
+		t.Run(fmt.Sprintf("telegram=%t", telegram), func(t *testing.T) {
+			requests := 0
+			m := finalReplyTestModel(t, summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var req struct {
+					Tools []tools.Definition
+					Input []map[string]any
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Fatal(err)
+				}
+				wantTools := 1
+				if telegram {
+					wantTools++
+				}
+				if len(req.Tools) != wantTools {
+					t.Fatalf("unexpected tools: %+v", req.Tools)
+				}
+				for _, tool := range req.Tools {
+					if tool.Name == name {
+						t.Fatalf("advertised %q", name)
+					}
+				}
+				if len(req.Input) != 5 || req.Input[1]["type"] != "function_call" || req.Input[1]["name"] != name ||
+					req.Input[1]["arguments"] != args || req.Input[1]["call_id"] != "past" ||
+					req.Input[2]["type"] != "function_call_output" || req.Input[2]["call_id"] != "past" || req.Input[2]["output"] != output {
+					t.Fatalf("lost historical call/result: %+v", req.Input)
+				}
+				rec := httptest.NewRecorder()
+				if requests == 0 {
+					emitCompletion(rec, followUpTestAnswer("Done"))
+				} else {
+					emitCompletion(rec, functionCall("fresh", name, args))
+				}
+				requests++
+				return rec.Result(), nil
+			}))
+			stub := &countTool{}
+			m.tools = stub
+			ctx := t.Context()
+			if telegram {
+				ctx = tools.WithTelegramQuestion(ctx, func(tools.TelegramQuestion) string { return "" })
+			}
+			if got, err := m.Complete(ctx, messages); err != nil || got != "Done" {
+				t.Fatalf("replay returned %q, %v", got, err)
+			}
+			if got, err := m.Complete(ctx, messages); got != "" || !errors.Is(err, toolUnavailable) {
+				t.Fatalf("fresh call returned %q, %v", got, err)
+			}
+			if requests != 2 || stub.invocations.Load() != 0 {
+				t.Fatalf("requests = %d, executions = %d", requests, stub.invocations.Load())
+			}
+		})
 	}
 }

@@ -12,22 +12,43 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
-func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, logger *zap.Logger) error {
-	if err := paceTelegramMessage(ctx, false); err != nil {
-		return err
+type finalReply struct {
+	text             string
+	question         *pendingQuestion
+	media            *mediaTransport
+	attachments      []outboundAttachment
+	attachmentNotice string
+}
+
+func (reply *finalReply) prepareAttachments(text string, media *mediaTransport) string {
+	body, files, invalid := attachmentTrailer(text)
+	switch {
+	case invalid:
+		reply.attachmentNotice = attachmentValidationNotice
+	case len(files) != 0 && media == nil:
+		reply.attachmentNotice = attachmentContextNotice
+	case len(files) != 0:
+		reply.media, reply.attachments = media, files
 	}
-	m, err := b.SendRichMessage(ctx, &bot.SendRichMessageParams{
-		ChatID:          k.ChatID,
-		MessageThreadID: k.ThreadID,
-		RichMessage:     models.InputRichMessage{Markdown: reply},
-	})
-	noteBotMessage(ctx, m, err)
-	if noteTelegramThrottle(ctx, err) || err == nil {
-		return err
+	if strings.TrimSpace(body) == "" && reply.attachmentNotice != "" {
+		body, reply.attachmentNotice = reply.attachmentNotice, ""
 	}
+	return body
+}
+
+func (reply finalReply) send(ctx context.Context, b *bot.Bot, k conversation.Key, logger *zap.Logger) (string, error) {
+	if len(reply.attachments) != 0 {
+		return reply.media.sendFinalAttachments(ctx, b, k, reply.text, reply.attachments, logger)
+	}
+	_, err := sendFinalReply(ctx, b, k, reply.text, logger)
+	return reply.attachmentNotice, err
+}
+
+func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, logger *zap.Logger) (*models.Message, error) {
+	m, err := sendRichReply(ctx, b, k, models.InputRichMessage{Markdown: reply})
 	reason := finalReplyFallbackReason(err)
 	if reason == "" || ctx.Err() != nil {
-		return err
+		return m, err
 	}
 	if logger != nil {
 		logger.Warn("Telegram rich reply rejected; falling back to plain text", zap.String("reason", reason))
@@ -35,9 +56,23 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	return sendPlainReply(ctx, b, k, reply)
 }
 
-func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) error {
+func sendRichReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply models.InputRichMessage) (*models.Message, error) {
 	if err := paceTelegramMessage(ctx, false); err != nil {
-		return err
+		return nil, err
+	}
+	m, err := b.SendRichMessage(ctx, &bot.SendRichMessageParams{
+		ChatID:          k.ChatID,
+		MessageThreadID: k.ThreadID,
+		RichMessage:     reply,
+	})
+	noteBotMessage(ctx, m, err)
+	noteTelegramThrottle(ctx, err)
+	return m, err
+}
+
+func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) (*models.Message, error) {
+	if err := paceTelegramMessage(ctx, false); err != nil {
+		return nil, err
 	}
 	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
@@ -46,7 +81,7 @@ func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	})
 	noteBotMessage(ctx, m, err)
 	noteTelegramThrottle(ctx, err)
-	return err
+	return m, err
 }
 
 func finalReplyFallbackReason(err error) string {

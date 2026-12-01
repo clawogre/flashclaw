@@ -1,7 +1,6 @@
 package codex
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
@@ -63,7 +63,7 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 				for _, def := range req.Tools {
 					names = append(names, def.Name)
 				}
-				want := []string{"read_file", "ask_question", "send_telegram_media"}
+				want := []string{"read_file", "ask_question"}
 				if tc.unavailable {
 					want = want[:1]
 				}
@@ -76,7 +76,7 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 				case 1:
 					items := []map[string]any{followUpTestAnswer("duplicate prose"), functionCall("before", "read_file", `{}`), functionCall("question", "ask_question", tc.firstArgs)}
 					if !tc.unavailable {
-						items = append(items, functionCall("upload", "send_telegram_media", `{"kind":"photo","path":"media/outbound/example"}`))
+						items = append(items, functionCall("after", "read_file", `{"path":"example"}`))
 					}
 					emitCompletion(rec, items...)
 				case 2:
@@ -87,7 +87,7 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 						t.Fatalf("continuation lost the original question call: %+v", call)
 					}
 					for i, want := range []struct{ id, output string }{
-						{"before", tools.SkippedForTerminal}, {"question", tc.toolError}, {"upload", tools.SkippedForTerminal},
+						{"before", tools.SkippedForTerminal}, {"question", tc.toolError}, {"after", tools.SkippedForTerminal},
 					} {
 						got := req.Input[5+i]
 						output, _ := got["output"].(string)
@@ -108,7 +108,11 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 			stub := &countTool{}
 			m.tools = stub
 			ctx := t.Context()
-			staged, uploads := 0, 0
+			ctx = conversation.WithFinalReplyFilter(ctx, func(text string) string {
+				t.Error("terminal question entered the final reply filter")
+				return text
+			})
+			staged := 0
 			if !tc.unavailable {
 				ctx = tools.WithTelegramQuestion(ctx, func(q tools.TelegramQuestion) string {
 					staged++
@@ -117,13 +121,9 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 					}
 					return display
 				})
-				ctx = tools.WithTelegramMediaSender(ctx, func(context.Context, tools.TelegramMediaArgs) (int, error) {
-					uploads++
-					return 1, nil
-				})
 			}
 			got, err := summaryTestComplete(ctx, m)
-			if uploads != 0 || stub.invocations.Load() != 0 {
+			if stub.invocations.Load() != 0 {
 				t.Fatal("a sibling tool executed")
 			}
 			if tc.wantErr != nil {

@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
 	"io"
@@ -190,7 +191,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			continue
 		}
 		if len(calls) == 0 {
-			return strings.TrimSpace(completed.text), nil
+			text := completed.text
+			if final := completed.finalAssistantText(); final != "" {
+				text = strings.TrimSuffix(text, final) + conversation.FilterFinalReply(ctx, final)
+			}
+			return strings.TrimSpace(text), nil
 		}
 		record, err := conversation.RecordToolRound(ctx, completed.text, codexHistoryCalls(calls))
 		if err != nil {
@@ -417,6 +422,7 @@ type responseItem struct {
 	Type             string          `json:"type"`
 	ID               string          `json:"id,omitempty"`
 	Role             string          `json:"role,omitempty"`
+	Phase            string          `json:"phase,omitempty"`
 	Status           string          `json:"status,omitempty"`
 	CallID           string          `json:"call_id,omitempty"`
 	Name             string          `json:"name,omitempty"`
@@ -427,8 +433,35 @@ type responseItem struct {
 }
 
 type completion struct {
-	text   string
-	output []responseItem
+	text      string
+	output    []responseItem
+	completed bool
+}
+
+func (c completion) finalAssistantText() string {
+	if !c.completed {
+		return ""
+	}
+	// Text assembled from deltas has no final message role. A completed
+	// tool, refusal, or other non-text item cannot supply a trailer.
+	if text, err := completedText(c.output, true); err != nil || text != c.text {
+		return ""
+	}
+	for i := len(c.output) - 1; i >= 0; i-- {
+		item := c.output[i]
+		if item.Type != "message" {
+			continue
+		}
+		if item.Phase != "" && item.Phase != "final_answer" {
+			return ""
+		}
+		text, err := completedText(c.output[i:i+1], true)
+		if err == nil {
+			return text
+		}
+		return ""
+	}
+	return ""
 }
 
 func (c completion) calls() []responseItem {
@@ -627,6 +660,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 	s := bufio.NewScanner(limited)
 	s.Buffer(make([]byte, 8192), 512<<10)
 	var frame, deltas strings.Builder
+	refused := false
 	for s.Scan() {
 		line := s.Text()
 		if line != "" {
@@ -659,6 +693,8 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			return completion{}, sseNonTextCompaction
 		}
 		switch ev.Type {
+		case "response.refusal.delta", "response.refusal.done":
+			refused = true
 		case "response.output_text.delta":
 			deltas.WriteString(ev.Delta)
 			if deltas.Len() > 128<<10 {
@@ -673,7 +709,10 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				}
 				return completion{}, sseTerminalStatus
 			}
-			result := completion{output: ev.Response.Output}
+			result := completion{
+				output:    ev.Response.Output,
+				completed: ev.Response.Status == "completed" && !refused && jsontext.Value(data).IsValid(),
+			}
 			text, err := completedText(result.output, options.compaction)
 			if err != nil {
 				return completion{}, err

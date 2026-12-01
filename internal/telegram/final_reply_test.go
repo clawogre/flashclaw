@@ -13,10 +13,11 @@ import (
 	"testing"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 type finalReplyTransport func(*http.Request) (*http.Response, error)
@@ -129,7 +130,7 @@ func TestSendFinalReply(t *testing.T) {
 			}
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core).With(zap.String("turn_id", "test"))
-			if err := sendFinalReply(t.Context(), b, key, reply, logger); (err != nil) != tc.wantErr {
+			if _, err := sendFinalReply(t.Context(), b, key, reply, logger); (err != nil) != tc.wantErr {
 				t.Errorf("sendFinalReply error = %v, want error %t", err, tc.wantErr)
 			}
 			wantCalls := []string{"sendRichMessage"}

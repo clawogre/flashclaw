@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -31,6 +32,7 @@ const (
 type incoming struct {
 	messageID       int
 	text            string
+	directText      bool
 	attachment      *attachment
 	command         contextCommand
 	callback        *questionCallback
@@ -277,6 +279,15 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	} else if a == nil && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
 		return conversation.Key{}, incoming{}, false
 	}
+	item.directText = item.command == "" && a == nil && text != "" && m.Quote == nil &&
+		m.ForwardOrigin == nil && !m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline &&
+		!slices.ContainsFunc(m.Entities, func(e models.MessageEntity) bool {
+			switch e.Type {
+			case models.MessageEntityTypeBlockquote, models.MessageEntityTypeExpandableBlockquote, models.MessageEntityTypePre:
+				return true
+			}
+			return false
+		})
 	return messageKey(m), item, true
 }
 
@@ -392,13 +403,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		progress.reportActivity(name, detail)
 	})
 	modelCtx = conversation.WithCompactionObserver(modelCtx, progress.reportCompaction)
-	modelCtx = media.withSender(modelCtx, b, k)
 	tickers := tickersIn(ctx)
 	var handled []*tickerNotice
 	silent := false
 	accepted := 0
+	canAttach := false
 	var retired sync.WaitGroup
 	var allowShellStart atomic.Bool
+	onLiveEvent := func() {
+		allowShellStart.Store(false)
+		canAttach = false
+	}
 	if item.ticker != nil {
 		tickers.start(item.ticker)
 		handled = append(handled, item.ticker)
@@ -408,14 +423,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
 		canManage := !quoted && item.attachment == nil
+		canAttach = item.directText && !quoted
 		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
 		modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
-			batch, indirect := queue.drainFollowUps(maxFollowUps-accepted, active)
+			batch, indirect, direct := queue.drainFollowUps(maxFollowUps-accepted, active)
 			accepted += len(batch)
+			canAttach = canAttach && direct
 			for i, text := range batch {
 				protected, quoted := quoteEventInput(text)
 				batch[i] = protected
 				canManage = canManage && !quoted
+				canAttach = canAttach && !quoted
 			}
 			if indirect || !canManage {
 				allowShellStart.Store(false)
@@ -447,7 +465,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			if len(notices) != 0 {
 				// Providers build the tool set before taking ticker input.
 				// The start_shell handler checks this flag on each call.
-				allowShellStart.Store(false)
+				onLiveEvent()
 			}
 			events := make([]conversation.TickerEvent, 0, len(notices))
 			for _, notice := range notices {
@@ -459,8 +477,15 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return events, err
 		})
 	}
-	var reply string
-	var staged *pendingQuestion
+	var reply finalReply
+	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		// This gate tracks origin only. The model judges whether the current
+		// direct user text explicitly requests these files.
+		if canAttach {
+			return reply.prepareAttachments(text, media)
+		}
+		return reply.prepareAttachments(text, nil)
+	})
 	if item.attachment != nil {
 		item.text, err = media.receive(turnCtx, b, item.attachment)
 		item.text, _ = quoteEventInput(item.text)
@@ -469,17 +494,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if shells := backgroundShellsIn(ctx); shells != nil {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
 				modelCtx = shells.WithTools(modelCtx, scope, allowShellStart.Load)
-				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func() { allowShellStart.Store(false) })
+				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, onLiveEvent)
 			}
 		}
 		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {
 			return queue.waitFor(ctx, tickers, item.ticker == nil && accepted < maxFollowUps, active, turnLogger)
 		})
 		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
-			staged = newPendingQuestion(k, spec)
-			return staged.text
+			reply.question = newPendingQuestion(k, spec)
+			return reply.question.text
 		})
-		reply, err = session.Reply(conversation.WithReplyTarget(modelCtx, item.questionContext), item.text)
+		reply.text, err = session.Reply(conversation.WithReplyTarget(modelCtx, item.questionContext), item.text)
 	}
 	if silent && err == nil {
 		tickers.complete(handled)
@@ -494,32 +519,41 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if silent && err == nil {
 		return nil
 	}
-	if deliverTurn(ctx, b, k, "answer", reply, err, staged, turnLogger) && err == nil {
-		return staged
+	if deliverTurn(ctx, b, k, "answer", reply, err, turnLogger) && err == nil {
+		return reply.question
 	}
 	return nil
 }
 
-func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind, reply string, err error, question *pendingQuestion, turnLogger *zap.Logger) bool {
+func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind string, reply finalReply, err error, turnLogger *zap.Logger) bool {
 	if ctx.Err() != nil {
 		return false
 	}
 	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	sendStarted := time.Now()
+	var notice string
 	if err != nil {
 		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
 		turnLogger.Warn("turn failed", turnErrorFields(err, reason)...)
 		err = sendTurnError(sendCtx, b, k, detail)
-	} else if question != nil {
+	} else if reply.question != nil {
 		deliveryKind = "question"
-		err = question.send(sendCtx, b, reply)
+		err = reply.question.send(sendCtx, b, reply.text)
 	} else if deliveryKind == "answer" {
-		err = sendFinalReply(sendCtx, b, k, reply, turnLogger)
+		notice, err = reply.send(sendCtx, b, k, turnLogger)
 	} else {
-		err = sendPlainReply(sendCtx, b, k, reply)
+		_, err = sendPlainReply(sendCtx, b, k, reply.text)
 	}
 	cancel()
+	if notice != "" && ctx.Err() == nil {
+		// Report uncertain delivery with a new text-only message. Do not
+		// replay the final reply or reuse an expired upload context.
+		noticeCtx, stop := context.WithTimeout(ctx, sendTimeout)
+		_, noticeErr := sendPlainReply(noticeCtx, b, k, notice)
+		stop()
+		err = errors.Join(err, noticeErr)
+	}
 	duration := zap.Int64("elapsed_ms", time.Since(sendStarted).Milliseconds())
 	if err == nil {
 		turnLogger.Info("Telegram reply acknowledged", zap.String("kind", deliveryKind), duration)

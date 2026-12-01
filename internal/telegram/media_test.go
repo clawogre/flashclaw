@@ -3,7 +3,6 @@ package telegram
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -160,7 +159,8 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(ws, "media", "outbound"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{"send.jpg": photoData, "send.bin": "example outbound document"} {
+	testJPEG, _ := testAttachmentPhotos(t)
+	for name, data := range map[string]string{"send.jpg": testJPEG, "send.bin": "example outbound document"} {
 		if err := os.WriteFile(filepath.Join(ws, "media", "outbound", name), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -168,7 +168,8 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	var batch atomic.Bool
 	var getFiles, downloads, uploads atomic.Int32
 	replies := make(chan string, 2)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	notices := make(chan string, 2)
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/bot100:media/getMe":
 			telegramOK(w, models.User{ID: 100, IsBot: true})
@@ -177,11 +178,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 				telegramOK(w, updates)
 				return
 			}
-			select {
-			case <-r.Context().Done():
-			case <-time.After(15 * time.Millisecond):
-				telegramOK(w, []models.Update{})
-			}
+			<-r.Context().Done()
 		case "/bot100:media/setMyCommands", "/bot100:media/setMessageReaction", "/bot100:media/sendChatAction":
 			telegramOK(w, true)
 		case "/bot100:media/getFile":
@@ -214,28 +211,8 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			_, _ = io.WriteString(w, data)
 		case "/bot100:media/sendPhoto", "/bot100:media/sendDocument":
 			uploads.Add(1)
-			if err := r.ParseMultipartForm(1 << 16); err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			defer r.MultipartForm.RemoveAll()
-			field, thread, name, data := "document", "", "send.bin", "example outbound document"
-			if strings.HasSuffix(r.URL.Path, "/sendPhoto") {
-				field, thread, name, data = "photo", "42", "send.jpg", photoData
-			}
-			f, hdr, err := r.FormFile(field)
-			if err != nil {
-				t.Error(err)
-				w.WriteHeader(http.StatusBadRequest)
-				return
-			}
-			defer f.Close()
-			got, _ := io.ReadAll(f)
-			if hdr.Filename != name || string(got) != data || r.FormValue("chat_id") != "-1001234" || r.FormValue("message_thread_id") != thread || r.FormValue("caption") != "plain <caption>" || r.FormValue("parse_mode") != "" {
-				t.Errorf("wrong upload fields: %s %v %v", field, hdr.Filename, r.MultipartForm.Value)
-			}
-			telegramOK(w, models.Message{ID: 99})
+			t.Error("an inbound attachment triggered an upload")
+			w.WriteHeader(http.StatusBadRequest)
 		case "/bot100:media/sendMessage", "/bot100:media/sendRichMessage", "/bot100:media/editMessageText":
 			if err := r.ParseMultipartForm(1 << 16); err != nil {
 				t.Error(err)
@@ -244,15 +221,31 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			}
 			defer r.MultipartForm.RemoveAll()
 			if strings.HasSuffix(r.URL.Path, "/sendRichMessage") {
+				if len(r.MultipartForm.File) != 0 || testRichMarkdown(t, r.FormValue("rich_message")) != "received" {
+					t.Errorf("unexpected rich attachment reply: %v", r.MultipartForm)
+				}
 				replies <- r.FormValue("message_thread_id")
+			} else if got := r.FormValue("text"); got == attachmentContextNotice {
+				notices <- r.FormValue("message_thread_id")
+			} else {
+				t.Errorf("unexpected additional reply: %q", got)
 			}
 			telegramOK(w, models.Message{ID: 100})
 		default:
 			t.Errorf("unexpected request: %s", r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
 		}
-	}))
-	defer srv.Close()
+	})
+	previous := http.DefaultTransport
+	http.DefaultTransport = finalReplyTransport(func(r *http.Request) (*http.Response, error) {
+		if r.Body != nil {
+			defer r.Body.Close()
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		return w.Result(), nil
+	})
+	t.Cleanup(func() { http.DefaultTransport = previous })
 	var calls atomic.Int32
 	provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		calls.Add(1)
@@ -287,25 +280,19 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 		if readErr != nil || string(got) != body {
 			t.Errorf("saved download: %q, %v", got, readErr)
 		}
-		set := tools.ForTurn(ctx, nil)
-		if set == nil {
-			t.Error("Telegram turn did not expose its upload capability")
-			return "received", nil
+		if set := tools.ForTurn(ctx, nil); set == nil {
+			t.Error("Telegram turn did not expose ask_question")
+		} else if result := set.Execute(ctx, "send_telegram_media", "{}").Output; !strings.Contains(result, "unknown tool") {
+			t.Errorf("unexpected access to removed tool: %s", result)
 		}
-		args, _ := json.Marshal(map[string]any{"kind": data.Type, "path": "media/outbound/" + out, "caption": "plain <caption>"})
-		if result := set.Execute(ctx, "send_telegram_media", string(args)).Output; !strings.Contains(result, "\"sent\":true") {
-			t.Errorf("unexpected send result: %s", result)
-		}
-		if result := set.Execute(ctx, "send_telegram_media", string(args)).Output; !strings.Contains(result, "already attempted") {
-			t.Errorf("duplicate send result: %s", result)
-		}
-		return "received", nil
+		final := "received\n\n" + testAttachmentMarker(data.Type, "media/outbound/"+out, "plain <caption>")
+		return conversation.FilterFinalReply(ctx, final), nil
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	done := make(chan error, 1)
 	hist := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	go func() {
-		done <- run(ctx, "100:media", chatID, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL(srv.URL))
+		done <- run(ctx, "100:media", chatID, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL("https://bot-api.invalid"))
 	}()
 	defer func() {
 		cancel()
@@ -322,8 +309,17 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			t.Fatal("expected replies from both topic workers")
 		}
 	}
-	if !seen[""] || !seen["42"] || calls.Load() != 2 || len(hist.saved) != 2 || getFiles.Load() != 2 || downloads.Load() != 2 || uploads.Load() != 2 {
-		t.Fatalf("wrong routing/replay: threads=%v model=%d history=%d getFile=%d GET=%d upload=%d", seen, calls.Load(), len(hist.saved), getFiles.Load(), downloads.Load(), uploads.Load())
+	warned := map[string]bool{}
+	for range 2 {
+		select {
+		case thread := <-notices:
+			warned[thread] = true
+		case <-ctx.Done():
+			t.Fatal("expected an attachment refusal in both topics")
+		}
+	}
+	if !seen[""] || !seen["42"] || !warned[""] || !warned["42"] || calls.Load() != 2 || len(hist.saved) != 2 || getFiles.Load() != 2 || downloads.Load() != 2 || uploads.Load() != 0 {
+		t.Fatalf("wrong routing/replay: threads=%v warnings=%v model=%d history=%d getFile=%d GET=%d upload=%d", seen, warned, calls.Load(), len(hist.saved), getFiles.Load(), downloads.Load(), uploads.Load())
 	}
 	entries, err := os.ReadDir(filepath.Join(ws, "media", "inbound"))
 	if err != nil || len(entries) != 2 {
@@ -333,8 +329,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 
 func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 	var redirectHits atomic.Int32
-	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { redirectHits.Add(1) }))
-	defer destination.Close()
+	const destination = "https://destination.invalid"
 	for _, tc := range []struct {
 		name, path           string
 		reported, advertised int64
@@ -343,7 +338,7 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 		{name: "large update", path: "documents/test.bin", advertised: maxDownloadBytes + 1},
 		{name: "large metadata", path: "documents/test.bin", reported: maxDownloadBytes + 1},
 		{name: "oversized metadata response", path: "", download: "big JSON"},
-		{name: "arbitrary URL", path: destination.URL},
+		{name: "arbitrary URL", path: destination},
 		{name: "traversal", path: "documents/../elsewhere"},
 		{name: "encoded traversal", path: "documents/%2e%2e/elsewhere"},
 		{name: "redirect", path: "documents/test.bin", download: "redirect"},
@@ -353,7 +348,7 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var gotMetadata, gotDownload atomic.Int32
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/bot100:media/getFile":
 					gotMetadata.Add(1)
@@ -366,7 +361,7 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 					gotDownload.Add(1)
 					switch tc.download {
 					case "redirect":
-						http.Redirect(w, r, destination.URL, http.StatusTemporaryRedirect)
+						http.Redirect(w, r, destination, http.StatusTemporaryRedirect)
 					case "large":
 						w.WriteHeader(http.StatusOK)
 						w.(http.Flusher).Flush()
@@ -380,12 +375,6 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 						w.WriteHeader(http.StatusOK)
 						w.(http.Flusher).Flush()
 						_, _ = io.WriteString(w, "short")
-					case "stall":
-						w.WriteHeader(http.StatusOK)
-						w.(http.Flusher).Flush()
-						_, _ = io.WriteString(w, "partial")
-						w.(http.Flusher).Flush()
-						<-r.Context().Done()
 					default:
 						t.Error("download should not have started")
 					}
@@ -393,10 +382,28 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 					t.Errorf("unexpected unsafe access to %q", r.URL.Path)
 					w.WriteHeader(http.StatusNotFound)
 				}
-			}))
-			defer srv.Close()
-			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-			b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
+			})
+			client := &http.Client{
+				Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
+					if r.Body != nil {
+						defer r.Body.Close()
+					}
+					w := httptest.NewRecorder()
+					if r.URL.Host == "destination.invalid" {
+						redirectHits.Add(1)
+						return w.Result(), nil
+					}
+					if tc.download == "stall" && r.Method == http.MethodGet {
+						gotDownload.Add(1)
+						body := io.MultiReader(strings.NewReader("partial"), stalledMediaReader{r.Context()})
+						return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+					}
+					handler.ServeHTTP(w, r)
+					return w.Result(), nil
+				}),
+				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+			}
+			b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL("https://bot-api.invalid"), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -430,86 +437,11 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 	}
 }
 
-func TestMediaUploadsDoNotHaveATurnCountLimit(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/bot100:media/sendDocument" {
-			t.Errorf("unexpected API method: %s", r.URL.Path)
-		}
-		telegramOK(w, models.Message{ID: int(requests.Add(1))})
-	}))
-	defer srv.Close()
-	ws := t.TempDir()
-	out := filepath.Join(ws, "media", "outbound")
-	if err := os.MkdirAll(out, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	client := srv.Client()
-	b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	set := tools.ForTurn(newMediaTransport(ws, client).withSender(ctx, b, conversation.Key{ChatID: 123}), nil)
-	const count = 6
-	for i := range count {
-		name := fmt.Sprintf("note-%d.txt", i)
-		if err := os.WriteFile(filepath.Join(out, name), []byte("test"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		args, _ := json.Marshal(tools.TelegramMediaArgs{Kind: "document", Path: "media/outbound/" + name})
-		if res := set.Execute(ctx, "send_telegram_media", string(args)).Output; !strings.Contains(res, "\"sent\":true") {
-			t.Fatalf("upload %d: %s", i, res)
-		}
-	}
-	if got := requests.Load(); got != count {
-		t.Fatalf("expected %d uploads, got %d", count, got)
-	}
-}
+type stalledMediaReader struct{ ctx context.Context }
 
-func TestMediaUploadDoesNotRetryUncertainDelivery(t *testing.T) {
-	var requests atomic.Int32
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests.Add(1)
-		if r.URL.Path != "/bot100:media/sendDocument" {
-			t.Error("unexpected fallback send")
-		}
-		_, _ = io.WriteString(w, "invalid API response with a token or upload bytes")
-	}))
-	defer srv.Close()
-	ws := t.TempDir()
-	out := filepath.Join(ws, "media", "outbound")
-	if err := os.MkdirAll(out, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(out, "note.txt"), []byte("test"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	client := srv.Client()
-	b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	turn, cancel := context.WithCancel(withMessagePacer(t.Context(), true))
-	defer cancel()
-	set := tools.ForTurn(newMediaTransport(ws, client).withSender(turn, b, conversation.Key{ChatID: 123}), nil)
-	call := func(args string) string { return set.Execute(t.Context(), "send_telegram_media", args).Output }
-	if got := call(`{"kind":"document","path":"media/outbound/note.txt","chat_id":-987}`); !strings.Contains(got, "invalid tool arguments") {
-		t.Error(got)
-	}
-	if got := call(`{"kind":"photo","path":"media/outbound/note.txt"}`); !strings.Contains(got, "must be a JPEG or PNG") {
-		t.Error(got)
-	}
-	if got := call(`{"kind":"document","path":"media/outbound/note.txt"}`); !strings.Contains(got, "may have been delivered") || strings.Contains(got, "upload bytes") {
-		t.Error(got)
-	}
-	if got := call(`{"kind":"photo","path":"media/outbound/note.txt","caption":"new attempt"}`); !strings.Contains(got, "already attempted") {
-		t.Error(got)
-	}
-	cancel()
-	if got := call(`{"kind":"document","path":"media/outbound/note.txt"}`); !strings.Contains(got, "canceled") || requests.Load() != 1 {
-		t.Errorf("got %q after %d API calls", got, requests.Load())
-	}
+func (r stalledMediaReader) Read([]byte) (int, error) {
+	<-r.ctx.Done()
+	return 0, r.ctx.Err()
 }
 
 func TestAttachmentIsFollowUpBarrier(t *testing.T) {
@@ -517,16 +449,16 @@ func TestAttachmentIsFollowUpBarrier(t *testing.T) {
 	queue.enqueue(incoming{text: "before"})
 	queue.enqueue(incoming{attachment: &attachment{kind: "photo"}})
 	queue.enqueue(incoming{text: "after"})
-	if got, _ := queue.drainFollowUps(8, nil); len(got) != 1 || got[0] != "before" {
+	if got, _, _ := queue.drainFollowUps(8, nil); len(got) != 1 || got[0] != "before" {
 		t.Fatalf("first checkpoint = %v", got)
 	}
-	if got, _ := queue.drainFollowUps(8, nil); len(got) != 0 || queue.pending == (incoming{}) {
+	if got, _, _ := queue.drainFollowUps(8, nil); len(got) != 0 || queue.pending == (incoming{}) {
 		t.Fatalf("passed pending attachment: %v", got)
 	}
 	if got := queue.next(); got.attachment.kind != "photo" {
 		t.Fatalf("unexpected pending item: %+v", got)
 	}
-	if got, _ := queue.drainFollowUps(8, nil); len(got) != 1 || got[0] != "after" {
+	if got, _, _ := queue.drainFollowUps(8, nil); len(got) != 1 || got[0] != "after" {
 		t.Fatalf("after attachment: %v", got)
 	}
 }

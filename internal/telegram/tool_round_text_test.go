@@ -94,7 +94,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 			return fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","content":%s,"tool_calls":[{"id":%q,"type":"function","function":{"name":%q,"arguments":%q}}]},"finish_reason":"tool_calls"}]}`, content, id, name, args)
 		}
 		responses := []string{
-			toolRound(preamble, "upload", "send_telegram_media", `{"kind":"document","path":"media/outbound/notes.txt"}`),
+			toolRound(preamble, "timers", "manage_ticker", `{"action":"list"}`),
 			toolRound(updateText, "skills", "list_skills", `{}`),
 			toolRound(emptyText, "quiet", "list_skills", `{}`),
 			fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, reply),
@@ -134,17 +134,21 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		provider.WithTools(tools.New(t.TempDir()))
+		registry := tools.New(t.TempDir())
+		provider.WithTools(registry)
 		toolStarted, releaseTool := make(chan struct{}), make(chan struct{})
 		wrapped := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			conversation.ReportReasoningSummary(ctx, "Plan ready")
-			ctx = tools.WithTelegramMediaSender(ctx, func(ctx context.Context, _ tools.TelegramMediaArgs) (int, error) {
+			ctx = tools.WithTickerManager(ctx, func(ctx context.Context, _ conversation.TickerCommand) (conversation.TickerResult, error) {
 				close(toolStarted)
 				select {
 				case <-releaseTool:
-					return 321, nil
+					// Report a local tool activity after the fake blocking
+					// call, using only the empty fixture workspace.
+					registry.Execute(ctx, "list_skills", "{}")
+					return conversation.TickerResult{}, nil
 				case <-ctx.Done():
-					return 0, ctx.Err()
+					return conversation.TickerResult{}, ctx.Err()
 				}
 			})
 			return provider.Complete(ctx, messages)
@@ -176,7 +180,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		}
 		queue.enqueue(incoming{messageID: 20, text: "Also check skills"})
 		close(releaseTool)
-		checkProgress("editMessageText", "101", summary+"\n"+displayText+"\n📎 发送 Telegram 附件")
+		checkProgress("editMessageText", "101", summary+"\n"+displayText+"\n📚 查询技能列表")
 		checkProgress("sendMessage", "", header)
 		checkProgress("editMessageText", "102", header+"\n"+updateText+"\n📚 查询技能列表\n📚 查询技能列表")
 		if form := nextReasoningSummaryCall(t, calls, "sendRichMessage"); testRichMarkdown(t, form.Get("rich_message")) != reply || form.Get("message_thread_id") != "42" {

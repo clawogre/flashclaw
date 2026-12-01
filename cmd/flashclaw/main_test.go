@@ -114,6 +114,7 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	}
 	var requests atomic.Int32
 	const baseURL = "https://model.invalid/v1"
+	const secondReply = "Done\n\n" + `<!-- flashclaw:attach {"kind":"document","path":"media/outbound/report.txt"} -->`
 	handle := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.String() != baseURL+"/chat/completions" {
 			t.Error("CLI used an unexpected endpoint")
@@ -149,7 +150,7 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 			}
 		}
 		var response string
-		switch requests.Add(1) {
+		switch request := requests.Add(1); request {
 		case 1:
 			response = `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
 				{"id":"write","type":"function","function":{"name":"write_file",
@@ -172,7 +173,11 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 			if err := json.Unmarshal([]byte(resultMessage.Content), &result); err != nil || resultMessage.Role != "tool" || resultMessage.ToolCallID != "write" || len(result.Version) != 8 {
 				t.Errorf("write result not replayed: %+v, %v", resultMessage, err)
 			}
-			response = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Done"}}]}`
+			reply := "Done"
+			if request == 3 {
+				reply = secondReply
+			}
+			response = fmt.Sprintf(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}]}`, reply)
 		default:
 			t.Error("unexpected additional model request")
 			w.WriteHeader(http.StatusInternalServerError)
@@ -198,7 +203,7 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 		t.Fatalf("ask output = %q, %v", out.String(), err)
 	}
 	out.Reset()
-	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("What changed?"), &out); err != nil || out.String() != "Done\n" {
+	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("What changed?"), &out); err != nil || out.String() != secondReply+"\n" {
 		t.Fatalf("second ask output = %q, %v", out.String(), err)
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "updated" || requests.Load() != 3 {
