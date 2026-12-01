@@ -3,6 +3,8 @@ telegram:
   token: 'YOUR_TELEGRAM_BOT_TOKEN'
   chat_id: 123456789
   user_id: 123456789
+  # 可选：附加群聊的负数 ID；所有聊天共用上面的 user_id，修改后需重启。
+  # group_chat_ids: [-1001234567890, -234567890]
 
 model:
   backend: codex-oauth

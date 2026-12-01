@@ -46,7 +46,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				logger := zap.NewNop()
 				ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
 				ctx = withTopicShellCompletions(ctx, store, key)
-				shells, err := tools.NewBackgroundShells(ctx, store, key.ChatID, media.workspace, logger, nil)
+				shells, err := tools.NewBackgroundShells(ctx, store, []int64{key.ChatID}, media.workspace, logger, nil)
 				if err != nil {
 					t.Fatal(err)
 				}

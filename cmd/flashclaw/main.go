@@ -158,7 +158,8 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 		return err
 	}
 	defer history.Close()
-	return telegram.Run(ctx, token, cfg.Telegram.ChatID, cfg.Telegram.UserID, provider, history, logger, workspaceDir)
+	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
+	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, workspaceDir)
 }
 
 func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry) (conversation.Model, error) {

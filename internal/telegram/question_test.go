@@ -148,7 +148,7 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 	done := make(chan error, 1)
 	workspace := t.TempDir()
 	go func() {
-		done <- run(ctx, contextTestToken, questionTestChat, questionTestUser, model, store, zap.NewNop(), workspace, opts...)
+		done <- run(ctx, contextTestToken, []int64{questionTestChat}, questionTestUser, model, store, zap.NewNop(), workspace, opts...)
 	}()
 	f.stop = sync.OnceFunc(func() {
 		cancel()
@@ -389,6 +389,9 @@ func TestPollingAskQuestion(t *testing.T) {
 			wrongUser.Message.From.ID++
 			f.push(stale, f.msg("stale text", &old), wrongTopic, wrongUser)
 			f.ack(stale)
+			if got := f.expect("sendMessage"); got.Text != fmt.Sprintf("未授权。你的用户 ID：%d；群 ID：%d。", questionTestUser+1, questionTestChat) {
+				t.Fatalf("unexpected discovery notice: %q", got.Text)
+			}
 			f.quiet()
 			f.push(f.msg("busy", nil))
 			f.request("busy")

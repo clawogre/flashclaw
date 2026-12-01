@@ -37,7 +37,7 @@ func openShellTestStore(t *testing.T, path string) *sqlite.Store {
 
 func newTestBackgroundShells(t *testing.T, lifetime context.Context, store conversation.ShellJobStore, workspace string) *BackgroundShells {
 	t.Helper()
-	shells, err := NewBackgroundShells(lifetime, store, shellTestScope.ChatID, workspace, zap.NewNop(), nil)
+	shells, err := NewBackgroundShells(lifetime, store, []int64{shellTestScope.ChatID}, workspace, zap.NewNop(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,10 +167,24 @@ func TestBackgroundShellAdmission(t *testing.T) {
 			t.Fatalf("failed launch queued completion = %v, %v", topics, err)
 		}
 	})
-	t.Run("running job cap and failed reset", func(t *testing.T) {
+	t.Run("global running job cap across chats and failed reset", func(t *testing.T) {
 		ctx := t.Context()
 		store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
-		shells := newTestBackgroundShells(t, ctx, store, shellTestWorkspace(t))
+		other := shellTestScope
+		other.ChatID--
+		shells, err := NewBackgroundShells(ctx, store, []int64{shellTestScope.ChatID, other.ChatID}, shellTestWorkspace(t), zap.NewNop(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(shells.Close)
+		if got, ok := shells.Scope(ctx, other.Key); !ok || got != other {
+			t.Fatalf("other authorized chat scope = %+v, %v", got, ok)
+		}
+		denied := other.Key
+		denied.ChatID--
+		if _, ok := shells.Scope(ctx, denied); ok {
+			t.Fatal("unauthorized chat got shell tools")
+		}
 		var existing string
 		for range maxBackgroundShells {
 			got, err := shells.start(ctx, shellTestScope, "exec sleep 30")
@@ -179,8 +193,11 @@ func TestBackgroundShellAdmission(t *testing.T) {
 			}
 			existing = got.ID
 		}
-		if got, err := shells.start(ctx, shellTestScope, "printf blocked"); err == nil || got.ID != "" {
+		if got, err := shells.start(ctx, other, "printf blocked"); err == nil || got.ID != "" {
 			t.Fatalf("start above limit = %+v, %v", got, err)
+		}
+		if _, err := shells.status(ctx, other, existing); !errors.Is(err, conversation.ErrShellJobNotFound) {
+			t.Fatalf("cross-chat job lookup error = %v", err)
 		}
 		failed := errors.New("fixture reset error")
 		if err := shells.ResetTopic(ctx, shellTestScope.Key, func(context.Context) error { return failed }); err != failed {

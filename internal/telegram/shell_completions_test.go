@@ -90,7 +90,7 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, contextTestToken, tickerTestKey.ChatID, 710, provider, store, zap.NewNop(), workspace, opts...)
+		done <- run(ctx, contextTestToken, []int64{tickerTestKey.ChatID}, 710, provider, store, zap.NewNop(), workspace, opts...)
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()
@@ -106,7 +106,7 @@ func startShellTopicFixture(t *testing.T, ctx context.Context, provider conversa
 	t.Helper()
 	ctx = withTopicShellCompletions(ctx, store, tickerTestKey)
 	shellDone := shellCompletionsIn(ctx)
-	shells, err := tools.NewBackgroundShells(ctx, store, tickerTestKey.ChatID, workspace, zap.NewNop(), func(key conversation.Key) {
+	shells, err := tools.NewBackgroundShells(ctx, store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) {
 		if key != tickerTestKey {
 			t.Errorf("shell woke wrong topic: %+v", key)
 			return
@@ -488,7 +488,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	lifetime, stop := context.WithCancel(ctx)
 	defer stop()
 	wakes := make(chan conversation.Key, 8)
-	shells, err := tools.NewBackgroundShells(lifetime, probe, tickerTestKey.ChatID, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
+	shells, err := tools.NewBackgroundShells(lifetime, probe, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
 	if err != nil {
 		t.Fatal(err)
 	}

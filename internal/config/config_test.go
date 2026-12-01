@@ -3,6 +3,8 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -33,7 +35,7 @@ func TestLoadAllSettings(t *testing.T) {
 		Codex:    Codex{StateDir: "/private/codex"},
 		Tracing:  Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test", ArchiveDir: "/private/trace-archive"},
 	}
-	if err != nil || got != want {
+	if err != nil || !reflect.DeepEqual(got, want) {
 		t.Fatalf("Load did not return the configured values: %v", err)
 	}
 }
@@ -82,5 +84,42 @@ func TestLoadRejectsMissingAndNonRegularFiles(t *testing.T) {
 	}
 	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "regular file") {
 		t.Fatalf("directory: %v", err)
+	}
+}
+
+func TestLoadGroupChatIDs(t *testing.T) {
+	for _, tc := range []struct {
+		name, values, diagnostic string
+		want                     []int64
+	}{
+		{name: "omitted"},
+		{name: "empty", values: "[]"},
+		{name: "valid", values: "[-1001234567890, -234]", want: []int64{-1001234567890, -234}},
+		{name: "same as primary", values: "[-987]", diagnostic: "duplicates"},
+		{name: "duplicates", values: "[-12, -12]", diagnostic: "duplicates"},
+		{name: "zero", values: "[0]", diagnostic: "negative"},
+		{name: "positive", values: "[12]", diagnostic: "negative"},
+		{name: "floating point", values: "[-12.5]", diagnostic: "invalid YAML"},
+		{name: "quoted", values: "['-12']", diagnostic: "invalid YAML"},
+		{name: "null entry", values: "[null]", diagnostic: "invalid YAML"},
+		{name: "scalar", values: "-12", diagnostic: "invalid YAML"},
+		{name: "overflow", values: "[-9223372036854775809]", diagnostic: "invalid YAML"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			content := "telegram:\n  chat_id: -987\n  user_id: 321\n"
+			if tc.values != "" {
+				content += "  group_chat_ids: " + tc.values + "\n"
+			}
+			got, err := Load(configFile(t, content, 0600))
+			if tc.diagnostic != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
+					t.Fatalf("expected %s, got %v", tc.diagnostic, err)
+				}
+				return
+			}
+			if err != nil || got.Telegram.ChatID != -987 || !slices.Equal([]int64(got.Telegram.GroupChatIDs), tc.want) {
+				t.Fatalf("unexpected group config, err=%v", err)
+			}
+		})
 	}
 }

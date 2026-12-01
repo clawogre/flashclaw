@@ -22,7 +22,7 @@ var errTelegramPaced = errors.New("Telegram message rate budget unavailable befo
 
 type messagePacerKey struct{}
 
-// A run serves one chat. All of its topic workers share this state.
+// All of the topic workers in one chat share this state.
 type messagePacer struct {
 	mu          sync.Mutex
 	group       bool

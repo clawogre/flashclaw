@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -38,6 +39,10 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 							telegramOK(w, []models.Update{})
 						}
 					default:
+						if method == "sendMessage" && strings.HasPrefix(r.FormValue("text"), "未授权。") {
+							telegramOK(w, models.Message{ID: 801})
+							return
+						}
 						contextTestReply(t, w, r, method, outputs)
 					}
 				})
@@ -46,7 +51,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				workspace := t.TempDir()
 				done := make(chan error, 1)
 				go func() {
-					done <- run(ctx, contextTestToken, key.ChatID, userID, provider, store, zap.NewNop(), workspace, opts...)
+					done <- run(ctx, contextTestToken, []int64{key.ChatID}, userID, provider, store, zap.NewNop(), workspace, opts...)
 				}()
 				defer func() {
 					cancel()

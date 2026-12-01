@@ -4,6 +4,7 @@ package config
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 
@@ -24,9 +25,49 @@ type Config struct {
 }
 
 type Telegram struct {
-	Token  string `yaml:"token"`
-	ChatID int64  `yaml:"chat_id"`
-	UserID int64  `yaml:"user_id"`
+	Token        string       `yaml:"token"`
+	ChatID       int64        `yaml:"chat_id"`
+	UserID       int64        `yaml:"user_id"`
+	GroupChatIDs groupChatIDs `yaml:"group_chat_ids"`
+}
+
+type groupChatIDs []int64
+
+func (ids *groupChatIDs) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.SequenceNode {
+		return errors.New("group chat IDs must be a list")
+	}
+	decoded := make(groupChatIDs, 0, len(node.Content))
+	for _, entry := range node.Content {
+		if entry.Kind == yaml.AliasNode {
+			entry = entry.Alias
+		}
+		// The YAML decoder can coerce floats to integers and skip null entries.
+		if entry.Kind != yaml.ScalarNode || entry.ShortTag() != "!!int" {
+			return errors.New("group chat IDs must be integers")
+		}
+		var id int64
+		if err := entry.Decode(&id); err != nil {
+			return err
+		}
+		decoded = append(decoded, id)
+	}
+	*ids = decoded
+	return nil
+}
+
+func (t Telegram) validateGroupChatIDs() error {
+	seen := map[int64]struct{}{t.ChatID: {}}
+	for i, id := range t.GroupChatIDs {
+		if id >= 0 {
+			return fmt.Errorf("telegram.group_chat_ids entry %d must be a negative Telegram chat ID", i+1)
+		}
+		if _, duplicate := seen[id]; duplicate {
+			return fmt.Errorf("telegram.group_chat_ids entry %d duplicates an allowed chat ID", i+1)
+		}
+		seen[id] = struct{}{}
+	}
+	return nil
 }
 
 type Model struct {
@@ -95,6 +136,9 @@ func Load(path string) (Config, error) {
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("configuration file must contain exactly one YAML document")
+	}
+	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
+		return Config{}, err
 	}
 	if (cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
