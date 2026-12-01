@@ -23,6 +23,7 @@ type summaryDelivery struct {
 	segments, activities, dropped int
 	send, edit                    summaryOperation
 	finish                        string
+	compactionCompletionAttempted bool
 }
 
 // Keep a bounded snapshot even if the finish budget expires with an API call
@@ -56,9 +57,10 @@ func (t *summaryTelemetry) dropLine() {
 	t.mu.Unlock()
 }
 
-func (t *summaryTelemetry) begin(op *summaryOperation) func(outcome string) {
+func (t *summaryTelemetry) begin(op *summaryOperation, compactionComplete bool) func(outcome string) {
 	start := time.Now()
 	t.mu.Lock()
+	t.delivery.compactionCompletionAttempted = t.delivery.compactionCompletionAttempted || compactionComplete
 	op.attempts++
 	op.outcome = "pending"
 	t.mu.Unlock()

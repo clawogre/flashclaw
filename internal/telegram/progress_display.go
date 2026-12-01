@@ -11,9 +11,10 @@ import (
 )
 
 type progressLine struct {
-	text   string
-	ticker *tickerNotice
-	resume bool
+	text               string
+	ticker             *tickerNotice
+	resume             bool
+	compactionComplete bool
 }
 
 // A progress message can outlive its segment. Keep its acknowledged text for
