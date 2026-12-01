@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
@@ -349,13 +350,14 @@ func TestServeFinalAttachmentAbandonedSave(t *testing.T) {
 				cancel()
 				return ctx.Err()
 			}}
+			core, logs := observer.New(zap.WarnLevel)
 			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
 				switch method {
 				case "setMessageReaction", "sendChatAction":
 					telegramOK(w, true)
 				case "sendMessage":
-					if tc.cancel || r.FormValue("text") != turnErrorHeading+"\n暂时无法读写对话记录。" {
+					if tc.cancel || r.FormValue("text") != loggedTurnErrorNotice(t, logs, "暂时无法读写对话记录。", "history_unavailable") {
 						t.Errorf("unexpected message after failed save: %v", r.Form)
 					}
 					telegramOK(w, models.Message{ID: 50})
@@ -373,7 +375,7 @@ func TestServeFinalAttachmentAbandonedSave(t *testing.T) {
 			if !ok || !item.directText {
 				t.Fatal("direct fixture did not route")
 			}
-			serveTurn(ctx, b, k, conversation.New(provider, wrapped, k), newTopicInbox(), item, zap.NewNop(), media, nil)
+			serveTurn(ctx, b, k, conversation.New(provider, wrapped, k), newTopicInbox(), item, zap.New(core), media, nil)
 			_, turns := loadContextTestTurns(t, store, k)
 			want := ""
 			if tc.saved {

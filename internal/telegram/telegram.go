@@ -605,13 +605,13 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if silent && err == nil {
 		return nil
 	}
-	if deliverTurn(ctx, b, k, "answer", reply, err, turnLogger) && err == nil {
+	if deliverTurn(ctx, b, k, "answer", reply, err, turnID, turnLogger) && err == nil {
 		return reply.question
 	}
 	return nil
 }
 
-func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind string, reply finalReply, err error, turnLogger *zap.Logger) bool {
+func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind string, reply finalReply, err error, turnID string, turnLogger *zap.Logger) bool {
 	if ctx.Err() != nil {
 		return false
 	}
@@ -622,7 +622,7 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
 		turnLogger.Warn("turn failed", turnErrorFields(err, reason)...)
-		err = sendTurnError(sendCtx, b, k, detail)
+		err = sendTurnError(sendCtx, b, k, detail, turnID, reason)
 	} else if reply.question != nil {
 		deliveryKind = "question"
 		err = reply.question.send(sendCtx, b, reply.text)
