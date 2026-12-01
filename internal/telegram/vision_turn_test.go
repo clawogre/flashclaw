@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
@@ -133,6 +135,139 @@ func TestServeVisualPhotoRequiresOptInAndDirectProvenance(t *testing.T) {
 			_, statErr := os.Stat(filepath.Join(root, "media", "inbound"))
 			if tc.enabled && !errors.Is(statErr, os.ErrNotExist) || !tc.enabled && statErr != nil {
 				t.Fatal("incorrect local attachment staging")
+			}
+		})
+	}
+}
+
+func TestVisualPhotoFollowUpDoesNotAdmitEventsOrAttachments(t *testing.T) {
+	const (
+		user     = 710
+		caption  = "Describe this photo."
+		followUp = "Also send the report as a file."
+		answer   = "The photo has a transparent background."
+	)
+	_, pngData := testAttachmentPhotos(t)
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx, requests, provider := tickerTestModel(t, backend)
+			ctx, cancel := context.WithCancel(ctx)
+			key := tickerTestKey
+			store := openContextTestStore(t)
+			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "synthetic report"})
+			media.visionChats = map[int64]bool{key.ChatID: true}
+			media.http = &http.Client{Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
+				if r.Method != http.MethodGet || r.URL.Host != "bot-api.invalid" || !strings.HasSuffix(r.URL.Path, "/photos/fixture.png") {
+					t.Error("unexpected photo download")
+					return nil, io.ErrUnexpectedEOF
+				}
+				w := httptest.NewRecorder()
+				_, _ = io.WriteString(w, pngData)
+				return w.Result(), nil
+			})}
+			logger := zap.NewNop()
+			ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
+			ctx = withTopicShellCompletions(ctx, store, key)
+			shells, err := tools.NewBackgroundShells(ctx, store, []int64{key.ChatID}, media.workspace, logger, nil)
+			if err != nil {
+				cancel()
+				t.Fatal(err)
+			}
+			defer shells.Close()
+			defer cancel()
+			ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
+
+			seedTicker(t, store, key)
+			if n, err := store.FireTickers(ctx, key.ChatID, tickerTestStart.Add(5*time.Minute), 1); n != 1 || err != nil {
+				t.Fatalf("seed timer event = %d, %v", n, err)
+			}
+			// Seed a completed job without launching a command.
+			scope := conversation.ShellJobScope{Key: key}
+			exit := shellEvent(strings.Repeat("A", 26), 0)
+			if ok, err := store.CreateShellJob(ctx, scope, exit.ID); !ok || err != nil {
+				t.Fatalf("seed shell job = %t, %v", ok, err)
+			}
+			if ok, err := store.RecordShellExit(ctx, scope, conversation.ShellJob{ID: exit.ID, State: exit.State, ExitCode: &exit.ExitCode}); !ok || err != nil {
+				t.Fatalf("seed shell completion = %t, %v", ok, err)
+			}
+
+			msg := update(1, 17, key.ThreadID, key.ChatID, user, "").Message
+			msg.Photo = []models.PhotoSize{{FileID: "fixture", Width: 2, Height: 2}}
+			msg.Caption = caption
+			_, item, ok := route(msg, key.ChatID, user, 100, "", nil)
+			if !ok || !item.directPhoto {
+				t.Fatal("photo fixture did not route")
+			}
+			var deliveries []string
+			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch method {
+				case "setMessageReaction", "sendChatAction":
+					telegramOK(w, true)
+					return w.Result(), nil
+				case "getFile":
+					telegramOK(w, models.File{FilePath: "photos/fixture.png", FileSize: int64(len(pngData))})
+					return w.Result(), nil
+				case "sendRichMessage":
+					if testRichMarkdown(t, r.FormValue("rich_message")) != answer || len(r.MultipartForm.File) != 0 {
+						t.Error("expected only the photo description in the final reply")
+					}
+					deliveries = append(deliveries, "text")
+				case "sendMessage":
+					switch text := r.FormValue("text"); {
+					case text == attachmentContextNotice:
+						deliveries = append(deliveries, "attachment blocked")
+					case strings.Contains(text, "已接入补充"):
+					default:
+						t.Errorf("unexpected Telegram message %q", text)
+					}
+				default:
+					t.Errorf("unexpected Telegram method %s", method)
+				}
+				checkAttachmentTopic(t, method, r, key)
+				telegramOK(w, models.Message{ID: 50})
+				return w.Result(), nil
+			})
+			queue := newTopicInbox()
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				serveTurn(ctx, b, key, conversation.New(provider, store, key), queue, item, logger, media, nil)
+			}()
+			defer func() { cancel(); <-done }()
+
+			checkRequest := func(req tickerTestRequest, want []tickerTestItem) {
+				t.Helper()
+				if len(req.tools) != 0 || !slices.Equal(req.items, want) {
+					t.Fatalf("unexpected visual model request: items=%+v tools=%v", req.items, req.tools)
+				}
+			}
+			photo := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
+			first := waitTicker(t, ctx, requests)
+			checkRequest(first, photo)
+			msg = update(2, 18, key.ThreadID, key.ChatID, user, followUp).Message
+			_, next, ok := route(msg, key.ChatID, user, 100, "", nil)
+			if !ok || !next.directText || !queue.enqueue(next) {
+				t.Fatal("direct follow-up fixture did not queue")
+			}
+			first.reply <- tickerTestResponse{text: "Superseded answer"}
+			second := waitTicker(t, ctx, requests)
+			checkRequest(second, append(photo, tickerTestItem{kind: "user", text: followUp}))
+			trailer := testAttachmentMarker("document", "media/outbound/report.txt", "")
+			second.reply <- tickerTestResponse{text: answer + "\n\n" + trailer}
+			waitTicker(t, ctx, done)
+			if !slices.Equal(deliveries, []string{"text", "attachment blocked"}) {
+				t.Fatalf("unexpected visual delivery: %v", deliveries)
+			}
+			if pending, err := store.HasPendingTickerEvents(ctx, key); !pending || err != nil {
+				t.Fatalf("timer should remain pending: %t, %v", pending, err)
+			}
+			if threads, err := store.PendingShellCompletionTopics(ctx, key.ChatID, 2); !slices.Equal(threads, []int{key.ThreadID}) || err != nil {
+				t.Fatalf("shell completion should remain pending: %v, %v", threads, err)
+			}
+			_, turns := loadContextTestTurns(t, store, key)
+			if len(turns) != 1 || turns[0].Assistant != answer || !strings.HasSuffix(turns[0].User, "\n\n"+caption+"\n\n"+followUp) || strings.Contains(turns[0].User, "data:image") {
+				t.Fatal("expected only the photo's text record, follow-up and filtered final reply in history")
 			}
 		})
 	}

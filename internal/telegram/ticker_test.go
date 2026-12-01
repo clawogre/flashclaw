@@ -714,13 +714,11 @@ type tickerWireItem struct {
 
 func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 	var text string
-	if i.Type == "message" {
-		var parts []struct{ Text string }
+	var parts []struct{ Type, Text string }
+	if json.Unmarshal(i.Content, &text) != nil {
 		if json.Unmarshal(i.Content, &parts) == nil && len(parts) > 0 {
 			text = parts[0].Text
 		}
-	} else {
-		_ = json.Unmarshal(i.Content, &text)
 	}
 	switch {
 	case i.Type == "function_call":
@@ -731,6 +729,11 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 		return append(out, tickerTestItem{"result", i.ToolCallID, text})
 	case i.Role == "user" || i.Role == "assistant" && text != "":
 		out = append(out, tickerTestItem{kind: i.Role, text: text})
+		for _, part := range parts {
+			if part.Type == "image_url" || part.Type == "input_image" {
+				out = append(out, tickerTestItem{kind: "image"})
+			}
+		}
 	}
 	for _, call := range i.ToolCalls {
 		out = append(out, tickerTestItem{"call", call.ID, call.Function.Name})
