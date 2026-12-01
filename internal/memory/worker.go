@@ -313,12 +313,19 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 	if e.CurrentVersion == e.MemoryVersion {
 		return nil
 	}
+	if err := w.recoverPendingDaily(ctx, id, &e); err != nil {
+		return err
+	}
+	if e.CurrentVersion == e.MemoryVersion {
+		return nil
+	}
 	name := day.Format(time.DateOnly) + ".md"
 	daily, err := readText(w.files, name, requestBudget)
 	if err != nil {
 		return stage("read_daily", err)
 	}
-	marker := fmt.Sprintf("epoch %d %d", id, e.CurrentVersion)
+	marker := dailyMarker(id, e.CurrentVersion)
+	pending := false
 	if !hasBlock(daily, marker) {
 		input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
 		base, err := json.Marshal(input)
@@ -353,15 +360,20 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 			return err
 		}
 		if addition != "" {
-			if err := appendBlock(w.files, name, marker, addition); err != nil {
+			if err := w.savePendingDaily(id, name, e.CurrentVersion); err != nil {
+				return errors.New("save_pending_daily")
+			}
+			if err := appendDailyBlock(w.files, name, marker, addition); err != nil {
 				return errors.New("append_daily")
 			}
+			pending = true
 		}
 	}
-	commit, stop := context.WithTimeout(ctx, 2*time.Second)
-	defer stop()
-	if err := w.advance(commit, id, e.CurrentVersion); err != nil {
-		return errors.New("advance_version")
+	if err := w.advanceMemoryVersion(ctx, id, e.CurrentVersion); err != nil {
+		return err
+	}
+	if pending {
+		return w.removePendingDaily(id)
 	}
 	return nil
 }

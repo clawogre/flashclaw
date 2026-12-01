@@ -1,0 +1,196 @@
+package memory
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+)
+
+func TestExtractRecoversDailyWatermark(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		days       int
+		reopen     bool
+		newVersion bool
+	}{
+		{name: "same day"},
+		{name: "next day", days: 1},
+		{name: "next day after restart", days: 1, reopen: true},
+		{name: "later version after restart", days: 9, reopen: true, newVersion: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			day := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+			src := &fakeEpochSource{e: conversation.Epoch{ID: 17, CurrentVersion: 1}, rows: []conversation.StoredTurn{
+				{ID: 1, Turn: conversation.Turn{User: "first decision"}},
+			}}
+			var attempts []int64
+			var requested [][]int64
+			open := func() *Worker {
+				t.Helper()
+				w, err := Open(dir, "", src, func(_ context.Context, id, version int64) error {
+					if id != 17 || version <= src.e.MemoryVersion {
+						t.Fatalf("invalid watermark attempt: %d/%d", id, version)
+					}
+					attempts = append(attempts, version)
+					if len(attempts) == 1 {
+						return errors.New("injected write failure")
+					}
+					src.e.MemoryVersion = version
+					return nil
+				}, func(_ context.Context, _ string, input string) (string, error) {
+					var got dailyInput
+					if err := json.Unmarshal([]byte(input), &got); err != nil {
+						t.Fatal(err)
+					}
+					var ids []int64
+					for _, turn := range got.Turns {
+						if turn.New {
+							ids = append(ids, turn.ID)
+						}
+					}
+					requested = append(requested, ids)
+					return "- Daily addition", nil
+				}, zap.NewNop())
+				if err != nil {
+					t.Fatal(err)
+				}
+				return w
+			}
+			w := open()
+			defer func() { _ = w.Close() }()
+			if err := w.extract(t.Context(), 17, day); err == nil || err.Error() != "advance_version" {
+				t.Fatalf("wanted injected watermark error, got %v", err)
+			}
+			oldPath := filepath.Join(dir, "memory", day.Format(time.DateOnly)+".md")
+			before, err := os.ReadFile(oldPath)
+			if err != nil || !hasBlock(string(before), "epoch 17 1") || src.e.MemoryVersion != 0 {
+				t.Fatalf("failure did not leave written marker and old watermark: %q, %v, %d", before, err, src.e.MemoryVersion)
+			}
+			if tc.reopen {
+				if err := w.Close(); err != nil {
+					t.Fatal(err)
+				}
+				w = open()
+			}
+			wantAttempts, wantRequests := []int64{1, 1}, [][]int64{{1}}
+			if tc.newVersion {
+				src.e.CurrentVersion = 2
+				src.rows = append(src.rows, conversation.StoredTurn{ID: 2, Turn: conversation.Turn{User: "second decision"}})
+				wantAttempts = append(wantAttempts, 2)
+				wantRequests = append(wantRequests, []int64{2})
+			}
+			retryDay := day.AddDate(0, 0, tc.days)
+			if err := w.extract(t.Context(), 17, retryDay); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(attempts, wantAttempts) || !reflect.DeepEqual(requested, wantRequests) || src.e.MemoryVersion != src.e.CurrentVersion || src.reads != len(wantRequests) {
+				t.Fatalf("attempts=%v, requested=%v, watermark=%d, history reads=%d", attempts, requested, src.e.MemoryVersion, src.reads)
+			}
+			after, err := os.ReadFile(oldPath)
+			if string(before) != string(after) || err != nil {
+				t.Fatalf("old daily changed: %q, %v", after, err)
+			}
+			if tc.days != 0 {
+				b, err := os.ReadFile(filepath.Join(dir, "memory", retryDay.Format(time.DateOnly)+".md"))
+				switch {
+				case tc.newVersion:
+					if err != nil || !hasBlock(string(b), "epoch 17 2") || hasBlock(string(b), "epoch 17 1") || strings.Count(string(b), "- Daily addition") != 1 {
+						t.Fatalf("invalid new daily: %q, %v", b, err)
+					}
+				case !errors.Is(err, os.ErrNotExist):
+					t.Fatalf("unexpected new daily: %q, %v", b, err)
+				}
+			}
+		})
+	}
+}
+
+func TestPendingDailyWithoutCommitMarkerDoesNotAdvance(t *testing.T) {
+	for _, previous := range []string{"", "partial append\n<!-- flashclaw-memory: epoch 17 1", "partial multibyte tail: \xe4\xb8", markerLine("epoch 17 10")} {
+		dir := t.TempDir()
+		src := &fakeEpochSource{e: conversation.Epoch{ID: 17, CurrentVersion: 1}, rows: []conversation.StoredTurn{{ID: 1}}}
+		requested := false
+		w, err := Open(dir, "", src, func(_ context.Context, _, version int64) error {
+			if !requested {
+				t.Fatal("advanced without a complete exact commit marker or a successful summary")
+			}
+			src.e.MemoryVersion = version
+			return nil
+		}, func(context.Context, string, string) (string, error) {
+			requested = true
+			return "- Recovered addition", nil
+		}, zap.NewNop())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer w.Close()
+		const oldName = "2026-12-31.md"
+		if err := w.savePendingDaily(17, oldName, 1); err != nil {
+			t.Fatal(err)
+		}
+		if previous != "" {
+			if err := w.files.WriteFile(oldName, []byte(previous), 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := w.extract(t.Context(), 17, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
+			t.Fatal(err)
+		}
+		b, err := w.files.ReadFile("2027-01-01.md")
+		if src.e.MemoryVersion != 1 || err != nil || !hasBlock(string(b), "epoch 17 1") {
+			t.Fatalf("did not recover: watermark=%d, daily=%q, err=%v", src.e.MemoryVersion, b, err)
+		}
+		if _, err := w.state.Lstat(pendingDailyName(17)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("checkpoint not removed: %v", err)
+		}
+	}
+}
+
+type observedDailyWrites struct {
+	strings.Builder
+	onSync func(string) error
+}
+
+func (f *observedDailyWrites) Sync() error { return f.onSync(f.String()) }
+
+func TestDailyMarkerIsWrittenOnlyAfterPayloadSync(t *testing.T) {
+	injected := errors.New("sync failed")
+	for _, failPayload := range []bool{true, false} {
+		calls := 0
+		const marker = "epoch 17 1"
+		f := &observedDailyWrites{onSync: func(text string) error {
+			calls++
+			switch calls {
+			case 1:
+				if text != "\n\n- New fact\n" {
+					t.Fatalf("payload sync received %q", text)
+				}
+				if failPayload {
+					return injected
+				}
+			case 2:
+				if !hasBlock(text, marker) {
+					t.Fatalf("final sync missing marker: %q", text)
+				}
+				return injected
+			default:
+				t.Fatal("unexpected additional sync")
+			}
+			return nil
+		}}
+		if err := writeMemoryBlock(f, marker, "- New fact", true); !errors.Is(err, injected) || hasBlock(f.String(), marker) == failPayload {
+			t.Fatalf("failed payload=%t, unexpected state: text=%q, err=%v", failPayload, f.String(), err)
+		}
+	}
+}
