@@ -43,8 +43,10 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 	for _, tc := range []struct {
 		name, deliveryLog string
 		failSend          bool
+		missingID         bool
 	}{
 		{name: "sent", deliveryLog: "Telegram reply acknowledged"},
+		{name: "missing message ID", deliveryLog: "Telegram reply unconfirmed", missingID: true},
 		{name: "send failed", deliveryLog: "Telegram reply failed", failSend: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -60,6 +62,10 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 				notices = append(notices, r.FormValue("text"))
 				if tc.failSend {
 					http.Error(w, "fixture send failure", http.StatusForbidden)
+					return
+				}
+				if tc.missingID {
+					telegramOK(w, models.Message{})
 					return
 				}
 				telegramOK(w, models.Message{ID: 50})
@@ -79,6 +85,9 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 			delivery := logs.FilterMessage(tc.deliveryLog).All()
 			if len(delivery) != 1 || delivery[0].ContextMap()["turn_id"] != failure["turn_id"] {
 				t.Errorf("delivery logs = %v, want one with matching turn ID", delivery)
+			}
+			if tc.missingID && logs.FilterMessage("Telegram reply acknowledged").Len() != 0 {
+				t.Error("missing ID should not acknowledge the error notice")
 			}
 			if strings.Contains(notices[0], "private storage diagnostic") {
 				t.Error("notice exposed the storage diagnostic")

@@ -93,6 +93,8 @@ func telegramRequestOutcome(err error, valid bool, success string) string {
 	}
 	var netErr net.Error
 	switch {
+	case errors.Is(err, errTelegramUnconfirmed):
+		return "invalid_response"
 	case errors.Is(err, errTelegramPaced):
 		return "paced"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():

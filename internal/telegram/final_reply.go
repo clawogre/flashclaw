@@ -67,7 +67,7 @@ func sendRichReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply mo
 	})
 	noteBotMessage(ctx, m, err)
 	noteTelegramThrottle(ctx, err)
-	return m, err
+	return m, confirmSend(k, m, err)
 }
 
 func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) (*models.Message, error) {
@@ -81,7 +81,16 @@ func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	})
 	noteBotMessage(ctx, m, err)
 	noteTelegramThrottle(ctx, err)
-	return m, err
+	return m, confirmSend(k, m, err)
+}
+
+var errTelegramUnconfirmed = errors.New("Telegram did not acknowledge the message")
+
+func confirmSend(k conversation.Key, msg *models.Message, err error) error {
+	if err == nil && !acknowledgesTopic(msg, k) {
+		return errTelegramUnconfirmed
+	}
+	return err
 }
 
 func finalReplyFallbackReason(err error) string {
