@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
@@ -67,17 +68,40 @@ func (s *Session) reply(ctx context.Context, text, storedInput string) (reply st
 	if text == "" {
 		return "", errors.New("empty user message")
 	}
-	id, err := s.store.BeginTurn(ctx, s.key, storedInput)
+	var id int64
+	if store, ok := s.store.(interface {
+		BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
+	}); ok {
+		target, _ := ctx.Value(replyTargetKey{}).(string)
+		id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, limit(target))
+	} else {
+		id, err = s.store.BeginTurn(ctx, s.key, storedInput)
+	}
 	if err != nil {
 		tracing.Persistence(ctx, "history.begin", "failed")
 		return "", &sessionError{ErrHistory, "begin turn", err}
 	}
 	tracing.Persistence(ctx, "history.begin", "saved")
+	if lifecycle, ok := s.store.(interface {
+		FinalizeUnfinishedEpochTurn(context.Context, Key, int64) error
+	}); ok {
+		defer func() {
+			if err == nil {
+				return
+			}
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			defer cancel()
+			if lifecycle.FinalizeUnfinishedEpochTurn(cleanup, s.key, id) != nil {
+				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
+			}
+		}()
+	}
 
 	request, err := s.replyMessages(ctx, id, text)
 	if err != nil {
 		return "", err
 	}
+	ctx, request = withMemoryReference(ctx, request)
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
 	ctx = s.withPersistedTickerInputs(ctx, id)
 	ctx = s.withPersistedShellCompletions(ctx, id)

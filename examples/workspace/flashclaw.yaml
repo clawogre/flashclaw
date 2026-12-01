@@ -15,6 +15,17 @@ model:
   # base_url: https://api.openai.com/v1
   # api_key: 'YOUR_MODEL_API_KEY'
 
+# 可选：手动/自动压缩和后台记忆共用，省略时沿用 model。
+# summary_model:
+#   backend: openai-compatible
+#   name: your-summary-model
+#   base_url: https://summary-provider.example/v1
+#   api_key: 'YOUR_SUMMARY_API_KEY'
+
+# 显式开启才生成和加载记忆。私聊、授权群和话题共用 Markdown 记忆。
+# memory:
+#   enabled: true
+
 # 不填则采用系统默认目录。建议使用绝对路径。
 # storage:
 #   db_path: /absolute/private/history.sqlite3

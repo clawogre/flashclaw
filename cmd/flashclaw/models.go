@@ -1,0 +1,41 @@
+package main
+
+import (
+	"context"
+	"fmt"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+)
+
+type summaryModel interface {
+	conversation.Summarizer
+	SummarizeMemory(context.Context, string, string) (string, error)
+}
+
+type turnModels struct {
+	conversation.Model
+	summaryModel
+}
+
+func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry) (turnModels, error) {
+	primary, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry)
+	if err != nil {
+		return turnModels{}, err
+	}
+	summary := primary
+	if cfg.SummaryModel != nil {
+		summary, err = modelFromConfig(*cfg.SummaryModel, cfg.Codex, "", nil)
+		if err != nil {
+			return turnModels{}, fmt.Errorf("summary_model: %w", err)
+		}
+	}
+	if cfg.SummaryModel != nil {
+		if m, ok := summary.(*codex.Model); ok {
+			summary = m.WithCompactionEffort()
+		}
+	}
+	return turnModels{Model: primary, summaryModel: summary.(summaryModel)}, nil
+}

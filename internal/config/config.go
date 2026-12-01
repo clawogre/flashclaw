@@ -17,11 +17,13 @@ const (
 )
 
 type Config struct {
-	Telegram Telegram `yaml:"telegram"`
-	Model    Model    `yaml:"model"`
-	Storage  Storage  `yaml:"storage"`
-	Codex    Codex    `yaml:"codex"`
-	Tracing  Tracing  `yaml:"tracing"`
+	Telegram     Telegram `yaml:"telegram"`
+	Model        Model    `yaml:"model"`
+	SummaryModel *Model   `yaml:"summary_model"`
+	Memory       Memory   `yaml:"memory"`
+	Storage      Storage  `yaml:"storage"`
+	Codex        Codex    `yaml:"codex"`
+	Tracing      Tracing  `yaml:"tracing"`
 }
 
 type Telegram struct {
@@ -76,6 +78,10 @@ type Model struct {
 	BaseURL         string `yaml:"base_url"`
 	APIKey          string `yaml:"api_key"`
 	ReasoningEffort string `yaml:"reasoning_effort"`
+}
+
+type Memory struct {
+	Enabled bool `yaml:"enabled"`
 }
 
 type Storage struct {
@@ -140,7 +146,8 @@ func Load(path string) (Config, error) {
 	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
 		return Config{}, err
 	}
-	if (cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
+	summaryKey := cfg.SummaryModel != nil && cfg.SummaryModel.APIKey != ""
+	if (summaryKey || cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
 	return *cfg, nil

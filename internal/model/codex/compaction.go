@@ -11,6 +11,21 @@ import (
 
 // Summarize makes one text-only inference request using the normal OAuth transport.
 func (m *Model) Summarize(ctx context.Context, transcript string) (summary string, err error) {
+	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript)
+}
+
+func (m *Model) WithCompactionEffort() *Model {
+	copy := *m
+	copy.compactionEffort = true
+	return &copy
+}
+
+// SummarizeMemory runs a text-only memory consolidation request.
+func (m *Model) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
+	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input)
+}
+
+func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string) (summary string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -18,8 +33,11 @@ func (m *Model) Summarize(ctx context.Context, transcript string) (summary strin
 	defer func() { turn.End(err) }()
 	req := map[string]any{
 		"model": m.name, "store": false, "stream": true,
-		"instructions": conversation.CompactionPrompt,
+		"instructions": prompt,
 		"input":        []inputItem{userInput(transcript)},
+	}
+	if m.reasoningEffort != "" && (operation != "model.compaction" || m.compactionEffort) {
+		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
 	}
 	body, err := encodeRequest(req)
 	if errors.Is(err, errCodexRequestTooLarge) {
@@ -28,7 +46,7 @@ func (m *Model) Summarize(ctx context.Context, transcript string) (summary strin
 	if err != nil {
 		return "", err
 	}
-	_, err = m.completeRound(ctx, body, responseOptions{compaction: true}, func(completed completion) error {
+	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation}, func(completed completion) error {
 		summary, err = conversation.ValidateCompactionSummary(completed.text)
 		return err
 	})

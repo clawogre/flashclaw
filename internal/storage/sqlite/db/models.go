@@ -8,12 +8,29 @@ import (
 	"database/sql"
 )
 
+type ContextEpoch struct {
+	ID             int64
+	ChatID         int64
+	ThreadID       int64
+	BaseThroughID  int64
+	OwnedAfterID   int64
+	CurrentVersion int64
+	MemoryVersion  int64
+	Summary        string
+	Active         int64
+}
+
 type ConversationContext struct {
 	ChatID          int64
 	ThreadID        int64
 	ThroughID       int64
 	Summary         string
 	ShellGeneration int64
+}
+
+type MemoryReplyTarget struct {
+	TurnID int64
+	Body   string
 }
 
 type SessionTicker struct {

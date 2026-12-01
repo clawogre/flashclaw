@@ -22,8 +22,9 @@ import (
 var migrationFiles embed.FS
 
 type Store struct {
-	conn *sql.DB
-	q    *db.Queries
+	conn        *sql.DB
+	q           *db.Queries
+	notifyEpoch func(int64)
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {

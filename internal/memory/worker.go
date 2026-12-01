@@ -1,0 +1,348 @@
+// Package memory consolidates conversation epochs into workspace Markdown.
+package memory
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/nsqio/go-diskqueue"
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+)
+
+const (
+	requestBudget      = 1 << 20
+	requestTokenBudget = 180_000
+	outputBudget       = 24 << 10
+	pageSize           = 16
+	maxHourlyItems     = 512
+	maxDepth           = 100_000
+	noChange           = "NO_CHANGE"
+	blockPrefix        = "<!-- flashclaw-memory:"
+)
+
+var errTooLarge = errors.New("memory input exceeds local request budget")
+
+type Source interface {
+	Epoch(context.Context, int64) (conversation.Epoch, error)
+	EpochTurns(context.Context, conversation.Epoch, int64, int) ([]conversation.StoredTurn, error)
+}
+
+type Summarizer func(context.Context, string, string) (string, error)
+
+type Worker struct {
+	files     *os.Root
+	state     *os.Root
+	lock      *os.File
+	queue     diskqueue.Interface
+	in        chan int64
+	dropped   atomic.Uint64
+	source    Source
+	advance   func(context.Context, int64, int64) error
+	summarize Summarizer
+	log       *zap.Logger
+	loc       *time.Location
+}
+
+// Open takes exclusive ownership of the local workspace queue until Close.
+func Open(workspace string, source Source, advance func(context.Context, int64, int64) error, summarize Summarizer, log *zap.Logger) (_ *Worker, err error) {
+	root, err := os.OpenRoot(workspace)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	files, err := openDir(root, "memory", 0700)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = files.Close()
+		}
+	}()
+	data, err := openDir(root, "data", 0700)
+	if err != nil {
+		return nil, err
+	}
+	defer data.Close()
+	state, err := openDir(data, "memory", 0700)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = state.Close()
+		}
+	}()
+	lock, err := state.OpenFile("worker.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err != nil {
+			_ = lock.Close()
+		}
+	}()
+	info, err := lock.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("invalid memory lock file")
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return nil, fmt.Errorf("lock workspace memory: %w", err)
+	}
+	qd, err := openDir(state, "queue", 0700)
+	if err != nil {
+		return nil, err
+	}
+	defer qd.Close()
+	for _, dir := range []*os.Root{state, qd} {
+		info, err := dir.Stat(".")
+		if err != nil || info.Mode().Perm()&0077 != 0 {
+			return nil, errors.New("memory state directory must be private")
+		}
+	}
+	list, err := listDir(qd)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range list {
+		if !item.Type().IsRegular() {
+			return nil, errors.New("nonregular file in memory queue")
+		}
+	}
+	abs, err := filepath.Abs(workspace)
+	if err != nil {
+		return nil, err
+	}
+	q := diskqueue.New("epochs", filepath.Join(abs, "data", "memory", "queue"), 1<<20, 8, 8, 128, time.Second, func(level diskqueue.LogLevel, _ string, _ ...any) {
+		if level >= diskqueue.WARN {
+			log.Error("Memory disk queue error", zap.String("level", level.String()))
+		}
+	})
+	return &Worker{files: files, state: state, lock: lock, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}, nil
+}
+
+func (w *Worker) Notify(id int64) {
+	select {
+	case w.in <- id:
+	default:
+		w.dropped.Add(1)
+	}
+}
+
+// Run owns rollups and extraction. The independent producer can keep accepting
+// IDs while the model is busy. Call Close only after Run has returned.
+func (w *Worker) Run(ctx context.Context) {
+	var wg sync.WaitGroup
+	wg.Go(func() { w.produce(ctx) })
+	defer wg.Wait()
+	w.rollups(ctx, civilDay(time.Now().In(w.loc)))
+	for ctx.Err() == nil {
+		now := time.Now().In(w.loc)
+		next := now.Add(time.Hour - time.Duration(now.Minute())*time.Minute - time.Duration(now.Second())*time.Second - time.Duration(now.Nanosecond()))
+		t := time.NewTimer(time.Until(next))
+		select {
+		case <-ctx.Done():
+			t.Stop()
+		case <-t.C:
+			w.rollups(ctx, civilDay(time.Now().In(w.loc)))
+			w.drain(ctx)
+		}
+	}
+}
+
+func (w *Worker) Close() error {
+	return errors.Join(w.queue.Close(), w.files.Close(), w.state.Close(), w.lock.Close())
+}
+
+func (w *Worker) produce(ctx context.Context) {
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	report := func() {
+		if n := w.dropped.Swap(0); n != 0 {
+			w.log.Error("Memory notifications dropped", zap.String("stage", "buffer_full"), zap.Uint64("count", n))
+		}
+	}
+	defer report()
+	for {
+		select {
+		case <-ctx.Done():
+			if n := len(w.in); n != 0 {
+				w.log.Error("Memory notifications left in buffer", zap.Int("count", n))
+			}
+			return
+		case <-tick.C:
+			report()
+		case id := <-w.in:
+			b := binary.LittleEndian.AppendUint64(nil, uint64(id))
+			if w.queue.Depth() >= maxDepth || w.queue.Put(b) != nil {
+				w.log.Error("Memory notification dropped", zap.String("stage", "disk_enqueue"), zap.Int64("epoch_id", id))
+			}
+		}
+	}
+}
+
+func (w *Worker) drain(ctx context.Context) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
+	defer cancel()
+	for remaining := min(w.queue.Depth(), maxHourlyItems); remaining > 0 && ctx.Err() == nil; remaining-- {
+		var b []byte
+		timeout := time.NewTimer(time.Second)
+		select {
+		case b = <-w.queue.ReadChan():
+			timeout.Stop()
+		case <-timeout.C:
+			if w.queue.Depth() > 0 {
+				w.log.Error("Memory disk queue read timed out")
+			}
+			return
+		case <-ctx.Done():
+			timeout.Stop()
+			return
+		}
+		if len(b) != 8 || int64(binary.LittleEndian.Uint64(b)) <= 0 {
+			w.log.Error("Invalid memory epoch notification")
+			continue
+		}
+		id := int64(binary.LittleEndian.Uint64(b))
+		if err := w.extract(ctx, id, civilDay(time.Now().In(w.loc))); err != nil {
+			w.log.Error("Memory extraction failed", zap.Int64("epoch_id", id), zap.String("stage", err.Error()))
+		}
+	}
+}
+
+type memoryTurn struct {
+	ID          int64  `json:"id"`
+	User        string `json:"user"`
+	Assistant   string `json:"assistant,omitempty"`
+	ReplyTarget string `json:"reply_target,omitempty"`
+	Unfinished  bool   `json:"unfinished"`
+	New         bool   `json:"new"`
+}
+
+type dailyInput struct {
+	PreviousSummary string       `json:"previous_summary,omitempty"`
+	ExistingDaily   string       `json:"existing_daily"`
+	Turns           []memoryTurn `json:"turns"`
+}
+
+func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
+	read, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	e, err := w.source.Epoch(read, id)
+	if err != nil {
+		return errors.New("read_epoch")
+	}
+	if e.CurrentVersion == e.MemoryVersion {
+		return nil
+	}
+	name := day.Format(time.DateOnly) + ".md"
+	daily, err := readText(w.files, name, requestBudget)
+	if err != nil {
+		return stage("read_daily", err)
+	}
+	marker := fmt.Sprintf("epoch %d %d", id, e.CurrentVersion)
+	if !hasBlock(daily, marker) {
+		input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
+		base, err := json.Marshal(input)
+		if err != nil || !fitsRequest(base) {
+			return errTooLarge
+		}
+		used := len(base)
+		tokens := estimateRequestTokens(base)
+		for pos := e.BaseThroughID; pos < e.CurrentVersion; {
+			rows, err := w.source.EpochTurns(read, e, pos, pageSize)
+			if err != nil || len(rows) == 0 {
+				return errors.New("read_epoch_turns")
+			}
+			for _, row := range rows {
+				if row.ID <= pos || row.ID > e.CurrentVersion {
+					return errors.New("invalid_epoch_turn_order")
+				}
+				t := memoryTurn{ID: row.ID, User: row.User, Assistant: row.Assistant, ReplyTarget: row.MemoryReplyTarget, Unfinished: row.Assistant == "", New: row.ID > max(e.MemoryVersion, e.OwnedAfterID)}
+				part, err := json.Marshal(t)
+				used += len(part) + 1
+				tokens += estimateRequestTokens(part) + 1
+				if err != nil || used > requestBudget || tokens > requestTokenBudget {
+					return errTooLarge
+				}
+				input.Turns = append(input.Turns, t)
+				pos = row.ID
+			}
+		}
+		cancel()
+		addition, err := w.request(ctx, "day", input)
+		if err != nil {
+			return err
+		}
+		if addition != "" {
+			if err := appendBlock(w.files, name, marker, addition); err != nil {
+				return errors.New("append_daily")
+			}
+		}
+	}
+	commit, stop := context.WithTimeout(ctx, 2*time.Second)
+	defer stop()
+	if err := w.advance(commit, id, e.CurrentVersion); err != nil {
+		return errors.New("advance_version")
+	}
+	return nil
+}
+
+func estimateRequestTokens(body []byte) int {
+	ascii, other := 0, 0
+	for _, r := range string(body) {
+		if r < 128 {
+			ascii++
+		} else {
+			other++
+		}
+	}
+	return (ascii+3)/4 + other
+}
+
+func fitsRequest(body []byte) bool {
+	return len(body) <= requestBudget && estimateRequestTokens(body) <= requestTokenBudget
+}
+
+func stage(name string, err error) error {
+	if errors.Is(err, errTooLarge) {
+		return errTooLarge
+	}
+	return errors.New(name)
+}
+
+func (w *Worker) request(ctx context.Context, kind string, payload any) (string, error) {
+	b, err := json.Marshal(payload)
+	if err != nil || !fitsRequest(b) {
+		return "", errTooLarge
+	}
+	request, cancel := context.WithTimeout(ctx, 3*time.Minute)
+	defer cancel()
+	result, err := w.summarize(request, kind, string(b))
+	if err != nil {
+		return "", errors.New("summary_request")
+	}
+	result = strings.TrimSpace(result)
+	if result == noChange {
+		return "", nil
+	}
+	if result == "" || len(result) > outputBudget || strings.Contains(result, blockPrefix) {
+		return "", errors.New("invalid_summary")
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return result, nil
+}

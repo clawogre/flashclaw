@@ -14,12 +14,19 @@ import (
 var _ conversation.ContextStore = (*Store)(nil)
 
 func (s *Store) BeginTurn(ctx context.Context, key conversation.Key, input string) (int64, error) {
+	return s.BeginTurnWithReplyTarget(ctx, key, input, "")
+}
+
+// BeginTurnWithReplyTarget persists just the verified question reference for memory extraction.
+func (s *Store) BeginTurnWithReplyTarget(ctx context.Context, key conversation.Key, input, target string) (int64, error) {
 	if strings.TrimSpace(input) == "" {
 		return 0, errors.New("nonempty turn input required")
 	}
-	id, err := s.q.BeginTurn(ctx, db.BeginTurnParams{
-		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input,
-	})
+	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input}
+	if s.notifyEpoch != nil {
+		return s.beginEpochTurn(ctx, key, params, target)
+	}
+	id, err := s.q.BeginTurn(ctx, params)
 	if err != nil {
 		return 0, fmt.Errorf("begin turn: %w", err)
 	}
@@ -46,9 +53,11 @@ func (s *Store) FinishTurn(ctx context.Context, key conversation.Key, id int64, 
 	if strings.TrimSpace(answer) == "" {
 		return errors.New("nonempty turn answer required")
 	}
-	n, err := s.q.FinishTurn(ctx, db.FinishTurnParams{
-		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ID: id, AssistantText: answer,
-	})
+	params := db.FinishTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ID: id, AssistantText: answer}
+	if s.notifyEpoch != nil {
+		return s.finishEpochTurn(ctx, key, params)
+	}
+	n, err := s.q.FinishTurn(ctx, params)
 	if err != nil {
 		return fmt.Errorf("finish turn: %w", err)
 	}
@@ -127,10 +136,12 @@ func (s *Store) SaveCompaction(ctx context.Context, key conversation.Key, expect
 	if throughID <= expected.ThroughID || throughID > expected.LastID {
 		return false, fmt.Errorf("compaction boundary %d outside snapshot interval (%d, %d]", throughID, expected.ThroughID, expected.LastID)
 	}
-	n, err := s.q.SaveCompaction(ctx, db.SaveCompactionParams{
-		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ThroughID: throughID, Summary: summary,
-		ExpectedThroughID: expected.ThroughID, ExpectedSummary: expected.Summary,
-	})
+	params := db.SaveCompactionParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ThroughID: throughID, Summary: summary,
+		ExpectedThroughID: expected.ThroughID, ExpectedSummary: expected.Summary}
+	if s.notifyEpoch != nil {
+		return s.compactEpoch(ctx, key, expected.LastID, params)
+	}
+	n, err := s.q.SaveCompaction(ctx, params)
 	if err != nil {
 		return false, fmt.Errorf("save compaction: %w", err)
 	}
@@ -156,8 +167,20 @@ func (s *Store) ResetContext(ctx context.Context, key conversation.Key) error {
 	if err := q.ClearShellCompletions(ctx, db.ClearShellCompletionsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
 		return fmt.Errorf("clear session shell completions: %w", err)
 	}
+	var epochID int64
+	if s.notifyEpoch != nil {
+		state, err := q.LoadContext(ctx, db.LoadContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
+		if err != nil {
+			return fmt.Errorf("load reset boundary: %w", err)
+		}
+		epochID, err = rotateEpoch(ctx, q, key, state.LastID, state.ThroughID, "")
+		if err != nil {
+			return fmt.Errorf("renew epoch: %w", err)
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit context reset: %w", err)
 	}
+	s.publishEpoch(epochID)
 	return nil
 }
