@@ -53,7 +53,7 @@ func TestTraceNameMigrationKeepsVersion7State(t *testing.T) {
 	}
 	oldFiles := make(fstest.MapFS)
 	for _, e := range entries {
-		if e.Name() == "00008_telegram_trace_names.sql" {
+		if e.Name() >= "00008_telegram_trace_names.sql" {
 			continue
 		}
 		body, err := fs.ReadFile(all, e.Name())

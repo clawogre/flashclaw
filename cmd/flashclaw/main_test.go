@@ -17,6 +17,8 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
@@ -74,6 +76,7 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 func TestDispatchAsk(t *testing.T) {
 	t.Run("YAML without Telegram or fallback", testDispatchAskUsesYAMLWithoutTelegramOrFallback)
 	t.Run("write outside the workspace", testDispatchAskWritesOutsideWorkspace)
+	t.Run("workspace memory", testDispatchAskWorkspaceMemory)
 }
 
 func testDispatchAskUsesYAMLWithoutTelegramOrFallback(t *testing.T) {
@@ -197,7 +200,7 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = transport })
 
 	db := filepath.Join(root, "db", "history.sqlite3")
-	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: %q, api_key: test-key}\nstorage: {db_path: %q}\n", baseURL, db))
+	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: %q, api_key: test-key}\nstorage: {db_path: %q}\nmemory: {enabled: false}\n", baseURL, db))
 	var out bytes.Buffer
 	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Update the note."), &out); err != nil || out.String() != "Done\n" {
 		t.Fatalf("ask output = %q, %v", out.String(), err)
@@ -208,6 +211,55 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "updated" || requests.Load() != 3 {
 		t.Fatalf("file outside the workspace = %q, %v, requests = %d", data, err, requests.Load())
+	}
+}
+
+func testDispatchAskWorkspaceMemory(t *testing.T) {
+	for _, tc := range []struct {
+		name, setting string
+		wantMemory    bool
+	}{
+		{"enabled by default", "", true},
+		{"explicitly disabled", "memory: {enabled: false}\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace := t.TempDir()
+			createPrompt(t, workspace)
+			const note = "Prefer replies in Markdown."
+			if err := os.Mkdir(filepath.Join(workspace, "memory"), 0700); err != nil {
+				t.Fatal(err)
+			}
+			writeConfig(t, filepath.Join(workspace, "memory", "MEMORY.md"), note+"\n")
+			db := filepath.Join(workspace, "history.sqlite3")
+			writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: 'https://model.invalid/v1', api_key: test-key}\nstorage: {db_path: %q}\n%s", db, tc.setting))
+
+			transport := http.DefaultTransport
+			http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var req struct{ Messages []conversation.Message }
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					return nil, err
+				}
+				var hasInstructions, hasReference bool
+				for _, msg := range req.Messages {
+					hasInstructions = hasInstructions || (msg.Role == "system" && strings.Contains(msg.Content, memory.ChatInstructions))
+					hasReference = hasReference || (msg.Role == "assistant" && strings.Contains(msg.Content, note))
+				}
+				if hasInstructions != tc.wantMemory || hasReference != tc.wantMemory {
+					t.Errorf("memory instructions = %t, reference = %t; want both %t", hasInstructions, hasReference, tc.wantMemory)
+				}
+				w := httptest.NewRecorder()
+				_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"OK"}}]}`)
+				return w.Result(), nil
+			})
+			t.Cleanup(func() { http.DefaultTransport = transport })
+			if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Hi"), io.Discard); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(workspace, "data", "memory")); !os.IsNotExist(err) {
+				t.Fatalf("ask must not start a memory queue: %v", err)
+			}
+		})
 	}
 }
 

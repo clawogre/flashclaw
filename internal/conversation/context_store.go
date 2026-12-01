@@ -13,7 +13,8 @@ type ContextState struct {
 type StoredTurn struct {
 	ID int64
 	Turn
-	ToolRounds []StoredToolRound
+	ToolRounds        []StoredToolRound
+	MemoryReplyTarget string
 }
 
 // ContextStore stores active context and turn history. An empty assistant

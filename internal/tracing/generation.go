@@ -19,10 +19,19 @@ type Generation struct {
 	secrets         scrubber
 	requestModel    string
 	request, output []byte
+	inputLoss       string
 	outputLoss      string
 	interruption    string
 	start, first    time.Time
 	completion      time.Time
+}
+
+type omitInputKey struct{}
+
+// OmitWorkspaceMemoryInput prevents a chat request that includes shared memory
+// from being stored or exported by the tracing pipeline.
+func OmitWorkspaceMemoryInput(ctx context.Context) context.Context {
+	return context.WithValue(ctx, omitInputKey{}, true)
 }
 
 // StartGeneration is called once per inference POST, after acquiring credentials.
@@ -43,8 +52,13 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 			attribute.String(metadata+"backend", backend),
 			attribute.String(metadata+"attempt", strconv.FormatInt(turn.attempts.Add(1), 10)),
 		))
+	var inputLoss string
+	if omitted, _ := ctx.Value(omitInputKey{}).(bool); omitted {
+		body = nil
+		inputLoss = "workspace_memory"
+	}
 	allSecrets := append(append([]string(nil), recorder.secrets...), secrets...)
-	return &Generation{span: span, queue: recorder.queue, start: start, requestModel: model, request: body, secrets: newScrubber(allSecrets)}
+	return &Generation{span: span, queue: recorder.queue, start: start, requestModel: model, request: body, inputLoss: inputLoss, secrets: newScrubber(allSecrets)}
 }
 
 func (g *Generation) HTTPStatus(code int) {
@@ -124,6 +138,9 @@ func (g *Generation) End(phase, reason string) {
 		g.span.SetAttributes(attribute.String("langfuse.observation.completion_start_time", g.completion.UTC().Format(time.RFC3339Nano)))
 	}
 	input := g.recordPayload("input", g.request, "")
+	if g.inputLoss != "" {
+		g.span.SetAttributes(attribute.String(metadata+"input_omitted", g.inputLoss))
+	}
 	output := g.recordPayload("output", g.output, g.outputLoss)
 	model, _ := output["model"].(string)
 	if model == "" {

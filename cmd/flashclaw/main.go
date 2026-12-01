@@ -18,6 +18,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
@@ -87,7 +88,11 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	if err != nil {
 		return err
 	}
-	recorder, err := tracing.New(cfg.Tracing, *dir, logger, nil, strings.TrimSpace(cfg.Telegram.Token), strings.TrimSpace(cfg.Model.APIKey))
+	secrets := []string{strings.TrimSpace(cfg.Telegram.Token), strings.TrimSpace(cfg.Model.APIKey)}
+	if cfg.SummaryModel != nil {
+		secrets = append(secrets, strings.TrimSpace(cfg.SummaryModel.APIKey))
+	}
+	recorder, err := tracing.New(cfg.Tracing, *dir, logger, nil, secrets...)
 	if err != nil {
 		return err
 	}
@@ -95,6 +100,12 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	ctx = recorder.Context(ctx)
 	registry := tools.New(*dir)
 	if command == "ask" {
+		if cfg.Memory.Enabled {
+			prompt += "\n\n" + memory.ChatInstructions
+			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {
+				return memory.ReadContext(load, *dir, logger)
+			})
+		}
 		return ask(ctx, cfg, prompt, registry, in, out)
 	}
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
@@ -143,7 +154,11 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if cfg.Telegram.UserID <= 0 {
 		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
-	provider, err := modelFromConfig(cfg.Model, cfg.Codex, workspace.TelegramPrompt(prompt), registry)
+	prompt = workspace.TelegramPrompt(prompt)
+	if cfg.Memory.Enabled {
+		prompt += "\n\n" + memory.ChatInstructions
+	}
+	provider, err := modelsFromConfig(cfg, prompt, registry)
 	if err != nil {
 		return err
 	}
@@ -158,6 +173,24 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 		return err
 	}
 	defer history.Close()
+	if cfg.Memory.Enabled {
+		worker, closeWorker, err := startMemory(ctx, workspaceDir, path, history, provider, logger)
+		if err != nil {
+			logger.Error("Start workspace memory worker failed")
+			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {
+				return memory.ReadContext(load, workspaceDir, logger)
+			})
+		} else {
+			defer closeWorker()
+			ctx = conversation.WithWorkspaceMemory(ctx, worker.Context)
+		}
+	} else {
+		disable, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := history.DisableEpochs(disable); err != nil {
+			logger.Error("Disable workspace memory epochs failed")
+		}
+	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
 	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, workspaceDir)
 }
@@ -204,7 +237,7 @@ func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.
 	if len(data) > maxInput {
 		return errors.New("prompt exceeds stdin size limit")
 	}
-	provider, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry)
+	provider, err := modelsFromConfig(cfg, prompt, registry)
 	if err != nil {
 		return err
 	}

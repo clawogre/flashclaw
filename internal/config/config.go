@@ -17,11 +17,13 @@ const (
 )
 
 type Config struct {
-	Telegram Telegram `yaml:"telegram"`
-	Model    Model    `yaml:"model"`
-	Storage  Storage  `yaml:"storage"`
-	Codex    Codex    `yaml:"codex"`
-	Tracing  Tracing  `yaml:"tracing"`
+	Telegram     Telegram `yaml:"telegram"`
+	Model        Model    `yaml:"model"`
+	SummaryModel *Model   `yaml:"summary_model"`
+	Memory       Memory   `yaml:"memory"`
+	Storage      Storage  `yaml:"storage"`
+	Codex        Codex    `yaml:"codex"`
+	Tracing      Tracing  `yaml:"tracing"`
 }
 
 type Telegram struct {
@@ -78,6 +80,10 @@ type Model struct {
 	ReasoningEffort string `yaml:"reasoning_effort"`
 }
 
+type Memory struct {
+	Enabled bool `yaml:"enabled"`
+}
+
 type Storage struct {
 	DBPath string `yaml:"db_path"`
 }
@@ -125,7 +131,7 @@ func Load(path string) (Config, error) {
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	var cfg *Config
+	cfg := &Config{Memory: Memory{Enabled: true}}
 	if err := decoder.Decode(&cfg); errors.Is(err, io.EOF) || (err == nil && cfg == nil) {
 		return Config{}, errors.New("configuration file must contain a YAML mapping")
 	} else if err != nil {
@@ -140,7 +146,8 @@ func Load(path string) (Config, error) {
 	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
 		return Config{}, err
 	}
-	if (cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
+	summaryKey := cfg.SummaryModel != nil && cfg.SummaryModel.APIKey != ""
+	if (summaryKey || cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
 	return *cfg, nil

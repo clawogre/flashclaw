@@ -31,6 +31,7 @@ func TestLoadAllSettings(t *testing.T) {
 	want := Config{
 		Telegram: Telegram{Token: "test:only", ChatID: -1009876543210, UserID: 9876543210},
 		Model:    Model{Backend: "openai-compatible", Name: "test-model", BaseURL: "https://example.test/v1", APIKey: "test-key"},
+		Memory:   Memory{Enabled: true},
 		Storage:  Storage{DBPath: "/private/test.sqlite3"},
 		Codex:    Codex{StateDir: "/private/codex"},
 		Tracing:  Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test", ArchiveDir: "/private/trace-archive"},
@@ -40,11 +41,31 @@ func TestLoadAllSettings(t *testing.T) {
 	}
 }
 
+func TestLoadMemoryEnabled(t *testing.T) {
+	for _, tt := range []struct {
+		name, content string
+		enabled       bool
+	}{
+		{"omitted", "{}", true},
+		{"empty block", "memory: {}", true},
+		{"enabled", "memory: {enabled: true}", true},
+		{"disabled", "memory: {enabled: false}", false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg, err := Load(configFile(t, tt.content, 0600))
+			if err != nil || cfg.Memory.Enabled != tt.enabled {
+				t.Fatalf("memory.enabled = %t, want %t (load error: %v)", cfg.Memory.Enabled, tt.enabled, err)
+			}
+		})
+	}
+}
+
 func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
 	const secret = "never-print-this"
 	for _, tt := range []struct{ name, content, message string }{
 		{"unknown block", secret + ": true\n", "invalid YAML"},
 		{"wrong field", "telegram:\n  tokne: " + secret + "\n", "invalid YAML"},
+		{"wrong memory field", "memory:\n  enable: " + secret + "\n", "invalid YAML"},
 		{"wrong type", "telegram:\n  user_id: " + secret + "\n", "invalid YAML"},
 		{"duplicate field", "model:\n  name: " + secret + "\n  name: two\n", "invalid YAML"},
 		{"syntax error", "model: [" + secret, "invalid YAML"},

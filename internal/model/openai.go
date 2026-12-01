@@ -213,9 +213,17 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 
 // Summarize makes one text-only request for a compaction transcript.
 func (p *OpenAI) Summarize(ctx context.Context, transcript string) (summary string, err error) {
+	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript)
+}
+
+// SummarizeMemory runs a text-only memory consolidation request.
+func (p *OpenAI) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
+	return p.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input)
+}
+
+func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string) (summary string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.summarize", "")
 	defer func() { turn.End(err) }()
-	prompt := conversation.CompactionPrompt
 	input := openAIRequest{Model: p.name, Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
@@ -224,7 +232,7 @@ func (p *OpenAI) Summarize(ctx context.Context, transcript string) (summary stri
 	if err != nil {
 		return "", err
 	}
-	_, err = p.chat(ctx, body, true, "model.compaction", func(choice openAIChoice) error {
+	_, err = p.chat(ctx, body, true, operation, func(choice openAIChoice) error {
 		var finish, refusal string
 		refusalField := choice.Message.Refusal
 		if json.Unmarshal(choice.FinishReason, &finish) != nil || finish != "stop" || choice.Message.Role != "assistant" ||

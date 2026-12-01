@@ -32,12 +32,13 @@ const maxCodexRequestBytes = 2 << 20
 // Model implements the Codex Responses transport without creating server-side
 // conversation state. Provider reasoning items are retained for one turn only.
 type Model struct {
-	session         *Session
-	inference       client
-	name            string
-	prompt          string
-	tools           tools.ToolSet
-	reasoningEffort string
+	session          *Session
+	inference        client
+	name             string
+	prompt           string
+	tools            tools.ToolSet
+	reasoningEffort  string
+	compactionEffort bool
 }
 
 func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, error) {
@@ -310,6 +311,9 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if options.compaction {
 		operation = "model.compaction"
 	}
+	if options.operation != "" {
+		operation = options.operation
+	}
 	generation := tracing.StartGeneration(ctx, "codex-oauth", operation, m.name, b, cred.Access, cred.Refresh, cred.Account)
 	options.generation = generation
 	phase := "request"
@@ -525,6 +529,7 @@ func (e *summaryParameterError) Error() string {
 }
 
 type responseOptions struct {
+	operation     string
 	reportSummary func(string)
 	compaction    bool
 	generation    *tracing.Generation
