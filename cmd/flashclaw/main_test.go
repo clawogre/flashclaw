@@ -408,3 +408,24 @@ func TestDispatchUsesPrivateDataConfigurationAndKeepsAskDBExplicit(t *testing.T)
 		t.Fatalf("custom database path changed: %q, %v", got, err)
 	}
 }
+
+func TestDispatchLoginUsesSplitLayout(t *testing.T) {
+	work, data := t.TempDir(), t.TempDir()
+	t.Chdir(work)
+	// A relative state path stops login locally after the YAML is read.
+	writeConfig(t, filepath.Join(data, config.DefaultPath), "codex: {state_dir: relative-path}\n")
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{"bare command misses split config", []string{"login"}, "configuration file not found"},
+		{"service flags reach split config", []string{"--workspace", work, "--data-dir", data, "login"}, "codex.state_dir must be an absolute path"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := dispatch(t.Context(), quietLogger(), tc.args, strings.NewReader(""), io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("login error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}

@@ -22,6 +22,16 @@ sudo systemctl enable flashclaw.service
 
 配置和凭据留在 `data/`，不要提交到 Git。详见[数据目录布局](configuration.md#独立运行数据目录)。服务以 root 运行，其文件和 Shell 工具也以 root 权限执行；只应开放给信任的 Telegram 用户。已有手工部署不会被 RPM 接管或迁移。不要让两个实例用同一生产 Bot token 同时轮询。
 
+## Codex 重新登录
+
+Telegram 提示 `codex_login_required` 时，请在服务所在的主机上重新登录。默认 RPM 服务以 root 运行，使用以下命令：
+
+~~~bash
+sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/flashclaw/data login
+~~~
+
+如果覆盖过服务的启动配置，以当前实例的系统用户、工作目录和 `ExecStart` 为准：保留原有的 `--workspace`、`--data-dir` 参数，把 `login` 加在末尾。不要为了重新登录把正式配置复制回工作区，也不要分享一次性登录码。未设置这两个参数的旧布局可用相同的系统用户，从服务工作目录运行 `flashclaw login`。
+
 ## 升级及验收
 
 ~~~bash
