@@ -15,7 +15,7 @@ tracing:
 
 ## 可见内容和关联
 
-- 每个实际模型请求生成一条 Generation。工具续轮、新消息补充、分批压缩和 Codex 思考摘要参数回退都有各自的尝试序号。OAuth 登录和刷新交易、Telegram API 传输以及 FlashClaw 进程外运行的 `codex exec`（包括离线调用）均在采集范围之外。
+- 每个实际模型请求生成一条 Generation。工具续轮、新消息补充、上下文压缩和 Codex 思考摘要参数回退都有各自的尝试序号。手动或自动压缩只请求一次；自动压缩后的正常答复另记一条 Generation。OAuth 登录和刷新交易、Telegram API 传输以及 FlashClaw 进程外运行的 `codex exec`（包括离线调用）均在采集范围之外。
 - Generation 输入来自实际发送的 JSON，包括系统提示、原始与压缩后历史、模型选项、实际工具定义、调用参数和结果。输出保留可解析的回复、工具调用、上游返回的思考摘要及其他可见 JSON 字段。记录请求或上游返回的模型名、实际发送的选项和上游报告的用量。缓存和推理 token 采用互斥的用量计数。 [字段映射](https://langfuse.com/integrations/native/opentelemetry#attribute-mapping) · [用量规则](https://langfuse.com/docs/observability/features/token-and-cost-tracking)
 - 每次尝试记录 HTTP 状态、失败阶段和从发出请求到完成解析的耗时。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及首个生成内容的时间。即使 HTTP 为 200，流截断、流内报错或响应未完成也会标记为失败，保留已解析的部分输出。SSE 输出以终止响应为主，缺失的文字、工具参数或摘要使用已拼接的片段补充。OpenAI-compatible 的非 200 响应最多额外读取 250 毫秒，保留通过校验和脱敏的 JSON。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.tool_round` 和 `history.tool_result` 记录工具批次和单个结果的写入状态。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。

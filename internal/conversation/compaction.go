@@ -2,7 +2,9 @@ package conversation
 
 import (
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode/utf8"
 
@@ -10,7 +12,6 @@ import (
 )
 
 const (
-	compactionBatchTokens   = 24_000
 	compactionSummaryTokens = 8_000
 	compactionTailTokens    = 8_000
 	compactionTailTurns     = 4
@@ -23,16 +24,28 @@ The unfinished field records the saved state of the whole turn. When true, prese
 
 When present, tool_history is a JSON string containing the ordered messages between the initial user input and the final assistant answer. Preserve relevant tool effects, errors, and later user input in that order. A call with a null result means "result not recorded; execution status unknown". Keep that uncertainty in the summary.
 
-A continuation object means the sole entry in turns is part of a single long turn. Its part number starts at 1 and final is true for the last part. The order is user, tool_history, then assistant. Any field may be empty in a part. Use unfinished for the turn's status. Carry relevant details from earlier parts forward using previous_summary. A nonfinal part may end in the middle of a message, tool argument, or result.
-
 Carry forward stated facts and preferences, decisions and their rationale, completed work, and pending tasks or blockers. Preserve important exact details such as names, identifiers, paths, dates, and numbers. Merge repetition and preserve uncertainty without inventing facts or assumptions. Return only a concise, complete plain-text summary.`
 
-// Summarizer is the optional text-only capability for one transcript batch.
+// Summarizer is the optional text-only capability for a compaction transcript.
 type Summarizer interface {
 	Summarize(ctx context.Context, transcript string) (string, error)
 }
 
+type compactionTranscript struct {
+	PreviousSummary string           `json:"previous_summary,omitempty"`
+	Turns           []transcriptTurn `json:"turns"`
+}
+
+type transcriptTurn struct {
+	Turn
+	Unfinished  bool   `json:"unfinished"`
+	ToolHistory string `json:"tool_history,omitempty"`
+}
+
 var ErrCompaction = errors.New("conversation compaction failed")
+
+// ErrCompactionInputTooLarge means the compaction input exceeds a model or transport limit.
+var ErrCompactionInputTooLarge = errors.New("compaction input exceeds model or transport limits")
 
 // ErrCompactionRebuild accompanies ErrCompaction when the summary was saved
 // and the next reply could not proceed with the refreshed context.
@@ -73,7 +86,7 @@ type CompactionProgress struct {
 
 type compactionObserverKey struct{}
 
-// WithCompactionObserver reports the start of the first summary request and a
+// WithCompactionObserver reports the start of the summary request and a
 // successful commit. The observer runs synchronously within the session call.
 func WithCompactionObserver(ctx context.Context, report func(CompactionProgress)) context.Context {
 	return context.WithValue(ctx, compactionObserverKey{}, report)
@@ -143,37 +156,60 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 		return CompactionResult{}, &sessionError{ErrCompaction, errNoSummarizer.Error(), errNoSummarizer}
 	}
 
-	batch := compactionBatch{summarizer: summarizer, summary: state.Summary}
+	transcript := compactionTranscript{PreviousSummary: state.Summary}
 	throughID := state.ThroughID
 	err := s.walkTurns(ctx, state.ThroughID, lastID, func(turn StoredTurn) error {
-		if err := batch.addTurn(ctx, turn); err != nil {
-			return err
+		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Assistant == ""}
+		if len(turn.ToolRounds) != 0 {
+			messages := turnMessages(turn)
+			if !entry.Unfinished {
+				messages = messages[:len(messages)-1]
+			}
+			entry.User = messages[0].Content
+			body, err := jsonv2.Marshal(messages[1:])
+			if err != nil {
+				return fmt.Errorf("encode tool history: %w", err)
+			}
+			entry.ToolHistory = string(body)
 		}
+		transcript.Turns = append(transcript.Turns, entry)
 		before += estimateTurn(turn)
 		throughID = turn.ID
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCompaction) {
-			return CompactionResult{}, err
-		}
 		return CompactionResult{}, &sessionError{ErrCompaction, "scan history to compact", err}
 	}
 	if throughID == state.ThroughID {
 		return CompactionResult{CompactionNoRawTurns, before, before}, nil
 	}
-	if err := batch.flush(ctx); err != nil {
-		return CompactionResult{}, err
+	body, err := jsonv2.Marshal(transcript)
+	if err != nil {
+		return CompactionResult{}, &sessionError{ErrCompaction, "encode transcript", err}
 	}
-
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
-	after := estimateSummary(batch.summary) + tailTokens
+	reportCompaction(ctx, CompactionProgress{Phase: CompactionStarted})
+	if err := ctx.Err(); err != nil {
+		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
+	}
+	summary, err := summarizer.Summarize(ctx, string(body))
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", ctxErr}
+	}
+	if err != nil {
+		return CompactionResult{}, &sessionError{ErrCompaction, "summarize history", err}
+	}
+	summary, err = ValidateCompactionSummary(summary)
+	if err != nil {
+		return CompactionResult{}, &sessionError{ErrCompaction, "validate summary", err}
+	}
+	after := estimateSummary(summary) + tailTokens
 	if after >= before {
 		return CompactionResult{CompactionNoSavings, before, before}, nil
 	}
-	saved, err := s.store.SaveCompaction(ctx, s.key, state, throughID, batch.summary)
+	saved, err := s.store.SaveCompaction(ctx, s.key, state, throughID, summary)
 	if err != nil {
 		tracing.Persistence(ctx, "history.compaction", "failed")
 		historyErr := &sessionError{ErrHistory, "save summary", err}

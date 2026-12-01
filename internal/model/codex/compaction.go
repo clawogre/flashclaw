@@ -3,6 +3,7 @@ package codex
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
@@ -21,6 +22,9 @@ func (m *Model) Summarize(ctx context.Context, transcript string) (summary strin
 		"input":        []inputItem{userInput(transcript)},
 	}
 	body, err := encodeRequest(req)
+	if errors.Is(err, errCodexRequestTooLarge) {
+		return "", conversation.ErrCompactionInputTooLarge
+	}
 	if err != nil {
 		return "", err
 	}

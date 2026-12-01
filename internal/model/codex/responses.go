@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
@@ -284,13 +285,15 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 	return nil
 }
 
+var errCodexRequestTooLarge = errors.New("Codex request exceeds size limit")
+
 func encodeRequest(req map[string]any) ([]byte, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.New("encode Codex request")
 	}
 	if len(b) > maxCodexRequestBytes {
-		return nil, errors.New("Codex request exceeds size limit")
+		return nil, errCodexRequestTooLarge
 	}
 	return b, nil
 }
@@ -482,9 +485,10 @@ type streamEvent struct {
 	Code     string
 	Error    upstreamError
 	Response struct {
-		Status string
-		Error  upstreamError
-		Output []responseItem
+		Status            string
+		Error             upstreamError
+		Output            []responseItem
+		IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
 	}
 }
 
@@ -508,6 +512,11 @@ func classifyError(status int, codes ...string) error {
 	return nil
 }
 
+func (ev streamEvent) contextOverflow() bool {
+	return model.IsContextOverflow(ev.Code, ev.Error.Code, ev.Error.Type,
+		ev.Response.Error.Code, ev.Response.Error.Type, ev.Response.IncompleteDetails.Reason)
+}
+
 // summaryParameterError is internal retry metadata and retains the normal HTTP error text.
 type summaryParameterError struct{ status int }
 
@@ -524,6 +533,10 @@ type responseOptions struct {
 func readResponse(resp *http.Response, options responseOptions) (completion, error) {
 	mt, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if resp.StatusCode != http.StatusOK {
+		tooLarge := options.compaction && resp.StatusCode == http.StatusRequestEntityTooLarge
+		if tooLarge && options.generation == nil {
+			return completion{}, fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode)
+		}
 		var payload struct {
 			Error struct{ Code, Type, Param string }
 		}
@@ -538,6 +551,9 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			options.generation.LoseOutput("upstream_body_limit")
 		} else {
 			options.generation.Output(recorded.Bytes())
+		}
+		if tooLarge || (options.compaction && decodeErr == nil && model.IsContextOverflow(payload.Error.Code, payload.Error.Type)) {
+			return completion{}, fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode)
 		}
 		if e := classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", e, resp.StatusCode)
@@ -704,6 +720,9 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed", "response.done":
 			if ev.Response.Status != "completed" && (options.compaction || ev.Response.Status != "") {
+				if options.compaction && ev.contextOverflow() {
+					return completion{}, conversation.ErrCompactionInputTooLarge
+				}
 				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 					return completion{}, e
 				}
@@ -727,6 +746,9 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			summaries.readCompletedOutput(result.output)
 			return result, nil
 		case "response.failed", "response.incomplete", "response.cancelled", "error":
+			if options.compaction && ev.contextOverflow() {
+				return completion{}, conversation.ErrCompactionInputTooLarge
+			}
 			if e := classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 				return completion{}, e
 			}

@@ -422,9 +422,10 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.key)
+	compaction := operation == "model.compaction"
 	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body, p.key)
 	var cancel context.CancelCauseFunc
-	if generation != nil {
+	if generation != nil || compaction {
 		var requestCtx context.Context
 		requestCtx, cancel = context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -451,9 +452,17 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	generation.HTTPStatus(resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		phase = "http_status"
+		tooLarge := compaction && resp.StatusCode == http.StatusRequestEntityTooLarge
+		var limit int
 		if generation != nil {
+			limit = generation.CaptureLimit()
+		}
+		if compaction && !tooLarge {
+			limit = max(limit, maxResponseBytes)
+		}
+		if limit != 0 {
 			timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
-			b, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(generation.CaptureLimit())+1))
+			b, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 			timer.Stop()
 			if readErr != nil {
 				generation.Interrupted(readErr)
@@ -461,6 +470,15 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 				generation.LoseOutput("read_error")
 			}
 			generation.Output(b)
+			if compaction && readErr == nil && len(b) <= maxResponseBytes {
+				var payload struct{ Error struct{ Code, Type string } }
+				if json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
+					tooLarge = true
+				}
+			}
+		}
+		if tooLarge {
+			return choice, fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode)
 		}
 		return choice, fmt.Errorf("model HTTP status %d", resp.StatusCode)
 	}
