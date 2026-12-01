@@ -159,7 +159,7 @@ func TestReadRejectsImagesBeforeUnboundedWork(t *testing.T) {
 		{"unsupported format", strings.NewReader("GIF89a"), ErrInvalidImage},
 		{"unreadable", iotest.ErrReader(errors.New("private fixture I/O error")), ErrInvalidImage},
 		{"not just header", bytes.NewReader(b.Bytes()[:33]), ErrInvalidImage},
-		{"source budget", strings.NewReader(strings.Repeat("a", maxSourceBytes+1)), ErrImageLimit},
+		{"source budget", strings.NewReader(strings.Repeat("a", MaxSourceBytes+1)), ErrImageLimit},
 		{"PNG side budget", bytes.NewReader(patchDimensions(maxSide+1, 1)), ErrImageLimit},
 		{"JPEG side budget", bytes.NewReader(jpegBytes), ErrImageLimit},
 		{"pixel budget", bytes.NewReader(patchDimensions(maxSide, maxSide)), ErrImageLimit},
@@ -183,7 +183,7 @@ func TestReadRejectsOverBudgetNormalizedOutput(t *testing.T) {
 	if err := png.Encode(&b, i); err != nil {
 		t.Fatal(err)
 	}
-	if b.Len() >= maxSourceBytes || b.Len() <= maxImageBytes {
+	if b.Len() >= MaxSourceBytes || b.Len() <= maxImageBytes {
 		t.Fatal("fixture does not exercise the encoder cap independently")
 	}
 	got, err := Read(&b)

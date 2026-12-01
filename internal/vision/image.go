@@ -14,7 +14,8 @@ import (
 )
 
 const (
-	maxSourceBytes = 8 << 20
+	// MaxSourceBytes bounds the original image before decoding.
+	MaxSourceBytes = 8 << 20
 	maxImageBytes  = 512 << 10
 	maxSide        = 4096
 	maxPixels      = 4 << 20
@@ -37,11 +38,11 @@ type Image struct {
 // before allocating pixels, and re-encodes the decoded image. It does not copy
 // source metadata, trailing bytes, or an original URL into the result.
 func Read(src io.Reader) (Image, error) {
-	data, err := io.ReadAll(io.LimitReader(src, maxSourceBytes+1))
+	data, err := io.ReadAll(io.LimitReader(src, MaxSourceBytes+1))
 	if err != nil {
 		return Image{}, ErrInvalidImage
 	}
-	if len(data) > maxSourceBytes {
+	if len(data) > MaxSourceBytes {
 		return Image{}, ErrImageLimit
 	}
 	var (
