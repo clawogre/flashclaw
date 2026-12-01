@@ -10,6 +10,8 @@ Telegram Bot 和 `ask` 向支持函数调用的后端提供五个通用工具。
 | `list_skills` | 列出 `skills/<name>/SKILL.md` 的 YAML 头部中声明的名称和描述；单条描述最多 100 个字符。 |
 | `load_skill` | 按名称读取对应的 `SKILL.md`；不运行脚本。 |
 
+`list_skills` 和 `load_skill` 只查找 `workspace/skills/<技能名>/`。分离布局的 `data/skills/<技能名>/` 只存对应技能的运行数据，不加载其中的 `SKILL.md` 或脚本。
+
 ## Telegram 问答
 
 Bot 需要用户补充信息、选择或确认才能继续时，优先使用 `ask_question`。工具在 OpenAI-compatible 和 Codex OAuth 的 Telegram 回合可用。参数为 `question`、`options` 和 `mode`。每次发送一个问题，上限为 1000 个 Unicode 字符。提供 2 到 8 个不同的单行选项，每项上限为 64 个 Unicode 字符。

@@ -99,3 +99,25 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 		}
 	}
 }
+
+func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
+	work, data := t.TempDir(), t.TempDir()
+	path, err := SaveTelegramInbound(data, "document", "report.txt", strings.NewReader("migrated media"), 100, 14)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry := NewWithData(work, data)
+	got := registry.Execute(t.Context(), "read_file", `{"path":"`+path+`"}`)
+	if !strings.Contains(got, "migrated media") {
+		t.Fatalf("could not resolve historical attachment: %s", got)
+	}
+	if err := os.MkdirAll(filepath.Join(data, "skills", "example"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(data, "skills", "example", "SKILL.md"), []byte("---\ndescription: Never load this\n---\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got := registry.Execute(t.Context(), "list_skills", `{}`); strings.Contains(got, "example") {
+		t.Fatalf("data/skills must not be used for skill discovery: %s", got)
+	}
+}

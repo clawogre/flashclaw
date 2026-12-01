@@ -32,10 +32,11 @@ func TestReceiveTelegramInboundFilename(t *testing.T) {
 	const body = "synthetic attachment\x00\xff"
 	maxName := strings.Repeat("文", 83) + "ab.txt"
 	for _, tc := range []struct {
-		label, original, want string
-		photo, incomplete     bool
+		label, original, want    string
+		photo, incomplete, split bool
 	}{
 		{label: "original", original: name, want: name},
+		{label: "split data", original: name, want: name, split: true},
 		{label: "slash", original: "../../discarded/" + name, want: name},
 		{label: "backslash", original: `C:\discarded\` + name, want: name},
 		{label: "trailing slash", original: "discarded/", want: fallback},
@@ -94,8 +95,12 @@ func TestReceiveTelegramInboundFilename(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			metadata, err := newMediaTransport(ws, client).receive(t.Context(), b, item.attachment)
-			inbound := filepath.Join(ws, "media", "inbound")
+			media := newMediaTransport(ws, client)
+			if tc.split {
+				media.dataDir = t.TempDir()
+			}
+			metadata, err := media.receive(t.Context(), b, item.attachment)
+			inbound := filepath.Join(media.mediaRoot(), "media", "inbound")
 			dirs, readErr := os.ReadDir(inbound)
 			if tc.incomplete {
 				if err != errReceiveMedia || metadata != "" || readErr != nil || len(dirs) != 0 {
@@ -119,6 +124,12 @@ func TestReceiveTelegramInboundFilename(t *testing.T) {
 				t.Fatalf("saved data = %q, %v", got, err)
 			}
 			wantPath := "media/inbound/" + dirs[0].Name() + "/" + tc.want
+			if tc.split {
+				wantPath = filepath.Join(dir, tc.want)
+				if _, err := os.Stat(filepath.Join(ws, "media")); !os.IsNotExist(err) {
+					t.Fatalf("split transport created media in the workspace: %v", err)
+				}
+			}
 			_, raw, ok := strings.Cut(metadata, "\n")
 			var data struct{ Path, Type string }
 			if !ok || json.Unmarshal([]byte(raw), &data) != nil || data.Path != wantPath || data.Type != kind {

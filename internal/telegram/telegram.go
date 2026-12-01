@@ -71,11 +71,15 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string) error {
-	return run(ctx, token, chatIDs, userID, model, history, logger, workspace)
+func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string) error {
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir)
 }
 
 func run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, "", opts...)
+}
+
+func runWithData(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
 	if len(chatIDs) == 0 || userID <= 0 {
 		return errors.New("Telegram requires an allowed chat and user")
 	}
@@ -93,6 +97,7 @@ func run(ctx context.Context, token string, chatIDs []int64, userID int64, model
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	media := newMediaTransport(workspace, httpClient)
+	media.dataDir = dataDir
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup

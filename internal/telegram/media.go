@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -53,12 +54,20 @@ func messageAttachment(m *models.Message) *attachment {
 
 type mediaTransport struct {
 	workspace string
+	dataDir   string
 	http      *http.Client
 	slots     chan struct{}
 }
 
 func newMediaTransport(workspace string, client *http.Client) *mediaTransport {
-	return &mediaTransport{workspace, client, make(chan struct{}, 4)}
+	return &mediaTransport{workspace: workspace, http: client, slots: make(chan struct{}, 4)}
+}
+
+func (m *mediaTransport) mediaRoot() string {
+	if m.dataDir != "" {
+		return m.dataDir
+	}
+	return m.workspace
 }
 
 func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
@@ -105,9 +114,12 @@ func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment)
 		(resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
 		return "", errReceiveMedia
 	}
-	path, err := tools.SaveTelegramInbound(m.workspace, a.kind, a.fileName, resp.Body, maxDownloadBytes, file.FileSize)
+	path, err := tools.SaveTelegramInbound(m.mediaRoot(), a.kind, a.fileName, resp.Body, maxDownloadBytes, file.FileSize)
 	if err != nil {
 		return "", errReceiveMedia
+	}
+	if m.dataDir != "" {
+		path = filepath.Join(m.dataDir, filepath.FromSlash(path))
 	}
 	return attachmentText(path, a), nil
 }

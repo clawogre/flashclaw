@@ -47,7 +47,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 		{ID: 5, Turn: conversation.Turn{User: "new unfinished decision"}, MemoryReplyTarget: "option text"},
 	}}
 	n := 0
-	w, err := Open(dir, src, func(_ context.Context, id, v int64) error {
+	w, err := Open(dir, "", src, func(_ context.Context, id, v int64) error {
 		if id != 17 || v != 5 {
 			t.Fatalf("advance used current instead of captured version: %d/%d", id, v)
 		}
@@ -91,7 +91,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 
 func TestExtractionOverflowDoesNotTruncateOrAdvance(t *testing.T) {
 	src := &fakeEpochSource{e: conversation.Epoch{ID: 9, CurrentVersion: 1}, rows: []conversation.StoredTurn{{ID: 1, Turn: conversation.Turn{User: strings.Repeat("句", requestBudget)}}}}
-	w, err := Open(t.TempDir(), src, func(context.Context, int64, int64) error { t.Fatal("advanced oversized content"); return nil }, func(context.Context, string, string) (string, error) {
+	w, err := Open(t.TempDir(), "", src, func(context.Context, int64, int64) error { t.Fatal("advanced oversized content"); return nil }, func(context.Context, string, string) (string, error) {
 		t.Fatal("requested oversized content")
 		return "", nil
 	}, zap.NewNop())
@@ -107,7 +107,7 @@ func TestExtractionOverflowDoesNotTruncateOrAdvance(t *testing.T) {
 func TestRollupsCloseSundayBeforeCrossMonthWeek(t *testing.T) {
 	dir := t.TempDir()
 	var sequence []string
-	w, err := Open(dir, nil, nil, func(_ context.Context, kind, input string) (string, error) {
+	w, err := Open(dir, "", nil, nil, func(_ context.Context, kind, input string) (string, error) {
 		var got rollupInput
 		if err := json.Unmarshal([]byte(input), &got); err != nil {
 			t.Fatal(err)
@@ -150,7 +150,7 @@ func TestRollupsCloseSundayBeforeCrossMonthWeek(t *testing.T) {
 func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 	dir := t.TempDir()
 	source := &fakeEpochSource{}
-	w, err := Open(dir, source, nil, nil, zap.NewNop())
+	w, err := Open(dir, "", source, nil, nil, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -160,7 +160,7 @@ func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
-	w, err = Open(dir, source, nil, nil, zap.NewNop())
+	w, err = Open(dir, "", source, nil, nil, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -176,7 +176,7 @@ func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 
 func TestContextSnapshotIncludesOnlyCurrentPeriodsAndLongTerm(t *testing.T) {
 	dir := t.TempDir()
-	w, err := Open(dir, nil, nil, nil, zap.NewNop())
+	w, err := Open(dir, "", nil, nil, nil, zap.NewNop())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -187,15 +187,51 @@ func TestContextSnapshotIncludesOnlyCurrentPeriodsAndLongTerm(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	first := readContext(t.Context(), w.files, day, zap.NewNop())
+	first := readContext(t.Context(), w.longTerm, w.files, day, zap.NewNop())
 	if strings.Contains(first, "old day") || !strings.Contains(first, "stable preference") || !strings.Contains(first, "2026-11-w49.md") || !strings.Contains(first, "2026-12.md") || !strings.Contains(first, "2026-12-02.md") {
 		t.Fatalf("snapshot: %s", first)
 	}
 	if err := appendBlock(w.files, "2026-12-02.md", "epoch 1 1", "clarification"); err != nil {
 		t.Fatal(err)
 	}
-	second := readContext(t.Context(), w.files, day, zap.NewNop())
+	second := readContext(t.Context(), w.longTerm, w.files, day, zap.NewNop())
 	if !strings.Contains(second, "clarification") || strings.Contains(second, blockPrefix) {
 		t.Fatalf("updated snapshot: %s", second)
+	}
+}
+
+func TestSplitMemoryAndQueue(t *testing.T) {
+	work, data := t.TempDir(), t.TempDir()
+	w, err := Open(work, data, nil, nil, nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	day := time.Now().Format(time.DateOnly) + ".md"
+	for path, body := range map[string]string{
+		filepath.Join(work, "memory", "MEMORY.md"): "long term note",
+		filepath.Join(work, "memory", day):         "old layout note",
+		filepath.Join(data, "memory", "MEMORY.md"): "not long term",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := appendBlock(w.files, day, "epoch 1 1", "private period note"); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.queue.Put([]byte{1, 0, 0, 0, 0, 0, 0, 0}); err != nil {
+		t.Fatal(err)
+	}
+	for _, got := range []string{w.Context(t.Context()), ReadContext(t.Context(), work, data, zap.NewNop())} {
+		if !strings.Contains(got, "long term note") || !strings.Contains(got, "private period note") || strings.Contains(got, "old layout note") || strings.Contains(got, "not long term") {
+			t.Fatalf("unexpected split memory snapshot: %s", got)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(data, "queue", "memory", "worker.lock")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(work, "data")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("split worker created state inside workspace: %v", err)
 	}
 }

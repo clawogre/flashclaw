@@ -72,6 +72,6 @@ summary_model:
 
 ## 运维与恢复
 
-- `memory/` 存可读 Markdown；`data/memory/` 存私有队列、锁和已处理的周期检查点。只允许一个 Bot 实例持有同一工作区的记忆队列。记忆工作器初始化失败会记 `error`，聊天仍可用。
+- 默认布局在工作区的 `memory/` 存全部 Markdown、`data/memory/` 存队列与检查点。使用 `--data-dir` 时，工作区只保留 `memory/MEMORY.md`，自动 Markdown 写到独立的 `data/memory/`，队列、锁和检查点写到 `data/queue/memory/`。只允许一个 Bot 实例持有同一工作区的记忆队列。记忆工作器初始化失败会记 `error`，聊天仍可用。
 - 进程中断后，已提交而未标为完成的回合按未完成恢复。队列不保证零漏记，也不与 Markdown 或 SQLite 做跨存储原子提交。
 - 删除或修改记忆不等于删除原始聊天历史、追踪或备份。不要提交真实记忆、队列或带凭据的配置。
