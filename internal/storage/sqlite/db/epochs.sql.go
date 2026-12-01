@@ -99,6 +99,24 @@ func (q *Queries) FinalizeEpochTurn(ctx context.Context, arg FinalizeEpochTurnPa
 	return id, err
 }
 
+const lastTurnAtOrBefore = `-- name: LastTurnAtOrBefore :one
+SELECT id FROM turns WHERE chat_id = ? AND thread_id = ? AND id <= ?3
+ORDER BY id DESC LIMIT 1
+`
+
+type LastTurnAtOrBeforeParams struct {
+	ChatID    int64
+	ThreadID  int64
+	ThroughID int64
+}
+
+func (q *Queries) LastTurnAtOrBefore(ctx context.Context, arg LastTurnAtOrBeforeParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, lastTurnAtOrBefore, arg.ChatID, arg.ThreadID, arg.ThroughID)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
 const listMemoryEpochTurns = `-- name: ListMemoryEpochTurns :many
 SELECT t.id, t.user_text, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
 FROM turns AS t LEFT JOIN memory_reply_targets AS r ON r.turn_id = t.id
