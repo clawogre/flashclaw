@@ -114,42 +114,17 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 	}
 	seen := map[string]bool{}
+	encode := func() ([]byte, error) {
+		req["input"] = input
+		return encodeRequest(req)
+	}
 	firstRequest := true
 	for {
-		followUps, err := conversation.TakeFollowUps(ctx)
+		body, err := conversation.PrepareModelRequest(ctx, maxCodexRequestBytes, appendFollowUps, encode)
 		if err != nil {
 			return "", err
 		}
-		appendFollowUps(followUps)
-		req["input"] = input
-		body, err := encodeRequest(req)
-		if err != nil {
-			return "", err
-		}
-		tickerInput, err := conversation.TakeTickerInput(ctx, maxCodexRequestBytes-len(body))
-		if err != nil {
-			return "", err
-		}
-		if tickerInput != "" {
-			input = append(input, userInput(tickerInput))
-			req["input"] = input
-			body, err = encodeRequest(req)
-			if err != nil {
-				return "", err
-			}
-		}
-		shellInput, err := conversation.TakeShellCompletionInput(ctx, maxCodexRequestBytes-len(body))
-		if err != nil {
-			return "", err
-		}
-		if shellInput != "" {
-			input = append(input, userInput(shellInput))
-			req["input"] = input
-			body, err = encodeRequest(req)
-			if err != nil {
-				return "", err
-			}
-		}
+		var followUps []string
 		var options responseOptions
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
