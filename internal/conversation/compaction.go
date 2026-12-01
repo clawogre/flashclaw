@@ -126,6 +126,7 @@ func (s *Session) Reset(ctx context.Context) error {
 
 // Compact summarizes all raw turns visible in one snapshot if they can be shortened.
 func (s *Session) Compact(ctx context.Context) (result CompactionResult, err error) {
+	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.compact", "")
 	defer func() { turn.End(err) }()
 	state, err := s.loadContext(ctx)

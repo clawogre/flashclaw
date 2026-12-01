@@ -76,7 +76,7 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 					}
 				}
 				var provider conversation.Model
-				var runner countTool
+				runner := imageBlindTool{t: t}
 				if backend == "codex" {
 					p := syntheticCodex(t, false, handler)
 					if tc.calls == 2 || tc.echo == "tool" {
@@ -130,6 +130,18 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 			})
 		}
 	}
+}
+
+type imageBlindTool struct {
+	countTool
+	t *testing.T
+}
+
+func (x *imageBlindTool) Execute(ctx context.Context, name, args string) string {
+	if _, url, err := conversation.TakeModelImageURL(ctx, []conversation.Message{{Role: "user"}}); url != "" || err != nil {
+		x.t.Fatal("tool context could access the original image")
+	}
+	return x.countTool.Execute(ctx, name, args)
 }
 
 func writeVisionEcho(t *testing.T, w http.ResponseWriter, backend, kind, url string) {

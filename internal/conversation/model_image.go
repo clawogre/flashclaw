@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"errors"
+	"strings"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -16,18 +17,44 @@ func WithModelImage(ctx context.Context, image vision.Image) context.Context {
 	return context.WithValue(ctx, modelImageKey{}, image)
 }
 
-// ModelImageURL returns the normalized image for the final user message. The
-// caller may keep it in that same request's tool continuations, never in history.
-func ModelImageURL(ctx context.Context, messages []Message) (string, error) {
+const imageHistoryMarker = "User provided an image in this turn; its pixels are not retained in conversation history."
+
+// ReplyWithImage supplies an already authorized normalized image to the current
+// main model call. History stores only a marker and, when present, the caption.
+func (s *Session) ReplyWithImage(ctx context.Context, caption string, img vision.Image) (string, error) {
+	if !img.Valid() {
+		return "", vision.ErrInvalidImage
+	}
+	caption = limit(strings.TrimSpace(caption))
+	stored := imageHistoryMarker
+	if caption != "" {
+		stored = limit(stored + "\n\n" + caption)
+	}
+	return s.reply(ctx, caption, stored, &img)
+}
+
+func withoutModelImage(ctx context.Context) context.Context {
+	if _, ok := ctx.Value(modelImageKey{}).(vision.Image); ok {
+		return context.WithValue(ctx, modelImageKey{}, struct{}{})
+	}
+	return ctx
+}
+
+// TakeModelImageURL returns the image for the final user message and a context
+// that hides it from subsequent tool and storage callbacks. Providers must use
+// the returned context throughout the call. Only the wire request retains it
+// across this call's tool continuations.
+func TakeModelImageURL(ctx context.Context, messages []Message) (context.Context, string, error) {
 	img, ok := ctx.Value(modelImageKey{}).(vision.Image)
 	if !ok {
-		return "", nil
+		return ctx, "", nil
 	}
+	ctx = withoutModelImage(ctx)
 	if n := len(messages); n == 0 || messages[n-1].Role != "user" || messages[n-1].ToolRound != nil {
-		return "", errors.New("image requires a current user message")
+		return ctx, "", errors.New("image requires a current user message")
 	}
 	if url := img.DataURL(); url != "" {
-		return url, nil
+		return ctx, url, nil
 	}
-	return "", vision.ErrInvalidImage
+	return ctx, "", vision.ErrInvalidImage
 }

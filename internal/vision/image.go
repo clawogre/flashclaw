@@ -113,10 +113,13 @@ func normalizePNG(img image.Image) image.Image {
 	return img
 }
 
+// Valid reports whether the image has been normalized successfully.
+func (i Image) Valid() bool { return len(i.data) != 0 }
+
 // DataURL is intended only for an opted-in model request, not persistence or
 // diagnostic capture. The zero value returns the empty string.
 func (i Image) DataURL() string {
-	if len(i.data) == 0 {
+	if !i.Valid() {
 		return ""
 	}
 	return "data:" + i.mediaType + ";base64," + base64.StdEncoding.EncodeToString(i.data)

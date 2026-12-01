@@ -74,7 +74,7 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
-	imageURL, err := conversation.ModelImageURL(ctx, messages)
+	ctx, imageURL, err := conversation.TakeModelImageURL(ctx, messages)
 	if err != nil {
 		return "", err
 	}

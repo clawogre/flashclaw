@@ -8,6 +8,7 @@ import (
 	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const maxTextUnits = 4096
@@ -59,13 +60,14 @@ func New(model Model, store ContextStore, key Key) *Session {
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	text = limit(strings.TrimSpace(text))
-	return s.reply(ctx, text, text)
+	return s.reply(ctx, text, text, nil)
 }
 
-func (s *Session) reply(ctx context.Context, text, storedInput string) (reply string, err error) {
+func (s *Session) reply(ctx context.Context, text, storedInput string, img *vision.Image) (reply string, err error) {
+	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() { turn.End(err) }()
-	if text == "" {
+	if text == "" && img == nil {
 		return "", errors.New("empty user message")
 	}
 	var id int64
@@ -105,7 +107,11 @@ func (s *Session) reply(ctx context.Context, text, storedInput string) (reply st
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
 	ctx = s.withPersistedTickerInputs(ctx, id)
 	ctx = s.withPersistedShellCompletions(ctx, id)
-	reply, err = s.model.Complete(ctx, request)
+	modelCtx := ctx
+	if img != nil {
+		modelCtx = WithModelImage(modelCtx, *img)
+	}
+	reply, err = s.model.Complete(modelCtx, request)
 	if err != nil {
 		return "", err
 	}
