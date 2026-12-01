@@ -187,7 +187,7 @@ func (s *Store) finishEpochTurn(ctx context.Context, key conversation.Key, param
 	return nil
 }
 
-func (s *Store) compactEpoch(ctx context.Context, key conversation.Key, lastID int64, params db.SaveCompactionParams) (bool, error) {
+func (s *Store) compactEpoch(ctx context.Context, key conversation.Key, upperID int64, params db.SaveCompactionParams) (bool, error) {
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return false, fmt.Errorf("begin epoch compaction: %w", err)
@@ -200,6 +200,15 @@ func (s *Store) compactEpoch(ctx context.Context, key conversation.Key, lastID i
 	}
 	if n != 1 {
 		return false, nil
+	}
+	// Automatic compaction bounds history by the current turn's ID minus one.
+	// IDs are shared by all topics, so resolve that bound to this topic's
+	// last included turn before using it as the old epoch's watermark.
+	lastID, err := q.LastTurnAtOrBefore(ctx, db.LastTurnAtOrBeforeParams{
+		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ThroughID: upperID,
+	})
+	if err != nil {
+		return false, fmt.Errorf("resolve epoch compaction boundary: %w", err)
 	}
 	id, err := rotateEpoch(ctx, q, key, lastID, params.ThroughID, params.Summary)
 	if err != nil {

@@ -14,6 +14,10 @@ UPDATE context_epochs SET current_version = sqlc.arg(turn_id)
 WHERE chat_id = sqlc.arg(chat_id) AND thread_id = sqlc.arg(thread_id) AND active = 1 AND current_version < sqlc.arg(turn_id)
 RETURNING id;
 
+-- name: LastTurnAtOrBefore :one
+SELECT id FROM turns WHERE chat_id = ? AND thread_id = ? AND id <= sqlc.arg(through_id)
+ORDER BY id DESC LIMIT 1;
+
 -- name: SealEpoch :exec
 UPDATE context_epochs SET active = 0 WHERE id = ? AND active = 1;
 
