@@ -23,7 +23,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 )
 
-func openContextTestStore(t *testing.T) *sqlite.Store {
+func openContextTestStore(t testing.TB) *sqlite.Store {
 	t.Helper()
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "state", "history.sqlite3"))
 	if err != nil {
