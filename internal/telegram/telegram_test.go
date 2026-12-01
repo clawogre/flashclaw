@@ -123,11 +123,11 @@ func TestPollingWithSQLite(t *testing.T) {
 					respond(map[string]any{"message_id": 99})
 					return // Discovery notices have their own routing test.
 				}
-				heading, _, _ := strings.Cut(payload.Text, "\n")
 				var entities []models.MessageEntity
-				if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil || heading != "⚠️ FlashClaw 未完成本轮" ||
-					len(entities) != 1 || entities[0].Type != "bold" || entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(heading))) {
-					t.Errorf("invalid warning heading or entity: %q %v", heading, entities)
+				if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil ||
+					len(entities) != 1 || entities[0].Type != models.MessageEntityTypePre ||
+					entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(payload.Text))) {
+					t.Errorf("warning must be a single code block covering the full text: %v (decode error: %v)", entities, err)
 				}
 				if r.MultipartForm.Value["parse_mode"] != nil {
 					t.Error("system error was parsed as Markdown")

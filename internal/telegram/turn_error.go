@@ -47,12 +47,13 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, detail, 
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return err
 	}
+	text := turnErrorHeading + "\n" + detail + "\n排障编号：" + turnID + " · " + reason
 	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
-		Text:            turnErrorHeading + "\n" + detail + "\n排障编号：" + turnID + " · " + reason,
+		Text:            text,
 		Entities: []models.MessageEntity{{
-			Type: models.MessageEntityTypeBold, Length: len(utf16.Encode([]rune(turnErrorHeading))),
+			Type: models.MessageEntityTypePre, Length: len(utf16.Encode([]rune(text))),
 		}},
 	})
 	noteBotMessage(ctx, m, err)
