@@ -28,10 +28,12 @@ type chatTraceNameKey struct{}
 type chatTraceName struct {
 	chatID int64
 	store  groupTraceNameStore
+	wake   chan<- struct{}
 
 	mu        sync.Mutex
 	name      string
 	persisted string
+	dirty     bool
 	checked   bool
 	loading   chan struct{}
 }
@@ -61,19 +63,109 @@ func (c *chatTraceName) observe(ctx context.Context, raw string) {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	changed := c.name != name
 	c.name = name
-	c.saveLocked(ctx)
+	if changed || name != c.persisted {
+		c.scheduleSaveLocked()
+	}
 }
 
-func (c *chatTraceName) saveLocked(ctx context.Context) {
-	if c.store == nil || c.chatID > 0 || c.name == "" || c.name == c.persisted {
+func (c *chatTraceName) scheduleSaveLocked() {
+	if c.wake == nil {
+		return
+	}
+	c.dirty = true
+	select {
+	case c.wake <- struct{}{}:
+	default:
+	}
+}
+
+// A single writer serializes saves. An observation during I/O can immediately
+// update the visible name and mark the new value for the next pass.
+func (c *chatTraceName) savePending(ctx context.Context, final bool) {
+	c.mu.Lock()
+	dirty := c.dirty
+	c.dirty = false
+	name := c.name
+	needed := (dirty || final) && name != "" && name != c.persisted
+	c.mu.Unlock()
+	if !needed {
 		return
 	}
 	write, cancel := context.WithTimeout(ctx, traceNameStoreTimeout)
-	defer cancel()
-	if c.store.SaveTelegramGroupTraceName(write, c.chatID, c.name) == nil {
-		c.persisted = c.name
+	err := c.store.SaveTelegramGroupTraceName(write, c.chatID, name)
+	cancel()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if err == nil {
+		c.persisted = name
+	} else {
+		// Do not assume which value is on disk after a failed write.
+		c.persisted = ""
 	}
+}
+
+// The fixed list and one wake slot bound the work independently of the number
+// of Telegram updates. Each chat retains only its most recent pending name.
+type chatTraceNameWriter struct {
+	groups []*chatTraceName
+	wake   chan struct{}
+}
+
+func (w *chatTraceNameWriter) add(chatID int64, store groupTraceNameStore) *chatTraceName {
+	c := &chatTraceName{chatID: chatID, store: store}
+	if chatID < 0 && store != nil {
+		if w.wake == nil {
+			w.wake = make(chan struct{}, 1)
+		}
+		c.wake = w.wake
+		w.groups = append(w.groups, c)
+	}
+	return c
+}
+
+func (w *chatTraceNameWriter) flush(ctx context.Context, final bool) {
+	deadline, limited := ctx.Deadline()
+	for _, group := range w.groups {
+		if ctx.Err() != nil || limited && !time.Now().Before(deadline) {
+			return
+		}
+		group.savePending(ctx, final)
+	}
+}
+
+// Stop after the update handler and topic workers have exited. Cancel any
+// current write, and use the remaining shutdown budget for a final pass.
+// The store must honor context cancellation, as it does for normal writes.
+func (w *chatTraceNameWriter) start(ctx context.Context) func() {
+	if w.wake == nil {
+		return func() {}
+	}
+	base := context.WithoutCancel(ctx)
+	run, cancel := context.WithCancel(base)
+	shutdown := make(chan context.Context, 1)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for run.Err() == nil {
+			select {
+			case <-run.Done():
+			case <-w.wake:
+				w.flush(run, false)
+			}
+		}
+		// Retry only unconfirmed latest values, including failures that did
+		// not receive another observation during normal operation.
+		w.flush(<-shutdown, true)
+	}()
+	return sync.OnceFunc(func() {
+		flush, stop := context.WithTimeout(base, traceNameStoreTimeout)
+		defer stop()
+		shutdown <- flush
+		cancel()
+		<-done
+	})
 }
 
 func (c *chatTraceName) resolve(ctx context.Context, b *bot.Bot) string {
@@ -104,7 +196,7 @@ func (c *chatTraceName) resolve(ctx context.Context, b *bot.Bot) string {
 			if saved {
 				c.persisted = name
 			} else {
-				c.saveLocked(ctx)
+				c.scheduleSaveLocked()
 			}
 		}
 		c.checked, c.loading = true, nil
