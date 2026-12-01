@@ -45,12 +45,13 @@ func main() {
 	}
 }
 
-const usage = "usage: flashclaw [--workspace dir] [login|ask] | flashclaw --version"
+const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login|ask] | flashclaw --version"
 
 func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Reader, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("workspace", ".", "workspace directory")
+	data := flags.String("data-dir", "", "private runtime data directory")
 	showVersion := flags.Bool("version", false, "print the build version and exit")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err := fmt.Fprintln(out, usage)
@@ -77,14 +78,21 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	if *dir == "" {
 		return errors.New("--workspace requires a non-empty directory")
 	}
-	cfg, err := config.Load(filepath.Join(*dir, config.DefaultPath))
+	layout, err := workspace.ResolveLayout(*dir, *data)
 	if err != nil {
 		return err
+	}
+	cfg, err := config.Load(layout.ConfigPath(config.DefaultPath))
+	if err != nil {
+		return err
+	}
+	if layout.DataDir != "" && strings.TrimSpace(cfg.Codex.StateDir) == "" {
+		cfg.Codex.StateDir = filepath.Join(layout.DataDir, "credentials", "codex")
 	}
 	if command == "login" {
 		return login(ctx, cfg.Codex, out)
 	}
-	prompt, err := workspace.ReadDefaultPrompt(*dir)
+	prompt, err := workspace.ReadDefaultPrompt(layout.WorkDir)
 	if err != nil {
 		return err
 	}
@@ -92,24 +100,25 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	if cfg.SummaryModel != nil {
 		secrets = append(secrets, strings.TrimSpace(cfg.SummaryModel.APIKey))
 	}
-	recorder, err := tracing.New(cfg.Tracing, *dir, logger, nil, secrets...)
+	recorder, err := tracing.New(cfg.Tracing, layout.WorkDir, logger, nil, secrets...)
 	if err != nil {
 		return err
 	}
 	defer recorder.Close()
 	ctx = recorder.Context(ctx)
-	registry := tools.New(*dir)
+	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
+	prompt += layout.DataInstructions()
 	if command == "ask" {
 		if cfg.Memory.Enabled {
 			prompt += "\n\n" + memory.ChatInstructions
 			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {
-				return memory.ReadContext(load, *dir, logger)
+				return memory.ReadContext(load, layout.WorkDir, layout.DataDir, logger)
 			})
 		}
 		return ask(ctx, cfg, prompt, registry, in, out)
 	}
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
-	return run(ctx, logger, cfg, prompt, registry, *dir)
+	return run(ctx, logger, cfg, prompt, registry, layout)
 }
 
 func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
@@ -143,7 +152,7 @@ func codexSession(cfg config.Codex) (*codex.Session, error) {
 	return codex.NewSession(path)
 }
 
-func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, workspaceDir string) error {
+func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout) error {
 	token := strings.TrimSpace(cfg.Telegram.Token)
 	if token == "" || strings.ContainsAny(token, "\r\n") {
 		return errors.New("telegram.token must be a non-empty single line")
@@ -154,7 +163,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if cfg.Telegram.UserID <= 0 {
 		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
-	prompt = workspace.TelegramPrompt(prompt)
+	prompt = workspace.TelegramPromptWithData(prompt, layout.DataDir)
 	if cfg.Memory.Enabled {
 		prompt += "\n\n" + memory.ChatInstructions
 	}
@@ -162,7 +171,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if err != nil {
 		return err
 	}
-	path, err := historyPath(cfg.Storage)
+	path, err := botHistoryPath(cfg.Storage, layout.DataDir)
 	if err != nil {
 		return err
 	}
@@ -174,11 +183,11 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	}
 	defer history.Close()
 	if cfg.Memory.Enabled {
-		worker, closeWorker, err := startMemory(ctx, workspaceDir, path, history, provider, logger)
+		worker, closeWorker, err := startMemory(ctx, layout, path, history, provider, logger)
 		if err != nil {
 			logger.Error("Start workspace memory worker failed")
 			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {
-				return memory.ReadContext(load, workspaceDir, logger)
+				return memory.ReadContext(load, layout.WorkDir, layout.DataDir, logger)
 			})
 		} else {
 			defer closeWorker()
@@ -192,7 +201,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 		}
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
-	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, workspaceDir)
+	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
 }
 
 func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry) (conversation.Model, error) {
@@ -256,6 +265,13 @@ func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.
 	}
 	_, err = fmt.Fprintln(out, reply)
 	return err
+}
+
+func botHistoryPath(cfg config.Storage, dataDir string) (string, error) {
+	if dataDir != "" && strings.TrimSpace(cfg.DBPath) == "" {
+		return filepath.Join(dataDir, "database", "history.sqlite3"), nil
+	}
+	return historyPath(cfg)
 }
 
 func historyPath(cfg config.Storage) (string, error) {

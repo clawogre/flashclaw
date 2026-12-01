@@ -6,6 +6,9 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"unicode/utf8"
 )
 
@@ -19,7 +22,19 @@ var telegramPrompt string
 
 // TelegramPrompt appends the shipped Bot instructions to the workspace prompt.
 func TelegramPrompt(prompt string) string {
-	return prompt + "\n\n" + telegramPrompt
+	return TelegramPromptWithData(prompt, "")
+}
+
+// TelegramPromptWithData updates the staging location without changing the
+// logical attachment directive format at the Telegram boundary.
+func TelegramPromptWithData(prompt, dataDir string) string {
+	rules := telegramPrompt
+	if dataDir != "" {
+		stage := strconv.Quote(filepath.Join(dataDir, "media", "outbound"))
+		rules = strings.Replace(rules, "Stage the requested files under `media/outbound/`", "Stage the requested files under "+stage, 1)
+		rules = strings.Replace(rules, "Paths are relative to the workspace.", "In the directive, use the logical `media/outbound/` prefix, not the absolute staging path.", 1)
+	}
+	return prompt + "\n\n" + rules
 }
 
 // ReadDefaultPrompt loads the workspace's system prompt as UTF-8 Markdown.

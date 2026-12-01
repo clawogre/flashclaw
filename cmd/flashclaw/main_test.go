@@ -384,3 +384,27 @@ func TestDispatchWorkspaceRequiresPromptOnlyForModelCommands(t *testing.T) {
 		}
 	}
 }
+
+func TestDispatchUsesPrivateDataConfigurationAndKeepsAskDBExplicit(t *testing.T) {
+	work, data := t.TempDir(), t.TempDir()
+	createPrompt(t, work)
+	writeConfig(t, filepath.Join(work, config.DefaultPath), "unrecognized_legacy_fixture: true\n")
+	args := []string{"--workspace", work, "--data-dir", data}
+	if err := dispatch(t.Context(), quietLogger(), args, strings.NewReader("hi"), io.Discard); err == nil || !strings.Contains(err.Error(), "configuration file not found") {
+		t.Fatalf("split mode must not fall back to workspace config: %v", err)
+	}
+	writeConfig(t, filepath.Join(data, config.DefaultPath), "model: {backend: codex-oauth, name: test-model}\n")
+	if err := dispatch(t.Context(), quietLogger(), append(args, "ask"), strings.NewReader("hi"), io.Discard); err == nil || !strings.Contains(err.Error(), "requires an absolute storage.db_path") {
+		t.Fatalf("ask must not open the bot database implicitly: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(data, "database")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid command created database state: %v", err)
+	}
+	want := filepath.Join(data, "database", "history.sqlite3")
+	if got, err := botHistoryPath(config.Storage{}, data); err != nil || got != want {
+		t.Fatalf("default database path = %q, %v, want %q", got, err, want)
+	}
+	if got, err := botHistoryPath(config.Storage{DBPath: "specified.db"}, data); err != nil || got != "specified.db" {
+		t.Fatalf("custom database path changed: %q, %v", got, err)
+	}
+}

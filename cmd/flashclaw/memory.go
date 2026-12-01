@@ -9,16 +9,17 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
 )
 
-func startMemory(ctx context.Context, workspace, path string, history *sqlite.Store, summary summaryModel, logger *zap.Logger) (*memory.Worker, func(), error) {
+func startMemory(ctx context.Context, layout workspace.Layout, path string, history *sqlite.Store, summary summaryModel, logger *zap.Logger) (*memory.Worker, func(), error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	reader, err := sqlite.OpenEpochReader(startup, path)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace memory reader: %w", err)
 	}
-	worker, err := memory.Open(workspace, reader, history.AdvanceEpochMemory, summary.SummarizeMemory, logger)
+	worker, err := memory.Open(layout.WorkDir, layout.DataDir, reader, history.AdvanceEpochMemory, summary.SummarizeMemory, logger)
 	if err != nil {
 		_ = reader.Close()
 		return nil, nil, fmt.Errorf("open workspace memory queue: %w", err)

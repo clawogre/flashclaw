@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
+	"path/filepath"
 	"strings"
 	"sync"
 )
@@ -30,11 +32,27 @@ var definitions = []Definition{
 // serializes read-check-replace writes made through these tools.
 type Registry struct {
 	workspace string
+	dataDir   string
 	writeMu   sync.Mutex
 }
 
 func New(workspace string) *Registry {
-	return &Registry{workspace: workspace}
+	return NewWithData(workspace, "")
+}
+
+// NewWithData keeps existing inbound attachment references readable after
+// moving the attachment directories out of the workspace.
+func NewWithData(workspace, dataDir string) *Registry {
+	return &Registry{workspace: workspace, dataDir: dataDir}
+}
+
+func (r *Registry) readPath(path string) string {
+	if r.dataDir != "" {
+		if name, ok := strings.CutPrefix(path, "media/inbound/"); ok && name != "." && fs.ValidPath(name) && !strings.ContainsRune(name, '\\') {
+			return filepath.Join(r.dataDir, filepath.FromSlash(path))
+		}
+	}
+	return path
 }
 
 func (r *Registry) Definitions() []Definition {
@@ -53,6 +71,7 @@ func (r *Registry) Execute(ctx context.Context, name, args string) string {
 			if a.Path != "" {
 				reportActivity(ctx, name, activityPath(a.Path))
 			}
+			a.Path = r.readPath(a.Path)
 			return readFile(r.workspace, a)
 		})
 	case "write_file":

@@ -43,6 +43,7 @@ type Summarizer func(context.Context, string, string) (string, error)
 
 type Worker struct {
 	files     *os.Root
+	longTerm  *os.Root
 	state     *os.Root
 	lock      *os.File
 	queue     diskqueue.Interface
@@ -56,27 +57,52 @@ type Worker struct {
 }
 
 // Open takes exclusive ownership of the local workspace queue until Close.
-func Open(workspace string, source Source, advance func(context.Context, int64, int64) error, summarize Summarizer, log *zap.Logger) (_ *Worker, err error) {
+func Open(workspace, dataDir string, source Source, advance func(context.Context, int64, int64) error, summarize Summarizer, log *zap.Logger) (_ *Worker, err error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
 	}
 	defer root.Close()
-	files, err := openDir(root, "memory", 0700)
+	longTerm, err := openDir(root, "memory", 0700)
 	if err != nil {
 		return nil, err
 	}
 	defer func() {
 		if err != nil {
-			_ = files.Close()
+			_ = longTerm.Close()
 		}
 	}()
-	data, err := openDir(root, "data", 0700)
+	files := longTerm
+	var data *os.Root
+	if dataDir == "" {
+		data, err = openDir(root, "data", 0700)
+	} else {
+		data, err = os.OpenRoot(dataDir)
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer data.Close()
-	state, err := openDir(data, "memory", 0700)
+	stateParent := data
+	queuePrefix := filepath.Join(workspace, "data")
+	if dataDir != "" {
+		files, err = openDir(data, "memory", 0700)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err != nil {
+				_ = files.Close()
+			}
+		}()
+		stateParent, err = openDir(data, "queue", 0700)
+		if err != nil {
+			return nil, err
+		}
+		defer stateParent.Close()
+		queuePrefix = filepath.Join(dataDir, "queue")
+	}
+	state, err := openDir(stateParent, "memory", 0700)
 	if err != nil {
 		return nil, err
 	}
@@ -121,16 +147,16 @@ func Open(workspace string, source Source, advance func(context.Context, int64, 
 			return nil, errors.New("nonregular file in memory queue")
 		}
 	}
-	abs, err := filepath.Abs(workspace)
+	abs, err := filepath.Abs(queuePrefix)
 	if err != nil {
 		return nil, err
 	}
-	q := diskqueue.New("epochs", filepath.Join(abs, "data", "memory", "queue"), 1<<20, 8, 8, 128, time.Second, func(level diskqueue.LogLevel, _ string, _ ...any) {
+	q := diskqueue.New("epochs", filepath.Join(abs, "memory", "queue"), 1<<20, 8, 8, 128, time.Second, func(level diskqueue.LogLevel, _ string, _ ...any) {
 		if level >= diskqueue.WARN {
 			log.Error("Memory disk queue error", zap.String("level", level.String()))
 		}
 	})
-	return &Worker{files: files, state: state, lock: lock, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}, nil
+	return &Worker{files: files, longTerm: longTerm, state: state, lock: lock, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}, nil
 }
 
 func (w *Worker) Notify(id int64) {
@@ -163,7 +189,11 @@ func (w *Worker) Run(ctx context.Context) {
 }
 
 func (w *Worker) Close() error {
-	return errors.Join(w.queue.Close(), w.files.Close(), w.state.Close(), w.lock.Close())
+	var splitErr error
+	if w.files != w.longTerm {
+		splitErr = w.longTerm.Close()
+	}
+	return errors.Join(splitErr, w.queue.Close(), w.files.Close(), w.state.Close(), w.lock.Close())
 }
 
 func (w *Worker) produce(ctx context.Context) {

@@ -23,7 +23,7 @@ import (
 )
 
 const (
-	attachmentValidationNotice  = "⚠️ 未发送附件。请检查附件指令以及 media/outbound/ 下的文件类型和大小。"
+	attachmentValidationNotice  = "⚠️ 未发送附件。请检查附件指令及出站目录下的文件类型和大小。"
 	attachmentContextNotice     = "⚠️ 未发送附件。请在当前 Telegram 话题中直接提出发送请求。"
 	attachmentNotStartedNotice  = "⚠️ 附件发送未开始。"
 	attachmentUnconfirmedNotice = "⚠️ Telegram 未确认附件发送结果。部分或全部附件可能已送达，请先检查当前聊天或话题。"
@@ -42,7 +42,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		return attachmentNotStartedNotice, fmt.Errorf("start final attachment delivery: %w", err)
 	}
 	defer func() { <-m.slots }()
-	files, err := readOutboundAttachments(ctx, m.workspace, attachments)
+	files, err := readOutboundAttachments(ctx, m.mediaRoot(), attachments)
 	if err != nil {
 		_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
 		return attachmentValidationNotice, errors.Join(err, replyErr)
