@@ -101,12 +101,16 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
+	var stopTraceNames func()
 	defer func() {
 		stop()
 		if shells != nil {
 			shells.Close()
 		}
 		workers.Wait()
+		if stopTraceNames != nil {
+			stopTraceNames()
+		}
 	}()
 	var topicsMu sync.Mutex
 	topics := make(map[conversation.Key]*topicWorker)
@@ -124,9 +128,11 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	if tracing.Enabled(ctx) {
 		store, _ := history.(groupTraceNameStore)
 		traceNames = make(map[int64]*chatTraceName, len(chatIDs))
+		writer := new(chatTraceNameWriter)
 		for _, chatID := range chatIDs {
-			traceNames[chatID] = &chatTraceName{chatID: chatID, store: store}
+			traceNames[chatID] = writer.add(chatID, store)
 		}
+		stopTraceNames = writer.start(ctx)
 	}
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool) *topicWorker {

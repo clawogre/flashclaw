@@ -2,24 +2,34 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
 func traceNameTestContext(t *testing.T) context.Context {
 	t.Helper()
-	r, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret"}, "", zap.NewNop(), nil)
+	client := &http.Client{Transport: reasoningSummaryTestTransport(func(req *http.Request) (*http.Response, error) {
+		_ = req.Body.Close()
+		return httptest.NewRecorder().Result(), nil
+	})}
+	r, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret"}, "", zap.NewNop(), client)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,15 +49,17 @@ func TestChatTraceNamePersistsOnlyGroupNames(t *testing.T) {
 		return store
 	}
 	store := open()
-	group := &chatTraceName{chatID: -123, store: store}
+	writer := new(chatTraceNameWriter)
+	group := writer.add(-123, store)
 	for _, title := range []string{"旧名字", "  项目\n讨论\u202e fixture-secret  ", ""} {
 		group.observeMessage(ctx, &models.Message{Chat: models.Chat{ID: -123, Type: models.ChatTypeSupergroup, Title: title}})
 	}
-	private := &chatTraceName{chatID: 21, store: store}
+	private := writer.add(21, store)
 	private.observeMessage(ctx, &models.Message{From: &models.User{ID: 21, FirstName: "林", LastName: "小明", Username: "ignore_username"}})
 	if got := private.resolve(ctx, nil); got != "林 小明" {
 		t.Fatalf("private display name = %q", got)
 	}
+	writer.flush(ctx, false)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +108,8 @@ func TestChatTraceNameQueriesOnlyOnceOnColdCache(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			label := &chatTraceName{chatID: -123, store: store}
+			writer := new(chatTraceNameWriter)
+			label := writer.add(-123, store)
 			answers := make(chan string, 5)
 			for range cap(answers) {
 				go func() { answers <- label.resolve(ctx, b) }()
@@ -106,6 +119,7 @@ func TestChatTraceNameQueriesOnlyOnceOnColdCache(t *testing.T) {
 					t.Errorf("resolved %q, want %q", got, tc.want)
 				}
 			}
+			writer.flush(ctx, false)
 			if got, err := store.TelegramGroupTraceName(ctx, -123); err != nil || got != tc.want || calls.Load() != 1 {
 				t.Errorf("persisted %q, error %v, calls %d", got, err, calls.Load())
 			}
@@ -134,7 +148,8 @@ func TestChatTraceNameMessageWinsInFlightLookup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	label := &chatTraceName{chatID: -123, store: store}
+	writer := new(chatTraceNameWriter)
+	label := writer.add(-123, store)
 	answer := make(chan string, 1)
 	go func() { answer <- label.resolve(ctx, b) }()
 	<-entered
@@ -143,7 +158,196 @@ func TestChatTraceNameMessageWinsInFlightLookup(t *testing.T) {
 	if got := <-answer; got != "new Telegram name" {
 		t.Fatalf("lookup replaced newer title: %q", got)
 	}
+	writer.flush(ctx, false)
 	if got, err := store.TelegramGroupTraceName(ctx, -123); err != nil || got != "new Telegram name" {
 		t.Fatalf("saved name = %q, %v", got, err)
 	}
+}
+
+type traceNameDispatchStore struct {
+	emptyContextStore
+	slowChat         int64
+	entered, release chan struct{}
+}
+
+func (*traceNameDispatchStore) TelegramGroupTraceName(context.Context, int64) (string, error) {
+	return "", nil
+}
+
+func (s *traceNameDispatchStore) SaveTelegramGroupTraceName(ctx context.Context, chat int64, _ string) error {
+	if chat == s.slowChat {
+		close(s.entered)
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+func TestSlowTraceNameSaveDoesNotBlockAnotherGroupsUpdate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const slowGroup, otherGroup, owner int64 = -101, -102, 42
+		ctx, cancel := context.WithTimeout(traceNameTestContext(t), 5*time.Second)
+		store := &traceNameDispatchStore{slowChat: slowGroup, entered: make(chan struct{}), release: make(chan struct{})}
+		updates := make(chan []models.Update, 1)
+		opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+			switch method {
+			case "getUpdates":
+				select {
+				case batch := <-updates:
+					telegramOK(w, batch)
+				case <-r.Context().Done():
+					telegramOK(w, []models.Update{})
+				}
+			case "setMyCommands", "setMessageReaction", "sendChatAction":
+				telegramOK(w, true)
+			case "sendRichMessage", "sendMessage":
+				telegramOK(w, models.Message{ID: 50})
+			default:
+				t.Errorf("unexpected API request %s", method)
+			}
+		})
+		seen := make(chan string, 2)
+		m := modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
+			seen <- messages[len(messages)-1].Content
+			return "answer", nil
+		})
+		done := make(chan error, 1)
+		go func() {
+			done <- run(ctx, contextTestToken, []int64{slowGroup, otherGroup}, owner, m, store, zap.NewNop(), t.TempDir(), opts...)
+		}()
+		defer func() {
+			close(store.release)
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		slow := update(1, 1, 20, slowGroup, owner, "")
+		slow.Message.Chat.Title = "Slow cache"
+		other := update(2, 2, 20, otherGroup, owner, "other group's message")
+		other.Message.Chat.Title = "Unrelated group"
+		updates <- []models.Update{slow, other}
+		waitTicker(t, ctx, store.entered)
+		synctest.Wait() // Do not advance time to the write's deadline.
+		select {
+		case got := <-seen:
+			if got != other.Message.Text {
+				t.Fatalf("model received %q, want %q", got, other.Message.Text)
+			}
+		default:
+			t.Fatal("another group's update is waiting for the trace-name write")
+		}
+	})
+}
+
+type traceNameWriteFunc func(context.Context, int64, string) error
+
+func (traceNameWriteFunc) TelegramGroupTraceName(context.Context, int64) (string, error) {
+	return "", nil
+}
+
+func (f traceNameWriteFunc) SaveTelegramGroupTraceName(ctx context.Context, chat int64, name string) error {
+	return f(ctx, chat, name)
+}
+
+func TestTraceNameWriterCoalescesAndPreservesLatestObservation(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := traceNameTestContext(t)
+		writer := new(chatTraceNameWriter)
+		entered, release := make(chan struct{}), make(chan struct{})
+		var saved []string
+		label := writer.add(-123, traceNameWriteFunc(func(ctx context.Context, _ int64, name string) error {
+			if name == "in-flight rename" {
+				close(entered)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+			}
+			saved = append(saved, name)
+			return nil
+		}))
+		stop := writer.start(ctx)
+		defer stop()
+		label.observe(ctx, "original")
+		synctest.Wait()
+		label.observe(ctx, "in-flight rename")
+		<-entered
+		label.observe(ctx, "intermediate")
+		// Restore the last saved value while a different one is in flight.
+		label.observe(ctx, "original")
+		if got := label.resolve(ctx, nil); got != "original" {
+			t.Fatalf("memory label = %q while storage is blocked", got)
+		}
+		close(release)
+		synctest.Wait()
+		label.observe(ctx, "original")
+		synctest.Wait()
+		stop()
+		if want := []string{"original", "in-flight rename", "original"}; !slices.Equal(saved, want) {
+			t.Fatalf("writes = %v, want %v", saved, want)
+		}
+	})
+}
+
+func TestTraceNameWriterShutdownUsesOneDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := traceNameTestContext(t)
+		writer := new(chatTraceNameWriter)
+		started := make(chan struct{})
+		var calls []int64
+		store := traceNameWriteFunc(func(ctx context.Context, chat int64, _ string) error {
+			calls = append(calls, chat)
+			if len(calls) == 1 {
+				close(started)
+				<-ctx.Done()
+				// Simulate cancellation that takes time to reach the caller.
+				time.Sleep(200 * time.Millisecond)
+			} else {
+				<-ctx.Done()
+			}
+			return ctx.Err()
+		})
+		first, second := writer.add(-1, store), writer.add(-2, store)
+		stop := writer.start(ctx)
+		defer stop()
+		first.observe(ctx, "One")
+		<-started
+		second.observe(ctx, "Two")
+		now := time.Now()
+		stop()
+		if elapsed := time.Since(now); elapsed != traceNameStoreTimeout || !slices.Equal(calls, []int64{-1, -1}) {
+			t.Fatalf("shutdown took %s, wrote %v; want one shared timeout", elapsed, calls)
+		}
+	})
+}
+
+func TestTraceNameWriterRetriesFailedLatestNameAtShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := traceNameTestContext(t)
+		writer := new(chatTraceNameWriter)
+		var writes []string
+		group := writer.add(-1, traceNameWriteFunc(func(_ context.Context, _ int64, name string) error {
+			writes = append(writes, name)
+			if len(writes) == 1 {
+				return errors.New("synthetic write failure")
+			}
+			return nil
+		}))
+		stop := writer.start(ctx)
+		defer stop()
+		group.observe(ctx, "latest")
+		synctest.Wait()
+		if len(writes) != 1 {
+			t.Fatalf("expected no immediate retry, got %v", writes)
+		}
+		stop()
+		if !slices.Equal(writes, []string{"latest", "latest"}) || group.persisted != "latest" {
+			t.Fatalf("shutdown did not persist latest name: %v (persisted %q)", writes, group.persisted)
+		}
+	})
 }
