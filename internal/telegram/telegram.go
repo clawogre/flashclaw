@@ -71,13 +71,22 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string) error {
-	return run(ctx, token, chatID, userID, model, history, logger, workspace)
+func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string) error {
+	return run(ctx, token, chatIDs, userID, model, history, logger, workspace)
 }
 
-func run(ctx context.Context, token string, chatID, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
+func run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
+	if len(chatIDs) == 0 || userID <= 0 {
+		return errors.New("Telegram requires an allowed chat and user")
+	}
+	pacers := make(map[int64]*messagePacer, len(chatIDs))
+	for _, id := range chatIDs {
+		if id == 0 || pacers[id] != nil {
+			return errors.New("invalid or duplicate allowed Telegram chat")
+		}
+		pacers[id] = &messagePacer{group: id < 0}
+	}
 	ctx, stop := context.WithCancel(ctx)
-	ctx = withMessagePacer(ctx, chatID < 0)
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
 		Timeout:       55 * time.Second,
@@ -98,8 +107,20 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	topics := make(map[conversation.Key]*topicWorker)
 	tickerStore, _ := history.(conversation.TickerStore)
 	completionStore, _ := history.(conversation.ShellCompletionStore)
+	if tickerStore != nil {
+		startup, cancel := context.WithTimeout(ctx, sendTimeout)
+		err := tickerStore.PruneGroupTickers(startup, chatIDs)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("revoke removed group timers: %w", err)
+		}
+	}
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool) *topicWorker {
+		pacer := pacers[k.ChatID]
+		if pacer == nil {
+			return nil
+		}
 		topicsMu.Lock()
 		defer topicsMu.Unlock()
 		if worker := topics[k]; worker != nil || !create || ctx.Err() != nil {
@@ -110,9 +131,9 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			return nil
 		}
 		worker := &topicWorker{queue: newTopicInbox()}
-		topicCtx := ctx
+		topicCtx := context.WithValue(ctx, messagePacerKey{}, pacer)
 		if tickerStore != nil {
-			topicCtx = withTopicTickers(ctx, tickerStore, k, time.Now)
+			topicCtx = withTopicTickers(topicCtx, tickerStore, k, time.Now)
 			worker.tickers = tickersIn(topicCtx)
 		}
 		if completionStore != nil {
@@ -130,13 +151,15 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 	}
 	if store, ok := history.(conversation.ShellJobStore); ok {
 		var err error
-		shells, err = tools.NewBackgroundShells(ctx, store, chatID, workspace, logger, wakeShellTopic)
+		shells, err = tools.NewBackgroundShells(ctx, store, chatIDs, workspace, logger, wakeShellTopic)
 		if err != nil {
 			return err
 		}
 		ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	}
 	ackSlots := make(chan struct{}, maxCallbackAcks)
+	notices := make(chan accessNotice, accessNoticeQueueSize)
+	noticePacer := &messagePacer{group: true}
 	recent := make(map[int64]struct{})
 	recentCallbacks := make(map[string]struct{})
 	var ids [dedupeWindow]updateIdentity
@@ -172,15 +195,39 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 		}
 		nextID = (nextID + 1) % dedupeWindow
 	}
-	enqueueMessage := func(b *bot.Bot, u *models.Update, command contextCommand) {
-		if k, item, ok := route(u.Message, chatID, userID, b.ID(), command, issued); ok {
-			enqueue(b, k, item, updateIdentity{updateID: u.ID})
-		} else if m := u.Message; m != nil && m.Chat.ID == chatID && m.From != nil && !m.From.IsBot {
-			// Even a visible message that does not enter inference can make
-			// a previous progress message in this topic stale.
+	// Discovery traffic must not evict authorized message deduplication entries.
+	var noticed [dedupeWindow]int64
+	nextNotice := 0
+	noteVisible := func(b *bot.Bot, m *models.Message) {
+		// Even a visible message that does not enter inference can make
+		// a previous progress message in this topic stale.
+		if m.From != nil && !m.From.IsBot {
 			if worker := topic(b, messageKey(m), false); worker != nil && worker.tickers != nil {
 				worker.tickers.display.noteMessage(m.ID)
 			}
+		}
+	}
+	enqueueMessage := func(b *bot.Bot, u *models.Update, command contextCommand) {
+		m := u.Message
+		if m == nil {
+			return
+		}
+		if pacers[m.Chat.ID] == nil || !humanSender(m) || m.From.ID != userID {
+			if notice, ok := newAccessNotice(m); ok && ctx.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
+				select {
+				case notices <- notice:
+					noticed[nextNotice] = u.ID
+					nextNotice = (nextNotice + 1) % len(noticed)
+				default: // Discovery is best-effort; never delay authorized messages.
+				}
+			}
+			noteVisible(b, m)
+			return
+		}
+		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
+			enqueue(b, k, item, updateIdentity{updateID: u.ID})
+		} else {
+			noteVisible(b, m)
 		}
 	}
 	handleUpdate := func(_ context.Context, b *bot.Bot, u *models.Update) {
@@ -192,6 +239,17 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 		if q.ID == "" || len(q.ID) > 256 || ctx.Err() != nil {
 			return
 		}
+		m := q.Message.Message
+		var k conversation.Key
+		var click questionCallback
+		var allowed bool
+		ackCtx := ctx
+		if m != nil && pacers[m.Chat.ID] != nil {
+			k, click, allowed = routeQuestionCallback(q, m.Chat.ID, userID)
+			if allowed {
+				ackCtx = context.WithValue(ctx, messagePacerKey{}, pacers[m.Chat.ID])
+			}
+		}
 		// A topic may be busy with inference. Acknowledge independently with
 		// bounded concurrency and leave all question state to the topic worker.
 		select {
@@ -199,12 +257,12 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			id := q.ID
 			workers.Go(func() {
 				defer func() { <-ackSlots }()
-				answerQuestionCallback(ctx, b, id, logger)
+				answerQuestionCallback(ackCtx, b, id, logger)
 			})
 		default:
 			logger.Warn("Telegram callback acknowledgment limit reached")
 		}
-		if k, click, ok := routeQuestionCallback(q, chatID, userID); ok {
+		if allowed {
 			enqueue(b, k, incoming{callback: &click}, updateIdentity{updateID: u.ID, callbackID: q.ID})
 		}
 	}
@@ -216,7 +274,10 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
 			if ctx.Err() == nil {
-				noteTelegramThrottle(ctx, err)
+				noteTelegramThrottle(context.WithValue(ctx, messagePacerKey{}, noticePacer), err)
+				for _, pacer := range pacers {
+					noteTelegramThrottle(context.WithValue(ctx, messagePacerKey{}, pacer), err)
+				}
 				logger.Warn("Telegram polling failed", zap.String("error_type", fmt.Sprintf("%T", err)))
 			}
 		}))
@@ -225,43 +286,46 @@ func run(ctx context.Context, token string, chatID, userID int64, model conversa
 		return errors.New("Telegram getMe failed; check the test bot token and connectivity")
 	}
 	registerContextCommands(b, enqueueMessage)
-	setContextCommandMenu(ctx, b, chatID, userID, logger)
-	if completionStore != nil {
-		startup, cancel := context.WithTimeout(ctx, sendTimeout)
-		threads, err := completionStore.PendingShellCompletionTopics(startup, chatID, maxTopics)
-		cancel()
-		if err != nil {
-			if ctx.Err() != nil {
+	for _, chatID := range chatIDs {
+		setContextCommandMenu(ctx, b, chatID, userID, logger)
+		if completionStore != nil {
+			startup, cancel := context.WithTimeout(ctx, sendTimeout)
+			threads, err := completionStore.PendingShellCompletionTopics(startup, chatID, maxTopics)
+			cancel()
+			if err != nil {
+				if ctx.Err() != nil {
+					return nil
+				}
+				return fmt.Errorf("recover pending shell completions: %w", err)
+			}
+			for _, thread := range threads {
+				wakeShellTopic(conversation.Key{ChatID: chatID, ThreadID: thread})
+			}
+		}
+		if tickerStore != nil {
+			lookup := func(thread int) *topicTickers {
+				if worker := topic(b, conversation.Key{ChatID: chatID, ThreadID: thread}, true); worker != nil {
+					return worker.tickers
+				}
 				return nil
 			}
-			return fmt.Errorf("recover pending shell completions: %w", err)
-		}
-		for _, thread := range threads {
-			wakeShellTopic(conversation.Key{ChatID: chatID, ThreadID: thread})
-		}
-	}
-	if tickerStore != nil {
-		lookup := func(thread int) *topicTickers {
-			if worker := topic(b, conversation.Key{ChatID: chatID, ThreadID: thread}, true); worker != nil {
-				return worker.tickers
+			resumeAt := time.Now()
+			if err := resumeTickers(ctx, tickerStore, chatID, resumeAt, lookup); err == nil {
+				resumeAt = time.Time{}
+			} else if ctx.Err() == nil {
+				logger.Warn("session timer recovery will retry", zap.Error(err))
 			}
-			return nil
+			workers.Go(func() { runTickers(ctx, tickerStore, chatID, resumeAt, lookup, logger) })
 		}
-		resumeAt := time.Now()
-		if err := resumeTickers(ctx, tickerStore, chatID, resumeAt, lookup); err == nil {
-			resumeAt = time.Time{}
-		} else if ctx.Err() == nil {
-			logger.Warn("session timer recovery will retry", zap.Error(err))
-		}
-		workers.Go(func() { runTickers(ctx, tickerStore, chatID, resumeAt, lookup, logger) })
 	}
+	workers.Go(func() { runAccessNotices(ctx, b, notices, pacers, noticePacer) })
 	logger.Info("FlashClaw polling started")
 	b.Start(ctx)
 	return nil
 }
 
 func route(m *models.Message, chatID, userID, botID int64, command contextCommand, issued *questionMessages) (conversation.Key, incoming, bool) {
-	if m == nil || m.Chat.ID != chatID || m.From == nil || m.From.ID != userID || m.From.IsBot || m.SenderChat != nil || m.ID <= 0 {
+	if !humanSender(m) || m.Chat.ID != chatID || m.From.ID != userID {
 		return conversation.Key{}, incoming{}, false
 	}
 	text := strings.TrimSpace(m.Text)

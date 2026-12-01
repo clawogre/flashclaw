@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
@@ -16,6 +17,34 @@ import (
 var _ conversation.TickerStore = (*Store)(nil)
 
 const maxPendingTickerEvents = 256
+
+// PruneGroupTickers runs before recovery. One database belongs to one
+// FlashClaw instance, so its allowlist governs every negative timer chat ID.
+func (s *Store) PruneGroupTickers(ctx context.Context, allowedChatIDs []int64) error {
+	if allowedChatIDs == nil {
+		allowedChatIDs = []int64{}
+	}
+	allowed, err := json.Marshal(allowedChatIDs)
+	if err != nil {
+		return fmt.Errorf("encode allowed Telegram chat IDs: %w", err)
+	}
+	tx, err := s.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("begin removed group timer cleanup: %w", err)
+	}
+	defer tx.Rollback()
+	q := s.q.WithTx(tx)
+	if err := q.PruneGroupTickers(ctx, string(allowed)); err != nil {
+		return fmt.Errorf("delete removed group timer schedules: %w", err)
+	}
+	if err := q.PruneGroupTickerEvents(ctx, string(allowed)); err != nil {
+		return fmt.Errorf("delete removed group timer events: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("commit removed group timer cleanup: %w", err)
+	}
+	return nil
+}
 
 func (s *Store) ListTickers(ctx context.Context, key conversation.Key, now time.Time) ([]conversation.Ticker, error) {
 	rows, err := s.q.ListTickers(ctx, db.ListTickersParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Now: now.UnixNano()})

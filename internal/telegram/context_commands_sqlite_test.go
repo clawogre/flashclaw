@@ -168,7 +168,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 		done := make(chan error, 1)
 		workspace := t.TempDir()
 		go func() {
-			done <- run(ctx, contextTestToken, chatID, userID, model, store, zap.NewNop(), workspace, opts...)
+			done <- run(ctx, contextTestToken, []int64{chatID}, userID, model, store, zap.NewNop(), workspace, opts...)
 		}()
 		var stopped bool
 		defer func() {
@@ -276,6 +276,8 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			}
 			text := output.form.Get("text")
 			switch {
+			case output.method == "sendMessage" && text == fmt.Sprintf("未授权。你的用户 ID：%d；群 ID：%d。", userID+1, chatID):
+				// This notice is independent of the context command order.
 			case output.method == "sendRichMessage":
 				topicOrder = append(topicOrder, testRichMarkdown(t, output.form.Get("rich_message")))
 			case strings.Contains(text, "08:00 📂 正在压缩上下文…"):

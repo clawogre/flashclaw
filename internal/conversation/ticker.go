@@ -49,9 +49,10 @@ type TickerEvent struct {
 	ScheduledAt time.Time `json:"scheduled_at"`
 }
 
-// TickerStore is an optional Telegram capability. Every operation is scoped
-// to the configured chat or to one topic. A claim removes the events durably.
+// TickerStore is an optional Telegram capability. After startup pruning, each
+// operation is scoped to one chat or topic. A claim removes the events durably.
 type TickerStore interface {
+	PruneGroupTickers(context.Context, []int64) error
 	ListTickers(context.Context, Key, time.Time) ([]Ticker, error)
 	SetTicker(context.Context, Key, Ticker) error
 	RemoveTicker(context.Context, Key, string) (bool, error)

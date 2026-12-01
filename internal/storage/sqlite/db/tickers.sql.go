@@ -323,6 +323,26 @@ func (q *Queries) PendingTickerTopics(ctx context.Context, arg PendingTickerTopi
 	return items, nil
 }
 
+const pruneGroupTickerEvents = `-- name: PruneGroupTickerEvents :exec
+DELETE FROM session_ticker_events
+WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
+`
+
+func (q *Queries) PruneGroupTickerEvents(ctx context.Context, allowedChatIds string) error {
+	_, err := q.db.ExecContext(ctx, pruneGroupTickerEvents, allowedChatIds)
+	return err
+}
+
+const pruneGroupTickers = `-- name: PruneGroupTickers :exec
+DELETE FROM session_tickers
+WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
+`
+
+func (q *Queries) PruneGroupTickers(ctx context.Context, allowedChatIds string) error {
+	_, err := q.db.ExecContext(ctx, pruneGroupTickers, allowedChatIds)
+	return err
+}
+
 const removeTicker = `-- name: RemoveTicker :execrows
 DELETE FROM session_tickers WHERE chat_id = ? AND thread_id = ? AND name = ?
 `

@@ -27,7 +27,25 @@ model:
 
 ## Telegram Bot
 
-用独立测试 Bot，不复用已有 OpenClaw Bot。程序只接受 YAML 指定的一个 chat 和一个用户发送的普通文本、[照片和文档](telegram-media.md)、[问答按钮](tools.md#telegram-问答)操作，以及单独发送的 [`/compact` 和 `/new`](history.md)。其余命令（如 `/start`）在普通对话中会忽略。命令菜单在群聊中仅为指定用户注册，在单聊中只为指定聊天注册。单聊的 chat ID 和用户 ID 通常相同，超级群 chat ID 通常以 `-100` 开头。要接收群内未提及 Bot 的文本，在 BotFather 关闭测试 Bot 的 Group Privacy，再按要求重新加群。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
+使用独立测试 Bot，不复用已有 OpenClaw Bot。`telegram.chat_id` 指定主要聊天（通常是私聊），`telegram.group_chat_ids` 可附加多个群，`telegram.user_id` 是所有聊天唯一获准使用 Bot 的 Telegram 用户。保留旧配置时无需修改；主要聊天也仍可填原有的群 ID。附加群 ID 必须是负整数，不得重复或与主要聊天相同。
+
+```yaml
+telegram:
+  token: 'YOUR_TELEGRAM_BOT_TOKEN'
+  chat_id: 123456789
+  user_id: 123456789
+  group_chat_ids:
+    - -1001234567890
+    - -234567890
+```
+
+要启用群聊，将 Bot 加入群，把该群的数字 ID 写入 `group_chat_ids`，再重启 FlashClaw。入群、管理员身份和 `@` 都不构成授权；运行中不热加载配置，也不提供群内授权命令。超级群 ID 通常以 `-100` 开头。要让 Telegram 投递未提及 Bot 的普通消息，通常需要在 BotFather 关闭 Group Privacy，并将 Bot 移出群后重新加入。
+
+获准用户在这些聊天发的普通文本、[照片和文档](telegram-media.md)无需 `@` 或回复 Bot。也支持[问答按钮](tools.md#telegram-问答)、[`/compact`、`/new`](history.md)和 [`/ticker`](tickers.md)；其他命令（如 `/start`）不进入普通对话。授权覆盖该群的所有话题，历史按聊天及话题分别保存。群里有其他成员时仍会响应获准用户；其他成员不能触发模型或执行命令，但可以看到群内的回复和附件。以群身份发送的消息（例如匿名管理员发言）不放行。
+
+未授权的用户或聊天发来普通消息时，Bot 只在原聊天和话题发送固定提示，列出发件人自己的用户 ID 和当前聊天 ID，便于配置，不调用模型、不下载文件、不写对话历史。系统事件和 Bot 消息不回复；固定提示有单独的处理队列和限流，不补发。
+
+从列表移除群并成功重启后，该群不再接收模型回复，所有话题的旧定时器和未领取的触发会被清除；重新加入列表不会恢复旧定时器。对话归档不会被删除。把实际工作区放在仓库外，含 Bot token 或 API key 的 YAML 权限设为 `0600`，不要提交。
 
 Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在输入」。如果聊天不允许反应或状态提示，Bot 仍会照常回复。
 

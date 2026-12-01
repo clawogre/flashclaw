@@ -227,7 +227,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 				replies <- r.FormValue("message_thread_id")
 			} else if got := r.FormValue("text"); got == attachmentContextNotice {
 				notices <- r.FormValue("message_thread_id")
-			} else {
+			} else if !strings.HasPrefix(got, "未授权。") {
 				t.Errorf("unexpected additional reply: %q", got)
 			}
 			telegramOK(w, models.Message{ID: 100})
@@ -292,7 +292,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	done := make(chan error, 1)
 	hist := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	go func() {
-		done <- run(ctx, "100:media", chatID, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL("https://bot-api.invalid"))
+		done <- run(ctx, "100:media", []int64{chatID}, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL("https://bot-api.invalid"))
 	}()
 	defer func() {
 		cancel()

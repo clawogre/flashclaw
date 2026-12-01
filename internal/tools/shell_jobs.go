@@ -58,7 +58,7 @@ type activeShellJob struct {
 type BackgroundShells struct {
 	lifetime  context.Context
 	store     conversation.ShellJobStore
-	chatID    int64
+	chatIDs   map[int64]struct{}
 	workspace string
 	logger    *zap.Logger
 	wake      func(conversation.Key)
@@ -69,17 +69,22 @@ type BackgroundShells struct {
 	closed    bool
 }
 
-func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatID int64, workspace string, logger *zap.Logger, wake func(conversation.Key)) (*BackgroundShells, error) {
+func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatIDs []int64, workspace string, logger *zap.Logger, wake func(conversation.Key)) (*BackgroundShells, error) {
 	recovery, cancel := context.WithTimeout(ctx, shellJobWriteTimeout)
 	defer cancel()
 	// Closing the previous instance's pipes tells its guards to stop their groups.
 	// Recovery only changes persisted state, with no saved command or PID.
-	if err := store.InterruptShellJobs(recovery, chatID); err != nil {
-		return nil, fmt.Errorf("recover background shell jobs: %w", err)
+	for _, chatID := range chatIDs {
+		if err := store.InterruptShellJobs(recovery, chatID); err != nil {
+			return nil, fmt.Errorf("recover background shell jobs: %w", err)
+		}
 	}
 	m := &BackgroundShells{
-		lifetime: ctx, store: store, chatID: chatID, workspace: workspace, logger: logger, wake: wake,
+		lifetime: ctx, store: store, chatIDs: make(map[int64]struct{}, len(chatIDs)), workspace: workspace, logger: logger, wake: wake,
 		active: make(map[string]*activeShellJob), resetting: make(map[conversation.Key]bool),
+	}
+	for _, chatID := range chatIDs {
+		m.chatIDs[chatID] = struct{}{}
 	}
 	context.AfterFunc(ctx, m.Close)
 	return m, nil
@@ -87,7 +92,7 @@ func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, 
 
 // Scope captures the topic's persisted generation for a new foreground turn.
 func (m *BackgroundShells) Scope(ctx context.Context, key conversation.Key) (conversation.ShellJobScope, bool) {
-	if key.ChatID != m.chatID {
+	if _, allowed := m.chatIDs[key.ChatID]; !allowed {
 		return conversation.ShellJobScope{}, false
 	}
 	generation, err := m.store.ShellGeneration(ctx, key)
@@ -102,7 +107,7 @@ func (m *BackgroundShells) Scope(ctx context.Context, key conversation.Key) (con
 
 // WithTools binds job access to the turn's original persisted generation.
 func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.ShellJobScope, canStart func() bool) context.Context {
-	if scope.ChatID != m.chatID {
+	if _, allowed := m.chatIDs[scope.ChatID]; !allowed {
 		return ctx
 	}
 	ctx = withTurnTool(ctx, turnTool{def: shellStatus, execute: func(ctx context.Context, args string) TurnResult {

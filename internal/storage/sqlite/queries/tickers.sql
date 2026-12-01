@@ -21,6 +21,14 @@ DELETE FROM session_tickers WHERE chat_id = ? AND thread_id = ?;
 -- name: ClearTickerEvents :exec
 DELETE FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?;
 
+-- name: PruneGroupTickers :exec
+DELETE FROM session_tickers
+WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(sqlc.arg(allowed_chat_ids) AS TEXT)));
+
+-- name: PruneGroupTickerEvents :exec
+DELETE FROM session_ticker_events
+WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(sqlc.arg(allowed_chat_ids) AS TEXT)));
+
 -- name: AdvanceOverdueTickers :exec
 UPDATE session_tickers
 SET next_at = next_at + ((sqlc.arg(now) - next_at) / interval_ns + 1) * interval_ns

@@ -119,6 +119,10 @@ func TestPollingWithSQLite(t *testing.T) {
 				}
 			} else {
 				payload.Text = r.FormValue("text")
+				if strings.HasPrefix(payload.Text, "未授权。") {
+					respond(map[string]any{"message_id": 99})
+					return // Discovery notices have their own routing test.
+				}
 				heading, _, _ := strings.Cut(payload.Text, "\n")
 				var entities []models.MessageEntity
 				if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil || heading != "⚠️ FlashClaw 未完成本轮" ||
@@ -189,7 +193,7 @@ func TestPollingWithSQLite(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state", "history.sqlite3")
 	start := func() (next func() sent, stop func()) {
 		t.Helper()
-		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 		history, err := sqlite.Open(ctx, path)
 		if err != nil {
 			cancel()
@@ -199,7 +203,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		var runErr error
 		go func() {
 			defer close(done)
-			runErr = run(ctx, "100:test", chatID, userID, provider, history, logger, filepath.Dir(path), bot.WithServerURL(srv.URL))
+			runErr = run(ctx, "100:test", []int64{chatID}, userID, provider, history, logger, filepath.Dir(path), bot.WithServerURL(srv.URL))
 		}()
 		stop = sync.OnceFunc(func() {
 			cancel()

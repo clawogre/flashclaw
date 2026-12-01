@@ -220,3 +220,30 @@ func TestTickerMigrationIsAdditive(t *testing.T) {
 		t.Fatalf("version 4 history after Down = %+v, %v", rows, err)
 	}
 }
+
+func TestPruneGroupTickersRollsBackSchedulesWhenEventDeletionFails(t *testing.T) {
+	ctx := t.Context()
+	store := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	key := conversation.Key{ChatID: -1001234567890, ThreadID: 20}
+	start := time.Now().Truncate(time.Second)
+	cmd := conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check fixture", Interval: "5m", ExpiresIn: "1h"}
+	if _, err := cmd.Execute(ctx, store, key, start); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.FireTickers(ctx, key.ChatID, start.Add(5*time.Minute), 8); err != nil || n != 1 {
+		t.Fatalf("seed event = %d, %v", n, err)
+	}
+	if _, err := store.conn.ExecContext(ctx, `CREATE TRIGGER stop_prune BEFORE DELETE ON session_ticker_events
+		BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.PruneGroupTickers(ctx, nil); err == nil {
+		t.Fatal("expected prune failure")
+	}
+	if got, err := store.ListTickers(ctx, key, start); err != nil || len(got) != 1 {
+		t.Fatalf("schedule deletion was not rolled back: %v, %v", got, err)
+	}
+	if pending, err := store.HasPendingTickerEvents(ctx, key); err != nil || !pending {
+		t.Fatalf("pending event did not survive rollback: %v, %v", pending, err)
+	}
+}
