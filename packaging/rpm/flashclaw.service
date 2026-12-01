@@ -1,0 +1,17 @@
+[Unit]
+Description=FlashClaw Telegram personal assistant
+Wants=network-online.target
+After=network-online.target
+AssertPathExists=/root/flashclaw/data/flashclaw.yaml
+
+[Service]
+Type=exec
+User=root
+WorkingDirectory=/root/flashclaw/workspace
+ExecStart=/usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/flashclaw/data
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
