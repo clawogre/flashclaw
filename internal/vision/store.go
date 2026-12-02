@@ -114,7 +114,7 @@ func (s *Store) Get(ctx context.Context, id string) (Image, error) {
 	if err := s.catalog.RecordImageUse(ctx, id, time.Now().UTC()); err != nil {
 		return Image{}, fmt.Errorf("%w: record image retrieval: %w", ErrImageStoreUnavailable, err)
 	}
-	return Image{mediaType: mimeForSuffix(rec.Stored.Suffix), data: body}, nil
+	return Image{mediaType: mimeForSuffix(rec.Stored.Suffix), data: body, width: rec.Stored.Width, height: rec.Stored.Height}, nil
 }
 
 func imagePath(id string) string { return filepath.Join("image", id[:2], id) }

@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -91,5 +92,56 @@ func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
 	after, err := store.Metadata(ctx, id)
 	if err != nil || after != used {
 		t.Fatalf("metadata changed on duplicate admission or failed reads: %+v, %v", after, err)
+	}
+}
+
+func TestTakeModelImagesUsesStoredAndLegacyRasterDimensions(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	store := vision.NewStore(dir, db)
+	var source bytes.Buffer
+	if err := png.Encode(&source, image.NewGray(image.Rect(0, 0, 10_240, 40))); err != nil {
+		t.Fatal(err)
+	}
+	id, err := store.Put(ctx, &source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := png.Encode(&source, image.NewGray(image.Rect(0, 0, 12, 5))); err != nil {
+		t.Fatal(err)
+	}
+	legacy, err := vision.Read(&source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, h := legacy.Dimensions(); w != 12 || h != 5 {
+		t.Fatalf("legacy raster dimensions = %dx%d", w, h)
+	}
+	ctx = conversation.WithModelImage(conversation.WithImageStore(ctx, store), legacy)
+	clean, parts, err := conversation.TakeModelImages(ctx, []conversation.Message{
+		{Role: "user", ImageID: id},
+		{Role: "user", Content: "image://" + id},
+		{Role: "user", ImageID: id},
+	})
+	if err != nil || len(parts) != 2 || len(parts[0]) != 1 || len(parts[2]) != 2 || parts[0][0] != parts[2][0] {
+		t.Fatalf("unexpected request image parts: %v", err)
+	}
+	if w, h := parts[0][0].Dimensions(); w != 8192 || h != 32 || !strings.HasPrefix(parts[0][0].DataURL(), "data:image/webp;base64,") {
+		t.Fatalf("stored raster dimensions = %dx%d, expected resized WebP", w, h)
+	}
+	if w, h := parts[2][1].Dimensions(); w != 12 || h != 5 || parts[2][1].DataURL() != legacy.DataURL() {
+		t.Fatalf("legacy resolved dimensions = %dx%d or URL changed", w, h)
+	}
+	if _, url, err := conversation.TakeModelImageURL(clean, nil); err != nil || url != "" {
+		t.Fatalf("legacy image remained in downstream context: %v", err)
+	}
+	record, err := store.Metadata(ctx, id)
+	if err != nil || record.UseCount != 1 || record.Original.Width != 10_240 || record.Stored.Width != 8192 {
+		t.Fatalf("expected one counted read with distinct original and stored dimensions: %+v, %v", record, err)
 	}
 }

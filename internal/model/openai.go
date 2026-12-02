@@ -127,42 +127,42 @@ type openAIChoice struct {
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.complete", "")
 	defer func() { turn.End(err) }()
-	ctx, messageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
+	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
 	}
-	if len(messageURLs) != 0 {
+	if len(messageImages) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
 	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
-	imageURLs := make(map[int][]string)
-	wireBoundary := input.appendMessages(messages, &ids, messageURLs, imageURLs, boundary)
-	var retiredURLs map[int][]string
+	imageParts := make(map[int][]vision.ModelImage)
+	wireBoundary := input.appendMessages(messages, &ids, messageImages, imageParts, boundary)
+	var retiredImages map[int][]vision.ModelImage
 	replacePrefix := func(messages []conversation.Message) error {
-		_, urls, err := conversation.TakeModelImageURLs(ctx, messages)
+		_, urls, err := conversation.TakeModelImages(ctx, messages)
 		if err != nil {
 			return err
 		}
 		prefix := openAIRequest{Messages: []openAIMessage{input.Messages[0]}}
-		wireURLs := make(map[int][]string)
-		newBoundary := prefix.appendMessages(messages, &ids, urls, wireURLs, len(messages))
+		wireImages := make(map[int][]vision.ModelImage)
+		newBoundary := prefix.appendMessages(messages, &ids, urls, wireImages, len(messages))
 		input.Messages = append(prefix.Messages, input.Messages[wireBoundary:]...)
 		input.images = ReplaceImageIndexes(input.images, prefix.images, wireBoundary, newBoundary)
-		retiredURLs = PrefixImageURLs(imageURLs, wireBoundary)
-		imageURLs = ReplaceImageIndexes(imageURLs, wireURLs, wireBoundary, newBoundary)
+		retiredImages = PrefixImages(imageParts, wireBoundary)
+		imageParts = ReplaceImageIndexes(imageParts, wireImages, wireBoundary, newBoundary)
 		return nil
 	}
 	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
 		return EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
 	}
 	rejectEcho := func(structured bool, values ...string) error {
-		if err := vision.RejectModelImageEcho(imageURLs, structured, values...); err != nil {
+		if err := vision.RejectModelImageEcho(imageParts, structured, values...); err != nil {
 			return err
 		}
-		return vision.RejectModelImageEcho(retiredURLs, structured, values...)
+		return vision.RejectModelImageEcho(retiredImages, structured, values...)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -181,14 +181,14 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	}
 	for {
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
-			return input.requestLimit(len(imageURLs) != 0)
+			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) { return encode(func() ([]byte, error) { return input.encode() }) })
 		if err != nil {
 			return "", err
 		}
 		var followUps []string
 		var calls []openAIToolCall
-		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageURLs), func(choice openAIChoice) error {
+		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), func(choice openAIChoice) error {
 			if err := rejectEcho(false, choice.Message.Content); err != nil {
 				return err
 			}
@@ -230,15 +230,15 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			continue
 		}
 		if len(calls) != 0 {
-			hadImages := len(imageURLs) != 0
-			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, &imageURLs, encode)
+			hadImages := len(imageParts) != 0
+			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
 			}
 			if terminal != nil {
 				return terminal.Text, nil
 			}
-			if !hadImages && len(imageURLs) != 0 {
+			if !hadImages && len(imageParts) != 0 {
 				ctx = tracing.OmitVisionContent(ctx)
 			}
 			appendUser(batch)
@@ -284,11 +284,11 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
 	}}
-	var imageURLs map[int][]string
+	var imageParts map[int][]vision.ModelImage
 	if len(imageIDs) != 0 {
 		var messages []conversation.Message
 		var err error
-		ctx, messages, imageURLs, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
+		ctx, messages, imageParts, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
 		if err != nil {
 			return "", err
 		}
@@ -296,7 +296,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		for i, message := range messages[1:] {
 			index := len(input.Messages)
 			input.Messages = append(input.Messages, openAIMessage{Role: "user"})
-			input.setImages(index, message.Content, imageURLs[i+1])
+			input.setImages(index, message.Content, imageParts[i+1])
 		}
 	}
 	body, err := input.encode()
@@ -307,8 +307,8 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		}
 		return "", err
 	}
-	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageURLs), func(choice openAIChoice) error {
-		if err := vision.RejectModelImageEcho(imageURLs, false, choice.Message.Content); err != nil {
+	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), func(choice openAIChoice) error {
+		if err := vision.RejectModelImageEcho(imageParts, false, choice.Message.Content); err != nil {
 			return err
 		}
 		var finish, refusal string
@@ -346,7 +346,7 @@ func (c openAIChoice) isFinalAssistant() bool {
 	return err == nil && len(calls) == 0
 }
 
-func (r *openAIRequest) appendMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, urls, wireURLs map[int][]string, boundary int) int {
+func (r *openAIRequest) appendMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, urls, wireImages map[int][]vision.ModelImage, boundary int) int {
 	wireBoundary := len(r.Messages)
 	for i, message := range messages {
 		index := len(r.Messages)
@@ -355,7 +355,7 @@ func (r *openAIRequest) appendMessages(messages []conversation.Message, ids *con
 		}
 		if images := urls[i]; len(images) != 0 {
 			r.setImages(index, message.Content, images)
-			wireURLs[index] = images
+			wireImages[index] = images
 		}
 		r.appendHistory(message, ids)
 	}
@@ -420,13 +420,13 @@ func (c openAIChoice) toolCalls() ([]openAIToolCall, error) {
 	return calls, nil
 }
 
-func (r *openAIRequest) setImages(index int, text string, urls []string) {
+func (r *openAIRequest) setImages(index int, text string, urls []vision.ModelImage) {
 	parts := make([]openAIContentPart, 0, 1+len(urls))
 	if text != "" {
 		parts = append(parts, openAIContentPart{Type: "text", Text: text})
 	}
 	for _, url := range urls {
-		parts = append(parts, openAIContentPart{Type: "image_url", ImageURL: &openAIImageURL{URL: url}})
+		parts = append(parts, openAIContentPart{Type: "image_url", ImageURL: &openAIImageURL{URL: url.DataURL()}})
 	}
 	if r.images == nil {
 		r.images = make(map[int][]openAIContentPart)
@@ -487,7 +487,7 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs, imageURLs *map[int][]string, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
@@ -604,10 +604,10 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	// messages only after every result in the batch has been paired.
 	for _, image := range retrieved {
 		index := len(input.Messages)
-		urls := []string{image.Image.DataURL()}
+		urls := []vision.ModelImage{image.Image.ForModel()}
 		input.Messages = append(input.Messages, openAIMessage{Role: "user"})
 		input.setImages(index, image.Label(), urls)
-		(*imageURLs)[index] = urls
+		(*imageParts)[index] = urls
 	}
 	return batch, terminal, nil
 }

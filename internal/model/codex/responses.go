@@ -81,11 +81,11 @@ func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
-	ctx, messageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
+	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
 	}
-	if len(messageURLs) != 0 {
+	if len(messageImages) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
 	}
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
@@ -93,23 +93,23 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	var ids conversation.ToolCallIDs
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	input, imageURLs, wireBoundary, err := encodeInput(messages, &ids, messageURLs, boundary)
+	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary)
 	if err != nil {
 		return "", err
 	}
-	var retiredURLs map[int][]string
+	var retiredImages map[int][]vision.ModelImage
 	replacePrefix := func(messages []conversation.Message) error {
-		_, urls, err := conversation.TakeModelImageURLs(ctx, messages)
+		_, urls, err := conversation.TakeModelImages(ctx, messages)
 		if err != nil {
 			return err
 		}
-		prefix, wireURLs, newBoundary, err := encodeInput(messages, &ids, urls, len(messages))
+		prefix, wireImages, newBoundary, err := encodeInput(messages, &ids, urls, len(messages))
 		if err != nil {
 			return err
 		}
 		input = append(prefix, input[wireBoundary:]...)
-		retiredURLs = model.PrefixImageURLs(imageURLs, wireBoundary)
-		imageURLs = model.ReplaceImageIndexes(imageURLs, wireURLs, wireBoundary, newBoundary)
+		retiredImages = model.PrefixImages(imageParts, wireBoundary)
+		imageParts = model.ReplaceImageIndexes(imageParts, wireImages, wireBoundary, newBoundary)
 		return nil
 	}
 	appendFollowUps := func(followUps []string) {
@@ -127,7 +127,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	// Do not stream partial reasoning from a visual request to Telegram before
 	// the completed response has been validated.
-	if len(imageURLs) == 0 && conversation.HasReasoningSummarySink(ctx) {
+	if len(imageParts) == 0 && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -152,12 +152,12 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	seen := map[string]bool{}
 	encode := func() ([]byte, error) {
 		req["input"] = input
-		return m.encodeRequest(req, len(imageURLs) != 0)
+		return m.encodeRequest(req, len(imageParts) != 0)
 	}
 	firstRequest := true
 	for {
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
-			if len(imageURLs) != 0 {
+			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()
 			}
 			return maxCodexRequestBytes
@@ -168,16 +168,16 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		var followUps []string
-		options := responseOptions{imageCount: model.ImagePartCount(imageURLs)}
+		options := responseOptions{imageCount: model.ImagePartCount(imageParts)}
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
-			for _, byIndex := range [...]map[int][]string{imageURLs, retiredURLs} {
+			for _, byIndex := range [...]map[int][]vision.ModelImage{imageParts, retiredImages} {
 				for _, urls := range byIndex {
 					for _, url := range urls {
-						if err := completed.rejectImageEcho(url); err != nil {
+						if err := completed.rejectImageEcho(url.DataURL()); err != nil {
 							return err
 						}
 					}
@@ -289,8 +289,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		// Pair every call with its text result before adding image input.
 		for _, image := range retrieved {
-			urls := []string{image.Image.DataURL()}
-			imageURLs[len(input)] = urls
+			urls := []vision.ModelImage{image.Image.ForModel()}
+			imageParts[len(input)] = urls
 			input = append(input, userInputWithImages(image.Label(), urls))
 		}
 		if len(retrieved) != 0 {
@@ -432,16 +432,16 @@ type inputItem struct {
 	Content []map[string]any `json:"content"`
 }
 
-func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, imageURLs map[int][]string) ([]any, error) {
+func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage) ([]any, error) {
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
 		return nil, errors.New("Codex input must end with a user message")
 	}
-	items, _, _, err := encodeInput(messages, ids, imageURLs, len(messages))
+	items, _, _, err := encodeInput(messages, ids, imageParts, len(messages))
 	return items, err
 }
 
-func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageURLs map[int][]string, boundary int) ([]any, map[int][]string, int, error) {
-	wireURLs := make(map[int][]string)
+func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage, boundary int) ([]any, map[int][]vision.ModelImage, int, error) {
+	wireImages := make(map[int][]vision.ModelImage)
 	wireBoundary := 0
 	out := make([]any, 0, len(messages))
 	for index, msg := range messages {
@@ -463,9 +463,9 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 		}
 		switch msg.Role {
 		case "user":
-			urls := imageURLs[index]
+			urls := imageParts[index]
 			if len(urls) != 0 {
-				wireURLs[len(out)] = urls
+				wireImages[len(out)] = urls
 			}
 			out = append(out, userInputWithImages(msg.Content, urls))
 		case "assistant":
@@ -477,7 +477,7 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 	if boundary == len(messages) {
 		wireBoundary = len(out)
 	}
-	return out, wireURLs, wireBoundary, nil
+	return out, wireImages, wireBoundary, nil
 }
 
 func assistantInput(text string) inputItem {
@@ -495,13 +495,13 @@ func userInput(text string) inputItem {
 	return inputItem{Type: "message", Role: "user", Content: []map[string]any{{"type": "input_text", "text": text}}}
 }
 
-func userInputWithImages(text string, urls []string) inputItem {
+func userInputWithImages(text string, urls []vision.ModelImage) inputItem {
 	item := userInput(text)
 	if len(urls) != 0 && text == "" {
 		item.Content = nil
 	}
 	for _, url := range urls {
-		item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": url, "detail": "auto"})
+		item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": url.DataURL(), "detail": "auto"})
 	}
 	return item
 }

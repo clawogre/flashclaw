@@ -43,7 +43,7 @@ The user messages after the transcript contain historical attachments in transcr
 
 // TakeSummaryImages pairs every typed historical attachment with its own
 // label and resolves each distinct ID once for the request.
-func TakeSummaryImages(ctx context.Context, transcript string, imageIDs []string) (context.Context, []Message, map[int][]string, error) {
+func TakeSummaryImages(ctx context.Context, transcript string, imageIDs []string) (context.Context, []Message, map[int][]vision.ModelImage, error) {
 	ctx = withoutModelImage(ctx)
 	messages := make([]Message, 1, 1+len(imageIDs))
 	messages[0] = Message{Role: "user", Content: transcript}
@@ -53,8 +53,8 @@ func TakeSummaryImages(ctx context.Context, transcript string, imageIDs []string
 		}
 		messages = append(messages, Message{Role: "user", Content: "Historical attachment: image://" + id, ImageID: id})
 	}
-	ctx, urls, err := TakeModelImageURLs(ctx, messages)
-	return ctx, messages, urls, err
+	ctx, parts, err := TakeModelImages(ctx, messages)
+	return ctx, messages, parts, err
 }
 
 type compactionTranscript struct {

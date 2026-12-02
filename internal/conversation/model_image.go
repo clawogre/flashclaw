@@ -129,15 +129,15 @@ func withoutModelImage(ctx context.Context) context.Context {
 	return ctx
 }
 
-// TakeModelImageURLs resolves typed references for this call, once per ID,
+// TakeModelImages resolves typed references for this call, once per ID,
 // leaving transcript messages and persisted records unchanged. Callers reuse
-// the returned URLs across transport continuations of the same call.
-func TakeModelImageURLs(ctx context.Context, messages []Message) (context.Context, map[int][]string, error) {
+// the returned image parts across transport continuations of the same call.
+func TakeModelImages(ctx context.Context, messages []Message) (context.Context, map[int][]vision.ModelImage, error) {
 	images := ImageStore(ctx)
 	legacy, hasLegacy := ctx.Value(modelImageKey{}).(vision.Image)
 	ctx = withoutModelImage(ctx)
-	var urls map[int][]string
-	var cache map[string]string
+	var parts map[int][]vision.ModelImage
+	var cache map[string]vision.ModelImage
 	for index, message := range messages {
 		if message.ImageID == "" {
 			continue
@@ -148,34 +148,49 @@ func TakeModelImageURLs(ctx context.Context, messages []Message) (context.Contex
 		if images == nil {
 			return ctx, nil, vision.ErrImageStoreUnavailable
 		}
-		if urls == nil {
-			urls = make(map[int][]string)
-			cache = make(map[string]string)
+		if parts == nil {
+			parts = make(map[int][]vision.ModelImage)
+			cache = make(map[string]vision.ModelImage)
 		}
-		url := cache[message.ImageID]
-		if url == "" {
+		part := cache[message.ImageID]
+		if part.DataURL() == "" {
 			img, err := images.Get(ctx, message.ImageID)
 			if err != nil {
 				return ctx, nil, err
 			}
-			url = img.DataURL()
-			cache[message.ImageID] = url
+			part = img.ForModel()
+			cache[message.ImageID] = part
 		}
-		urls[index] = append(urls[index], url)
+		parts[index] = append(parts[index], part)
 	}
 	if hasLegacy {
 		n := len(messages)
 		if n == 0 || messages[n-1].Role != "user" || messages[n-1].ToolRound != nil {
 			return ctx, nil, errors.New("image requires a current user message")
 		}
-		url := legacy.DataURL()
-		if url == "" {
+		part := legacy.ForModel()
+		if part.DataURL() == "" {
 			return ctx, nil, vision.ErrInvalidImage
 		}
-		if urls == nil {
-			urls = make(map[int][]string)
+		if parts == nil {
+			parts = make(map[int][]vision.ModelImage)
 		}
-		urls[n-1] = append(urls[n-1], url)
+		parts[n-1] = append(parts[n-1], part)
+	}
+	return ctx, parts, nil
+}
+
+// TakeModelImageURLs projects typed image parts for legacy callers.
+func TakeModelImageURLs(ctx context.Context, messages []Message) (context.Context, map[int][]string, error) {
+	ctx, parts, err := TakeModelImages(ctx, messages)
+	if len(parts) == 0 || err != nil {
+		return ctx, nil, err
+	}
+	urls := make(map[int][]string, len(parts))
+	for index, images := range parts {
+		for _, image := range images {
+			urls[index] = append(urls[index], image.DataURL())
+		}
 	}
 	return ctx, urls, nil
 }

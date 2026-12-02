@@ -8,6 +8,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 // Summarize makes one text-only inference request using the normal OAuth transport.
@@ -53,16 +54,16 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		"instructions": prompt,
 		"input":        []inputItem{userInput(transcript)},
 	}
-	var imageURLs map[int][]string
+	var imageParts map[int][]vision.ModelImage
 	if len(imageIDs) != 0 {
 		var messages []conversation.Message
-		ctx, messages, imageURLs, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
+		ctx, messages, imageParts, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
 		if err != nil {
 			return "", err
 		}
 		ctx = tracing.OmitVisionContent(ctx)
 		var ids conversation.ToolCallIDs
-		req["input"], err = encodeMessages(messages, &ids, imageURLs)
+		req["input"], err = encodeMessages(messages, &ids, imageParts)
 		if err != nil {
 			return "", err
 		}
@@ -70,7 +71,7 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 	if m.reasoningEffort != "" && (operation != "model.compaction" || m.compactionEffort) {
 		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
 	}
-	imageCount := model.ImagePartCount(imageURLs)
+	imageCount := model.ImagePartCount(imageParts)
 	body, err := m.encodeRequest(req, imageCount != 0)
 	if errors.Is(err, errCodexRequestTooLarge) {
 		return "", conversation.ErrCompactionInputTooLarge
@@ -83,9 +84,9 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		return "", err
 	}
 	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation, imageCount: imageCount}, func(completed completion) error {
-		for _, urls := range imageURLs {
+		for _, urls := range imageParts {
 			for _, url := range urls {
-				if err := completed.rejectImageEcho(url); err != nil {
+				if err := completed.rejectImageEcho(url.DataURL()); err != nil {
 					return err
 				}
 			}

@@ -1,6 +1,10 @@
 package model
 
-import "go.uber.org/zap"
+import (
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+)
 
 const (
 	DefaultImageRequestMaxBytes = 64 << 20
@@ -42,7 +46,7 @@ func (b ImageRequestBudget) WarnOutbound(operation string, size, imageCount int)
 }
 
 // ImagePartCount counts typed parts rather than strings in request content.
-func ImagePartCount(urls map[int][]string) int {
+func ImagePartCount(urls map[int][]vision.ModelImage) int {
 	n := 0
 	for _, parts := range urls {
 		n += len(parts)
