@@ -26,17 +26,17 @@ import (
 func TestSelectModelBackend(t *testing.T) {
 	cfg := config.Model{Name: "test-model", BaseURL: "https://example.test/v1", APIKey: "test-key"}
 	oauth := config.Codex{StateDir: filepath.Join(t.TempDir(), "credentials")}
-	p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil)
+	p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil, nil)
 	if _, ok := p.(*model.OpenAI); err != nil || !ok {
 		t.Fatalf("default backend %T: %v", p, err)
 	}
 	cfg.Backend, cfg.BaseURL, cfg.APIKey = "codex-oauth", ":ignored", ""
-	p, err = modelFromConfig(cfg, oauth, "Test prompt.", nil)
+	p, err = modelFromConfig(cfg, oauth, "Test prompt.", nil, nil)
 	if _, ok := p.(*codex.Model); err != nil || !ok {
 		t.Fatalf("Codex backend %T: %v", p, err)
 	}
 	cfg.Backend = "invalid"
-	if p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil); p != nil || err == nil {
+	if p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil, nil); p != nil || err == nil {
 		t.Fatalf("invalid backend should not fall back: %T, %v", p, err)
 	}
 }
@@ -61,7 +61,7 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 			if cfg.Model.ReasoningEffort != tc.effort {
 				t.Fatal("YAML reasoning effort was not loaded")
 			}
-			provider, err := modelFromConfig(cfg.Model, config.Codex{StateDir: filepath.Join(dir, "codex")}, "Test prompt.", nil)
+			provider, err := modelFromConfig(cfg.Model, config.Codex{StateDir: filepath.Join(dir, "codex")}, "Test prompt.", nil, nil)
 			if tc.wantError == "" {
 				if _, ok := provider.(*codex.Model); err != nil || !ok {
 					t.Fatalf("expected a Codex model, got %T: %v", provider, err)

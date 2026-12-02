@@ -73,11 +73,27 @@ func (t Telegram) validateGroupChatIDs() error {
 }
 
 type Model struct {
-	Backend         string `yaml:"backend"`
-	Name            string `yaml:"name"`
-	BaseURL         string `yaml:"base_url"`
-	APIKey          string `yaml:"api_key"`
-	ReasoningEffort string `yaml:"reasoning_effort"`
+	Backend              string    `yaml:"backend"`
+	Name                 string    `yaml:"name"`
+	BaseURL              string    `yaml:"base_url"`
+	APIKey               string    `yaml:"api_key"`
+	ReasoningEffort      string    `yaml:"reasoning_effort"`
+	ImageRequestMaxBytes byteLimit `yaml:"image_request_max_bytes"`
+}
+
+// byteLimit rejects YAML scalar coercions such as fractional values.
+type byteLimit int
+
+func (limit *byteLimit) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
+		return errors.New("image request byte limit must be an integer")
+	}
+	var n int
+	if err := node.Decode(&n); err != nil {
+		return err
+	}
+	*limit = byteLimit(n)
+	return nil
 }
 
 type Memory struct {
@@ -145,6 +161,12 @@ func Load(path string) (Config, error) {
 	}
 	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
 		return Config{}, err
+	}
+	if cfg.Model.ImageRequestMaxBytes < 0 {
+		return Config{}, errors.New("model.image_request_max_bytes must be nonnegative")
+	}
+	if cfg.SummaryModel != nil && cfg.SummaryModel.ImageRequestMaxBytes < 0 {
+		return Config{}, errors.New("summary_model.image_request_max_bytes must be nonnegative")
 	}
 	summaryKey := cfg.SummaryModel != nil && cfg.SummaryModel.APIKey != ""
 	if (summaryKey || cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {

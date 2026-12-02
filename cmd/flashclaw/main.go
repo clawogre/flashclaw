@@ -115,7 +115,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 				return memory.ReadContext(load, layout.WorkDir, layout.DataDir, logger)
 			})
 		}
-		return ask(ctx, cfg, prompt, registry, in, out)
+		return ask(ctx, logger, cfg, prompt, registry, in, out)
 	}
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
 	return run(ctx, logger, cfg, prompt, registry, layout)
@@ -167,7 +167,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if cfg.Memory.Enabled {
 		prompt += "\n\n" + memory.ChatInstructions
 	}
-	provider, err := modelsFromConfig(cfg, prompt, registry)
+	provider, err := modelsFromConfig(cfg, prompt, registry, logger)
 	if err != nil {
 		return err
 	}
@@ -204,7 +204,8 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
 }
 
-func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry) (conversation.Model, error) {
+func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry, logger *zap.Logger) (conversation.Model, error) {
+	budget := model.ImageRequestBudget{MaxBytes: int(cfg.ImageRequestMaxBytes), Logger: logger}
 	name := strings.TrimSpace(cfg.Name)
 	switch strings.TrimSpace(cfg.Backend) {
 	case "", "openai-compatible":
@@ -215,7 +216,7 @@ func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, regist
 		if err != nil {
 			return nil, err
 		}
-		return provider.WithTools(registry), nil
+		return provider.WithTools(registry).WithImageRequestBudget(budget), nil
 	case "codex-oauth":
 		session, err := codexSession(oauth)
 		if err != nil {
@@ -225,7 +226,7 @@ func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, regist
 		if err != nil {
 			return nil, err
 		}
-		return provider.WithTools(registry), nil
+		return provider.WithTools(registry).WithImageRequestBudget(budget), nil
 	default:
 		return nil, errors.New("model.backend must be openai-compatible or codex-oauth")
 	}
@@ -233,7 +234,7 @@ func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, regist
 
 // ask exercises the normal conversation path without a Telegram bot. An
 // explicit database path avoids accidentally writing to the default bot DB.
-func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.Registry, in io.Reader, out io.Writer) (err error) {
+func ask(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, in io.Reader, out io.Writer) (err error) {
 	path := strings.TrimSpace(cfg.Storage.DBPath)
 	if path == "" || !filepath.IsAbs(path) {
 		return errors.New("flashclaw ask requires an absolute storage.db_path for local conversation history")
@@ -246,7 +247,7 @@ func ask(ctx context.Context, cfg config.Config, prompt string, registry *tools.
 	if len(data) > maxInput {
 		return errors.New("prompt exceeds stdin size limit")
 	}
-	provider, err := modelsFromConfig(cfg, prompt, registry)
+	provider, err := modelsFromConfig(cfg, prompt, registry, logger)
 	if err != nil {
 		return err
 	}

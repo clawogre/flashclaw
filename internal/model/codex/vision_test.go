@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image"
 	"image/png"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +16,12 @@ import (
 	"strings"
 	"testing"
 
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -251,28 +258,171 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
 		t.Fatal(err)
 	}
-	img, err := vision.Read(&buf)
+	img, err := vision.Read(bytes.NewReader(buf.Bytes()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		name string
-		max  int
-		p    conversation.Model
-	}{
-		{"OpenAI", 1 << 20, traceOpenAI(t, func(*http.Request) (*http.Response, error) {
-			t.Fatal("oversized OpenAI image request reached the transport")
-			return nil, nil
-		})},
-		{"Codex", 2 << 20, syntheticCodex(t, false, func(http.ResponseWriter, *http.Request) {
-			t.Fatal("oversized Codex image request reached the transport")
-		})},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := conversation.WithModelImage(t.Context(), img)
-			_, err := tc.p.Complete(ctx, []conversation.Message{{Role: "user", Content: strings.Repeat("z", tc.max)}})
-			if err == nil || !strings.Contains(err.Error(), "exceeds size limit") {
-				t.Fatalf("wanted local request size error, got %v", err)
+	dir := t.TempDir()
+	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	images := vision.NewStore(dir, db)
+	id, err := images.Put(t.Context(), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type budgetProvider interface {
+		conversation.Model
+		conversation.ImageSummarizer
+		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
+	}
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			var calls, size, toolOnCall int
+			var reject bool
+			core, logs := observer.New(zap.WarnLevel)
+			logger := zap.New(core)
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size = len(data)
+				if reject {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					return
+				}
+				if calls == toolOnCall {
+					args := fmt.Sprintf(`{"image_id":%q}`, id)
+					if backend == "codex" {
+						emitCompletion(w, functionCall("lookup", "get_image", args))
+					} else {
+						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+					}
+					return
+				}
+				if backend == "codex" {
+					emitCompletion(w, followUpTestAnswer("fixture response"))
+				} else {
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture response"},"finish_reason":"stop"}]}`)
+				}
+			}
+			var provider budgetProvider
+			var setLimit func(int)
+			if backend == "codex" {
+				p := syntheticCodex(t, false, handler)
+				provider = p
+				setLimit = func(limit int) { p.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit, Logger: logger}) }
+			} else {
+				p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					w := httptest.NewRecorder()
+					handler(w, r)
+					return w.Result(), nil
+				})
+				provider = p
+				setLimit = func(limit int) { p.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit, Logger: logger}) }
+			}
+			imageCtx := conversation.WithModelImage(t.Context(), img)
+			summaryCtx := conversation.WithImageStore(t.Context(), images)
+			// JSON escaping makes the wire size larger than the source string
+			// and exceeds both previous provider image limits.
+			text := strings.Repeat("<", 400_000)
+			complete := func() (string, error) {
+				return provider.Complete(imageCtx, []conversation.Message{{Role: "user", Content: text}})
+			}
+			for _, tc := range []struct {
+				name string
+				call func() (string, error)
+			}{
+				{"primary", complete},
+				{"compaction", func() (string, error) { return provider.SummarizeWithImages(summaryCtx, text, []string{id}) }},
+				{"daily", func() (string, error) { return provider.SummarizeDailyMemoryWithImages(summaryCtx, text, []string{id}) }},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					setLimit(0)
+					before := calls
+					if _, err := tc.call(); err != nil || calls != before+1 || size <= 2<<20 {
+						t.Fatalf("default did not admit a %d-byte image request: %v", size, err)
+					}
+					exact := size
+					setLimit(exact)
+					if _, err := tc.call(); err != nil || calls != before+2 || size != exact {
+						t.Fatalf("exact limit rejected: %v", err)
+					}
+					setLimit(exact - 1)
+					var overflow *model.LocalImageRequestOverflow
+					if _, err := tc.call(); !errors.As(err, &overflow) || calls != before+2 {
+						t.Fatalf("expected local overflow with no outbound request: %v", err)
+					}
+				})
+			}
+			t.Run("continuation", func(t *testing.T) {
+				call := func() error {
+					toolOnCall = calls + 1
+					_, err := provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: "Retrieve the fixture."}})
+					return err
+				}
+				setLimit(0)
+				before := calls
+				if err := call(); err != nil || calls != before+2 {
+					t.Fatalf("tool continuation failed: %v", err)
+				}
+				exact := size
+				setLimit(exact)
+				if err := call(); err != nil || calls != before+4 || size != exact {
+					t.Fatalf("exact continuation limit rejected: %v", err)
+				}
+				setLimit(exact - 1)
+				var overflow *model.LocalImageRequestOverflow
+				if err := call(); !errors.As(err, &overflow) || calls != before+5 {
+					t.Fatalf("expected continuation overflow without second POST: %v", err)
+				}
+			})
+			t.Run("warning", func(t *testing.T) {
+				large := strings.Repeat("<", (16<<20)/6)
+				ctx := conversation.WithModelImage(summaryCtx, img)
+				call := func() error {
+					toolOnCall = calls + 1
+					_, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: large}})
+					return err
+				}
+				before := calls
+				setLimit(16 << 20)
+				var overflow *model.LocalImageRequestOverflow
+				if err := call(); !errors.As(err, &overflow) || calls != before || logs.Len() != 0 {
+					t.Fatalf("rejected candidate posted or warned: %v", err)
+				}
+				setLimit(0)
+				if err := call(); err != nil || calls != before+2 {
+					t.Fatalf("large image continuation failed: %v", err)
+				}
+				entries := logs.All()
+				if len(entries) != 2 {
+					t.Fatalf("expected one warning per large POST, got %d", len(entries))
+				}
+				for i, entry := range entries {
+					fields := entry.ContextMap()
+					bytes, ok := fields["serialized_bytes"].(int64)
+					if !ok || bytes <= 16<<20 || len(fields) != 3 || fields["operation"] != "model.complete" || fields["image_count"] != int64(i+1) {
+						t.Fatalf("unexpected warning fields: %v", fields)
+					}
+				}
+			})
+			toolOnCall = 0
+			setLimit(1)
+			before := calls
+			if _, err := provider.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "image://" + id}}); err != nil || calls != before+1 {
+				t.Fatalf("image cap affected text-only request: %v", err)
+			}
+			setLimit(0)
+			reject = true
+			var overflow *model.LocalImageRequestOverflow
+			if _, err := complete(); err == nil || !strings.Contains(err.Error(), "413") || errors.As(err, &overflow) || calls != before+2 {
+				t.Fatalf("HTTP 413 was retried or reported as local: %v", err)
 			}
 		})
 	}

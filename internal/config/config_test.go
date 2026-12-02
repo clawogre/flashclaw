@@ -144,3 +144,29 @@ func TestLoadGroupChatIDs(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadImageRequestMaxBytes(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml, wantError string
+		main, summary         byteLimit
+	}{
+		{name: "omitted", yaml: "model: {}\nsummary_model: {}"},
+		{name: "independent limits", yaml: "model: {image_request_max_bytes: 1024}\nsummary_model: {image_request_max_bytes: 2048}", main: 1024, summary: 2048},
+		{name: "explicit zero", yaml: "model: {image_request_max_bytes: 0}\nsummary_model: {image_request_max_bytes: 0}"},
+		{name: "negative primary", yaml: "model: {image_request_max_bytes: -1}", wantError: "model.image_request_max_bytes must be nonnegative"},
+		{name: "negative summary", yaml: "summary_model: {image_request_max_bytes: -1}", wantError: "summary_model.image_request_max_bytes must be nonnegative"},
+		{name: "fractional", yaml: "model: {image_request_max_bytes: 1.5}", wantError: "invalid YAML"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(configFile(t, tc.yaml, 0600))
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
+					t.Fatalf("wanted %q, got %v", tc.wantError, err)
+				}
+			} else if err != nil || cfg.Model.ImageRequestMaxBytes != tc.main || cfg.SummaryModel == nil ||
+				cfg.SummaryModel.ImageRequestMaxBytes != tc.summary {
+				t.Fatalf("unexpected image limits: %+v, %v", cfg, err)
+			}
+		})
+	}
+}

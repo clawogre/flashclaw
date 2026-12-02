@@ -29,12 +29,13 @@ const (
 
 // OpenAI implements the OpenAI-compatible Chat Completions API.
 type OpenAI struct {
-	endpoint string
-	name     string
-	key      string
-	prompt   string
-	http     *http.Client
-	tools    tools.ToolSet
+	endpoint    string
+	name        string
+	key         string
+	prompt      string
+	http        *http.Client
+	tools       tools.ToolSet
+	imageBudget ImageRequestBudget
 }
 
 func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI, error) {
@@ -66,11 +67,18 @@ func (p *OpenAI) WithTools(registry *tools.Registry) *OpenAI {
 	return p
 }
 
+// WithImageRequestBudget configures the endpoint's image POST limit and logger.
+func (p *OpenAI) WithImageRequestBudget(budget ImageRequestBudget) *OpenAI {
+	p.imageBudget = budget
+	return p
+}
+
 type openAIRequest struct {
-	Model    string          `json:"model"`
-	Messages []openAIMessage `json:"messages"`
-	Tools    []openAITool    `json:"tools,omitempty"`
-	images   map[int][]openAIContentPart
+	Model       string          `json:"model"`
+	Messages    []openAIMessage `json:"messages"`
+	Tools       []openAITool    `json:"tools,omitempty"`
+	images      map[int][]openAIContentPart
+	imageBudget ImageRequestBudget
 }
 
 type openAIMessage struct {
@@ -128,7 +136,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	} else {
 		imageURLs = make(map[int][]string)
 	}
-	input := openAIRequest{Model: p.name, Messages: make([]openAIMessage, 0, len(messages)+1)}
+	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
 	for i, m := range messages {
@@ -153,13 +161,14 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	for {
-		body, err := conversation.PrepareModelRequest(ctx, maxToolRequestBytes, appendUser, func() ([]byte, error) { return input.encode() })
+		imageCount := ImagePartCount(imageURLs)
+		body, err := conversation.PrepareModelRequest(ctx, input.requestLimit(imageCount != 0), appendUser, func() ([]byte, error) { return input.encode() })
 		if err != nil {
 			return "", err
 		}
 		var followUps []string
 		var calls []openAIToolCall
-		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
+		choice, err := p.chat(ctx, body, enabled, "model.complete", imageCount, func(choice openAIChoice) error {
 			if err := vision.RejectModelImageEcho(imageURLs, false, choice.Message.Content); err != nil {
 				return err
 			}
@@ -251,7 +260,7 @@ func (p *OpenAI) SummarizeDailyMemoryWithImages(ctx context.Context, input strin
 func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.summarize", "")
 	defer func() { turn.End(err) }()
-	input := openAIRequest{Model: p.name, Messages: []openAIMessage{
+	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
 	}}
@@ -271,13 +280,14 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		}
 	}
 	body, err := input.encode()
-	if errors.Is(err, errOpenAIImageRequestTooLarge) {
-		return "", conversation.ErrCompactionInputTooLarge
-	}
 	if err != nil {
+		var overflow *LocalImageRequestOverflow
+		if errors.As(err, &overflow) {
+			err = errors.Join(conversation.ErrCompactionInputTooLarge, err)
+		}
 		return "", err
 	}
-	_, err = p.chat(ctx, body, true, operation, func(choice openAIChoice) error {
+	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageURLs), func(choice openAIChoice) error {
 		if err := vision.RejectModelImageEcho(imageURLs, false, choice.Message.Content); err != nil {
 			return err
 		}
@@ -298,8 +308,6 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 	}
 	return summary, err
 }
-
-var errOpenAIImageRequestTooLarge = errors.New("model image request exceeds size limit")
 
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
 
@@ -386,6 +394,17 @@ func (r *openAIRequest) setImages(index int, text string, urls []string) {
 }
 
 func (r openAIRequest) encode() ([]byte, error) {
+	return r.encodeForBudget(len(r.images) != 0)
+}
+
+func (r openAIRequest) requestLimit(hasImages bool) int {
+	if hasImages {
+		return r.imageBudget.Limit()
+	}
+	return maxToolRequestBytes
+}
+
+func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
 	var request any = r
 	if len(r.images) != 0 {
 		messages := make([]any, len(r.Messages))
@@ -409,10 +428,11 @@ func (r openAIRequest) encode() ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("encode model request")
 	}
-	if len(r.images) != 0 && len(body) > maxToolRequestBytes {
-		return nil, errOpenAIImageRequestTooLarge
-	}
-	if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {
+	if hasImages {
+		if err := r.imageBudget.Check(len(body)); err != nil {
+			return nil, err
+		}
+	} else if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {
 		return nil, errors.New("model tool request exceeds size limit")
 	}
 	return body, nil
@@ -451,11 +471,16 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &output, ToolCallID: call.ID})
 	}
-	body, err := input.encode()
+	// A nonterminal lookup may make the continuation image-bearing. The
+	// final encode uses only actual image parts, including after skipped calls.
+	hasImages := len(input.images) != 0 || input.imageBudget.Limit() > maxToolRequestBytes && terminalIndex < 0 && slices.ContainsFunc(calls, func(call openAIToolCall) bool {
+		return call.Function.Name == conversation.ImageRetrievalTool
+	})
+	body, err := input.encodeForBudget(hasImages)
 	if err != nil {
 		return nil, nil, err
 	}
-	remaining := maxToolRequestBytes - len(body)
+	remaining := input.requestLimit(hasImages) - len(body)
 	fallbackJSON, _ := json.Marshal(fallback)
 	record, err := conversation.RecordToolRound(ctx, content, openAIHistoryCalls(calls))
 	if err != nil {
@@ -511,7 +536,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			}
 		}
 		if result.Image != nil {
-			return nil, nil, errOpenAIImageRequestTooLarge
+			return nil, nil, &LocalImageRequestOverflow{}
 		}
 	}
 	// Chat Completions tool results must remain text. Add the labeled image
@@ -526,7 +551,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	return batch, terminal, nil
 }
 
-func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, validate func(openAIChoice) error) (choice openAIChoice, err error) {
+func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	if err := ctx.Err(); err != nil {
 		return choice, err
 	}
@@ -554,6 +579,10 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		}
 		generation.End(phase, "")
 	}()
+	if err := ctx.Err(); err != nil {
+		return choice, err
+	}
+	p.imageBudget.WarnOutbound(operation, len(body), imageCount)
 	resp, err := p.http.Do(req)
 	if err != nil {
 		generation.Interrupted(err)

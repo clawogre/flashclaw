@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 
+	"go.uber.org/zap"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
@@ -22,14 +24,14 @@ type turnModels struct {
 	summaryModel
 }
 
-func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry) (turnModels, error) {
-	primary, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry)
+func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry, logger *zap.Logger) (turnModels, error) {
+	primary, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry, logger)
 	if err != nil {
 		return turnModels{}, err
 	}
 	summary := primary
 	if cfg.SummaryModel != nil {
-		summary, err = modelFromConfig(*cfg.SummaryModel, cfg.Codex, "", nil)
+		summary, err = modelFromConfig(*cfg.SummaryModel, cfg.Codex, "", nil, logger)
 		if err != nil {
 			return turnModels{}, fmt.Errorf("summary_model: %w", err)
 		}

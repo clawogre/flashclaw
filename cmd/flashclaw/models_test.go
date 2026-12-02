@@ -45,7 +45,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 		return res.Result(), nil
 	})
 	cfg := config.Config{Model: config.Model{Name: "chat-model", BaseURL: "https://chat.invalid/v1", APIKey: "chat-key"}, SummaryModel: &config.Model{Name: "summary-model", BaseURL: "https://summary.invalid/v1", APIKey: "summary-key"}}
-	p, err := modelsFromConfig(cfg, "chat system prompt", tools.New(t.TempDir()))
+	p, err := modelsFromConfig(cfg, "chat system prompt", tools.New(t.TempDir()), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

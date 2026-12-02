@@ -6,6 +6,7 @@ import (
 	"errors"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
@@ -69,14 +70,19 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 	if m.reasoningEffort != "" && (operation != "model.compaction" || m.compactionEffort) {
 		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
 	}
-	body, err := encodeRequest(req)
+	imageCount := model.ImagePartCount(imageURLs)
+	body, err := m.encodeRequest(req, imageCount != 0)
 	if errors.Is(err, errCodexRequestTooLarge) {
 		return "", conversation.ErrCompactionInputTooLarge
 	}
 	if err != nil {
+		var overflow *model.LocalImageRequestOverflow
+		if errors.As(err, &overflow) {
+			err = errors.Join(conversation.ErrCompactionInputTooLarge, err)
+		}
 		return "", err
 	}
-	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation}, func(completed completion) error {
+	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation, imageCount: imageCount}, func(completed completion) error {
 		for _, urls := range imageURLs {
 			for _, url := range urls {
 				if err := completed.rejectImageEcho(url); err != nil {

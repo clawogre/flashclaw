@@ -40,6 +40,7 @@ type Model struct {
 	tools            tools.ToolSet
 	reasoningEffort  string
 	compactionEffort bool
+	imageBudget      model.ImageRequestBudget
 }
 
 func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, error) {
@@ -68,6 +69,12 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 	if registry != nil {
 		m.tools = registry
 	}
+	return m
+}
+
+// WithImageRequestBudget configures the endpoint's image POST limit and logger.
+func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
+	m.imageBudget = budget
 	return m
 }
 
@@ -128,16 +135,21 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	seen := map[string]bool{}
 	encode := func() ([]byte, error) {
 		req["input"] = input
-		return encodeRequest(req)
+		return m.encodeRequest(req, len(imageURLs) != 0)
 	}
 	firstRequest := true
 	for {
-		body, err := conversation.PrepareModelRequest(ctx, maxCodexRequestBytes, appendFollowUps, encode)
+		imageCount := model.ImagePartCount(imageURLs)
+		limit := maxCodexRequestBytes
+		if imageCount != 0 {
+			limit = m.imageBudget.Limit()
+		}
+		body, err := conversation.PrepareModelRequest(ctx, limit, appendFollowUps, encode)
 		if err != nil {
 			return "", err
 		}
 		var followUps []string
-		var options responseOptions
+		options := responseOptions{imageCount: imageCount}
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
@@ -302,12 +314,16 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 
 var errCodexRequestTooLarge = errors.New("Codex request exceeds size limit")
 
-func encodeRequest(req map[string]any) ([]byte, error) {
+func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.New("encode Codex request")
 	}
-	if len(b) > maxCodexRequestBytes {
+	if hasImages {
+		if err := m.imageBudget.Check(len(b)); err != nil {
+			return nil, err
+		}
+	} else if len(b) > maxCodexRequestBytes {
 		return nil, errCodexRequestTooLarge
 	}
 	return b, nil
@@ -358,6 +374,10 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		generation.End(phase, reason)
 	}()
 	c := m.inference
+	if err := ctx.Err(); err != nil {
+		return completion{}, err
+	}
+	m.imageBudget.WarnOutbound(operation, len(b), options.imageCount)
 	resp, err := c.post(ctx, c.endpoints.responses, "application/json", bytes.NewReader(b), map[string]string{
 		"Authorization": "Bearer " + cred.Access, "ChatGPT-Account-Id": cred.Account, "OpenAI-Beta": "responses=experimental", "Accept": "text/event-stream",
 	})
@@ -576,6 +596,7 @@ func (e *summaryParameterError) Error() string {
 }
 
 type responseOptions struct {
+	imageCount    int
 	operation     string
 	reportSummary func(string)
 	compaction    bool
