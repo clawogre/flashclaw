@@ -557,3 +557,46 @@ func TestTraceOpenAIPayloadLimit(t *testing.T) {
 		t.Fatal("oversized payload did not leave a generation with explicit loss")
 	}
 }
+
+func TestTraceCodexMemorySummary(t *testing.T) {
+	ctx, recorder, sink := tracedContext(t, true)
+	provider := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Model        string            `json:"model"`
+			Instructions string            `json:"instructions"`
+			Input        json.RawMessage   `json:"input"`
+			Reasoning    map[string]string `json:"reasoning"`
+			Store        *bool             `json:"store"`
+			Stream       bool              `json:"stream"`
+		}
+		err := json.NewDecoder(r.Body).Decode(&req)
+		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/responses" ||
+			r.Header.Get("Authorization") != "Bearer "+testAccess || req.Model != "gpt-6.2-astra" ||
+			req.Instructions != conversation.MemorySummaryPrompt ||
+			!bytes.Contains(req.Input, []byte("weekly notes "+testBotToken)) ||
+			req.Store == nil || *req.Store || !req.Stream || len(req.Reasoning) != 1 || req.Reasoning["effort"] != "xhigh" {
+			t.Errorf("unexpected memory POST or options: %v", err)
+		}
+		responseEvent(w,
+			map[string]any{"type": "reasoning", "id": "r1", "encrypted_content": "opaque-reasoning-fixture"},
+			map[string]any{"type": "message", "role": "assistant", "content": []map[string]any{
+				{"type": "output_text", "text": "weekly summary " + testAccess},
+			}},
+		)
+	})
+	summary, err := provider.SummarizeMemory(ctx, "week", "weekly notes "+testBotToken)
+	if err != nil || summary != "weekly summary "+testAccess {
+		t.Fatalf("unexpected memory summary: %v", err)
+	}
+	recorder.Close()
+	_, generations := traceAttempts(t, sink.snapshot(), "codex.summarize", 1)
+	generation := generations[0]
+	if generation.Name != "model.memory.week" || attr(generation, traceMetadata+"http_status") != "200" ||
+		attr(generation, traceModel) != "returned-model" ||
+		attr(generation, traceParameters) != `{"reasoning.effort":"xhigh","store":false,"stream":true}` ||
+		!strings.Contains(attr(generation, traceInput), "weekly notes") ||
+		!strings.Contains(attr(generation, traceOutput), "weekly summary") ||
+		strings.Contains(attr(generation, traceOutput), "encrypted_content") {
+		t.Errorf("unexpected Codex memory generation: %v", generation)
+	}
+}

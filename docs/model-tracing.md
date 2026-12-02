@@ -22,7 +22,11 @@ tracing:
 
 - Langfuse 的 Trace Name 在 Telegram 群里显示群名，在私聊显示个人显示名，不加操作名；Span、Generation 的名称和 `turn_id` 不变。群名按聊天保存在本地 SQLite，各个话题共用；重启后定时器等自动回合沿用上次记录的名字。收到新群名只影响后续 trace。没有已知群名时，首次需要才调用一次 `getChat`；查不到就沿用该操作的固定名称，等后续消息提供群名。私聊没有可用的显示名时也沿用固定名称。关闭追踪时不采集这些名字，也不会为命名调用 Telegram。
 
+- 后台工作区记忆请求使用 `model.memory.day`、`model.memory.week` 和 `model.memory.month` Generation，分别对应每日提取、每日笔记汇总至周记和每周笔记汇总至月记。它们使用模型后端现有的 `openai.summarize` 或 `codex.summarize` trace 名称。普通聊天注入工作区记忆时，仍省略该请求的追踪输入。含图像的模型请求只记录 Generation 元数据，输入和输出（含错误响应）均不采集或归档。
+
 ## 访问与保留
+
+启用追踪后，对话原文以及每日、每周和每月记忆内容可能随追踪数据传出本机。已启用追踪的部署在升级后也会自动采集后台记忆请求；升级前须确认获准传输这些内容。后台记忆沿用相同的脱敏、限额和本地归档规则。脱敏不等于匿名化。
 
 追踪内容可能包含对话、文件内容、命令结果、群名和个人显示名等受限数据。仅对获准采集的数据启用，并用访问受限的项目与最小必要权限。为项目设置实际删除数据的保留期，确认当前方案支持相应设置，避免复制到保留策略不同的数据集或导出位置。关闭采集只影响后续请求。 [项目权限](https://langfuse.com/docs/administration/rbac) · [数据保留](https://langfuse.com/docs/administration/data-retention)
 
