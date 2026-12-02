@@ -428,7 +428,7 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	}
 	zeta := "---\r\nname: zeta\r\ndescription: >-\r\n  First line\r\n  second line\r\nextra: ignored\r\n---\r\nPrivate instructions body 😀\r\n"
 	skill("zeta", zeta)
-	skill("alpha", "---\nname: alpha\ndescription: "+strings.Repeat("猫", 101)+"\n---\nRead text, do not execute scripts.")
+	skill("alpha", "---\nname: alpha\ndescription: "+strings.Repeat("猫", 1001)+"\n---\nRead text, do not execute scripts.")
 	skill("bad-yaml", "---\nname: bad-yaml\ndescription: [\n---\n")
 	skill("missing-key", "---\nname: missing-key\n---\n")
 	skill("wrong-name", "---\nname: other\ndescription: test\n---\n")
@@ -436,15 +436,15 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	skill("duplicate", "---\nname: duplicate\ndescription: one\ndescription: two\n---\n")
 	skill("huge-header", "---\nname: huge-header\ndescription: "+strings.Repeat("x", maxSkillFrontmatter)+"\n---\n")
 	skill("large-file", "---\nname: large-file\ndescription: should be skipped\n---\n"+strings.Repeat("x", maxFileBytes))
-	got, err := listSkills(ws)
+	got, err := discoverSkills(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := got.(skillList)
-	if list.Truncated || len(list.Skills) != 2 {
+	list := got
+	if len(list) != 2 {
 		t.Fatalf("list = %+v", list)
 	}
-	if list.Skills[0].Name != "alpha" || list.Skills[0].Description != strings.Repeat("猫", 100) || list.Skills[1] != (skillSummary{"zeta", "First line second line"}) {
+	if list[0].Name != "alpha" || list[0].Description != strings.Repeat("猫", 1000) || list[1] != (skillSummary{"zeta", "First line second line"}) {
 		t.Fatalf("list = %+v", list)
 	}
 	value, err := loadSkill(ws, LoadSkillArgs{Name: "zeta"})
@@ -474,27 +474,73 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	primitiveError(t, err, "real directories")
 }
 
-func TestWorkspaceSkillScanEntryCap(t *testing.T) {
+func TestWorkspaceSkillDiscoveryPastFormerCap(t *testing.T) {
 	ws := t.TempDir()
-	got, err := listSkills(ws)
-	if err != nil || len(got.(skillList).Skills) != 0 {
+	got, err := discoverSkills(ws)
+	if err != nil || len(got) != 0 {
 		t.Fatalf("empty skills = %+v, %v", got, err)
 	}
-	for i := range maxSkillEntries + 1 {
+	const count = 300
+	for i := range count {
 		name := fmt.Sprintf("item-%03d", i)
 		putPrimitiveFile(t, filepath.Join(ws, "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: test\n---\n", 0600)
 	}
-	got, err = listSkills(ws)
+	got, err = discoverSkills(ws)
 	if err != nil {
 		t.Fatal(err)
 	}
-	list := got.(skillList)
-	if !list.Truncated || len(list.Skills) != maxSkillEntries {
-		t.Fatalf("scan cap = %t, %d", list.Truncated, len(list.Skills))
+	list := got
+	if len(list) != count {
+		t.Fatalf("skill count = %d, want %d", len(list), count)
 	}
-	for i := 1; i < len(list.Skills); i++ {
-		if list.Skills[i-1].Name >= list.Skills[i].Name {
+	for i := 1; i < len(list); i++ {
+		if list[i-1].Name >= list[i].Name {
 			t.Fatal("skill list is not sorted")
 		}
 	}
+}
+
+func TestWorkspaceSkillDescriptionCodePoints(t *testing.T) {
+	for _, char := range []string{"猫", "🐾"} {
+		for _, count := range []int{999, 1000, 1001} {
+			t.Run(fmt.Sprintf("%s/%d", char, count), func(t *testing.T) {
+				ws := t.TempDir()
+				desc := strings.Repeat(char, count)
+				putPrimitiveFile(t, filepath.Join(ws, "skills", "fixture", "SKILL.md"),
+					"---\nname: fixture\ndescription: "+desc+"\n---\n", 0600)
+				got, err := discoverSkills(ws)
+				if err != nil || len(got) != 1 || got[0].Description != strings.Repeat(char, min(count, 1000)) {
+					t.Fatalf("unexpected discovery result for %d copies of %s: %v", count, char, err)
+				}
+			})
+		}
+	}
+}
+
+func TestWorkspaceSkillDiscoveryIgnoresInvalidRoot(t *testing.T) {
+	for _, kind := range []string{"regular file", "symlink"} {
+		t.Run(kind, func(t *testing.T) {
+			ws := t.TempDir()
+			path := filepath.Join(ws, "skills")
+			switch kind {
+			case "regular file":
+				putPrimitiveFile(t, path, "fixture", 0600)
+			case "symlink":
+				outside := t.TempDir()
+				putPrimitiveFile(t, filepath.Join(outside, "fixture", "SKILL.md"),
+					"---\nname: fixture\ndescription: External metadata.\n---\n", 0600)
+				if err := os.Symlink(outside, path); err != nil {
+					t.Skipf("symlinks unavailable: %v", err)
+				}
+			}
+			prompt, err := WithSkillCatalog("base", New(ws), true)
+			if err != nil || !strings.HasSuffix(prompt, "\n[]") {
+				t.Fatalf("invalid skills path yielded prompt %q, error %v", prompt, err)
+			}
+			_, err = loadSkill(ws, LoadSkillArgs{Name: "fixture"})
+			primitiveError(t, err, "real directories")
+		})
+	}
+	_, err := WithSkillCatalog("base", New(filepath.Join(t.TempDir(), "missing")), true)
+	primitiveError(t, err, "discover workspace skills")
 }

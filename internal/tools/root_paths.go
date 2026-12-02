@@ -5,6 +5,8 @@ import (
 	"os"
 )
 
+var errNotRealDirectory = errors.New("path components must be real directories, not symlinks")
+
 // Walk one name at a time without following symlinks, and verify that the
 // opened directory has the identity checked before OpenRoot.
 func openChildDir(root *os.Root, name string) (*os.Root, os.FileInfo, error) {
@@ -13,7 +15,7 @@ func openChildDir(root *os.Root, name string) (*os.Root, os.FileInfo, error) {
 		return nil, nil, err
 	}
 	if !expected.IsDir() || expected.Mode()&os.ModeSymlink != 0 {
-		return nil, nil, errors.New("path components must be real directories, not symlinks")
+		return nil, nil, errNotRealDirectory
 	}
 	child, err := root.OpenRoot(name)
 	if err != nil {

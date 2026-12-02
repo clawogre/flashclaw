@@ -201,7 +201,6 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		registry.Execute(ctx, "write_file", `{"path":"../made.txt","create":true,"content":"private-write-content"}`)
 		registry.Execute(ctx, "run_shell", `{"command":"printf private-shell-output","description":"检查工作区"}`)
 		conversation.ReportReasoningSummary(ctx, second)
-		registry.Execute(ctx, "list_skills", "{}")
 		registry.Execute(ctx, "load_skill", `{"name":"web-search"}`)
 		return answer, nil
 	})
@@ -237,7 +236,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 	}
 	close(release)
 	want := []string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
-		"🛠️ 检查工作区", "🧠 " + second, "📚 查询技能列表", "📖 加载技能 web-search"}
+		"🛠️ 检查工作区", "🧠 " + second, "📖 加载技能 web-search"}
 	// Slow tools may let the pacer publish intermediate edits. Each edit must
 	// extend the same ordered message, with all records present before the reply.
 	for seen, previous := 1, sent.text; seen < len(want); {

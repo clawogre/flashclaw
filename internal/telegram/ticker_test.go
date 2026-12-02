@@ -224,6 +224,12 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			if !timer.tools["load_skill"] || !timer.tools["run_shell"] || timer.tools["manage_ticker"] {
 				t.Fatalf("timer-only tools = %v", timer.tools)
 			}
+			const catalogLabel = "Workspace skill catalog"
+			if strings.Count(timer.prompt, catalogLabel) != 1 ||
+				!strings.HasSuffix(timer.prompt, "\n"+`[{"name":"fixture","description":"Synthetic ticker metadata."}]`) ||
+				strings.Contains(timer.prompt, "Local ticker fixture.") {
+				t.Fatalf("timer-only prompt = %q", timer.prompt)
+			}
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
 			timer.reply <- tickerTestResponse{calls: []tickerTestCall{{"load", "load_skill", `{"name":"fixture"}`}}}
 			afterTool := waitTicker(t, ctx, requests)
@@ -243,6 +249,11 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 				turns[1].ToolRounds[1].Calls[0].HistoryResult() != `{"status":"handled"}` {
 				t.Fatalf("failed user and successful timer history = %+v", turns)
 			}
+			archive, err := json.Marshal(turns)
+			if err != nil || strings.Contains(string(archive), catalogLabel) {
+				t.Fatalf("automatic catalog reached the SQLite turn archive: %s, %v", archive, err)
+			}
+
 		})
 	}
 }
@@ -660,6 +671,7 @@ type tickerTestResponse struct {
 }
 
 type tickerTestRequest struct {
+	prompt      string
 	imageURLs   []string
 	imageLabels []string
 	items       []tickerTestItem
@@ -697,9 +709,10 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 	transport := reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		var body struct {
-			Messages []tickerWireItem
-			Input    []tickerWireItem
-			Tools    []struct {
+			Instructions string
+			Messages     []tickerWireItem
+			Input        []tickerWireItem
+			Tools        []struct {
 				Name     string
 				Function struct{ Name string }
 			}
@@ -714,7 +727,7 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		if p := r.URL.Path; p != "/chat/completions" && p != "/backend-api/codex/responses" {
 			return nil, fmt.Errorf("unexpected test model endpoint %q", p)
 		}
-		req := tickerTestRequest{tools: make(map[string]bool), callArgs: make(map[string]string), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
+		req := tickerTestRequest{prompt: body.Instructions, tools: make(map[string]bool), callArgs: make(map[string]string), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
 		for _, def := range body.Tools {
 			name := def.Name
 			if name == "" {
@@ -723,6 +736,11 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 			req.tools[name] = true
 		}
 		for _, item := range slices.Concat(body.Messages, body.Input) {
+			if item.Role == "system" {
+				if err := json.Unmarshal(item.Content, &req.prompt); err != nil {
+					return nil, err
+				}
+			}
 			req.items = item.appendItems(req.items)
 			if item.Type == "function_call" {
 				req.callArgs[item.CallID] = item.Arguments
@@ -757,7 +775,7 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 	if err := os.MkdirAll(skill, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("Local ticker fixture.\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: fixture\ndescription: Synthetic ticker metadata.\n---\nLocal ticker fixture.\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	registry := tools.New(workspace)
