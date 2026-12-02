@@ -101,12 +101,16 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
+	var stopTraceNames func()
 	defer func() {
 		stop()
 		if shells != nil {
 			shells.Close()
 		}
 		workers.Wait()
+		if stopTraceNames != nil {
+			stopTraceNames()
+		}
 	}()
 	var topicsMu sync.Mutex
 	topics := make(map[conversation.Key]*topicWorker)
@@ -124,9 +128,11 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	if tracing.Enabled(ctx) {
 		store, _ := history.(groupTraceNameStore)
 		traceNames = make(map[int64]*chatTraceName, len(chatIDs))
+		writer := new(chatTraceNameWriter)
 		for _, chatID := range chatIDs {
-			traceNames[chatID] = &chatTraceName{chatID: chatID, store: store}
+			traceNames[chatID] = writer.add(chatID, store)
 		}
+		stopTraceNames = writer.start(ctx)
 	}
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool) *topicWorker {
@@ -308,6 +314,10 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		return errors.New("Telegram getMe failed; check the test bot token and connectivity")
 	}
 	registerContextCommands(b, enqueueMessage)
+	var tickerWakes map[int64]chan struct{}
+	if tickerStore != nil {
+		tickerWakes = make(map[int64]chan struct{}, len(chatIDs))
+	}
 	for _, chatID := range chatIDs {
 		setContextCommandMenu(ctx, b, chatID, userID, logger)
 		if completionStore != nil {
@@ -337,8 +347,13 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			} else if ctx.Err() == nil {
 				logger.Warn("session timer recovery will retry", zap.Error(err))
 			}
-			workers.Go(func() { runTickers(ctx, tickerStore, chatID, resumeAt, lookup, logger) })
+			wake := make(chan struct{}, 1)
+			tickerWakes[chatID] = wake
+			workers.Go(func() { runTickerChat(ctx, tickerStore, chatID, resumeAt, lookup, wake, logger) })
 		}
+	}
+	if tickerStore != nil {
+		workers.Go(func() { runTickerDispatch(ctx, tickerStore, chatIDs, tickerWakes, logger) })
 	}
 	workers.Go(func() { runAccessNotices(ctx, b, notices, pacers, noticePacer) })
 	logger.Info("FlashClaw polling started")
@@ -439,7 +454,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 			preferShell = false
 		} else if sent := serveTurn(ctx, b, k, session, queue, item, logger, media, active); sent != nil {
 			active = sent
-			issued.remember(sent.messageID)
+			issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
 		}
 		// Alternate queued user work with automatic turns, and give the other
 		// event source priority when both have a backlog.
@@ -565,8 +580,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		// This gate tracks origin only. The model judges whether the current
-		// direct user text explicitly requests these files.
+		// This gate tracks origin only. The model decides which files
+		// are appropriate to deliver for the current direct user request.
 		if canAttach {
 			return reply.prepareAttachments(text, media)
 		}

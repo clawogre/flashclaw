@@ -29,6 +29,8 @@ type messagePacer struct {
 	nextMessage time.Time
 	blocked     time.Time
 	recent      []time.Time
+	reserved    int
+	changed     chan struct{} // closed when a reservation shrinks
 }
 
 func withMessagePacer(ctx context.Context, group bool) context.Context {
@@ -41,7 +43,51 @@ func messagePacerFrom(ctx context.Context) *messagePacer {
 }
 
 func paceTelegramMessage(ctx context.Context, progress bool) error {
-	p := messagePacerFrom(ctx)
+	return messagePacerFrom(ctx).pace(ctx, progress, nil, nil)
+}
+
+// groupReplySlots owns a portion of the group quota, not scheduled send times.
+// Each use still honors the shared spacing and any newer Telegram cooldown.
+type groupReplySlots struct {
+	p         *messagePacer
+	remaining int
+}
+
+// paceGroupReply admits the text and reserves room for as many follow-up sends
+// as fit now. The caller must release the unused slots on every exit.
+func (p *messagePacer) paceGroupReply(ctx context.Context, followUps int) (*groupReplySlots, error) {
+	slots := &groupReplySlots{p: p, remaining: followUps}
+	if err := p.pace(ctx, false, nil, slots); err != nil {
+		return nil, err
+	}
+	return slots, nil
+}
+
+func (s *groupReplySlots) pace(ctx context.Context) error {
+	return s.p.pace(ctx, false, s, nil)
+}
+
+func (s *groupReplySlots) release() {
+	p := s.p
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if s.remaining != 0 {
+		p.releaseSlots(s.remaining)
+		s.remaining = 0
+	}
+}
+
+// releaseSlots runs under p.mu. A waiter may have no useful timer until a
+// reservation shrinks; it must re-evaluate against the new shared quota.
+func (p *messagePacer) releaseSlots(n int) {
+	p.reserved -= n
+	if p.changed != nil {
+		close(p.changed)
+		p.changed = nil
+	}
+}
+
+func (p *messagePacer) pace(ctx context.Context, progress bool, use, reserve *groupReplySlots) error {
 	if p == nil {
 		return ctx.Err()
 	}
@@ -55,6 +101,8 @@ func paceTelegramMessage(ctx context.Context, progress bool) error {
 		if p.blocked.After(ready) {
 			ready = p.blocked
 		}
+		var changed <-chan struct{}
+		var heldOnly bool
 		if p.group {
 			i := 0
 			for i < len(p.recent) && !p.recent[i].Add(time.Minute).After(now) {
@@ -65,30 +113,76 @@ func paceTelegramMessage(ctx context.Context, progress bool) error {
 			if progress {
 				quota = groupProgressQuota
 			}
-			if n := len(p.recent); n >= quota {
+			if use != nil && use.remaining == 0 {
+				p.mu.Unlock()
+				return errTelegramPaced
+			}
+			if use == nil && p.reserved > 0 {
+				if len(p.recent) >= quota-p.reserved {
+					if p.changed == nil {
+						p.changed = make(chan struct{})
+					}
+					changed = p.changed
+				}
+				quota -= p.reserved
+			}
+			if quota <= 0 {
+				heldOnly = true
+			} else if n := len(p.recent); n >= quota {
 				if end := p.recent[n-quota].Add(time.Minute); end.After(ready) {
 					ready = end
 				}
 			}
 		}
-		if !ready.After(now) {
+		if !heldOnly && !ready.After(now) {
+			// The context may have expired while this worker waited for p.mu.
+			if err := ctx.Err(); err != nil {
+				p.mu.Unlock()
+				return err
+			}
 			p.nextMessage = now.Add(chatMessageSpacing)
 			if p.group {
 				p.recent = append(p.recent, now)
+				if use != nil {
+					use.remaining--
+					p.releaseSlots(1)
+				}
+				if reserve != nil {
+					reserve.remaining = min(reserve.remaining, groupMessageQuota-len(p.recent)-p.reserved)
+					if deadline, ok := ctx.Deadline(); ok {
+						for reserve.remaining > 0 && !now.Add(time.Duration(reserve.remaining)*chatMessageSpacing).Before(deadline) {
+							reserve.remaining--
+						}
+					}
+					p.reserved += reserve.remaining
+				}
 			}
 			p.mu.Unlock()
 			return nil
 		}
 		p.mu.Unlock()
-		if deadline, ok := ctx.Deadline(); ok && !ready.Before(deadline) {
+		var wake <-chan time.Time
+		var timer *time.Timer
+		if !heldOnly {
+			if deadline, ok := ctx.Deadline(); !ok || ready.Before(deadline) {
+				timer = time.NewTimer(time.Until(ready))
+				wake = timer.C
+			}
+		}
+		if wake == nil && changed == nil {
 			return errTelegramPaced
 		}
-		timer := time.NewTimer(time.Until(ready))
 		select {
 		case <-ctx.Done():
-			timer.Stop()
+			if timer != nil {
+				timer.Stop()
+			}
 			return ctx.Err()
-		case <-timer.C:
+		case <-changed:
+			if timer != nil {
+				timer.Stop()
+			}
+		case <-wake:
 			// A different topic may have used the slot or learned a new cooldown.
 		}
 	}

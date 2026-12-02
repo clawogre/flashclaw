@@ -193,13 +193,13 @@ func questionReplyTarget(m *models.Message, botID int64, issued *questionMessage
 		return questionTarget{}
 	}
 	if r := m.ReplyToMessage; r != nil && r.ID > 0 && r.From != nil && r.From.ID == botID && r.From.IsBot && r.SenderChat == nil {
-		marked := r.Chat.ID == m.Chat.ID && issued.contains(r.ID) || isQuestionMessage(r)
+		marked := r.Chat.ID == m.Chat.ID && issued.contains(questionMessageKey{chatID: r.Chat.ID, messageID: r.ID}) || isQuestionMessage(r)
 		return questionTarget{key: messageKey(r), messageID: r.ID, marked: marked}
 	}
 	// Telegram reports cross-topic replies as ExternalReply. A known question
 	// there is identifiable but cannot be answered from this topic.
 	if r := m.ExternalReply; r != nil && r.Chat != nil && r.Chat.ID == m.Chat.ID &&
-		r.Origin.MessageOriginUser != nil && r.Origin.MessageOriginUser.SenderUser.ID == botID && issued.contains(r.MessageID) {
+		r.Origin.MessageOriginUser != nil && r.Origin.MessageOriginUser.SenderUser.ID == botID && issued.contains(questionMessageKey{chatID: r.Chat.ID, messageID: r.MessageID}) {
 		return questionTarget{marked: true}
 	}
 	return questionTarget{}
@@ -231,29 +231,35 @@ func questionHintEntity(text string) models.MessageEntity {
 	return models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: len(utf16.Encode([]rune(text))) - length, Length: length}
 }
 
-// Cache only recent message IDs from confirmed sends in the configured chat.
+// Telegram message IDs are unique within a chat, including across its topics.
+type questionMessageKey struct {
+	chatID    int64
+	messageID int
+}
+
+// Cache only recent confirmed questions across authorized chats.
 // Reply metadata covers older messages that still carry the question marker.
 type questionMessages struct {
 	mu   sync.Mutex
-	ids  [dedupeWindow]int
+	keys [dedupeWindow]questionMessageKey
 	next int
 }
 
-func (m *questionMessages) remember(id int) {
+func (m *questionMessages) remember(key questionMessageKey) {
 	if m == nil {
 		return
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.ids[m.next] = id
-	m.next = (m.next + 1) % len(m.ids)
+	m.keys[m.next] = key
+	m.next = (m.next + 1) % len(m.keys)
 }
 
-func (m *questionMessages) contains(id int) bool {
-	if m == nil || id <= 0 {
+func (m *questionMessages) contains(key questionMessageKey) bool {
+	if m == nil || key.messageID <= 0 {
 		return false
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return slices.Contains(m.ids[:], id)
+	return slices.Contains(m.keys[:], key)
 }

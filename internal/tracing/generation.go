@@ -15,6 +15,7 @@ import (
 
 type Generation struct {
 	span            trace.Span
+	now             func() time.Time
 	queue           *exportQueue
 	secrets         scrubber
 	requestModel    string
@@ -42,7 +43,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 	if recorder == nil || turn == nil {
 		return nil
 	}
-	start := time.Now()
+	start := turn.now()
 	_, span := recorder.tracer.Start(trace.ContextWithSpan(ctx, turn.span), operation,
 		trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(
@@ -58,7 +59,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 		inputLoss = "workspace_memory"
 	}
 	allSecrets := append(append([]string(nil), recorder.secrets...), secrets...)
-	return &Generation{span: span, queue: recorder.queue, start: start, requestModel: model, request: body, inputLoss: inputLoss, secrets: newScrubber(allSecrets)}
+	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body, inputLoss: inputLoss, secrets: newScrubber(allSecrets)}
 }
 
 func (g *Generation) HTTPStatus(code int) {
@@ -69,13 +70,13 @@ func (g *Generation) HTTPStatus(code int) {
 
 func (g *Generation) FirstEvent() {
 	if g != nil && g.first.IsZero() {
-		g.first = time.Now()
+		g.first = g.now()
 	}
 }
 
 func (g *Generation) CompletionStarted() {
 	if g != nil && g.completion.IsZero() {
-		g.completion = time.Now()
+		g.completion = g.now()
 	}
 }
 
@@ -120,7 +121,7 @@ func (g *Generation) End(phase, reason string) {
 	if g == nil {
 		return
 	}
-	finished := time.Now()
+	finished := g.now()
 	if phase != "" {
 		if g.interruption != "" {
 			reason = g.interruption

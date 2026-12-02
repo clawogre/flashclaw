@@ -129,37 +129,11 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	for {
-		followUps, err := conversation.TakeFollowUps(ctx)
+		body, err := conversation.PrepareModelRequest(ctx, maxToolRequestBytes, appendUser, func() ([]byte, error) { return input.encode() })
 		if err != nil {
 			return "", err
 		}
-		appendUser(followUps)
-		body, err := input.encode()
-		if err != nil {
-			return "", err
-		}
-		tickerInput, err := conversation.TakeTickerInput(ctx, maxToolRequestBytes-len(body))
-		if err != nil {
-			return "", err
-		}
-		if tickerInput != "" {
-			appendUser([]string{tickerInput})
-			body, err = input.encode()
-			if err != nil {
-				return "", err
-			}
-		}
-		shellInput, err := conversation.TakeShellCompletionInput(ctx, maxToolRequestBytes-len(body))
-		if err != nil {
-			return "", err
-		}
-		if shellInput != "" {
-			appendUser([]string{shellInput})
-			body, err = input.encode()
-			if err != nil {
-				return "", err
-			}
-		}
+		var followUps []string
 		var calls []openAIToolCall
 		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
 			var err error

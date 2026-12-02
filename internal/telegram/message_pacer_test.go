@@ -7,6 +7,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/go-telegram/bot"
 )
 
 func TestGroupPacerReservesFinalReplySlots(t *testing.T) {
@@ -83,4 +85,96 @@ func TestProgressThrottleDelaysFinalReplyInAnotherTopic(t *testing.T) {
 		}
 		noReasoningSummaryCall(t, calls)
 	})
+}
+
+func TestGroupReplyReservationSurvivesCompetitionAndReleasesUnusedSlots(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		chat := withMessagePacer(t.Context(), true)
+		for range groupProgressQuota + 1 { // progress plus rejected rich reply
+			if err := paceTelegramMessage(chat, false); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ctx, cancel := context.WithTimeout(chat, sendTimeout)
+		defer cancel()
+		p := messagePacerFrom(ctx)
+		slots, err := p.paceGroupReply(ctx, 3)
+		if err != nil || slots.remaining != 2 {
+			t.Fatalf("reserved group fallback slots = %v, %v; want 2", slots, err)
+		}
+		defer slots.release()
+		other := make(chan error, 1)
+		otherCtx, stop := context.WithTimeout(chat, 8*time.Second)
+		defer stop()
+		go func() { other <- paceTelegramMessage(otherCtx, false) }()
+		synctest.Wait()
+		if err := slots.pace(ctx); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		select {
+		case err := <-other:
+			t.Fatalf("other topic did not wait for unused reservation: %v", err)
+		default:
+		}
+		slots.release()
+		if err := <-other; err != nil {
+			t.Fatalf("returned slot not available to another topic: %v", err)
+		}
+		if err := paceTelegramMessage(ctx, false); !errors.Is(err, errTelegramPaced) {
+			t.Fatalf("group exceeded quota: %v", err)
+		}
+	})
+}
+
+func TestGroupReplyReservationHonorsRetryAfter(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := withMessagePacer(t.Context(), true)
+		p := messagePacerFrom(ctx)
+		slots, err := p.paceGroupReply(ctx, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer slots.release()
+		begin := time.Now()
+		noteTelegramThrottle(ctx, &bot.TooManyRequestsError{RetryAfter: 3})
+		if err := slots.pace(ctx); err != nil || time.Since(begin) != 3*time.Second {
+			t.Fatalf("reserved send ignored newer cooldown: %v, elapsed %s", err, time.Since(begin))
+		}
+	})
+}
+
+func TestPacerDoesNotChargeContextCanceledWhileWaitingForLock(t *testing.T) {
+	chat := withMessagePacer(t.Context(), true)
+	ctx, cancel := context.WithCancel(chat)
+	defer cancel()
+	observed := make(chan struct{})
+	ctx = &signalFirstPacerErrorCheck{Context: ctx, observed: observed}
+	p := messagePacerFrom(chat)
+	p.mu.Lock()
+	result := make(chan error, 1)
+	go func() { result <- paceTelegramMessage(ctx, false) }()
+	<-observed // The pre-lock check captured an active context.
+	cancel()
+	p.mu.Unlock()
+	if err := <-result; !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled send was admitted: %v", err)
+	}
+	if len(p.recent) != 0 || !p.nextMessage.IsZero() {
+		t.Fatal("canceled send was charged to the group")
+	}
+}
+
+type signalFirstPacerErrorCheck struct {
+	context.Context
+	observed chan struct{}
+}
+
+func (c *signalFirstPacerErrorCheck) Err() error {
+	err := c.Context.Err()
+	if c.observed != nil {
+		close(c.observed)
+		c.observed = nil
+	}
+	return err
 }

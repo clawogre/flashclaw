@@ -9,6 +9,45 @@ import (
 	"context"
 )
 
+const activeTickerChats = `-- name: ActiveTickerChats :many
+SELECT CAST(allowed.value AS INTEGER) AS chat_id
+FROM json_each(CAST(?1 AS TEXT)) AS allowed
+WHERE EXISTS (
+    SELECT 1 FROM session_tickers AS t
+    WHERE t.chat_id = allowed.value AND t.next_at <= ?2 AND t.next_at <= t.expires_at
+) OR EXISTS (
+    SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = allowed.value
+)
+`
+
+type ActiveTickerChatsParams struct {
+	AllowedChatIds string
+	Now            int64
+}
+
+func (q *Queries) ActiveTickerChats(ctx context.Context, arg ActiveTickerChatsParams) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, activeTickerChats, arg.AllowedChatIds, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var chat_id int64
+		if err := rows.Scan(&chat_id); err != nil {
+			return nil, err
+		}
+		items = append(items, chat_id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const advanceOverdueTickers = `-- name: AdvanceOverdueTickers :exec
 UPDATE session_tickers
 SET next_at = next_at + ((?1 - next_at) / interval_ns + 1) * interval_ns
@@ -434,41 +473,6 @@ func (q *Queries) TakeTickerEvents(ctx context.Context, arg TakeTickerEventsPara
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const tickerTopics = `-- name: TickerTopics :many
-SELECT t.thread_id FROM session_tickers AS t WHERE t.chat_id = ?2
-UNION
-SELECT e.thread_id FROM session_ticker_events AS e WHERE e.chat_id = ?2
-ORDER BY thread_id LIMIT ?1
-`
-
-type TickerTopicsParams struct {
-	TopicLimit int64
-	ChatID     int64
-}
-
-func (q *Queries) TickerTopics(ctx context.Context, arg TickerTopicsParams) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, tickerTopics, arg.TopicLimit, arg.ChatID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var thread_id int64
-		if err := rows.Scan(&thread_id); err != nil {
-			return nil, err
-		}
-		items = append(items, thread_id)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err

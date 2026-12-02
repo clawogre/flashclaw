@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"sync"
+	"time"
 
 	"go.uber.org/zap"
 )
@@ -119,8 +120,16 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 			tickerReady = true
 		default:
 		}
+		shellWait := shellWake
+		if completions != nil && !completions.retryAt.IsZero() {
+			shellReady = !time.Now().Before(completions.retryAt)
+			if !shellReady {
+				// Keep ordinary signals coalesced while a retry is cooling down.
+				shellWait = nil
+			}
+		}
 		select {
-		case <-shellWake:
+		case <-shellWait:
 			shellReady = true
 		default:
 		}
@@ -130,6 +139,9 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 			case shell && shellReady:
 				shellReady = false
 				event.completion = completions.takeNext(ctx, logger)
+				if !completions.retryAt.IsZero() {
+					shellWait = nil
+				}
 			case !shell && tickerReady:
 				tickerReady = false
 				notices, err := tickers.take(ctx, 1)
@@ -148,13 +160,23 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		if item != (incoming{}) {
 			return item, true
 		}
+		var timer *time.Timer
+		var retry <-chan time.Time
+		if completions != nil && !completions.retryAt.IsZero() {
+			timer = time.NewTimer(time.Until(completions.retryAt))
+			retry = timer.C
+		}
 		select {
 		case <-ctx.Done():
 		case <-queue.arrived:
 		case <-tickerWake:
 			tickerReady = true
-		case <-shellWake:
+		case <-shellWait:
 			shellReady = true
+		case <-retry:
+		}
+		if timer != nil {
+			timer.Stop()
 		}
 	}
 	return incoming{}, false

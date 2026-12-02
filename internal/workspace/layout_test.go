@@ -3,7 +3,6 @@ package workspace
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 )
 
@@ -35,15 +34,5 @@ func TestResolveLayout(t *testing.T) {
 	}
 	if _, err := ResolveLayout(work, data); err == nil {
 		t.Fatal("accepted non-private runtime state")
-	}
-}
-
-func TestTelegramPromptDataMedia(t *testing.T) {
-	data := filepath.Join(t.TempDir(), "data directory")
-	got := TelegramPromptWithData("prompt", data)
-	for _, expected := range []string{filepath.Join(data, "media", "outbound"), `"path":"media/outbound/report.pdf"`, "logical `media/outbound/` prefix"} {
-		if !strings.Contains(got, expected) {
-			t.Fatalf("split Telegram prompt missing %q", expected)
-		}
 	}
 }

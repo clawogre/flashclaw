@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
 
 const (
@@ -247,9 +248,44 @@ func (w *Worker) drain(ctx context.Context) {
 		}
 		id := int64(binary.LittleEndian.Uint64(b))
 		if err := w.extract(ctx, id, civilDay(time.Now().In(w.loc))); err != nil {
-			w.log.Error("Memory extraction failed", zap.Int64("epoch_id", id), zap.String("stage", err.Error()))
+			w.log.Error("Memory extraction failed", memoryFailureFields(err, zap.Int64("epoch_id", id))...)
 		}
 	}
+}
+
+func memoryFailureFields(err error, fields ...zap.Field) []zap.Field {
+	fields = append(fields, zap.String("stage", err.Error()))
+	var page *epochPageError
+	var summary *summaryRequestError
+	switch {
+	case errors.As(err, &page):
+		fields = append(fields, zap.String("reason", page.reason),
+			zap.Int64("after_turn_id", page.afterTurnID), zap.Int64("target_version", page.targetVersion))
+	case errors.As(err, &summary):
+		fields = append(fields, zap.String("reason", summary.reason))
+	}
+	return fields
+}
+
+// epochPageError retains only the safe diagnostic fields, never the query error.
+type epochPageError struct {
+	reason                     string
+	afterTurnID, targetVersion int64
+}
+
+func (*epochPageError) Error() string { return "read_epoch_turns" }
+
+func newEpochPageError(err error, afterTurnID, targetVersion int64) *epochPageError {
+	reason := "query_failed"
+	switch {
+	case err == nil:
+		reason = "unexpected_empty_page"
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "query_timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "query_canceled"
+	}
+	return &epochPageError{reason: reason, afterTurnID: afterTurnID, targetVersion: targetVersion}
 }
 
 type memoryTurn struct {
@@ -277,12 +313,19 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 	if e.CurrentVersion == e.MemoryVersion {
 		return nil
 	}
+	if err := w.recoverPendingDaily(ctx, id, &e); err != nil {
+		return err
+	}
+	if e.CurrentVersion == e.MemoryVersion {
+		return nil
+	}
 	name := day.Format(time.DateOnly) + ".md"
 	daily, err := readText(w.files, name, requestBudget)
 	if err != nil {
 		return stage("read_daily", err)
 	}
-	marker := fmt.Sprintf("epoch %d %d", id, e.CurrentVersion)
+	marker := dailyMarker(id, e.CurrentVersion)
+	pending := false
 	if !hasBlock(daily, marker) {
 		input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
 		base, err := json.Marshal(input)
@@ -294,7 +337,7 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 		for pos := e.BaseThroughID; pos < e.CurrentVersion; {
 			rows, err := w.source.EpochTurns(read, e, pos, pageSize)
 			if err != nil || len(rows) == 0 {
-				return errors.New("read_epoch_turns")
+				return newEpochPageError(err, pos, e.CurrentVersion)
 			}
 			for _, row := range rows {
 				if row.ID <= pos || row.ID > e.CurrentVersion {
@@ -317,15 +360,20 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 			return err
 		}
 		if addition != "" {
-			if err := appendBlock(w.files, name, marker, addition); err != nil {
+			if err := w.savePendingDaily(id, name, e.CurrentVersion); err != nil {
+				return errors.New("save_pending_daily")
+			}
+			if err := appendDailyBlock(w.files, name, marker, addition); err != nil {
 				return errors.New("append_daily")
 			}
+			pending = true
 		}
 	}
-	commit, stop := context.WithTimeout(ctx, 2*time.Second)
-	defer stop()
-	if err := w.advance(commit, id, e.CurrentVersion); err != nil {
-		return errors.New("advance_version")
+	if err := w.advanceMemoryVersion(ctx, id, e.CurrentVersion); err != nil {
+		return err
+	}
+	if pending {
+		return w.removePendingDaily(id)
 	}
 	return nil
 }
@@ -353,6 +401,26 @@ func stage(name string, err error) error {
 	return errors.New(name)
 }
 
+// summaryRequestError retains a fixed diagnostic reason, not the backend error.
+type summaryRequestError struct{ reason string }
+
+func (*summaryRequestError) Error() string { return "summary_request" }
+
+func newSummaryRequestError(err error) *summaryRequestError {
+	reason := "unknown"
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		reason = "request_timeout"
+	case errors.Is(err, context.Canceled):
+		reason = "request_canceled"
+	case errors.Is(err, codex.ErrLoginRequired):
+		reason = "codex_login_required"
+	case errors.Is(err, conversation.ErrCompactionInputTooLarge):
+		reason = "input_too_large"
+	}
+	return &summaryRequestError{reason: reason}
+}
+
 func (w *Worker) request(ctx context.Context, kind string, payload any) (string, error) {
 	b, err := json.Marshal(payload)
 	if err != nil || !fitsRequest(b) {
@@ -362,7 +430,7 @@ func (w *Worker) request(ctx context.Context, kind string, payload any) (string,
 	defer cancel()
 	result, err := w.summarize(request, kind, string(b))
 	if err != nil {
-		return "", errors.New("summary_request")
+		return "", newSummaryRequestError(err)
 	}
 	result = strings.TrimSpace(result)
 	if result == noChange {

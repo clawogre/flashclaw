@@ -112,7 +112,8 @@ func readContext(ctx context.Context, longTerm, periods *os.Root, now time.Time,
 			trial := append(notes, note{File: name, Text: part})
 			wire, _ := json.Marshal(trial)
 			if len(wire) > contextBudget {
-				break
+				// An older block in the same period may still fit.
+				continue
 			}
 			notes = trial
 		}

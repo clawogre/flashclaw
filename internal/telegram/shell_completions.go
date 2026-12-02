@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"crypto/rand"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
@@ -11,12 +12,21 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
+const (
+	shellClaimRetryInitial = time.Second
+	shellClaimRetryMax     = 30 * time.Second
+)
+
 type shellCompletionTopicKey struct{}
 
 type topicShellCompletions struct {
 	store conversation.ShellCompletionStore
 	key   conversation.Key
 	wake  chan struct{}
+
+	// Only the topic worker owns the retry state. Producers only signal wake.
+	retryAt time.Time
+	backoff time.Duration
 }
 
 type shellCompletionNotice struct {
@@ -51,19 +61,29 @@ func (c *topicShellCompletions) take(ctx context.Context, scope conversation.She
 }
 
 func (c *topicShellCompletions) takeNext(ctx context.Context, logger *zap.Logger) *shellCompletionNotice {
-	generation, err := c.store.ShellGeneration(ctx, c.key)
-	scope := conversation.ShellJobScope{Key: c.key, Generation: generation}
+	notice, err := c.claimNext(ctx)
 	if err == nil {
-		events, claimErr := c.take(ctx, scope, 1)
-		if len(events) != 0 {
-			return &shellCompletionNotice{scope: scope, event: events[0]}
-		}
-		err = claimErr
-	}
-	if err != nil && ctx.Err() == nil {
+		c.retryAt, c.backoff = time.Time{}, 0
+	} else if ctx.Err() == nil {
 		logger.Warn("Shell completion claim failed", zap.Error(err))
+		c.backoff = min(shellClaimRetryMax, max(shellClaimRetryInitial, c.backoff*2))
+		c.retryAt = time.Now().Add(c.backoff)
 	}
-	return nil
+	return notice
+}
+
+func (c *topicShellCompletions) claimNext(ctx context.Context) (*shellCompletionNotice, error) {
+	// Resolve the current generation on every attempt, including retries.
+	generation, err := c.store.ShellGeneration(ctx, c.key)
+	if err != nil {
+		return nil, err
+	}
+	scope := conversation.ShellJobScope{Key: c.key, Generation: generation}
+	events, err := c.take(ctx, scope, 1)
+	if len(events) == 0 {
+		return nil, err
+	}
+	return &shellCompletionNotice{scope: scope, event: events[0]}, nil
 }
 
 func (c *topicShellCompletions) withSource(ctx context.Context, queue *topicInbox, scope conversation.ShellJobScope, claimed func()) context.Context {

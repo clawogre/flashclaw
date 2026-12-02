@@ -449,3 +449,53 @@ func TestPollingAskQuestion(t *testing.T) {
 		})
 	})
 }
+
+func TestQuestionReplyCacheScopesMessageIDsByChat(t *testing.T) {
+	const (
+		questionChat = -1002020
+		ordinaryChat = -1004040
+		botID        = 100
+		messageID    = 42
+	)
+	issued := new(questionMessages)
+	issued.remember(questionMessageKey{chatID: questionChat, messageID: messageID})
+	botUser := models.User{ID: botID, IsBot: true}
+	for _, tc := range []struct {
+		name     string
+		chatID   int64
+		external bool
+		want     bool
+	}{
+		{name: "known question in its chat", chatID: questionChat, want: true},
+		{name: "known question in another topic", chatID: questionChat, external: true, want: true},
+		{name: "ordinary reply in different chat", chatID: ordinaryChat},
+		{name: "ordinary external reply in different chat", chatID: ordinaryChat, external: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			chat := models.Chat{ID: tc.chatID, Type: models.ChatTypeSupergroup}
+			const text = "User reply"
+			m := &models.Message{
+				ID: 1001, Chat: chat, From: &models.User{ID: questionTestUser}, Text: text,
+				IsTopicMessage: true, MessageThreadID: questionTestTopic,
+			}
+			if tc.external {
+				m.ExternalReply = &models.ExternalReplyInfo{
+					Chat: &chat, MessageID: messageID,
+					Origin: models.MessageOrigin{Type: models.MessageOriginTypeUser, MessageOriginUser: &models.MessageOriginUser{SenderUser: botUser}},
+				}
+			} else {
+				m.ReplyToMessage = &models.Message{
+					Chat: chat, ID: messageID, From: &botUser, Text: "Unmarked bot message",
+					IsTopicMessage: true, MessageThreadID: questionTestTopic,
+				}
+			}
+			key, item, ok := route(m, tc.chatID, questionTestUser, botID, "", issued)
+			if !ok || key.ChatID != tc.chatID || key.ThreadID != questionTestTopic || item.text != text {
+				t.Fatalf("unexpected route: ok=%t key=%+v item=%+v", ok, key, item)
+			}
+			if got := item.isQuestionInteraction(nil); got != tc.want {
+				t.Fatalf("question interaction = %t, want %t", got, tc.want)
+			}
+		})
+	}
+}
