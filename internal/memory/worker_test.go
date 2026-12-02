@@ -196,7 +196,11 @@ func TestContextSnapshotIncludesOnlyCurrentPeriodsAndLongTerm(t *testing.T) {
 		t.Fatal(err)
 	}
 	second := readContext(t.Context(), w.longTerm, w.files, day, zap.NewNop())
-	if !strings.Contains(second, "clarification") || strings.Contains(second, blockPrefix) {
+	var notes []note
+	if err := json.Unmarshal([]byte(second), &notes); err != nil {
+		t.Fatal(err)
+	}
+	if len(notes) != 4 || notes[1] != (note{"2026-12-02.md", "day\n\nclarification\n" + markerLine("epoch 1 1") + "\n"}) {
 		t.Fatalf("updated snapshot: %s", second)
 	}
 }

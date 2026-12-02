@@ -4,18 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"io"
 	"io/fs"
 	"os"
-	"strings"
-	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"go.uber.org/zap"
 )
-
-const contextBudget = 24 << 10
 
 // ChatInstructions describe the explicit editing convention without elevating
 // the contents of a memory file into system instructions.
@@ -82,102 +76,31 @@ func readContext(ctx context.Context, longTerm, periods *os.Root, now time.Time,
 		if ctx.Err() != nil {
 			return ""
 		}
-		var text string
-		var err error
+		root := periods
 		if i == 0 {
-			if longTerm == nil {
-				continue
-			}
-			text, err = readText(longTerm, name, contextBudget)
-		} else {
-			if periods == nil {
-				continue
-			}
-			text, err = periodTail(periods, name)
+			root = longTerm
+		}
+		if root == nil {
+			continue
+		}
+		text, err := readText(root, name, unlimitedMemoryRead)
+		if ctx.Err() != nil {
+			return ""
 		}
 		if err != nil {
 			log.Error("Read memory context failed", zap.String("period", name))
 			continue
 		}
-		remaining := []string{text}
-		// Process actual append blocks from newest to oldest, never truncate a block.
-		if i != 0 {
-			remaining = periodBlocks(text)
-		}
-		for j := len(remaining) - 1; j >= 0; j-- {
-			part := strings.TrimSpace(remaining[j])
-			if part == "" {
-				continue
-			}
-			trial := append(notes, note{File: name, Text: part})
-			wire, _ := json.Marshal(trial)
-			if len(wire) > contextBudget {
-				// An older block in the same period may still fit.
-				continue
-			}
-			notes = trial
+		if text != "" {
+			notes = append(notes, note{File: name, Text: text})
 		}
 	}
 	if len(notes) == 0 {
 		return ""
 	}
 	b, _ := json.Marshal(notes)
+	if ctx.Err() != nil {
+		return ""
+	}
 	return string(b)
-}
-
-func periodBlocks(text string) []string {
-	var blocks []string
-	var current []string
-	for line := range strings.SplitSeq(text, "\n") {
-		if strings.HasPrefix(line, blockPrefix) && strings.HasSuffix(line, " -->") {
-			blocks = append(blocks, strings.Join(current, "\n"))
-			current = nil
-		} else {
-			current = append(current, line)
-		}
-	}
-	if len(blocks) == 0 {
-		return []string{text}
-	}
-	return blocks
-}
-
-func periodTail(root *os.Root, name string) (string, error) {
-	f, err := root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
-	if errors.Is(err, fs.ErrNotExist) {
-		return "", nil
-	}
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		return "", errors.New("invalid period file")
-	}
-	offset := max(0, st.Size()-2*contextBudget)
-	if _, err := f.Seek(offset, io.SeekStart); err != nil {
-		return "", err
-	}
-	b, err := io.ReadAll(io.LimitReader(f, 2*contextBudget))
-	if err != nil {
-		return "", err
-	}
-	text := string(b)
-	if offset > 0 {
-		// Drop the potentially incomplete first append, at its ending marker.
-		i := strings.Index(text, "\n"+blockPrefix)
-		if i < 0 {
-			return "", nil
-		}
-		_, after, found := strings.Cut(text[i+1:], "\n")
-		if !found {
-			return "", nil
-		}
-		text = after
-	}
-	if !utf8.ValidString(text) {
-		return "", errors.New("invalid period text")
-	}
-	return text, nil
 }
