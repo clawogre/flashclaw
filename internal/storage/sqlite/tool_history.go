@@ -77,19 +77,19 @@ func attachToolRounds(ctx context.Context, q *db.Queries, key conversation.Key, 
 	for _, row := range rows {
 		if round == nil || roundID != row.RoundID {
 			turn := byID[row.TurnID]
-			if turn == nil || row.InputBytes <= 0 || row.InputBytes > int64(len(turn.User)) {
+			if turn == nil || row.InputBytes < 0 || (row.InputBytes == 0 && len(turn.ImageIDs) == 0) || row.InputBytes > int64(len(turn.User)) {
 				return errors.New("invalid tool round input boundary")
 			}
 			offset := int(row.InputBytes)
 			// Input appended after a round starts with the separator and has
 			// at least one byte of text. Validate this before replay slices it.
 			const separator = "\n\n"
-			if rest := turn.User[offset:]; rest != "" && (len(rest) <= len(separator) || !strings.HasPrefix(rest, separator)) {
+			if rest := turn.User[offset:]; offset != 0 && rest != "" && (len(rest) <= len(separator) || !strings.HasPrefix(rest, separator)) {
 				return errors.New("invalid tool round input boundary")
 			}
 			if n := len(turn.ToolRounds); n > 0 {
 				previous := turn.ToolRounds[n-1].InputBytes
-				if offset != previous && offset-previous <= len(separator) {
+				if previous != 0 && offset != previous && offset-previous <= len(separator) {
 					return errors.New("invalid tool round input order")
 				}
 			}

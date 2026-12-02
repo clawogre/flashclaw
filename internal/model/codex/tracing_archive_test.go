@@ -27,7 +27,7 @@ func (f traceBodyReader) Read(b []byte) (int, error) { return f(b) }
 
 func traceOpenAI(t *testing.T, transport summaryTransport) *model.OpenAI {
 	t.Helper()
-	p, err := model.NewOpenAI("https://upstream.invalid", "fixture-chat-model", testAPIKey, "fixture system", &http.Client{Transport: transport})
+	p, err := model.NewOpenAI("https://upstream.invalid", "gpt-6.2-astra", testAPIKey, "fixture system", &http.Client{Transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}

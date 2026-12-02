@@ -215,10 +215,10 @@ func TestTickerMigrationIsAdditive(t *testing.T) {
 	if err := s.conn.QueryRowContext(ctx, `SELECT count(*) FROM sqlite_schema WHERE name LIKE 'session_ticker%'`).Scan(&count); err != nil || count != 0 {
 		t.Fatalf("ticker objects left after Down: %d, %v", count, err)
 	}
-	rows, err := s.OldestTurns(ctx, key, 0, id, 10)
-	if err != nil || len(rows) != 1 || rows[0].Assistant != "legacy reply" || len(rows[0].ToolRounds) != 1 ||
-		rows[0].ToolRounds[0].Calls[0].HistoryResult() != "legacy result" {
-		t.Fatalf("version 4 history after Down = %+v, %v", rows, err)
+	turn := readLegacyTurn(t, s, key, id)
+	if turn.Assistant != "legacy reply" || len(turn.ToolRounds) != 1 || len(turn.ToolRounds[0].Calls) != 1 ||
+		turn.ToolRounds[0].Calls[0].HistoryResult() != "legacy result" {
+		t.Fatalf("version 4 history after Down = %+v", turn)
 	}
 }
 

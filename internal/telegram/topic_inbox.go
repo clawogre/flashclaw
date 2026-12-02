@@ -10,8 +10,12 @@ import (
 
 // The polling handler enqueues updates. Only the topic worker removes them.
 type topicInbox struct {
-	mu    sync.Mutex
-	items []incoming
+	mu           sync.Mutex
+	items        []incoming
+	albums       map[string]*photoAlbum
+	recentAlbums map[string][]int
+	albumRing    [albumRecentSize]string
+	albumNext    int
 	// A coalesced admission signal for the worker or its active wait.
 	arrived chan struct{}
 
@@ -24,30 +28,67 @@ func newTopicInbox() *topicInbox {
 }
 
 func (q *topicInbox) enqueue(item incoming) bool {
+	admission := q.admit(item, time.Now())
+	return admission == inboxAccepted || admission == inboxDuplicate
+}
+
+func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if len(q.items) == topicQueue {
-		return false
+	if item.albumGroup != "" {
+		admission, reservation := q.addAlbumMember(item, now)
+		if admission != inboxAccepted {
+			return admission
+		}
+		item = reservation
+	} else if len(q.items) >= topicQueue {
+		return inboxFull
 	}
-	q.items = append(q.items, item)
+	if item != (incoming{}) {
+		q.items = append(q.items, item)
+	}
 	select {
 	case q.arrived <- struct{}{}:
 	default:
 	}
-	return true
+	return inboxAccepted
 }
 
-func (q *topicInbox) pop() incoming {
+func (q *topicInbox) pop() incoming { return q.popAt(time.Now()) }
+
+func (q *topicInbox) popAt(now time.Time) incoming {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if len(q.items) == 0 {
 		return incoming{}
 	}
 	item := q.items[0]
+	if album := item.album; album != nil {
+		if now.Before(album.deadline) {
+			return incoming{}
+		}
+		delete(q.albums, album.group)
+		ids := make([]int, len(album.members))
+		for i, member := range album.members {
+			ids[i] = member.messageID
+		}
+		q.rememberAlbum(album.group, ids)
+		sortAlbumMembers(album)
+		item.messageID = album.members[len(album.members)-1].messageID
+	}
 	last := copy(q.items, q.items[1:])
 	q.items[last] = incoming{}
 	q.items = q.items[:last]
 	return item
+}
+
+func (q *topicInbox) nextAlbumDeadline() time.Time {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.items) != 0 && q.items[0].album != nil {
+		return q.items[0].album.deadline
+	}
+	return time.Time{}
 }
 
 func (q *topicInbox) next() incoming {
@@ -162,8 +203,12 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		}
 		var timer *time.Timer
 		var retry <-chan time.Time
-		if completions != nil && !completions.retryAt.IsZero() {
-			timer = time.NewTimer(time.Until(completions.retryAt))
+		deadline := queue.nextAlbumDeadline()
+		if completions != nil && !completions.retryAt.IsZero() && (deadline.IsZero() || completions.retryAt.Before(deadline)) {
+			deadline = completions.retryAt
+		}
+		if !deadline.IsZero() {
+			timer = time.NewTimer(time.Until(deadline))
 			retry = timer.C
 		}
 		select {

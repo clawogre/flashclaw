@@ -1,0 +1,726 @@
+package codex
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+)
+
+func TestVisionRequestAndTraceIsolation(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantURL := img.DataURL()
+	for _, backend := range []string{"openai", "codex"} {
+		for _, tc := range []struct {
+			name, caption, echo string
+			status, calls       int
+		}{
+			{name: "photo and caption with continuation", caption: "Describe this fixture.", status: 200, calls: 2},
+			{name: "photo only", status: 200, calls: 1},
+			{name: "endpoint rejects vision", caption: "This is a fixture.", status: 400, calls: 1},
+			{name: "blocks assistant echo", status: 200, calls: 1, echo: "text"},
+			{name: "blocks escaped tool echo", status: 200, calls: 1, echo: "tool"},
+		} {
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				dir := traceArchiveDir(t)
+				ctx, recorder, sink := tracedContextWithArchive(t, true, dir, t.TempDir())
+				// The endpoint may echo the original image in its response, including
+				// errors. Neither trace bodies nor private archive files may store it.
+				const derived = "synthetic description of the image"
+				workspace := t.TempDir()
+				if err := os.WriteFile(filepath.Join(workspace, "fixture.txt"), []byte("synthetic data"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				attempt := 0
+				handler := func(w http.ResponseWriter, r *http.Request) {
+					attempt++
+					checkVisionRequest(t, r, backend, tc.caption, wantURL, attempt)
+					if tc.status != http.StatusOK {
+						w.WriteHeader(tc.status)
+						fmt.Fprintf(w, `{"error":{"message":%q}}`, wantURL)
+						return
+					}
+					if tc.echo != "" {
+						writeVisionEcho(t, w, backend, tc.echo, wantURL)
+						return
+					}
+					if backend == "codex" {
+						if attempt == 1 && tc.calls == 2 {
+							emitCompletion(w, functionCall("fixture-call", "read_file", `{"path":"fixture.txt"}`))
+						} else {
+							responseEvent(w, map[string]any{"type": "message", "role": "assistant", "echo": wantURL, "content": []any{map[string]string{"type": "output_text", "text": derived}}})
+						}
+					} else if attempt == 1 && tc.calls == 2 {
+						fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"fixture-call","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}}]},"finish_reason":"tool_calls"}]}`)
+					} else {
+						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q,"echo":%q},"finish_reason":"stop"}]}`, derived, wantURL)
+					}
+				}
+				var provider conversation.Model
+				runner := imageBlindTool{t: t}
+				if backend == "codex" {
+					p := syntheticCodex(t, false, handler)
+					if tc.calls == 2 || tc.echo == "tool" {
+						p.tools = &runner
+					}
+					provider = p
+				} else {
+					p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
+						defer r.Body.Close()
+						w := httptest.NewRecorder()
+						handler(w, r)
+						return w.Result(), nil
+					})
+					if tc.calls == 2 || tc.echo == "tool" {
+						p.WithTools(tools.New(workspace))
+					}
+					provider = p
+				}
+				reply, err := provider.Complete(conversation.WithModelImage(ctx, img), []conversation.Message{
+					{Role: "user", Content: "old request"}, {Role: "assistant", Content: "old answer"}, {Role: "user", Content: tc.caption},
+				})
+				switch {
+				case tc.echo != "":
+					if err == nil || err.Error() != "model response included image input data" || reply != "" || runner.invocations.Load() != 0 {
+						t.Fatal("model echo reached downstream processing or diagnostic error")
+					}
+				case tc.status == http.StatusOK:
+					if err != nil || reply != derived {
+						t.Fatal("unexpected result for valid visual response")
+					}
+				default:
+					if err == nil || reply != "" || strings.Contains(err.Error(), wantURL) {
+						t.Fatal("unexpected visual rejection or raw diagnostic output")
+					}
+				}
+				if attempt != tc.calls {
+					t.Fatalf("got %d requests, want %d", attempt, tc.calls)
+				}
+				recorder.Close()
+				_, requests := traceAttempts(t, sink.snapshot(), backend+".complete", tc.calls)
+				for _, span := range requests {
+					if attr(span, traceMetadata+"input_omitted") != "vision_input" || attr(span, traceMetadata+"output_omitted") != "vision_input" ||
+						attr(span, traceInput) != "" || attr(span, traceOutput) != "" || attr(span, traceMetadata+"input_archive_ref") != "" ||
+						attr(span, traceMetadata+"output_archive_ref") != "" || strings.Contains(span.String(), wantURL) || strings.Contains(span.String(), derived) {
+						t.Fatal("visual request or response content reached tracing")
+					}
+				}
+				if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
+					t.Fatalf("visual trace generated an archive file: count=%d, err=%v", len(files), err)
+				}
+			})
+		}
+	}
+}
+
+type imageBlindTool struct {
+	countTool
+	t *testing.T
+}
+
+func (x *imageBlindTool) Execute(ctx context.Context, name, args string) string {
+	if _, url, err := conversation.TakeModelImageURL(ctx, []conversation.Message{{Role: "user"}}); url != "" || err != nil {
+		x.t.Fatal("tool context could access the original image")
+	}
+	return x.countTool.Execute(ctx, name, args)
+}
+
+func writeVisionEcho(t *testing.T, w http.ResponseWriter, backend, kind, url string) {
+	t.Helper()
+	_, data, ok := strings.Cut(url, ",")
+	if !ok || len(data) == 0 {
+		t.Fatal("empty image fixture payload")
+	}
+	// Use a bare base64 value with a nested JSON escape to exercise detection
+	// on decoded arguments as well as direct assistant text.
+	args := fmt.Sprintf(`{"path":"\u%04x%s"}`, data[0], data[1:])
+	if backend == "codex" {
+		if kind == "tool" {
+			emitCompletion(w, functionCall("fixture-call", "read_file", args))
+		} else {
+			emitCompletion(w, map[string]any{"type": "message", "role": "assistant", "content": []any{map[string]string{"type": "output_text", "text": url}}})
+		}
+		return
+	}
+	if kind == "tool" {
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"fixture-call","type":"function","function":{"name":"read_file","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+	} else {
+		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, url)
+	}
+}
+
+func checkVisionRequest(t *testing.T, r *http.Request, backend, caption, wantURL string, attempt int) {
+	t.Helper()
+	type message struct {
+		Role    string          `json:"role"`
+		Content json.RawMessage `json:"content"`
+	}
+	var wire struct {
+		Messages []message `json:"messages"`
+		Input    []message `json:"input"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+		t.Fatalf("invalid JSON request: %v", err)
+	}
+	messages, current, imageType, textType := wire.Messages, 3, "image_url", "text"
+	if backend == "codex" {
+		messages, current, imageType, textType = wire.Input, 2, "input_image", "input_text"
+	}
+	wantAfter := 0
+	if attempt == 2 {
+		wantAfter = 2
+	}
+	if len(messages) != current+1+wantAfter || messages[current].Role != "user" {
+		t.Fatalf("unexpected message list on attempt %d: count=%d", attempt, len(messages))
+	}
+	var parts []struct {
+		Type, Text string
+		URL        json.RawMessage `json:"image_url"`
+		Detail     string          `json:"detail"`
+	}
+	if err := json.Unmarshal(messages[current].Content, &parts); err != nil {
+		t.Fatalf("missing visual content array: %v", err)
+	}
+	if caption != "" {
+		if len(parts) < 1 || parts[0].Type != textType || parts[0].Text != caption {
+			t.Fatal("missing caption in the current user message")
+		}
+		parts = parts[1:]
+	}
+	if len(parts) != 1 || parts[0].Type != imageType {
+		t.Fatal("missing unique image in the current user message")
+	}
+	var got string
+	if backend == "codex" {
+		if err := json.Unmarshal(parts[0].URL, &got); err != nil || parts[0].Detail != "auto" {
+			t.Fatal("wrong Responses image wire shape")
+		}
+	} else {
+		var url struct{ URL string }
+		if err := json.Unmarshal(parts[0].URL, &url); err != nil {
+			t.Fatal("wrong Chat Completions image wire shape")
+		}
+		got = url.URL
+	}
+	if got != wantURL {
+		t.Fatal("wrong normalized image bytes")
+	}
+	for i, msg := range messages {
+		if i != current && bytes.Contains(msg.Content, []byte(wantURL)) {
+			t.Fatal("image appeared outside the current user message")
+		}
+	}
+}
+
+func TestVisionInputRejectsMissingCurrentUserMessage(t *testing.T) {
+	p := syntheticCodex(t, false, func(http.ResponseWriter, *http.Request) { t.Fatal("invalid vision context reached the transport") })
+	ctx := conversation.WithModelImage(context.Background(), vision.Image{})
+	for _, messages := range [][]conversation.Message{
+		nil,
+		{{Role: "assistant", Content: "prior result"}},
+		{{Role: "user", ToolRound: &conversation.ToolRound{}}},
+		{{Role: "user", Content: "empty image fixture"}},
+	} {
+		if _, err := p.Complete(ctx, messages); err == nil {
+			t.Fatal("invalid vision context accepted")
+		}
+	}
+}
+
+func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	images := vision.NewStore(dir, db)
+	id, err := images.Put(t.Context(), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&buf, image.NewGray(image.Rect(0, 0, 2048, 1024))); err != nil {
+		t.Fatal(err)
+	}
+	largeID, err := images.Put(t.Context(), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type budgetProvider interface {
+		conversation.Model
+		conversation.ImageSummarizer
+		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
+	}
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			var calls, size, toolOnCall int
+			var reject bool
+			core, logs := observer.New(zap.WarnLevel)
+			logger := zap.New(core)
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				data, err := io.ReadAll(r.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				size = len(data)
+				if reject {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					return
+				}
+				if calls == toolOnCall {
+					args := fmt.Sprintf(`{"image_id":%q}`, id)
+					if backend == "codex" {
+						emitCompletion(w, functionCall("lookup", "get_image", args))
+					} else {
+						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+					}
+					return
+				}
+				if backend == "codex" {
+					emitCompletion(w, followUpTestAnswer("fixture response"))
+				} else {
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture response"},"finish_reason":"stop"}]}`)
+				}
+			}
+			var provider budgetProvider
+			var setLimit func(int)
+			if backend == "codex" {
+				p := syntheticCodex(t, false, handler)
+				provider = p
+				setLimit = func(limit int) { p.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit, Logger: logger}) }
+			} else {
+				p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					w := httptest.NewRecorder()
+					handler(w, r)
+					return w.Result(), nil
+				})
+				provider = p
+				setLimit = func(limit int) { p.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit, Logger: logger}) }
+			}
+			summaryCtx := conversation.WithImageStore(t.Context(), images)
+			const text = "Compare <fixture> colors."
+			complete := func() (string, error) {
+				return provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: text, ImageIDs: []string{largeID}}})
+			}
+			for _, tc := range []struct {
+				name string
+				call func() (string, error)
+			}{
+				{"primary", complete},
+				{"compaction", func() (string, error) { return provider.SummarizeWithImages(summaryCtx, text, []string{largeID}) }},
+				{"daily", func() (string, error) {
+					return provider.SummarizeDailyMemoryWithImages(summaryCtx, text, []string{largeID})
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					setLimit(0)
+					before := calls
+					if _, err := tc.call(); err != nil || calls != before+1 || size <= 2<<20 {
+						t.Fatalf("default did not admit a %d-byte image request: %v", size, err)
+					}
+					exact := size
+					setLimit(exact)
+					if _, err := tc.call(); err != nil || calls != before+2 || size != exact {
+						t.Fatalf("exact limit rejected: %v", err)
+					}
+					setLimit(exact - 1)
+					var overflow *model.LocalImageRequestOverflow
+					if _, err := tc.call(); !errors.As(err, &overflow) || calls != before+2 {
+						t.Fatalf("expected local overflow with no outbound request: %v", err)
+					}
+				})
+			}
+			t.Run("combined tokens", func(t *testing.T) {
+				setLimit(0)
+				before := calls
+				ctx := summaryCtx
+				text := strings.Repeat("雪", 196_000)
+				one := []conversation.Message{{Role: "user", ImageIDs: []string{largeID}, Content: text}}
+				if _, err := provider.Complete(ctx, one); err != nil || calls != before+1 {
+					t.Fatalf("one image and text should fit, regardless of Base64 size: %v", err)
+				}
+				two := append(one, conversation.Message{Role: "user", ImageIDs: []string{largeID}})
+				var overflow *model.LocalImageTokenOverflow
+				if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != before+1 {
+					t.Fatalf("repeated image occurrence did not cause local overflow: %v", err)
+				}
+				if _, err := provider.SummarizeWithImages(ctx, text, []string{largeID, largeID}); !errors.As(err, &overflow) ||
+					!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != before+1 {
+					t.Fatalf("compaction did not classify local overflow: %v", err)
+				}
+				text = strings.Repeat("雪", 181_000)
+				if _, err := provider.SummarizeDailyMemoryWithImages(ctx, text, []string{largeID}); !errors.As(err, &overflow) ||
+					!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != before+1 {
+					t.Fatalf("daily extraction did not apply its lower budget: %v", err)
+				}
+				if _, err := provider.SummarizeWithImages(ctx, text, []string{largeID}); err != nil || calls != before+2 {
+					t.Fatalf("same input should fit compaction budget: %v", err)
+				}
+				plain := []conversation.Message{{Role: "user", Content: strings.Repeat("雪", 201_000) + " image://" + largeID}}
+				if _, err := provider.Complete(ctx, plain); err != nil || calls != before+3 {
+					t.Fatalf("combined budget changed text-only provider behavior: %v", err)
+				}
+			})
+			t.Run("continuation", func(t *testing.T) {
+				call := func() error {
+					toolOnCall = calls + 1
+					_, err := provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: "Retrieve the fixture."}})
+					return err
+				}
+				setLimit(0)
+				before := calls
+				if err := call(); err != nil || calls != before+2 {
+					t.Fatalf("tool continuation failed: %v", err)
+				}
+				exact := size
+				setLimit(exact)
+				if err := call(); err != nil || calls != before+4 || size != exact {
+					t.Fatalf("exact continuation limit rejected: %v", err)
+				}
+				setLimit(exact - 1)
+				var overflow *model.LocalImageRequestOverflow
+				if err := call(); !errors.As(err, &overflow) || calls != before+5 {
+					t.Fatalf("expected continuation overflow without second POST: %v", err)
+				}
+			})
+			t.Run("warning", func(t *testing.T) {
+				messages := make([]conversation.Message, 7)
+				for i := range messages {
+					messages[i] = conversation.Message{Role: "user", Content: "Fixture", ImageIDs: []string{largeID}}
+				}
+				call := func() error {
+					toolOnCall = calls + 1
+					_, err := provider.Complete(summaryCtx, messages)
+					return err
+				}
+				before := calls
+				setLimit(16 << 20)
+				var overflow *model.LocalImageRequestOverflow
+				if err := call(); !errors.As(err, &overflow) || calls != before || logs.Len() != 0 {
+					t.Fatalf("rejected candidate posted or warned: %v", err)
+				}
+				setLimit(0)
+				if err := call(); err != nil || calls != before+2 {
+					t.Fatalf("large image continuation failed: %v", err)
+				}
+				entries := logs.All()
+				if len(entries) != 2 {
+					t.Fatalf("expected one warning per large POST, got %d", len(entries))
+				}
+				for i, entry := range entries {
+					fields := entry.ContextMap()
+					bytes, ok := fields["serialized_bytes"].(int64)
+					if !ok || bytes <= 16<<20 || len(fields) != 3 || fields["operation"] != "model.complete" || fields["image_count"] != int64(len(messages)+i) {
+						t.Fatalf("unexpected warning fields: %v", fields)
+					}
+				}
+			})
+			toolOnCall = 0
+			setLimit(1)
+			before := calls
+			if _, err := provider.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "image://" + id}}); err != nil || calls != before+1 {
+				t.Fatalf("image cap affected text-only request: %v", err)
+			}
+			setLimit(0)
+			reject = true
+			var overflow *model.LocalImageRequestOverflow
+			if _, err := complete(); err == nil || !strings.Contains(err.Error(), "413") || errors.As(err, &overflow) || calls != before+2 {
+				t.Fatalf("HTTP 413 was retried or reported as local: %v", err)
+			}
+		})
+	}
+}
+
+func TestExplicitImageInputRefusal(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := `"code":"unsupported_image_input","type":"invalid_request_error"`
+	explicit := `"code":"unsupported_value","message":"Invalid content type. image_url is only supported by certain models."`
+	for _, backend := range []string{"openai", "codex"} {
+		for _, tc := range []struct {
+			name, fields, event        string
+			status                     int
+			text, trace, summary, want bool
+		}{
+			{name: "structured without recorder", fields: accepted, status: 400, want: true},
+			{name: "structured with capture requested", fields: accepted, status: 422, trace: true, want: true},
+			{name: "explicit message", fields: explicit, status: 400, want: true},
+			{name: "generic rejection", fields: `"code":"unsupported_value","message":"unsupported request"`, status: 400},
+			{name: "invalid image", fields: `"code":"invalid_image_format","message":"This model does not support image input."`, status: 400},
+			{name: "conflicting duplicate", fields: `"code":"invalid_image_format",` + accepted, status: 400},
+			{name: "text only", fields: accepted, status: 400, text: true},
+			{name: "payload too large", fields: accepted, status: 413},
+			{name: "auth", fields: accepted, status: 401},
+			{name: "quota", fields: `"code":"insufficient_quota","type":"insufficient_quota"`, status: 429},
+			{name: "failed stream", fields: accepted, event: "response.failed", trace: true, want: true},
+			{name: "error stream", fields: accepted, event: "error", want: true},
+			{name: "failed terminal response", fields: accepted, event: "response.done", want: true},
+			{name: "quota stream priority", fields: `"code":"usage_limit_reached","type":"image_input_not_supported"`, event: "response.failed"},
+			{name: "summary checkpoint", fields: accepted, status: 400, summary: true, want: true},
+		} {
+			if backend == "openai" && tc.event != "" {
+				continue
+			}
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				checkTrace := func() {}
+				const marker = "private image refusal fixture"
+				if tc.trace {
+					archive := traceArchiveDir(t)
+					debugCtx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
+					ctx = debugCtx
+					checkTrace = func() {
+						recorder.Close()
+						_, attempts := traceAttempts(t, sink.snapshot(), backend+".complete", 1)
+						span := attempts[0]
+						if attr(span, traceMetadata+"input_omitted") != "vision_input" || attr(span, traceMetadata+"output_omitted") != "vision_input" ||
+							attr(span, traceInput) != "" || attr(span, traceOutput) != "" || strings.Contains(span.String(), marker) {
+							t.Fatal("image refusal reached trace")
+						}
+						if files, err := os.ReadDir(archive); err != nil || len(files) != 0 {
+							t.Fatal("image refusal reached archive")
+						}
+					}
+				}
+				calls := 0
+				handler := func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					payload := fmt.Sprintf(`{%s,"private":%q}`, tc.fields, marker+" "+img.DataURL())
+					if tc.event != "" {
+						w.Header().Set("Content-Type", "text/event-stream")
+						if tc.event == "error" {
+							fmt.Fprintf(w, "data: {\"type\":\"error\",\"error\":%s}\n\n", payload)
+						} else {
+							fmt.Fprintf(w, "data: {\"type\":%q,\"response\":{\"status\":\"failed\",\"error\":%s}}\n\n", tc.event, payload)
+						}
+						return
+					}
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"error":%s}`, payload)
+				}
+				var provider conversation.Model
+				if backend == "codex" {
+					provider = syntheticCodex(t, false, handler)
+				} else {
+					provider = traceOpenAI(t, func(req *http.Request) (*http.Response, error) {
+						defer req.Body.Close()
+						w := httptest.NewRecorder()
+						handler(w, req)
+						return w.Result(), nil
+					})
+				}
+
+				var reply string
+				var requestErr error
+				if tc.summary {
+					dir := t.TempDir()
+					db, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer db.Close()
+					images := vision.NewStore(dir, db)
+					id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					key := conversation.Key{ChatID: 42}
+					turn, err := db.BeginImageTurn(ctx, key, "Fixture caption", "", []string{id})
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := db.FinishTurn(ctx, key, turn, "fixture reply"); err != nil {
+						t.Fatal(err)
+					}
+					_, requestErr = conversation.New(provider, db, key).Compact(conversation.WithImageStore(ctx, images))
+					state, err := db.LoadContext(ctx, key)
+					if err != nil || state.ThroughID != 0 || state.LastID != turn || state.Summary != "" || !errors.Is(requestErr, conversation.ErrCompaction) {
+						t.Fatalf("failed image summary changed history: %+v, %v", state, requestErr)
+					}
+				} else {
+					if !tc.text {
+						ctx = conversation.WithModelImage(ctx, img)
+					}
+					reply, requestErr = provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture caption"}})
+				}
+				var refusal *model.ImageInputUnsupportedError
+				if requestErr == nil || reply != "" || errors.As(requestErr, &refusal) != tc.want ||
+					(tc.want && refusal.Summary != tc.summary) || calls != 1 ||
+					strings.Contains(requestErr.Error(), marker) || strings.Contains(requestErr.Error(), "base64,") {
+					t.Fatalf("wrong refusal handling: %v, requests %d", requestErr, calls)
+				}
+				if backend == "codex" && tc.name == "quota stream priority" && !errors.Is(requestErr, ErrQuota) {
+					t.Fatal("image refusal displaced quota classification")
+				}
+				checkTrace()
+			})
+		}
+	}
+}
+
+func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(&fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var readErr error
+	p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(traceBodyReader(func([]byte) (int, error) {
+			<-r.Context().Done()
+			readErr = context.Cause(r.Context())
+			return 0, readErr
+		}))}, nil
+	})
+	ctx, cancel := context.WithTimeout(conversation.WithModelImage(t.Context(), img), 3*time.Second)
+	defer cancel()
+	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture photo"}})
+	if !errors.Is(readErr, context.DeadlineExceeded) || ctx.Err() != nil || err == nil || err.Error() != "model HTTP status 400" {
+		t.Fatalf("image error read did not use the short independent deadline: request=%v, read=%v, caller=%v", err, readErr, ctx.Err())
+	}
+}
+
+func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	type providerWithSummary interface {
+		conversation.Model
+		conversation.ImageSummarizer
+		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
+	}
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			const name = "undocumented-vision-fixture"
+			dir := t.TempDir()
+			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			images := vision.NewStore(dir, db)
+			id, err := images.Put(t.Context(), bytes.NewReader(fixture.Bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, toolAt := 0, 0
+			handler := func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == toolAt {
+					args := fmt.Sprintf(`{"image_id":%q}`, id)
+					if backend == "codex" {
+						emitCompletion(w, functionCall("lookup", "get_image", args))
+					} else {
+						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+					}
+					return
+				}
+				if backend == "codex" {
+					emitCompletion(w, followUpTestAnswer("fixture answer"))
+				} else {
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`)
+				}
+			}
+			var provider providerWithSummary
+			var setFallback func(int)
+			if backend == "codex" {
+				p := syntheticCodex(t, false, handler)
+				p.name = name
+				provider = p
+				setFallback = func(n int) { p.WithImageRequestBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: n}) }
+			} else {
+				p, err := model.NewOpenAI("https://fixture.invalid", name, "fixture-key", "", &http.Client{Transport: summaryTransport(func(req *http.Request) (*http.Response, error) {
+					defer req.Body.Close()
+					w := httptest.NewRecorder()
+					handler(w, req)
+					return w.Result(), nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				provider = p
+				setFallback = func(n int) { p.WithImageRequestBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: n}) }
+			}
+			ctx := conversation.WithImageStore(t.Context(), images)
+			messages := []conversation.Message{{Role: "user", Content: "Fixture reference image://literal.png"}}
+			if _, err := provider.Complete(conversation.WithModelImage(ctx, img), messages); !errors.Is(err, vision.ErrUnknownTokenRule) ||
+				model.IsLocalImageOverflow(err) || calls != 0 {
+				t.Fatalf("unknown image model sent a request or signaled recovery: %v", err)
+			}
+			if _, err := provider.Complete(ctx, messages); err != nil || calls != 1 {
+				t.Fatalf("unknown text model could not send an ordinary request: %v", err)
+			}
+
+			setFallback(100_000)
+			if _, err := provider.Complete(conversation.WithModelImage(ctx, img), messages); err != nil || calls != 2 {
+				t.Fatalf("opt-in image request failed: %v", err)
+			}
+			two := []conversation.Message{{Role: "user", ImageIDs: []string{id, id}}}
+			var overflow *model.LocalImageTokenOverflow
+			if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != 2 {
+				t.Fatalf("duplicate parts did not each consume the fallback: %v", err)
+			}
+			toolAt = 3
+			if _, err := provider.Complete(ctx, messages); err != nil || calls != 4 {
+				t.Fatalf("get_image continuation did not use the fallback: %v", err)
+			}
+			setFallback(190_000)
+			if _, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || calls != 5 {
+				t.Fatalf("compaction did not use the endpoint fallback: %v", err)
+			}
+			if _, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); !errors.As(err, &overflow) ||
+				!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != 5 {
+				t.Fatalf("daily extraction bypassed its lower cap: %v", err)
+			}
+		})
+	}
+}

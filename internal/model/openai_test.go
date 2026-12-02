@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -27,7 +28,7 @@ func TestOpenAIRequest(t *testing.T) {
 			Model    string
 			Messages []conversation.Message
 		}
-		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "test-model" || len(input.Messages) != 2 || input.Messages[0] != (conversation.Message{Role: "system", Content: testPrompt}) || input.Messages[1] != (conversation.Message{Role: "user", Content: "ping"}) {
+		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "test-model" || len(input.Messages) != 2 || !reflect.DeepEqual(input.Messages[0], conversation.Message{Role: "system", Content: testPrompt}) || !reflect.DeepEqual(input.Messages[1], conversation.Message{Role: "user", Content: "ping"}) {
 			t.Errorf("wrong request: %+v, %v", input, err)
 			w.WriteHeader(400)
 			return

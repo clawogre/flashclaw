@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -244,13 +245,13 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			"other topic":   {user(otherSeed.User), assistant(otherSeed.Assistant), user("other topic")},
 		}
 		initial := <-requests
-		if len(initial) != 2*len(seed) || initial[0] != user(seed[0].User) || initial[len(initial)-1] != user("before command") {
+		if len(initial) != 2*len(seed) || !reflect.DeepEqual(initial[0], user(seed[0].User)) || !reflect.DeepEqual(initial[len(initial)-1], user("before command")) {
 			t.Fatal("first ordinary request did not see the older history")
 		}
 		for range 4 {
 			got := <-requests
 			input := got[len(got)-1].Content
-			if !slices.Equal(got, wantRequests[input]) {
+			if !reflect.DeepEqual(got, wantRequests[input]) {
 				t.Fatalf("ordinary request for %q = %+v", input, got)
 			}
 			delete(wantRequests, input)
@@ -479,7 +480,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 							{Role: "assistant", Content: tail.Assistant},
 							{Role: "user", Content: "new question"},
 						}
-						if !slices.Equal(got, want) {
+						if !reflect.DeepEqual(got, want) {
 							t.Error("normal request did not contain the summary and verbatim suffix")
 						}
 						return "reply", nil

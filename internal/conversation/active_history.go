@@ -96,12 +96,16 @@ func (s *Session) replyMessages(ctx context.Context, currentID int64, text strin
 	if result.Outcome != CompactionApplied {
 		return nil, &sessionError{ErrCompaction, "history could not be shortened", errContextOverBudget}
 	}
-	// Rebuild with the saved summary and the same upper bound on history.
-	state, err = s.loadPriorContext(ctx, currentID)
+	return s.rebuildReplyMessages(ctx, currentID, text)
+}
+
+// Rebuild with the saved summary and the same upper bound on history.
+func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, text string) ([]Message, error) {
+	state, err := s.loadPriorContext(ctx, currentID)
 	if err != nil {
 		return nil, &sessionError{ErrCompaction, "reload active context", errors.Join(ErrCompactionRebuild, err)}
 	}
-	messages, err = s.activeMessages(ctx, state, text)
+	messages, err := s.activeMessages(ctx, state, text)
 	if err != nil {
 		return nil, &sessionError{ErrCompaction, "rebuild active context", errors.Join(ErrCompactionRebuild, err)}
 	}
@@ -118,6 +122,9 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 		messages = append(messages, Message{Role: "assistant", Content: summaryHistoryHeading + state.Summary})
 	}
 	if err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
+		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
+			return err
+		}
 		for _, message := range historyMessages(turn) {
 			tokens += estimateHistoryMessage(message)
 			if tokens > contextTokenBudget {
@@ -131,7 +138,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	}
 	if replyTo, _ := ctx.Value(replyTargetKey{}).(string); replyTo != "" {
 		target := Message{Role: "assistant", Content: replyTo}
-		if len(messages) == 0 || messages[len(messages)-1] != target {
+		if len(messages) == 0 || !matchesReplyTarget(messages[len(messages)-1], target) {
 			if tokens+estimateMessage(replyTo) > contextTokenBudget {
 				return nil, errContextOverBudget
 			}
@@ -141,36 +148,51 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	return append(messages, Message{Role: "user", Content: text}), nil
 }
 
-func historyMessages(turn StoredTurn) []Message {
-	messages := turnMessages(turn)
-	if turn.Assistant == "" {
-		for i := range messages {
-			if messages[i].Role == "user" {
-				quoted, _ := json.Marshal(messages[i].Content)
-				messages[i].Content = unfinishedHistoryHeading + string(quoted)
-			}
-		}
-	}
-	return messages
+func matchesReplyTarget(message, target Message) bool {
+	return message.Role == target.Role && message.Content == target.Content && message.ToolRound == nil && len(message.ImageIDs) == 0
 }
 
-func turnMessages(turn StoredTurn) []Message {
+func historyMessages(turn StoredTurn) []Message {
+	return turnMessages(turn, true)
+}
+
+func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 	messages := make([]Message, 0, 2+2*len(turn.ToolRounds))
 	offset := 0
+	initial := true
 	appendInput := func(end int) {
-		if offset != 0 {
+		start := offset
+		if !initial {
 			if offset == end {
 				return
 			}
-			offset += len("\n\n") // The separator added by AddTurnInputs.
+			if offset != 0 {
+				start += len("\n\n") // The separator added by AddTurnInputs.
+			}
 		}
-		messages = append(messages, Message{Role: "user", Content: turn.User[offset:end]})
+		message := Message{Role: "user", Content: turn.User[start:end]}
+		if initial {
+			message.ImageIDs, message.ImageGroupID, message.LabelImageIDs = turn.ImageIDs, turn.ImageGroupID, len(turn.ImageIDs) != 0
+			initial = false
+		}
+		if activeHistory && turn.Assistant == "" {
+			quoted, _ := json.Marshal(message.Content)
+			message.Content = unfinishedHistoryHeading + string(quoted)
+		}
+		messages = append(messages, message)
 		offset = end
 	}
 	for i := range turn.ToolRounds {
 		round := &turn.ToolRounds[i]
 		appendInput(round.InputBytes)
 		messages = append(messages, Message{Role: "assistant", Content: round.Text, ToolRound: &round.ToolRound})
+		if activeHistory {
+			for _, call := range round.Calls {
+				if id := call.retrievedImageID(); id != "" {
+					messages = append(messages, Message{Role: "user", Content: ImageToolLabel(id), ImageIDs: []string{id}})
+				}
+			}
+		}
 	}
 	appendInput(len(turn.User))
 	if turn.Assistant != "" {

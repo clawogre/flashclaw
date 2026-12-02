@@ -48,6 +48,13 @@ func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxByt
 		default:
 			name = "voice.bin"
 		}
+	case "video", "video_note":
+		switch ext := strings.ToLower(filepath.Ext(fileName)); ext {
+		case ".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi":
+			name = kind + ext
+		default:
+			name = kind + ".bin"
+		}
 	default:
 		useDocumentName = true
 		name = inboundDocumentName(fileName)
@@ -165,4 +172,47 @@ func openMediaDir(workspace, direction string, create bool) (*os.Root, error) {
 		root = child
 	}
 	return root, nil
+}
+
+// CheckTelegramInbound verifies that a saved metadata path still names a readable staged file.
+func CheckTelegramInbound(workspace, path string) error {
+	if filepath.IsAbs(path) {
+		base, err := filepath.Abs(workspace)
+		if err != nil {
+			return err
+		}
+		path, err = filepath.Rel(base, path)
+		if err != nil {
+			return err
+		}
+	}
+	path = filepath.ToSlash(path)
+	name, ok := strings.CutPrefix(path, "media/inbound/")
+	if !ok || !fs.ValidPath(name) {
+		return errors.New("invalid inbound path")
+	}
+	dir, leaf, ok := strings.Cut(name, "/")
+	if !ok || strings.Contains(leaf, "/") {
+		return errors.New("invalid inbound file")
+	}
+	root, err := openMediaDir(workspace, "inbound", false)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	child, _, err := openChildDir(root, dir)
+	if err != nil {
+		return err
+	}
+	defer child.Close()
+	f, err := openRootedRegular(child, leaf, os.O_RDONLY, func(info os.FileInfo) error {
+		if !info.Mode().IsRegular() || info.Size() == 0 {
+			return errors.New("unavailable inbound file")
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return f.Close()
 }

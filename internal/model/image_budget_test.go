@@ -1,0 +1,39 @@
+package model
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+)
+
+func TestImageRequestBudgetBoundaries(t *testing.T) {
+	for _, budget := range []ImageRequestBudget{{}, {MaxBytes: 1234}} {
+		want := budget.MaxBytes
+		if want == 0 {
+			want = 64 << 20
+		}
+		var overflow *LocalImageRequestOverflow
+		if budget.Limit() != want || budget.Check(want) != nil || !errors.As(budget.Check(want+1), &overflow) {
+			t.Fatalf("wrong boundary at %d bytes", want)
+		}
+	}
+}
+
+func TestWarnOutboundImageRequest(t *testing.T) {
+	core, logs := observer.New(zap.WarnLevel)
+	budget := ImageRequestBudget{Logger: zap.New(core)}
+	budget.WarnOutbound("model.complete", 16<<20, 1)
+	budget.WarnOutbound("model.complete", 16<<20+1, 0)
+	if logs.Len() != 0 {
+		t.Fatal("warning at threshold or for text-only request")
+	}
+	budget.WarnOutbound("model.complete", 16<<20+1, 2)
+	entries := logs.All()
+	want := map[string]any{"operation": "model.complete", "serialized_bytes": int64(16<<20 + 1), "image_count": int64(2)}
+	if len(entries) != 1 || !reflect.DeepEqual(entries[0].ContextMap(), want) {
+		t.Fatalf("unexpected image request warnings: %+v", entries)
+	}
+}

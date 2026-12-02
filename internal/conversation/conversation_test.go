@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"slices"
+	"reflect"
 	"sort"
 	"strings"
 	"testing"
@@ -178,7 +178,7 @@ func TestActiveHistoryAndFailedTurn(t *testing.T) {
 	}
 	want = append(want, Message{Role: "user", Content: unfinishedHistoryHeading + `"fail"`},
 		Message{Role: "user", Content: unfinishedHistoryHeading + `"empty"`}, Message{Role: "user", Content: "next"})
-	if !slices.Equal(request, want) {
+	if !reflect.DeepEqual(request, want) {
 		t.Fatalf("model context = %+v, want %+v", request, want)
 	}
 	if got := history.turns[len(history.turns)-1].Turn; got != (Turn{User: "next", Assistant: "answer"}) {

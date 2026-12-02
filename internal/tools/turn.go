@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 // ToolSet is the workspace function-calling surface shared by the providers.
@@ -21,6 +23,8 @@ type TerminalReply struct {
 type TurnResult struct {
 	Output   string
 	Terminal *TerminalReply
+	Image    *RetrievedImage
+	Err      error
 }
 
 const SkippedForTerminal = `{"error":"skipped: ask_question must run on its own"}`
@@ -57,6 +61,13 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 		if tool.ctx.Err() == nil && (!completionOnly || tool.def.Name == shellStatus.Name || tool.def.Name == "do_nothing") {
 			active = append(active, tool)
 		}
+	}
+	if store := conversation.ImageStore(ctx); !completionOnly && store != nil && ctx.Err() == nil {
+		active = append(active, turnTool{ctx: ctx, def: getImage, execute: func(ctx context.Context, args string) TurnResult {
+			return retrieveImage(ctx, store, args)
+		}}, turnTool{ctx: ctx, def: importImage, execute: func(ctx context.Context, args string) TurnResult {
+			return importImageResult(ctx, store, base, args)
+		}})
 	}
 	if base == nil && len(active) == 0 {
 		return nil

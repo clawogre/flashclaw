@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -119,8 +120,9 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 			mode, text, _ := strings.Cut(args, ":")
 			set := tools.ForTurn(ctx, nil)
 			defs := set.Definitions()
-			if len(defs) != 5 || defs[0].Name != "manage_ticker" || defs[1].Name != "shell_status" ||
-				defs[2].Name != "start_shell" || defs[3].Name != "wait_for" || defs[4].Name != "ask_question" {
+			if len(defs) != 7 || defs[0].Name != "manage_ticker" || defs[1].Name != "shell_status" ||
+				defs[2].Name != "start_shell" || defs[3].Name != "wait_for" || defs[4].Name != "ask_question" ||
+				defs[5].Name != "get_image" || defs[6].Name != "import_image" {
 				t.Errorf("unexpected Bot turn tools: %+v", defs)
 			}
 			payload, err := json.Marshal(tools.TelegramQuestion{Text: text, Options: []string{questionTestLabel, questionTestOther}, Mode: tools.QuestionMode(mode)})
@@ -221,7 +223,7 @@ func (f *questionBotTest) request(input string) []conversation.Message {
 	f.t.Helper()
 	select {
 	case got := <-f.requests:
-		if last := got[len(got)-1]; last != (conversation.Message{Role: "user", Content: input}) {
+		if last := got[len(got)-1]; !reflect.DeepEqual(last, conversation.Message{Role: "user", Content: input}) {
 			f.t.Fatalf("unexpected user message %+v, want %q", last, input)
 		}
 		return got
@@ -264,7 +266,7 @@ func (f *questionBotTest) answered(m models.Message, input string) {
 		f.t.Fatalf("keyboard was not cleared: %+v", cleared)
 	}
 	request := f.request(input)
-	if len(request) < 3 || request[len(request)-2] != (conversation.Message{Role: "assistant", Content: m.Text}) {
+	if len(request) < 3 || !reflect.DeepEqual(request[len(request)-2], conversation.Message{Role: "assistant", Content: m.Text}) {
 		f.t.Fatalf("the fresh answer turn lost the displayed question: %+v", request)
 	}
 	if got := f.expect("sendRichMessage"); got.Text != "reply: "+input {

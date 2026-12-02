@@ -16,6 +16,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const (
@@ -24,7 +25,10 @@ const (
 	mediaTimeout        = 15 * time.Second
 )
 
-var errReceiveMedia = errors.New("Telegram attachment unavailable")
+var (
+	errReceiveMedia       = errors.New("Telegram attachment unavailable")
+	errMediaDownloadLimit = errors.New("Telegram attachment exceeds download size limit")
+)
 
 type attachment struct {
 	kind, id, fileName, caption string
@@ -49,6 +53,12 @@ func messageAttachment(m *models.Message) *attachment {
 	if best.FileID != "" {
 		return &attachment{kind: "photo", id: best.FileID, size: int64(best.FileSize), caption: m.Caption}
 	}
+	if v := m.Video; v != nil {
+		return &attachment{kind: "video", id: v.FileID, size: int64(v.FileSize), fileName: v.FileName, caption: m.Caption}
+	}
+	if v := m.VideoNote; v != nil {
+		return &attachment{kind: "video_note", id: v.FileID, size: int64(v.FileSize), caption: m.Caption}
+	}
 	if v := m.Voice; v != nil {
 		return &attachment{kind: "voice", id: v.FileID, size: v.FileSize, caption: m.Caption}
 	}
@@ -60,10 +70,20 @@ type mediaTransport struct {
 	dataDir   string
 	http      *http.Client
 	slots     chan struct{}
+	images    *vision.Store
+	groups    telegramMediaGroups
 }
 
 func newMediaTransport(workspace string, client *http.Client) *mediaTransport {
-	return &mediaTransport{workspace: workspace, http: client, slots: make(chan struct{}, 4)}
+	m := &mediaTransport{workspace: workspace, slots: make(chan struct{}, 4)}
+	if client != nil {
+		copy := *client
+		// The download URL contains the bot token. Do not follow redirects,
+		// including when callers supply a separate download client.
+		copy.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+		m.http = &copy
+	}
+	return m
 }
 
 func (m *mediaTransport) mediaRoot() string {
@@ -86,49 +106,82 @@ func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
 }
 
 func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
-	if m == nil || a.size < 0 || a.size > maxDownloadBytes || a.id == "" || len(a.id) > 512 {
-		return "", errReceiveMedia
-	}
-	ctx, cancel := context.WithTimeout(ctx, mediaTimeout)
-	defer cancel()
-	if err := acquireMediaSlot(ctx, m.slots); err != nil {
-		return "", errReceiveMedia
-	}
-	defer func() { <-m.slots }()
-	file, err := b.GetFile(ctx, &bot.GetFileParams{FileID: a.id})
-	if err != nil || file == nil || !validTelegramFilePath(file.FilePath) || file.FileSize < 0 || file.FileSize > maxDownloadBytes {
-		noteTelegramThrottle(ctx, err)
-		return "", errReceiveMedia
-	}
-	// Only the configured Bot API endpoint can supply the URL. Treat the
-	// returned file path as a relative path, never as a separate URL.
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.FileDownloadLink(file), nil)
+	path, err := m.stage(ctx, b, a)
 	if err != nil {
+		return "", err
+	}
+	text := attachmentText(path, a)
+	if text == "" {
 		return "", errReceiveMedia
 	}
-	req.Header.Set("Accept-Encoding", "identity")
-	resp, err := m.http.Do(req)
-	if err != nil {
-		return "", errReceiveMedia
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || resp.ContentLength > maxDownloadBytes || resp.ContentLength == 0 ||
-		(resp.ContentLength > 0 && file.FileSize > 0 && resp.ContentLength != file.FileSize) ||
-		(resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
-		return "", errReceiveMedia
-	}
-	fileName := a.fileName
-	if a.kind == "voice" {
-		fileName = file.FilePath // The saver uses only a recognized extension.
-	}
-	path, err := tools.SaveTelegramInbound(m.mediaRoot(), a.kind, fileName, resp.Body, maxDownloadBytes, file.FileSize)
-	if err != nil {
+	return text, nil
+}
+
+func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
+	var path string
+	if err := m.download(ctx, b, a, maxDownloadBytes, func(_ context.Context, body io.Reader, size int64, remotePath string) error {
+		fileName := a.fileName
+		if a.kind == "voice" || (isVideoAttachment(a.kind) && fileName == "") {
+			fileName = remotePath // The saver uses only a recognized extension.
+		}
+		var err error
+		path, err = tools.SaveTelegramInbound(m.mediaRoot(), a.kind, fileName, body, maxDownloadBytes, size)
+		return err
+	}); err != nil {
 		return "", errReceiveMedia
 	}
 	if m.dataDir != "" {
 		path = filepath.Join(m.dataDir, filepath.FromSlash(path))
 	}
-	return attachmentText(path, a), nil
+	return path, nil
+}
+
+// download holds a common slot through consumption. The caller enforces max
+// on bytes read from the body as well as its own file or image validation.
+func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment, max int64, consume func(context.Context, io.Reader, int64, string) error) error {
+	if m == nil || m.http == nil || a == nil || a.size < 0 || len(a.id) == 0 || len(a.id) > 512 {
+		return errReceiveMedia
+	}
+	if a.size > max {
+		return errMediaDownloadLimit
+	}
+	ctx, cancel := context.WithTimeout(ctx, mediaTimeout)
+	defer cancel()
+	if err := acquireMediaSlot(ctx, m.slots); err != nil {
+		return errReceiveMedia
+	}
+	defer func() { <-m.slots }()
+	file, err := b.GetFile(ctx, &bot.GetFileParams{FileID: a.id})
+	if err != nil || file == nil || !validTelegramFilePath(file.FilePath) || file.FileSize < 0 {
+		noteTelegramThrottle(ctx, err)
+		return errReceiveMedia
+	}
+	if file.FileSize > max {
+		return errMediaDownloadLimit
+	}
+	// Only the configured Bot API endpoint can supply the URL. Treat the
+	// returned file path as a relative path, never as a separate URL.
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, b.FileDownloadLink(file), nil)
+	if err != nil {
+		return errReceiveMedia
+	}
+	req.Header.Set("Accept-Encoding", "identity")
+	resp, err := m.http.Do(req)
+	if err != nil {
+		return errReceiveMedia
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || resp.ContentLength == 0 ||
+		(resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
+		return errReceiveMedia
+	}
+	if resp.ContentLength > max {
+		return errMediaDownloadLimit
+	}
+	if resp.ContentLength > 0 && file.FileSize > 0 && resp.ContentLength != file.FileSize {
+		return errReceiveMedia
+	}
+	return consume(ctx, resp.Body, file.FileSize, file.FilePath)
 }
 
 func validTelegramFilePath(path string) bool {
@@ -162,6 +215,9 @@ func attachmentText(path string, a *attachment) string {
 		data, _ := json.Marshal(metadata)
 		if len(data) <= 3900 {
 			return "Telegram user attachment metadata (file contents not provided; caption is user-provided text):\n" + string(data)
+		}
+		if len(caption) == 0 {
+			return "" // Do not clip a path or spin on oversized metadata.
 		}
 		caption = caption[:len(caption)*3/4]
 	}

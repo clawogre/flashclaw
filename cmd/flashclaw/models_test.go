@@ -1,16 +1,24 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
@@ -45,7 +53,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 		return res.Result(), nil
 	})
 	cfg := config.Config{Model: config.Model{Name: "chat-model", BaseURL: "https://chat.invalid/v1", APIKey: "chat-key"}, SummaryModel: &config.Model{Name: "summary-model", BaseURL: "https://summary.invalid/v1", APIKey: "summary-key"}}
-	p, err := modelsFromConfig(cfg, "chat system prompt", tools.New(t.TempDir()))
+	p, err := modelsFromConfig(cfg, "chat system prompt", tools.New(t.TempDir()), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -65,5 +73,80 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 	want := []string{"chat.invalid:chat-model:chat", "summary.invalid:summary-model:compact", "summary.invalid:summary-model:memory", "summary.invalid:summary-model:fail"}
 	if !reflect.DeepEqual(sequence, want) {
 		t.Fatalf("requests: %v", sequence)
+	}
+}
+
+func TestConfiguredImageFallbackIsEndpointSpecific(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	images := vision.NewStore(dir, store)
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	id, err := images.Put(ctx, &fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = conversation.WithImageStore(ctx, images)
+	var hosts []string
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		hosts = append(hosts, r.URL.Hostname())
+		w := httptest.NewRecorder()
+		io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`)
+		return w.Result(), nil
+	})
+	const yamlConfig = `
+model:
+  name: chat-unknown
+  base_url: https://chat.invalid/v1
+  api_key: fixture
+  image_tokens_per_image: 100
+summary_model:
+  name: summary-unknown
+  base_url: https://summary.invalid/v1
+  api_key: fixture
+  image_tokens_per_image: 190000
+`
+	path := filepath.Join(dir, "fixture.yaml")
+	if err := os.WriteFile(path, []byte(yamlConfig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	providers, err := modelsFromConfig(cfg, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	messages := []conversation.Message{{Role: "user", ImageIDs: []string{id}}}
+	if _, err := providers.Complete(ctx, messages); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := providers.SummarizeWithImages(ctx, "Compact", []string{id}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); !errors.Is(err, conversation.ErrCompactionInputTooLarge) {
+		t.Fatalf("summary endpoint did not use its own fallback: %v", err)
+	}
+	cfg.SummaryModel = nil
+	providers, err = modelsFromConfig(cfg, "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); err != nil {
+		t.Fatalf("summary did not inherit the primary fallback: %v", err)
+	}
+	if want := []string{"chat.invalid", "summary.invalid", "chat.invalid"}; !reflect.DeepEqual(hosts, want) {
+		t.Fatalf("unexpected outbound hosts: %v", hosts)
 	}
 }

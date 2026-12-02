@@ -28,6 +28,23 @@ type ConversationContext struct {
 	ShellGeneration int64
 }
 
+type Image struct {
+	ID                string
+	Sha1              string
+	Suffix            string
+	SizeBytes         int64
+	Width             int64
+	Height            int64
+	OriginalSha1      string
+	OriginalSuffix    string
+	OriginalSizeBytes int64
+	OriginalWidth     int64
+	OriginalHeight    int64
+	CreatedAtNs       int64
+	UseCount          int64
+	LastUsedAtNs      sql.NullInt64
+}
+
 type MemoryReplyTarget struct {
 	TurnID int64
 	Body   string
@@ -71,6 +88,24 @@ type TelegramGroupTraceName struct {
 	Name   string
 }
 
+type TelegramMediaGroup struct {
+	ChatID   int64
+	ThreadID int64
+	GroupID  string
+	UserID   int64
+	Kind     string
+}
+
+type TelegramMediaGroupMember struct {
+	ChatID     int64
+	ThreadID   int64
+	GroupID    string
+	MessageID  int64
+	Reference  string
+	MemberKind string
+	Caption    string
+}
+
 type ToolCall struct {
 	RoundID   int64
 	Position  int64
@@ -93,4 +128,6 @@ type Turn struct {
 	ThreadID      int64
 	UserText      string
 	AssistantText string
+	ImageIds      string
+	ImageGroupID  string
 }

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"slices"
@@ -19,6 +20,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 var (
@@ -39,6 +41,7 @@ type Model struct {
 	tools            tools.ToolSet
 	reasoningEffort  string
 	compactionEffort bool
+	imageBudget      model.ImageRequestBudget
 }
 
 func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, error) {
@@ -70,13 +73,57 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 	return m
 }
 
+// WithImageRequestBudget configures the endpoint's image POST limit and logger.
+func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
+	m.imageBudget = budget
+	return m
+}
+
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
-	var ids conversation.ToolCallIDs
-	input, err := encodeMessages(messages, &ids)
+	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
+	}
+	if len(messageImages) != 0 {
+		ctx = tracing.OmitVisionContent(ctx)
+	}
+	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
+		return "", errors.New("Codex input must end with a user message")
+	}
+	var ids conversation.ToolCallIDs
+	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
+	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary)
+	if err != nil {
+		return "", err
+	}
+	var retiredImages map[int][]vision.ModelImage
+	originalMessages := messages
+	replacePrefix := func(messages []conversation.Message) error {
+		_, urls, err := conversation.TakeModelImages(ctx, messages)
+		if err != nil {
+			return err
+		}
+		prefix, wireImages, newBoundary, err := encodeInput(messages, &ids, urls, len(messages))
+		if err != nil {
+			return err
+		}
+		input = append(prefix, input[wireBoundary:]...)
+		retiredImages = model.PrefixImages(imageParts, wireBoundary)
+		imageParts = model.ReplaceImageIndexes(imageParts, wireImages, wireBoundary, newBoundary)
+		if boundary < len(originalMessages) && originalMessages[boundary].ImageGroupID != "" {
+			current := originalMessages[boundary]
+			delete(imageParts, newBoundary)
+			if conversation.ImageGroupInPrefix(messages, current) {
+				input[newBoundary] = userInput(conversation.TelegramImageGroupReference(current))
+			} else {
+				parts := messageImages[boundary]
+				input[newBoundary] = userInputWithImages(current.Content, parts, conversation.TelegramImageLabel(current))
+				imageParts[newBoundary] = parts
+			}
+		}
+		return nil
 	}
 	appendFollowUps := func(followUps []string) {
 		for _, text := range followUps {
@@ -91,7 +138,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if m.reasoningEffort != "" {
 		reasoning["effort"] = m.reasoningEffort
 	}
-	if conversation.HasReasoningSummarySink(ctx) {
+	// Do not stream partial reasoning from a visual request to Telegram before
+	// the completed response has been validated.
+	if len(imageParts) == 0 && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -116,21 +165,37 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	seen := map[string]bool{}
 	encode := func() ([]byte, error) {
 		req["input"] = input
-		return encodeRequest(req)
+		return m.encodeInference(req, "model.complete", input, imageParts)
 	}
 	firstRequest := true
 	for {
-		body, err := conversation.PrepareModelRequest(ctx, maxCodexRequestBytes, appendFollowUps, encode)
+		body, err := conversation.PrepareModelRequest(ctx, func() int {
+			if len(imageParts) != 0 {
+				return m.imageBudget.Limit()
+			}
+			return maxCodexRequestBytes
+		}, appendFollowUps, func() ([]byte, error) {
+			return model.EncodeWithPrefixRecovery(encode, &recoverPrefix, replacePrefix)
+		})
 		if err != nil {
 			return "", err
 		}
 		var followUps []string
-		var options responseOptions
+		options := responseOptions{imageCount: model.ImagePartCount(imageParts)}
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
+			for _, byIndex := range [...]map[int][]vision.ModelImage{imageParts, retiredImages} {
+				for _, urls := range byIndex {
+					for _, url := range urls {
+						if err := completed.rejectImageEcho(url.DataURL()); err != nil {
+							return err
+						}
+					}
+				}
+			}
 			var err error
 			followUps, err = conversation.TakeFollowUps(ctx)
 			if err != nil || len(followUps) != 0 {
@@ -198,11 +263,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			skippedForTerminal = tools.SkipTerminalPeers(calls[terminalIndex].Name)
 		}
 		var terminal *tools.TerminalReply
+		var retrieved []*tools.RetrievedImage
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 			output := skippedForTerminal
+			var result tools.TurnResult
 			if terminalIndex < 0 || i == terminalIndex {
 				output = `{"error":"tool call not executed due to a newer user message"}`
 				if len(followUps) == 0 {
@@ -212,7 +279,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 					}
 				}
 				if len(followUps) == 0 {
-					result := turnTools.Execute(ctx, call.Name, *call.Arguments)
+					result = turnTools.Execute(ctx, call.Name, *call.Arguments)
 					output, terminal = result.Output, result.Terminal
 				}
 			}
@@ -222,12 +289,30 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
+			if result.Err != nil {
+				return "", result.Err
+			}
+			if result.Image != nil {
+				retrieved = append(retrieved, result.Image)
+			}
 			input = append(input, functionOutput(wireIDs[i], output))
 		}
 		if terminal != nil {
 			return terminal.Text, nil
 		}
-		// Every replayed call needs an output before adding a new user message.
+		// Pair every call with its text result before adding image input.
+		for _, image := range retrieved {
+			urls := []vision.ModelImage{image.Image.ForModel()}
+			imageParts[len(input)] = urls
+			input = append(input, userInputWithImages(image.Label(), urls))
+		}
+		if len(retrieved) != 0 {
+			ctx = tracing.OmitVisionContent(ctx)
+			delete(reasoning, "summary")
+			if len(reasoning) == 0 {
+				delete(req, "reasoning")
+			}
+		}
 		appendFollowUps(followUps)
 	}
 }
@@ -263,12 +348,51 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 
 var errCodexRequestTooLarge = errors.New("Codex request exceeds size limit")
 
-func encodeRequest(req map[string]any) ([]byte, error) {
+func (m *Model) encodeInference(req map[string]any, operation string, input []any, parts map[int][]vision.ModelImage) ([]byte, error) {
+	if len(parts) != 0 {
+		textRequest := maps.Clone(req)
+		textInput := slices.Clone(input)
+		for i, item := range textInput {
+			switch item := item.(type) {
+			case inputItem:
+				if len(parts[i]) != 0 {
+					item.Content = slices.Clone(item.Content)
+					for j, content := range item.Content {
+						if content["type"] == "input_image" {
+							part := maps.Clone(content)
+							part["image_url"] = ""
+							item.Content[j] = part
+						}
+					}
+					textInput[i] = item
+				}
+			case responseItem:
+				// The opaque encrypted reasoning state is carried unchanged
+				// on the wire, but cannot be estimated as natural-language text.
+				if item.Type == "reasoning" {
+					item.EncryptedContent = ""
+					textInput[i] = item
+				}
+			}
+		}
+		textRequest["input"] = textInput
+		if err := m.imageBudget.CheckImageTokens(m.name, operation, parts, textRequest); err != nil {
+			return nil, err
+		}
+	}
+	return m.encodeRequest(req, len(parts) != 0)
+}
+
+func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.New("encode Codex request")
 	}
-	if len(b) > maxCodexRequestBytes {
+	if hasImages {
+		if err := m.imageBudget.Check(len(b)); err != nil {
+			return nil, err
+		}
+	} else if len(b) > maxCodexRequestBytes {
 		return nil, errCodexRequestTooLarge
 	}
 	return b, nil
@@ -319,6 +443,10 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		generation.End(phase, reason)
 	}()
 	c := m.inference
+	if err := ctx.Err(); err != nil {
+		return completion{}, err
+	}
+	m.imageBudget.WarnOutbound(operation, len(b), options.imageCount)
 	resp, err := c.post(ctx, c.endpoints.responses, "application/json", bytes.NewReader(b), map[string]string{
 		"Authorization": "Bearer " + cred.Access, "ChatGPT-Account-Id": cred.Account, "OpenAI-Beta": "responses=experimental", "Accept": "text/event-stream",
 	})
@@ -352,12 +480,14 @@ type inputItem struct {
 	Content []map[string]any `json:"content"`
 }
 
-func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs) ([]any, error) {
-	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
-		return nil, errors.New("Codex input must end with a user message")
-	}
+func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage, boundary int) ([]any, map[int][]vision.ModelImage, int, error) {
+	wireImages := make(map[int][]vision.ModelImage)
+	wireBoundary := 0
 	out := make([]any, 0, len(messages))
-	for _, msg := range messages {
+	for index, msg := range messages {
+		if index == boundary {
+			wireBoundary = len(out)
+		}
 		if msg.ToolRound != nil {
 			if msg.Content != "" {
 				out = append(out, assistantInput(msg.Content))
@@ -373,14 +503,25 @@ func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallI
 		}
 		switch msg.Role {
 		case "user":
-			out = append(out, userInput(msg.Content))
+			urls := imageParts[index]
+			if len(urls) != 0 {
+				if conversation.ImageGroupInPrefix(messages[:index], msg) {
+					out = append(out, userInput(conversation.TelegramImageGroupReference(msg)))
+					continue
+				}
+				wireImages[len(out)] = urls
+			}
+			out = append(out, userInputWithImages(msg.Content, urls, conversation.TelegramImageLabel(msg)))
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
 		default:
-			return nil, errors.New("Codex input contains an unsupported role")
+			return nil, nil, 0, errors.New("Codex input contains an unsupported role")
 		}
 	}
-	return out, nil
+	if boundary == len(messages) {
+		wireBoundary = len(out)
+	}
+	return out, wireImages, wireBoundary, nil
 }
 
 func assistantInput(text string) inputItem {
@@ -396,6 +537,22 @@ func functionOutput(id, output string) map[string]string {
 
 func userInput(text string) inputItem {
 	return inputItem{Type: "message", Role: "user", Content: []map[string]any{{"type": "input_text", "text": text}}}
+}
+
+func userInputWithImages(text string, urls []vision.ModelImage, labels ...string) inputItem {
+	item := userInput(text)
+	if len(urls) != 0 && text == "" {
+		item.Content = nil
+	}
+	for _, label := range labels {
+		if label != "" {
+			item.Content = append(item.Content, map[string]any{"type": "input_text", "text": label})
+		}
+	}
+	for _, url := range urls {
+		item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": url.DataURL(), "detail": "auto"})
+	}
+	return item
 }
 
 // responseItem keeps fields needed for a stateless continuation. In
@@ -418,6 +575,28 @@ type completion struct {
 	text      string
 	output    []responseItem
 	completed bool
+}
+
+func (c completion) rejectImageEcho(url string) error {
+	if err := vision.RejectEcho(url, c.text); err != nil {
+		return err
+	}
+	for _, item := range c.output {
+		if err := vision.RejectEcho(url, item.Type, item.ID, item.Status, item.Role, item.Phase, item.CallID, item.Name, item.EncryptedContent); err != nil {
+			return err
+		}
+		for _, raw := range []json.RawMessage{item.Content, item.Summary} {
+			if err := vision.RejectJSONEcho(url, string(raw)); err != nil {
+				return err
+			}
+		}
+		if item.Arguments != nil {
+			if err := vision.RejectJSONEcho(url, *item.Arguments); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (c completion) finalAssistantText() string {
@@ -456,16 +635,15 @@ func (c completion) calls() []responseItem {
 	return calls
 }
 
-type upstreamError struct{ Code, Type string }
-
 type streamEvent struct {
 	Type     string
 	Delta    string
 	Code     string
-	Error    upstreamError
+	Message  string
+	Error    model.InferenceError
 	Response struct {
 		Status            string
-		Error             upstreamError
+		Error             model.InferenceError
 		Output            []responseItem
 		IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
 	}
@@ -504,6 +682,7 @@ func (e *summaryParameterError) Error() string {
 }
 
 type responseOptions struct {
+	imageCount    int
 	operation     string
 	reportSummary func(string)
 	compaction    bool
@@ -517,15 +696,23 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		if tooLarge && options.generation == nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode)
 		}
-		var payload struct {
-			Error struct{ Code, Type, Param string }
-		}
+		var payload struct{ Error model.InferenceError }
 		var recorded bytes.Buffer
 		var body io.Reader = resp.Body
-		if options.generation != nil {
+		if options.generation.CapturesOutput() {
 			body = io.TeeReader(body, &recorded)
 		}
-		decodeErr := decodeJSONBody(body, &payload)
+		checkImageRefusal := options.imageCount != 0 && model.IsImageRefusalStatus(resp.StatusCode)
+		var raw json.RawMessage
+		var decodeErr error
+		if checkImageRefusal {
+			decodeErr = decodeJSONBody(body, &raw)
+			if decodeErr == nil {
+				decodeErr = json.Unmarshal(raw, &payload)
+			}
+		} else {
+			decodeErr = decodeJSONBody(body, &payload)
+		}
 		options.generation.Interrupted(decodeErr)
 		if recorded.Len() > maxJSONResponseBytes {
 			options.generation.LoseOutput("upstream_body_limit")
@@ -537,6 +724,9 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		if e := classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", e, resp.StatusCode)
+		}
+		if checkImageRefusal && decodeErr == nil && jsontext.Value(raw).IsValid() && payload.Error.RefusesImageInput() {
+			return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
 		}
 		if options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
@@ -706,6 +896,9 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 					return completion{}, e
 				}
+				if options.imageCount != 0 && ev.Response.Status == "failed" && jsontext.Value(data).IsValid() && ev.Response.Error.RefusesImageInput() {
+					return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+				}
 				return completion{}, sseTerminalStatus
 			}
 			result := completion{
@@ -731,6 +924,22 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 			if e := classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 				return completion{}, e
+			}
+			if options.imageCount != 0 && jsontext.Value(data).IsValid() {
+				switch ev.Type {
+				case "response.failed":
+					if ev.Response.Error.RefusesImageInput() {
+						return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+					}
+				case "error":
+					refusal := ev.Error
+					if refusal == (model.InferenceError{}) {
+						refusal = model.InferenceError{Code: ev.Code, Message: ev.Message}
+					}
+					if refusal.RefusesImageInput() {
+						return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+					}
+				}
 			}
 			switch ev.Type {
 			case "response.failed":

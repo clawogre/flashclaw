@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
 
@@ -145,5 +146,26 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 	}
 	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", reason)).Len() != 1 {
 		t.Error("login failure should retain the original log reason")
+	}
+}
+
+func TestImageInputRefusalPointsToConfiguredEndpoint(t *testing.T) {
+	for _, tc := range []struct {
+		summary bool
+		reason  string
+		detail  string
+	}{
+		{false, "model_image_input_unsupported", "支持图片输入的主模型"},
+		{true, "summary_image_input_unsupported", "支持图片输入的摘要模型"},
+	} {
+		cause := &model.ImageInputUnsupportedError{Summary: tc.summary}
+		var err error = &visualPhotoModelError{cause: cause}
+		if tc.summary {
+			err = errors.Join(conversation.ErrCompaction, cause)
+		}
+		reason, detail := turnErrorDetails(err)
+		if reason != tc.reason || !strings.Contains(detail, tc.detail) {
+			t.Fatalf("wrong image refusal notice: %s %s", reason, detail)
+		}
 	}
 }

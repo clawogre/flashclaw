@@ -28,10 +28,7 @@ func TestTraceNameMigrationKeepsVersion7State(t *testing.T) {
 		t.Fatal(err)
 	}
 	k := conversation.Key{ChatID: -20, ThreadID: 2}
-	id, err := s.BeginTurn(ctx, k, "existing history")
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := seedLegacyTurn(t, s, k, "existing history", "")
 	when := time.Now()
 	cmd := conversation.TickerCommand{Action: "set", Name: "keep", Interval: "5m", ExpiresIn: "1h", Description: "existing timer"}
 	if _, err := cmd.Execute(ctx, s, k, when); err != nil {

@@ -73,11 +73,44 @@ func (t Telegram) validateGroupChatIDs() error {
 }
 
 type Model struct {
-	Backend         string `yaml:"backend"`
-	Name            string `yaml:"name"`
-	BaseURL         string `yaml:"base_url"`
-	APIKey          string `yaml:"api_key"`
-	ReasoningEffort string `yaml:"reasoning_effort"`
+	Backend              string    `yaml:"backend"`
+	Name                 string    `yaml:"name"`
+	BaseURL              string    `yaml:"base_url"`
+	APIKey               string    `yaml:"api_key"`
+	ReasoningEffort      string    `yaml:"reasoning_effort"`
+	ImageRequestMaxBytes byteLimit `yaml:"image_request_max_bytes"`
+	ImageTokensPerImage  yaml.Node `yaml:"image_tokens_per_image"`
+}
+
+// ImageTokenFallback validates the configured integer without YAML coercion.
+func (m Model) ImageTokenFallback() (int, error) {
+	node := &m.ImageTokensPerImage
+	if node.Kind == 0 {
+		return 0, nil
+	}
+	if node.Kind == yaml.AliasNode {
+		node = node.Alias
+	}
+	var n int
+	if node == nil || node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" || node.Decode(&n) != nil || n < 0 {
+		return 0, errors.New("image_tokens_per_image must be a nonnegative integer within range")
+	}
+	return n, nil
+}
+
+// byteLimit rejects YAML scalar coercions such as fractional values.
+type byteLimit int
+
+func (limit *byteLimit) UnmarshalYAML(node *yaml.Node) error {
+	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
+		return errors.New("image request byte limit must be an integer")
+	}
+	var n int
+	if err := node.Decode(&n); err != nil {
+		return err
+	}
+	*limit = byteLimit(n)
+	return nil
 }
 
 type Memory struct {
@@ -145,6 +178,20 @@ func Load(path string) (Config, error) {
 	}
 	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
 		return Config{}, err
+	}
+	if cfg.Model.ImageRequestMaxBytes < 0 {
+		return Config{}, errors.New("model.image_request_max_bytes must be nonnegative")
+	}
+	if cfg.SummaryModel != nil && cfg.SummaryModel.ImageRequestMaxBytes < 0 {
+		return Config{}, errors.New("summary_model.image_request_max_bytes must be nonnegative")
+	}
+	if _, err := cfg.Model.ImageTokenFallback(); err != nil {
+		return Config{}, fmt.Errorf("model.%w", err)
+	}
+	if cfg.SummaryModel != nil {
+		if _, err := cfg.SummaryModel.ImageTokenFallback(); err != nil {
+			return Config{}, fmt.Errorf("summary_model.%w", err)
+		}
 	}
 	summaryKey := cfg.SummaryModel != nil && cfg.SummaryModel.APIKey != ""
 	if (summaryKey || cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {

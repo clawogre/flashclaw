@@ -8,14 +8,18 @@ import (
 	"unicode/utf16"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const maxTextUnits = 4096
 
 type Message struct {
-	Role      string     `json:"role"`
-	Content   string     `json:"content"`
-	ToolRound *ToolRound `json:"tool_round,omitempty"`
+	Role          string     `json:"role"`
+	Content       string     `json:"content"`
+	ToolRound     *ToolRound `json:"tool_round,omitempty"`
+	ImageIDs      []string   `json:"-"`
+	ImageGroupID  string     `json:"-"`
+	LabelImageIDs bool       `json:"-"`
 }
 
 type Model interface {
@@ -59,17 +63,43 @@ func New(model Model, store ContextStore, key Key) *Session {
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	text = limit(strings.TrimSpace(text))
-	return s.reply(ctx, text, text)
+	return s.reply(ctx, text, text, nil, nil)
 }
 
-func (s *Session) reply(ctx context.Context, text, storedInput string) (reply string, err error) {
+// ReplyWithAttachmentMetadata preserves complete runtime-generated group metadata.
+func (s *Session) ReplyWithAttachmentMetadata(ctx context.Context, text string) (string, error) {
+	return s.reply(ctx, text, text, nil, nil)
+}
+
+func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string) (reply string, err error) {
+	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() { turn.End(err) }()
-	if text == "" {
+	if text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
 	var id int64
-	if store, ok := s.store.(interface {
+	groupID, _ := ctx.Value(imageGroupKey{}).(string)
+	if len(imageIDs) != 0 {
+		store, ok := s.store.(interface {
+			BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
+		})
+		if !ok {
+			return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
+		}
+		target, _ := ctx.Value(replyTargetKey{}).(string)
+		if groupID != "" {
+			if groupStore, ok := s.store.(interface {
+				BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
+			}); ok {
+				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
+			} else {
+				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+			}
+		} else {
+			id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+		}
+	} else if store, ok := s.store.(interface {
 		BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
 	}); ok {
 		target, _ := ctx.Value(replyTargetKey{}).(string)
@@ -101,11 +131,26 @@ func (s *Session) reply(ctx context.Context, text, storedInput string) (reply st
 	if err != nil {
 		return "", err
 	}
+	if len(imageIDs) != 0 {
+		current := &request[len(request)-1]
+		current.ImageIDs, current.ImageGroupID, current.LabelImageIDs = imageIDs, groupID, true
+	}
+	historyCtx := ctx
+	originalSize := len(request)
 	ctx, request = withMemoryReference(ctx, request)
+	ctx = s.withRequestRecovery(ctx, historyCtx, id, text, len(request)-1, request[:len(request)-originalSize])
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
 	ctx = s.withPersistedTickerInputs(ctx, id)
 	ctx = s.withPersistedShellCompletions(ctx, id)
-	reply, err = s.model.Complete(ctx, request)
+	modelCtx := ctx
+	if image != nil {
+		img, err := image(ctx)
+		if err != nil {
+			return "", err
+		}
+		modelCtx = WithModelImage(modelCtx, img)
+	}
+	reply, err = s.model.Complete(modelCtx, request)
 	if err != nil {
 		return "", err
 	}
@@ -126,13 +171,17 @@ func (s *Session) reply(ctx context.Context, text, storedInput string) (reply st
 
 // Telegram and CLI turns use the same UTF-16 limit for each input and the reply.
 func limit(text string) string {
+	return limitUTF16(text, maxTextUnits)
+}
+
+func limitUTF16(text string, maxUnits int) string {
 	units, ellipsis := 0, 0
 	for i, r := range text {
 		units += utf16.RuneLen(r)
-		if units == maxTextUnits {
+		if units == maxUnits {
 			ellipsis = i
 		}
-		if units > maxTextUnits {
+		if units > maxUnits {
 			if ellipsis == 0 {
 				ellipsis = i
 			}

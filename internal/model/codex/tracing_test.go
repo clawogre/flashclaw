@@ -187,7 +187,7 @@ func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model
 		handler(w, r)
 		return w.Result(), nil
 	})
-	p, err := NewModel(session, "synthetic-codex-model", "workspace fixture prompt", "xhigh")
+	p, err := NewModel(session, "gpt-6.2-astra", "workspace fixture prompt", "xhigh")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -42,23 +42,31 @@ type Source interface {
 
 type Summarizer func(context.Context, string, string) (string, error)
 
+type Option func(*Worker)
+
+// WithDailyImageSummarizer enables attachments for daily extraction only.
+func WithDailyImageSummarizer(summarize func(context.Context, string, []string) (string, error)) Option {
+	return func(w *Worker) { w.summarizeDailyImages = summarize }
+}
+
 type Worker struct {
-	files     *os.Root
-	longTerm  *os.Root
-	state     *os.Root
-	lock      *os.File
-	queue     diskqueue.Interface
-	in        chan int64
-	dropped   atomic.Uint64
-	source    Source
-	advance   func(context.Context, int64, int64) error
-	summarize Summarizer
-	log       *zap.Logger
-	loc       *time.Location
+	files                *os.Root
+	longTerm             *os.Root
+	state                *os.Root
+	lock                 *os.File
+	queue                diskqueue.Interface
+	in                   chan int64
+	dropped              atomic.Uint64
+	source               Source
+	advance              func(context.Context, int64, int64) error
+	summarize            Summarizer
+	summarizeDailyImages func(context.Context, string, []string) (string, error)
+	log                  *zap.Logger
+	loc                  *time.Location
 }
 
 // Open takes exclusive ownership of the local workspace queue until Close.
-func Open(workspace, dataDir string, source Source, advance func(context.Context, int64, int64) error, summarize Summarizer, log *zap.Logger) (_ *Worker, err error) {
+func Open(workspace, dataDir string, source Source, advance func(context.Context, int64, int64) error, summarize Summarizer, log *zap.Logger, opts ...Option) (_ *Worker, err error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
@@ -157,7 +165,11 @@ func Open(workspace, dataDir string, source Source, advance func(context.Context
 			log.Error("Memory disk queue error", zap.String("level", level.String()))
 		}
 	})
-	return &Worker{files: files, longTerm: longTerm, state: state, lock: lock, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}, nil
+	w := &Worker{files: files, longTerm: longTerm, state: state, lock: lock, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}
+	for _, opt := range opts {
+		opt(w)
+	}
+	return w, nil
 }
 
 func (w *Worker) Notify(id int64) {
@@ -289,12 +301,14 @@ func newEpochPageError(err error, afterTurnID, targetVersion int64) *epochPageEr
 }
 
 type memoryTurn struct {
-	ID          int64  `json:"id"`
-	User        string `json:"user"`
-	Assistant   string `json:"assistant,omitempty"`
-	ReplyTarget string `json:"reply_target,omitempty"`
-	Unfinished  bool   `json:"unfinished"`
-	New         bool   `json:"new"`
+	ID                int64    `json:"id"`
+	User              string   `json:"user"`
+	Assistant         string   `json:"assistant,omitempty"`
+	ReplyTarget       string   `json:"reply_target,omitempty"`
+	ImageIDs          []string `json:"image_ids,omitempty"`
+	RetrievedImageIDs []string `json:"retrieved_image_ids,omitempty"`
+	Unfinished        bool     `json:"unfinished"`
+	New               bool     `json:"new"`
 }
 
 type dailyInput struct {
@@ -334,6 +348,7 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 		}
 		used := len(base)
 		tokens := estimateRequestTokens(base)
+		var imageIDs []string
 		for pos := e.BaseThroughID; pos < e.CurrentVersion; {
 			rows, err := w.source.EpochTurns(read, e, pos, pageSize)
 			if err != nil || len(rows) == 0 {
@@ -344,6 +359,13 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 					return errors.New("invalid_epoch_turn_order")
 				}
 				t := memoryTurn{ID: row.ID, User: row.User, Assistant: row.Assistant, ReplyTarget: row.MemoryReplyTarget, Unfinished: row.Assistant == "", New: row.ID > max(e.MemoryVersion, e.OwnedAfterID)}
+				if err := conversation.ValidateImageIDs(row.ImageIDs); err != nil {
+					return newSummaryRequestError(err)
+				}
+				t.ImageIDs = row.ImageIDs
+				imageIDs = append(imageIDs, t.ImageIDs...)
+				t.RetrievedImageIDs = row.RetrievedImageIDs()
+				imageIDs = append(imageIDs, t.RetrievedImageIDs...)
 				part, err := json.Marshal(t)
 				used += len(part) + 1
 				tokens += estimateRequestTokens(part) + 1
@@ -355,7 +377,7 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 			}
 		}
 		cancel()
-		addition, err := w.request(ctx, "day", input)
+		addition, err := w.request(ctx, "day", input, imageIDs...)
 		if err != nil {
 			return err
 		}
@@ -421,14 +443,22 @@ func newSummaryRequestError(err error) *summaryRequestError {
 	return &summaryRequestError{reason: reason}
 }
 
-func (w *Worker) request(ctx context.Context, kind string, payload any) (string, error) {
+func (w *Worker) request(ctx context.Context, kind string, payload any, imageIDs ...string) (string, error) {
 	b, err := json.Marshal(payload)
 	if err != nil || !fitsRequest(b) {
 		return "", errTooLarge
 	}
 	request, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
-	result, err := w.summarize(request, kind, string(b))
+	var result string
+	if len(imageIDs) != 0 {
+		if w.summarizeDailyImages == nil {
+			return "", newSummaryRequestError(conversation.ErrImageSummaryUnavailable)
+		}
+		result, err = w.summarizeDailyImages(request, string(b), imageIDs)
+	} else {
+		result, err = w.summarize(request, kind, string(b))
+	}
 	if err != nil {
 		return "", newSummaryRequestError(err)
 	}

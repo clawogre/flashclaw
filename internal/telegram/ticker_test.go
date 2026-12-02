@@ -589,16 +589,20 @@ type tickerTestCall struct{ id, name, args string }
 type tickerTestItem struct{ kind, id, text string }
 
 type tickerTestResponse struct {
-	text  string
-	calls []tickerTestCall
-	fail  bool
+	text      string
+	calls     []tickerTestCall
+	fail      bool
+	status    int
+	reasoning string
 }
 
 type tickerTestRequest struct {
-	items []tickerTestItem
-	tools map[string]bool
-	reply chan tickerTestResponse
-	bytes int
+	imageURLs   []string
+	imageLabels []string
+	items       []tickerTestItem
+	tools       map[string]bool
+	reply       chan tickerTestResponse
+	bytes       int
 }
 
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
@@ -608,6 +612,21 @@ func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tick
 
 func tickerTestModelWithPrompt(t *testing.T, backend, prompt string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
 	t.Helper()
+	ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, prompt)
+	return ctx, requests, modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		if messages[len(messages)-1].Content == "foreground request" {
+			conversation.ReportReasoningSummary(ctx, "working")
+		}
+		return provider.Complete(ctx, messages)
+	})
+}
+
+func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLimit ...int) (context.Context, <-chan tickerTestRequest, conversation.Model) {
+	t.Helper()
+	var budget model.ImageRequestBudget
+	if len(imageLimit) != 0 {
+		budget.MaxBytes = imageLimit[0]
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	t.Cleanup(cancel)
 	requests := make(chan tickerTestRequest, 4)
@@ -641,6 +660,15 @@ func tickerTestModelWithPrompt(t *testing.T, backend, prompt string) (context.Co
 		}
 		for _, item := range slices.Concat(body.Messages, body.Input) {
 			req.items = item.appendItems(req.items)
+			req.imageURLs = append(req.imageURLs, item.nativeImageURLs()...)
+			var parts []struct{ Type, Text string }
+			if json.Unmarshal(item.Content, &parts) == nil {
+				for _, part := range parts {
+					if strings.HasPrefix(part.Text, "Telegram photo image references (in image part order):") {
+						req.imageLabels = append(req.imageLabels, part.Text)
+					}
+				}
+			}
 		}
 		select {
 		case requests <- req:
@@ -681,24 +709,19 @@ func tickerTestModelWithPrompt(t *testing.T, backend, prompt string) (context.Co
 		if err != nil {
 			t.Fatal(err)
 		}
-		provider, err := codex.NewModel(session, "fixture", prompt, "")
+		provider, err := codex.NewModel(session, "gpt-6.2-astra", prompt, "")
 		if err != nil {
 			t.Fatal(err)
 		}
-		p = provider.WithTools(registry)
+		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	} else {
-		provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-key", prompt, &http.Client{Transport: transport})
+		provider, err := model.NewOpenAI("https://model.invalid", "gpt-6.2-astra", "fixture-key", prompt, &http.Client{Transport: transport})
 		if err != nil {
 			t.Fatal(err)
 		}
-		p = provider.WithTools(registry)
+		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	}
-	return ctx, requests, modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
-		if messages[len(messages)-1].Content == "foreground request" {
-			conversation.ReportReasoningSummary(ctx, "working")
-		}
-		return p.Complete(ctx, messages)
-	})
+	return ctx, requests, p
 }
 
 type tickerWireItem struct {
@@ -706,23 +729,50 @@ type tickerWireItem struct {
 	Content                  json.RawMessage
 	CallID                   string `json:"call_id"`
 	ToolCallID               string `json:"tool_call_id"`
+	EncryptedContent         string `json:"encrypted_content"`
 	ToolCalls                []struct {
 		ID       string
 		Function struct{ Name string }
 	} `json:"tool_calls"`
 }
 
+func (i tickerWireItem) nativeImageURLs() []string {
+	var parts []struct {
+		Type string
+		URL  json.RawMessage `json:"image_url"`
+	}
+	if json.Unmarshal(i.Content, &parts) != nil {
+		return nil
+	}
+	var urls []string
+	for _, part := range parts {
+		switch part.Type {
+		case "input_image":
+			var url string
+			_ = json.Unmarshal(part.URL, &url)
+			urls = append(urls, url)
+		case "image_url":
+			var imageURL struct{ URL string }
+			_ = json.Unmarshal(part.URL, &imageURL)
+			urls = append(urls, imageURL.URL)
+		}
+	}
+	return urls
+}
+
 func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 	var text string
-	if i.Type == "message" {
-		var parts []struct{ Text string }
+	var parts []struct{ Type, Text string }
+	if json.Unmarshal(i.Content, &text) != nil {
 		if json.Unmarshal(i.Content, &parts) == nil && len(parts) > 0 {
-			text = parts[0].Text
+			if !strings.HasPrefix(parts[0].Text, "Telegram photo image references (in image part order):") {
+				text = parts[0].Text
+			}
 		}
-	} else {
-		_ = json.Unmarshal(i.Content, &text)
 	}
 	switch {
+	case i.Type == "reasoning":
+		return append(out, tickerTestItem{kind: "reasoning", text: i.EncryptedContent})
 	case i.Type == "function_call":
 		return append(out, tickerTestItem{"call", i.CallID, i.Name})
 	case i.Type == "function_call_output":
@@ -731,6 +781,11 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 		return append(out, tickerTestItem{"result", i.ToolCallID, text})
 	case i.Role == "user" || i.Role == "assistant" && text != "":
 		out = append(out, tickerTestItem{kind: i.Role, text: text})
+		for _, part := range parts {
+			if part.Type == "image_url" || part.Type == "input_image" {
+				out = append(out, tickerTestItem{kind: "image"})
+			}
+		}
 	}
 	for _, call := range i.ToolCalls {
 		out = append(out, tickerTestItem{"call", call.ID, call.Function.Name})
@@ -740,6 +795,10 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 
 func (r tickerTestResponse) respond(backend string) *http.Response {
 	w := httptest.NewRecorder()
+	if r.status != 0 {
+		w.WriteHeader(r.status)
+		return w.Result()
+	}
 	if r.fail {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -748,6 +807,9 @@ func (r tickerTestResponse) respond(backend string) *http.Response {
 	if backend == "codex" {
 		w.Header().Set("Content-Type", "text/event-stream")
 		var output []map[string]any
+		if r.reasoning != "" {
+			output = append(output, map[string]any{"type": "reasoning", "id": "fixture-reasoning", "encrypted_content": r.reasoning})
+		}
 		if r.text != "" {
 			output = append(output, map[string]any{"type": "message", "role": "assistant", "content": []map[string]string{{"type": "output_text", "text": r.text}}})
 		}

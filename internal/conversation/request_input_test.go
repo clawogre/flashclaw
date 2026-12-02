@@ -68,7 +68,7 @@ func TestPrepareModelRequest(t *testing.T) {
 			})
 			wire := base
 			encodes := 0
-			body, err := PrepareModelRequest(ctx, tc.room, func(batch []string) {
+			body, err := PrepareModelRequest(ctx, func() int { return tc.room }, func(batch []string) {
 				wire += strings.Join(batch, "")
 			}, func() ([]byte, error) {
 				encodes++

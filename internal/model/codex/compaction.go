@@ -6,12 +6,22 @@ import (
 	"errors"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 // Summarize makes one text-only inference request using the normal OAuth transport.
 func (m *Model) Summarize(ctx context.Context, transcript string) (summary string, err error) {
-	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript)
+	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript, nil)
+}
+
+// SummarizeWithImages compacts a transcript and its typed attachments.
+func (m *Model) SummarizeWithImages(ctx context.Context, transcript string, imageIDs []string) (string, error) {
+	if len(imageIDs) == 0 {
+		return m.Summarize(ctx, transcript)
+	}
+	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.CompactionImagePrompt, transcript, imageIDs)
 }
 
 func (m *Model) WithCompactionEffort() *Model {
@@ -22,10 +32,18 @@ func (m *Model) WithCompactionEffort() *Model {
 
 // SummarizeMemory runs a text-only memory consolidation request.
 func (m *Model) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
-	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input)
+	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
 }
 
-func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string) (summary string, err error) {
+// SummarizeDailyMemoryWithImages extracts daily memory from a typed epoch transcript.
+func (m *Model) SummarizeDailyMemoryWithImages(ctx context.Context, input string, imageIDs []string) (string, error) {
+	if len(imageIDs) == 0 {
+		return m.SummarizeMemory(ctx, "day", input)
+	}
+	return m.summarize(ctx, "model.memory.day", conversation.MemorySummaryPrompt+conversation.DailyMemoryImagePrompt, input, imageIDs)
+}
+
+func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -36,17 +54,46 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		"instructions": prompt,
 		"input":        []inputItem{userInput(transcript)},
 	}
+	var imageParts map[int][]vision.ModelImage
+	var input []any
+	if len(imageIDs) != 0 {
+		var messages []conversation.Message
+		ctx, messages, imageParts, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
+		if err != nil {
+			return "", err
+		}
+		ctx = tracing.OmitVisionContent(ctx)
+		var ids conversation.ToolCallIDs
+		input, imageParts, _, err = encodeInput(messages, &ids, imageParts, len(messages))
+		if err != nil {
+			return "", err
+		}
+	}
+	if len(input) != 0 {
+		req["input"] = input
+	}
 	if m.reasoningEffort != "" && (operation != "model.compaction" || m.compactionEffort) {
 		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
 	}
-	body, err := encodeRequest(req)
+	imageCount := model.ImagePartCount(imageParts)
+	body, err := m.encodeInference(req, operation, input, imageParts)
 	if errors.Is(err, errCodexRequestTooLarge) {
 		return "", conversation.ErrCompactionInputTooLarge
 	}
 	if err != nil {
+		if model.IsLocalImageOverflow(err) {
+			err = errors.Join(conversation.ErrCompactionInputTooLarge, err)
+		}
 		return "", err
 	}
-	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation}, func(completed completion) error {
+	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation, imageCount: imageCount}, func(completed completion) error {
+		for _, urls := range imageParts {
+			for _, url := range urls {
+				if err := completed.rejectImageEcho(url.DataURL()); err != nil {
+					return err
+				}
+			}
+		}
 		summary, err = conversation.ValidateCompactionSummary(completed.text)
 		return err
 	})

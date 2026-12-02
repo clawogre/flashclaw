@@ -1,0 +1,69 @@
+package model
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+)
+
+// LocalImageTokenOverflow reports an estimated input budget breach before sending.
+type LocalImageTokenOverflow struct{}
+
+func (*LocalImageTokenOverflow) Error() string {
+	return "model image request exceeds estimated input token limit"
+}
+
+func IsLocalImageOverflow(err error) bool {
+	var bytes *LocalImageRequestOverflow
+	var tokens *LocalImageTokenOverflow
+	return errors.As(err, &bytes) || errors.As(err, &tokens)
+}
+
+// CheckImageTokens estimates the visible JSON structure and text with native
+// image bytes omitted. Each typed image occurrence is charged at auto detail.
+func (budget ImageRequestBudget) CheckImageTokens(name, operation string, parts map[int][]vision.ModelImage, textRequest any) error {
+	limit := 200_000
+	if operation == "model.memory.day" {
+		limit = 180_000
+	}
+	var imageTokens int
+	for _, images := range parts {
+		for _, img := range images {
+			w, h := img.Dimensions()
+			n, err := vision.EstimateTokens(name, "auto", w, h)
+			if errors.Is(err, vision.ErrUnknownTokenRule) && budget.UnknownModelTokensPerImage > 0 {
+				n, err = budget.UnknownModelTokensPerImage, nil
+			}
+			if err != nil {
+				return fmt.Errorf("local image token estimate: %w", err)
+			}
+			// Saturate above the limit while still validating every part.
+			if n > limit-imageTokens {
+				imageTokens = limit + 1
+			} else {
+				imageTokens += n
+			}
+		}
+	}
+	body, err := json.Marshal(textRequest)
+	if err != nil {
+		return errors.New("encode request for token estimation")
+	}
+	var units int64
+	for _, r := range string(body) {
+		switch {
+		case r <= 0x7f:
+			units++
+		case r <= 0xffff:
+			units += 4
+		default:
+			units += 8
+		}
+	}
+	if (units+3)/4 > int64(limit-imageTokens) {
+		return &LocalImageTokenOverflow{}
+	}
+	return nil
+}

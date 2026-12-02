@@ -38,7 +38,7 @@ RETURNING id;
 INSERT INTO memory_reply_targets (turn_id, body) VALUES (?, ?);
 
 -- name: ListMemoryEpochTurns :many
-SELECT t.id, t.user_text, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
+SELECT t.id, t.user_text, t.image_ids, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
 FROM turns AS t LEFT JOIN memory_reply_targets AS r ON r.turn_id = t.id
 WHERE t.chat_id = sqlc.arg(chat_id) AND t.thread_id = sqlc.arg(thread_id)
   AND t.id > sqlc.arg(after_id) AND t.id <= sqlc.arg(through_id)

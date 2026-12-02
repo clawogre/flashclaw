@@ -1,10 +1,13 @@
 package codex
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,7 +17,9 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 type summaryTransport func(*http.Request) (*http.Response, error)
@@ -152,5 +157,170 @@ func TestCodexSummarizeReportsLocalRequestSizeLimit(t *testing.T) {
 	got, err := p.Summarize(t.Context(), strings.Repeat("x", maxCodexRequestBytes))
 	if got != "" || !errors.Is(err, conversation.ErrCompactionInputTooLarge) {
 		t.Fatalf("summary=%q, err=%v", got, err)
+	}
+}
+
+func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			archive := traceArchiveDir(t)
+			ctx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
+			dir := t.TempDir()
+			store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			images := vision.NewStore(dir, store)
+			var fixture bytes.Buffer
+			if err := png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))); err != nil {
+				t.Fatal(err)
+			}
+			id, err := images.Put(ctx, &fixture)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := conversation.Key{ChatID: 42}
+			ref := "image://" + id
+			literal := "image://" + strings.Repeat("0", 40) + ".png"
+			for i := range 3 {
+				var turnID int64
+				if i < 2 {
+					turnID, err = store.BeginImageTurn(ctx, key, strings.Repeat("caption ", 100), "", []string{id})
+				} else {
+					turnID, err = store.BeginTurn(ctx, key, literal)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i == 0 {
+					_, err := store.SaveToolRound(ctx, key, turnID, "tool step", []conversation.ToolCall{{ID: "one", Name: "read_file", Arguments: "{}"}})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err := store.FinishTurn(ctx, key, turnID, "old answer"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			before, err := store.LoadContext(ctx, key)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			attempts := 0
+			handler := func(w http.ResponseWriter, r *http.Request) {
+				attempts++
+				var wire struct {
+					Messages, Input []struct {
+						Role    string
+						Content json.RawMessage
+					}
+					Tools json.RawMessage
+				}
+				if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
+					t.Fatal(err)
+				}
+				items := wire.Input
+				if backend == "openai" {
+					items = wire.Messages[1:]
+				}
+				if len(wire.Tools) != 0 || len(items) != 3 || items[0].Role != "user" {
+					t.Fatalf("wrong summary input shape: %d items", len(items))
+				}
+				transcript := string(items[0].Content)
+				if strings.Count(transcript, id) != 2 || !strings.Contains(transcript, "image_ids") || !strings.Contains(transcript, literal) ||
+					!strings.Contains(transcript, "tool_history") || strings.Contains(transcript, "base64,") {
+					t.Fatal("transcript lost its text references or tool history")
+				}
+				var dataURL string
+				for _, item := range items[1:] {
+					var parts []struct {
+						Type, Text string
+						URL        json.RawMessage `json:"image_url"`
+					}
+					if err := json.Unmarshal(item.Content, &parts); err != nil || len(parts) != 2 || parts[0].Text != "Historical attachment: "+ref {
+						t.Fatal("image part has no matching label")
+					}
+					var url string
+					if backend == "codex" {
+						if err := json.Unmarshal(parts[1].URL, &url); err != nil || parts[1].Type != "input_image" {
+							t.Fatal("wrong Codex image part")
+						}
+					} else {
+						var imagePart struct{ URL string }
+						if err := json.Unmarshal(parts[1].URL, &imagePart); err != nil || parts[1].Type != "image_url" {
+							t.Fatal("wrong OpenAI image part")
+						}
+						url = imagePart.URL
+					}
+					if !strings.HasPrefix(url, "data:image/png;base64,") || (dataURL != "" && url != dataURL) {
+						t.Fatal("wrong image URL")
+					}
+					dataURL = url
+				}
+				answer := "Summary retains " + ref
+				if attempts == 1 {
+					_, answer, _ = strings.Cut(dataURL, ",")
+				}
+				if backend == "codex" {
+					emitCompletion(w, followUpTestAnswer(answer))
+				} else {
+					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, answer)
+				}
+			}
+
+			var provider conversation.Model
+			if backend == "codex" {
+				provider = syntheticCodex(t, false, handler)
+			} else {
+				provider = traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					w := httptest.NewRecorder()
+					handler(w, r)
+					return w.Result(), nil
+				})
+			}
+			session := conversation.New(provider, store, key)
+			if _, err := session.Compact(ctx); !errors.Is(err, vision.ErrImageStoreUnavailable) || attempts != 0 {
+				t.Fatalf("missing store did not stop compaction before transport: %v", err)
+			}
+			ctx = conversation.WithImageStore(ctx, images)
+			if _, err := session.Compact(ctx); !errors.Is(err, conversation.ErrCompaction) || errors.Unwrap(err).Error() != "model response included image input data" || attempts != 1 {
+				t.Fatalf("echo did not fail compaction: %v", err)
+			}
+			after, err := store.LoadContext(ctx, key)
+			if err != nil || after != before {
+				t.Fatalf("failed compaction changed checkpoint: %v", err)
+			}
+			result, err := session.Compact(ctx)
+			if err != nil || result.Outcome != conversation.CompactionApplied || attempts != 2 {
+				t.Fatalf("compaction did not apply: %+v, %v", result, err)
+			}
+			after, err = store.LoadContext(ctx, key)
+			if err != nil || after.ThroughID != before.LastID || after.Summary != "Summary retains "+ref {
+				t.Fatalf("wrong saved summary checkpoint: %v", err)
+			}
+			rec, err := images.Metadata(ctx, id)
+			if err != nil || rec.UseCount != 2 {
+				t.Fatalf("expected one counted read per pass, got %d: %v", rec.UseCount, err)
+			}
+			recorder.Close()
+			var generations int
+			for _, span := range sink.snapshot() {
+				if span.Name != "model.compaction" {
+					continue
+				}
+				generations++
+				if attr(span, traceMetadata+"input_omitted") != "vision_input" ||
+					attr(span, traceMetadata+"output_omitted") != "vision_input" ||
+					attr(span, traceInput) != "" || attr(span, traceOutput) != "" {
+					t.Fatal("visual compaction captured a generation payload")
+				}
+			}
+			if files, err := os.ReadDir(archive); err != nil || len(files) != 0 || generations != 2 {
+				t.Fatalf("wrong archive or generation count: files=%d, generations=%d, err=%v", len(files), generations, err)
+			}
+		})
 	}
 }
