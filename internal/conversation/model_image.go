@@ -2,6 +2,7 @@ package conversation
 
 import (
 	"context"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"strings"
 
@@ -23,6 +24,38 @@ func WithImageStore(ctx context.Context, images *vision.Store) context.Context {
 func ImageStore(ctx context.Context) *vision.Store {
 	images, _ := ctx.Value(imageStoreKey{}).(*vision.Store)
 	return images
+}
+
+// ImageRetrievalTool is the shared name of the registered image lookup tool.
+const ImageRetrievalTool = "get_image"
+
+func ParseImageToolArguments(args string) (string, error) {
+	var input struct {
+		ID string `json:"image_id"`
+	}
+	if jsonv2.Unmarshal([]byte(args), &input, jsonv2.RejectUnknownMembers(true)) != nil || !vision.IsID(input.ID) {
+		return "", vision.ErrInvalidID
+	}
+	return input.ID, nil
+}
+
+// ImageToolResult is the durable success marker for a validated ID.
+func ImageToolResult(id string) string {
+	return `{"image_id":"` + id + `","image_ref":"image://` + id + `"}`
+}
+
+func ImageToolLabel(id string) string { return "Image retrieved by get_image: image://" + id }
+
+// retrievedImageID recognizes only an accepted call's exact saved success marker.
+func (c RecordedToolCall) retrievedImageID() string {
+	if c.Name != ImageRetrievalTool || c.Result == nil {
+		return ""
+	}
+	id, err := ParseImageToolArguments(c.Arguments)
+	if err != nil || *c.Result != ImageToolResult(id) {
+		return ""
+	}
+	return id
 }
 
 // InitialImageID parses only the first line of a typed initial attachment.

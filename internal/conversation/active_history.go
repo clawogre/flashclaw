@@ -148,19 +148,10 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 }
 
 func historyMessages(turn StoredTurn) []Message {
-	messages := turnMessages(turn)
-	if turn.Assistant == "" {
-		for i := range messages {
-			if messages[i].Role == "user" {
-				quoted, _ := json.Marshal(messages[i].Content)
-				messages[i].Content = unfinishedHistoryHeading + string(quoted)
-			}
-		}
-	}
-	return messages
+	return turnMessages(turn, true)
 }
 
-func turnMessages(turn StoredTurn) []Message {
+func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 	messages := make([]Message, 0, 2+2*len(turn.ToolRounds))
 	offset := 0
 	appendInput := func(end int) {
@@ -175,6 +166,10 @@ func turnMessages(turn StoredTurn) []Message {
 			message.ImageID = InitialImageID(message.Content)
 			_, message.Content, _ = strings.Cut(message.Content, "\n\n")
 		}
+		if activeHistory && turn.Assistant == "" {
+			quoted, _ := json.Marshal(message.Content)
+			message.Content = unfinishedHistoryHeading + string(quoted)
+		}
 		messages = append(messages, message)
 		offset = end
 	}
@@ -182,6 +177,13 @@ func turnMessages(turn StoredTurn) []Message {
 		round := &turn.ToolRounds[i]
 		appendInput(round.InputBytes)
 		messages = append(messages, Message{Role: "assistant", Content: round.Text, ToolRound: &round.ToolRound})
+		if activeHistory {
+			for _, call := range round.Calls {
+				if id := call.retrievedImageID(); id != "" {
+					messages = append(messages, Message{Role: "user", Content: ImageToolLabel(id), ImageID: id})
+				}
+			}
+		}
 	}
 	appendInput(len(turn.User))
 	if turn.Assistant != "" {

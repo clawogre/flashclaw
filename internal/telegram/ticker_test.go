@@ -608,6 +608,17 @@ func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tick
 
 func tickerTestModelWithPrompt(t *testing.T, backend, prompt string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
 	t.Helper()
+	ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, prompt)
+	return ctx, requests, modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		if messages[len(messages)-1].Content == "foreground request" {
+			conversation.ReportReasoningSummary(ctx, "working")
+		}
+		return provider.Complete(ctx, messages)
+	})
+}
+
+func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	t.Cleanup(cancel)
 	requests := make(chan tickerTestRequest, 4)
@@ -693,12 +704,7 @@ func tickerTestModelWithPrompt(t *testing.T, backend, prompt string) (context.Co
 		}
 		p = provider.WithTools(registry)
 	}
-	return ctx, requests, modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
-		if messages[len(messages)-1].Content == "foreground request" {
-			conversation.ReportReasoningSummary(ctx, "working")
-		}
-		return p.Complete(ctx, messages)
-	})
+	return ctx, requests, p
 }
 
 type tickerWireItem struct {

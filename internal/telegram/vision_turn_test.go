@@ -453,7 +453,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		for _, mode := range []string{"found", "missing", "invalid"} {
 			t.Run(backend+"/"+mode, func(t *testing.T) {
-				ctx, requests, provider := tickerTestModel(t, backend)
+				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "test prompt")
 				history := openContextTestStore(t)
 				images := vision.NewStore(t.TempDir(), history)
 				id, err := images.Put(ctx, strings.NewReader(pngData))
@@ -543,6 +543,77 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				}
 				if *call.Result != wantOutput {
 					t.Fatal("persisted tool result contained unexpected data")
+				}
+
+				literal := "image://" + id
+				if wantErr == nil {
+					go func() { _, err := sess.ReplyWithImageID(ctx, literal, id, images); done <- err }()
+				} else {
+					go func() { _, err := sess.Reply(ctx, literal); done <- err }()
+				}
+				next := waitTicker(t, ctx, requests)
+				if wantErr == nil {
+					want := []tickerTestItem{
+						{kind: "user", text: question},
+						{kind: "call", id: callID, text: "get_image"},
+						{kind: "result", id: callID, text: wantOutput},
+						{kind: "user", text: "Image retrieved by get_image: " + literal},
+						{kind: "image"},
+						{kind: "assistant", text: "Synthetic photo description"},
+						{kind: "user", text: literal},
+						{kind: "image"},
+					}
+					if !slices.Equal(next.items, want) {
+						t.Fatalf("wrong active history replay: %+v", next.items)
+					}
+					wantCount++
+				} else {
+					for _, item := range next.items {
+						if item.kind == "image" {
+							t.Fatal("failed tool call or literal reference replayed an image")
+						}
+					}
+				}
+				next.reply <- tickerTestResponse{text: "Synthetic follow-up"}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+				rec, err = images.Metadata(ctx, id)
+				if err != nil || rec.UseCount != wantCount || !slices.Equal(activity, wantActivity) {
+					t.Fatalf("history replay reran a tool or read the same image twice: %d reads, %v", rec.UseCount, err)
+				}
+				if wantErr != nil {
+					return
+				}
+
+				go func() {
+					_, err := sess.Compact(ctx)
+					done <- err
+				}()
+				compact := waitTicker(t, ctx, requests)
+				label := "Historical attachment: " + literal
+				wantParts := []tickerTestItem{{kind: "user", text: label}, {kind: "image"}, {kind: "user", text: label}, {kind: "image"}}
+				if len(compact.items) != 5 || !strings.Contains(compact.items[0].text, "tool_history") ||
+					!strings.Contains(compact.items[0].text, literal) || !slices.Equal(compact.items[1:], wantParts) {
+					t.Fatalf("wrong compaction attachments: %+v", compact.items)
+				}
+				compact.reply <- tickerTestResponse{text: "Image reference: " + literal}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+				go func() { _, err := sess.Reply(ctx, literal); done <- err }()
+				after := waitTicker(t, ctx, requests)
+				if len(after.items) != 2 || after.items[0].kind != "assistant" || !strings.Contains(after.items[0].text, literal) ||
+					after.items[1] != (tickerTestItem{kind: "user", text: literal}) {
+					t.Fatalf("compacted references rehydrated: %+v", after.items)
+				}
+				after.reply <- tickerTestResponse{text: "Done"}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+				rec, err = images.Metadata(ctx, id)
+				if err != nil || rec.UseCount != wantCount+1 {
+					t.Fatalf("compaction or later reply read an unexpected number of images: %d, %v", rec.UseCount, err)
 				}
 			})
 		}

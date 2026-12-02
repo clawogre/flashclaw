@@ -194,9 +194,6 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	throughID := state.ThroughID
 	err := s.walkTurns(ctx, state.ThroughID, lastID, func(turn StoredTurn) error {
 		if turn.HasInitialImage {
-			if !supportsImages {
-				return ErrImageSummaryUnavailable
-			}
 			id := InitialImageID(turn.User)
 			if !vision.IsID(id) {
 				return vision.ErrInvalidID
@@ -205,7 +202,14 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 		}
 		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Assistant == ""}
 		if len(turn.ToolRounds) != 0 {
-			messages := turnMessages(turn)
+			for _, round := range turn.ToolRounds {
+				for _, call := range round.Calls {
+					if id := call.retrievedImageID(); id != "" {
+						imageIDs = append(imageIDs, id)
+					}
+				}
+			}
+			messages := turnMessages(turn, false)
 			if !entry.Unfinished {
 				messages = messages[:len(messages)-1]
 			}
@@ -230,6 +234,9 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	}
 	if throughID == state.ThroughID {
 		return CompactionResult{CompactionNoRawTurns, before, before}, nil
+	}
+	if len(imageIDs) != 0 && !supportsImages {
+		return CompactionResult{}, &sessionError{ErrCompaction, "summarize history", ErrImageSummaryUnavailable}
 	}
 	body, err := jsonv2.Marshal(transcript)
 	if err != nil {
