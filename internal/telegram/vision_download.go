@@ -17,7 +17,7 @@ func (m *mediaTransport) receiveVisualPhoto(ctx context.Context, b *bot.Bot, a *
 		return vision.Image{}, vision.ErrInvalidImage
 	}
 	var img vision.Image
-	err := m.download(ctx, b, a, vision.MaxSourceBytes, func(ctx context.Context, body io.Reader, size int64) error {
+	err := m.download(ctx, b, a, vision.MaxSourceBytes, func(ctx context.Context, body io.Reader, size int64, _ string) error {
 		const readLimit = vision.MaxSourceBytes + 1
 		bounded := &io.LimitedReader{R: body, N: readLimit}
 		var err error

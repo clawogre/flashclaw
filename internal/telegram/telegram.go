@@ -593,8 +593,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var visualImage vision.Image
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		// This gate tracks origin only. The model judges whether the current
-		// direct user text explicitly requests these files.
+		// This gate tracks origin only. The model decides which files
+		// are appropriate to deliver for the current direct user request.
 		if canAttach {
 			return reply.prepareAttachments(text, media)
 		}

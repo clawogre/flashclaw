@@ -49,10 +49,13 @@ func messageAttachment(m *models.Message) *attachment {
 			best, bestArea = p, area
 		}
 	}
-	if best.FileID == "" {
-		return nil
+	if best.FileID != "" {
+		return &attachment{kind: "photo", id: best.FileID, size: int64(best.FileSize), caption: m.Caption}
 	}
-	return &attachment{kind: "photo", id: best.FileID, size: int64(best.FileSize), caption: m.Caption}
+	if v := m.Voice; v != nil {
+		return &attachment{kind: "voice", id: v.FileID, size: v.FileSize, caption: m.Caption}
+	}
+	return nil
 }
 
 type mediaTransport struct {
@@ -96,9 +99,13 @@ func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
 
 func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
 	var path string
-	if err := m.download(ctx, b, a, maxDownloadBytes, func(_ context.Context, body io.Reader, size int64) error {
+	if err := m.download(ctx, b, a, maxDownloadBytes, func(_ context.Context, body io.Reader, size int64, remotePath string) error {
+		fileName := a.fileName
+		if a.kind == "voice" {
+			fileName = remotePath // The saver uses only a recognized extension.
+		}
 		var err error
-		path, err = tools.SaveTelegramInbound(m.mediaRoot(), a.kind, a.fileName, body, maxDownloadBytes, size)
+		path, err = tools.SaveTelegramInbound(m.mediaRoot(), a.kind, fileName, body, maxDownloadBytes, size)
 		return err
 	}); err != nil {
 		return "", errReceiveMedia
@@ -111,7 +118,7 @@ func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment)
 
 // download holds a common slot through consumption. The caller enforces max
 // on bytes read from the body as well as its own file or image validation.
-func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment, max int64, consume func(context.Context, io.Reader, int64) error) error {
+func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment, max int64, consume func(context.Context, io.Reader, int64, string) error) error {
 	if m == nil || m.http == nil || a == nil || a.size < 0 || len(a.id) == 0 || len(a.id) > 512 {
 		return errReceiveMedia
 	}
@@ -154,7 +161,7 @@ func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment
 	if resp.ContentLength > 0 && file.FileSize > 0 && resp.ContentLength != file.FileSize {
 		return errReceiveMedia
 	}
-	return consume(ctx, resp.Body, file.FileSize)
+	return consume(ctx, resp.Body, file.FileSize, file.FilePath)
 }
 
 func validTelegramFilePath(path string) bool {
