@@ -28,6 +28,23 @@ type ConversationContext struct {
 	ShellGeneration int64
 }
 
+type Image struct {
+	ID                string
+	Sha1              string
+	Suffix            string
+	SizeBytes         int64
+	Width             int64
+	Height            int64
+	OriginalSha1      string
+	OriginalSuffix    string
+	OriginalSizeBytes int64
+	OriginalWidth     int64
+	OriginalHeight    int64
+	CreatedAtNs       int64
+	UseCount          int64
+	LastUsedAtNs      sql.NullInt64
+}
+
 type MemoryReplyTarget struct {
 	TurnID int64
 	Body   string

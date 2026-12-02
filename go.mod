@@ -3,6 +3,7 @@ module git.wolfogre.com/clawogre/flashclaw
 go 1.27.0
 
 require (
+	github.com/HugoSmits86/nativewebp v1.3.0
 	github.com/go-telegram/bot v1.31.0
 	github.com/nsqio/go-diskqueue v1.1.0
 	github.com/pressly/goose/v3 v3.30.2
@@ -13,6 +14,7 @@ require (
 	go.opentelemetry.io/proto/otlp v1.11.0
 	go.uber.org/zap v1.28.0
 	go.yaml.in/yaml/v3 v3.0.6
+	golang.org/x/image v0.48.0
 	google.golang.org/protobuf v1.36.12
 	modernc.org/sqlite v1.63.0
 )

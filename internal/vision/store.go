@@ -1,0 +1,214 @@
+package vision
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+var (
+	ErrInvalidID     = errors.New("invalid image ID")
+	ErrImageNotFound = errors.New("image ID not found")
+	ErrImageMismatch = errors.New("stored image does not match its identifier or metadata")
+)
+
+// Record pairs a content ID with the metadata of its first admitted original.
+type Record struct {
+	Stored     Metadata
+	Original   Metadata
+	CreatedAt  time.Time
+	UseCount   int64
+	LastUsedAt time.Time
+}
+
+type Catalog interface {
+	RegisterImage(context.Context, Record) error
+	ImageRecord(context.Context, string) (Record, error)
+	RecordImageUse(context.Context, string, time.Time) error
+}
+
+// Store keeps Base64 out of SQLite. Only Store.Get is a counted content read;
+// metadata lookups and upload deduplication aren't uses of a reference.
+type Store struct {
+	dataDir string
+	catalog Catalog
+}
+
+func NewStore(dataDir string, catalog Catalog) *Store {
+	return &Store{dataDir: dataDir, catalog: catalog}
+}
+
+func IsID(id string) bool {
+	hash, suffix, ok := strings.Cut(id, ".")
+	if !ok || len(hash) != 40 || mimeForSuffix("."+suffix) == "" || hash != strings.ToLower(hash) {
+		return false
+	}
+	_, err := hex.DecodeString(hash)
+	return err == nil
+}
+
+func (s *Store) Metadata(ctx context.Context, id string) (Record, error) {
+	if !IsID(id) {
+		return Record{}, ErrInvalidID
+	}
+	rec, err := s.catalog.ImageRecord(ctx, id)
+	if err != nil {
+		return Record{}, fmt.Errorf("look up image metadata: %w", err)
+	}
+	m := rec.Stored
+	if m.ID() != id || m.Size <= 0 || m.Size > MaxStoredBytes || m.Width <= 0 || m.Width > MaxStoredSide || m.Height <= 0 || m.Height > MaxStoredSide || m.Width*m.Height > MaxStoredPixels {
+		return Record{}, ErrImageMismatch
+	}
+	return rec, nil
+}
+
+func (s *Store) Put(ctx context.Context, source io.Reader) (string, error) {
+	img, err := prepareImage(ctx, source)
+	if err != nil {
+		return "", err
+	}
+	root, err := os.OpenRoot(s.dataDir)
+	if err != nil {
+		return "", fmt.Errorf("open image data directory: %w", err)
+	}
+	defer root.Close()
+	id := img.stored.ID()
+	if err := publishImage(root, id, img.body); err != nil {
+		return "", fmt.Errorf("store image file: %w", err)
+	}
+	if err := s.catalog.RegisterImage(ctx, Record{Stored: img.stored, Original: img.original, CreatedAt: time.Now().UTC()}); err != nil {
+		// A retry can register the already published bytes without replacing
+		// them. An unregistered file cannot be retrieved by ID.
+		return "", fmt.Errorf("register image metadata: %w", err)
+	}
+	return id, nil
+}
+
+func (s *Store) Get(ctx context.Context, id string) (Image, error) {
+	rec, err := s.Metadata(ctx, id)
+	if err != nil {
+		return Image{}, err
+	}
+	root, err := os.OpenRoot(s.dataDir)
+	if err != nil {
+		return Image{}, fmt.Errorf("open image data directory: %w", err)
+	}
+	defer root.Close()
+	body, err := readStoredFile(root, imagePath(id), rec.Stored.Size)
+	if err != nil {
+		return Image{}, fmt.Errorf("read image file: %w", err)
+	}
+	if imageSHA1(body) != rec.Stored.SHA1 {
+		return Image{}, ErrImageMismatch
+	}
+	if err := s.catalog.RecordImageUse(ctx, id, time.Now().UTC()); err != nil {
+		return Image{}, fmt.Errorf("record image retrieval: %w", err)
+	}
+	return Image{mediaType: mimeForSuffix(rec.Stored.Suffix), data: body}, nil
+}
+
+func imagePath(id string) string { return filepath.Join("image", id[:2], id) }
+
+func readStoredFile(root *os.Root, path string, size int64) ([]byte, error) {
+	info, err := root.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() || info.Size() != size {
+		return nil, ErrImageMismatch
+	}
+	f, err := root.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	actual, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !os.SameFile(info, actual) || actual.Size() != size {
+		return nil, ErrImageMismatch
+	}
+	body, err := io.ReadAll(io.LimitReader(f, size+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(body)) != size {
+		return nil, ErrImageMismatch
+	}
+	return body, nil
+}
+
+func publishImage(root *os.Root, id string, body []byte) error {
+	path := imagePath(id)
+	shard := filepath.Dir(path)
+	if err := root.MkdirAll(shard, 0700); err != nil {
+		return err
+	}
+	if _, err := root.Lstat(path); err == nil {
+		return confirmExistingImage(root, path, body)
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	temp := filepath.Join(shard, ".tmp-"+rand.Text())
+	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer root.Remove(temp)
+	_, err = f.Write(body)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		return err
+	}
+	if err := root.Link(temp, path); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return confirmExistingImage(root, path, body)
+		}
+		return err
+	}
+	return syncImageDirectories(root, shard)
+}
+
+func confirmExistingImage(root *os.Root, path string, body []byte) error {
+	existing, err := readStoredFile(root, path, int64(len(body)))
+	if err != nil {
+		return err
+	}
+	// Compare full content, not SHA-1 alone; never overwrite an existing ID.
+	if !bytes.Equal(existing, body) {
+		return ErrImageMismatch
+	}
+	return syncImageDirectories(root, filepath.Dir(path))
+}
+
+func syncImageDirectories(root *os.Root, shard string) error {
+	for _, path := range []string{shard, "image", "."} {
+		dir, err := root.Open(path)
+		if err != nil {
+			return err
+		}
+		err = dir.Sync()
+		if closeErr := dir.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}

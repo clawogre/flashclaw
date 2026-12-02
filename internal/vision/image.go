@@ -22,7 +22,7 @@ const (
 )
 
 var (
-	ErrInvalidImage = errors.New("expected a readable JPEG or PNG image")
+	ErrInvalidImage = errors.New("invalid image")
 	ErrImageLimit   = errors.New("image exceeds the input size or pixel limit")
 )
 
