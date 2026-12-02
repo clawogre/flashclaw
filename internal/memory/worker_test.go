@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 type fakeEpochSource struct {
@@ -233,5 +234,94 @@ func TestSplitMemoryAndQueue(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(work, "data")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("split worker created state inside workspace: %v", err)
+	}
+}
+
+func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
+	first := strings.Repeat("a", 40) + ".png"
+	second := strings.Repeat("b", 40) + ".jpg"
+	literal := "image://" + strings.Repeat("c", 40) + ".png"
+	day := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
+	for _, tc := range []struct {
+		name     string
+		response error
+		invalid  bool
+	}{
+		{name: "success"},
+		{name: "invalid reference", invalid: true},
+		{name: "image read failed", response: vision.ErrImageNotFound},
+		{name: "request budget exceeded", response: conversation.ErrCompactionInputTooLarge},
+		{name: "send failed", response: errors.New("offline send failure")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			src := &fakeEpochSource{
+				e: conversation.Epoch{ID: 7, OwnedAfterID: 1, MemoryVersion: 1, CurrentVersion: 4, Summary: literal},
+				rows: []conversation.StoredTurn{
+					{ID: 1, HasInitialImage: true, Turn: conversation.Turn{User: "image://" + second, Assistant: "old context"}},
+					{ID: 2, Turn: conversation.Turn{User: literal}},
+					{ID: 3, HasInitialImage: true, Turn: conversation.Turn{User: "image://" + first + "\n\nNew caption"}},
+					{ID: 4, HasInitialImage: true, Turn: conversation.Turn{User: "image://" + second}},
+				},
+			}
+			if tc.invalid {
+				src.rows[2].User = "image://invalid"
+			}
+			addition := "- Keep the reference image://" + first
+			advances, calls := 0, 0
+			w, err := Open(dir, "", src, func(_ context.Context, id, version int64) error {
+				if id != src.e.ID || version != src.e.CurrentVersion {
+					t.Fatalf("wrong watermark: %d/%d", id, version)
+				}
+				advances++
+				src.e.MemoryVersion = version
+				return nil
+			}, func(context.Context, string, string) (string, error) {
+				t.Fatal("a typed attachment was downgraded to text")
+				return "", nil
+			}, zap.NewNop(), WithDailyImageSummarizer(func(_ context.Context, input string, ids []string) (string, error) {
+				calls++
+				var got dailyInput
+				if err := json.Unmarshal([]byte(input), &got); err != nil {
+					t.Fatal(err)
+				}
+				if !reflect.DeepEqual(ids, []string{second, first, second}) || got.ExistingDaily != literal || got.PreviousSummary != literal ||
+					len(got.Turns) != 4 || got.Turns[0].New || got.Turns[0].ImageID != second || got.Turns[1].ImageID != "" ||
+					!got.Turns[2].New || got.Turns[2].ImageID != first || got.Turns[3].ImageID != second {
+					t.Fatalf("wrong daily attachment provenance: %+v, %v", got, ids)
+				}
+				return addition, tc.response
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			path := filepath.Join(dir, "memory", day.Format(time.DateOnly)+".md")
+			if err := os.WriteFile(path, []byte(literal), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err = w.extract(ctx, src.e.ID, day)
+			wantCalls := 1
+			if tc.invalid {
+				wantCalls = 0
+			}
+			if calls != wantCalls {
+				t.Fatalf("got %d summary calls, want %d", calls, wantCalls)
+			}
+			content, readErr := os.ReadFile(path)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if tc.invalid || tc.response != nil {
+				if err == nil || string(content) != literal || advances != 0 || src.e.MemoryVersion != 1 {
+					t.Fatalf("failure changed daily or watermark: %v, %d", err, advances)
+				}
+				return
+			}
+			if err != nil || advances != 1 || src.e.MemoryVersion != 4 || !strings.Contains(string(content), addition) {
+				t.Fatalf("daily extraction did not save reference and advance: %v, %d", err, advances)
+			}
+		})
 	}
 }

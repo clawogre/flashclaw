@@ -234,6 +234,14 @@ func (p *OpenAI) SummarizeMemory(ctx context.Context, kind, input string) (strin
 	return p.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
 }
 
+// SummarizeDailyMemoryWithImages extracts daily memory from a typed epoch transcript.
+func (p *OpenAI) SummarizeDailyMemoryWithImages(ctx context.Context, input string, imageIDs []string) (string, error) {
+	if len(imageIDs) == 0 {
+		return p.SummarizeMemory(ctx, "day", input)
+	}
+	return p.summarize(ctx, "model.memory.day", conversation.MemorySummaryPrompt+conversation.DailyMemoryImagePrompt, input, imageIDs)
+}
+
 func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.summarize", "")
 	defer func() { turn.End(err) }()
@@ -245,7 +253,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 	if len(imageIDs) != 0 {
 		var messages []conversation.Message
 		var err error
-		ctx, messages, imageURLs, err = conversation.TakeCompactionImages(ctx, transcript, imageIDs)
+		ctx, messages, imageURLs, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
 		if err != nil {
 			return "", err
 		}

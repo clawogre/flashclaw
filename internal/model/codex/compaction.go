@@ -33,6 +33,14 @@ func (m *Model) SummarizeMemory(ctx context.Context, kind, input string) (string
 	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
 }
 
+// SummarizeDailyMemoryWithImages extracts daily memory from a typed epoch transcript.
+func (m *Model) SummarizeDailyMemoryWithImages(ctx context.Context, input string, imageIDs []string) (string, error) {
+	if len(imageIDs) == 0 {
+		return m.SummarizeMemory(ctx, "day", input)
+	}
+	return m.summarize(ctx, "model.memory.day", conversation.MemorySummaryPrompt+conversation.DailyMemoryImagePrompt, input, imageIDs)
+}
+
 func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
@@ -47,7 +55,7 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 	var imageURLs map[int][]string
 	if len(imageIDs) != 0 {
 		var messages []conversation.Message
-		ctx, messages, imageURLs, err = conversation.TakeCompactionImages(ctx, transcript, imageIDs)
+		ctx, messages, imageURLs, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
 		if err != nil {
 			return "", err
 		}

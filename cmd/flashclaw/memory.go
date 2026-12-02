@@ -7,8 +7,10 @@ import (
 
 	"go.uber.org/zap"
 
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
 )
 
@@ -19,7 +21,15 @@ func startMemory(ctx context.Context, layout workspace.Layout, path string, hist
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace memory reader: %w", err)
 	}
-	worker, err := memory.Open(layout.WorkDir, layout.DataDir, reader, history.AdvanceEpochMemory, summary.SummarizeMemory, logger)
+	imageRoot := layout.DataDir
+	if imageRoot == "" {
+		imageRoot = layout.WorkDir
+	}
+	images := vision.NewStore(imageRoot, history)
+	summarizeDaily := func(ctx context.Context, input string, imageIDs []string) (string, error) {
+		return summary.SummarizeDailyMemoryWithImages(conversation.WithImageStore(ctx, images), input, imageIDs)
+	}
+	worker, err := memory.Open(layout.WorkDir, layout.DataDir, reader, history.AdvanceEpochMemory, summary.SummarizeMemory, logger, memory.WithDailyImageSummarizer(summarizeDaily))
 	if err != nil {
 		_ = reader.Close()
 		return nil, nil, fmt.Errorf("open workspace memory queue: %w", err)
