@@ -42,6 +42,10 @@ func (m *mediaTransport) receiveVisualPhoto(ctx context.Context, b *bot.Bot, a *
 	if a == nil || a.kind != "photo" {
 		return "", vision.ErrInvalidImage
 	}
+	return m.receiveVisualImage(ctx, b, a)
+}
+
+func (m *mediaTransport) receiveVisualImage(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
 	if m == nil || m.images == nil {
 		return "", vision.ErrImageStoreUnavailable
 	}

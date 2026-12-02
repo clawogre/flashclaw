@@ -138,18 +138,26 @@ func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
 }
 
 func codexSession(cfg config.Codex) (*codex.Session, error) {
+	path, err := codexStatePath(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return codex.NewSession(path)
+}
+
+func codexStatePath(cfg config.Codex) (string, error) {
 	path := strings.TrimSpace(cfg.StateDir)
 	if path == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil {
-			return nil, errors.New("set codex.state_dir or provide a user config directory")
+			return "", errors.New("set codex.state_dir or provide a user config directory")
 		}
 		path = filepath.Join(dir, "flashclaw", "codex")
 	}
 	if !filepath.IsAbs(path) {
-		return nil, errors.New("codex.state_dir must be an absolute path")
+		return "", errors.New("codex.state_dir must be an absolute path")
 	}
-	return codex.NewSession(path)
+	return path, nil
 }
 
 func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout) error {
@@ -201,7 +209,17 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 		}
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
-	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
+	statePath, _ := codexStatePath(cfg.Codex)
+	protected := []string{statePath, strings.TrimSpace(cfg.Tracing.ArchiveDir)}
+	historyPaths := []string{path}
+	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path {
+		historyPaths = append(historyPaths, resolved)
+	}
+	for _, dbPath := range historyPaths {
+		protected = append(protected, dbPath, dbPath+"-wal", dbPath+"-shm", dbPath+"-journal")
+	}
+	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir,
+		protected...)
 }
 
 func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry, logger *zap.Logger) (conversation.Model, error) {

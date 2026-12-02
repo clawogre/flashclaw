@@ -171,6 +171,9 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 			if len(rows) != calls || (len(rows) == 1 && !tc.document && (strings.Contains(rows[0].User, "data:image") || strings.Contains(rows[0].User, "photos/test.bin") || !strings.HasPrefix(rows[0].User, "image://"+wantID))) {
 				t.Fatal("incorrect photo history")
 			}
+			if tc.document && len(rows) == 1 && rows[0].HasInitialImage {
+				t.Fatal("ordinary image document was saved as typed visual history")
+			}
 			if !tc.document && calls == 1 {
 				record, err := store.ImageRecord(t.Context(), wantID)
 				if err != nil || record.UseCount != 1 || record.LastUsedAt.IsZero() {
