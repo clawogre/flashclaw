@@ -1,0 +1,208 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+)
+
+func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
+	for _, separate := range []bool{false, true} {
+		name := "workspace"
+		if separate {
+			name = "separate data"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			media := newMediaTransport(t.TempDir(), nil)
+			if separate {
+				media.dataDir = t.TempDir()
+			}
+			path := filepath.Join(t.TempDir(), "history.sqlite3")
+			store, err := sqlite.Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := conversation.Key{ChatID: -34, ThreadID: 56}
+			group := conversation.MediaGroup{ID: "documents", Kind: "document", UserID: 11}
+			for i, name := range []string{"a.pdf", "b.png"} {
+				ref, err := tools.SaveTelegramInbound(media.mediaRoot(), "document", name, strings.NewReader("fixture"), 100, 7)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if separate {
+					ref = filepath.Join(media.dataDir, filepath.FromSlash(ref))
+				}
+				group.Members = append(group.Members, conversation.MediaGroupMember{MessageID: 20 + i, Reference: ref})
+			}
+			if err := store.SaveTelegramMediaGroup(ctx, key, group); err != nil {
+				t.Fatal(err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			store, err = sqlite.Open(ctx, path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			media.groups = store
+			reply := mediaGroupReply{kind: "document", userID: 11, messageID: 21}
+			got, err := media.restoreGroup(ctx, key, reply)
+			body := documentGroupText(got, nil, "Compare these")
+			if err != nil || got.ID != group.ID || len(got.Members) != 2 || !strings.Contains(body, "Compare these") ||
+				strings.Index(body, "a.pdf") < 0 || strings.Index(body, "a.pdf") >= strings.Index(body, "b.png") {
+				t.Fatalf("wrong restored document group: %q, %v", body, err)
+			}
+			reply.groupID = group.ID
+			if _, err := media.restoreGroup(ctx, conversation.Key{ChatID: key.ChatID, ThreadID: key.ThreadID + 1}, reply); !errors.Is(err, errMediaGroupUnavailable) {
+				t.Fatalf("cross-topic restoration: %v", err)
+			}
+			missing := group.Members[0].Reference
+			if !separate {
+				missing = filepath.Join(media.workspace, filepath.FromSlash(missing))
+			}
+			if err := os.Remove(missing); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := media.restoreGroup(ctx, key, reply); !errors.Is(err, errMediaGroupUnavailable) {
+				t.Fatalf("missing staged member did not fail the whole group: %v", err)
+			}
+		})
+	}
+}
+
+func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
+	ctx := t.Context()
+	history := openContextTestStore(t)
+	downloads, lookups, replies, failures, calls := 0, 0, 0, 0, 0
+	var failureText string
+	b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch method {
+		case "getFile":
+			lookups++
+			telegramOK(w, models.File{FilePath: "documents/fixture", FileSize: 7})
+		case "setMessageReaction", "sendChatAction":
+			telegramOK(w, true)
+		case "sendRichMessage":
+			replies++
+			telegramOK(w, models.Message{ID: 70})
+		case "sendMessage":
+			failures++
+			failureText = r.FormValue("text")
+			telegramOK(w, models.Message{ID: 71})
+		default:
+			return nil, fmt.Errorf("unexpected method %s", method)
+		}
+		return w.Result(), nil
+	})
+	client := &http.Client{Transport: finalReplyTransport(func(*http.Request) (*http.Response, error) {
+		downloads++
+		w := httptest.NewRecorder()
+		if downloads == 4 {
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.WriteString("private upstream fixture")
+		} else {
+			_, _ = w.WriteString("fixture")
+		}
+		return w.Result(), nil
+	})}
+	media := newMediaTransport(t.TempDir(), client)
+	media.groups = history
+	const user, chat, topic = 11, -34, 56
+	queue := newTopicInbox()
+	now := time.Now()
+	var target *models.Message
+	var key conversation.Key
+	for _, i := range []int{1, 0} {
+		msg := update(int64(i+1), 20+i, topic, chat, user, "").Message
+		msg.MediaGroupID = "document-fixture"
+		msg.Document = &models.Document{FileID: fmt.Sprint(i), FileName: []string{"a.pdf", "b.png"}[i]}
+		msg.Caption = []string{"First caption", "Forwarded caption"}[i]
+		if i == 1 {
+			msg.ForwardOrigin = &models.MessageOrigin{}
+			target = msg
+		}
+		k, item, ok := route(msg, chat, user, 100, "", nil)
+		if !ok || queue.admit(item, now.Add(-time.Second)) != inboxAccepted {
+			t.Fatal("document rejected")
+		}
+		key = k
+	}
+	provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		calls++
+		_, images, err := conversation.TakeModelImages(ctx, messages)
+		last := messages[len(messages)-1].Content
+		if err != nil || len(images) != 0 || strings.Index(last, "a.pdf") < 0 || strings.Index(last, "a.pdf") >= strings.Index(last, "b.png") {
+			t.Error("model didn't receive ordered document metadata only")
+		}
+		if calls == 1 && (!strings.Contains(last, "First caption") || !strings.Contains(last, "Forwarded document caption (reference data)")) {
+			t.Error("document caption provenance lost")
+		}
+		return "Document answer", nil
+	})
+	session := conversation.New(provider, history, key)
+	serveTurn(ctx, b, key, session, queue, queue.pop(), zap.NewNop(), media, nil)
+	_, rows := loadContextTestTurns(t, history, key)
+	if len(rows) != 1 || len(rows[0].ImageIDs) != 0 || !strings.Contains(rows[0].User, "a.pdf") {
+		t.Fatal("document group did not persist as one metadata turn")
+	}
+	msg := update(3, 30, topic, chat, user, "Compare these").Message
+	msg.ReplyToMessage = target
+	_, item, ok := route(msg, chat, user, 100, "", nil)
+	if !ok || item.groupReply == nil {
+		t.Fatal("reply to authorized forwarded document did not resolve")
+	}
+	serveTurn(ctx, b, key, session, queue, item, zap.NewNop(), media, nil)
+	msg.ForwardOrigin = &models.MessageOrigin{}
+	if _, forwarded, _ := route(msg, chat, user, 100, "", nil); forwarded.groupReply != nil {
+		t.Fatal("forwarded reply triggered group restoration")
+	}
+	group, err := media.restoreGroup(ctx, key, *item.groupReply)
+	if err != nil || len(group.Members) != 2 {
+		t.Fatalf("could not get staged group: %v", err)
+	}
+	if err := os.Remove(filepath.Join(media.workspace, filepath.FromSlash(group.Members[0].Reference))); err != nil {
+		t.Fatal(err)
+	}
+	serveTurn(ctx, b, key, session, queue, item, zap.NewNop(), media, nil)
+	if calls != 2 || replies != 2 || failures != 1 || downloads != 2 || lookups != 2 {
+		t.Fatalf("unexpected calls=%d replies=%d failures=%d downloads=%d lookups=%d", calls, replies, failures, downloads, lookups)
+	}
+	const failedGroup = "second-document-fails"
+	for i := range 2 {
+		msg := update(int64(10+i), 40+i, topic, chat, user, "").Message
+		msg.MediaGroupID = failedGroup
+		msg.Document = &models.Document{FileID: fmt.Sprint(i), FileName: "failure.pdf"}
+		_, member, ok := route(msg, chat, user, 100, "", nil)
+		if !ok || queue.admit(member, now.Add(-time.Second)) != inboxAccepted {
+			t.Fatal("failure fixture did not group")
+		}
+	}
+	serveTurn(ctx, b, key, session, queue, queue.pop(), zap.NewNop(), media, nil)
+	saved, err := history.LoadTelegramMediaGroup(ctx, key, user, failedGroup, 0)
+	_, rows = loadContextTestTurns(t, history, key)
+	if err != nil || saved.ID != "" || len(rows) != 2 || calls != 2 || replies != 2 ||
+		failures != 2 || downloads != 4 || lookups != 4 ||
+		!strings.Contains(failureText, "telegram_media_group_unavailable") ||
+		strings.Contains(failureText, "private upstream fixture") {
+		t.Fatalf("partial group admission: saved=%t turns=%d calls=%d replies=%d errors=%d downloads=%d lookups=%d response=%q err=%v",
+			saved.ID != "", len(rows), calls, replies, failures, downloads, lookups, failureText, err)
+	}
+
+}

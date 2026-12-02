@@ -13,7 +13,7 @@ type topicInbox struct {
 	mu           sync.Mutex
 	items        []incoming
 	albums       map[string]*photoAlbum
-	recentAlbums map[string]bool
+	recentAlbums map[string][]int
 	albumRing    [albumRecentSize]string
 	albumNext    int
 	// A coalesced admission signal for the worker or its active wait.
@@ -68,7 +68,11 @@ func (q *topicInbox) popAt(now time.Time) incoming {
 			return incoming{}
 		}
 		delete(q.albums, album.group)
-		q.rememberAlbum(album.group)
+		ids := make([]int, len(album.members))
+		for i, member := range album.members {
+			ids[i] = member.messageID
+		}
+		q.rememberAlbum(album.group, ids)
 		sortAlbumMembers(album)
 		item.messageID = album.members[len(album.members)-1].messageID
 	}

@@ -14,6 +14,7 @@ type StoredTurn struct {
 	ID int64
 	Turn
 	ImageIDs          []string
+	ImageGroupID      string
 	ToolRounds        []StoredToolRound
 	MemoryReplyTarget string
 }

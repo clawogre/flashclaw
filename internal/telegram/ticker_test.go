@@ -597,11 +597,12 @@ type tickerTestResponse struct {
 }
 
 type tickerTestRequest struct {
-	imageURLs []string
-	items     []tickerTestItem
-	tools     map[string]bool
-	reply     chan tickerTestResponse
-	bytes     int
+	imageURLs   []string
+	imageLabels []string
+	items       []tickerTestItem
+	tools       map[string]bool
+	reply       chan tickerTestResponse
+	bytes       int
 }
 
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
@@ -660,6 +661,14 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		for _, item := range slices.Concat(body.Messages, body.Input) {
 			req.items = item.appendItems(req.items)
 			req.imageURLs = append(req.imageURLs, item.nativeImageURLs()...)
+			var parts []struct{ Type, Text string }
+			if json.Unmarshal(item.Content, &parts) == nil {
+				for _, part := range parts {
+					if strings.HasPrefix(part.Text, "Telegram photo image references (in image part order):") {
+						req.imageLabels = append(req.imageLabels, part.Text)
+					}
+				}
+			}
 		}
 		select {
 		case requests <- req:
@@ -756,7 +765,9 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 	var parts []struct{ Type, Text string }
 	if json.Unmarshal(i.Content, &text) != nil {
 		if json.Unmarshal(i.Content, &parts) == nil && len(parts) > 0 {
-			text = parts[0].Text
+			if !strings.HasPrefix(parts[0].Text, "Telegram photo image references (in image part order):") {
+				text = parts[0].Text
+			}
 		}
 	}
 	switch {

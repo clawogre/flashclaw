@@ -108,6 +108,12 @@ func (s *Session) ReplyWithImage(ctx context.Context, caption string, img vision
 	return s.reply(ctx, caption, stored, func(context.Context) (vision.Image, error) { return img, nil }, nil)
 }
 
+type imageGroupKey struct{}
+
+func (s *Session) ReplyWithTelegramImageGroup(ctx context.Context, caption string, ids []string, groupID string, images *vision.Store) (string, error) {
+	return s.ReplyWithImageIDs(context.WithValue(ctx, imageGroupKey{}, groupID), caption, ids, images)
+}
+
 // ReplyWithImageID attaches a single image from the instance store.
 func (s *Session) ReplyWithImageID(ctx context.Context, caption, id string, images *vision.Store) (string, error) {
 	return s.ReplyWithImageIDs(ctx, caption, []string{id}, images)

@@ -141,6 +141,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	imageParts := make(map[int][]vision.ModelImage)
 	wireBoundary := input.appendMessages(messages, &ids, messageImages, imageParts, boundary)
 	var retiredImages map[int][]vision.ModelImage
+	originalMessages := messages
 	replacePrefix := func(messages []conversation.Message) error {
 		_, urls, err := conversation.TakeModelImages(ctx, messages)
 		if err != nil {
@@ -153,6 +154,20 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		input.images = ReplaceImageIndexes(input.images, prefix.images, wireBoundary, newBoundary)
 		retiredImages = PrefixImages(imageParts, wireBoundary)
 		imageParts = ReplaceImageIndexes(imageParts, wireImages, wireBoundary, newBoundary)
+		if boundary < len(originalMessages) && originalMessages[boundary].ImageGroupID != "" {
+			current := originalMessages[boundary]
+			text := current.Content
+			delete(input.images, newBoundary)
+			delete(imageParts, newBoundary)
+			if conversation.ImageGroupInPrefix(messages, current) {
+				text = conversation.TelegramImageGroupReference(current)
+			} else {
+				parts := messageImages[boundary]
+				input.setImages(newBoundary, text, parts, conversation.TelegramImageLabel(current))
+				imageParts[newBoundary] = parts
+			}
+			input.Messages[newBoundary].Content = &text
+		}
 		return nil
 	}
 	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
@@ -355,8 +370,12 @@ func (r *openAIRequest) appendMessages(messages []conversation.Message, ids *con
 			wireBoundary = index
 		}
 		if images := urls[i]; len(images) != 0 {
-			r.setImages(index, message.Content, images)
-			wireImages[index] = images
+			if conversation.ImageGroupInPrefix(messages[:i], message) {
+				message.Content = conversation.TelegramImageGroupReference(message)
+			} else {
+				r.setImages(index, message.Content, images, conversation.TelegramImageLabel(message))
+				wireImages[index] = images
+			}
 		}
 		r.appendHistory(message, ids)
 	}
@@ -421,10 +440,15 @@ func (c openAIChoice) toolCalls() ([]openAIToolCall, error) {
 	return calls, nil
 }
 
-func (r *openAIRequest) setImages(index int, text string, urls []vision.ModelImage) {
+func (r *openAIRequest) setImages(index int, text string, urls []vision.ModelImage, labels ...string) {
 	parts := make([]openAIContentPart, 0, 1+len(urls))
 	if text != "" {
 		parts = append(parts, openAIContentPart{Type: "text", Text: text})
+	}
+	for _, label := range labels {
+		if label != "" {
+			parts = append(parts, openAIContentPart{Type: "text", Text: label})
+		}
 	}
 	for _, url := range urls {
 		parts = append(parts, openAIContentPart{Type: "image_url", ImageURL: &openAIImageURL{URL: url.DataURL()}})

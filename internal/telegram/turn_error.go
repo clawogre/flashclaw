@@ -32,6 +32,8 @@ func turnErrorDetails(err error) (reason, detail string) {
 	var visualFailure *visualPhotoModelError
 	var unsupported *model.ImageInputUnsupportedError
 	switch {
+	case errors.Is(err, errMediaGroupUnavailable), errors.Is(err, errMediaGroupDownload):
+		return "telegram_media_group_unavailable", "无法读取这组附件中的全部文件，请重新发送整组附件。"
 	case errors.Is(err, errVisualPhotoSource):
 		return "visual_photo_source", "未处理由机器人代发或自动转发的照片。请在当前话题亲自发送。"
 	case errors.Is(err, errVisualPhotoUnavailable):

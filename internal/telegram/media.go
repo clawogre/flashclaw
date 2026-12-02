@@ -65,6 +65,7 @@ type mediaTransport struct {
 	http      *http.Client
 	slots     chan struct{}
 	images    *vision.Store
+	groups    telegramMediaGroups
 }
 
 func newMediaTransport(workspace string, client *http.Client) *mediaTransport {
@@ -99,6 +100,18 @@ func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
 }
 
 func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
+	path, err := m.stage(ctx, b, a)
+	if err != nil {
+		return "", err
+	}
+	text := attachmentText(path, a)
+	if text == "" {
+		return "", errReceiveMedia
+	}
+	return text, nil
+}
+
+func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
 	var path string
 	if err := m.download(ctx, b, a, maxDownloadBytes, func(_ context.Context, body io.Reader, size int64, remotePath string) error {
 		fileName := a.fileName
@@ -114,7 +127,7 @@ func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment)
 	if m.dataDir != "" {
 		path = filepath.Join(m.dataDir, filepath.FromSlash(path))
 	}
-	return attachmentText(path, a), nil
+	return path, nil
 }
 
 // download holds a common slot through consumption. The caller enforces max
@@ -196,6 +209,9 @@ func attachmentText(path string, a *attachment) string {
 		data, _ := json.Marshal(metadata)
 		if len(data) <= 3900 {
 			return "Telegram user attachment metadata (file contents not provided; caption is user-provided text):\n" + string(data)
+		}
+		if len(caption) == 0 {
+			return "" // Do not clip a path or spin on oversized metadata.
 		}
 		caption = caption[:len(caption)*3/4]
 	}

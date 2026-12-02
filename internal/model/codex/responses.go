@@ -99,6 +99,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		return "", err
 	}
 	var retiredImages map[int][]vision.ModelImage
+	originalMessages := messages
 	replacePrefix := func(messages []conversation.Message) error {
 		_, urls, err := conversation.TakeModelImages(ctx, messages)
 		if err != nil {
@@ -111,6 +112,17 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		input = append(prefix, input[wireBoundary:]...)
 		retiredImages = model.PrefixImages(imageParts, wireBoundary)
 		imageParts = model.ReplaceImageIndexes(imageParts, wireImages, wireBoundary, newBoundary)
+		if boundary < len(originalMessages) && originalMessages[boundary].ImageGroupID != "" {
+			current := originalMessages[boundary]
+			delete(imageParts, newBoundary)
+			if conversation.ImageGroupInPrefix(messages, current) {
+				input[newBoundary] = userInput(conversation.TelegramImageGroupReference(current))
+			} else {
+				parts := messageImages[boundary]
+				input[newBoundary] = userInputWithImages(current.Content, parts, conversation.TelegramImageLabel(current))
+				imageParts[newBoundary] = parts
+			}
+		}
 		return nil
 	}
 	appendFollowUps := func(followUps []string) {
@@ -493,9 +505,13 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 		case "user":
 			urls := imageParts[index]
 			if len(urls) != 0 {
+				if conversation.ImageGroupInPrefix(messages[:index], msg) {
+					out = append(out, userInput(conversation.TelegramImageGroupReference(msg)))
+					continue
+				}
 				wireImages[len(out)] = urls
 			}
-			out = append(out, userInputWithImages(msg.Content, urls))
+			out = append(out, userInputWithImages(msg.Content, urls, conversation.TelegramImageLabel(msg)))
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
 		default:
@@ -523,10 +539,15 @@ func userInput(text string) inputItem {
 	return inputItem{Type: "message", Role: "user", Content: []map[string]any{{"type": "input_text", "text": text}}}
 }
 
-func userInputWithImages(text string, urls []vision.ModelImage) inputItem {
+func userInputWithImages(text string, urls []vision.ModelImage, labels ...string) inputItem {
 	item := userInput(text)
 	if len(urls) != 0 && text == "" {
 		item.Content = nil
+	}
+	for _, label := range labels {
+		if label != "" {
+			item.Content = append(item.Content, map[string]any{"type": "input_text", "text": label})
+		}
 	}
 	for _, url := range urls {
 		item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": url.DataURL(), "detail": "auto"})

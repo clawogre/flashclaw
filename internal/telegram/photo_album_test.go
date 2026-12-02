@@ -10,6 +10,8 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -54,7 +56,8 @@ func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
 	if x := other.popAt(now.Add(time.Second)); x.album == nil || len(x.album.members) != 1 || x.messageID != 90 {
 		t.Fatal("album IDs crossed topic queues")
 	}
-	if q.admit(member("A", 13, ""), now.Add(2*time.Second)) != inboxLateAlbum ||
+	if q.admit(first, now.Add(2*time.Second)) != inboxDuplicate ||
+		q.admit(member("A", 13, ""), now.Add(2*time.Second)) != inboxLateAlbum ||
 		q.popAt(now.Add(2*time.Second)).messageID != 101 ||
 		q.admit(member("C", 31, ""), now.Add(2*time.Second)) != inboxAccepted {
 		t.Fatal("late album reopened or next distinct album failed")
@@ -91,6 +94,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			history := openContextTestStore(t)
 			media := newMediaTransport(t.TempDir(), nil)
 			media.images = vision.NewStore(media.workspace, history)
+			media.groups = history
 			key := tickerTestKey
 			const user = 710
 			const answer = "One album answer"
@@ -138,7 +142,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			}
 			downloads := 0
 			media.http = &http.Client{Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
-				if downloads >= 5 || !strings.HasSuffix(r.URL.Path, fmt.Sprintf("/photos/%d.png", downloads)) {
+				if downloads >= len(bodies) || !strings.HasSuffix(r.URL.Path, fmt.Sprintf("/photos/%d.png", downloads)) {
 					t.Error("album downloaded an unexpected member")
 					return nil, errors.New("unexpected download")
 				}
@@ -147,13 +151,13 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				downloads++
 				return w.Result(), nil
 			})}
-			replies := 0
+			replies, missing := 0, 0
 			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
 				switch method {
 				case "getFile":
 					var index int
-					if _, err := fmt.Sscan(r.FormValue("file_id"), &index); err != nil || index < 0 || index >= 5 {
+					if _, err := fmt.Sscan(r.FormValue("file_id"), &index); err != nil || index < 0 || index >= len(bodies) {
 						t.Errorf("unexpected album file lookup: %v", err)
 						w.WriteHeader(400)
 					} else {
@@ -161,10 +165,15 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 					}
 				case "sendRichMessage":
 					replies++
-					if testRichMarkdown(t, r.FormValue("rich_message")) != answer {
+					if replies == 1 && testRichMarkdown(t, r.FormValue("rich_message")) != answer {
 						t.Error("wrong album reply")
 					}
 					telegramOK(w, models.Message{ID: 50})
+				case "sendMessage":
+					if strings.Contains(r.FormValue("text"), "media_group_unavailable") {
+						missing++
+					}
+					telegramOK(w, models.Message{ID: 51})
 				case "setMessageReaction", "sendChatAction":
 					telegramOK(w, true)
 				default:
@@ -188,7 +197,11 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			for range 5 {
 				want = append(want, tickerTestItem{kind: "image"})
 			}
-			if !slices.Equal(req.items, want) || !slices.Equal(req.imageURLs, urls[:5]) || req.tools["manage_ticker"] {
+			label := "Telegram photo image references (in image part order):"
+			for i, id := range ids[:5] {
+				label += fmt.Sprintf("\n%d. image://%s", i+1, id)
+			}
+			if !slices.Equal(req.items, want) || !slices.Equal(req.imageURLs, urls[:5]) || !slices.Equal(req.imageLabels, []string{label}) || req.tools["manage_ticker"] {
 				t.Error("album was not encoded as an ordered image list on a single user message")
 			}
 			req.reply <- tickerTestResponse{text: answer}
@@ -203,13 +216,94 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			go func() { _, err := sess.Reply(ctx, "Next text"); result <- err }()
 			req = waitTicker(t, ctx, requests)
 			want = append(want, tickerTestItem{kind: "assistant", text: answer}, tickerTestItem{kind: "user", text: "Next text"})
-			if !slices.Equal(req.items, want) || !slices.Equal(req.imageURLs, urls[:5]) {
+			if !slices.Equal(req.items, want) || !slices.Equal(req.imageURLs, urls[:5]) || !slices.Equal(req.imageLabels, []string{label}) {
 				t.Error("album history failed to replay as one user message")
 			}
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			if err := waitTicker(t, ctx, result); err != nil {
 				t.Fatal(err)
 			}
+			group, err := media.restoreGroup(ctx, key, mediaGroupReply{messageID: 22, kind: "photo", userID: user})
+			if err != nil || group.ID != "five-photo-fixture" || !slices.Equal(groupReferences(group), ids[:5]) {
+				t.Fatalf("member lookup did not restore exact group order: %v", err)
+			}
+			if _, err := media.restoreGroup(ctx, key, mediaGroupReply{groupID: group.ID, messageID: 200, kind: "photo", userID: user}); !errors.Is(err, errMediaGroupUnavailable) {
+				t.Fatalf("unmatched late member bound to a completed group: %v", err)
+			}
+			target := update(9, 22, key.ThreadID, key.ChatID, user, "").Message
+			target.Photo = []models.PhotoSize{{FileID: "never-download", Width: 1, Height: 1}}
+			current := update(10, 60, key.ThreadID, key.ChatID, user, "Album question").Message
+			current.ReplyToMessage = target // Resolve via the member binding, without a group ID.
+			_, item, ok := route(current, key.ChatID, user, 100, "", nil)
+			if !ok || item.groupReply == nil {
+				t.Fatal("album quote was not routed")
+			}
+			quote := func(wantItems int, alreadyPresent bool) {
+				t.Helper()
+				go func() {
+					serveTurn(ctx, b, key, sess, q, item, zap.NewNop(), media, nil)
+					result <- nil
+				}()
+				req := waitTicker(t, ctx, requests)
+				if len(req.items) != wantItems || !slices.Equal(req.imageURLs, urls[:5]) || !slices.Equal(req.imageLabels, []string{label}) {
+					t.Error("album quote did not send exactly one labeled group")
+				}
+				if alreadyPresent && !strings.Contains(req.items[len(req.items)-1].text, label) {
+					t.Error("current question did not reference the existing album")
+				}
+				req.reply <- tickerTestResponse{text: "Quoted answer"}
+				waitTicker(t, ctx, result)
+			}
+			quote(10, true)
+			if !serveContextCommand(ctx, b, key, sess, commandNew, zap.NewNop()) {
+				t.Fatal("/new did not reset the conversation")
+			}
+			// The indexed album still exists, but a new attachment must take precedence.
+			target.MediaGroupID = group.ID
+			newPhoto := update(11, 61, key.ThreadID, key.ChatID, user, "").Message
+			newPhoto.ReplyToMessage = target
+			newPhoto.Photo = []models.PhotoSize{{FileID: "5", Width: 13, Height: 8}}
+			_, newItem, ok := route(newPhoto, key.ChatID, user, 100, "", nil)
+			if !ok || newItem.attachment == nil || newItem.groupReply != nil || newItem.photoReply != nil {
+				t.Fatal("new photo reply was routed as a restoration")
+			}
+			go func() {
+				serveTurn(ctx, b, key, sess, q, newItem, zap.NewNop(), media, nil)
+				result <- nil
+			}()
+			req = waitTicker(t, ctx, requests)
+			if !slices.Equal(req.items, []tickerTestItem{{kind: "user"}, {kind: "image"}}) ||
+				!slices.Equal(req.imageURLs, urls[5:]) {
+				t.Error("new photo reply included pixels from the old album")
+			}
+			req.reply <- tickerTestResponse{text: "New photo answer"}
+			waitTicker(t, ctx, result)
+			if downloads != 6 {
+				t.Fatal("new photo reply did not download exactly one member")
+			}
+			if !serveContextCommand(ctx, b, key, sess, commandNew, zap.NewNop()) {
+				t.Fatal("/new did not reset the new-photo turn")
+			}
+			quote(6, false)
+			if err := os.Remove(filepath.Join(media.workspace, "image", ids[0][:2], ids[0])); err != nil {
+				t.Fatal(err)
+			}
+			go func() {
+				serveTurn(ctx, b, key, sess, q, item, zap.NewNop(), media, nil)
+				result <- nil
+			}()
+			select {
+			case req := <-requests:
+				req.reply <- tickerTestResponse{fail: true}
+				t.Fatal("missing album reached the model")
+			case <-result:
+				if missing != 1 || downloads != 6 {
+					t.Fatal("missing album did not fail locally without a download")
+				}
+			case <-ctx.Done():
+				t.Fatal(ctx.Err())
+			}
+
 		})
 	}
 }
@@ -219,7 +313,7 @@ func TestPhotoAlbumRejectsKnownUnavailableMember(t *testing.T) {
 		{photoAllowed: true, attachment: &attachment{kind: "photo"}},
 		{photoAllowed: false},
 	}}
-	if ids, err := album.receive(t.Context(), nil, nil); ids != nil || !errors.Is(err, errVisualPhotoUnavailable) {
+	if group, err := album.stage(t.Context(), nil, newMediaTransport(t.TempDir(), nil), conversation.Key{}); group.ID != "" || !errors.Is(err, errMediaGroupDownload) {
 		t.Fatalf("incomplete album was admitted: %v", err)
 	}
 }
@@ -286,6 +380,93 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			rec, err := images.Metadata(ctx, id)
 			if err != nil || rec.UseCount != 1 {
 				t.Fatalf("identical parts did not share one image load: %d, %v", rec.UseCount, err)
+			}
+		})
+	}
+}
+
+func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
+	_, pngData := testAttachmentPhotos(t)
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture", 30_000)
+			store := openContextTestStore(t)
+			images := vision.NewStore(t.TempDir(), store)
+			id, err := images.Put(ctx, strings.NewReader(pngData))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var otherPNG bytes.Buffer
+			if err := png.Encode(&otherPNG, image.NewGray(image.Rect(0, 0, 7, 13))); err != nil {
+				t.Fatal(err)
+			}
+			otherID, err := images.Put(ctx, &otherPNG)
+			if err != nil {
+				t.Fatal(err)
+			}
+			session := conversation.New(provider, store, tickerTestKey)
+			done := make(chan error, 1)
+			next := func() tickerTestRequest {
+				t.Helper()
+				select {
+				case req := <-requests:
+					return req
+				case err := <-done:
+					t.Fatalf("request ended early: %v", err)
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				return tickerTestRequest{}
+			}
+			post := func(text, group string, count int) {
+				t.Helper()
+				ids := make([]string, count)
+				for i := range ids {
+					ids[i] = id
+					if group == "other" {
+						ids[i] = otherID
+					}
+				}
+				go func() {
+					_, err := session.ReplyWithTelegramImageGroup(ctx, text, ids, group, images)
+					done <- err
+				}()
+			}
+			post("Other album", "other", 1)
+			next().reply <- tickerTestResponse{text: "Other answer"}
+			if err := waitTicker(t, ctx, done); err != nil {
+				t.Fatal(err)
+			}
+			post("Target album", "target", 2)
+			next().reply <- tickerTestResponse{text: "Target answer"}
+			if err := waitTicker(t, ctx, done); err != nil {
+				t.Fatal(err)
+			}
+			post("Which target?", "target", 2)
+			req := next()
+			ref := req.items[len(req.items)-1].text
+			if len(req.imageURLs) != 3 || !strings.Contains(ref, "1. image://"+id+"\n2. image://"+id) || strings.Contains(ref, otherID) {
+				t.Fatal("wrong album identity when reusing active pixels")
+			}
+			req.reply <- tickerTestResponse{text: "Fixture answer"}
+			if err := waitTicker(t, ctx, done); err != nil {
+				t.Fatal(err)
+			}
+			appendContextTestTurns(t, store, tickerTestKey, conversation.Turn{User: strings.Repeat("x", 25_000), Assistant: "Prior answer"})
+			post(strings.Repeat("q", 4096), "target", 2)
+			summary := next()
+			if len(summary.items) == 0 || !strings.Contains(summary.items[0].text, "Target album") ||
+				strings.Contains(summary.items[0].text, strings.Repeat("q", 100)) {
+				t.Fatal("overflow did not compact only prior history")
+			}
+			summary.reply <- tickerTestResponse{text: "Album image reference: image://" + id}
+			retry := next()
+			if len(retry.imageURLs) != 2 || len(retry.imageLabels) != 1 || !strings.Contains(retry.imageLabels[0], "2. image://"+id) {
+				t.Fatal("recovery lost or duplicated the requested album")
+			}
+			retry.reply <- tickerTestResponse{text: "Recovered"}
+			if err := waitTicker(t, ctx, done); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

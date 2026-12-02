@@ -14,10 +14,12 @@ import (
 const maxTextUnits = 4096
 
 type Message struct {
-	Role      string     `json:"role"`
-	Content   string     `json:"content"`
-	ToolRound *ToolRound `json:"tool_round,omitempty"`
-	ImageIDs  []string   `json:"-"`
+	Role          string     `json:"role"`
+	Content       string     `json:"content"`
+	ToolRound     *ToolRound `json:"tool_round,omitempty"`
+	ImageIDs      []string   `json:"-"`
+	ImageGroupID  string     `json:"-"`
+	LabelImageIDs bool       `json:"-"`
 }
 
 type Model interface {
@@ -64,6 +66,11 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	return s.reply(ctx, text, text, nil, nil)
 }
 
+// ReplyWithAttachmentMetadata preserves complete runtime-generated group metadata.
+func (s *Session) ReplyWithAttachmentMetadata(ctx context.Context, text string) (string, error) {
+	return s.reply(ctx, text, text, nil, nil)
+}
+
 func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string) (reply string, err error) {
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
@@ -72,6 +79,7 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 		return "", errors.New("empty user message")
 	}
 	var id int64
+	groupID, _ := ctx.Value(imageGroupKey{}).(string)
 	if len(imageIDs) != 0 {
 		store, ok := s.store.(interface {
 			BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
@@ -80,7 +88,17 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 			return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
 		}
 		target, _ := ctx.Value(replyTargetKey{}).(string)
-		id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+		if groupID != "" {
+			if groupStore, ok := s.store.(interface {
+				BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
+			}); ok {
+				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
+			} else {
+				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+			}
+		} else {
+			id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+		}
 	} else if store, ok := s.store.(interface {
 		BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
 	}); ok {
@@ -114,7 +132,8 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 		return "", err
 	}
 	if len(imageIDs) != 0 {
-		request[len(request)-1].ImageIDs = imageIDs
+		current := &request[len(request)-1]
+		current.ImageIDs, current.ImageGroupID, current.LabelImageIDs = imageIDs, groupID, true
 	}
 	historyCtx := ctx
 	originalSize := len(request)

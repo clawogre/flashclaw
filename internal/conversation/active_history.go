@@ -172,7 +172,7 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 		}
 		message := Message{Role: "user", Content: turn.User[start:end]}
 		if initial {
-			message.ImageIDs = turn.ImageIDs
+			message.ImageIDs, message.ImageGroupID, message.LabelImageIDs = turn.ImageIDs, turn.ImageGroupID, len(turn.ImageIDs) != 0
 			initial = false
 		}
 		if activeHistory && turn.Assistant == "" {

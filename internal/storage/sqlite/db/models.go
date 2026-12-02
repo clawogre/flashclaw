@@ -88,6 +88,22 @@ type TelegramGroupTraceName struct {
 	Name   string
 }
 
+type TelegramMediaGroup struct {
+	ChatID   int64
+	ThreadID int64
+	GroupID  string
+	UserID   int64
+	Kind     string
+}
+
+type TelegramMediaGroupMember struct {
+	ChatID    int64
+	ThreadID  int64
+	GroupID   string
+	MessageID int64
+	Reference string
+}
+
 type ToolCall struct {
 	RoundID   int64
 	Position  int64
@@ -111,4 +127,5 @@ type Turn struct {
 	UserText      string
 	AssistantText string
 	ImageIds      string
+	ImageGroupID  string
 }

@@ -95,6 +95,23 @@ func (s *Store) Put(ctx context.Context, source io.Reader) (string, error) {
 }
 
 func (s *Store) Get(ctx context.Context, id string) (Image, error) {
+	img, err := s.loadStored(ctx, id)
+	if err != nil {
+		return Image{}, err
+	}
+	if err := s.catalog.RecordImageUse(ctx, id, time.Now().UTC()); err != nil {
+		return Image{}, fmt.Errorf("%w: record image retrieval: %w", ErrImageStoreUnavailable, err)
+	}
+	return img, nil
+}
+
+// CheckStored verifies availability without recording an inference read.
+func (s *Store) CheckStored(ctx context.Context, id string) error {
+	_, err := s.loadStored(ctx, id)
+	return err
+}
+
+func (s *Store) loadStored(ctx context.Context, id string) (Image, error) {
 	rec, err := s.Metadata(ctx, id)
 	if err != nil {
 		return Image{}, err
@@ -110,9 +127,6 @@ func (s *Store) Get(ctx context.Context, id string) (Image, error) {
 	}
 	if imageSHA1(body) != rec.Stored.SHA1 {
 		return Image{}, ErrImageMismatch
-	}
-	if err := s.catalog.RecordImageUse(ctx, id, time.Now().UTC()); err != nil {
-		return Image{}, fmt.Errorf("%w: record image retrieval: %w", ErrImageStoreUnavailable, err)
 	}
 	return Image{mediaType: mimeForSuffix(rec.Stored.Suffix), data: body, width: rec.Stored.Width, height: rec.Stored.Height}, nil
 }

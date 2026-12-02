@@ -31,21 +31,25 @@ const (
 )
 
 type incoming struct {
-	messageID       int
-	text            string
-	directText      bool
-	photoAllowed    bool
-	photoReply      *attachment
-	albumGroup      string
-	album           *photoAlbum
-	attachment      *attachment
-	command         contextCommand
-	callback        *questionCallback
-	replyTo         questionTarget
-	questionContext string
-	ticker          *tickerNotice
-	completion      *shellCompletionNotice
-	indirect        bool
+	messageID         int
+	text              string
+	directText        bool
+	photoAllowed      bool
+	photoReply        *attachment
+	albumGroup        string
+	albumKind         string
+	albumMemberDenied bool
+	mediaSenderID     int64
+	groupReply        *mediaGroupReply
+	album             *photoAlbum
+	attachment        *attachment
+	command           contextCommand
+	callback          *questionCallback
+	replyTo           questionTarget
+	questionContext   string
+	ticker            *tickerNotice
+	completion        *shellCompletionNotice
+	indirect          bool
 }
 
 func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
@@ -53,7 +57,7 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 }
 
 func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
-	return item.album != nil || item.attachment != nil || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
+	return item.groupReply != nil || item.album != nil || item.attachment != nil || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
 }
 
 type updateIdentity struct {
@@ -106,6 +110,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	if catalog, ok := history.(vision.Catalog); ok && media.mediaRoot() != "" {
 		media.images = vision.NewStore(media.mediaRoot(), catalog)
 	}
+	media.groups, _ = history.(telegramMediaGroups)
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
@@ -217,7 +222,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			logger.Warn("topic queue full; update skipped")
 			return
 		case inboxLateAlbum:
-			logger.Warn("late Telegram photo album member skipped")
+			logger.Warn("late Telegram media group member skipped")
 			return
 		}
 		delete(recent, ids[nextID].updateID)
@@ -381,11 +386,16 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	a := messageAttachment(m)
 	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued)}
 	item.indirect = m.ForwardOrigin != nil || m.ViaBot != nil
-	if len(m.Photo) != 0 && m.MediaGroupID != "" {
+	if (len(m.Photo) != 0 || m.Document != nil) && m.MediaGroupID != "" {
 		if len(m.MediaGroupID) > 128 {
 			return conversation.Key{}, incoming{}, false
 		}
-		item.albumGroup = m.MediaGroupID
+		item.albumGroup, item.mediaSenderID = m.MediaGroupID, userID
+		item.albumKind = "photo"
+		if m.Document != nil {
+			item.albumKind = "document"
+			item.albumMemberDenied = !visualMessageSender(m)
+		}
 	}
 	if command == commandTicker && a == nil {
 		args, ok := tickerArguments(m)
@@ -410,7 +420,12 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 		})
 	key := messageKey(m)
 	if a == nil && item.command == "" && item.text != "" {
-		item.photoReply = replyPhoto(m, key, userID)
+		if item.directText {
+			item.groupReply = mediaGroupReplyFrom(m, key, userID)
+		}
+		if m.ReplyToMessage == nil || m.ReplyToMessage.MediaGroupID == "" {
+			item.photoReply = replyPhoto(m, key, userID)
+		}
 	}
 	return key, item, true
 }
@@ -609,6 +624,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		})
 	}
 	var imageIDs []string
+	var imageGroupID string
+	var groupedDocuments bool
 	var imageID string
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
@@ -620,11 +637,47 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		return reply.prepareAttachments(text, nil)
 	})
 	if item.album != nil {
-		imageIDs, err = item.album.receive(turnCtx, b, media)
-		if errors.Is(err, errReceiveMedia) {
-			err = errVisualPhotoUnavailable
+		var group conversation.MediaGroup
+		group, err = item.album.stage(turnCtx, b, media, k)
+		if errors.Is(err, errAlreadyStagedMediaGroup) {
+			cancel()
+			if typingDone != nil {
+				<-typingDone
+			}
+			progress.finish().log(turnLogger)
+			stopProgress()
+			retired.Wait()
+			return nil
 		}
-		item.text = item.album.caption()
+		if err == nil {
+			if group.Kind == "photo" {
+				imageIDs, imageGroupID = groupReferences(group), group.ID
+				item.text = item.album.caption()
+			} else {
+				groupedDocuments = true
+				item.text = documentGroupText(group, item.album, "")
+			}
+		}
+	} else if item.groupReply != nil {
+		group, restoreErr := media.restoreGroup(turnCtx, k, *item.groupReply)
+		err = restoreErr
+		if err == nil {
+			switch group.Kind {
+			case "photo":
+				imageIDs, imageGroupID = groupReferences(group), group.ID
+			case "document":
+				groupedDocuments = true
+				item.text = documentGroupText(group, nil, item.text)
+			default:
+				// An ungrouped photo retains the existing Telegram reply path.
+				if photo != nil {
+					imageID, err = media.receiveVisualPhoto(turnCtx, b, photo)
+					if errors.Is(err, errReceiveMedia) {
+						err = errVisualPhotoUnavailable
+					}
+				}
+			}
+		}
 	} else if photo != nil {
 		if item.attachment != nil && !item.photoAllowed {
 			err = errVisualPhotoSource
@@ -667,10 +720,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			imageIDs = []string{imageID}
 		}
 		if len(imageIDs) != 0 {
-			reply.text, err = session.ReplyWithImageIDs(modelCtx, item.text, imageIDs, media.images)
+			reply.text, err = session.ReplyWithTelegramImageGroup(modelCtx, item.text, imageIDs, imageGroupID, media.images)
 			if err != nil {
 				err = &visualPhotoModelError{err}
 			}
+		} else if groupedDocuments {
+			reply.text, err = session.ReplyWithAttachmentMetadata(modelCtx, item.text)
 		} else {
 			reply.text, err = session.Reply(modelCtx, item.text)
 		}

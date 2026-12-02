@@ -21,7 +21,7 @@ func (s *Store) BeginTurn(ctx context.Context, key conversation.Key, input strin
 
 // BeginTurnWithReplyTarget persists just the verified question reference for memory extraction.
 func (s *Store) BeginTurnWithReplyTarget(ctx context.Context, key conversation.Key, input, target string) (int64, error) {
-	return s.beginTurn(ctx, key, input, target, nil)
+	return s.beginTurn(ctx, key, input, target, nil, "")
 }
 
 // BeginImageTurn saves ordered image references alongside the untouched input.
@@ -29,10 +29,17 @@ func (s *Store) BeginImageTurn(ctx context.Context, key conversation.Key, input,
 	if len(ids) == 0 {
 		return 0, vision.ErrInvalidID
 	}
-	return s.beginTurn(ctx, key, input, target, ids)
+	return s.beginTurn(ctx, key, input, target, ids, "")
 }
 
-func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, target string, ids []string) (int64, error) {
+func (s *Store) BeginGroupImageTurn(ctx context.Context, key conversation.Key, input, target string, ids []string, groupID string) (int64, error) {
+	if len(ids) == 0 || groupID == "" || len(groupID) > 128 {
+		return 0, errors.New("invalid image group")
+	}
+	return s.beginTurn(ctx, key, input, target, ids, groupID)
+}
+
+func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, target string, ids []string, groupID string) (int64, error) {
 	if strings.TrimSpace(input) == "" && len(ids) == 0 {
 		return 0, errors.New("nonempty turn input required")
 	}
@@ -47,7 +54,7 @@ func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, targ
 		}
 		imageIDs = string(body)
 	}
-	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input, ImageIds: imageIDs}
+	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input, ImageIds: imageIDs, ImageGroupID: groupID}
 	if s.notifyEpoch != nil {
 		return s.beginEpochTurn(ctx, key, params, target)
 	}
@@ -128,7 +135,7 @@ func (s *Store) OldestTurns(ctx context.Context, key conversation.Key, afterID, 
 			if err != nil {
 				return nil, err
 			}
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
 		}
 		return turns, nil
 	})
@@ -148,7 +155,7 @@ func (s *Store) NewestTurns(ctx context.Context, key conversation.Key, afterID, 
 			if err != nil {
 				return nil, err
 			}
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
 		}
 		return turns, nil
 	})

@@ -1,13 +1,10 @@
 package telegram
 
 import (
-	"context"
 	"fmt"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/go-telegram/bot"
 )
 
 const (
@@ -19,6 +16,8 @@ const (
 
 type photoAlbum struct {
 	group    string
+	kind     string
+	userID   int64
 	hard     time.Time
 	deadline time.Time
 	members  []incoming
@@ -38,7 +37,10 @@ const (
 // reserves a queue slot. A popped album is immutable.
 func (q *topicInbox) addAlbumMember(item incoming, now time.Time) (inboxAdmission, incoming) {
 	group := item.albumGroup
-	if q.recentAlbums[group] {
+	if ids, remembered := q.recentAlbums[group]; remembered {
+		if slices.Contains(ids, item.messageID) {
+			return inboxDuplicate, incoming{}
+		}
 		return inboxLateAlbum, incoming{}
 	}
 	album := q.albums[group]
@@ -47,6 +49,10 @@ func (q *topicInbox) addAlbumMember(item incoming, now time.Time) (inboxAdmissio
 			if member.messageID == item.messageID {
 				return inboxDuplicate, incoming{}
 			}
+		}
+		if album.kind != item.albumKind || album.userID != item.mediaSenderID {
+			album.failed = true
+			return inboxLateAlbum, incoming{}
 		}
 		if !now.Before(album.hard) || len(album.members) >= albumMaxPhotos {
 			album.failed = true
@@ -60,10 +66,10 @@ func (q *topicInbox) addAlbumMember(item incoming, now time.Time) (inboxAdmissio
 		return inboxAccepted, incoming{}
 	}
 	if len(q.items) >= topicQueue {
-		q.rememberAlbum(group)
+		q.rememberAlbum(group, []int{item.messageID})
 		return inboxFull, incoming{}
 	}
-	album = &photoAlbum{group: group, hard: now.Add(albumHardWindow), deadline: now.Add(albumQuietWindow), members: []incoming{item}}
+	album = &photoAlbum{group: group, kind: item.albumKind, userID: item.mediaSenderID, hard: now.Add(albumHardWindow), deadline: now.Add(albumQuietWindow), members: []incoming{item}}
 	if q.albums == nil {
 		q.albums = make(map[string]*photoAlbum)
 	}
@@ -79,14 +85,14 @@ func minTime(a, b time.Time) time.Time {
 	return b
 }
 
-func (q *topicInbox) rememberAlbum(group string) {
+func (q *topicInbox) rememberAlbum(group string, ids []int) {
 	if q.recentAlbums == nil {
-		q.recentAlbums = make(map[string]bool)
+		q.recentAlbums = make(map[string][]int)
 	}
 	delete(q.recentAlbums, q.albumRing[q.albumNext])
 	q.albumRing[q.albumNext] = group
 	q.albumNext = (q.albumNext + 1) % len(q.albumRing)
-	q.recentAlbums[group] = true
+	q.recentAlbums[group] = ids
 }
 
 func (a *photoAlbum) caption() string {
@@ -113,26 +119,6 @@ func (a *photoAlbum) caption() string {
 		result = append(result, fmt.Sprintf("Photo %d:\n%s", c.photo, c.text))
 	}
 	return strings.Join(result, "\n\n")
-}
-
-func (a *photoAlbum) receive(ctx context.Context, b *bot.Bot, media *mediaTransport) ([]string, error) {
-	if a.failed {
-		return nil, errVisualPhotoUnavailable
-	}
-	for _, member := range a.members {
-		if !member.photoAllowed || member.attachment == nil {
-			return nil, errVisualPhotoUnavailable
-		}
-	}
-	ids := make([]string, 0, len(a.members))
-	for _, member := range a.members {
-		id, err := media.receiveVisualPhoto(ctx, b, member.attachment)
-		if err != nil {
-			return nil, err
-		}
-		ids = append(ids, id)
-	}
-	return ids, nil
 }
 
 func sortAlbumMembers(album *photoAlbum) {
