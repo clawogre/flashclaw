@@ -386,15 +386,19 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	a := messageAttachment(m)
 	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued)}
 	item.indirect = m.ForwardOrigin != nil || m.ViaBot != nil
-	if (len(m.Photo) != 0 || m.Document != nil) && m.MediaGroupID != "" {
-		if len(m.MediaGroupID) > 128 {
+	item.mediaSenderID = userID
+	if a != nil && isVideoAttachment(a.kind) {
+		item.albumMemberDenied = !visualMessageSender(m)
+	}
+	if (len(m.Photo) != 0 || m.Video != nil || m.Document != nil) && m.MediaGroupID != "" {
+		if len(m.MediaGroupID) > 128 || strings.HasPrefix(m.MediaGroupID, standaloneVideoPrefix) {
 			return conversation.Key{}, incoming{}, false
 		}
-		item.albumGroup, item.mediaSenderID = m.MediaGroupID, userID
+		item.albumGroup = m.MediaGroupID
 		item.albumKind = "photo"
+		item.albumMemberDenied = !visualMessageSender(m)
 		if m.Document != nil {
 			item.albumKind = "document"
-			item.albumMemberDenied = !visualMessageSender(m)
 		}
 	}
 	if command == commandTicker && a == nil {
@@ -625,7 +629,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	var imageIDs []string
 	var imageGroupID string
-	var groupedDocuments bool
+	var groupedDocuments, videoMetadata bool
 	var imageID string
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
@@ -636,9 +640,13 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		return reply.prepareAttachments(text, nil)
 	})
-	if item.album != nil {
+	album := item.album
+	if album == nil && item.attachment != nil && isVideoAttachment(item.attachment.kind) {
+		album = standaloneVideo(item)
+	}
+	if album != nil {
 		var group conversation.MediaGroup
-		group, err = item.album.stage(turnCtx, b, media, k)
+		group, err = album.stage(turnCtx, b, media, k)
 		if errors.Is(err, errAlreadyStagedMediaGroup) {
 			cancel()
 			if typingDone != nil {
@@ -650,18 +658,24 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return nil
 		}
 		if err == nil {
-			if group.Kind == "photo" {
+			if hasVideo(group) {
+				videoMetadata, imageGroupID = true, group.ID
+				item.text, imageIDs = videoGroupText(group, "")
+			} else if group.Kind == "photo" {
 				imageIDs, imageGroupID = groupReferences(group), group.ID
-				item.text = item.album.caption()
+				item.text = album.caption()
 			} else {
 				groupedDocuments = true
-				item.text = documentGroupText(group, item.album, "")
+				item.text = documentGroupText(group, album, "")
 			}
 		}
 	} else if item.groupReply != nil {
 		group, restoreErr := media.restoreGroup(turnCtx, k, *item.groupReply)
 		err = restoreErr
-		if err == nil {
+		if err == nil && hasVideo(group) {
+			videoMetadata, imageGroupID = true, group.ID
+			item.text, imageIDs = videoGroupText(group, item.text)
+		} else if err == nil {
 			switch group.Kind {
 			case "photo":
 				imageIDs, imageGroupID = groupReferences(group), group.ID
@@ -719,7 +733,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if imageID != "" {
 			imageIDs = []string{imageID}
 		}
-		if len(imageIDs) != 0 {
+		if videoMetadata {
+			reply.text, err = session.ReplyWithTelegramMediaGroup(modelCtx, item.text, imageIDs, imageGroupID, media.images)
+			if err != nil && len(imageIDs) != 0 {
+				err = &visualPhotoModelError{err}
+			}
+		} else if len(imageIDs) != 0 {
 			reply.text, err = session.ReplyWithTelegramImageGroup(modelCtx, item.text, imageIDs, imageGroupID, media.images)
 			if err != nil {
 				err = &visualPhotoModelError{err}

@@ -17,6 +17,8 @@ type MediaGroup struct {
 type MediaGroupMember struct {
 	MessageID int
 	Reference string
+	Kind      string
+	Caption   string
 }
 
 // ImageGroupInPrefix reports whether an earlier typed user message represents
@@ -47,7 +49,7 @@ func TelegramImageLabel(message Message) string {
 }
 
 func TelegramImageGroupReference(message Message) string {
-	const prefix = "Telegram reply references the complete photo group shown in an earlier user message."
+	const prefix = "Telegram reply references the complete media group shown in an earlier user message. Native-image positions refer to the earlier message’s photo payloads."
 	message.LabelImageIDs = true
 	return prefix + "\n" + TelegramImageLabel(message) + "\n\n" + message.Content
 }

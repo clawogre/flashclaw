@@ -97,11 +97,13 @@ type TelegramMediaGroup struct {
 }
 
 type TelegramMediaGroupMember struct {
-	ChatID    int64
-	ThreadID  int64
-	GroupID   string
-	MessageID int64
-	Reference string
+	ChatID     int64
+	ThreadID   int64
+	GroupID    string
+	MessageID  int64
+	Reference  string
+	MemberKind string
+	Caption    string
 }
 
 type ToolCall struct {

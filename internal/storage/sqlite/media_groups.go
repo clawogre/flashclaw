@@ -30,7 +30,7 @@ func (s *Store) SaveTelegramMediaGroup(ctx context.Context, key conversation.Key
 			return errors.New("invalid Telegram media group member")
 		}
 		if err := q.InsertTelegramMediaGroupMember(ctx, db.InsertTelegramMediaGroupMemberParams{
-			ChatID: key.ChatID, ThreadID: int64(key.ThreadID), GroupID: group.ID, MessageID: int64(member.MessageID), Reference: member.Reference,
+			ChatID: key.ChatID, ThreadID: int64(key.ThreadID), GroupID: group.ID, MessageID: int64(member.MessageID), Reference: member.Reference, MemberKind: member.Kind, Caption: member.Caption,
 		}); err != nil {
 			return fmt.Errorf("save media group member: %w", err)
 		}
@@ -50,7 +50,7 @@ func (s *Store) LoadTelegramMediaGroup(ctx context.Context, key conversation.Key
 	}
 	group := conversation.MediaGroup{ID: rows[0].GroupID, Kind: rows[0].Kind, UserID: userID}
 	for _, row := range rows {
-		group.Members = append(group.Members, conversation.MediaGroupMember{MessageID: int(row.MessageID), Reference: row.Reference})
+		group.Members = append(group.Members, conversation.MediaGroupMember{MessageID: int(row.MessageID), Reference: row.Reference, Kind: row.MemberKind, Caption: row.Caption})
 	}
 	return group, nil
 }

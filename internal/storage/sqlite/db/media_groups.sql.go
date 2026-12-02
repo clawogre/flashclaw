@@ -34,16 +34,18 @@ func (q *Queries) InsertTelegramMediaGroup(ctx context.Context, arg InsertTelegr
 }
 
 const insertTelegramMediaGroupMember = `-- name: InsertTelegramMediaGroupMember :exec
-INSERT INTO telegram_media_group_members (chat_id, thread_id, group_id, message_id, reference)
-VALUES (?, ?, ?, ?, ?)
+INSERT INTO telegram_media_group_members (chat_id, thread_id, group_id, message_id, reference, member_kind, caption)
+VALUES (?, ?, ?, ?, ?, ?, ?)
 `
 
 type InsertTelegramMediaGroupMemberParams struct {
-	ChatID    int64
-	ThreadID  int64
-	GroupID   string
-	MessageID int64
-	Reference string
+	ChatID     int64
+	ThreadID   int64
+	GroupID    string
+	MessageID  int64
+	Reference  string
+	MemberKind string
+	Caption    string
 }
 
 func (q *Queries) InsertTelegramMediaGroupMember(ctx context.Context, arg InsertTelegramMediaGroupMemberParams) error {
@@ -53,12 +55,14 @@ func (q *Queries) InsertTelegramMediaGroupMember(ctx context.Context, arg Insert
 		arg.GroupID,
 		arg.MessageID,
 		arg.Reference,
+		arg.MemberKind,
+		arg.Caption,
 	)
 	return err
 }
 
 const listTelegramMediaGroup = `-- name: ListTelegramMediaGroup :many
-SELECT g.group_id, g.kind, m.message_id, m.reference
+SELECT g.group_id, g.kind, m.message_id, m.reference, m.member_kind, m.caption
 FROM telegram_media_groups g
 JOIN telegram_media_group_members m USING (chat_id, thread_id, group_id)
 WHERE g.chat_id = ? AND g.thread_id = ? AND g.user_id = ?
@@ -80,10 +84,12 @@ type ListTelegramMediaGroupParams struct {
 }
 
 type ListTelegramMediaGroupRow struct {
-	GroupID   string
-	Kind      string
-	MessageID int64
-	Reference string
+	GroupID    string
+	Kind       string
+	MessageID  int64
+	Reference  string
+	MemberKind string
+	Caption    string
 }
 
 func (q *Queries) ListTelegramMediaGroup(ctx context.Context, arg ListTelegramMediaGroupParams) ([]ListTelegramMediaGroupRow, error) {
@@ -106,6 +112,8 @@ func (q *Queries) ListTelegramMediaGroup(ctx context.Context, arg ListTelegramMe
 			&i.Kind,
 			&i.MessageID,
 			&i.Reference,
+			&i.MemberKind,
+			&i.Caption,
 		); err != nil {
 			return nil, err
 		}

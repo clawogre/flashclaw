@@ -388,86 +388,112 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 	_, pngData := testAttachmentPhotos(t)
 	for _, backend := range []string{"openai", "codex"} {
-		t.Run(backend, func(t *testing.T) {
-			ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture", 30_000)
-			store := openContextTestStore(t)
-			images := vision.NewStore(t.TempDir(), store)
-			id, err := images.Put(ctx, strings.NewReader(pngData))
-			if err != nil {
-				t.Fatal(err)
-			}
-			var otherPNG bytes.Buffer
-			if err := png.Encode(&otherPNG, image.NewGray(image.Rect(0, 0, 7, 13))); err != nil {
-				t.Fatal(err)
-			}
-			otherID, err := images.Put(ctx, &otherPNG)
-			if err != nil {
-				t.Fatal(err)
-			}
-			session := conversation.New(provider, store, tickerTestKey)
-			done := make(chan error, 1)
-			next := func() tickerTestRequest {
-				t.Helper()
-				select {
-				case req := <-requests:
-					return req
-				case err := <-done:
-					t.Fatalf("request ended early: %v", err)
-				case <-ctx.Done():
-					t.Fatal(ctx.Err())
+		for _, mixed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/mixed=%t", backend, mixed), func(t *testing.T) {
+				limit := 30_000
+				if mixed {
+					limit = 32_000
 				}
-				return tickerTestRequest{}
-			}
-			post := func(text, group string, count int) {
-				t.Helper()
-				ids := make([]string, count)
-				for i := range ids {
-					ids[i] = id
-					if group == "other" {
-						ids[i] = otherID
+				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture", limit)
+				store := openContextTestStore(t)
+				images := vision.NewStore(t.TempDir(), store)
+				id, err := images.Put(ctx, strings.NewReader(pngData))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var otherPNG bytes.Buffer
+				if err := png.Encode(&otherPNG, image.NewGray(image.Rect(0, 0, 7, 13))); err != nil {
+					t.Fatal(err)
+				}
+				otherID, err := images.Put(ctx, &otherPNG)
+				if err != nil {
+					t.Fatal(err)
+				}
+				session := conversation.New(provider, store, tickerTestKey)
+				done := make(chan error, 1)
+				next := func() tickerTestRequest {
+					t.Helper()
+					select {
+					case req := <-requests:
+						return req
+					case err := <-done:
+						t.Fatalf("request ended early: %v", err)
+					case <-ctx.Done():
+						t.Fatal(ctx.Err())
+					}
+					return tickerTestRequest{}
+				}
+				post := func(text, group string, count int) {
+					t.Helper()
+					ids := make([]string, count)
+					for i := range ids {
+						ids[i] = id
+						if group == "other" {
+							ids[i] = otherID
+						}
+					}
+					go func() {
+						if mixed && group == "target" {
+							metadata, selected := videoGroupText(conversation.MediaGroup{Kind: "photo", Members: []conversation.MediaGroupMember{
+								{Kind: "photo", Reference: id},
+								{Kind: "video", Reference: "media/inbound/fixture/video.mp4"},
+								{Kind: "photo", Reference: id},
+							}}, text)
+							_, err := session.ReplyWithTelegramMediaGroup(ctx, metadata, selected, group, images)
+							done <- err
+							return
+						}
+						_, err := session.ReplyWithTelegramImageGroup(ctx, text, ids, group, images)
+						done <- err
+					}()
+				}
+				post("Other album", "other", 1)
+				next().reply <- tickerTestResponse{text: "Other answer"}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+				post("Target album", "target", 2)
+				next().reply <- tickerTestResponse{text: "Target answer"}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+				post("Which target?", "target", 2)
+				req := next()
+				ref := req.items[len(req.items)-1].text
+				if len(req.imageURLs) != 3 || !strings.Contains(ref, "1. image://"+id+"\n2. image://"+id) || strings.Contains(ref, otherID) {
+					t.Fatal("wrong album identity when reusing active pixels")
+				}
+				if mixed && (!strings.Contains(ref, "media/inbound/fixture/video.mp4") || !strings.Contains(ref, "Native-image positions refer to the earlier message")) {
+					t.Fatal("active mixed-album reference lost the video path")
+				}
+				req.reply <- tickerTestResponse{text: "Fixture answer"}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+				appendContextTestTurns(t, store, tickerTestKey, conversation.Turn{User: strings.Repeat("x", 25_000), Assistant: "Prior answer"})
+				post(strings.Repeat("q", 4096), "target", 2)
+				summary := next()
+				if len(summary.items) == 0 || !strings.Contains(summary.items[0].text, "Target album") ||
+					strings.Contains(summary.items[0].text, strings.Repeat("q", 100)) {
+					t.Fatal("overflow did not compact only prior history")
+				}
+				summary.reply <- tickerTestResponse{text: "Album image reference: image://" + id}
+				retry := next()
+				if len(retry.imageURLs) != 2 || len(retry.imageLabels) != 1 || !strings.Contains(retry.imageLabels[0], "2. image://"+id) {
+					t.Fatal("recovery lost or duplicated the requested album")
+				}
+				if mixed {
+					current := retry.items[len(retry.items)-3].text
+					if !strings.Contains(current, "media/inbound/fixture/video.mp4") ||
+						!strings.Contains(current, strings.Repeat("q", 4096)) {
+						t.Fatal("recovery lost the mixed album paths or question")
 					}
 				}
-				go func() {
-					_, err := session.ReplyWithTelegramImageGroup(ctx, text, ids, group, images)
-					done <- err
-				}()
-			}
-			post("Other album", "other", 1)
-			next().reply <- tickerTestResponse{text: "Other answer"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
-			post("Target album", "target", 2)
-			next().reply <- tickerTestResponse{text: "Target answer"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
-			post("Which target?", "target", 2)
-			req := next()
-			ref := req.items[len(req.items)-1].text
-			if len(req.imageURLs) != 3 || !strings.Contains(ref, "1. image://"+id+"\n2. image://"+id) || strings.Contains(ref, otherID) {
-				t.Fatal("wrong album identity when reusing active pixels")
-			}
-			req.reply <- tickerTestResponse{text: "Fixture answer"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
-			appendContextTestTurns(t, store, tickerTestKey, conversation.Turn{User: strings.Repeat("x", 25_000), Assistant: "Prior answer"})
-			post(strings.Repeat("q", 4096), "target", 2)
-			summary := next()
-			if len(summary.items) == 0 || !strings.Contains(summary.items[0].text, "Target album") ||
-				strings.Contains(summary.items[0].text, strings.Repeat("q", 100)) {
-				t.Fatal("overflow did not compact only prior history")
-			}
-			summary.reply <- tickerTestResponse{text: "Album image reference: image://" + id}
-			retry := next()
-			if len(retry.imageURLs) != 2 || len(retry.imageLabels) != 1 || !strings.Contains(retry.imageLabels[0], "2. image://"+id) {
-				t.Fatal("recovery lost or duplicated the requested album")
-			}
-			retry.reply <- tickerTestResponse{text: "Recovered"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
-		})
+				retry.reply <- tickerTestResponse{text: "Recovered"}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+			})
+		}
 	}
 }

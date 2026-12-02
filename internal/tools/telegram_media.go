@@ -48,6 +48,13 @@ func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxByt
 		default:
 			name = "voice.bin"
 		}
+	case "video", "video_note":
+		switch ext := strings.ToLower(filepath.Ext(fileName)); ext {
+		case ".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi":
+			name = kind + ext
+		default:
+			name = kind + ".bin"
+		}
 	default:
 		useDocumentName = true
 		name = inboundDocumentName(fileName)

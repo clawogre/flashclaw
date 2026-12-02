@@ -53,6 +53,12 @@ func messageAttachment(m *models.Message) *attachment {
 	if best.FileID != "" {
 		return &attachment{kind: "photo", id: best.FileID, size: int64(best.FileSize), caption: m.Caption}
 	}
+	if v := m.Video; v != nil {
+		return &attachment{kind: "video", id: v.FileID, size: int64(v.FileSize), fileName: v.FileName, caption: m.Caption}
+	}
+	if v := m.VideoNote; v != nil {
+		return &attachment{kind: "video_note", id: v.FileID, size: int64(v.FileSize), caption: m.Caption}
+	}
 	if v := m.Voice; v != nil {
 		return &attachment{kind: "voice", id: v.FileID, size: v.FileSize, caption: m.Caption}
 	}
@@ -115,7 +121,7 @@ func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment) (
 	var path string
 	if err := m.download(ctx, b, a, maxDownloadBytes, func(_ context.Context, body io.Reader, size int64, remotePath string) error {
 		fileName := a.fileName
-		if a.kind == "voice" {
+		if a.kind == "voice" || (isVideoAttachment(a.kind) && fileName == "") {
 			fileName = remotePath // The saver uses only a recognized extension.
 		}
 		var err error

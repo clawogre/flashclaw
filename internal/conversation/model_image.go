@@ -114,6 +114,21 @@ func (s *Session) ReplyWithTelegramImageGroup(ctx context.Context, caption strin
 	return s.ReplyWithImageIDs(context.WithValue(ctx, imageGroupKey{}, groupID), caption, ids, images)
 }
 
+// ReplyWithTelegramMediaGroup preserves complete runtime-generated mixed media metadata.
+func (s *Session) ReplyWithTelegramMediaGroup(ctx context.Context, metadata string, ids []string, groupID string, images *vision.Store) (string, error) {
+	if len(ids) == 0 {
+		return s.ReplyWithAttachmentMetadata(ctx, metadata)
+	}
+	if err := ValidateImageIDs(ids); err != nil {
+		return "", err
+	}
+	if images == nil {
+		return "", vision.ErrImageStoreUnavailable
+	}
+	ctx = context.WithValue(WithImageStore(ctx, images), imageGroupKey{}, groupID)
+	return s.reply(ctx, metadata, metadata, nil, slices.Clone(ids))
+}
+
 // ReplyWithImageID attaches a single image from the instance store.
 func (s *Session) ReplyWithImageID(ctx context.Context, caption, id string, images *vision.Store) (string, error) {
 	return s.ReplyWithImageIDs(ctx, caption, []string{id}, images)
