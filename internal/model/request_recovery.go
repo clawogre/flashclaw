@@ -12,8 +12,7 @@ import (
 // prior-history prefix. It never retries a transport error.
 func EncodeWithPrefixRecovery(encode func() ([]byte, error), recoverPrefix *func() ([]conversation.Message, error), replace func([]conversation.Message) error) ([]byte, error) {
 	body, err := encode()
-	var overflow *LocalImageRequestOverflow
-	if *recoverPrefix == nil || !errors.As(err, &overflow) {
+	if *recoverPrefix == nil || !IsLocalImageOverflow(err) {
 		return body, err
 	}
 	recover := *recoverPrefix

@@ -259,10 +259,6 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
 		t.Fatal(err)
 	}
-	img, err := vision.Read(bytes.NewReader(buf.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
 	dir := t.TempDir()
 	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
 	if err != nil {
@@ -271,6 +267,14 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	defer db.Close()
 	images := vision.NewStore(dir, db)
 	id, err := images.Put(t.Context(), &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoder := png.Encoder{CompressionLevel: png.NoCompression}
+	if err := encoder.Encode(&buf, image.NewGray(image.Rect(0, 0, 2048, 1024))); err != nil {
+		t.Fatal(err)
+	}
+	largeID, err := images.Put(t.Context(), &buf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -327,21 +331,20 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				provider = p
 				setLimit = func(limit int) { p.WithImageRequestBudget(model.ImageRequestBudget{MaxBytes: limit, Logger: logger}) }
 			}
-			imageCtx := conversation.WithModelImage(t.Context(), img)
 			summaryCtx := conversation.WithImageStore(t.Context(), images)
-			// JSON escaping makes the wire size larger than the source string
-			// and exceeds both previous provider image limits.
-			text := strings.Repeat("<", 400_000)
+			const text = "Compare <fixture> colors."
 			complete := func() (string, error) {
-				return provider.Complete(imageCtx, []conversation.Message{{Role: "user", Content: text}})
+				return provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: text, ImageID: largeID}})
 			}
 			for _, tc := range []struct {
 				name string
 				call func() (string, error)
 			}{
 				{"primary", complete},
-				{"compaction", func() (string, error) { return provider.SummarizeWithImages(summaryCtx, text, []string{id}) }},
-				{"daily", func() (string, error) { return provider.SummarizeDailyMemoryWithImages(summaryCtx, text, []string{id}) }},
+				{"compaction", func() (string, error) { return provider.SummarizeWithImages(summaryCtx, text, []string{largeID}) }},
+				{"daily", func() (string, error) {
+					return provider.SummarizeDailyMemoryWithImages(summaryCtx, text, []string{largeID})
+				}},
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					setLimit(0)
@@ -361,6 +364,37 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					}
 				})
 			}
+			t.Run("combined tokens", func(t *testing.T) {
+				setLimit(0)
+				before := calls
+				ctx := summaryCtx
+				text := strings.Repeat("雪", 196_000)
+				one := []conversation.Message{{Role: "user", ImageID: largeID, Content: text}}
+				if _, err := provider.Complete(ctx, one); err != nil || calls != before+1 {
+					t.Fatalf("one image and text should fit, regardless of Base64 size: %v", err)
+				}
+				two := append(one, conversation.Message{Role: "user", ImageID: largeID})
+				var overflow *model.LocalImageTokenOverflow
+				if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != before+1 {
+					t.Fatalf("repeated image occurrence did not cause local overflow: %v", err)
+				}
+				if _, err := provider.SummarizeWithImages(ctx, text, []string{largeID, largeID}); !errors.As(err, &overflow) ||
+					!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != before+1 {
+					t.Fatalf("compaction did not classify local overflow: %v", err)
+				}
+				text = strings.Repeat("雪", 181_000)
+				if _, err := provider.SummarizeDailyMemoryWithImages(ctx, text, []string{largeID}); !errors.As(err, &overflow) ||
+					!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != before+1 {
+					t.Fatalf("daily extraction did not apply its lower budget: %v", err)
+				}
+				if _, err := provider.SummarizeWithImages(ctx, text, []string{largeID}); err != nil || calls != before+2 {
+					t.Fatalf("same input should fit compaction budget: %v", err)
+				}
+				plain := []conversation.Message{{Role: "user", Content: strings.Repeat("雪", 201_000) + " image://" + largeID}}
+				if _, err := provider.Complete(ctx, plain); err != nil || calls != before+3 {
+					t.Fatalf("combined budget changed text-only provider behavior: %v", err)
+				}
+			})
 			t.Run("continuation", func(t *testing.T) {
 				call := func() error {
 					toolOnCall = calls + 1
@@ -384,11 +418,13 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				}
 			})
 			t.Run("warning", func(t *testing.T) {
-				large := strings.Repeat("<", (16<<20)/6)
-				ctx := conversation.WithModelImage(summaryCtx, img)
+				messages := make([]conversation.Message, 7)
+				for i := range messages {
+					messages[i] = conversation.Message{Role: "user", Content: "Fixture", ImageID: largeID}
+				}
 				call := func() error {
 					toolOnCall = calls + 1
-					_, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: large}})
+					_, err := provider.Complete(summaryCtx, messages)
 					return err
 				}
 				before := calls
@@ -408,7 +444,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				for i, entry := range entries {
 					fields := entry.ContextMap()
 					bytes, ok := fields["serialized_bytes"].(int64)
-					if !ok || bytes <= 16<<20 || len(fields) != 3 || fields["operation"] != "model.complete" || fields["image_count"] != int64(i+1) {
+					if !ok || bytes <= 16<<20 || len(fields) != 3 || fields["operation"] != "model.complete" || fields["image_count"] != int64(len(messages)+i) {
 						t.Fatalf("unexpected warning fields: %v", fields)
 					}
 				}
@@ -585,5 +621,52 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture photo"}})
 	if !errors.Is(readErr, context.DeadlineExceeded) || ctx.Err() != nil || err == nil || err.Error() != "model HTTP status 400" {
 		t.Fatalf("image error read did not use the short independent deadline: request=%v, read=%v, caller=%v", err, readErr, ctx.Err())
+	}
+}
+
+func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(&fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			const name = "undocumented-vision-fixture"
+			calls := 0
+			var provider conversation.Model
+			if backend == "codex" {
+				p := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					emitCompletion(w, followUpTestAnswer("fixture answer"))
+				})
+				p.name = name
+				provider = p
+			} else {
+				p, err := model.NewOpenAI("https://fixture.invalid", name, "fixture-key", "", &http.Client{Transport: summaryTransport(func(req *http.Request) (*http.Response, error) {
+					defer req.Body.Close()
+					calls++
+					w := httptest.NewRecorder()
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`)
+					return w.Result(), nil
+				})})
+				if err != nil {
+					t.Fatal(err)
+				}
+				provider = p
+			}
+			ctx := t.Context()
+			messages := []conversation.Message{{Role: "user", Content: "Fixture reference image://literal.png"}}
+			if _, err := provider.Complete(conversation.WithModelImage(ctx, img), messages); !errors.Is(err, vision.ErrUnknownTokenRule) ||
+				model.IsLocalImageOverflow(err) || calls != 0 {
+				t.Fatalf("unknown image model sent a request or signaled recovery: %v", err)
+			}
+			if _, err := provider.Complete(ctx, messages); err != nil || calls != 1 {
+				t.Fatalf("unknown text model could not send an ordinary request: %v", err)
+			}
+		})
 	}
 }

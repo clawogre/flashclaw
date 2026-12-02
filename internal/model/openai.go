@@ -182,7 +182,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	for {
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
 			return input.requestLimit(len(imageParts) != 0)
-		}, appendUser, func() ([]byte, error) { return encode(func() ([]byte, error) { return input.encode() }) })
+		}, appendUser, func() ([]byte, error) {
+			return encode(func() ([]byte, error) { return input.encodeInference("model.complete", imageParts) })
+		})
 		if err != nil {
 			return "", err
 		}
@@ -299,10 +301,9 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 			input.setImages(index, message.Content, imageParts[i+1])
 		}
 	}
-	body, err := input.encode()
+	body, err := input.encodeInference(operation, imageParts)
 	if err != nil {
-		var overflow *LocalImageRequestOverflow
-		if errors.As(err, &overflow) {
+		if IsLocalImageOverflow(err) {
 			err = errors.Join(conversation.ErrCompactionInputTooLarge, err)
 		}
 		return "", err
@@ -445,12 +446,29 @@ func (r openAIRequest) requestLimit(hasImages bool) int {
 	return maxToolRequestBytes
 }
 
-func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
+func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.ModelImage) ([]byte, error) {
+	if len(parts) != 0 {
+		if err := CheckImageTokens(r.Model, operation, parts, r.wireRequest(false)); err != nil {
+			return nil, err
+		}
+	}
+	return r.encode()
+}
+
+func (r openAIRequest) wireRequest(includePixels bool) any {
 	var request any = r
 	if len(r.images) != 0 {
 		messages := make([]any, len(r.Messages))
 		for i, message := range r.Messages {
 			if parts, ok := r.images[i]; ok {
+				if !includePixels {
+					parts = slices.Clone(parts)
+					for j := range parts {
+						if parts[j].ImageURL != nil {
+							parts[j].ImageURL = &openAIImageURL{}
+						}
+					}
+				}
 				messages[i] = struct {
 					Role    string              `json:"role"`
 					Content []openAIContentPart `json:"content"`
@@ -465,7 +483,11 @@ func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
 			Tools    []openAITool `json:"tools,omitempty"`
 		}{r.Model, messages, r.Tools}
 	}
-	body, err := json.Marshal(request)
+	return request
+}
+
+func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
+	body, err := json.Marshal(r.wireRequest(true))
 	if err != nil {
 		return nil, errors.New("encode model request")
 	}

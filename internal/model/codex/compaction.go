@@ -55,6 +55,7 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		"input":        []inputItem{userInput(transcript)},
 	}
 	var imageParts map[int][]vision.ModelImage
+	var input []any
 	if len(imageIDs) != 0 {
 		var messages []conversation.Message
 		ctx, messages, imageParts, err = conversation.TakeSummaryImages(ctx, transcript, imageIDs)
@@ -63,22 +64,24 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		}
 		ctx = tracing.OmitVisionContent(ctx)
 		var ids conversation.ToolCallIDs
-		req["input"], err = encodeMessages(messages, &ids, imageParts)
+		input, imageParts, _, err = encodeInput(messages, &ids, imageParts, len(messages))
 		if err != nil {
 			return "", err
 		}
+	}
+	if len(input) != 0 {
+		req["input"] = input
 	}
 	if m.reasoningEffort != "" && (operation != "model.compaction" || m.compactionEffort) {
 		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
 	}
 	imageCount := model.ImagePartCount(imageParts)
-	body, err := m.encodeRequest(req, imageCount != 0)
+	body, err := m.encodeInference(req, operation, input, imageParts)
 	if errors.Is(err, errCodexRequestTooLarge) {
 		return "", conversation.ErrCompactionInputTooLarge
 	}
 	if err != nil {
-		var overflow *model.LocalImageRequestOverflow
-		if errors.As(err, &overflow) {
+		if model.IsLocalImageOverflow(err) {
 			err = errors.Join(conversation.ErrCompactionInputTooLarge, err)
 		}
 		return "", err

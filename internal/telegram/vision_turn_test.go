@@ -627,18 +627,23 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 	_, pngData := testAttachmentPhotos(t)
 	for _, backend := range []string{"openai", "codex"} {
-		for _, mode := range []string{"initial", "continuation", "upstream 413", "summary failure", "still oversized"} {
+		for _, mode := range []string{"initial", "continuation", "continuation token overflow", "upstream 413", "summary failure", "still oversized"} {
 			t.Run(backend+"/"+mode, func(t *testing.T) {
 				const prior = "Older history to compact."
 				const caption = "Current photo"
 				const replyTarget = "Current quoted reply target"
 				const queued = "Queued after the tool calls"
+				continuation := strings.HasPrefix(mode, "continuation")
 				limit := 400_000
+				oldText := strings.Repeat("p", 350_000)
 				switch mode {
 				case "initial", "summary failure":
 					limit = 30_000
 				case "still oversized":
 					limit = 1
+				case "continuation token overflow":
+					limit = 2 << 20
+					oldText = strings.Repeat("雪", 185_000)
 				}
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture prompt", limit)
 				history := openContextTestStore(t)
@@ -656,7 +661,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				oldID, err := history.BeginTurn(ctx, tickerTestKey, prior+strings.Repeat("p", 350_000))
+				oldID, err := history.BeginTurn(ctx, tickerTestKey, prior+oldText)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -729,7 +734,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					}
 					return
 				}
-				if mode == "continuation" {
+				if continuation {
 					path := filepath.Join(t.TempDir(), "bounded.txt")
 					if err := os.WriteFile(path, []byte(strings.Repeat("雪", 20_000)), 0600); err != nil {
 						t.Fatal(err)
@@ -781,7 +786,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					t.Fatal("recovery lost the memory snapshot, summary, or reply target")
 				}
 				want := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
-				if mode == "continuation" {
+				if continuation {
 					if backend == "codex" {
 						want = append(want, tickerTestItem{kind: "reasoning", text: "opaque fixture"})
 					}
@@ -821,7 +826,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					t.Fatalf("current photo was reloaded: %d, %v", currentRecord.UseCount, err)
 				}
 				retrievedRecord, err := images.Metadata(ctx, retrieved)
-				if mode == "continuation" && (err != nil || retrievedRecord.UseCount != 1 || lookups != 1 || writes != 1) {
+				if continuation && (err != nil || retrievedRecord.UseCount != 1 || lookups != 1 || writes != 1) {
 					t.Fatalf("tool was replayed or image reloaded: %d, %d, %d, %v", retrievedRecord.UseCount, lookups, writes, err)
 				}
 			})

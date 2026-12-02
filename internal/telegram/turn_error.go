@@ -46,6 +46,10 @@ func turnErrorDetails(err error) (reason, detail string) {
 		return "visual_photo_format", "图片无效。请检查图片是否损坏。"
 	case errors.Is(err, errReceiveMedia):
 		return "telegram_attachment_unavailable", "未能保存 Telegram 附件。请确认文件不超过 20 MiB，稍后重新发送。"
+	case errors.Is(err, vision.ErrUnknownTokenRule):
+		return "image_token_rule_unknown", "没有适用于该模型的本地图像 token 估算规则，图片请求未发送。"
+	case errors.Is(err, vision.ErrExcessImagePatches):
+		return "image_token_estimate_unavailable", "本地图像 token 估算规则无法处理这张图片的尺寸，图片请求未发送。"
 	case errors.Is(err, conversation.ErrCompactionRebuild):
 		return "compaction_rebuild_failed", "上下文压缩已保存，本轮暂时无法使用更新后的上下文回复。"
 	case errors.Is(err, conversation.ErrCompactionInputTooLarge):

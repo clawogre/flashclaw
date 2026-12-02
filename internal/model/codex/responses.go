@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"mime"
 	"net/http"
 	"slices"
@@ -152,7 +153,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	seen := map[string]bool{}
 	encode := func() ([]byte, error) {
 		req["input"] = input
-		return m.encodeRequest(req, len(imageParts) != 0)
+		return m.encodeInference(req, "model.complete", input, imageParts)
 	}
 	firstRequest := true
 	for {
@@ -335,6 +336,41 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 
 var errCodexRequestTooLarge = errors.New("Codex request exceeds size limit")
 
+func (m *Model) encodeInference(req map[string]any, operation string, input []any, parts map[int][]vision.ModelImage) ([]byte, error) {
+	if len(parts) != 0 {
+		textRequest := maps.Clone(req)
+		textInput := slices.Clone(input)
+		for i, item := range textInput {
+			switch item := item.(type) {
+			case inputItem:
+				if len(parts[i]) != 0 {
+					item.Content = slices.Clone(item.Content)
+					for j, content := range item.Content {
+						if content["type"] == "input_image" {
+							part := maps.Clone(content)
+							part["image_url"] = ""
+							item.Content[j] = part
+						}
+					}
+					textInput[i] = item
+				}
+			case responseItem:
+				// The opaque encrypted reasoning state is carried unchanged
+				// on the wire, but cannot be estimated as natural-language text.
+				if item.Type == "reasoning" {
+					item.EncryptedContent = ""
+					textInput[i] = item
+				}
+			}
+		}
+		textRequest["input"] = textInput
+		if err := model.CheckImageTokens(m.name, operation, parts, textRequest); err != nil {
+			return nil, err
+		}
+	}
+	return m.encodeRequest(req, len(parts) != 0)
+}
+
 func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
@@ -430,14 +466,6 @@ type inputItem struct {
 	Role    string           `json:"role"`
 	Status  string           `json:"status,omitempty"`
 	Content []map[string]any `json:"content"`
-}
-
-func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage) ([]any, error) {
-	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
-		return nil, errors.New("Codex input must end with a user message")
-	}
-	items, _, _, err := encodeInput(messages, ids, imageParts, len(messages))
-	return items, err
 }
 
 func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage, boundary int) ([]any, map[int][]vision.ModelImage, int, error) {

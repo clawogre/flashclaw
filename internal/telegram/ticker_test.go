@@ -698,13 +698,13 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		if err != nil {
 			t.Fatal(err)
 		}
-		provider, err := codex.NewModel(session, "fixture", prompt, "")
+		provider, err := codex.NewModel(session, "gpt-6.2-astra", prompt, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	} else {
-		provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-key", prompt, &http.Client{Transport: transport})
+		provider, err := model.NewOpenAI("https://model.invalid", "gpt-6.2-astra", "fixture-key", prompt, &http.Client{Transport: transport})
 		if err != nil {
 			t.Fatal(err)
 		}
