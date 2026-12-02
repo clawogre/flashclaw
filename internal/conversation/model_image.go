@@ -58,6 +58,19 @@ func (c RecordedToolCall) retrievedImageID() string {
 	return id
 }
 
+// RetrievedImageIDs returns successful saved lookups in tool execution order.
+func (turn StoredTurn) RetrievedImageIDs() []string {
+	var ids []string
+	for _, round := range turn.ToolRounds {
+		for _, call := range round.Calls {
+			if id := call.retrievedImageID(); id != "" {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids
+}
+
 // InitialImageID parses only the first line of a typed initial attachment.
 // Callers must not treat arbitrary raw dialogue as an attachment.
 func InitialImageID(input string) string {

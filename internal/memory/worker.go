@@ -302,13 +302,14 @@ func newEpochPageError(err error, afterTurnID, targetVersion int64) *epochPageEr
 }
 
 type memoryTurn struct {
-	ID          int64  `json:"id"`
-	User        string `json:"user"`
-	Assistant   string `json:"assistant,omitempty"`
-	ReplyTarget string `json:"reply_target,omitempty"`
-	ImageID     string `json:"image_id,omitempty"`
-	Unfinished  bool   `json:"unfinished"`
-	New         bool   `json:"new"`
+	ID                int64    `json:"id"`
+	User              string   `json:"user"`
+	Assistant         string   `json:"assistant,omitempty"`
+	ReplyTarget       string   `json:"reply_target,omitempty"`
+	ImageID           string   `json:"image_id,omitempty"`
+	RetrievedImageIDs []string `json:"retrieved_image_ids,omitempty"`
+	Unfinished        bool     `json:"unfinished"`
+	New               bool     `json:"new"`
 }
 
 type dailyInput struct {
@@ -366,6 +367,8 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 					}
 					imageIDs = append(imageIDs, t.ImageID)
 				}
+				t.RetrievedImageIDs = row.RetrievedImageIDs()
+				imageIDs = append(imageIDs, t.RetrievedImageIDs...)
 				part, err := json.Marshal(t)
 				used += len(part) + 1
 				tokens += estimateRequestTokens(part) + 1
