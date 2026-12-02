@@ -32,3 +32,47 @@ func TestEstimateTokens(t *testing.T) {
 		})
 	}
 }
+
+func TestEstimateTokensProvisionalAliases(t *testing.T) {
+	for _, profile := range []struct {
+		alias, parent string
+		high          int
+	}{
+		{"gpt-6.2-astra", "gpt-6-astra", 2458},
+		{"gpt-6.2-sol", "gpt-5.6-sol", 615},
+	} {
+		t.Run(profile.alias, func(t *testing.T) {
+			for _, tc := range []struct {
+				detail     string
+				w, h, want int
+				wantErr    error
+			}{
+				{"high", 4096, 512, profile.high, nil},
+				{"auto", 4096, 512, 2458, nil},
+				{"", 4096, 512, 2458, nil},
+				{"original", 4096, 512, 2458, nil},
+				{"auto", 8192, 8192, 0, ErrExcessImagePatches},
+				{"original", 8192, 8192, 0, ErrExcessImagePatches},
+				{"unknown", 4096, 512, 0, ErrUnsupportedDetail},
+				{"auto", 0, 512, 0, ErrInvalidImage},
+			} {
+				want, parentErr := EstimateTokens(profile.parent, tc.detail, tc.w, tc.h)
+				got, err := EstimateTokens(profile.alias, tc.detail, tc.w, tc.h)
+				if want != tc.want || !errors.Is(parentErr, tc.wantErr) || got != want || !errors.Is(err, parentErr) {
+					t.Errorf("%q %dx%d: alias = %d, %v; parent = %d, %v; want %d, %v", tc.detail, tc.w, tc.h, got, err, want, parentErr, tc.want, tc.wantErr)
+				}
+			}
+		})
+	}
+}
+
+func TestEstimateTokensUnverifiedModelsStayUnknown(t *testing.T) {
+	for _, model := range []string{
+		"gpt-6.2", "gpt-6.2-terra", "gpt-6.1-sol", "gpt-6-sol",
+		"gpt-6.2-astra-preview", "gpt-6.2-sol-2026-12-02", "gpt-6.2-sol-codex",
+	} {
+		if got, err := EstimateTokens(model, "auto", 4096, 512); got != 0 || !errors.Is(err, ErrUnknownTokenRule) {
+			t.Errorf("%s: got %d, %v; want unknown rule", model, got, err)
+		}
+	}
+}

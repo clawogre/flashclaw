@@ -48,10 +48,18 @@ func documentedRule(model string) (tokenRule, bool) {
 
 // EstimateTokens estimates image tokens from the actual image dimensions and
 // the request's model and detail. It neither opens an image nor sends a request.
-// It is for endpoints known to use the published rules, not arbitrary proxies.
+// It uses published rules with the exact provisional aliases noted below.
 func EstimateTokens(model, detail string, width, height int) (int, error) {
 	if width < 1 || height < 1 || width > 65535 || height > 65535 {
 		return 0, ErrInvalidImage
+	}
+	// Reuse these published profiles provisionally until the guide confirms
+	// rules for the two exact model IDs.
+	switch model {
+	case "gpt-6.2-astra":
+		model = "gpt-6-astra"
+	case "gpt-6.2-sol":
+		model = "gpt-5.6-sol"
 	}
 	rule, ok := documentedRule(model)
 	if !ok {
