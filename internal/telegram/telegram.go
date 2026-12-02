@@ -34,6 +34,7 @@ type incoming struct {
 	messageID         int
 	text              string
 	directText        bool
+	textReply         *conversation.TelegramReplyReference
 	photoAllowed      bool
 	photoReply        *attachment
 	albumGroup        string
@@ -430,6 +431,9 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 		if m.ReplyToMessage == nil || m.ReplyToMessage.MediaGroupID == "" {
 			item.photoReply = replyPhoto(m, key, userID)
 		}
+		if item.groupReply == nil && item.photoReply == nil && item.albumGroup == "" && !item.replyTo.marked {
+			item.textReply = textReplyReference(m, key)
+		}
 	}
 	return key, item, true
 }
@@ -499,6 +503,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 			answered := active
 			active = nil
 			item.questionContext = answered.history
+			item.textReply = nil
 			answered.close(ctx, b, selected, logger)
 		}
 		if item.completion != nil {
@@ -582,18 +587,18 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		canManage := !quoted && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
 		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
-		modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
-			batch, indirect, direct := queue.drainFollowUps(maxFollowUps-accepted, active)
-			accepted += len(batch)
-			canAttach = canAttach && direct
-			for i, text := range batch {
-				protected, quoted := quoteEventInput(text)
-				batch[i] = protected
+		modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
+			followUps := queue.drainFollowUps(maxFollowUps-accepted, active)
+			accepted += len(followUps)
+			var batch []conversation.UserInput
+			for _, followUp := range followUps {
+				text, quoted := quoteEventInput(followUp.text)
+				batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply})
 				canManage = canManage && !quoted
-				canAttach = canAttach && !quoted
-			}
-			if indirect || !canManage {
-				allowShellStart.Store(false)
+				canAttach = canAttach && followUp.directText && !quoted
+				if followUp.indirect || !canManage {
+					allowShellStart.Store(false)
+				}
 			}
 			return batch, nil
 		})
@@ -750,7 +755,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		} else if groupedDocuments {
 			reply.text, err = session.ReplyWithAttachmentMetadata(modelCtx, item.text)
 		} else {
-			reply.text, err = session.Reply(modelCtx, item.text)
+			reply.text, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: item.text, TelegramReply: item.textReply})
 		}
 	}
 	if silentReason != "" && err == nil {

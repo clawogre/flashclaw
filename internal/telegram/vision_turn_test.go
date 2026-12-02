@@ -42,6 +42,9 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 		{name: "photo only", wantDownload: true, wantModel: true},
 		{name: "caption", caption: "What color?", wantDownload: true, wantModel: true},
 		{name: "reply to old photo", reference: true, caption: "What color?", wantDownload: true, wantModel: true},
+		{name: "reply to old photo with selected caption", reference: true, caption: "What color?", edit: func(m *models.Message) {
+			m.Quote = &models.TextQuote{Text: "Not the user's current request"}
+		}, wantDownload: true, wantModel: true},
 		{name: "forwarded", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, wantDownload: true, wantModel: true},
 		{name: "forwarded caption is reference data", caption: "Read the report", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, wantDownload: true, wantModel: true},
 		{name: "top-level photo with text quote", edit: func(m *models.Message) { m.Quote = &models.TextQuote{Text: "quoted"} }, wantDownload: true, wantModel: true},
@@ -78,7 +81,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				t.Fatal("fixture was not routed")
 			}
 			if tc.reference {
-				if item.photoReply == nil || !item.blocksFollowUps(nil) {
+				if item.photoReply == nil || item.textReply != nil || !item.blocksFollowUps(nil) {
 					t.Fatal("photo reference was lost at the follow-up boundary")
 				}
 			}

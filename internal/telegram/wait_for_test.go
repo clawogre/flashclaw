@@ -250,7 +250,7 @@ func TestTelegramWaitForPrequeuedInput(t *testing.T) {
 			if got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{}`); got.Output != `{"reason":"follow_up"}` || time.Since(start) != 0 {
 				t.Fatalf("wait with queued input = %+v after %s", got, time.Since(start))
 			}
-			if got, _, _ := queue.drainFollowUps(maxFollowUps, nil); !slices.Equal(got, []string{"first", "second"}) || queue.next() != (incoming{}) {
+			if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); !slices.Equal(got, []string{"first", "second"}) || queue.next() != (incoming{}) {
 				t.Fatalf("checkpoint after the wait = %v", got)
 			}
 		})

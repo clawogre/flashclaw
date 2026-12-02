@@ -15,7 +15,32 @@ func WithFollowUpSource(ctx context.Context, take func() ([]string, error)) cont
 	if take == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, followUpKey{}, take)
+	return context.WithValue(ctx, followUpKey{}, followUpSource{take: take})
+}
+
+type followUpSource struct {
+	take      func() ([]string, error)
+	formatted bool
+}
+
+// WithUserInputFollowUpSource accepts separately framed reply references.
+func WithUserInputFollowUpSource(ctx context.Context, take func() ([]UserInput, error)) context.Context {
+	if take == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, followUpKey{}, followUpSource{formatted: true, take: func() ([]string, error) {
+		inputs, err := take()
+		if err != nil {
+			return nil, err
+		}
+		var batch []string
+		for _, input := range inputs {
+			if text := input.formatted(); text != "" {
+				batch = append(batch, text)
+			}
+		}
+		return batch, nil
+	}})
 }
 
 // TakeFollowUps returns newly available user messages in arrival order.
@@ -25,11 +50,11 @@ func TakeFollowUps(ctx context.Context) ([]string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	take, _ := ctx.Value(followUpKey{}).(func() ([]string, error))
-	if take == nil {
+	source, _ := ctx.Value(followUpKey{}).(followUpSource)
+	if source.take == nil {
 		return nil, nil
 	}
-	return take()
+	return source.take()
 }
 
 type followUpObserverKey struct{}
@@ -40,19 +65,24 @@ func WithFollowUpObserver(ctx context.Context, report func()) context.Context {
 }
 
 func (s *Session) withPersistedFollowUps(ctx context.Context, id int64) context.Context {
-	if ctx.Value(followUpKey{}) == nil {
+	source, _ := ctx.Value(followUpKey{}).(followUpSource)
+	if source.take == nil {
 		return ctx
 	}
 	return WithFollowUpSource(ctx, func() ([]string, error) {
-		rawBatch, err := TakeFollowUps(ctx)
+		batch, err := TakeFollowUps(ctx)
 		if err != nil {
 			return nil, err
 		}
-		var batch []string
-		for _, raw := range rawBatch {
-			if message := limit(strings.TrimSpace(raw)); message != "" {
-				batch = append(batch, message)
+		// Structured inputs were already limited before encoding the reference.
+		if !source.formatted {
+			var limited []string
+			for _, raw := range batch {
+				if message := limit(strings.TrimSpace(raw)); message != "" {
+					limited = append(limited, message)
+				}
 			}
+			batch = limited
 		}
 		if len(batch) == 0 {
 			return nil, nil
