@@ -74,15 +74,15 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, visionChatIDs []int64) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir, visionChatIDs)
+func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string) error {
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir)
 }
 
 func run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, "", nil, opts...)
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, "", opts...)
 }
 
-func runWithData(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, visionChatIDs []int64, opts ...bot.Option) error {
+func runWithData(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
 	if len(chatIDs) == 0 || userID <= 0 {
 		return errors.New("Telegram requires an allowed chat and user")
 	}
@@ -93,13 +93,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 		pacers[id] = &messagePacer{group: id < 0}
 	}
-	visionChats := make(map[int64]bool, len(visionChatIDs))
-	for _, id := range visionChatIDs {
-		if pacers[id] == nil || visionChats[id] {
-			return errors.New("invalid or duplicate Telegram vision chat")
-		}
-		visionChats[id] = true
-	}
 	ctx, stop := context.WithCancel(ctx)
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
@@ -108,7 +101,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	}
 	media := newMediaTransport(workspace, httpClient)
 	media.dataDir = dataDir
-	media.visionChats = visionChats
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
@@ -261,9 +253,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			label.observeMessage(ctx, m)
 		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
-			if visionChats[k.ChatID] && item.attachment == nil && item.command == "" && item.text != "" {
-				item.photoReply = replyPhoto(m, k, userID)
-			}
 			enqueue(b, k, item, updateIdentity{updateID: u.ID})
 		} else {
 			noteVisible(b, m)
@@ -404,7 +393,11 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			}
 			return false
 		})
-	return messageKey(m), item, true
+	key := messageKey(m)
+	if a == nil && item.command == "" && item.text != "" {
+		item.photoReply = replyPhoto(m, key, userID)
+	}
+	return key, item, true
 }
 
 func messageKey(m *models.Message) conversation.Key {
@@ -519,13 +512,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		progress.reportActivity(name, detail)
 	})
 	modelCtx = conversation.WithCompactionObserver(modelCtx, progress.reportCompaction)
-	var photo *attachment
-	if media != nil && media.visionChats[k.ChatID] {
-		if item.attachment != nil && item.attachment.kind == "photo" {
-			photo = item.attachment
-		} else if item.attachment == nil {
-			photo = item.photoReply
-		}
+	photo := item.photoReply
+	if item.attachment != nil && item.attachment.kind == "photo" {
+		photo = item.attachment
 	}
 	tickers := tickersIn(ctx)
 	var handled []*tickerNotice
