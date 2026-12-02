@@ -23,20 +23,28 @@ func IsLocalImageOverflow(err error) bool {
 
 // CheckImageTokens estimates the visible JSON structure and text with native
 // image bytes omitted. Each typed image occurrence is charged at auto detail.
-func CheckImageTokens(name, operation string, parts map[int][]vision.ModelImage, textRequest any) error {
+func (budget ImageRequestBudget) CheckImageTokens(name, operation string, parts map[int][]vision.ModelImage, textRequest any) error {
 	limit := 200_000
 	if operation == "model.memory.day" {
 		limit = 180_000
 	}
-	var imageTokens int64
+	var imageTokens int
 	for _, images := range parts {
 		for _, img := range images {
 			w, h := img.Dimensions()
 			n, err := vision.EstimateTokens(name, "auto", w, h)
+			if errors.Is(err, vision.ErrUnknownTokenRule) && budget.UnknownModelTokensPerImage > 0 {
+				n, err = budget.UnknownModelTokensPerImage, nil
+			}
 			if err != nil {
 				return fmt.Errorf("local image token estimate: %w", err)
 			}
-			imageTokens += int64(n)
+			// Saturate above the limit while still validating every part.
+			if n > limit-imageTokens {
+				imageTokens = limit + 1
+			} else {
+				imageTokens += n
+			}
 		}
 	}
 	body, err := json.Marshal(textRequest)
@@ -54,7 +62,7 @@ func CheckImageTokens(name, operation string, parts map[int][]vision.ModelImage,
 			units += 8
 		}
 	}
-	if (units+3)/4+imageTokens > int64(limit) {
+	if (units+3)/4 > int64(limit-imageTokens) {
 		return &LocalImageTokenOverflow{}
 	}
 	return nil

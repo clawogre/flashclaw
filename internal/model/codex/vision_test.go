@@ -334,7 +334,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 			summaryCtx := conversation.WithImageStore(t.Context(), images)
 			const text = "Compare <fixture> colors."
 			complete := func() (string, error) {
-				return provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: text, ImageID: largeID}})
+				return provider.Complete(summaryCtx, []conversation.Message{{Role: "user", Content: text, ImageIDs: []string{largeID}}})
 			}
 			for _, tc := range []struct {
 				name string
@@ -369,11 +369,11 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				before := calls
 				ctx := summaryCtx
 				text := strings.Repeat("雪", 196_000)
-				one := []conversation.Message{{Role: "user", ImageID: largeID, Content: text}}
+				one := []conversation.Message{{Role: "user", ImageIDs: []string{largeID}, Content: text}}
 				if _, err := provider.Complete(ctx, one); err != nil || calls != before+1 {
 					t.Fatalf("one image and text should fit, regardless of Base64 size: %v", err)
 				}
-				two := append(one, conversation.Message{Role: "user", ImageID: largeID})
+				two := append(one, conversation.Message{Role: "user", ImageIDs: []string{largeID}})
 				var overflow *model.LocalImageTokenOverflow
 				if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != before+1 {
 					t.Fatalf("repeated image occurrence did not cause local overflow: %v", err)
@@ -420,7 +420,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 			t.Run("warning", func(t *testing.T) {
 				messages := make([]conversation.Message, 7)
 				for i := range messages {
-					messages[i] = conversation.Message{Role: "user", Content: "Fixture", ImageID: largeID}
+					messages[i] = conversation.Message{Role: "user", Content: "Fixture", ImageIDs: []string{largeID}}
 				}
 				call := func() error {
 					toolOnCall = calls + 1
@@ -565,7 +565,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 						t.Fatal(err)
 					}
 					key := conversation.Key{ChatID: 42}
-					turn, err := db.BeginImageTurn(ctx, key, "image://"+id+"\n\nFixture caption", "")
+					turn, err := db.BeginImageTurn(ctx, key, "Fixture caption", "", []string{id})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -629,36 +629,68 @@ func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
 	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
 		t.Fatal(err)
 	}
-	img, err := vision.Read(&fixture)
+	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
 	if err != nil {
 		t.Fatal(err)
+	}
+	type providerWithSummary interface {
+		conversation.Model
+		conversation.ImageSummarizer
+		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
 	}
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			const name = "undocumented-vision-fixture"
-			calls := 0
-			var provider conversation.Model
-			if backend == "codex" {
-				p := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
-					calls++
+			dir := t.TempDir()
+			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			images := vision.NewStore(dir, db)
+			id, err := images.Put(t.Context(), bytes.NewReader(fixture.Bytes()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls, toolAt := 0, 0
+			handler := func(w http.ResponseWriter, _ *http.Request) {
+				calls++
+				if calls == toolAt {
+					args := fmt.Sprintf(`{"image_id":%q}`, id)
+					if backend == "codex" {
+						emitCompletion(w, functionCall("lookup", "get_image", args))
+					} else {
+						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+					}
+					return
+				}
+				if backend == "codex" {
 					emitCompletion(w, followUpTestAnswer("fixture answer"))
-				})
+				} else {
+					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`)
+				}
+			}
+			var provider providerWithSummary
+			var setFallback func(int)
+			if backend == "codex" {
+				p := syntheticCodex(t, false, handler)
 				p.name = name
 				provider = p
+				setFallback = func(n int) { p.WithImageRequestBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: n}) }
 			} else {
 				p, err := model.NewOpenAI("https://fixture.invalid", name, "fixture-key", "", &http.Client{Transport: summaryTransport(func(req *http.Request) (*http.Response, error) {
 					defer req.Body.Close()
-					calls++
 					w := httptest.NewRecorder()
-					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`)
+					handler(w, req)
 					return w.Result(), nil
 				})})
 				if err != nil {
 					t.Fatal(err)
 				}
 				provider = p
+				setFallback = func(n int) { p.WithImageRequestBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: n}) }
 			}
-			ctx := t.Context()
+			ctx := conversation.WithImageStore(t.Context(), images)
 			messages := []conversation.Message{{Role: "user", Content: "Fixture reference image://literal.png"}}
 			if _, err := provider.Complete(conversation.WithModelImage(ctx, img), messages); !errors.Is(err, vision.ErrUnknownTokenRule) ||
 				model.IsLocalImageOverflow(err) || calls != 0 {
@@ -666,6 +698,28 @@ func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
 			}
 			if _, err := provider.Complete(ctx, messages); err != nil || calls != 1 {
 				t.Fatalf("unknown text model could not send an ordinary request: %v", err)
+			}
+
+			setFallback(100_000)
+			if _, err := provider.Complete(conversation.WithModelImage(ctx, img), messages); err != nil || calls != 2 {
+				t.Fatalf("opt-in image request failed: %v", err)
+			}
+			two := []conversation.Message{{Role: "user", ImageIDs: []string{id, id}}}
+			var overflow *model.LocalImageTokenOverflow
+			if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != 2 {
+				t.Fatalf("duplicate parts did not each consume the fallback: %v", err)
+			}
+			toolAt = 3
+			if _, err := provider.Complete(ctx, messages); err != nil || calls != 4 {
+				t.Fatalf("get_image continuation did not use the fallback: %v", err)
+			}
+			setFallback(190_000)
+			if _, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || calls != 5 {
+				t.Fatalf("compaction did not use the endpoint fallback: %v", err)
+			}
+			if _, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); !errors.As(err, &overflow) ||
+				!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != 5 {
+				t.Fatalf("daily extraction bypassed its lower cap: %v", err)
 			}
 		})
 	}

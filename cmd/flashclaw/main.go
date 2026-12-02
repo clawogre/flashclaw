@@ -138,26 +138,18 @@ func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
 }
 
 func codexSession(cfg config.Codex) (*codex.Session, error) {
-	path, err := codexStatePath(cfg)
-	if err != nil {
-		return nil, err
-	}
-	return codex.NewSession(path)
-}
-
-func codexStatePath(cfg config.Codex) (string, error) {
 	path := strings.TrimSpace(cfg.StateDir)
 	if path == "" {
 		dir, err := os.UserConfigDir()
 		if err != nil {
-			return "", errors.New("set codex.state_dir or provide a user config directory")
+			return nil, errors.New("set codex.state_dir or provide a user config directory")
 		}
 		path = filepath.Join(dir, "flashclaw", "codex")
 	}
 	if !filepath.IsAbs(path) {
-		return "", errors.New("codex.state_dir must be an absolute path")
+		return nil, errors.New("codex.state_dir must be an absolute path")
 	}
-	return path, nil
+	return codex.NewSession(path)
 }
 
 func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout) error {
@@ -209,21 +201,15 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 		}
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
-	statePath, _ := codexStatePath(cfg.Codex)
-	protected := []string{statePath, strings.TrimSpace(cfg.Tracing.ArchiveDir)}
-	historyPaths := []string{path}
-	if resolved, err := filepath.EvalSymlinks(path); err == nil && resolved != path {
-		historyPaths = append(historyPaths, resolved)
-	}
-	for _, dbPath := range historyPaths {
-		protected = append(protected, dbPath, dbPath+"-wal", dbPath+"-shm", dbPath+"-journal")
-	}
-	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir,
-		protected...)
+	return telegram.Run(ctx, token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
 }
 
 func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry, logger *zap.Logger) (conversation.Model, error) {
-	budget := model.ImageRequestBudget{MaxBytes: int(cfg.ImageRequestMaxBytes), Logger: logger}
+	fallback, err := cfg.ImageTokenFallback()
+	if err != nil {
+		return nil, err
+	}
+	budget := model.ImageRequestBudget{MaxBytes: int(cfg.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
 	name := strings.TrimSpace(cfg.Name)
 	switch strings.TrimSpace(cfg.Backend) {
 	case "", "openai-compatible":

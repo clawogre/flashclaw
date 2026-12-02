@@ -6,6 +6,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -50,7 +51,7 @@ func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 					}
 					switch completions {
 					case 1:
-						if summaries != 1 || imageURL != url || messages[len(messages)-1] != (Message{Role: "user", Content: tc.caption}) {
+						if summaries != 1 || imageURL != url || !reflect.DeepEqual(messages[len(messages)-1], Message{Role: "user", Content: tc.caption}) {
 							t.Fatal("first main model call did not get the photo and original caption after compaction")
 						}
 						if history.turns[1].Turn.User != stored {

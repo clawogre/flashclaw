@@ -19,9 +19,8 @@ import (
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
 
 var (
-	errVisualPhotoSource         = errors.New("Telegram visual photo requires a human-sent message")
-	errVisualPhotoUnavailable    = errors.New("Telegram visual photo could not be downloaded")
-	errVisualDocumentUnavailable = errors.New("Telegram image document could not be downloaded")
+	errVisualPhotoSource      = errors.New("Telegram visual photo requires a human-sent message")
+	errVisualPhotoUnavailable = errors.New("Telegram visual photo could not be downloaded")
 )
 
 type visualPhotoModelError struct{ cause error }
@@ -33,12 +32,8 @@ func turnErrorDetails(err error) (reason, detail string) {
 	var visualFailure *visualPhotoModelError
 	var unsupported *model.ImageInputUnsupportedError
 	switch {
-	case errors.Is(err, errVisualLocalPath):
-		return "visual_local_path_unavailable", "无法读取这张本地图片。请在工作区内使用允许访问的普通文件相对路径。"
 	case errors.Is(err, errVisualPhotoSource):
 		return "visual_photo_source", "未处理由机器人代发或自动转发的照片。请在当前话题亲自发送。"
-	case errors.Is(err, errVisualDocumentUnavailable):
-		return "visual_document_unavailable", "未能从 Telegram 下载图片文件，模型没有看到图片。"
 	case errors.Is(err, errVisualPhotoUnavailable):
 		return "visual_photo_unavailable", "未能从 Telegram 下载照片，模型没有看到图片。"
 	case errors.Is(err, vision.ErrInvalidID), errors.Is(err, vision.ErrImageStoreUnavailable), errors.Is(err, vision.ErrImageNotFound), errors.Is(err, vision.ErrImageMismatch):

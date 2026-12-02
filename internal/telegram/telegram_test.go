@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -160,8 +161,8 @@ func TestPollingWithSQLite(t *testing.T) {
 		case "b empty":
 			return " ", nil
 		case "b second":
-			if len(m) != 5 || m[0] != (conversation.Message{Role: "user", Content: "b first"}) ||
-				m[1] != (conversation.Message{Role: "assistant", Content: "b first"}) {
+			if len(m) != 5 || !reflect.DeepEqual(m[0], conversation.Message{Role: "user", Content: "b first"}) ||
+				!reflect.DeepEqual(m[1], conversation.Message{Role: "assistant", Content: "b first"}) {
 				t.Errorf("unexpected history before b second: %+v", m)
 				return "b second", nil
 			}

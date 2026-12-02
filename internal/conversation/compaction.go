@@ -51,7 +51,7 @@ func TakeSummaryImages(ctx context.Context, transcript string, imageIDs []string
 		if !vision.IsID(id) {
 			return ctx, nil, nil, vision.ErrInvalidID
 		}
-		messages = append(messages, Message{Role: "user", Content: "Historical attachment: image://" + id, ImageID: id})
+		messages = append(messages, Message{Role: "user", Content: "Historical attachment: image://" + id, ImageIDs: []string{id}})
 	}
 	ctx, parts, err := TakeModelImages(ctx, messages)
 	return ctx, messages, parts, err
@@ -64,8 +64,9 @@ type compactionTranscript struct {
 
 type transcriptTurn struct {
 	Turn
-	Unfinished  bool   `json:"unfinished"`
-	ToolHistory string `json:"tool_history,omitempty"`
+	Unfinished  bool     `json:"unfinished"`
+	ToolHistory string   `json:"tool_history,omitempty"`
+	ImageIDs    []string `json:"image_ids,omitempty"`
 }
 
 var ErrCompaction = errors.New("conversation compaction failed")
@@ -193,14 +194,11 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	var imageIDs []string
 	throughID := state.ThroughID
 	err := s.walkTurns(ctx, state.ThroughID, lastID, func(turn StoredTurn) error {
-		if turn.HasInitialImage {
-			id := InitialImageID(turn.User)
-			if !vision.IsID(id) {
-				return vision.ErrInvalidID
-			}
-			imageIDs = append(imageIDs, id)
+		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
+			return err
 		}
-		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Assistant == ""}
+		imageIDs = append(imageIDs, turn.ImageIDs...)
+		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Assistant == "", ImageIDs: turn.ImageIDs}
 		if len(turn.ToolRounds) != 0 {
 			imageIDs = append(imageIDs, turn.RetrievedImageIDs()...)
 			messages := turnMessages(turn, false)
@@ -208,10 +206,6 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 				messages = messages[:len(messages)-1]
 			}
 			entry.User = messages[0].Content
-			if turn.HasInitialImage {
-				// turnMessages strips the typed reference from the live caption.
-				entry.User = turn.User[:turn.ToolRounds[0].InputBytes]
-			}
 			body, err := jsonv2.Marshal(messages[1:])
 			if err != nil {
 				return fmt.Errorf("encode tool history: %w", err)

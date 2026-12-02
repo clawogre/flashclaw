@@ -36,8 +36,8 @@ type incoming struct {
 	directText      bool
 	photoAllowed    bool
 	photoReply      *attachment
-	visualDocument  *attachment
-	localVisualPath string
+	albumGroup      string
+	album           *photoAlbum
 	attachment      *attachment
 	command         contextCommand
 	callback        *questionCallback
@@ -53,7 +53,7 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 }
 
 func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
-	return item.attachment != nil || item.photoReply != nil || item.visualDocument != nil || item.localVisualPath != "" || item.command != "" || item.isQuestionInteraction(active)
+	return item.album != nil || item.attachment != nil || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
 }
 
 type updateIdentity struct {
@@ -76,8 +76,7 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, localVisualProtected ...string) error {
-	ctx = context.WithValue(ctx, localVisualProtectedKey{}, localVisualProtected)
+func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string) error {
 	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir)
 }
 
@@ -104,7 +103,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	}
 	media := newMediaTransport(workspace, httpClient)
 	media.dataDir = dataDir
-	media.localVisualProtected, _ = ctx.Value(localVisualProtectedKey{}).([]string)
 	if catalog, ok := history.(vision.Catalog); ok && media.mediaRoot() != "" {
 		media.images = vision.NewStore(media.mediaRoot(), catalog)
 	}
@@ -214,8 +212,12 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		if worker.tickers != nil {
 			worker.tickers.display.noteMessage(item.messageID)
 		}
-		if !worker.queue.enqueue(item) {
+		switch worker.queue.admit(item, time.Now()) {
+		case inboxFull:
 			logger.Warn("topic queue full; update skipped")
+			return
+		case inboxLateAlbum:
+			logger.Warn("late Telegram photo album member skipped")
 			return
 		}
 		delete(recent, ids[nextID].updateID)
@@ -379,6 +381,12 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	a := messageAttachment(m)
 	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued)}
 	item.indirect = m.ForwardOrigin != nil || m.ViaBot != nil
+	if len(m.Photo) != 0 && m.MediaGroupID != "" {
+		if len(m.MediaGroupID) > 128 {
+			return conversation.Key{}, incoming{}, false
+		}
+		item.albumGroup = m.MediaGroupID
+	}
 	if command == commandTicker && a == nil {
 		args, ok := tickerArguments(m)
 		if !ok {
@@ -387,7 +395,7 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 		item.command, item.text = command, args
 	} else if command != "" && a == nil && standaloneCommand(m) {
 		item.command, item.text = command, ""
-	} else if a == nil && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
+	} else if a == nil && item.albumGroup == "" && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
 		return conversation.Key{}, incoming{}, false
 	}
 	direct := m.Quote == nil && m.ForwardOrigin == nil && !m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline
@@ -401,8 +409,7 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			return false
 		})
 	key := messageKey(m)
-	item.routeVisualFile(m, key, userID)
-	if a == nil && item.command == "" && item.localVisualPath == "" && item.visualDocument == nil && item.text != "" {
+	if a == nil && item.command == "" && item.text != "" {
 		item.photoReply = replyPhoto(m, key, userID)
 	}
 	return key, item, true
@@ -546,7 +553,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	} else {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
-		canManage := !quoted && item.attachment == nil
+		canManage := !quoted && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
 		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
 		modelCtx = conversation.WithFollowUpSource(modelCtx, func() ([]string, error) {
@@ -601,6 +608,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return events, err
 		})
 	}
+	var imageIDs []string
 	var imageID string
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
@@ -611,7 +619,13 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		return reply.prepareAttachments(text, nil)
 	})
-	if photo != nil {
+	if item.album != nil {
+		imageIDs, err = item.album.receive(turnCtx, b, media)
+		if errors.Is(err, errReceiveMedia) {
+			err = errVisualPhotoUnavailable
+		}
+		item.text = item.album.caption()
+	} else if photo != nil {
 		if item.attachment != nil && !item.photoAllowed {
 			err = errVisualPhotoSource
 		} else {
@@ -626,13 +640,6 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				}
 			}
 		}
-	} else if item.visualDocument != nil {
-		imageID, err = media.receiveVisualImage(turnCtx, b, item.visualDocument)
-		if errors.Is(err, errReceiveMedia) {
-			err = errVisualDocumentUnavailable
-		}
-	} else if item.localVisualPath != "" {
-		imageID, err = media.receiveLocalVisualImage(turnCtx, item.localVisualPath)
 	} else if item.attachment != nil {
 		item.text, err = media.receive(turnCtx, b, item.attachment)
 		item.text, _ = quoteEventInput(item.text)
@@ -654,9 +661,13 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		modelCtx = conversation.WithReplyTarget(modelCtx, item.questionContext)
 		if media != nil {
 			modelCtx = conversation.WithImageStore(modelCtx, media.images)
+			modelCtx = tools.WithImageImportWorkspace(modelCtx, media.workspace)
 		}
 		if imageID != "" {
-			reply.text, err = session.ReplyWithImageID(modelCtx, item.text, imageID, media.images)
+			imageIDs = []string{imageID}
+		}
+		if len(imageIDs) != 0 {
+			reply.text, err = session.ReplyWithImageIDs(modelCtx, item.text, imageIDs, media.images)
 			if err != nil {
 				err = &visualPhotoModelError{err}
 			}

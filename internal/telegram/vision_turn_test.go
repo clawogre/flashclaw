@@ -32,12 +32,13 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 	const chat, user, topic = -124, 861, 43
 	_, pngData := testAttachmentPhotos(t)
 	for _, tc := range []struct {
-		name, caption, errorReason          string
-		document, broken, reject, reference bool
-		edit                                func(*models.Message)
-		wantDownload, wantModel             bool
+		name, caption, errorReason                           string
+		document, genericDocument, broken, reject, reference bool
+		edit                                                 func(*models.Message)
+		wantDownload, wantModel                              bool
 	}{
-		{name: "PNG sent as a document", document: true, wantDownload: true, wantModel: true},
+		{name: "PNG sent as a document", document: true, caption: "看图", wantDownload: true, wantModel: true},
+		{name: "generic file sent as a document", document: true, genericDocument: true, caption: "看图", wantDownload: true, wantModel: true},
 		{name: "photo only", wantDownload: true, wantModel: true},
 		{name: "caption", caption: "What color?", wantDownload: true, wantModel: true},
 		{name: "reply to old photo", reference: true, caption: "What color?", wantDownload: true, wantModel: true},
@@ -55,6 +56,9 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 			if tc.document {
 				msg.Photo = nil
 				msg.Document = &models.Document{FileID: "photo-fixture", FileName: "fixture.png", MimeType: "image/png"}
+				if tc.genericDocument {
+					msg.Document.FileName, msg.Document.MimeType = "fixture.txt", "text/plain"
+				}
 			}
 			if tc.reference {
 				original := update(1, 6, topic, chat, user, "").Message
@@ -79,6 +83,9 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				}
 			}
 			content := pngData
+			if tc.genericDocument {
+				content = "Synthetic ordinary document"
+			}
 			if tc.broken {
 				content = "bad fixture bytes"
 			}
@@ -168,10 +175,10 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				}
 				rows = rows[1:]
 			}
-			if len(rows) != calls || (len(rows) == 1 && !tc.document && (strings.Contains(rows[0].User, "data:image") || strings.Contains(rows[0].User, "photos/test.bin") || !strings.HasPrefix(rows[0].User, "image://"+wantID))) {
+			if len(rows) != calls || (len(rows) == 1 && !tc.document && (strings.Contains(rows[0].User, "data:image") || strings.Contains(rows[0].User, "photos/test.bin") || !slices.Equal(rows[0].ImageIDs, []string{wantID}))) {
 				t.Fatal("incorrect photo history")
 			}
-			if tc.document && len(rows) == 1 && rows[0].HasInitialImage {
+			if tc.document && len(rows) == 1 && len(rows[0].ImageIDs) != 0 {
 				t.Fatal("ordinary image document was saved as typed visual history")
 			}
 			if !tc.document && calls == 1 {
@@ -333,12 +340,12 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 				t.Fatalf("shell completion should have been claimed: %v, %v", threads, err)
 			}
 			_, turns := loadContextTestTurns(t, store, key)
-			if len(turns) != 1 || turns[0].Assistant != answer || (!strings.Contains(turns[0].User, "\n\n"+caption+"\n\n") || !strings.HasSuffix(turns[0].User, "\n\n"+followUp)) || strings.Contains(turns[0].User, "data:image") {
+			if len(turns) != 1 || turns[0].Assistant != answer || (!strings.HasPrefix(turns[0].User, caption+"\n\n") || !strings.HasSuffix(turns[0].User, "\n\n"+followUp)) || strings.Contains(turns[0].User, "data:image") {
 				t.Fatal("expected reference-only history and a filtered final reply")
 			}
 			id := fmt.Sprintf("%x.png", sha1.Sum([]byte(pngData)))
 			record, err := store.ImageRecord(ctx, id)
-			if err != nil || record.UseCount != 1 || !strings.HasPrefix(turns[0].User, "image://"+id) {
+			if err != nil || record.UseCount != 1 || !slices.Equal(turns[0].ImageIDs, []string{id}) {
 				t.Fatalf("one successful read must be reused across model continuations: %+v, %v", record, err)
 			}
 		})
@@ -425,7 +432,7 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 				t.Fatal(err)
 			}
 			before, turns := loadContextTestTurns(t, history, tickerTestKey)
-			if len(turns) != 2 || !turns[0].HasInitialImage || turns[1].HasInitialImage {
+			if len(turns) != 2 || !slices.Equal(turns[0].ImageIDs, []string{id}) || len(turns[1].ImageIDs) != 0 {
 				t.Fatalf("typed attachment history: %+v", turns)
 			}
 			if _, err := sess.Compact(ctx); !errors.Is(err, conversation.ErrImageSummaryUnavailable) {
@@ -537,7 +544,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 					t.Fatalf("image read count = %d, want %d: %v", rec.UseCount, wantCount, err)
 				}
 				_, turns := loadContextTestTurns(t, history, tickerTestKey)
-				if len(turns) != 1 || turns[0].HasInitialImage || len(turns[0].ToolRounds) != 1 ||
+				if len(turns) != 1 || len(turns[0].ImageIDs) != 0 || len(turns[0].ToolRounds) != 1 ||
 					len(turns[0].ToolRounds[0].Calls) != 1 {
 					t.Fatal("tool execution was not persisted as a tool round")
 				}

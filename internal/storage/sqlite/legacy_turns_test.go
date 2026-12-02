@@ -6,7 +6,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
-// Migration fixtures deliberately exercise schemas predating has_initial_image.
+// Migration fixtures deliberately exercise schemas predating image_ids.
 // Use the legacy columns there rather than assuming current generated queries
 // can run on a database that the current binary has not yet upgraded.
 func seedLegacyTurn(t *testing.T, store *Store, key conversation.Key, user, assistant string) int64 {

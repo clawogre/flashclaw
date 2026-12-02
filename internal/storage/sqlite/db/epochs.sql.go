@@ -118,7 +118,7 @@ func (q *Queries) LastTurnAtOrBefore(ctx context.Context, arg LastTurnAtOrBefore
 }
 
 const listMemoryEpochTurns = `-- name: ListMemoryEpochTurns :many
-SELECT t.id, t.user_text, t.has_initial_image, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
+SELECT t.id, t.user_text, t.image_ids, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
 FROM turns AS t LEFT JOIN memory_reply_targets AS r ON r.turn_id = t.id
 WHERE t.chat_id = ?1 AND t.thread_id = ?2
   AND t.id > ?3 AND t.id <= ?4
@@ -134,11 +134,11 @@ type ListMemoryEpochTurnsParams struct {
 }
 
 type ListMemoryEpochTurnsRow struct {
-	ID              int64
-	UserText        string
-	HasInitialImage int64
-	AssistantText   string
-	ReplyTarget     string
+	ID            int64
+	UserText      string
+	ImageIds      string
+	AssistantText string
+	ReplyTarget   string
 }
 
 func (q *Queries) ListMemoryEpochTurns(ctx context.Context, arg ListMemoryEpochTurnsParams) ([]ListMemoryEpochTurnsRow, error) {
@@ -159,7 +159,7 @@ func (q *Queries) ListMemoryEpochTurns(ctx context.Context, arg ListMemoryEpochT
 		if err := rows.Scan(
 			&i.ID,
 			&i.UserText,
-			&i.HasInitialImage,
+			&i.ImageIds,
 			&i.AssistantText,
 			&i.ReplyTarget,
 		); err != nil {

@@ -448,7 +448,7 @@ func (r openAIRequest) requestLimit(hasImages bool) int {
 
 func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.ModelImage) ([]byte, error) {
 	if len(parts) != 0 {
-		if err := CheckImageTokens(r.Model, operation, parts, r.wireRequest(false)); err != nil {
+		if err := r.imageBudget.CheckImageTokens(r.Model, operation, parts, r.wireRequest(false)); err != nil {
 			return nil, err
 		}
 	}

@@ -170,3 +170,41 @@ func TestLoadImageRequestMaxBytes(t *testing.T) {
 		})
 	}
 }
+
+func TestImageTokensPerImageConfig(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml, badField string
+		main, summary        int
+	}{
+		{name: "missing", yaml: "model: {}"},
+		{name: "separate endpoints", yaml: "model: {image_tokens_per_image: 1200}\nsummary_model: {image_tokens_per_image: 850}", main: 1200, summary: 850},
+		{name: "zero", yaml: "model: {image_tokens_per_image: 0}\nsummary_model: {image_tokens_per_image: 0}"},
+		{name: "negative", yaml: "model: {image_tokens_per_image: -1}", badField: "model"},
+		{name: "fractional", yaml: "summary_model: {image_tokens_per_image: 2.5}", badField: "summary_model"},
+		{name: "quoted", yaml: "model: {image_tokens_per_image: '2'}", badField: "model"},
+		{name: "null", yaml: "summary_model: {image_tokens_per_image: null}", badField: "summary_model"},
+		{name: "huge", yaml: "model: {image_tokens_per_image: 18446744073709551616}", badField: "model"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(configFile(t, tc.yaml, 0600))
+			if tc.badField != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), tc.badField+".image_tokens_per_image ") {
+					t.Fatalf("wrong field validation: %v", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			main, mainErr := cfg.Model.ImageTokenFallback()
+			var summary int
+			var summaryErr error
+			if cfg.SummaryModel != nil {
+				summary, summaryErr = cfg.SummaryModel.ImageTokenFallback()
+			}
+			if mainErr != nil || summaryErr != nil || main != tc.main || summary != tc.summary {
+				t.Fatalf("wrong endpoint image token values: %d/%d, %v/%v", main, summary, mainErr, summaryErr)
+			}
+		})
+	}
+}

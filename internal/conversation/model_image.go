@@ -4,6 +4,7 @@ import (
 	"context"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"slices"
 	"strings"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
@@ -71,15 +72,14 @@ func (turn StoredTurn) RetrievedImageIDs() []string {
 	return ids
 }
 
-// InitialImageID parses only the first line of a typed initial attachment.
-// Callers must not treat arbitrary raw dialogue as an attachment.
-func InitialImageID(input string) string {
-	line, _, _ := strings.Cut(input, "\n")
-	id, ok := strings.CutPrefix(line, "image://")
-	if !ok {
-		return ""
+// ValidateImageIDs checks typed attachment references without resolving them.
+func ValidateImageIDs(ids []string) error {
+	for _, id := range ids {
+		if !vision.IsID(id) {
+			return vision.ErrInvalidID
+		}
 	}
-	return id
+	return nil
 }
 
 // WithModelImage attaches an image to a single Complete call, whose final
@@ -90,6 +90,9 @@ func WithModelImage(ctx context.Context, image vision.Image) context.Context {
 }
 
 const imageHistoryMarker = "User provided an image in this turn; its pixels are not retained in conversation history."
+
+// Allow ten Telegram captions of up to 1024 UTF-16 units plus their labels.
+const maxAlbumCaptionUnits = 16 << 10
 
 // ReplyWithImage supplies an already authorized normalized image to the current
 // main model call. History stores only a marker and, when present, the caption.
@@ -102,24 +105,31 @@ func (s *Session) ReplyWithImage(ctx context.Context, caption string, img vision
 	if caption != "" {
 		stored = limit(stored + "\n\n" + caption)
 	}
-	return s.reply(ctx, caption, stored, func(context.Context) (vision.Image, error) { return img, nil }, "")
+	return s.reply(ctx, caption, stored, func(context.Context) (vision.Image, error) { return img, nil }, nil)
 }
 
-// ReplyWithImageID keeps the durable reference in history and resolves its
-// bytes only before building the current model request.
+// ReplyWithImageID attaches a single image from the instance store.
 func (s *Session) ReplyWithImageID(ctx context.Context, caption, id string, images *vision.Store) (string, error) {
-	if !vision.IsID(id) {
-		return "", vision.ErrInvalidID
+	return s.ReplyWithImageIDs(ctx, caption, []string{id}, images)
+}
+
+// ReplyWithImageIDs submits one user message with ordered typed attachments.
+func (s *Session) ReplyWithImageIDs(ctx context.Context, caption string, ids []string, images *vision.Store) (string, error) {
+	if len(ids) == 0 {
+		return s.Reply(ctx, caption)
+	}
+	if err := ValidateImageIDs(ids); err != nil {
+		return "", err
 	}
 	if images == nil {
 		return "", vision.ErrImageStoreUnavailable
 	}
-	caption = limit(strings.TrimSpace(caption))
-	stored := "image://" + id
-	if caption != "" {
-		stored += "\n\n" + caption
+	maxUnits := maxTextUnits
+	if len(ids) > 1 {
+		maxUnits = maxAlbumCaptionUnits
 	}
-	return s.reply(WithImageStore(ctx, images), caption, stored, nil, id)
+	caption = limitUTF16(strings.TrimSpace(caption), maxUnits)
+	return s.reply(WithImageStore(ctx, images), caption, caption, nil, slices.Clone(ids))
 }
 
 func withoutModelImage(ctx context.Context) context.Context {
@@ -139,7 +149,7 @@ func TakeModelImages(ctx context.Context, messages []Message) (context.Context, 
 	var parts map[int][]vision.ModelImage
 	var cache map[string]vision.ModelImage
 	for index, message := range messages {
-		if message.ImageID == "" {
+		if len(message.ImageIDs) == 0 {
 			continue
 		}
 		if message.Role != "user" || message.ToolRound != nil {
@@ -152,16 +162,18 @@ func TakeModelImages(ctx context.Context, messages []Message) (context.Context, 
 			parts = make(map[int][]vision.ModelImage)
 			cache = make(map[string]vision.ModelImage)
 		}
-		part := cache[message.ImageID]
-		if part.DataURL() == "" {
-			img, err := images.Get(ctx, message.ImageID)
-			if err != nil {
-				return ctx, nil, err
+		for _, id := range message.ImageIDs {
+			part, ok := cache[id]
+			if !ok {
+				img, err := images.Get(ctx, id)
+				if err != nil {
+					return ctx, nil, err
+				}
+				part = img.ForModel()
+				cache[id] = part
 			}
-			part = img.ForModel()
-			cache[message.ImageID] = part
+			parts[index] = append(parts[index], part)
 		}
-		parts[index] = append(parts[index], part)
 	}
 	if hasLegacy {
 		n := len(messages)

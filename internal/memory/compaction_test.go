@@ -232,8 +232,8 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			foreign := begin(other, "Other topic")
 			round(other, foreign, []conversation.ToolCall{call("get_image", unregistered)}, conversation.ImageToolResult(unregistered))
 			finish(other, foreign)
-			captioned := "image://" + initial + "\n\nOriginal caption"
-			last, err := store.BeginImageTurn(ctx, key, captioned, "")
+			captioned := "image://" + unregistered + "\n\nOriginal caption"
+			last, err := store.BeginImageTurn(ctx, key, captioned, "", []string{initial})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -258,6 +258,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 					t.Fatal(err)
 				}
 				if len(got.Turns) != pageSize+1 || got.Turns[pageSize].User != captioned ||
+					!slices.Equal(got.Turns[pageSize].ImageIDs, []string{initial}) ||
 					!slices.Equal(got.Turns[pageSize].RetrievedImageIDs, []string{retrieved, initial}) ||
 					!slices.Equal(ids, []string{initial, retrieved, initial}) {
 					t.Fatal("wrong paged extraction image provenance or order")

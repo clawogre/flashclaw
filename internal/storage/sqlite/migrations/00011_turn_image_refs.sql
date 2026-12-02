@@ -1,6 +1,6 @@
 -- +goose Up
--- A URL in plaintext is not necessarily an attached image.
-ALTER TABLE turns ADD COLUMN has_initial_image INTEGER NOT NULL DEFAULT 0 CHECK (has_initial_image IN (0, 1));
+ALTER TABLE turns ADD COLUMN image_ids TEXT NOT NULL DEFAULT '[]'
+    CHECK (json_valid(image_ids) AND json_type(image_ids) = 'array');
 
 -- +goose Down
-ALTER TABLE turns DROP COLUMN has_initial_image;
+ALTER TABLE turns DROP COLUMN image_ids;

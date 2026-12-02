@@ -17,7 +17,7 @@ type Message struct {
 	Role      string     `json:"role"`
 	Content   string     `json:"content"`
 	ToolRound *ToolRound `json:"tool_round,omitempty"`
-	ImageID   string     `json:"-"`
+	ImageIDs  []string   `json:"-"`
 }
 
 type Model interface {
@@ -61,26 +61,26 @@ func New(model Model, store ContextStore, key Key) *Session {
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	text = limit(strings.TrimSpace(text))
-	return s.reply(ctx, text, text, nil, "")
+	return s.reply(ctx, text, text, nil, nil)
 }
 
-func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageID string) (reply string, err error) {
+func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string) (reply string, err error) {
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() { turn.End(err) }()
-	if text == "" && image == nil && imageID == "" {
+	if text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
 	var id int64
-	if imageID != "" {
+	if len(imageIDs) != 0 {
 		store, ok := s.store.(interface {
-			BeginImageTurn(context.Context, Key, string, string) (int64, error)
+			BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
 		})
 		if !ok {
 			return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
 		}
 		target, _ := ctx.Value(replyTargetKey{}).(string)
-		id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target))
+		id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
 	} else if store, ok := s.store.(interface {
 		BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
 	}); ok {
@@ -113,8 +113,8 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	if err != nil {
 		return "", err
 	}
-	if imageID != "" {
-		request[len(request)-1].ImageID = imageID
+	if len(imageIDs) != 0 {
+		request[len(request)-1].ImageIDs = imageIDs
 	}
 	historyCtx := ctx
 	originalSize := len(request)
@@ -152,13 +152,17 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 
 // Telegram and CLI turns use the same UTF-16 limit for each input and the reply.
 func limit(text string) string {
+	return limitUTF16(text, maxTextUnits)
+}
+
+func limitUTF16(text string, maxUnits int) string {
 	units, ellipsis := 0, 0
 	for i, r := range text {
 		units += utf16.RuneLen(r)
-		if units == maxTextUnits {
+		if units == maxUnits {
 			ellipsis = i
 		}
-		if units > maxTextUnits {
+		if units > maxUnits {
 			if ellipsis == 0 {
 				ellipsis = i
 			}

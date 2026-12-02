@@ -597,10 +597,11 @@ type tickerTestResponse struct {
 }
 
 type tickerTestRequest struct {
-	items []tickerTestItem
-	tools map[string]bool
-	reply chan tickerTestResponse
-	bytes int
+	imageURLs []string
+	items     []tickerTestItem
+	tools     map[string]bool
+	reply     chan tickerTestResponse
+	bytes     int
 }
 
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
@@ -658,6 +659,7 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		}
 		for _, item := range slices.Concat(body.Messages, body.Input) {
 			req.items = item.appendItems(req.items)
+			req.imageURLs = append(req.imageURLs, item.nativeImageURLs()...)
 		}
 		select {
 		case requests <- req:
@@ -723,6 +725,30 @@ type tickerWireItem struct {
 		ID       string
 		Function struct{ Name string }
 	} `json:"tool_calls"`
+}
+
+func (i tickerWireItem) nativeImageURLs() []string {
+	var parts []struct {
+		Type string
+		URL  json.RawMessage `json:"image_url"`
+	}
+	if json.Unmarshal(i.Content, &parts) != nil {
+		return nil
+	}
+	var urls []string
+	for _, part := range parts {
+		switch part.Type {
+		case "input_image":
+			var url string
+			_ = json.Unmarshal(part.URL, &url)
+			urls = append(urls, url)
+		case "image_url":
+			var imageURL struct{ URL string }
+			_ = json.Unmarshal(part.URL, &imageURL)
+			urls = append(urls, imageURL.URL)
+		}
+	}
+	return urls
 }
 
 func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {

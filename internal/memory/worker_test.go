@@ -259,14 +259,14 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 			src := &fakeEpochSource{
 				e: conversation.Epoch{ID: 7, OwnedAfterID: 1, MemoryVersion: 1, CurrentVersion: 4, Summary: literal},
 				rows: []conversation.StoredTurn{
-					{ID: 1, HasInitialImage: true, Turn: conversation.Turn{User: "image://" + second, Assistant: "old context"}},
+					{ID: 1, ImageIDs: []string{second}, Turn: conversation.Turn{User: "old caption", Assistant: "old context"}},
 					{ID: 2, Turn: conversation.Turn{User: literal}},
-					{ID: 3, HasInitialImage: true, Turn: conversation.Turn{User: "image://" + first + "\n\nNew caption"}},
-					{ID: 4, HasInitialImage: true, Turn: conversation.Turn{User: "image://" + second}},
+					{ID: 3, ImageIDs: []string{first, second}, Turn: conversation.Turn{User: "New caption"}},
+					{ID: 4, ImageIDs: []string{second}},
 				},
 			}
 			if tc.invalid {
-				src.rows[2].User = "image://invalid"
+				src.rows[2].ImageIDs = []string{"invalid"}
 			}
 			addition := "- Keep the reference image://" + first
 			advances, calls := 0, 0
@@ -286,9 +286,9 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 				if err := json.Unmarshal([]byte(input), &got); err != nil {
 					t.Fatal(err)
 				}
-				if !reflect.DeepEqual(ids, []string{second, first, second}) || got.ExistingDaily != literal || got.PreviousSummary != literal ||
-					len(got.Turns) != 4 || got.Turns[0].New || got.Turns[0].ImageID != second || got.Turns[1].ImageID != "" ||
-					!got.Turns[2].New || got.Turns[2].ImageID != first || got.Turns[3].ImageID != second {
+				if !reflect.DeepEqual(ids, []string{second, first, second, second}) || got.ExistingDaily != literal || got.PreviousSummary != literal ||
+					len(got.Turns) != 4 || got.Turns[0].New || !reflect.DeepEqual(got.Turns[0].ImageIDs, []string{second}) || len(got.Turns[1].ImageIDs) != 0 ||
+					!got.Turns[2].New || !reflect.DeepEqual(got.Turns[2].ImageIDs, []string{first, second}) || !reflect.DeepEqual(got.Turns[3].ImageIDs, []string{second}) {
 					t.Fatalf("wrong daily attachment provenance: %+v, %v", got, ids)
 				}
 				return addition, tc.response

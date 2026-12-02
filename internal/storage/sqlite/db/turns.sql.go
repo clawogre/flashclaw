@@ -10,7 +10,7 @@ import (
 )
 
 const addTurnInputs = `-- name: AddTurnInputs :execrows
-UPDATE turns SET user_text = user_text || char(10, 10) || ?1
+UPDATE turns SET user_text = CASE WHEN user_text = '' THEN ?1 ELSE user_text || char(10, 10) || ?1 END
 WHERE chat_id = ?2 AND thread_id = ?3 AND id = ?4 AND assistant_text = ''
 `
 
@@ -35,16 +35,16 @@ func (q *Queries) AddTurnInputs(ctx context.Context, arg AddTurnInputsParams) (i
 }
 
 const beginTurn = `-- name: BeginTurn :one
-INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, has_initial_image)
+INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, image_ids)
 VALUES (?, ?, ?, '', ?)
 RETURNING id
 `
 
 type BeginTurnParams struct {
-	ChatID          int64
-	ThreadID        int64
-	UserText        string
-	HasInitialImage int64
+	ChatID   int64
+	ThreadID int64
+	UserText string
+	ImageIds string
 }
 
 func (q *Queries) BeginTurn(ctx context.Context, arg BeginTurnParams) (int64, error) {
@@ -52,7 +52,7 @@ func (q *Queries) BeginTurn(ctx context.Context, arg BeginTurnParams) (int64, er
 		arg.ChatID,
 		arg.ThreadID,
 		arg.UserText,
-		arg.HasInitialImage,
+		arg.ImageIds,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -85,7 +85,7 @@ func (q *Queries) FinishTurn(ctx context.Context, arg FinishTurnParams) (int64, 
 }
 
 const listNewestTurns = `-- name: ListNewestTurns :many
-SELECT id, user_text, assistant_text, has_initial_image
+SELECT id, user_text, assistant_text, image_ids
 FROM turns
 WHERE chat_id = ? AND thread_id = ? AND id > ?3 AND id <= ?4
 ORDER BY id DESC
@@ -101,10 +101,10 @@ type ListNewestTurnsParams struct {
 }
 
 type ListNewestTurnsRow struct {
-	ID              int64
-	UserText        string
-	AssistantText   string
-	HasInitialImage int64
+	ID            int64
+	UserText      string
+	AssistantText string
+	ImageIds      string
 }
 
 func (q *Queries) ListNewestTurns(ctx context.Context, arg ListNewestTurnsParams) ([]ListNewestTurnsRow, error) {
@@ -126,7 +126,7 @@ func (q *Queries) ListNewestTurns(ctx context.Context, arg ListNewestTurnsParams
 			&i.ID,
 			&i.UserText,
 			&i.AssistantText,
-			&i.HasInitialImage,
+			&i.ImageIds,
 		); err != nil {
 			return nil, err
 		}
@@ -142,7 +142,7 @@ func (q *Queries) ListNewestTurns(ctx context.Context, arg ListNewestTurnsParams
 }
 
 const listOldestTurns = `-- name: ListOldestTurns :many
-SELECT id, user_text, assistant_text, has_initial_image
+SELECT id, user_text, assistant_text, image_ids
 FROM turns
 WHERE chat_id = ? AND thread_id = ? AND id > ?3 AND id <= ?4
 ORDER BY id ASC
@@ -158,10 +158,10 @@ type ListOldestTurnsParams struct {
 }
 
 type ListOldestTurnsRow struct {
-	ID              int64
-	UserText        string
-	AssistantText   string
-	HasInitialImage int64
+	ID            int64
+	UserText      string
+	AssistantText string
+	ImageIds      string
 }
 
 func (q *Queries) ListOldestTurns(ctx context.Context, arg ListOldestTurnsParams) ([]ListOldestTurnsRow, error) {
@@ -183,7 +183,7 @@ func (q *Queries) ListOldestTurns(ctx context.Context, arg ListOldestTurnsParams
 			&i.ID,
 			&i.UserText,
 			&i.AssistantText,
-			&i.HasInitialImage,
+			&i.ImageIds,
 		); err != nil {
 			return nil, err
 		}

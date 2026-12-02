@@ -4,9 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"strings"
-
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const (
@@ -125,8 +122,8 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 		messages = append(messages, Message{Role: "assistant", Content: summaryHistoryHeading + state.Summary})
 	}
 	if err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
-		if turn.HasInitialImage && !vision.IsID(InitialImageID(turn.User)) {
-			return vision.ErrInvalidID
+		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
+			return err
 		}
 		for _, message := range historyMessages(turn) {
 			tokens += estimateHistoryMessage(message)
@@ -141,7 +138,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	}
 	if replyTo, _ := ctx.Value(replyTargetKey{}).(string); replyTo != "" {
 		target := Message{Role: "assistant", Content: replyTo}
-		if len(messages) == 0 || messages[len(messages)-1] != target {
+		if len(messages) == 0 || !matchesReplyTarget(messages[len(messages)-1], target) {
 			if tokens+estimateMessage(replyTo) > contextTokenBudget {
 				return nil, errContextOverBudget
 			}
@@ -151,6 +148,10 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	return append(messages, Message{Role: "user", Content: text}), nil
 }
 
+func matchesReplyTarget(message, target Message) bool {
+	return message.Role == target.Role && message.Content == target.Content && message.ToolRound == nil && len(message.ImageIDs) == 0
+}
+
 func historyMessages(turn StoredTurn) []Message {
 	return turnMessages(turn, true)
 }
@@ -158,17 +159,21 @@ func historyMessages(turn StoredTurn) []Message {
 func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 	messages := make([]Message, 0, 2+2*len(turn.ToolRounds))
 	offset := 0
+	initial := true
 	appendInput := func(end int) {
-		if offset != 0 {
+		start := offset
+		if !initial {
 			if offset == end {
 				return
 			}
-			offset += len("\n\n") // The separator added by AddTurnInputs.
+			if offset != 0 {
+				start += len("\n\n") // The separator added by AddTurnInputs.
+			}
 		}
-		message := Message{Role: "user", Content: turn.User[offset:end]}
-		if offset == 0 && turn.HasInitialImage {
-			message.ImageID = InitialImageID(message.Content)
-			_, message.Content, _ = strings.Cut(message.Content, "\n\n")
+		message := Message{Role: "user", Content: turn.User[start:end]}
+		if initial {
+			message.ImageIDs = turn.ImageIDs
+			initial = false
 		}
 		if activeHistory && turn.Assistant == "" {
 			quoted, _ := json.Marshal(message.Content)
@@ -184,7 +189,7 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 		if activeHistory {
 			for _, call := range round.Calls {
 				if id := call.retrievedImageID(); id != "" {
-					messages = append(messages, Message{Role: "user", Content: ImageToolLabel(id), ImageID: id})
+					messages = append(messages, Message{Role: "user", Content: ImageToolLabel(id), ImageIDs: []string{id}})
 				}
 			}
 		}

@@ -122,7 +122,11 @@ func (s *Store) EpochTurns(ctx context.Context, e conversation.Epoch, afterID in
 	}
 	turns := make([]conversation.StoredTurn, 0, len(rows))
 	for _, row := range rows {
-		turns = append(turns, conversation.StoredTurn{ID: row.ID, HasInitialImage: row.HasInitialImage != 0, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}, MemoryReplyTarget: row.ReplyTarget})
+		ids, err := decodeTurnImageIDs(row.ImageIds)
+		if err != nil {
+			return nil, err
+		}
+		turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}, MemoryReplyTarget: row.ReplyTarget})
 	}
 	if err := attachToolRounds(ctx, s.q, e.Key, turns); err != nil {
 		return nil, err

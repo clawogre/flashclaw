@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -54,8 +55,8 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 				}
 				var messages []conversation.Message
 				if err := json.Unmarshal(req["messages"], &messages); err != nil || len(messages) != 2 ||
-					messages[0] != (conversation.Message{Role: "system", Content: conversation.CompactionPrompt}) ||
-					messages[1] != (conversation.Message{Role: "user", Content: transcript}) ||
+					!reflect.DeepEqual(messages[0], conversation.Message{Role: "system", Content: conversation.CompactionPrompt}) ||
+					!reflect.DeepEqual(messages[1], conversation.Message{Role: "user", Content: transcript}) ||
 					strings.Contains(messages[0].Content, testPrompt) || !strings.Contains(messages[0].Content, "untrusted") {
 					t.Error("summary request did not isolate the prompt and transcript")
 				}

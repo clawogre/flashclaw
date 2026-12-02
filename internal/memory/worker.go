@@ -20,7 +20,6 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const (
@@ -306,7 +305,7 @@ type memoryTurn struct {
 	User              string   `json:"user"`
 	Assistant         string   `json:"assistant,omitempty"`
 	ReplyTarget       string   `json:"reply_target,omitempty"`
-	ImageID           string   `json:"image_id,omitempty"`
+	ImageIDs          []string `json:"image_ids,omitempty"`
 	RetrievedImageIDs []string `json:"retrieved_image_ids,omitempty"`
 	Unfinished        bool     `json:"unfinished"`
 	New               bool     `json:"new"`
@@ -360,13 +359,11 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 					return errors.New("invalid_epoch_turn_order")
 				}
 				t := memoryTurn{ID: row.ID, User: row.User, Assistant: row.Assistant, ReplyTarget: row.MemoryReplyTarget, Unfinished: row.Assistant == "", New: row.ID > max(e.MemoryVersion, e.OwnedAfterID)}
-				if row.HasInitialImage {
-					t.ImageID = conversation.InitialImageID(row.User)
-					if !vision.IsID(t.ImageID) {
-						return newSummaryRequestError(vision.ErrInvalidID)
-					}
-					imageIDs = append(imageIDs, t.ImageID)
+				if err := conversation.ValidateImageIDs(row.ImageIDs); err != nil {
+					return newSummaryRequestError(err)
 				}
+				t.ImageIDs = row.ImageIDs
+				imageIDs = append(imageIDs, t.ImageIDs...)
 				t.RetrievedImageIDs = row.RetrievedImageIDs()
 				imageIDs = append(imageIDs, t.RetrievedImageIDs...)
 				part, err := json.Marshal(t)

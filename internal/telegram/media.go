@@ -60,12 +60,11 @@ func messageAttachment(m *models.Message) *attachment {
 }
 
 type mediaTransport struct {
-	workspace            string
-	dataDir              string
-	http                 *http.Client
-	slots                chan struct{}
-	images               *vision.Store
-	localVisualProtected []string
+	workspace string
+	dataDir   string
+	http      *http.Client
+	slots     chan struct{}
+	images    *vision.Store
 }
 
 func newMediaTransport(workspace string, client *http.Client) *mediaTransport {

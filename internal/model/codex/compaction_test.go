@@ -186,7 +186,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 			for i := range 3 {
 				var turnID int64
 				if i < 2 {
-					turnID, err = store.BeginImageTurn(ctx, key, ref+"\n\n"+strings.Repeat("caption ", 100), "")
+					turnID, err = store.BeginImageTurn(ctx, key, strings.Repeat("caption ", 100), "", []string{id})
 				} else {
 					turnID, err = store.BeginTurn(ctx, key, literal)
 				}
@@ -229,7 +229,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 					t.Fatalf("wrong summary input shape: %d items", len(items))
 				}
 				transcript := string(items[0].Content)
-				if strings.Count(transcript, ref) != 2 || !strings.Contains(transcript, literal) ||
+				if strings.Count(transcript, id) != 2 || !strings.Contains(transcript, "image_ids") || !strings.Contains(transcript, literal) ||
 					!strings.Contains(transcript, "tool_history") || strings.Contains(transcript, "base64,") {
 					t.Fatal("transcript lost its text references or tool history")
 				}

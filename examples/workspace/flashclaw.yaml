@@ -11,6 +11,8 @@ model:
   name: gpt-6.2-sol
   # 可选：含原生图像的完整 JSON 请求体上限（字节）。省略或设为 0 时使用 64 MiB。
   # image_request_max_bytes: 67108864
+  # 仅用于未知图像估算规则的模型；0 表示禁用固定估算。
+  # image_tokens_per_image: 0
   # 仅 Codex OAuth 支持，不填则使用上游默认值。
   # reasoning_effort: xhigh  # ExtraHigh
   # 使用 OpenAI-compatible 后端时，改为 openai-compatible，填入模型名并取消下两项的注释。
@@ -22,6 +24,7 @@ model:
 #   backend: openai-compatible
 #   name: your-summary-model
 #   image_request_max_bytes: 67108864  # 摘要端点独立上限（默认 64 MiB）
+#   image_tokens_per_image: 0  # 摘要端点未知规则时的独立估算值
 #   base_url: https://summary-provider.example/v1
 #   api_key: 'YOUR_SUMMARY_API_KEY'
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -56,7 +57,7 @@ func TestReplyCompactionThreshold(t *testing.T) {
 					if tc.summarize {
 						want = []Message{{Role: "assistant", Content: summaryHistoryHeading + "short summary"}, {Role: "user", Content: question}}
 					}
-					if !slices.Equal(messages, want) {
+					if !reflect.DeepEqual(messages, want) {
 						t.Fatal("unexpected request after budget check")
 					}
 					return "reply", nil
@@ -64,7 +65,7 @@ func TestReplyCompactionThreshold(t *testing.T) {
 				summarize: func(_ context.Context, transcript string) (string, error) {
 					calls++
 					got := decodeTranscript(t, transcript)
-					if calls != 1 || got.PreviousSummary != "" || !slices.Equal(got.Turns, []transcriptTurn{{Turn: past}}) {
+					if calls != 1 || got.PreviousSummary != "" || !reflect.DeepEqual(got.Turns, []transcriptTurn{{Turn: past}}) {
 						t.Fatal("large turn did not arrive intact in a single request")
 					}
 					return "short summary", nil
@@ -134,7 +135,7 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 				t.Fatal("current input was not saved before compaction")
 			}
 			got := decodeTranscript(t, transcript)
-			if calls != 1 || !slices.Equal(got.Turns, prefix) {
+			if calls != 1 || !reflect.DeepEqual(got.Turns, prefix) {
 				t.Fatalf("summary request %d contained %d raw turns, want %d in order", calls, len(got.Turns), len(prefix))
 			}
 			if got.PreviousSummary != priorSummary || strings.Count(transcript, priorSummary) != 1 {
@@ -150,7 +151,7 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 			}
 			want = append(want, Message{Role: "user", Content: initialInput})
 			batch, err := TakeFollowUps(ctx)
-			if err != nil || !slices.Equal(request, want) || !slices.Equal(batch, []string{"follow-up"}) {
+			if err != nil || !reflect.DeepEqual(request, want) || !slices.Equal(batch, []string{"follow-up"}) {
 				t.Fatalf("rebuilt request = %+v", request)
 			}
 			return "answer", nil
@@ -213,7 +214,7 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 	model := summarizingModel{summarize: func(_ context.Context, transcript string) (string, error) {
 		calls++
 		got := decodeTranscript(t, transcript)
-		if got.PreviousSummary != want.PreviousSummary || !slices.Equal(got.Turns, want.Turns) ||
+		if got.PreviousSummary != want.PreviousSummary || !reflect.DeepEqual(got.Turns, want.Turns) ||
 			(want.PreviousSummary != "" && strings.Count(transcript, want.PreviousSummary) != 1) {
 			t.Fatal("manual compaction summarized the wrong history")
 		}
@@ -264,7 +265,7 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 	model := summarizingModel{summarize: func(_ context.Context, transcript string) (string, error) {
 		calls++
 		got := decodeTranscript(t, transcript)
-		if calls != 1 || history.state != snapshot || got.PreviousSummary != prior || !slices.Equal(got.Turns, want) {
+		if calls != 1 || history.state != snapshot || got.PreviousSummary != prior || !reflect.DeepEqual(got.Turns, want) {
 			t.Fatal("manual compaction did not send the full active snapshot before saving")
 		}
 		return "compact facts", nil
@@ -309,7 +310,7 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 				summarize: func(_ context.Context, transcript string) (string, error) {
 					calls++
 					got := decodeTranscript(t, transcript)
-					if calls != 1 || !slices.Equal(got.Turns, []transcriptTurn{{Turn: large}}) {
+					if calls != 1 || !reflect.DeepEqual(got.Turns, []transcriptTurn{{Turn: large}}) {
 						t.Fatal("compaction did not submit the large turn intact in one request")
 					}
 					return "short summary", tc.summaryErr
@@ -345,15 +346,15 @@ func TestCompactCaptionlessImageWithoutTextSavings(t *testing.T) {
 	ref := "image://" + id
 	summary := "The user shared " + ref + ", showing a blue notebook beside a lamp."
 	history := &fakeHistory{}
-	history.seed(Turn{User: ref, Assistant: "A notebook."})
-	history.turns[0].HasInitialImage = true
+	history.seed(Turn{Assistant: "A notebook."})
+	history.turns[0].ImageIDs = []string{id}
 	model := compactionImageModel{
 		summarizingModel: summarizingModel{summarize: func(context.Context, string) (string, error) {
 			t.Fatal("image compaction fell back to text")
 			return "", nil
 		}},
 		summarizeImages: func(_ context.Context, transcript string, ids []string) (string, error) {
-			if got := decodeTranscript(t, transcript); len(got.Turns) != 1 || got.Turns[0].User != ref || !slices.Equal(ids, []string{id}) {
+			if got := decodeTranscript(t, transcript); len(got.Turns) != 1 || got.Turns[0].User != "" || !slices.Equal(got.Turns[0].ImageIDs, []string{id}) || !slices.Equal(ids, []string{id}) {
 				t.Fatal("captionless image lost its typed reference")
 			}
 			return summary, nil

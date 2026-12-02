@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -20,23 +21,33 @@ func (s *Store) BeginTurn(ctx context.Context, key conversation.Key, input strin
 
 // BeginTurnWithReplyTarget persists just the verified question reference for memory extraction.
 func (s *Store) BeginTurnWithReplyTarget(ctx context.Context, key conversation.Key, input, target string) (int64, error) {
-	return s.beginTurn(ctx, key, input, target, 0)
+	return s.beginTurn(ctx, key, input, target, nil)
 }
 
-// BeginImageTurn marks the initial reference as an attachment in the same
-// transaction as the turn; untrusted input can still contain literal URLs.
-func (s *Store) BeginImageTurn(ctx context.Context, key conversation.Key, input, target string) (int64, error) {
-	if !vision.IsID(conversation.InitialImageID(input)) {
+// BeginImageTurn saves ordered image references alongside the untouched input.
+func (s *Store) BeginImageTurn(ctx context.Context, key conversation.Key, input, target string, ids []string) (int64, error) {
+	if len(ids) == 0 {
 		return 0, vision.ErrInvalidID
 	}
-	return s.beginTurn(ctx, key, input, target, 1)
+	return s.beginTurn(ctx, key, input, target, ids)
 }
 
-func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, target string, hasImage int64) (int64, error) {
-	if strings.TrimSpace(input) == "" {
+func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, target string, ids []string) (int64, error) {
+	if strings.TrimSpace(input) == "" && len(ids) == 0 {
 		return 0, errors.New("nonempty turn input required")
 	}
-	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input, HasInitialImage: hasImage}
+	imageIDs := "[]"
+	if len(ids) != 0 {
+		if err := conversation.ValidateImageIDs(ids); err != nil {
+			return 0, err
+		}
+		body, err := json.Marshal(ids)
+		if err != nil {
+			return 0, fmt.Errorf("encode turn image IDs: %w", err)
+		}
+		imageIDs = string(body)
+	}
+	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input, ImageIds: imageIDs}
 	if s.notifyEpoch != nil {
 		return s.beginEpochTurn(ctx, key, params, target)
 	}
@@ -45,6 +56,20 @@ func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, targ
 		return 0, fmt.Errorf("begin turn: %w", err)
 	}
 	return id, nil
+}
+
+func decodeTurnImageIDs(raw string) ([]string, error) {
+	if raw == "[]" {
+		return nil, nil
+	}
+	var ids []string
+	if err := json.Unmarshal([]byte(raw), &ids); err != nil || ids == nil {
+		return nil, errors.New("invalid stored turn image list")
+	}
+	if err := conversation.ValidateImageIDs(ids); err != nil {
+		return nil, err
+	}
+	return ids, nil
 }
 
 func (s *Store) AddTurnInputs(ctx context.Context, key conversation.Key, id int64, batch string) error {
@@ -99,7 +124,11 @@ func (s *Store) OldestTurns(ctx context.Context, key conversation.Key, afterID, 
 		}
 		turns := make([]conversation.StoredTurn, 0, len(rows))
 		for _, row := range rows {
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, HasInitialImage: row.HasInitialImage != 0, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			ids, err := decodeTurnImageIDs(row.ImageIds)
+			if err != nil {
+				return nil, err
+			}
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
 		}
 		return turns, nil
 	})
@@ -115,7 +144,11 @@ func (s *Store) NewestTurns(ctx context.Context, key conversation.Key, afterID, 
 		}
 		turns := make([]conversation.StoredTurn, 0, len(rows))
 		for _, row := range rows {
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, HasInitialImage: row.HasInitialImage != 0, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			ids, err := decodeTurnImageIDs(row.ImageIds)
+			if err != nil {
+				return nil, err
+			}
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
 		}
 		return turns, nil
 	})

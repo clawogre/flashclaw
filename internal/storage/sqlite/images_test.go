@@ -124,9 +124,9 @@ func TestTakeModelImagesUsesStoredAndLegacyRasterDimensions(t *testing.T) {
 	}
 	ctx = conversation.WithModelImage(conversation.WithImageStore(ctx, store), legacy)
 	clean, parts, err := conversation.TakeModelImages(ctx, []conversation.Message{
-		{Role: "user", ImageID: id},
+		{Role: "user", ImageIDs: []string{id}},
 		{Role: "user", Content: "image://" + id},
-		{Role: "user", ImageID: id},
+		{Role: "user", ImageIDs: []string{id}},
 	})
 	if err != nil || len(parts) != 2 || len(parts[0]) != 1 || len(parts[2]) != 2 || parts[0][0] != parts[2][0] {
 		t.Fatalf("unexpected request image parts: %v", err)

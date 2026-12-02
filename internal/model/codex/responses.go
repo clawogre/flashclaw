@@ -364,7 +364,7 @@ func (m *Model) encodeInference(req map[string]any, operation string, input []an
 			}
 		}
 		textRequest["input"] = textInput
-		if err := model.CheckImageTokens(m.name, operation, parts, textRequest); err != nil {
+		if err := m.imageBudget.CheckImageTokens(m.name, operation, parts, textRequest); err != nil {
 			return nil, err
 		}
 	}
