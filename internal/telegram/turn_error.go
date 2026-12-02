@@ -34,7 +34,7 @@ func turnErrorDetails(err error) (reason, detail string) {
 		return "visual_photo_source", "未处理由机器人代发或自动转发的照片。请在当前话题亲自发送。"
 	case errors.Is(err, errVisualPhotoUnavailable):
 		return "visual_photo_unavailable", "未能从 Telegram 下载照片，模型没有看到图片。"
-	case errors.Is(err, vision.ErrImageStoreUnavailable), errors.Is(err, vision.ErrImageNotFound), errors.Is(err, vision.ErrImageMismatch):
+	case errors.Is(err, vision.ErrInvalidID), errors.Is(err, vision.ErrImageStoreUnavailable), errors.Is(err, vision.ErrImageNotFound), errors.Is(err, vision.ErrImageMismatch):
 		return "visual_image_unavailable", "暂时无法保存或按 ID 读取图片。"
 	case errors.Is(err, vision.ErrUnsupportedFormat), errors.Is(err, vision.ErrWebPDepth):
 		return "visual_image_unsupported", "图片格式不支持，或无法按无损规则转换。请发送静态 JPEG、PNG、WebP 或 GIF。"
@@ -48,6 +48,8 @@ func turnErrorDetails(err error) (reason, detail string) {
 		return "compaction_rebuild_failed", "上下文压缩已保存，本轮暂时无法使用更新后的上下文回复。"
 	case errors.Is(err, conversation.ErrCompactionInputTooLarge):
 		return "compaction_input_too_large", "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。"
+	case errors.Is(err, conversation.ErrImageSummaryUnavailable):
+		return "image_summary_unavailable", "摘要模型暂时不能接收历史图片，原上下文未压缩。"
 	case errors.Is(err, conversation.ErrCompaction):
 		return "compaction_failed", "上下文压缩失败，本次压缩未生效。"
 	case errors.Is(err, conversation.ErrHistory):

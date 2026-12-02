@@ -53,10 +53,7 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 	s := &Store{conn: conn, q: db.New(conn)}
 	key := conversation.Key{ChatID: 100, ThreadID: 42}
 	const user, answer, summary = "existing input", "existing reply", "existing summary"
-	id, err := s.BeginTurn(ctx, key, user)
-	if err != nil {
-		t.Fatal(err)
-	}
+	id := seedLegacyTurn(t, s, key, user, "")
 	round, err := s.SaveToolRound(ctx, key, id, "", []conversation.ToolCall{{ID: "call", Name: "read_file", Arguments: "{}"}})
 	if err != nil {
 		t.Fatal(err)
@@ -79,11 +76,10 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 	checkEarlierData := func(t *testing.T) {
 		t.Helper()
 		checkContext(t, s, key, conversation.ContextState{ThroughID: id, Summary: summary, LastID: id})
-		turns, err := s.OldestTurns(ctx, key, 0, id, 1)
-		if err != nil || len(turns) != 1 || turns[0].User != user || turns[0].Assistant != answer ||
-			len(turns[0].ToolRounds) != 1 || len(turns[0].ToolRounds[0].Calls) != 1 ||
-			turns[0].ToolRounds[0].Calls[0].HistoryResult() != "existing result" {
-			t.Fatalf("earlier turns = %+v, %v", turns, err)
+		turn := readLegacyTurn(t, s, key, id)
+		if turn.User != user || turn.Assistant != answer || len(turn.ToolRounds) != 1 || len(turn.ToolRounds[0].Calls) != 1 ||
+			turn.ToolRounds[0].Calls[0].HistoryResult() != "existing result" {
+			t.Fatalf("earlier turn = %+v", turn)
 		}
 		timers, err := s.ListTickers(ctx, key, now)
 		if err != nil || len(timers) != 1 || timers[0].Name != timer.Name || !timers[0].NextAt.Equal(now.Add(5*time.Minute)) {

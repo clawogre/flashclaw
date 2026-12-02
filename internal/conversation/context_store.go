@@ -13,6 +13,7 @@ type ContextState struct {
 type StoredTurn struct {
 	ID int64
 	Turn
+	HasInitialImage   bool
 	ToolRounds        []StoredToolRound
 	MemoryReplyTarget string
 }

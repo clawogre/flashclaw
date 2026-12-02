@@ -114,7 +114,7 @@ func (s *Store) Epoch(ctx context.Context, id int64) (conversation.Epoch, error)
 }
 
 func (s *Store) EpochTurns(ctx context.Context, e conversation.Epoch, afterID int64, limit int) ([]conversation.StoredTurn, error) {
-	// Memory deliberately reads user/assistant text, not tool payloads or attachments.
+	// Read user/assistant text and the typed initial attachment reference, not tool payloads.
 	rows, err := s.q.ListMemoryEpochTurns(ctx, db.ListMemoryEpochTurnsParams{ChatID: e.Key.ChatID, ThreadID: int64(e.Key.ThreadID),
 		AfterID: max(afterID, e.BaseThroughID), ThroughID: e.CurrentVersion, TurnLimit: int64(limit)})
 	if err != nil {
@@ -122,7 +122,7 @@ func (s *Store) EpochTurns(ctx context.Context, e conversation.Epoch, afterID in
 	}
 	turns := make([]conversation.StoredTurn, 0, len(rows))
 	for _, row := range rows {
-		turns = append(turns, conversation.StoredTurn{ID: row.ID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}, MemoryReplyTarget: row.ReplyTarget})
+		turns = append(turns, conversation.StoredTurn{ID: row.ID, HasInitialImage: row.HasInitialImage != 0, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}, MemoryReplyTarget: row.ReplyTarget})
 	}
 	return turns, nil
 }

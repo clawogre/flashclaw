@@ -105,9 +105,10 @@ type ToolRound struct {
 }
 
 type Turn struct {
-	ID            int64
-	ChatID        int64
-	ThreadID      int64
-	UserText      string
-	AssistantText string
+	ID              int64
+	ChatID          int64
+	ThreadID        int64
+	UserText        string
+	AssistantText   string
+	HasInitialImage int64
 }

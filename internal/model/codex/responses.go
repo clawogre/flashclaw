@@ -74,15 +74,15 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
-	ctx, imageURL, err := conversation.TakeModelImageURL(ctx, messages)
+	ctx, imageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
 	if err != nil {
 		return "", err
 	}
-	if imageURL != "" {
+	if len(imageURLs) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
 	}
 	var ids conversation.ToolCallIDs
-	input, err := encodeMessages(messages, &ids, imageURL)
+	input, err := encodeMessages(messages, &ids, imageURLs)
 	if err != nil {
 		return "", err
 	}
@@ -101,7 +101,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	// Do not stream partial reasoning from a visual request to Telegram before
 	// the completed response has been validated.
-	if imageURL == "" && conversation.HasReasoningSummarySink(ctx) {
+	if len(imageURLs) == 0 && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -141,9 +141,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
-			if imageURL != "" {
-				if err := completed.rejectImageEcho(imageURL); err != nil {
-					return err
+			for _, urls := range imageURLs {
+				for _, url := range urls {
+					if err := completed.rejectImageEcho(url); err != nil {
+						return err
+					}
 				}
 			}
 			var err error
@@ -367,7 +369,7 @@ type inputItem struct {
 	Content []map[string]any `json:"content"`
 }
 
-func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, imageURL string) ([]any, error) {
+func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, imageURLs map[int][]string) ([]any, error) {
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
 		return nil, errors.New("Codex input must end with a user message")
 	}
@@ -389,11 +391,13 @@ func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallI
 		switch msg.Role {
 		case "user":
 			item := userInput(msg.Content)
-			if imageURL != "" && index == len(messages)-1 {
+			if urls := imageURLs[index]; len(urls) != 0 {
 				if msg.Content == "" {
 					item.Content = nil
 				}
-				item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": imageURL, "detail": "auto"})
+				for _, url := range urls {
+					item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": url, "detail": "auto"})
+				}
 			}
 			out = append(out, item)
 		case "assistant":

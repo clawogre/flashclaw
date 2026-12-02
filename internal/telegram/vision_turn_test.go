@@ -373,3 +373,77 @@ func TestReplyPhotoRequiresSameChatTopicAndUser(t *testing.T) {
 		})
 	}
 }
+
+type referenceHistoryModel struct{ conversation.Model }
+
+func (referenceHistoryModel) Summarize(context.Context, string) (string, error) {
+	return "", errors.New("unexpected text-only summary")
+}
+
+func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
+	const caption = "First screenshot"
+	const next = "An unrelated follow-up"
+	_, pngData := testAttachmentPhotos(t)
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			ctx, requests, provider := tickerTestModel(t, backend)
+			history := openContextTestStore(t)
+			images := vision.NewStore(t.TempDir(), history)
+			id, err := images.Put(ctx, strings.NewReader(pngData))
+			if err != nil {
+				t.Fatal(err)
+			}
+			sess := conversation.New(referenceHistoryModel{provider}, history, tickerTestKey)
+			ctx = conversation.WithImageStore(ctx, images)
+			result := make(chan error, 1)
+			go func() { _, err := sess.ReplyWithImageID(ctx, caption, id, images); result <- err }()
+			req := waitTicker(t, ctx, requests)
+			if !slices.Equal(req.items, []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}) {
+				t.Fatalf("first: %+v", req.items)
+			}
+			req.reply <- tickerTestResponse{text: "first reply"}
+			if err := waitTicker(t, ctx, result); err != nil {
+				t.Fatal(err)
+			}
+
+			literal := "image://" + id + "\n\n" + next
+			go func() { _, err := sess.Reply(ctx, literal); result <- err }()
+			req = waitTicker(t, ctx, requests)
+			want := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}, {kind: "assistant", text: "first reply"}, {kind: "user", text: literal}}
+			if !slices.Equal(req.items, want) {
+				t.Fatalf("active history: got %+v, want %+v", req.items, want)
+			}
+			req.reply <- tickerTestResponse{text: "second reply"}
+			if err := waitTicker(t, ctx, result); err != nil {
+				t.Fatal(err)
+			}
+			before, turns := loadContextTestTurns(t, history, tickerTestKey)
+			if len(turns) != 2 || !turns[0].HasInitialImage || turns[1].HasInitialImage {
+				t.Fatalf("typed attachment history: %+v", turns)
+			}
+			if _, err := sess.Compact(ctx); !errors.Is(err, conversation.ErrImageSummaryUnavailable) {
+				t.Fatalf("compaction must not silently skip images: %v", err)
+			}
+			after, _ := loadContextTestTurns(t, history, tickerTestKey)
+			if after != before {
+				t.Fatal("failed compaction changed history")
+			}
+			if err := sess.Reset(ctx); err != nil {
+				t.Fatal(err)
+			}
+			go func() { _, err := sess.Reply(ctx, "After reset"); result <- err }()
+			req = waitTicker(t, ctx, requests)
+			if !slices.Equal(req.items, []tickerTestItem{{kind: "user", text: "After reset"}}) {
+				t.Fatalf("reset replayed an old attachment: %+v", req.items)
+			}
+			req.reply <- tickerTestResponse{text: "third reply"}
+			if err := waitTicker(t, ctx, result); err != nil {
+				t.Fatal(err)
+			}
+			record, err := images.Metadata(ctx, id)
+			if err != nil || record.UseCount != 2 {
+				t.Fatalf("successful ID reads: %+v, %v", record, err)
+			}
+		})
+	}
+}

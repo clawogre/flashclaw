@@ -185,13 +185,7 @@ func TestMemoryEpochMigrationKeepsVersion8History(t *testing.T) {
 		t.Fatal(err)
 	}
 	key := conversation.Key{ChatID: -50, ThreadID: 2}
-	old, err := s.BeginTurn(ctx, key, "pre-upgrade input")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FinishTurn(ctx, key, old, "pre-upgrade reply"); err != nil {
-		t.Fatal(err)
-	}
+	old := seedLegacyTurn(t, s, key, "pre-upgrade input", "pre-upgrade reply")
 	if err := s.SaveTelegramGroupTraceName(ctx, key.ChatID, "pre-upgrade group"); err != nil {
 		t.Fatal(err)
 	}

@@ -637,6 +637,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return reply.question.text
 		})
 		modelCtx = conversation.WithReplyTarget(modelCtx, item.questionContext)
+		if media != nil {
+			modelCtx = conversation.WithImageStore(modelCtx, media.images)
+		}
 		if imageID != "" {
 			reply.text, err = session.ReplyWithImageID(modelCtx, item.text, imageID, media.images)
 			if err != nil {

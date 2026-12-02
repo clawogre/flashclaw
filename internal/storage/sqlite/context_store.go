@@ -9,6 +9,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 var _ conversation.ContextStore = (*Store)(nil)
@@ -19,10 +20,23 @@ func (s *Store) BeginTurn(ctx context.Context, key conversation.Key, input strin
 
 // BeginTurnWithReplyTarget persists just the verified question reference for memory extraction.
 func (s *Store) BeginTurnWithReplyTarget(ctx context.Context, key conversation.Key, input, target string) (int64, error) {
+	return s.beginTurn(ctx, key, input, target, 0)
+}
+
+// BeginImageTurn marks the initial reference as an attachment in the same
+// transaction as the turn; untrusted input can still contain literal URLs.
+func (s *Store) BeginImageTurn(ctx context.Context, key conversation.Key, input, target string) (int64, error) {
+	if !vision.IsID(conversation.InitialImageID(input)) {
+		return 0, vision.ErrInvalidID
+	}
+	return s.beginTurn(ctx, key, input, target, 1)
+}
+
+func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, target string, hasImage int64) (int64, error) {
 	if strings.TrimSpace(input) == "" {
 		return 0, errors.New("nonempty turn input required")
 	}
-	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input}
+	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input, HasInitialImage: hasImage}
 	if s.notifyEpoch != nil {
 		return s.beginEpochTurn(ctx, key, params, target)
 	}
@@ -85,7 +99,7 @@ func (s *Store) OldestTurns(ctx context.Context, key conversation.Key, afterID, 
 		}
 		turns := make([]conversation.StoredTurn, 0, len(rows))
 		for _, row := range rows {
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, HasInitialImage: row.HasInitialImage != 0, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
 		}
 		return turns, nil
 	})
@@ -101,7 +115,7 @@ func (s *Store) NewestTurns(ctx context.Context, key conversation.Key, afterID, 
 		}
 		turns := make([]conversation.StoredTurn, 0, len(rows))
 		for _, row := range rows {
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, HasInitialImage: row.HasInitialImage != 0, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
 		}
 		return turns, nil
 	})

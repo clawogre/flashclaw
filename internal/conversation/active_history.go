@@ -4,6 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const (
@@ -118,6 +121,9 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 		messages = append(messages, Message{Role: "assistant", Content: summaryHistoryHeading + state.Summary})
 	}
 	if err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
+		if turn.HasInitialImage && !vision.IsID(InitialImageID(turn.User)) {
+			return vision.ErrInvalidID
+		}
 		for _, message := range historyMessages(turn) {
 			tokens += estimateHistoryMessage(message)
 			if tokens > contextTokenBudget {
@@ -164,7 +170,12 @@ func turnMessages(turn StoredTurn) []Message {
 			}
 			offset += len("\n\n") // The separator added by AddTurnInputs.
 		}
-		messages = append(messages, Message{Role: "user", Content: turn.User[offset:end]})
+		message := Message{Role: "user", Content: turn.User[offset:end]}
+		if offset == 0 && turn.HasInitialImage {
+			message.ImageID = InitialImageID(message.Content)
+			_, message.Content, _ = strings.Cut(message.Content, "\n\n")
+		}
+		messages = append(messages, message)
 		offset = end
 	}
 	for i := range turn.ToolRounds {

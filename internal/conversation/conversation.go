@@ -17,6 +17,7 @@ type Message struct {
 	Role      string     `json:"role"`
 	Content   string     `json:"content"`
 	ToolRound *ToolRound `json:"tool_round,omitempty"`
+	ImageID   string     `json:"-"`
 }
 
 type Model interface {
@@ -60,18 +61,27 @@ func New(model Model, store ContextStore, key Key) *Session {
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	text = limit(strings.TrimSpace(text))
-	return s.reply(ctx, text, text, nil)
+	return s.reply(ctx, text, text, nil, "")
 }
 
-func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error)) (reply string, err error) {
+func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageID string) (reply string, err error) {
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() { turn.End(err) }()
-	if text == "" && image == nil {
+	if text == "" && image == nil && imageID == "" {
 		return "", errors.New("empty user message")
 	}
 	var id int64
-	if store, ok := s.store.(interface {
+	if imageID != "" {
+		store, ok := s.store.(interface {
+			BeginImageTurn(context.Context, Key, string, string) (int64, error)
+		})
+		if !ok {
+			return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
+		}
+		target, _ := ctx.Value(replyTargetKey{}).(string)
+		id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target))
+	} else if store, ok := s.store.(interface {
 		BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
 	}); ok {
 		target, _ := ctx.Value(replyTargetKey{}).(string)
@@ -102,6 +112,9 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	request, err := s.replyMessages(ctx, id, text)
 	if err != nil {
 		return "", err
+	}
+	if imageID != "" {
+		request[len(request)-1].ImageID = imageID
 	}
 	ctx, request = withMemoryReference(ctx, request)
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)

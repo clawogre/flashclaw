@@ -67,11 +67,10 @@ func (p *OpenAI) WithTools(registry *tools.Registry) *OpenAI {
 }
 
 type openAIRequest struct {
-	Model      string          `json:"model"`
-	Messages   []openAIMessage `json:"messages"`
-	Tools      []openAITool    `json:"tools,omitempty"`
-	imageIndex int
-	imageParts []openAIContentPart
+	Model    string          `json:"model"`
+	Messages []openAIMessage `json:"messages"`
+	Tools    []openAITool    `json:"tools,omitempty"`
+	images   map[int][]openAIContentPart
 }
 
 type openAIMessage struct {
@@ -120,25 +119,21 @@ type openAIChoice struct {
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.complete", "")
 	defer func() { turn.End(err) }()
-	ctx, imageURL, err := conversation.TakeModelImageURL(ctx, messages)
+	ctx, imageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
 	if err != nil {
 		return "", err
 	}
-	if imageURL != "" {
+	if len(imageURLs) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
 	}
 	input := openAIRequest{Model: p.name, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
-	for _, m := range messages {
-		input.appendHistory(m, &ids)
-	}
-	if imageURL != "" {
-		input.imageIndex = len(input.Messages) - 1
-		if text := messages[len(messages)-1].Content; text != "" {
-			input.imageParts = append(input.imageParts, openAIContentPart{Type: "text", Text: text})
+	for i, m := range messages {
+		if urls := imageURLs[i]; len(urls) != 0 {
+			input.setImages(len(input.Messages), m.Content, urls)
 		}
-		input.imageParts = append(input.imageParts, openAIContentPart{Type: "image_url", ImageURL: &openAIImageURL{URL: imageURL}})
+		input.appendHistory(m, &ids)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -163,7 +158,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		var followUps []string
 		var calls []openAIToolCall
 		choice, err := p.chat(ctx, body, enabled, "model.complete", func(choice openAIChoice) error {
-			if err := vision.RejectEcho(imageURL, choice.Message.Content); err != nil {
+			if err := vision.RejectModelImageEcho(imageURLs, false, choice.Message.Content); err != nil {
 				return err
 			}
 			var err error
@@ -179,10 +174,10 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				// Validate the entire batch before the first Execute, including
 				// IDs from prior rounds and functions we did not advertise.
 				for _, call := range calls {
-					if err := vision.RejectEcho(imageURL, call.ID, call.Function.Name); err != nil {
+					if err := vision.RejectModelImageEcho(imageURLs, false, call.ID, call.Function.Name); err != nil {
 						return err
 					}
-					if err := vision.RejectJSONEcho(imageURL, call.Function.Arguments); err != nil {
+					if err := vision.RejectModelImageEcho(imageURLs, true, call.Function.Arguments); err != nil {
 						return err
 					}
 					if used[call.ID] || !call.valid(allowed) {
@@ -331,19 +326,34 @@ func (c openAIChoice) toolCalls() ([]openAIToolCall, error) {
 	return calls, nil
 }
 
+func (r *openAIRequest) setImages(index int, text string, urls []string) {
+	parts := make([]openAIContentPart, 0, 1+len(urls))
+	if text != "" {
+		parts = append(parts, openAIContentPart{Type: "text", Text: text})
+	}
+	for _, url := range urls {
+		parts = append(parts, openAIContentPart{Type: "image_url", ImageURL: &openAIImageURL{URL: url}})
+	}
+	if r.images == nil {
+		r.images = make(map[int][]openAIContentPart)
+	}
+	r.images[index] = parts
+}
+
 func (r openAIRequest) encode() ([]byte, error) {
 	var request any = r
-	if len(r.imageParts) != 0 {
+	if len(r.images) != 0 {
 		messages := make([]any, len(r.Messages))
 		for i, message := range r.Messages {
-			messages[i] = message
+			if parts, ok := r.images[i]; ok {
+				messages[i] = struct {
+					Role    string              `json:"role"`
+					Content []openAIContentPart `json:"content"`
+				}{Role: "user", Content: parts}
+			} else {
+				messages[i] = message
+			}
 		}
-		// The multimodal user message has array content; keep every other
-		// message on the unchanged scalar-content wire path.
-		messages[r.imageIndex] = struct {
-			Role    string              `json:"role"`
-			Content []openAIContentPart `json:"content"`
-		}{Role: "user", Content: r.imageParts}
 		request = struct {
 			Model    string       `json:"model"`
 			Messages []any        `json:"messages"`
@@ -354,7 +364,7 @@ func (r openAIRequest) encode() ([]byte, error) {
 	if err != nil {
 		return nil, errors.New("encode model request")
 	}
-	if len(r.imageParts) != 0 && len(body) > maxToolRequestBytes {
+	if len(r.images) != 0 && len(body) > maxToolRequestBytes {
 		return nil, errors.New("model image request exceeds size limit")
 	}
 	if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {

@@ -50,3 +50,21 @@ func RejectJSONEcho(url, raw string) error {
 		}
 	}
 }
+
+// RejectModelImageEcho applies the verbatim echo guard to every supplied image.
+func RejectModelImageEcho(images map[int][]string, structured bool, values ...string) error {
+	for _, urls := range images {
+		for _, url := range urls {
+			if structured {
+				for _, value := range values {
+					if err := RejectJSONEcho(url, value); err != nil {
+						return err
+					}
+				}
+			} else if err := RejectEcho(url, values...); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}

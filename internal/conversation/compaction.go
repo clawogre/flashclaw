@@ -44,6 +44,10 @@ type transcriptTurn struct {
 
 var ErrCompaction = errors.New("conversation compaction failed")
 
+// ErrImageSummaryUnavailable prevents text-only summary paths from discarding
+// an attachment while their image transport is not wired.
+var ErrImageSummaryUnavailable = errors.New("summary model image input is not available")
+
 // ErrCompactionInputTooLarge means the compaction input exceeds a model or transport limit.
 var ErrCompactionInputTooLarge = errors.New("compaction input exceeds model or transport limits")
 
@@ -160,6 +164,9 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	transcript := compactionTranscript{PreviousSummary: state.Summary}
 	throughID := state.ThroughID
 	err := s.walkTurns(ctx, state.ThroughID, lastID, func(turn StoredTurn) error {
+		if turn.HasInitialImage {
+			return ErrImageSummaryUnavailable
+		}
 		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Assistant == ""}
 		if len(turn.ToolRounds) != 0 {
 			messages := turnMessages(turn)
