@@ -27,6 +27,7 @@ install -m 0644 -- packaging/rpm/flashclaw.service "$stage/SOURCES/flashclaw.ser
 install -m 0644 -- packaging/rpm/init-workspace.sh "$stage/SOURCES/init-workspace.sh"
 install -m 0644 -- examples/workspace/flashclaw.yaml "$stage/SOURCES/flashclaw.yaml.example"
 install -m 0644 -- examples/workspace/prompts/DEFAULT.md "$stage/SOURCES/DEFAULT.md"
+install -m 0644 -- THIRD_PARTY_NOTICES.txt "$stage/SOURCES/THIRD_PARTY_NOTICES.txt"
 CGO_ENABLED=0 GOOS=linux GOARCH=$go_arch ./scripts/build.sh "$binary"
 version_line=$("$binary" --version)
 if [[ ! $version_line =~ ^flashclaw\ v([0-9]{2}\.(0?[1-9]|1[0-2])\.[1-9][0-9]*)\ \(commit\ [0-9a-f]{40}\)$ ]]; then

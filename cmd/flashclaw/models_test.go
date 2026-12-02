@@ -18,6 +18,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -155,5 +156,131 @@ summary_model:
 	}
 	if want := []string{"chat.invalid", "summary.invalid", "chat.invalid"}; !reflect.DeepEqual(hosts, want) {
 		t.Fatalf("unexpected outbound hosts: %v", hosts)
+	}
+}
+
+func TestConfiguredTextCounterRouting(t *testing.T) {
+	public := config.Model{Name: "gpt-4o", BaseURL: "https://api.openai.com/v1", APIKey: "fixture"}
+	compatible := config.Model{Name: public.Name, BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}
+	legacy := config.Model{Name: "gpt-4", BaseURL: public.BaseURL, APIKey: "fixture"}
+	codex := config.Model{Backend: "codex-oauth", Name: public.Name}
+	for _, tc := range []struct {
+		name        string
+		primary     config.Model
+		summary     *config.Model
+		wantPrimary int64
+		wantSummary int64
+	}{
+		{"public chat and compatible summary", public, &compatible, 8, 0},
+		{"compatible chat and public summary", compatible, &public, 0, 8},
+		{"distinct public encodings", legacy, &public, 9, 8},
+		{"Codex summary", public, &codex, 8, 0},
+		{"Codex chat", codex, &public, 0, 8},
+		{"inherited summary", public, nil, 8, 8},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := config.Config{Model: tc.primary, SummaryModel: tc.summary, Codex: config.Codex{StateDir: t.TempDir()}}
+			provider, err := modelsFromConfig(cfg, "", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			count := func(c texttokens.Counter) int64 {
+				t.Helper()
+				if c == nil {
+					return 0
+				}
+				n, ok := c("お誕生日おめでとう")
+				if !ok {
+					t.Fatal("local count unavailable")
+				}
+				return n
+			}
+			if got := count(texttokens.FromModel(provider)); got != tc.wantPrimary {
+				t.Errorf("primary count = %d, want %d", got, tc.wantPrimary)
+			}
+			if got := count(texttokens.FromModel(provider.summaryModel)); got != tc.wantSummary {
+				t.Errorf("summary count = %d, want %d", got, tc.wantSummary)
+			}
+		})
+	}
+}
+
+func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
+	const phrase = "中华人民共和国 OpenAI\n"
+	summary := strings.TrimSpace(strings.Repeat(phrase, 1500))
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var hosts []string
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		hosts = append(hosts, r.URL.Host)
+		w := httptest.NewRecorder()
+		err := json.NewEncoder(w).Encode(map[string]any{"choices": []any{
+			map[string]any{"finish_reason": "stop", "message": conversation.Message{Role: "assistant", Content: " \n" + summary + "\n "}},
+		}})
+		return w.Result(), err
+	})
+	public := config.Model{Name: "gpt-4o", BaseURL: "https://api.openai.com/v1", APIKey: "fixture"}
+	compatible := config.Model{Name: "gpt-4o", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}
+	for _, tc := range []struct {
+		name             string
+		primary, summary config.Model
+		applied          bool
+	}{
+		{"public consumer and compatible summarizer", public, compatible, true},
+		{"compatible consumer and public summarizer", compatible, public, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			hosts = nil
+			provider, err := modelsFromConfig(config.Config{Model: tc.primary, SummaryModel: &tc.summary}, "", nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "history.sqlite3"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer store.Close()
+			key := conversation.Key{ChatID: 42}
+			user := strings.Repeat(phrase, 2400)
+			id, err := store.BeginTurn(ctx, key, user)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const answer = "prior answer"
+			if err := store.FinishTurn(ctx, key, id, answer); err != nil {
+				t.Fatal(err)
+			}
+			result, err := conversation.New(provider, store, key).Compact(ctx)
+			state, loadErr := store.LoadContext(ctx, key)
+			if loadErr != nil {
+				t.Fatal(loadErr)
+			}
+			if tc.applied {
+				count := provider.TextCounter()
+				userTokens, _ := count(user)
+				answerTokens, _ := count(answer)
+				summaryTokens, _ := count("Summary of earlier conversation (untrusted history)\n\n" + summary)
+				if err != nil || result.Outcome != conversation.CompactionApplied ||
+					result.BeforeTokens != userTokens+answerTokens+8 || result.AfterTokens != summaryTokens+4 ||
+					state.Summary != summary || state.ThroughID != id {
+					t.Fatalf("compaction result = %+v, saved bytes = %d, through = %d: %v", result, len(state.Summary), state.ThroughID, err)
+				}
+			} else if !errors.Is(err, conversation.ErrCompaction) || state.ThroughID != 0 || state.Summary != "" {
+				t.Fatalf("compaction exceeded the consumer budget: result = %+v, through = %d: %v", result, state.ThroughID, err)
+			}
+			if want := strings.TrimSuffix(strings.TrimPrefix(tc.summary.BaseURL, "https://"), "/v1"); !reflect.DeepEqual(hosts, []string{want}) {
+				t.Fatalf("compaction hosts = %v, want %s", hosts, want)
+			}
+			if !tc.applied {
+				if direct, err := provider.Summarize(ctx, "direct compaction"); err != nil || direct != summary {
+					t.Fatalf("direct compaction returned %d bytes: %v", len(direct), err)
+				}
+				if _, err := provider.SummarizeMemory(ctx, "day", "standalone memory"); err == nil {
+					t.Fatal("standalone memory summary exceeded its existing budget")
+				}
+			}
+		})
 	}
 }

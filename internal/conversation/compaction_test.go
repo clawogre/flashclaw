@@ -87,7 +87,7 @@ func TestEstimateMessage(t *testing.T) {
 func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
 	turn := Turn{User: "\x00雪\n\""}
 	want := estimateMessage(unfinishedHistoryHeading, `"\u0000雪\n\""`)
-	if got := estimateTurn(StoredTurn{Turn: turn}); got != want {
+	if got := (historyEstimator{}).turn(StoredTurn{Turn: turn}); got != want {
 		t.Fatalf("unfinished estimate = %d, want %d", got, want)
 	}
 }
@@ -172,13 +172,13 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 			}
 			var tailTokens int64
 			for _, turn := range tail {
-				tailTokens += estimateTurn(StoredTurn{Turn: turn})
+				tailTokens += (historyEstimator{}).turn(StoredTurn{Turn: turn})
 			}
-			before := estimateSummary(priorSummary) + tailTokens
+			before := (historyEstimator{}).summary(priorSummary) + tailTokens
 			for _, turn := range prefix {
-				before += estimateTurn(StoredTurn{Turn: turn.Turn})
+				before += (historyEstimator{}).turn(StoredTurn{Turn: turn.Turn})
 			}
-			want := CompactionResult{CompactionApplied, before, estimateSummary(newSummary) + tailTokens}
+			want := CompactionResult{CompactionApplied, before, (historyEstimator{}).summary(newSummary) + tailTokens}
 			if progress.Result != want {
 				t.Fatalf("progress result = %+v, want %+v", progress.Result, want)
 			}
@@ -201,8 +201,8 @@ func TestCompactionTailStopsBeforeOversizedPair(t *testing.T) {
 	history.seed(Turn{User: strings.Repeat("雪", compactionTailTokens)})
 	history.seed(Turn{User: "newest", Assistant: "recent reply"})
 	session := New(nil, history, Key{})
-	lastID, tokens, err := session.compactionPrefix(t.Context(), history.state)
-	if err != nil || lastID != history.turns[2].ID-1 || tokens != estimateTurn(history.turns[2]) {
+	lastID, tokens, err := session.compactionPrefix(t.Context(), history.state, historyEstimator{})
+	if err != nil || lastID != history.turns[2].ID-1 || tokens != (historyEstimator{}).turn(history.turns[2]) {
 		t.Fatalf("prefix ends at %d, tail tokens=%d, err=%v", lastID, tokens, err)
 	}
 }
@@ -237,7 +237,7 @@ func TestManualCompactionUsesOnlyNewRawTurns(t *testing.T) {
 	state := history.state
 	ctx := WithCompactionObserver(t.Context(), func(CompactionProgress) { t.Fatal("progress for a summary-only context") })
 	result, err := session.Compact(ctx)
-	wantEmpty := CompactionResult{CompactionNoRawTurns, estimateSummary(state.Summary), estimateSummary(state.Summary)}
+	wantEmpty := CompactionResult{CompactionNoRawTurns, (historyEstimator{}).summary(state.Summary), (historyEstimator{}).summary(state.Summary)}
 	if err != nil || result != wantEmpty || history.state != state || calls != 1 {
 		t.Fatalf("manual no-op result=%+v state=%+v calls=%d err=%v", result, history.state, calls, err)
 	}

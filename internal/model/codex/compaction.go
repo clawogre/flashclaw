@@ -94,7 +94,11 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 				}
 			}
 		}
-		summary, err = conversation.ValidateCompactionSummary(completed.text)
+		if operation == "model.compaction" {
+			summary, err = conversation.ValidateCompactionResponse(ctx, completed.text, nil)
+		} else {
+			summary, err = conversation.ValidateCompactionSummary(completed.text)
+		}
 		return err
 	})
 	if ctx.Err() != nil {

@@ -183,7 +183,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	}
 	defer history.Close()
 	if cfg.Memory.Enabled {
-		worker, closeWorker, err := startMemory(ctx, layout, path, history, provider, logger, recorder)
+		worker, closeWorker, err := startMemory(ctx, layout, path, history, provider.summaryModel, logger, recorder)
 		if err != nil {
 			logger.Error("Start workspace memory worker failed")
 			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {

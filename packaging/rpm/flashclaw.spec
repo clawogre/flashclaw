@@ -10,6 +10,7 @@ Source1:        flashclaw.service
 Source2:        init-workspace.sh
 Source3:        flashclaw.yaml.example
 Source4:        DEFAULT.md
+Source5:        THIRD_PARTY_NOTICES.txt
 BuildRequires:  systemd-rpm-macros
 Requires:       bash
 Requires:       systemd
@@ -25,6 +26,7 @@ install -D -m 0644 "%{SOURCE1}" "%{buildroot}%{_unitdir}/flashclaw.service"
 install -D -m 0755 "%{SOURCE2}" "%{buildroot}%{_libexecdir}/flashclaw/init-workspace"
 install -D -m 0644 "%{SOURCE3}" "%{buildroot}%{_datadir}/flashclaw/templates/flashclaw.yaml.example"
 install -D -m 0644 "%{SOURCE4}" "%{buildroot}%{_datadir}/flashclaw/templates/DEFAULT.md"
+install -D -m 0644 "%{SOURCE5}" "%{buildroot}%{_licensedir}/%{name}/THIRD_PARTY_NOTICES.txt"
 
 %post
 # Do not preset, enable or start this service on install. The owner supplies
@@ -46,6 +48,7 @@ fi
 %systemd_preun flashclaw.service
 
 %files
+%license %{_licensedir}/%{name}/THIRD_PARTY_NOTICES.txt
 %{_bindir}/flashclaw
 %{_unitdir}/flashclaw.service
 %dir %{_libexecdir}/flashclaw
