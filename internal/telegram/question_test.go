@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -14,11 +15,13 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
@@ -71,7 +74,7 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 		case "answerCallbackQuery":
 			f.acks <- r.FormValue("callback_query_id")
 			telegramOK(w, true)
-		case "sendMessage", "sendRichMessage", "editMessageReplyMarkup":
+		case "sendMessage", "sendRichMessage", "editMessageReplyMarkup", "editMessageText":
 			chat, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
 			thread, _ := strconv.Atoi(r.FormValue("message_thread_id"))
 			if chat != questionTestChat || r.FormValue("parse_mode") != "" {
@@ -80,7 +83,7 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 			m := models.Message{
 				Date: 123, Chat: models.Chat{ID: chat}, From: &models.User{ID: 100, IsBot: true}, Text: r.FormValue("text"),
 			}
-			if method == "editMessageReplyMarkup" {
+			if method == "editMessageReplyMarkup" || method == "editMessageText" {
 				m.ID, _ = strconv.Atoi(r.FormValue("message_id"))
 				thread = questionTestTopic
 			} else {
@@ -101,7 +104,10 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 				m.Text = testRichMarkdown(t, r.FormValue("rich_message"))
 			}
 			f.output <- questionTestEvent{method, m}
-			if strings.HasPrefix(m.Text, "Unconfirmed question\n") {
+			if method == "editMessageText" && strings.HasPrefix(m.Text, "Rejected edit\n") {
+				w.WriteHeader(http.StatusBadRequest)
+				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: synthetic edit rejection"}`)
+			} else if m.Text == "Unconfirmed question" {
 				telegramOK(w, models.Message{})
 			} else {
 				telegramOK(w, m)
@@ -239,8 +245,7 @@ func (f *questionBotTest) ask(mode, text string) models.Message {
 	f.push(f.msg(input, nil))
 	f.request(input)
 	m := f.expect("sendMessage")
-	want := text + "\n\n1. " + questionTestLabel + "\n2. " + questionTestOther + "\n\n也可直接回复此消息。"
-	if m.Text != want || !isQuestionMessage(&m) || m.ReplyMarkup == nil {
+	if m.Text != text || len(m.Entities) != 0 || !isQuestionMessage(&m) || m.ReplyMarkup == nil {
 		f.t.Fatalf("unexpected question message: %+v", m)
 	}
 	rows := m.ReplyMarkup.InlineKeyboard
@@ -259,19 +264,53 @@ func (f *questionBotTest) ask(mode, text string) models.Message {
 	return m
 }
 
-func (f *questionBotTest) answered(m models.Message, input string) {
+func questionTestHistory(m models.Message) string {
+	return m.Text + "\n\n1. " + questionTestLabel + "\n2. " + questionTestOther
+}
+
+func (f *questionBotTest) closed(m models.Message, first, second bool) models.Message {
 	f.t.Helper()
-	cleared := f.expect("editMessageReplyMarkup")
+	cleared := f.expect("editMessageText")
 	if cleared.ID != m.ID || cleared.ReplyMarkup == nil || len(cleared.ReplyMarkup.InlineKeyboard) != 0 {
-		f.t.Fatalf("keyboard was not cleared: %+v", cleared)
+		f.t.Fatalf("keyboard was not cleared on the original message: %+v", cleared)
 	}
+	wantText := m.Text + "\n"
+	var wantEntities []models.MessageEntity
+	for i, label := range []string{questionTestLabel, questionTestOther} {
+		wantText += "\n"
+		checked := []bool{first, second}[i]
+		if checked {
+			wantText += "✅ "
+		}
+		line := fmt.Sprintf("%d. %s", i+1, label)
+		entity := models.MessageEntity{
+			Type:   models.MessageEntityTypeItalic,
+			Offset: len(utf16.Encode([]rune(wantText))), Length: len(utf16.Encode([]rune(line))),
+		}
+		wantText += line
+		wantEntities = append(wantEntities, entity)
+		if !checked {
+			entity.Type = models.MessageEntityTypeStrikethrough
+			wantEntities = append(wantEntities, entity)
+		}
+	}
+	if cleared.Text != wantText || !reflect.DeepEqual(cleared.Entities, wantEntities) {
+		f.t.Fatalf("unexpected result %q %+v, want %q %+v", cleared.Text, cleared.Entities, wantText, wantEntities)
+	}
+	return cleared
+}
+
+func (f *questionBotTest) answered(m models.Message, input string, first, second bool) models.Message {
+	f.t.Helper()
+	closed := f.closed(m, first, second)
 	request := f.request(input)
-	if len(request) < 3 || !reflect.DeepEqual(request[len(request)-2], conversation.Message{Role: "assistant", Content: m.Text}) {
-		f.t.Fatalf("the fresh answer turn lost the displayed question: %+v", request)
+	if len(request) < 3 || !reflect.DeepEqual(request[len(request)-2], conversation.Message{Role: "assistant", Content: questionTestHistory(m)}) {
+		f.t.Fatalf("the fresh answer turn lost the canonical question: %+v", request)
 	}
 	if got := f.expect("sendRichMessage"); got.Text != "reply: "+input {
 		f.t.Fatalf("unexpected final reply: %q", got.Text)
 	}
+	return closed
 }
 
 func (f *questionBotTest) quiet() {
@@ -290,9 +329,9 @@ func TestPollingAskQuestion(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			f := startQuestionBotTest(t, store)
 			defer f.stop()
-			q := f.ask("single", "🌧️ Which option?")
+			q := f.ask("single", "🌧️ **选哪项？**")
 			_, rows := loadContextTestTurns(t, store, key)
-			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:single:🌧️ Which option?", Assistant: q.Text}})
+			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:single:🌧️ **选哪项？**", Assistant: questionTestHistory(q)}})
 			f.quiet()
 
 			f.push(f.msg("busy", nil))
@@ -323,14 +362,14 @@ func TestPollingAskQuestion(t *testing.T) {
 				t.Fatalf("busy turn received an unexpected answer: %q", got.Text)
 			}
 			const answer = "通过 Telegram 按钮选择了第 2 项。"
-			f.answered(q, answer)
+			f.answered(q, answer, false, true)
 			late := f.click(q, 0)
 			f.push(late)
 			f.ack(late)
 			f.quiet()
 			_, rows = loadContextTestTurns(t, store, key)
 			checkContextTestArchive(t, rows, []conversation.Turn{
-				{User: "ask:single:🌧️ Which option?", Assistant: q.Text}, {User: "busy", Assistant: "reply: busy"}, {User: answer, Assistant: "reply: " + answer},
+				{User: "ask:single:🌧️ **选哪项？**", Assistant: questionTestHistory(q)}, {User: "busy", Assistant: "reply: busy"}, {User: answer, Assistant: "reply: " + answer},
 			})
 		})
 	})
@@ -367,10 +406,10 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.push(submit)
 			f.ack(submit)
 			const answer = "通过 Telegram 按钮选择了第 1、2 项。"
-			f.answered(q, answer)
+			f.answered(q, answer, true, true)
 			f.quiet()
 			_, rows := loadContextTestTurns(t, store, key)
-			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:multi:Which topics?", Assistant: q.Text}, {User: answer, Assistant: "reply: " + answer}})
+			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:multi:Which topics?", Assistant: questionTestHistory(q)}, {User: answer, Assistant: "reply: " + answer}})
 		})
 	})
 	t.Run("direct reply, replacement and reset", func(t *testing.T) {
@@ -381,7 +420,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			old := f.ask("single", "First question")
 			q := f.ask("multi", "Replacement question")
 			stale := f.click(old, 0)
-			old.ReplyMarkup, old.Entities, old.Text = nil, nil, ""
+			closed := f.closed(old, false, false)
 			wrongTopic, wrongUser := f.msg("wrong topic", nil), f.msg("wrong user", &q)
 			wrongTopic.Message.MessageThreadID++
 			wrongTopic.Message.ExternalReply = &models.ExternalReplyInfo{
@@ -389,18 +428,28 @@ func TestPollingAskQuestion(t *testing.T) {
 				Origin: models.MessageOrigin{Type: models.MessageOriginTypeUser, MessageOriginUser: &models.MessageOriginUser{SenderUser: *q.From}},
 			}
 			wrongUser.Message.From.ID++
-			f.push(stale, f.msg("stale text", &old), wrongTopic, wrongUser)
+			f.push(stale, f.msg("stale text", &closed), wrongTopic, wrongUser)
 			f.ack(stale)
 			if got := f.expect("sendMessage"); got.Text != fmt.Sprintf("未授权。你的用户 ID：%d；群 ID：%d。", questionTestUser+1, questionTestChat) {
 				t.Fatalf("unexpected discovery notice: %q", got.Text)
 			}
 			f.quiet()
+			toggle := f.click(q, 0)
+			f.push(toggle)
+			f.ack(toggle)
+			f.expect("editMessageReplyMarkup")
 			f.push(f.msg("busy", nil))
 			f.request("busy")
-			f.push(f.msg("/a/path", &q))
+			reply := f.msg("我选第 2 项", &q)
+			reply.Message.Quote = &models.TextQuote{Text: q.Text}
+			f.push(reply)
 			close(f.release)
 			f.expect("sendRichMessage")
-			f.answered(q, "/a/path")
+			f.answered(q, "我选第 2 项", false, false)
+
+			path := f.ask("single", "Which path?")
+			f.push(f.msg("/a/path", &path))
+			f.answered(path, "/a/path", false, false)
 
 			reset := f.ask("single", "Reset question")
 			f.updateID++
@@ -408,8 +457,9 @@ func TestPollingAskQuestion(t *testing.T) {
 			if got := f.expect("sendMessage"); got.Text != "已开启新对话。" {
 				t.Fatalf("unexpected reset notice %q", got.Text)
 			}
+			closed = f.closed(reset, false, false)
 			late := f.click(reset, 0)
-			f.push(late, f.msg("late direct reply", &reset))
+			f.push(late, f.msg("late direct reply", &closed))
 			f.ack(late)
 			f.quiet()
 			ordinary := models.Message{ID: 888, Chat: q.Chat, From: q.From, Text: "ordinary bot message", MessageThreadID: questionTestTopic, IsTopicMessage: true}
@@ -432,23 +482,64 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.push(press, f.msg("answer to unconfirmed question", &failed))
 			f.ack(press)
 			f.quiet()
+			press = f.click(q, 0)
+			f.push(press)
+			f.ack(press)
+			closed := f.answered(q, "通过 Telegram 按钮选择了第 1 项。", true, false)
+			open := f.ask("single", "Open at restart")
 			f.stop()
 
 			restarted := startQuestionBotTest(t, store)
 			defer restarted.stop()
-			press = restarted.click(q, 1)
-			q.ReplyMarkup = nil // The bot text still identifies the expired question.
-			restarted.push(press, restarted.msg("stale reply after restart", &q))
+			press = restarted.click(open, 1)
+			legacy := q
+			legacy.ReplyMarkup = nil
+			legacy.Text = questionTestHistory(q) + "\n\n" + questionReplyHint
+			legacy.Entities = []models.MessageEntity{questionHintEntity(legacy.Text)}
+			restarted.push(press, restarted.msg("stale open reply after restart", &open), restarted.msg("stale legacy reply after restart", &legacy))
 			restarted.ack(press)
 			restarted.quiet()
-			restarted.push(restarted.msg("ordinary after restart", nil))
+			// Result styling alone is also possible in ordinary bot messages.
+			restarted.push(restarted.msg("ordinary after restart", &closed))
 			request := restarted.request("ordinary after restart")
-			if len(request) != 5 || request[1].Content != q.Text || request[3].Content != failed.Text {
+			if len(request) != 9 || request[1].Content != questionTestHistory(q) || request[3].Content != questionTestHistory(failed) || request[7].Content != questionTestHistory(open) {
 				t.Fatalf("restart lost saved questions or injected an answer: %+v", request)
 			}
 			restarted.expect("sendRichMessage")
 			restarted.quiet()
 		})
+	})
+}
+
+type questionResetFailStore struct {
+	*sqlite.Store
+}
+
+func (s questionResetFailStore) ResetContext(context.Context, conversation.Key) error {
+	return errors.New("synthetic reset failure")
+}
+
+func TestPollingAskQuestionFailedResetAndEdit(t *testing.T) {
+	store := questionResetFailStore{openContextTestStore(t)}
+	synctest.Test(t, func(t *testing.T) {
+		f := startQuestionBotTest(t, store)
+		defer f.stop()
+		q := f.ask("single", "Rejected edit")
+		f.updateID++
+		f.push(commandUpdate(f.updateID, questionTestTopic, questionTestChat, questionTestUser, "/new"))
+		if got := f.expect("sendMessage"); got.Text == "已开启新对话。" {
+			t.Fatalf("failed reset reported success: %q", got.Text)
+		}
+		f.quiet()
+		click := f.click(q, 0)
+		f.push(click)
+		f.ack(click)
+		f.answered(q, "通过 Telegram 按钮选择了第 1 项。", true, false)
+
+		late := f.click(q, 1)
+		f.push(late, f.msg("duplicate text", &q))
+		f.ack(late)
+		f.quiet()
 	})
 }
 
