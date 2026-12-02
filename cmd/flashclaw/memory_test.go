@@ -147,7 +147,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}
 	// Start with a chat omission flag on the caller to detect accidental inheritance.
 	_, stop, err := startMemory(tracing.OmitWorkspaceMemoryInput(ctx),
-		workspace.Layout{WorkDir: dir}, path, history, provider, zap.NewNop(), recorder)
+		workspace.Layout{WorkDir: dir}, path, history, provider.summaryModel, zap.NewNop(), recorder)
 	if err != nil {
 		t.Fatal(err)
 	}

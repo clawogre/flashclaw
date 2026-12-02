@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -132,6 +133,22 @@ func reportCompaction(ctx context.Context, progress CompactionProgress) {
 // ValidateCompactionSummary trims surrounding whitespace and enforces the
 // local summary budget. The result is rejected in full when it exceeds it.
 func ValidateCompactionSummary(summary string) (string, error) {
+	return (historyEstimator{}).validateSummary(summary)
+}
+
+type compactionConsumerKey struct{}
+
+// ValidateCompactionResponse uses the continued chat's budget when a session
+// is compacting persistent history. A direct request uses its provider's counter.
+func ValidateCompactionResponse(ctx context.Context, summary string, provider texttokens.Counter) (string, error) {
+	estimate, ok := ctx.Value(compactionConsumerKey{}).(historyEstimator)
+	if !ok {
+		estimate = historyEstimator{count: provider}
+	}
+	return estimate.validateSummary(summary)
+}
+
+func (e historyEstimator) validateSummary(summary string) (string, error) {
 	summary = strings.TrimSpace(summary)
 	if summary == "" {
 		return "", errors.New("compaction summary is empty")
@@ -139,7 +156,7 @@ func ValidateCompactionSummary(summary string) (string, error) {
 	if !utf8.ValidString(summary) {
 		return "", errors.New("compaction summary is not valid UTF-8")
 	}
-	if estimateSummary(summary) > compactionSummaryTokens {
+	if e.summary(summary) > compactionSummaryTokens {
 		return "", errors.New("compaction summary exceeds estimated token budget")
 	}
 	return summary, nil
@@ -172,15 +189,16 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
+	estimate := s.historyEstimator()
 	lastID, tailTokens := state.LastID, int64(0)
 	if keepTail && lastID > state.ThroughID {
 		var err error
-		lastID, tailTokens, err = s.compactionPrefix(ctx, state)
+		lastID, tailTokens, err = s.compactionPrefix(ctx, state, estimate)
 		if err != nil {
 			return CompactionResult{}, &sessionError{ErrCompaction, "read recent turns to retain", err}
 		}
 	}
-	before := estimateSummary(state.Summary) + tailTokens
+	before := estimate.summary(state.Summary) + tailTokens
 	if lastID <= state.ThroughID {
 		return CompactionResult{CompactionNoRawTurns, before, before}, nil
 	}
@@ -213,7 +231,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 			entry.ToolHistory = string(body)
 		}
 		transcript.Turns = append(transcript.Turns, entry)
-		before += estimateTurn(turn)
+		before += estimate.turn(turn)
 		throughID = turn.ID
 		return nil
 	})
@@ -237,11 +255,12 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
+	summaryCtx := context.WithValue(ctx, compactionConsumerKey{}, estimate)
 	var summary string
 	if len(imageIDs) != 0 {
-		summary, err = imageSummarizer.SummarizeWithImages(ctx, string(body), imageIDs)
+		summary, err = imageSummarizer.SummarizeWithImages(summaryCtx, string(body), imageIDs)
 	} else {
-		summary, err = summarizer.Summarize(ctx, string(body))
+		summary, err = summarizer.Summarize(summaryCtx, string(body))
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", ctxErr}
@@ -249,11 +268,11 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	if err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "summarize history", err}
 	}
-	summary, err = ValidateCompactionSummary(summary)
+	summary, err = estimate.validateSummary(summary)
 	if err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "validate summary", err}
 	}
-	after := estimateSummary(summary) + tailTokens
+	after := estimate.summary(summary) + tailTokens
 	// Removing raw attachments is useful independently of text savings.
 	if len(imageIDs) == 0 && after >= before {
 		return CompactionResult{CompactionNoSavings, before, before}, nil
@@ -277,14 +296,14 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 
 // compactionPrefix excludes a contiguous verbatim suffix. IDs can be
 // interleaved across topics, so the scan records the actual last summarized ID.
-func (s *Session) compactionPrefix(ctx context.Context, state ContextState) (lastID, tailTokens int64, err error) {
+func (s *Session) compactionPrefix(ctx context.Context, state ContextState, estimate historyEstimator) (lastID, tailTokens int64, err error) {
 	newest, err := s.store.NewestTurns(ctx, s.key, state.ThroughID, state.LastID, compactionTailTurns)
 	if err != nil {
 		return 0, 0, &sessionError{ErrHistory, "read newest turns", err}
 	}
 	lastID = state.LastID
 	for _, turn := range newest {
-		tokens := estimateTurn(turn)
+		tokens := estimate.turn(turn)
 		if tailTokens+tokens > compactionTailTokens {
 			break
 		}

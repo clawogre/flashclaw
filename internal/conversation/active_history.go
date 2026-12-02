@@ -4,6 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
+	"unicode/utf8"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 )
 
 const (
@@ -113,7 +117,8 @@ func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, tex
 }
 
 func (s *Session) activeMessages(ctx context.Context, state ContextState, text string) ([]Message, error) {
-	tokens := estimateMessage(text) + estimateSummary(state.Summary)
+	estimate := s.historyEstimator()
+	tokens := estimate.message(text) + estimate.summary(state.Summary)
 	if tokens > contextTokenBudget {
 		return nil, errContextOverBudget
 	}
@@ -126,7 +131,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 			return err
 		}
 		for _, message := range historyMessages(turn) {
-			tokens += estimateHistoryMessage(message)
+			tokens += estimate.historyMessage(message)
 			if tokens > contextTokenBudget {
 				return errContextOverBudget
 			}
@@ -139,7 +144,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	if replyTo, _ := ctx.Value(replyTargetKey{}).(string); replyTo != "" {
 		target := Message{Role: "assistant", Content: replyTo}
 		if len(messages) == 0 || !matchesReplyTarget(messages[len(messages)-1], target) {
-			if tokens+estimateMessage(replyTo) > contextTokenBudget {
+			if tokens+estimate.message(replyTo) > contextTokenBudget {
 				return nil, errContextOverBudget
 			}
 			messages = append(messages, target)
@@ -202,6 +207,31 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 	return messages
 }
 
+// historyEstimator budgets text in the context consumed by the primary model.
+type historyEstimator struct {
+	count texttokens.Counter
+}
+
+func (s *Session) historyEstimator() historyEstimator {
+	return historyEstimator{count: texttokens.FromModel(s.model)}
+}
+
+func (e historyEstimator) message(parts ...string) int64 {
+	if e.count != nil {
+		var size int
+		for _, part := range parts {
+			if len(part) > texttokens.MaxBytes-size || !utf8.ValidString(part) {
+				return estimateMessage(parts...)
+			}
+			size += len(part)
+		}
+		if tokens, ok := e.count(strings.Join(parts, "")); ok {
+			return tokens + messageFramingTokens
+		}
+	}
+	return estimateMessage(parts...)
+}
+
 // This estimate covers history and the initial user message. Provider prompts,
 // current tool rounds, and live follow-ups have their own limits.
 func estimateMessage(parts ...string) int64 {
@@ -231,16 +261,48 @@ func runeTokenUnits(r rune) int64 {
 	}
 }
 
-func estimateHistoryMessage(message Message) int64 {
+func (e historyEstimator) historyMessage(message Message) int64 {
 	if message.ToolRound == nil {
-		return estimateMessage(message.Content)
+		return e.message(message.Content)
 	}
-	tokens := estimateWireMessage(`{"role":"assistant","content":"","tool_calls":[]}`, message.Content)
+	tokens := e.wireMessage(`{"role":"assistant","content":"","tool_calls":[]}`, message.Content)
 	for _, call := range message.ToolRound.Calls {
-		tokens += estimateWireMessage(`{"type":"function","id":"","function":{"name":"","arguments":""}}`, call.ID, call.Name, call.Arguments)
-		tokens += estimateWireMessage(`{"role":"tool","tool_call_id":"","content":""}`, call.ID, call.HistoryResult())
+		tokens += e.wireMessage(`{"type":"function","id":"","function":{"name":"","arguments":""}}`, call.ID, call.Name, call.Arguments)
+		tokens += e.wireMessage(`{"role":"tool","tool_call_id":"","content":""}`, call.ID, call.HistoryResult())
 	}
 	return tokens
+}
+
+func (e historyEstimator) wireMessage(envelope string, fields ...string) int64 {
+	if e.count != nil {
+		if body, ok := historyWireJSON(envelope, fields); ok {
+			if tokens, ok := e.count(body); ok {
+				return tokens + messageFramingTokens
+			}
+		}
+	}
+	return estimateWireMessage(envelope, fields...)
+}
+
+// Fill the empty JSON strings with escaped values. Each historical tool call
+// and result is still budgeted in its own approximate envelope.
+func historyWireJSON(envelope string, fields []string) (string, bool) {
+	var body strings.Builder
+	for _, field := range fields {
+		if len(field) > texttokens.MaxBytes || !utf8.ValidString(field) {
+			return "", false
+		}
+		prefix, rest, _ := strings.Cut(envelope, `""`)
+		quoted, _ := json.Marshal(field)
+		if body.Len()+len(prefix)+len(quoted)+len(rest) > texttokens.MaxBytes {
+			return "", false
+		}
+		body.WriteString(prefix)
+		body.Write(quoted)
+		envelope = rest
+	}
+	body.WriteString(envelope)
+	return body.String(), true
 }
 
 func estimateWireMessage(envelope string, fields ...string) int64 {
@@ -264,17 +326,17 @@ func estimateWireMessage(envelope string, fields ...string) int64 {
 	return (units+tokenUnitsPerToken-1)/tokenUnitsPerToken + messageFramingTokens
 }
 
-func estimateTurn(turn StoredTurn) int64 {
+func (e historyEstimator) turn(turn StoredTurn) int64 {
 	var tokens int64
 	for _, message := range historyMessages(turn) {
-		tokens += estimateHistoryMessage(message)
+		tokens += e.historyMessage(message)
 	}
 	return tokens
 }
 
-func estimateSummary(summary string) int64 {
+func (e historyEstimator) summary(summary string) int64 {
 	if summary == "" {
 		return 0
 	}
-	return estimateMessage(summaryHistoryHeading, summary)
+	return e.message(summaryHistoryHeading, summary)
 }
