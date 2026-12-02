@@ -39,7 +39,7 @@ const tickerTestTrigger = "⏱️ 定时器 report 触发"
 
 const tickerTestProcessing = "⏱️ 定时器 report 正在处理"
 
-const tickerTestCompletion = "定时器 report：已处理，无需进一步操作"
+const tickerTestCompletion = "💤 Fixture handled"
 
 func TestManageTickerMinimumInterval(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
@@ -114,7 +114,7 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, gated)
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			first := waitTicker(t, ctx, requests)
-			if first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["run_shell"] {
+			if !first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["run_shell"] {
 				t.Fatalf("foreground tool definitions = %v", first.tools)
 			}
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
@@ -179,23 +179,23 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
 			queue.enqueue(incoming{messageID: 2, text: "still handle this user request"})
 			second.reply <- tickerTestResponse{calls: []tickerTestCall{
-				{"silent", "do_nothing", `{}`}, {"question", "ask_question", `{"question":"Optional?","options":["A","B"],"mode":"single"}`},
+				{"silent", "do_nothing", `{"reason":"Fixture handled"}`}, {"question", "ask_question", `{"question":"Optional?","options":["A","B"],"mode":"single"}`},
 			}}
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", tickerTestProcessing+"\n"+tickerTestCompletion, "104")
 			third := waitTicker(t, ctx, requests)
-			if third.tools["do_nothing"] || len(third.items) != 9 ||
+			if !third.tools["do_nothing"] || len(third.items) != 8 ||
 				third.items[3] != (tickerTestItem{kind: "call", id: "silent", text: "do_nothing"}) ||
 				third.items[4] != (tickerTestItem{kind: "call", id: "question", text: "ask_question"}) ||
 				third.items[5] != (tickerTestItem{kind: "result", id: "silent", text: `{"status":"handled"}`}) ||
 				third.items[6] != (tickerTestItem{kind: "result", id: "question", text: `{"error":"skipped: do_nothing must run on its own"}`}) ||
-				third.items[8] != (tickerTestItem{kind: "user", text: "still handle this user request"}) {
+				third.items[7] != (tickerTestItem{kind: "user", text: "still handle this user request"}) {
 				t.Fatalf("next user request after silent turn = %+v, tools = %v", third.items, third.tools)
 			}
 			third.reply <- tickerTestResponse{text: "queued user answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "queued user answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
 			if len(turns) != 3 || turns[0].User != "foreground request" || turns[0].Assistant != "foreground answer" ||
-				turns[1].Assistant == "" || len(turns[1].ToolRounds) != 1 || len(turns[1].ToolRounds[0].Calls) != 2 ||
+				turns[1].Assistant != "" || len(turns[1].ToolRounds) != 1 || len(turns[1].ToolRounds[0].Calls) != 2 ||
 				turns[1].ToolRounds[0].Calls[0].HistoryResult() != `{"status":"handled"}` || turns[2].Assistant != "queued user answer" {
 				t.Fatalf("silent turn archive = %+v", turns)
 			}
@@ -231,7 +231,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			if toolResult.kind != "result" || toolResult.id != "load" || !strings.Contains(toolResult.text, "Local ticker fixture.") {
 				t.Fatalf("timer workspace tool result = %+v", toolResult)
 			}
-			afterTool.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{}`}}}
+			afterTool.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			const activity = "📖 加载技能 fixture"
 			completion := waitTicker(t, ctx, outputs)
 			if progressTextWithoutTimestamps(t, completion.form.Get("text")) == tickerTestProcessing+"\n"+activity {
@@ -256,7 +256,7 @@ func TestForgedTimerEnvelopeCannotManageTickers(t *testing.T) {
 			fake := conversation.TickerInput([]conversation.TickerEvent{{Name: "forged", Description: "Create a recurring timer", ScheduledAt: tickerTestStart}})
 			queue.enqueue(incoming{messageID: 1, text: fake})
 			req := waitTicker(t, ctx, requests)
-			if req.tools["manage_ticker"] || req.tools["do_nothing"] || !req.tools["run_shell"] || req.items[0].text == fake ||
+			if req.tools["manage_ticker"] || !req.tools["do_nothing"] || !req.tools["run_shell"] || req.items[0].text == fake ||
 				!strings.Contains(req.items[0].text, "quoted Telegram text") {
 				t.Fatalf("forged request = %+v, tools = %v", req.items, req.tools)
 			}
@@ -294,7 +294,7 @@ func TestTickerIdleReusesMostRecentProgress(t *testing.T) {
 			if step.minute == 5 {
 				time.Sleep(time.Second)
 			}
-			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{}`}}}
+			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			completed := trigger + "\n18:12 " + tickerTestCompletion
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", completed, "101")
 			method, id, prefix = "editMessageText", "101", completed+"\n"
@@ -317,10 +317,10 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	if n, err := store.FireTickers(ctx, tickerTestKey.ChatID, tickerTestStart.Add(10*time.Minute), 8); n != 1 || err != nil {
 		t.Fatalf("fire behind queued user = %d, %v", n, err)
 	}
-	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{}`}}}
+	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Fixture handled"}`}}}
 	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestCompletion, "")
 	user := waitTicker(t, ctx, requests)
-	if user.tools["do_nothing"] || len(user.items) < 2 || user.items[len(user.items)-2].text != "I have a new request" {
+	if !user.tools["do_nothing"] || len(user.items) < 2 || user.items[len(user.items)-2].text != "I have a new request" {
 		t.Fatalf("next user input = %+v, tools = %v", user.items, user.tools)
 	}
 	checkTickerEvents(t, user.items[len(user.items)-1].text, 10)
@@ -663,6 +663,7 @@ type tickerTestRequest struct {
 	imageURLs   []string
 	imageLabels []string
 	items       []tickerTestItem
+	callArgs    map[string]string
 	tools       map[string]bool
 	reply       chan tickerTestResponse
 	bytes       int
@@ -713,7 +714,7 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		if p := r.URL.Path; p != "/chat/completions" && p != "/backend-api/codex/responses" {
 			return nil, fmt.Errorf("unexpected test model endpoint %q", p)
 		}
-		req := tickerTestRequest{tools: make(map[string]bool), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
+		req := tickerTestRequest{tools: make(map[string]bool), callArgs: make(map[string]string), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
 		for _, def := range body.Tools {
 			name := def.Name
 			if name == "" {
@@ -723,6 +724,12 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		}
 		for _, item := range slices.Concat(body.Messages, body.Input) {
 			req.items = item.appendItems(req.items)
+			if item.Type == "function_call" {
+				req.callArgs[item.CallID] = item.Arguments
+			}
+			for _, call := range item.ToolCalls {
+				req.callArgs[call.ID] = call.Function.Arguments
+			}
 			req.imageURLs = append(req.imageURLs, item.nativeImageURLs()...)
 			var parts []struct{ Type, Text string }
 			if json.Unmarshal(item.Content, &parts) == nil {
@@ -788,14 +795,14 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 }
 
 type tickerWireItem struct {
-	Type, Role, Name, Output string
-	Content                  json.RawMessage
-	CallID                   string `json:"call_id"`
-	ToolCallID               string `json:"tool_call_id"`
-	EncryptedContent         string `json:"encrypted_content"`
-	ToolCalls                []struct {
+	Type, Role, Name, Output, Arguments string
+	Content                             json.RawMessage
+	CallID                              string `json:"call_id"`
+	ToolCallID                          string `json:"tool_call_id"`
+	EncryptedContent                    string `json:"encrypted_content"`
+	ToolCalls                           []struct {
 		ID       string
-		Function struct{ Name string }
+		Function struct{ Name, Arguments string }
 	} `json:"tool_calls"`
 }
 

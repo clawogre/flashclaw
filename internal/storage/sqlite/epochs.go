@@ -61,7 +61,7 @@ func (s *Store) publishEpoch(id int64) {
 	}
 }
 
-// FinalizeUnfinishedEpochTurn publishes the stable end of a failed reply.
+// FinalizeUnfinishedEpochTurn publishes the stable end of a turn without an assistant reply.
 func (s *Store) FinalizeUnfinishedEpochTurn(ctx context.Context, key conversation.Key, turn int64) error {
 	if s.notifyEpoch == nil {
 		return nil

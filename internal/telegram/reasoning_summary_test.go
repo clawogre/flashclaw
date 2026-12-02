@@ -448,3 +448,34 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		noReasoningSummaryCall(t, calls)
 	})
 }
+
+func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		previous := make(chan struct{})
+		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "")
+		for i := range turnProgressQueueLines {
+			progress.reportToolRoundText(fmt.Sprintf("step %d", i))
+		}
+		stamp := time.Now().In(beijingLocation).Format("15:04")
+		progress.reportSilentCompletion("**Done**\r\n<ready>")
+		noReasoningSummaryCall(t, calls)
+
+		// Publish in a different minute to check that the line keeps its report time.
+		time.Sleep(time.Minute)
+		close(previous)
+		progress.finish()
+		want := fmt.Sprintf("💬 step %d\n%s 💤 **Done** <ready>", turnProgressQueueLines-1, stamp)
+		var completions int
+		for len(calls) > 0 {
+			text := (<-calls).form.Get("text")
+			completions += strings.Count(text, "💤")
+			if strings.Contains(text, "💤") && !strings.HasSuffix(text, want) {
+				t.Errorf("completion is outside the final position or has incorrect text")
+			}
+		}
+		if completions != 1 {
+			t.Fatalf("published %d completion lines, want 1", completions)
+		}
+	})
+}

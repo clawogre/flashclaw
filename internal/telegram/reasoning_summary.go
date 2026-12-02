@@ -35,11 +35,12 @@ var beijingLocation = func() *time.Location {
 }()
 
 type progressSegment struct {
-	reportSummary       func(string)
-	reportToolRoundText func(string)
-	reportActivity      func(string, string)
-	reportCompaction    func(conversation.CompactionProgress)
-	finish              func() summaryDelivery
+	reportSummary          func(string)
+	reportToolRoundText    func(string)
+	reportActivity         func(string, string)
+	reportSilentCompletion func(string)
+	reportCompaction       func(conversation.CompactionProgress)
+	finish                 func() summaryDelivery
 }
 
 // startTurnProgress coalesces progress for a turn. Its context outlives
@@ -51,6 +52,7 @@ func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) prog
 func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) progressSegment {
 	workerCtx, cancel := context.WithCancel(ctx)
 	lines := make(chan progressLine, turnProgressQueueLines)
+	silentCompletion := make(chan progressLine, 1)
 	finishing := make(chan struct{})
 	done := make(chan struct{})
 	telemetry := newSummaryTelemetry()
@@ -62,8 +64,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			return
 		default:
 		}
-		// Preserve the record's time through batching and later edits.
-		line.text = time.Now().In(beijingLocation).Format("15:04") + " " + line.text
+		line.text = timestampProgressLine(line.text)
 		select {
 		case lines <- line:
 		default:
@@ -83,7 +84,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 				return
 			}
 		}
-		runTurnProgress(workerCtx, b, k, lines, finishing, telemetry)
+		runTurnProgress(workerCtx, b, k, lines, silentCompletion, finishing, telemetry)
 	}()
 
 	var detach func()
@@ -136,8 +137,27 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		reportToolRoundText: reportToolRoundText,
 		reportActivity:      reportActivity,
 		reportCompaction:    reportCompaction,
-		finish:              finish,
+		reportSilentCompletion: func(reason string) {
+			select {
+			case <-workerCtx.Done():
+				return
+			case <-finishing:
+				return
+			default:
+			}
+			// Reserve the terminal line even when ordinary progress fills the queue.
+			select {
+			case silentCompletion <- progressLine{text: timestampProgressLine(silentCompletionLine(reason))}:
+			default:
+			}
+		},
+		finish: finish,
 	}
+}
+
+// Preserve the record's time through batching and later edits.
+func timestampProgressLine(text string) string {
+	return time.Now().In(beijingLocation).Format("15:04") + " " + text
 }
 
 // Provider summaries sometimes begin with Markdown, even though the progress
@@ -176,7 +196,7 @@ func reasoningSummaryLine(text string) string {
 	return ""
 }
 
-func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) {
+func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports, silentCompletion <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) {
 	tickers := tickersIn(ctx)
 	message := new(progressMessage)
 	var current progressMessage
@@ -295,16 +315,15 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		batch = batch[:0]
 		return true
 	}
-	flush := func() bool {
+	drain := func() {
 		for i := 0; i < turnProgressQueueLines; i++ {
 			select {
 			case line := <-reports:
 				queue(line)
 			default:
-				return publish()
+				return
 			}
 		}
-		return publish()
 	}
 
 	var timer *time.Timer
@@ -319,11 +338,18 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		case <-ctx.Done():
 			return
 		case <-finishing:
-			flush()
+			drain()
+			select {
+			case line := <-silentCompletion:
+				queue(line)
+			default:
+			}
+			publish()
 			return
 		case <-edit:
 			edit = nil
-			if !flush() {
+			drain()
+			if !publish() {
 				return
 			}
 		case line := <-reports:

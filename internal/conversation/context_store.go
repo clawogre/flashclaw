@@ -1,6 +1,9 @@
 package conversation
 
-import "context"
+import (
+	"context"
+	"slices"
+)
 
 // ContextState is a snapshot for one conversation. The summary covers turns
 // through ThroughID. Raw turns in the snapshot have IDs in (ThroughID, LastID].
@@ -19,8 +22,22 @@ type StoredTurn struct {
 	MemoryReplyTarget string
 }
 
-// ContextStore stores active context and turn history. An empty assistant
-// answer marks an unfinished turn. A reply can update its own row until finished.
+// Unfinished reports whether the turn ended without a final answer or terminal result.
+func (t StoredTurn) Unfinished() bool {
+	if t.Assistant != "" {
+		return false
+	}
+	if len(t.ToolRounds) == 0 {
+		return true
+	}
+	// The successful terminal result is the completion record for a silent turn.
+	return !slices.ContainsFunc(t.ToolRounds[len(t.ToolRounds)-1].Calls, func(call RecordedToolCall) bool {
+		return call.Name == "do_nothing" && call.HistoryResult() == `{"status":"handled"}`
+	})
+}
+
+// ContextStore stores active context and turn history. A reply can update
+// its own row until finished. Silent turns end with a terminal tool result.
 type ContextStore interface {
 	// BeginTurn saves the initial input and returns the ID of the unfinished turn.
 	BeginTurn(ctx context.Context, key Key, input string) (int64, error)

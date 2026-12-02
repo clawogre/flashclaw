@@ -198,7 +198,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 			return err
 		}
 		imageIDs = append(imageIDs, turn.ImageIDs...)
-		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Assistant == "", ImageIDs: turn.ImageIDs}
+		entry := transcriptTurn{Turn: turn.Turn, Unfinished: turn.Unfinished(), ImageIDs: turn.ImageIDs}
 		if len(turn.ToolRounds) != 0 {
 			imageIDs = append(imageIDs, turn.RetrievedImageIDs()...)
 			messages := turnMessages(turn, false)

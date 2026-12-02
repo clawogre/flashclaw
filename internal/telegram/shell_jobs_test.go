@@ -82,7 +82,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 				return "", fmt.Errorf("invalid timer fixture")
 			}
 			responses <- response{"timer", query(strings.TrimPrefix(events[0].Description, "Poll "))}
-			done := run("do_nothing", struct{}{})
+			done := run("do_nothing", map[string]string{"reason": "Fixture handled"})
 			if done.Terminal == nil {
 				return "", fmt.Errorf("unable to complete timer fixture")
 			}

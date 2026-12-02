@@ -112,9 +112,10 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 		return "", &sessionError{ErrHistory, "begin turn", err}
 	}
 	tracing.Persistence(ctx, "history.begin", "saved")
-	if lifecycle, ok := s.store.(interface {
+	lifecycle, _ := s.store.(interface {
 		FinalizeUnfinishedEpochTurn(context.Context, Key, int64) error
-	}); ok {
+	})
+	if lifecycle != nil {
 		defer func() {
 			if err == nil {
 				return
@@ -156,6 +157,15 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+	if completed, _ := ctx.Value(silentCompletionKey{}).(func() bool); completed != nil && completed() {
+		if lifecycle != nil {
+			if err := lifecycle.FinalizeUnfinishedEpochTurn(ctx, s.key, id); err != nil {
+				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
+				return "", &sessionError{ErrHistory, "finalize silent turn", err}
+			}
+		}
+		return "", nil
 	}
 	reply = limit(strings.TrimSpace(reply))
 	if reply == "" {

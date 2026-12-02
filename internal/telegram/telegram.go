@@ -554,8 +554,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		photo = item.attachment
 	}
 	tickers := tickersIn(ctx)
-	var handled []*tickerNotice
-	silent := false
+	var silentReason string
+	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	accepted := 0
 	canAttach := false
 	var retired sync.WaitGroup
@@ -566,9 +566,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	if item.ticker != nil {
 		tickers.start(item.ticker)
-		handled = append(handled, item.ticker)
 		item.text = conversation.TickerInput([]conversation.TickerEvent{item.ticker.event})
-		modelCtx = tools.WithTickerCompletion(modelCtx, func() { silent = true })
 	} else {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
@@ -620,9 +618,6 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			events := make([]conversation.TickerEvent, 0, len(notices))
 			for _, notice := range notices {
 				events = append(events, notice.event)
-			}
-			if item.ticker != nil {
-				handled = append(handled, notices...)
 			}
 			return events, err
 		})
@@ -749,8 +744,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			reply.text, err = session.Reply(modelCtx, item.text)
 		}
 	}
-	if silent && err == nil {
-		tickers.complete(handled)
+	if silentReason != "" && err == nil {
+		progress.reportSilentCompletion(silentReason)
 	}
 	cancel()
 	if typingDone != nil {
@@ -759,7 +754,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	progress.finish().log(turnLogger)
 	stopProgress()
 	retired.Wait()
-	if silent && err == nil {
+	if silentReason != "" && err == nil {
 		return nil
 	}
 	if deliverTurn(ctx, b, k, "answer", reply, err, turnID, turnLogger) && err == nil {

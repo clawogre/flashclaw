@@ -256,12 +256,13 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			if job.ExitCode == nil || *job.ExitCode != 0 || job.Stdout != "fixture stdout" || job.Stderr != "fixture stderr" {
 				t.Fatalf("completion shell_status = %+v", job)
 			}
-			completion.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", "{}"}}}
+			completion.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestCompletion, "")
 
 			send(3, thread, envelope)
 			req = waitTicker(t, ctx, requests)
 			checkLiveShellEvents(t, req)
-			if req.tools["do_nothing"] || req.tools["start_shell"] || req.tools["manage_ticker"] || !req.tools["shell_status"] ||
+			if !req.tools["do_nothing"] || req.tools["start_shell"] || req.tools["manage_ticker"] || !req.tools["shell_status"] ||
 				!strings.Contains(req.items[len(req.items)-1].text, "quoted Telegram text") {
 				t.Fatalf("copied completion input/tools = %+v, %v", req.items, req.tools)
 			}
@@ -274,7 +275,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			}
 			select {
 			case out := <-outputs:
-				t.Fatalf("completion sent an unsolicited Telegram message: %+v", out)
+				t.Fatalf("unexpected delivery after completion progress: %+v", out)
 			default:
 			}
 			req.reply <- tickerTestResponse{text: "Copied input acknowledged"}
@@ -292,7 +293,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			send(4, thread, "Run a fresh background fixture")
 			req = waitTicker(t, ctx, requests)
 			checkLiveShellEvents(t, req)
-			if !req.tools["start_shell"] || req.tools["do_nothing"] {
+			if !req.tools["start_shell"] || !req.tools["do_nothing"] {
 				t.Fatalf("fresh direct turn tools = %v", req.tools)
 			}
 			req.reply <- tickerTestResponse{text: "Fresh answer"}
@@ -354,7 +355,7 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	close(gate.release)
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req, shellEvent(first, 7), shellEvent(second, 0))
-	if req.tools["do_nothing"] || shellFixtureToolResult(t, req, "list") != `{"tickers":[]}` {
+	if !req.tools["do_nothing"] || shellFixtureToolResult(t, req, "list") != `{"tickers":[]}` {
 		t.Fatalf("pending tool did not finish in original turn: %+v", req.items)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{startShellFixtureCall("denied", 0), shellStatusCall("verify", first)}}
@@ -372,7 +373,7 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	queue.enqueue(incoming{messageID: 2, text: "Next direct request"})
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req)
-	if !req.tools["start_shell"] || req.tools["do_nothing"] {
+	if !req.tools["start_shell"] || !req.tools["do_nothing"] {
 		t.Fatalf("normal tools after mixed turn = %v", req.tools)
 	}
 	req.reply <- tickerTestResponse{text: "Next answer"}
@@ -455,7 +456,7 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	req = waitTicker(t, ctx, requests)
 	checkCompletionTools(t, req)
 	checkLiveShellEvents(t, req, shellEvent(started.ID, 0))
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", "{}"}}}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 }
 
 func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
@@ -544,7 +545,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	req := waitTicker(t, ctx, requests)
 	checkCompletionTools(t, req)
 	checkLiveShellEvents(t, req, shellEvent(completed, 9), shellEvent(older, 11))
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", "{}"}}}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 	batches <- []models.Update{update(1, 1, scope.ThreadID, scope.ChatID, 710, "Check the interrupted jobs")}
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req)

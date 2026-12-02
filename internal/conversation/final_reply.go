@@ -19,3 +19,10 @@ func FilterFinalReply(ctx context.Context, text string) string {
 	}
 	return text
 }
+
+type silentCompletionKey struct{}
+
+// WithSilentCompletion lets a transport indicate that a terminal tool finished the turn.
+func WithSilentCompletion(ctx context.Context, completed func() bool) context.Context {
+	return context.WithValue(ctx, silentCompletionKey{}, completed)
+}
