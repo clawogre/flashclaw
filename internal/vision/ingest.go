@@ -164,10 +164,16 @@ func prepareImage(ctx context.Context, r io.Reader) (preparedImage, error) {
 		return preparedImage{}, err
 	}
 	original := imageMetadata(body, suffix, w, h)
-	scale := min(1.0, float64(MaxStoredSide)/float64(max(w, h)), math.Sqrt(float64(MaxStoredPixels)/float64(w*h)))
-	if scale == 1 && len(body) <= MaxStoredBytes {
+	if max(w, h) <= MaxStoredSide && w*h <= MaxStoredPixels && len(body) <= MaxStoredBytes {
 		return preparedImage{stored: original, original: original, body: body}, nil
 	}
+	if format == "jpeg" {
+		if orientation := jpegOrientation(body); orientation > 1 {
+			img = orientedJPEG{Image: img, orientation: orientation}
+		}
+	}
+	w, h = img.Bounds().Dx(), img.Bounds().Dy()
+	scale := min(1.0, float64(MaxStoredSide)/float64(max(w, h)), math.Sqrt(float64(MaxStoredPixels)/float64(w*h)))
 	stored, result, err := fitLosslessWebP(ctx, img, scale, func(dst io.Writer, src image.Image) error {
 		return nativewebp.Encode(dst, src, nil)
 	})
