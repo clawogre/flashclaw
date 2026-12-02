@@ -15,7 +15,7 @@ var manageTicker = Definition{
 		"properties":{
 			"action":{"type":"string","enum":["list","set","remove"]},
 			"name":{"type":"string","pattern":"^[A-Za-z0-9_-]{1,32}$","description":"Required for set and remove."},
-			"interval":{"type":"string","description":"Required for set. At least 5m."},
+			"interval":{"type":"string","description":"Required for set. At least 3m."},
 			"expires_in":{"type":"string","description":"Required for set. At least the interval and at most 30d."},
 			"description":{"type":"string","minLength":1,"maxLength":200,"description":"Required for set. One line describing the timer's task."}
 		}

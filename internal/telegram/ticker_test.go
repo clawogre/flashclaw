@@ -41,6 +41,69 @@ const tickerTestProcessing = "⏱️ 定时器 report 正在处理"
 
 const tickerTestCompletion = "定时器 report：已处理，无需进一步操作"
 
+func TestManageTickerMinimumInterval(t *testing.T) {
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			store := openContextTestStore(t)
+			ctx, requests, provider := tickerTestModel(t, backend)
+			queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
+			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
+			first := waitTicker(t, ctx, requests)
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			steps := []struct {
+				id, interval, lifetime, want string
+			}{
+				{"short-create", "2m", "1h", "interval must be 3m–30d"},
+				{"create", "3m", "1h", `"interval_minutes":3`},
+				{"update", "4m", "1h", `"interval_minutes":4`},
+				{"short-update", "2m", "1h", "interval must be 3m–30d"},
+				{"short-lifetime", "3m", "2m", "expiration must be at least the interval"},
+			}
+			var calls []tickerTestCall
+			for _, step := range steps {
+				args := fmt.Sprintf(`{"action":"set","name":"report","interval":%q,"expires_in":%q,"description":%q}`,
+					step.interval, step.lifetime, step.id)
+				calls = append(calls, tickerTestCall{step.id, "manage_ticker", args})
+			}
+			first.reply <- tickerTestResponse{calls: calls}
+			second := waitTicker(t, ctx, requests)
+			results := make(map[string]string)
+			for _, item := range second.items {
+				if item.kind == "result" {
+					results[item.id] = item.text
+				}
+			}
+			for _, step := range steps {
+				if got := results[step.id]; !strings.Contains(got, step.want) {
+					t.Errorf("%s result = %q, want %q", step.id, got, step.want)
+				}
+			}
+			second.reply <- tickerTestResponse{text: "timer updated"}
+			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "timer updated", "")
+			checkTickerFirstFire(t, store, 4, "update")
+		})
+	}
+}
+
+func checkTickerFirstFire(t *testing.T, store conversation.TickerStore, minutes int, description string) {
+	t.Helper()
+	ctx := t.Context()
+	due := tickerTestStart.Add(time.Duration(minutes) * time.Minute)
+	timers, err := store.ListTickers(ctx, tickerTestKey, tickerTestStart)
+	if err != nil || len(timers) != 1 || timers[0].Name != "report" || timers[0].Description != description || timers[0].IntervalMinutes != minutes ||
+		!timers[0].NextAt.Equal(due) || !timers[0].ExpiresAt.Equal(tickerTestStart.Add(time.Hour)) {
+		t.Fatalf("stored timers = %+v, %v, want first due at %v with a 1h lifetime", timers, err, due)
+	}
+	for _, at := range []time.Time{tickerTestStart, due.Add(-time.Nanosecond)} {
+		if n, err := store.FireTickers(ctx, tickerTestKey.ChatID, at, 8); n != 0 || err != nil {
+			t.Fatalf("fire at %v = %d, %v, want no events", at, n, err)
+		}
+	}
+	if n, err := store.FireTickers(ctx, tickerTestKey.ChatID, due, 8); n != 1 || err != nil {
+		t.Fatalf("fire at %v = %d, %v, want one event", due, n, err)
+	}
+}
+
 func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {

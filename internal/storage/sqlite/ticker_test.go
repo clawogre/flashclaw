@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"database/sql"
 	"io/fs"
 	"math"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/pressly/goose/v3"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
 )
 
 func TestTickerRestartKeepsFutureAndUnclaimedEvents(t *testing.T) {
@@ -145,9 +147,9 @@ func TestTickerDurationAndClockBounds(t *testing.T) {
 		now                  time.Time
 		valid                bool
 	}{
-		{"exact limits", "5m", "30d", start, true},
+		{"exact limits", "3m", "30d", start, true},
 		{"exact final deadline", "30d", "30d", start, true},
-		{"below minimum", "4m", "30d", start, false},
+		{"below minimum", "2m", "30d", start, false},
 		{"expired before first slot", "1h", "59m", start, false},
 		{"overflowing input", "99999999999999999999d", "30d", start, false},
 		{"five digit duration out of range", "5m", "99999d", start, false},
@@ -159,10 +161,82 @@ func TestTickerDurationAndClockBounds(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("set = %+v, %v", got, err)
 			}
-			if tc.valid && (len(got.Tickers) != 1 || got.Tickers[0].NextAt.Sub(start) < 5*time.Minute || got.Tickers[0].ExpiresAt.Sub(start) != 30*24*time.Hour) {
+			if tc.valid && (len(got.Tickers) != 1 || got.Tickers[0].NextAt.Sub(start) < 3*time.Minute || got.Tickers[0].ExpiresAt.Sub(start) != 30*24*time.Hour) {
 				t.Fatalf("valid schedule = %+v", got)
 			}
 		})
+	}
+}
+
+func TestTickerMinimumIntervalMigration(t *testing.T) {
+	ctx := t.Context()
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "history.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	migrations, err := fs.Sub(migrationFiles, "migrations")
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.UpTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	store := &Store{conn: conn, q: db.New(conn)}
+	key := conversation.Key{ChatID: -100, ThreadID: 3}
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	legacy := conversation.TickerCommand{Action: "set", Name: "legacy", Interval: "5m", ExpiresIn: "1h", Description: "existing schedule"}
+	if _, err := legacy.Execute(ctx, store, key, start); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := store.FireTickers(ctx, key.ChatID, start.Add(10*time.Minute), 8); err != nil || n != 2 {
+		t.Fatalf("seed events = %d, %v", n, err)
+	}
+	announced, err := store.AnnounceTickerEvents(ctx, key, 1)
+	if err != nil || len(announced) != 1 {
+		t.Fatalf("announce first event = %+v, %v", announced, err)
+	}
+	wantSchedule := conversation.Ticker{
+		Name: "legacy", Description: "existing schedule", IntervalMinutes: 5,
+		ExpiresAt: start.Add(time.Hour), NextAt: start.Add(15 * time.Minute),
+	}
+	if _, err := provider.UpTo(ctx, 14); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ListTickers(ctx, key, start); err != nil || !slices.Equal(got, []conversation.Ticker{wantSchedule}) {
+		t.Fatalf("schedule after Up = %+v, %v", got, err)
+	}
+
+	short := conversation.TickerCommand{Action: "set", Name: "short", Interval: "3m", ExpiresIn: "1h", Description: "short schedule"}
+	result, err := short.Execute(ctx, store, key, start)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 13); err == nil {
+		t.Fatal("Down succeeded with an incompatible short timer")
+	}
+	if got, err := store.ListTickers(ctx, key, start); err != nil || !slices.Equal(got, append([]conversation.Ticker{wantSchedule}, result.Tickers...)) {
+		t.Fatalf("schedules after failed Down = %+v, %v", got, err)
+	}
+	if _, err := store.RemoveTicker(ctx, key, short.Name); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := provider.DownTo(ctx, 13); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := store.ListTickers(ctx, key, start); err != nil || !slices.Equal(got, []conversation.Ticker{wantSchedule}) {
+		t.Fatalf("schedule after Down = %+v, %v", got, err)
+	}
+	wantEvents := []conversation.TickerEvent{
+		announced[0],
+		{ID: announced[0].ID + 1, Name: "legacy", Description: "existing schedule", ScheduledAt: start.Add(10 * time.Minute)},
+	}
+	if got, err := store.TakeTickerEvents(ctx, key, 8); err != nil || !slices.Equal(got, wantEvents) {
+		t.Fatalf("events after migration and rollback = %+v, %v, want %+v", got, err, wantEvents)
 	}
 }
 
