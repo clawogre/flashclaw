@@ -158,6 +158,7 @@ func historyMessages(turn StoredTurn) []Message {
 
 func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 	messages := make([]Message, 0, 2+2*len(turn.ToolRounds))
+	unfinished := activeHistory && turn.Unfinished()
 	offset := 0
 	initial := true
 	appendInput := func(end int) {
@@ -175,7 +176,7 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 			message.ImageIDs, message.ImageGroupID, message.LabelImageIDs = turn.ImageIDs, turn.ImageGroupID, len(turn.ImageIDs) != 0
 			initial = false
 		}
-		if activeHistory && turn.Assistant == "" {
+		if unfinished {
 			quoted, _ := json.Marshal(message.Content)
 			message.Content = unfinishedHistoryHeading + string(quoted)
 		}

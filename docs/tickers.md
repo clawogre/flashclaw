@@ -24,7 +24,7 @@
 
 OpenAI-compatible 和 Codex OAuth 在 Telegram 用户文字回合提供 `manage_ticker` 工具，用于响应当前用户的直接请求。复制或伪造平台事件标记的文字会作为引用处理，并禁用本轮定时器管理。`action` 取 `list`、`set` 或 `remove`。`set` 使用 `name`、`interval`、`expires_in` 和 `description`，`remove` 使用 `name`。工具只操作本回合所属的话题，并与命令使用相同的校验。
 
-纯定时器回合的 `do_nothing` 结束本轮，在触发进度中追加 `定时器 <名称>：已处理，无需进一步操作`，无需正式回复。此回合期间收到的用户消息继续排队。同批调用含有 `do_nothing` 或 `ask_question` 时，只尝试第一个结束型调用，其它调用记录为跳过。SQLite 保存调用、结果和回合完成记录，下一次模型请求按协议重放这些记录。
+纯定时器回合可调用 [`do_nothing`](tools.md#telegram-静默结束) 结束整轮。即使本轮处理了多个定时器事件，进度也只追加一行 `HH:mm 💤 <reason>`。此回合期间收到的用户消息继续排队。SQLite 保存事件及工具调用和结果，下一次模型请求按协议重放这些记录。
 
 ## 重启
 

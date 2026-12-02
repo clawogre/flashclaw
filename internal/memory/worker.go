@@ -358,7 +358,7 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 				if row.ID <= pos || row.ID > e.CurrentVersion {
 					return errors.New("invalid_epoch_turn_order")
 				}
-				t := memoryTurn{ID: row.ID, User: row.User, Assistant: row.Assistant, ReplyTarget: row.MemoryReplyTarget, Unfinished: row.Assistant == "", New: row.ID > max(e.MemoryVersion, e.OwnedAfterID)}
+				t := memoryTurn{ID: row.ID, User: row.User, Assistant: row.Assistant, ReplyTarget: row.MemoryReplyTarget, Unfinished: row.Unfinished(), New: row.ID > max(e.MemoryVersion, e.OwnedAfterID)}
 				if err := conversation.ValidateImageIDs(row.ImageIDs); err != nil {
 					return newSummaryRequestError(err)
 				}

@@ -110,8 +110,9 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	defer func() { turn.End(err) }()
 
 	modelCtx, cancel := context.WithCancel(ctx)
-	silent := false
-	modelCtx = tools.WithShellCompletion(modelCtx, func() { silent = true })
+	var silentReason string
+	modelCtx = tools.WithShellCompletion(modelCtx)
+	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	if shells := backgroundShellsIn(ctx); shells != nil {
 		modelCtx = shells.WithTools(modelCtx, notice.scope, nil)
 	}
@@ -129,9 +130,13 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		}
 		return
 	}
-	if !silent {
-		deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
+	if silentReason != "" {
+		progress := startTurnProgress(ctx, b, notice.scope.Key)
+		progress.reportSilentCompletion(silentReason)
+		progress.finish().log(logger)
+		return
 	}
+	deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
 }
 
 func quoteEventInput(text string) (string, bool) {

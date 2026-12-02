@@ -111,7 +111,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 						if text := r.FormValue("text"); text == attachmentContextNotice {
 							deliveries = append(deliveries, "notice")
 						} else if len(r.MultipartForm.File) != 0 || !(strings.Contains(text, "定时器 report") ||
-							strings.Contains(text, "已接入补充") || strings.Contains(text, "查询技能列表") || strings.Contains(text, "定时器已处理")) {
+							strings.Contains(text, "已接入补充") || strings.Contains(text, "查询技能列表") || strings.Contains(text, "💤 Fixture handled")) {
 							t.Errorf("unexpected text or attachment: %q", text)
 						}
 					default:
@@ -179,7 +179,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				final := prose + "\n\n" + marker
 				switch {
 				case tc.silent:
-					req.reply <- tickerTestResponse{text: final, calls: []tickerTestCall{{"silent", "do_nothing", "{}"}}}
+					req.reply <- tickerTestResponse{text: final, calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 				case tc.name == "superseded reply":
 					next := update(2, 18, key.ThreadID, key.ChatID, 710, "Cancel the attachment request.").Message
 					_, followUp, ok := route(next, key.ChatID, 710, 100, "", nil)
@@ -215,7 +215,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				}
 				_, turns := loadContextTestTurns(t, store, key)
 				if len(turns) != 1 || (!tc.silent && turns[0].Assistant != prose) ||
-					(tc.silent && (turns[0].Assistant == "" || strings.Contains(turns[0].Assistant, attachmentMarker))) {
+					(tc.silent && turns[0].Assistant != "") {
 					t.Fatalf("unexpected final history: %+v", turns)
 				}
 			})

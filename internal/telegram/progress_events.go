@@ -9,15 +9,21 @@ import (
 )
 
 func toolRoundTextLine(text string) string {
-	// The marker counts toward the line budget; leave room for the timestamp
-	// and nearby records in the progress message.
 	const maxUnits = turnProgressMaxUTF16 / 2
-	const prefix = "💬 "
 	line := strings.Join(strings.Fields(text), " ")
 	if line == "" {
 		return ""
 	}
-	units, ellipsis := len(utf16.Encode([]rune(prefix))), 0
+	return limitProgressLine("💬 ", line, maxUnits)
+}
+
+func silentCompletionLine(reason string) string {
+	line := strings.ReplaceAll(summaryLineBreaks.Replace(reason), "\n", " ")
+	return limitProgressLine("💤 ", line, turnProgressMaxUTF16-len("15:04 "))
+}
+
+func limitProgressLine(prefix, line string, maxUnits int) string {
+	units, ellipsis := utf16Units(prefix), 0
 	for i, r := range line {
 		if units < maxUnits {
 			ellipsis = i

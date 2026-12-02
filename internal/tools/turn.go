@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -78,22 +79,30 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 type shellCompletionTurnKey struct{}
 
 // WithShellCompletion limits the turn to shell status and silent completion.
-func WithShellCompletion(ctx context.Context, finish func()) context.Context {
-	ctx = context.WithValue(ctx, shellCompletionTurnKey{}, true)
-	return withSilentCompletion(ctx, "Finish this shell completion turn silently if no Telegram reply is needed. Call this tool on its own.",
-		"Shell completion handled without a Telegram reply.", finish)
+func WithShellCompletion(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shellCompletionTurnKey{}, true)
 }
 
-func withSilentCompletion(ctx context.Context, description, text string, finish func()) context.Context {
+// WithDoNothing binds silent completion to a Telegram turn.
+func WithDoNothing(ctx context.Context, finish func(string)) context.Context {
+	var completed bool
+	ctx = conversation.WithSilentCompletion(ctx, func() bool { return completed })
 	def := Definition{
-		Name: "do_nothing", Description: description,
-		Parameters: json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{}}`),
+		Name:        "do_nothing",
+		Description: "End the current Telegram turn without a final reply. Give a reason to show in progress. Call this tool on its own.",
+		Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["reason"],"properties":{"reason":{"type":"string"}}}`),
 	}
 	return withTurnTool(ctx, turnTool{def: def, terminal: true, execute: func(_ context.Context, args string) TurnResult {
 		var terminal *TerminalReply
-		output := invoke(args, func(struct{}) (any, error) {
-			finish()
-			terminal = &TerminalReply{Text: text}
+		output := invoke(args, func(input struct {
+			Reason string `json:"reason"`
+		}) (any, error) {
+			if strings.TrimSpace(input.Reason) == "" {
+				return nil, errors.New("reason must be a nonblank string")
+			}
+			completed = true
+			finish(input.Reason)
+			terminal = &TerminalReply{}
 			return map[string]string{"status": "handled"}, nil
 		})
 		return TurnResult{Output: output, Terminal: terminal}

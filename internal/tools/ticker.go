@@ -27,8 +27,3 @@ func WithTickerManager(ctx context.Context, run func(context.Context, conversati
 		return TurnResult{Output: invoke(args, func(cmd conversation.TickerCommand) (any, error) { return run(ctx, cmd) })}
 	}})
 }
-
-func WithTickerCompletion(ctx context.Context, finish func()) context.Context {
-	return withSilentCompletion(ctx, "Finish this timer-only turn without a Telegram reply when the timer events require no further action. Call this tool on its own.",
-		"Timer turn completed without a Telegram reply.", finish)
-}

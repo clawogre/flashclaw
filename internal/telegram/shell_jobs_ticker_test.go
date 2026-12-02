@@ -84,7 +84,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	queue, outputs, _ := startTickerTopic(t, workerCtx, provider, store, store)
 	queue.enqueue(incoming{messageID: 1, text: userInput})
 	req := waitTicker(t, ctx, requests)
-	if len(req.items) == 0 || req.items[0] != (tickerTestItem{kind: "user", text: userInput}) || req.tools["do_nothing"] {
+	if len(req.items) == 0 || req.items[0] != (tickerTestItem{kind: "user", text: userInput}) || !req.tools["do_nothing"] {
 		t.Fatalf("expected a direct user turn, got %+v", req)
 	}
 	if !fireBeforeTurn {

@@ -149,16 +149,6 @@ func (t *topicTickers) start(notice *tickerNotice) {
 	t.reportEvent(notice, notice.event.Announced)
 }
 
-func (t *topicTickers) complete(notices []*tickerNotice) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if t.report != nil {
-		for _, notice := range notices {
-			(*t.report)(progressLine{text: "定时器 " + notice.event.Name + "：已处理，无需进一步操作", ticker: notice})
-		}
-	}
-}
-
 func (t *topicTickers) reset() {
 	t.mu.Lock()
 	defer t.mu.Unlock()
