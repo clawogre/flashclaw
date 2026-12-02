@@ -12,6 +12,7 @@ import (
 
 type summaryModel interface {
 	conversation.Summarizer
+	conversation.ImageSummarizer
 	SummarizeMemory(context.Context, string, string) (string, error)
 }
 

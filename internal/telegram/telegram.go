@@ -413,6 +413,9 @@ func messageKey(m *models.Message) conversation.Key {
 }
 
 func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbox, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, media *mediaTransport, issued *questionMessages) {
+	if media != nil {
+		ctx = conversation.WithImageStore(ctx, media.images)
+	}
 	session := conversation.New(model, history, k)
 	var active *pendingQuestion
 	tickers := tickersIn(ctx)

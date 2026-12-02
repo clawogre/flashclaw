@@ -218,26 +218,55 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 
 // Summarize makes one text-only request for a compaction transcript.
 func (p *OpenAI) Summarize(ctx context.Context, transcript string) (summary string, err error) {
-	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript)
+	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript, nil)
+}
+
+// SummarizeWithImages compacts a transcript and its typed attachments.
+func (p *OpenAI) SummarizeWithImages(ctx context.Context, transcript string, imageIDs []string) (string, error) {
+	if len(imageIDs) == 0 {
+		return p.Summarize(ctx, transcript)
+	}
+	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.CompactionImagePrompt, transcript, imageIDs)
 }
 
 // SummarizeMemory runs a text-only memory consolidation request.
 func (p *OpenAI) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
-	return p.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input)
+	return p.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
 }
 
-func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string) (summary string, err error) {
+func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.summarize", "")
 	defer func() { turn.End(err) }()
 	input := openAIRequest{Model: p.name, Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
 	}}
+	var imageURLs map[int][]string
+	if len(imageIDs) != 0 {
+		var messages []conversation.Message
+		var err error
+		ctx, messages, imageURLs, err = conversation.TakeCompactionImages(ctx, transcript, imageIDs)
+		if err != nil {
+			return "", err
+		}
+		ctx = tracing.OmitVisionContent(ctx)
+		for i, message := range messages[1:] {
+			index := len(input.Messages)
+			input.Messages = append(input.Messages, openAIMessage{Role: "user"})
+			input.setImages(index, message.Content, imageURLs[i+1])
+		}
+	}
 	body, err := input.encode()
+	if errors.Is(err, errOpenAIImageRequestTooLarge) {
+		return "", conversation.ErrCompactionInputTooLarge
+	}
 	if err != nil {
 		return "", err
 	}
 	_, err = p.chat(ctx, body, true, operation, func(choice openAIChoice) error {
+		if err := vision.RejectModelImageEcho(imageURLs, false, choice.Message.Content); err != nil {
+			return err
+		}
 		var finish, refusal string
 		refusalField := choice.Message.Refusal
 		if json.Unmarshal(choice.FinishReason, &finish) != nil || finish != "stop" || choice.Message.Role != "assistant" ||
@@ -255,6 +284,8 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 	}
 	return summary, err
 }
+
+var errOpenAIImageRequestTooLarge = errors.New("model image request exceeds size limit")
 
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
 
@@ -365,7 +396,7 @@ func (r openAIRequest) encode() ([]byte, error) {
 		return nil, errors.New("encode model request")
 	}
 	if len(r.images) != 0 && len(body) > maxToolRequestBytes {
-		return nil, errors.New("model image request exceeds size limit")
+		return nil, errOpenAIImageRequestTooLarge
 	}
 	if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {
 		return nil, errors.New("model tool request exceeds size limit")

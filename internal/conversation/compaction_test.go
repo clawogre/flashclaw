@@ -330,3 +330,40 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 		})
 	}
 }
+
+type compactionImageModel struct {
+	summarizingModel
+	summarizeImages func(context.Context, string, []string) (string, error)
+}
+
+func (m compactionImageModel) SummarizeWithImages(ctx context.Context, transcript string, ids []string) (string, error) {
+	return m.summarizeImages(ctx, transcript, ids)
+}
+
+func TestCompactCaptionlessImageWithoutTextSavings(t *testing.T) {
+	id := strings.Repeat("a", 40) + ".png"
+	ref := "image://" + id
+	summary := "The user shared " + ref + ", showing a blue notebook beside a lamp."
+	history := &fakeHistory{}
+	history.seed(Turn{User: ref, Assistant: "A notebook."})
+	history.turns[0].HasInitialImage = true
+	model := compactionImageModel{
+		summarizingModel: summarizingModel{summarize: func(context.Context, string) (string, error) {
+			t.Fatal("image compaction fell back to text")
+			return "", nil
+		}},
+		summarizeImages: func(_ context.Context, transcript string, ids []string) (string, error) {
+			if got := decodeTranscript(t, transcript); len(got.Turns) != 1 || got.Turns[0].User != ref || !slices.Equal(ids, []string{id}) {
+				t.Fatal("captionless image lost its typed reference")
+			}
+			return summary, nil
+		},
+	}
+	result, err := New(model, history, Key{}).Compact(t.Context())
+	if err != nil || result.Outcome != CompactionApplied || result.AfterTokens < result.BeforeTokens {
+		t.Fatalf("expected compaction without text savings, got %+v, %v", result, err)
+	}
+	if history.saves != 1 || history.state.ThroughID != history.state.LastID || history.state.Summary != summary {
+		t.Fatal("compaction did not save the image reference and advance the checkpoint")
+	}
+}

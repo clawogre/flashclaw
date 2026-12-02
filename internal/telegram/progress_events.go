@@ -35,7 +35,10 @@ func compactionProgressLine(event conversation.CompactionProgress) string {
 	case conversation.CompactionStarted:
 		return "📂 正在压缩上下文…"
 	case conversation.CompactionCompleted:
-		return "📁 上下文压缩完成 " + formatEstimatedTokens(event.Result.BeforeTokens) + " → " + formatEstimatedTokens(event.Result.AfterTokens)
+		if event.Result.AfterTokens >= event.Result.BeforeTokens {
+			return "📁 上下文压缩完成"
+		}
+		return "📁 上下文压缩完成 " + formatEstimatedTokens(event.Result.BeforeTokens) + " → " + formatEstimatedTokens(event.Result.AfterTokens) + "（文本估算）"
 	default:
 		return ""
 	}

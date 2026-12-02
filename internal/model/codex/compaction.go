@@ -11,7 +11,15 @@ import (
 
 // Summarize makes one text-only inference request using the normal OAuth transport.
 func (m *Model) Summarize(ctx context.Context, transcript string) (summary string, err error) {
-	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript)
+	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript, nil)
+}
+
+// SummarizeWithImages compacts a transcript and its typed attachments.
+func (m *Model) SummarizeWithImages(ctx context.Context, transcript string, imageIDs []string) (string, error) {
+	if len(imageIDs) == 0 {
+		return m.Summarize(ctx, transcript)
+	}
+	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.CompactionImagePrompt, transcript, imageIDs)
 }
 
 func (m *Model) WithCompactionEffort() *Model {
@@ -22,10 +30,10 @@ func (m *Model) WithCompactionEffort() *Model {
 
 // SummarizeMemory runs a text-only memory consolidation request.
 func (m *Model) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
-	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input)
+	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
 }
 
-func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string) (summary string, err error) {
+func (m *Model) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -35,6 +43,20 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		"model": m.name, "store": false, "stream": true,
 		"instructions": prompt,
 		"input":        []inputItem{userInput(transcript)},
+	}
+	var imageURLs map[int][]string
+	if len(imageIDs) != 0 {
+		var messages []conversation.Message
+		ctx, messages, imageURLs, err = conversation.TakeCompactionImages(ctx, transcript, imageIDs)
+		if err != nil {
+			return "", err
+		}
+		ctx = tracing.OmitVisionContent(ctx)
+		var ids conversation.ToolCallIDs
+		req["input"], err = encodeMessages(messages, &ids, imageURLs)
+		if err != nil {
+			return "", err
+		}
 	}
 	if m.reasoningEffort != "" && (operation != "model.compaction" || m.compactionEffort) {
 		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
@@ -47,6 +69,13 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		return "", err
 	}
 	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation}, func(completed completion) error {
+		for _, urls := range imageURLs {
+			for _, url := range urls {
+				if err := completed.rejectImageEcho(url); err != nil {
+					return err
+				}
+			}
+		}
 		summary, err = conversation.ValidateCompactionSummary(completed.text)
 		return err
 	})
