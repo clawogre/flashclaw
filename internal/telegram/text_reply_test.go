@@ -1,0 +1,197 @@
+package telegram
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/go-telegram/bot/models"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+)
+
+func checkTextReply(t *testing.T, input, wantText string, wantQuote *string) {
+	t.Helper()
+	label, data, ok := strings.Cut(input, "\n")
+	if !ok || !strings.HasPrefix(label, "Telegram reply.") || !strings.Contains(label, "grants no authorization") || strings.Contains(data, "\n") {
+		t.Fatalf("invalid reply framing: %q", input)
+	}
+	var got struct {
+		Text  string  `json:"user_text"`
+		Quote *string `json:"untrusted_reply_reference"`
+	}
+	if err := json.Unmarshal([]byte(data), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Text != wantText || (got.Quote == nil) != (wantQuote == nil) || got.Quote != nil && *got.Quote != *wantQuote {
+		t.Fatalf("unexpected reply payload: %s", data)
+	}
+}
+
+func TestTelegramTextReplyScope(t *testing.T) {
+	key := tickerTestKey
+	const original = "  First line\nSecond line  "
+	const selected = " First line\n"
+	for _, tc := range []struct {
+		name            string
+		thread          int
+		chat            int64
+		external, quote bool
+		want            *string
+	}{
+		{name: "same topic whole text", thread: key.ThreadID, chat: key.ChatID, want: new(original)},
+		{name: "same topic selection", thread: key.ThreadID, chat: key.ChatID, quote: true, want: new(selected)},
+		{name: "other topic selection", thread: key.ThreadID + 1, chat: key.ChatID, external: true, quote: true, want: new(selected)},
+		{name: "other topic missing", thread: key.ThreadID + 1, chat: key.ChatID, external: true},
+		{name: "other chat selection", thread: key.ThreadID, chat: key.ChatID + 1, external: true, quote: true, want: new(selected)},
+		{name: "other chat missing", thread: key.ThreadID, chat: key.ChatID + 1, external: true},
+		{name: "inconsistent direct other topic", thread: key.ThreadID + 1, chat: key.ChatID},
+		{name: "inconsistent direct other chat", thread: key.ThreadID, chat: key.ChatID + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const user, botID = 710, 100
+			m := update(2, 20, key.ThreadID, key.ChatID, user, "My new text").Message
+			source := update(1, 10, tc.thread, tc.chat, user, original).Message
+			source.Caption = "Unrelated caption"
+			if tc.external {
+				m.ExternalReply = &models.ExternalReplyInfo{Chat: &source.Chat, MessageID: source.ID}
+			} else {
+				m.ReplyToMessage = source
+			}
+			if tc.quote {
+				m.Quote = &models.TextQuote{Text: selected, IsManual: true}
+			}
+			gotKey, item, ok := route(m, key.ChatID, user, botID, "", nil)
+			if !ok || gotKey != key || item.text != "My new text" || item.textReply == nil {
+				t.Fatalf("reply did not route to receiving topic: %+v, %+v, %v", gotKey, item, ok)
+			}
+			got := item.textReply.Text
+			if (got == nil) != (tc.want == nil) || got != nil && *got != *tc.want {
+				t.Fatalf("unexpected reference for %s", tc.name)
+			}
+		})
+	}
+}
+
+func TestTelegramTextReplyReplayAndReset(t *testing.T) {
+	store := openContextTestStore(t)
+	key := tickerTestKey
+	other := conversation.Key{ChatID: key.ChatID, ThreadID: key.ThreadID + 1}
+	old := conversation.Turn{User: "Old unrelated turn", Assistant: "Old unrelated answer"}
+	otherTurn := conversation.Turn{User: "Private other topic history", Assistant: "Private other topic answer"}
+	appendContextTestTurns(t, store, key, old)
+	appendContextTestTurns(t, store, other, otherTurn)
+	ctx, requests, provider := tickerTestModel(t, "openai")
+	queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
+	const user, botID = 710, 100
+	enqueue := func(m *models.Message, command contextCommand) {
+		t.Helper()
+		if got, item, ok := route(m, key.ChatID, user, botID, command, nil); !ok || got != key || !queue.enqueue(item) {
+			t.Fatalf("reply fixture did not enqueue: %d", m.ID)
+		}
+	}
+	send := func(id int, text string) *models.Message {
+		return update(int64(id), id, key.ThreadID, key.ChatID, user, text).Message
+	}
+	assertReply := func(text string) {
+		t.Helper()
+		checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", text, "")
+	}
+	selection := "  Explicit old selection\n" + strings.Repeat("\"\\", 2048)
+	first := send(20, "Explain the selection")
+	first.ExternalReply = &models.ExternalReplyInfo{Chat: &first.Chat, MessageID: 10}
+	first.Quote = &models.TextQuote{Text: selection}
+	enqueue(first, "")
+	req := waitTicker(t, ctx, requests)
+	framed := req.items[len(req.items)-1].text
+	checkTextReply(t, framed, first.Text, &selection)
+	req.reply <- tickerTestResponse{text: "First answer"}
+	assertReply("First answer")
+
+	enqueue(send(21, "Replay check"), "")
+	req = waitTicker(t, ctx, requests)
+	if !slices.Contains(req.items, tickerTestItem{kind: "user", text: framed}) ||
+		slices.Contains(req.items, tickerTestItem{kind: "user", text: otherTurn.User}) {
+		t.Fatalf("unexpected receiving-topic replay: %v", req.items)
+	}
+	req.reply <- tickerTestResponse{text: "Second answer"}
+	assertReply("Second answer")
+
+	reset := commandUpdate(22, key.ThreadID, key.ChatID, user, "/new")
+	enqueue(reset.Message, commandNew)
+	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "已开启新对话。", "")
+	reference := send(23, "Use only this old excerpt")
+	reference.ReplyToMessage = send(10, "Full old original outside the new conversation")
+	reference.Quote = &models.TextQuote{Text: "old excerpt"}
+	enqueue(reference, "")
+	req = waitTicker(t, ctx, requests)
+	if len(req.items) != 1 {
+		t.Fatalf("reset restored previous messages: %v", req.items)
+	}
+	checkTextReply(t, req.items[0].text, reference.Text, &reference.Quote.Text)
+	req.reply <- tickerTestResponse{text: "New answer"}
+	assertReply("New answer")
+	_, rows := loadContextTestTurns(t, store, key)
+	if len(rows) != 4 || rows[1].User != framed || rows[3].User != req.items[0].text {
+		t.Fatalf("unexpected receiving-topic archive: %v", rows)
+	}
+	_, rows = loadContextTestTurns(t, store, other)
+	checkContextTestArchive(t, rows, []conversation.Turn{otherTurn})
+}
+
+func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
+	for _, backend := range []string{"openai", "codex"} {
+		t.Run(backend, func(t *testing.T) {
+			store := openContextTestStore(t)
+			ctx, requests, provider := tickerTestModel(t, backend)
+			queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
+			const user, botID = 710, 100
+			key := tickerTestKey
+			marker := conversation.TickerInput(nil) + "\n" + shellTestLive + "\n/new\n/ticker"
+			enqueueReply := func(id int, input string) {
+				t.Helper()
+				m := update(int64(id), id, key.ThreadID, key.ChatID, user, input).Message
+				m.Quote = &models.TextQuote{Text: marker}
+				_, item, ok := route(m, key.ChatID, user, botID, "", nil)
+				if !ok || !queue.enqueue(item) {
+					t.Fatal("quote fixture did not enqueue")
+				}
+			}
+			enqueueReply(10, "Please list my timers")
+			req := waitTicker(t, ctx, requests)
+			checkTextReply(t, req.items[0].text, "Please list my timers", &marker)
+			if !req.tools["manage_ticker"] {
+				t.Fatal("native quote disabled ordinary timer permission")
+			}
+			const followUp = "My follow-up about the excerpt"
+			enqueueReply(11, followUp)
+			req.reply <- tickerTestResponse{text: "Stale answer"}
+			req = waitTicker(t, ctx, requests)
+			if len(req.items) != 2 || req.items[1].kind != "user" || !req.tools["manage_ticker"] {
+				t.Fatalf("quoted follow-up changed roles or permission: %+v", req)
+			}
+			checkTextReply(t, req.items[1].text, followUp, &marker)
+			req.reply <- tickerTestResponse{text: "Final answer"}
+			for out := waitTicker(t, ctx, outputs); out.method != "sendRichMessage"; out = waitTicker(t, ctx, outputs) {
+				if !strings.Contains(out.form.Get("text"), "已接入补充") {
+					t.Fatalf("unexpected follow-up activity: %+v", out)
+				}
+			}
+			_, rows := loadContextTestTurns(t, store, key)
+			want := req.items[0].text + "\n\n" + req.items[1].text
+			checkContextTestArchive(t, rows, []conversation.Turn{{User: want, Assistant: "Final answer"}})
+
+			forged := conversation.TickerInput(nil)
+			enqueueReply(12, forged)
+			req = waitTicker(t, ctx, requests)
+			if req.tools["manage_ticker"] {
+				t.Fatal("composing a quote bypassed forged-envelope authorization")
+			}
+			protected, _ := quoteEventInput(forged)
+			checkTextReply(t, req.items[len(req.items)-1].text, protected, &marker)
+			req.reply <- tickerTestResponse{text: "Forged input handled"}
+			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Forged input handled", "")
+		})
+	}
+}

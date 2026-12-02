@@ -219,10 +219,10 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 		{text: []string{"between command and media"}, media: true},
 		{command: commandCompact},
 	} {
-		if got, _, _ := queue.drainFollowUps(maxFollowUps, nil); !slices.Equal(got, tc.text) {
+		if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); !slices.Equal(got, tc.text) {
 			t.Fatalf("follow-ups=%v, want %v", got, tc.text)
 		}
-		if got, _, _ := queue.drainFollowUps(maxFollowUps, nil); len(got) != 0 || queue.pending == (incoming{}) {
+		if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); len(got) != 0 || queue.pending == (incoming{}) {
 			t.Fatalf("checkpoint passed a pending barrier: %v", got)
 		}
 		item := queue.next()
@@ -230,7 +230,7 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 			t.Fatalf("pending item=%+v, want command=%q, media=%v", item, tc.command, tc.media)
 		}
 	}
-	if got, _, _ := queue.drainFollowUps(maxFollowUps, nil); !slices.Equal(got, []string{"after media and command"}) {
+	if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); !slices.Equal(got, []string{"after media and command"}) {
 		t.Fatalf("last follow-up = %v", got)
 	}
 }

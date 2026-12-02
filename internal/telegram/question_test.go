@@ -227,11 +227,28 @@ func (f *questionBotTest) expect(method string) models.Message {
 
 func (f *questionBotTest) request(input string) []conversation.Message {
 	f.t.Helper()
+	got := f.nextRequest()
+	if last := got[len(got)-1]; !reflect.DeepEqual(last, conversation.Message{Role: "user", Content: input}) {
+		f.t.Fatalf("unexpected user message %+v, want %q", last, input)
+	}
+	return got
+}
+
+func (f *questionBotTest) replyRequest(input, quote string) []conversation.Message {
+	f.t.Helper()
+	got := f.nextRequest()
+	last := got[len(got)-1]
+	if !reflect.DeepEqual(last, conversation.Message{Role: "user", Content: last.Content}) {
+		f.t.Fatalf("unexpected reply message %+v", last)
+	}
+	checkTextReply(f.t, last.Content, input, &quote)
+	return got
+}
+
+func (f *questionBotTest) nextRequest() []conversation.Message {
+	f.t.Helper()
 	select {
 	case got := <-f.requests:
-		if last := got[len(got)-1]; !reflect.DeepEqual(last, conversation.Message{Role: "user", Content: input}) {
-			f.t.Fatalf("unexpected user message %+v, want %q", last, input)
-		}
 		return got
 	case <-f.ctx.Done():
 		f.t.Fatal("timed out waiting for a model request")
@@ -448,7 +465,9 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.answered(q, "我选第 2 项", false, false)
 
 			path := f.ask("single", "Which path?")
-			f.push(f.msg("/a/path", &path))
+			answer := f.msg("/a/path", &path)
+			answer.Message.Quote = &models.TextQuote{Text: "Selected part of the question"}
+			f.push(answer)
 			f.answered(path, "/a/path", false, false)
 
 			reset := f.ask("single", "Reset question")
@@ -464,7 +483,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.quiet()
 			ordinary := models.Message{ID: 888, Chat: q.Chat, From: q.From, Text: "ordinary bot message", MessageThreadID: questionTestTopic, IsTopicMessage: true}
 			f.push(f.msg("new user input", &ordinary))
-			if got := f.request("new user input"); len(got) != 1 {
+			if got := f.replyRequest("new user input", ordinary.Text); len(got) != 1 {
 				t.Fatalf("reset retained prior messages: %+v", got)
 			}
 			f.expect("sendRichMessage")
@@ -501,7 +520,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			restarted.quiet()
 			// Result styling alone is also possible in ordinary bot messages.
 			restarted.push(restarted.msg("ordinary after restart", &closed))
-			request := restarted.request("ordinary after restart")
+			request := restarted.replyRequest("ordinary after restart", closed.Text)
 			if len(request) != 9 || request[1].Content != questionTestHistory(q) || request[3].Content != questionTestHistory(failed) || request[7].Content != questionTestHistory(open) {
 				t.Fatalf("restart lost saved questions or injected an answer: %+v", request)
 			}

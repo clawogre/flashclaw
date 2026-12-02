@@ -38,6 +38,9 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 		upload              bool
 	}{
 		{name: "direct text", input: "Send me the report as a file.", upload: true},
+		{name: "direct reply to ordinary text", input: "Send me the report as a file.", edit: func(m *models.Message) {
+			m.ReplyToMessage = update(1, m.ID-1, m.MessageThreadID, m.Chat.ID, userID, "Synthetic old text").Message
+		}, upload: true},
 		{name: "direct follow-up", input: "Prepare a report.", followUp: true, upload: true},
 		{name: "forwarded text", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, notice: attachmentContextNotice},
 		{name: "automatic forward", edit: func(m *models.Message) { m.IsAutomaticForward = true }, notice: attachmentContextNotice},
