@@ -70,13 +70,18 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 			return "unexpected model call", nil
 		})
 		queue, outputs, _ := startTickerTopic(t, ctx, model, store, store)
+		const updatedList = "当前话题的定时器\n\nreport · 3m · 检查🕐  报告"
 		for _, step := range []struct{ args, prefix string }{
 			{"", "当前话题没有定时器"},
-			{"set report 4m 1h invalid", "定时器命令无效"},
+			{"set report 2m 1h invalid", "定时器命令无效\ninterval must be 3m–30d"},
 			{"set report 5m 31d invalid", "定时器命令无效"},
 			{"set report 10m 5m invalid", "定时器命令无效"},
-			{"set report 5m 1h 检查🕐  报告", "已设置定时器 report"},
-			{"list", "当前话题的定时器\n\nreport · 5m · 检查🕐  报告"},
+			{"set report 4m 1h 检查🕐  报告", "已设置定时器 report"},
+			{"list", "当前话题的定时器\n\nreport · 4m · 检查🕐  报告"},
+			{"set report 3m 1h 检查🕐  报告", "已设置定时器 report"},
+			{"set report 2m 1h invalid update", "定时器命令无效\ninterval must be 3m–30d"},
+			{"set report 3m 2m invalid lifetime", "定时器命令无效\nexpiration must be at least the interval"},
+			{"list", updatedList},
 			{"remove report", "已移除定时器 report"},
 			{"remove report", "定时器命令无效"},
 			{"list with arguments", "定时器命令无效"},
@@ -85,6 +90,9 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 			got := waitTicker(t, ctx, outputs)
 			if got.method != "sendMessage" || !strings.HasPrefix(got.form.Get("text"), step.prefix) {
 				t.Fatalf("command %q got %s %q, want prefix %q", step.args, got.method, got.form.Get("text"), step.prefix)
+			}
+			if step.prefix == updatedList {
+				checkTickerFirstFire(t, store, 3, "检查🕐  报告")
 			}
 		}
 		if timers, err := store.ListTickers(ctx, other, tickerTestStart); err != nil || len(timers) != 1 || timers[0].Description != tickerTestDescription {
