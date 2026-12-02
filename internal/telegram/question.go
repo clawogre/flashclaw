@@ -33,7 +33,8 @@ type pendingQuestion struct {
 	key       conversation.Key
 	messageID int
 	id        string
-	text      string
+	prompt    string
+	history   string
 	options   []string
 	multi     bool
 	selected  uint8
@@ -46,8 +47,10 @@ func newPendingQuestion(k conversation.Key, spec tools.TelegramQuestion) *pendin
 	for i, label := range spec.Options {
 		fmt.Fprintf(&text, "\n%d. %s", i+1, label)
 	}
-	text.WriteString("\n\n" + questionReplyHint)
-	return &pendingQuestion{key: k, id: rand.Text(), text: text.String(), options: spec.Options, multi: spec.Mode == tools.QuestionMulti}
+	return &pendingQuestion{
+		key: k, id: rand.Text(), prompt: spec.Text, history: text.String(),
+		options: spec.Options, multi: spec.Mode == tools.QuestionMulti,
+	}
 }
 
 func (q *pendingQuestion) submitAction() string {
@@ -71,15 +74,14 @@ func (q *pendingQuestion) keyboard() models.InlineKeyboardMarkup {
 	return models.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
-func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot, text string) error {
+func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return err
 	}
 	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:             q.key.ChatID,
 		MessageThreadID:    q.key.ThreadID,
-		Text:               text,
-		Entities:           []models.MessageEntity{questionHintEntity(text)},
+		Text:               q.prompt,
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
 		ReplyMarkup:        q.keyboard(),
 	})
@@ -110,6 +112,64 @@ func (q *pendingQuestion) editKeyboard(ctx context.Context, b *bot.Bot, markup m
 		logger.Warn("Telegram question keyboard edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
 	}
 	return confirmed
+}
+
+func (q *pendingQuestion) close(ctx context.Context, b *bot.Bot, selected uint8, logger *zap.Logger) {
+	if q == nil {
+		return
+	}
+	editCtx, cancel := context.WithTimeout(ctx, questionEditTimeout)
+	defer cancel()
+	if err := paceTelegramMessage(editCtx, true); err != nil {
+		return
+	}
+	text, entities := q.result(selected)
+	m, err := b.EditMessageText(editCtx, &bot.EditMessageTextParams{
+		ChatID: q.key.ChatID, MessageID: q.messageID, Text: text, Entities: entities,
+		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
+		ReplyMarkup:        models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}},
+	})
+	noteTelegramThrottle(ctx, err)
+	if ctx.Err() == nil && (err != nil || m == nil || m.ID != q.messageID || messageKey(m) != q.key) {
+		logger.Warn("Telegram question result edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
+	}
+}
+
+func (q *pendingQuestion) result(selected uint8) (string, []models.MessageEntity) {
+	var text strings.Builder
+	text.WriteString(q.prompt)
+	text.WriteByte('\n')
+	offset := utf16Length(q.prompt) + 1
+	entities := make([]models.MessageEntity, 0, 2*len(q.options))
+	for i, label := range q.options {
+		text.WriteByte('\n')
+		offset++
+		checked := selected&(1<<i) != 0
+		if checked {
+			const check = "✅ "
+			text.WriteString(check)
+			offset += utf16Length(check)
+		}
+		line := fmt.Sprintf("%d. %s", i+1, label)
+		length := utf16Length(line)
+		text.WriteString(line)
+		entity := models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: offset, Length: length}
+		entities = append(entities, entity)
+		if !checked {
+			entity.Type = models.MessageEntityTypeStrikethrough
+			entities = append(entities, entity)
+		}
+		offset += length
+	}
+	return text.String(), entities
+}
+
+func utf16Length(text string) int {
+	length := 0
+	for _, r := range text {
+		length += utf16.RuneLen(r)
+	}
+	return length
 }
 
 type questionCallback struct {
@@ -143,29 +203,26 @@ func answerQuestionCallback(ctx context.Context, b *bot.Bot, id string, logger *
 }
 
 // click uses only the validated action and the question state held by this worker.
-func (q *pendingQuestion) click(ctx context.Context, b *bot.Bot, c questionCallback, logger *zap.Logger) string {
+func (q *pendingQuestion) click(ctx context.Context, b *bot.Bot, c questionCallback, logger *zap.Logger) uint8 {
 	if q == nil || c.messageID != q.messageID || c.id != q.id {
-		return ""
+		return 0
 	}
 	if q.multi && c.action == q.submitAction() {
-		if q.selected == 0 {
-			return ""
-		}
-		return selectedOptions(q.selected, len(q.options))
+		return q.selected
 	}
 	if len(c.action) != 1 || c.action[0] < '1' || int(c.action[0]-'1') >= len(q.options) {
-		return ""
+		return 0
 	}
 	choice := uint8(1 << (c.action[0] - '1'))
 	if !q.multi {
-		return selectedOptions(choice, len(q.options))
+		return choice
 	}
 	next := *q
 	next.selected ^= choice
 	if next.editKeyboard(ctx, b, next.keyboard(), logger) {
 		q.selected = next.selected
 	}
-	return ""
+	return 0
 }
 
 func selectedOptions(mask uint8, count int) string {
@@ -227,8 +284,8 @@ func isQuestionMessage(m *models.Message) bool {
 }
 
 func questionHintEntity(text string) models.MessageEntity {
-	length := len(utf16.Encode([]rune(questionReplyHint)))
-	return models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: len(utf16.Encode([]rune(text))) - length, Length: length}
+	length := utf16Length(questionReplyHint)
+	return models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: utf16Length(text) - length, Length: length}
 }
 
 // Telegram message IDs are unique within a chat, including across its topics.

@@ -473,16 +473,23 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 			if item.command == commandTicker {
 				serveTickerCommand(ctx, b, k, item.text, tickers, logger)
 			} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
+				closed := active
 				active = nil
 				if tickers != nil {
 					tickers.reset()
 				}
+				closed.close(ctx, b, 0, logger)
 			}
 			continue
 		}
 		if item.isQuestionInteraction(active) {
+			var selected uint8
 			if item.callback != nil {
-				item.text = active.click(ctx, b, *item.callback, logger)
+				selected = active.click(ctx, b, *item.callback, logger)
+				if selected == 0 {
+					continue
+				}
+				item.text = selectedOptions(selected, len(active.options))
 			} else if !item.replyTo.matches(active) || item.attachment != nil {
 				continue
 			}
@@ -491,15 +498,17 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 			}
 			answered := active
 			active = nil
-			item.questionContext = answered.text
-			answered.editKeyboard(ctx, b, models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}}, logger)
+			item.questionContext = answered.history
+			answered.close(ctx, b, selected, logger)
 		}
 		if item.completion != nil {
 			serveShellCompletion(ctx, b, session, queue, item.completion, logger)
 			preferShell = false
 		} else if sent := serveTurn(ctx, b, k, session, queue, item, logger, media, active); sent != nil {
-			active = sent
 			issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
+			replaced := active
+			active = sent
+			replaced.close(ctx, b, 0, logger)
 		}
 		// Alternate queued user work with automatic turns, and give the other
 		// event source priority when both have a backlog.
@@ -718,7 +727,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		})
 		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
 			reply.question = newPendingQuestion(k, spec)
-			return reply.question.text
+			return reply.question.history
 		})
 		modelCtx = conversation.WithReplyTarget(modelCtx, item.questionContext)
 		if media != nil {
@@ -777,7 +786,7 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		err = sendTurnError(sendCtx, b, k, detail, turnID, reason)
 	} else if reply.question != nil {
 		deliveryKind = "question"
-		err = reply.question.send(sendCtx, b, reply.text)
+		err = reply.question.send(sendCtx, b)
 	} else if deliveryKind == "answer" {
 		notice, err = reply.send(sendCtx, b, k, turnLogger)
 	} else {
