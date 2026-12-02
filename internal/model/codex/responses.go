@@ -81,19 +81,36 @@ func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
-	ctx, imageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
+	ctx, messageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
 	if err != nil {
 		return "", err
 	}
-	if len(imageURLs) != 0 {
+	if len(messageURLs) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
-	} else {
-		imageURLs = make(map[int][]string)
+	}
+	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
+		return "", errors.New("Codex input must end with a user message")
 	}
 	var ids conversation.ToolCallIDs
-	input, err := encodeMessages(messages, &ids, imageURLs)
+	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
+	input, imageURLs, wireBoundary, err := encodeInput(messages, &ids, messageURLs, boundary)
 	if err != nil {
 		return "", err
+	}
+	var retiredURLs map[int][]string
+	replacePrefix := func(messages []conversation.Message) error {
+		_, urls, err := conversation.TakeModelImageURLs(ctx, messages)
+		if err != nil {
+			return err
+		}
+		prefix, wireURLs, newBoundary, err := encodeInput(messages, &ids, urls, len(messages))
+		if err != nil {
+			return err
+		}
+		input = append(prefix, input[wireBoundary:]...)
+		retiredURLs = model.PrefixImageURLs(imageURLs, wireBoundary)
+		imageURLs = model.ReplaceImageIndexes(imageURLs, wireURLs, wireBoundary, newBoundary)
+		return nil
 	}
 	appendFollowUps := func(followUps []string) {
 		for _, text := range followUps {
@@ -139,26 +156,30 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	firstRequest := true
 	for {
-		imageCount := model.ImagePartCount(imageURLs)
-		limit := maxCodexRequestBytes
-		if imageCount != 0 {
-			limit = m.imageBudget.Limit()
-		}
-		body, err := conversation.PrepareModelRequest(ctx, limit, appendFollowUps, encode)
+		body, err := conversation.PrepareModelRequest(ctx, func() int {
+			if len(imageURLs) != 0 {
+				return m.imageBudget.Limit()
+			}
+			return maxCodexRequestBytes
+		}, appendFollowUps, func() ([]byte, error) {
+			return model.EncodeWithPrefixRecovery(encode, &recoverPrefix, replacePrefix)
+		})
 		if err != nil {
 			return "", err
 		}
 		var followUps []string
-		options := responseOptions{imageCount: imageCount}
+		options := responseOptions{imageCount: model.ImagePartCount(imageURLs)}
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
-			for _, urls := range imageURLs {
-				for _, url := range urls {
-					if err := completed.rejectImageEcho(url); err != nil {
-						return err
+			for _, byIndex := range [...]map[int][]string{imageURLs, retiredURLs} {
+				for _, urls := range byIndex {
+					for _, url := range urls {
+						if err := completed.rejectImageEcho(url); err != nil {
+							return err
+						}
 					}
 				}
 			}
@@ -415,8 +436,18 @@ func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallI
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
 		return nil, errors.New("Codex input must end with a user message")
 	}
+	items, _, _, err := encodeInput(messages, ids, imageURLs, len(messages))
+	return items, err
+}
+
+func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageURLs map[int][]string, boundary int) ([]any, map[int][]string, int, error) {
+	wireURLs := make(map[int][]string)
+	wireBoundary := 0
 	out := make([]any, 0, len(messages))
 	for index, msg := range messages {
+		if index == boundary {
+			wireBoundary = len(out)
+		}
 		if msg.ToolRound != nil {
 			if msg.Content != "" {
 				out = append(out, assistantInput(msg.Content))
@@ -432,14 +463,21 @@ func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallI
 		}
 		switch msg.Role {
 		case "user":
-			out = append(out, userInputWithImages(msg.Content, imageURLs[index]))
+			urls := imageURLs[index]
+			if len(urls) != 0 {
+				wireURLs[len(out)] = urls
+			}
+			out = append(out, userInputWithImages(msg.Content, urls))
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
 		default:
-			return nil, errors.New("Codex input contains an unsupported role")
+			return nil, nil, 0, errors.New("Codex input contains an unsupported role")
 		}
 	}
-	return out, nil
+	if boundary == len(messages) {
+		wireBoundary = len(out)
+	}
+	return out, wireURLs, wireBoundary, nil
 }
 
 func assistantInput(text string) inputItem {

@@ -589,9 +589,11 @@ type tickerTestCall struct{ id, name, args string }
 type tickerTestItem struct{ kind, id, text string }
 
 type tickerTestResponse struct {
-	text  string
-	calls []tickerTestCall
-	fail  bool
+	text      string
+	calls     []tickerTestCall
+	fail      bool
+	status    int
+	reasoning string
 }
 
 type tickerTestRequest struct {
@@ -617,8 +619,12 @@ func tickerTestModelWithPrompt(t *testing.T, backend, prompt string) (context.Co
 	})
 }
 
-func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
+func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLimit ...int) (context.Context, <-chan tickerTestRequest, conversation.Model) {
 	t.Helper()
+	var budget model.ImageRequestBudget
+	if len(imageLimit) != 0 {
+		budget.MaxBytes = imageLimit[0]
+	}
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	t.Cleanup(cancel)
 	requests := make(chan tickerTestRequest, 4)
@@ -696,13 +702,13 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string) (context
 		if err != nil {
 			t.Fatal(err)
 		}
-		p = provider.WithTools(registry)
+		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	} else {
 		provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-key", prompt, &http.Client{Transport: transport})
 		if err != nil {
 			t.Fatal(err)
 		}
-		p = provider.WithTools(registry)
+		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	}
 	return ctx, requests, p
 }
@@ -712,6 +718,7 @@ type tickerWireItem struct {
 	Content                  json.RawMessage
 	CallID                   string `json:"call_id"`
 	ToolCallID               string `json:"tool_call_id"`
+	EncryptedContent         string `json:"encrypted_content"`
 	ToolCalls                []struct {
 		ID       string
 		Function struct{ Name string }
@@ -727,6 +734,8 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 		}
 	}
 	switch {
+	case i.Type == "reasoning":
+		return append(out, tickerTestItem{kind: "reasoning", text: i.EncryptedContent})
 	case i.Type == "function_call":
 		return append(out, tickerTestItem{"call", i.CallID, i.Name})
 	case i.Type == "function_call_output":
@@ -749,6 +758,10 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 
 func (r tickerTestResponse) respond(backend string) *http.Response {
 	w := httptest.NewRecorder()
+	if r.status != 0 {
+		w.WriteHeader(r.status)
+		return w.Result()
+	}
 	if r.fail {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -757,6 +770,9 @@ func (r tickerTestResponse) respond(backend string) *http.Response {
 	if backend == "codex" {
 		w.Header().Set("Content-Type", "text/event-stream")
 		var output []map[string]any
+		if r.reasoning != "" {
+			output = append(output, map[string]any{"type": "reasoning", "id": "fixture-reasoning", "encrypted_content": r.reasoning})
+		}
 		if r.text != "" {
 			output = append(output, map[string]any{"type": "message", "role": "assistant", "content": []map[string]string{{"type": "output_text", "text": r.text}}})
 		}

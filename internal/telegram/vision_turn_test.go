@@ -1,11 +1,14 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +23,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -614,6 +618,211 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				rec, err = images.Metadata(ctx, id)
 				if err != nil || rec.UseCount != wantCount+1 {
 					t.Fatalf("compaction or later reply read an unexpected number of images: %d, %v", rec.UseCount, err)
+				}
+			})
+		}
+	}
+}
+
+func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
+	_, pngData := testAttachmentPhotos(t)
+	for _, backend := range []string{"openai", "codex"} {
+		for _, mode := range []string{"initial", "continuation", "upstream 413", "summary failure", "still oversized"} {
+			t.Run(backend+"/"+mode, func(t *testing.T) {
+				const prior = "Older history to compact."
+				const caption = "Current photo"
+				const replyTarget = "Current quoted reply target"
+				const queued = "Queued after the tool calls"
+				limit := 400_000
+				switch mode {
+				case "initial", "summary failure":
+					limit = 30_000
+				case "still oversized":
+					limit = 1
+				}
+				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture prompt", limit)
+				history := openContextTestStore(t)
+				images := vision.NewStore(t.TempDir(), history)
+				current, err := images.Put(ctx, strings.NewReader(pngData))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var fixture bytes.Buffer
+				encoder := png.Encoder{CompressionLevel: png.NoCompression}
+				if err := encoder.Encode(&fixture, image.NewGray(image.Rect(0, 0, 480, 480))); err != nil {
+					t.Fatal(err)
+				}
+				retrieved, err := images.Put(ctx, &fixture)
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldID, err := history.BeginTurn(ctx, tickerTestKey, prior+strings.Repeat("p", 350_000))
+				if err != nil {
+					t.Fatal(err)
+				}
+				oldRound, err := history.SaveToolRound(ctx, tickerTestKey, oldID, "", []conversation.ToolCall{{ID: "write", Name: "fixture_tool", Arguments: "{}"}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := history.SaveToolResult(ctx, tickerTestKey, oldID, oldRound, 0, "old result"); err != nil {
+					t.Fatal(err)
+				}
+				if err := history.FinishTurn(ctx, tickerTestKey, oldID, "old answer"); err != nil {
+					t.Fatal(err)
+				}
+				memoryLoads, lookups, writes := 0, 0, 0
+				ctx = conversation.WithWorkspaceMemory(ctx, func(context.Context) string {
+					memoryLoads++
+					return "Memory snapshot fixture"
+				})
+				ctx = conversation.WithReplyTarget(ctx, replyTarget)
+				pending := false
+				ctx = tools.WithActivitySink(ctx, func(name, _ string) {
+					switch name {
+					case "get_image":
+						lookups++
+						pending = true
+					case "write_file":
+						writes++
+					}
+				})
+				ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+					if !pending {
+						return nil, nil
+					}
+					pending = false
+					return []string{queued}, nil
+				})
+
+				done := make(chan error, 1)
+				session := conversation.New(provider, history, tickerTestKey)
+				go func() { _, err := session.ReplyWithImageID(ctx, caption, current, images); done <- err }()
+				waitRequest := func() tickerTestRequest {
+					t.Helper()
+					select {
+					case request := <-requests:
+						return request
+					case err := <-done:
+						t.Fatalf("turn ended before the expected request: %v", err)
+					case <-ctx.Done():
+						t.Fatalf("waiting for model request: %v", ctx.Err())
+					}
+					return tickerTestRequest{}
+				}
+				request := waitRequest()
+				if mode == "upstream 413" {
+					request.reply <- tickerTestResponse{status: http.StatusRequestEntityTooLarge}
+					select {
+					case unexpected := <-requests:
+						unexpected.reply <- tickerTestResponse{fail: true}
+						t.Fatal("upstream 413 triggered another inference")
+					case err := <-done:
+						if err == nil || !strings.Contains(err.Error(), "413") {
+							t.Fatalf("wrong upstream error: %v", err)
+						}
+					case <-ctx.Done():
+						t.Fatal("413 did not end the turn")
+					}
+					state, _ := loadContextTestTurns(t, history, tickerTestKey)
+					if state.ThroughID != 0 {
+						t.Fatal("upstream 413 compacted history")
+					}
+					return
+				}
+				if mode == "continuation" {
+					path := filepath.Join(t.TempDir(), "bounded.txt")
+					if err := os.WriteFile(path, []byte(strings.Repeat("雪", 20_000)), 0600); err != nil {
+						t.Fatal(err)
+					}
+					request.reply <- tickerTestResponse{reasoning: "opaque fixture", calls: []tickerTestCall{
+						{id: "write", name: "write_file", args: `{"path":"effect.txt","content":"side effect","create":true}`},
+						{id: "read", name: "read_file", args: fmt.Sprintf(`{"path":%q,"max_chars":20000}`, path)},
+						{id: "lookup", name: "get_image", args: fmt.Sprintf(`{"image_id":%q}`, retrieved)},
+					}}
+					request = waitRequest()
+				}
+				if len(request.items) != 1 || !strings.Contains(request.items[0].text, prior) ||
+					strings.Contains(request.items[0].text, caption) || strings.Contains(request.items[0].text, queued) ||
+					strings.Contains(request.items[0].text, retrieved) || len(request.tools) != 0 {
+					t.Fatal("compaction must receive only the prior turn")
+				}
+				if mode == "summary failure" {
+					request.reply <- tickerTestResponse{fail: true}
+				} else {
+					request.reply <- tickerTestResponse{text: "Short prior summary"}
+				}
+				if mode == "summary failure" || mode == "still oversized" {
+					select {
+					case extra := <-requests:
+						extra.reply <- tickerTestResponse{fail: true}
+						t.Fatal("failed recovery sent another request")
+					case err := <-done:
+						var overflow *model.LocalImageRequestOverflow
+						if !errors.As(err, &overflow) || (mode == "summary failure" && !errors.Is(err, conversation.ErrCompaction)) {
+							t.Fatalf("unexpected recovery error: %v", err)
+						}
+					case <-ctx.Done():
+						t.Fatal("failed recovery did not end the turn")
+					}
+					state, _ := loadContextTestTurns(t, history, tickerTestKey)
+					if mode == "summary failure" {
+						if state.ThroughID != 0 || state.Summary != "" {
+							t.Fatal("failed summary changed the original boundary")
+						}
+					} else if state.ThroughID != oldID || state.Summary != "Short prior summary" {
+						t.Fatal("second overflow did not preserve the committed prior summary")
+					}
+					return
+				}
+				retry := waitRequest()
+				if retry.bytes > limit || len(retry.items) < 5 || retry.items[0].kind != "assistant" ||
+					!strings.Contains(retry.items[0].text, "Memory snapshot fixture") ||
+					!strings.Contains(retry.items[1].text, "Short prior summary") || retry.items[2].text != replyTarget {
+					t.Fatal("recovery lost the memory snapshot, summary, or reply target")
+				}
+				want := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
+				if mode == "continuation" {
+					if backend == "codex" {
+						want = append(want, tickerTestItem{kind: "reasoning", text: "opaque fixture"})
+					}
+					const result = "result"
+					writeIndex := 3 + len(want) + 3
+					if len(retry.items) <= writeIndex || !strings.Contains(retry.items[writeIndex].text, `"created":true`) {
+						t.Fatal("recovered request lost the successful side effect")
+					}
+					if len(retry.items) <= writeIndex+1 || !strings.Contains(retry.items[writeIndex+1].text, strings.Repeat("雪", 100)) {
+						t.Fatal("old prefix displaced a bounded tool result")
+					}
+					want = append(want,
+						tickerTestItem{kind: "call", id: "call_flashclaw_1", text: "write_file"},
+						tickerTestItem{kind: "call", id: "read", text: "read_file"},
+						tickerTestItem{kind: "call", id: "lookup", text: "get_image"},
+						tickerTestItem{kind: result, id: "call_flashclaw_1", text: retry.items[writeIndex].text},
+						tickerTestItem{kind: result, id: "read", text: retry.items[writeIndex+1].text},
+						tickerTestItem{kind: result, id: "lookup", text: conversation.ImageToolResult(retrieved)},
+						tickerTestItem{kind: "user", text: "Image retrieved by get_image: image://" + retrieved},
+						tickerTestItem{kind: "image"},
+						tickerTestItem{kind: "user", text: queued},
+					)
+				}
+				if !slices.Equal(retry.items[3:], want) {
+					t.Fatalf("recovered current suffix changed: %+v", retry.items[3:])
+				}
+				retry.reply <- tickerTestResponse{text: "Recovered answer"}
+				if err := waitTicker(t, ctx, done); err != nil {
+					t.Fatal(err)
+				}
+				state, _ := loadContextTestTurns(t, history, tickerTestKey)
+				if state.ThroughID != oldID || state.Summary != "Short prior summary" || memoryLoads != 1 {
+					t.Fatalf("wrong saved prior boundary or memory read count: %+v, %d", state, memoryLoads)
+				}
+				currentRecord, err := images.Metadata(ctx, current)
+				if err != nil || currentRecord.UseCount != 1 {
+					t.Fatalf("current photo was reloaded: %d, %v", currentRecord.UseCount, err)
+				}
+				retrievedRecord, err := images.Metadata(ctx, retrieved)
+				if mode == "continuation" && (err != nil || retrievedRecord.UseCount != 1 || lookups != 1 || writes != 1) {
+					t.Fatalf("tool was replayed or image reloaded: %d, %d, %d, %v", retrievedRecord.UseCount, lookups, writes, err)
 				}
 			})
 		}

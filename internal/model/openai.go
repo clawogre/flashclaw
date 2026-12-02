@@ -127,23 +127,42 @@ type openAIChoice struct {
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.complete", "")
 	defer func() { turn.End(err) }()
-	ctx, imageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
+	ctx, messageURLs, err := conversation.TakeModelImageURLs(ctx, messages)
 	if err != nil {
 		return "", err
 	}
-	if len(imageURLs) != 0 {
+	if len(messageURLs) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
-	} else {
-		imageURLs = make(map[int][]string)
 	}
+	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
 	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
-	for i, m := range messages {
-		if urls := imageURLs[i]; len(urls) != 0 {
-			input.setImages(len(input.Messages), m.Content, urls)
+	imageURLs := make(map[int][]string)
+	wireBoundary := input.appendMessages(messages, &ids, messageURLs, imageURLs, boundary)
+	var retiredURLs map[int][]string
+	replacePrefix := func(messages []conversation.Message) error {
+		_, urls, err := conversation.TakeModelImageURLs(ctx, messages)
+		if err != nil {
+			return err
 		}
-		input.appendHistory(m, &ids)
+		prefix := openAIRequest{Messages: []openAIMessage{input.Messages[0]}}
+		wireURLs := make(map[int][]string)
+		newBoundary := prefix.appendMessages(messages, &ids, urls, wireURLs, len(messages))
+		input.Messages = append(prefix.Messages, input.Messages[wireBoundary:]...)
+		input.images = ReplaceImageIndexes(input.images, prefix.images, wireBoundary, newBoundary)
+		retiredURLs = PrefixImageURLs(imageURLs, wireBoundary)
+		imageURLs = ReplaceImageIndexes(imageURLs, wireURLs, wireBoundary, newBoundary)
+		return nil
+	}
+	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
+		return EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
+	}
+	rejectEcho := func(structured bool, values ...string) error {
+		if err := vision.RejectModelImageEcho(imageURLs, structured, values...); err != nil {
+			return err
+		}
+		return vision.RejectModelImageEcho(retiredURLs, structured, values...)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -161,15 +180,16 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	for {
-		imageCount := ImagePartCount(imageURLs)
-		body, err := conversation.PrepareModelRequest(ctx, input.requestLimit(imageCount != 0), appendUser, func() ([]byte, error) { return input.encode() })
+		body, err := conversation.PrepareModelRequest(ctx, func() int {
+			return input.requestLimit(len(imageURLs) != 0)
+		}, appendUser, func() ([]byte, error) { return encode(func() ([]byte, error) { return input.encode() }) })
 		if err != nil {
 			return "", err
 		}
 		var followUps []string
 		var calls []openAIToolCall
-		choice, err := p.chat(ctx, body, enabled, "model.complete", imageCount, func(choice openAIChoice) error {
-			if err := vision.RejectModelImageEcho(imageURLs, false, choice.Message.Content); err != nil {
+		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageURLs), func(choice openAIChoice) error {
+			if err := rejectEcho(false, choice.Message.Content); err != nil {
 				return err
 			}
 			var err error
@@ -185,10 +205,10 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				// Validate the entire batch before the first Execute, including
 				// IDs from prior rounds and functions we did not advertise.
 				for _, call := range calls {
-					if err := vision.RejectModelImageEcho(imageURLs, false, call.ID, call.Function.Name); err != nil {
+					if err := rejectEcho(false, call.ID, call.Function.Name); err != nil {
 						return err
 					}
-					if err := vision.RejectModelImageEcho(imageURLs, true, call.Function.Arguments); err != nil {
+					if err := rejectEcho(true, call.Function.Arguments); err != nil {
 						return err
 					}
 					if used[call.ID] || !call.valid(allowed) {
@@ -211,7 +231,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 		if len(calls) != 0 {
 			hadImages := len(imageURLs) != 0
-			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, imageURLs)
+			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, &imageURLs, encode)
 			if err != nil {
 				return "", err
 			}
@@ -309,6 +329,8 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 	return summary, err
 }
 
+var errOpenAIToolRequestTooLarge = errors.New("model tool request exceeds size limit")
+
 var errInvalidOpenAIToolCall = errors.New("invalid model tool call")
 
 func (c openAIChoice) isFinalAssistant() bool {
@@ -322,6 +344,25 @@ func (c openAIChoice) isFinalAssistant() bool {
 	}
 	calls, err := c.toolCalls()
 	return err == nil && len(calls) == 0
+}
+
+func (r *openAIRequest) appendMessages(messages []conversation.Message, ids *conversation.ToolCallIDs, urls, wireURLs map[int][]string, boundary int) int {
+	wireBoundary := len(r.Messages)
+	for i, message := range messages {
+		index := len(r.Messages)
+		if i == boundary {
+			wireBoundary = index
+		}
+		if images := urls[i]; len(images) != 0 {
+			r.setImages(index, message.Content, images)
+			wireURLs[index] = images
+		}
+		r.appendHistory(message, ids)
+	}
+	if boundary == len(messages) {
+		return len(r.Messages)
+	}
+	return wireBoundary
 }
 
 func (r *openAIRequest) appendHistory(message conversation.Message, ids *conversation.ToolCallIDs) {
@@ -433,7 +474,7 @@ func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
 			return nil, err
 		}
 	} else if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {
-		return nil, errors.New("model tool request exceeds size limit")
+		return nil, errOpenAIToolRequestTooLarge
 	}
 	return body, nil
 }
@@ -446,13 +487,12 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs, imageURLs map[int][]string) ([]string, *tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs, imageURLs *map[int][]string, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
 	}
 	input.Messages = append(input.Messages, toolAssistantMessage(content, wireCalls))
-	firstResult := len(input.Messages)
 	// Reserve space for all result envelopes (and their fallback content)
 	// before executing anything. Bound actual output by its JSON wire size.
 	fallback := `{"error":"tool result exceeds size limit"}`
@@ -471,16 +511,26 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 		input.Messages = append(input.Messages, openAIMessage{Role: "tool", Content: &output, ToolCallID: call.ID})
 	}
-	// A nonterminal lookup may make the continuation image-bearing. The
-	// final encode uses only actual image parts, including after skipped calls.
-	hasImages := len(input.images) != 0 || input.imageBudget.Limit() > maxToolRequestBytes && terminalIndex < 0 && slices.ContainsFunc(calls, func(call openAIToolCall) bool {
-		return call.Function.Name == conversation.ImageRetrievalTool
-	})
-	body, err := input.encodeForBudget(hasImages)
+	// A pending lookup can justify reserving a larger request envelope,
+	// but only actual image parts can trigger recovery.
+	var body []byte
+	var err error
+	if len(input.images) != 0 {
+		body, err = encode(func() ([]byte, error) { return input.encode() })
+	} else {
+		mayRetrieve := terminalIndex < 0 && input.imageBudget.Limit() > maxToolRequestBytes && slices.ContainsFunc(calls, func(call openAIToolCall) bool {
+			return call.Function.Name == conversation.ImageRetrievalTool
+		})
+		body, err = input.encodeForBudget(mayRetrieve)
+		var overflow *LocalImageRequestOverflow
+		if errors.As(err, &overflow) {
+			err = errOpenAIToolRequestTooLarge
+		}
+	}
 	if err != nil {
 		return nil, nil, err
 	}
-	remaining := input.requestLimit(hasImages) - len(body)
+	firstResult := len(input.Messages) - len(calls)
 	fallbackJSON, _ := json.Marshal(fallback)
 	record, err := conversation.RecordToolRound(ctx, content, openAIHistoryCalls(calls))
 	if err != nil {
@@ -488,6 +538,12 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	}
 	var batch []string
 	var retrieved []*tools.RetrievedImage
+	type boundedResult struct {
+		position int
+		output   string
+		extra    int
+	}
+	var bounded []boundedResult
 	var terminal *tools.TerminalReply
 	for i, call := range calls {
 		if terminalIndex >= 0 && i != terminalIndex {
@@ -523,20 +579,25 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			terminal = result.Terminal
 			continue
 		}
-		if len(result.Output) <= maxToolResultBytes {
+		if result.Image != nil {
+			retrieved = append(retrieved, result.Image)
+		}
+		if result.Image != nil || len(result.Output) <= maxToolResultBytes {
 			resultJSON, _ := json.Marshal(result.Output)
-			extra := len(resultJSON) - len(fallbackJSON)
-			if len(resultJSON) <= maxToolResultBytes && extra <= remaining {
-				input.Messages[firstResult+i].Content = &result.Output
-				remaining -= extra
-				if result.Image != nil {
-					retrieved = append(retrieved, result.Image)
-				}
-				continue
+			if result.Image != nil || len(resultJSON) <= maxToolResultBytes {
+				bounded = append(bounded, boundedResult{i, result.Output, len(resultJSON) - len(fallbackJSON)})
 			}
 		}
-		if result.Image != nil {
-			return nil, nil, &LocalImageRequestOverflow{}
+	}
+	// Preserve bounded outputs on visual requests and let exact serialization
+	// recover the space taken by old history. For text, keep the usual
+	// remaining-transcript limit and fallback behavior.
+	visual := len(input.images) != 0 || len(retrieved) != 0
+	remaining := maxToolRequestBytes - len(body)
+	for _, result := range bounded {
+		if visual || result.extra <= remaining {
+			input.Messages[firstResult+result.position].Content = &result.output
+			remaining -= result.extra
 		}
 	}
 	// Chat Completions tool results must remain text. Add the labeled image
@@ -546,7 +607,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		urls := []string{image.Image.DataURL()}
 		input.Messages = append(input.Messages, openAIMessage{Role: "user"})
 		input.setImages(index, image.Label(), urls)
-		imageURLs[index] = urls
+		(*imageURLs)[index] = urls
 	}
 	return batch, terminal, nil
 }

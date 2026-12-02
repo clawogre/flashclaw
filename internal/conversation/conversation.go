@@ -116,7 +116,10 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	if imageID != "" {
 		request[len(request)-1].ImageID = imageID
 	}
+	historyCtx := ctx
+	originalSize := len(request)
 	ctx, request = withMemoryReference(ctx, request)
+	ctx = s.withRequestRecovery(ctx, historyCtx, id, text, len(request)-1, request[:len(request)-originalSize])
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
 	ctx = s.withPersistedTickerInputs(ctx, id)
 	ctx = s.withPersistedShellCompletions(ctx, id)

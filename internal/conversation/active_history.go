@@ -99,12 +99,16 @@ func (s *Session) replyMessages(ctx context.Context, currentID int64, text strin
 	if result.Outcome != CompactionApplied {
 		return nil, &sessionError{ErrCompaction, "history could not be shortened", errContextOverBudget}
 	}
-	// Rebuild with the saved summary and the same upper bound on history.
-	state, err = s.loadPriorContext(ctx, currentID)
+	return s.rebuildReplyMessages(ctx, currentID, text)
+}
+
+// Rebuild with the saved summary and the same upper bound on history.
+func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, text string) ([]Message, error) {
+	state, err := s.loadPriorContext(ctx, currentID)
 	if err != nil {
 		return nil, &sessionError{ErrCompaction, "reload active context", errors.Join(ErrCompactionRebuild, err)}
 	}
-	messages, err = s.activeMessages(ctx, state, text)
+	messages, err := s.activeMessages(ctx, state, text)
 	if err != nil {
 		return nil, &sessionError{ErrCompaction, "rebuild active context", errors.Join(ErrCompactionRebuild, err)}
 	}
