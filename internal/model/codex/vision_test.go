@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -425,5 +426,164 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				t.Fatalf("HTTP 413 was retried or reported as local: %v", err)
 			}
 		})
+	}
+}
+
+func TestExplicitImageInputRefusal(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	accepted := `"code":"unsupported_image_input","type":"invalid_request_error"`
+	explicit := `"code":"unsupported_value","message":"Invalid content type. image_url is only supported by certain models."`
+	for _, backend := range []string{"openai", "codex"} {
+		for _, tc := range []struct {
+			name, fields, event        string
+			status                     int
+			text, trace, summary, want bool
+		}{
+			{name: "structured without recorder", fields: accepted, status: 400, want: true},
+			{name: "structured with capture requested", fields: accepted, status: 422, trace: true, want: true},
+			{name: "explicit message", fields: explicit, status: 400, want: true},
+			{name: "generic rejection", fields: `"code":"unsupported_value","message":"unsupported request"`, status: 400},
+			{name: "invalid image", fields: `"code":"invalid_image_format","message":"This model does not support image input."`, status: 400},
+			{name: "conflicting duplicate", fields: `"code":"invalid_image_format",` + accepted, status: 400},
+			{name: "text only", fields: accepted, status: 400, text: true},
+			{name: "payload too large", fields: accepted, status: 413},
+			{name: "auth", fields: accepted, status: 401},
+			{name: "quota", fields: `"code":"insufficient_quota","type":"insufficient_quota"`, status: 429},
+			{name: "failed stream", fields: accepted, event: "response.failed", trace: true, want: true},
+			{name: "error stream", fields: accepted, event: "error", want: true},
+			{name: "failed terminal response", fields: accepted, event: "response.done", want: true},
+			{name: "quota stream priority", fields: `"code":"usage_limit_reached","type":"image_input_not_supported"`, event: "response.failed"},
+			{name: "summary checkpoint", fields: accepted, status: 400, summary: true, want: true},
+		} {
+			if backend == "openai" && tc.event != "" {
+				continue
+			}
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				ctx := t.Context()
+				checkTrace := func() {}
+				const marker = "private image refusal fixture"
+				if tc.trace {
+					archive := traceArchiveDir(t)
+					debugCtx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
+					ctx = debugCtx
+					checkTrace = func() {
+						recorder.Close()
+						_, attempts := traceAttempts(t, sink.snapshot(), backend+".complete", 1)
+						span := attempts[0]
+						if attr(span, traceMetadata+"input_omitted") != "vision_input" || attr(span, traceMetadata+"output_omitted") != "vision_input" ||
+							attr(span, traceInput) != "" || attr(span, traceOutput) != "" || strings.Contains(span.String(), marker) {
+							t.Fatal("image refusal reached trace")
+						}
+						if files, err := os.ReadDir(archive); err != nil || len(files) != 0 {
+							t.Fatal("image refusal reached archive")
+						}
+					}
+				}
+				calls := 0
+				handler := func(w http.ResponseWriter, _ *http.Request) {
+					calls++
+					payload := fmt.Sprintf(`{%s,"private":%q}`, tc.fields, marker+" "+img.DataURL())
+					if tc.event != "" {
+						w.Header().Set("Content-Type", "text/event-stream")
+						if tc.event == "error" {
+							fmt.Fprintf(w, "data: {\"type\":\"error\",\"error\":%s}\n\n", payload)
+						} else {
+							fmt.Fprintf(w, "data: {\"type\":%q,\"response\":{\"status\":\"failed\",\"error\":%s}}\n\n", tc.event, payload)
+						}
+						return
+					}
+					w.WriteHeader(tc.status)
+					fmt.Fprintf(w, `{"error":%s}`, payload)
+				}
+				var provider conversation.Model
+				if backend == "codex" {
+					provider = syntheticCodex(t, false, handler)
+				} else {
+					provider = traceOpenAI(t, func(req *http.Request) (*http.Response, error) {
+						defer req.Body.Close()
+						w := httptest.NewRecorder()
+						handler(w, req)
+						return w.Result(), nil
+					})
+				}
+
+				var reply string
+				var requestErr error
+				if tc.summary {
+					dir := t.TempDir()
+					db, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer db.Close()
+					images := vision.NewStore(dir, db)
+					id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
+					if err != nil {
+						t.Fatal(err)
+					}
+					key := conversation.Key{ChatID: 42}
+					turn, err := db.BeginImageTurn(ctx, key, "image://"+id+"\n\nFixture caption", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err := db.FinishTurn(ctx, key, turn, "fixture reply"); err != nil {
+						t.Fatal(err)
+					}
+					_, requestErr = conversation.New(provider, db, key).Compact(conversation.WithImageStore(ctx, images))
+					state, err := db.LoadContext(ctx, key)
+					if err != nil || state.ThroughID != 0 || state.LastID != turn || state.Summary != "" || !errors.Is(requestErr, conversation.ErrCompaction) {
+						t.Fatalf("failed image summary changed history: %+v, %v", state, requestErr)
+					}
+				} else {
+					if !tc.text {
+						ctx = conversation.WithModelImage(ctx, img)
+					}
+					reply, requestErr = provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture caption"}})
+				}
+				var refusal *model.ImageInputUnsupportedError
+				if requestErr == nil || reply != "" || errors.As(requestErr, &refusal) != tc.want ||
+					(tc.want && refusal.Summary != tc.summary) || calls != 1 ||
+					strings.Contains(requestErr.Error(), marker) || strings.Contains(requestErr.Error(), "base64,") {
+					t.Fatalf("wrong refusal handling: %v, requests %d", requestErr, calls)
+				}
+				if backend == "codex" && tc.name == "quota stream priority" && !errors.Is(requestErr, ErrQuota) {
+					t.Fatal("image refusal displaced quota classification")
+				}
+				checkTrace()
+			})
+		}
+	}
+}
+
+func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(&fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var readErr error
+	p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(traceBodyReader(func([]byte) (int, error) {
+			<-r.Context().Done()
+			readErr = context.Cause(r.Context())
+			return 0, readErr
+		}))}, nil
+	})
+	ctx, cancel := context.WithTimeout(conversation.WithModelImage(t.Context(), img), 3*time.Second)
+	defer cancel()
+	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture photo"}})
+	if !errors.Is(readErr, context.DeadlineExceeded) || ctx.Err() != nil || err == nil || err.Error() != "model HTTP status 400" {
+		t.Fatalf("image error read did not use the short independent deadline: request=%v, read=%v, caller=%v", err, readErr, ctx.Err())
 	}
 }

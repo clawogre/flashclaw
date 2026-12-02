@@ -586,16 +586,15 @@ func (c completion) calls() []responseItem {
 	return calls
 }
 
-type upstreamError struct{ Code, Type string }
-
 type streamEvent struct {
 	Type     string
 	Delta    string
 	Code     string
-	Error    upstreamError
+	Message  string
+	Error    model.InferenceError
 	Response struct {
 		Status            string
-		Error             upstreamError
+		Error             model.InferenceError
 		Output            []responseItem
 		IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
 	}
@@ -648,15 +647,23 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		if tooLarge && options.generation == nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode)
 		}
-		var payload struct {
-			Error struct{ Code, Type, Param string }
-		}
+		var payload struct{ Error model.InferenceError }
 		var recorded bytes.Buffer
 		var body io.Reader = resp.Body
 		if options.generation.CapturesOutput() {
 			body = io.TeeReader(body, &recorded)
 		}
-		decodeErr := decodeJSONBody(body, &payload)
+		checkImageRefusal := options.imageCount != 0 && model.IsImageRefusalStatus(resp.StatusCode)
+		var raw json.RawMessage
+		var decodeErr error
+		if checkImageRefusal {
+			decodeErr = decodeJSONBody(body, &raw)
+			if decodeErr == nil {
+				decodeErr = json.Unmarshal(raw, &payload)
+			}
+		} else {
+			decodeErr = decodeJSONBody(body, &payload)
+		}
 		options.generation.Interrupted(decodeErr)
 		if recorded.Len() > maxJSONResponseBytes {
 			options.generation.LoseOutput("upstream_body_limit")
@@ -668,6 +675,9 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		if e := classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
 			return completion{}, fmt.Errorf("%w (HTTP %d)", e, resp.StatusCode)
+		}
+		if checkImageRefusal && decodeErr == nil && jsontext.Value(raw).IsValid() && payload.Error.RefusesImageInput() {
+			return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
 		}
 		if options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
@@ -837,6 +847,9 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 					return completion{}, e
 				}
+				if options.imageCount != 0 && ev.Response.Status == "failed" && jsontext.Value(data).IsValid() && ev.Response.Error.RefusesImageInput() {
+					return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+				}
 				return completion{}, sseTerminalStatus
 			}
 			result := completion{
@@ -862,6 +875,22 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 			if e := classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 				return completion{}, e
+			}
+			if options.imageCount != 0 && jsontext.Value(data).IsValid() {
+				switch ev.Type {
+				case "response.failed":
+					if ev.Response.Error.RefusesImageInput() {
+						return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+					}
+				case "error":
+					refusal := ev.Error
+					if refusal == (model.InferenceError{}) {
+						refusal = model.InferenceError{Code: ev.Code, Message: ev.Message}
+					}
+					if refusal.RefusesImageInput() {
+						return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+					}
+				}
 			}
 			switch ev.Type {
 			case "response.failed":

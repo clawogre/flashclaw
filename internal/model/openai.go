@@ -625,7 +625,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	compaction := operation == "model.compaction"
 	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body, p.key)
 	var cancel context.CancelCauseFunc
-	if generation != nil || compaction {
+	if generation != nil || compaction || imageCount != 0 {
 		var requestCtx context.Context
 		requestCtx, cancel = context.WithCancelCause(ctx)
 		defer cancel(nil)
@@ -657,11 +657,13 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	if resp.StatusCode != http.StatusOK {
 		phase = "http_status"
 		tooLarge := compaction && resp.StatusCode == http.StatusRequestEntityTooLarge
+		checkImageRefusal := imageCount != 0 && IsImageRefusalStatus(resp.StatusCode)
+		capture := imageCount == 0 && generation.CapturesOutput()
 		var limit int
-		if generation.CapturesOutput() {
+		if capture {
 			limit = generation.CaptureLimit()
 		}
-		if compaction && !tooLarge {
+		if compaction && !tooLarge || checkImageRefusal {
 			limit = max(limit, maxResponseBytes)
 		}
 		if limit != 0 {
@@ -673,11 +675,21 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 				generation.Interrupted(context.Cause(req.Context()))
 				generation.LoseOutput("read_error")
 			}
-			generation.Output(b)
-			if compaction && readErr == nil && len(b) <= maxResponseBytes {
-				var payload struct{ Error struct{ Code, Type string } }
-				if json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
+			if capture {
+				generation.Output(b)
+			}
+			if (compaction || checkImageRefusal) && readErr == nil && len(b) <= maxResponseBytes {
+				var payload struct {
+					Error InferenceError `json:"error"`
+				}
+				if compaction && json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
 					tooLarge = true
+				}
+				if !tooLarge && checkImageRefusal {
+					payload.Error = InferenceError{}
+					if jsonv2.Unmarshal(b, &payload) == nil && payload.Error.RefusesImageInput() {
+						return choice, &ImageInputUnsupportedError{Summary: strings.HasPrefix(operation, "model.memory.") || compaction}
+					}
 				}
 			}
 		}
