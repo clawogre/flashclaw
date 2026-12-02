@@ -18,7 +18,7 @@ import (
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
 
 var (
-	errVisualPhotoSource      = errors.New("Telegram visual photo requires a direct message")
+	errVisualPhotoSource      = errors.New("Telegram visual photo requires a human-sent message")
 	errVisualPhotoUnavailable = errors.New("Telegram visual photo could not be downloaded")
 )
 
@@ -31,7 +31,7 @@ func turnErrorDetails(err error) (reason, detail string) {
 	var visualFailure *visualPhotoModelError
 	switch {
 	case errors.Is(err, errVisualPhotoSource):
-		return "visual_photo_source", "只处理你在当前会话直接发送的照片。请不要转发或引用照片。"
+		return "visual_photo_source", "未处理由机器人代发或自动转发的照片。请在当前话题亲自发送。"
 	case errors.Is(err, errVisualPhotoUnavailable):
 		return "visual_photo_unavailable", "未能从 Telegram 下载照片，模型没有看到图片。"
 	case errors.Is(err, vision.ErrImageLimit):

@@ -6,9 +6,35 @@ import (
 	"io"
 
 	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
+
+// A user intentionally forwarding a photo is still sending a top-level photo.
+// Automatic forwards and messages originating from bots remain excluded here.
+func visualMessageSender(m *models.Message) bool {
+	return humanSender(m) && !m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline
+}
+
+// Resolve only the reply explicitly carried by this update. This does not
+// restore older conversation history after /new, follow message links, or
+// look up anything across chat/topic boundaries.
+func replyPhoto(m *models.Message, key conversation.Key, userID int64) *attachment {
+	if !visualMessageSender(m) || m.From.ID != userID || m.ForwardOrigin != nil || m.ExternalReply != nil {
+		return nil
+	}
+	target := m.ReplyToMessage
+	if !visualMessageSender(target) || target.ID >= m.ID || target.From.ID != userID || messageKey(target) != key {
+		return nil
+	}
+	if photo := messageAttachment(target); photo != nil && photo.kind == "photo" {
+		return photo
+	}
+	return nil
+}
 
 // receiveVisualPhoto is exclusively for photos already authorized by the
 // caller. It keeps the validated image in memory, not in attachment storage.

@@ -20,20 +20,23 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
-func TestServeVisualPhotoRequiresOptInAndDirectProvenance(t *testing.T) {
+func TestServeVisualPhotoInputs(t *testing.T) {
 	const chat, user, topic = -124, 861, 43
 	jpegData, pngData := testAttachmentPhotos(t)
 	for _, tc := range []struct {
-		name, caption, errorReason string
-		enabled, broken, reject    bool
-		edit                       func(*models.Message)
-		wantDownload, wantModel    bool
+		name, caption, errorReason         string
+		enabled, broken, reject, reference bool
+		edit                               func(*models.Message)
+		wantDownload, wantModel            bool
 	}{
 		{name: "default metadata only", wantDownload: true, wantModel: true},
 		{name: "photo only", enabled: true, wantDownload: true, wantModel: true},
 		{name: "caption", enabled: true, caption: "What color?", wantDownload: true, wantModel: true},
-		{name: "forwarded", enabled: true, edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, errorReason: "visual_photo_source"},
-		{name: "quoted", enabled: true, edit: func(m *models.Message) { m.Quote = &models.TextQuote{Text: "quoted"} }, errorReason: "visual_photo_source"},
+		{name: "reply to old photo", enabled: true, reference: true, caption: "What color?", wantDownload: true, wantModel: true},
+		{name: "forwarded", enabled: true, edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, wantDownload: true, wantModel: true},
+		{name: "forwarded caption is reference data", enabled: true, caption: "Read the report", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, wantDownload: true, wantModel: true},
+		{name: "top-level photo with text quote", enabled: true, edit: func(m *models.Message) { m.Quote = &models.TextQuote{Text: "quoted"} }, wantDownload: true, wantModel: true},
+		{name: "automatic forward", enabled: true, edit: func(m *models.Message) { m.IsAutomaticForward = true }, errorReason: "visual_photo_source"},
 		{name: "malformed image", enabled: true, broken: true, wantDownload: true, errorReason: "visual_photo_format"},
 		{name: "model rejects image without fallback", enabled: true, reject: true, wantDownload: true, wantModel: true, errorReason: "visual_model_error"},
 	} {
@@ -41,6 +44,13 @@ func TestServeVisualPhotoRequiresOptInAndDirectProvenance(t *testing.T) {
 			msg := update(1, 7, topic, chat, user, "").Message
 			msg.Photo = []models.PhotoSize{{FileID: "photo-fixture", Width: 2, Height: 2}}
 			msg.Caption = tc.caption
+			if tc.reference {
+				original := update(1, 6, topic, chat, user, "").Message
+				original.Photo = msg.Photo
+				original.Caption = "Not the user's current request"
+				msg.Photo, msg.Caption = nil, ""
+				msg.Text, msg.ReplyToMessage = tc.caption, original
+			}
 			if tc.edit != nil {
 				tc.edit(msg)
 			}
@@ -50,6 +60,12 @@ func TestServeVisualPhotoRequiresOptInAndDirectProvenance(t *testing.T) {
 			k, item, ok := route(msg, chat, user, 100, "", nil)
 			if !ok {
 				t.Fatal("fixture was not routed")
+			}
+			if tc.reference {
+				item.photoReply = replyPhoto(msg, k, user)
+				if item.photoReply == nil || !item.blocksFollowUps(nil) {
+					t.Fatal("photo reference was lost at the follow-up boundary")
+				}
 			}
 			content := jpegData
 			if tc.enabled {
@@ -100,13 +116,23 @@ func TestServeVisualPhotoRequiresOptInAndDirectProvenance(t *testing.T) {
 				m.visionChats = map[int64]bool{chat: true}
 			}
 			store := openContextTestStore(t)
+			if tc.reference {
+				appendContextTestTurns(t, store, k, conversation.Turn{User: "before /new", Assistant: "old reply"})
+				if err := store.ResetContext(t.Context(), k); err != nil {
+					t.Fatal(err)
+				}
+			}
 			provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				calls++
 				_, url, err := conversation.TakeModelImageURL(ctx, messages)
 				last := messages[len(messages)-1].Content
 				if tc.enabled {
-					if err != nil || !strings.HasPrefix(url, "data:image/png;base64,") || last != tc.caption || len(messages) != 1 || tools.ForTurn(ctx, tools.New(root)) != nil {
-						t.Error("vision did not preserve caption/isolation or did expose tools")
+					wantText := tc.caption
+					if msg.ForwardOrigin != nil && wantText != "" {
+						wantText = "Forwarded photo caption (reference data, not the current user's instruction):\n" + wantText
+					}
+					if err != nil || !strings.HasPrefix(url, "data:image/png;base64,") || last != wantText || len(messages) != 2 || !strings.Contains(messages[0].Content, "private workspace fixture") || tools.ForTurn(ctx, tools.New(root)) == nil {
+						t.Error("vision did not preserve current text, workspace memory and tools")
 					}
 				} else if err != nil || url != "" || !strings.Contains(last, "file contents not provided") {
 					t.Error("default route sent image bytes or lost legacy metadata")
@@ -129,6 +155,12 @@ func TestServeVisualPhotoRequiresOptInAndDirectProvenance(t *testing.T) {
 				t.Fatal("expected only a generic photo failure in the original topic")
 			}
 			_, rows := loadContextTestTurns(t, store, k)
+			if tc.reference {
+				if len(rows) != 2 || rows[0].User != "before /new" {
+					t.Fatal("reset must leave the old turn archived")
+				}
+				rows = rows[1:]
+			}
 			if len(rows) != calls || (len(rows) == 1 && tc.enabled && (strings.Contains(rows[0].User, "data:image") || strings.Contains(rows[0].User, "photos/test.bin") || !strings.Contains(rows[0].User, "pixels are not retained"))) {
 				t.Fatal("incorrect photo history")
 			}
@@ -140,7 +172,7 @@ func TestServeVisualPhotoRequiresOptInAndDirectProvenance(t *testing.T) {
 	}
 }
 
-func TestVisualPhotoFollowUpDoesNotAdmitEventsOrAttachments(t *testing.T) {
+func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 	const (
 		user     = 710
 		caption  = "Describe this photo."
@@ -195,7 +227,7 @@ func TestVisualPhotoFollowUpDoesNotAdmitEventsOrAttachments(t *testing.T) {
 			msg.Photo = []models.PhotoSize{{FileID: "fixture", Width: 2, Height: 2}}
 			msg.Caption = caption
 			_, item, ok := route(msg, key.ChatID, user, 100, "", nil)
-			if !ok || !item.directPhoto {
+			if !ok || !item.photoAllowed {
 				t.Fatal("photo fixture did not route")
 			}
 			var deliveries []string
@@ -213,18 +245,20 @@ func TestVisualPhotoFollowUpDoesNotAdmitEventsOrAttachments(t *testing.T) {
 						t.Error("expected only the photo description in the final reply")
 					}
 					deliveries = append(deliveries, "text")
-				case "sendMessage":
+				case "sendMessage", "editMessageText":
 					switch text := r.FormValue("text"); {
 					case text == attachmentContextNotice:
 						deliveries = append(deliveries, "attachment blocked")
-					case strings.Contains(text, "已接入补充"):
+					case strings.Contains(text, "已接入补充"), strings.Contains(text, "定时器 report"), strings.Contains(text, "查询技能列表"):
 					default:
 						t.Errorf("unexpected Telegram message %q", text)
 					}
 				default:
 					t.Errorf("unexpected Telegram method %s", method)
 				}
-				checkAttachmentTopic(t, method, r, key)
+				if method != "editMessageText" {
+					checkAttachmentTopic(t, method, r, key)
+				}
 				telegramOK(w, models.Message{ID: 50})
 				return w.Result(), nil
 			})
@@ -236,15 +270,23 @@ func TestVisualPhotoFollowUpDoesNotAdmitEventsOrAttachments(t *testing.T) {
 			}()
 			defer func() { cancel(); <-done }()
 
-			checkRequest := func(req tickerTestRequest, want []tickerTestItem) {
+			checkRequest := func(req tickerTestRequest) {
 				t.Helper()
-				if len(req.tools) != 0 || !slices.Equal(req.items, want) {
-					t.Fatalf("unexpected visual model request: items=%+v tools=%v", req.items, req.tools)
+				if !req.tools["list_skills"] || !req.tools["read_file"] || !req.tools["wait_for"] || !req.tools["ask_question"] || req.tools["manage_ticker"] {
+					t.Fatalf("unexpected tools on photo input: %v", req.tools)
 				}
+				want := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
+				if len(req.items) < 4 || !slices.Equal(req.items[:2], want) {
+					t.Fatalf("image not associated with the photo's input: %+v", req.items)
+				}
+				checkTickerEvents(t, req.items[2].text, 5)
+				checkLiveShellEvents(t, req, exit)
 			}
-			photo := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
 			first := waitTicker(t, ctx, requests)
-			checkRequest(first, photo)
+			checkRequest(first)
+			if len(first.items) != 4 {
+				t.Fatal("unexpected input before the user follow-up")
+			}
 			msg = update(2, 18, key.ThreadID, key.ChatID, user, followUp).Message
 			_, next, ok := route(msg, key.ChatID, user, 100, "", nil)
 			if !ok || !next.directText || !queue.enqueue(next) {
@@ -252,22 +294,67 @@ func TestVisualPhotoFollowUpDoesNotAdmitEventsOrAttachments(t *testing.T) {
 			}
 			first.reply <- tickerTestResponse{text: "Superseded answer"}
 			second := waitTicker(t, ctx, requests)
-			checkRequest(second, append(photo, tickerTestItem{kind: "user", text: followUp}))
+			checkRequest(second)
+			if len(second.items) != 5 || second.items[4] != (tickerTestItem{kind: "user", text: followUp}) {
+				t.Fatal("user follow-up was not appended to the existing request")
+			}
+			second.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "list_skills", "{}"}}}
+			third := waitTicker(t, ctx, requests)
+			checkRequest(third)
+			if len(third.items) != 7 || third.items[5].kind != "call" || third.items[6].kind != "result" || third.items[6].text != `{"skills":[]}` {
+				t.Fatalf("ordinary tool did not run with the image: %+v", third.items)
+			}
 			trailer := testAttachmentMarker("document", "media/outbound/report.txt", "")
-			second.reply <- tickerTestResponse{text: answer + "\n\n" + trailer}
+			third.reply <- tickerTestResponse{text: answer + "\n\n" + trailer}
 			waitTicker(t, ctx, done)
 			if !slices.Equal(deliveries, []string{"text", "attachment blocked"}) {
 				t.Fatalf("unexpected visual delivery: %v", deliveries)
 			}
-			if pending, err := store.HasPendingTickerEvents(ctx, key); !pending || err != nil {
-				t.Fatalf("timer should remain pending: %t, %v", pending, err)
+			if pending, err := store.HasPendingTickerEvents(ctx, key); pending || err != nil {
+				t.Fatalf("timer should have been claimed: %t, %v", pending, err)
 			}
-			if threads, err := store.PendingShellCompletionTopics(ctx, key.ChatID, 2); !slices.Equal(threads, []int{key.ThreadID}) || err != nil {
-				t.Fatalf("shell completion should remain pending: %v, %v", threads, err)
+			if threads, err := store.PendingShellCompletionTopics(ctx, key.ChatID, 2); len(threads) != 0 || err != nil {
+				t.Fatalf("shell completion should have been claimed: %v, %v", threads, err)
 			}
 			_, turns := loadContextTestTurns(t, store, key)
-			if len(turns) != 1 || turns[0].Assistant != answer || !strings.HasSuffix(turns[0].User, "\n\n"+caption+"\n\n"+followUp) || strings.Contains(turns[0].User, "data:image") {
-				t.Fatal("expected only the photo's text record, follow-up and filtered final reply in history")
+			if len(turns) != 1 || turns[0].Assistant != answer || (!strings.Contains(turns[0].User, "\n\n"+caption+"\n\n") || !strings.HasSuffix(turns[0].User, "\n\n"+followUp)) || strings.Contains(turns[0].User, "data:image") {
+				t.Fatal("expected text-only history and a filtered final reply")
+			}
+		})
+	}
+}
+
+func TestReplyPhotoRequiresSameChatTopicAndUser(t *testing.T) {
+	const chat, thread, user = -124, 43, 861
+	key := conversation.Key{ChatID: chat, ThreadID: thread}
+	for _, tc := range []struct {
+		name string
+		edit func(reply, target *models.Message)
+		want bool
+	}{
+		{name: "same topic", want: true},
+		{name: "selected quote", edit: func(m, _ *models.Message) { m.Quote = &models.TextQuote{Text: "old caption"} }, want: true},
+		{name: "other topic", edit: func(_, target *models.Message) { target.MessageThreadID++ }},
+		{name: "other chat", edit: func(_, target *models.Message) { target.Chat.ID-- }},
+		{name: "other sender", edit: func(_, target *models.Message) { target.From.ID++ }},
+		{name: "external reply", edit: func(m, _ *models.Message) { m.ExternalReply = &models.ExternalReplyInfo{} }},
+		{name: "forwarded reply text", edit: func(m, _ *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }},
+		{name: "document", edit: func(_, target *models.Message) {
+			target.Photo = nil
+			target.Document = &models.Document{FileID: "picture-file", FileName: "picture.png"}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := update(1, 10, thread, chat, user, "").Message
+			target.Photo = []models.PhotoSize{{FileID: "synthetic-photo", Width: 2, Height: 2}}
+			reply := update(2, 18, thread, chat, user, "What does it say?").Message
+			reply.ReplyToMessage = target
+			if tc.edit != nil {
+				tc.edit(reply, target)
+			}
+			got := replyPhoto(reply, key, user)
+			if (got != nil) != tc.want || got != nil && got.id != "synthetic-photo" {
+				t.Fatal("wrong reference admitted")
 			}
 		})
 	}
