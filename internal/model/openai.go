@@ -195,6 +195,11 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	for {
+		prompt, err := tools.WithSkillCatalog(p.prompt, p.tools, allowed["load_skill"])
+		if err != nil {
+			return "", err
+		}
+		input.Messages[0].Content = &prompt
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
 			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) {

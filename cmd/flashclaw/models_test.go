@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
@@ -39,10 +40,16 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 		sequence = append(sequence, seq)
 		res := httptest.NewRecorder()
 		if r.URL.Hostname() == "summary.invalid" {
-			if len(req.Tools) != 0 || r.Header.Get("Authorization") != "Bearer summary-key" || req.Messages[0].Content == "chat system prompt" {
+			wantPrompt := conversation.CompactionPrompt
+			if req.Messages[1].Content == "memory" {
+				wantPrompt = conversation.MemorySummaryPrompt
+			}
+			if len(req.Tools) != 0 || r.Header.Get("Authorization") != "Bearer summary-key" || req.Messages[0].Content != wantPrompt {
 				t.Fatalf("summary request was not isolated: %+v", req)
 			}
-		} else if req.Messages[0].Content != "chat system prompt" || r.Header.Get("Authorization") != "Bearer chat-key" || len(req.Tools) == 0 {
+		} else if !strings.HasPrefix(req.Messages[0].Content, "chat system prompt\n\nWorkspace skill catalog") ||
+			!strings.HasSuffix(req.Messages[0].Content, "\n[]") ||
+			r.Header.Get("Authorization") != "Bearer chat-key" || len(req.Tools) != 4 {
 			t.Fatalf("incorrect chat routing: %+v", req)
 		}
 		if req.Messages[1].Content == "fail" {

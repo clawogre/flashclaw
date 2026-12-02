@@ -1,16 +1,17 @@
 # 工作区工具
 
-Telegram Bot 和 `ask` 向支持函数调用的后端提供五个通用工具。Telegram 专用工具包括 [`ask_question`](#telegram-问答)、[`wait_for`](#telegram-回合内等待)、[后台 Shell](#telegram-后台-shell)以及[会话定时器工具](tickers.md)。[Telegram 附件](telegram-media.md)随最终回复发送。普通工具在 FlashClaw 本机执行，结果发给当前模型，用于完成本轮回复。SQLite 保存用户消息和最终回复。Bot 和 `ask` 均不设整轮超时、工具批次或次数上限。单次模型请求仍受网络超时及大小限制。
+Telegram Bot 和 `ask` 向支持函数调用的后端提供四个通用工具。Telegram 专用工具包括 [`ask_question`](#telegram-问答)、[`wait_for`](#telegram-回合内等待)、[后台 Shell](#telegram-后台-shell)以及[会话定时器工具](tickers.md)。[Telegram 附件](telegram-media.md)随最终回复发送。普通工具在 FlashClaw 本机执行，结果发给当前模型，用于完成本轮回复。SQLite 保存用户消息和最终回复。Bot 和 `ask` 均不设整轮超时、工具批次或次数上限。单次模型请求仍受网络超时及大小限制。
 
 | 工具 | 用法 |
 | --- | --- |
 | `read_file` | 读取 UTF-8 普通文本，内容交给当前模型。 |
 | `write_file` | 按位置插入文本，或用 `create: true` 创建文件、用 `overwrite: true` 全文替换。三种操作选其一。 |
 | `run_shell` | 在工作区启动 `/bin/bash -lc` 执行命令，返回退出码及 stdout/stderr。需要 `/bin/bash`；Bash 按普通登录 shell 的规则读取系统及用户配置，FlashClaw 不覆盖 `HOME`、不指定额外 rc 文件。必填 `description`，用一行不超过 80 个字符说明要做什么；Telegram 只展示这句，不展示命令或输出。使用 FlashClaw 运行账号和现有系统权限，不额外加沙箱、命令过滤或网络隔离。 |
-| `list_skills` | 列出 `skills/<name>/SKILL.md` 的 YAML 头部中声明的名称和描述；单条描述最多 100 个字符。 |
 | `load_skill` | 按名称读取对应的 `SKILL.md`；不运行脚本。 |
 
-`list_skills` 和 `load_skill` 只查找 `workspace/skills/<技能名>/`。分离布局的 `data/skills/<技能名>/` 只存对应技能的运行数据，不加载其中的 `SKILL.md` 或脚本。
+技能目录和 `load_skill` 只查找 `workspace/skills/<技能名>/`。分离布局的 `data/skills/<技能名>/` 只存对应技能的运行数据，不加载其中的 `SKILL.md` 或脚本。
+
+每次主模型请求提供 `load_skill` 时，系统提示词会附上当时的技能目录。目录按名称排序，仅包含有效 `SKILL.md` 的 YAML 名称和描述，每条描述保留前 1000 个 Unicode 码点。目录没有条数或单独的总长度限制，完整请求仍受模型请求上限约束。模型可直接按名称调用 `load_skill`。技能目录仅用于发现，不写入对话历史，也不附在摘要、压缩或记忆请求中。
 
 ## Telegram 问答
 

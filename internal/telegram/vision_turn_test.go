@@ -275,7 +275,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 					switch text := r.FormValue("text"); {
 					case text == attachmentContextNotice:
 						deliveries = append(deliveries, "attachment blocked")
-					case strings.Contains(text, "已接入补充"), strings.Contains(text, "定时器 report"), strings.Contains(text, "查询技能列表"):
+					case strings.Contains(text, "已接入补充"), strings.Contains(text, "定时器 report"), strings.Contains(text, "加载技能 fixture"):
 					default:
 						t.Errorf("unexpected Telegram message %q", text)
 					}
@@ -298,7 +298,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 
 			checkRequest := func(req tickerTestRequest) {
 				t.Helper()
-				if !req.tools["list_skills"] || !req.tools["read_file"] || !req.tools["wait_for"] || !req.tools["ask_question"] || req.tools["manage_ticker"] {
+				if !req.tools["load_skill"] || req.tools["list_skills"] || !req.tools["read_file"] || !req.tools["wait_for"] || !req.tools["ask_question"] || req.tools["manage_ticker"] {
 					t.Fatalf("unexpected tools on photo input: %v", req.tools)
 				}
 				want := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
@@ -324,10 +324,11 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			if len(second.items) != 5 || second.items[4] != (tickerTestItem{kind: "user", text: followUp}) {
 				t.Fatal("user follow-up was not appended to the existing request")
 			}
-			second.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "list_skills", "{}"}}}
+			second.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "load_skill", `{"name":"fixture"}`}}}
 			third := waitTicker(t, ctx, requests)
 			checkRequest(third)
-			if len(third.items) != 7 || third.items[5].kind != "call" || third.items[6].kind != "result" || third.items[6].text != `{"skills":[]}` {
+			if len(third.items) != 7 || third.items[5] != (tickerTestItem{kind: "call", id: "skills", text: "load_skill"}) ||
+				third.items[6].kind != "result" || third.items[6].id != "skills" || !strings.Contains(third.items[6].text, "Local ticker fixture.") {
 				t.Fatalf("ordinary tool did not run with the image: %+v", third.items)
 			}
 			trailer := testAttachmentMarker("document", "media/outbound/report.txt", "")

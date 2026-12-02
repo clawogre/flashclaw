@@ -71,8 +71,6 @@ func toolActivityLine(name, detail string) string {
 		label = "✏️ 编辑"
 	case "run_shell", "start_shell":
 		return "🛠️ " + detail
-	case "list_skills":
-		return "📚 查询技能列表"
 	case "load_skill":
 		label = "📖 加载技能"
 	default:

@@ -169,6 +169,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	firstRequest := true
 	for {
+		prompt, err := tools.WithSkillCatalog(m.prompt, m.tools, known["load_skill"])
+		if err != nil {
+			return "", err
+		}
+		req["instructions"] = prompt
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
 			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()

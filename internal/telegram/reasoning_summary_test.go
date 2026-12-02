@@ -371,12 +371,12 @@ func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
 		}
 		const toolEvents = 14
 		for range toolEvents {
-			activity("list_skills", "")
+			activity("load_skill", "fixture")
 		}
 		result := finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 		lines := strings.Split(edit.Get("text"), "\n")
-		if result.segments != reasoningSummaryMaxLines+5 || result.activities != toolEvents || len(lines) != reasoningSummaryMaxLines+toolEvents || lines[len(lines)-1] != "08:00 📚 查询技能列表" {
+		if result.segments != reasoningSummaryMaxLines+5 || result.activities != toolEvents || len(lines) != reasoningSummaryMaxLines+toolEvents || lines[len(lines)-1] != "08:00 📖 加载技能 fixture" {
 			t.Fatalf("unexpected capped progress: %+v, %v", result, lines)
 		}
 		noReasoningSummaryCall(t, calls)
