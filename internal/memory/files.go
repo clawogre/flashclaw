@@ -57,10 +57,15 @@ func readText(root *os.Root, name string, limit int) (string, error) {
 	return string(b), nil
 }
 
+const unlimitedMemoryRead = -1
+
 func readMemoryBytes(f *os.File, limit int) ([]byte, error) {
 	stat, err := f.Stat()
 	if err != nil || !stat.Mode().IsRegular() {
 		return nil, errors.New("memory file is not regular")
+	}
+	if limit == unlimitedMemoryRead {
+		return io.ReadAll(f)
 	}
 	if stat.Size() > int64(limit) {
 		return nil, errTooLarge
