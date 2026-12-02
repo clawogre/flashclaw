@@ -118,7 +118,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 		return ask(ctx, logger, cfg, prompt, registry, in, out)
 	}
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
-	return run(ctx, logger, cfg, prompt, registry, layout)
+	return run(ctx, logger, cfg, prompt, registry, layout, recorder)
 }
 
 func login(ctx context.Context, cfg config.Codex, out io.Writer) error {
@@ -152,7 +152,7 @@ func codexSession(cfg config.Codex) (*codex.Session, error) {
 	return codex.NewSession(path)
 }
 
-func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout) error {
+func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder) error {
 	token := strings.TrimSpace(cfg.Telegram.Token)
 	if token == "" || strings.ContainsAny(token, "\r\n") {
 		return errors.New("telegram.token must be a non-empty single line")
@@ -183,7 +183,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	}
 	defer history.Close()
 	if cfg.Memory.Enabled {
-		worker, closeWorker, err := startMemory(ctx, layout, path, history, provider, logger)
+		worker, closeWorker, err := startMemory(ctx, layout, path, history, provider, logger, recorder)
 		if err != nil {
 			logger.Error("Start workspace memory worker failed")
 			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {
