@@ -19,6 +19,12 @@ func WithImageStore(ctx context.Context, images *vision.Store) context.Context {
 	return context.WithValue(ctx, imageStoreKey{}, images)
 }
 
+// ImageStore returns the instance-wide catalog bound to the current request.
+func ImageStore(ctx context.Context) *vision.Store {
+	images, _ := ctx.Value(imageStoreKey{}).(*vision.Store)
+	return images
+}
+
 // InitialImageID parses only the first line of a typed initial attachment.
 // Callers must not treat arbitrary raw dialogue as an attachment.
 func InitialImageID(input string) string {
@@ -81,7 +87,7 @@ func withoutModelImage(ctx context.Context) context.Context {
 // leaving transcript messages and persisted records unchanged. Callers reuse
 // the returned URLs across transport continuations of the same call.
 func TakeModelImageURLs(ctx context.Context, messages []Message) (context.Context, map[int][]string, error) {
-	images, _ := ctx.Value(imageStoreKey{}).(*vision.Store)
+	images := ImageStore(ctx)
 	legacy, hasLegacy := ctx.Value(modelImageKey{}).(vision.Image)
 	ctx = withoutModelImage(ctx)
 	var urls map[int][]string

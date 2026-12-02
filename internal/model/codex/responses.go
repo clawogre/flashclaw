@@ -80,6 +80,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	if len(imageURLs) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
+	} else {
+		imageURLs = make(map[int][]string)
 	}
 	var ids conversation.ToolCallIDs
 	input, err := encodeMessages(messages, &ids, imageURLs)
@@ -215,11 +217,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			skippedForTerminal = tools.SkipTerminalPeers(calls[terminalIndex].Name)
 		}
 		var terminal *tools.TerminalReply
+		var retrieved []*tools.RetrievedImage
 		for i, call := range calls {
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
 			output := skippedForTerminal
+			var result tools.TurnResult
 			if terminalIndex < 0 || i == terminalIndex {
 				output = `{"error":"tool call not executed due to a newer user message"}`
 				if len(followUps) == 0 {
@@ -229,7 +233,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 					}
 				}
 				if len(followUps) == 0 {
-					result := turnTools.Execute(ctx, call.Name, *call.Arguments)
+					result = turnTools.Execute(ctx, call.Name, *call.Arguments)
 					output, terminal = result.Output, result.Terminal
 				}
 			}
@@ -239,12 +243,30 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
+			if result.Err != nil {
+				return "", result.Err
+			}
+			if result.Image != nil {
+				retrieved = append(retrieved, result.Image)
+			}
 			input = append(input, functionOutput(wireIDs[i], output))
 		}
 		if terminal != nil {
 			return terminal.Text, nil
 		}
-		// Every replayed call needs an output before adding a new user message.
+		// Pair every call with its text result before adding image input.
+		for _, image := range retrieved {
+			urls := []string{image.Image.DataURL()}
+			imageURLs[len(input)] = urls
+			input = append(input, userInputWithImages(image.Label(), urls))
+		}
+		if len(retrieved) != 0 {
+			ctx = tracing.OmitVisionContent(ctx)
+			delete(reasoning, "summary")
+			if len(reasoning) == 0 {
+				delete(req, "reasoning")
+			}
+		}
 		appendFollowUps(followUps)
 	}
 }
@@ -390,16 +412,7 @@ func encodeMessages(messages []conversation.Message, ids *conversation.ToolCallI
 		}
 		switch msg.Role {
 		case "user":
-			item := userInput(msg.Content)
-			if urls := imageURLs[index]; len(urls) != 0 {
-				if msg.Content == "" {
-					item.Content = nil
-				}
-				for _, url := range urls {
-					item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": url, "detail": "auto"})
-				}
-			}
-			out = append(out, item)
+			out = append(out, userInputWithImages(msg.Content, imageURLs[index]))
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
 		default:
@@ -422,6 +435,17 @@ func functionOutput(id, output string) map[string]string {
 
 func userInput(text string) inputItem {
 	return inputItem{Type: "message", Role: "user", Content: []map[string]any{{"type": "input_text", "text": text}}}
+}
+
+func userInputWithImages(text string, urls []string) inputItem {
+	item := userInput(text)
+	if len(urls) != 0 && text == "" {
+		item.Content = nil
+	}
+	for _, url := range urls {
+		item.Content = append(item.Content, map[string]any{"type": "input_image", "image_url": url, "detail": "auto"})
+	}
+	return item
 }
 
 // responseItem keeps fields needed for a stateless continuation. In

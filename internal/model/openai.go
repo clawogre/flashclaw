@@ -125,6 +125,8 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	}
 	if len(imageURLs) != 0 {
 		ctx = tracing.OmitVisionContent(ctx)
+	} else {
+		imageURLs = make(map[int][]string)
 	}
 	input := openAIRequest{Model: p.name, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
@@ -199,12 +201,16 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			continue
 		}
 		if len(calls) != 0 {
-			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids)
+			hadImages := len(imageURLs) != 0
+			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, imageURLs)
 			if err != nil {
 				return "", err
 			}
 			if terminal != nil {
 				return terminal.Text, nil
+			}
+			if !hadImages && len(imageURLs) != 0 {
+				ctx = tracing.OmitVisionContent(ctx)
 			}
 			appendUser(batch)
 			continue
@@ -420,7 +426,7 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs) ([]string, *tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs, imageURLs map[int][]string) ([]string, *tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
@@ -456,6 +462,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		return nil, nil, err
 	}
 	var batch []string
+	var retrieved []*tools.RetrievedImage
 	var terminal *tools.TerminalReply
 	for i, call := range calls {
 		if terminalIndex >= 0 && i != terminalIndex {
@@ -484,6 +491,9 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
+		if result.Err != nil {
+			return nil, nil, result.Err
+		}
 		if result.Terminal != nil {
 			terminal = result.Terminal
 			continue
@@ -494,8 +504,24 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			if len(resultJSON) <= maxToolResultBytes && extra <= remaining {
 				input.Messages[firstResult+i].Content = &result.Output
 				remaining -= extra
+				if result.Image != nil {
+					retrieved = append(retrieved, result.Image)
+				}
+				continue
 			}
 		}
+		if result.Image != nil {
+			return nil, nil, errOpenAIImageRequestTooLarge
+		}
+	}
+	// Chat Completions tool results must remain text. Add the labeled image
+	// messages only after every result in the batch has been paired.
+	for _, image := range retrieved {
+		index := len(input.Messages)
+		urls := []string{image.Image.DataURL()}
+		input.Messages = append(input.Messages, openAIMessage{Role: "user"})
+		input.setImages(index, image.Label(), urls)
+		imageURLs[index] = urls
 	}
 	return batch, terminal, nil
 }

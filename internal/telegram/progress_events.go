@@ -57,6 +57,8 @@ func formatEstimatedTokens(tokens int64) string {
 func toolActivityLine(name, detail string) string {
 	var label string
 	switch name {
+	case "get_image":
+		label = "🖼 查看"
 	case "read_file":
 		label = "🔍 查看"
 	case "write_file":

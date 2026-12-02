@@ -447,3 +447,104 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 		})
 	}
 }
+
+func TestGetImageToolRoundTrip(t *testing.T) {
+	_, pngData := testAttachmentPhotos(t)
+	for _, backend := range []string{"openai", "codex"} {
+		for _, mode := range []string{"found", "missing", "invalid"} {
+			t.Run(backend+"/"+mode, func(t *testing.T) {
+				ctx, requests, provider := tickerTestModel(t, backend)
+				history := openContextTestStore(t)
+				images := vision.NewStore(t.TempDir(), history)
+				id, err := images.Put(ctx, strings.NewReader(pngData))
+				if err != nil {
+					t.Fatal(err)
+				}
+				requested := id
+				var wantErr error
+				switch mode {
+				case "missing":
+					requested = strings.Repeat("0", 40) + ".png"
+					wantErr = vision.ErrImageNotFound
+				case "invalid":
+					requested = "image://" + id
+					wantErr = vision.ErrInvalidID
+				}
+				ctx = conversation.WithImageStore(ctx, images)
+				var activity []string
+				ctx = tools.WithActivitySink(ctx, func(name, detail string) {
+					activity = append(activity, toolActivityLine(name, detail))
+				})
+
+				const callID = "retrieve-fixture"
+				question := "Describe image ID " + requested
+				sess := conversation.New(provider, history, tickerTestKey)
+				done := make(chan error, 1)
+				go func() {
+					_, err := sess.Reply(ctx, question)
+					done <- err
+				}()
+				first := waitTicker(t, ctx, requests)
+				if !first.tools["get_image"] || !slices.Equal(first.items, []tickerTestItem{{kind: "user", text: question}}) {
+					t.Fatalf("get_image was not offered on a plain text request: %+v", first.items)
+				}
+				first.reply <- tickerTestResponse{calls: []tickerTestCall{{id: callID, name: "get_image", args: fmt.Sprintf(`{"image_id":%q}`, requested)}}}
+
+				wantOutput := fmt.Sprintf(`{"image_id":%q,"image_ref":%q}`, id, "image://"+id)
+				var wantCount int64
+				if wantErr == nil {
+					second := waitTicker(t, ctx, requests)
+					want := []tickerTestItem{
+						{kind: "user", text: question},
+						{kind: "call", id: callID, text: "get_image"},
+						{kind: "result", id: callID, text: wantOutput},
+						{kind: "user", text: "Image retrieved by get_image: image://" + id},
+						{kind: "image"},
+					}
+					if !slices.Equal(second.items, want) {
+						t.Fatalf("wrong tool result or image placement: %+v", second.items)
+					}
+					second.reply <- tickerTestResponse{text: "Synthetic photo description"}
+					wantCount = 1
+				}
+				select {
+				case extra := <-requests:
+					extra.reply <- tickerTestResponse{fail: true}
+					t.Fatal("unexpected model request")
+				case err := <-done:
+					if !errors.Is(err, wantErr) {
+						t.Fatalf("tool turn error = %v, want %v", err, wantErr)
+					}
+				case <-ctx.Done():
+					t.Fatal("tool turn did not finish")
+				}
+				wantActivity := []string{"🖼 查看 " + requested}
+				if mode == "invalid" {
+					wantActivity = nil
+				}
+				if !slices.Equal(activity, wantActivity) {
+					t.Fatalf("wrong progress: %v", activity)
+				}
+				rec, err := images.Metadata(ctx, id)
+				if err != nil || rec.UseCount != wantCount {
+					t.Fatalf("image read count = %d, want %d: %v", rec.UseCount, wantCount, err)
+				}
+				_, turns := loadContextTestTurns(t, history, tickerTestKey)
+				if len(turns) != 1 || turns[0].HasInitialImage || len(turns[0].ToolRounds) != 1 ||
+					len(turns[0].ToolRounds[0].Calls) != 1 {
+					t.Fatal("tool execution was not persisted as a tool round")
+				}
+				call := turns[0].ToolRounds[0].Calls[0]
+				if call.Name != "get_image" || call.Result == nil {
+					t.Fatal("missing persisted tool result")
+				}
+				if wantErr != nil {
+					wantOutput = fmt.Sprintf(`{"error":%q}`, wantErr.Error())
+				}
+				if *call.Result != wantOutput {
+					t.Fatal("persisted tool result contained unexpected data")
+				}
+			})
+		}
+	}
+}
