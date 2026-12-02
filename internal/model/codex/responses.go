@@ -12,12 +12,14 @@ import (
 	"maps"
 	"mime"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
@@ -415,6 +417,9 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	}
 	generation := tracing.StartGeneration(ctx, "codex-oauth", operation, m.name, b, cred.Access, cred.Refresh, cred.Account)
 	options.generation = generation
+	options.scrubError = func(text string) string {
+		return redact.Text(redact.WithSecrets(ctx, cred.Access, cred.Refresh, cred.Account, m.inference.endpoints.responses), text)
+	}
 	phase := "request"
 	defer func() {
 		if generation == nil {
@@ -687,6 +692,40 @@ type responseOptions struct {
 	reportSummary func(string)
 	compaction    bool
 	generation    *tracing.Generation
+	scrubError    func(string) string
+}
+
+var upstreamCode = regexp.MustCompile(`^[a-zA-Z0-9_.:-]{1,128}$`)
+
+// streamFailure exposes only structured diagnostics from a valid event.
+func (o responseOptions) streamFailure(cause error, diagnostic model.InferenceError, data string) error {
+	if !jsontext.Value(data).IsValid() {
+		return cause
+	}
+	code := diagnostic.Code
+	if code == "" {
+		code = diagnostic.Type
+	}
+	if !upstreamCode.MatchString(code) {
+		code = ""
+	}
+	text := strings.TrimSpace(diagnostic.Message)
+	if code != "" {
+		if text != "" {
+			text = code + ": " + text
+		} else {
+			text = code
+		}
+	}
+	if text == "" {
+		return cause
+	}
+	if o.scrubError != nil {
+		text = o.scrubError(text)
+	} else {
+		text = redact.Text(context.Background(), text)
+	}
+	return fmt.Errorf("%w: %s", cause, text)
 }
 
 func readResponse(resp *http.Response, options responseOptions) (completion, error) {
@@ -890,16 +929,17 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed", "response.done":
 			if ev.Response.Status != "completed" && (options.compaction || ev.Response.Status != "") {
+				diagnostic := ev.Response.Error
 				if options.compaction && ev.contextOverflow() {
-					return completion{}, conversation.ErrCompactionInputTooLarge
+					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, diagnostic, data)
 				}
 				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
-					return completion{}, e
+					return completion{}, options.streamFailure(e, diagnostic, data)
 				}
 				if options.imageCount != 0 && ev.Response.Status == "failed" && jsontext.Value(data).IsValid() && ev.Response.Error.RefusesImageInput() {
-					return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+					return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, diagnostic, data)
 				}
-				return completion{}, sseTerminalStatus
+				return completion{}, options.streamFailure(sseTerminalStatus, diagnostic, data)
 			}
 			result := completion{
 				output:    ev.Response.Output,
@@ -919,17 +959,27 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			summaries.readCompletedOutput(result.output)
 			return result, nil
 		case "response.failed", "response.incomplete", "response.cancelled", "error":
+			diagnostic := ev.Response.Error
+			if ev.Type == "error" || diagnostic == (model.InferenceError{}) {
+				diagnostic = ev.Error
+			}
+			if diagnostic.Code == "" {
+				diagnostic.Code = ev.Code
+			}
+			if diagnostic.Message == "" {
+				diagnostic.Message = ev.Message
+			}
 			if options.compaction && ev.contextOverflow() {
-				return completion{}, conversation.ErrCompactionInputTooLarge
+				return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, diagnostic, data)
 			}
 			if e := classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
-				return completion{}, e
+				return completion{}, options.streamFailure(e, diagnostic, data)
 			}
 			if options.imageCount != 0 && jsontext.Value(data).IsValid() {
 				switch ev.Type {
 				case "response.failed":
 					if ev.Response.Error.RefusesImageInput() {
-						return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+						return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, diagnostic, data)
 					}
 				case "error":
 					refusal := ev.Error
@@ -937,19 +987,19 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 						refusal = model.InferenceError{Code: ev.Code, Message: ev.Message}
 					}
 					if refusal.RefusesImageInput() {
-						return completion{}, &model.ImageInputUnsupportedError{Summary: options.compaction}
+						return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, diagnostic, data)
 					}
 				}
 			}
 			switch ev.Type {
 			case "response.failed":
-				return completion{}, sseResponseFailed
+				return completion{}, options.streamFailure(sseResponseFailed, diagnostic, data)
 			case "response.incomplete":
-				return completion{}, sseResponseIncomplete
+				return completion{}, options.streamFailure(sseResponseIncomplete, diagnostic, data)
 			case "response.cancelled":
-				return completion{}, sseResponseCancelled
+				return completion{}, options.streamFailure(sseResponseCancelled, diagnostic, data)
 			default:
-				return completion{}, sseErrorEvent
+				return completion{}, options.streamFailure(sseErrorEvent, diagnostic, data)
 			}
 		}
 	}

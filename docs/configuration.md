@@ -126,3 +126,10 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `FLASHCLAW_MODEL_API_KEY` | `model.api_key`：Codex 后端不用 |
 | `FLASHCLAW_DB_PATH` | `storage.db_path` |
 | `FLASHCLAW_CODEX_STATE_DIR` | `codex.state_dir` |
+
+
+### Telegram 系统错误
+
+本轮处理失败时，FlashClaw 会在原私聊或已授权群组的原话题发送一条 Telegram 原生纯文本代码块。消息包含面向用户的说明、脱敏后的最终错误、带时区的发生时间、排障编号及当前运行的 FlashClaw 构建版本。如果加入原始错误后超过单条消息限制，会省略整个「原始错误」段落。错误通知发送失败时不会重发。
+
+服务日志以相同的 `turn_id` 和错误分类记录完整的脱敏错误，即使 Telegram 消息省略了错误详情或发送失败。脱敏独立于 Langfuse，覆盖配置的 Telegram token、主模型及摘要模型 API key、Langfuse 凭据，以及 Codex 请求使用的 OAuth 凭据和常见凭据格式。Codex 流式错误可包含上游结构化的错误代码和消息。请将这些内容视为诊断数据。

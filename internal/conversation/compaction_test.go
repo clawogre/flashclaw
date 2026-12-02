@@ -278,7 +278,7 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 }
 
 func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
-	const providerDetail = "private upstream response"
+	const providerDetail = "synthetic provider rejected the summary"
 	providerErr := errors.New(providerDetail)
 	overflowErr := fmt.Errorf("%w: %s", ErrCompactionInputTooLarge, providerDetail)
 	readErr := errors.New("test context reload error")
@@ -317,7 +317,11 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 				},
 			}
 			reply, err := New(model, history, Key{}).Reply(t.Context(), "input")
-			if reply != "" || !errors.Is(err, ErrCompaction) || !errors.Is(err, tc.wantErr) || strings.Contains(err.Error(), providerDetail) {
+			wantDetail := providerDetail
+			if tc.failReload {
+				wantDetail = readErr.Error()
+			}
+			if reply != "" || !errors.Is(err, ErrCompaction) || !errors.Is(err, tc.wantErr) || !strings.Contains(err.Error(), wantDetail) {
 				t.Fatalf("reply=%q, error=%v", reply, err)
 			}
 			if errors.Is(err, ErrCompactionRebuild) != (tc.wantCommits != 0) {

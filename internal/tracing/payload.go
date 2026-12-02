@@ -2,14 +2,12 @@ package tracing
 
 import (
 	"bytes"
-	"encoding/base64"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"fmt"
-	"net/url"
-	"regexp"
-	"slices"
 	"strings"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 )
 
 const (
@@ -18,51 +16,13 @@ const (
 	maxDepth     = 64
 )
 
-type scrubber struct{ known *strings.Replacer }
+type scrubber struct{ redact.Scrubber }
 
 func newScrubber(secrets []string) scrubber {
-	var variants []string
-	for _, secret := range secrets {
-		if secret != "" {
-			variants = append(variants, secret, url.QueryEscape(secret), url.PathEscape(secret))
-			if len(secret) >= 8 {
-				variants = append(variants, base64.RawStdEncoding.EncodeToString([]byte(secret)), base64.RawURLEncoding.EncodeToString([]byte(secret)))
-			}
-		}
-	}
-	slices.SortFunc(variants, func(a, b string) int { return len(b) - len(a) })
-	pairs := make([]string, 0, 2*len(variants))
-	for _, variant := range variants {
-		pairs = append(pairs, variant, redacted)
-	}
-	return scrubber{known: strings.NewReplacer(pairs...)}
-}
-
-// Match credential assignments even in unstructured text and truncated tool
-// arguments. Fully formed nested JSON is also scrubbed by key.
-var credentialPatterns = []struct {
-	pattern     *regexp.Regexp
-	replacement string
-}{
-	{regexp.MustCompile(`(?i)\b(?:bearer[ \t]+[a-z0-9._~+/=-]+|basic[ \t]+[a-z0-9+/]{8,}={0,2})`), redacted},
-	{regexp.MustCompile(`\beyJ[a-zA-Z0-9_-]{8,}(?:\.[a-zA-Z0-9_-]*){0,2}`), redacted},
-	{regexp.MustCompile(`(?i)\b(?:sk-|pk-lf-|sess-|rt[_-]|xox[baprs]-|gh[pousr]_|github_pat_)[a-z0-9_-]{3,}`), redacted},
-	{regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`), "$1" + redacted + "@"},
-	{regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+[_-])*(?:api[_ -]?key|(?:access|refresh|id|oauth|bot|auth|session|bearer)[_ -]?token|token|` +
-		`client[_ -]?secret|secret(?:[_ -]?(?:access[_ -]?)?key)?|(?:private|public)[_ -]?key|password|passwd|authorization|` +
-		`set[_-]?cookie|cookie|code[_ -]?verifier)\\*["']?[ \t]*[:=][ \t]*)` +
-		`(?:"(?:\\.|[^"\\\r\n])*(?:"|$)|\\+"[^\r\n]*?(?:\\+"|$)|'[^'\r\n]*(?:'|$)|\[REDACTED\]|[^,\s&;}\]]+)`), "$1" + redacted},
+	return scrubber{redact.New(secrets...)}
 }
 
 var keyNormalizer = strings.NewReplacer("_", "", "-", "", " ", "", ".", "")
-
-func (s scrubber) text(value string) string {
-	value = s.known.Replace(value)
-	for _, rule := range credentialPatterns {
-		value = rule.pattern.ReplaceAllString(value, rule.replacement)
-	}
-	return value
-}
 
 func sensitiveKey(key string) bool {
 	key = keyNormalizer.Replace(strings.ToLower(key))
@@ -103,7 +63,7 @@ func (s scrubber) value(value any, depth int, changed *bool) (any, error) {
 			if err != nil {
 				return nil, err
 			}
-			cleanKey := s.text(key)
+			cleanKey := s.Text(key)
 			if cleanKey != key {
 				delete(v, key)
 				*changed = true
@@ -140,11 +100,11 @@ func (s scrubber) value(value any, depth int, changed *bool) (any, error) {
 				return string(b), nil
 			}
 		}
-		clean := s.text(v)
+		clean := s.Text(v)
 		*changed = *changed || clean != v
 		return clean, nil
 	case json.Number:
-		if s.known.Replace(string(v)) != string(v) {
+		if s.Text(string(v)) != string(v) {
 			*changed = true
 			return redacted, nil
 		}

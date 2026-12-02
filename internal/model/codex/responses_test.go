@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 )
 
 func TestCodexRequestTimeouts(t *testing.T) {
@@ -159,5 +160,54 @@ func TestProtocolReasonForStreamFailures(t *testing.T) {
 	}
 	if got := ProtocolReason(ErrProtocol); got != "unspecified" {
 		t.Errorf("bare sentinel reason = %q", got)
+	}
+}
+
+func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
+	const configured = "configured-fixture-key!"
+	const rawMarker = "synthetic raw body marker"
+	for _, tc := range []struct {
+		name   string
+		reason protocolReason
+		cause  error
+	}{
+		{"response.failed", sseResponseFailed, sseResponseFailed},
+		{"error", sseErrorEvent, sseErrorEvent},
+		{"classified quota", "", ErrQuota},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			code := "unknown_synthetic_code"
+			if tc.cause == ErrQuota {
+				code = "usage_limit_reached"
+			}
+			provider := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
+				message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ")
+				diagnostic := map[string]any{"code": code, "message": message, "body": rawMarker}
+				switch tc.name {
+				case "error":
+					sse(w, map[string]any{"type": "error", "code": code, "message": message, "body": rawMarker})
+				default:
+					sse(w, map[string]any{"type": "response.failed", "response": map[string]any{"error": diagnostic, "raw": rawMarker}})
+				}
+			})
+			ctx := redact.WithSecrets(t.Context(), configured)
+			text, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "synthetic input"}})
+			want := tc.cause.Error() + ": " + code + ": Human diagnostic 🧪 [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
+			if text != "" || !errors.Is(err, tc.cause) || ProtocolReason(err) != string(tc.reason) || err.Error() != want {
+				t.Fatalf("text=%q error=%v protocol=%q, want %q (%q)", text, err, ProtocolReason(err), want, tc.reason)
+			}
+		})
+	}
+}
+
+func TestCodexTransportErrorKeepsCause(t *testing.T) {
+	cause := errors.New("internal transport diagnostic with opaque credential")
+	c := client{http: &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		r.Body.Close()
+		return nil, cause
+	})}}
+	_, err := c.post(t.Context(), "https://synthetic.invalid?token=opaque", "application/json", strings.NewReader("{}"), nil)
+	if !errors.Is(err, cause) || err.Error() != "Codex HTTP request failed" {
+		t.Fatalf("wrong transport error: %v", err)
 	}
 }

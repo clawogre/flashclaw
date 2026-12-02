@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"unicode/utf16"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -13,6 +13,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -25,7 +26,9 @@ var (
 
 type visualPhotoModelError struct{ cause error }
 
-func (*visualPhotoModelError) Error() string   { return "visual model request failed" }
+func (e *visualPhotoModelError) Error() string {
+	return "visual model request failed: " + e.cause.Error()
+}
 func (e *visualPhotoModelError) Unwrap() error { return e.cause }
 
 func turnErrorDetails(err error) (reason, detail string) {
@@ -77,9 +80,9 @@ func turnErrorDetails(err error) (reason, detail string) {
 	case errors.Is(err, codex.ErrRateLimited):
 		return "codex_rate_limited", "Codex 请求过于频繁，请稍后再发。"
 	case errors.Is(err, codex.ErrProtocol):
-		return "codex_protocol", "未收到可用的 Codex 最终答复。若工具已经执行，操作不会自动回滚。"
+		return "codex_protocol", "未收到可用的 Codex 最终答复。"
 	case errors.Is(err, context.DeadlineExceeded):
-		return "deadline_exceeded", "处理超时。若工具已经执行，操作不会自动回滚。"
+		return "deadline_exceeded", "处理超时。"
 	case errors.As(err, &visualFailure):
 		return "visual_model_error", "没有收到图片分析结果。本轮未回退到纯文字。"
 	default:
@@ -87,17 +90,33 @@ func turnErrorDetails(err error) (reason, detail string) {
 	}
 }
 
-func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, detail, turnID, reason string) error {
+type buildVersionKey struct{}
+
+// WithBuildVersion provides the running build version for Telegram diagnostics.
+func WithBuildVersion(ctx context.Context, version string) context.Context {
+	return context.WithValue(ctx, buildVersionKey{}, version)
+}
+
+func formatTurnError(detail, diagnostic, timestamp, turnID, reason, version string) string {
+	explanation := turnErrorHeading + "\n" + detail
+	metadata := "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw：" + version
+	text := explanation + "\n\n原始错误：\n" + diagnostic + metadata
+	if utf16Units(text) > turnProgressMaxUTF16 {
+		return explanation + metadata
+	}
+	return text
+}
+
+func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text string) error {
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return err
 	}
-	text := turnErrorHeading + "\n" + detail + "\n排障编号：" + turnID + " · " + reason
 	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		Text:            text,
 		Entities: []models.MessageEntity{{
-			Type: models.MessageEntityTypePre, Length: len(utf16.Encode([]rune(text))),
+			Type: models.MessageEntityTypePre, Length: utf16Units(text),
 		}},
 	})
 	noteBotMessage(ctx, m, err)
@@ -106,10 +125,14 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, detail, 
 	return confirmSend(k, m, err)
 }
 
-func turnErrorFields(err error, reason string) []zap.Field {
-	fields := []zap.Field{zap.String("reason", reason), zap.String("error_type", fmt.Sprintf("%T", err))}
+func logTurnError(ctx context.Context, logger *zap.Logger, message string, err error, reason string, now time.Time) (diagnostic, timestamp string) {
+	diagnostic = redact.Text(ctx, err.Error())
+	timestamp = now.Format(time.RFC3339)
+	fields := []zap.Field{zap.String("reason", reason), zap.String("error_type", fmt.Sprintf("%T", err)),
+		zap.String("error", diagnostic), zap.String("occurred_at", timestamp)}
 	if protocol := codex.ProtocolReason(err); protocol != "" {
 		fields = append(fields, zap.String("protocol_reason", protocol))
 	}
-	return fields
+	logger.Warn(message, fields...)
+	return diagnostic, timestamp
 }

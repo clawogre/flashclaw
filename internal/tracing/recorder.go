@@ -132,7 +132,7 @@ func CleanTraceName(ctx context.Context, name string) string {
 	if recorder == nil || name == "" {
 		return ""
 	}
-	name = recorder.nameScrubber.text(name)
+	name = recorder.nameScrubber.Text(name)
 	name = strings.Map(func(r rune) rune {
 		switch r {
 		case '\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069':
@@ -143,7 +143,7 @@ func CleanTraceName(ctx context.Context, name string) string {
 		}
 		return r
 	}, name)
-	name = recorder.nameScrubber.text(strings.Join(strings.Fields(name), " "))
+	name = recorder.nameScrubber.Text(strings.Join(strings.Fields(name), " "))
 	n := 0
 	for i := range name {
 		if n == 160 {

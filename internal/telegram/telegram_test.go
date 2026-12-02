@@ -157,7 +157,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		current := m[len(m)-1].Content
 		switch current {
 		case "b fail":
-			return "", fmt.Errorf("untrusted upstream details: %w", codex.ErrProtocol)
+			return "", fmt.Errorf("upstream fixture sk-fixture-secret: %w", codex.ErrProtocol)
 		case "b empty":
 			return " ", nil
 		case "b second":
@@ -267,7 +267,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		0:  {"general first", "general first | general second"},
 		10: {"a first", "a first | a second"},
 		20: {"b first",
-			loggedTurnErrorNotice(t, logs, "未收到可用的 Codex 最终答复。若工具已经执行，操作不会自动回滚。", "codex_protocol"),
+			loggedTurnErrorNotice(t, logs, "未收到可用的 Codex 最终答复。", "codex_protocol"),
 			loggedTurnErrorNotice(t, logs, "模型暂时没能给出答复。", "model_error"), "b first | b second"},
 	} {
 		if !slices.Equal(seen[thread], want) {
@@ -304,8 +304,8 @@ func TestPollingWithSQLite(t *testing.T) {
 		t.Error("expected one classified protocol failure")
 	}
 	for _, entry := range logs.All() {
-		if strings.Contains(fmt.Sprint(entry.ContextMap()), "untrusted upstream details") {
-			t.Error("logs contained the wrapped upstream error")
+		if strings.Contains(fmt.Sprint(entry.ContextMap()), "upstream fixture sk-fixture-secret") {
+			t.Error("logs contained the raw upstream credential")
 		}
 	}
 

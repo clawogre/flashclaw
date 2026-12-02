@@ -95,10 +95,17 @@ type exchangeCode struct {
 	Verifier string `json:"code_verifier"`
 }
 
+// Transport errors can include URLs, proxy credentials, and implementation
+// diagnostics. Keep the cause available without including them in Error().
+type transportError struct{ cause error }
+
+func (*transportError) Error() string   { return "Codex HTTP request failed" }
+func (e *transportError) Unwrap() error { return e.cause }
+
 func (c client) post(ctx context.Context, uri, contentType string, body io.Reader, headers map[string]string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uri, body)
 	if err != nil {
-		return nil, err
+		return nil, &transportError{err}
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("User-Agent", userAgent)
@@ -106,7 +113,11 @@ func (c client) post(ctx context.Context, uri, contentType string, body io.Reade
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	return c.http.Do(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, &transportError{err}
+	}
+	return resp, nil
 }
 
 const maxJSONResponseBytes = 256 << 10

@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
@@ -30,6 +31,8 @@ import (
 
 func TestServeVisualPhotoInputs(t *testing.T) {
 	const chat, user, topic = -124, 861, 43
+	const credential = "sk-fixture-visual"
+	const diagnostic = "synthetic provider rejected the image"
 	_, pngData := testAttachmentPhotos(t)
 	for _, tc := range []struct {
 		name, caption, errorReason                           string
@@ -90,6 +93,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				content = "bad fixture bytes"
 			}
 			var sentError, sentReply string
+			errorSends := 0
 			getFiles, downloads, calls := 0, 0, 0
 			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
@@ -107,6 +111,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 					if method == "sendRichMessage" {
 						sentReply = testRichMarkdown(t, r.FormValue("rich_message"))
 					} else {
+						errorSends++
 						sentError = r.FormValue("text")
 					}
 					telegramOK(w, models.Message{ID: 50, Chat: models.Chat{ID: chat}, IsTopicMessage: true, MessageThreadID: topic})
@@ -152,12 +157,13 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 					t.Error("document route sent image bytes or lost attachment metadata")
 				}
 				if tc.reject {
-					return "", errors.New("internal provider fixture details")
+					return "", errors.New(diagnostic + " " + credential)
 				}
 				return "A synthetic photo description", nil
 			})
 			ctx := conversation.WithWorkspaceMemory(t.Context(), func(context.Context) string { return "private workspace fixture" })
-			serveTurn(ctx, b, k, conversation.New(provider, store, k), newTopicInbox(), item, zap.NewNop(), m, nil)
+			core, logs := observer.New(zap.InfoLevel)
+			serveTurn(ctx, b, k, conversation.New(provider, store, k), newTopicInbox(), item, zap.New(core), m, nil)
 			if getFiles > 1 || downloads > 1 || calls > 1 || (getFiles == 1) != tc.wantDownload || (downloads == 1) != tc.wantDownload || (calls == 1) != tc.wantModel {
 				t.Fatalf("metadata=%d downloads=%d requests=%d", getFiles, downloads, calls)
 			}
@@ -165,8 +171,18 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				if sentError != "" || sentReply != "A synthetic photo description" {
 					t.Fatal("expected only a successful reply in the original topic")
 				}
-			} else if sentReply != "" || !strings.HasSuffix(sentError, " · "+tc.errorReason) || strings.Contains(sentError, "internal provider fixture details") {
-				t.Fatal("expected only a generic photo failure in the original topic")
+			} else {
+				failures := logs.FilterMessage("turn failed").FilterField(zap.String("reason", tc.errorReason)).All()
+				if sentReply != "" || errorSends != 1 || len(failures) != 1 || !strings.Contains(sentError, " · "+tc.errorReason+"\nFlashClaw：") {
+					t.Fatal("expected one classified photo failure in the original topic")
+				}
+				if tc.reject {
+					want := "visual model request failed: " + diagnostic + " [REDACTED]"
+					if !strings.Contains(sentError, "原始错误：\n"+want+"\n\n") || failures[0].ContextMap()["error"] != want ||
+						strings.Contains(sentError, credential) || strings.Contains(fmt.Sprint(logs.All()), credential) {
+						t.Fatal("visual failure did not retain the sanitized error")
+					}
+				}
 			}
 			_, rows := loadContextTestTurns(t, store, k)
 			if tc.reference {

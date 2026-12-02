@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,8 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 )
 
 var turnIDPattern = regexp.MustCompile(`^[A-Z2-7]{26,}$`)
@@ -35,7 +38,13 @@ func loggedTurnErrorNotice(t *testing.T, logs *observer.ObservedLogs, detail, re
 	if !turnIDPattern.MatchString(turnID) {
 		t.Fatalf("turn_id = %q, want an opaque turn reference", turnID)
 	}
-	return "⚠️ FlashClaw 未完成本轮\n" + detail + "\n排障编号：" + turnID + " · " + reason
+	diagnostic, _ := fields["error"].(string)
+	timestamp, _ := fields["occurred_at"].(string)
+	if _, err := time.Parse(time.RFC3339, timestamp); diagnostic == "" || err != nil {
+		t.Fatalf("missing diagnostic or time in %v", fields)
+	}
+	return "⚠️ FlashClaw 未完成本轮\n" + detail + "\n\n原始错误：\n" + diagnostic +
+		"\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw："
 }
 
 type failingTickerListStore struct{ conversation.TickerStore }
@@ -94,8 +103,8 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 			if tc.missingID && logs.FilterMessage("Telegram reply acknowledged").Len() != 0 {
 				t.Error("missing ID should not acknowledge the error notice")
 			}
-			if strings.Contains(notices[0], "private storage diagnostic") {
-				t.Error("notice exposed the storage diagnostic")
+			if failure["error"] != "conversation history unavailable: list timers: private storage diagnostic" {
+				t.Errorf("missing outer storage error: %v", failure)
 			}
 		})
 	}
@@ -104,7 +113,7 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 func TestCodexLoginErrorNotice(t *testing.T) {
 	const turnID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const reason = "codex_login_required"
-	const privateDetail = "private OAuth diagnostic"
+	const privateDetail = "sk-fixture-oauth-diagnostic"
 	core, logs := observer.New(zap.InfoLevel)
 	calls := 0
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
@@ -167,5 +176,148 @@ func TestImageInputRefusalPointsToConfiguredEndpoint(t *testing.T) {
 		if reason != tc.reason || !strings.Contains(detail, tc.detail) {
 			t.Fatalf("wrong image refusal notice: %s %s", reason, detail)
 		}
+	}
+}
+
+func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
+	const owner, group = int64(42), int64(-10042)
+	const version = "v1.32.0-fixture"
+	const configured = "opaque-fixture-key.with-punctuation"
+	const raw = "upstream 🧪 send failed " + configured + " Authorization: Bearer syntheticBearer"
+	const clean = "upstream 🧪 send failed [REDACTED] Authorization: [REDACTED]"
+	for _, tc := range []struct {
+		name                string
+		chat                int64
+		thread              int
+		oversized, rejected bool
+	}{
+		{name: "private", chat: owner},
+		{name: "group topic", chat: group, thread: 33},
+		{name: "rejected with details", chat: group, thread: 44, rejected: true},
+		{name: "oversized and rejected", chat: group, thread: 51, oversized: true, rejected: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			const turnID = "SYNTHETIC-TURN"
+			message := update(1, 1, tc.thread, tc.chat, owner, "synthetic turn").Message
+			if tc.chat == owner {
+				message.Chat.Type = models.ChatTypePrivate
+			}
+			key, _, authorized := route(message, tc.chat, owner, 100, "", nil)
+			if !authorized || key != (conversation.Key{ChatID: tc.chat, ThreadID: tc.thread}) {
+				t.Fatalf("unexpected route: %+v, authorized=%v", key, authorized)
+			}
+			diagnostic := clean
+			source := raw
+			if tc.oversized {
+				source += strings.Repeat("🧪", 2100)
+				diagnostic += strings.Repeat("🧪", 2100)
+			}
+			failure := fmt.Errorf("%s: %w", source, context.DeadlineExceeded)
+			diagnostic += ": " + context.DeadlineExceeded.Error()
+			calls := 0
+			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+				calls++
+				thread := ""
+				if tc.thread != 0 {
+					thread = strconv.Itoa(tc.thread)
+				}
+				if method != "sendMessage" || r.FormValue("chat_id") != strconv.FormatInt(tc.chat, 10) || r.FormValue("message_thread_id") != thread {
+					t.Errorf("unexpected routing for %s: %v", method, r.MultipartForm.Value)
+				}
+				entries := logs.FilterMessage("turn failed").All()
+				if len(entries) != 1 {
+					t.Fatalf("want one failure logged before send, got %d", len(entries))
+				}
+				fields := entries[0].ContextMap()
+				if fields["error"] != diagnostic || fields["turn_id"] != turnID || fields["reason"] != "deadline_exceeded" {
+					t.Errorf("wrong failure log fields: %v", fields)
+				}
+				timestamp, _ := fields["occurred_at"].(string)
+				if _, err := time.Parse(time.RFC3339, timestamp); err != nil {
+					t.Errorf("timestamp has no RFC3339 timezone: %q", timestamp)
+				}
+				want := "⚠️ FlashClaw 未完成本轮\n处理超时。"
+				if !tc.oversized {
+					want += "\n\n原始错误：\n" + diagnostic
+				}
+				want += "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · deadline_exceeded\nFlashClaw：" + version
+				text := r.FormValue("text")
+				if text != want || r.MultipartForm.Value["parse_mode"] != nil {
+					t.Errorf("unexpected system error notice: %q", text)
+				}
+				var entities []models.MessageEntity
+				if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil || len(entities) != 1 ||
+					entities[0].Type != models.MessageEntityTypePre || entities[0].Offset != 0 ||
+					entities[0].Length != len(utf16.Encode([]rune(text))) {
+					t.Errorf("want one complete native pre entity, got %v (%v)", entities, err)
+				}
+				if tc.rejected {
+					http.Error(w, "synthetic rejection", http.StatusForbidden)
+					return
+				}
+				telegramOK(w, models.Message{ID: 50})
+			})...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx := WithBuildVersion(redact.WithSecrets(t.Context(), configured), version)
+			logger := zap.New(core).With(zap.String("turn_id", turnID))
+			if delivered := deliverTurn(ctx, b, key, "answer", finalReply{}, failure, turnID, logger); calls != 1 || delivered == tc.rejected {
+				t.Fatalf("delivery=%v requests=%d", delivered, calls)
+			}
+		})
+	}
+}
+
+func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
+	store, err := sqlite.Open(t.Context(), t.TempDir()+"/history.sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	key := conversation.Key{ChatID: 40}
+	session := conversation.New(nil, store, key)
+	_, err = session.Reply(t.Context(), "synthetic turn")
+	if !errors.Is(err, conversation.ErrHistory) || !strings.Contains(err.Error(), "sql: database is closed") {
+		t.Fatalf("SQLite cause missing from session error: %v", err)
+	}
+	core, logs := observer.New(zap.InfoLevel)
+	diagnostic, _ := logTurnError(t.Context(), zap.New(core), "turn failed", err, "history_unavailable", time.Now())
+	if diagnostic != err.Error() || logs.All()[0].ContextMap()["error"] != diagnostic {
+		t.Fatal("outer storage error was not retained")
+	}
+}
+
+func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
+	const keyValue = "opaque-shell-fixture"
+	core, logs := observer.New(zap.InfoLevel)
+	b, err := bot.New(contextTestToken, contextTestOptions(t, func(_ http.ResponseWriter, _ *http.Request, method string) {
+		t.Errorf("unexpected shell completion notification via %s", method)
+	})...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := sqlite.Open(t.Context(), t.TempDir()+"/history.sqlite3")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { store.Close() })
+	key := conversation.Key{ChatID: 40}
+	session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {
+		return "", errors.New("shell model failed: " + keyValue)
+	}), store, key)
+	notice := &shellCompletionNotice{scope: conversation.ShellJobScope{Key: key}, event: conversation.ShellCompletion{ID: "synthetic-job"}}
+	serveShellCompletion(redact.WithSecrets(t.Context(), keyValue), b, session, nil, notice, zap.New(core))
+	entries := logs.FilterMessage("Shell completion turn failed").All()
+	if len(entries) != 1 {
+		t.Fatalf("want one shell failure log, got %d", len(entries))
+	}
+	fields := entries[0].ContextMap()
+	turnID, _ := fields["turn_id"].(string)
+	if fields["error"] != "shell model failed: [REDACTED]" || fields["reason"] != "model_error" || !turnIDPattern.MatchString(turnID) {
+		t.Fatalf("wrong shell failure fields: %v", fields)
 	}
 }
