@@ -16,9 +16,10 @@ import (
 )
 
 var (
-	ErrInvalidID     = errors.New("invalid image ID")
-	ErrImageNotFound = errors.New("image ID not found")
-	ErrImageMismatch = errors.New("stored image does not match its identifier or metadata")
+	ErrImageStoreUnavailable = errors.New("image store unavailable")
+	ErrInvalidID             = errors.New("invalid image ID")
+	ErrImageNotFound         = errors.New("image ID not found")
+	ErrImageMismatch         = errors.New("stored image does not match its identifier or metadata")
 )
 
 // Record pairs a content ID with the metadata of its first admitted original.
@@ -78,17 +79,17 @@ func (s *Store) Put(ctx context.Context, source io.Reader) (string, error) {
 	}
 	root, err := os.OpenRoot(s.dataDir)
 	if err != nil {
-		return "", fmt.Errorf("open image data directory: %w", err)
+		return "", fmt.Errorf("%w: open image data directory: %w", ErrImageStoreUnavailable, err)
 	}
 	defer root.Close()
 	id := img.stored.ID()
 	if err := publishImage(root, id, img.body); err != nil {
-		return "", fmt.Errorf("store image file: %w", err)
+		return "", fmt.Errorf("%w: store image file: %w", ErrImageStoreUnavailable, err)
 	}
 	if err := s.catalog.RegisterImage(ctx, Record{Stored: img.stored, Original: img.original, CreatedAt: time.Now().UTC()}); err != nil {
 		// A retry can register the already published bytes without replacing
 		// them. An unregistered file cannot be retrieved by ID.
-		return "", fmt.Errorf("register image metadata: %w", err)
+		return "", fmt.Errorf("%w: register image metadata: %w", ErrImageStoreUnavailable, err)
 	}
 	return id, nil
 }
@@ -100,18 +101,18 @@ func (s *Store) Get(ctx context.Context, id string) (Image, error) {
 	}
 	root, err := os.OpenRoot(s.dataDir)
 	if err != nil {
-		return Image{}, fmt.Errorf("open image data directory: %w", err)
+		return Image{}, fmt.Errorf("%w: open image data directory: %w", ErrImageStoreUnavailable, err)
 	}
 	defer root.Close()
 	body, err := readStoredFile(root, imagePath(id), rec.Stored.Size)
 	if err != nil {
-		return Image{}, fmt.Errorf("read image file: %w", err)
+		return Image{}, fmt.Errorf("%w: read image file: %w", ErrImageStoreUnavailable, err)
 	}
 	if imageSHA1(body) != rec.Stored.SHA1 {
 		return Image{}, ErrImageMismatch
 	}
 	if err := s.catalog.RecordImageUse(ctx, id, time.Now().UTC()); err != nil {
-		return Image{}, fmt.Errorf("record image retrieval: %w", err)
+		return Image{}, fmt.Errorf("%w: record image retrieval: %w", ErrImageStoreUnavailable, err)
 	}
 	return Image{mediaType: mimeForSuffix(rec.Stored.Suffix), data: body}, nil
 }

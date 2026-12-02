@@ -2,7 +2,9 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha1"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -328,7 +330,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	done := make(chan error, 1)
-	hist := &summaryTurnHistory{saved: make(chan conversation.Turn, 3)}
+	hist := openContextTestStore(t)
 	go func() {
 		done <- run(ctx, "100:media", []int64{chatID}, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL("https://bot-api.invalid"))
 	}()
@@ -357,8 +359,19 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 		}
 	}
 	if !seen[""] || !seen["42"] || !seen["43"] || !warned[""] || !warned["42"] || !warned["43"] ||
-		calls.Load() != 3 || len(hist.saved) != 3 || getFiles.Load() != 3 || downloads.Load() != 3 || uploads.Load() != 0 {
-		t.Fatalf("wrong routing/replay: threads=%v warnings=%v model=%d history=%d getFile=%d GET=%d upload=%d", seen, warned, calls.Load(), len(hist.saved), getFiles.Load(), downloads.Load(), uploads.Load())
+		calls.Load() != 3 || getFiles.Load() != 3 || downloads.Load() != 3 || uploads.Load() != 0 {
+		t.Fatalf("wrong routing/replay: threads=%v warnings=%v model=%d getFile=%d GET=%d upload=%d", seen, warned, calls.Load(), getFiles.Load(), downloads.Load(), uploads.Load())
+	}
+	for _, thread := range []int{0, 42, 43} {
+		_, turns := loadContextTestTurns(t, hist, conversation.Key{ChatID: chatID, ThreadID: thread})
+		if len(turns) != 1 || turns[0].Assistant == "" {
+			t.Fatalf("thread %d did not persist exactly one complete turn", thread)
+		}
+	}
+	id := fmt.Sprintf("%x.jpg", sha1.Sum([]byte(photoData)))
+	record, err := hist.ImageRecord(ctx, id)
+	if err != nil || record.UseCount != 1 {
+		t.Fatalf("photo should be admitted and fetched once: %+v, %v", record, err)
 	}
 	entries, err := os.ReadDir(filepath.Join(ws, "media", "inbound"))
 	if err != nil || len(entries) != 2 {

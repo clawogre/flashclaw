@@ -30,7 +30,26 @@ func (s *Session) ReplyWithImage(ctx context.Context, caption string, img vision
 	if caption != "" {
 		stored = limit(stored + "\n\n" + caption)
 	}
-	return s.reply(ctx, caption, stored, &img)
+	return s.reply(ctx, caption, stored, func(context.Context) (vision.Image, error) { return img, nil })
+}
+
+// ReplyWithImageID keeps the durable reference in history and resolves its
+// bytes only before building the current model request.
+func (s *Session) ReplyWithImageID(ctx context.Context, caption, id string, images *vision.Store) (string, error) {
+	if !vision.IsID(id) {
+		return "", vision.ErrInvalidID
+	}
+	if images == nil {
+		return "", vision.ErrImageStoreUnavailable
+	}
+	caption = limit(strings.TrimSpace(caption))
+	stored := "image://" + id
+	if caption != "" {
+		stored += "\n\n" + caption
+	}
+	return s.reply(ctx, caption, stored, func(ctx context.Context) (vision.Image, error) {
+		return images.Get(ctx, id)
+	})
 }
 
 func withoutModelImage(ctx context.Context) context.Context {

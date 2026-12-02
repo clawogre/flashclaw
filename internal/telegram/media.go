@@ -16,6 +16,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 const (
@@ -63,6 +64,7 @@ type mediaTransport struct {
 	dataDir   string
 	http      *http.Client
 	slots     chan struct{}
+	images    *vision.Store
 }
 
 func newMediaTransport(workspace string, client *http.Client) *mediaTransport {

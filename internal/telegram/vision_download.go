@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -9,7 +10,6 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -36,34 +36,35 @@ func replyPhoto(m *models.Message, key conversation.Key, userID int64) *attachme
 	return nil
 }
 
-// receiveVisualPhoto is exclusively for photos already authorized by the
-// caller. It keeps the validated image in memory, not in attachment storage.
-func (m *mediaTransport) receiveVisualPhoto(ctx context.Context, b *bot.Bot, a *attachment) (vision.Image, error) {
+// receiveVisualPhoto admits a complete, authorized Telegram download to the
+// shared image store, not the ordinary attachment staging directory.
+func (m *mediaTransport) receiveVisualPhoto(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
 	if a == nil || a.kind != "photo" {
-		return vision.Image{}, vision.ErrInvalidImage
+		return "", vision.ErrInvalidImage
 	}
-	var img vision.Image
-	err := m.download(ctx, b, a, vision.MaxSourceBytes, func(ctx context.Context, body io.Reader, size int64, _ string) error {
-		const readLimit = vision.MaxSourceBytes + 1
-		bounded := &io.LimitedReader{R: body, N: readLimit}
-		var err error
-		img, err = vision.Read(bounded)
-		if ctx.Err() != nil {
+	if m == nil || m.images == nil {
+		return "", vision.ErrImageStoreUnavailable
+	}
+	var id string
+	err := m.download(ctx, b, a, maxDownloadBytes, func(ctx context.Context, body io.Reader, size int64, _ string) error {
+		data, err := io.ReadAll(io.LimitReader(body, maxDownloadBytes+1))
+		if err != nil || ctx.Err() != nil {
 			return errReceiveMedia
 		}
-		if err != nil {
-			return err
+		if len(data) > maxDownloadBytes {
+			return vision.ErrSourceSafetyLimit
 		}
-		if size > 0 && readLimit-bounded.N != size {
+		if size > 0 && int64(len(data)) != size {
 			return errReceiveMedia
 		}
-		return nil
+		id, err = m.images.Put(ctx, bytes.NewReader(data))
+		return err
 	})
 	if errors.Is(err, errMediaDownloadLimit) {
-		return vision.Image{}, vision.ErrImageLimit
+		return "", vision.ErrSourceSafetyLimit
 	}
 	if err != nil {
-		return vision.Image{}, err
+		return "", err
 	}
-	return img, nil
+	return id, nil
 }

@@ -34,10 +34,14 @@ func turnErrorDetails(err error) (reason, detail string) {
 		return "visual_photo_source", "未处理由机器人代发或自动转发的照片。请在当前话题亲自发送。"
 	case errors.Is(err, errVisualPhotoUnavailable):
 		return "visual_photo_unavailable", "未能从 Telegram 下载照片，模型没有看到图片。"
-	case errors.Is(err, vision.ErrImageLimit):
+	case errors.Is(err, vision.ErrImageStoreUnavailable), errors.Is(err, vision.ErrImageNotFound), errors.Is(err, vision.ErrImageMismatch):
+		return "visual_image_unavailable", "暂时无法保存或按 ID 读取图片。"
+	case errors.Is(err, vision.ErrUnsupportedFormat), errors.Is(err, vision.ErrWebPDepth):
+		return "visual_image_unsupported", "图片格式不支持，或无法按无损规则转换。请发送静态 JPEG、PNG、WebP 或 GIF。"
+	case errors.Is(err, vision.ErrImageLimit), errors.Is(err, vision.ErrSourceSafetyLimit):
 		return "visual_photo_limit", "照片超过视觉输入的文件大小或像素上限。请缩小后再发。"
 	case errors.Is(err, vision.ErrInvalidImage):
-		return "visual_photo_format", "未能读取照片。请发送有效的 JPEG 或 PNG。"
+		return "visual_photo_format", "图片无效。请检查图片是否损坏。"
 	case errors.Is(err, errReceiveMedia):
 		return "telegram_attachment_unavailable", "未能保存 Telegram 附件。请确认文件不超过 20 MiB，稍后重新发送。"
 	case errors.Is(err, conversation.ErrCompactionRebuild):

@@ -63,11 +63,11 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	return s.reply(ctx, text, text, nil)
 }
 
-func (s *Session) reply(ctx context.Context, text, storedInput string, img *vision.Image) (reply string, err error) {
+func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error)) (reply string, err error) {
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() { turn.End(err) }()
-	if text == "" && img == nil {
+	if text == "" && image == nil {
 		return "", errors.New("empty user message")
 	}
 	var id int64
@@ -108,8 +108,12 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, img *visi
 	ctx = s.withPersistedTickerInputs(ctx, id)
 	ctx = s.withPersistedShellCompletions(ctx, id)
 	modelCtx := ctx
-	if img != nil {
-		modelCtx = WithModelImage(modelCtx, *img)
+	if image != nil {
+		img, err := image(ctx)
+		if err != nil {
+			return "", err
+		}
+		modelCtx = WithModelImage(modelCtx, img)
 	}
 	reply, err = s.model.Complete(modelCtx, request)
 	if err != nil {

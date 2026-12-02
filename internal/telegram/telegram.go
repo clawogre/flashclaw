@@ -101,6 +101,9 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	}
 	media := newMediaTransport(workspace, httpClient)
 	media.dataDir = dataDir
+	if catalog, ok := history.(vision.Catalog); ok && media.mediaRoot() != "" {
+		media.images = vision.NewStore(media.mediaRoot(), catalog)
+	}
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
@@ -590,7 +593,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return events, err
 		})
 	}
-	var visualImage vision.Image
+	var imageID string
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		// This gate tracks origin only. The model decides which files
@@ -604,7 +607,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if item.attachment != nil && !item.photoAllowed {
 			err = errVisualPhotoSource
 		} else {
-			visualImage, err = media.receiveVisualPhoto(turnCtx, b, photo)
+			imageID, err = media.receiveVisualPhoto(turnCtx, b, photo)
 			if errors.Is(err, errReceiveMedia) {
 				err = errVisualPhotoUnavailable
 			}
@@ -634,8 +637,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return reply.question.text
 		})
 		modelCtx = conversation.WithReplyTarget(modelCtx, item.questionContext)
-		if visualImage.Valid() {
-			reply.text, err = session.ReplyWithImage(modelCtx, item.text, visualImage)
+		if imageID != "" {
+			reply.text, err = session.ReplyWithImageID(modelCtx, item.text, imageID, media.images)
 			if err != nil {
 				err = &visualPhotoModelError{err}
 			}

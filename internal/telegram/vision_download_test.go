@@ -2,13 +2,16 @@ package telegram
 
 import (
 	"bytes"
+	"crypto/sha1"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,7 +22,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
-func TestReceiveVisualPhotoValidatesWithoutStaging(t *testing.T) {
+func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 	var b bytes.Buffer
 	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
 		t.Fatal(err)
@@ -39,10 +42,10 @@ func TestReceiveVisualPhotoValidatesWithoutStaging(t *testing.T) {
 		{name: "valid photo", body: pngData, fileSize: int64(len(pngData)), calls: 2},
 		{name: "document is not a photo", kind: "document", want: vision.ErrInvalidImage},
 		{name: "download is not an image", body: "not an image", want: vision.ErrInvalidImage, calls: 2},
-		{name: "oversized Telegram update", updateSize: vision.MaxSourceBytes + 1, want: vision.ErrImageLimit},
-		{name: "oversized GetFile size", fileSize: vision.MaxSourceBytes + 1, want: vision.ErrImageLimit, calls: 1},
-		{name: "oversized Content-Length", length: vision.MaxSourceBytes + 1, want: vision.ErrImageLimit, calls: 2},
-		{name: "oversized stream without sizes", body: strings.Repeat("z", vision.MaxSourceBytes+1), want: vision.ErrImageLimit, calls: 2},
+		{name: "oversized Telegram update", updateSize: maxDownloadBytes + 1, want: vision.ErrSourceSafetyLimit},
+		{name: "oversized GetFile size", fileSize: maxDownloadBytes + 1, want: vision.ErrSourceSafetyLimit, calls: 1},
+		{name: "oversized Content-Length", length: maxDownloadBytes + 1, want: vision.ErrSourceSafetyLimit, calls: 2},
+		{name: "oversized stream without sizes", body: strings.Repeat("z", maxDownloadBytes+1), want: vision.ErrSourceSafetyLimit, calls: 2},
 		{name: "short stream with a complete PNG", body: pngData, fileSize: int64(len(pngData)) + 1, want: errReceiveMedia, calls: 2},
 		{name: "download redirect is not followed", redirect: true, want: errReceiveMedia, calls: 2},
 	} {
@@ -87,18 +90,41 @@ func TestReceiveVisualPhotoValidatesWithoutStaging(t *testing.T) {
 			work, data := t.TempDir(), t.TempDir()
 			m := newMediaTransport(work, client)
 			m.dataDir = data
+			catalog := openContextTestStore(t)
+			m.images = vision.NewStore(data, catalog)
 			kind := tc.kind
 			if kind == "" {
 				kind = "photo"
 			}
-			img, err := m.receiveVisualPhoto(t.Context(), b, &attachment{kind: kind, id: "fixture", size: tc.updateSize})
-			if !errors.Is(err, tc.want) || img.Valid() != (tc.want == nil) || calls != tc.calls || len(m.slots) != 0 {
-				t.Fatalf("valid=%t error=%v calls=%d slots=%d", img.Valid(), err, calls, len(m.slots))
+			id, err := m.receiveVisualPhoto(t.Context(), b, &attachment{kind: kind, id: "fixture", size: tc.updateSize})
+			if !errors.Is(err, tc.want) || (id != "") != (tc.want == nil) || calls != tc.calls || len(m.slots) != 0 {
+				t.Fatalf("id=%q error=%v calls=%d slots=%d", id, err, calls, len(m.slots))
 			}
 			for _, root := range []string{work, data} {
-				if entries, err := os.ReadDir(root); err != nil || len(entries) != 0 {
+				if _, err := os.Stat(filepath.Join(root, "media")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("visual photo receive wrote to attachment storage")
 				}
+			}
+			wantID := fmt.Sprintf("%x.png", sha1.Sum([]byte(pngData)))
+			if tc.want != nil {
+				if _, err := os.Stat(filepath.Join(data, "image")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatal("failed download or validation published a file")
+				}
+				if _, err := catalog.ImageRecord(t.Context(), wantID); !errors.Is(err, vision.ErrImageNotFound) {
+					t.Fatalf("failed download or validation registered an image: %v", err)
+				}
+				return
+			}
+			if id != wantID {
+				t.Fatalf("id=%q want %q", id, wantID)
+			}
+			body, err := os.ReadFile(filepath.Join(data, "image", id[:2], id))
+			if err != nil || string(body) != pngData {
+				t.Fatalf("original download not preserved: %v", err)
+			}
+			record, err := catalog.ImageRecord(t.Context(), id)
+			if err != nil || record.UseCount != 0 || record.Original != record.Stored {
+				t.Fatalf("admission must not count as reading: %+v, %v", record, err)
 			}
 		})
 	}
