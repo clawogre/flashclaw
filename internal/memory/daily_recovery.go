@@ -101,8 +101,7 @@ func confirmPendingDaily(root *os.Root, day, marker string) (bool, error) {
 	}
 	defer f.Close()
 	// Detect a missing marker even if a torn append left an invalid UTF-8 tail.
-	// Allow for the last append growing the file beyond the model input cap.
-	b, err := readMemoryBytes(f, requestBudget+outputBudget+128)
+	b, err := readMemoryBytes(f, unlimitedMemoryRead)
 	if err != nil {
 		return false, errors.New("read_pending_daily_marker")
 	}

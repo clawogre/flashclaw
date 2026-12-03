@@ -491,8 +491,11 @@ func (r openAIRequest) requestLimit(hasImages bool) int {
 }
 
 func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.ModelImage) ([]byte, error) {
+	if IsUnboundedSummaryInput(operation) {
+		return r.marshalWireRequest()
+	}
 	if len(parts) != 0 {
-		if err := r.imageBudget.CheckImageTokens(r.Model, operation, parts, r.wireRequest(false)); err != nil {
+		if err := r.imageBudget.CheckImageTokens(r.Model, parts, r.wireRequest(false)); err != nil {
 			return nil, err
 		}
 	}
@@ -530,10 +533,18 @@ func (r openAIRequest) wireRequest(includePixels bool) any {
 	return request
 }
 
-func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
+func (r openAIRequest) marshalWireRequest() ([]byte, error) {
 	body, err := json.Marshal(r.wireRequest(true))
 	if err != nil {
 		return nil, errors.New("encode model request")
+	}
+	return body, nil
+}
+
+func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
+	body, err := r.marshalWireRequest()
+	if err != nil {
+		return nil, err
 	}
 	if hasImages {
 		if err := r.imageBudget.Check(len(body)); err != nil {
@@ -718,7 +729,8 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	generation.HTTPStatus(resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		phase = "http_status"
-		tooLarge := compaction && resp.StatusCode == http.StatusRequestEntityTooLarge
+		classifyInputLimit := IsUnboundedSummaryInput(operation)
+		tooLarge := classifyInputLimit && resp.StatusCode == http.StatusRequestEntityTooLarge
 		checkImageRefusal := imageCount != 0 && IsImageRefusalStatus(resp.StatusCode)
 		capture := imageCount == 0 && generation.CapturesOutput()
 		limit := maxResponseBytes
@@ -741,11 +753,11 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 				return redact.Diagnostic(redact.WithSecrets(ctx, p.key, p.endpoint), text)
 			})
 		}
-		if (compaction || checkImageRefusal) && readErr == nil && len(b) <= maxResponseBytes {
+		if (classifyInputLimit || checkImageRefusal) && readErr == nil && len(b) <= maxResponseBytes {
 			var payload struct {
 				Error InferenceError `json:"error"`
 			}
-			if compaction && json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
+			if classifyInputLimit && json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
 				tooLarge = true
 			}
 			if !tooLarge && checkImageRefusal {

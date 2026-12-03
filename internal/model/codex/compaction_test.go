@@ -151,12 +151,16 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 	}
 }
 
-func TestCodexSummarizeReportsLocalRequestSizeLimit(t *testing.T) {
-	// The size guard must reject the request before reading credentials or calling the backend.
+func TestCodexRollupsKeepLocalRequestSizeLimit(t *testing.T) {
+	// The guard rejects before reading credentials or calling the backend.
 	p := &Model{name: "test-model"}
-	got, err := p.Summarize(t.Context(), strings.Repeat("x", maxCodexRequestBytes))
-	if got != "" || !errors.Is(err, conversation.ErrCompactionInputTooLarge) {
-		t.Fatalf("summary=%q, err=%v", got, err)
+	for _, kind := range []string{"week", "month"} {
+		t.Run(kind, func(t *testing.T) {
+			got, err := p.SummarizeMemory(t.Context(), kind, strings.Repeat("x", maxCodexRequestBytes))
+			if got != "" || !errors.Is(err, conversation.ErrCompactionInputTooLarge) {
+				t.Fatalf("summary=%q, err=%v", got, err)
+			}
+		})
 	}
 }
 

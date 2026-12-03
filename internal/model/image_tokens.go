@@ -21,13 +21,16 @@ func IsLocalImageOverflow(err error) bool {
 	return errors.As(err, &bytes) || errors.As(err, &tokens)
 }
 
+// IsUnboundedSummaryInput identifies the inference operations that submit the
+// complete selected history and leave input size enforcement to the provider.
+func IsUnboundedSummaryInput(operation string) bool {
+	return operation == "model.compaction" || operation == "model.memory.day"
+}
+
 // CheckImageTokens estimates the visible JSON structure and text with native
 // image bytes omitted. Each typed image occurrence is charged at auto detail.
-func (budget ImageRequestBudget) CheckImageTokens(name, operation string, parts map[int][]vision.ModelImage, textRequest any) error {
-	limit := 200_000
-	if operation == "model.memory.day" {
-		limit = 180_000
-	}
+func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]vision.ModelImage, textRequest any) error {
+	const limit = 200_000
 	var imageTokens int
 	for _, images := range parts {
 		for _, img := range images {

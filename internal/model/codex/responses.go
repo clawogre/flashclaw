@@ -374,6 +374,9 @@ func imageEstimateModel(name string) string {
 }
 
 func (m *Model) encodeInference(req map[string]any, operation string, input []any, parts map[int][]vision.ModelImage) ([]byte, error) {
+	if model.IsUnboundedSummaryInput(operation) {
+		return marshalRequest(req)
+	}
 	if len(parts) != 0 {
 		textRequest := maps.Clone(req)
 		textInput := slices.Clone(input)
@@ -401,17 +404,25 @@ func (m *Model) encodeInference(req map[string]any, operation string, input []an
 			}
 		}
 		textRequest["input"] = textInput
-		if err := m.imageBudget.CheckImageTokens(imageEstimateModel(m.name), operation, parts, textRequest); err != nil {
+		if err := m.imageBudget.CheckImageTokens(imageEstimateModel(m.name), parts, textRequest); err != nil {
 			return nil, err
 		}
 	}
 	return m.encodeRequest(req, len(parts) != 0)
 }
 
-func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error) {
+func marshalRequest(req map[string]any) ([]byte, error) {
 	b, err := json.Marshal(req)
 	if err != nil {
 		return nil, errors.New("encode Codex request")
+	}
+	return b, nil
+}
+
+func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error) {
+	b, err := marshalRequest(req)
+	if err != nil {
+		return nil, err
 	}
 	if hasImages {
 		if err := m.imageBudget.Check(len(b)); err != nil {
