@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -128,8 +129,14 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			input = append(input, userInput(text))
 		}
 	}
+	sessionID := conversation.RoutingSessionID(ctx)
+	if sessionID == "" {
+		sessionID = rand.Text()
+	}
+	routing := turnRouting{sessionID: sessionID}
 	req := map[string]any{
-		"model": m.name, "store": false, "stream": true, "instructions": m.prompt,
+		"prompt_cache_key": sessionID,
+		"model":            m.name, "store": false, "stream": true, "instructions": m.prompt,
 		"text": map[string]string{"verbosity": "low"}, "include": []string{"reasoning.encrypted_content"},
 	}
 	reasoning := map[string]string{}
@@ -184,7 +191,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		var followUps []string
-		options := responseOptions{imageCount: model.ImagePartCount(imageParts), rejectEcho: func(body string) error {
+		options := responseOptions{routing: &routing, imageCount: model.ImagePartCount(imageParts), rejectEcho: func(body string) error {
 			if err := vision.RejectModelImageEcho(imageParts, true, body); err != nil {
 				return err
 			}
@@ -480,9 +487,20 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		return completion{}, err
 	}
 	m.imageBudget.WarnOutbound(operation, len(b), options.imageCount)
-	resp, err := c.post(ctx, c.endpoints.responses, "application/json", bytes.NewReader(b), map[string]string{
+	headers := map[string]string{
 		"Authorization": "Bearer " + cred.Access, "ChatGPT-Account-Id": cred.Account, "OpenAI-Beta": "responses=experimental", "Accept": "text/event-stream",
-	})
+	}
+	if routing := options.routing; routing != nil {
+		headers["session-id"] = routing.sessionID
+		if routing.authorizationGeneration != cred.authorizationGeneration {
+			routing.authorizationGeneration = cred.authorizationGeneration
+			routing.state = ""
+		}
+		if routing.state != "" {
+			headers[turnStateHeader] = routing.state
+		}
+	}
+	resp, err := c.post(ctx, c.endpoints.responses, "application/json", bytes.NewReader(b), headers)
 	if err != nil {
 		if ctx.Err() != nil {
 			return completion{}, ctx.Err()
@@ -716,7 +734,17 @@ func (e *summaryParameterError) Error() string {
 	return fmt.Sprintf("Codex inference HTTP %d", e.status)
 }
 
+const turnStateHeader = "x-codex-turn-state"
+
+// turnRouting belongs to one Complete call and is never used for summaries.
+type turnRouting struct {
+	sessionID               string
+	authorizationGeneration uint64
+	state                   string
+}
+
 type responseOptions struct {
+	routing       *turnRouting
 	imageCount    int
 	operation     string
 	reportSummary func(string)
@@ -771,17 +799,26 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix asserted by the credential-redaction test.
 	}
-	if mt == "text/event-stream" {
-		return readCompletion(resp.Body, options)
+	var stream io.Reader = resp.Body
+	if mt != "text/event-stream" {
+		// Accept a rewritten content type only if the body starts with SSE framing.
+		body := bufio.NewReader(resp.Body)
+		b, err := body.Peek(8)
+		options.generation.Interrupted(err)
+		if !bytes.HasPrefix(b, []byte("data:")) && !bytes.HasPrefix(b, []byte("event:")) && !bytes.HasPrefix(b, []byte(":")) {
+			return completion{}, sseExpectedStream
+		}
+		stream = body
 	}
-	// Accept a rewritten content type only if the body starts with SSE framing.
-	body := bufio.NewReader(resp.Body)
-	b, err := body.Peek(8)
-	options.generation.Interrupted(err)
-	if bytes.HasPrefix(b, []byte("data:")) || bytes.HasPrefix(b, []byte("event:")) || bytes.HasPrefix(b, []byte(":")) {
-		return readCompletion(body, options)
+	if routing := options.routing; routing != nil && routing.state == "" {
+		for _, value := range resp.Header.Values(turnStateHeader) {
+			if value != "" {
+				routing.state = value
+				break
+			}
+		}
 	}
-	return completion{}, sseExpectedStream
+	return readCompletion(stream, options)
 }
 
 const (

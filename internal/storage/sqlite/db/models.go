@@ -21,11 +21,12 @@ type ContextEpoch struct {
 }
 
 type ConversationContext struct {
-	ChatID          int64
-	ThreadID        int64
-	ThroughID       int64
-	Summary         string
-	ShellGeneration int64
+	ChatID           int64
+	ThreadID         int64
+	ThroughID        int64
+	Summary          string
+	ShellGeneration  int64
+	RoutingSessionID string
 }
 
 type Image struct {

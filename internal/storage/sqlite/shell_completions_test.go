@@ -30,7 +30,11 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 	}
 	s := &Store{conn: conn, q: db.New(conn)}
 	key := conversation.Key{ChatID: -10, ThreadID: 42}
-	require.NoError(t, s.q.ResetContext(ctx, db.ResetContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}))
+	// Seed the reset context with the columns present in schema version 6.
+	_, err = conn.ExecContext(ctx, `INSERT INTO conversation_contexts
+		(chat_id, thread_id, through_id, summary, shell_generation) VALUES (?, ?, 0, '', 1)`,
+		key.ChatID, key.ThreadID)
+	require.NoError(t, err)
 	scope := conversation.ShellJobScope{Key: key, Generation: 1}
 	code := 21
 	legacy := conversation.ShellJob{

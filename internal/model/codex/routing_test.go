@@ -1,0 +1,217 @@
+package codex
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+)
+
+func TestCodexTurnRouting(t *testing.T) {
+	const first = "first-opaque-turn-state"
+	const nextOwner = "different-owner-turn-state"
+	const replacement = "same-workspace-replacement-state"
+	rounds := []struct {
+		account, wantState, offerState string
+	}{
+		{"workspace", "", ""},
+		{"workspace", "", first},
+		{"workspace", first, "ignored-replacement"},
+		{"workspace", first, ""},
+		{"workspace", first, ""},
+		{"other", "", nextOwner},
+		{"other", nextOwner, ""},
+		{"other", "", replacement},
+		{"other", replacement, ""},
+	}
+	ctx, followUp := followUpTestSource(t.Context())
+	rotatedAccess := mockAccess("workspace") + "-rotated"
+	var mu sync.Mutex
+	var requests, toolsRun int
+	var sessionID string
+	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/oauth/token" {
+			assert.NoError(t, r.ParseForm())
+			assert.Equal(t, "refresh_token", r.Form.Get("grant_type"))
+			assert.Equal(t, "refresh", r.Form.Get("refresh_token"))
+			assert.NoError(t, json.NewEncoder(w).Encode(oauthResponse{Access: rotatedAccess, Refresh: "rotated-refresh", ExpiresIn: "3600"}))
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		i := requests
+		requests++
+		if !assert.Less(t, i, len(rounds)) {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		var req struct {
+			CacheKey string `json:"prompt_cache_key"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		if i == 0 {
+			sessionID = r.Header.Get("session-id")
+			assert.NotEmpty(t, sessionID)
+		}
+		assert.Equal(t, sessionID, r.Header.Get("session-id"))
+		assert.Equal(t, sessionID, req.CacheKey)
+		round := rounds[i]
+		assert.Equal(t, round.account, r.Header.Get("ChatGPT-Account-Id"))
+		if round.wantState == "" {
+			assert.Empty(t, r.Header.Values(turnStateHeader))
+		} else {
+			assert.Equal(t, []string{round.wantState}, r.Header.Values(turnStateHeader))
+		}
+		switch i {
+		case 3:
+			assert.Equal(t, "Bearer "+rotatedAccess, r.Header.Get("Authorization"))
+		case 7:
+			assert.Equal(t, "Bearer replacement-access", r.Header.Get("Authorization"))
+		}
+		if round.offerState != "" {
+			w.Header().Add(turnStateHeader, "")
+			w.Header().Add(turnStateHeader, round.offerState)
+		}
+		switch i {
+		case 1:
+			followUp <- "continue with new input"
+			emitCompletion(w, followUpTestAnswer("stale reply"))
+		case len(rounds) - 1:
+			emitCompletion(w, followUpTestAnswer("finished"))
+		default:
+			emitCompletion(w, functionCall(fmt.Sprintf("round_%d", i), "read_file", "{}"))
+		}
+	})
+	m.tools = followUpTestTool(func(context.Context, string, string) string {
+		toolsRun++
+		var cred credentials
+		path := filepath.Join(m.session.state, tokenFile)
+		switch toolsRun {
+		case 2:
+			if !assert.NoError(t, readPrivate(path, &cred)) {
+				return `{"error":"read test credential"}`
+			}
+			cred.Expires = time.Now().Add(-time.Minute)
+		case 4:
+			cred = credentials{Account: "other", Access: "other-access", Refresh: "other-refresh", Expires: time.Now().Add(time.Hour)}
+		case 6:
+			cred = credentials{Account: "other", Access: "replacement-access", Refresh: "replacement-refresh", Expires: time.Now().Add(time.Hour)}
+		default:
+			return "{}"
+		}
+		if !assert.NoError(t, writePrivate(path, cred)) {
+			return `{"error":"write test credential"}`
+		}
+		return "{}"
+	})
+	reply, err := summaryTestComplete(ctx, m)
+	require.NoError(t, err)
+	assert.Equal(t, "finished", reply)
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, len(rounds), requests)
+}
+
+func TestCodexCapturesTurnStateAtSSEDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, contentType, body string
+		status                  int
+		want                    string
+	}{
+		{"declared SSE", "text/event-stream", "data: invalid JSON\n\n", http.StatusOK, "offered"},
+		{"SSE by framing", "text/plain", "data: invalid JSON\n\n", http.StatusOK, "offered"},
+		{"non-stream response", "text/plain", "not an SSE stream", http.StatusOK, ""},
+		{"non-200 response", "text/event-stream", "data: invalid JSON\n\n", http.StatusBadRequest, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			routing := turnRouting{}
+			header := make(http.Header)
+			header.Set("Content-Type", tc.contentType)
+			header.Set(turnStateHeader, "offered")
+			resp := &http.Response{StatusCode: tc.status, Header: header, Body: io.NopCloser(strings.NewReader(tc.body))}
+			_, err := readResponse(resp, responseOptions{routing: &routing})
+			require.Error(t, err)
+			assert.Equal(t, tc.want, routing.state)
+		})
+	}
+}
+
+type unavailableRoutingStore struct{ conversation.ContextStore }
+
+func (unavailableRoutingStore) RoutingSessionID(context.Context, conversation.Key) (string, error) {
+	return "", errors.New("synthetic routing storage failure")
+}
+
+func TestCodexRoutingAcrossConversations(t *testing.T) {
+	type request struct {
+		sessionID, cacheKey string
+		turnState           []string
+	}
+	requests := make(chan request, 8)
+	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			CacheKey string `json:"prompt_cache_key"`
+		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		requests <- request{r.Header.Get("session-id"), body.CacheKey, r.Header.Values(turnStateHeader)}
+		w.Header().Set(turnStateHeader, "must-stay-within-this-complete")
+		emitCompletion(w, followUpTestAnswer("finished"))
+	})
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "history.sqlite"))
+	require.NoError(t, err)
+	defer store.Close()
+	first := conversation.New(m, store, conversation.Key{ChatID: -1, ThreadID: 10})
+	second := conversation.New(m, store, conversation.Key{ChatID: -2, ThreadID: 10})
+	readRequest := func() request {
+		t.Helper()
+		require.Positive(t, len(requests))
+		return <-requests
+	}
+	turn := func(s *conversation.Session) string {
+		t.Helper()
+		_, err := s.Reply(t.Context(), "synthetic message")
+		require.NoError(t, err)
+		got := readRequest()
+		assert.Empty(t, got.turnState)
+		require.NotEmpty(t, got.sessionID)
+		assert.Equal(t, got.sessionID, got.cacheKey)
+		return got.sessionID
+	}
+	id := turn(first)
+	assert.NotEqual(t, id, turn(second))
+	assert.Equal(t, id, turn(first))
+	require.NoError(t, first.Reset(t.Context()))
+	assert.NotEqual(t, id, turn(first))
+
+	_, err = m.SummarizeMemory(t.Context(), "day", "synthetic transcript")
+	require.NoError(t, err)
+	assert.Equal(t, request{}, readRequest())
+
+	fallback := conversation.New(m, unavailableRoutingStore{store}, conversation.Key{ChatID: -3})
+	assert.NotEqual(t, turn(fallback), turn(fallback))
+
+	bareTurn := func() string {
+		t.Helper()
+		_, err := summaryTestComplete(t.Context(), m)
+		require.NoError(t, err)
+		got := readRequest()
+		assert.Empty(t, got.turnState)
+		assert.NotEmpty(t, got.sessionID)
+		assert.Equal(t, got.sessionID, got.cacheKey)
+		return got.sessionID
+	}
+	assert.NotEqual(t, bareTurn(), bareTurn())
+}

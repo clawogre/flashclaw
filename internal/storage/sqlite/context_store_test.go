@@ -156,3 +156,68 @@ func TestContextStoreScopedCompactionAndReset(t *testing.T) {
 	checkPageIDs(t, s.OldestTurns, key, active.ThroughID, active.LastID, 10, 9)
 	checkSave(t, s, key, active, 9, "new context", true)
 }
+
+func TestRoutingSessionIDLifecycle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "history.sqlite")
+	ctx := t.Context()
+	key := conversation.Key{ChatID: -20, ThreadID: 1}
+	otherTopic := conversation.Key{ChatID: key.ChatID, ThreadID: 2}
+	otherChat := conversation.Key{ChatID: -21, ThreadID: key.ThreadID}
+	var original, topicID, chatID string
+	read := func(t *testing.T, s *Store, key conversation.Key) string {
+		t.Helper()
+		id, err := s.RoutingSessionID(t.Context(), key)
+		require.NoError(t, err)
+		require.NotEmpty(t, id)
+		return id
+	}
+
+	t.Run("initialize and compact", func(t *testing.T) {
+		s := openTestStore(t, path)
+		writer := openTestStore(t, path)
+		type result struct {
+			id  string
+			err error
+		}
+		start := make(chan struct{})
+		results := make(chan result, 2)
+		for _, store := range []*Store{s, writer} {
+			go func() {
+				<-start
+				id, err := store.RoutingSessionID(ctx, key)
+				results <- result{id, err}
+			}()
+		}
+		close(start)
+		first, second := <-results, <-results
+		require.NoError(t, first.err)
+		require.NoError(t, second.err)
+		require.NotEmpty(t, first.id)
+		require.Equal(t, first.id, second.id)
+		original = first.id
+
+		topicID = read(t, s, otherTopic)
+		chatID = read(t, s, otherChat)
+		require.NotEqual(t, original, topicID)
+		require.NotEqual(t, original, chatID)
+		require.NotEqual(t, topicID, chatID)
+		appendTestTurn(t, s, key, conversation.Turn{User: "question", Assistant: "answer"})
+		snapshot := checkContext(t, s, key, conversation.ContextState{LastID: 1})
+		checkSave(t, s, key, snapshot, 1, "summary", true)
+		require.Equal(t, original, read(t, s, key))
+	})
+
+	t.Run("reopen and reset", func(t *testing.T) {
+		s := openTestStore(t, path)
+		require.Equal(t, original, read(t, s, key))
+		require.NoError(t, s.ResetContext(t.Context(), key))
+		var saved string
+		require.NoError(t, s.conn.QueryRowContext(t.Context(),
+			"SELECT routing_session_id FROM conversation_contexts WHERE chat_id = ? AND thread_id = ?",
+			key.ChatID, key.ThreadID).Scan(&saved))
+		require.Empty(t, saved)
+		require.NotEqual(t, original, read(t, s, key))
+		require.Equal(t, topicID, read(t, s, otherTopic))
+		require.Equal(t, chatID, read(t, s, otherChat))
+	})
+}

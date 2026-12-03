@@ -26,6 +26,12 @@ printf '%s\n' '刚才那个词是什么？只回复那个词。' | flashclaw --w
 
 Codex 模式不使用 `model.base_url` 或 `model.api_key`，不自动切换后端；支持 [本地文件和技能的函数调用](tools.md)。FlashClaw 自己向 ChatGPT Codex 后端发送请求，不运行 OpenClaw 或 Codex 子进程。这里使用的是 Codex OAuth 路线，不是 FlashClaw 获得独立注册资格的 Sign in with ChatGPT；后端兼容性和可用模型不保证。账号实际额度或积分以 ChatGPT 用量页面为准。
 
+## 聊天请求路由
+
+普通 Codex 推理请求在 HTTP 头 `session-id` 和 JSON 字段 `prompt_cache_key` 中使用同一个随机 ID。第一次使用时按聊天和话题存入 SQLite，压缩和重启后沿用，`/new` 清除旧 ID 并在下一次 Codex 推理时生成新 ID。没有会话范围或无法读取或保存 ID 时，该次推理及其续轮共用一个临时 ID。
+
+每个逻辑回合的首个请求省略 `x-codex-turn-state`。收到 HTTP 200 响应并确认其为 SSE 流时，若响应头首次提供非空值，本回合的工具续轮、追加输入和现有重试原样回传该值。检测到外部替换 OAuth 凭据时，即使工作区相同，也会丢弃旧值。当前进程从已知凭据执行刷新时保留该值。压缩和后台摘要独立运行。路由头不进入日志或追踪元数据，开启内容采集时可在原始请求 JSON 中看到 `prompt_cache_key`。
+
 ## 原生图像的本地预算估算
 
 Codex OAuth 的聊天请求临时借用以下模型的图像 token 公式。映射精确匹配模型 ID，仅用于本地预算估算。发送给后端的模型 ID 保持原样，OpenAI 兼容端点沿用原有估算规则。
