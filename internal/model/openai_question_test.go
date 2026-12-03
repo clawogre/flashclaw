@@ -16,7 +16,7 @@ import (
 )
 
 func TestOpenAIQuestionIsTerminal(t *testing.T) {
-	const valid = `{"question":"Choose a plan","options":["Fast","Thorough"],"mode":"single"}`
+	const valid = `{"question":"Choose a plan","options":[{"text":"Fast","recommended":true},{"text":"Thorough"}],"mode":"single"}`
 	const display = "Choose a plan\n\n1. Fast\n2. Thorough"
 	for _, tc := range []struct {
 		name, firstArgs, toolError string
@@ -96,7 +96,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 			if !tc.unavailable {
 				ctx = tools.WithTelegramQuestion(ctx, func(q tools.TelegramQuestion) string {
 					staged++
-					if q.Text != "Choose a plan" || q.Mode != tools.QuestionSingle || !slices.Equal(q.Options, []string{"Fast", "Thorough"}) {
+					if q.Text != "Choose a plan" || q.Mode != tools.QuestionSingle || !slices.Equal(q.Options, []tools.QuestionOption{{Text: "Fast", Recommended: true}, {Text: "Thorough"}}) {
 						t.Errorf("staged %+v", q)
 					}
 					return display

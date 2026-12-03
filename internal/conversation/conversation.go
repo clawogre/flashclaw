@@ -11,7 +11,8 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
-const maxTextUnits = 4096
+// MaxTextUnits is the UTF-16 text budget shared by Telegram and CLI turns.
+const MaxTextUnits = 4096
 
 type Message struct {
 	Role          string     `json:"role"`
@@ -184,7 +185,7 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 
 // Telegram and CLI turns use the same UTF-16 limit for each input and the reply.
 func limit(text string) string {
-	return limitUTF16(text, maxTextUnits)
+	return limitUTF16(text, MaxTextUnits)
 }
 
 func limitUTF16(text string, maxUnits int) string {

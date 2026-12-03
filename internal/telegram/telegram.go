@@ -494,7 +494,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 				if selected == 0 {
 					continue
 				}
-				item.text = selectedOptions(selected, len(active.options))
+				item.text = selectedOptions(selected, len(active.spec.Options))
 			} else if !item.replyTo.matches(active) || item.attachment != nil {
 				continue
 			}
