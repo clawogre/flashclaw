@@ -248,7 +248,7 @@ func TestCodexRejectsToolContinuationThatExceedsRequestSize(t *testing.T) {
 		return strings.Repeat("x", 2<<20)
 	})
 	got, err := summaryTestComplete(t.Context(), m)
-	if got != "" || err == nil || err.Error() != "Codex request exceeds size limit" || executions != 1 || requests.Load() != 1 {
+	if got != "" || !errors.Is(err, errCodexRequestTooLarge) || executions != 1 || requests.Load() != 1 {
 		t.Fatalf("completion = %q, %v; executions = %d, requests = %d", got, err, executions, requests.Load())
 	}
 }
