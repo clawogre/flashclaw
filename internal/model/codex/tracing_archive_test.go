@@ -108,9 +108,10 @@ func TestTraceTransportInterruptions(t *testing.T) {
 		t.Run("SSE "+tc.reason, func(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, true)
 			p := syntheticCodex(t, false, nil)
+			const wire = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture partial\"}\n\n"
 			p.inference.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
 				_ = r.Body.Close()
-				partial := strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture partial\"}\n\n")
+				partial := strings.NewReader(wire)
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
 					Body: io.NopCloser(io.MultiReader(partial, iotest.ErrReader(tc.err)))}, nil
 			})
@@ -119,6 +120,8 @@ func TestTraceTransportInterruptions(t *testing.T) {
 			}
 			recorder.Close()
 			_, attempts := traceAttempts(t, sink.snapshot(), "codex.complete", 1)
+			require.Equal(t, "read_error", attr(attempts[0], traceMetadata+"output_loss"))
+			require.Equal(t, []byte(wire), decodeRawBody(t, attr(attempts[0], traceMetadata+"raw_response_gzip_base64")))
 			if attr(attempts[0], traceMetadata+"failure_reason") != tc.reason || attr(attempts[0], traceMetadata+"failure_phase") != "stream" ||
 				!strings.Contains(attr(attempts[0], traceOutput), "fixture partial") {
 				t.Fatal("SSE interruption or parsed partial output was lost")

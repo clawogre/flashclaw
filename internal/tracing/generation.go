@@ -25,6 +25,7 @@ type Generation struct {
 	requestModel  string
 	request       []byte
 	response      *responseCapture
+	streamOutput  []byte
 	responseModel string
 	usage         map[string]any
 	interruption  string
@@ -108,6 +109,15 @@ func (r *responseCapture) Read(p []byte) (int, error) {
 		r.readError = true
 	}
 	return n, err
+}
+
+// StreamOutput supplies a structured SSE preview alongside the captured wire body.
+func (g *Generation) StreamOutput(body []byte) {
+	// Even if the preview cannot be encoded, retain the SSE capture mode.
+	if body == nil {
+		body = []byte("{}")
+	}
+	g.streamOutput = body
 }
 
 // ResponseDetails keeps only the model and usage from streamed responses.
@@ -210,24 +220,41 @@ func (g *Generation) recordContent() bool {
 		if r.oversized || r.length > PayloadLimit {
 			return false
 		}
-		output := string(r.body)
-		validText := utf8.Valid(r.body)
-		// An image URL may also be rewritten in Output during ingestion.
-		if !validText || bytes.Contains(r.body, []byte("data:image/")) {
+		if g.streamOutput != nil {
 			var fits bool
 			rawResponse, fits = encodeWireBody(r.body)
 			if !fits {
 				return false
 			}
-			if !validText {
-				output = "[Response bytes are not UTF-8. See raw_response_gzip_base64.]"
+			var loss string
+			wrapped, _, loss = g.secrets.payload(g.streamOutput, PayloadLimit)
+			switch loss {
+			case "size_limit":
+				return false
+			case "":
+			default:
+				wrapped = []byte("{}")
 			}
-		}
-		// Langfuse interprets JSON-valued attributes. A JSON string wrapper
-		// keeps the response as text, including JSON whitespace and emptiness.
-		wrapped, _ = json.Marshal(output)
-		if len(wrapped) > PayloadLimit {
-			return false
+		} else {
+			output := string(r.body)
+			validText := utf8.Valid(r.body)
+			// An image URL may also be rewritten in Output during ingestion.
+			if !validText || bytes.Contains(r.body, []byte("data:image/")) {
+				var fits bool
+				rawResponse, fits = encodeWireBody(r.body)
+				if !fits {
+					return false
+				}
+				if !validText {
+					output = "[Response bytes are not UTF-8. See raw_response_gzip_base64.]"
+				}
+			}
+			// Langfuse interprets JSON-valued attributes. A JSON string wrapper
+			// keeps the response as text, including JSON whitespace and emptiness.
+			wrapped, _ = json.Marshal(output)
+			if len(wrapped) > PayloadLimit {
+				return false
+			}
 		}
 	}
 	if g.request != nil {
