@@ -8,6 +8,7 @@ import (
 	"testing/fstest"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
@@ -39,9 +40,7 @@ func TestMemoryEpochBoundaries(t *testing.T) {
 		t.Fatal(err)
 	}
 	a, err := s.BeginTurnWithReplyTarget(ctx, key, "second option", "1. A\n2. B")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if len(events) != 0 {
 		t.Fatal("in-flight turn was published")
 	}
@@ -54,9 +53,7 @@ func TestMemoryEpochBoundaries(t *testing.T) {
 		t.Fatalf("events=%v", events)
 	}
 	reader, err := OpenEpochReader(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer reader.Close()
 	load := func(id int64) conversation.Epoch {
 		t.Helper()
@@ -72,9 +69,7 @@ func TestMemoryEpochBoundaries(t *testing.T) {
 	}
 	c := begin(key, "pending input that triggered auto compaction")
 	state, err := s.LoadContext(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	state.LastID = c - 1
 	if ok, err := s.SaveCompaction(ctx, key, state, a, "summary through A"); err != nil || !ok {
 		t.Fatalf("compact: %v %v", ok, err)
@@ -135,23 +130,17 @@ func TestMemoryEpochRecoversUnfinishedAfterReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
 	key := conversation.Key{ChatID: 1}
 	s, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := s.EnableEpochs(ctx, func(int64) { t.Fatal("unexpected notice") }); err != nil {
 		t.Fatal(err)
 	}
 	turn, err := s.BeginTurn(ctx, key, "remember this")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := s.Close(); err != nil {
 		t.Fatal(err)
 	}
 	s, err = Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.Close()
 	var id int64
 	if err := s.EnableEpochs(ctx, func(got int64) { id = got }); err != nil {
@@ -174,13 +163,9 @@ func TestMemoryEpochMigrationKeepsVersion8History(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
 	s := openTestStore(t, path)
 	files, err := fs.Sub(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectSQLite3, s.conn, files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := provider.DownTo(ctx, 8); err != nil {
 		t.Fatal(err)
 	}
@@ -201,9 +186,7 @@ func TestMemoryEpochMigrationKeepsVersion8History(t *testing.T) {
 		t.Fatal("upgrade automatically enqueued old history")
 	}
 	id, err := s.BeginTurn(ctx, key, "post-upgrade input")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := s.FinishTurn(ctx, key, id, "post-upgrade reply"); err != nil {
 		t.Fatal(err)
 	}
@@ -221,23 +204,17 @@ func TestMemoryEpochMigrationKeepsVersion8History(t *testing.T) {
 	}
 	oldFiles := fstest.MapFS{}
 	entries, err := fs.ReadDir(files, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, entry := range entries {
 		if entry.Name() >= "00009_context_epochs.sql" {
 			continue
 		}
 		body, err := fs.ReadFile(files, entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		oldFiles[entry.Name()] = &fstest.MapFile{Data: body}
 	}
 	previous, err := goose.NewProvider(goose.DialectSQLite3, s.conn, oldFiles)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if applied, err := previous.Up(ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("version 8 migration set could not reopen version 9: %v, %v", applied, err)
 	}

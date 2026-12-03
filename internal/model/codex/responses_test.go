@@ -14,19 +14,17 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 )
 
 func TestCodexRequestTimeouts(t *testing.T) {
 	s, err := NewSession(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	m, err := NewModel(s, "test-model", "", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got, want := s.client.http.Timeout, 75*time.Second; got != want {
 		t.Errorf("OAuth request timeout = %v, want %v", got, want)
 	}
@@ -87,9 +85,7 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	m, err := NewModel(s, "test-model", prompt, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got, err := m.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "prior"}, {Role: "user", Content: "follow-up"}})
 	if err != nil || got != "final text" {
 		t.Fatalf("got %q, %v", got, err)

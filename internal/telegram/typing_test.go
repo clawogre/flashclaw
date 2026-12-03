@@ -9,8 +9,10 @@ import (
 	"testing"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/require"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 func TestKeepTypingRefreshesUntilCanceled(t *testing.T) {
@@ -27,9 +29,7 @@ func TestKeepTypingRefreshesUntilCanceled(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	b, err := bot.New("100:test", bot.WithServerURL(srv.URL), bot.WithSkipGetMe(), bot.WithHTTPClient(time.Second, srv.Client()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	done := make(chan struct{})
@@ -62,9 +62,7 @@ func TestMarkReceivedSkipsTypingOnRateLimit(t *testing.T) {
 	}))
 	t.Cleanup(srv.Close)
 	b, err := bot.New("100:test", bot.WithServerURL(srv.URL), bot.WithSkipGetMe(), bot.WithHTTPClient(time.Second, srv.Client()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if markReceived(t.Context(), b, conversation.Key{ChatID: 123}, 456) {
 		t.Error("typing should be skipped when Telegram rate-limits the reaction")
 	}

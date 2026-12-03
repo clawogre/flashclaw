@@ -8,6 +8,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -17,9 +19,7 @@ func TestImageTokenFallbackIsLimitedToUnknownRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	img, err := vision.Read(&fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	prepared := img.ForModel()
 	parts := map[int][]vision.ModelImage{0: {prepared, prepared}}
 	budget := ImageRequestBudget{UnknownModelTokensPerImage: math.MaxInt}

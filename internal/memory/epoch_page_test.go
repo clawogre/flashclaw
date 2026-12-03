@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -57,9 +58,7 @@ func TestEpochPageFailureDiagnostic(t *testing.T) {
 				t.Fatal("failed page reached the summarizer")
 				return "", nil
 			}, zap.New(core))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
 			if err := w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))); err != nil {
 				t.Fatal(err)

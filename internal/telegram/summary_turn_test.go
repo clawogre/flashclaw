@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -169,9 +170,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 	}))
 	defer srv.Close()
 	b, err := bot.New("100:summary-test", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, srv.Client()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	const first, second, answer = "先核对输入", "再核对边界条件", "最终回复"
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspace")

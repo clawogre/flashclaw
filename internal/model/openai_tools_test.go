@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -58,9 +60,7 @@ func newMockOpenAI(t *testing.T, handler func(int, openAIRequest) string) (*Open
 	}))
 	t.Cleanup(svc.Close)
 	p, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return p, &requests
 }
 
@@ -457,9 +457,7 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			p, err := NewOpenAI("https://model.invalid", "test-model", "fake-key", testPrompt, client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			stub := &openAIToolStub{}
 			p.tools = stub
 			ctx := t.Context()

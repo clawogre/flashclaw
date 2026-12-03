@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -24,9 +26,7 @@ func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
 		t.Fatal(err)
 	}
 	session, err := NewSession(state)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	cred := credentials{Access: mockAccess("test"), Refresh: "test-refresh", Account: "test", Expires: time.Now().Add(time.Hour)}
 	if err := writePrivate(filepath.Join(session.state, tokenFile), cred); err != nil {
 		t.Fatal(err)
@@ -70,9 +70,7 @@ func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
 		return w.Result(), nil
 	})
 	m, err := NewModel(session, "test-model", "System prompt", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var reported []string
 	ctx = conversation.WithToolRoundTextSink(ctx, func(text string) { reported = append(reported, text) })
 	executions := 0

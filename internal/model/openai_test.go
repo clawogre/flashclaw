@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -38,9 +40,7 @@ func TestOpenAIRequest(t *testing.T) {
 	}))
 	defer svc.Close()
 	client, err := NewOpenAI(svc.URL+"/api/v3/", "test-model", "test-key", testPrompt, svc.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got, err := client.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "ping"}})
 	if got != "pong" || err != nil {
 		t.Fatalf("reply=%q, err=%v", got, err)
@@ -63,9 +63,7 @@ func TestOpenAIRejectsRedirectAndRetainsBody(t *testing.T) {
 		return w.Result(), nil
 	})
 	client, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, &http.Client{Transport: transport})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_, err = client.Complete(t.Context(), nil)
 	if err == nil || err.Error() != "model HTTP status 307: synthetic response marker" || redirected.Load() {
 		t.Fatalf("unsafe redirect handling: %v", err)
@@ -95,9 +93,7 @@ func TestOpenAIResponseFailures(t *testing.T) {
 				return w.Result(), nil
 			})
 			client, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, &http.Client{Transport: transport})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			got, err := client.Complete(t.Context(), nil)
 			if got != "" || err == nil || err.Error() != tt.want {
 				t.Fatalf("reply=%q error=%v", got, err)
@@ -111,9 +107,7 @@ func TestOpenAICanceledContext(t *testing.T) {
 	svc := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { entered.Store(true) }))
 	defer svc.Close()
 	client, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := client.Complete(ctx, nil); !errors.Is(err, context.Canceled) || entered.Load() {

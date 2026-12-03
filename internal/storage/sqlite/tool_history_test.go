@@ -8,6 +8,7 @@ import (
 	"testing/fstest"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -20,9 +21,7 @@ func TestToolHistoryMigrationAfterRevertedVersionThree(t *testing.T) {
 			t.Fatal(err)
 		}
 		conn, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer conn.Close()
 		migrations := fstest.MapFS{
 			"00003_background_tasks.sql": {Data: []byte(`-- +goose Up
@@ -32,15 +31,11 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 		}
 		for _, name := range []string{"00001_turns.sql", "00002_conversation_contexts.sql"} {
 			data, err := fs.ReadFile(migrationFiles, "migrations/"+name)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			migrations[name] = &fstest.MapFile{Data: data}
 		}
 		provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if _, err := provider.Up(t.Context()); err != nil {
 			t.Fatal(err)
 		}
@@ -63,9 +58,7 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 			t.Fatalf("migration entries = %d, error = %v", count, err)
 		}
 		turnID, err := s.BeginTurn(t.Context(), key, "new input")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if _, err := s.SaveToolRound(t.Context(), key, turnID, "", []conversation.ToolCall{{ID: "new", Name: "read_file", Arguments: "{}"}}); err != nil {
 			t.Fatal(err)
 		}
@@ -86,13 +79,9 @@ func TestToolHistoryWritesAreAtomicAndScoped(t *testing.T) {
 	other := conversation.Key{ChatID: first.ChatID, ThreadID: 2}
 	const input = "多字节\x00输入"
 	id, err := s.BeginTurn(ctx, first, input)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	otherID, err := s.BeginTurn(ctx, other, "other topic")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	calls := []conversation.ToolCall{{ID: "one", Name: "read_file", Arguments: "{ }"}, {ID: "two", Name: "read_file", Arguments: "{}"}}
 	if _, err := s.SaveToolRound(ctx, other, id, "", calls); err == nil {
 		t.Fatal("another topic inserted a tool round")
@@ -114,9 +103,7 @@ END;`); err != nil {
 		t.Fatal(err)
 	}
 	roundID, err := s.SaveToolRound(ctx, first, id, "checking", calls)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := s.SaveToolResult(ctx, other, otherID, roundID, 0, "wrong turn"); err == nil {
 		t.Fatal("another turn wrote a result")
 	}
@@ -152,14 +139,10 @@ func TestToolHistoryRejectsCorruptOffsets(t *testing.T) {
 	const followUp = "next\n\n"
 	const end = len(initial + "\n\n" + followUp)
 	id, err := s.BeginTurn(ctx, key, initial)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	calls := []conversation.ToolCall{{ID: "one", Name: "read_file", Arguments: "{}"}}
 	firstRound, err := s.SaveToolRound(ctx, key, id, "", calls)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := s.AddTurnInputs(ctx, key, id, followUp); err != nil {
 		t.Fatal(err)
 	}

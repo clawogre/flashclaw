@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
@@ -15,18 +16,12 @@ import (
 func TestTelegramMediaKindsMigrationPreservesLegacyGroups(t *testing.T) {
 	ctx := t.Context()
 	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer conn.Close()
 	migrations, err := fs.Sub(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := provider.UpTo(ctx, 12); err != nil {
 		t.Fatal(err)
 	}

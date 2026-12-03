@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -26,6 +27,7 @@ type fakeEpochSource struct {
 func (f *fakeEpochSource) Epoch(_ context.Context, _ int64) (conversation.Epoch, error) {
 	return f.e, nil
 }
+
 func (f *fakeEpochSource) EpochTurns(_ context.Context, e conversation.Epoch, after int64, limit int) ([]conversation.StoredTurn, error) {
 	f.reads++
 	var rows []conversation.StoredTurn
@@ -66,9 +68,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 		src.e.CurrentVersion = 8
 		return "- New decision", nil
 	}, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer w.Close()
 	day := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
 	if err := w.extract(t.Context(), 17, day); err != nil {
@@ -104,9 +104,7 @@ func TestRollupsCloseSundayBeforeCrossMonthWeek(t *testing.T) {
 		}
 		return "Sunday rollup", nil
 	}, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer w.Close()
 	put := func(name, text string) {
 		t.Helper()
@@ -137,9 +135,7 @@ func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 	dir := t.TempDir()
 	source := &fakeEpochSource{}
 	w, err := Open(dir, "", source, nil, nil, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := w.queue.Put([]byte{9, 0, 0, 0, 0, 0, 0, 0}); err != nil {
 		t.Fatal(err)
 	}
@@ -147,9 +143,7 @@ func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 		t.Fatal(err)
 	}
 	w, err = Open(dir, "", source, nil, nil, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer w.Close()
 	if w.queue.Depth() != 1 {
 		t.Fatalf("depth %d", w.queue.Depth())
@@ -163,9 +157,7 @@ func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 func TestContextSnapshotIncludesOnlyCurrentPeriodsAndLongTerm(t *testing.T) {
 	dir := t.TempDir()
 	w, err := Open(dir, "", nil, nil, nil, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer w.Close()
 	day := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
 	for file, text := range map[string]string{"MEMORY.md": "stable preference", "2026-12-02.md": "day", "2026-11-w49.md": "week", "2026-12.md": "month", "2026-12-01.md": "old day"} {
@@ -193,9 +185,7 @@ func TestContextSnapshotIncludesOnlyCurrentPeriodsAndLongTerm(t *testing.T) {
 func TestSplitMemoryAndQueue(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
 	w, err := Open(work, data, nil, nil, nil, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer w.Close()
 	day := time.Now().Format(time.DateOnly) + ".md"
 	for path, body := range map[string]string{
@@ -290,9 +280,7 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 				}
 				return addition, tc.response
 			}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
 			path := filepath.Join(dir, "memory", day.Format(time.DateOnly)+".md")
 			if err := os.WriteFile(path, []byte(literal), 0600); err != nil {

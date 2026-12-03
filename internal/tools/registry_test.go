@@ -8,6 +8,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestRegistryVersionWireContract(t *testing.T) {
@@ -77,9 +79,7 @@ func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 	}
 	for _, call := range calls {
 		args, err := json.Marshal(call.args)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if result := r.Execute(ctx, call.name, string(args)); !strings.Contains(result, call.want) {
 			t.Fatalf("%s result = %s, want %q", call.name, result, call.want)
 		}

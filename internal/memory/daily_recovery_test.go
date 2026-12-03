@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -134,9 +135,7 @@ func TestPendingDailyWithoutCommitMarkerDoesNotAdvance(t *testing.T) {
 			requested = true
 			return "- Recovered addition", nil
 		}, zap.NewNop())
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer w.Close()
 		const oldName = "2026-12-31.md"
 		if err := w.savePendingDaily(17, oldName, 1); err != nil {

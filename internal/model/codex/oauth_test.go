@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func mockAccess(account string) string {
@@ -27,9 +29,7 @@ func testSession(t *testing.T, mux http.Handler) *Session {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	s, err := NewSession(filepath.Join(t.TempDir(), "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s.client = client{http: srv.Client(), endpoints: endpoints{auth: srv.URL, responses: srv.URL + "/responses"}}
 	return s
 }

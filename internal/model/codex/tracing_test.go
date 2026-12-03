@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"go.uber.org/zap"
@@ -101,9 +102,7 @@ func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace str
 	})}
 	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, PublicKey: testPublicKey, SecretKey: testSecretKey,
 		ArchiveDir: archive}, workspace, zap.NewNop(), client, testBotToken)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	return recorder.Context(t.Context()), recorder, sink
 }
@@ -173,9 +172,7 @@ func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model
 		t.Fatal(err)
 	}
 	session, err := NewSession(state)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	expires := time.Now().Add(time.Hour)
 	if refresh {
 		expires = time.Now().Add(-time.Hour)
@@ -191,9 +188,7 @@ func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model
 		return w.Result(), nil
 	})
 	p, err := NewModel(session, "gpt-6.2-astra", "workspace fixture prompt", "xhigh")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return p
 }
 
@@ -286,15 +281,11 @@ func TestTraceCodexAttempts(t *testing.T) {
 	stub := new(tracingTool)
 	provider.tools = stub
 	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "synthetic.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
 	key := conversation.Key{}
 	id, err := store.BeginTurn(ctx, key, strings.Repeat("fixture archived history ", 8))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := store.FinishTurn(ctx, key, id, "fixture archived reply"); err != nil {
 		t.Fatal(err)
 	}
@@ -452,9 +443,7 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 				return w.Result(), nil
 			})}
 			p, err := model.NewOpenAI("https://upstream.invalid/v1", "fixture-chat-model", testAPIKey, "synthetic chat prompt", client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			p.WithTools(tools.New(dir))
 			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture chat question"}})
 			if reply != "fixture chat reply" || err != nil {
@@ -512,13 +501,9 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 		return w.Result(), nil
 	})}
 	p, err := model.NewOpenAI("https://upstream.invalid", "fixture-model", testAPIKey, "fixture prompt", httpClient)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	history, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "automatic.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer history.Close()
 	key := conversation.Key{}
 	if _, err := history.BeginTurn(ctx, key, strings.Repeat("雪", 201_000)); err != nil {
@@ -553,9 +538,7 @@ func TestTraceOpenAIPayloadLimit(t *testing.T) {
 		return w.Result(), nil
 	})}
 	p, err := model.NewOpenAI("https://upstream.invalid", "fixture-model", testAPIKey, "fixture prompt", httpClient)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: large}}); err == nil {
 		t.Fatal("oversized upstream response should fail")
 	}

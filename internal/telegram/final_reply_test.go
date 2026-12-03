@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -125,9 +126,7 @@ func TestSendFinalReply(t *testing.T) {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			b, err := bot.New(token, bot.WithSkipGetMe(), bot.WithServerURL(serverURL), bot.WithHTTPClient(time.Second, client))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core).With(zap.String("turn_id", "test"))
 			if _, err := sendFinalReply(t.Context(), b, key, reply, logger); (err != nil) != tc.wantErr {
@@ -183,9 +182,7 @@ func TestDeliverTurnRequiresTelegramReceipt(t *testing.T) {
 				}
 				telegramOK(w, json.RawMessage(tc.result))
 			})...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			core, logs := observer.New(zap.InfoLevel)
 			key := conversation.Key{ChatID: -1001234, ThreadID: 42}
 			kind := "answer"

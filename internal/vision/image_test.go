@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadNormalizesJPEGAndPNG(t *testing.T) {
@@ -49,9 +51,7 @@ func TestReadNormalizesJPEGAndPNG(t *testing.T) {
 				data = bytes.Join([][]byte{data[:33], chunk, data[33:]}, nil)
 			}
 			got, err := Read(bytes.NewReader(append(data, marker...)))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			encoded, ok := strings.CutPrefix(got.DataURL(), "data:"+tc.typeAndMagic+";base64,")
 			if !ok {
 				t.Fatal("unexpected data URL prefix")
@@ -113,13 +113,9 @@ func TestReadPNGRemovesUnusedAndInvisibleColors(t *testing.T) {
 				t.Fatal(err)
 			}
 			got, err := Read(&b)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			out, err := png.Decode(bytes.NewReader(got.data))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if _, ok := out.(*image.Paletted); ok {
 				t.Fatal("normalized output retained a palette")
 			}

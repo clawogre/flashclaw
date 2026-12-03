@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -315,13 +317,9 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 	}
 	oldID := modelHistoryRows(t, store, key)[0].ID
 	keepID, err := store.BeginTurn(t.Context(), key, keepInput)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	roundID, err := store.SaveToolRound(t.Context(), key, keepID, "small round text", openAIHistoryCalls([]openAIToolCall{keep}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := store.SaveToolResult(t.Context(), key, keepID, roundID, 0, "small raw result"); err != nil {
 		t.Fatal(err)
 	}

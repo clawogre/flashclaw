@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -631,9 +632,7 @@ func startTickerTopic(t *testing.T, ctx context.Context, provider conversation.M
 		}
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	queue := newTopicInbox()
 	worker, cancel := context.WithCancel(ctx)
 	worker = withTopicTickers(worker, tickerStore, tickerTestKey, func() time.Time { return tickerTestStart })
@@ -797,19 +796,13 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 			t.Fatal(err)
 		}
 		session, err := codex.NewSession(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		provider, err := codex.NewModel(session, "gpt-6.2-astra", prompt, "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	} else {
 		provider, err := model.NewOpenAI("https://model.invalid", "gpt-6.2-astra", "fixture-key", prompt, &http.Client{Transport: transport})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	}
 	return ctx, requests, p

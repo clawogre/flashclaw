@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -42,9 +43,7 @@ func appendContextTestTurns(t *testing.T, store *sqlite.Store, key conversation.
 	t.Helper()
 	for _, turn := range turns {
 		id, err := store.BeginTurn(t.Context(), key, turn.User)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if turn.Assistant != "" {
 			if err := store.FinishTurn(t.Context(), key, id, turn.Assistant); err != nil {
 				t.Fatal(err)
@@ -56,13 +55,9 @@ func appendContextTestTurns(t *testing.T, store *sqlite.Store, key conversation.
 func loadContextTestTurns(t *testing.T, store *sqlite.Store, key conversation.Key) (conversation.ContextState, []conversation.StoredTurn) {
 	t.Helper()
 	state, err := store.LoadContext(t.Context(), key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	rows, err := store.OldestTurns(t.Context(), key, 0, state.LastID, 50)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return state, rows
 }
 
@@ -355,9 +350,7 @@ func TestTelegramManualCompactionReportsContextOverflow(t *testing.T) {
 		contextTestReply(t, w, r, method, outputs)
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	calls := 0
 	model := contextTestModel{summarize: func(_ context.Context, transcript string) (string, error) {
 		calls++

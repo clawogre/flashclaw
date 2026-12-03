@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -82,9 +84,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			p, err := NewOpenAI("https://model.invalid/v1", "test-model", "fake-key", testPrompt, client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			stub := &openAIToolStub{}
 			p.tools = stub
 			ctx := t.Context()

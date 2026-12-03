@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -424,9 +425,7 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 			history := openContextTestStore(t)
 			images := vision.NewStore(t.TempDir(), history)
 			id, err := images.Put(ctx, strings.NewReader(pngData))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			sess := conversation.New(referenceHistoryModel{provider}, history, tickerTestKey)
 			ctx = conversation.WithImageStore(ctx, images)
 			result := make(chan error, 1)
@@ -491,9 +490,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				history := openContextTestStore(t)
 				images := vision.NewStore(t.TempDir(), history)
 				id, err := images.Put(ctx, strings.NewReader(pngData))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				requested := id
 				var wantErr error
 				switch mode {
@@ -679,26 +676,18 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				history := openContextTestStore(t)
 				images := vision.NewStore(t.TempDir(), history)
 				current, err := images.Put(ctx, strings.NewReader(pngData))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				var fixture bytes.Buffer
 				encoder := png.Encoder{CompressionLevel: png.NoCompression}
 				if err := encoder.Encode(&fixture, image.NewGray(image.Rect(0, 0, 480, 480))); err != nil {
 					t.Fatal(err)
 				}
 				retrieved, err := images.Put(ctx, &fixture)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				oldID, err := history.BeginTurn(ctx, tickerTestKey, prior+oldText)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				oldRound, err := history.SaveToolRound(ctx, tickerTestKey, oldID, "", []conversation.ToolCall{{ID: "write", Name: "fixture_tool", Arguments: "{}"}})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if err := history.SaveToolResult(ctx, tickerTestKey, oldID, oldRound, 0, "old result"); err != nil {
 					t.Fatal(err)
 				}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -99,9 +100,7 @@ func TestServeReplyStatus(t *testing.T) {
 				}}}, nil
 			})}
 			b, err := bot.New(token, bot.WithSkipGetMe(), bot.WithServerURL(serverURL), bot.WithHTTPClient(time.Second, client))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			release := make(chan struct{})
 			processing := make(chan struct{})
 			model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {

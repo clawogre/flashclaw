@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/HugoSmits86/nativewebp"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPrepareImagePreservesSupportedOriginals(t *testing.T) {
@@ -35,9 +36,7 @@ func TestPrepareImagePreservesSupportedOriginals(t *testing.T) {
 			}
 			original := b.Bytes()
 			got, err := prepareImage(t.Context(), bytes.NewReader(original))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if !bytes.Equal(got.body, original) || got.stored != got.original || got.stored.Suffix != tc.suffix || got.stored.Width != 23 || got.stored.Height != 17 {
 				t.Fatalf("original bytes or metadata changed: %+v vs %+v", got.stored, got.original)
 			}
@@ -82,9 +81,7 @@ func TestPrepareImageFitsOversizeDimensions(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, err := prepareImage(t.Context(), bytes.NewReader(b.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got.original.Suffix != ".png" || got.original.Width != 10_240 || got.stored.Suffix != ".webp" || got.stored.Width != 8192 || got.stored.Height != 16 {
 		t.Fatalf("unexpected dimensions: %+v vs %+v", got.stored, got.original)
 	}
@@ -128,9 +125,7 @@ func TestPrepareImageCompressesBytesBeforeReducingDimensions(t *testing.T) {
 		t.Fatal("fixture is not over the stored byte limit")
 	}
 	got, err := prepareImage(t.Context(), bytes.NewReader(b.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got.stored.Suffix != ".webp" || got.stored.Size > MaxStoredBytes || got.stored.Width != w || got.stored.Height != h {
 		t.Fatalf("expected smaller bytes without resizing: %+v", got.stored)
 	}
@@ -195,9 +190,7 @@ func TestPrepareOversizeJPEGOrientation(t *testing.T) {
 			const width, height = 10_240, 40
 			src := jpegWithOrientation(t, width, height, tc.orientation, order)
 			got, err := prepareImage(t.Context(), bytes.NewReader(src))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			w, h := 8192, 32
 			if tc.orientation >= 5 && tc.orientation <= 8 {
 				w, h = h, w

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -53,9 +54,7 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 				}
 				return "", fmt.Errorf("%s: %w", summaryPrivateDetail, tc.cause)
 			}, zap.New(core))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
 			if err := w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))); err != nil {
 				t.Fatal(err)
@@ -87,9 +86,7 @@ func TestRollupSummaryFailureDiagnostic(t *testing.T) {
 			return "", nil
 		}
 	}, zap.New(core))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer w.Close()
 	// The failed daily source and existing closed weekly source belong to
 	// different weeks so the failed daily rollup does not block the monthly one.
@@ -169,9 +166,7 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})}
 			p, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic-token", "", client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			w, err := Open(t.TempDir(), "", src, func(_ context.Context, _, version int64) error {
 				src.e.MemoryVersion = version
 				return nil
@@ -179,9 +174,7 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 				t.Fatal("daily extraction counted input tokens")
 				return 0, false
 			}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
 			if err := w.files.WriteFile(noteName, []byte(note), 0600); err != nil {
 				t.Fatal(err)

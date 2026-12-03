@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"github.com/tiktoken-go/tokenizer"
 )
 
@@ -49,9 +50,7 @@ func TestForOpenAIOrigin(t *testing.T) {
 	} {
 		t.Run(tc.base, func(t *testing.T) {
 			base, err := url.Parse(tc.base)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if got := ForOpenAI(base, "gpt-4o") != nil; got != tc.want {
 				t.Fatalf("availability = %t, want %t", got, tc.want)
 			}

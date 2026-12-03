@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
@@ -119,9 +120,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 			}))
 			defer srv.Close()
 			b, err := bot.New(token, bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(2*time.Second, srv.Client()))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 				conversation.ReportReasoningSummary(ctx, "")
 				if tc.segments > 0 {

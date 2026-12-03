@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -66,9 +68,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			session, err := NewSession(state)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			access := mockAccess("test-account")
 			if err := os.Mkdir(state, 0700); err != nil {
 				t.Fatal(err)
@@ -113,9 +113,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				return rec.Result(), nil
 			})
 			model, err := NewModel(session, "test-model", persona, "high")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			tool := &countTool{}
 			model.tools = tool
 			ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) {
@@ -171,9 +169,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 			ctx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
 			dir := t.TempDir()
 			store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			images := vision.NewStore(dir, store)
 			var fixture bytes.Buffer
@@ -181,9 +177,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				t.Fatal(err)
 			}
 			id, err := images.Put(ctx, &fixture)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			key := conversation.Key{ChatID: 42}
 			ref := "image://" + id
 			literal := "image://" + strings.Repeat("0", 40) + ".png"
@@ -194,23 +188,17 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				} else {
 					turnID, err = store.BeginTurn(ctx, key, literal)
 				}
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if i == 0 {
 					_, err := store.SaveToolRound(ctx, key, turnID, "tool step", []conversation.ToolCall{{ID: "one", Name: "read_file", Arguments: "{}"}})
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 				}
 				if err := store.FinishTurn(ctx, key, turnID, "old answer"); err != nil {
 					t.Fatal(err)
 				}
 			}
 			before, err := store.LoadContext(ctx, key)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 
 			attempts := 0
 			handler := func(w http.ResponseWriter, r *http.Request) {

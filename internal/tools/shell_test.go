@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func shellTestWorkspace(t *testing.T) string {
@@ -40,9 +42,7 @@ func TestRunShellLoadsLoginProfile(t *testing.T) {
 func TestRunShellWorkspaceAndPipe(t *testing.T) {
 	workspace := shellTestWorkspace(t)
 	resolved, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Setenv("FLASHCLAW_SHELL_TEST_VALUE", "hello world")
 	result, err := runShell(t.Context(), workspace, ShellArgs{Command: `pwd -P; printf '%s\n' "$FLASHCLAW_SHELL_TEST_VALUE" | cat`, Description: "Check shell workspace and pipeline"})
 	if want := (shellResult{Stdout: resolved + "\nhello world\n"}); err != nil || result != want {
@@ -60,9 +60,7 @@ func TestRunShellNonzero(t *testing.T) {
 func TestRunShellTruncatesOutput(t *testing.T) {
 	command := fmt.Sprintf(`printf '%%0*d' %d 0; printf '%%0*d' %d 0 >&2; exit 7`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	value, err := runShell(t.Context(), shellTestWorkspace(t), ShellArgs{Command: command, Description: "Check shell output limits"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	res := value.(shellResult)
 	want := strings.Repeat("0", maxShellOutputBytes)
 	if res.ExitCode != 7 || !res.Truncated || res.Stdout != want || res.Stderr != want {
@@ -101,9 +99,7 @@ func TestRunShellDeadline(t *testing.T) {
 func TestRegistryRunsShell(t *testing.T) {
 	r := New(shellTestWorkspace(t))
 	args, err := json.Marshal(ShellArgs{Command: "printf 'registry ok'; exit 3", Description: "Check registry shell dispatch"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var result shellResult
 	if err := json.Unmarshal([]byte(r.Execute(t.Context(), "run_shell", string(args))), &result); err != nil {
 		t.Fatal(err)
@@ -131,9 +127,7 @@ func TestRegistryReportsShellDescriptionBeforeExecution(t *testing.T) {
 		Command:     "printf 'private command output'; printf marker > marker",
 		Description: " \u3000" + description + "  ",
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	result := New(workspace).Execute(ctx, "run_shell", string(args))
 	if !strings.Contains(result, `"stdout":"private command output"`) || reports != 1 {
 		t.Fatalf("result = %s; shell reports = %d, want one report", result, reports)
@@ -178,9 +172,7 @@ func TestRegistryRejectsInvalidShellDescriptionBeforeReportingOrExecution(t *tes
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args, err := json.Marshal(ShellArgs{Command: command, Description: tc.description})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			check(t, string(args))
 		})
 	}

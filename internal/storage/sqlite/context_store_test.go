@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -34,9 +35,7 @@ func checkSave(t *testing.T, s *Store, key conversation.Key, expected conversati
 func checkPageIDs(t *testing.T, page func(context.Context, conversation.Key, int64, int64, int) ([]conversation.StoredTurn, error), key conversation.Key, afterID, lastID int64, limit int, want ...int64) {
 	t.Helper()
 	turns, err := page(t.Context(), key, afterID, lastID, limit)
-	if err != nil {
-		t.Fatalf("load page: %v", err)
-	}
+	require.NoError(t, err, "load page")
 	ids := make([]int64, 0, len(turns))
 	for _, turn := range turns {
 		ids = append(ids, turn.ID)
@@ -55,18 +54,12 @@ func TestContextStoreUpgradeAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 		conn, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer conn.Close()
 		migrations, err := fs.Sub(migrationFiles, "migrations")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if _, err := provider.UpTo(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}

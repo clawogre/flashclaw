@@ -7,13 +7,13 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestArchiveRequiresDedicatedPrivateDirectory(t *testing.T) {
 	root, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	path := func(name string) string { return filepath.Join(root, name) }
 	workspace, private, public := path("workspace"), path("private"), path("public")
 	for _, dir := range []string{workspace, private, public, filepath.Join(workspace, "inside")} {
@@ -45,9 +45,7 @@ func TestArchiveRequiresDedicatedPrivateDirectory(t *testing.T) {
 
 func TestArchiveCapacityAndRetention(t *testing.T) {
 	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := os.Chmod(dir, 0700); err != nil {
 		t.Fatal(err)
 	}

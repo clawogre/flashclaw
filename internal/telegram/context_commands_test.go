@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -116,9 +117,7 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 			})
 			b, err := bot.New(contextTestToken, append(opts, bot.WithNotAsyncHandlers(),
 				bot.WithDefaultHandler(func(_ context.Context, b *bot.Bot, u *models.Update) { enqueue(b, u, "") }))...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			registerContextCommands(b, enqueue)
 			u := commandUpdate(1, 42, chatID, userID, tc.text)
 			if tc.edit != nil {

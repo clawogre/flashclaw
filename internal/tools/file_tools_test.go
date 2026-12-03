@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/stretchr/testify/require"
 )
 
 func putPrimitiveFile(t *testing.T, path, content string, mode os.FileMode) {
@@ -28,18 +30,14 @@ func putPrimitiveFile(t *testing.T, path, content string, mode os.FileMode) {
 func readPrimitive(t *testing.T, workspace string, args ReadArgs) textResult {
 	t.Helper()
 	v, err := readFile(workspace, args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return v.(textResult)
 }
 
 func writePrimitive(t *testing.T, workspace string, args WriteArgs) writeResult {
 	t.Helper()
 	v, err := writeFile(workspace, args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return v.(writeResult)
 }
 
@@ -157,9 +155,7 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 	}
 	absolute := filepath.Join(ws, path)
 	info, err := os.Stat(absolute)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("new mode = %v", info.Mode())
 	}
@@ -187,9 +183,7 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 		t.Fatalf("overwrite = %+v", final)
 	}
 	info, err = os.Stat(absolute)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0640 {
 		t.Fatalf("replacement mode = %v", info.Mode())
 	}
@@ -330,9 +324,7 @@ func testWriteFilePermissions(t *testing.T) {
 		target := filepath.Join(ws, "note.txt")
 		putPrimitiveFile(t, target, "abc", 0400)
 		if f, err := os.OpenFile(target, os.O_RDWR, 0); !errors.Is(err, os.ErrPermission) {
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			_ = f.Close()
 			t.Skip("the test account can open a read-only file for writing")
 		}
@@ -361,9 +353,7 @@ func testWriteFilePermissions(t *testing.T) {
 		})
 		probe, err := os.CreateTemp(ws, "permission-check-")
 		if !errors.Is(err, os.ErrPermission) {
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			_ = probe.Close()
 			t.Skip("the test account can write in a read-only directory")
 		}
@@ -435,9 +425,7 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	skill("huge-header", "---\nname: huge-header\ndescription: "+strings.Repeat("x", maxSkillFrontmatter)+"\n---\n")
 	skill("large-file", "---\nname: large-file\ndescription: should be skipped\n---\n"+strings.Repeat("x", maxFileBytes))
 	got, err := discoverSkills(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	list := got
 	if len(list) != 2 {
 		t.Fatalf("list = %+v", list)
@@ -446,17 +434,13 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 		t.Fatalf("list = %+v", list)
 	}
 	value, err := loadSkill(ws, LoadSkillArgs{Name: "zeta"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	full := value.(textResult)
 	if full.Content != zeta || full.Truncated {
 		t.Fatalf("load = %+v", full)
 	}
 	value, err = loadSkill(ws, LoadSkillArgs{Name: "zeta", MaxChars: new(3)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	partial := value.(textResult)
 	if partial.Content != "---" || !partial.Truncated || partial.NextChar != 4 || partial.Version != full.Version {
 		t.Fatalf("partial load = %+v", partial)
@@ -484,9 +468,7 @@ func TestWorkspaceSkillDiscoveryPastFormerCap(t *testing.T) {
 		putPrimitiveFile(t, filepath.Join(ws, "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: test\n---\n", 0600)
 	}
 	got, err = discoverSkills(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	list := got
 	if len(list) != count {
 		t.Fatalf("skill count = %d, want %d", len(list), count)

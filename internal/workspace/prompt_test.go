@@ -6,6 +6,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadDefaultPrompt(t *testing.T) {
@@ -35,9 +37,7 @@ func TestTelegramPromptAppendsEmbeddedRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	prompt, err := ReadDefaultPrompt(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := TelegramPrompt(prompt)
 	rules, ok := strings.CutPrefix(got, markdown+"\n\n")
 	if !ok || !strings.Contains(rules, "## Telegram") || !strings.Contains(rules, "`ask_question`") {

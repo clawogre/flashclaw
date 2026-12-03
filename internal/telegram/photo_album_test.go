@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -303,9 +304,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				req.reply <- tickerTestResponse{fail: true}
 				t.Fatal("missing album reached the model")
 			case err := <-result:
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if missing != 1 || downloads != 6 {
 					t.Fatal("missing album did not fail locally without a download")
 				}
@@ -335,20 +334,14 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			history := openContextTestStore(t)
 			images := vision.NewStore(t.TempDir(), history)
 			id, err := images.Put(ctx, strings.NewReader(pngData))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			key := tickerTestKey
 			ids := []string{id, id}
 			turn, err := history.BeginImageTurn(ctx, key, "", "", ids)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			calls := []conversation.ToolCall{{ID: "fixture", Name: "read_file", Arguments: "{}"}}
 			round, err := history.SaveToolRound(ctx, key, turn, "", calls)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if err := history.SaveToolResult(ctx, key, turn, round, 0, "result text"); err != nil {
 				t.Fatal(err)
 			}
@@ -407,17 +400,13 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 				store := openContextTestStore(t)
 				images := vision.NewStore(t.TempDir(), store)
 				id, err := images.Put(ctx, strings.NewReader(pngData))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				var otherPNG bytes.Buffer
 				if err := png.Encode(&otherPNG, image.NewGray(image.Rect(0, 0, 7, 13))); err != nil {
 					t.Fatal(err)
 				}
 				otherID, err := images.Put(ctx, &otherPNG)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				session := conversation.New(provider, store, tickerTestKey)
 				done := make(chan error, 1)
 				next := func() tickerTestRequest {

@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -64,9 +65,7 @@ func attachmentTestBot(t *testing.T, handle func(string, *http.Request) (*http.R
 		return handle(method, r)
 	})}
 	b, err := bot.New(token, bot.WithSkipGetMe(), bot.WithServerURL(api), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return b
 }
 
@@ -93,9 +92,7 @@ func testMultipartFile(t *testing.T, r *http.Request, field string) attachmentTe
 	}
 	defer f.Close()
 	data, err := io.ReadAll(f)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return attachmentTestFile{hdr.Filename, string(data)}
 }
 

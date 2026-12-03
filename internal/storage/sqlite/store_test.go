@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
 )
@@ -18,9 +20,7 @@ import (
 func openTestStore(t *testing.T, path string) *Store {
 	t.Helper()
 	s, err := Open(t.Context(), path)
-	if err != nil {
-		t.Fatalf("open store: %v", err)
-	}
+	require.NoError(t, err, "open store")
 	t.Cleanup(func() {
 		if err := s.Close(); err != nil {
 			t.Errorf("close store: %v", err)
@@ -140,9 +140,7 @@ func TestTurnWritesRequireScopedUnfinishedRow(t *testing.T) {
 	ctx := t.Context()
 	key := conversation.Key{ChatID: -20, ThreadID: 5}
 	id, err := s.BeginTurn(ctx, key, "initial")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	checkContext(t, s, key, conversation.ContextState{LastID: id})
 	checkNewestTurns(t, s, key, 10, conversation.Turn{User: "initial"})
 
@@ -222,9 +220,7 @@ SELECT n,
 FROM (SELECT n, n <= ?2 AND n % ?3 = 0 AS sparse FROM seq)
 ORDER BY n
 `, rowCount, lastSparse, sparseEvery, key.ChatID, key.ThreadID)
-	if err != nil {
-		t.Fatalf("seed synthetic turns: %v", err)
-	}
+	require.NoError(t, err, "seed synthetic turns")
 	if n, err := res.RowsAffected(); err != nil || n != rowCount {
 		t.Fatalf("seeded rows = %d, err = %v, want %d rows", n, err, rowCount)
 	}
@@ -258,9 +254,7 @@ ORDER BY n
 			} else {
 				_, err = queries.ListNewestTurns(t.Context(), db.ListNewestTurnsParams(bounds))
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			checkPagePlan(t, recorder)
 		})
 	}
@@ -272,9 +266,7 @@ func checkPagePlan(t *testing.T, recorder *pageQueryRecorder) {
 		t.Fatal("page read did not issue the sqlc query")
 	}
 	rows, err := recorder.DB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+recorder.query, recorder.args...)
-	if err != nil {
-		t.Fatalf("explain page query: %v", err)
-	}
+	require.NoError(t, err, "explain page query")
 	defer rows.Close()
 
 	var details []string

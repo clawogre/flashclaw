@@ -15,6 +15,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
@@ -62,9 +64,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 	})
 	cfg := config.Config{Model: config.Model{Name: "chat-model", BaseURL: "https://chat.invalid/v1", APIKey: "chat-key"}, SummaryModel: &config.Model{Name: "summary-model", BaseURL: "https://summary.invalid/v1", APIKey: "summary-key"}}
 	p, err := modelsFromConfig(cfg, "chat system prompt", tools.New(t.TempDir()), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx := t.Context()
 	if _, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "chat"}}); err != nil {
 		t.Fatal(err)
@@ -88,9 +88,7 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
 	images := vision.NewStore(dir, store)
 	var fixture bytes.Buffer
@@ -98,9 +96,7 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, err := images.Put(ctx, &fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx = conversation.WithImageStore(ctx, images)
 	var hosts []string
 	old := http.DefaultTransport
@@ -131,13 +127,9 @@ summary_model:
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	providers, err := modelsFromConfig(cfg, "", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	messages := []conversation.Message{{Role: "user", ImageIDs: []string{id}}}
 	if _, err := providers.Complete(ctx, messages); err != nil {
 		t.Fatal(err)
@@ -150,9 +142,7 @@ summary_model:
 	}
 	cfg.SummaryModel = nil
 	providers, err = modelsFromConfig(cfg, "", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); err != nil {
 		t.Fatalf("daily summary did not use the primary endpoint: %v", err)
 	}
@@ -183,9 +173,7 @@ func TestConfiguredTextCounterRouting(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.Config{Model: tc.primary, SummaryModel: tc.summary, Codex: config.Codex{StateDir: t.TempDir()}}
 			provider, err := modelsFromConfig(cfg, "", nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			count := func(c texttokens.Counter) int64 {
 				t.Helper()
 				if c == nil {
@@ -236,20 +224,14 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			ctx := t.Context()
 			hosts = nil
 			provider, err := modelsFromConfig(config.Config{Model: tc.primary, SummaryModel: &tc.summary}, "", nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			key := conversation.Key{ChatID: 42}
 			user := strings.Repeat(phrase, 2400)
 			id, err := store.BeginTurn(ctx, key, user)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			const answer = "prior answer"
 			if err := store.FinishTurn(ctx, key, id, answer); err != nil {
 				t.Fatal(err)

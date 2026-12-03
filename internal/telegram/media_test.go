@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -96,9 +97,7 @@ func TestReceiveTelegramInboundFilename(t *testing.T) {
 				return w.Result(), nil
 			})}
 			b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL("https://bot-api.invalid"), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			media := newMediaTransport(ws, client)
 			if tc.split {
 				media.dataDir = t.TempDir()
@@ -112,9 +111,7 @@ func TestReceiveTelegramInboundFilename(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if readErr != nil || len(dirs) != 1 || !dirs[0].IsDir() || len(dirs[0].Name()) < 20 {
 				t.Fatalf("expected a private attachment directory, got %v, %v", dirs, readErr)
 			}
@@ -419,9 +416,7 @@ func TestServeVoiceReceiveFailure(t *testing.T) {
 				}
 			})
 			b, err := bot.New(contextTestToken, opts...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			m := update(1, 11, threadID, chatID, userID, "").Message
 			m.Voice = &tc.voice
 			key, item, ok := route(m, chatID, userID, 100, "", nil)
@@ -535,9 +530,7 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 				CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 			}
 			b, err := bot.New("100:media", bot.WithSkipGetMe(), bot.WithServerURL("https://bot-api.invalid"), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			ws := t.TempDir()
 			ctx := t.Context()
 			if tc.download == "stall" {

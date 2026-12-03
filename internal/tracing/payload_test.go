@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPayloadScrubsNestedAndTextCredentials(t *testing.T) {
@@ -21,9 +23,7 @@ func TestPayloadScrubsNestedAndTextCredentials(t *testing.T) {
 			"known":      known + " " + url.QueryEscape(known) + " " + base64.StdEncoding.EncodeToString([]byte(known)),
 		},
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	clean, _, loss := newScrubber([]string{known}).payload(body, PayloadLimit)
 	if loss != "" || !json.Valid(clean) {
 		t.Fatal("scrubbed payload was not valid JSON")

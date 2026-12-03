@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -32,9 +33,7 @@ func testRecorder(t *testing.T, logger *zap.Logger, transport exportTransport) *
 		CaptureContent: true, PublicKey: "synthetic-public", SecretKey: "synthetic-secret",
 		Endpoint: "https://trace-exporter.invalid" + tracesPath,
 	}, "", logger, &http.Client{Transport: transport})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	return recorder
 }

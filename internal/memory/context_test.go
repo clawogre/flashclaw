@@ -7,15 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
 func TestReadContextPreservesCompleteCurrentFiles(t *testing.T) {
 	day := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	root, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer root.Close()
 
 	want := []note{

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -34,16 +35,12 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			}
 			path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
 			store, err := sqlite.Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			key := conversation.Key{ChatID: -34, ThreadID: 56}
 			group := conversation.MediaGroup{ID: "documents", Kind: "document", UserID: 11}
 			for i, name := range []string{"a.pdf", "b.png"} {
 				ref, err := tools.SaveTelegramInbound(media.mediaRoot(), "document", name, strings.NewReader("fixture"), 100, 7)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if separate {
 					ref = filepath.Join(media.dataDir, filepath.FromSlash(ref))
 				}
@@ -56,9 +53,7 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 				t.Fatal(err)
 			}
 			store, err = sqlite.Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			media.groups = store
 			reply := mediaGroupReply{kind: "document", userID: 11, messageID: 21}

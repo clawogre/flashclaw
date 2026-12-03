@@ -11,6 +11,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -277,9 +279,7 @@ func TestCodexFollowUpWriteFailureStopsTurn(t *testing.T) {
 			})
 
 			store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "private", "history.sqlite3"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			diskErr := errors.New("simulated follow-up write error")
 			attempts := 0

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
@@ -171,18 +172,12 @@ func TestTickerDurationAndClockBounds(t *testing.T) {
 func TestTickerMinimumIntervalMigration(t *testing.T) {
 	ctx := t.Context()
 	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer conn.Close()
 	migrations, err := fs.Sub(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := provider.UpTo(ctx, 13); err != nil {
 		t.Fatal(err)
 	}
@@ -213,9 +208,7 @@ func TestTickerMinimumIntervalMigration(t *testing.T) {
 
 	short := conversation.TickerCommand{Action: "set", Name: "short", Interval: "3m", ExpiresIn: "1h", Description: "short schedule"}
 	result, err := short.Execute(ctx, store, key, start)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := provider.DownTo(ctx, 13); err == nil {
 		t.Fatal("Down succeeded with an incompatible short timer")
 	}
@@ -248,26 +241,18 @@ func TestTickerMigrationIsAdditive(t *testing.T) {
 	oldMigrations := make(fstest.MapFS)
 	for _, name := range []string{"00001_turns.sql", "00002_conversation_contexts.sql", "00004_tool_history.sql"} {
 		body, err := fs.ReadFile(migrationFiles, "migrations/"+name)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		oldMigrations[name] = &fstest.MapFile{Data: body}
 	}
 	old, err := goose.NewProvider(goose.DialectSQLite3, s.conn, oldMigrations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if applied, err := old.Up(ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("version 4 could not open version 5: %v, %v", applied, err)
 	}
 	id, err := s.BeginTurn(ctx, key, "legacy user")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	round, err := s.SaveToolRound(ctx, key, id, "", []conversation.ToolCall{{ID: "call", Name: "read_file", Arguments: "{}"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := s.SaveToolResult(ctx, key, id, round, 0, "legacy result"); err != nil {
 		t.Fatal(err)
 	}
@@ -275,13 +260,9 @@ func TestTickerMigrationIsAdditive(t *testing.T) {
 		t.Fatal(err)
 	}
 	allMigrations, err := fs.Sub(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	current, err := goose.NewProvider(goose.DialectSQLite3, s.conn, allMigrations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := current.DownTo(ctx, 4); err != nil {
 		t.Fatal(err)
 	}

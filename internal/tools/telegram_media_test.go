@@ -6,19 +6,17 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestSaveTelegramInboundSameFilename(t *testing.T) {
 	ws := t.TempDir()
 	const name = "同名 文档.txt"
 	first, err := SaveTelegramInbound(ws, "document", name, strings.NewReader("first"), 100, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	second, err := SaveTelegramInbound(ws, "document", name, strings.NewReader("second"), 100, 6)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if filepath.Dir(first) == filepath.Dir(second) || filepath.Base(first) != name || filepath.Base(second) != name {
 		t.Fatalf("expected a separate directory for each %q, got %q and %q", name, first, second)
 	}
@@ -45,9 +43,7 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 		t.Fatal(err)
 	}
 	f, _, err := OpenTelegramOutbound(ws, "media/outbound/nested/清单.txt")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	data, err := io.ReadAll(f)
 	_ = f.Close()
 	if err != nil || string(data) != "shareable data" {
@@ -59,9 +55,7 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 		t.Fatal(err)
 	}
 	huge, err := os.Create(filepath.Join(out, "huge"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	truncateErr := huge.Truncate(MaxTelegramUploadBytes + 1)
 	closeErr := huge.Close()
 	if truncateErr != nil {
@@ -106,9 +100,7 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
 	path, err := SaveTelegramInbound(data, "document", "report.txt", strings.NewReader("migrated media"), 100, 14)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	registry := NewWithData(work, data)
 	got := registry.Execute(t.Context(), "read_file", `{"path":"`+path+`"}`)
 	if !strings.Contains(got, "migrated media") {

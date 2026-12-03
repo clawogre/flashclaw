@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
@@ -22,9 +23,7 @@ func TestShellJobsMigrationUpDownUp(t *testing.T) {
 		t.Fatal(err)
 	}
 	conn, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer conn.Close()
 	migrations := fstest.MapFS{
 		"00003_background_tasks.sql": {Data: []byte(`-- +goose Up
@@ -33,20 +32,14 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 `)},
 	}
 	files, err := fs.ReadDir(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, file := range files {
 		body, err := migrationFiles.ReadFile("migrations/" + file.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		migrations[file.Name()] = &fstest.MapFile{Data: body}
 	}
 	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := provider.UpTo(ctx, 5); err != nil {
 		t.Fatal(err)
 	}
@@ -55,9 +48,7 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 	const user, answer, summary = "existing input", "existing reply", "existing summary"
 	id := seedLegacyTurn(t, s, key, user, "")
 	round, err := s.SaveToolRound(ctx, key, id, "", []conversation.ToolCall{{ID: "call", Name: "read_file", Arguments: "{}"}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := s.SaveToolResult(ctx, key, id, round, 0, "existing result"); err != nil {
 		t.Fatal(err)
 	}
@@ -148,9 +139,7 @@ func TestShellJobsSessionScope(t *testing.T) {
 		t.Fatalf("create = %v, %v", created, err)
 	}
 	turnID, err := s.BeginTurn(ctx, key, "user")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	checkSave(t, s, key, conversation.ContextState{LastID: turnID}, turnID, "summary", true)
 	if _, err := s.ReadShellJob(ctx, scope, id); err != nil {
 		t.Fatalf("compaction invalidated the job: %v", err)

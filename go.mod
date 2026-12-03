@@ -7,6 +7,7 @@ require (
 	github.com/go-telegram/bot v1.31.0
 	github.com/nsqio/go-diskqueue v1.1.0
 	github.com/pressly/goose/v3 v3.30.2
+	github.com/stretchr/testify v1.12.1
 	github.com/tiktoken-go/tokenizer v0.10.0
 	go.opentelemetry.io/otel v1.47.0
 	go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp v1.47.0

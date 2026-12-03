@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -22,9 +24,7 @@ func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "db", "history.sqlite3")
 	db, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	store := vision.NewStore(dir, db)
 	var b bytes.Buffer
@@ -55,9 +55,7 @@ func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
 		t.Fatal(err)
 	}
 	db, err = Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	store = vision.NewStore(dir, db)
 	img, err := store.Get(ctx, id)
@@ -99,9 +97,7 @@ func TestTakeModelImagesUsesStoredAndLegacyRasterDimensions(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	db, err := Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	store := vision.NewStore(dir, db)
 	var source bytes.Buffer
@@ -109,16 +105,12 @@ func TestTakeModelImagesUsesStoredAndLegacyRasterDimensions(t *testing.T) {
 		t.Fatal(err)
 	}
 	id, err := store.Put(ctx, &source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := png.Encode(&source, image.NewGray(image.Rect(0, 0, 12, 5))); err != nil {
 		t.Fatal(err)
 	}
 	legacy, err := vision.Read(&source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w, h := legacy.Dimensions(); w != 12 || h != 5 {
 		t.Fatalf("legacy raster dimensions = %dx%d", w, h)
 	}

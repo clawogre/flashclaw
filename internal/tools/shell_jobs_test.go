@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -28,9 +29,7 @@ var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}
 func openShellTestStore(t *testing.T, path string) *sqlite.Store {
 	t.Helper()
 	s, err := sqlite.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
@@ -38,9 +37,7 @@ func openShellTestStore(t *testing.T, path string) *sqlite.Store {
 func newTestBackgroundShells(t *testing.T, lifetime context.Context, store conversation.ShellJobStore, workspace string) *BackgroundShells {
 	t.Helper()
 	shells, err := NewBackgroundShells(lifetime, store, []int64{shellTestScope.ChatID}, workspace, zap.NewNop(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	return shells
 }
@@ -59,9 +56,7 @@ func shellFixtureWait(t *testing.T, ready func() bool) {
 func shellToolCall[T any](t *testing.T, ctx context.Context, set *TurnTools, name string, args any) T {
 	t.Helper()
 	input, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	output := set.Execute(ctx, name, string(input)).Output
 	var result T
 	if strings.HasPrefix(output, `{"error":`) || json.Unmarshal([]byte(output), &result) != nil {
@@ -118,9 +113,7 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 		t.Fatalf("read-only turn exposed launch: %s", got.Output)
 	}
 	workspacePath, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	prefix := workspacePath + "|loaded|inherited\n"
 	shellFixtureWait(t, func() bool {
 		live := shellToolCall[conversation.ShellJob](t, ctx, readOnly, "shell_status", id)
@@ -173,9 +166,7 @@ func TestBackgroundShellAdmission(t *testing.T) {
 		other := shellTestScope
 		other.ChatID--
 		shells, err := NewBackgroundShells(ctx, store, []int64{shellTestScope.ChatID, other.ChatID}, shellTestWorkspace(t), zap.NewNop(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		t.Cleanup(shells.Close)
 		if got, ok := shells.Scope(ctx, other.Key); !ok || got != other {
 			t.Fatalf("other authorized chat scope = %+v, %v", got, ok)
@@ -428,9 +419,7 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	fixture.Env = append(os.Environ(), "FLASHCLAW_SHELL_CRASH_DB="+path, "FLASHCLAW_SHELL_CRASH_WORKSPACE="+workspace)
 	fixture.Stderr = os.Stderr
 	pipe, err := fixture.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := fixture.Start(); err != nil {
 		t.Fatal(err)
 	}

@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -86,9 +87,7 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 				telegramOK(w, models.Message{ID: 50})
 			})
 			b, err := bot.New(contextTestToken, opts...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			key := conversation.Key{ChatID: 40, ThreadID: 42}
 			tickers := &topicTickers{store: failingTickerListStore{}, key: key, now: time.Now}
 			serveTickerCommand(t.Context(), b, key, "list", tickers, zap.New(core))
@@ -146,9 +145,7 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 		telegramOK(w, models.Message{ID: 50})
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	logger := zap.New(core).With(zap.String("turn_id", turnID))
 	failure := fmt.Errorf("%s: %w", privateDetail, codex.ErrLoginRequired)
 	if !deliverTurn(t.Context(), b, conversation.Key{ChatID: 40}, "answer", finalReply{}, failure, turnID, logger) || calls != 1 {
@@ -259,9 +256,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				}
 				telegramOK(w, models.Message{ID: 50})
 			})...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			ctx := WithBuildVersion(redact.WithSecrets(t.Context(), configured), version)
 			logger := zap.New(core).With(zap.String("turn_id", turnID))
 			if delivered := deliverTurn(ctx, b, key, "answer", finalReply{}, failure, turnID, logger); calls != 1 || delivered == tc.rejected {
@@ -273,9 +268,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 
 func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := store.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -298,13 +291,9 @@ func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
 	b, err := bot.New(contextTestToken, contextTestOptions(t, func(_ http.ResponseWriter, _ *http.Request, method string) {
 		t.Errorf("unexpected shell completion notification via %s", method)
 	})...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	key := conversation.Key{ChatID: 40}
 	session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {

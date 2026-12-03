@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -38,9 +39,7 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 				w.WriteHeader(http.StatusBadRequest)
 			})
 			b, err := bot.New(contextTestToken, append(opts, bot.WithNotAsyncHandlers())...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			var got incoming
 			var routed bool
 			registerContextCommands(b, func(b *bot.Bot, u *models.Update, cmd contextCommand) {

@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -113,9 +114,7 @@ func startShellTopicFixture(t *testing.T, ctx context.Context, provider conversa
 		}
 		shellDone.signal()
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	queue, outputs, _ := startTickerTopic(t, ctx, provider, store, tickerStore)
@@ -464,9 +463,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	workspace := shellCompletionWorkspace(t)
 	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
 	previous, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = previous.Close() })
 	if err := previous.ResetContext(ctx, tickerTestKey); err != nil {
 		t.Fatal(err)
@@ -490,9 +487,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	defer stop()
 	wakes := make(chan conversation.Key, 8)
 	shells, err := tools.NewBackgroundShells(lifetime, probe, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	t.Cleanup(unblock)
 	set := tools.ForTurn(shells.WithTools(ctx, scope, func() bool { return true }), nil)
@@ -537,9 +532,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 		t.Fatal(err)
 	}
 	current, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = current.Close() })
 	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, workspace)
 	req := waitTicker(t, ctx, requests)

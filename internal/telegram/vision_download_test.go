@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -84,9 +85,7 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 				return w.Result(), nil
 			})}
 			b, err := bot.New("100:vision", bot.WithSkipGetMe(), bot.WithServerURL("https://bot-api.invalid"), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			work, data := t.TempDir(), t.TempDir()
 			m := newMediaTransport(work, client)
 			m.dataDir = data

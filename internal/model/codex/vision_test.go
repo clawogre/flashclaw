@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -33,9 +34,7 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	img, err := vision.Read(&buf)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	wantURL := img.DataURL()
 	for _, backend := range []string{"openai", "codex"} {
 		for _, tc := range []struct {
@@ -271,23 +270,17 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	}
 	dir := t.TempDir()
 	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	images := vision.NewStore(dir, db)
 	id, err := images.Put(t.Context(), &buf)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	encoder := png.Encoder{CompressionLevel: png.NoCompression}
 	if err := encoder.Encode(&buf, image.NewGray(image.Rect(0, 0, 2048, 1024))); err != nil {
 		t.Fatal(err)
 	}
 	largeID, err := images.Put(t.Context(), &buf)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	type budgetProvider interface {
 		conversation.Model
 		conversation.ImageSummarizer
@@ -479,9 +472,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 		t.Fatal(err)
 	}
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	accepted := `"code":"unsupported_image_input","type":"invalid_request_error"`
 	explicit := `"code":"unsupported_value","message":"Invalid content type. image_url is only supported by certain models."`
 	for _, backend := range []string{"openai", "codex"} {
@@ -569,20 +560,14 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				if tc.summary {
 					dir := t.TempDir()
 					db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					defer db.Close()
 					images := vision.NewStore(dir, db)
 					id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					key := conversation.Key{ChatID: 42}
 					turn, err := db.BeginImageTurn(ctx, key, "Fixture caption", "", []string{id})
-					if err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, err)
 					if err := db.FinishTurn(ctx, key, turn, "fixture reply"); err != nil {
 						t.Fatal(err)
 					}
@@ -618,9 +603,7 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 		t.Fatal(err)
 	}
 	img, err := vision.Read(&fixture)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	var readErr error
 	p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -644,9 +627,7 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 		t.Fatal(err)
 	}
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	type providerWithSummary interface {
 		conversation.Model
 		conversation.ImageSummarizer
@@ -664,15 +645,11 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 			backend, name := tc.backend, tc.name
 			dir := t.TempDir()
 			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer db.Close()
 			images := vision.NewStore(dir, db)
 			id, err := images.Put(t.Context(), bytes.NewReader(fixture.Bytes()))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			calls, toolAt := 0, 0
 			handler := func(w http.ResponseWriter, _ *http.Request) {
 				calls++
@@ -709,9 +686,7 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 					handler(w, req)
 					return w.Result(), nil
 				})})
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				provider = p
 				setFallback = func(n int) { p.WithImageRequestBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: n}) }
 			}
@@ -802,19 +777,13 @@ func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	images := vision.NewStore(dir, db)
 	id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	ctx = conversation.WithImageStore(ctx, images)
 	for _, tc := range []struct{ name, operation string }{
 		{"gpt-6.1-terra", "chat"},

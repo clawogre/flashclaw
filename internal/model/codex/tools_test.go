@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -31,9 +33,7 @@ func fixtureModel(t *testing.T, h http.HandlerFunc) *Model {
 		t.Fatal(err)
 	}
 	m, err := NewModel(s, "test-model", "System prompt", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return m
 }
 

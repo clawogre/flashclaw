@@ -10,6 +10,8 @@ import (
 	"slices"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -34,9 +36,7 @@ func TestCodexToolHistoryAfterReopen(t *testing.T) {
 		store = open()
 	}
 	legacy, err := store.BeginTurn(t.Context(), key, "legacy input")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if err := store.FinishTurn(t.Context(), key, legacy, "legacy answer"); err != nil {
 		t.Fatal(err)
 	}

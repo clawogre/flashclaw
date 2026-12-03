@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"go.uber.org/zap"
@@ -35,9 +36,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		}
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	modelHTTP := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		w := httptest.NewRecorder()
@@ -47,9 +46,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		return w.Result(), nil
 	})}
 	provider, err := model.NewOpenAI("https://model.invalid", "test-model", "test-model-key", "test prompt", modelHTTP)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	wantTraceNames := map[string]string{
 		"telegram.turn":    "项目讨论",
 		"model.complete":   "项目讨论",
@@ -89,9 +86,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	core, logs := observer.New(zap.InfoLevel)
 	logger := zap.New(core)
 	recorder, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "test-public", SecretKey: "test-secret"}, "", logger, exportHTTP)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	ctx := recorder.Context(t.Context())
 	key := conversation.Key{ChatID: -101, ThreadID: 20}

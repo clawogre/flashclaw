@@ -16,6 +16,8 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 )
@@ -23,9 +25,7 @@ import (
 func openModelHistory(t *testing.T, path string) *sqlite.Store {
 	t.Helper()
 	store, err := sqlite.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() {
 		if err := store.Close(); err != nil {
 			t.Error(err)
@@ -37,9 +37,7 @@ func openModelHistory(t *testing.T, path string) *sqlite.Store {
 func modelHistoryRows(t *testing.T, store *sqlite.Store, key conversation.Key) []conversation.StoredTurn {
 	t.Helper()
 	rows, err := store.OldestTurns(t.Context(), key, 0, math.MaxInt64, 10)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return rows
 }
 
@@ -54,9 +52,7 @@ func newOpenAIHistoryProvider(t *testing.T, handle func(context.Context, openAIR
 		return handle(r.Context(), req)
 	})}
 	provider, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, client)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return provider
 }
 

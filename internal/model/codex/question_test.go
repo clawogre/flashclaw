@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -35,9 +37,7 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			session, err := NewSession(state)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if err := os.Mkdir(state, 0700); err != nil {
 				t.Fatal(err)
 			}
@@ -102,9 +102,7 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 				return rec.Result(), nil
 			})
 			m, err := NewModel(session, "test-model", "Test prompt", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			stub := &countTool{}
 			m.tools = stub
 			ctx := t.Context()

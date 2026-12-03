@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -73,9 +75,7 @@ func finalReplyTestModel(t *testing.T, transport http.RoundTripper) *Model {
 		t.Fatal(err)
 	}
 	session, err := NewSession(state)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	creds := credentials{Access: mockAccess("fixture"), Refresh: "fixture", Account: "fixture", Expires: time.Now().Add(time.Hour)}
 	if err := writePrivate(filepath.Join(state, tokenFile), creds); err != nil {
 		t.Fatal(err)
@@ -83,8 +83,6 @@ func finalReplyTestModel(t *testing.T, transport http.RoundTripper) *Model {
 	session.client.endpoints = endpoints{responses: "https://model.invalid/responses"}
 	session.client.http.Transport = transport
 	m, err := NewModel(session, "test-model", "System prompt", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return m
 }

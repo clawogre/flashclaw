@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 func configFile(t *testing.T, content string, mode os.FileMode) string {
@@ -193,9 +195,7 @@ func TestImageTokensPerImageConfig(t *testing.T) {
 				}
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			main, mainErr := cfg.Model.ImageTokenFallback()
 			var summary int
 			var summaryErr error

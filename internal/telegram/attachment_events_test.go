@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -47,9 +48,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
 				ctx = withTopicShellCompletions(ctx, store, key)
 				shells, err := tools.NewBackgroundShells(ctx, store, []int64{key.ChatID}, media.workspace, logger, nil)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				defer shells.Close()
 				ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 

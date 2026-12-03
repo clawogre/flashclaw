@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
@@ -55,9 +56,7 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			cfg, err := config.Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if cfg.Model.ReasoningEffort != tc.effort {
 				t.Fatal("YAML reasoning effort was not loaded")
 			}
