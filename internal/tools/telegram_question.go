@@ -3,12 +3,17 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
-	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/clipperhouse/uax29/v2/graphemes"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
 var telegramQuestion = Definition{
@@ -18,7 +23,17 @@ var telegramQuestion = Definition{
 		"type":"object","additionalProperties":false,"required":["question","options","mode"],
 		"properties":{
 			"question":{"type":"string","minLength":1,"maxLength":1000},
-			"options":{"type":"array","minItems":2,"maxItems":8,"uniqueItems":true,"items":{"type":"string","minLength":1,"maxLength":64}},
+			"options":{
+				"type":"array","minItems":2,"maxItems":8,
+				"description":"Distinct single-line options in display order.",
+				"items":{
+					"type":"object","additionalProperties":false,"required":["text"],
+					"properties":{
+						"text":{"type":"string","minLength":1,"description":"Option text, 1 to 15 Unicode grapheme clusters on one line."},
+						"recommended":{"type":"boolean","description":"Mark this option as recommended. Defaults to false."}
+					}
+				}
+			},
 			"mode":{"type":"string","enum":["single","multi"]}
 		}
 	}`),
@@ -32,9 +47,67 @@ const (
 )
 
 type TelegramQuestion struct {
-	Text    string       `json:"question"`
-	Options []string     `json:"options"`
-	Mode    QuestionMode `json:"mode"`
+	Text    string           `json:"question"`
+	Options []QuestionOption `json:"options"`
+	Mode    QuestionMode     `json:"mode"`
+}
+
+type QuestionOption struct {
+	Text        string `json:"text"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+// Label renders the option as displayed on a button or in a closed question.
+func (o QuestionOption) Label() string {
+	if o.Recommended {
+		return o.Text + " (推荐)"
+	}
+	return o.Text
+}
+
+// ClosedText renders the edit that replaces the question's inline keyboard.
+func (q TelegramQuestion) ClosedText(selected uint8) string {
+	numbers := [...]string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣"}
+	var text strings.Builder
+	text.WriteString(q.Text)
+	text.WriteString("\n──────────")
+	for i, option := range q.Options {
+		prefix := numbers[i]
+		if selected&(1<<i) != 0 {
+			prefix = "✅"
+		}
+		text.WriteByte('\n')
+		text.WriteString(prefix)
+		text.WriteByte(' ')
+		text.WriteString(option.Label())
+	}
+	return text.String()
+}
+
+func (o *QuestionOption) UnmarshalJSON(data []byte) error {
+	// Accept legacy string options alongside the object format advertised to providers.
+	if len(data) > 0 && data[0] == '"' {
+		var text string
+		if err := jsonv2.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		*o = QuestionOption{Text: text}
+		return nil
+	}
+	var fields struct {
+		Text        string         `json:"text"`
+		Recommended jsontext.Value `json:"recommended"`
+	}
+	if err := jsonv2.Unmarshal(data, &fields, jsonv2.RejectUnknownMembers(true)); err != nil {
+		return err
+	}
+	switch string(fields.Recommended) {
+	case "", "true", "false":
+		*o = QuestionOption{Text: fields.Text, Recommended: string(fields.Recommended) == "true"}
+		return nil
+	default:
+		return errors.New("recommended must be a boolean")
+	}
 }
 
 // WithTelegramQuestion stages a validated question and returns its display text
@@ -69,17 +142,38 @@ func parseQuestion(args string) (TelegramQuestion, error) {
 	if len(q.Options) < 2 || len(q.Options) > 8 {
 		return q, errors.New("provide 2 to 8 options")
 	}
-	for i, option := range q.Options {
-		option = strings.TrimSpace(option)
-		if option == "" || utf8.RuneCountInString(option) > 64 || strings.ContainsFunc(option, func(r rune) bool {
+	seen := make(map[string]bool, len(q.Options))
+	for i := range q.Options {
+		option := &q.Options[i]
+		if strings.ContainsFunc(option.Text, func(r rune) bool {
 			return unicode.IsControl(r) || r == '\u2028' || r == '\u2029'
 		}) {
-			return q, errors.New("each option must contain 1 to 64 characters on one line")
+			return q, errors.New("each option must contain 1 to 15 grapheme clusters on one line")
 		}
-		if slices.Contains(q.Options[:i], option) {
+		option.Text = strings.TrimSpace(option.Text)
+		count := 0
+		clusters := graphemes.FromString(option.Text)
+		for clusters.Next() {
+			count++
+			if count > 15 {
+				break
+			}
+		}
+		if count == 0 || count > 15 {
+			return q, errors.New("each option must contain 1 to 15 grapheme clusters on one line")
+		}
+		if seen[option.Text] {
 			return q, errors.New("option labels must be distinct")
 		}
-		q.Options[i] = option
+		seen[option.Text] = true
+	}
+	// Number emojis take more UTF-16 units than check marks.
+	units := 0
+	for _, r := range q.ClosedText(0) {
+		units += utf16.RuneLen(r)
+	}
+	if units > conversation.MaxTextUnits {
+		return q, errors.New("closed question exceeds Telegram's message length limit; shorten the question or options")
 	}
 	return q, nil
 }

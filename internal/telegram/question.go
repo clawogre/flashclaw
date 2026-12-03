@@ -33,9 +33,8 @@ type pendingQuestion struct {
 	key       conversation.Key
 	messageID int
 	id        string
-	prompt    string
+	spec      tools.TelegramQuestion
 	history   string
-	options   []string
 	multi     bool
 	selected  uint8
 }
@@ -44,12 +43,12 @@ func newPendingQuestion(k conversation.Key, spec tools.TelegramQuestion) *pendin
 	var text strings.Builder
 	text.WriteString(spec.Text)
 	text.WriteByte('\n')
-	for i, label := range spec.Options {
-		fmt.Fprintf(&text, "\n%d. %s", i+1, label)
+	for i, option := range spec.Options {
+		fmt.Fprintf(&text, "\n%d. %s", i+1, option.Text)
 	}
 	return &pendingQuestion{
-		key: k, id: rand.Text(), prompt: spec.Text, history: text.String(),
-		options: spec.Options, multi: spec.Mode == tools.QuestionMulti,
+		key: k, id: rand.Text(), spec: spec, history: text.String(),
+		multi: spec.Mode == tools.QuestionMulti,
 	}
 }
 
@@ -60,9 +59,10 @@ func (q *pendingQuestion) submitAction() string {
 }
 
 func (q *pendingQuestion) keyboard() models.InlineKeyboardMarkup {
-	rows := make([][]models.InlineKeyboardButton, 0, len(q.options)+1)
+	rows := make([][]models.InlineKeyboardButton, 0, len(q.spec.Options)+1)
 	prefix := questionCallbackPrefix + q.id + ":"
-	for i, label := range q.options {
+	for i, option := range q.spec.Options {
+		label := option.Label()
 		if q.selected&(1<<i) != 0 {
 			label = "✓ " + label
 		}
@@ -81,7 +81,7 @@ func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
 	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:             q.key.ChatID,
 		MessageThreadID:    q.key.ThreadID,
-		Text:               q.prompt,
+		Text:               q.spec.Text,
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
 		ReplyMarkup:        q.keyboard(),
 	})
@@ -123,9 +123,8 @@ func (q *pendingQuestion) close(ctx context.Context, b *bot.Bot, selected uint8,
 	if err := paceTelegramMessage(editCtx, true); err != nil {
 		return
 	}
-	text, entities := q.result(selected)
 	m, err := b.EditMessageText(editCtx, &bot.EditMessageTextParams{
-		ChatID: q.key.ChatID, MessageID: q.messageID, Text: text, Entities: entities,
+		ChatID: q.key.ChatID, MessageID: q.messageID, Text: q.spec.ClosedText(selected),
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
 		ReplyMarkup:        models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}},
 	})
@@ -133,35 +132,6 @@ func (q *pendingQuestion) close(ctx context.Context, b *bot.Bot, selected uint8,
 	if ctx.Err() == nil && (err != nil || m == nil || m.ID != q.messageID || messageKey(m) != q.key) {
 		logger.Warn("Telegram question result edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
 	}
-}
-
-func (q *pendingQuestion) result(selected uint8) (string, []models.MessageEntity) {
-	var text strings.Builder
-	text.WriteString(q.prompt)
-	text.WriteByte('\n')
-	offset := utf16Length(q.prompt) + 1
-	entities := make([]models.MessageEntity, 0, 2*len(q.options))
-	for i, label := range q.options {
-		text.WriteByte('\n')
-		offset++
-		checked := selected&(1<<i) != 0
-		if checked {
-			const check = "✅ "
-			text.WriteString(check)
-			offset += utf16Length(check)
-		}
-		line := fmt.Sprintf("%d. %s", i+1, label)
-		length := utf16Length(line)
-		text.WriteString(line)
-		entity := models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: offset, Length: length}
-		entities = append(entities, entity)
-		if !checked {
-			entity.Type = models.MessageEntityTypeStrikethrough
-			entities = append(entities, entity)
-		}
-		offset += length
-	}
-	return text.String(), entities
 }
 
 func utf16Length(text string) int {
@@ -210,7 +180,7 @@ func (q *pendingQuestion) click(ctx context.Context, b *bot.Bot, c questionCallb
 	if q.multi && c.action == q.submitAction() {
 		return q.selected
 	}
-	if len(c.action) != 1 || c.action[0] < '1' || int(c.action[0]-'1') >= len(q.options) {
+	if len(c.action) != 1 || c.action[0] < '1' || int(c.action[0]-'1') >= len(q.spec.Options) {
 		return 0
 	}
 	choice := uint8(1 << (c.action[0] - '1'))

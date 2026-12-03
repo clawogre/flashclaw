@@ -15,7 +15,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-	"unicode/utf16"
 
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
@@ -27,11 +26,12 @@ import (
 )
 
 const (
-	questionTestChat  = -1002020
-	questionTestUser  = 710
-	questionTestTopic = 42
-	questionTestLabel = "🌧️ A *literal* option"
-	questionTestOther = "B，按原计划"
+	questionTestChat             = -1002020
+	questionTestUser             = 710
+	questionTestTopic            = 42
+	questionTestLabel            = "🌧️ A *literal*"
+	questionTestRecommendedLabel = questionTestLabel + " (推荐)"
+	questionTestOther            = "B，按原计划"
 )
 
 type questionTestEvent struct {
@@ -130,7 +130,7 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 				defs[5].Name != "ask_question" || defs[6].Name != "get_image" || defs[7].Name != "import_image" {
 				t.Errorf("unexpected Bot turn tools: %+v", defs)
 			}
-			payload, err := json.Marshal(tools.TelegramQuestion{Text: text, Options: []string{questionTestLabel, questionTestOther}, Mode: tools.QuestionMode(mode)})
+			payload, err := json.Marshal(tools.TelegramQuestion{Text: text, Options: []tools.QuestionOption{{Text: questionTestLabel, Recommended: true}, {Text: questionTestOther}}, Mode: tools.QuestionMode(mode)})
 			if err != nil {
 				return "", err
 			}
@@ -267,7 +267,7 @@ func (f *questionBotTest) ask(mode, text string) models.Message {
 	if mode == "multi" {
 		wantRows++
 	}
-	if len(rows) != wantRows || len(rows[0]) != 1 || len(rows[1]) != 1 || rows[0][0].Text != questionTestLabel || rows[1][0].Text != questionTestOther {
+	if len(rows) != wantRows || len(rows[0]) != 1 || len(rows[1]) != 1 || rows[0][0].Text != questionTestRecommendedLabel || rows[1][0].Text != questionTestOther {
 		f.t.Fatalf("unexpected keyboard: %+v", m.ReplyMarkup)
 	}
 	for _, row := range rows {
@@ -288,29 +288,16 @@ func (f *questionBotTest) closed(m models.Message, first, second bool) models.Me
 	if cleared.ID != m.ID || cleared.ReplyMarkup == nil || len(cleared.ReplyMarkup.InlineKeyboard) != 0 {
 		f.t.Fatalf("keyboard was not cleared on the original message: %+v", cleared)
 	}
-	wantText := m.Text + "\n"
-	var wantEntities []models.MessageEntity
-	for i, label := range []string{questionTestLabel, questionTestOther} {
-		wantText += "\n"
-		checked := []bool{first, second}[i]
-		if checked {
-			wantText += "✅ "
-		}
-		line := fmt.Sprintf("%d. %s", i+1, label)
-		entity := models.MessageEntity{
-			Type:   models.MessageEntityTypeItalic,
-			Offset: len(utf16.Encode([]rune(wantText))), Length: len(utf16.Encode([]rune(line))),
-		}
-		wantText += line
-		wantEntities = append(wantEntities, entity)
-		if !checked {
-			entity.Type = models.MessageEntityTypeStrikethrough
-			wantEntities = append(wantEntities, entity)
-		}
+	firstPrefix, secondPrefix := "1️⃣ ", "2️⃣ "
+	if first {
+		firstPrefix = "✅ "
 	}
-	if cleared.Text != wantText || !reflect.DeepEqual(cleared.Entities, wantEntities) {
-		f.t.Fatalf("unexpected result %q %+v, want %q %+v", cleared.Text, cleared.Entities, wantText, wantEntities)
+	if second {
+		secondPrefix = "✅ "
 	}
+	wantText := m.Text + "\n──────────\n" + firstPrefix + questionTestRecommendedLabel + "\n" + secondPrefix + questionTestOther
+	assert.Equal(f.t, wantText, cleared.Text)
+	assert.Empty(f.t, cleared.Entities)
 	return cleared
 }
 
@@ -401,7 +388,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.push(first, first)
 			f.ack(first, first)
 			one := f.expect("editMessageReplyMarkup")
-			if rows := one.ReplyMarkup.InlineKeyboard; one.ID != q.ID || rows[0][0].Text != "✓ "+questionTestLabel || rows[1][0].Text != questionTestOther {
+			if rows := one.ReplyMarkup.InlineKeyboard; one.ID != q.ID || rows[0][0].Text != "✓ "+questionTestRecommendedLabel || rows[1][0].Text != questionTestOther {
 				t.Fatalf("first toggle did not update the correct keyboard: %+v", one)
 			}
 			f.quiet()
@@ -409,7 +396,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.push(second)
 			f.ack(second)
 			two := f.expect("editMessageReplyMarkup")
-			if rows := two.ReplyMarkup.InlineKeyboard; two.ID != q.ID || rows[0][0].Text != "✓ "+questionTestLabel || rows[1][0].Text != "✓ "+questionTestOther {
+			if rows := two.ReplyMarkup.InlineKeyboard; two.ID != q.ID || rows[0][0].Text != "✓ "+questionTestRecommendedLabel || rows[1][0].Text != "✓ "+questionTestOther {
 				t.Fatalf("second toggle did not retain both choices: %+v", two)
 			}
 			stale := f.click(one, 2)
@@ -515,7 +502,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			restarted.push(press, restarted.msg("stale open reply after restart", &open), restarted.msg("stale legacy reply after restart", &legacy))
 			restarted.ack(press)
 			restarted.quiet()
-			// Result styling alone is also possible in ordinary bot messages.
+			// Closed text alone does not identify a question after restart.
 			restarted.push(restarted.msg("ordinary after restart", &closed))
 			request := restarted.replyRequest("ordinary after restart", closed.Text)
 			if len(request) != 9 || request[1].Content != questionTestHistory(q) || request[3].Content != questionTestHistory(failed) || request[7].Content != questionTestHistory(open) {
@@ -607,4 +594,18 @@ func TestQuestionReplyCacheScopesMessageIDsByChat(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQuestionResultKeepsOriginalOptionIndexes(t *testing.T) {
+	q := newPendingQuestion(conversation.Key{}, tools.TelegramQuestion{
+		Text: "Choose",
+		Options: []tools.QuestionOption{
+			{Text: "A"}, {Text: "B"}, {Text: "C"}, {Text: "D"},
+			{Text: "E"}, {Text: "F"}, {Text: "G"}, {Text: "H", Recommended: true},
+		},
+		Mode: tools.QuestionMulti,
+	})
+
+	assert.Equal(t, "Choose\n──────────\n1️⃣ A\n2️⃣ B\n3️⃣ C\n4️⃣ D\n5️⃣ E\n6️⃣ F\n7️⃣ G\n8️⃣ H (推荐)", q.spec.ClosedText(0))
+	assert.Equal(t, "Choose\n──────────\n1️⃣ A\n✅ B\n3️⃣ C\n4️⃣ D\n5️⃣ E\n6️⃣ F\n7️⃣ G\n✅ H (推荐)", q.spec.ClosedText(1<<1|1<<7))
 }

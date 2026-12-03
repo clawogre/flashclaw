@@ -19,7 +19,7 @@ import (
 )
 
 func TestCodexQuestionIsTerminal(t *testing.T) {
-	const valid = `{"question":"Choose topics","options":["Weather","News"],"mode":"multi"}`
+	const valid = `{"question":"Choose topics","options":[{"text":"Weather","recommended":true},{"text":"News"}],"mode":"multi"}`
 	const display = "Choose topics\n\n1. Weather\n2. News"
 	const endpoint = "https://model.invalid/responses"
 	for _, tc := range []struct {
@@ -110,7 +110,7 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 			if !tc.unavailable {
 				ctx = tools.WithTelegramQuestion(ctx, func(q tools.TelegramQuestion) string {
 					staged++
-					if q.Text != "Choose topics" || q.Mode != tools.QuestionMulti || !slices.Equal(q.Options, []string{"Weather", "News"}) {
+					if q.Text != "Choose topics" || q.Mode != tools.QuestionMulti || !slices.Equal(q.Options, []tools.QuestionOption{{Text: "Weather", Recommended: true}, {Text: "News"}}) {
 						t.Errorf("staged %+v", q)
 					}
 					return display

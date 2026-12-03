@@ -145,7 +145,7 @@ func (s *Session) ReplyWithImageIDs(ctx context.Context, caption string, ids []s
 	if images == nil {
 		return "", vision.ErrImageStoreUnavailable
 	}
-	maxUnits := maxTextUnits
+	maxUnits := MaxTextUnits
 	if len(ids) > 1 {
 		maxUnits = maxAlbumCaptionUnits
 	}

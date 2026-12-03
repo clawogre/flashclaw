@@ -224,10 +224,10 @@ func TestHistoryFailures(t *testing.T) {
 func TestTextLimit(t *testing.T) {
 	for _, input := range []string{strings.Repeat("a", 4096), strings.Repeat("a", 4097), strings.Repeat("a", 4095) + "😀", strings.Repeat("😀", 2100)} {
 		output := limit(input)
-		if n := len(utf16.Encode([]rune(output))); n > maxTextUnits {
+		if n := len(utf16.Encode([]rune(output))); n > MaxTextUnits {
 			t.Fatalf("limit returned %d UTF-16 units", n)
 		}
-		if len(utf16.Encode([]rune(input))) <= maxTextUnits && output != input {
+		if len(utf16.Encode([]rune(input))) <= MaxTextUnits && output != input {
 			t.Fatal("changed an in-limit message")
 		}
 		if output != input && !strings.HasSuffix(output, "…") {
