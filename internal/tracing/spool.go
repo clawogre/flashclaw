@@ -31,7 +31,7 @@ func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (_ *diskfifo.
 		parent = workspace
 	}
 	if parent == "" {
-		return nil, nil, errors.New("Langfuse spool requires a state directory")
+		return nil, nil, errors.New("trace spool requires a state directory")
 	}
 	parent, err = filepath.EvalSymlinks(parent)
 	if err != nil {
@@ -52,7 +52,7 @@ func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (_ *diskfifo.
 	}()
 	info, err := handle.Stat()
 	if err != nil || !privateDirectory(info) {
-		return nil, nil, errors.New("Langfuse spool directory must be private")
+		return nil, nil, errors.New("trace spool directory must be private")
 	}
 	if err := syscall.Flock(int(handle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
 		return nil, nil, errors.New("lock Langfuse spool directory")
@@ -117,7 +117,7 @@ func uploadOTLP(ctx context.Context, client *http.Client, endpoint, auth string,
 		return errRawTraceFieldTooLarge
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return errors.New("OTLP HTTP failure")
+		return errors.New("trace upload HTTP failure")
 	}
 	const maxResponse = 64 << 10
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
@@ -128,7 +128,7 @@ func uploadOTLP(ctx context.Context, client *http.Client, endpoint, auth string,
 		return nil
 	}
 	if len(body) > maxResponse {
-		return errors.New("OTLP response too large")
+		return errors.New("trace upload response too large")
 	}
 	var result collector.ExportTraceServiceResponse
 	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
@@ -141,7 +141,7 @@ func uploadOTLP(ctx context.Context, client *http.Client, endpoint, auth string,
 		return err
 	}
 	if result.GetPartialSuccess().GetRejectedSpans() != 0 {
-		return errors.New("OTLP rejected observation")
+		return errors.New("trace upload rejected observation")
 	}
 	return nil
 }
