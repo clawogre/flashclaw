@@ -43,7 +43,7 @@ func (s *Session) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("Codex model catalog returned HTTP %d", resp.StatusCode)
+		return nil, fmt.Errorf("request Codex model catalog: HTTP %d", resp.StatusCode)
 	}
 	var result struct {
 		Models *[]struct {
