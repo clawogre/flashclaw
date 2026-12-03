@@ -2,12 +2,16 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -80,9 +84,68 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 		require.True(t, queue.enqueue(incoming{command: commandTicker}))
 		got := waitTicker(t, ctx, outputs)
 		require.Equal(t, "sendMessage", got.method)
-		require.True(t, strings.HasPrefix(got.form.Get("text"), "当前话题的定时器\n\nreport · 5m · "+tickerTestDescription))
+		assert.Equal(t, strconv.FormatInt(tickerTestKey.ChatID, 10), got.form.Get("chat_id"))
+		assert.Equal(t, strconv.Itoa(tickerTestKey.ThreadID), got.form.Get("message_thread_id"))
+		assert.Empty(t, got.form.Get("parse_mode"))
+		assert.Empty(t, got.form.Get("reply_markup"))
+		const prefix = "🗓️ 当前话题的定时器（1 个）\n\nreport\n间隔：每 5 分钟\n下次：今天 18:05\n到期：今天 19:00\n\n"
+		assert.Equal(t, prefix+tickerTestDescription, got.form.Get("text"))
+		var entities []models.MessageEntity
+		require.NoError(t, json.Unmarshal([]byte(got.form.Get("entities")), &entities))
+		assert.Equal(t, []models.MessageEntity{{
+			Type:   models.MessageEntityTypeExpandableBlockquote,
+			Offset: len(utf16.Encode([]rune(prefix))),
+			Length: len(utf16.Encode([]rune(tickerTestDescription))),
+		}}, entities)
 		require.Empty(t, outputs)
+	})
+}
 
+func TestFormatTickerList(t *testing.T) {
+	t.Run("Beijing dates and literal description", func(t *testing.T) {
+		now := time.Date(2026, 12, 2, 16, 10, 0, 0, time.UTC)
+		const description = "🔍 *检查* <report> & [原文](https://example.invalid) >"
+		reply := formatTickerList([]conversation.Ticker{{
+			Name:            "report",
+			IntervalMinutes: 30,
+			NextAt:          time.Date(2026, 12, 3, 15, 52, 24, 0, time.UTC),
+			ExpiresAt:       time.Date(2027, 1, 1, 15, 22, 47, 0, time.UTC),
+			Description:     description,
+		}}, now)
+		const prefix = "🗓️ 当前话题的定时器（1 个）\n\nreport\n间隔：每 30 分钟\n下次：今天 23:52\n到期：2027-01-01 23:22\n\n"
+		assert.Equal(t, prefix+description, reply.text)
+		assert.Equal(t, []models.MessageEntity{{
+			Type:   models.MessageEntityTypeExpandableBlockquote,
+			Offset: len(utf16.Encode([]rune(prefix))),
+			Length: len(utf16.Encode([]rune(description))),
+		}}, reply.entities)
+	})
+
+	t.Run("full topic with maximum length descriptions", func(t *testing.T) {
+		now := time.Date(2026, 12, 3, 16, 0, 0, 0, time.UTC)
+		tickers := make([]conversation.Ticker, conversation.MaxTickers)
+		var want strings.Builder
+		fmt.Fprintf(&want, "🗓️ 当前话题的定时器（%d 个）", len(tickers))
+		expectedEntities := make([]models.MessageEntity, 0, len(tickers))
+		for i := range tickers {
+			name := fmt.Sprintf("timer-%026d", i)
+			description := strings.Repeat(string(rune('😀'+i)), 200)
+			at := now.Add(30 * 24 * time.Hour)
+			tickers[i] = conversation.Ticker{
+				Name: name, IntervalMinutes: 43200, NextAt: at, ExpiresAt: at, Description: description,
+			}
+			fmt.Fprintf(&want, "\n\n%s\n间隔：每 43200 分钟\n下次：2027-01-03 00:00\n到期：2027-01-03 00:00\n\n", name)
+			expectedEntities = append(expectedEntities, models.MessageEntity{
+				Type:   models.MessageEntityTypeExpandableBlockquote,
+				Offset: len(utf16.Encode([]rune(want.String()))),
+				Length: 400,
+			})
+			want.WriteString(description)
+		}
+		reply := formatTickerList(tickers, now)
+		assert.Equal(t, want.String(), reply.text)
+		assert.Equal(t, expectedEntities, reply.entities)
+		assert.LessOrEqual(t, len(utf16.Encode([]rune(reply.text))), conversation.MaxTextUnits)
 	})
 }
 
