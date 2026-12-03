@@ -17,7 +17,6 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
@@ -101,7 +100,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 		pacers[id] = &messagePacer{group: id < 0}
 	}
-	ctx, stop := context.WithCancel(redact.WithSecrets(ctx, token))
+	ctx, stop := context.WithCancel(ctx)
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
 		Timeout:       55 * time.Second,
@@ -809,7 +808,7 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	if err != nil {
 		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
-		diagnostic, timestamp := logTurnError(ctx, turnLogger, "turn failed", err, reason, sendStarted)
+		diagnostic, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
 		version, _ := ctx.Value(buildVersionKey{}).(string)
 		err = sendTurnError(sendCtx, b, k, formatTurnError(detail, diagnostic, timestamp, turnID, reason, version))
 	} else if reply.question != nil {

@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
@@ -692,7 +691,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	compaction := operation == "model.compaction"
-	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body, p.key)
+	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body)
 	requestCtx, cancel := context.WithCancelCause(ctx)
 	defer cancel(nil)
 	req = req.WithContext(requestCtx)
@@ -733,9 +732,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 			generation.Interrupted(context.Cause(req.Context()))
 		}
 		withDiagnostic := func(cause error) error {
-			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes, rejectEcho, func(text string) string {
-				return redact.Diagnostic(redact.WithSecrets(ctx, p.key, p.endpoint), text)
-			})
+			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes, rejectEcho)
 		}
 		if (classifyInputLimit || checkImageRefusal) && readErr == nil && len(b) <= maxResponseBytes {
 			var payload struct {

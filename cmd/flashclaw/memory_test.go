@@ -117,7 +117,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	recorder, err := tracing.New(config.Tracing{
 		CaptureContent: enabled, PublicKey: "fixture-public", SecretKey: "fixture-secret",
 		Endpoint: "https://trace.invalid/api/public/otel/v1/traces", ArchiveDir: archive,
-	}, dir, zap.NewNop(), client, secret)
+	}, dir, zap.NewNop(), client)
 	require.NoError(t, err)
 	closeRecorder := sync.OnceFunc(recorder.Close)
 	defer closeRecorder()

@@ -19,7 +19,7 @@ tracing:
 
 - 每个实际模型请求生成一条 Generation。工具续轮、新消息补充、上下文压缩和 Codex 思考摘要参数回退都有各自的尝试序号。手动或自动压缩只请求一次；自动压缩后的正常答复另记一条 Generation。OAuth 登录和刷新交易、Telegram API 传输以及 FlashClaw 进程外运行的 `codex exec`（包括离线调用）均在采集范围之外。
 - Langfuse Input 使用实际发出的 JSON，包含系统提示、工作区记忆、历史、图像 data URL、模型设置、工具定义、参数及结果。Langfuse 在接收时将 Input 内嵌的图像转换为媒体引用。同一条 Generation 的 `raw_request_gzip_base64` 元数据保存完整 POST 正文，先用 gzip 压缩，再用标准 Base64 编码。
-- Codex SSE 的 Output 是脱敏后的结构化 Responses JSON。助手文本和函数调用保留在 `output` 中，未包含在完整条目中的已解析增量可出现在 `streamed_parts` 中。其他响应的 Output 保留模型解析器读取的文本，包括 JSON 的原始空白和非 200 正文。其他路径的空响应记录为空字符串。未取得 HTTP 响应时缺少 Output。
+- Codex SSE 的 Output 是结构化 Responses JSON。助手文本和函数调用保留在 `output` 中，未包含在完整条目中的已解析增量可出现在 `streamed_parts` 中。其他响应的 Output 保留模型解析器读取的文本，包括 JSON 的原始空白和非 200 正文。其他路径的空响应记录为空字符串。未取得 HTTP 响应时缺少 Output。
 - 同一条 Generation 的 `raw_response_gzip_base64` 以 gzip 和标准 Base64 逐字节保存实际读取的 Codex SSE、无法按 UTF-8 表示的响应以及可能被改写为媒体引用的图像响应。读取失败或解析器在确认读完正文之前返回时，已读字节附带 `output_loss`（`read_error` 或 `body_not_fully_read`）。SSE 在终止事件后仍可能有未读取的字节，追踪沿用模型解析器的退出时机。
 - 每次尝试记录模型、实际发送的设置、上游 token 用量、HTTP 状态、失败阶段和耗时。缓存和推理 token 采用互斥的用量计数。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及生成内容开始的时间。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.tool_round` 和 `history.tool_result` 记录工具批次和单个结果的写入状态。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。
@@ -37,14 +37,14 @@ base64 -d < raw_response_gzip_base64.txt | gzip -dc > response.bin
 
 ## 访问与保留
 
-启用后，模型请求和响应的正文按原样采集。正文可能包含用户上传的图片、工作区记忆、工具读取的文件或出现在正文中的凭据。HTTP 头、认证选项、账户配置和 OAuth 交易均在采集范围之外。Telegram 和本地运行诊断继续应用各自的脱敏规则。
+启用后，模型请求和响应的正文按原样采集。正文可能包含用户上传的图片、工作区记忆、工具读取的文件或出现在正文中的凭据。HTTP 头、认证选项、账户配置和 OAuth 交易均在采集范围之外。Telegram 与本地运行的最终错误也可能包含正文中的凭据，且独立于内容追踪开关。 [Telegram 系统错误](configuration.md#telegram-系统错误)
 
-追踪内容可能包含对话、文件内容、命令结果、群名和个人显示名等受限数据。仅对获准采集的数据启用，并用访问受限的项目与最小必要权限。为项目设置实际删除数据的保留期，确认当前方案支持相应设置，避免复制到保留策略不同的数据集或导出位置。关闭采集只影响后续请求。 [项目权限](https://langfuse.com/docs/administration/rbac) · [数据保留](https://langfuse.com/docs/administration/data-retention)
+拥有 Langfuse 项目访问权限的人员可按其权限查看追踪。追踪包含的对话、文件内容、命令结果、群名和个人显示名可能含有真实凭据。仅对获准采集的数据启用，并用访问受限的项目与最小必要权限。为项目设置实际删除数据的保留期，确认当前方案支持相应设置，避免复制到保留策略不同的数据集或导出位置。关闭采集只影响后续请求。 [项目权限](https://langfuse.com/docs/administration/rbac) · [数据保留](https://langfuse.com/docs/administration/data-retention)
 
 ## 限额和故障
 
 已完成的 observation 先进入容量为 32 的内存队列，由后台写入容量为 128 条的磁盘 FIFO。单条记录对应一个 OTLP envelope，保留原始 trace ID、span ID 和父子关系。磁盘队列位于 `--data-dir/.flashclaw-langfuse`，未指定 `--data-dir` 时位于工作区下的同名目录。目录权限为 `0700`，文件权限为 `0600`，同一状态目录由单个进程持有队列锁。已发送记录所在的数据段可能保留到队列轮换。队列文件包含原始正文，应按受限数据管理。重启时待发记录使用当前配置的 Langfuse 项目。
 
-每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、结构化 Output、Output JSON 字符串包装或 gzip 后的 Base64 字符串大小计算。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。运行日志只包含固定诊断或状态，不包含 HTTP 正文或认证数据。
+每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、结构化 Output、Output JSON 字符串包装或 gzip 后的 Base64 字符串大小计算。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。追踪导出日志只包含固定诊断或状态，不记录导出的 HTTP 正文或认证数据。
 
-`tracing.archive_dir` 仍可用于清理以前版本写入的脱敏 JSON 文件，按原规则移除超过七天的归档。原始追踪不再将超限正文写入归档或发布归档引用。
+`tracing.archive_dir` 仍可用于清理以前版本写入的脱敏 JSON 文件，按原规则移除超过七天的归档。保留期内的旧文件维持原样。当前版本不会写入正文归档或发布归档引用。

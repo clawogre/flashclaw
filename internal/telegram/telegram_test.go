@@ -288,9 +288,8 @@ func TestPollingWithSQLite(t *testing.T) {
 	assert.Equal(t, 2, logs.FilterMessage("Telegram reply acknowledged").FilterField(zap.String("kind", "system_error")).Len(), "expected two acknowledged system error notices")
 	assert.Equal(t, 1, logs.FilterMessage("turn failed").FilterField(zap.String("reason", "codex_protocol")).
 		FilterField(zap.String("protocol_reason", "unspecified")).Len(), "expected one classified protocol failure")
-	for _, entry := range logs.All() {
-		assert.NotContains(t, fmt.Sprint(entry.ContextMap()), "upstream fixture sk-fixture-secret", "logs contained the raw upstream credential")
-	}
+	assert.Equal(t, 1, logs.FilterMessage("turn failed").
+		FilterField(zap.String("error", "upstream fixture sk-fixture-secret: "+codex.ErrProtocol.Error())).Len())
 
 	// Start a fresh polling run against the same file, with no in-memory session.
 	restartBatch.Store(true)

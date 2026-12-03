@@ -53,9 +53,15 @@ func TestTraceOpenAIHTTPError(t *testing.T) {
 					return body.Read(b)
 				}))}, nil
 			})
-			if _, err := p.Complete(ctx, nil); err == nil || !strings.HasPrefix(err.Error(), "model HTTP status 429: ") || strings.Contains(err.Error(), testAPIKey) {
-				t.Fatalf("model error = %v", err)
+			want := fmt.Sprintf(`{"error":{"message":%q}}`, "busy "+testAPIKey)
+			switch mode {
+			case "invalid JSON":
+				want = "fixture non-JSON error " + testAPIKey
+			case "slow body":
+				want = "provider diagnostic omitted (incomplete read)"
 			}
+			_, err := p.Complete(ctx, nil)
+			require.EqualError(t, err, "model HTTP status 429: "+want)
 			recorder.Close()
 			spans := sink.snapshot()
 			if !enabled {
@@ -92,11 +98,11 @@ func TestTraceTransportInterruptions(t *testing.T) {
 			p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
 				_ = r.Body.Close()
 				if tc.reason == "timeout" {
-					return nil, tc.err
+					return nil, fmt.Errorf("transport fixture %s: %w", r.Header.Get("Authorization"), context.DeadlineExceeded)
 				}
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(iotest.ErrReader(tc.err))}, nil
 			})
-			if _, err := p.Complete(ctx, nil); err == nil || strings.Contains(err.Error(), tc.err.Error()) {
+			if _, err := p.Complete(ctx, nil); err == nil || strings.Contains(err.Error(), tc.err.Error()) || strings.Contains(err.Error(), testAPIKey) {
 				t.Fatalf("unexpected model error %v", err)
 			}
 			recorder.Close()

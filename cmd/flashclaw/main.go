@@ -21,7 +21,6 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -97,17 +96,12 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	if err != nil {
 		return err
 	}
-	secrets := []string{strings.TrimSpace(cfg.Telegram.Token), strings.TrimSpace(cfg.Model.APIKey)}
-	if cfg.SummaryModel != nil {
-		secrets = append(secrets, strings.TrimSpace(cfg.SummaryModel.APIKey))
-	}
-	recorder, err := tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, version, logger, nil, secrets...)
+	recorder, err := tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, version, logger, nil)
 	if err != nil {
 		return err
 	}
 	defer recorder.Close()
 	ctx = recorder.Context(ctx)
-	ctx = redact.WithSecrets(ctx, append(secrets, cfg.Tracing.PublicKey, cfg.Tracing.SecretKey)...)
 	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
 	prompt += layout.DataInstructions()
 	if command == "ask" {
@@ -268,7 +262,7 @@ func ask(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	defer func() { turn.End(err) }()
 	reply, err := conversation.New(provider, history, conversation.Key{}).Reply(ctx, string(data))
 	if err != nil {
-		return redact.Error(ctx, err)
+		return err
 	}
 	_, err = fmt.Fprintln(out, reply)
 	return err

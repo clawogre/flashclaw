@@ -18,7 +18,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 )
 
 func TestCodexRequestTimeouts(t *testing.T) {
@@ -194,12 +193,12 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 			if tc.cause == ErrQuota {
 				code = "usage_limit_reached"
 			}
+			message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ")
 			provider := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
 				if _, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"prior stream text\"}\n\n"); err != nil {
 					t.Errorf("write fixture response: %v", err)
 				}
 				sse(w, map[string]any{"type": "response.reasoning_text.done", "text": "prior reasoning fixture"})
-				message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ")
 				diagnostic := map[string]any{"code": code, "message": message, "body": rawMarker}
 				switch tc.name {
 				case "error":
@@ -208,8 +207,7 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 					sse(w, map[string]any{"type": "response.failed", "response": map[string]any{"error": diagnostic, "raw": rawMarker, "encrypted_content": "opaque reasoning fixture"}})
 				}
 			})
-			ctx := redact.WithSecrets(t.Context(), configured)
-			text, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "synthetic input"}})
+			text, err := provider.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "synthetic input"}})
 			prefix := tc.cause.Error() + ": "
 			assert.Empty(t, text, "failure returned streamed text")
 			require.ErrorIs(t, err, tc.cause)
@@ -219,8 +217,9 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 			assert.True(t, json.Valid([]byte(diagnostic)), "diagnostic must be valid JSON")
 			assert.Contains(t, diagnostic, rawMarker)
 			assert.Contains(t, diagnostic, code)
-			assert.Contains(t, diagnostic, "Human diagnostic 🧪 [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]")
-			for _, omitted := range []string{"prior stream text", "prior reasoning fixture", "opaque reasoning fixture"} {
+			assert.Contains(t, diagnostic, message)
+			assert.Contains(t, diagnostic, `"encrypted_content":"opaque reasoning fixture"`)
+			for _, omitted := range []string{"prior stream text", "prior reasoning fixture"} {
 				assert.NotContains(t, diagnostic, omitted)
 			}
 		})
@@ -228,12 +227,15 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 }
 
 func TestCodexTransportErrorKeepsCause(t *testing.T) {
-	cause := errors.New("internal transport diagnostic with opaque credential")
+	var cause error
 	c := client{http: &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
 		_ = r.Body.Close()
+		cause = fmt.Errorf("transport fixture %s %s: %w", r.URL, r.Header.Get("Authorization"), context.DeadlineExceeded)
 		return nil, cause
 	})}}
-	_, err := c.post(t.Context(), "https://synthetic.invalid?token=opaque", "application/json", strings.NewReader("{}"), nil)
+	_, err := c.post(t.Context(), "https://synthetic.invalid?token=opaque", "application/json", strings.NewReader("{}"),
+		map[string]string{"Authorization": "Bearer " + testAccess})
 	require.ErrorIs(t, err, cause)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	require.EqualError(t, err, "Codex HTTP request failed")
 }

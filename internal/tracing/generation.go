@@ -21,7 +21,6 @@ type Generation struct {
 	span          trace.Span
 	now           func() time.Time
 	queue         *exportQueue
-	secrets       scrubber
 	requestModel  string
 	request       []byte
 	response      *responseCapture
@@ -37,7 +36,7 @@ const dropGeneration = attribute.Key("flashclaw.internal.drop_generation")
 
 // StartGeneration is called once per inference POST, after acquiring credentials.
 // No transport options are used to construct span attributes.
-func StartGeneration(ctx context.Context, backend, operation, model string, body []byte, secrets ...string) *Generation {
+func StartGeneration(ctx context.Context, backend, operation, model string, body []byte) *Generation {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
 	turn, _ := ctx.Value(turnKey{}).(*Turn)
 	if recorder == nil || turn == nil {
@@ -54,8 +53,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 			attribute.String(metadata+"backend", backend),
 			attribute.String(metadata+"attempt", strconv.FormatInt(turn.attempts.Add(1), 10)),
 		))
-	allSecrets := append(append([]string(nil), recorder.secrets...), secrets...)
-	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body, secrets: newScrubber(allSecrets)}
+	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body}
 }
 
 func (g *Generation) HTTPStatus(code int) {
@@ -193,16 +191,11 @@ func (g *Generation) End(phase, reason string) {
 	if model == "" {
 		model = g.requestModel
 	}
-	if model = g.secrets.Text(model); model != "" && len(model) <= 256 {
+	if model != "" && len(model) <= 256 {
 		g.span.SetAttributes(attribute.String("langfuse.observation.model.name", model))
 	}
-	if settings := modelParameters(input); len(settings) != 0 {
-		// Model settings are supplementary metadata. Preserve their existing
-		// scrubbing independently of wire capture.
-		changed := false
-		if cleaned, err := g.secrets.value(settings, 0, &changed); err == nil {
-			g.setJSONObject("langfuse.observation.model.parameters", cleaned)
-		}
+	if settings := modelParameters(input); len(settings) != 0 && withinPreviewDepth(settings, 0) {
+		g.setJSONObject("langfuse.observation.model.parameters", settings)
 	}
 	if usage := tokenUsage(output); len(usage) != 0 {
 		g.setJSONObject("langfuse.observation.usage_details", usage)
@@ -227,15 +220,10 @@ func (g *Generation) recordContent() bool {
 			if !fits {
 				return false
 			}
-			var loss string
-			wrapped, _, loss = g.secrets.payload(g.streamOutput, PayloadLimit)
-			switch loss {
-			case "size_limit":
+			if len(g.streamOutput) > PayloadLimit {
 				return false
-			case "":
-			default:
-				wrapped = []byte("{}")
 			}
+			wrapped = streamPreview(g.streamOutput)
 		} else {
 			output := string(r.body)
 			validText := utf8.Valid(r.body)

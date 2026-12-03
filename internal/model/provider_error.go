@@ -20,7 +20,7 @@ func ReadProviderErrorBody(resp *http.Response, limit int) ([]byte, error) {
 
 // WithProviderDiagnostic preserves the classified failure and a complete text
 // diagnostic. The read error itself may carry transport details.
-func WithProviderDiagnostic(cause error, body string, readErr error, limit int, rejectEcho func(string) error, scrub func(string) string) error {
+func WithProviderDiagnostic(cause error, body string, readErr error, limit int, rejectEcho func(string) error) error {
 	switch {
 	case readErr != nil:
 		return fmt.Errorf("%w: provider diagnostic omitted (incomplete read)", cause)
@@ -33,7 +33,7 @@ func WithProviderDiagnostic(cause error, body string, readErr error, limit int, 
 	case rejectEcho != nil && rejectEcho(body) != nil:
 		return fmt.Errorf("%w: provider diagnostic omitted (model response included image input data)", cause)
 	default:
-		return fmt.Errorf("%w: %s", cause, scrub(body))
+		return fmt.Errorf("%w: %s", cause, body)
 	}
 }
 

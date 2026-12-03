@@ -568,14 +568,11 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				} else if final.method != "sendMessage" || final.form.Get("text") != loggedTurnErrorNotice(t, logs, tc.notice, tc.reason) {
 					t.Fatalf("wrong compaction error notice or reason: %+v", final)
 				}
-				if strings.Contains(fmt.Sprint(logs.All()), credential) || strings.Contains(final.form.Get("text"), credential) {
-					t.Fatal("compaction credential leaked")
-				}
 				if tc.providerError != nil || tc.saveError || tc.reloadError {
 					fields := logs.FilterMessage("turn failed").All()[0].ContextMap()
-					want := diagnostic + " [REDACTED]"
+					want := private
 					if !strings.Contains(fields["error"].(string), want) || !strings.Contains(final.form.Get("text"), want) {
-						t.Fatal("compaction lost its sanitized diagnostic")
+						t.Fatal("compaction lost its original diagnostic")
 					}
 				}
 			})

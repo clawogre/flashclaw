@@ -115,7 +115,7 @@ func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace str
 		return httptest.NewRecorder().Result(), nil
 	})}
 	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, PublicKey: testPublicKey, SecretKey: testSecretKey,
-		ArchiveDir: archive}, workspace, zap.NewNop(), client, testBotToken)
+		ArchiveDir: archive}, workspace, zap.NewNop(), client)
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	return recorder.Context(t.Context()), recorder, sink
@@ -467,7 +467,12 @@ func TestTraceCodexFailedStreams(t *testing.T) {
 			}
 			if tc.status == http.StatusOK {
 				out := attr(generation, traceOutput)
-				if !strings.Contains(out, "partial content") || !strings.Contains(out, "partial.txt") || attr(generation, traceModel) != "partial-model" ||
+				wire := string(decodeRawBody(t, attr(generation, traceMetadata+"raw_response_gzip_base64")))
+				assert.Contains(t, wire, "data: ")
+				assert.Contains(t, wire, testAccess[8:])
+				assert.Contains(t, wire, testRefresh[8:])
+				assert.NotContains(t, wire, "header-only-marker")
+				if !strings.Contains(out, "partial content "+testAccess) || !strings.Contains(out, `\"credential\":\"`+testRefresh+`\"`) || !strings.Contains(out, "partial.txt") || attr(generation, traceModel) != "partial-model" ||
 					attr(generation, traceMetadata+"first_event_ms") == "" || attr(generation, traceMetadata+"failure_phase") != "stream" {
 					t.Fatal("partial SSE output or timing is missing")
 				}

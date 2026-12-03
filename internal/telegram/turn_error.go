@@ -13,7 +13,6 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -125,8 +124,8 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text str
 	return confirmSend(k, m, err)
 }
 
-func logTurnError(ctx context.Context, logger *zap.Logger, message string, err error, reason string, now time.Time) (diagnostic, timestamp string) {
-	diagnostic = redact.Text(ctx, err.Error())
+func logTurnError(logger *zap.Logger, message string, err error, reason string, now time.Time) (diagnostic, timestamp string) {
+	diagnostic = err.Error()
 	timestamp = now.Format(time.RFC3339)
 	fields := []zap.Field{zap.String("reason", reason), zap.String("error_type", fmt.Sprintf("%T", err)),
 		zap.String("error", diagnostic), zap.String("occurred_at", timestamp)}

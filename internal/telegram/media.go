@@ -228,6 +228,13 @@ func attachmentText(path string, a *attachment) string {
 // small responses without changing the polling limits for other updates.
 type mediaAPIClient struct{ *http.Client }
 
+// Telegram embeds its token in the request URL. Keep transport failures
+// separate from Bot API response diagnostics while preserving their causes.
+type telegramTransportError struct{ cause error }
+
+func (*telegramTransportError) Error() string   { return "Telegram HTTP request failed" }
+func (e *telegramTransportError) Unwrap() error { return e.cause }
+
 type richPhotoUploadKey struct{}
 
 func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
@@ -242,7 +249,7 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	}
 	resp, err := c.Client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, &telegramTransportError{err}
 	}
 	if !upload && method != "getFile" {
 		return resp, nil
