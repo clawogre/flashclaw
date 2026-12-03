@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -58,7 +59,7 @@ type traceSink struct {
 
 func tracedContext(t *testing.T, enabled bool) (context.Context, *tracing.Recorder, *traceSink) {
 	t.Helper()
-	return tracedContextWithArchive(t, enabled, "", "")
+	return tracedContextWithArchive(t, enabled, "", t.TempDir())
 }
 
 func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace string) (context.Context, *tracing.Recorder, *traceSink) {
@@ -86,15 +87,27 @@ func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace str
 		if err := proto.Unmarshal(body, packet); err != nil {
 			return nil, err
 		}
-		for _, secret := range []string{testPublicKey, testSecretKey, testAPIKey, testBotToken, testAccess, testRefresh, testAccount,
-			r.Header.Get("Authorization"), "header-only-marker", "embedded-test-password", "opaque-reasoning-fixture"} {
+		for _, secret := range []string{testPublicKey, r.Header.Get("Authorization"), testAccount, "header-only-marker"} {
 			if bytes.Contains(body, []byte(secret)) {
-				t.Errorf("trace packet contains a fixture credential or forbidden metadata (%d bytes)", len(secret))
+				t.Error("trace packet contains a transport credential or header")
 			}
 		}
 		sink.mu.Lock()
 		for _, resource := range packet.ResourceSpans {
 			for _, scope := range resource.ScopeSpans {
+				for _, span := range scope.Spans {
+					for _, attribute := range span.Attributes {
+						switch attribute.Key {
+						case traceInput, traceOutput, traceMetadata + "raw_request_gzip_base64", traceMetadata + "raw_response_gzip_base64":
+							continue
+						}
+						for _, secret := range []string{testSecretKey, testAPIKey, testBotToken, testAccess, testRefresh} {
+							if strings.Contains(attribute.Value.GetStringValue(), secret) {
+								t.Errorf("transport credential found in attribute %q", attribute.Key)
+							}
+						}
+					}
+				}
 				sink.spans = append(sink.spans, scope.Spans...)
 			}
 		}
@@ -106,6 +119,32 @@ func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace str
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	return recorder.Context(t.Context()), recorder, sink
+}
+
+func assertRawRequest(t *testing.T, span *tracepb.Span, want string) {
+	t.Helper()
+	request := decodeRawBody(t, attr(span, traceMetadata+"raw_request_gzip_base64"))
+	assert.Equal(t, want, string(request))
+	assert.Equal(t, want, attr(span, traceInput))
+}
+
+func decodeRawBody(t *testing.T, field string) []byte {
+	t.Helper()
+	compressed, err := base64.StdEncoding.DecodeString(field)
+	require.NoError(t, err)
+	reader, err := gzip.NewReader(bytes.NewReader(compressed))
+	require.NoError(t, err)
+	defer reader.Close()
+	body, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	return body
+}
+
+func traceOutputText(t *testing.T, span *tracepb.Span) string {
+	t.Helper()
+	var out string
+	require.NoError(t, json.Unmarshal([]byte(attr(span, traceOutput)), &out))
+	return out
 }
 
 func attr(span *tracepb.Span, key string) string {
@@ -223,6 +262,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 	const toolArgs = `{"path":"synthetic.txt","api_key":"embedded-test-password"}`
 	access := mockAccess(testAccount)
 	var combinedRequests, inferenceRequests int
+	var sent []string
 	provider := syntheticCodex(t, true, func(w http.ResponseWriter, r *http.Request) {
 		combinedRequests++
 		if r.URL.Path == "/oauth/token" {
@@ -236,7 +276,10 @@ func TestTraceCodexAttempts(t *testing.T) {
 			t.Error("unexpected synthetic OAuth credential")
 		}
 		var request map[string]any
-		assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))
+		body, readErr := io.ReadAll(r.Body)
+		assert.NoError(t, readErr)
+		sent = append(sent, string(body))
+		assert.NoError(t, json.Unmarshal(body, &request))
 		switch inferenceRequests {
 		case 1:
 			if request["instructions"] != conversation.CompactionPrompt || request["reasoning"] != nil {
@@ -321,14 +364,17 @@ func TestTraceCodexAttempts(t *testing.T) {
 		}
 	}
 	failed, tool, final := attempts[0], attempts[1], attempts[2]
+	for i, attempt := range attempts {
+		assertRawRequest(t, attempt, sent[i+1])
+	}
 	if failed.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR || attr(failed, traceMetadata+"http_status") != "400" ||
 		attr(failed, traceMetadata+"failure_reason") != "reasoning_summary_rejected" || !strings.Contains(attr(failed, traceParameters), `"reasoning.summary":"auto"`) ||
-		strings.Contains(attr(failed, traceOutput), access) {
-		t.Fatal("fallback's failed generation is missing status, options or redaction")
+		!strings.Contains(traceOutputText(t, failed), access) {
+		t.Fatal("fallback's failed generation is missing status, options or original response")
 	}
 	if params := attr(tool, traceParameters); params != `{"reasoning.effort":"xhigh","store":false,"stream":true,"text.verbosity":"low"}` ||
-		strings.Count(attr(tool, traceOutput), "returned summary fixture") != 1 || !strings.Contains(attr(tool, traceOutput), "synthetic.txt") {
-		t.Fatal("retry settings, summary deduplication or tool call are incorrect")
+		!strings.Contains(traceOutputText(t, tool), "returned summary fixture") || !strings.Contains(attr(tool, traceOutput), "synthetic.txt") {
+		t.Fatal("retry settings, raw summary or tool call are incorrect")
 	}
 	if input := attr(final, traceInput); !strings.Contains(input, compacted) || !strings.Contains(input, "workspace fixture prompt") ||
 		!strings.Contains(input, "fixture tool result") || strings.Contains(input, "fixture archived history") {
@@ -409,7 +455,7 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, enabled)
 			dir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "note.txt"), []byte("fixture file contains "+testSecretKey), 0600))
-			var sent []string
+			var sent, received []string
 			client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
 				defer r.Body.Close()
 				body, err := io.ReadAll(r.Body)
@@ -429,6 +475,8 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 				default:
 					_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture chat summary"},"finish_reason":"stop"}]}`)
 				}
+				_, _ = fmt.Fprint(w, " \r\n")
+				received = append(received, w.Body.String())
 				return w.Result(), nil
 			})}
 			p, err := model.NewOpenAI("https://upstream.invalid/v1", "fixture-chat-model", testAPIKey, "synthetic chat prompt", client)
@@ -454,6 +502,10 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 			}
 			_, attempts := traceAttempts(t, spans, "openai.complete", 2)
 			_, compact := traceAttempts(t, spans, "openai.summarize", 1)
+			for i, span := range append(attempts, compact...) {
+				assertRawRequest(t, span, sent[i])
+				assert.Equal(t, received[i], traceOutputText(t, span))
+			}
 			if !strings.Contains(attr(attempts[0], traceInput), "synthetic chat prompt") ||
 				!strings.Contains(attr(attempts[0], traceOutput), "note.txt") ||
 				!strings.Contains(attr(attempts[1], traceInput), "fixture file contains") ||
@@ -530,17 +582,12 @@ func TestTraceOpenAIPayloadLimit(t *testing.T) {
 		t.Fatal("oversized upstream response should fail")
 	}
 	recorder.Close()
-	_, attempts := traceAttempts(t, sink.snapshot(), "openai.complete", 1)
-	generation := attempts[0]
-	if attr(generation, traceMetadata+"input_loss") != "archive_not_configured" || attr(generation, traceMetadata+"output_loss") != "upstream_body_limit" ||
-		attr(generation, traceInput) != "" || attr(generation, traceOutput) != "" || attr(generation, traceModel) != "fixture-model" ||
-		generation.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR {
-		t.Fatal("oversized payload did not leave a generation with explicit loss")
-	}
+	traceAttempts(t, sink.snapshot(), "openai.complete", 0)
 }
 
 func TestTraceCodexMemorySummary(t *testing.T) {
 	ctx, recorder, sink := tracedContext(t, true)
+	var sent string
 	provider := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Model        string            `json:"model"`
@@ -550,7 +597,10 @@ func TestTraceCodexMemorySummary(t *testing.T) {
 			Store        *bool             `json:"store"`
 			Stream       bool              `json:"stream"`
 		}
-		err := json.NewDecoder(r.Body).Decode(&req)
+		body, readErr := io.ReadAll(r.Body)
+		assert.NoError(t, readErr)
+		sent = string(body)
+		err := json.Unmarshal(body, &req)
 		if err != nil || r.Method != http.MethodPost || r.URL.Path != "/responses" ||
 			r.Header.Get("Authorization") != "Bearer "+testAccess || req.Model != "gpt-6.2-astra" ||
 			req.Instructions != conversation.MemorySummaryPrompt ||
@@ -572,12 +622,52 @@ func TestTraceCodexMemorySummary(t *testing.T) {
 	recorder.Close()
 	_, generations := traceAttempts(t, sink.snapshot(), "codex.summarize", 1)
 	generation := generations[0]
+	assertRawRequest(t, generation, sent)
 	if generation.Name != "model.memory.week" || attr(generation, traceMetadata+"http_status") != "200" ||
 		attr(generation, traceModel) != "returned-model" ||
 		attr(generation, traceParameters) != `{"reasoning.effort":"xhigh","store":false,"stream":true}` ||
 		!strings.Contains(attr(generation, traceInput), "weekly notes") ||
 		!strings.Contains(attr(generation, traceOutput), "weekly summary") ||
-		strings.Contains(attr(generation, traceOutput), "encrypted_content") {
+		!strings.Contains(traceOutputText(t, generation), "encrypted_content") {
 		t.Errorf("unexpected Codex memory generation: %v", generation)
+	}
+}
+
+func TestTraceCodexSSEWireBytes(t *testing.T) {
+	const terminal = ": comment  \r\nevent: response.completed\r\n" +
+		"data: { \"type\": \"response.completed\",\r\n" +
+		"data: \"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"fixture\"}]}]}}\r\n\r\n"
+	for _, completeBody := range []bool{true, false} {
+		t.Run(strconv.FormatBool(completeBody), func(t *testing.T) {
+			ctx, recorder, sink := tracedContext(t, true)
+			p := syntheticCodex(t, false, nil)
+			var sent string
+			p.inference.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				body, err := io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				sent = string(body)
+				length := int64(len(terminal))
+				if !completeBody {
+					length = -1
+				}
+				return &http.Response{StatusCode: 200, ContentLength: length, Header: http.Header{"Content-Type": {"text/event-stream"}},
+					Body: io.NopCloser(strings.NewReader(terminal))}, nil
+			})
+			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+			require.NoError(t, err)
+			require.Equal(t, "fixture", reply)
+			recorder.Close()
+			_, span := traceAttempts(t, sink.snapshot(), "codex.complete", 1)
+			assertRawRequest(t, span[0], sent)
+			require.Equal(t, terminal, traceOutputText(t, span[0]))
+			wantLoss := ""
+			if !completeBody {
+				wantLoss = "body_not_fully_read"
+			}
+			require.Equal(t, wantLoss, attr(span[0], traceMetadata+"output_loss"))
+		})
 	}
 }

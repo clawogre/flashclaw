@@ -16,28 +16,32 @@ tracing:
 ## 可见内容和关联
 
 - 每个实际模型请求生成一条 Generation。工具续轮、新消息补充、上下文压缩和 Codex 思考摘要参数回退都有各自的尝试序号。手动或自动压缩只请求一次；自动压缩后的正常答复另记一条 Generation。OAuth 登录和刷新交易、Telegram API 传输以及 FlashClaw 进程外运行的 `codex exec`（包括离线调用）均在采集范围之外。
-- Generation 输入来自实际发送的 JSON，包括系统提示、原始与压缩后历史、模型选项、实际工具定义、调用参数和结果。输出保留可解析的回复、工具调用、上游返回的思考摘要及其他可见 JSON 字段。记录请求或上游返回的模型名、实际发送的选项和上游报告的用量。缓存和推理 token 采用互斥的用量计数。 [字段映射](https://langfuse.com/integrations/native/opentelemetry#attribute-mapping) · [用量规则](https://langfuse.com/docs/observability/features/token-and-cost-tracking)
-- 每次尝试记录 HTTP 状态、失败阶段和从发出请求到完成解析的耗时。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及首个生成内容的时间。即使 HTTP 为 200，流截断、流内报错或响应未完成也会标记为失败，保留已解析的部分输出。SSE 输出以终止响应为主，缺失的文字、工具参数或摘要使用已拼接的片段补充。OpenAI-compatible 的非 200 响应最多额外读取 250 毫秒，保留通过校验和脱敏的 JSON。
+- Langfuse Input 使用实际发出的 JSON，包含系统提示、工作区记忆、历史、图像 data URL、模型设置、工具定义、参数及结果。Langfuse 在接收时将 Input 内嵌的图像转换为媒体引用。同一条 Generation 的 `raw_request_gzip_base64` 元数据保存完整 POST 正文，先用 gzip 压缩，再用标准 Base64 编码。
+- Output 是模型解析器从 HTTP 响应读取的文本，保留 JSON 的原始空白、非 200 正文以及 Codex SSE 的原始事件和换行。空响应记录为空字符串。未取得 HTTP 响应时缺少 Output。无法按 UTF-8 表示的响应以及可能被改写为媒体引用的图像响应，在同条 Generation 的 `raw_response_gzip_base64` 中采用相同编码保存字节。读取失败或解析器在确认读完正文之前返回时，已读字节附带 `output_loss`（`read_error` 或 `body_not_fully_read`）。SSE 在终止事件后仍可能有未读取的字节，追踪沿用模型解析器的退出时机。
+- 每次尝试记录模型、实际发送的设置、上游 token 用量、HTTP 状态、失败阶段和耗时。缓存和推理 token 采用互斥的用量计数。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及生成内容开始的时间。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.tool_round` 和 `history.tool_result` 记录工具批次和单个结果的写入状态。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。
 
 - Langfuse 的 Trace Name 在 Telegram 群里显示群名，在私聊显示个人显示名，不加操作名；Span、Generation 的名称和 `turn_id` 不变。群名按聊天保存在本地 SQLite，各个话题共用；重启后定时器等自动回合沿用上次记录的名字。收到新群名只影响后续 trace。没有已知群名时，首次需要才调用一次 `getChat`；查不到就沿用该操作的固定名称，等后续消息提供群名。私聊没有可用的显示名时也沿用固定名称。关闭追踪时不采集这些名字，也不会为命名调用 Telegram。
 
-- 后台工作区记忆请求使用 `model.memory.day`、`model.memory.week` 和 `model.memory.month` Generation，分别对应每日提取、每日笔记汇总至周记和每周笔记汇总至月记。它们使用模型后端现有的 `openai.summarize` 或 `codex.summarize` trace 名称。普通聊天注入工作区记忆时，仍省略该请求的追踪输入。含图像的模型请求只记录 Generation 元数据，输入和输出（含错误响应）均不采集或归档。
+- 后台工作区记忆请求使用 `model.memory.day`、`model.memory.week` 和 `model.memory.month` Generation，分别对应每日提取、每日笔记汇总至周记和每周笔记汇总至月记。它们使用模型后端现有的 `openai.summarize` 或 `codex.summarize` trace 名称。普通聊天注入的工作区记忆也随实际 POST 正文采集。
+
+将元数据字段值保存为纯文本后，先解码 Base64，再解压 gzip，可逐字节还原正文。
+
+```sh
+base64 -d < raw_request_gzip_base64.txt | gzip -dc > request.json
+base64 -d < raw_response_gzip_base64.txt | gzip -dc > response.bin
+```
 
 ## 访问与保留
 
-启用追踪后，对话原文以及每日、每周和每月记忆内容可能随追踪数据传出本机。已启用追踪的部署在升级后也会自动采集后台记忆请求；升级前须确认获准传输这些内容。后台记忆沿用相同的脱敏、限额和本地归档规则。脱敏不等于匿名化。
+启用后，模型请求和响应的正文按原样采集。正文可能包含用户上传的图片、工作区记忆、工具读取的文件或出现在正文中的凭据。HTTP 头、认证选项、账户配置和 OAuth 交易均在采集范围之外。Telegram 和本地运行诊断继续应用各自的脱敏规则。
 
 追踪内容可能包含对话、文件内容、命令结果、群名和个人显示名等受限数据。仅对获准采集的数据启用，并用访问受限的项目与最小必要权限。为项目设置实际删除数据的保留期，确认当前方案支持相应设置，避免复制到保留策略不同的数据集或导出位置。关闭采集只影响后续请求。 [项目权限](https://langfuse.com/docs/administration/rbac) · [数据保留](https://langfuse.com/docs/administration/data-retention)
 
-传输头部和账户标识不会从 HTTP 传输复制到 span。记录前会移除凭据字段和 Codex 的加密推理内容，并遮蔽正文里的已知凭据和常见凭据格式，包括工具参数里的序列化 JSON 和拼接后的 SSE 片段。任意格式的未知凭据和其他受限信息仍可能出现在内容中。请先确认允许传输的内容范围。
-
 ## 限额和故障
 
-启用后全量记录，无采样。导出在独立队列中进行，队列最多容纳 32 条已完成的 span，每批最多 8 条，压缩前上限 3 MiB。每批最多等待 2 秒，结束进程时最多等 4 秒排空队列。队列满时丢弃新 span，导出失败时继续处理 Bot 和 CLI 请求。
+已完成的 observation 先进入容量为 32 的内存队列，由后台写入容量为 128 条的磁盘 FIFO。单条记录对应一个 OTLP envelope，保留原始 trace ID、span ID 和父子关系。磁盘队列位于 `--data-dir/.flashclaw-langfuse`，未指定 `--data-dir` 时位于工作区下的同名目录。目录权限为 `0700`，文件权限为 `0600`，同一状态目录由单个进程持有队列锁。已发送记录所在的数据段可能保留到队列轮换。队列文件包含原始正文，应按受限数据管理。重启时待发记录使用当前配置的 Langfuse 项目。
 
-每个输入、输出内联到 Langfuse 的上限为 1 MiB。要保留超大载荷，须预先创建一个归服务账号所有的独立 `0700` 本地目录，并将其绝对路径填入 `tracing.archive_dir`。该目录须与服务工作区分离，路径不能经过符号链接。启用本地归档时，单侧载荷原始及脱敏后的上限均为 4 MiB。归档最多占用 64 MiB 或 128 个文件，待归档数据额外占用的队列内存最多为 32 MiB。启动、归档和运行中的定期清理会删除超过 7 天的文件。目录容量用完时保留尚未过期的文件。
+每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、Output JSON 字符串包装或 gzip 后的 Base64 字符串大小计算。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。运行日志只包含固定诊断或状态，不包含 HTTP 正文或认证数据。
 
-后台写入脱敏 JSON，文件权限为 `0600`，关闭后原子重命名。Generation 的 `input_archive_ref` 或 `output_archive_ref` 记录 trace ID、span ID 和方向组成的相对文件名，对应的 `_archive_sha256` 可校验内容。只有有权访问归档目录的操作者才能读取文件。文件仍可能包含受限内容，服务账号及以其权限运行的工具也须受同样的访问约束。导出失败时，已写入的文件继续遵守本地保留期。
-
-目录未配置或无效、超出限额、数据无法安全解析以及部分流内容丢失时，span 会带有 `input_loss` 或 `output_loss`。上游模型解析的大小限制仍然适用。stderr 的 `Model trace data loss` 日志记录丢弃的 span、失败批次所含 span 和不完整载荷的累计计数。远端部分拒收时，失败计数涵盖整个批次，不等于远端实际丢失数量。该限频告警在发生过导出失败后，还包含最近一个失败批次的 `last_export_failure`（`timeout`、`canceled`、`network_error`、`http_error` 或 `unknown`）；对于 `http_error`，另有 `last_export_http_status`。最近一次失败原因不代表全部累计批次；不记录请求 URL、认证头、响应正文或原始异常。
+`tracing.archive_dir` 仍可用于清理以前版本写入的脱敏 JSON 文件，按原规则移除超过七天的归档。原始追踪不再将超限正文写入归档或发布归档引用。

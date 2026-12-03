@@ -87,9 +87,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if err != nil {
 		return "", err
 	}
-	if len(messageImages) != 0 {
-		ctx = tracing.OmitVisionContent(ctx)
-	}
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
 		return "", errors.New("expected Codex input to end with a user message")
 	}
@@ -317,7 +314,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			input = append(input, userInputWithImages(image.Label(), urls))
 		}
 		if len(retrieved) != 0 {
-			ctx = tracing.OmitVisionContent(ctx)
 			delete(reasoning, "summary")
 			if len(reasoning) == 0 {
 				delete(req, "reasoning")
@@ -468,8 +464,6 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		reason := ProtocolReason(err)
 		var summary *summaryParameterError
 		switch {
-		case errors.Is(err, sseEventSizeLimit), errors.Is(err, sseTextSizeLimit), errors.Is(err, sseStreamSizeLimit):
-			generation.LoseOutput("upstream_stream_limit")
 		case errors.As(err, &summary):
 			reason = "reasoning_summary_rejected"
 		case errors.Is(err, ErrRateLimited):
@@ -497,6 +491,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	}
 	defer resp.Body.Close()
 	generation.HTTPStatus(resp.StatusCode)
+	generation.CaptureResponse(resp)
 	phase = "stream"
 	if resp.StatusCode != http.StatusOK {
 		phase = "http_status"
@@ -681,6 +676,8 @@ type streamEvent struct {
 	Error    model.InferenceError
 	Response struct {
 		Status            string
+		Model             string
+		Usage             json.RawMessage
 		Error             model.InferenceError
 		Output            []responseItem
 		IncompleteDetails struct{ Reason string } `json:"incomplete_details"`
@@ -755,14 +752,6 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			decodeErr = json.Unmarshal(raw, &payload)
 		}
 		options.generation.Interrupted(readErr)
-		switch {
-		case len(raw) > maxJSONResponseBytes:
-			options.generation.LoseOutput("upstream_body_limit")
-		case readErr != nil:
-			options.generation.LoseOutput("read_error")
-		default:
-			options.generation.Output(raw)
-		}
 		withDiagnostic := func(cause error) error {
 			return options.diagnostic(cause, string(raw), readErr, maxJSONResponseBytes)
 		}
@@ -890,8 +879,6 @@ const maxSSEEventBytes = 512 << 10
 
 func readCompletion(body io.Reader, options responseOptions) (completion, error) {
 	summaries := summaryRound{report: options.reportSummary}
-	capture := newStreamCapture(options.generation)
-	defer capture.finish()
 	limited := &io.LimitedReader{R: body, N: 8 << 20}
 	s := bufio.NewScanner(limited)
 	s.Buffer(make([]byte, 8192), maxSSEEventBytes)
@@ -924,7 +911,18 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		if json.Unmarshal([]byte(data), &ev) != nil || ev.Type == "" {
 			return completion{}, sseInvalidEvent
 		}
-		capture.event(ev.Type, data)
+		options.generation.ResponseDetails(ev.Response.Model, ev.Response.Usage)
+		switch ev.Type {
+		case "response.output_item.done", "response.completed", "response.done",
+			"response.output_text.done", "response.function_call_arguments.done", "response.custom_tool_call_input.done",
+			"response.reasoning_summary_text.done", "response.reasoning_summary_part.done", "response.refusal.done", "response.content_part.done":
+			options.generation.CompletionStarted()
+		case "response.output_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
+			"response.reasoning_summary_text.delta", "response.refusal.delta":
+			if ev.Delta != "" {
+				options.generation.CompletionStarted()
+			}
+		}
 		if options.compaction && hasNonTextOutput(ev.Type, data) {
 			return completion{}, sseNonTextCompaction
 		}
@@ -1001,15 +999,6 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			default:
 				return completion{}, options.streamFailure(sseErrorEvent, data)
 			}
-		}
-	}
-	if capture != nil && frame.Len() != 0 {
-		// Preserve a final complete JSON value if the SSE delimiter was lost.
-		// Only the ordinary parser can accept a terminal event as success.
-		var tail struct{ Type string }
-		if json.Unmarshal([]byte(frame.String()), &tail) == nil && tail.Type != "" {
-			options.generation.FirstEvent()
-			capture.event(tail.Type, frame.String())
 		}
 	}
 	if err := s.Err(); err != nil {

@@ -49,15 +49,22 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
 				dir := traceArchiveDir(t)
 				ctx, recorder, sink := tracedContextWithArchive(t, true, dir, t.TempDir())
-				// The endpoint may echo the original image in its response, including
-				// errors. Neither trace bodies nor private archive files may store it.
+				// An echoed image stays in the trace while provider diagnostics and replies apply their own filters.
 				const derived = "synthetic description of the image"
+				var sent []string
 				workspace := t.TempDir()
 				require.NoError(t, os.WriteFile(filepath.Join(workspace, "fixture.txt"), []byte("synthetic data"), 0600))
 				attempt := 0
 				handler := func(w http.ResponseWriter, r *http.Request) {
 					attempt++
+					var wire bytes.Buffer
+					r.Body = struct {
+						io.Reader
+						io.Closer
+					}{io.TeeReader(r.Body, &wire), r.Body}
 					checkVisionRequest(t, r, backend, tc.caption, wantURL, attempt)
+					_, _ = io.Copy(io.Discard, r.Body)
+					sent = append(sent, wire.String())
 					if tc.status != http.StatusOK {
 						w.WriteHeader(tc.status)
 						if _, err := fmt.Fprintf(w, `{"error":{"message":%q}}`, wantURL); err != nil {
@@ -127,12 +134,10 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 				}
 				recorder.Close()
 				_, requests := traceAttempts(t, sink.snapshot(), backend+".complete", tc.calls)
-				for _, span := range requests {
-					if attr(span, traceMetadata+"input_omitted") != "vision_input" || attr(span, traceMetadata+"output_omitted") != "vision_input" ||
-						attr(span, traceInput) != "" || attr(span, traceOutput) != "" || attr(span, traceMetadata+"input_archive_ref") != "" ||
-						attr(span, traceMetadata+"output_archive_ref") != "" || strings.Contains(span.String(), wantURL) || strings.Contains(span.String(), derived) {
-						t.Fatal("visual request or response content reached tracing")
-					}
+				for i, span := range requests {
+					assertRawRequest(t, span, sent[i])
+					require.Contains(t, attr(span, traceInput), wantURL)
+					require.NotEmpty(t, attr(span, traceOutput))
 				}
 				if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
 					t.Fatalf("visual trace generated an archive file: count=%d, err=%v", len(files), err)
@@ -494,10 +499,8 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 						recorder.Close()
 						_, attempts := traceAttempts(t, sink.snapshot(), backend+".complete", 1)
 						span := attempts[0]
-						if attr(span, traceMetadata+"input_omitted") != "vision_input" || attr(span, traceMetadata+"output_omitted") != "vision_input" ||
-							attr(span, traceInput) != "" || attr(span, traceOutput) != "" || strings.Contains(span.String(), marker) {
-							t.Fatal("image refusal reached trace")
-						}
+						require.Contains(t, attr(span, traceInput), "data:image/")
+						require.Contains(t, traceOutputText(t, span), marker)
 						if files, err := os.ReadDir(archive); err != nil || len(files) != 0 {
 							t.Fatal("image refusal reached archive")
 						}

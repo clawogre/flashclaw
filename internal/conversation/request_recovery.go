@@ -22,22 +22,22 @@ func ModelPrefixRecovery(ctx context.Context, messageCount int) (int, func() ([]
 	return messageCount, nil
 }
 
-func (s *Session) withRequestRecovery(ctx, historyCtx context.Context, id int64, text string, boundary int, memory []Message) context.Context {
+func (s *Session) withRequestRecovery(ctx context.Context, id int64, text string, boundary int, memory []Message) context.Context {
 	return context.WithValue(ctx, requestRecoveryKey{}, requestRecovery{
 		boundary: boundary,
 		compact: func() ([]Message, error) {
-			state, err := s.loadPriorContext(historyCtx, id)
+			state, err := s.loadPriorContext(ctx, id)
 			if err != nil {
 				return nil, err
 			}
-			result, err := s.compact(historyCtx, state, false)
+			result, err := s.compact(ctx, state, false)
 			if err != nil {
 				return nil, err
 			}
 			if result.Outcome != CompactionApplied {
 				return nil, errors.New("prior history could not be shortened")
 			}
-			messages, err := s.rebuildReplyMessages(historyCtx, id, text)
+			messages, err := s.rebuildReplyMessages(ctx, id, text)
 			if err != nil {
 				return nil, err
 			}

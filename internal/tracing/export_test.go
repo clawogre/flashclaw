@@ -1,21 +1,17 @@
 package tracing
 
 import (
+	"compress/gzip"
 	"context"
-	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"reflect"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -33,207 +29,77 @@ func testRecorder(t *testing.T, logger *zap.Logger, transport exportTransport) *
 	recorder, err := New(config.Tracing{
 		CaptureContent: true, PublicKey: "synthetic-public", SecretKey: "synthetic-secret",
 		Endpoint: "https://trace-exporter.invalid" + tracesPath,
-	}, "", logger, &http.Client{Transport: transport})
+	}, t.TempDir(), logger, &http.Client{Transport: transport})
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	return recorder
 }
 
-func TestExportQueueDoesNotBlockTurn(t *testing.T) {
-	core, logs := observer.New(zap.WarnLevel)
-	started := make(chan struct{}, 1)
-	unblock := make(chan struct{})
+func TestOTLPDeliveryRetriesOriginalObservation(t *testing.T) {
+	core, logs := observer.New(zap.ErrorLevel)
+	var rows [][]byte
 	recorder := testRecorder(t, zap.New(core), func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
-		select {
-		case started <- struct{}{}:
-		default:
+		z, err := gzip.NewReader(req.Body)
+		if err != nil {
+			return nil, err
 		}
-		select {
-		case <-req.Context().Done():
-			return nil, req.Context().Err()
-		case <-unblock:
-			return httptest.NewRecorder().Result(), nil
+		defer z.Close()
+		body, err := io.ReadAll(z)
+		if err != nil {
+			return nil, err
 		}
-	})
-	release := sync.OnceFunc(func() { close(unblock) })
-	t.Cleanup(release)
-	ctx := recorder.Context(t.Context())
-	_, root := StartTurn(ctx, "test", "")
-	root.End(nil)
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("export did not start")
-	}
-	submitted := make(chan struct{})
-	go func() {
-		for range exportQueueSize + 5 {
-			_, root := StartTurn(ctx, "queued", "")
-			root.End(nil)
-		}
-		close(submitted)
-	}()
-	select {
-	case <-submitted:
-	case <-time.After(time.Second):
-		t.Fatal("span completion blocked on exporter")
-	}
-	if got := recorder.queue.dropped.Load(); got != 5 {
-		t.Fatalf("dropped spans = %d, want 5", got)
-	}
-	release()
-	recorder.Close()
-	entries := logs.FilterMessage("Model trace data loss").All()
-	if len(entries) != 1 || entries[0].ContextMap()["dropped_spans"] != uint64(5) {
-		t.Fatal("queue overflow was not reported")
-	}
-}
-
-func TestExportFailureReportsSafeDiagnostic(t *testing.T) {
-	const privateText = "synthetic response body with private details"
-	for _, tc := range []struct {
-		name, reason string
-		status       int
-		transportErr error
-	}{
-		{name: "deadline", reason: "timeout", transportErr: fmt.Errorf("%s: %w", privateText, context.DeadlineExceeded)},
-		{name: "network timeout", reason: "timeout", transportErr: &net.DNSError{Err: privateText, IsTimeout: true}},
-		{name: "wrapped network timeout", reason: "timeout", transportErr: fmt.Errorf("dial: %w", &net.DNSError{Err: privateText, IsTimeout: true})},
-		{name: "network failure", reason: "network_error", transportErr: errors.New(privateText)},
-		{name: "canceled", reason: "canceled", transportErr: context.Canceled},
-		{name: "unauthorized", reason: "http_error", status: http.StatusUnauthorized},
-		{name: "unavailable", reason: "http_error", status: http.StatusServiceUnavailable},
-		{name: "OTLP partial success", reason: "unknown"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			core, logs := observer.New(zap.WarnLevel)
-			calls := 0
-			recorder := testRecorder(t, zap.New(core), func(req *http.Request) (*http.Response, error) {
-				defer req.Body.Close()
-				calls++
-				assert.NotEqual(t, "", req.Header.Get("Authorization"), "expected authenticated export request")
-				if tc.transportErr != nil {
-					return nil, tc.transportErr
-				}
-				w := httptest.NewRecorder()
-				if tc.status != 0 {
-					w.WriteHeader(tc.status)
-					_, _ = io.WriteString(w, privateText)
-				} else {
-					w.Header().Set("Content-Type", "application/x-protobuf")
-					packet, err := proto.Marshal(&collector.ExportTraceServiceResponse{
-						PartialSuccess: &collector.ExportTracePartialSuccess{RejectedSpans: 1, ErrorMessage: privateText},
-					})
-					if err != nil {
-						return nil, err
-					}
-					_, _ = w.Write(packet)
-				}
-				return w.Result(), nil
+		rows = append(rows, body)
+		w := httptest.NewRecorder()
+		switch len(rows) {
+		case 1:
+			w.WriteHeader(http.StatusServiceUnavailable)
+		case 2:
+			w.Header().Set("Content-Type", "application/x-protobuf")
+			packet, err := proto.Marshal(&collector.ExportTraceServiceResponse{
+				PartialSuccess: &collector.ExportTracePartialSuccess{RejectedSpans: 1, ErrorMessage: "private fixture"},
 			})
-			_, root := StartTurn(recorder.Context(t.Context()), "request", "")
-			root.End(nil)
-			recorder.Close()
-			if calls != 1 || recorder.queue.failed.Load() != 1 {
-				t.Fatalf("export requests = %d, failed span count = %d, want 1 and 1", calls, recorder.queue.failed.Load())
+			if err != nil {
+				return nil, err
 			}
-			entries := logs.All()
-			if len(entries) != 1 || entries[0].Message != "Model trace data loss" {
-				t.Fatal("missing single loss warning")
-			}
-			want := map[string]any{"dropped_spans": uint64(0), "spans_in_failed_exports": uint64(1),
-				"incomplete_payloads": uint64(0), "last_export_failure": tc.reason}
-			if tc.status != 0 {
-				want["last_export_http_status"] = int64(tc.status)
-			}
-			// Match the full set to exclude the endpoint, authorization, and response body.
-			if got := entries[0].ContextMap(); !reflect.DeepEqual(got, want) {
-				t.Fatalf("fields = %v, want %v", got, want)
-			}
-		})
-	}
+			_, _ = w.Write(packet)
+		}
+		return w.Result(), nil
+	})
+	ctx, root := StartTurn(recorder.Context(t.Context()), "request", "")
+	g := StartGeneration(ctx, "test", "inference", "model", []byte(`{"model":"model"}`))
+	g.End("", "")
+	root.End(nil)
+	recorder.Close()
+	require.Len(t, rows, 4)
+	assert.Equal(t, rows[0], rows[1])
+	assert.Equal(t, rows[0], rows[2])
+	var child, parent collector.ExportTraceServiceRequest
+	require.NoError(t, proto.Unmarshal(rows[0], &child))
+	require.NoError(t, proto.Unmarshal(rows[3], &parent))
+	span := child.ResourceSpans[0].ScopeSpans[0].Spans[0]
+	rootSpan := parent.ResourceSpans[0].ScopeSpans[0].Spans[0]
+	assert.Equal(t, rootSpan.TraceId, span.TraceId)
+	assert.Equal(t, rootSpan.SpanId, span.ParentSpanId)
+	assert.Zero(t, logs.Len())
 }
 
-func TestExportFailureLatestDiagnosticAndRateLimit(t *testing.T) {
-	core, logs := observer.New(zap.WarnLevel)
+func TestOTLPSizeRejectionDoesNotRetry(t *testing.T) {
+	core, logs := observer.New(zap.ErrorLevel)
 	calls := 0
 	recorder := testRecorder(t, zap.New(core), func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
 		calls++
 		w := httptest.NewRecorder()
-		switch calls {
-		case 1:
-			w.WriteHeader(http.StatusUnauthorized)
-		case 2:
-			w.WriteHeader(http.StatusServiceUnavailable)
-		case 3:
-			return nil, context.DeadlineExceeded
-		}
+		w.WriteHeader(http.StatusRequestEntityTooLarge)
+		_, _ = io.WriteString(w, "private fixture")
 		return w.Result(), nil
 	})
-	ctx, cancel := context.WithTimeout(recorder.Context(t.Context()), 3*time.Second)
-	defer cancel()
-	for i := 1; i <= 4; i++ {
-		_, root := StartTurn(ctx, "request", "")
-		root.End(nil)
-		require.NoError(t, recorder.queue.ForceFlush(ctx))
-		if calls != i || logs.Len() != 1 {
-			t.Fatalf("after flush %d, got %d requests and %d warnings; want %d and 1", i, calls, logs.Len(), i)
-		}
-	}
+	_, root := StartTurn(recorder.Context(t.Context()), "request", "")
+	root.End(nil)
 	recorder.Close()
-	entries := logs.FilterMessage("Model trace data loss").All()
-	if len(entries) != 2 {
-		t.Fatalf("warnings after shutdown = %d, want 2", len(entries))
-	}
-	first, last := entries[0].ContextMap(), entries[1].ContextMap()
-	if first["spans_in_failed_exports"] != uint64(1) || first["last_export_failure"] != "http_error" ||
-		first["last_export_http_status"] != int64(http.StatusUnauthorized) {
-		t.Fatalf("initial warning fields = %v", first)
-	}
-	if last["spans_in_failed_exports"] != uint64(3) || last["last_export_failure"] != "timeout" || last["last_export_http_status"] != nil {
-		t.Fatalf("final warning fields = %v, want 3 failures and a timeout without a stale HTTP status", last)
-	}
-}
-
-func TestExportQueueCancellation(t *testing.T) {
-	started, canceled := make(chan struct{}), make(chan struct{})
-	recorder := testRecorder(t, zap.NewNop(), func(req *http.Request) (*http.Response, error) {
-		defer req.Body.Close()
-		close(started)
-		<-req.Context().Done()
-		close(canceled)
-		return nil, req.Context().Err()
-	})
-	ctx := recorder.Context(t.Context())
-	_, root := StartTurn(ctx, "in-flight", "")
-	root.End(nil)
-	select {
-	case <-started:
-	case <-time.After(time.Second):
-		t.Fatal("export did not start")
-	}
-	_, root = StartTurn(ctx, "waiting", "")
-	root.End(nil)
-	deadline, cancel := context.WithTimeout(t.Context(), 10*time.Millisecond)
-	defer cancel()
-	if err := recorder.queue.Shutdown(deadline); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("shutdown error = %v", err)
-	}
-	select {
-	case <-canceled:
-	case <-time.After(time.Second):
-		t.Fatal("shutdown did not cancel the exporter")
-	}
-	select {
-	case <-recorder.queue.done:
-	case <-time.After(time.Second):
-		t.Fatal("worker did not shut down")
-	}
-	if recorder.queue.failed.Load() != 1 || recorder.queue.dropped.Load() != 1 {
-		t.Fatal("shutdown did not account for unfinished spans")
-	}
+	assert.Equal(t, 1, calls)
+	assert.Equal(t, 1, logs.FilterMessage("Langfuse trace did not fit in one field").Len())
 }
 
 func TestTracingConfigRejectsCredentialBearingEndpoint(t *testing.T) {
@@ -251,4 +117,16 @@ func TestTracingConfigRejectsCredentialBearingEndpoint(t *testing.T) {
 			t.Fatal("invalid exporter endpoint was accepted or leaked")
 		}
 	}
+}
+
+func TestTraceIngressFullReportsError(t *testing.T) {
+	core, logs := observer.New(zap.ErrorLevel)
+	q := &exportQueue{spans: make(chan sdktrace.ReadOnlySpan, exportQueueSize), logger: zap.New(core)}
+	p := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(q))
+	for range exportQueueSize + 1 {
+		_, span := p.Tracer("fixture").Start(context.Background(), "fixture")
+		span.End()
+	}
+	assert.Len(t, q.spans, exportQueueSize)
+	assert.Equal(t, 1, logs.FilterMessage("Langfuse observation ingress enqueue failed").Len())
 }

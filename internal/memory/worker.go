@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/diskfifo"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 )
@@ -60,7 +61,7 @@ type Worker struct {
 	longTerm             *os.Root
 	state                *os.Root
 	lock                 *os.File
-	queue                diskqueue.Interface
+	queue                *diskfifo.Queue
 	in                   chan int64
 	dropped              atomic.Uint64
 	source               Source
@@ -167,7 +168,9 @@ func Open(workspace, dataDir string, source Source, advance func(context.Context
 	if err != nil {
 		return nil, err
 	}
-	q := diskqueue.New("epochs", filepath.Join(abs, "memory", "queue"), 1<<20, 8, 8, 128, time.Second, func(level diskqueue.LogLevel, _ string, _ ...any) {
+	q := diskfifo.Open(filepath.Join(abs, "memory", "queue"), "epochs", diskfifo.Config{
+		MaxBytesPerFile: 1 << 20, MinMessage: 8, MaxMessage: 8, SyncEvery: 128, SyncTimeout: time.Second,
+	}, func(level diskqueue.LogLevel, _ string, _ ...any) {
 		if level >= diskqueue.WARN {
 			log.Error("Memory disk queue error", zap.String("level", level.String()))
 		}
@@ -247,18 +250,13 @@ func (w *Worker) drain(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	for remaining := min(w.queue.Depth(), maxHourlyItems); remaining > 0 && ctx.Err() == nil; remaining-- {
-		var b []byte
-		timeout := time.NewTimer(time.Second)
-		select {
-		case b = <-w.queue.ReadChan():
-			timeout.Stop()
-		case <-timeout.C:
-			if w.queue.Depth() > 0 {
+		readCtx, stop := context.WithTimeout(ctx, time.Second)
+		b, err := w.queue.Take(readCtx)
+		stop()
+		if err != nil {
+			if ctx.Err() == nil && w.queue.Depth() > 0 {
 				w.log.Error("Memory disk queue read timed out")
 			}
-			return
-		case <-ctx.Done():
-			timeout.Stop()
 			return
 		}
 		if len(b) != 8 || int64(binary.LittleEndian.Uint64(b)) <= 0 {

@@ -62,7 +62,6 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		if err != nil {
 			return "", err
 		}
-		ctx = tracing.OmitVisionContent(ctx)
 		var ids conversation.ToolCallIDs
 		input, imageParts, _, err = encodeInput(messages, &ids, imageParts, len(messages))
 		if err != nil {

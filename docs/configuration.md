@@ -105,7 +105,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `data/media/` | Telegram 收发文件 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |
 
-显式的 `storage.db_path`、`codex.state_dir` 和 `tracing.archive_dir` 仍有效。需要启用追踪归档时，可把绝对路径指向预先创建的私有 `data/traces/`。`ask` 即使使用分离布局，也仍须显式设置独立测试库的绝对路径。
+显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。已有的 `tracing.archive_dir` 可继续用于清理旧归档。`ask` 即使使用分离布局，也仍须显式设置独立测试库的绝对路径。
 
 **已有实例不会自动搬迁。** 先确定正在使用的数据库和凭据路径，再停止服务并用 SQLite `.backup` 生成一致副本，校验完整性和外键；不要在活跃数据库上直接复制主文件，也不要用更旧的历史库覆盖现用库。把已核对的配置、备份和凭据迁到新路径，检查显式覆盖项、文件权限和 systemd 可写路径。停服状态下搬运旧 `workspace/data/memory/` 的队列与检查点到 `data/queue/memory/`；把周期 Markdown 和附件分别迁到 `data/memory/`、`data/media/`。手写 `MEMORY.md` 保留原位置。使用 `read_file` 读取历史 `media/inbound/…` 会转到已迁移的运行时目录；Shell 脚本中的旧路径须更新。检查登录、历史、队列、附件和回退路径后，再处理原目录与备份。若使用独立的宿主部署入口，也应在切换前更新其状态路径并重新验证。
 

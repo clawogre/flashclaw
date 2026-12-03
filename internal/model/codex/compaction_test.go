@@ -298,11 +298,8 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 					continue
 				}
 				generations++
-				if attr(span, traceMetadata+"input_omitted") != "vision_input" ||
-					attr(span, traceMetadata+"output_omitted") != "vision_input" ||
-					attr(span, traceInput) != "" || attr(span, traceOutput) != "" {
-					t.Fatal("visual compaction captured a generation payload")
-				}
+				require.Contains(t, attr(span, traceInput), "data:image/png;base64,")
+				require.NotEmpty(t, attr(span, traceOutput))
 			}
 			if files, err := os.ReadDir(archive); err != nil || len(files) != 0 || generations != 2 {
 				t.Fatalf("wrong archive or generation count: files=%d, generations=%d, err=%v", len(files), generations, err)

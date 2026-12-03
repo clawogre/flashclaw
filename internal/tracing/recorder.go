@@ -14,7 +14,6 @@ import (
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
-	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
 	"go.opentelemetry.io/otel/sdk/resource"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
@@ -42,6 +41,10 @@ type Recorder struct {
 // New returns nil when content tracing is disabled. The optional HTTP client
 // allows a local transport in tests. Creating the exporter does not dial it.
 func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
+	return NewWithData(cfg, workspace, "", logger, client, secrets...)
+}
+
+func NewWithData(cfg config.Tracing, workspace, dataDir string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
 	if !cfg.CaptureContent {
 		return nil, nil
 	}
@@ -66,32 +69,23 @@ func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.
 	httpClient.Transport = exportHTTPTransport{transport: httpClient.Transport}
 	httpClient.Timeout = exportTimeout
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	exporter, err := otlptracehttp.New(context.Background(),
-		otlptracehttp.WithEndpointURL(endpoint),
-		otlptracehttp.WithHeaders(map[string]string{"Authorization": "Basic " + auth, "X-Langfuse-Ingestion-Version": "4"}),
-		otlptracehttp.WithHTTPClient(&httpClient),
-		otlptracehttp.WithEncoding(otlptracehttp.EncodingProtobuf),
-		otlptracehttp.WithCompression(otlptracehttp.GzipCompression),
-		otlptracehttp.WithMaxRequestSize(maxExportBytes),
-		otlptracehttp.WithMaxResponseSize(64<<10),
-		otlptracehttp.WithRetry(otlptracehttp.RetryConfig{Enabled: false}),
-	)
-	if err != nil {
-		return nil, errors.New("initialize model trace exporter")
-	}
 	if logger == nil {
 		logger = zap.NewNop()
 	}
+	fifo, release, err := openTraceSpool(workspace, dataDir, logger)
+	if err != nil {
+		return nil, err
+	}
 	var archive *payloadArchive
-	archiveUnavailable := "archive_not_configured"
 	if cfg.ArchiveDir != "" {
 		archive = openArchive(cfg.ArchiveDir, workspace)
 		if archive == nil {
-			archiveUnavailable = "archive_invalid"
-			logger.Warn("Model trace archive unavailable", zap.String("reason", archiveUnavailable))
+			logger.Warn("Model trace archive unavailable", zap.String("reason", "archive_invalid"))
 		}
 	}
-	queue := newExportQueue(exporter, logger, archive, archiveUnavailable)
+	queue := newExportQueue(fifo, release, func(ctx context.Context, row []byte) error {
+		return uploadOTLP(ctx, &httpClient, endpoint, auth, row)
+	}, logger, archive)
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),

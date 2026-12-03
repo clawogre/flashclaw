@@ -34,7 +34,7 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 	history := &fakeHistory{}
 	var prior []Message
 	for range 100 {
-		turn := Turn{User: strings.Repeat("u", 3884), Assistant: strings.Repeat("a", 3884)}
+		turn := Turn{User: strings.Repeat("é", 971), Assistant: strings.Repeat("ñ", 971)}
 		history.seed(turn)
 		prior = append(prior, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
 	}
@@ -49,7 +49,7 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 		t.Fatalf("unexpected fixture estimates: history=%d memory=%d", historyTokens, memoryTokens)
 	}
 
-	var omitted atomic.Bool
+	var captured atomic.Bool
 	client := &http.Client{Transport: memoryTraceTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		reader, err := gzip.NewReader(r.Body)
@@ -61,11 +61,8 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		if bytes.Contains(body, []byte(memoryFixture)) || bytes.Contains(body, []byte("langfuse.observation.input")) {
-			t.Error("trace captured request input containing workspace memory")
-		}
-		if bytes.Contains(body, []byte("input_omitted")) && bytes.Contains(body, []byte("workspace_memory")) {
-			omitted.Store(true)
+		if bytes.Contains(body, []byte(memoryFixture)) && bytes.Contains(body, []byte("langfuse.observation.metadata.raw_request_gzip_base64")) {
+			captured.Store(true)
 		}
 		return httptest.NewRecorder().Result(), nil
 	})}
@@ -101,7 +98,7 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 	reply, err := New(model, history, Key{}).Reply(ctx, question)
 	traceTurn.End(err)
 	closeRecorder()
-	if err != nil || reply != "answer" || history.saves != 0 || !omitted.Load() {
-		t.Fatalf("reply=%q err=%v compaction saves=%d trace input omitted=%t", reply, err, history.saves, omitted.Load())
+	if err != nil || reply != "answer" || history.saves != 0 || !captured.Load() {
+		t.Fatalf("reply=%q err=%v compaction saves=%d trace input captured=%t", reply, err, history.saves, captured.Load())
 	}
 }
