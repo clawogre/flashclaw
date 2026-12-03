@@ -341,7 +341,7 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 		return nil
 	}
 	name := day.Format(time.DateOnly) + ".md"
-	daily, err := readText(w.files, name, requestBudget)
+	daily, err := readText(w.files, name, unlimitedMemoryRead)
 	if err != nil {
 		return stage("read_daily", err)
 	}
@@ -349,15 +349,6 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 	pending := false
 	if !hasBlock(daily, marker) {
 		input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
-		base, err := json.Marshal(input)
-		if err != nil || len(base) > requestBudget {
-			return errTooLarge
-		}
-		used := len(base)
-		tokens := w.requestTokens(base)
-		if tokens > requestTokenBudget {
-			return errTooLarge
-		}
 		var imageIDs []string
 		for pos := e.BaseThroughID; pos < e.CurrentVersion; {
 			rows, err := w.source.EpochTurns(read, e, pos, pageSize)
@@ -376,16 +367,6 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 				imageIDs = append(imageIDs, t.ImageIDs...)
 				t.RetrievedImageIDs = row.RetrievedImageIDs()
 				imageIDs = append(imageIDs, t.RetrievedImageIDs...)
-				part, err := json.Marshal(t)
-				used += len(part) + 1
-				if err != nil || used > requestBudget {
-					return errTooLarge
-				}
-				// Count each serialized turn and allow one token for its separator.
-				tokens += w.requestTokens(part) + 1
-				if tokens > requestTokenBudget {
-					return errTooLarge
-				}
 				input.Turns = append(input.Turns, t)
 				pos = row.ID
 			}
@@ -464,8 +445,11 @@ func newSummaryRequestError(err error) *summaryRequestError {
 
 func (w *Worker) request(ctx context.Context, kind string, payload any, imageIDs ...string) (string, error) {
 	b, err := json.Marshal(payload)
-	if err != nil || len(b) > requestBudget || w.requestTokens(b) > requestTokenBudget {
+	if kind != "day" && (err != nil || len(b) > requestBudget || w.requestTokens(b) > requestTokenBudget) {
 		return "", errTooLarge
+	}
+	if err != nil {
+		return "", fmt.Errorf("encode memory input: %w", err)
 	}
 	request, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()

@@ -24,16 +24,16 @@ func TestImageTokenFallbackIsLimitedToUnknownRules(t *testing.T) {
 	parts := map[int][]vision.ModelImage{0: {prepared, prepared}}
 	budget := ImageRequestBudget{UnknownModelTokensPerImage: math.MaxInt}
 	for _, name := range []string{"gpt-6-astra", "gpt-6.2-astra", "gpt-6.2-sol"} {
-		if err := budget.CheckImageTokens(name, "model.complete", parts, "fixture"); err != nil {
+		if err := budget.CheckImageTokens(name, parts, "fixture"); err != nil {
 			t.Errorf("fallback displaced %s rule: %v", name, err)
 		}
 	}
 	var overflow *LocalImageTokenOverflow
-	if err := budget.CheckImageTokens("unknown", "model.complete", parts, "fixture"); !errors.As(err, &overflow) {
+	if err := budget.CheckImageTokens("unknown", parts, "fixture"); !errors.As(err, &overflow) {
 		t.Fatalf("large fallback did not safely exceed input budget: %v", err)
 	}
 	parts[0] = append(parts[0], vision.ModelImage{})
-	if err := budget.CheckImageTokens("unknown", "model.complete", parts, "fixture"); !errors.Is(err, vision.ErrInvalidImage) || IsLocalImageOverflow(err) {
+	if err := budget.CheckImageTokens("unknown", parts, "fixture"); !errors.Is(err, vision.ErrInvalidImage) || IsLocalImageOverflow(err) {
 		t.Fatalf("fallback or overflow swallowed invalid dimensions: %v", err)
 	}
 }

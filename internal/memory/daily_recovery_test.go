@@ -69,6 +69,9 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 			}
 			w := open()
 			defer func() { _ = w.Close() }()
+			if err := w.files.WriteFile(day.Format(time.DateOnly)+".md", []byte(strings.Repeat("x", requestBudget+1)), 0600); err != nil {
+				t.Fatal(err)
+			}
 			if err := w.extract(t.Context(), 17, day); err == nil || err.Error() != "advance_version" {
 				t.Fatalf("wanted injected watermark error, got %v", err)
 			}

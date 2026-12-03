@@ -84,7 +84,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 	}
 }
 
-func TestConfiguredImageFallbackIsEndpointSpecific(t *testing.T) {
+func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
@@ -143,8 +143,8 @@ summary_model:
 	if _, err := providers.SummarizeWithImages(ctx, "Compact", []string{id}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); !errors.Is(err, conversation.ErrCompactionInputTooLarge) {
-		t.Fatalf("summary endpoint did not use its own fallback: %v", err)
+	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); err != nil {
+		t.Fatalf("daily summary did not bypass image accounting: %v", err)
 	}
 	cfg.SummaryModel = nil
 	providers, err = modelsFromConfig(cfg, "", nil, nil)
@@ -152,9 +152,9 @@ summary_model:
 		t.Fatal(err)
 	}
 	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); err != nil {
-		t.Fatalf("summary did not inherit the primary fallback: %v", err)
+		t.Fatalf("daily summary did not use the primary endpoint: %v", err)
 	}
-	if want := []string{"chat.invalid", "summary.invalid", "chat.invalid"}; !reflect.DeepEqual(hosts, want) {
+	if want := []string{"chat.invalid", "summary.invalid", "summary.invalid", "chat.invalid"}; !reflect.DeepEqual(hosts, want) {
 		t.Fatalf("unexpected outbound hosts: %v", hosts)
 	}
 }

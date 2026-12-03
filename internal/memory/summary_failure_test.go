@@ -3,10 +3,14 @@ package memory
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
+	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -14,6 +18,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
 
@@ -121,5 +126,77 @@ func checkSummaryFailureLog(t *testing.T, logs []observer.LoggedEntry, msg strin
 	// Match every field to rule out leaking raw provider errors or memory text.
 	if got := logs[0].ContextMap(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("fields = %v, want %v", got, want)
+	}
+}
+
+type dailyTestTransport func(*http.Request) (*http.Response, error)
+
+func (f dailyTestTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
+	const noteName = "2026-12-01.md"
+	note := strings.Repeat("x", requestBudget+1)
+	large := strings.Repeat("雪", requestTokenBudget+1)
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"HTTP 413", http.StatusRequestEntityTooLarge, "fixture limit"},
+		{"context overflow", http.StatusBadRequest, `{"error":{"code":"context_length_exceeded"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			src := &fakeEpochSource{e: conversation.Epoch{ID: 9, MemoryVersion: 1, CurrentVersion: 2},
+				rows: []conversation.StoredTurn{
+					{ID: 1, Turn: conversation.Turn{User: large}},
+					{ID: 2, Turn: conversation.Turn{User: "last selected turn"}},
+				}}
+			calls := 0
+			client := &http.Client{Transport: dailyTestTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				calls++
+				var wire struct{ Messages []struct{ Content string } }
+				if err := json.NewDecoder(r.Body).Decode(&wire); err != nil || len(wire.Messages) != 2 {
+					t.Fatalf("invalid daily request: %v", err)
+				}
+				var got dailyInput
+				if err := json.Unmarshal([]byte(wire.Messages[1].Content), &got); err != nil || got.ExistingDaily != note ||
+					len(got.Turns) != 2 || got.Turns[0].User != large || got.Turns[1].User != "last selected turn" {
+					t.Fatalf("daily input changed: %v", err)
+				}
+				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})}
+			p, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic-token", "", client)
+			if err != nil {
+				t.Fatal(err)
+			}
+			w, err := Open(t.TempDir(), "", src, func(_ context.Context, _, version int64) error {
+				src.e.MemoryVersion = version
+				return nil
+			}, p.SummarizeMemory, zap.NewNop(), WithTextCounter(func(string) (int64, bool) {
+				t.Fatal("daily extraction counted input tokens")
+				return 0, false
+			}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			if err := w.files.WriteFile(noteName, []byte(note), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err = w.extract(t.Context(), src.e.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+			var failure *summaryRequestError
+			if !errors.As(err, &failure) || failure.reason != "input_too_large" || calls != 1 || src.e.MemoryVersion != 1 {
+				t.Fatalf("daily result = %v, calls = %d, watermark = %d", err, calls, src.e.MemoryVersion)
+			}
+			if got, err := w.files.ReadFile(noteName); err != nil || string(got) != note {
+				t.Fatalf("daily note changed: %v", err)
+			}
+			if _, err := w.state.Stat(pendingDailyName(src.e.ID)); !errors.Is(err, fs.ErrNotExist) {
+				t.Fatalf("failed request wrote pending progress: %v", err)
+			}
+		})
 	}
 }

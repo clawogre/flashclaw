@@ -358,6 +358,12 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 						t.Fatalf("exact limit rejected: %v", err)
 					}
 					setLimit(exact - 1)
+					if tc.name != "primary" {
+						if _, err := tc.call(); err != nil || calls != before+3 || size != exact {
+							t.Fatalf("summary did not send the same full request: %v", err)
+						}
+						return
+					}
 					var overflow *model.LocalImageRequestOverflow
 					if _, err := tc.call(); !errors.As(err, &overflow) || calls != before+2 {
 						t.Fatalf("expected local overflow with no outbound request: %v", err)
@@ -378,20 +384,8 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != before+1 {
 					t.Fatalf("repeated image occurrence did not cause local overflow: %v", err)
 				}
-				if _, err := provider.SummarizeWithImages(ctx, text, []string{largeID, largeID}); !errors.As(err, &overflow) ||
-					!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != before+1 {
-					t.Fatalf("compaction did not classify local overflow: %v", err)
-				}
-				text = strings.Repeat("雪", 181_000)
-				if _, err := provider.SummarizeDailyMemoryWithImages(ctx, text, []string{largeID}); !errors.As(err, &overflow) ||
-					!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != before+1 {
-					t.Fatalf("daily extraction did not apply its lower budget: %v", err)
-				}
-				if _, err := provider.SummarizeWithImages(ctx, text, []string{largeID}); err != nil || calls != before+2 {
-					t.Fatalf("same input should fit compaction budget: %v", err)
-				}
 				plain := []conversation.Message{{Role: "user", Content: strings.Repeat("雪", 201_000) + " image://" + largeID}}
-				if _, err := provider.Complete(ctx, plain); err != nil || calls != before+3 {
+				if _, err := provider.Complete(ctx, plain); err != nil || calls != before+2 {
 					t.Fatalf("combined budget changed text-only provider behavior: %v", err)
 				}
 			})
@@ -624,7 +618,7 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 	}
 }
 
-func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
+func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 	var fixture bytes.Buffer
 	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
 		t.Fatal(err)
@@ -720,13 +714,12 @@ func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
 			if _, err := provider.Complete(ctx, messages); err != nil || calls != 4 {
 				t.Fatalf("get_image continuation did not use the fallback: %v", err)
 			}
-			setFallback(190_000)
-			if _, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || calls != 5 {
-				t.Fatalf("compaction did not use the endpoint fallback: %v", err)
+			setFallback(0)
+			if got, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || got != "fixture answer" || calls != 5 {
+				t.Fatalf("compaction failed without an image estimate: %q, %v", got, err)
 			}
-			if _, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); !errors.As(err, &overflow) ||
-				!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != 5 {
-				t.Fatalf("daily extraction bypassed its lower cap: %v", err)
+			if got, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); err != nil || got != "fixture answer" || calls != 6 {
+				t.Fatalf("daily extraction failed without an image estimate: %q, %v", got, err)
 			}
 		})
 	}

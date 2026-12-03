@@ -14,7 +14,6 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -88,21 +87,6 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	b, err := os.ReadFile(filepath.Join(dir, "memory", "2026-12-01.md"))
 	if err != nil || !strings.Contains(string(b), "- New decision") {
 		t.Fatalf("missing append: %s, %v", b, err)
-	}
-}
-
-func TestExtractionOverflowDoesNotTruncateOrAdvance(t *testing.T) {
-	src := &fakeEpochSource{e: conversation.Epoch{ID: 9, CurrentVersion: 1}, rows: []conversation.StoredTurn{{ID: 1, Turn: conversation.Turn{User: strings.Repeat("句", requestBudget)}}}}
-	w, err := Open(t.TempDir(), "", src, func(context.Context, int64, int64) error { t.Fatal("advanced oversized content"); return nil }, func(context.Context, string, string) (string, error) {
-		t.Fatal("requested oversized content")
-		return "", nil
-	}, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-	if err := w.extract(t.Context(), 9, time.Now()); !errors.Is(err, errTooLarge) {
-		t.Fatalf("got %v", err)
 	}
 }
 
@@ -248,28 +232,33 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 	literal := "image://" + strings.Repeat("c", 40) + ".png"
 	day := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
 	for _, tc := range []struct {
-		name     string
-		response error
-		invalid  bool
+		name            string
+		response        error
+		invalid         bool
+		oversizedOutput bool
 	}{
 		{name: "success"},
 		{name: "invalid reference", invalid: true},
 		{name: "image read failed", response: vision.ErrImageNotFound},
-		{name: "request budget exceeded", response: conversation.ErrCompactionInputTooLarge},
+		{name: "upstream input limit", response: conversation.ErrCompactionInputTooLarge},
 		{name: "send failed", response: errors.New("offline send failure")},
+		{name: "oversized output", oversizedOutput: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
 			src := &fakeEpochSource{
-				e: conversation.Epoch{ID: 7, OwnedAfterID: 1, MemoryVersion: 1, CurrentVersion: 4, Summary: literal},
+				e: conversation.Epoch{ID: 7, OwnedAfterID: 1, MemoryVersion: 1, CurrentVersion: pageSize + 1, Summary: literal},
 				rows: []conversation.StoredTurn{
-					{ID: 1, ImageIDs: []string{second}, Turn: conversation.Turn{User: "old caption", Assistant: "old context"}},
+					{ID: 1, ImageIDs: []string{second}, Turn: conversation.Turn{User: strings.Repeat("雪", requestBudget/3+1), Assistant: "old context"}},
 					{ID: 2, Turn: conversation.Turn{User: literal}},
 					{ID: 3, ImageIDs: []string{first, second}, Turn: conversation.Turn{User: "New caption"}},
-					{ID: 4, ImageIDs: []string{second}},
 				},
 			}
+			for id := int64(4); id <= pageSize; id++ {
+				src.rows = append(src.rows, conversation.StoredTurn{ID: id})
+			}
+			src.rows = append(src.rows, conversation.StoredTurn{ID: pageSize + 1, ImageIDs: []string{second}})
 			if tc.invalid {
 				src.rows[2].ImageIDs = []string{"invalid"}
 			}
@@ -292,9 +281,12 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 					t.Fatal(err)
 				}
 				if !reflect.DeepEqual(ids, []string{second, first, second, second}) || got.ExistingDaily != literal || got.PreviousSummary != literal ||
-					len(got.Turns) != 4 || got.Turns[0].New || !reflect.DeepEqual(got.Turns[0].ImageIDs, []string{second}) || len(got.Turns[1].ImageIDs) != 0 ||
-					!got.Turns[2].New || !reflect.DeepEqual(got.Turns[2].ImageIDs, []string{first, second}) || !reflect.DeepEqual(got.Turns[3].ImageIDs, []string{second}) {
-					t.Fatalf("wrong daily attachment provenance: %+v, %v", got, ids)
+					len(got.Turns) != len(src.rows) || got.Turns[0].User != src.rows[0].User || got.Turns[0].New || !reflect.DeepEqual(got.Turns[0].ImageIDs, []string{second}) || len(got.Turns[1].ImageIDs) != 0 ||
+					!got.Turns[2].New || !reflect.DeepEqual(got.Turns[2].ImageIDs, []string{first, second}) || !reflect.DeepEqual(got.Turns[pageSize].ImageIDs, []string{second}) {
+					t.Fatalf("wrong daily attachment provenance: %d turns, %v", len(got.Turns), ids)
+				}
+				if tc.oversizedOutput {
+					return strings.Repeat("x", outputBudget+1), nil
 				}
 				return addition, tc.response
 			}))
@@ -311,6 +303,9 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 			if tc.invalid {
 				wantCalls = 0
 			}
+			if !tc.invalid && src.reads != 2 {
+				t.Fatalf("read %d pages, want 2", src.reads)
+			}
 			if calls != wantCalls {
 				t.Fatalf("got %d summary calls, want %d", calls, wantCalls)
 			}
@@ -318,82 +313,14 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 			if readErr != nil {
 				t.Fatal(readErr)
 			}
-			if tc.invalid || tc.response != nil {
+			if tc.invalid || tc.response != nil || tc.oversizedOutput {
 				if err == nil || string(content) != literal || advances != 0 || src.e.MemoryVersion != 1 {
 					t.Fatalf("failure changed daily or watermark: %v, %d", err, advances)
 				}
 				return
 			}
-			if err != nil || advances != 1 || src.e.MemoryVersion != 4 || !strings.Contains(string(content), addition) {
+			if err != nil || advances != 1 || src.e.MemoryVersion != pageSize+1 || !strings.Contains(string(content), addition) {
 				t.Fatalf("daily extraction did not save reference and advance: %v, %d", err, advances)
-			}
-		})
-	}
-}
-
-func TestExtractCountsNearCapacityWithSummaryModel(t *testing.T) {
-	// The assembled JSON approaches the byte cap and exceeds the old token
-	// estimate. Repetition is intentional so the real codec fits the budget.
-	const line = "中华人民共和国 OpenAI\n"
-	user := strings.Repeat(line, (requestBudget-1024)/(len(line)+1))
-	payload := dailyInput{Turns: []memoryTurn{{ID: 1, User: user, Unfinished: true, New: true}}}
-	body, err := json.Marshal(payload)
-	if err != nil || len(body) < requestBudget-2048 || len(body) > requestBudget ||
-		estimateRequestTokens(body) <= requestTokenBudget {
-		t.Fatalf("invalid fixture: %d bytes: %v", len(body), err)
-	}
-
-	for _, tc := range []struct {
-		name string
-		base string
-		want bool
-	}{
-		{"public summary model", "https://api.openai.com/v1", true},
-		{"compatible summary model", "https://summary.invalid/v1", false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			provider, err := model.NewOpenAI(tc.base, "gpt-4o", "fixture", "", nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			source := &fakeEpochSource{e: conversation.Epoch{ID: 1, CurrentVersion: 1},
-				rows: []conversation.StoredTurn{{ID: 1, Turn: conversation.Turn{User: user}}}}
-			requested, advanced := false, false
-			count := provider.TextCounter()
-			var counted []int
-			if count != nil {
-				localCount := count
-				count = func(text string) (int64, bool) {
-					counted = append(counted, len(text))
-					return localCount(text)
-				}
-			}
-			w, err := Open(t.TempDir(), "", source, func(context.Context, int64, int64) error {
-				advanced = true
-				return nil
-			}, func(_ context.Context, kind, input string) (string, error) {
-				requested = true
-				if kind != "day" || input != string(body) {
-					t.Fatalf("unexpected %s request (%d bytes)", kind, len(input))
-				}
-				return noChange, nil
-			}, zap.NewNop(), WithTextCounter(count))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer w.Close()
-			err = w.extract(t.Context(), 1, time.Now())
-			if tc.want {
-				if err != nil || !requested || !advanced {
-					t.Fatalf("request=%t advance=%t: %v", requested, advanced, err)
-				}
-				part, _ := json.Marshal(payload.Turns[0])
-				base, _ := json.Marshal(dailyInput{})
-				if want := []int{len(base), len(part), len(body)}; !reflect.DeepEqual(counted, want) {
-					t.Fatalf("counted JSON sizes = %v, want %v", counted, want)
-				}
-			} else if !errors.Is(err, errTooLarge) || requested || advanced {
-				t.Fatalf("request=%t advance=%t: %v", requested, advanced, err)
 			}
 		})
 	}
@@ -412,9 +339,13 @@ func TestRequestChecksFinalJSONAndByteCap(t *testing.T) {
 			return "", nil
 		},
 	}
-	for _, payload := range []string{"fits bytes", strings.Repeat("a", requestBudget)} {
-		if _, err := w.request(t.Context(), "week", payload); !errors.Is(err, errTooLarge) {
-			t.Fatalf("request with %d payload bytes: %v", len(payload), err)
-		}
+	for _, kind := range []string{"week", "month"} {
+		t.Run(kind, func(t *testing.T) {
+			for _, payload := range []string{"fits bytes", strings.Repeat("a", requestBudget)} {
+				if _, err := w.request(t.Context(), kind, payload); !errors.Is(err, errTooLarge) {
+					t.Fatalf("request with %d payload bytes: %v", len(payload), err)
+				}
+			}
+		})
 	}
 }
