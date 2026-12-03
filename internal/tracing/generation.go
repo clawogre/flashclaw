@@ -46,6 +46,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 	start := turn.now()
 	_, span := recorder.tracer.Start(trace.ContextWithSpan(ctx, turn.span), operation,
 		trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient),
+		trace.WithAttributes(recorder.deployment...),
 		trace.WithAttributes(
 			attribute.String("langfuse.observation.type", "generation"),
 			attribute.String(traceName, turn.name),

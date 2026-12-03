@@ -57,7 +57,7 @@ func TestTraceSpoolResumesPriorityRowsInDataDir(t *testing.T) {
 		return httptest.NewRecorder().Result(), nil
 	})}
 	recorder, err := NewWithData(config.Tracing{CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret"},
-		work, data, zap.NewNop(), client)
+		work, data, "dev", zap.NewNop(), client)
 	require.NoError(t, err)
 	recorder.Close()
 	assert.Equal(t, [][]byte{priority, regular}, rows)
