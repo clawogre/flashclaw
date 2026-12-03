@@ -224,8 +224,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if firstRequest {
 			firstRequest = false
-			var rejected *summaryParameterError
-			if errors.As(err, &rejected) {
+			if _, ok := errors.AsType[*summaryParameterError](err); ok {
 				// Fall back only on an explicit pre-stream validation error
 				// on the first request. Poll again before the fallback request.
 				delete(reasoning, "summary")
@@ -648,8 +647,7 @@ func (c completion) finalAssistantText() string {
 	if text, err := completedText(c.output, true); err != nil || text != c.text {
 		return ""
 	}
-	for i := len(c.output) - 1; i >= 0; i-- {
-		item := c.output[i]
+	for i, item := range slices.Backward(c.output) {
 		if item.Type != "message" {
 			continue
 		}

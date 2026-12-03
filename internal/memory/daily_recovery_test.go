@@ -32,7 +32,7 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 			dir := t.TempDir()
 			day := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 			src := &fakeEpochSource{e: conversation.Epoch{ID: 17, CurrentVersion: 1}, rows: []conversation.StoredTurn{
-				{ID: 1, Turn: conversation.Turn{User: "first decision"}},
+				{ID: 1, User: "first decision"},
 			}}
 			var attempts []int64
 			var requested [][]int64
@@ -89,7 +89,7 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 			wantAttempts, wantRequests := []int64{1, 1}, [][]int64{{1}}
 			if tc.newVersion {
 				src.e.CurrentVersion = 2
-				src.rows = append(src.rows, conversation.StoredTurn{ID: 2, Turn: conversation.Turn{User: "second decision"}})
+				src.rows = append(src.rows, conversation.StoredTurn{ID: 2, User: "second decision"})
 				wantAttempts = append(wantAttempts, 2)
 				wantRequests = append(wantRequests, []int64{2})
 			}

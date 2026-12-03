@@ -253,9 +253,9 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 	prior := "prior summary " + strings.Repeat("\x00", 16_100)
 	history.state.ThroughID, history.state.Summary = history.state.LastID, prior
 	want := []transcriptTurn{
-		{Turn: Turn{User: "preceding question", Assistant: "preceding answer"}},
-		{Turn: Turn{User: strings.Repeat("<file>用户🙂\x00\n", 27_000), Assistant: strings.Repeat("رد雪🦊\\\t", 1_000)}},
-		{Turn: Turn{User: "last unfinished question"}, Unfinished: true},
+		{User: "preceding question", Assistant: "preceding answer"},
+		{User: strings.Repeat("<file>用户🙂\x00\n", 27_000), Assistant: strings.Repeat("رد雪🦊\\\t", 1_000)},
+		{User: "last unfinished question", Unfinished: true},
 	}
 	for _, turn := range want {
 		history.seed(turn.Turn)
@@ -353,10 +353,10 @@ func TestCompactCaptionlessImageWithoutTextSavings(t *testing.T) {
 	history.seed(Turn{Assistant: "A notebook."})
 	history.turns[0].ImageIDs = []string{id}
 	model := compactionImageModel{
-		summarizingModel: summarizingModel{summarize: func(context.Context, string) (string, error) {
+		summarize: func(context.Context, string) (string, error) {
 			t.Fatal("image compaction fell back to text")
 			return "", nil
-		}},
+		},
 		summarizeImages: func(_ context.Context, transcript string, ids []string) (string, error) {
 			if got := decodeTranscript(t, transcript); len(got.Turns) != 1 || got.Turns[0].User != "" || !slices.Equal(got.Turns[0].ImageIDs, []string{id}) || !slices.Equal(ids, []string{id}) {
 				t.Fatal("captionless image lost its typed reference")

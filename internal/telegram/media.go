@@ -188,7 +188,7 @@ func validTelegramFilePath(path string) bool {
 	if len(path) > 512 {
 		return false
 	}
-	for _, part := range strings.Split(path, "/") {
+	for part := range strings.SplitSeq(path, "/") {
 		if part == "" || part == "." || part == ".." {
 			return false
 		}

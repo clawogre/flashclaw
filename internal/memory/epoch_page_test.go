@@ -46,7 +46,7 @@ func TestEpochPageFailureDiagnostic(t *testing.T) {
 			src.e = conversation.Epoch{ID: epochID, BaseThroughID: base, CurrentVersion: target, MemoryVersion: base}
 			wantAfter, wantReads := base, 1
 			if tc.afterFirstPage {
-				src.rows = []conversation.StoredTurn{{ID: lastTurn, Turn: conversation.Turn{User: privateDetail}}}
+				src.rows = []conversation.StoredTurn{{ID: lastTurn, User: privateDetail}}
 				wantAfter, wantReads = lastTurn, 2
 			}
 			core, observed := observer.New(zap.ErrorLevel)

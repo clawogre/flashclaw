@@ -71,7 +71,7 @@ func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 		args any
 		want string
 	}{
-		{"write_file", WriteArgs{Path: filepath.ToSlash(path), Content: primitivePtr("private file text"), Create: true}, `"created":true`},
+		{"write_file", WriteArgs{Path: filepath.ToSlash(path), Content: new("private file text"), Create: true}, `"created":true`},
 		{"read_file", ReadArgs{Path: filename}, `"content":"private file text"`},
 		{"load_skill", LoadSkillArgs{Name: "sample-skill"}, "private skill instructions"},
 	}

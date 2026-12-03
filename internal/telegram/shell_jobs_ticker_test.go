@@ -65,7 +65,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	exit := 7
 	if err := store.SaveShellJob(ctx, scope, conversation.ShellJob{
 		ID: existingID, State: conversation.ShellExited, ExitCode: &exit,
-		ShellJobOutput: conversation.ShellJobOutput{Stdout: "existing output"},
+		Stdout: "existing output",
 	}); err != nil {
 		t.Fatal(err)
 	}

@@ -386,9 +386,9 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	}
 	text := strings.TrimSpace(m.Text)
 	a := messageAttachment(m)
-	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued)}
-	item.indirect = m.ForwardOrigin != nil || m.ViaBot != nil
-	item.mediaSenderID = userID
+	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued),
+		indirect:      m.ForwardOrigin != nil || m.ViaBot != nil,
+		mediaSenderID: userID}
 	if a != nil && isVideoAttachment(a.kind) {
 		item.albumMemberDenied = !visualMessageSender(m)
 	}

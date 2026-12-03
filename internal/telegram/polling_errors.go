@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"slices"
 
 	"github.com/go-telegram/bot"
 )
@@ -32,12 +33,7 @@ func hasPollingTimeout(err error) bool {
 			return true
 		}
 		if joined, ok := err.(interface{ Unwrap() []error }); ok {
-			for _, cause := range joined.Unwrap() {
-				if hasPollingTimeout(cause) {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(joined.Unwrap(), hasPollingTimeout)
 		}
 		err = errors.Unwrap(err)
 	}
