@@ -91,7 +91,7 @@ func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
 		return err
 	}
 	if m == nil || m.ID <= 0 || messageKey(m) != q.key {
-		return errors.New("Telegram did not confirm the question message")
+		return errors.New("question message not confirmed by Telegram")
 	}
 	q.messageID = m.ID
 	return nil

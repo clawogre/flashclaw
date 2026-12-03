@@ -110,8 +110,8 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					case "sendMessage", "editMessageText":
 						if text := r.FormValue("text"); text == attachmentContextNotice {
 							deliveries = append(deliveries, "notice")
-						} else if len(r.MultipartForm.File) != 0 || !(strings.Contains(text, "定时器 report") ||
-							strings.Contains(text, "已接入补充") || strings.Contains(text, "加载技能 fixture") || strings.Contains(text, "💤 Fixture handled")) {
+						} else if len(r.MultipartForm.File) != 0 || (!strings.Contains(text, "定时器 report") &&
+							!strings.Contains(text, "已接入补充") && !strings.Contains(text, "加载技能 fixture") && !strings.Contains(text, "💤 Fixture handled")) {
 							t.Errorf("unexpected text or attachment: %q", text)
 						}
 					default:

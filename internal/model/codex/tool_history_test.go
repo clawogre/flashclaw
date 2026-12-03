@@ -26,7 +26,7 @@ func TestCodexToolHistoryAfterReopen(t *testing.T) {
 		return store
 	}
 	store := open()
-	defer func() { store.Close() }()
+	defer func() { _ = store.Close() }()
 	reopen := func() {
 		if err := store.Close(); err != nil {
 			t.Fatal(err)

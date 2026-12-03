@@ -118,7 +118,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 				case "sendMessage", "editMessageText":
 					if text := r.FormValue("text"); text == tc.notice {
 						sends = append(sends, "notice")
-					} else if !(tc.ticker && strings.Contains(text, "定时器 test")) && !(tc.followUp && strings.Contains(text, "已接入补充")) {
+					} else if (!tc.ticker || !strings.Contains(text, "定时器 test")) && (!tc.followUp || !strings.Contains(text, "已接入补充")) {
 						t.Errorf("unexpected notice or progress: %q", text)
 					}
 				case "sendDocument":

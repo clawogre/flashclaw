@@ -52,7 +52,9 @@ func newMockOpenAI(t *testing.T, handler func(int, openAIRequest) string) (*Open
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		io.WriteString(w, handler(idx, req))
+		if _, err := io.WriteString(w, handler(idx, req)); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 	}))
 	t.Cleanup(svc.Close)
 	p, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
@@ -414,7 +416,7 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 	messages := []conversation.Message{
 		{Role: "user", Content: "earlier request"},
 		{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
-			{ToolCall: conversation.ToolCall{ID: "past", Name: name, Arguments: args}, Result: &output},
+			{ID: "past", Name: name, Arguments: args, Result: &output},
 		}}},
 		{Role: "assistant", Content: "already sent"},
 		{Role: "user", Content: "current request"},

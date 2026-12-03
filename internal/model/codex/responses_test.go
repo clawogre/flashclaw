@@ -73,8 +73,12 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 			}
 		}
 		w.Header().Set("Content-Type", "text/plain")
-		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n")
-		fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"final text\"}]}]}}\n\n")
+		if _, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n"); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
+		if _, err := fmt.Fprint(w, "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"final text\"}]}]}}\n\n"); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 	}))
 	if err := os.MkdirAll(s.state, 0700); err != nil {
 		t.Fatal(err)
@@ -181,7 +185,9 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 				code = "usage_limit_reached"
 			}
 			provider := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
-				fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"prior stream text\"}\n\n")
+				if _, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"prior stream text\"}\n\n"); err != nil {
+					t.Errorf("write fixture response: %v", err)
+				}
 				sse(w, map[string]any{"type": "response.reasoning_text.done", "text": "prior reasoning fixture"})
 				message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ")
 				diagnostic := map[string]any{"code": code, "message": message, "body": rawMarker}
@@ -210,7 +216,7 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 func TestCodexTransportErrorKeepsCause(t *testing.T) {
 	cause := errors.New("internal transport diagnostic with opaque credential")
 	c := client{http: &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
-		r.Body.Close()
+		_ = r.Body.Close()
 		return nil, cause
 	})}}
 	_, err := c.post(t.Context(), "https://synthetic.invalid?token=opaque", "application/json", strings.NewReader("{}"), nil)

@@ -238,7 +238,7 @@ func testDispatchAskWorkspaceMemory(t *testing.T) {
 				t.Fatal(err)
 			}
 			writeConfig(t, filepath.Join(workspace, "memory", "MEMORY.md"), note+"\n")
-			db := filepath.Join(workspace, "history.sqlite3")
+			db := filepath.Join(workspace, "db", "history.sqlite3")
 			writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: 'https://model.invalid/v1', api_key: test-key}\nstorage: {db_path: %q}\n%s", db, tc.setting))
 
 			transport := http.DefaultTransport
@@ -395,6 +395,9 @@ func TestDispatchWorkspaceRequiresPromptOnlyForModelCommands(t *testing.T) {
 
 func TestDispatchUsesPrivateDataConfigurationAndKeepsAskDBExplicit(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
+	if err := os.Chmod(data, 0700); err != nil {
+		t.Fatal(err)
+	}
 	createPrompt(t, work)
 	writeConfig(t, filepath.Join(work, config.DefaultPath), "unrecognized_legacy_fixture: true\n")
 	args := []string{"--workspace", work, "--data-dir", data}
@@ -419,6 +422,9 @@ func TestDispatchUsesPrivateDataConfigurationAndKeepsAskDBExplicit(t *testing.T)
 
 func TestDispatchLoginUsesSplitLayout(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
+	if err := os.Chmod(data, 0700); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(work)
 	// A relative state path stops login locally after the YAML is read.
 	writeConfig(t, filepath.Join(data, config.DefaultPath), "codex: {state_dir: relative-path}\n")

@@ -39,7 +39,7 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			source := &fakeEpochSource{
 				e:    conversation.Epoch{ID: epochID, CurrentVersion: 1},
-				rows: []conversation.StoredTurn{{ID: 1, Turn: conversation.Turn{User: summaryPrivateDetail}}},
+				rows: []conversation.StoredTurn{{ID: 1, User: summaryPrivateDetail}},
 			}
 			core, logs := observer.New(zap.ErrorLevel)
 			calls := 0
@@ -150,8 +150,8 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			src := &fakeEpochSource{e: conversation.Epoch{ID: 9, MemoryVersion: 1, CurrentVersion: 2},
 				rows: []conversation.StoredTurn{
-					{ID: 1, Turn: conversation.Turn{User: large}},
-					{ID: 2, Turn: conversation.Turn{User: "last selected turn"}},
+					{ID: 1, User: large},
+					{ID: 2, User: "last selected turn"},
 				}}
 			calls := 0
 			client := &http.Client{Transport: dailyTestTransport(func(r *http.Request) (*http.Response, error) {

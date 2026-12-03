@@ -126,7 +126,7 @@ func (s *Store) EpochTurns(ctx context.Context, e conversation.Epoch, afterID in
 		if err != nil {
 			return nil, err
 		}
-		turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}, MemoryReplyTarget: row.ReplyTarget})
+		turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, User: row.UserText, Assistant: row.AssistantText, MemoryReplyTarget: row.ReplyTarget})
 	}
 	if err := attachToolRounds(ctx, s.q, e.Key, turns); err != nil {
 		return nil, err

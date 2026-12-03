@@ -98,7 +98,7 @@ func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
 func TestTakeModelImagesUsesStoredAndLegacyRasterDimensions(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, err := Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	db, err := Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}

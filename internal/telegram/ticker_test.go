@@ -787,6 +787,9 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		http.DefaultTransport = transport
 		t.Cleanup(func() { http.DefaultTransport = previous })
 		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
 		data, _ := json.Marshal(map[string]any{
 			"access_token": "fixture-access", "refresh_token": "fixture-refresh", "account_id": "fixture-account", "expires_at": time.Now().Add(time.Hour),
 		})
@@ -905,7 +908,7 @@ func (r tickerTestResponse) respond(backend string) *http.Response {
 			output = append(output, map[string]any{"type": "function_call", "call_id": call.id, "name": call.name, "arguments": call.args, "status": "completed"})
 		}
 		payload, _ := json.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "output": output}})
-		fmt.Fprintf(w, "data: %s\n\n", payload)
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 	} else {
 		w.Header().Set("Content-Type", "application/json")
 		message := map[string]any{"role": "assistant", "content": r.text}

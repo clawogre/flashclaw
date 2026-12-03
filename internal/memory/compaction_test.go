@@ -47,7 +47,7 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
-			path := filepath.Join(dir, "history.sqlite3")
+			path := filepath.Join(dir, "db", "history.sqlite3")
 			store, err := sqlite.Open(ctx, path)
 			if err != nil {
 				t.Fatal(err)
@@ -166,7 +166,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
-			path := filepath.Join(dir, "history.sqlite3")
+			path := filepath.Join(dir, "db", "history.sqlite3")
 			store, err := sqlite.Open(ctx, path)
 			if err != nil {
 				t.Fatal(err)

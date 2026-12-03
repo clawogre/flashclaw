@@ -1,0 +1,9 @@
+version: "2"
+
+linters:
+  exclusions:
+    rules:
+      # Direct deferred calls may discard errors from best-effort cleanup.
+      # This does not exempt ordinary calls or calls inside a deferred body.
+      - linters: [errcheck]
+        source: '^\s*defer\s+[\w.]+\([^{}]*\)\s*(?://.*)?$'

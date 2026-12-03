@@ -89,7 +89,7 @@ func sendPacedPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, re
 	return m, confirmSend(k, m, err)
 }
 
-var errTelegramUnconfirmed = errors.New("Telegram did not acknowledge the message")
+var errTelegramUnconfirmed = errors.New("message not acknowledged by Telegram")
 
 func confirmSend(k conversation.Key, msg *models.Message, err error) error {
 	if err == nil && !acknowledgesTopic(msg, k) {

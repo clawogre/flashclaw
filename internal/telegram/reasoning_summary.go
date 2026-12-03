@@ -316,7 +316,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		return true
 	}
 	drain := func() {
-		for i := 0; i < turnProgressQueueLines; i++ {
+		for range turnProgressQueueLines {
 			select {
 			case line := <-reports:
 				queue(line)

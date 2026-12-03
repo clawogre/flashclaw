@@ -169,6 +169,9 @@ func traceAttempts(t *testing.T, spans []*tracepb.Span, rootName string, want in
 func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model {
 	t.Helper()
 	state := t.TempDir()
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
 	session, err := NewSession(state)
 	if err != nil {
 		t.Fatal(err)
@@ -197,7 +200,7 @@ func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model
 func sse(w http.ResponseWriter, event map[string]any) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	body, _ := json.Marshal(event)
-	fmt.Fprintf(w, "data: %s\n\n", body)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", body)
 }
 
 func responseEvent(w http.ResponseWriter, output ...map[string]any) {
@@ -233,7 +236,9 @@ func TestTraceCodexAttempts(t *testing.T) {
 	provider := syntheticCodex(t, true, func(w http.ResponseWriter, r *http.Request) {
 		combinedRequests++
 		if r.URL.Path == "/oauth/token" {
-			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":3600}`, access, testRefresh)
+			if _, err := fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":3600}`, access, testRefresh); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 			return
 		}
 		inferenceRequests++
@@ -256,7 +261,9 @@ func TestTraceCodexAttempts(t *testing.T) {
 				t.Error("summary request has wrong settings")
 			}
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprintf(w, `{"error":{"param":"reasoning.summary","message":%q}}`, access)
+			if _, err := fmt.Fprintf(w, `{"error":{"param":"reasoning.summary","message":%q}}`, access); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case 3:
 			reasoning, _ := request["reasoning"].(map[string]any)
 			if reasoning["summary"] != nil || reasoning["effort"] != "xhigh" {
@@ -278,7 +285,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 	})
 	stub := new(tracingTool)
 	provider.tools = stub
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "synthetic.sqlite"))
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "synthetic.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -368,7 +375,9 @@ func TestTraceCodexFailedStreams(t *testing.T) {
 				w.Header().Set("X-Private", "header-only-marker")
 				if tc.status != http.StatusOK {
 					w.WriteHeader(tc.status)
-					fmt.Fprintf(w, `{"error":{"message":%q}}`, testAccess)
+					if _, err := fmt.Fprintf(w, `{"error":{"message":%q}}`, testAccess); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 					return
 				}
 				sse(w, map[string]any{"type": "response.created", "response": map[string]any{"model": "partial-model"}})
@@ -381,7 +390,9 @@ func TestTraceCodexFailedStreams(t *testing.T) {
 				if tc.name == "error event" {
 					sse(w, map[string]any{"type": "error", "message": "exception Bearer " + testRefresh})
 				} else {
-					fmt.Fprint(w, "data: {\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs\",\"text\":\"partial summary\"}\n")
+					if _, err := fmt.Fprint(w, "data: {\"type\":\"response.reasoning_summary_text.done\",\"item_id\":\"rs\",\"text\":\"partial summary\"}\n"); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				}
 			})
 			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture input"}})
@@ -432,11 +443,11 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 				w := httptest.NewRecorder()
 				switch len(sent) {
 				case 1:
-					fmt.Fprint(w, `{"model":"chat-version","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`)
+					_, _ = fmt.Fprint(w, `{"model":"chat-version","choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"fixture","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"note.txt\"}"}}]},"finish_reason":"tool_calls"}]}`)
 				case 2:
-					fmt.Fprintf(w, `{"model":"chat-version","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},"choices":[{"message":{"role":"assistant","content":"fixture chat reply","new_field":%q},"finish_reason":"stop"}]}`, "provider extra "+testAPIKey)
+					_, _ = fmt.Fprintf(w, `{"model":"chat-version","usage":{"prompt_tokens":5,"completion_tokens":2,"total_tokens":7},"choices":[{"message":{"role":"assistant","content":"fixture chat reply","new_field":%q},"finish_reason":"stop"}]}`, "provider extra "+testAPIKey)
 				default:
-					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture chat summary"},"finish_reason":"stop"}]}`)
+					_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture chat summary"},"finish_reason":"stop"}]}`)
 				}
 				return w.Result(), nil
 			})}
@@ -491,12 +502,12 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 		w := httptest.NewRecorder()
 		if input.Messages[0].Content == conversation.CompactionPrompt {
 			summaryCalls++
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"automatic summary fixture"},"finish_reason":"stop"}]}`)
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"automatic summary fixture"},"finish_reason":"stop"}]}`)
 		} else {
 			if len(input.Messages) != 3 || !strings.Contains(input.Messages[1].Content, "automatic summary fixture") {
 				t.Error("final request did not use rebuilt history")
 			}
-			fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"automatic reply fixture"},"finish_reason":"stop"}]}`)
+			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"automatic reply fixture"},"finish_reason":"stop"}]}`)
 		}
 		return w.Result(), nil
 	})}
@@ -504,7 +515,7 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "automatic.sqlite"))
+	history, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "automatic.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -538,7 +549,7 @@ func TestTraceOpenAIPayloadLimit(t *testing.T) {
 	httpClient := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		w := httptest.NewRecorder()
-		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, large)
+		_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q}}]}`, large)
 		return w.Result(), nil
 	})}
 	p, err := model.NewOpenAI("https://upstream.invalid", "fixture-model", testAPIKey, "fixture prompt", httpClient)

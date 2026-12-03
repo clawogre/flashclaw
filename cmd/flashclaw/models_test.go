@@ -87,7 +87,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -109,7 +109,9 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 		defer r.Body.Close()
 		hosts = append(hosts, r.URL.Hostname())
 		w := httptest.NewRecorder()
-		io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`)
+		if _, err := io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 		return w.Result(), nil
 	})
 	const yamlConfig = `
@@ -237,7 +239,7 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "history.sqlite3"))
+			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "history.sqlite3"))
 			if err != nil {
 				t.Fatal(err)
 			}

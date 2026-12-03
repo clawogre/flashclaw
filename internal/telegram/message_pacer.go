@@ -18,7 +18,7 @@ const (
 	groupProgressQuota = 16 // Leave four slots for final replies.
 )
 
-var errTelegramPaced = errors.New("Telegram message rate budget unavailable before deadline")
+var errTelegramPaced = errors.New("message rate budget for Telegram unavailable before deadline")
 
 type messagePacerKey struct{}
 

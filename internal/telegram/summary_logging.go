@@ -109,8 +109,7 @@ func telegramRequestOutcome(err error, valid bool, success string) string {
 	if errors.As(err, &badJSON) || errors.As(err, &badType) {
 		return "invalid_response"
 	}
-	var rateLimit *bot.TooManyRequestsError
-	if errors.As(err, &rateLimit) {
+	if _, ok := errors.AsType[*bot.TooManyRequestsError](err); ok {
 		return "rate_limited"
 	}
 	var migrate *bot.MigrateError

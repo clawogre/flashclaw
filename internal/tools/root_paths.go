@@ -23,7 +23,7 @@ func openChildDir(root *os.Root, name string) (*os.Root, os.FileInfo, error) {
 	}
 	actual, err := child.Lstat(".")
 	if err != nil || !os.SameFile(expected, actual) {
-		child.Close()
+		_ = child.Close()
 		return nil, nil, errors.New("directory changed while opening it")
 	}
 	return child, actual, nil
@@ -48,11 +48,11 @@ func openRootedRegular(root *os.Root, name string, access int, check func(os.Fil
 	}
 	actual, err := f.Stat()
 	if err != nil || !os.SameFile(expected, actual) {
-		f.Close()
+		_ = f.Close()
 		return nil, errors.New("file changed while opening it")
 	}
 	if err := check(actual); err != nil {
-		f.Close()
+		_ = f.Close()
 		return nil, err
 	}
 	return f, nil

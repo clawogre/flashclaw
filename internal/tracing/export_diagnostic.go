@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 )
 
 type exportAttemptKey struct{}
@@ -73,12 +74,7 @@ func exportTimedOut(err error) bool {
 			return true
 		}
 		if joined, ok := err.(interface{ Unwrap() []error }); ok {
-			for _, cause := range joined.Unwrap() {
-				if exportTimedOut(cause) {
-					return true
-				}
-			}
-			return false
+			return slices.ContainsFunc(joined.Unwrap(), exportTimedOut)
 		}
 		err = errors.Unwrap(err)
 	}

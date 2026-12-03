@@ -135,7 +135,12 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		defer close(done)
 		done <- run(ctx, contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
 	}()
-	defer func() { cancel(); <-done }()
+	defer func() {
+		cancel()
+		if err := <-done; err != nil {
+			t.Errorf("stop polling: %v", err)
+		}
+	}()
 	batches <- []models.Update{
 		update(1, 1, firstTopic, chatID, userID+1, "unauthorized"),
 		update(2, 2, firstTopic, chatID+1, userID, "wrong chat"),

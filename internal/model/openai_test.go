@@ -32,7 +32,9 @@ func TestOpenAIRequest(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"pong"}}]}`)
+		if _, err := fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"pong"}}]}`); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 	}))
 	defer svc.Close()
 	client, err := NewOpenAI(svc.URL+"/api/v3/", "test-model", "test-key", testPrompt, svc.Client())
@@ -54,7 +56,7 @@ func TestOpenAIRejectsRedirectAndRetainsBody(t *testing.T) {
 		case "/chat/completions":
 			w.Header().Set("Location", "/credential-sink")
 			w.WriteHeader(http.StatusTemporaryRedirect)
-			fmt.Fprint(w, "synthetic response marker")
+			_, _ = fmt.Fprint(w, "synthetic response marker")
 		default:
 			redirected.Store(true)
 		}
@@ -89,7 +91,7 @@ func TestOpenAIResponseFailures(t *testing.T) {
 				defer r.Body.Close()
 				w := httptest.NewRecorder()
 				w.WriteHeader(tt.status)
-				fmt.Fprint(w, tt.body)
+				_, _ = fmt.Fprint(w, tt.body)
 				return w.Result(), nil
 			})
 			client, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, &http.Client{Transport: transport})

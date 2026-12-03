@@ -23,7 +23,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 )
 
-var shellTestScope = conversation.ShellJobScope{Key: conversation.Key{ChatID: -20, ThreadID: 42}}
+var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}
 
 func openShellTestStore(t *testing.T, path string) *sqlite.Store {
 	t.Helper()

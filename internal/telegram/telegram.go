@@ -92,7 +92,7 @@ func run(ctx context.Context, token string, chatIDs []int64, userID int64, model
 
 func runWithData(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
 	if len(chatIDs) == 0 || userID <= 0 {
-		return errors.New("Telegram requires an allowed chat and user")
+		return errors.New("an allowed chat and user are required for Telegram")
 	}
 	pacers := make(map[int64]*messagePacer, len(chatIDs))
 	for _, id := range chatIDs {
@@ -330,7 +330,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}))
 	b, err := bot.New(token, opts...)
 	if err != nil {
-		return errors.New("Telegram getMe failed; check the test bot token and connectivity")
+		return errors.New("getMe failed for Telegram; check the test bot token and connectivity")
 	}
 	registerContextCommands(b, enqueueMessage)
 	var tickerWakes map[int64]chan struct{}
@@ -386,9 +386,9 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	}
 	text := strings.TrimSpace(m.Text)
 	a := messageAttachment(m)
-	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued)}
-	item.indirect = m.ForwardOrigin != nil || m.ViaBot != nil
-	item.mediaSenderID = userID
+	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued),
+		indirect:      m.ForwardOrigin != nil || m.ViaBot != nil,
+		mediaSenderID: userID}
 	if a != nil && isVideoAttachment(a.kind) {
 		item.albumMemberDenied = !visualMessageSender(m)
 	}

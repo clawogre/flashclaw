@@ -251,7 +251,7 @@ func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err e
 	}
 	// A successful text-only result does not confirm the uploaded photos.
 	// The generated photo references are the last blocks of the rich reply.
-	unconfirmed := errors.New("Telegram did not acknowledge the rich photo blocks")
+	unconfirmed := errors.New("rich photo blocks not acknowledged by Telegram")
 	if msg.RichMessage == nil || len(msg.RichMessage.Blocks) < count {
 		return unconfirmed
 	}

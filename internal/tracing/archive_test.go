@@ -32,14 +32,14 @@ func TestArchiveRequiresDedicatedPrivateDirectory(t *testing.T) {
 	}
 	for _, dir := range []string{"relative", path("missing"), public, path("link"), filepath.Join(path("link"), "child"), workspace, filepath.Join(workspace, "inside"), root} {
 		if archive := openArchive(dir, workspace); archive != nil {
-			archive.root.Close()
+			_ = archive.root.Close()
 			t.Errorf("accepted unsafe archive directory %q", dir)
 		}
 	}
 	if archive := openArchive(private, workspace); archive == nil {
 		t.Fatal("rejected separate private directory")
 	} else {
-		archive.root.Close()
+		_ = archive.root.Close()
 	}
 }
 
