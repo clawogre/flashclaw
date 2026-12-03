@@ -64,7 +64,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 						}
 						tickersIn(ctx).signal()
 					case "shell":
-						ok, err := store.CreateShellJob(ctx, scope, exit.ID)
+						ok, err := store.CreateShellJob(ctx, scope, exit.ID, "")
 						if !ok || err != nil {
 							t.Fatalf("seed shell job = %t, %v", ok, err)
 						}

@@ -58,7 +58,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		}
 		query := func(id string) string { return run("shell_status", map[string]string{"id": id}).Output }
 		start := func(command string) string {
-			return run("start_shell", tools.ShellArgs{Command: command, Description: "Run a local shell fixture"}).Output
+			return run("start_shell", tools.StartShellArgs{Command: command, Name: "构建 RPM"}).Output
 		}
 		hasStart := false
 		for _, def := range set.Definitions() {

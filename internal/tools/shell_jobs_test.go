@@ -85,10 +85,22 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 	var progress []string
 	turn = WithActivitySink(turn, func(name, detail string) { progress = append(progress, name+" "+detail) })
 	set := ForTurn(shells.WithTools(WithTelegramTurn(turn), shellTestScope, func() bool { return true }), registry)
-	bad := set.Execute(turn, "start_shell", `{"command":"printf invalid > invalid","description":"bad\nline"}`)
-	if !strings.Contains(bad.Output, "description must be one nonblank line") || len(progress) != 0 {
-		t.Fatalf("invalid start = %s, progress = %v", bad.Output, progress)
+	for _, tc := range []struct{ label, args, want string }{
+		{"missing", `{"command":"printf invalid > invalid"}`, "name must be one nonblank line"},
+		{"old description", `{"command":"printf invalid > invalid","description":"old value"}`, "invalid tool arguments"},
+		{"new and old fields", `{"command":"printf invalid > invalid","name":"新任务","description":"old value"}`, "invalid tool arguments"},
+		{"multiline", `{"command":"printf invalid > invalid","name":"bad\nline"}`, "name must be one nonblank line"},
+		{"control", `{"command":"printf invalid > invalid","name":"bad\u0000name"}`, "name must be one nonblank line"},
+		{"blank", `{"command":"printf invalid > invalid","name":" "}`, "name must be one nonblank line"},
+		{"over 20 Unicode characters", fmt.Sprintf(`{"command":"printf invalid > invalid","name":%q}`, strings.Repeat("构", 21)), "name must be one nonblank line"},
+	} {
+		t.Run(tc.label, func(t *testing.T) {
+			bad := set.Execute(turn, "start_shell", tc.args)
+			require.Contains(t, bad.Output, tc.want)
+			require.Empty(t, progress)
+		})
 	}
+	require.True(t, conversation.ValidShellJobName(strings.Repeat("构", 20)))
 	if _, err := os.Stat(filepath.Join(workspace, "invalid")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("invalid command created a file: %v", err)
 	}
@@ -96,8 +108,8 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 while [[ ! -e release ]]; do sleep .02; done
 printf '%%0*d' %d 0; printf '%%0*d' %d 0 >&2
 exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
-	started := shellToolCall[shellStartResult](t, turn, set, "start_shell", ShellArgs{Command: command, Description: " Check bounded capture "})
-	if len(started.ID) < 26 || started.State != conversation.ShellRunning || len(progress) != 1 || progress[0] != "start_shell Check bounded capture" {
+	started := shellToolCall[shellStartResult](t, turn, set, "start_shell", StartShellArgs{Command: command, Name: "构建 RPM"})
+	if len(started.ID) < 26 || started.State != conversation.ShellRunning || len(progress) != 1 || progress[0] != "start_shell 构建 RPM" {
 		t.Fatalf("start = %+v, progress = %v", started, progress)
 	}
 	cancel()
@@ -114,7 +126,7 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	require.ErrorIs(t, err, os.ErrNotExist)
 	readOnly := ForTurn(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, nil), registry)
 	require.True(t, hasDefinition(readOnly.Definitions(), "start_shell"))
-	got := readOnly.Execute(ctx, "start_shell", `{"command":"printf denied > denied","description":"Disabled fixture"}`)
+	got := readOnly.Execute(ctx, "start_shell", `{"command":"printf denied > denied","name":"Disabled fixture"}`)
 	require.Contains(t, got.Output, "start_shell is unavailable")
 	require.Nil(t, got.Terminal)
 	_, err = os.Stat(filepath.Join(workspace, "denied"))
@@ -153,7 +165,7 @@ func TestBackgroundShellAdmission(t *testing.T) {
 	t.Run("launch failure is terminal", func(t *testing.T) {
 		store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
 		shells := newTestBackgroundShells(t, t.Context(), store, filepath.Join(t.TempDir(), "missing"))
-		job, err := shells.start(t.Context(), shellTestScope, "printf start")
+		job, err := shells.start(t.Context(), shellTestScope, "printf start", "fixture")
 		if err != nil || job.ID == "" || job.State != conversation.ShellLaunchFailed {
 			t.Fatalf("start = %+v, %v", job, err)
 		}
@@ -183,13 +195,13 @@ func TestBackgroundShellAdmission(t *testing.T) {
 		}
 		var existing string
 		for range maxBackgroundShells {
-			got, err := shells.start(ctx, shellTestScope, "exec sleep 30")
+			got, err := shells.start(ctx, shellTestScope, "exec sleep 30", "fixture")
 			if err != nil || got.State != conversation.ShellRunning {
 				t.Fatalf("start = %+v, %v", got, err)
 			}
 			existing = got.ID
 		}
-		if got, err := shells.start(ctx, other, "printf blocked"); err == nil || got.ID != "" {
+		if got, err := shells.start(ctx, other, "printf blocked", "fixture"); err == nil || got.ID != "" {
 			t.Fatalf("start above limit = %+v, %v", got, err)
 		}
 		if _, err := shells.status(ctx, other, existing); !errors.Is(err, conversation.ErrShellJobNotFound) {
@@ -207,10 +219,10 @@ func TestBackgroundShellAdmission(t *testing.T) {
 		}))
 		newScope := shellTestScope
 		newScope.Generation++
-		if got, err := shells.start(ctx, shellTestScope, "printf stale"); err == nil || got.ID != "" {
+		if got, err := shells.start(ctx, shellTestScope, "printf stale", "fixture"); err == nil || got.ID != "" {
 			t.Fatalf("start in stale session = %+v, %v", got, err)
 		}
-		if got, err := shells.start(ctx, newScope, "exit 0"); err != nil || got.State != conversation.ShellRunning {
+		if got, err := shells.start(ctx, newScope, "exit 0", "fixture"); err != nil || got.State != conversation.ShellRunning {
 			t.Fatalf("start after reset = %+v, %v", got, err)
 		}
 	})
@@ -222,8 +234,8 @@ type shellLifecycleStore struct {
 	beforeFinish func(conversation.ShellJob)
 }
 
-func (s shellLifecycleStore) CreateShellJob(ctx context.Context, scope conversation.ShellJobScope, id string) (bool, error) {
-	created, err := s.ShellJobStore.CreateShellJob(ctx, scope, id)
+func (s shellLifecycleStore) CreateShellJob(ctx context.Context, scope conversation.ShellJobScope, id, name string) (bool, error) {
+	created, err := s.ShellJobStore.CreateShellJob(ctx, scope, id, name)
 	if created && s.afterCreate != nil {
 		s.afterCreate()
 	}
@@ -268,7 +280,7 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 		shells := newTestBackgroundShells(t, lifetime, delayed, workspace)
 		started := make(chan shellStartResult, 1)
 		go func() {
-			job, err := shells.start(ctx, shellTestScope, "printf forbidden > ran")
+			job, err := shells.start(ctx, shellTestScope, "printf forbidden > ran", "fixture")
 			assert.NoError(t, err)
 			started <- job
 		}()
@@ -299,7 +311,7 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 			}
 		}}
 		shells := newTestBackgroundShells(t, ctx, delayed, shellTestWorkspace(t))
-		if _, err := shells.start(ctx, shellTestScope, "exit 19"); err != nil {
+		if _, err := shells.start(ctx, shellTestScope, "exit 19", "fixture"); err != nil {
 			t.Fatal(err)
 		}
 		actual := waitShellTest(t, ctx, completed)
@@ -317,12 +329,12 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 		waitShellTest(t, ctx, committed)
 		newScope := shellTestScope
 		newScope.Generation++
-		if _, err := shells.start(ctx, newScope, "exit 0"); err == nil || !strings.Contains(err.Error(), "resetting") {
+		if _, err := shells.start(ctx, newScope, "exit 0", "fixture"); err == nil || !strings.Contains(err.Error(), "resetting") {
 			t.Fatalf("start while reset was draining = %v", err)
 		}
 		otherScope := shellTestScope
 		otherScope.ThreadID++
-		other, err := shells.start(ctx, otherScope, "exec sleep 30")
+		other, err := shells.start(ctx, otherScope, "exec sleep 30", "fixture")
 		if err != nil || other.State != conversation.ShellRunning {
 			t.Fatalf("other topic blocked by reset: %+v, %v", other, err)
 		}
@@ -357,11 +369,11 @@ func TestBackgroundShellShutdownAndRestart(t *testing.T) {
 	lifetime, stop := context.WithCancel(ctx)
 	defer stop()
 	shells := newTestBackgroundShells(t, lifetime, store, workspace)
-	running, err := shells.start(ctx, shellTestScope, "printf once >> launches; printf partial; exec sleep 30")
+	running, err := shells.start(ctx, shellTestScope, "printf once >> launches; printf partial; exec sleep 30", "fixture")
 	if err != nil || running.State != conversation.ShellRunning {
 		t.Fatalf("running start = %+v, %v", running, err)
 	}
-	exited, err := shells.start(ctx, shellTestScope, "printf completed; exit 0")
+	exited, err := shells.start(ctx, shellTestScope, "printf completed; exit 0", "fixture")
 	if err != nil || exited.State != conversation.ShellRunning {
 		t.Fatalf("short command start = %+v, %v", exited, err)
 	}
@@ -393,7 +405,7 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	if path := os.Getenv("FLASHCLAW_SHELL_CRASH_DB"); path != "" {
 		store := openShellTestStore(t, path)
 		shells := newTestBackgroundShells(t, t.Context(), store, os.Getenv("FLASHCLAW_SHELL_CRASH_WORKSPACE"))
-		job, err := shells.start(t.Context(), shellTestScope, "printf once >> launches; sleep 60 & printf '%s\n' \"$!\"; wait")
+		job, err := shells.start(t.Context(), shellTestScope, "printf once >> launches; sleep 60 & printf '%s\n' \"$!\"; wait", "fixture")
 		if err != nil || job.State != conversation.ShellRunning {
 			t.Fatalf("crash fixture start = %+v, %v", job, err)
 		}

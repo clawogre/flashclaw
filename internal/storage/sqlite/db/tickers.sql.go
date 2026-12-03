@@ -84,7 +84,7 @@ UPDATE session_ticker_events SET announced = 1 WHERE id IN (
     SELECT e.id FROM session_ticker_events AS e WHERE e.chat_id = ? AND e.thread_id = ? AND e.announced = 0
     ORDER BY e.id LIMIT ?3
 )
-RETURNING id, chat_id, thread_id, name, description, scheduled_at, announced
+RETURNING id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger
 `
 
 type AnnounceTickerEventsParams struct {
@@ -110,6 +110,7 @@ func (q *Queries) AnnounceTickerEvents(ctx context.Context, arg AnnounceTickerEv
 			&i.Description,
 			&i.ScheduledAt,
 			&i.Announced,
+			&i.LastTrigger,
 		); err != nil {
 			return nil, err
 		}
@@ -227,7 +228,7 @@ func (q *Queries) HasPendingTickerEvents(ctx context.Context, arg HasPendingTick
 }
 
 const insertTickerEvent = `-- name: InsertTickerEvent :exec
-INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at) VALUES (?, ?, ?, ?, ?)
+INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at, last_trigger) VALUES (?, ?, ?, ?, ?, ?)
 `
 
 type InsertTickerEventParams struct {
@@ -236,6 +237,7 @@ type InsertTickerEventParams struct {
 	Name        string
 	Description string
 	ScheduledAt int64
+	LastTrigger int64
 }
 
 func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventParams) error {
@@ -245,6 +247,7 @@ func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventPa
 		arg.Name,
 		arg.Description,
 		arg.ScheduledAt,
+		arg.LastTrigger,
 	)
 	return err
 }
@@ -443,7 +446,7 @@ DELETE FROM session_ticker_events WHERE id IN (
     SELECT e.id FROM session_ticker_events AS e WHERE e.chat_id = ? AND e.thread_id = ?
     ORDER BY e.scheduled_at, e.id LIMIT ?3
 )
-RETURNING id, chat_id, thread_id, name, description, scheduled_at, announced
+RETURNING id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger
 `
 
 type TakeTickerEventsParams struct {
@@ -469,6 +472,7 @@ func (q *Queries) TakeTickerEvents(ctx context.Context, arg TakeTickerEventsPara
 			&i.Description,
 			&i.ScheduledAt,
 			&i.Announced,
+			&i.LastTrigger,
 		); err != nil {
 			return nil, err
 		}

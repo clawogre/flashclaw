@@ -3,6 +3,9 @@ package conversation
 import (
 	"context"
 	"errors"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 type ShellJobScope struct {
@@ -23,6 +26,21 @@ const (
 
 var ErrShellJobNotFound = errors.New("shell job not found in this session")
 
+// ValidShellJobName bounds the label used in Telegram progress.
+func ValidShellJobName(name string) bool {
+	return strings.TrimSpace(name) != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 20 &&
+		!strings.ContainsFunc(name, func(r rune) bool {
+			return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control)
+		})
+}
+
+func ShellJobDisplayName(name string) string {
+	if ValidShellJobName(name) {
+		return name
+	}
+	return "未命名任务"
+}
+
 type ShellJobOutput struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`
@@ -31,6 +49,7 @@ type ShellJobOutput struct {
 
 type ShellJob struct {
 	ID       string        `json:"id"`
+	Name     string        `json:"-"`
 	State    ShellJobState `json:"state"`
 	ExitCode *int          `json:"exit_code,omitempty"`
 	ShellJobOutput
@@ -40,7 +59,7 @@ type ShellJob struct {
 // the current session. A running job can save its final state after a reset.
 type ShellJobStore interface {
 	ShellGeneration(context.Context, Key) (int64, error)
-	CreateShellJob(context.Context, ShellJobScope, string) (bool, error)
+	CreateShellJob(ctx context.Context, scope ShellJobScope, id, name string) (bool, error)
 	ReadShellJob(context.Context, ShellJobScope, string) (ShellJob, error)
 	SaveShellJob(context.Context, ShellJobScope, ShellJob) error
 	InterruptShellJobs(context.Context, int64) error

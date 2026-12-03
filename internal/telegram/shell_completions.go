@@ -90,7 +90,7 @@ func (c *topicShellCompletions) claimNext(ctx context.Context) (*shellCompletion
 	return &shellCompletionNotice{scope: scope, event: events[0]}, nil
 }
 
-func (c *topicShellCompletions) withSource(ctx context.Context, queue *topicInbox, scope conversation.ShellJobScope, claimed func()) context.Context {
+func (c *topicShellCompletions) withSource(ctx context.Context, queue *topicInbox, scope conversation.ShellJobScope, claimed func([]conversation.ShellCompletion)) context.Context {
 	if c == nil {
 		return ctx
 	}
@@ -100,10 +100,17 @@ func (c *topicShellCompletions) withSource(ctx context.Context, queue *topicInbo
 		}
 		events, err := c.take(ctx, scope, limit)
 		if len(events) != 0 && claimed != nil {
-			claimed()
+			claimed(events)
 		}
 		return events, err
 	})
+}
+
+func reportShellCompletion(report func(progressLine), event conversation.ShellCompletion) {
+	if event.State != conversation.ShellExited {
+		return
+	}
+	report(progressLine{text: "🏁 后台任务结束：" + conversation.ShellJobDisplayName(event.Name)})
 }
 
 func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, logger *zap.Logger) {
@@ -120,7 +127,12 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		turn.End(err)
 	}()
 
+	// This turn has no timer source. Keep pending timer notices with the
+	// turn that can claim them and give this completion its own progress.
+	progress := startProgressSegment(conversation.ShutdownGrace(ctx), b, notice.scope.Key, nil, "", false)
+	reportShellCompletion(progress.reportLine, notice.event)
 	modelCtx, cancel := context.WithCancel(ctx)
+	modelCtx = tools.WithActivitySink(modelCtx, progress.reportActivity)
 	var silentReason string
 	modelCtx = tools.WithShellCompletion(modelCtx)
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
@@ -138,13 +150,21 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 			return tickers.manage(ctx, cmd)
 		})
 	}
-	modelCtx = completions.withSource(modelCtx, queue, notice.scope, nil)
+	modelCtx = completions.withSource(modelCtx, queue, notice.scope, func(events []conversation.ShellCompletion) {
+		for _, event := range events {
+			reportShellCompletion(progress.reportLine, event)
+		}
+	})
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		return reply.prepareAttachments(text, nil)
 	})
 	reply.text, err = session.ReplyToShellCompletion(modelCtx, notice.event)
 	cancel()
+	if err == nil && silentReason != "" {
+		progress.reportSilentCompletion(silentReason)
+	}
+	progress.finish().log(logger)
 	if err != nil {
 		if ctx.Err() == nil {
 			reason, _ := turnErrorDetails(err)
@@ -153,9 +173,6 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		return
 	}
 	if silentReason != "" {
-		progress := startTurnProgress(ctx, b, notice.scope.Key)
-		progress.reportSilentCompletion(silentReason)
-		progress.finish().log(logger)
 		completed = true
 		return
 	}

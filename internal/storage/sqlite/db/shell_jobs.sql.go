@@ -25,8 +25,8 @@ func (q *Queries) ClearShellCompletions(ctx context.Context, arg ClearShellCompl
 }
 
 const createShellJob = `-- name: CreateShellJob :execrows
-INSERT INTO shell_jobs (id, chat_id, thread_id, generation)
-SELECT ?1, ?2, ?3, ?4
+INSERT INTO shell_jobs (id, chat_id, thread_id, generation, name)
+SELECT ?1, ?2, ?3, ?4, ?5
 WHERE ?4 = CAST(COALESCE((SELECT shell_generation FROM conversation_contexts
     WHERE chat_id = ?2 AND thread_id = ?3), 0) AS INTEGER)
 `
@@ -36,6 +36,7 @@ type CreateShellJobParams struct {
 	ChatID     int64
 	ThreadID   int64
 	Generation int64
+	Name       string
 }
 
 func (q *Queries) CreateShellJob(ctx context.Context, arg CreateShellJobParams) (int64, error) {
@@ -44,6 +45,7 @@ func (q *Queries) CreateShellJob(ctx context.Context, arg CreateShellJobParams) 
 		arg.ChatID,
 		arg.ThreadID,
 		arg.Generation,
+		arg.Name,
 	)
 	if err != nil {
 		return 0, err
@@ -97,7 +99,7 @@ func (q *Queries) PendingShellCompletionTopics(ctx context.Context, arg PendingS
 }
 
 const readShellJob = `-- name: ReadShellJob :one
-SELECT state, exit_code, stdout, stderr, truncated
+SELECT state, exit_code, stdout, stderr, truncated, name
 FROM shell_jobs AS job
 WHERE job.id = ?1 AND job.chat_id = ?2 AND job.thread_id = ?3
   AND job.generation = ?4
@@ -118,6 +120,7 @@ type ReadShellJobRow struct {
 	Stdout    []byte
 	Stderr    []byte
 	Truncated int64
+	Name      string
 }
 
 func (q *Queries) ReadShellJob(ctx context.Context, arg ReadShellJobParams) (ReadShellJobRow, error) {
@@ -134,6 +137,7 @@ func (q *Queries) ReadShellJob(ctx context.Context, arg ReadShellJobParams) (Rea
 		&i.Stdout,
 		&i.Stderr,
 		&i.Truncated,
+		&i.Name,
 	)
 	return i, err
 }
@@ -239,7 +243,7 @@ WHERE id IN (
           WHERE c.chat_id = ?1 AND c.thread_id = ?2), 0) AS INTEGER)
     ORDER BY job.id LIMIT ?4
 )
-RETURNING id, exit_code
+RETURNING id, exit_code, name
 `
 
 type TakeShellCompletionsParams struct {
@@ -252,6 +256,7 @@ type TakeShellCompletionsParams struct {
 type TakeShellCompletionsRow struct {
 	ID       string
 	ExitCode sql.NullInt64
+	Name     string
 }
 
 func (q *Queries) TakeShellCompletions(ctx context.Context, arg TakeShellCompletionsParams) ([]TakeShellCompletionsRow, error) {
@@ -268,7 +273,7 @@ func (q *Queries) TakeShellCompletions(ctx context.Context, arg TakeShellComplet
 	var items []TakeShellCompletionsRow
 	for rows.Next() {
 		var i TakeShellCompletionsRow
-		if err := rows.Scan(&i.ID, &i.ExitCode); err != nil {
+		if err := rows.Scan(&i.ID, &i.ExitCode, &i.Name); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

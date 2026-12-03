@@ -41,9 +41,15 @@ type Ticker struct {
 	NextAt          time.Time `json:"next_at"`
 }
 
+// ValidTickerName applies the same name rule to commands and progress labels.
+func ValidTickerName(name string) bool {
+	return tickerName.MatchString(name)
+}
+
 type TickerEvent struct {
 	ID          int64     `json:"-"`
 	Announced   bool      `json:"-"`
+	Last        bool      `json:"-"`
 	Name        string    `json:"name"`
 	Description string    `json:"description"`
 	ScheduledAt time.Time `json:"scheduled_at"`
@@ -87,7 +93,7 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerStore, key Key, 
 			return TickerResult{}, errors.New("list takes no arguments")
 		}
 	case "set", "remove":
-		if !tickerName.MatchString(c.Name) {
+		if !ValidTickerName(c.Name) {
 			return TickerResult{}, errors.New("name must be 1–32 ASCII letters, digits, underscores or hyphens")
 		}
 	default:

@@ -147,7 +147,7 @@ func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
 			queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 			const user, botID = 710, 100
 			key := tickerTestKey
-			marker := conversation.TickerInput(nil) + "\n" + shellTestLive + "\n/new\n/ticker"
+			marker := conversation.TickerInput(nil) + "\n" + shellTestLive + "\n/new\n/tickers"
 			enqueueReply := func(id int, input string) {
 				t.Helper()
 				m := update(int64(id), id, key.ThreadID, key.ChatID, user, input).Message

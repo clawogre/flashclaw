@@ -66,6 +66,10 @@ func TestManageTickerMinimumInterval(t *testing.T) {
 					step.interval, step.lifetime, step.id)
 				calls = append(calls, tickerTestCall{step.id, "manage_ticker", args})
 			}
+			calls = append(calls,
+				tickerTestCall{"missing", "manage_ticker", `{"action":"remove","name":"missing"}`},
+				tickerTestCall{"bad-name", "manage_ticker", `{"action":"remove","name":"invalid private name"}`},
+			)
 			first.reply <- tickerTestResponse{calls: calls}
 			second := waitTicker(t, ctx, requests)
 			results := make(map[string]string)
@@ -80,7 +84,12 @@ func TestManageTickerMinimumInterval(t *testing.T) {
 				}
 			}
 			second.reply <- tickerTestResponse{text: "timer updated"}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "timer updated", "")
+			progress := tickerProgressBeforeReply(t, ctx, outputs, "timer updated")
+			const attempt = "▶️ 启动定时器 report"
+			require.Equal(t, "🧠 working\n"+strings.Join([]string{
+				attempt, attempt, attempt, attempt, attempt,
+				"⏹️ 终止定时器 missing",
+			}, "\n"), progress)
 			checkTickerFirstFire(t, store, 4, "update")
 		})
 	}
@@ -138,8 +147,11 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			}
 			checkTickerEvents(t, second.items[5].text, 5, 10, 15)
 			second.reply <- tickerTestResponse{text: "foreground answer"}
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+strings.Repeat(tickerTestTrigger+"\n", 2)+tickerTestTrigger, "101")
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
+			progress := tickerProgressBeforeReply(t, ctx, outputs, "foreground answer")
+			require.Equal(t, 3, strings.Count(progress, tickerTestTrigger))
+			require.Contains(t, progress, "🗓️ 查询定时器")
+			require.Contains(t, progress, "▶️ 启动定时器 extra")
+			require.NotContains(t, progress, "review later")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
 			if len(turns) != 1 || len(turns[0].ToolRounds) != 1 || turns[0].ToolRounds[0].InputBytes != len("foreground request") ||
 				turns[0].User != "foreground request\n\n"+second.items[5].text || turns[0].Assistant != "foreground answer" {
@@ -157,18 +169,65 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 	}
 }
 
+func TestTickerLastTriggerInActiveTurn(t *testing.T) {
+	for _, lifetime := range []string{"9m", "10m"} {
+		t.Run(lifetime, func(t *testing.T) {
+			ctx, requests, provider := tickerTestModel(t, "openai")
+			store := openContextTestStore(t)
+			cmd := conversation.TickerCommand{Action: "set", Name: "report", Interval: "3m", ExpiresIn: lifetime, Description: tickerTestDescription}
+			result, err := cmd.Execute(ctx, store, tickerTestKey, tickerTestStart)
+			require.NoError(t, err)
+			require.Len(t, result.Tickers, 1)
+			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
+			require.True(t, queue.enqueue(incoming{messageID: 1, text: "foreground request"}))
+			first := waitTicker(t, ctx, requests)
+			progress := "🧠 working"
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", progress, "")
+			for _, minute := range []time.Duration{3, 6, 9} {
+				pollTestTicker(t, ctx, tickers, tickerTestStart.Add(minute*time.Minute))
+				progress += "\n" + tickerTestTrigger
+				if minute == 9 {
+					progress += "\n⏹️ 终止定时器 report"
+				}
+				checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", progress, "101")
+			}
+			first.reply <- tickerTestResponse{calls: []tickerTestCall{{"list", "manage_ticker", `{"action":"list"}`}}}
+			second := waitTicker(t, ctx, requests)
+			input := second.items[len(second.items)-1].text
+			checkTickerEvents(t, input, 3, 6, 9)
+			require.NotContains(t, input, "last_trigger")
+			require.NotContains(t, input, "终止定时器")
+			second.reply <- tickerTestResponse{text: "foreground answer"}
+			progress = tickerProgressBeforeReply(t, ctx, outputs, "foreground answer")
+			require.Equal(t, 1, strings.Count(progress, "⏹️ 终止定时器 report"))
+
+			pollTestTicker(t, ctx, tickers, result.Tickers[0].ExpiresAt.Add(time.Second))
+			require.True(t, queue.enqueue(incoming{messageID: 110, text: "next user turn"}))
+			third := waitTicker(t, ctx, requests)
+			require.Equal(t, "next user turn", third.items[len(third.items)-1].text)
+			third.reply <- tickerTestResponse{text: "next answer"}
+			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "next answer", "")
+			_, turns := loadContextTestTurns(t, store, tickerTestKey)
+			require.Len(t, turns, 2)
+			require.Equal(t, "foreground request\n\n"+input, turns[0].User)
+		})
+	}
+}
+
 func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			store := openContextTestStore(t)
-			seedTicker(t, store, tickerTestKey)
+			cmd := conversation.TickerCommand{Action: "set", Name: "report", Interval: "5m", ExpiresIn: "5m", Description: tickerTestDescription}
+			_, err := cmd.Execute(t.Context(), store, tickerTestKey, tickerTestStart)
+			require.NoError(t, err)
 			ctx, requests, provider := tickerTestModel(t, backend)
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			first := waitTicker(t, ctx, requests)
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
 			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger+"\n⏹️ 终止定时器 report", "101")
 			first.reply <- tickerTestResponse{text: "foreground answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
 			second := waitTicker(t, ctx, requests)
@@ -587,6 +646,9 @@ func checkTickerEvents(t *testing.T, input string, minutes ...int) {
 		json.Unmarshal([]byte(payload), &got) != nil || len(got) != len(minutes) {
 		t.Fatalf("timer input = %q, expected %d events", input, len(minutes))
 	}
+	wire, err := json.Marshal(got)
+	require.NoError(t, err)
+	require.JSONEq(t, string(wire), payload)
 	for i, minute := range minutes {
 		if got[i].Name != "report" || got[i].Description != tickerTestDescription || !got[i].ScheduledAt.Equal(tickerTestStart.Add(time.Duration(minute)*time.Minute)) {
 			t.Fatalf("timer input %d = %+v, want scheduled at minute %d", i, got[i], minute)
@@ -601,6 +663,19 @@ func checkTickerDisplay(t *testing.T, got contextTestOutput, method, text, id st
 		gotText = testRichMarkdown(t, got.form.Get("rich_message"))
 	}
 	checkTickerDisplayText(t, got, method, gotText, text, id)
+}
+
+func tickerProgressBeforeReply(t *testing.T, ctx context.Context, outputs <-chan contextTestOutput, answer string) string {
+	t.Helper()
+	var progress string
+	for {
+		out := waitTicker(t, ctx, outputs)
+		if out.method == "sendRichMessage" {
+			checkTickerDisplay(t, out, "sendRichMessage", answer, "")
+			return progress
+		}
+		progress = progressTextWithoutTimestamps(t, out.form.Get("text"))
+	}
 }
 
 func checkTickerProgress(t *testing.T, got contextTestOutput, method, text, id string) {

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -39,6 +40,7 @@ func WithTelegramWait(ctx context.Context, wait func(context.Context) WaitReason
 		if input.Seconds < 1 || input.Seconds > 60 {
 			return TurnResult{Output: resultJSON(nil, errors.New("seconds must be an integer from 1 to 60"))}
 		}
+		reportActivity(ctx, telegramWait.Name, strconv.Itoa(input.Seconds))
 		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(input.Seconds)*time.Second)
 		defer cancel()
 		reason := wait(waitCtx)

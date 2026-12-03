@@ -204,7 +204,7 @@ func TestProgressSegmentTimestampsHeaderBeforePriorSegmentFinishes(t *testing.T)
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
 		previous := make(chan struct{})
-		finish := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "↪️ 已接入补充").finish
+		finish := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "↪️ 已接入补充", true).finish
 		noReasoningSummaryCall(t, calls)
 		time.Sleep(time.Minute)
 		close(previous)
@@ -452,7 +452,7 @@ func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
 		previous := make(chan struct{})
-		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "")
+		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "", true)
 		for i := range turnProgressQueueLines {
 			progress.reportToolRoundText(fmt.Sprintf("step %d", i))
 		}
@@ -476,5 +476,39 @@ func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
 		if completions != 1 {
 			t.Fatalf("published %d completion lines, want 1", completions)
 		}
+	})
+}
+
+func TestLastTickerNoticeStaysWithItsTriggerInPacedBatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		key := reasoningSummaryTestTopic
+		ctx := withTopicTickers(withMessagePacer(t.Context(), false), nil, key, time.Now)
+		tickers := tickersIn(ctx)
+		progress := startTurnProgress(ctx, b, key)
+		defer progress.finish()
+		progress.reportActivity("manage_ticker", "list")
+		nextReasoningSummaryCall(t, calls, "sendMessage")
+
+		first := &tickerNotice{event: conversation.TickerEvent{Name: "first", Last: true}}
+		second := &tickerNotice{event: conversation.TickerEvent{Name: "second", Last: true}}
+		tickers.start(first)
+		tickers.start(second)
+		progress.finish()
+		edited := nextReasoningSummaryCall(t, calls, "editMessageText")
+		require.Equal(t, "🗓️ 查询定时器\n⏱️ 定时器 first 触发\n⏹️ 终止定时器 first\n⏱️ 定时器 second 触发\n⏹️ 终止定时器 second",
+			progressTextWithoutTimestamps(t, edited.Get("text")))
+
+		// A later visible reply makes the old progress unavailable for reuse.
+		// The resumed event keeps its existing processing line.
+		tickers.display.noteMessage(816)
+		first.event.Announced = true
+		resumed := startTurnProgress(ctx, b, key)
+		defer resumed.finish()
+		tickers.start(first)
+		resumed.finish()
+		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
+		require.Equal(t, "⏱️ 定时器 first 正在处理", progressTextWithoutTimestamps(t, sent.Get("text")))
+		noReasoningSummaryCall(t, calls)
 	})
 }

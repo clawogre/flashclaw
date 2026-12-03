@@ -51,7 +51,7 @@ func seedCompletionForRetry(t *testing.T, ctx context.Context, s *sqlite.Store, 
 	g, err := s.ShellGeneration(ctx, key)
 	require.NoError(t, err)
 	scope := conversation.ShellJobScope{Key: key, Generation: g}
-	if created, err := s.CreateShellJob(ctx, scope, id); err != nil || !created {
+	if created, err := s.CreateShellJob(ctx, scope, id, ""); err != nil || !created {
 		t.Fatalf("create shell record: %t, %v", created, err)
 	}
 	code := 7

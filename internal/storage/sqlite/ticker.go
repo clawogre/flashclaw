@@ -158,8 +158,13 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 		if err != nil {
 			return 0, fmt.Errorf("read next timer deadline: %w", err)
 		}
+		var last int64
+		if row.NextAt+row.IntervalNs > row.ExpiresAt {
+			last = 1
+		}
 		if err := q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
 			ChatID: chatID, ThreadID: row.ThreadID, Name: row.Name, Description: row.Description, ScheduledAt: row.NextAt,
+			LastTrigger: last,
 		}); err != nil {
 			return 0, fmt.Errorf("insert timer event: %w", err)
 		}
@@ -232,7 +237,7 @@ func tickerEvents(rows []db.SessionTickerEvent) []conversation.TickerEvent {
 	events := make([]conversation.TickerEvent, len(rows))
 	for i, row := range rows {
 		events[i] = conversation.TickerEvent{
-			ID: row.ID, Announced: row.Announced != 0, Name: row.Name, Description: row.Description,
+			ID: row.ID, Announced: row.Announced != 0, Last: row.LastTrigger != 0, Name: row.Name, Description: row.Description,
 			ScheduledAt: time.Unix(0, row.ScheduledAt).UTC(),
 		}
 	}

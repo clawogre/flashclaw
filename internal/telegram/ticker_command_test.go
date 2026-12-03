@@ -26,11 +26,15 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 		edit        func(*models.Message)
 		routed      bool
 	}{
-		{name: "addressed to an alias", token: "/ticker@FlashClaw_Alias_Bot", routed: true},
-		{name: "another bot", token: "/ticker@another_bot"},
-		{name: "wrong user", token: "/ticker", edit: func(m *models.Message) { m.From.ID++ }},
-		{name: "forwarded", token: "/ticker", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }},
-		{name: "quoted", token: "/ticker", edit: func(m *models.Message) {
+		{name: "standalone", token: "/tickers", routed: true},
+		{name: "addressed to this bot", token: "/tickers@FlashClaw_Alias_Bot", routed: true},
+		{name: "another bot", token: "/tickers@another_bot"},
+		{name: "legacy alias", token: "/ticker"},
+		{name: "legacy set", token: "/ticker", edit: func(m *models.Message) { m.Text += " set report 5m 1h fixture" }},
+		{name: "arguments", token: "/tickers", edit: func(m *models.Message) { m.Text += " remove report" }},
+		{name: "wrong user", token: "/tickers", edit: func(m *models.Message) { m.From.ID++ }},
+		{name: "forwarded", token: "/tickers", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }},
+		{name: "quoted", token: "/tickers", edit: func(m *models.Message) {
 			m.Entities = append(m.Entities, models.MessageEntity{Type: models.MessageEntityTypeBlockquote, Length: len(m.Text)})
 		}},
 	} {
@@ -46,14 +50,13 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 			registerContextCommands(b, func(b *bot.Bot, u *models.Update, cmd contextCommand) {
 				_, got, routed = route(u.Message, tickerTestKey.ChatID, 9, b.ID(), cmd, nil)
 			})
-			const args = "set report 5m 1h 检查🕐 报告   进度"
-			u := commandUpdate(21, tickerTestKey.ThreadID, tickerTestKey.ChatID, 9, tc.token+" "+args)
+			u := commandUpdate(21, tickerTestKey.ThreadID, tickerTestKey.ChatID, 9, tc.token)
 			u.Message.Entities[0].Length = len(tc.token)
 			if tc.edit != nil {
 				tc.edit(u.Message)
 			}
 			b.ProcessUpdate(t.Context(), &u)
-			if routed != tc.routed || routed && (got.command != commandTicker || got.text != args) {
+			if routed != tc.routed || routed && (got.command != commandTicker || got.text != "") {
 				t.Fatalf("command = %+v, routed = %v", got, routed)
 			}
 		})
@@ -70,34 +73,16 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 			return "unexpected model call", nil
 		})
 		queue, outputs, _ := startTickerTopic(t, ctx, model, store, store)
-		const updatedList = "当前话题的定时器\n\nreport · 3m · 检查🕐  报告"
-		for _, step := range []struct{ args, prefix string }{
-			{"", "当前话题没有定时器"},
-			{"set report 2m 1h invalid", "定时器命令无效\ninterval must be 3m–30d"},
-			{"set report 5m 31d invalid", "定时器命令无效"},
-			{"set report 10m 5m invalid", "定时器命令无效"},
-			{"set report 4m 1h 检查🕐  报告", "已设置定时器 report"},
-			{"list", "当前话题的定时器\n\nreport · 4m · 检查🕐  报告"},
-			{"set report 3m 1h 检查🕐  报告", "已设置定时器 report"},
-			{"set report 2m 1h invalid update", "定时器命令无效\ninterval must be 3m–30d"},
-			{"set report 3m 2m invalid lifetime", "定时器命令无效\nexpiration must be at least the interval"},
-			{"list", updatedList},
-			{"remove report", "已移除定时器 report"},
-			{"remove report", "定时器命令无效"},
-			{"list with arguments", "定时器命令无效"},
-		} {
-			queue.enqueue(incoming{command: commandTicker, text: step.args})
-			got := waitTicker(t, ctx, outputs)
-			if got.method != "sendMessage" || !strings.HasPrefix(got.form.Get("text"), step.prefix) {
-				t.Fatalf("command %q got %s %q, want prefix %q", step.args, got.method, got.form.Get("text"), step.prefix)
-			}
-			if step.prefix == updatedList {
-				checkTickerFirstFire(t, store, 3, "检查🕐  报告")
-			}
-		}
-		if timers, err := store.ListTickers(ctx, other, tickerTestStart); err != nil || len(timers) != 1 || timers[0].Description != tickerTestDescription {
-			t.Fatalf("other topic settings = %+v, %v", timers, err)
-		}
+		require.True(t, queue.enqueue(incoming{command: commandTicker}))
+		checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "当前话题没有定时器。", "")
+
+		seedTicker(t, store, tickerTestKey)
+		require.True(t, queue.enqueue(incoming{command: commandTicker}))
+		got := waitTicker(t, ctx, outputs)
+		require.Equal(t, "sendMessage", got.method)
+		require.True(t, strings.HasPrefix(got.form.Get("text"), "当前话题的定时器\n\nreport · 5m · "+tickerTestDescription))
+		require.Empty(t, outputs)
+
 	})
 }
 
@@ -171,7 +156,7 @@ func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
 	store := openContextTestStore(t)
-	cmd := conversation.TickerCommand{Action: "set", Name: "report", Interval: "5m", ExpiresIn: "1h", Description: tickerTestDescription}
+	cmd := conversation.TickerCommand{Action: "set", Name: "report", Interval: "5m", ExpiresIn: "5m", Description: tickerTestDescription}
 	setAt := time.Now().Add(-6 * time.Minute)
 	if _, err := cmd.Execute(ctx, store, tickerTestKey, setAt); err != nil {
 		t.Fatal(err)
@@ -209,7 +194,7 @@ func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 		cancel()
 		assert.NoError(t, <-done)
 	})
-	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing+"\n⏹️ 终止定时器 report", "")
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "resumed timer answer", "")
 	if recovery.attempts.Load() != 2 {
 		t.Fatalf("startup recovery attempts = %d", recovery.attempts.Load())

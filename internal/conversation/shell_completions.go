@@ -16,9 +16,10 @@ const (
 	maxShellCompletionBatch   = 8
 )
 
-// ShellCompletion is the subset of an observed exit supplied to the model.
+// ShellCompletion carries an observed exit and its Telegram display name.
 type ShellCompletion struct {
 	ID       string        `json:"id"`
+	Name     string        `json:"-"`
 	State    ShellJobState `json:"state"`
 	ExitCode int           `json:"exit_code"`
 }

@@ -133,6 +133,7 @@ func TestTickerBacklogIsBoundedAndDrainsInOrder(t *testing.T) {
 		t.Fatalf("live slots = %d, %v", len(events), err)
 	}
 	for i, event := range events {
+		require.Equal(t, i == slots-1, event.Last)
 		if want := start.Add(time.Duration(i+1) * 5 * time.Minute); !event.ScheduledAt.Equal(want) {
 			t.Fatalf("slot %d = %v, want %v", i, event.ScheduledAt, want)
 		}
@@ -188,13 +189,16 @@ func TestTickerMinimumIntervalMigration(t *testing.T) {
 	if _, err := legacy.Execute(ctx, store, key, start); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := store.FireTickers(ctx, key.ChatID, start.Add(10*time.Minute), 8); err != nil || n != 2 {
-		t.Fatalf("seed events = %d, %v", n, err)
+	// Seed one announced and one unannounced event using the version 13 schema.
+	for i, minute := range []time.Duration{5, 10} {
+		_, err := conn.ExecContext(ctx, `INSERT INTO session_ticker_events
+			(chat_id, thread_id, name, description, scheduled_at, announced) VALUES (?, ?, ?, ?, ?, ?)`,
+			key.ChatID, key.ThreadID, legacy.Name, legacy.Description, start.Add(minute*time.Minute).UnixNano(), 1-i)
+		require.NoError(t, err)
 	}
-	announced, err := store.AnnounceTickerEvents(ctx, key, 1)
-	if err != nil || len(announced) != 1 {
-		t.Fatalf("announce first event = %+v, %v", announced, err)
-	}
+	_, err = conn.ExecContext(ctx, "UPDATE session_tickers SET next_at = ? WHERE chat_id = ? AND thread_id = ?",
+		start.Add(15*time.Minute).UnixNano(), key.ChatID, key.ThreadID)
+	require.NoError(t, err)
 	wantSchedule := conversation.Ticker{
 		Name: "legacy", Description: "existing schedule", IntervalMinutes: 5,
 		ExpiresAt: start.Add(time.Hour), NextAt: start.Add(15 * time.Minute),
@@ -224,9 +228,11 @@ func TestTickerMinimumIntervalMigration(t *testing.T) {
 	if got, err := store.ListTickers(ctx, key, start); err != nil || !slices.Equal(got, []conversation.Ticker{wantSchedule}) {
 		t.Fatalf("schedule after Down = %+v, %v", got, err)
 	}
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
 	wantEvents := []conversation.TickerEvent{
-		announced[0],
-		{ID: announced[0].ID + 1, Name: "legacy", Description: "existing schedule", ScheduledAt: start.Add(10 * time.Minute)},
+		{ID: 1, Announced: true, Name: "legacy", Description: "existing schedule", ScheduledAt: start.Add(5 * time.Minute)},
+		{ID: 2, Name: "legacy", Description: "existing schedule", ScheduledAt: start.Add(10 * time.Minute)},
 	}
 	if got, err := store.TakeTickerEvents(ctx, key, 8); err != nil || !slices.Equal(got, wantEvents) {
 		t.Fatalf("events after migration and rollback = %+v, %v, want %+v", got, err, wantEvents)
@@ -296,4 +302,36 @@ func TestPruneGroupTickersRollsBackSchedulesWhenEventDeletionFails(t *testing.T)
 	if pending, err := store.HasPendingTickerEvents(ctx, key); err != nil || !pending {
 		t.Fatalf("pending event did not survive rollback: %v, %v", pending, err)
 	}
+}
+
+func TestTickerTerminalFlagBelongsToEnqueuedSchedule(t *testing.T) {
+	ctx := t.Context()
+	store := openTestStore(t, filepath.Join(t.TempDir(), "history.sqlite3"))
+	key := conversation.Key{ChatID: -30, ThreadID: 12}
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	cmd := conversation.TickerCommand{Action: "set", Name: "check", Interval: "3m", ExpiresIn: "10m", Description: "original"}
+	_, err := cmd.Execute(ctx, store, key, start)
+	require.NoError(t, err)
+
+	// A bounded poll that runs after expiry still queues the due triggers.
+	fired, err := store.FireTickers(ctx, key.ChatID, start.Add(11*time.Minute), 2)
+	require.NoError(t, err)
+	require.Equal(t, 2, fired)
+	fired, err = store.FireTickers(ctx, key.ChatID, start.Add(11*time.Minute), 2)
+	require.NoError(t, err)
+	require.Equal(t, 1, fired)
+	cmd.Description = "replacement"
+	_, err = cmd.Execute(ctx, store, key, start.Add(11*time.Minute))
+	require.NoError(t, err)
+	events, err := store.AnnounceTickerEvents(ctx, key, 8)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	for i, event := range events {
+		require.Equal(t, "original", event.Description)
+		require.Equal(t, start.Add(time.Duration(i+1)*3*time.Minute), event.ScheduledAt)
+		require.Equal(t, i == 2, event.Last)
+	}
+	claimed, err := store.TakeTickerEvents(ctx, key, 8)
+	require.NoError(t, err)
+	require.Equal(t, events, claimed)
 }
