@@ -37,8 +37,12 @@ func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]v
 		for _, img := range images {
 			w, h := img.Dimensions()
 			n, err := vision.EstimateTokens(name, "auto", w, h)
-			if errors.Is(err, vision.ErrUnknownTokenRule) && budget.UnknownModelTokensPerImage > 0 {
-				n, err = budget.UnknownModelTokensPerImage, nil
+			if errors.Is(err, vision.ErrUnknownTokenRule) {
+				if budget.UnknownModelTokensPerImage > 0 {
+					n, err = budget.UnknownModelTokensPerImage, nil
+				} else {
+					n, err = vision.EstimateFallbackTokens(w, h)
+				}
 			}
 			if err != nil {
 				return fmt.Errorf("local image token estimate: %w", err)

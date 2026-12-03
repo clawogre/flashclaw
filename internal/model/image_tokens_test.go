@@ -35,3 +35,33 @@ func TestImageTokenFallbackIsLimitedToUnknownRules(t *testing.T) {
 		t.Fatalf("fallback or overflow swallowed invalid dimensions: %v", err)
 	}
 }
+
+func TestDefaultImageTokenFallbackCountsEachPart(t *testing.T) {
+	var fixture bytes.Buffer
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 512, 512))))
+	img, err := vision.Read(&fixture)
+	require.NoError(t, err)
+	prepared := img.ForModel()
+	parts := map[int][]vision.ModelImage{0: {prepared, prepared}}
+	budget := ImageRequestBudget{}
+	for _, tc := range []struct {
+		name     string
+		text     int64
+		overflow bool
+	}{
+		{"exact budget", 200_000 - 2*308, false},
+		{"one over budget", 200_000 - 2*308 + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := budget.CheckImageTokens("unknown", parts, "fixture", func(string) (int64, bool) {
+				return tc.text, true
+			})
+			if tc.overflow {
+				var overflow *LocalImageTokenOverflow
+				require.ErrorAs(t, err, &overflow)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}

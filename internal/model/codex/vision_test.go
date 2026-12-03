@@ -613,7 +613,7 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 
 func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 	var fixture bytes.Buffer
-	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 512, 512))))
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
 	require.NoError(t, err)
 	type providerWithSummary interface {
@@ -639,8 +639,15 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 			id, err := images.Put(t.Context(), bytes.NewReader(fixture.Bytes()))
 			require.NoError(t, err)
 			calls, toolAt := 0, 0
-			handler := func(w http.ResponseWriter, _ *http.Request) {
+			handler := func(w http.ResponseWriter, r *http.Request) {
 				calls++
+				if calls == 1 {
+					body, err := io.ReadAll(r.Body)
+					if !assert.NoError(t, err) {
+						return
+					}
+					assert.True(t, bytes.Contains(body, []byte(fmt.Sprintf(`%q`, img.DataURL()))), "request must carry the original normalized image")
+				}
 				if calls == toolAt {
 					args := fmt.Sprintf(`{"image_id":%q}`, id)
 					if backend == "codex" {
@@ -661,12 +668,12 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 				}
 			}
 			var provider providerWithSummary
-			var setFallback func(int)
+			var setBudget func(model.ImageRequestBudget)
 			if backend == "codex" {
 				p := syntheticCodex(t, false, handler)
 				p.name = name
 				provider = p
-				setFallback = func(n int) { p.WithImageRequestBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: n}) }
+				setBudget = func(budget model.ImageRequestBudget) { p.WithImageRequestBudget(budget) }
 			} else {
 				p, err := model.NewOpenAI("https://fixture.invalid", name, "fixture-key", "", &http.Client{Transport: summaryTransport(func(req *http.Request) (*http.Response, error) {
 					defer req.Body.Close()
@@ -676,36 +683,42 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 				})})
 				require.NoError(t, err)
 				provider = p
-				setFallback = func(n int) { p.WithImageRequestBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: n}) }
+				setBudget = func(budget model.ImageRequestBudget) { p.WithImageRequestBudget(budget) }
 			}
 			ctx := conversation.WithImageStore(t.Context(), images)
 			messages := []conversation.Message{{Role: "user", Content: "Fixture reference image://literal.png"}}
-			if _, err := provider.Complete(conversation.WithModelImage(ctx, img), messages); !errors.Is(err, vision.ErrUnknownTokenRule) ||
-				model.IsLocalImageOverflow(err) || calls != 0 {
-				t.Fatalf("unknown image model sent a request or signaled recovery: %v", err)
-			}
-			if _, err := provider.Complete(ctx, messages); err != nil || calls != 1 {
-				t.Fatalf("unknown text model could not send an ordinary request: %v", err)
-			}
+			imageCtx := conversation.WithModelImage(ctx, img)
+			_, err = provider.Complete(imageCtx, messages)
+			require.NoError(t, err)
+			require.Equal(t, 1, calls, "default fallback must send the image request")
+			setBudget(model.ImageRequestBudget{MaxBytes: len(img.DataURL())})
+			_, err = provider.Complete(imageCtx, messages)
+			var byteOverflow *model.LocalImageRequestOverflow
+			require.ErrorAs(t, err, &byteOverflow)
+			require.Equal(t, 1, calls, "local byte overflow must not POST")
+			setBudget(model.ImageRequestBudget{})
+			_, err = provider.Complete(ctx, messages)
+			require.NoError(t, err)
+			require.Equal(t, 2, calls, "unknown text model must still send ordinary requests")
 
-			setFallback(100_000)
-			if _, err := provider.Complete(conversation.WithModelImage(ctx, img), messages); err != nil || calls != 2 {
-				t.Fatalf("opt-in image request failed: %v", err)
-			}
+			setBudget(model.ImageRequestBudget{UnknownModelTokensPerImage: 100_000})
+			_, err = provider.Complete(imageCtx, messages)
+			require.NoError(t, err)
+			require.Equal(t, 3, calls, "explicit estimate should allow one image")
 			two := []conversation.Message{{Role: "user", ImageIDs: []string{id, id}}}
 			var overflow *model.LocalImageTokenOverflow
-			if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != 2 {
-				t.Fatalf("duplicate parts did not each consume the fallback: %v", err)
+			if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != 3 {
+				t.Fatalf("duplicate parts did not each consume the explicit estimate: %v", err)
 			}
-			toolAt = 3
-			if _, err := provider.Complete(ctx, messages); err != nil || calls != 4 {
+			setBudget(model.ImageRequestBudget{})
+			toolAt = 4
+			if _, err := provider.Complete(ctx, messages); err != nil || calls != 5 {
 				t.Fatalf("get_image continuation did not use the fallback: %v", err)
 			}
-			setFallback(0)
-			if got, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || got != "fixture answer" || calls != 5 {
+			if got, err := provider.SummarizeWithImages(ctx, "Compact this", []string{id}); err != nil || got != "fixture answer" || calls != 6 {
 				t.Fatalf("compaction failed without an image estimate: %q, %v", got, err)
 			}
-			if got, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); err != nil || got != "fixture answer" || calls != 6 {
+			if got, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); err != nil || got != "fixture answer" || calls != 7 {
 				t.Fatalf("daily extraction failed without an image estimate: %q, %v", got, err)
 			}
 		})

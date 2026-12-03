@@ -50,7 +50,7 @@ func documentedRule(model string) (tokenRule, bool) {
 // the request's model and detail. It neither opens an image nor sends a request.
 // It uses published rules with the exact provisional aliases noted below.
 func EstimateTokens(model, detail string, width, height int) (int, error) {
-	if width < 1 || height < 1 || width > 65535 || height > 65535 {
+	if !validTokenDimensions(width, height) {
 		return 0, ErrInvalidImage
 	}
 	// Reuse these published profiles provisionally until the guide confirms
@@ -121,6 +121,19 @@ func EstimateTokens(model, detail string, width, height int) (int, error) {
 		return 0, ErrExcessImagePatches
 	}
 	return (patches*rule.multiplier100 + 99) / 100, nil
+}
+
+// EstimateFallbackTokens estimates tokens for an image with no model-specific rule.
+func EstimateFallbackTokens(width, height int) (int, error) {
+	if !validTokenDimensions(width, height) {
+		return 0, ErrInvalidImage
+	}
+	patches := blockCount(width, height, 32)
+	return max(256, (6*patches+4)/5), nil
+}
+
+func validTokenDimensions(width, height int) bool {
+	return width >= 1 && height >= 1 && width <= 65535 && height <= 65535
 }
 
 func blockCount(w, h, s int) int { return ((w + s - 1) / s) * ((h + s - 1) / s) }
