@@ -136,7 +136,7 @@ func TestChatTraceNameMessageWinsInFlightLookup(t *testing.T) {
 		close(entered)
 		select {
 		case <-release:
-			telegramOK(w, models.ChatFullInfo{ID: -123, Type: models.ChatTypeGroup, Title: "stale API name"})
+			telegramOK(w, models.ChatFullInfo{ID: -123, Type: models.ChatTypeSupergroup, IsForum: true, Title: "stale API name"})
 		case <-r.Context().Done():
 		}
 	})
@@ -152,6 +152,8 @@ func TestChatTraceNameMessageWinsInFlightLookup(t *testing.T) {
 	if got := <-answer; got != "new Telegram name" {
 		t.Fatalf("lookup replaced newer title: %q", got)
 	}
+	_, suffix := label.turnName(ctx, b, 0)
+	assert.Empty(t, suffix)
 	writer.flush(ctx, false)
 	if got, err := store.TelegramGroupTraceName(ctx, -123); err != nil || got != "new Telegram name" {
 		t.Fatalf("saved name = %q, %v", got, err)
@@ -342,4 +344,65 @@ func TestTraceNameWriterRetriesFailedLatestNameAtShutdown(t *testing.T) {
 			t.Fatalf("shutdown did not persist latest name: %v (persisted %q)", writes, group.persisted)
 		}
 	})
+}
+
+func TestChatTraceNameUsesRoutedTopic(t *testing.T) {
+	ctx := traceNameTestContext(t)
+	for _, tc := range []struct {
+		name   string
+		msg    models.Message
+		thread int
+		title  string
+		suffix string
+	}{
+		{name: "General without topic fields", msg: models.Message{Chat: models.Chat{ID: -123, Type: models.ChatTypeSupergroup, IsForum: true, Title: "Forum"}}, title: "Forum", suffix: "/#1"},
+		{name: "General with explicit topic ID", msg: models.Message{Chat: models.Chat{ID: -123, Type: models.ChatTypeSupergroup, IsForum: true, Title: "Forum"}, IsTopicMessage: true, MessageThreadID: 1}, title: "Forum", suffix: "/#1"},
+		{name: "topic 2", msg: models.Message{Chat: models.Chat{ID: -123, Type: models.ChatTypeSupergroup, IsForum: true, Title: "Forum"}, IsTopicMessage: true, MessageThreadID: 2}, thread: 2, title: "Forum", suffix: "/#2"},
+		{name: "topic 34567", msg: models.Message{Chat: models.Chat{ID: -123, Type: models.ChatTypeSupergroup, IsForum: true, Title: "Forum"}, IsTopicMessage: true, MessageThreadID: 34567}, thread: 34567, title: "Forum", suffix: "/#34567"},
+		{name: "ordinary group", msg: models.Message{Chat: models.Chat{ID: -123, Type: models.ChatTypeGroup, Title: "Group"}}, title: "Group"},
+		{name: "ordinary supergroup", msg: models.Message{Chat: models.Chat{ID: -123, Type: models.ChatTypeSupergroup, Title: "Supergroup"}}, title: "Supergroup"},
+		{name: "private", msg: models.Message{Chat: models.Chat{ID: 21, Type: models.ChatTypePrivate}, From: &models.User{FirstName: "Private", LastName: "Person"}}, title: "Private Person"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			k := messageKey(&tc.msg)
+			assert.Equal(t, tc.thread, k.ThreadID)
+			label := &chatTraceName{chatID: k.ChatID}
+			label.observeMessage(ctx, &tc.msg)
+			name, suffix := label.turnName(ctx, nil, k.ThreadID)
+			assert.Equal(t, tc.title, name)
+			assert.Equal(t, tc.suffix, suffix)
+		})
+	}
+}
+
+func TestChatTraceNameForRestoredAutomaticTurns(t *testing.T) {
+	ctx := traceNameTestContext(t)
+	store := openContextTestStore(t)
+	const chatID = -123
+	require.NoError(t, store.SaveTelegramGroupTraceName(ctx, chatID, "Cached forum"))
+	var calls atomic.Int32
+	opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
+		assert.Equal(t, "getChat", method)
+		calls.Add(1)
+		telegramOK(w, models.ChatFullInfo{ID: chatID, Type: models.ChatTypeSupergroup, IsForum: true, Title: "Live forum"})
+	})
+	b, err := bot.New(contextTestToken, opts...)
+	require.NoError(t, err)
+	label := &chatTraceName{chatID: chatID, store: store}
+	for _, tc := range []struct {
+		kind   string
+		thread int
+		suffix string
+	}{
+		{kind: "restored General timer", suffix: "/#1"},
+		{kind: "restored General shell completion", suffix: "/#1"},
+		{kind: "restored topic timer", thread: 509, suffix: "/#509"},
+	} {
+		t.Run(tc.kind, func(t *testing.T) {
+			name, suffix := label.turnName(ctx, b, tc.thread)
+			assert.Equal(t, "Cached forum", name)
+			assert.Equal(t, tc.suffix, suffix)
+		})
+	}
+	assert.EqualValues(t, 1, calls.Load())
 }

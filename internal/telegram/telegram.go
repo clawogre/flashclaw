@@ -540,7 +540,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	turnID := rand.Text()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
-	ctx, turn := startTelegramTurn(ctx, b, "telegram.turn", turnID)
+	ctx, turn := startTelegramTurn(ctx, b, k, "telegram.turn", turnID)
 	var err error
 	defer func() { turn.End(err) }()
 	turnCtx, cancel := context.WithCancel(ctx)

@@ -122,6 +122,10 @@ func Enabled(ctx context.Context) bool {
 
 // CleanTraceName bounds a display label and scrubs it before persisting or exporting it.
 func CleanTraceName(ctx context.Context, name string) string {
+	return cleanTraceName(ctx, name, 160)
+}
+
+func cleanTraceName(ctx context.Context, name string, limit int) string {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
 	if recorder == nil || name == "" {
 		return ""
@@ -140,7 +144,7 @@ func CleanTraceName(ctx context.Context, name string) string {
 	name = recorder.nameScrubber.Text(strings.Join(strings.Fields(name), " "))
 	n := 0
 	for i := range name {
-		if n == 160 {
+		if n == limit {
 			return strings.TrimSpace(name[:i])
 		}
 		n++
@@ -178,6 +182,11 @@ func StartTurn(ctx context.Context, kind, id string) (context.Context, *Turn) {
 
 // StartTurnWithName overrides the Langfuse trace label without renaming the root span.
 func StartTurnWithName(ctx context.Context, kind, id, name string) (context.Context, *Turn) {
+	return StartTurnWithNameSuffix(ctx, kind, id, name, "")
+}
+
+// StartTurnWithNameSuffix reserves space for a trusted ASCII suffix in the trace label.
+func StartTurnWithNameSuffix(ctx context.Context, kind, id, name, suffix string) (context.Context, *Turn) {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
 	if recorder == nil || ctx.Value(turnKey{}) != nil {
 		return ctx, nil
@@ -190,8 +199,10 @@ func StartTurnWithName(ctx context.Context, kind, id, name string) (context.Cont
 	if id == "" {
 		id = span.SpanContext().TraceID().String()
 	}
-	if name = CleanTraceName(ctx, name); name == "" {
+	if name = cleanTraceName(ctx, name, max(0, 160-len(suffix))); name == "" {
 		name = kind
+	} else {
+		name += suffix
 	}
 	span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, name))
 	turn := &Turn{span: span, now: now, id: id, name: name}
