@@ -43,7 +43,7 @@ seed_template() {
 
 for dir in "$root" "$root/workspace" "$root/workspace/prompts" "$root/workspace/skills" "$root/workspace/memory" \
     "$root/data" "$root/data/database" "$root/data/queue" "$root/data/skills" "$root/data/credentials" \
-    "$root/data/memory" "$root/data/media" "$root/data/media/inbound" "$root/data/media/outbound"; do
+    "$root/data/memory" "$root/data/media" "$root/data/media/inbound"; do
     private_dir "$dir"
 done
 seed_template "$templates/flashclaw.yaml.example" "$root/workspace/flashclaw.yaml.example"

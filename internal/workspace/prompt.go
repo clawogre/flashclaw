@@ -6,10 +6,6 @@ import (
 	"errors"
 	"io"
 	"os"
-	"path/filepath"
-	"strconv"
-	"strings"
-	"text/template"
 	"unicode/utf8"
 )
 
@@ -21,37 +17,9 @@ const (
 //go:embed FLASHCLAW.md
 var telegramPromptSource string
 
-var telegramPrompt = template.Must(template.New("FLASHCLAW.md").Parse(telegramPromptSource))
-
-type telegramPromptLayout struct {
-	AttachmentStagingPath    string
-	AttachmentDirectivePaths string
-}
-
 // TelegramPrompt appends the shipped Bot instructions to the workspace prompt.
 func TelegramPrompt(prompt string) string {
-	return TelegramPromptWithData(prompt, "")
-}
-
-// TelegramPromptWithData updates the staging location without changing the
-// logical attachment directive format at the Telegram boundary.
-func TelegramPromptWithData(prompt, dataDir string) string {
-	layout := telegramPromptLayout{
-		AttachmentStagingPath:    "`media/outbound/`",
-		AttachmentDirectivePaths: "Paths are relative to the workspace.",
-	}
-	if dataDir != "" {
-		layout.AttachmentStagingPath = strconv.Quote(filepath.Join(dataDir, "media", "outbound"))
-		layout.AttachmentDirectivePaths = "In the directive, use the logical `media/outbound/` prefix, not the absolute staging path."
-	}
-	var out strings.Builder
-	out.WriteString(prompt)
-	out.WriteString("\n\n")
-	if err := telegramPrompt.Execute(&out, layout); err != nil {
-		// The embedded template and its fields are part of this binary.
-		panic(err)
-	}
-	return out.String()
+	return prompt + "\n\n" + telegramPromptSource
 }
 
 // ReadDefaultPrompt loads the workspace's system prompt as UTF-8 Markdown.

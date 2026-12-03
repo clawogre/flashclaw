@@ -3,7 +3,6 @@ package workspace
 import (
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -41,26 +40,10 @@ func TestTelegramPromptAppendsEmbeddedRules(t *testing.T) {
 }
 
 func TestTelegramPromptAttachmentPaths(t *testing.T) {
-	data := filepath.Join(t.TempDir(), "data with spaces {{.AttachmentStagingPath}}")
-	for _, tc := range []struct {
-		name, dataDir, stage, directive string
-	}{
-		{"workspace", "", "`media/outbound/`", "Paths are relative to the workspace."},
-		{"separate data", data, strconv.Quote(filepath.Join(data, "media", "outbound")), "In the directive, use the logical `media/outbound/` prefix, not the absolute staging path."},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			rules := TelegramPromptWithData("prompt", tc.dataDir)
-			for _, want := range []string{
-				"Stage the files to deliver under " + tc.stage + ",",
-				tc.directive,
-				`"path":"media/outbound/report.pdf"`,
-			} {
-				assert.Contains(t, rules, want)
-			}
-			remaining := strings.Replace(rules, tc.stage, "", 1)
-			assert.NotContains(t, remaining, "{{.Attachment", "unexpected unrendered platform prompt field")
-		})
-	}
+	rules := TelegramPrompt("prompt")
+	assert.Contains(t, rules, "Use the original path of the requested new artifact or specifically requested existing file.")
+	assert.Contains(t, rules, "or an absolute local path")
+	assert.Contains(t, rules, `"path":"work/2026-12-03/report.pdf"`)
 }
 
 func TestTelegramPromptIncludesAttachmentIntentBoundaries(t *testing.T) {

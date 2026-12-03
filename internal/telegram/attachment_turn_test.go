@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -26,11 +28,33 @@ import (
 )
 
 func TestServeFinalAttachmentProvenance(t *testing.T) {
-	const chatID, userID = -1001234, 765
+	const chatID, userID, thread = -1001234, 765, 42
+	t.Run("only an absolute slash path is not routed", func(t *testing.T) {
+		m := update(1, 17, thread, chatID, userID, "/reports/report.txt").Message
+		_, _, ok := route(m, chatID, userID, 100, "", nil)
+		require.False(t, ok, "standalone slash-prefixed path should not route")
+	})
+
 	const prose = "Here is the report."
-	const path = "media/outbound/report.txt"
+	const path = "work/2026-12-03/report.txt"
 	marker := testAttachmentMarker("document", path, "")
-	media := attachmentTestWorkspace(t, map[string]string{"report.txt": "report fixture"})
+	workspace, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	dataDir, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	existing := filepath.ToSlash(filepath.Join(outside, "report.txt"))
+	media := newMediaTransport(workspace, nil)
+	media.dataDir = dataDir
+	writeReport := func(path, content string) {
+		t.Helper()
+		require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o700))
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+	}
+	writeReport(filepath.Join(workspace, filepath.FromSlash(path)), "report fixture")
+	writeReport(existing, "existing fixture")
+	const legacy = "media/outbound/report.txt"
 	for _, tc := range []struct {
 		name, input, notice string
 		edit                func(*models.Message)
@@ -38,8 +62,14 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 		followUp, forwarded bool
 		final               string
 		upload              bool
+		source, content     string
 	}{
-		{name: "direct text", input: "Send me the report as a file.", upload: true},
+		{name: "requested daily deliverable", input: "Create today's report.", upload: true},
+		{name: "explicit existing file", input: "Send " + existing + " as a file in this topic.", source: existing, content: "existing fixture", upload: true},
+		{name: "only a relative path", input: path, final: prose},
+		{name: "read only", input: "Read " + existing, final: prose},
+		{name: "do not send", input: "Create today's report but do not send it.", final: prose},
+		{name: "cancel", input: "Cancel the report delivery.", final: prose},
 		{name: "direct reply to ordinary text", input: "Send me the report as a file.", edit: func(m *models.Message) {
 			m.ReplyToMessage = update(1, m.ID-1, m.MessageThreadID, m.Chat.ID, userID, "Synthetic old text").Message
 		}, upload: true},
@@ -62,9 +92,9 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 		{name: "indented example", final: prose + "\n\n    " + marker},
 		{name: "quoted example", final: prose + "\n\n> " + marker},
 		{name: "links and paths", final: "media/outbound/report.txt\n\n[Report](media/outbound/report.txt)"},
+		{name: "legacy split data path", input: "Send " + legacy + " as a file in this topic.", source: legacy, content: "legacy fixture", upload: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			const thread = 42
 			input := tc.input
 			if input == "" {
 				input = "Inspect the report."
@@ -94,8 +124,19 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 				queue.enqueue(followUp)
 			}
 			finalText := tc.final
+			source := tc.source
+			if source == "" {
+				source = path
+			}
+			content := tc.content
+			if content == "" {
+				content = "report fixture"
+			}
+			if source == legacy {
+				writeReport(filepath.Join(dataDir, filepath.FromSlash(legacy)), content)
+			}
 			if finalText == "" {
-				finalText = prose + "\n\n" + marker
+				finalText = prose + "\n\n" + testAttachmentMarker("document", source, "")
 			}
 			wantText := prose
 			if tc.final != "" && tc.notice == "" {
@@ -120,7 +161,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 						t.Errorf("unexpected notice or progress: %q", text)
 					}
 				case "sendDocument":
-					if got := testMultipartFile(t, r, "document"); got != (attachmentTestFile{"report.txt", "report fixture"}) {
+					if got := testMultipartFile(t, r, "document"); got != (attachmentTestFile{"report.txt", content}) {
 						t.Errorf("unexpected document: %+v", got)
 					}
 					sends = append(sends, method)
@@ -149,6 +190,12 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 			}
 			if !slices.Equal(sends, want) {
 				t.Fatalf("delivery calls = %v, want %v", sends, want)
+			}
+			if source != legacy && tc.upload {
+				for _, root := range []string{workspace, dataDir} {
+					_, err := os.Lstat(filepath.Join(root, "media"))
+					require.ErrorIs(t, err, os.ErrNotExist)
+				}
 			}
 			_, turns := loadContextTestTurns(t, store, k)
 			if len(turns) != 1 || turns[0].Assistant != wantText {

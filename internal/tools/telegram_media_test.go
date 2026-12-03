@@ -28,8 +28,11 @@ func TestSaveTelegramInboundSameFilename(t *testing.T) {
 	}
 }
 
-func TestTelegramMediaPathConfinement(t *testing.T) {
-	ws, outside := t.TempDir(), t.TempDir()
+func TestTelegramMediaRejectsUnsafePaths(t *testing.T) {
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	outside, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	out := filepath.Join(ws, "media", "outbound")
 	require.NoError(t, os.MkdirAll(filepath.Join(out, "nested"), 0o700))
 	secret := filepath.Join(outside, "secret")
@@ -44,7 +47,21 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 		t.Fatalf("good file: %q %v", data, err)
 	}
 
-	forbidden := []string{secret, "https://example.com/x", "media/outbound/../../secret", "media/outbound/./nested/清单.txt", "media/outbound//nested/清单.txt", "media/inbound/note", "media/outbound/nested", "media/outbound/a\r\nb", "media/outbound/empty", "media/outbound/huge", "media/outbound/C:secret", "media/outbound/a\\b"}
+	forbidden := []string{
+		"https://example.com/x",
+		"//example.com/file",
+		"media/outbound/../../secret",
+		"media/outbound/./nested/清单.txt",
+		"media/outbound//nested/清单.txt",
+		"media/outbound/nested",
+		"media/outbound/a\r\nb",
+		"media/outbound/empty",
+		"media/outbound/huge",
+		"media/outbound/C:secret",
+		"media/outbound/a\\b",
+		filepath.ToSlash(out) + "/nested/../nested/清单.txt",
+		filepath.ToSlash(out) + "//nested/清单.txt",
+	}
 	require.NoError(t, os.WriteFile(filepath.Join(out, "empty"), nil, 0o600))
 	huge, err := os.Create(filepath.Join(out, "huge"))
 	require.NoError(t, err)
@@ -52,20 +69,36 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 	closeErr := huge.Close()
 	require.NoError(t, truncateErr)
 	require.NoError(t, closeErr)
-	if os.Symlink(outside, filepath.Join(out, "dir_link")) == nil {
-		forbidden = append(forbidden, "media/outbound/dir_link/secret")
-	}
-	if os.Symlink(secret, filepath.Join(out, "file_link")) == nil {
-		forbidden = append(forbidden, "media/outbound/file_link")
-	}
-	if os.Link(secret, filepath.Join(out, "hard_link")) == nil {
-		forbidden = append(forbidden, "media/outbound/hard_link")
-	}
+
 	for _, path := range forbidden {
 		if f, _, err := OpenTelegramOutbound(ws, path); err == nil {
 			_ = f.Close()
 			t.Errorf("opened forbidden upload path %q", path)
 		}
+	}
+	for _, tc := range []struct {
+		name, target, suffix string
+		link                 func(string, string) error
+	}{
+		{name: "directory symlink", target: outside, suffix: "/secret", link: os.Symlink},
+		{name: "file symlink", target: secret, link: os.Symlink},
+		{name: "hard link", target: secret, link: os.Link},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const rel = "media/outbound/link"
+			path := filepath.Join(ws, filepath.FromSlash(rel))
+			if err := tc.link(tc.target, path); err != nil {
+				t.Skipf("cannot create link fixture: %v", err)
+			}
+			defer os.Remove(path)
+			for _, candidate := range []string{rel + tc.suffix, filepath.ToSlash(path) + tc.suffix} {
+				f, _, err := OpenTelegramOutbound(ws, candidate)
+				if f != nil {
+					_ = f.Close()
+				}
+				require.Error(t, err, "opened linked path %q", candidate)
+			}
+		})
 	}
 	if os.Symlink(outside, filepath.Join(ws, "media", "inbound")) == nil {
 		if path, err := SaveTelegramInbound(ws, "document", "../report.txt", strings.NewReader("data"), 20, 4); err == nil || path != "" {

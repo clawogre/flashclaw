@@ -15,7 +15,8 @@ init "$root"
 test -f "$root/workspace/flashclaw.yaml.example"
 test -f "$root/workspace/prompts/DEFAULT.md"
 test ! -e "$root/data/flashclaw.yaml"
-for dir in database queue skills credentials media/inbound media/outbound; do
+test ! -e "$root/data/media/outbound"
+for dir in database queue skills credentials media/inbound; do
     test "$(stat -c '%a' "$root/data/$dir")" = 700
 done
 printf 'operator prompt\n' > "$root/workspace/prompts/DEFAULT.md"
