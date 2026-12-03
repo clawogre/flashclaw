@@ -122,6 +122,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
 	var topicsMu sync.Mutex
+	acceptTopics := true
 	var stopTraceNames func()
 	defer func() {
 		// Polling sees parent cancellation directly and can return before
@@ -131,9 +132,9 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		if !stopping {
 			closeService()
 		}
-		// Join any topic creation that passed admission before stop so
-		// background wakeups cannot race the worker wait.
+		// Close topic admission under the same lock used to register workers.
 		topicsMu.Lock()
+		acceptTopics = false
 		topicsMu.Unlock()
 		done := make(chan struct{})
 		go func() {
@@ -198,7 +199,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 		topicsMu.Lock()
 		defer topicsMu.Unlock()
-		if worker := topics[k]; worker != nil || !create || intake.Err() != nil || ctx.Err() != nil {
+		if worker := topics[k]; worker != nil || !create || !acceptTopics || intake.Err() != nil || ctx.Err() != nil {
 			return worker
 		}
 		if len(topics) >= maxTopics {
