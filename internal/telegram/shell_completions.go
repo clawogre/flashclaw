@@ -126,7 +126,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	if err != nil {
 		if ctx.Err() == nil {
 			reason, _ := turnErrorDetails(err)
-			logTurnError(ctx, logger, "Shell completion turn failed", err, reason, time.Now())
+			logTurnError(logger, "Shell completion turn failed", err, reason, time.Now())
 		}
 		return
 	}

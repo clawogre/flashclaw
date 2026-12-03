@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"regexp"
 	"unicode"
 	"unicode/utf8"
 )
@@ -18,9 +19,13 @@ func ReadProviderErrorBody(resp *http.Response, limit int) ([]byte, error) {
 	return raw, err
 }
 
-// WithProviderDiagnostic preserves the classified failure and a complete text
-// diagnostic. The read error itself may carry transport details.
-func WithProviderDiagnostic(cause error, body string, readErr error, limit int, rejectEcho func(string) error, scrub func(string) string) error {
+// Match literal inline base64 image URLs in provider diagnostics. Trace payloads
+// retain the provider response independently.
+var inlineImageDataURL = regexp.MustCompile(`(?i)\bdata:image/[a-z0-9.+_-]+;base64,[a-z0-9+/=_-]+`)
+
+// WithProviderDiagnostic preserves the classified failure and complete text,
+// with inline image data omitted. The read error may carry transport details.
+func WithProviderDiagnostic(cause error, body string, readErr error, limit int, rejectEcho func(string) error) error {
 	switch {
 	case readErr != nil:
 		return fmt.Errorf("%w: provider diagnostic omitted (incomplete read)", cause)
@@ -33,7 +38,7 @@ func WithProviderDiagnostic(cause error, body string, readErr error, limit int, 
 	case rejectEcho != nil && rejectEcho(body) != nil:
 		return fmt.Errorf("%w: provider diagnostic omitted (model response included image input data)", cause)
 	default:
-		return fmt.Errorf("%w: %s", cause, scrub(body))
+		return fmt.Errorf("%w: %s", cause, inlineImageDataURL.ReplaceAllString(body, "[inline image omitted]"))
 	}
 }
 

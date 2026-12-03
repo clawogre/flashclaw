@@ -19,26 +19,26 @@ func TestInferenceHTTPDiagnosticsWithoutTracing(t *testing.T) {
 	const echoed = "synthetic chat and workspace memory"
 	const plain = echoed + " sk-fixture-diagnostic"
 	const body = `{ "error": {"code":"unknown_fixture","message":"` + echoed + `"}, "unknown":[123,{"api_key":"opaque-field-value"}], "credential":"%s" }`
-	const redactedBody = `{ "error": {"code":"unknown_fixture","message":"` + echoed + `"}, "unknown":[123,{"api_key":"[REDACTED]"}], "credential":"[REDACTED]" }`
 	for _, backend := range []string{"openai", "codex"} {
 		for _, tc := range []struct {
 			name, body, want string
 			readErr          error
 		}{
-			{name: "JSON retains layout and unknown fields", body: body, want: redactedBody},
-			{name: "plain text", body: plain, want: echoed + " [REDACTED]"},
+			{name: "JSON retains layout and unknown fields", body: body},
+			{name: "plain text", body: plain, want: plain},
 			{name: "oversized", body: strings.Repeat("x", (1<<20)+1) + "partial-fixture", want: "provider diagnostic omitted (size limit)"},
 			{name: "partial read", body: "partial-fixture", readErr: io.ErrUnexpectedEOF, want: "provider diagnostic omitted (incomplete read)"},
 			{name: "binary", body: "binary-fixture\x00\xff", want: "provider diagnostic omitted (invalid UTF-8 or binary data)"},
 		} {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
-				wire := tc.body
+				wire, want := tc.body, tc.want
 				if wire == body {
 					secret := testAPIKey
 					if backend == "codex" {
 						secret = testAccess
 					}
 					wire = fmt.Sprintf(body, secret)
+					want = wire
 				}
 				transport := summaryTransport(func(r *http.Request) (*http.Response, error) {
 					defer r.Body.Close()
@@ -61,7 +61,7 @@ func TestInferenceHTTPDiagnosticsWithoutTracing(t *testing.T) {
 					prefix = ErrRateLimited.Error() + " (HTTP 429)"
 				}
 				_, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: echoed}})
-				require.EqualError(t, err, prefix+": "+tc.want)
+				require.EqualError(t, err, prefix+": "+want)
 				if backend == "codex" {
 					require.ErrorIs(t, err, ErrRateLimited)
 				}
@@ -70,7 +70,7 @@ func TestInferenceHTTPDiagnosticsWithoutTracing(t *testing.T) {
 	}
 }
 
-func TestCodexDiagnosticsScrubRotatedCredentials(t *testing.T) {
+func TestCodexDiagnosticsPreserveRotatedCredentialsInResponse(t *testing.T) {
 	access := mockAccess(testAccount)
 	const refresh = "new-opaque-refresh-fixture"
 	const retained = "echoed synthetic workspace note"
@@ -88,10 +88,11 @@ func TestCodexDiagnosticsScrubRotatedCredentials(t *testing.T) {
 			retained, testAccess, testRefresh, access, refresh, testAccount,
 		}}), "write diagnostic response")
 	})
-	const expected = "Codex inference HTTP 503: {\"unknown\":[\"echoed synthetic workspace note\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\"]}\n"
+	expected, err := json.Marshal(map[string]any{"unknown": []string{retained, testAccess, testRefresh, access, refresh, testAccount}})
+	require.NoError(t, err)
 	for range 2 {
 		_, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
-		require.EqualError(t, err, expected, "rotated credential diagnostic")
+		require.EqualError(t, err, "Codex inference HTTP 503: "+string(expected)+"\n", "rotated credential diagnostic")
 	}
 	require.Equal(t, 1, refreshes, "refresh requests = %d", refreshes)
 }

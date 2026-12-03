@@ -19,7 +19,6 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
@@ -457,12 +456,8 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if options.operation != "" {
 		operation = options.operation
 	}
-	secrets := append([]string{cred.Access, cred.Refresh, cred.Account}, cred.previous...)
-	generation := tracing.StartGeneration(ctx, "codex-oauth", operation, m.name, b, secrets...)
+	generation := tracing.StartGeneration(ctx, "codex-oauth", operation, m.name, b)
 	options.generation = generation
-	options.scrubError = func(text string) string {
-		return redact.Diagnostic(redact.WithSecrets(ctx, append(secrets, m.inference.endpoints.responses)...), text)
-	}
 	phase := "request"
 	defer func() {
 		if generation == nil {
@@ -756,16 +751,11 @@ type responseOptions struct {
 	reportSummary func(string)
 	compaction    bool
 	generation    *tracing.Generation
-	scrubError    func(string) string
 	rejectEcho    func(string) error
 }
 
 func (o responseOptions) diagnostic(cause error, data string, readErr error, limit int) error {
-	scrub := o.scrubError
-	if scrub == nil {
-		scrub = func(text string) string { return redact.Diagnostic(context.Background(), text) }
-	}
-	return model.WithProviderDiagnostic(cause, data, readErr, limit, o.rejectEcho, scrub)
+	return model.WithProviderDiagnostic(cause, data, readErr, limit, o.rejectEcho)
 }
 
 func (o responseOptions) streamFailure(cause error, data string) error {
@@ -803,7 +793,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
-		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix asserted by the credential-redaction test.
+		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
 	var stream io.Reader = resp.Body
 	if mt != "text/event-stream" {
@@ -1056,8 +1046,11 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 	}
 	if err := s.Err(); err != nil {
 		options.generation.Interrupted(err)
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		switch {
+		case err == context.Canceled || err == context.DeadlineExceeded:
 			return completion{}, err
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			return completion{}, &transportError{err}
 		}
 		if errors.Is(err, bufio.ErrTooLong) {
 			return completion{}, sseEventSizeLimit

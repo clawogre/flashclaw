@@ -419,3 +419,28 @@ func TestDispatchLoginUsesSplitLayout(t *testing.T) {
 		})
 	}
 }
+
+func TestDispatchAskPreservesProviderDiagnostic(t *testing.T) {
+	workspace := t.TempDir()
+	createPrompt(t, workspace)
+	const key = "opaque-cli-fixture"
+	const body = "{ \"api_key\": \"" + key + "\", \"message\": \"Bearer synthetic-fixture\" }\n"
+	db := filepath.Join(workspace, "db", "history.sqlite3")
+	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf(
+		"model: {name: test-model, base_url: 'https://model.invalid/v1', api_key: %q}\nstorage: {db_path: %q}\nmemory: {enabled: false}\ntracing: {capture_content: false}\n", key, db))
+	transport := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = transport })
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		assert.Equal(t, "model.invalid", r.URL.Host)
+		assert.Equal(t, "Bearer "+key, r.Header.Get("Authorization"))
+		w := httptest.NewRecorder()
+		w.WriteHeader(http.StatusServiceUnavailable)
+		_, _ = io.WriteString(w, body)
+		return w.Result(), nil
+	})
+	var out bytes.Buffer
+	err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("fixture question"), &out)
+	require.EqualError(t, err, "model HTTP status 503: "+body)
+	assert.Empty(t, out.String())
+}
