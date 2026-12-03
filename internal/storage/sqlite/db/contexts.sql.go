@@ -9,6 +9,28 @@ import (
 	"context"
 )
 
+const initRoutingSessionID = `-- name: InitRoutingSessionID :one
+INSERT INTO conversation_contexts (chat_id, thread_id, through_id, summary, routing_session_id)
+VALUES (?, ?, 0, '', ?)
+ON CONFLICT(chat_id, thread_id) DO UPDATE
+SET routing_session_id = CASE WHEN conversation_contexts.routing_session_id = ''
+    THEN excluded.routing_session_id ELSE conversation_contexts.routing_session_id END
+RETURNING routing_session_id
+`
+
+type InitRoutingSessionIDParams struct {
+	ChatID           int64
+	ThreadID         int64
+	RoutingSessionID string
+}
+
+func (q *Queries) InitRoutingSessionID(ctx context.Context, arg InitRoutingSessionIDParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, initRoutingSessionID, arg.ChatID, arg.ThreadID, arg.RoutingSessionID)
+	var routing_session_id string
+	err := row.Scan(&routing_session_id)
+	return routing_session_id, err
+}
+
 const loadContext = `-- name: LoadContext :one
 SELECT CAST(COALESCE(c.through_id, 0) AS INTEGER) AS through_id,
        CAST(COALESCE(c.summary, '') AS TEXT) AS summary,
@@ -36,12 +58,29 @@ func (q *Queries) LoadContext(ctx context.Context, arg LoadContextParams) (LoadC
 	return i, err
 }
 
+const loadRoutingSessionID = `-- name: LoadRoutingSessionID :one
+SELECT routing_session_id FROM conversation_contexts
+WHERE chat_id = ? AND thread_id = ? AND routing_session_id <> ''
+`
+
+type LoadRoutingSessionIDParams struct {
+	ChatID   int64
+	ThreadID int64
+}
+
+func (q *Queries) LoadRoutingSessionID(ctx context.Context, arg LoadRoutingSessionIDParams) (string, error) {
+	row := q.db.QueryRowContext(ctx, loadRoutingSessionID, arg.ChatID, arg.ThreadID)
+	var routing_session_id string
+	err := row.Scan(&routing_session_id)
+	return routing_session_id, err
+}
+
 const resetContext = `-- name: ResetContext :exec
 INSERT INTO conversation_contexts (chat_id, thread_id, through_id, summary, shell_generation)
 SELECT ?1, ?2, COALESCE(MAX(id), 0), '', 1
 FROM turns WHERE turns.chat_id = ?1 AND turns.thread_id = ?2
 ON CONFLICT(chat_id, thread_id) DO UPDATE SET through_id = excluded.through_id, summary = '',
-    shell_generation = conversation_contexts.shell_generation + 1
+    shell_generation = conversation_contexts.shell_generation + 1, routing_session_id = ''
 `
 
 type ResetContextParams struct {

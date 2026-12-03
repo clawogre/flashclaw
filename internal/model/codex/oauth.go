@@ -34,11 +34,12 @@ type client struct {
 	endpoints endpoints
 }
 type credentials struct {
-	Access   string    `json:"access_token"`
-	Refresh  string    `json:"refresh_token"`
-	Expires  time.Time `json:"expires_at"`
-	Account  string    `json:"account_id"`
-	previous []string
+	Access                  string    `json:"access_token"`
+	Refresh                 string    `json:"refresh_token"`
+	Expires                 time.Time `json:"expires_at"`
+	Account                 string    `json:"account_id"`
+	previous                []string
+	authorizationGeneration uint64
 }
 type oauthResponse struct {
 	Access    string      `json:"access_token"`
@@ -64,8 +65,9 @@ type Session struct {
 	state  string
 	client client
 	// Retain the last rotation in memory for scrubbing inference diagnostics.
-	diagnosticMu      sync.Mutex
-	current, previous []string
+	diagnosticMu            sync.Mutex
+	current, previous       []string
+	authorizationGeneration uint64
 }
 
 func NewSession(state string) (*Session, error) {
@@ -100,6 +102,16 @@ func (s *Session) credentials(ctx context.Context) (credentials, error) {
 	s.diagnosticMu.Lock()
 	defer s.diagnosticMu.Unlock()
 	current := []string{cred.Access, cred.Refresh, cred.Account}
+	loaded := current
+	if len(cred.previous) != 0 {
+		// A refresh preserves ownership only if it started from the credentials
+		// this process already knew.
+		loaded = cred.previous
+	}
+	if !slices.Equal(s.current, loaded) {
+		s.authorizationGeneration++
+	}
+	cred.authorizationGeneration = s.authorizationGeneration
 	if len(cred.previous) != 0 {
 		s.previous = cred.previous
 	} else if !slices.Equal(s.current, current) && len(s.current) != 0 {

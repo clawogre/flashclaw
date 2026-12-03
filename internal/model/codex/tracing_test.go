@@ -259,10 +259,13 @@ func TestTraceCodexAttempts(t *testing.T) {
 	t.Setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "8")
 	ctx, recorder, sink := tracedContext(t, true)
 	const compacted = "fixture saved summary"
+	const failedState = "routing-token-on-http-error"
+	const turnState = "routing-token-from-successful-sse"
 	const toolArgs = `{"path":"synthetic.txt","api_key":"embedded-test-password"}`
 	access := mockAccess(testAccount)
 	var combinedRequests, inferenceRequests int
 	var sent []string
+	var sessionID string
 	provider := syntheticCodex(t, true, func(w http.ResponseWriter, r *http.Request) {
 		combinedRequests++
 		if r.URL.Path == "/oauth/token" {
@@ -282,11 +285,20 @@ func TestTraceCodexAttempts(t *testing.T) {
 		assert.NoError(t, json.Unmarshal(body, &request))
 		switch inferenceRequests {
 		case 1:
+			assert.Empty(t, r.Header.Values("session-id"))
+			assert.Empty(t, r.Header.Values(turnStateHeader))
+			assert.NotContains(t, request, "prompt_cache_key")
+			w.Header().Set(turnStateHeader, "compaction-routing-token")
 			if request["instructions"] != conversation.CompactionPrompt || request["reasoning"] != nil {
 				t.Error("compaction request has wrong settings")
 			}
 			responseEvent(w, followUpTestAnswer(compacted))
 		case 2:
+			sessionID = r.Header.Get("session-id")
+			assert.NotEmpty(t, sessionID)
+			assert.Equal(t, sessionID, request["prompt_cache_key"])
+			assert.Empty(t, r.Header.Values(turnStateHeader))
+			w.Header().Set(turnStateHeader, failedState)
 			reasoning, _ := request["reasoning"].(map[string]any)
 			if reasoning["summary"] != "auto" || reasoning["effort"] != "xhigh" {
 				t.Error("summary request has wrong settings")
@@ -296,6 +308,10 @@ func TestTraceCodexAttempts(t *testing.T) {
 				t.Errorf("write fixture response: %v", err)
 			}
 		case 3:
+			assert.Equal(t, sessionID, r.Header.Get("session-id"))
+			assert.Equal(t, sessionID, request["prompt_cache_key"])
+			assert.Empty(t, r.Header.Values(turnStateHeader))
+			w.Header().Set(turnStateHeader, turnState)
 			reasoning, _ := request["reasoning"].(map[string]any)
 			if reasoning["summary"] != nil || reasoning["effort"] != "xhigh" {
 				t.Error("fallback request has wrong settings")
@@ -305,6 +321,9 @@ func TestTraceCodexAttempts(t *testing.T) {
 				"summary": []map[string]string{{"type": "summary_text", "text": "returned summary fixture"}}},
 				functionCall("lookup", "read_file", toolArgs))
 		case 4:
+			assert.Equal(t, sessionID, r.Header.Get("session-id"))
+			assert.Equal(t, sessionID, request["prompt_cache_key"])
+			assert.Equal(t, turnState, r.Header.Get(turnStateHeader))
 			raw, _ := json.Marshal(request)
 			if !bytes.Contains(raw, []byte("fixture tool result")) || !bytes.Contains(raw, []byte("opaque-reasoning-fixture")) {
 				t.Error("tracing changed the actual tool continuation")
@@ -342,6 +361,18 @@ func TestTraceCodexAttempts(t *testing.T) {
 	}
 	recorder.Close()
 	spans := sink.snapshot()
+	for _, span := range spans {
+		raw, err := proto.Marshal(span)
+		require.NoError(t, err)
+		assert.False(t, bytes.Contains(raw, []byte(failedState)))
+		assert.False(t, bytes.Contains(raw, []byte(turnState)))
+		assert.False(t, bytes.Contains(raw, []byte("compaction-routing-token")))
+		for _, a := range span.Attributes {
+			if a.Key != traceInput {
+				assert.NotContains(t, a.Value.GetStringValue(), sessionID)
+			}
+		}
+	}
 	if len(spans) != 6 {
 		t.Fatalf("got %d spans, want two logical requests and four inference POSTs", len(spans))
 	}

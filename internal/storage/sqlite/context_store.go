@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -200,6 +201,25 @@ func (s *Store) SaveCompaction(ctx context.Context, key conversation.Key, expect
 		return false, fmt.Errorf("save compaction: %w", err)
 	}
 	return n == 1, nil
+}
+
+// RoutingSessionID lazily assigns an opaque identifier to the active context.
+func (s *Store) RoutingSessionID(ctx context.Context, key conversation.Key) (string, error) {
+	threadID := int64(key.ThreadID)
+	id, err := s.q.LoadRoutingSessionID(ctx, db.LoadRoutingSessionIDParams{ChatID: key.ChatID, ThreadID: threadID})
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("load routing session ID: %w", err)
+	}
+	id, err = s.q.InitRoutingSessionID(ctx, db.InitRoutingSessionIDParams{
+		ChatID: key.ChatID, ThreadID: threadID, RoutingSessionID: rand.Text(),
+	})
+	if err != nil {
+		return "", fmt.Errorf("initialize routing session ID: %w", err)
+	}
+	return id, nil
 }
 
 func (s *Store) ResetContext(ctx context.Context, key conversation.Key) error {

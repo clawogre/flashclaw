@@ -154,7 +154,7 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 		}
 		modelCtx = WithModelImage(modelCtx, img)
 	}
-	reply, err = s.model.Complete(modelCtx, request)
+	reply, err = s.model.Complete(s.withRoutingSession(modelCtx), request)
 	if err != nil {
 		return "", err
 	}
