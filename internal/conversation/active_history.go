@@ -224,24 +224,15 @@ func (s *Session) historyEstimator() historyEstimator {
 	return historyEstimator{count: texttokens.FromModel(s.model)}
 }
 
+// This budget covers history and the initial user message. Provider prompts,
+// current tool rounds, and live follow-ups have their own limits.
 func (e historyEstimator) message(parts ...string) int64 {
-	if e.count != nil {
-		var size int
-		for _, part := range parts {
-			if len(part) > texttokens.MaxBytes-size || !utf8.ValidString(part) {
-				return estimateMessage(parts...)
-			}
-			size += len(part)
-		}
-		if tokens, ok := e.count(strings.Join(parts, "")); ok {
-			return tokens + messageFramingTokens
-		}
+	if tokens, ok := texttokens.Count(e.count, strings.Join(parts, "")); ok {
+		return tokens + messageFramingTokens
 	}
 	return estimateMessage(parts...)
 }
 
-// This estimate covers history and the initial user message. Provider prompts,
-// current tool rounds, and live follow-ups have their own limits.
 func estimateMessage(parts ...string) int64 {
 	return (estimateTextUnits(parts...)+tokenUnitsPerToken-1)/tokenUnitsPerToken + messageFramingTokens
 }
@@ -281,36 +272,26 @@ func (e historyEstimator) historyMessage(message Message) int64 {
 	return tokens
 }
 
-func (e historyEstimator) wireMessage(envelope string, fields ...string) int64 {
-	if e.count != nil {
-		if body, ok := historyWireJSON(envelope, fields); ok {
-			if tokens, ok := e.count(body); ok {
-				return tokens + messageFramingTokens
-			}
-		}
-	}
-	return estimateWireMessage(envelope, fields...)
-}
-
 // Fill the empty JSON strings with escaped values. Each historical tool call
 // and result is still budgeted in its own approximate envelope.
-func historyWireJSON(envelope string, fields []string) (string, bool) {
+func (e historyEstimator) wireMessage(envelopeTemplate string, fields ...string) int64 {
+	envelope := envelopeTemplate
 	var body strings.Builder
 	for _, field := range fields {
-		if len(field) > texttokens.MaxBytes || !utf8.ValidString(field) {
-			return "", false
+		if !utf8.ValidString(field) {
+			return estimateWireMessage(envelopeTemplate, fields...)
 		}
 		prefix, rest, _ := strings.Cut(envelope, `""`)
 		quoted, _ := json.Marshal(field)
-		if body.Len()+len(prefix)+len(quoted)+len(rest) > texttokens.MaxBytes {
-			return "", false
-		}
 		body.WriteString(prefix)
 		body.Write(quoted)
 		envelope = rest
 	}
 	body.WriteString(envelope)
-	return body.String(), true
+	if tokens, ok := texttokens.Count(e.count, body.String()); ok {
+		return tokens + messageFramingTokens
+	}
+	return estimateWireMessage(envelopeTemplate, fields...)
 }
 
 func estimateWireMessage(envelope string, fields ...string) int64 {

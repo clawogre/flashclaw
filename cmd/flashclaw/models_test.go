@@ -157,11 +157,11 @@ func TestConfiguredTextCounterRouting(t *testing.T) {
 		wantPrimary int64
 		wantSummary int64
 	}{
-		{"public chat and compatible summary", public, &compatible, 8, 0},
-		{"compatible chat and public summary", compatible, &public, 0, 8},
+		{"public chat and compatible summary", public, &compatible, 8, 8},
+		{"compatible chat and public summary", compatible, &public, 8, 8},
 		{"distinct public encodings", legacy, &public, 9, 8},
-		{"Codex summary", public, &codex, 8, 0},
-		{"Codex chat", codex, &public, 0, 8},
+		{"Codex summary", public, &codex, 8, 8},
+		{"Codex chat", codex, &public, 8, 8},
 		{"inherited summary", public, nil, 8, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -190,8 +190,8 @@ func TestConfiguredTextCounterRouting(t *testing.T) {
 }
 
 func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
-	const phrase = "中华人民共和国 OpenAI\n"
-	summary := strings.TrimSpace(strings.Repeat(phrase, 1500))
+	const phrase = "お誕生日おめでとう\n"
+	summary := strings.TrimSpace(strings.Repeat(phrase, 830))
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
 	var hosts []string
@@ -204,15 +204,15 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 		}})
 		return w.Result(), err
 	})
-	public := config.Model{Name: "gpt-4o", BaseURL: "https://api.openai.com/v1", APIKey: "fixture"}
-	compatible := config.Model{Name: "gpt-4o", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}
+	public := config.Model{Name: "gpt-4", BaseURL: "https://api.openai.com/v1", APIKey: "fixture"}
+	compatible := config.Model{Name: "gpt-4", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}
 	for _, tc := range []struct {
 		name             string
 		primary, summary config.Model
 		applied          bool
 	}{
-		{"public consumer and compatible summarizer", public, compatible, true},
-		{"compatible consumer and public summarizer", compatible, public, false},
+		{"public consumer and compatible summarizer", public, compatible, false},
+		{"compatible consumer and public summarizer", compatible, public, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -251,8 +251,8 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 				if direct, err := provider.Summarize(ctx, "direct compaction"); err != nil || direct != summary {
 					t.Fatalf("direct compaction returned %d bytes: %v", len(direct), err)
 				}
-				if _, err := provider.SummarizeMemory(ctx, "day", "standalone memory"); err == nil {
-					t.Fatal("standalone memory summary exceeded its existing budget")
+				if got, err := provider.SummarizeMemory(ctx, "day", "standalone memory"); err != nil || got != summary {
+					t.Fatalf("standalone compatible memory summary returned %d bytes: %v", len(got), err)
 				}
 			}
 		})

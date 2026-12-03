@@ -234,6 +234,16 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 	}
 }
 
+func TestCompactionProgressLine(t *testing.T) {
+	result := conversation.CompactionResult{BeforeTokens: 233_800, AfterTokens: 695}
+	require.Equal(t, "📂 正在压缩上下文 233.8k …", compactionProgressLine(conversation.CompactionProgress{
+		Phase: conversation.CompactionStarted, Result: conversation.CompactionResult{BeforeTokens: result.BeforeTokens},
+	}))
+	require.Equal(t, "📁 上下文压缩完成 0.695k", compactionProgressLine(conversation.CompactionProgress{
+		Phase: conversation.CompactionCompleted, Result: result,
+	}))
+}
+
 func TestFormatEstimatedTokens(t *testing.T) {
 	for _, tc := range []struct {
 		tokens int64

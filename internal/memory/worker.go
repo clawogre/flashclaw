@@ -405,13 +405,11 @@ func estimateRequestTokens(body []byte) int {
 	return (ascii+3)/4 + other
 }
 
-func (w *Worker) requestTokens(body []byte) int {
-	if w.countText != nil {
-		if tokens, ok := w.countText(string(body)); ok {
-			return int(tokens)
-		}
+func (w *Worker) requestTokens(body []byte) int64 {
+	if tokens, ok := texttokens.Count(w.countText, string(body)); ok {
+		return tokens
 	}
-	return estimateRequestTokens(body)
+	return int64(estimateRequestTokens(body))
 }
 
 func stage(name string, err error) error {

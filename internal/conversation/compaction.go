@@ -113,7 +113,7 @@ const (
 
 type CompactionProgress struct {
 	Phase  CompactionPhase
-	Result CompactionResult // Set after the new state has been committed.
+	Result CompactionResult // BeforeTokens is available at start. The full result follows commit.
 }
 
 type compactionObserverKey struct{}
@@ -132,8 +132,8 @@ func reportCompaction(ctx context.Context, progress CompactionProgress) {
 
 // ValidateCompactionSummary trims surrounding whitespace and enforces the
 // local summary budget. The result is rejected in full when it exceeds it.
-func ValidateCompactionSummary(summary string) (string, error) {
-	return (historyEstimator{}).validateSummary(summary)
+func ValidateCompactionSummary(summary string, count texttokens.Counter) (string, error) {
+	return (historyEstimator{count: count}).validateSummary(summary)
 }
 
 type compactionConsumerKey struct{}
@@ -251,7 +251,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
-	reportCompaction(ctx, CompactionProgress{Phase: CompactionStarted})
+	reportCompaction(ctx, CompactionProgress{Phase: CompactionStarted, Result: CompactionResult{BeforeTokens: before}})
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}

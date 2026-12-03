@@ -274,7 +274,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 				// This notice is independent of the context command order.
 			case output.method == "sendRichMessage":
 				topicOrder = append(topicOrder, testRichMarkdown(t, output.form.Get("rich_message")))
-			case strings.Contains(text, "08:00 📂 正在压缩上下文…"):
+			case strings.Contains(text, "08:00 📂 正在压缩上下文 "):
 				if !start {
 					topicOrder = append(topicOrder, "start")
 					start = true
@@ -380,7 +380,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 		credential = "sk-fixture-compaction"
 		diagnostic = "synthetic compaction diagnostic"
 		private    = diagnostic + " " + credential
-		startLine  = "08:00 📂 正在压缩上下文…"
+		startLine  = "08:00 📂 正在压缩上下文 "
 		finishLine = "08:00 📁 上下文压缩完成 "
 		tooLarge   = "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。"
 		preCommit  = "上下文压缩失败，本次压缩未生效。"
@@ -550,12 +550,12 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 					t.Fatalf("outgoing requests=%d, want %d", len(outputs), wantOutputs)
 				}
 				first := <-outputs
-				if first.method != "sendMessage" || first.form.Get("text") != startLine || !strings.Contains(first.form.Get("entities"), "blockquote") {
+				if first.method != "sendMessage" || !strings.HasPrefix(first.form.Get("text"), startLine) || !strings.Contains(first.form.Get("entities"), "blockquote") {
 					t.Fatalf("bad compaction start: %+v", first)
 				}
 				if wantOutputs == 3 {
 					progress := <-outputs
-					if progress.method != "editMessageText" || !strings.HasPrefix(progress.form.Get("text"), startLine+"\n"+finishLine+"200.1k → 0.") ||
+					if progress.method != "editMessageText" || !strings.HasPrefix(progress.form.Get("text"), first.form.Get("text")+"\n"+finishLine+"0.") ||
 						strings.Contains(progress.form.Get("text"), summary) || progress.form.Has("parse_mode") {
 						t.Fatalf("bad compaction completion: %+v", progress)
 					}

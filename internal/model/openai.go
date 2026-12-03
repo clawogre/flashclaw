@@ -88,6 +88,7 @@ type openAIRequest struct {
 	Tools       []openAITool    `json:"tools,omitempty"`
 	images      map[int][]openAIContentPart
 	imageBudget ImageRequestBudget
+	textCounter texttokens.Counter
 }
 
 type openAIMessage struct {
@@ -141,7 +142,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return "", err
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, Messages: make([]openAIMessage, 0, len(messages)+1)}
+	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
 	imageParts := make(map[int][]vision.ModelImage)
@@ -304,7 +305,7 @@ func (p *OpenAI) SummarizeDailyMemoryWithImages(ctx context.Context, input strin
 func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
 	ctx, turn := tracing.StartTurn(ctx, "openai.summarize", "")
 	defer func() { turn.End(err) }()
-	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, Messages: []openAIMessage{
+	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
 	}}
@@ -347,7 +348,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		if operation == "model.compaction" {
 			summary, err = conversation.ValidateCompactionResponse(ctx, choice.Message.Content, p.TextCounter())
 		} else {
-			summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
+			summary, err = conversation.ValidateCompactionSummary(choice.Message.Content, p.TextCounter())
 		}
 		return err
 	})
@@ -487,7 +488,7 @@ func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.
 		return r.marshalWireRequest()
 	}
 	if len(parts) != 0 {
-		if err := r.imageBudget.CheckImageTokens(r.Model, parts, r.wireRequest(false)); err != nil {
+		if err := r.imageBudget.CheckImageTokens(r.Model, parts, r.wireRequest(false), r.textCounter); err != nil {
 			return nil, err
 		}
 	}

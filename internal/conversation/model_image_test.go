@@ -25,7 +25,7 @@ func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{}
 			// Force automatic compaction before the main model receives the photo.
-			past := Turn{User: strings.Repeat("p", 4*int(contextTokenBudget)+1), Assistant: "old answer"}
+			past := Turn{User: strings.Repeat("雪", contextTokenBudget+1), Assistant: "old answer"}
 			history.seed(past)
 			stored := imageHistoryMarker
 			if tc.caption != "" {

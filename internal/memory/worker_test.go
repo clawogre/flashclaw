@@ -286,6 +286,18 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 	}
 }
 
+func TestMemoryRequestTokenCounterAndFallback(t *testing.T) {
+	body, err := json.Marshal("お誕生日おめでとう")
+	require.NoError(t, err)
+
+	w := &Worker{}
+	require.EqualValues(t, 10, w.requestTokens(body))
+
+	w.countText = func(string) (int64, bool) { return 0, false }
+	// Memory's existing fallback charges one token per non-ASCII rune.
+	require.EqualValues(t, 3, w.requestTokens([]byte(`"雪😀"`)))
+}
+
 func TestRequestChecksFinalJSONAndByteCap(t *testing.T) {
 	w := &Worker{
 		countText: func(input string) (int64, bool) {

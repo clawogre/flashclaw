@@ -44,8 +44,10 @@ func TestReplyCompactionThreshold(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{}
 			past := Turn{Assistant: "past answer"}
-			budget := contextTokenBudget - estimateMessage(question) - estimateMessage(past.Assistant) - messageFramingTokens
-			past.User = strings.Repeat("a", 4*int(budget)+tc.extra)
+			estimate := historyEstimator{}
+			budget := contextTokenBudget - estimate.message(question) - estimate.message(past.Assistant) - messageFramingTokens
+			past.User = strings.Repeat("雪", int(budget)+tc.extra)
+			require.Equal(t, budget+int64(tc.extra)+messageFramingTokens, estimate.message(past.User))
 			history.seed(past)
 			var calls int
 			model := summarizingModel{
@@ -86,7 +88,7 @@ func TestEstimateMessage(t *testing.T) {
 
 func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
 	turn := Turn{User: "\x00雪\n\""}
-	want := estimateMessage(unfinishedHistoryHeading, `"\u0000雪\n\""`)
+	want := (historyEstimator{}).message(unfinishedHistoryHeading, `"\u0000雪\n\""`)
 	if got := (historyEstimator{}).turn(StoredTurn{Turn: turn}); got != want {
 		t.Fatalf("unfinished estimate = %d, want %d", got, want)
 	}
@@ -101,7 +103,7 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 	history.state.ThroughID, history.state.Summary = history.state.LastID, priorSummary
 	var prefix []transcriptTurn
 	for i := range 112 {
-		turn := Turn{User: fmt.Sprintf("turn %d %s", i, strings.Repeat("x", 3800)), Assistant: strings.Repeat("y", 3850)}
+		turn := Turn{User: fmt.Sprintf("turn %d %s", i, strings.Repeat("雪", 970)), Assistant: strings.Repeat("雪", 970)}
 		if i == 0 {
 			turn.Assistant = ""
 		}
@@ -123,6 +125,7 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 	history.beforeSave = func() { history.seed(later) }
 
 	var events []string
+	var startedBefore int64
 	var calls, followUps int
 	model := summarizingModel{
 		summarize: func(_ context.Context, transcript string) (string, error) {
@@ -164,6 +167,7 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 	ctx = WithCompactionObserver(ctx, func(progress CompactionProgress) {
 		switch progress.Phase {
 		case CompactionStarted:
+			startedBefore = progress.Result.BeforeTokens
 			events = append(events, "start")
 		case CompactionCompleted:
 			events = append(events, "finish")
@@ -179,7 +183,7 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 				before += (historyEstimator{}).turn(StoredTurn{Turn: turn.Turn})
 			}
 			want := CompactionResult{CompactionApplied, before, (historyEstimator{}).summary(newSummary) + tailTokens}
-			if progress.Result != want {
+			if progress.Result != want || startedBefore != before {
 				t.Fatalf("progress result = %+v, want %+v", progress.Result, want)
 			}
 		}

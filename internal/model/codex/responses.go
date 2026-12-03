@@ -20,6 +20,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
@@ -65,6 +66,11 @@ func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, e
 	httpClient.Timeout = 10 * time.Minute
 	inference.http = &httpClient
 	return &Model{session: session, inference: inference, name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
+}
+
+// TextCounter returns the default encoding for Codex OAuth requests.
+func (m *Model) TextCounter() texttokens.Counter {
+	return texttokens.Default()
 }
 
 // WithTools configures local function calling before the model is shared.
@@ -406,7 +412,7 @@ func (m *Model) encodeInference(req map[string]any, operation string, input []an
 			}
 		}
 		textRequest["input"] = textInput
-		if err := m.imageBudget.CheckImageTokens(imageEstimateModel(m.name), parts, textRequest); err != nil {
+		if err := m.imageBudget.CheckImageTokens(imageEstimateModel(m.name), parts, textRequest, m.TextCounter()); err != nil {
 			return nil, err
 		}
 	}

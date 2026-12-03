@@ -18,20 +18,15 @@ func TestForOpenAI(t *testing.T) {
 		{"gpt-5", 8}, {"gpt-5-2025-08-07", 8}, {"gpt-4.1", 8}, {"gpt-4.1-2025-04-14", 8},
 		{"gpt-4o", 8}, {"gpt-4o-2024-05-13", 8},
 		{"gpt-4", 9}, {"gpt-4-0314", 9}, {"gpt-3.5-turbo", 9}, {"gpt-3.5-turbo-0125", 9},
-		{"gpt-6", 0}, {"gpt-6-sol", 0}, {"gpt-4o-2099-01-01", 0}, {"gpt-5-private", 0},
-		{"ft:gpt-4o", 0}, {"GPT-4o", 0}, {"gpt-35-turbo", 0}, {" gpt-4o", 0},
+		{"gpt-6", 8}, {"gpt-6-sol", 8}, {"gpt-4o-2099-01-01", 8}, {"gpt-5-private", 8},
+		{"ft:gpt-4o", 8}, {"GPT-4o", 8}, {"gpt-35-turbo", 8}, {" gpt-4o", 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base, _ := url.Parse("https://api.openai.com/v1")
 			count := ForOpenAI(base, tc.name)
-			if (count == nil) != (tc.want == 0) {
-				t.Fatalf("availability = %t, want %t", count != nil, tc.want != 0)
-			}
-			if count != nil {
-				if got, ok := count("お誕生日おめでとう"); !ok || got != tc.want {
-					t.Fatalf("count = %d, %t, want %d, true", got, ok, tc.want)
-				}
-			}
+			got, ok := count("お誕生日おめでとう")
+			require.True(t, ok)
+			require.Equal(t, tc.want, got)
 		})
 	}
 }
@@ -51,27 +46,32 @@ func TestForOpenAIOrigin(t *testing.T) {
 		t.Run(tc.base, func(t *testing.T) {
 			base, err := url.Parse(tc.base)
 			require.NoError(t, err)
-			if got := ForOpenAI(base, "gpt-4o") != nil; got != tc.want {
-				t.Fatalf("availability = %t, want %t", got, tc.want)
+			want := int64(8)
+			if tc.want {
+				want = 9
 			}
+			got, ok := ForOpenAI(base, "gpt-4")("お誕生日おめでとう")
+			require.True(t, ok)
+			require.Equal(t, want, got)
 		})
 	}
 }
 
 func TestCountFallback(t *testing.T) {
-	count := counter(o200k)
-	for _, input := range []string{"\xff", strings.Repeat("a", MaxBytes+1)} {
-		if got, ok := count(input); ok || got != 0 {
-			t.Fatalf("count = %d, %t, want 0, false", got, ok)
-		}
-	}
+	const invalid = "\xff"
+	got, ok := Default()(invalid)
+	require.False(t, ok)
+	require.Zero(t, got)
+	require.EqualValues(t, 1, Estimate(nil, invalid))
 	for _, load := range []func() (tokenizer.Codec, error){
 		func() (tokenizer.Codec, error) { return nil, errors.New("unavailable") },
 		func() (tokenizer.Codec, error) { return failingCodec{}, nil },
 	} {
-		if got, ok := counter(load)("hello"); ok || got != 0 {
-			t.Fatalf("count = %d, %t, want 0, false", got, ok)
-		}
+		count := counter(load)
+		got, ok := count("hello")
+		require.False(t, ok)
+		require.Zero(t, got)
+		require.EqualValues(t, 5, Estimate(count, "abcde雪😀"))
 	}
 }
 

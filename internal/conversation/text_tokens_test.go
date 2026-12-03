@@ -3,9 +3,8 @@ package conversation
 import (
 	"strings"
 	"testing"
-	"unicode/utf8"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
+	"github.com/stretchr/testify/require"
 )
 
 func TestHistoryToolTextCountIncludesEscapedJSON(t *testing.T) {
@@ -27,18 +26,17 @@ func TestHistoryToolTextCountIncludesEscapedJSON(t *testing.T) {
 	}
 }
 
-func TestHistoryTextGuardPreservesFallback(t *testing.T) {
-	estimate := historyEstimator{count: func(text string) (int64, bool) {
-		t.Fatalf("unexpected count of %d bytes (valid UTF-8 = %t)", len(text), utf8.ValidString(text))
-		return 0, false
-	}}
-	for _, text := range []string{"\xff", strings.Repeat("a", texttokens.MaxBytes)} {
-		if got, want := estimate.message(summaryHistoryHeading, text), estimateMessage(summaryHistoryHeading, text); got != want {
-			t.Fatalf("message estimate = %d, want %d", got, want)
-		}
-		const envelope = `{"content":""}`
-		if got, want := estimate.wireMessage(envelope, text), estimateWireMessage(envelope, text); got != want {
-			t.Fatalf("tool estimate = %d, want %d", got, want)
-		}
-	}
+func TestHistoryInvalidTextPreservesGroupedFallback(t *testing.T) {
+	estimate := historyEstimator{}
+	require.EqualValues(t, messageFramingTokens+2, estimate.message("a", "b", "\xff"))
+	const envelope = `{"content":""}`
+	require.Equal(t, estimateWireMessage(envelope, "\xff"), estimate.wireMessage(envelope, "\xff"))
+}
+
+func TestCompactionSummaryUsesDefaultTokenizer(t *testing.T) {
+	// Digits cost one token per three characters, more than the fallback.
+	summary := strings.Repeat("123", compactionSummaryTokens)
+	require.Less(t, estimateMessage(summaryHistoryHeading, summary), int64(compactionSummaryTokens))
+	_, err := ValidateCompactionSummary(summary, nil)
+	require.ErrorContains(t, err, "exceeds estimated token budget")
 }
