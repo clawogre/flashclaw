@@ -65,20 +65,21 @@ func (o QuestionOption) Label() string {
 	return o.Text
 }
 
-// ClosedText renders the edit that replaces the question's inline keyboard.
+// ClosedOptionPrefix returns the display prefix for an option in a closed question.
+func ClosedOptionPrefix(index int, selected uint8) string {
+	if selected&(1<<index) != 0 {
+		return "✅ "
+	}
+	return [...]string{"1️⃣ ", "2️⃣ ", "3️⃣ ", "4️⃣ ", "5️⃣ ", "6️⃣ ", "7️⃣ ", "8️⃣ "}[index]
+}
+
+// ClosedText renders the native-entity fallback and defines the result text budget.
 func (q TelegramQuestion) ClosedText(selected uint8) string {
-	numbers := [...]string{"1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣"}
 	var text strings.Builder
 	text.WriteString(q.Text)
-	text.WriteString("\n──────────")
 	for i, option := range q.Options {
-		prefix := numbers[i]
-		if selected&(1<<i) != 0 {
-			prefix = "✅"
-		}
 		text.WriteByte('\n')
-		text.WriteString(prefix)
-		text.WriteByte(' ')
+		text.WriteString(ClosedOptionPrefix(i, selected))
 		text.WriteString(option.Label())
 	}
 	return text.String()
