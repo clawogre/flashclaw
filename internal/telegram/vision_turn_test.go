@@ -41,10 +41,12 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 		document, genericDocument, broken, reject, reference bool
 		edit                                                 func(*models.Message)
 		wantDownload, wantModel                              bool
+		pendingQuestion                                      bool
 	}{
 		{name: "PNG sent as a document", document: true, caption: "看图", wantDownload: true, wantModel: true},
 		{name: "generic file sent as a document", document: true, genericDocument: true, caption: "看图", wantDownload: true, wantModel: true},
-		{name: "photo only", wantDownload: true, wantModel: true},
+		{name: "captionless document closes question", document: true, genericDocument: true, wantDownload: true, wantModel: true, pendingQuestion: true},
+		{name: "captionless photo closes question", wantDownload: true, wantModel: true, pendingQuestion: true},
 		{name: "caption", caption: "What color?", wantDownload: true, wantModel: true},
 		{name: "reply to old photo", reference: true, caption: "What color?", wantDownload: true, wantModel: true},
 		{name: "reply to old photo with selected caption", reference: true, caption: "What color?", edit: func(m *models.Message) {
@@ -54,7 +56,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 		{name: "forwarded caption is reference data", caption: "Read the report", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, wantDownload: true, wantModel: true},
 		{name: "top-level photo with text quote", edit: func(m *models.Message) { m.Quote = &models.TextQuote{Text: "quoted"} }, wantDownload: true, wantModel: true},
 		{name: "automatic forward", edit: func(m *models.Message) { m.IsAutomaticForward = true }, errorReason: "visual_photo_source"},
-		{name: "malformed image", broken: true, wantDownload: true, errorReason: "visual_photo_format"},
+		{name: "malformed image leaves question open", broken: true, wantDownload: true, errorReason: "visual_photo_format", pendingQuestion: true},
 		{name: "model rejects image without fallback", reject: true, wantDownload: true, wantModel: true, errorReason: "visual_model_error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -98,6 +100,12 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 			var sentError, sentReply string
 			errorSends := 0
 			getFiles, downloads, calls := 0, 0, 0
+			var active *pendingQuestion
+			if tc.pendingQuestion {
+				active = newPendingQuestion(k, questionClosureTestSpec())
+				active.messageID = 49
+			}
+			edits := 0
 			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
 				switch method {
@@ -107,6 +115,10 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 					getFiles++
 					assert.Equal(t, "photo-fixture", r.FormValue("file_id"), "unexpected photo selected")
 					telegramOK(w, models.File{FilePath: "photos/test.bin", FileSize: int64(len(content))})
+				case "editMessageText":
+					edits++
+					checkQuestionClosureEdit(t, r, active)
+					telegramOK(w, models.Message{ID: 49, Chat: models.Chat{ID: chat}, IsTopicMessage: true, MessageThreadID: topic})
 				case "sendRichMessage", "sendMessage":
 					checkAttachmentTopic(t, method, r, k)
 					if method == "sendRichMessage" {
@@ -142,6 +154,9 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 			}
 			provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				calls++
+				if tc.pendingQuestion {
+					assert.Equal(t, 1, edits, "question should close before the model is called")
+				}
 				_, url, err := conversation.TakeModelImageURL(ctx, messages)
 				last := messages[len(messages)-1].Content
 				if !tc.document {
@@ -162,7 +177,14 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 			})
 			ctx := conversation.WithWorkspaceMemory(t.Context(), func(context.Context) string { return "private workspace fixture" })
 			core, logs := observer.New(zap.InfoLevel)
-			serveTurn(ctx, b, k, conversation.New(provider, store, k), newTopicInbox(), item, zap.New(core), m, nil)
+			_, remaining := serveTurn(ctx, b, k, conversation.New(provider, store, k), newTopicInbox(), item, zap.New(core), m, active)
+			if tc.pendingQuestion && tc.wantModel {
+				assert.Nil(t, remaining)
+				assert.Equal(t, 1, edits)
+			} else {
+				assert.True(t, remaining == active)
+				assert.Zero(t, edits)
+			}
 			if getFiles > 1 || downloads > 1 || calls > 1 || (getFiles == 1) != tc.wantDownload || (downloads == 1) != tc.wantDownload || (calls == 1) != tc.wantModel {
 				t.Fatalf("metadata=%d downloads=%d requests=%d", getFiles, downloads, calls)
 			}

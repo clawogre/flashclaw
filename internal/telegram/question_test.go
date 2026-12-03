@@ -16,8 +16,10 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -46,7 +48,6 @@ type questionBotTest struct {
 	requests chan []conversation.Message
 	output   chan questionTestEvent
 	acks     chan string
-	release  chan struct{}
 	stop     func()
 	updateID int64
 }
@@ -56,7 +57,7 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	f := &questionBotTest{
 		t: t, ctx: ctx, updates: make(chan []models.Update, 1), requests: make(chan []conversation.Message, 20),
-		output: make(chan questionTestEvent, 20), acks: make(chan string, 32), release: make(chan struct{}),
+		output: make(chan questionTestEvent, 20), acks: make(chan string, 32),
 	}
 	var sentID atomic.Int32
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
@@ -139,16 +140,6 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 				return "", fmt.Errorf("test question did not stage: %s", result.Output)
 			}
 			return result.Terminal.Text, nil
-		}
-		if input == "busy" {
-			select {
-			case <-f.release:
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
-			if got, err := conversation.TakeFollowUps(ctx); len(got) != 0 || err != nil {
-				t.Errorf("question interaction entered the busy turn: %q, %v", got, err)
-			}
 		}
 		return "reply: " + input, nil
 	})
@@ -257,7 +248,12 @@ func (f *questionBotTest) ask(mode, text string) models.Message {
 	f.t.Helper()
 	input := "ask:" + mode + ":" + text
 	f.push(f.msg(input, nil))
-	f.request(input)
+	return f.expectQuestion(mode, text)
+}
+
+func (f *questionBotTest) expectQuestion(mode, text string) models.Message {
+	f.t.Helper()
+	f.request("ask:" + mode + ":" + text)
 	m := f.expect("sendMessage")
 	if m.Text != text || len(m.Entities) != 0 || !isQuestionMessage(&m) || m.ReplyMarkup == nil {
 		f.t.Fatalf("unexpected question message: %+v", m)
@@ -335,8 +331,6 @@ func TestPollingAskQuestion(t *testing.T) {
 			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:single:🌧️ **选哪项？**", Assistant: questionTestHistory(q)}})
 			f.quiet()
 
-			f.push(f.msg("busy", nil))
-			f.request("busy")
 			wrongUser, wrongChat, wrongTopic := f.click(q, 0), f.click(q, 0), f.click(q, 0)
 			wrongUser.CallbackQuery.From.ID++
 			wrongChat.CallbackQuery.Message.Message.Chat.ID--
@@ -357,11 +351,6 @@ func TestPollingAskQuestion(t *testing.T) {
 			clicks := []models.Update{wrongUser, wrongChat, wrongTopic, missing, inaccessible, forged, otherMessage, badAction, click, duplicate}
 			f.push(append(clicks, f.msg("racing text reply", &q))...)
 			f.ack(clicks...)
-			f.quiet()
-			close(f.release)
-			if got := f.expect("sendRichMessage"); got.Text != "reply: busy" {
-				t.Fatalf("busy turn received an unexpected answer: %q", got.Text)
-			}
 			const answer = "通过 Telegram 按钮选择了第 2 项。"
 			f.answered(q, answer, false, true)
 			late := f.click(q, 0)
@@ -370,7 +359,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.quiet()
 			_, rows = loadContextTestTurns(t, store, key)
 			checkContextTestArchive(t, rows, []conversation.Turn{
-				{User: "ask:single:🌧️ **选哪项？**", Assistant: questionTestHistory(q)}, {User: "busy", Assistant: "reply: busy"}, {User: answer, Assistant: "reply: " + answer},
+				{User: "ask:single:🌧️ **选哪项？**", Assistant: questionTestHistory(q)}, {User: answer, Assistant: "reply: " + answer},
 			})
 		})
 	})
@@ -419,9 +408,10 @@ func TestPollingAskQuestion(t *testing.T) {
 			f := startQuestionBotTest(t, store)
 			defer f.stop()
 			old := f.ask("single", "First question")
-			q := f.ask("multi", "Replacement question")
-			stale := f.click(old, 0)
+			f.push(f.msg("ask:multi:Replacement question", nil))
 			closed := f.closed(old, false, false)
+			q := f.expectQuestion("multi", "Replacement question")
+			stale := f.click(old, 0)
 			wrongTopic, wrongUser := f.msg("wrong topic", nil), f.msg("wrong user", &q)
 			wrongTopic.Message.MessageThreadID++
 			wrongTopic.Message.ExternalReply = &models.ExternalReplyInfo{
@@ -439,13 +429,9 @@ func TestPollingAskQuestion(t *testing.T) {
 			f.push(toggle)
 			f.ack(toggle)
 			f.expect("editMessageReplyMarkup")
-			f.push(f.msg("busy", nil))
-			f.request("busy")
 			reply := f.msg("我选第 2 项", &q)
 			reply.Message.Quote = &models.TextQuote{Text: q.Text}
 			f.push(reply)
-			close(f.release)
-			f.expect("sendRichMessage")
 			f.answered(q, "我选第 2 项", false, false)
 
 			path := f.ask("single", "Which path?")
@@ -480,7 +466,9 @@ func TestPollingAskQuestion(t *testing.T) {
 			f := startQuestionBotTest(t, store)
 			defer f.stop()
 			q := f.ask("single", "Question before restart")
-			failed := f.ask("single", "Unconfirmed question")
+			f.push(f.msg("ask:single:Unconfirmed question", nil))
+			closed := f.closed(q, false, false)
+			failed := f.expectQuestion("single", "Unconfirmed question")
 			press := f.click(failed, 0)
 			f.push(press, f.msg("answer to unconfirmed question", &failed))
 			f.ack(press)
@@ -488,7 +476,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			press = f.click(q, 0)
 			f.push(press)
 			f.ack(press)
-			closed := f.answered(q, "通过 Telegram 按钮选择了第 1 项。", true, false)
+			f.quiet()
 			open := f.ask("single", "Open at restart")
 			f.stop()
 
@@ -505,13 +493,141 @@ func TestPollingAskQuestion(t *testing.T) {
 			// Closed text alone does not identify a question after restart.
 			restarted.push(restarted.msg("ordinary after restart", &closed))
 			request := restarted.replyRequest("ordinary after restart", closed.Text)
-			if len(request) != 9 || request[1].Content != questionTestHistory(q) || request[3].Content != questionTestHistory(failed) || request[7].Content != questionTestHistory(open) {
+			if len(request) != 7 || request[1].Content != questionTestHistory(q) || request[3].Content != questionTestHistory(failed) || request[5].Content != questionTestHistory(open) {
 				t.Fatalf("restart lost saved questions or injected an answer: %+v", request)
 			}
 			restarted.expect("sendRichMessage")
 			restarted.quiet()
 		})
 	})
+}
+
+func TestPollingOrdinaryTextClosesQuestion(t *testing.T) {
+	for _, input := range []string{"1", "What time is it?"} {
+		t.Run(input, func(t *testing.T) {
+			store := openContextTestStore(t)
+			synctest.Test(t, func(t *testing.T) {
+				f := startQuestionBotTest(t, store)
+				defer f.stop()
+				q := f.ask("multi", "Which topics?")
+				toggle := f.click(q, 0)
+				f.push(toggle)
+				f.ack(toggle)
+				toggled := f.expect("editMessageReplyMarkup")
+				require.NotNil(t, toggled.ReplyMarkup)
+				rows := toggled.ReplyMarkup.InlineKeyboard
+				require.Len(t, rows, 3)
+				require.Len(t, rows[0], 1)
+				require.Len(t, rows[2], 1)
+				require.Equal(t, "✓ "+questionTestRecommendedLabel, rows[0][0].Text)
+
+				other := f.msg("Input in another topic", nil)
+				other.Message.MessageThreadID++
+				f.push(other)
+				f.request(other.Message.Text)
+				select {
+				case got := <-f.output:
+					require.Equal(t, "sendRichMessage", got.method)
+					require.Equal(t, other.Message.MessageThreadID, got.MessageThreadID)
+				case <-f.ctx.Done():
+					t.Fatal("timed out waiting for reply in the other topic")
+				}
+				f.quiet()
+
+				submit := f.click(toggled, 2)
+				f.push(f.msg(input, nil), submit)
+				f.ack(submit)
+				f.closed(q, false, false)
+				require.Equal(t, []conversation.Message{
+					{Role: "user", Content: "ask:multi:Which topics?"},
+					{Role: "assistant", Content: questionTestHistory(q)},
+					{Role: "user", Content: input},
+				}, f.request(input))
+				require.Equal(t, "reply: "+input, f.expect("sendRichMessage").Text)
+				f.quiet()
+			})
+		})
+	}
+}
+
+func questionClosureTestSpec() tools.TelegramQuestion {
+	return tools.TelegramQuestion{
+		Text: "Which topics?", Mode: tools.QuestionMulti,
+		Options: []tools.QuestionOption{{Text: questionTestLabel, Recommended: true}, {Text: questionTestOther}},
+	}
+}
+
+func checkQuestionClosureEdit(t *testing.T, r *http.Request, q *pendingQuestion) {
+	t.Helper()
+	if !assert.NotNil(t, q, "unexpected question edit") {
+		return
+	}
+	assert.Equal(t, strconv.Itoa(q.messageID), r.FormValue("message_id"))
+	assert.Equal(t, strconv.FormatInt(q.key.ChatID, 10), r.FormValue("chat_id"))
+	assert.Equal(t, q.spec.Text+"\n──────────\n1️⃣ "+questionTestRecommendedLabel+"\n2️⃣ "+questionTestOther, r.FormValue("text"))
+	assert.JSONEq(t, `{"inline_keyboard":[]}`, r.FormValue("reply_markup"))
+}
+
+func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
+	for _, name := range []string{"saved", "save fails"} {
+		t.Run(name, func(t *testing.T) {
+			key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
+			active := newPendingQuestion(key, questionClosureTestSpec())
+			active.messageID = 49
+			active.selected = 1
+			queue := newTopicInbox()
+			require.True(t, queue.enqueue(incoming{messageID: 51, text: "2"}))
+			click := questionCallback{messageID: active.messageID, id: active.id, action: active.submitAction()}
+			require.True(t, queue.enqueue(incoming{callback: &click}))
+			var store conversation.ContextStore = openContextTestStore(t)
+			saveFails := name == "save fails"
+			if saveFails {
+				store = followUpWriteErrorStore{store}
+			}
+			edits := 0
+			opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+				switch method {
+				case "editMessageText":
+					edits++
+					checkQuestionClosureEdit(t, r, active)
+					telegramOK(w, models.Message{ID: active.messageID, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID})
+				case "sendMessage", "sendRichMessage":
+					telegramOK(w, models.Message{ID: 52, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID})
+				case "setMessageReaction", "sendChatAction":
+					telegramOK(w, true)
+				default:
+					t.Errorf("unexpected Bot API method %q", method)
+				}
+			})
+			b, err := bot.New(contextTestToken, opts...)
+			require.NoError(t, err)
+			model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+				assert.Zero(t, edits)
+				inputs, err := conversation.TakeFollowUps(ctx)
+				if saveFails {
+					assert.ErrorIs(t, err, conversation.ErrHistory)
+					assert.Empty(t, inputs)
+					assert.Zero(t, edits)
+					return "", err
+				}
+				assert.NoError(t, err)
+				assert.Equal(t, []string{"2"}, inputs)
+				assert.Equal(t, 1, edits)
+				return "Synthetic reply", nil
+			})
+			// Start inside a synthetic live turn with a question already pending.
+			_, remaining := serveTurn(t.Context(), b, key, conversation.New(model, store, key), queue,
+				incoming{text: "Already running"}, zap.NewNop(), nil, active)
+			if saveFails {
+				assert.Same(t, active, remaining)
+				assert.Zero(t, edits)
+			} else {
+				assert.Nil(t, remaining)
+				assert.Equal(t, 1, edits)
+			}
+			assert.Same(t, &click, queue.next().callback, "button must stay in queue order")
+		})
+	}
 }
 
 type questionResetFailStore struct {

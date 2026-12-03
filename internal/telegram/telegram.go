@@ -510,11 +510,15 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 		if item.completion != nil {
 			serveShellCompletion(ctx, b, session, queue, item.completion, logger)
 			preferShell = false
-		} else if sent := serveTurn(ctx, b, k, session, queue, item, logger, media, active); sent != nil {
-			issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
-			replaced := active
-			active = sent
-			replaced.close(ctx, b, 0, logger)
+		} else {
+			var sent *pendingQuestion
+			sent, active = serveTurn(ctx, b, k, session, queue, item, logger, media, active)
+			if sent != nil {
+				issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
+				replaced := active
+				active = sent
+				replaced.close(ctx, b, 0, logger)
+			}
 		}
 		// Alternate queued user work with automatic turns, and give the other
 		// event source priority when both have a backlog.
@@ -533,10 +537,10 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 	}
 }
 
-func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue *topicInbox, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) *pendingQuestion {
+func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue *topicInbox, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) (sent, remaining *pendingQuestion) {
 	allowTyping := item.messageID == 0 || markReceived(ctx, b, k, item.messageID)
 	if ctx.Err() != nil {
-		return nil
+		return nil, active
 	}
 	turnID := rand.Text()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
@@ -572,6 +576,11 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var silentReason string
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	accepted := 0
+	closePendingQuestion := func() {
+		closed := active
+		active = nil
+		closed.close(turnCtx, b, 0, turnLogger)
+	}
 	canAttach := false
 	var retired sync.WaitGroup
 	var allowShellStart atomic.Bool
@@ -615,6 +624,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			// Finalize the old segment asynchronously. The next segment can
 			// collect progress immediately and publishes after the prior segment.
 			old, done := progress.finish, make(chan struct{})
+			closePendingQuestion()
 			retired.Go(func() {
 				defer close(done)
 				old().log(turnLogger)
@@ -673,7 +683,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			progress.finish().log(turnLogger)
 			stopProgress()
 			retired.Wait()
-			return nil
+			return nil, active
 		}
 		if err == nil {
 			if hasVideo(group) {
@@ -730,6 +740,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		item.text, _ = quoteEventInput(item.text)
 	}
 	if err == nil {
+		if item.messageID > 0 && item.ticker == nil && !item.isQuestionInteraction(active) {
+			closePendingQuestion()
+		}
 		if shells := backgroundShellsIn(ctx); shells != nil {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
 				modelCtx = shells.WithTools(modelCtx, scope, allowShellStart.Load)
@@ -778,12 +791,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	stopProgress()
 	retired.Wait()
 	if silentReason != "" && err == nil {
-		return nil
+		return nil, active
 	}
 	if deliverTurn(ctx, b, k, "answer", reply, err, turnID, turnLogger) && err == nil {
-		return reply.question
+		return reply.question, active
 	}
-	return nil
+	return nil, active
 }
 
 func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind string, reply finalReply, err error, turnID string, turnLogger *zap.Logger) bool {
