@@ -53,6 +53,10 @@ type questionBotTest struct {
 }
 
 func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questionBotTest {
+	return startQuestionBotTestWithModel(t, store, nil)
+}
+
+func startQuestionBotTestWithModel(t *testing.T, store conversation.ContextStore, override conversation.Model) *questionBotTest {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	f := &questionBotTest{
@@ -143,10 +147,14 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 		}
 		return "reply: " + input, nil
 	})
+	var backend conversation.Model = model
+	if override != nil {
+		backend = override
+	}
 	done := make(chan error, 1)
 	workspace := t.TempDir()
 	go func() {
-		done <- run(ctx, contextTestToken, []int64{questionTestChat}, questionTestUser, model, store, zap.NewNop(), workspace, opts...)
+		done <- run(ctx, contextTestToken, []int64{questionTestChat}, questionTestUser, backend, store, zap.NewNop(), workspace, opts...)
 	}()
 	f.stop = sync.OnceFunc(func() {
 		cancel()

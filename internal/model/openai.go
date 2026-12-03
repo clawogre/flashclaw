@@ -40,16 +40,30 @@ type OpenAI struct {
 	textCounter texttokens.Counter
 }
 
-func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI, error) {
+// ValidateOpenAIConnection checks provider settings without constructing a model.
+func ValidateOpenAIConnection(baseURL, key string) error {
+	_, err := openAIEndpoint(baseURL, key)
+	return err
+}
+
+func openAIEndpoint(baseURL, key string) (*url.URL, error) {
 	base, err := url.Parse(baseURL)
 	if err != nil || base.Scheme != "https" || base.Hostname() == "" || base.User != nil || base.RawQuery != "" || base.ForceQuery || base.Fragment != "" {
-		return nil, errors.New("model.base_url must be an HTTPS API base URL without credentials, query or fragment")
-	}
-	if strings.TrimSpace(name) == "" {
-		return nil, errors.New("model.name is required")
+		return nil, errors.New("base_url must be an HTTPS API base URL without credentials, query or fragment")
 	}
 	if strings.TrimSpace(key) == "" || strings.ContainsAny(key, "\r\n") {
-		return nil, errors.New("model.api_key must be a non-empty single line")
+		return nil, errors.New("api_key must be a non-empty single line")
+	}
+	return base, nil
+}
+
+func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI, error) {
+	base, err := openAIEndpoint(baseURL, key)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(name) == "" {
+		return nil, errors.New("model ID is required")
 	}
 	c := http.Client{Timeout: 45 * time.Second}
 	if client != nil {
@@ -750,12 +764,15 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		withDiagnostic := func(cause error) error {
 			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes, rejectEcho)
 		}
-		if (classifyInputLimit || checkImageRefusal) && readErr == nil && len(b) <= maxResponseBytes {
+		if readErr == nil && len(b) <= maxResponseBytes {
 			var payload struct {
 				Error InferenceError `json:"error"`
 			}
-			if classifyInputLimit && json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
-				tooLarge = true
+			if json.Unmarshal(b, &payload) == nil {
+				if payload.Error.Code == "model_not_found" || payload.Error.Type == "model_not_found" {
+					return choice, withDiagnostic(fmt.Errorf("%w (HTTP %d)", ErrModelNotFound, resp.StatusCode))
+				}
+				tooLarge = tooLarge || classifyInputLimit && IsContextOverflow(payload.Error.Code, payload.Error.Type)
 			}
 			if !tooLarge && checkImageRefusal {
 				payload.Error = InferenceError{}

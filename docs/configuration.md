@@ -10,20 +10,46 @@ Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。�
 
 Bot 和 `ask` 使用相同的文件工具。相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
 
+## 供应商与模型
+
+`providers` 以稳定 ID 定义连接和目录。每个供应商填写 `backend`。OpenAI-compatible 供应商还需填写 HTTPS `base_url` 和 `api_key`，程序在根路径下追加 `/chat/completions`。同一个后端类型可以使用不同供应商 ID 指向不同服务。Codex OAuth 供应商使用内置端点和现有 `codex.state_dir` 登录状态。
+
+`model.ref` 和可选的 `summary_model.ref` 填写 `供应商ID/模型ID`。模型 ID 中的斜线属于原模型 ID。引用和话题固定选择都依赖供应商 ID，请在升级和换端点时有意保留或改名。旧内嵌格式须在升级前[手动迁移](model-provider-migration.md)。
+
+```yaml
+providers:
+  chatgpt:
+    backend: codex-oauth
+    models: [gpt-6.2-sol]
+  compatible:
+    backend: openai-compatible
+    base_url: https://models.example.invalid/v1
+    api_key: 'YOUR_MODEL_API_KEY'
+    models: [example-chat]
+
+model:
+  ref: chatgpt/gpt-6.2-sol
+  reasoning_effort: high
+summary_model:
+  ref: chatgpt/gpt-6.2-sol
+  reasoning_effort: low
+```
+
+OpenAI-compatible 的目录使用手填 `models`。Codex OAuth 可以省略 `models`，或用手填项补充自动发现结果。两者按模型 ID 取并集。目录读取只请求模型目录，已知不支持对话的模型会隐藏，能力未知的模型会标记。发现失败时会显示手填项，并补充同一进程内上次成功发现的条目，沿用上次发现结果的条目标为「非最新」。
+
 ## 模型思考等级
 
 `model.reasoning_effort` 仅适用于 `codex-oauth` 后端，Bot 和 `ask` 都会使用该设置。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
 
 ```yaml
 model:
-  backend: codex-oauth
-  name: gpt-6.2-sol
+  ref: chatgpt/gpt-6.2-sol
   reasoning_effort: xhigh
 ```
 
 ## 摘要模型与工作区记忆
 
-可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的后端和模型；显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
+可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的全局默认。话题固定选择只改变对话模型，聊天用途参数继续生效，切到 OpenAI-compatible 时不会发送 Codex 推理等级。显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
 
 原生图像聊天请求使用 `model.image_request_max_bytes` 限制完整 JSON 请求体（包括 Base64、文本、工具及其他字段）。字段值为字节数，省略或设为 `0` 时使用 64 MiB（67,108,864 字节），负数无效。每个实际发送且超过 16 MiB 的图像请求（包括工具续发请求）记录一次警告，仅包含操作、序列化字节数和图片数量。
 
@@ -55,7 +81,13 @@ telegram:
 
 要启用群聊，将 Bot 加入群，把该群的数字 ID 写入 `group_chat_ids`，再重启 FlashClaw。入群、管理员身份和 `@` 都不构成授权；运行中不热加载配置，也不提供群内授权命令。超级群 ID 通常以 `-100` 开头。要让 Telegram 投递未提及 Bot 的普通消息，通常需要在 BotFather 关闭 Group Privacy，并将 Bot 移出群后重新加入。
 
-获准用户在这些聊天发的普通文本、[照片和文档](telegram-media.md)无需 `@` 或回复 Bot。也支持[问答按钮](tools.md#telegram-问答)、[`/compact`、`/new`](history.md)和 [`/tickers`](tickers.md)；其他命令（如 `/start`）不进入普通对话。授权覆盖该群的所有话题，历史按聊天及话题分别保存。群里有其他成员时仍会响应获准用户；其他成员不能触发模型或执行命令，但可以看到群内的回复和附件。以群身份发送的消息（例如匿名管理员发言）不放行。
+获准用户在这些聊天发的普通文本、[照片和文档](telegram-media.md)无需 `@` 或回复 Bot。也支持[问答按钮](tools.md#telegram-问答)、[`/compact`、`/new`](history.md)、[`/tickers`](tickers.md)和 `/model`；其他命令（如 `/start`）不进入普通对话。授权覆盖该群的所有话题，历史按聊天及话题分别保存。群里有其他成员时仍会响应获准用户；其他成员不能触发模型或执行命令，但可以看到群内的回复和附件。以群身份发送的消息（例如匿名管理员发言）不放行。
+
+单独发送 `/tickers` 可只读查询当前话题的定时器。创建、替换或移除定时器时，在同一话题用普通消息向 Bot 提出请求。
+
+使用不带参数的 `/model` 查看当前话题的生效模型和选择模式。第一屏列出所有已配置的供应商，包括只作摘要用途的供应商。点供应商打开目录，点模型保存固定选择，点「跟随全局默认」清除固定选择。也可固定为与全局默认相同的引用。固定选择保留在 SQLite 中，重启与 `/new` 后仍生效。确认选择后，下一轮对话会向所选供应商发送现有上下文与图片。点按钮本身只处理目录或选择，不触发推理或压缩。固定选择失效时，请用 `/model` 重选。
+
+自动压缩仍在 200k token 阈值触发。文字估算和压缩提示使用当前话题对话模型的分词规则，真正执行压缩和后台记忆的仍是摘要用途模型。
 
 未授权的用户或聊天发来普通消息时，Bot 只在原聊天和话题发送固定提示，列出发件人自己的用户 ID 和当前聊天 ID，便于配置，不调用模型、不下载文件、不写对话历史。系统事件和 Bot 消息不回复；固定提示有单独的处理队列和限流，不补发。
 
@@ -120,10 +152,10 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `FLASHCLAW_TELEGRAM_TOKEN` | `telegram.token` |
 | `FLASHCLAW_CHAT_ID` | `telegram.chat_id` |
 | `FLASHCLAW_USER_ID` | `telegram.user_id` |
-| `FLASHCLAW_MODEL_BACKEND` | `model.backend`：默认 `openai-compatible`，也可用 `codex-oauth` |
-| `FLASHCLAW_MODEL` | `model.name`：模型或推理接入点 ID |
-| `FLASHCLAW_MODEL_BASE_URL` | `model.base_url`：OpenAI-compatible HTTPS API 根路径，程序追加 `/chat/completions` |
-| `FLASHCLAW_MODEL_API_KEY` | `model.api_key`：Codex 后端不用 |
+| `FLASHCLAW_MODEL_BACKEND` | `providers.<ID>.backend` |
+| `FLASHCLAW_MODEL` | `model.ref`：`供应商ID/模型ID` |
+| `FLASHCLAW_MODEL_BASE_URL` | `providers.<ID>.base_url` |
+| `FLASHCLAW_MODEL_API_KEY` | `providers.<ID>.api_key` |
 | `FLASHCLAW_DB_PATH` | `storage.db_path` |
 | `FLASHCLAW_CODEX_STATE_DIR` | `codex.state_dir` |
 

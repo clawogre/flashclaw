@@ -2,12 +2,16 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -23,29 +27,149 @@ type summaryModel interface {
 type turnModels struct {
 	conversation.Model
 	summaryModel
+	defaultRef string
+	providers  map[string]configuredProvider
+	chat       config.Model
+	prompt     string
+	registry   *tools.Registry
+	logger     *zap.Logger
 }
 
-// TextCounter explicitly forwards the primary model's optional capability.
+type configuredProvider struct {
+	connection config.Provider
+	oauth      *codex.Session
+	catalog    *model.Catalog
+}
+
 func (m turnModels) TextCounter() texttokens.Counter {
 	return texttokens.FromModel(m.Model)
 }
 
-func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry, logger *zap.Logger) (turnModels, error) {
-	primary, err := modelFromConfig(cfg.Model, cfg.Codex, prompt, registry, logger)
+func (m turnModels) DefaultModelRef() string { return m.defaultRef }
+
+func (m turnModels) ModelProviders() []string {
+	ids := make([]string, 0, len(m.providers))
+	for id := range m.providers {
+		ids = append(ids, id)
+	}
+	slices.Sort(ids)
+	return ids
+}
+
+func (m turnModels) ModelCatalog(ctx context.Context, id string) ([]model.CatalogEntry, bool, error) {
+	p, ok := m.providers[id]
+	if !ok {
+		return nil, false, conversation.ErrTopicModelUnavailable
+	}
+	return p.catalog.List(ctx)
+}
+
+func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
+	id, name, valid := config.SplitModelRef(ref)
+	p, found := m.providers[id]
+	if !valid || !found || p.catalog.KnownNonChat(name) {
+		return nil, conversation.ErrTopicModelUnavailable
+	}
+	if ref == m.defaultRef {
+		return fixedTurnModel{m}, nil
+	}
+	params := m.chat
+	if p.oauth == nil {
+		params.ReasoningEffort = ""
+	}
+	chat, err := p.newModel(name, params, m.prompt, m.registry, m.logger)
 	if err != nil {
+		return nil, fmt.Errorf("%w: %w", conversation.ErrTopicModelUnavailable, err)
+	}
+	m.Model = chat
+	return fixedTurnModel{m}, nil
+}
+
+type fixedTurnModel struct{ turnModels }
+
+func (m fixedTurnModel) Complete(ctx context.Context, messages []conversation.Message) (string, error) {
+	reply, err := m.Model.Complete(ctx, messages)
+	if errors.Is(err, model.ErrModelNotFound) || errors.Is(err, codex.ErrLoginRequired) {
+		return "", fmt.Errorf("%w: %w", conversation.ErrTopicModelUnavailable, err)
+	}
+	return reply, err
+}
+
+func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry, logger *zap.Logger) (turnModels, error) {
+	if err := cfg.ValidateModelRefs(); err != nil {
 		return turnModels{}, err
+	}
+	result := turnModels{defaultRef: cfg.Model.Ref, chat: cfg.Model, prompt: prompt,
+		registry: registry, logger: logger, providers: make(map[string]configuredProvider)}
+	var oauth *codex.Session
+	for id, connection := range cfg.Providers {
+		provider := configuredProvider{connection: connection}
+		if id == "" || strings.TrimSpace(id) != id || strings.Contains(id, "/") {
+			return turnModels{}, errors.New("providers IDs must be nonempty and cannot contain '/' or surrounding whitespace")
+		}
+		switch connection.Backend {
+		case "openai-compatible":
+			if err := model.ValidateOpenAIConnection(strings.TrimSpace(connection.BaseURL), strings.TrimSpace(connection.APIKey)); err != nil {
+				return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
+			}
+			provider.catalog = model.NewCatalog(connection.Models, nil)
+		case "codex-oauth":
+			if connection.BaseURL != "" || connection.APIKey != "" {
+				return turnModels{}, fmt.Errorf("providers.%s: codex-oauth uses the built-in endpoint and login state", id)
+			}
+			if oauth == nil {
+				var err error
+				oauth, err = codexSession(cfg.Codex)
+				if err != nil {
+					return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
+				}
+			}
+			provider.oauth = oauth
+			provider.catalog = model.NewCatalog(connection.Models, oauth.DiscoverModels)
+		default:
+			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible or codex-oauth", id)
+		}
+		result.providers[id] = provider
+	}
+	id, name, _ := config.SplitModelRef(cfg.Model.Ref)
+	primary, err := result.providers[id].newModel(name, cfg.Model, prompt, registry, logger)
+	if err != nil {
+		return turnModels{}, fmt.Errorf("model: %w", err)
 	}
 	summary := primary
 	if cfg.SummaryModel != nil {
-		summary, err = modelFromConfig(*cfg.SummaryModel, cfg.Codex, "", nil, logger)
+		id, name, _ = config.SplitModelRef(cfg.SummaryModel.Ref)
+		summary, err = result.providers[id].newModel(name, *cfg.SummaryModel, "", nil, logger)
 		if err != nil {
 			return turnModels{}, fmt.Errorf("summary_model: %w", err)
 		}
-	}
-	if cfg.SummaryModel != nil {
 		if m, ok := summary.(*codex.Model); ok {
 			summary = m.WithCompactionEffort()
 		}
 	}
-	return turnModels{Model: primary, summaryModel: summary.(summaryModel)}, nil
+	result.Model, result.summaryModel = primary, summary.(summaryModel)
+	return result, nil
+}
+
+func (p configuredProvider) newModel(name string, params config.Model, prompt string, registry *tools.Registry, logger *zap.Logger) (conversation.Model, error) {
+	fallback, err := params.ImageTokenFallback()
+	if err != nil {
+		return nil, err
+	}
+	budget := model.ImageRequestBudget{MaxBytes: int(params.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
+	if p.oauth != nil {
+		backend, err := codex.NewModel(p.oauth, name, prompt, params.ReasoningEffort)
+		if err != nil {
+			return nil, err
+		}
+		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
+	}
+	if strings.TrimSpace(params.ReasoningEffort) != "" {
+		return nil, errors.New("reasoning_effort requires the codex-oauth backend")
+	}
+	backend, err := model.NewOpenAI(strings.TrimSpace(p.connection.BaseURL), name, strings.TrimSpace(p.connection.APIKey), prompt, nil)
+	if err != nil {
+		return nil, err
+	}
+	return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 }

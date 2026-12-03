@@ -97,6 +97,10 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	if text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
+	s, err = s.forTopicModel(ctx)
+	if err != nil {
+		return "", err
+	}
 	var id int64
 	groupID, _ := ctx.Value(imageGroupKey{}).(string)
 	if len(imageIDs) != 0 {

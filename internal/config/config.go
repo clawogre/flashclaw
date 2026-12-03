@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -17,13 +18,14 @@ const (
 )
 
 type Config struct {
-	Telegram     Telegram `yaml:"telegram"`
-	Model        Model    `yaml:"model"`
-	SummaryModel *Model   `yaml:"summary_model"`
-	Memory       Memory   `yaml:"memory"`
-	Storage      Storage  `yaml:"storage"`
-	Codex        Codex    `yaml:"codex"`
-	Tracing      Tracing  `yaml:"tracing"`
+	Providers    map[string]Provider `yaml:"providers"`
+	Telegram     Telegram            `yaml:"telegram"`
+	Model        Model               `yaml:"model"`
+	SummaryModel *Model              `yaml:"summary_model"`
+	Memory       Memory              `yaml:"memory"`
+	Storage      Storage             `yaml:"storage"`
+	Codex        Codex               `yaml:"codex"`
+	Tracing      Tracing             `yaml:"tracing"`
 }
 
 type Telegram struct {
@@ -72,11 +74,21 @@ func (t Telegram) validateGroupChatIDs() error {
 	return nil
 }
 
+type Provider struct {
+	Backend string   `yaml:"backend"`
+	BaseURL string   `yaml:"base_url"`
+	APIKey  string   `yaml:"api_key"`
+	Models  []string `yaml:"models"`
+}
+
+func SplitModelRef(ref string) (provider, name string, ok bool) {
+	provider, name, ok = strings.Cut(ref, "/")
+	return provider, name, ok && provider != "" && name != "" &&
+		strings.TrimSpace(provider) == provider && strings.TrimSpace(name) == name
+}
+
 type Model struct {
-	Backend              string    `yaml:"backend"`
-	Name                 string    `yaml:"name"`
-	BaseURL              string    `yaml:"base_url"`
-	APIKey               string    `yaml:"api_key"`
+	Ref                  string    `yaml:"ref"`
 	ReasoningEffort      string    `yaml:"reasoning_effort"`
 	ImageRequestMaxBytes byteLimit `yaml:"image_request_max_bytes"`
 	ImageTokensPerImage  yaml.Node `yaml:"image_tokens_per_image"`
@@ -162,6 +174,21 @@ func Load(path string) (Config, error) {
 	if len(data) > maxFileSize {
 		return Config{}, errors.New("configuration file exceeds 64 KiB")
 	}
+	// Decode only keys for the migration diagnostic, then apply strict decoding.
+	var sections map[string]yaml.Node
+	if yaml.Unmarshal(data, &sections) == nil {
+		for _, field := range []string{"model", "summary_model"} {
+			section := sections[field]
+			var keys map[string]yaml.Node
+			if section.Kind != 0 && section.Decode(&keys) == nil {
+				for _, legacy := range []string{"backend", "name", "base_url", "api_key"} {
+					if _, found := keys[legacy]; found {
+						return Config{}, fmt.Errorf("%s uses the old model configuration: migrate flashclaw.yaml manually using docs/model-provider-migration.md", field)
+					}
+				}
+			}
+		}
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
 	cfg := &Config{Memory: Memory{Enabled: true}}
@@ -193,9 +220,38 @@ func Load(path string) (Config, error) {
 			return Config{}, fmt.Errorf("summary_model.%w", err)
 		}
 	}
-	summaryKey := cfg.SummaryModel != nil && cfg.SummaryModel.APIKey != ""
-	if (summaryKey || cfg.Telegram.Token != "" || cfg.Model.APIKey != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
+	hasProviderKey := false
+	for _, provider := range cfg.Providers {
+		hasProviderKey = hasProviderKey || provider.APIKey != ""
+	}
+	if (hasProviderKey || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
+	if cfg.Model.Ref != "" || cfg.SummaryModel != nil || len(cfg.Providers) != 0 {
+		if err := cfg.ValidateModelRefs(); err != nil {
+			return Config{}, err
+		}
+	}
 	return *cfg, nil
+}
+
+func (c Config) ValidateModelRefs() error {
+	if err := c.validateModelRef("model", c.Model.Ref); err != nil {
+		return err
+	}
+	if c.SummaryModel != nil {
+		return c.validateModelRef("summary_model", c.SummaryModel.Ref)
+	}
+	return nil
+}
+
+func (c Config) validateModelRef(field, ref string) error {
+	id, _, ok := SplitModelRef(ref)
+	if !ok {
+		return fmt.Errorf("%s.ref must be provider-id/model-id", field)
+	}
+	if _, found := c.Providers[id]; !found {
+		return fmt.Errorf("%s.ref references an undefined provider", field)
+	}
+	return nil
 }

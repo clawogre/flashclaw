@@ -22,17 +22,18 @@ func configFile(t *testing.T, content string, mode os.FileMode) string {
 func TestLoadAllSettings(t *testing.T) {
 	t.Setenv("FLASHCLAW_MODEL", "old-value")
 	path := configFile(t, "telegram:\n  token: 'test:only'\n  chat_id: -1009876543210\n  user_id: 9876543210\n"+
-		"model:\n  backend: openai-compatible\n  name: test-model\n  base_url: https://example.test/v1\n  api_key: test-key\n"+
+		"providers: {test: {backend: openai-compatible, base_url: https://example.test/v1, api_key: test-key}}\nmodel: {ref: test/test-model}\n"+
 		"storage:\n  db_path: /private/test.sqlite3\ncodex:\n  state_dir: /private/codex\n"+
 		"tracing:\n  capture_content: true\n  endpoint: https://traces.example.invalid/api/public/otel/v1/traces\n  public_key: pk-test\n  secret_key: sk-test\n  archive_dir: /private/trace-archive\n", 0600)
 	got, err := Load(path)
 	want := Config{
-		Telegram: Telegram{Token: "test:only", ChatID: -1009876543210, UserID: 9876543210},
-		Model:    Model{Backend: "openai-compatible", Name: "test-model", BaseURL: "https://example.test/v1", APIKey: "test-key"},
-		Memory:   Memory{Enabled: true},
-		Storage:  Storage{DBPath: "/private/test.sqlite3"},
-		Codex:    Codex{StateDir: "/private/codex"},
-		Tracing:  Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test", ArchiveDir: "/private/trace-archive"},
+		Telegram:  Telegram{Token: "test:only", ChatID: -1009876543210, UserID: 9876543210},
+		Model:     Model{Ref: "test/test-model"},
+		Providers: map[string]Provider{"test": {Backend: "openai-compatible", BaseURL: "https://example.test/v1", APIKey: "test-key"}},
+		Memory:    Memory{Enabled: true},
+		Storage:   Storage{DBPath: "/private/test.sqlite3"},
+		Codex:     Codex{StateDir: "/private/codex"},
+		Tracing:   Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test", ArchiveDir: "/private/trace-archive"},
 	}
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -63,7 +64,7 @@ func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
 		{"wrong field", "telegram:\n  tokne: " + secret + "\n", "invalid YAML"},
 		{"wrong memory field", "memory:\n  enable: " + secret + "\n", "invalid YAML"},
 		{"wrong type", "telegram:\n  user_id: " + secret + "\n", "invalid YAML"},
-		{"duplicate field", "model:\n  name: " + secret + "\n  name: two\n", "invalid YAML"},
+		{"duplicate field", "model:\n  ref: " + secret + "\n  ref: two\n", "invalid YAML"},
 		{"syntax error", "model: [" + secret, "invalid YAML"},
 		{"multiple documents", "{}\n---\nmodel: " + secret + "\n", "exactly one"},
 		{"empty", "# only a comment\n", "YAML mapping"},
@@ -80,7 +81,7 @@ func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
 }
 
 func TestLoadChecksPermissionsOnlyForSecrets(t *testing.T) {
-	for _, content := range []string{"telegram: {token: never-print-this}", "model: {api_key: never-print-this}",
+	for _, content := range []string{"telegram: {token: never-print-this}", "providers: {test: {api_key: never-print-this}}",
 		"tracing: {public_key: never-print-this}", "tracing: {secret_key: never-print-this}"} {
 		for _, mode := range []os.FileMode{0644, 0640, 0700, 0400} {
 			_, err := Load(configFile(t, content, mode))
@@ -89,7 +90,7 @@ func TestLoadChecksPermissionsOnlyForSecrets(t *testing.T) {
 			}
 		}
 	}
-	cfg, err := Load(configFile(t, "model: {backend: codex-oauth}", 0644))
+	cfg, err := Load(configFile(t, "providers: {test: {backend: codex-oauth}}\nmodel: {ref: test/test-model}", 0644))
 	require.NoError(t, err)
 	require.False(t, cfg.Tracing.CaptureContent, "content tracing should default to disabled")
 }
@@ -142,15 +143,15 @@ func TestLoadImageRequestMaxBytes(t *testing.T) {
 		name, yaml, wantError string
 		main, summary         byteLimit
 	}{
-		{name: "omitted", yaml: "model: {}\nsummary_model: {}"},
-		{name: "independent limits", yaml: "model: {image_request_max_bytes: 1024}\nsummary_model: {image_request_max_bytes: 2048}", main: 1024, summary: 2048},
-		{name: "explicit zero", yaml: "model: {image_request_max_bytes: 0}\nsummary_model: {image_request_max_bytes: 0}"},
+		{name: "omitted", yaml: "model: {ref: test/chat}\nsummary_model: {ref: test/summary}"},
+		{name: "independent limits", yaml: "model: {ref: test/chat, image_request_max_bytes: 1024}\nsummary_model: {ref: test/summary, image_request_max_bytes: 2048}", main: 1024, summary: 2048},
+		{name: "explicit zero", yaml: "model: {ref: test/chat, image_request_max_bytes: 0}\nsummary_model: {ref: test/summary, image_request_max_bytes: 0}"},
 		{name: "negative primary", yaml: "model: {image_request_max_bytes: -1}", wantError: "model.image_request_max_bytes must be nonnegative"},
 		{name: "negative summary", yaml: "summary_model: {image_request_max_bytes: -1}", wantError: "summary_model.image_request_max_bytes must be nonnegative"},
 		{name: "fractional", yaml: "model: {image_request_max_bytes: 1.5}", wantError: "invalid YAML"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(configFile(t, tc.yaml, 0600))
+			cfg, err := Load(configFile(t, "providers: {test: {backend: codex-oauth}}\n"+tc.yaml, 0600))
 			if tc.wantError != "" {
 				require.ErrorContains(t, err, tc.wantError)
 				return
@@ -168,9 +169,9 @@ func TestImageTokensPerImageConfig(t *testing.T) {
 		name, yaml, badField string
 		main, summary        int
 	}{
-		{name: "missing", yaml: "model: {}"},
-		{name: "separate endpoints", yaml: "model: {image_tokens_per_image: 1200}\nsummary_model: {image_tokens_per_image: 850}", main: 1200, summary: 850},
-		{name: "zero", yaml: "model: {image_tokens_per_image: 0}\nsummary_model: {image_tokens_per_image: 0}"},
+		{name: "missing", yaml: "model: {ref: test/chat}"},
+		{name: "separate endpoints", yaml: "model: {ref: test/chat, image_tokens_per_image: 1200}\nsummary_model: {ref: test/summary, image_tokens_per_image: 850}", main: 1200, summary: 850},
+		{name: "zero", yaml: "model: {ref: test/chat, image_tokens_per_image: 0}\nsummary_model: {ref: test/summary, image_tokens_per_image: 0}"},
 		{name: "negative", yaml: "model: {image_tokens_per_image: -1}", badField: "model"},
 		{name: "fractional", yaml: "summary_model: {image_tokens_per_image: 2.5}", badField: "summary_model"},
 		{name: "quoted", yaml: "model: {image_tokens_per_image: '2'}", badField: "model"},
@@ -178,7 +179,7 @@ func TestImageTokensPerImageConfig(t *testing.T) {
 		{name: "huge", yaml: "model: {image_tokens_per_image: 18446744073709551616}", badField: "model"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg, err := Load(configFile(t, tc.yaml, 0600))
+			cfg, err := Load(configFile(t, "providers: {test: {backend: codex-oauth}}\n"+tc.yaml, 0600))
 			if tc.badField != "" {
 				require.Error(t, err)
 				require.True(t, strings.HasPrefix(err.Error(), tc.badField+".image_tokens_per_image "), "wrong field validation: %v", err)
@@ -196,5 +197,31 @@ func TestImageTokensPerImageConfig(t *testing.T) {
 			require.Equal(t, tc.main, main, "primary model image tokens")
 			require.Equal(t, tc.summary, summary, "summary model image tokens")
 		})
+	}
+}
+
+func TestModelProviderMigration(t *testing.T) {
+	for _, field := range []string{"model", "summary_model"} {
+		t.Run(field, func(t *testing.T) {
+			old := []byte(field + ": {backend: codex-oauth, name: fixture, reasoning_effort: low}\n")
+			path := configFile(t, string(old), 0600)
+			_, err := Load(path)
+			require.ErrorContains(t, err, field+" uses the old model configuration")
+			require.ErrorContains(t, err, "migrate flashclaw.yaml manually")
+			untouched, err := os.ReadFile(path)
+			require.NoError(t, err)
+			require.Equal(t, old, untouched)
+		})
+	}
+	const migrated = "providers: {fixture: {backend: codex-oauth}}\nmodel: {ref: fixture/model, reasoning_effort: high}\nsummary_model: {ref: fixture/model, reasoning_effort: low}\n"
+	cfg, err := Load(configFile(t, migrated, 0600))
+	require.NoError(t, err)
+	assert.Equal(t, cfg.Model.Ref, cfg.SummaryModel.Ref)
+	assert.Equal(t, "high", cfg.Model.ReasoningEffort)
+	assert.Equal(t, "low", cfg.SummaryModel.ReasoningEffort)
+	for _, field := range []string{"model", "summary_model"} {
+		missing := strings.Replace(migrated, field+": {ref: fixture/", field+": {ref: missing/", 1)
+		_, err := Load(configFile(t, missing, 0600))
+		require.ErrorContains(t, err, field+".ref references an undefined provider")
 	}
 }

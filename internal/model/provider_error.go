@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -8,6 +9,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 )
+
+// ErrModelNotFound identifies an explicit provider rejection of a model ID.
+var ErrModelNotFound = errors.New("provider does not offer the requested model")
 
 // ReadProviderErrorBody reads at most one byte past the limit so callers can
 // distinguish a complete body from an oversized one.

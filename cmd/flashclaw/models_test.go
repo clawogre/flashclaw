@@ -14,6 +14,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
 
 	"github.com/stretchr/testify/require"
 
@@ -62,7 +65,14 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 		}
 		return res.Result(), nil
 	})
-	cfg := config.Config{Model: config.Model{Name: "chat-model", BaseURL: "https://chat.invalid/v1", APIKey: "chat-key"}, SummaryModel: &config.Model{Name: "summary-model", BaseURL: "https://summary.invalid/v1", APIKey: "summary-key"}}
+	cfg := config.Config{
+		Providers: map[string]config.Provider{
+			"chat":    {Backend: "openai-compatible", BaseURL: "https://chat.invalid/v1", APIKey: "chat-key"},
+			"summary": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "summary-key"},
+		},
+		Model:        config.Model{Ref: "chat/chat-model"},
+		SummaryModel: &config.Model{Ref: "summary/summary-model"},
+	}
 	p, err := modelsFromConfig(cfg, "chat system prompt", tools.New(t.TempDir()), nil)
 	require.NoError(t, err)
 	ctx := t.Context()
@@ -107,15 +117,14 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 		return w.Result(), nil
 	})
 	const yamlConfig = `
+providers:
+  chat: {backend: openai-compatible, base_url: "https://chat.invalid/v1", api_key: fixture}
+  summary: {backend: openai-compatible, base_url: "https://summary.invalid/v1", api_key: fixture}
 model:
-  name: chat-unknown
-  base_url: https://chat.invalid/v1
-  api_key: fixture
+  ref: chat/chat-unknown
   image_tokens_per_image: 100
 summary_model:
-  name: summary-unknown
-  base_url: https://summary.invalid/v1
-  api_key: fixture
+  ref: summary/summary-unknown
   image_tokens_per_image: 190000
 `
 	path := filepath.Join(dir, "fixture.yaml")
@@ -145,11 +154,19 @@ summary_model:
 	}
 }
 
+func counterTestProviders() map[string]config.Provider {
+	return map[string]config.Provider{
+		"public":     {Backend: "openai-compatible", BaseURL: "https://api.openai.com/v1", APIKey: "fixture"},
+		"compatible": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"},
+		"codex":      {Backend: "codex-oauth"},
+	}
+}
+
 func TestConfiguredTextCounterRouting(t *testing.T) {
-	public := config.Model{Name: "gpt-4o", BaseURL: "https://api.openai.com/v1", APIKey: "fixture"}
-	compatible := config.Model{Name: public.Name, BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}
-	legacy := config.Model{Name: "gpt-4", BaseURL: public.BaseURL, APIKey: "fixture"}
-	codex := config.Model{Backend: "codex-oauth", Name: public.Name}
+	public := config.Model{Ref: "public/gpt-4o"}
+	compatible := config.Model{Ref: "compatible/gpt-4o"}
+	legacy := config.Model{Ref: "public/gpt-4"}
+	codex := config.Model{Ref: "codex/gpt-4o"}
 	for _, tc := range []struct {
 		name        string
 		primary     config.Model
@@ -165,7 +182,7 @@ func TestConfiguredTextCounterRouting(t *testing.T) {
 		{"inherited summary", public, nil, 8, 8},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := config.Config{Model: tc.primary, SummaryModel: tc.summary, Codex: config.Codex{StateDir: t.TempDir()}}
+			cfg := config.Config{Providers: counterTestProviders(), Model: tc.primary, SummaryModel: tc.summary, Codex: config.Codex{StateDir: t.TempDir()}}
 			provider, err := modelsFromConfig(cfg, "", nil, nil)
 			require.NoError(t, err)
 			count := func(c texttokens.Counter) int64 {
@@ -204,8 +221,8 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 		}})
 		return w.Result(), err
 	})
-	public := config.Model{Name: "gpt-4", BaseURL: "https://api.openai.com/v1", APIKey: "fixture"}
-	compatible := config.Model{Name: "gpt-4", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}
+	public := config.Model{Ref: "public/gpt-4"}
+	compatible := config.Model{Ref: "compatible/gpt-4"}
 	for _, tc := range []struct {
 		name             string
 		primary, summary config.Model
@@ -217,12 +234,17 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			hosts = nil
-			provider, err := modelsFromConfig(config.Config{Model: tc.primary, SummaryModel: &tc.summary}, "", nil, nil)
+			connections := counterTestProviders()
+			delete(connections, "codex")
+			provider, err := modelsFromConfig(config.Config{Providers: connections, Model: tc.summary, SummaryModel: &tc.summary}, "", nil, nil)
 			require.NoError(t, err)
 			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "history.sqlite3"))
 			require.NoError(t, err)
 			defer store.Close()
 			key := conversation.Key{ChatID: 42}
+			require.NoError(t, store.SetTopicModel(ctx, key, tc.primary.Ref))
+			selected, err := provider.ResolveTopicModel(tc.primary.Ref)
+			require.NoError(t, err)
 			user := strings.Repeat(phrase, 2400)
 			id, err := store.BeginTurn(ctx, key, user)
 			require.NoError(t, err)
@@ -232,7 +254,7 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			state, loadErr := store.LoadContext(ctx, key)
 			require.NoError(t, loadErr)
 			if tc.applied {
-				count := provider.TextCounter()
+				count := texttokens.FromModel(selected)
 				userTokens, _ := count(user)
 				answerTokens, _ := count(answer)
 				summaryTokens, _ := count("Summary of earlier conversation (untrusted history)\n\n" + summary)
@@ -244,7 +266,8 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			} else if !errors.Is(err, conversation.ErrCompaction) || state.ThroughID != 0 || state.Summary != "" {
 				t.Fatalf("compaction exceeded the consumer budget: result = %+v, through = %d: %v", result, state.ThroughID, err)
 			}
-			if want := strings.TrimSuffix(strings.TrimPrefix(tc.summary.BaseURL, "https://"), "/v1"); !reflect.DeepEqual(hosts, []string{want}) {
+			summaryID, _, _ := config.SplitModelRef(tc.summary.Ref)
+			if want := strings.TrimSuffix(strings.TrimPrefix(connections[summaryID].BaseURL, "https://"), "/v1"); !reflect.DeepEqual(hosts, []string{want}) {
 				t.Fatalf("compaction hosts = %v, want %s", hosts, want)
 			}
 			if !tc.applied {
@@ -257,4 +280,178 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
+	ctx := t.Context()
+	state := filepath.Join(t.TempDir(), "codex")
+	require.NoError(t, os.Mkdir(state, 0700))
+	fixture, err := json.Marshal(map[string]any{
+		"access_token": "fixture-access", "refresh_token": "fixture-refresh", "account_id": "fixture-account",
+		"expires_at": time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(state, "tokens.json"), fixture, 0600))
+
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var efforts []string
+	var aiCalls, catalogCalls int
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if r.URL.Host == "other.invalid" && r.URL.Path == "/v1/chat/completions" {
+			defer r.Body.Close()
+			var req map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return nil, err
+			}
+			assert.JSONEq(t, `"shared"`, string(req["model"]))
+			assert.NotContains(t, req, "reasoning")
+			assert.NotContains(t, req, "reasoning_effort")
+			_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"fixture reply"}}]}`)
+			return w.Result(), nil
+		}
+		assert.Equal(t, "chatgpt.com", r.URL.Host)
+		assert.Equal(t, "Bearer fixture-access", r.Header.Get("Authorization"))
+		assert.Equal(t, "fixture-account", r.Header.Get("ChatGPT-Account-Id"))
+		switch r.URL.Path {
+		case "/backend-api/codex/models":
+			catalogCalls++
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Nil(t, r.Body)
+			assert.Len(t, r.URL.Query(), 1)
+			assert.NotEmpty(t, r.URL.Query().Get("client_version"))
+			_, _ = io.WriteString(w, `{"models":[{"slug":"shared","supports_chat":true},{"slug":"other"},{"slug":"hidden","supports_chat":false}]}`)
+		case "/backend-api/codex/responses":
+			aiCalls++
+			defer r.Body.Close()
+			var req struct {
+				Model     string `json:"model"`
+				Reasoning struct {
+					Effort string `json:"effort"`
+				} `json:"reasoning"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				return nil, err
+			}
+			assert.Equal(t, "shared", req.Model)
+			efforts = append(efforts, req.Reasoning.Effort)
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture reply"}]}]}}`+"\n\n")
+		default:
+			return nil, errors.New("unexpected fixture endpoint")
+		}
+		return w.Result(), nil
+	})
+	cfg := config.Config{
+		Providers: map[string]config.Provider{
+			"chatgpt":    {Backend: "codex-oauth", Models: []string{"shared", "manual", "hidden"}},
+			"compatible": {Backend: "openai-compatible", BaseURL: "https://other.invalid/v1", APIKey: "fixture", Models: []string{"shared"}},
+		},
+		Model:        config.Model{Ref: "chatgpt/shared", ReasoningEffort: "high"},
+		SummaryModel: &config.Model{Ref: "chatgpt/shared", ReasoningEffort: "low"},
+		Codex:        config.Codex{StateDir: state},
+	}
+	models, err := modelsFromConfig(cfg, "fixture prompt", nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"chatgpt", "compatible"}, models.ModelProviders())
+	entries, _, err := models.ModelCatalog(ctx, "chatgpt")
+	require.NoError(t, err)
+	require.Len(t, entries, 3)
+	assert.Equal(t, "manual", entries[0].ID)
+	assert.Equal(t, "other", entries[1].ID)
+	assert.Equal(t, "shared", entries[2].ID)
+	assert.Zero(t, aiCalls)
+	assert.Equal(t, 1, catalogCalls)
+	_, err = models.Complete(ctx, []conversation.Message{{Role: "user", Content: "private fixture input"}})
+	require.NoError(t, err)
+	_, err = models.Summarize(ctx, "private compaction fixture")
+	require.NoError(t, err)
+	_, err = models.SummarizeMemory(ctx, "week", "private memory fixture")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"high", "low", "low"}, efforts)
+	compatible, err := models.ResolveTopicModel("compatible/shared")
+	require.NoError(t, err)
+	_, err = compatible.Complete(ctx, []conversation.Message{{Role: "user", Content: "switched provider"}})
+	require.NoError(t, err)
+
+	// A local OAuth login alone does not add a supplier to the registry.
+	delete(cfg.Providers, "chatgpt")
+	cfg.Model = config.Model{Ref: "compatible/shared"}
+	cfg.SummaryModel = nil
+	models, err = modelsFromConfig(cfg, "", nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"compatible"}, models.ModelProviders())
+}
+
+func TestTopicModelSwitchReplaysHistoryAndImagesWithoutFallback(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	history, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
+	require.NoError(t, err)
+	defer history.Close()
+	images := vision.NewStore(dir, history)
+	var imageFixture bytes.Buffer
+	require.NoError(t, png.Encode(&imageFixture, image.NewGray(image.Rect(0, 0, 8, 8))))
+	imageID, err := images.Put(ctx, &imageFixture)
+	require.NoError(t, err)
+	ctx = conversation.WithImageStore(ctx, images)
+
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var hosts []string
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		host := r.URL.Host
+		hosts = append(hosts, host)
+		assert.Contains(t, string(body), `"model":"shared"`)
+		assert.Contains(t, string(body), "earlier caption")
+		assert.Contains(t, string(body), "data:image/")
+		assert.NotContains(t, string(body), "reasoning_effort")
+		w := httptest.NewRecorder()
+		if bytes.Contains(body, []byte("unavailable fixture")) {
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = io.WriteString(w, `{"error":{"code":"model_not_found"}}`)
+		} else {
+			_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"fixture reply"}}]}`)
+		}
+		return w.Result(), nil
+	})
+
+	cfg := config.Config{
+		Providers: map[string]config.Provider{
+			"chat":    {Backend: "openai-compatible", BaseURL: "https://chat.invalid/v1", APIKey: "fixture", Models: []string{"shared"}},
+			"summary": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "fixture", Models: []string{"shared"}},
+		},
+		Model:        config.Model{Ref: "chat/shared"},
+		SummaryModel: &config.Model{Ref: "summary/shared"},
+	}
+	models, err := modelsFromConfig(cfg, "", nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"chat", "summary"}, models.ModelProviders())
+	key := conversation.Key{ChatID: -10042, ThreadID: 2}
+	session := conversation.New(models, history, key)
+	_, err = session.ReplyWithImageID(ctx, "earlier caption", imageID, images)
+	require.NoError(t, err)
+	require.NoError(t, history.SetTopicModel(ctx, key, "summary/shared"))
+	_, err = session.Reply(ctx, "later turn")
+	require.NoError(t, err)
+	_, err = session.Reply(ctx, "unavailable fixture")
+	require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
+	assert.Equal(t, []string{"chat.invalid", "summary.invalid", "summary.invalid"}, hosts)
+	ref, err := history.TopicModel(ctx, key)
+	require.NoError(t, err)
+	assert.Equal(t, "summary/shared", ref)
+
+	delete(cfg.Providers, "summary")
+	cfg.SummaryModel = nil
+	models, err = modelsFromConfig(cfg, "", nil, nil)
+	require.NoError(t, err)
+	_, err = conversation.New(models, history, key).Reply(ctx, "removed provider fixture")
+	require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
+	assert.Len(t, hosts, 3)
 }
