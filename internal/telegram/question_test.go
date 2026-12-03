@@ -126,11 +126,11 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 			mode, text, _ := strings.Cut(args, ":")
 			set := tools.ForTurn(ctx, nil)
 			defs := set.Definitions()
-			if len(defs) != 8 || defs[0].Name != "do_nothing" || defs[1].Name != "manage_ticker" ||
-				defs[2].Name != "shell_status" || defs[3].Name != "start_shell" || defs[4].Name != "wait_for" ||
-				defs[5].Name != "ask_question" || defs[6].Name != "get_image" || defs[7].Name != "import_image" {
-				t.Errorf("unexpected Bot turn tools: %+v", defs)
+			names := make([]string, 0, len(defs))
+			for _, def := range defs {
+				names = append(names, def.Name)
 			}
+			assert.Equal(t, telegramToolCatalogNames, names)
 			payload, err := json.Marshal(tools.TelegramQuestion{Text: text, Options: []tools.QuestionOption{{Text: questionTestLabel, Recommended: true}, {Text: questionTestOther}}, Mode: tools.QuestionMode(mode)})
 			if err != nil {
 				return "", err

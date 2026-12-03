@@ -16,7 +16,6 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
 func TestTelegramTickerAdmitsText(t *testing.T) {
@@ -27,7 +26,8 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 					store := openContextTestStore(t)
 					ctx, requests, provider := tickerTestModel(t, backend)
 					key := tickerTestKey
-					ctx, cancel := context.WithCancel(withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart }))
+					gate := &tickerListGate{TickerStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+					ctx, cancel := context.WithCancel(withTopicTickers(ctx, gate, key, func() time.Time { return tickerTestStart }))
 					defer cancel()
 					outputs := make(chan contextTestOutput, 16)
 					reactions := make(chan url.Values, 8)
@@ -38,22 +38,6 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 						contextTestReply(t, w, r, method, outputs)
 					})...)
 					require.NoError(t, err)
-					entered, release := make(chan struct{}), make(chan struct{})
-					wrapped := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
-						if toolName == "manage_ticker" {
-							// Inject a gated test tool into the provider context only.
-							ctx = tools.WithTickerManager(ctx, func(ctx context.Context, _ conversation.TickerCommand) (conversation.TickerResult, error) {
-								close(entered)
-								select {
-								case <-release:
-									return conversation.TickerResult{Tickers: []conversation.Ticker{}}, nil
-								case <-ctx.Done():
-									return conversation.TickerResult{}, ctx.Err()
-								}
-							})
-						}
-						return provider.Complete(ctx, messages)
-					})
 					queue := newTopicInbox()
 					seedTicker(t, store, key)
 					tickers := tickersIn(ctx)
@@ -64,7 +48,7 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 					done := make(chan struct{})
 					go func() {
 						defer close(done)
-						serveTurn(ctx, b, key, conversation.New(wrapped, store, key), queue, timerItem, zap.NewNop(), nil, nil)
+						serveTurn(ctx, b, key, conversation.New(provider, store, key), queue, timerItem, zap.NewNop(), nil, nil)
 					}()
 					defer func() { cancel(); <-done }()
 
@@ -74,12 +58,11 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 					require.Empty(t, reactions)
 					wantResult := `{"reason":"follow_up"}`
 					if toolName == "wait_for" {
-						require.False(t, first.tools["manage_ticker"])
+						require.True(t, first.tools["manage_ticker"])
 						startWaitFor(t, first, "tool", `{"seconds":60}`)
 					} else {
 						first.reply <- tickerTestResponse{calls: []tickerTestCall{{"tool", toolName, `{"action":"list"}`}}}
-						waitTicker(t, ctx, entered)
-						wantResult = `{"tickers":[]}`
+						waitTicker(t, ctx, gate.entered)
 					}
 
 					const supplement = "补充原文\n\tSecond line."
@@ -100,18 +83,21 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 						default:
 						}
 						require.Empty(t, reactions, "follow-up was acknowledged before admission")
-						close(release)
+						close(gate.release)
 					}
 
 					second := waitTicker(t, ctx, requests)
 					require.Zero(t, time.Since(start), "queued text should resume without waiting for a timeout")
 					require.Len(t, second.items, 4)
-					require.Equal(t, []tickerTestItem{
-						{kind: "user", text: original}, {"call", "tool", toolName}, {"result", "tool", wantResult},
-					}, second.items[:3])
-					if toolName == "wait_for" {
-						require.False(t, second.tools["manage_ticker"])
+					require.Equal(t, []tickerTestItem{{kind: "user", text: original}, {"call", "tool", toolName}}, second.items[:2])
+					require.Equal(t, "result", second.items[2].kind)
+					require.Equal(t, "tool", second.items[2].id)
+					if toolName == "manage_ticker" {
+						require.Contains(t, second.items[2].text, `"name":"report"`)
+						wantResult = second.items[2].text
 					}
+					require.Equal(t, wantResult, second.items[2].text)
+					require.Equal(t, first.toolWire, second.toolWire)
 					require.Equal(t, "user", second.items[3].kind)
 					checkTextReply(t, second.items[3].text, supplement, &quote)
 					reaction := waitTicker(t, ctx, reactions)

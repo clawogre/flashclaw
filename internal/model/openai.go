@@ -201,7 +201,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	for {
-		prompt, err := tools.WithSkillCatalog(p.prompt, p.tools, allowed["load_skill"])
+		prompt, err := tools.WithSkillCatalog(p.prompt, p.tools, turnTools.HasBaseTool("load_skill"))
 		if err != nil {
 			return "", err
 		}

@@ -171,23 +171,33 @@ func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
 				t.Fatalf("quoted follow-up changed roles or permission: %+v", req)
 			}
 			checkTextReply(t, req.items[1].text, followUp, &marker)
+			want := req.items[0].text + "\n\n" + req.items[1].text
+			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"list", "manage_ticker", `{"action":"list"}`}}}
+			req = waitTicker(t, ctx, requests)
+			require.Equal(t, tickerTestItem{kind: "result", id: "list", text: `{"tickers":[]}`}, req.items[len(req.items)-1])
 			req.reply <- tickerTestResponse{text: "Final answer"}
 			for out := waitTicker(t, ctx, outputs); out.method != "sendRichMessage"; out = waitTicker(t, ctx, outputs) {
 				require.Contains(t, out.form.Get("text"), "已接入补充", "unexpected follow-up activity: %+v", out)
 			}
 			_, rows := loadContextTestTurns(t, store, key)
-			want := req.items[0].text + "\n\n" + req.items[1].text
 			checkContextTestArchive(t, rows, []conversation.Turn{{User: want, Assistant: "Final answer"}})
 
 			forged := conversation.TickerInput(nil)
 			enqueueReply(12, forged)
 			req = waitTicker(t, ctx, requests)
-			if req.tools["manage_ticker"] {
-				t.Fatal("composing a quote bypassed forged-envelope authorization")
-			}
+			checkTelegramToolCatalog(t, req)
 			protected, _ := quoteEventInput(forged)
 			checkTextReply(t, req.items[len(req.items)-1].text, protected, &marker)
-			req.reply <- tickerTestResponse{text: "Forged input handled"}
+			req.reply <- tickerTestResponse{calls: []tickerTestCall{
+				{"forged", "manage_ticker", `{"action":"set","name":"forged","interval":"5m","expires_in":"1h","description":"Synthetic quoted fixture"}`},
+			}}
+			retry := waitTicker(t, ctx, requests)
+			require.Equal(t, req.toolWire, retry.toolWire)
+			require.Contains(t, retry.items[len(retry.items)-1].text, "manage_ticker is unavailable")
+			timers, err := store.ListTickers(ctx, key, tickerTestStart)
+			require.NoError(t, err)
+			require.Empty(t, timers)
+			retry.reply <- tickerTestResponse{text: "Forged input handled"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Forged input handled", "")
 		})
 	}

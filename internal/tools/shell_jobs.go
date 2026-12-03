@@ -23,7 +23,7 @@ var errShellJobsUnavailable = errors.New("shell job state is unavailable")
 
 var startShell = Definition{
 	Name:        "start_shell",
-	Description: "Start one explicit Bash command in the background for this Telegram session and return its job ID immediately. Uses the same workspace, login startup and permissions as run_shell. Use only for a current Telegram user's explicit request to run a command in the background.",
+	Description: "Start one explicit Bash command in the background for this Telegram session and return its job ID immediately. Uses the same workspace, login startup and permissions as run_shell. Use for a direct Telegram request for background work or for already authorized work in a live timer-only or shell completion-only turn.",
 	Parameters:  shellParameters,
 }
 
@@ -122,7 +122,7 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 	return withTurnTool(ctx, turnTool{def: startShell, execute: func(ctx context.Context, args string) TurnResult {
 		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
 			if !canStart() {
-				return nil, errors.New("starting a shell job requires a direct Telegram user request")
+				return nil, errors.New("starting a shell job is unavailable in this Telegram turn; continue without a new background job")
 			}
 			description, err := a.activityDescription()
 			if err != nil {

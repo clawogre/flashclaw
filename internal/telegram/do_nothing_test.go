@@ -108,7 +108,7 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 				timerInputs = append(timerInputs, item.text)
 			}
 			live := strings.Join(timerInputs, "\n\n")
-			if !strings.Contains(live, `"name":"report"`) || !strings.Contains(live, `"name":"second"`) || req.tools["manage_ticker"] {
+			if !strings.Contains(live, `"name":"report"`) || !strings.Contains(live, `"name":"second"`) || !req.tools["manage_ticker"] {
 				t.Fatalf("timer-only input = %q, tools = %v", live, req.tools)
 			}
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Both checked"}`}}}
