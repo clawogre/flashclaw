@@ -569,18 +569,36 @@ func checkQuestionClosureEdit(t *testing.T, r *http.Request, q *pendingQuestion)
 }
 
 func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
-	for _, name := range []string{"saved", "save fails"} {
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		timer, saveFails bool
+	}{
+		{name: "chat/saved"},
+		{name: "chat/save fails", saveFails: true},
+		{name: "timer/saved", timer: true},
+		{name: "timer/save fails", timer: true, saveFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
 			active := newPendingQuestion(key, questionClosureTestSpec())
 			active.messageID = 49
 			active.selected = 1
 			queue := newTopicInbox()
 			require.True(t, queue.enqueue(incoming{messageID: 51, text: "2"}))
+			questionReply := incoming{messageID: 52, text: "reply to the prior question",
+				replyTo: questionTarget{key: key, messageID: active.messageID}}
+			require.True(t, queue.enqueue(questionReply))
 			click := questionCallback{messageID: active.messageID, id: active.id, action: active.submitAction()}
 			require.True(t, queue.enqueue(incoming{callback: &click}))
-			var store conversation.ContextStore = openContextTestStore(t)
-			saveFails := name == "save fails"
+			db := openContextTestStore(t)
+			var store conversation.ContextStore = db
+			ctx := t.Context()
+			item := incoming{text: "Already running"}
+			if tc.timer {
+				ctx = withTopicTickers(ctx, db, key, time.Now)
+				item = incoming{ticker: &tickerNotice{event: conversation.TickerEvent{Name: "fixture"}}}
+			}
+			saveFails := tc.saveFails
 			if saveFails {
 				store = followUpWriteErrorStore{store}
 			}
@@ -588,8 +606,10 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 			opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 				switch method {
 				case "editMessageText":
-					edits++
-					checkQuestionClosureEdit(t, r, active)
+					if r.FormValue("message_id") == strconv.Itoa(active.messageID) {
+						edits++
+						checkQuestionClosureEdit(t, r, active)
+					}
 					telegramOK(w, models.Message{ID: active.messageID, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID})
 				case "sendMessage", "sendRichMessage":
 					telegramOK(w, models.Message{ID: 52, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID})
@@ -613,11 +633,13 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Equal(t, []string{"2"}, inputs)
 				assert.Equal(t, 1, edits)
+				next, err := conversation.TakeFollowUps(ctx)
+				assert.NoError(t, err)
+				assert.Empty(t, next, "reply to the closed question must stay in queue order")
 				return "Synthetic reply", nil
 			})
 			// Start inside a synthetic live turn with a question already pending.
-			_, remaining := serveTurn(t.Context(), b, key, conversation.New(model, store, key), queue,
-				incoming{text: "Already running"}, zap.NewNop(), nil, active)
+			_, remaining := serveTurn(ctx, b, key, conversation.New(model, store, key), queue, item, zap.NewNop(), nil, active)
 			if saveFails {
 				assert.Same(t, active, remaining)
 				assert.Zero(t, edits)
@@ -625,6 +647,7 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 				assert.Nil(t, remaining)
 				assert.Equal(t, 1, edits)
 			}
+			assert.Equal(t, questionReply, queue.next())
 			assert.Same(t, &click, queue.next().callback, "button must stay in queue order")
 		})
 	}

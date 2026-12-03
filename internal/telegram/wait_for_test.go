@@ -263,6 +263,44 @@ func startWaitFor(t *testing.T, req tickerTestRequest, id, args string) {
 }
 
 func TestTelegramWaitForPrequeuedInput(t *testing.T) {
+	t.Run("text held at timer handoff", func(t *testing.T) {
+		queue := newTopicInbox()
+		queue.pending = incoming{text: "held for the worker"}
+		queue.enqueue(incoming{text: "arrived afterward"})
+		if got := queue.waitInput(true, nil); got != tools.WaitFollowUp {
+			t.Fatalf("wait reason for held text = %q", got)
+		}
+		if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); !slices.Equal(got, []string{"held for the worker", "arrived afterward"}) {
+			t.Fatalf("checkpoint reordered held input: %v", got)
+		}
+	})
+	t.Run("album at the head", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			queue := newTopicInbox()
+			album := &photoAlbum{group: "fixture", members: []incoming{{messageID: 1}}}
+			queue.enqueue(incoming{album: album})
+			ctx := bindWaitForTest(t.Context(), queue)
+			turn := tools.ForTurn(ctx, nil)
+			result := make(chan tools.TurnResult, 1)
+			go func() { result <- turn.Execute(ctx, "wait_for", `{"seconds":1}`) }()
+			synctest.Wait()
+			text := incoming{text: "after the album"}
+			queue.enqueue(text)
+			synctest.Wait()
+			if len(result) != 0 {
+				t.Fatal("text behind the album woke the wait")
+			}
+			if got := <-result; got.Output != `{"reason":"timeout"}` {
+				t.Fatalf("wait with an album barrier = %+v", got)
+			}
+			if got := queue.drainFollowUps(maxFollowUps, nil); len(got) != 0 {
+				t.Fatalf("checkpoint passed the album: %+v", got)
+			}
+			if got := queue.next(); got.album != album || got.messageID != 1 || queue.next() != text {
+				t.Fatalf("album or later text was lost: %+v", got)
+			}
+		})
+	})
 	t.Run("eligible follow-ups", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			queue := newTopicInbox()

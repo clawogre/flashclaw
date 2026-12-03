@@ -175,6 +175,10 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					req = waitTicker(t, ctx, requests)
 					checkRequest(req, tc.event)
 				}
+				queued := incoming{messageID: 19, text: "Next ordinary Telegram request"}
+				if item.completion != nil {
+					require.True(t, queue.enqueue(queued))
+				}
 				final := prose + "\n\n" + marker
 				switch {
 				case tc.silent:
@@ -199,6 +203,9 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				case <-done:
 				case <-ctx.Done():
 					t.Fatal("turn did not finish")
+				}
+				if item.completion != nil {
+					require.Equal(t, queued, queue.next())
 				}
 				want := []string{"text"}
 				switch {
