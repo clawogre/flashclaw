@@ -5,8 +5,7 @@ import "errors"
 // ProtocolReason returns a fixed diagnostic label for ErrProtocol errors, or
 // an empty string for unrelated errors. The label contains no provider data.
 func ProtocolReason(err error) string {
-	var reason protocolReason
-	if errors.As(err, &reason) {
+	if reason, ok := errors.AsType[protocolReason](err); ok {
 		return string(reason)
 	}
 	if errors.Is(err, ErrProtocol) {

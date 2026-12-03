@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -271,7 +272,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 }
 
 func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
-	store, err := sqlite.Open(t.Context(), t.TempDir()+"/history.sqlite3")
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -300,11 +301,11 @@ func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store, err := sqlite.Open(t.Context(), t.TempDir()+"/history.sqlite3")
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { store.Close() })
+	t.Cleanup(func() { _ = store.Close() })
 	key := conversation.Key{ChatID: 40}
 	session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {
 		return "", errors.New("shell model failed: " + keyValue)

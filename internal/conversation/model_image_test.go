@@ -54,7 +54,7 @@ func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 						if summaries != 1 || imageURL != url || !reflect.DeepEqual(messages[len(messages)-1], Message{Role: "user", Content: tc.caption}) {
 							t.Fatal("first main model call did not get the photo and original caption after compaction")
 						}
-						if history.turns[1].Turn.User != stored {
+						if history.turns[1].User != stored {
 							t.Fatal("current turn was not saved as text only")
 						}
 					case 2:

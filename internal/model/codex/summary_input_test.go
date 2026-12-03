@@ -42,7 +42,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,9 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 			if status != http.StatusOK {
 				w.WriteHeader(status)
 				if status == http.StatusBadRequest {
-					fmt.Fprint(w, `{"error":{"code":"context_length_exceeded","message":"fixture limit"}}`)
+					if _, err := fmt.Fprint(w, `{"error":{"code":"context_length_exceeded","message":"fixture limit"}}`); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				}
 				return
 			}
@@ -179,7 +181,9 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 		if backend == "codex" {
 			emitCompletion(w, followUpTestAnswer(answer))
 		} else {
-			fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, answer)
+			if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, answer); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		}
 	}
 	type summaryProvider interface {

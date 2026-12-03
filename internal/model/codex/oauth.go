@@ -56,7 +56,7 @@ type deviceCode struct {
 type Verification struct{ URL, Code string }
 
 // ErrLoginRequired means the operator must complete flashclaw login again.
-var ErrLoginRequired = errors.New("Codex login required: run flashclaw login")
+var ErrLoginRequired = errors.New("Codex login required: run flashclaw login") //nolint:staticcheck // Preserve the CLI login instruction shown to operators.
 
 // Session manages one private credential directory. Distinct processes using the
 // same directory hold the same lock across refresh and persistence.
@@ -70,7 +70,7 @@ type Session struct {
 
 func NewSession(state string) (*Session, error) {
 	if !filepath.IsAbs(state) {
-		return nil, errors.New("Codex state directory must be an absolute path")
+		return nil, errors.New("expected an absolute path for the Codex state directory")
 	}
 	c := &http.Client{Timeout: 75 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return &Session{state: filepath.Clean(state), client: client{http: c, endpoints: liveEndpoints}}, nil
@@ -255,7 +255,7 @@ func tokenMetadata(token string) (string, time.Time, error) {
 
 func (c client) login(ctx context.Context, state string, show func(Verification) error) error {
 	if show == nil {
-		return errors.New("Codex login requires a verification callback")
+		return errors.New("missing verification callback for Codex login")
 	}
 	var dc deviceCode
 	status, err := c.authJSON(ctx, "/api/accounts/deviceauth/usercode", map[string]string{"client_id": codexClientID}, &dc)
@@ -304,7 +304,7 @@ func (c client) login(ctx context.Context, state string, show func(Verification)
 		form := url.Values{"grant_type": {"authorization_code"}, "client_id": {codexClientID}, "code": {x.Code}, "code_verifier": {x.Verifier}, "redirect_uri": {liveEndpoints.auth + "/deviceauth/callback"}}
 		cred, err := c.fetchToken(ctx, form, credentials{})
 		if err != nil {
-			return fmt.Errorf("OAuth token exchange: %w", err)
+			return fmt.Errorf("exchange OAuth token: %w", err)
 		}
 		return writePrivate(filepath.Join(state, tokenFile), cred)
 	}
@@ -315,9 +315,10 @@ func validUserCode(s string) bool {
 		return false
 	}
 	for _, r := range s {
-		if !(r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-') {
-			return false
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' {
+			continue
 		}
+		return false
 	}
 	return true
 }
@@ -340,7 +341,7 @@ func (c client) loadOrRefresh(ctx context.Context, state string) (credentials, e
 	form := url.Values{"grant_type": {"refresh_token"}, "refresh_token": {cred.Refresh}, "client_id": {codexClientID}}
 	refreshed, err := c.fetchToken(ctx, form, cred)
 	if err != nil {
-		return credentials{}, fmt.Errorf("OAuth refresh: %w", err)
+		return credentials{}, fmt.Errorf("refresh OAuth token: %w", err)
 	}
 	if err := writePrivate(path, refreshed); err != nil {
 		return credentials{}, fmt.Errorf("persist refreshed credentials: %w", err)
@@ -414,7 +415,7 @@ func lockState(ctx context.Context, state string) (*os.File, error) {
 	}
 	for {
 		if err := ctx.Err(); err != nil {
-			f.Close()
+			_ = f.Close()
 			return nil, err
 		}
 		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
@@ -422,12 +423,12 @@ func lockState(ctx context.Context, state string) (*os.File, error) {
 			return f, nil
 		}
 		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, syscall.EINTR) {
-			f.Close()
+			_ = f.Close()
 			return nil, fmt.Errorf("lock Codex state: %w", err)
 		}
 		select {
 		case <-ctx.Done():
-			f.Close()
+			_ = f.Close()
 			return nil, ctx.Err()
 		case <-time.After(25 * time.Millisecond):
 		}

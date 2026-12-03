@@ -64,7 +64,9 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 					checkVisionRequest(t, r, backend, tc.caption, wantURL, attempt)
 					if tc.status != http.StatusOK {
 						w.WriteHeader(tc.status)
-						fmt.Fprintf(w, `{"error":{"message":%q}}`, wantURL)
+						if _, err := fmt.Fprintf(w, `{"error":{"message":%q}}`, wantURL); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 						return
 					}
 					if tc.echo != "" {
@@ -78,9 +80,13 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 							responseEvent(w, map[string]any{"type": "message", "role": "assistant", "echo": wantURL, "content": []any{map[string]string{"type": "output_text", "text": derived}}})
 						}
 					} else if attempt == 1 && tc.calls == 2 {
-						fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"fixture-call","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}}]},"finish_reason":"tool_calls"}]}`)
+						if _, err := fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"fixture-call","type":"function","function":{"name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}}]},"finish_reason":"tool_calls"}]}`); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 					} else {
-						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q,"echo":%q},"finish_reason":"stop"}]}`, derived, wantURL)
+						if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q,"echo":%q},"finish_reason":"stop"}]}`, derived, wantURL); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 					}
 				}
 				var provider conversation.Model
@@ -170,9 +176,13 @@ func writeVisionEcho(t *testing.T, w http.ResponseWriter, backend, kind, url str
 		return
 	}
 	if kind == "tool" {
-		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"fixture-call","type":"function","function":{"name":"read_file","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+		if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"fixture-call","type":"function","function":{"name":"read_file","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 	} else {
-		fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, url)
+		if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, url); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 	}
 }
 
@@ -260,7 +270,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -305,14 +315,18 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					if backend == "codex" {
 						emitCompletion(w, functionCall("lookup", "get_image", args))
 					} else {
-						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+						if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 					}
 					return
 				}
 				if backend == "codex" {
 					emitCompletion(w, followUpTestAnswer("fixture response"))
 				} else {
-					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture response"},"finish_reason":"stop"}]}`)
+					if _, err := fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture response"},"finish_reason":"stop"}]}`); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				}
 			}
 			var provider budgetProvider
@@ -523,14 +537,20 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 					if tc.event != "" {
 						w.Header().Set("Content-Type", "text/event-stream")
 						if tc.event == "error" {
-							fmt.Fprintf(w, "data: {\"type\":\"error\",\"error\":%s}\n\n", payload)
+							if _, err := fmt.Fprintf(w, "data: {\"type\":\"error\",\"error\":%s}\n\n", payload); err != nil {
+								t.Errorf("write fixture response: %v", err)
+							}
 						} else {
-							fmt.Fprintf(w, "data: {\"type\":%q,\"response\":{\"status\":\"failed\",\"error\":%s}}\n\n", tc.event, payload)
+							if _, err := fmt.Fprintf(w, "data: {\"type\":%q,\"response\":{\"status\":\"failed\",\"error\":%s}}\n\n", tc.event, payload); err != nil {
+								t.Errorf("write fixture response: %v", err)
+							}
 						}
 						return
 					}
 					w.WriteHeader(tc.status)
-					fmt.Fprintf(w, `{"error":%s}`, payload)
+					if _, err := fmt.Fprintf(w, `{"error":%s}`, payload); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				}
 				var provider conversation.Model
 				if backend == "codex" {
@@ -548,7 +568,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				var requestErr error
 				if tc.summary {
 					dir := t.TempDir()
-					db, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+					db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -643,7 +663,7 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 		t.Run(tc.backend+"/"+tc.name, func(t *testing.T) {
 			backend, name := tc.backend, tc.name
 			dir := t.TempDir()
-			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -661,14 +681,18 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 					if backend == "codex" {
 						emitCompletion(w, functionCall("lookup", "get_image", args))
 					} else {
-						fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args)
+						if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 					}
 					return
 				}
 				if backend == "codex" {
 					emitCompletion(w, followUpTestAnswer("fixture answer"))
 				} else {
-					fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`)
+					if _, err := fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				}
 			}
 			var provider providerWithSummary
@@ -777,7 +801,7 @@ func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
 	}
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}

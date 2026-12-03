@@ -135,7 +135,7 @@ func (s *Store) OldestTurns(ctx context.Context, key conversation.Key, afterID, 
 			if err != nil {
 				return nil, err
 			}
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, User: row.UserText, Assistant: row.AssistantText})
 		}
 		return turns, nil
 	})
@@ -155,7 +155,7 @@ func (s *Store) NewestTurns(ctx context.Context, key conversation.Key, afterID, 
 			if err != nil {
 				return nil, err
 			}
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, Turn: conversation.Turn{User: row.UserText, Assistant: row.AssistantText}})
+			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, User: row.UserText, Assistant: row.AssistantText})
 		}
 		return turns, nil
 	})

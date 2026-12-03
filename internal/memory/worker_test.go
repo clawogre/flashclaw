@@ -43,9 +43,9 @@ func (f *fakeEpochSource) EpochTurns(_ context.Context, e conversation.Epoch, af
 func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	dir := t.TempDir()
 	src := &fakeEpochSource{e: conversation.Epoch{ID: 17, OwnedAfterID: 2, CurrentVersion: 5, MemoryVersion: 3}, rows: []conversation.StoredTurn{
-		{ID: 2, Turn: conversation.Turn{User: "inherited"}},
-		{ID: 3, Turn: conversation.Turn{User: "already processed"}},
-		{ID: 5, Turn: conversation.Turn{User: "new unfinished decision"}, MemoryReplyTarget: "option text"},
+		{ID: 2, User: "inherited"},
+		{ID: 3, User: "already processed"},
+		{ID: 5, User: "new unfinished decision", MemoryReplyTarget: "option text"},
 	}}
 	n := 0
 	w, err := Open(dir, "", src, func(_ context.Context, id, v int64) error {
@@ -250,9 +250,9 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 			src := &fakeEpochSource{
 				e: conversation.Epoch{ID: 7, OwnedAfterID: 1, MemoryVersion: 1, CurrentVersion: pageSize + 1, Summary: literal},
 				rows: []conversation.StoredTurn{
-					{ID: 1, ImageIDs: []string{second}, Turn: conversation.Turn{User: strings.Repeat("雪", requestBudget/3+1), Assistant: "old context"}},
-					{ID: 2, Turn: conversation.Turn{User: literal}},
-					{ID: 3, ImageIDs: []string{first, second}, Turn: conversation.Turn{User: "New caption"}},
+					{ID: 1, ImageIDs: []string{second}, User: strings.Repeat("雪", requestBudget/3+1), Assistant: "old context"},
+					{ID: 2, User: literal},
+					{ID: 3, ImageIDs: []string{first, second}, User: "New caption"},
 				},
 			}
 			for id := int64(4); id <= pageSize; id++ {

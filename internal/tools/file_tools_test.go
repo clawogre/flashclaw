@@ -12,8 +12,6 @@ import (
 	"unicode/utf8"
 )
 
-func primitivePtr[T any](v T) *T { return &v }
-
 func putPrimitiveFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
@@ -69,7 +67,7 @@ func TestWorkspaceReadAccessAndUnicode(t *testing.T) {
 		}
 	}
 	path := "inside.txt"
-	first := readPrimitive(t, ws, ReadArgs{Path: path, MaxChars: primitivePtr(3)})
+	first := readPrimitive(t, ws, ReadArgs{Path: path, MaxChars: new(3)})
 	if first.Content != "é\r\n" || !first.Truncated || first.NextChar != 4 {
 		t.Fatalf("first = %+v", first)
 	}
@@ -77,11 +75,11 @@ func TestWorkspaceReadAccessAndUnicode(t *testing.T) {
 	if next.Content != "猫😀\nend" || next.Truncated || next.Version != first.Version {
 		t.Fatalf("next = %+v", next)
 	}
-	line := readPrimitive(t, ws, ReadArgs{Path: path, StartLine: primitivePtr(2), MaxChars: primitivePtr(1)})
+	line := readPrimitive(t, ws, ReadArgs{Path: path, StartLine: new(2), MaxChars: new(1)})
 	if line.Content != "猫" || line.NextChar != 5 || line.Version != first.Version {
 		t.Fatalf("line = %+v", line)
 	}
-	anchor := readPrimitive(t, ws, ReadArgs{Path: path, StartText: primitivePtr("😀\n")})
+	anchor := readPrimitive(t, ws, ReadArgs{Path: path, StartText: new("😀\n")})
 	if anchor.Content != "😀\nend" || anchor.Version != first.Version {
 		t.Fatalf("anchor = %+v", anchor)
 	}
@@ -117,7 +115,7 @@ func TestWorkspaceReadLimitsAndInvalidSelectors(t *testing.T) {
 	if len(defaultLimit.Content) != 5000 || defaultLimit.NextChar != 5001 || !defaultLimit.Truncated {
 		t.Fatalf("default excerpt: len=%d, next=%d", len(defaultLimit.Content), defaultLimit.NextChar)
 	}
-	maxLimit := readPrimitive(t, ws, ReadArgs{Path: "at-cap", MaxChars: primitivePtr(20000)})
+	maxLimit := readPrimitive(t, ws, ReadArgs{Path: "at-cap", MaxChars: new(20000)})
 	if len(maxLimit.Content) != 20000 || maxLimit.NextChar != 20001 || !maxLimit.Truncated {
 		t.Fatalf("max excerpt: len=%d, next=%d", len(maxLimit.Content), maxLimit.NextChar)
 	}
@@ -126,14 +124,14 @@ func TestWorkspaceReadLimitsAndInvalidSelectors(t *testing.T) {
 		args    ReadArgs
 		message string
 	}{
-		{ReadArgs{StartLine: primitivePtr(2), StartText: primitivePtr("猫")}, "at most one"},
-		{ReadArgs{StartText: primitivePtr("ana")}, "not unique"},
-		{ReadArgs{StartText: primitivePtr("ANA")}, "not found"},
-		{ReadArgs{StartText: primitivePtr("")}, "empty"},
-		{ReadArgs{StartChar: primitivePtr(0)}, "positive"},
-		{ReadArgs{StartChar: primitivePtr(9)}, "outside"},
-		{ReadArgs{StartLine: primitivePtr(3)}, "outside"},
-		{ReadArgs{MaxChars: primitivePtr(20001)}, "max_chars"},
+		{ReadArgs{StartLine: new(2), StartText: new("猫")}, "at most one"},
+		{ReadArgs{StartText: new("ana")}, "not unique"},
+		{ReadArgs{StartText: new("ANA")}, "not found"},
+		{ReadArgs{StartText: new("")}, "empty"},
+		{ReadArgs{StartChar: new(0)}, "positive"},
+		{ReadArgs{StartChar: new(9)}, "outside"},
+		{ReadArgs{StartLine: new(3)}, "outside"},
+		{ReadArgs{MaxChars: new(20001)}, "max_chars"},
 	} {
 		tc.args.Path = "anchors"
 		_, err := readFile(ws, tc.args)
@@ -153,7 +151,7 @@ func TestWriteFile(t *testing.T) {
 func testWriteFileCreateInsertOverwrite(t *testing.T) {
 	ws := t.TempDir()
 	path := "note"
-	out := writePrimitive(t, ws, WriteArgs{Path: path, Create: true, Content: primitivePtr("abc")})
+	out := writePrimitive(t, ws, WriteArgs{Path: path, Create: true, Content: new("abc")})
 	if !out.Created || out.Version != "ba7816bf" {
 		t.Fatalf("create = %+v", out)
 	}
@@ -168,23 +166,23 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 	if err := os.Chmod(absolute, 0640); err != nil {
 		t.Fatal(err)
 	}
-	insert := writePrimitive(t, ws, WriteArgs{Path: path, Content: primitivePtr("猫\r\n"), StartText: primitivePtr("b"), ExpectedVersion: &out.Version})
+	insert := writePrimitive(t, ws, WriteArgs{Path: path, Content: new("猫\r\n"), StartText: new("b"), ExpectedVersion: &out.Version})
 	if insert.Created || readPrimitive(t, ws, ReadArgs{Path: path}).Content != "a猫\r\nbc" {
 		t.Fatalf("insert = %+v", insert)
 	}
-	line := writePrimitive(t, ws, WriteArgs{Path: path, Content: primitivePtr("2"), StartLine: primitivePtr(2), ExpectedVersion: &insert.Version})
+	line := writePrimitive(t, ws, WriteArgs{Path: path, Content: new("2"), StartLine: new(2), ExpectedVersion: &insert.Version})
 	lineText := readPrimitive(t, ws, ReadArgs{Path: path})
 	if lineText.Content != "a猫\r\n2bc" || lineText.Version != line.Version {
 		t.Fatalf("line insert = %+v", lineText)
 	}
 	last := utf8.RuneCountInString(lineText.Content) + 1
-	appended := writePrimitive(t, ws, WriteArgs{Path: path, Content: primitivePtr("!"), StartChar: &last, ExpectedVersion: &line.Version})
+	appended := writePrimitive(t, ws, WriteArgs{Path: path, Content: new("!"), StartChar: &last, ExpectedVersion: &line.Version})
 	if readPrimitive(t, ws, ReadArgs{Path: path}).Content != "a猫\r\n2bc!" {
 		t.Fatal("append did not preserve original bytes")
 	}
-	_, err = writeFile(ws, WriteArgs{Path: path, Content: primitivePtr("stale"), Overwrite: true, ExpectedVersion: &out.Version})
+	_, err = writeFile(ws, WriteArgs{Path: path, Content: new("stale"), Overwrite: true, ExpectedVersion: &out.Version})
 	primitiveError(t, err, "write conflict")
-	replaced := writePrimitive(t, ws, WriteArgs{Path: path, Content: primitivePtr(""), Overwrite: true, ExpectedVersion: &appended.Version})
+	replaced := writePrimitive(t, ws, WriteArgs{Path: path, Content: new(""), Overwrite: true, ExpectedVersion: &appended.Version})
 	if final := readPrimitive(t, ws, ReadArgs{Path: path}); final.Content != "" || final.Version != "e3b0c442" || final.Version != replaced.Version {
 		t.Fatalf("overwrite = %+v", final)
 	}
@@ -204,8 +202,8 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 func testWriteFileRejectsInvalidOperations(t *testing.T) {
 	ws := t.TempDir()
 	putPrimitiveFile(t, filepath.Join(ws, "old"), "abc", 0600)
-	content := primitivePtr("new")
-	version := primitivePtr("ba7816bf")
+	content := new("new")
+	version := new("ba7816bf")
 	for _, tc := range []struct {
 		args    WriteArgs
 		message string
@@ -213,14 +211,14 @@ func testWriteFileRejectsInvalidOperations(t *testing.T) {
 		{WriteArgs{Path: "old", Content: content, Create: true}, "missing file"},
 		{WriteArgs{Path: "old", Content: content, ExpectedVersion: version}, "choose"},
 		{WriteArgs{Path: "old", Content: content, Overwrite: true}, "expected_version"},
-		{WriteArgs{Path: "old", Content: content, Overwrite: true, ExpectedVersion: primitivePtr("BA7816BF")}, "lowercase"},
-		{WriteArgs{Path: "old", Content: content, Overwrite: true, ExpectedVersion: primitivePtr(strings.Repeat("a", 64))}, "eight"},
-		{WriteArgs{Path: "old", Content: content, Overwrite: true, ExpectedVersion: version, StartLine: primitivePtr(1)}, "starting position"},
-		{WriteArgs{Path: "old", Content: content, ExpectedVersion: version, StartChar: primitivePtr(5)}, "outside"},
-		{WriteArgs{Path: "old", Content: content, ExpectedVersion: version, StartText: primitivePtr("different")}, "not found"},
+		{WriteArgs{Path: "old", Content: content, Overwrite: true, ExpectedVersion: new("BA7816BF")}, "lowercase"},
+		{WriteArgs{Path: "old", Content: content, Overwrite: true, ExpectedVersion: new(strings.Repeat("a", 64))}, "eight"},
+		{WriteArgs{Path: "old", Content: content, Overwrite: true, ExpectedVersion: version, StartLine: new(1)}, "starting position"},
+		{WriteArgs{Path: "old", Content: content, ExpectedVersion: version, StartChar: new(5)}, "outside"},
+		{WriteArgs{Path: "old", Content: content, ExpectedVersion: version, StartText: new("different")}, "not found"},
 		{WriteArgs{Path: "new", Content: content, Create: true, ExpectedVersion: version}, "create cannot"},
 		{WriteArgs{Path: "new", Create: true}, "content is required"},
-		{WriteArgs{Path: "new", Content: primitivePtr("bad\x00"), Create: true}, "invalid content"},
+		{WriteArgs{Path: "new", Content: new("bad\x00"), Create: true}, "invalid content"},
 		{WriteArgs{Content: content, Create: true}, "path is required"},
 		{WriteArgs{Path: ".", Content: content, Create: true}, "identify a file"},
 		{WriteArgs{Path: ".", Content: content, Overwrite: true, ExpectedVersion: version}, "regular file"},
@@ -230,7 +228,7 @@ func testWriteFileRejectsInvalidOperations(t *testing.T) {
 	}
 	putPrimitiveFile(t, filepath.Join(ws, "max-size"), strings.Repeat("a", maxFileBytes), 0600)
 	capVersion := readPrimitive(t, ws, ReadArgs{Path: "max-size"}).Version
-	_, err := writeFile(ws, WriteArgs{Path: "max-size", Content: content, StartChar: primitivePtr(1), ExpectedVersion: &capVersion})
+	_, err := writeFile(ws, WriteArgs{Path: "max-size", Content: content, StartChar: new(1), ExpectedVersion: &capVersion})
 	primitiveError(t, err, "result would exceed")
 	if current := readPrimitive(t, ws, ReadArgs{Path: "old"}).Content; current != "abc" {
 		t.Fatalf("unexpected write: %q", current)
@@ -254,12 +252,12 @@ func testWriteFilePaths(t *testing.T) {
 			if err := os.MkdirAll(filepath.Dir(tc.target), 0700); err != nil {
 				t.Fatal(err)
 			}
-			created := writePrimitive(t, ws, WriteArgs{Path: tc.path, Create: true, Content: primitivePtr("abc")})
+			created := writePrimitive(t, ws, WriteArgs{Path: tc.path, Create: true, Content: new("abc")})
 			if !created.Created || created.Version != "ba7816bf" {
 				t.Fatalf("create = %+v", created)
 			}
 			current := readPrimitive(t, ws, ReadArgs{Path: tc.path})
-			updated := writePrimitive(t, ws, WriteArgs{Path: tc.path, Overwrite: true, Content: primitivePtr("updated"), ExpectedVersion: &current.Version})
+			updated := writePrimitive(t, ws, WriteArgs{Path: tc.path, Overwrite: true, Content: new("updated"), ExpectedVersion: &current.Version})
 			got := readPrimitive(t, ws, ReadArgs{Path: tc.target})
 			if updated.Created || got.Content != "updated" || got.Version != updated.Version || got.Version == created.Version {
 				t.Fatalf("write = %+v, read = %+v", updated, got)
@@ -282,11 +280,11 @@ func testWriteFileSymlinks(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	version := readPrimitive(t, ws, ReadArgs{Path: "alias"}).Version
-	updated := writePrimitive(t, ws, WriteArgs{Path: "alias", Overwrite: true, Content: primitivePtr("updated"), ExpectedVersion: &version})
+	updated := writePrimitive(t, ws, WriteArgs{Path: "alias", Overwrite: true, Content: new("updated"), ExpectedVersion: &version})
 	if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "updated" || updated.Version != got.Version {
 		t.Fatalf("linked write = %+v, target = %+v", updated, got)
 	}
-	_, err := writeFile(ws, WriteArgs{Path: "alias", Create: true, Content: primitivePtr("duplicate")})
+	_, err := writeFile(ws, WriteArgs{Path: "alias", Create: true, Content: new("duplicate")})
 	primitiveError(t, err, "write conflict")
 	if got, err := os.Readlink(alias); err != nil || got != aliasTarget {
 		t.Fatalf("alias = %q, %v", got, err)
@@ -299,11 +297,11 @@ func testWriteFileSymlinks(t *testing.T) {
 	if err := os.Symlink(nested, filepath.Join(ws, "nested")); err != nil {
 		t.Fatal(err)
 	}
-	writePrimitive(t, ws, WriteArgs{Path: "nested/../note.txt", StartChar: primitivePtr(1), Content: primitivePtr("!"), ExpectedVersion: &updated.Version})
+	writePrimitive(t, ws, WriteArgs{Path: "nested/../note.txt", StartChar: new(1), Content: new("!"), ExpectedVersion: &updated.Version})
 	if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "!updated" {
 		t.Fatalf("write through a linked directory and .. = %+v", got)
 	}
-	writePrimitive(t, ws, WriteArgs{Path: "nested/../made.txt", Create: true, Content: primitivePtr("new")})
+	writePrimitive(t, ws, WriteArgs{Path: "nested/../made.txt", Create: true, Content: new("new")})
 	if got := readPrimitive(t, ws, ReadArgs{Path: filepath.Join(dir, "outside", "made.txt")}); got.Content != "new" {
 		t.Fatalf("create through a linked directory and .. = %+v", got)
 	}
@@ -313,9 +311,9 @@ func testWriteFileSymlinks(t *testing.T) {
 	if err := os.Symlink(missing, dangling); err != nil {
 		t.Fatal(err)
 	}
-	_, err = writeFile(ws, WriteArgs{Path: "dangling", Create: true, Content: primitivePtr("new")})
+	_, err = writeFile(ws, WriteArgs{Path: "dangling", Create: true, Content: new("new")})
 	primitiveError(t, err, "write conflict")
-	if _, err := writeFile(ws, WriteArgs{Path: "dangling", Overwrite: true, Content: primitivePtr("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrNotExist) {
+	if _, err := writeFile(ws, WriteArgs{Path: "dangling", Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("overwrite dangling link = %v", err)
 	}
 	if got, err := os.Readlink(dangling); err != nil || got != missing {
@@ -339,7 +337,7 @@ func testWriteFilePermissions(t *testing.T) {
 			t.Skip("the test account can open a read-only file for writing")
 		}
 		version := readPrimitive(t, ws, ReadArgs{Path: target}).Version
-		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: primitivePtr("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
+		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("write read-only target = %v", err)
 		}
 		if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "abc" {
@@ -370,7 +368,7 @@ func testWriteFilePermissions(t *testing.T) {
 			t.Skip("the test account can write in a read-only directory")
 		}
 		version := readPrimitive(t, ws, ReadArgs{Path: target}).Version
-		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: primitivePtr("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
+		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("write in read-only directory = %v", err)
 		}
 		if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "abc" {
@@ -455,7 +453,7 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	if full.Content != zeta || full.Truncated {
 		t.Fatalf("load = %+v", full)
 	}
-	value, err = loadSkill(ws, LoadSkillArgs{Name: "zeta", MaxChars: primitivePtr(3)})
+	value, err = loadSkill(ws, LoadSkillArgs{Name: "zeta", MaxChars: new(3)})
 	if err != nil {
 		t.Fatal(err)
 	}

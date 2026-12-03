@@ -76,7 +76,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 		case bytes.Contains(body, []byte("failed source")):
 			requests = append(requests, "failed")
 			w.WriteHeader(http.StatusServiceUnavailable)
-			fmt.Fprintf(w, `{"error":{"message":%q},"padding":%q}`, "failed response "+secret, strings.Repeat("a", tracing.PayloadLimit))
+			_, _ = fmt.Fprintf(w, `{"error":{"message":%q},"padding":%q}`, "failed response "+secret, strings.Repeat("a", tracing.PayloadLimit))
 			return w.Result(), nil
 		case bytes.Contains(body, []byte("daily source "+secret)):
 			kind = "day"
@@ -89,7 +89,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 			return nil, fmt.Errorf("unrecognized summary input")
 		}
 		requests = append(requests, kind)
-		fmt.Fprintf(w, `{"model":"upstream-fixture","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, kind+" result "+secret)
+		_, _ = fmt.Fprintf(w, `{"model":"upstream-fixture","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, kind+" result "+secret)
 		return w.Result(), nil
 	})
 
@@ -133,7 +133,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	defer closeRecorder()
 
 	ctx := t.Context()
-	path := filepath.Join(dir, "history.sqlite3")
+	path := filepath.Join(dir, "db", "history.sqlite3")
 	history, err := sqlite.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)

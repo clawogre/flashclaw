@@ -60,7 +60,7 @@ func setup(ctx context.Context, conn *sql.DB) error {
 		return fmt.Errorf("enable SQLite WAL: %w", err)
 	}
 	if !strings.EqualFold(journal, "wal") {
-		return errors.New("SQLite did not enable WAL")
+		return errors.New("could not enable SQLite WAL mode")
 	}
 	migrations, err := fs.Sub(migrationFiles, "migrations")
 	if err != nil {

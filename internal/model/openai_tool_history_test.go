@@ -57,7 +57,9 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 				w := httptest.NewRecorder()
 				switch requests {
 				case 1:
-					io.WriteString(w, strings.Replace(fakeOpenAIBatch(calls...), `"content":null`, `"content":" Checking the records. "`, 1))
+					if _, err := io.WriteString(w, strings.Replace(fakeOpenAIBatch(calls...), `"content":null`, `"content":" Checking the records. "`, 1)); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				case 2:
 					wantLen := 7
 					if failRound {
@@ -76,7 +78,9 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 							t.Fatal("restart did not pair the completed and pending calls with the original batch")
 						}
 					}
-					io.WriteString(w, finalOpenAIResponse)
+					if _, err := io.WriteString(w, finalOpenAIResponse); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				default:
 					t.Fatal("unexpected request after a persistence failure")
 				}
@@ -171,9 +175,13 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 		w := httptest.NewRecorder()
 		switch {
 		case requests == 1:
-			io.WriteString(w, fakeOpenAIBatch(before, ask, after))
+			if _, err := io.WriteString(w, fakeOpenAIBatch(before, ask, after)); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case requests <= 1+len(rejected):
-			io.WriteString(w, strings.Replace(fakeOpenAIBatch(rejected[requests-2].calls...), `"content":null`, `"content":"rejected assistant text"`, 1))
+			if _, err := io.WriteString(w, strings.Replace(fakeOpenAIBatch(rejected[requests-2].calls...), `"content":null`, `"content":"rejected assistant text"`, 1)); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case requests == 2+len(rejected):
 			last := len(questionHistory) + len(rejected)
 			if len(req.Messages) != last+1 || !reflect.DeepEqual(req.Messages[:len(questionHistory)], questionHistory) ||
@@ -183,7 +191,9 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 			for i, batch := range rejected {
 				checkUnfinishedOpenAIInput(t, req.Messages[len(questionHistory)+i], batch.input)
 			}
-			io.WriteString(w, finalOpenAIResponse)
+			if _, err := io.WriteString(w, finalOpenAIResponse); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		default:
 			t.Fatal("unexpected additional request")
 		}
@@ -256,18 +266,24 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 				t.Fatal("compaction changed the full turn or its status")
 			}
 			toolHistory = entry.ToolHistory
-			io.WriteString(w, strings.Replace(finalOpenAIResponse, "plain answer", summary, 1))
+			if _, err := io.WriteString(w, strings.Replace(finalOpenAIResponse, "plain answer", summary, 1)); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 			return w.Result(), nil
 		}
 		requests++
 		switch requests {
 		case 1:
-			io.WriteString(w, fakeOpenAIBatch(big))
+			if _, err := io.WriteString(w, fakeOpenAIBatch(big)); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case 2:
 			if got := req.Messages[3]; got.Role != "tool" || got.ToolCallID != big.ID || *got.Content != `{"error":"tool result exceeds size limit"}` {
 				t.Fatal("live request did not apply the result size limit")
 			}
-			io.WriteString(w, finalOpenAIResponse)
+			if _, err := io.WriteString(w, finalOpenAIResponse); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case 3, 4:
 			want := []openAIMessage{
 				textMessage("system", testPrompt),
@@ -284,7 +300,9 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 			if !reflect.DeepEqual(req.Messages, want) {
 				t.Fatal("compaction did not retain a whole verbatim suffix after the summary")
 			}
-			io.WriteString(w, finalOpenAIResponse)
+			if _, err := io.WriteString(w, finalOpenAIResponse); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		default:
 			t.Fatal("unexpected additional inference")
 		}

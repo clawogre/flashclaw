@@ -147,7 +147,9 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 					return nil, errors.New("unexpected download")
 				}
 				w := httptest.NewRecorder()
-				w.WriteString(bodies[downloads])
+				if _, err := w.WriteString(bodies[downloads]); err != nil {
+					t.Errorf("write fixture response: %v", err)
+				}
 				downloads++
 				return w.Result(), nil
 			})}
@@ -252,7 +254,9 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 					t.Error("current question did not reference the existing album")
 				}
 				req.reply <- tickerTestResponse{text: "Quoted answer"}
-				waitTicker(t, ctx, result)
+				if err := waitTicker(t, ctx, result); err != nil {
+					t.Fatal(err)
+				}
 			}
 			quote(10, true)
 			if !serveContextCommand(ctx, b, key, sess, commandNew, zap.NewNop()) {
@@ -277,7 +281,9 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				t.Error("new photo reply included pixels from the old album")
 			}
 			req.reply <- tickerTestResponse{text: "New photo answer"}
-			waitTicker(t, ctx, result)
+			if err := waitTicker(t, ctx, result); err != nil {
+				t.Fatal(err)
+			}
 			if downloads != 6 {
 				t.Fatal("new photo reply did not download exactly one member")
 			}
@@ -296,7 +302,10 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			case req := <-requests:
 				req.reply <- tickerTestResponse{fail: true}
 				t.Fatal("missing album reached the model")
-			case <-result:
+			case err := <-result:
+				if err != nil {
+					t.Fatal(err)
+				}
 				if missing != 1 || downloads != 6 {
 					t.Fatal("missing album did not fail locally without a download")
 				}

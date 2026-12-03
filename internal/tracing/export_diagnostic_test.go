@@ -37,7 +37,7 @@ func TestExportHTTPTransportResetsAttemptStatus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp.Body.Close()
+	_ = resp.Body.Close()
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("observed status = %d, want 503", status)
 	}
@@ -80,13 +80,13 @@ func TestExportHTTPTransportForwardsLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	legacyCancel := make(chan struct{})
-	req.Cancel = legacyCancel
+	req.Cancel = legacyCancel //nolint:staticcheck // Exercise cancellation by clients that still use Request.Cancel.
 	done := make(chan error, 1)
 	go func() {
 		resp, err := client.Do(req)
 		if resp != nil {
 			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
+			_ = resp.Body.Close()
 		}
 		done <- err
 	}()

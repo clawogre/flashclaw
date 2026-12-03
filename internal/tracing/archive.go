@@ -52,7 +52,7 @@ func openArchive(dir, workspace string) *payloadArchive {
 	}
 	opened, err := root.Stat(".")
 	if err != nil || !privateDirectory(opened) || !os.SameFile(info, opened) {
-		root.Close()
+		_ = root.Close()
 		return nil
 	}
 	return &payloadArchive{root: root}

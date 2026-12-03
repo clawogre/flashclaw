@@ -599,8 +599,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			return call.Function.Name == conversation.ImageRetrievalTool
 		})
 		body, err = input.encodeForBudget(mayRetrieve)
-		var overflow *LocalImageRequestOverflow
-		if errors.As(err, &overflow) {
+		if _, ok := errors.AsType[*LocalImageRequestOverflow](err); ok {
 			err = errOpenAIToolRequestTooLarge
 		}
 	}

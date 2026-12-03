@@ -43,7 +43,7 @@ func runShellCommand(ctx context.Context, workspace, command string) (any, error
 		// Keep cancellation active while output drains, even if the shell
 		// itself already exited. Signal its group so pipelines stop together.
 		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		<-done
+		<-done //nolint:errcheck // Only wait for reaping here; return the cancellation error below.
 		return nil, ctx.Err()
 	}
 

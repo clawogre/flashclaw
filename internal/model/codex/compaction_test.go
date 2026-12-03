@@ -104,11 +104,11 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				rec := httptest.NewRecorder()
 				if tc.status != 0 {
 					rec.WriteHeader(tc.status)
-					fmt.Fprint(rec, tc.events)
+					_, _ = fmt.Fprint(rec, tc.events)
 					return rec.Result(), nil
 				}
 				rec.Header().Set("Content-Type", "text/event-stream")
-				fmt.Fprint(rec, progress, tc.events)
+				_, _ = fmt.Fprint(rec, progress, tc.events)
 				emitCompletion(rec, tc.output...)
 				return rec.Result(), nil
 			})
@@ -170,7 +170,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 			archive := traceArchiveDir(t)
 			ctx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
 			dir := t.TempDir()
-			store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+			store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -270,7 +270,9 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				if backend == "codex" {
 					emitCompletion(w, followUpTestAnswer(answer))
 				} else {
-					fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, answer)
+					if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, answer); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				}
 			}
 

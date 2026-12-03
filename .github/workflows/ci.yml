@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, reopened, synchronize, ready_for_review, converted_to_draft]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  go-quality:
+    name: Go source and quality
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go mod tidy
+        run: |
+          go mod tidy
+          changes=$(git status --porcelain=v1 --untracked-files=all)
+          if [[ -n $changes ]]; then
+            printf 'Working tree changed:\n%s\n' "$changes" >&2
+            exit 1
+          fi
+      - name: go fmt ./...
+        run: |
+          go fmt ./...
+          changes=$(git status --porcelain=v1 --untracked-files=all)
+          if [[ -n $changes ]]; then
+            printf 'Working tree changed:\n%s\n' "$changes" >&2
+            exit 1
+          fi
+      - name: go generate ./...
+        run: |
+          go generate ./...
+          changes=$(git status --porcelain=v1 --untracked-files=all)
+          if [[ -n $changes ]]; then
+            printf 'Working tree changed:\n%s\n' "$changes" >&2
+            exit 1
+          fi
+      - name: go fix -diff ./...
+        run: go fix -diff ./...
+      - name: go vet -v ./...
+        run: go vet -v ./...
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.15.0
+      - name: go build -v ./...
+        run: go build -v ./...
+
+  shell-rpm:
+    name: Shell and RPM scripts
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Check tracked Bash scripts
+        run: |
+          mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh')
+          for script in "${scripts[@]}"; do
+            bash -n -- "$script"
+          done
+          shellcheck -- "${scripts[@]}"
+      - name: Test legacy RPM publishing offline
+        run: ./scripts/test-publish-rpm.sh
+      - name: Test RPM initialization
+        run: ./scripts/test-rpm-init.sh
+
+  race-tests:
+    name: Go race tests
+    if: ${{ !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: go test -race ./...
+        run: go test -race ./...
+
+  checks:
+    name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
+    needs: [go-quality, shell-rpm, race-tests]
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - name: Require all jobs to succeed
+        env:
+          GO_QUALITY: ${{ needs.go-quality.result }}
+          SHELL_RPM: ${{ needs.shell-rpm.result }}
+          RACE_TESTS: ${{ needs.race-tests.result }}
+        run: |
+          printf 'Go source and quality: %s\nShell and RPM scripts: %s\nGo race tests: %s\n' \
+            "$GO_QUALITY" "$SHELL_RPM" "$RACE_TESTS"
+          [[ $GO_QUALITY == success && $SHELL_RPM == success && $RACE_TESTS == success ]]

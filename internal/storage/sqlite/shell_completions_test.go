@@ -41,7 +41,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 	code := 21
 	legacy := conversation.ShellJob{
 		ID: "before migration", State: conversation.ShellExited, ExitCode: &code,
-		ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture\x00\xff", Stderr: "stderr", Truncated: true},
+		Stdout: "fixture\x00\xff", Stderr: "stderr", Truncated: true,
 	}
 	createCompletionJob(t, s, scope, legacy.ID)
 	if err := s.SaveShellJob(ctx, scope, legacy); err != nil {
@@ -91,12 +91,12 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 func TestShellCompletionClaims(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
 	ctx := t.Context()
-	scope := conversation.ShellJobScope{Key: conversation.Key{ChatID: -10, ThreadID: 42}}
-	otherTopic := conversation.ShellJobScope{Key: conversation.Key{ChatID: -10, ThreadID: 43}}
-	otherChat := conversation.ShellJobScope{Key: conversation.Key{ChatID: -11, ThreadID: 42}}
+	scope := conversation.ShellJobScope{ChatID: -10, ThreadID: 42}
+	otherTopic := conversation.ShellJobScope{ChatID: -10, ThreadID: 43}
+	otherChat := conversation.ShellJobScope{ChatID: -11, ThreadID: 42}
 	record := func(scope conversation.ShellJobScope, id string, code int, wantPending bool) {
 		t.Helper()
-		r := conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &code, ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture"}}
+		r := conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &code, Stdout: "fixture"}
 		if pending, err := s.RecordShellExit(ctx, scope, r); err != nil || pending != wantPending {
 			t.Fatalf("record %q = %v, %v", id, pending, err)
 		}

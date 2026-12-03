@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"sync/atomic"
@@ -18,7 +19,11 @@ import (
 func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
 	const visible = " Checking the first source.\nThen I’ll compare the results. "
 	const endpoint = "https://model.invalid/responses"
-	session, err := NewSession(t.TempDir())
+	state := t.TempDir()
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
+	session, err := NewSession(state)
 	if err != nil {
 		t.Fatal(err)
 	}

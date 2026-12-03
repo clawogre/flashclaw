@@ -46,7 +46,7 @@ func BenchmarkActiveHistoryTextCounts(b *testing.B) {
 	local := historyEstimator{count: texttokens.ForOpenAI(base, "gpt-4o")}
 	const userLine = "Please review the Go changes and summarize 下一步.\n"
 	const assistantLine = "Implemented the check and reran tests.\nfunc add(a, b int) int { return a + b }\n"
-	turn := StoredTurn{Turn: Turn{User: strings.Repeat(userLine, 60), Assistant: strings.Repeat(assistantLine, 14)}}
+	turn := StoredTurn{User: strings.Repeat(userLine, 60), Assistant: strings.Repeat(assistantLine, 14)}
 	const turns = 64
 	for _, estimator := range []struct {
 		name     string

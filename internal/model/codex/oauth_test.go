@@ -43,18 +43,24 @@ func TestDeviceLoginAndCredentialReuse(t *testing.T) {
 			if json.NewDecoder(r.Body).Decode(&in) != nil || in["client_id"] != codexClientID {
 				t.Error("bad device request")
 			}
-			fmt.Fprint(w, `{"device_auth_id":"device","user_code":"TEST-CODE","interval":"1"}`)
+			if _, err := fmt.Fprint(w, `{"device_auth_id":"device","user_code":"TEST-CODE","interval":"1"}`); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case "/api/accounts/deviceauth/token":
 			if polls.Add(1) == 1 {
 				w.WriteHeader(http.StatusForbidden)
 				return
 			}
-			fmt.Fprint(w, `{"authorization_code":"code","code_verifier":"verifier"}`)
+			if _, err := fmt.Fprint(w, `{"authorization_code":"code","code_verifier":"verifier"}`); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case "/oauth/token":
 			if r.ParseForm() != nil || r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("client_id") != codexClientID || r.Form.Get("code_verifier") != "verifier" || r.Form.Get("redirect_uri") != liveEndpoints.auth+"/deviceauth/callback" {
 				t.Error("bad device exchange")
 			}
-			json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "refresh", ExpiresIn: "3600"})
+			if err := json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "refresh", ExpiresIn: "3600"}); err != nil {
+				t.Errorf("write OAuth response: %v", err)
+			}
 		default:
 			t.Errorf("unexpected endpoint %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -108,7 +114,9 @@ func TestRefreshSerializedAcrossSessions(t *testing.T) {
 		}
 		calls.Add(1)
 		time.Sleep(35 * time.Millisecond)
-		json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "rotated", ExpiresIn: "3600"})
+		if err := json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "rotated", ExpiresIn: "3600"}); err != nil {
+			t.Errorf("write OAuth response: %v", err)
+		}
 	}))
 	seedExpired(t, s)
 	var wg sync.WaitGroup
@@ -140,7 +148,9 @@ func TestInterruptedRefreshRequiresLoginWhenRotationWasLost(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprint(w, `{"error":{"code":"refresh_token_reused","message":"private detail"}}`)
+		if _, err := fmt.Fprint(w, `{"error":{"code":"refresh_token_reused","message":"private detail"}}`); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 	}))
 	seedExpired(t, s)
 	ctx, cancel := context.WithCancel(t.Context())
