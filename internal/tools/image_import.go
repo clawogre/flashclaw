@@ -91,6 +91,7 @@ func importImageResult(ctx context.Context, store *vision.Store, base ToolSet, a
 	case err != nil:
 		return output("image_store_unavailable")
 	}
+	reportActivity(ctx, importImage.Name, id)
 	return TurnResult{Output: resultJSON(map[string]string{"image_id": id}, nil)}
 }
 
