@@ -706,12 +706,14 @@ type tickerTestRequest struct {
 	bytes       int
 }
 
+var telegramToolCatalogNames = []string{
+	"read_file", "write_file", "run_shell", "load_skill", "do_nothing", "manage_ticker",
+	"shell_status", "start_shell", "wait_for", "ask_question", "get_image", "import_image",
+}
+
 func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {
 	t.Helper()
-	require.Equal(t, []string{
-		"read_file", "write_file", "run_shell", "load_skill", "do_nothing", "manage_ticker",
-		"shell_status", "start_shell", "wait_for", "ask_question", "get_image", "import_image",
-	}, req.toolOrder)
+	require.Equal(t, telegramToolCatalogNames, req.toolOrder)
 }
 
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
