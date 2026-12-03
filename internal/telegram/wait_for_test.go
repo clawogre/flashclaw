@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,9 +29,13 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				ctx, cancel := context.WithCancel(ctx)
 				batches := make(chan []models.Update, 1)
 				outputs := make(chan contextTestOutput, 16)
+				reactions := make(chan url.Values, 16)
 				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 					switch method {
 					case "setMyCommands":
+						telegramOK(w, true)
+					case "setMessageReaction":
+						reactions <- r.MultipartForm.Value
 						telegramOK(w, true)
 					case "getUpdates":
 						select {
@@ -48,6 +53,19 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 					}
 				})
 				key := tickerTestKey
+				checkReactions := func(want ...int) {
+					t.Helper()
+					var ids []int
+					for len(reactions) != 0 {
+						form := <-reactions
+						id, err := strconv.Atoi(form.Get("message_id"))
+						assert.NoError(t, err)
+						assert.Equal(t, strconv.FormatInt(key.ChatID, 10), form.Get("chat_id"))
+						assert.JSONEq(t, `[{"type":"emoji","emoji":"⚡"}]`, form.Get("reaction"))
+						ids = append(ids, id)
+					}
+					assert.Equal(t, want, ids)
+				}
 				const userID = 9
 				workspace := t.TempDir()
 				done := make(chan error, 1)
@@ -62,6 +80,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				const original = "wait for a supplement"
 				batches <- []models.Update{update(1, 1, key.ThreadID, key.ChatID, userID, original)}
 				first := waitTicker(t, ctx, requests)
+				checkReactions(1)
 				startWaitFor(t, first, "follow", `{}`)
 
 				batches <- []models.Update{
@@ -81,6 +100,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 					t.Fatalf("unrelated topic reply = %+v", out)
 				}
 				synctest.Wait()
+				checkReactions(5)
 				if len(requests) != 0 {
 					t.Fatal("unrelated updates started another model request in the waiting topic")
 				}
@@ -89,6 +109,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				u := update(6, 6, key.ThreadID, key.ChatID, userID, supplement)
 				batches <- []models.Update{u, u}
 				second := waitTicker(t, ctx, requests)
+				checkReactions(6)
 				want := []tickerTestItem{
 					{kind: "user", text: original}, {"call", "follow", "wait_for"}, {"result", "follow", `{"reason":"follow_up"}`},
 					{kind: "user", text: supplement},
@@ -111,8 +132,10 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 					t.Fatalf("command continuation = %+v, want %+v", third.items, want)
 				}
 				synctest.Wait() // Admit the whole batch before allowing the old turn to finish.
+				checkReactions()
 				third.reply <- tickerTestResponse{text: "old reply"}
 				fourth := waitTicker(t, ctx, requests)
+				checkReactions(8, 9)
 				want = []tickerTestItem{{kind: "user", text: "after reset"}, {kind: "user", text: "second after reset"}}
 				if !slices.Equal(fourth.items, want) {
 					t.Fatalf("first request after reset = %+v, want %+v", fourth.items, want)
@@ -131,6 +154,8 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				if !slices.Equal(replies, []string{"old reply", "已开启新对话。", "new reply"}) {
 					t.Fatalf("reply order = %v", replies)
 				}
+				synctest.Wait()
+				checkReactions()
 				_, rows = loadContextTestTurns(t, store, key)
 				checkContextTestArchive(t, rows, []conversation.Turn{
 					{User: original + "\n\n" + supplement, Assistant: "old reply"},

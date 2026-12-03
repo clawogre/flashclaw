@@ -25,7 +25,7 @@ import (
 
 const (
 	maxTopics    = 32
-	topicQueue   = 8
+	topicQueue   = 64
 	maxFollowUps = 8
 	dedupeWindow = 256
 	sendTimeout  = 12 * time.Second
@@ -588,13 +588,18 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		canManage := !quoted && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
 		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
+		var followUpMessageIDs []int
 		modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
 			followUps := queue.drainFollowUps(maxFollowUps-accepted, active)
 			accepted += len(followUps)
+			followUpMessageIDs = followUpMessageIDs[:0]
 			var batch []conversation.UserInput
 			for _, followUp := range followUps {
 				text, quoted := quoteEventInput(followUp.text)
 				batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply})
+				if followUp.messageID != 0 && strings.TrimSpace(text) != "" {
+					followUpMessageIDs = append(followUpMessageIDs, followUp.messageID)
+				}
 				canManage = canManage && !quoted
 				canAttach = canAttach && followUp.directText && !quoted
 				if followUp.indirect || !canManage {
@@ -604,6 +609,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return batch, nil
 		})
 		modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
+			for _, messageID := range followUpMessageIDs {
+				markReceived(turnCtx, b, k, messageID)
+			}
 			// Finalize the old segment asynchronously. The next segment can
 			// collect progress immediately and publishes after the prior segment.
 			old, done := progress.finish, make(chan struct{})

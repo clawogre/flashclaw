@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -28,13 +29,16 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 		method, text, topic string
 	}
 	displays := make(chan display, 8)
+	reactions := make(chan string, 8)
 	var nextMessageID atomic.Int32
 	afterCheckpoint := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 		var result any = true
 		switch method {
-		case "setMessageReaction", "sendChatAction":
+		case "setMessageReaction":
+			reactions <- r.FormValue("message_id")
+		case "sendChatAction":
 		case "sendMessage", "editMessageText", "sendRichMessage":
 			if err := r.ParseMultipartForm(1 << 16); err != nil {
 				t.Errorf("Invalid display request: %v", err)
@@ -116,10 +120,16 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	if got := next(); got.method != "sendMessage" || progressTextWithoutTimestamps(t, got.text) != "🧠 before" || got.topic != "42" {
 		t.Fatalf("first progress: %+v", got)
 	}
+	require.Len(t, reactions, 1)
+	assert.Equal(t, "19", <-reactions)
 	queue.enqueue(incoming{messageID: 20, text: "update one"})
 	queue.enqueue(incoming{messageID: 21, text: "update two"})
+	assert.Empty(t, reactions)
 	close(release)
 	got := next()
+	require.Len(t, reactions, 2)
+	assert.Equal(t, "20", <-reactions)
+	assert.Equal(t, "21", <-reactions)
 	const header = "↪️ 已接入补充"
 	const continued = header + "\n🧠 after"
 	body := progressTextWithoutTimestamps(t, got.text)
@@ -144,6 +154,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	}
 	cancel()
 	<-done
+	assert.Empty(t, reactions)
 	if queue.next() != (incoming{}) || len(displays) != 0 || len(history.saved) != 0 {
 		t.Fatal("follow-ups left a separate turn or extra reply")
 	}
@@ -157,12 +168,16 @@ func (followUpWriteErrorStore) AddTurnInputs(context.Context, conversation.Key, 
 
 func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 	var messages []string
+	var reactions []string
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 		switch method {
 		case "sendMessage", "editMessageText", "sendRichMessage":
 			messages = append(messages, r.FormValue("text"))
 			telegramOK(w, map[string]int{"message_id": 10})
-		case "setMessageReaction", "sendChatAction":
+		case "setMessageReaction":
+			reactions = append(reactions, r.FormValue("message_id"))
+			telegramOK(w, true)
+		case "sendChatAction":
 			telegramOK(w, true)
 		default:
 			t.Errorf("unexpected method %q", method)
@@ -184,11 +199,28 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 	core, logs := observer.New(zap.WarnLevel)
 	serveTurn(t.Context(), b, key, conversation.New(model, followUpWriteErrorStore{store}, key), queue,
 		incoming{messageID: 1, text: "original"}, zap.New(core), nil, nil)
+	assert.Equal(t, []string{"1"}, reactions)
 	if want := []string{loggedTurnErrorNotice(t, logs, "暂时无法读写对话记录。", "history_unavailable")}; !slices.Equal(messages, want) {
 		t.Fatalf("displayed %q, want only a history error notice", messages)
 	}
 	_, archive := loadContextTestTurns(t, store, key)
 	checkContextTestArchive(t, archive, []conversation.Turn{{User: "original"}})
+}
+
+func TestTopicInboxWaitingCapacity(t *testing.T) {
+	queue := newTopicInbox()
+	require.True(t, queue.enqueue(incoming{messageID: 1, text: "active"}))
+	require.Equal(t, 1, queue.next().messageID)
+
+	for position := 1; position <= 64; position++ {
+		require.True(t, queue.enqueue(incoming{messageID: position + 1, text: strconv.Itoa(position)}),
+			"waiting item %d should be admitted", position)
+	}
+	assert.False(t, queue.enqueue(incoming{messageID: 66, text: "overflow"}), "65th waiting item should be rejected")
+	for position := 1; position <= 64; position++ {
+		require.Equal(t, incoming{messageID: position + 1, text: strconv.Itoa(position)}, queue.next())
+	}
+	assert.Equal(t, incoming{}, queue.next())
 }
 
 func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {
