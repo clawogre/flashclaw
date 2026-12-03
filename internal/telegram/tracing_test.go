@@ -41,7 +41,9 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	modelHTTP := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		w := httptest.NewRecorder()
-		io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"synthetic answer"},"finish_reason":"stop"}]}`)
+		if _, err := io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"synthetic answer"},"finish_reason":"stop"}]}`); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 		return w.Result(), nil
 	})}
 	provider, err := model.NewOpenAI("https://model.invalid", "test-model", "test-model-key", "test prompt", modelHTTP)

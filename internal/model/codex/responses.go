@@ -25,8 +25,8 @@ import (
 )
 
 var (
-	ErrQuota       = errors.New("Codex usage is exhausted or not included in this plan")
-	ErrRateLimited = errors.New("Codex is rate limited; try again later")
+	ErrQuota       = errors.New("usage exhausted or unavailable on this Codex plan")
+	ErrRateLimited = errors.New("rate limited by Codex; try again later")
 	ErrProtocol    = errors.New("invalid or incomplete Codex response")
 )
 
@@ -47,7 +47,7 @@ type Model struct {
 
 func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, error) {
 	if session == nil {
-		return nil, errors.New("Codex OAuth session is required")
+		return nil, errors.New("missing Codex OAuth session")
 	}
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("model.name is required")
@@ -91,7 +91,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		ctx = tracing.OmitVisionContent(ctx)
 	}
 	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
-		return "", errors.New("Codex input must end with a user message")
+		return "", errors.New("expected Codex input to end with a user message")
 	}
 	var ids conversation.ToolCallIDs
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
@@ -356,7 +356,7 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 	return nil
 }
 
-var errCodexRequestTooLarge = errors.New("Codex request exceeds size limit")
+var errCodexRequestTooLarge = errors.New("request exceeds the Codex size limit")
 
 // imageEstimateModel selects a provisional profile for local Codex image budgets.
 func imageEstimateModel(name string) string {
@@ -493,7 +493,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		if ctx.Err() != nil {
 			return completion{}, ctx.Err()
 		}
-		return completion{}, fmt.Errorf("Codex inference request: %w", err)
+		return completion{}, fmt.Errorf("send Codex inference request: %w", err)
 	}
 	defer resp.Body.Close()
 	generation.HTTPStatus(resp.StatusCode)
@@ -554,7 +554,7 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
 		default:
-			return nil, nil, 0, errors.New("Codex input contains an unsupported role")
+			return nil, nil, 0, errors.New("unsupported role in Codex input")
 		}
 	}
 	if boundary == len(messages) {
@@ -780,7 +780,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
-		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode))
+		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix asserted by the credential-redaction test.
 	}
 	if mt == "text/event-stream" {
 		return readCompletion(resp.Body, options)

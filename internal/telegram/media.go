@@ -26,8 +26,8 @@ const (
 )
 
 var (
-	errReceiveMedia       = errors.New("Telegram attachment unavailable")
-	errMediaDownloadLimit = errors.New("Telegram attachment exceeds download size limit")
+	errReceiveMedia       = errors.New("unavailable Telegram attachment")
+	errMediaDownloadLimit = errors.New("download size limit exceeded for Telegram attachment")
 )
 
 type attachment struct {
@@ -193,9 +193,10 @@ func validTelegramFilePath(path string) bool {
 			return false
 		}
 		for _, c := range part {
-			if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.') {
-				return false
+			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '-' || c == '.' {
+				continue
 			}
+			return false
 		}
 	}
 	return true

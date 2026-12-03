@@ -52,7 +52,9 @@ func newMockOpenAI(t *testing.T, handler func(int, openAIRequest) string) (*Open
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		io.WriteString(w, handler(idx, req))
+		if _, err := io.WriteString(w, handler(idx, req)); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 	}))
 	t.Cleanup(svc.Close)
 	p, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())

@@ -65,7 +65,7 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			got, err := media.restoreGroup(ctx, key, reply)
 			body := documentGroupText(got, nil, "Compare these")
 			if err != nil || got.ID != group.ID || len(got.Members) != 2 || !strings.Contains(body, "Compare these") ||
-				strings.Index(body, "a.pdf") < 0 || strings.Index(body, "a.pdf") >= strings.Index(body, "b.png") {
+				!strings.Contains(body, "a.pdf") || strings.Index(body, "a.pdf") >= strings.Index(body, "b.png") {
 				t.Fatalf("wrong restored document group: %q, %v", body, err)
 			}
 			reply.groupID = group.ID
@@ -148,7 +148,7 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 		calls++
 		_, images, err := conversation.TakeModelImages(ctx, messages)
 		last := messages[len(messages)-1].Content
-		if err != nil || len(images) != 0 || strings.Index(last, "a.pdf") < 0 || strings.Index(last, "a.pdf") >= strings.Index(last, "b.png") {
+		if err != nil || len(images) != 0 || !strings.Contains(last, "a.pdf") || strings.Index(last, "a.pdf") >= strings.Index(last, "b.png") {
 			t.Error("model didn't receive ordered document metadata only")
 		}
 		if calls == 1 && (!strings.Contains(last, "First caption") || !strings.Contains(last, "Forwarded document caption (reference data)")) {

@@ -176,7 +176,9 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 		defer func() {
 			cancel()
 			if !stopped {
-				<-done
+				if err := <-done; err != nil {
+					t.Errorf("stop polling: %v", err)
+				}
 			}
 		}()
 		synctest.Wait()

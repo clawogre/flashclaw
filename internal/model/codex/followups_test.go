@@ -205,7 +205,9 @@ func TestCodexFollowUpsAroundSummaryFallback(t *testing.T) {
 			add <- "before fallback"
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`)
+			if _, err := fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		case 2:
 			checkFollowUpUsers(t, input, "test", "before first request", "before fallback")
 			add <- "during fallback"

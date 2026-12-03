@@ -83,7 +83,7 @@ func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxByt
 		if !saved {
 			_ = dir.Remove(incomplete)
 		}
-		dir.Close()
+		_ = dir.Close()
 		if !saved {
 			_ = inbound.Remove(dirname)
 		}
@@ -125,14 +125,14 @@ func OpenTelegramOutbound(workspace, path string) (*os.File, os.FileInfo, error)
 	if err != nil {
 		return nil, nil, errors.New("media/outbound is unavailable or unsafe")
 	}
-	defer func() { root.Close() }()
+	defer func() { _ = root.Close() }()
 	parts := strings.Split(rel, "/")
 	for _, component := range parts[:len(parts)-1] {
 		child, _, err := openChildDir(root, component)
 		if err != nil {
 			return nil, nil, errors.New("outbound directories must be real directories")
 		}
-		root.Close()
+		_ = root.Close()
 		root = child
 	}
 	f, err := openRootedRegular(root, parts[len(parts)-1], os.O_RDONLY, func(info os.FileInfo) error {
@@ -146,7 +146,7 @@ func OpenTelegramOutbound(workspace, path string) (*os.File, os.FileInfo, error)
 	}
 	info, err := f.Stat()
 	if err != nil || !hasOneMediaLink(f, info) {
-		f.Close()
+		_ = f.Close()
 		return nil, nil, errors.New("outbound file must not be hard-linked")
 	}
 	return f, info, nil
@@ -160,12 +160,12 @@ func openMediaDir(workspace, direction string, create bool) (*os.Root, error) {
 	for _, name := range []string{"media", direction} {
 		if create {
 			if err := root.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
-				root.Close()
+				_ = root.Close()
 				return nil, err
 			}
 		}
 		child, _, err := openChildDir(root, name)
-		root.Close()
+		_ = root.Close()
 		if err != nil {
 			return nil, err
 		}

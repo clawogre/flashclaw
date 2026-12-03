@@ -21,7 +21,7 @@ const summaryTestFinal = `{"type":"response.completed","response":{"status":"com
 
 func summaryTestEvents(w io.Writer, events ...string) {
 	for _, event := range events {
-		fmt.Fprintf(w, "data: %s\n\n", strings.ReplaceAll(event, "\n", "\ndata: "))
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", strings.ReplaceAll(event, "\n", "\ndata: "))
 	}
 }
 
@@ -158,7 +158,9 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 				if firstWithSummary {
 					w.Header().Set("Content-Type", "application/json")
 					w.WriteHeader(http.StatusBadRequest)
-					fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`)
+					if _, err := fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 					return
 				}
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -223,7 +225,9 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 					}
 					w.Header().Set("Content-Type", mime)
 					w.WriteHeader(tc.status)
-					fmt.Fprint(w, tc.body)
+					if _, err := fmt.Fprint(w, tc.body); err != nil {
+						t.Errorf("write fixture response: %v", err)
+					}
 				case 2:
 					if second := summaryTestRequest(t, r, false); !reflect.DeepEqual(<-first, second) {
 						t.Error("fallback changed request besides the summary option")
@@ -231,7 +235,9 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 					if tc.failRetry {
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(http.StatusBadRequest)
-						fmt.Fprint(w, unsupported)
+						if _, err := fmt.Fprint(w, unsupported); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 						return
 					}
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -282,7 +288,9 @@ func TestReasoningSummaryDoesNotRetryAfterCommittedToolCalls(t *testing.T) {
 			summaryTestRequest(t, r, true)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`)
+			if _, err := fmt.Fprint(w, `{"error":{"code":"unsupported_parameter","param":"reasoning.summary"}}`); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		default:
 			t.Error("unexpected retry")
 			w.WriteHeader(http.StatusInternalServerError)

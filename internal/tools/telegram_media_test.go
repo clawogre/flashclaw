@@ -49,7 +49,7 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 		t.Fatal(err)
 	}
 	data, err := io.ReadAll(f)
-	f.Close()
+	_ = f.Close()
 	if err != nil || string(data) != "shareable data" {
 		t.Fatalf("good file: %q %v", data, err)
 	}
@@ -62,10 +62,13 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	err = huge.Truncate(MaxTelegramUploadBytes + 1)
-	huge.Close()
-	if err != nil {
-		t.Fatal(err)
+	truncateErr := huge.Truncate(MaxTelegramUploadBytes + 1)
+	closeErr := huge.Close()
+	if truncateErr != nil {
+		t.Fatal(truncateErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
 	}
 	if os.Symlink(outside, filepath.Join(out, "dir_link")) == nil {
 		forbidden = append(forbidden, "media/outbound/dir_link/secret")
@@ -78,7 +81,7 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 	}
 	for _, path := range forbidden {
 		if f, _, err := OpenTelegramOutbound(ws, path); err == nil {
-			f.Close()
+			_ = f.Close()
 			t.Errorf("opened forbidden upload path %q", path)
 		}
 	}
@@ -94,7 +97,7 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 	ws2 := t.TempDir()
 	if os.Symlink(filepath.Join(ws, "media"), filepath.Join(ws2, "media")) == nil {
 		if f, _, err := OpenTelegramOutbound(ws2, "media/outbound/nested/清单.txt"); err == nil {
-			f.Close()
+			_ = f.Close()
 			t.Error("opened through symlink at media root")
 		}
 	}

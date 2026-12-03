@@ -109,7 +109,9 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 		defer r.Body.Close()
 		hosts = append(hosts, r.URL.Hostname())
 		w := httptest.NewRecorder()
-		io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`)
+		if _, err := io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`); err != nil {
+			t.Errorf("write fixture response: %v", err)
+		}
 		return w.Result(), nil
 	})
 	const yamlConfig = `

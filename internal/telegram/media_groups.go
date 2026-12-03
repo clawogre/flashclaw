@@ -16,9 +16,9 @@ import (
 )
 
 var (
-	errMediaGroupUnavailable   = errors.New("Telegram media group unavailable")
-	errMediaGroupDownload      = errors.New("Telegram media group download failed")
-	errAlreadyStagedMediaGroup = errors.New("Telegram media group already staged")
+	errMediaGroupUnavailable   = errors.New("unavailable Telegram media group")
+	errMediaGroupDownload      = errors.New("failed to download Telegram media group")
+	errAlreadyStagedMediaGroup = errors.New("media group already staged for Telegram")
 )
 
 type telegramMediaGroups interface {

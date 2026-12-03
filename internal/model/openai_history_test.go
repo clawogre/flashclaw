@@ -101,7 +101,9 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 						if want := append(slices.Clone(priorMessages), textMessage("user", initial)); !reflect.DeepEqual(req.Messages, want) {
 							t.Fatal("first inference did not see old history followed by the current input once")
 						}
-						io.WriteString(w, fakeOpenAIBatch(fakeOpenAICall("attempted-call", "{}")))
+						if _, err := io.WriteString(w, fakeOpenAIBatch(fakeOpenAICall("attempted-call", "{}"))); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 					case 2:
 						rows := modelHistoryRows(t, store, key)
 						if len(rows) != 2 || rows[1].ID != unfinishedID || rows[1].Turn != (conversation.Turn{User: joined}) {
@@ -116,7 +118,9 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 							return nil, ctx.Err()
 						}
 						w.WriteHeader(http.StatusServiceUnavailable)
-						io.WriteString(w, "synthetic unavailable details")
+						if _, err := io.WriteString(w, "synthetic unavailable details"); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 					case 3:
 						if len(req.Messages) != 8 || !reflect.DeepEqual(req.Messages[:3], priorMessages) ||
 							!reflect.DeepEqual(req.Messages[7], textMessage("user", "new request")) {
@@ -129,7 +133,9 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 						if !reflect.DeepEqual(req.Messages[4:6], want) {
 							t.Fatal("restart lost the tool call or its result")
 						}
-						io.WriteString(w, finalOpenAIResponse)
+						if _, err := io.WriteString(w, finalOpenAIResponse); err != nil {
+							t.Errorf("write fixture response: %v", err)
+						}
 					default:
 						t.Fatal("unexpected retry or replay")
 					}
@@ -238,7 +244,9 @@ func TestOpenAIFollowUpWriteFailureStopsTurn(t *testing.T) {
 					body = fakeOpenAIBatch(fakeOpenAICall("first", "{}"), fakeOpenAICall("second", "{}"))
 				}
 				w := httptest.NewRecorder()
-				io.WriteString(w, body)
+				if _, err := io.WriteString(w, body); err != nil {
+					t.Errorf("write fixture response: %v", err)
+				}
 				return w.Result(), nil
 			})
 			tool := &openAIToolStub{execute: func(context.Context, string, string) string {

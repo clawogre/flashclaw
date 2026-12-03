@@ -40,7 +40,7 @@ func fixtureModel(t *testing.T, h http.HandlerFunc) *Model {
 func emitCompletion(w http.ResponseWriter, output ...map[string]any) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	payload, _ := json.Marshal(map[string]any{"type": "response.completed", "response": map[string]any{"status": "completed", "output": output}})
-	fmt.Fprintf(w, "data: %s\n\n", payload)
+	_, _ = fmt.Fprintf(w, "data: %s\n\n", payload)
 }
 
 func functionCall(id, name, data string) map[string]any {
@@ -129,7 +129,9 @@ func TestCodexDoesNotExecuteUncommittedOrDuplicateCalls(t *testing.T) {
 	}{
 		{"uncommitted", "sse_unexpected_eof", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"only\",\"name\":\"read_file\",\"arguments\":\"{}\"}}\n\n")
+			if _, err := fmt.Fprint(w, "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"function_call\",\"call_id\":\"only\",\"name\":\"read_file\",\"arguments\":\"{}\"}}\n\n"); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		}},
 		{"duplicate", "tool_call_duplicate", func(w http.ResponseWriter, _ *http.Request) {
 			emitCompletion(w, functionCall("dup", "read_file", "{}"), functionCall("dup", "read_file", "{}"))
@@ -182,7 +184,9 @@ func TestCodexStopsToolRoundsOnError(t *testing.T) {
 		}},
 		{"malformed stream", "sse_invalid_event", func(w http.ResponseWriter) {
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, "data: {malformed}\n\n")
+			if _, err := fmt.Fprint(w, "data: {malformed}\n\n"); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

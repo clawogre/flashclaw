@@ -41,7 +41,7 @@ func TestTraceOpenAIHTTPError(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, enabled)
 			read := false
 			p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
-				r.Body.Close()
+				_ = r.Body.Close()
 				body := strings.NewReader(fmt.Sprintf(`{"error":{"message":%q,"headers":{"X-Any":"header-only-marker"}}}`, "busy "+testAPIKey))
 				if mode == "invalid JSON" {
 					body.Reset("fixture non-JSON error " + testAPIKey)
@@ -92,7 +92,7 @@ func TestTraceTransportInterruptions(t *testing.T) {
 		t.Run("chat "+tc.reason, func(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, true)
 			p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
-				r.Body.Close()
+				_ = r.Body.Close()
 				if tc.reason == "timeout" {
 					return nil, tc.err
 				}
@@ -111,7 +111,7 @@ func TestTraceTransportInterruptions(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, true)
 			p := syntheticCodex(t, false, nil)
 			p.inference.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
-				r.Body.Close()
+				_ = r.Body.Close()
 				partial := strings.NewReader("data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture partial\"}\n\n")
 				return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}},
 					Body: io.NopCloser(io.MultiReader(partial, iotest.ErrReader(tc.err)))}, nil
@@ -169,7 +169,7 @@ func TestTraceArchivesOversizedChatPayloads(t *testing.T) {
 	ctx, recorder, sink := tracedContextWithArchive(t, true, dir, t.TempDir())
 	large := strings.Repeat("z", tracing.PayloadLimit)
 	p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
-		r.Body.Close()
+		_ = r.Body.Close()
 		body := fmt.Sprintf(`{"error":{"message":%q,"detail":%q}}`, "large fixture output "+testAPIKey, large)
 		return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
@@ -246,7 +246,7 @@ func TestTraceArchiveUnavailableAndPayloadLimit(t *testing.T) {
 			}
 			ctx, recorder, sink := tracedContextWithArchive(t, true, dir, t.TempDir())
 			p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
-				r.Body.Close()
+				_ = r.Body.Close()
 				return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(
 					`{"choices":[{"message":{"role":"assistant","content":"fixture reply"}}]}`))}, nil
 			})

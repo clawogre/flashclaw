@@ -106,7 +106,9 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 			f.output <- questionTestEvent{method, m}
 			if method == "editMessageText" && strings.HasPrefix(m.Text, "Rejected edit\n") {
 				w.WriteHeader(http.StatusBadRequest)
-				fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: synthetic edit rejection"}`)
+				if _, err := fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: synthetic edit rejection"}`); err != nil {
+					t.Errorf("write fixture response: %v", err)
+				}
 			} else if m.Text == "Unconfirmed question" {
 				telegramOK(w, models.Message{})
 			} else {

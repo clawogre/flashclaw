@@ -20,8 +20,8 @@ import (
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
 
 var (
-	errVisualPhotoSource      = errors.New("Telegram visual photo requires a human-sent message")
-	errVisualPhotoUnavailable = errors.New("Telegram visual photo could not be downloaded")
+	errVisualPhotoSource      = errors.New("visual photo requires a human-sent Telegram message")
+	errVisualPhotoUnavailable = errors.New("could not download Telegram visual photo")
 )
 
 type visualPhotoModelError struct{ cause error }

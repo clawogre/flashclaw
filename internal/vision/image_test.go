@@ -68,7 +68,7 @@ func TestReadNormalizesJPEGAndPNG(t *testing.T) {
 			if r <= 0xa000 || g >= 0x5000 || blue >= 0x6000 {
 				t.Fatal("recoded pixel no longer matches synthetic fixture")
 			}
-			serialized, err := json.Marshal(got)
+			serialized, err := json.Marshal(got) //nolint:staticcheck // Assert that ordinary JSON cannot expose the image bytes.
 			if err != nil || string(serialized) != "{}" {
 				t.Fatal("image bytes became serializable as ordinary JSON")
 			}

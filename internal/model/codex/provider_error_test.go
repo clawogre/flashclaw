@@ -75,13 +75,17 @@ func TestCodexDiagnosticsScrubRotatedCredentials(t *testing.T) {
 	p := syntheticCodex(t, true, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/oauth/token" {
 			refreshes++
-			fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":3600}`, access, refresh)
+			if _, err := fmt.Fprintf(w, `{"access_token":%q,"refresh_token":%q,"expires_in":3600}`, access, refresh); err != nil {
+				t.Errorf("write fixture response: %v", err)
+			}
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
-		json.NewEncoder(w).Encode(map[string]any{"unknown": []string{
+		if err := json.NewEncoder(w).Encode(map[string]any{"unknown": []string{
 			retained, testAccess, testRefresh, access, refresh, testAccount,
-		}})
+		}}); err != nil {
+			t.Errorf("write diagnostic response: %v", err)
+		}
 	})
 	const expected = "Codex inference HTTP 503: {\"unknown\":[\"echoed synthetic workspace note\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\"]}\n"
 	for range 2 {
