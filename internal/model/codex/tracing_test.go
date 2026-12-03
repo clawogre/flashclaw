@@ -169,6 +169,9 @@ func traceAttempts(t *testing.T, spans []*tracepb.Span, rootName string, want in
 func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model {
 	t.Helper()
 	state := t.TempDir()
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
 	session, err := NewSession(state)
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +281,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 	})
 	stub := new(tracingTool)
 	provider.tools = stub
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "synthetic.sqlite"))
+	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "synthetic.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -504,7 +507,7 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	history, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "automatic.sqlite"))
+	history, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "automatic.sqlite"))
 	if err != nil {
 		t.Fatal(err)
 	}

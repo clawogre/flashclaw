@@ -787,6 +787,9 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		http.DefaultTransport = transport
 		t.Cleanup(func() { http.DefaultTransport = previous })
 		dir := t.TempDir()
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
 		data, _ := json.Marshal(map[string]any{
 			"access_token": "fixture-access", "refresh_token": "fixture-refresh", "account_id": "fixture-account", "expires_at": time.Now().Add(time.Hour),
 		})

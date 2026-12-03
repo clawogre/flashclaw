@@ -12,9 +12,13 @@
 
 ## 验证与生成代码
 
-面向 `main` 的非草稿 PR 在创建、重新打开、更新提交或标记为可供审查时，由 GitHub 托管的临时运行器执行 `./scripts/check.sh`。检查包括 Go 格式、`go vet`、已跟踪 Shell 脚本的语法和 ShellCheck、旧版 RPM 发布脚本的离线模拟测试，以及全量竞态测试。集成测试使用本地模拟服务和临时 SQLite 数据库，无需模型、Telegram 或软件包仓库凭据。
+面向 `main` 的非草稿 PR 在创建、重新打开、更新提交或标记为可供审查时，由 GitHub 托管的临时运行器并行执行三项作业。
 
-同一个 PR 的新运行会取消旧运行。转回草稿也会触发取消。草稿跳过测试，跳过的作业使用 `Draft (not run)`。唯一应设为必需的检查是 `CI checks`。
+- Go 源码与质量检查运行 `go mod tidy`、`go fmt ./...`、`go generate ./...`、`go fix -diff ./...`、`go vet -v ./...`、golangci-lint v2.15.0 和 `go build -v ./...`。前三条命令各自检查工作树，出现已跟踪文件的改动或新的未跟踪文件即失败；`go fix -diff` 只打印建议补丁，不改文件，有建议时检查失败。
+- Shell 与 RPM 作业对已跟踪的 Shell 脚本运行 Bash 语法检查和 ShellCheck，并执行旧版 RPM 发布脚本的离线模拟测试和 RPM 初始化测试。
+- Go 竞态测试作业运行 `go test -race ./...`。集成测试使用本地模拟服务和临时 SQLite 数据库，无需模型、Telegram 或软件包仓库凭据。
+
+同一个 PR 的新运行会取消旧运行，转回草稿也会触发取消。草稿跳过三项作业，汇总作业显示为 `Draft (not run)`。`CI checks` 是唯一的汇总状态，三项作业全部成功时才通过。`./scripts/check.sh` 仍可用于本地离线检查。
 
 当前私有仓库使用的 GitHub 方案未启用 `main` 的分支保护。工作流本身无法阻止合并。合并前，仓库维护者必须在 GitHub 上确认 `CI checks` 已针对 PR 当前的最新提交通过。
 

@@ -42,7 +42,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	t.Helper()
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}

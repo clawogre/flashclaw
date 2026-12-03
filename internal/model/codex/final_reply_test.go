@@ -68,6 +68,9 @@ func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 func finalReplyTestModel(t *testing.T, transport http.RoundTripper) *Model {
 	t.Helper()
 	state := t.TempDir()
+	if err := os.Chmod(state, 0700); err != nil {
+		t.Fatal(err)
+	}
 	session, err := NewSession(state)
 	if err != nil {
 		t.Fatal(err)

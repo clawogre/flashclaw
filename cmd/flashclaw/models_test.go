@@ -87,7 +87,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "history.sqlite3"))
+			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "history.sqlite3"))
 			if err != nil {
 				t.Fatal(err)
 			}

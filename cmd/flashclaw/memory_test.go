@@ -133,7 +133,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	defer closeRecorder()
 
 	ctx := t.Context()
-	path := filepath.Join(dir, "history.sqlite3")
+	path := filepath.Join(dir, "db", "history.sqlite3")
 	history, err := sqlite.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)

@@ -32,7 +32,7 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			if separate {
 				media.dataDir = t.TempDir()
 			}
-			path := filepath.Join(t.TempDir(), "history.sqlite3")
+			path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
 			store, err := sqlite.Open(ctx, path)
 			if err != nil {
 				t.Fatal(err)

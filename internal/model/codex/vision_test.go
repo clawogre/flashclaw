@@ -260,7 +260,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := t.TempDir()
-	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -548,7 +548,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				var requestErr error
 				if tc.summary {
 					dir := t.TempDir()
-					db, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+					db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -643,7 +643,7 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 		t.Run(tc.backend+"/"+tc.name, func(t *testing.T) {
 			backend, name := tc.backend, tc.name
 			dir := t.TempDir()
-			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -777,7 +777,7 @@ func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
 	}
 	ctx := t.Context()
 	dir := t.TempDir()
-	db, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 	if err != nil {
 		t.Fatal(err)
 	}
