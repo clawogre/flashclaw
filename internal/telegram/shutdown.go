@@ -20,7 +20,7 @@ const shutdownProgressLine = "🔴 服务正在退出…"
 
 // The service owns one grace period for every topic. Ordinary startup cleanup
 // cancels both lifetimes immediately.
-func serviceShutdown(parent context.Context) (work, output context.Context, closeService func()) {
+func serviceShutdown(parent context.Context) (work, output context.Context, observeStop, closeService func()) {
 	base := context.WithoutCancel(parent)
 	endDeadline := func() {}
 	if deadline, ok := parent.Deadline(); ok {
@@ -41,10 +41,13 @@ func serviceShutdown(parent context.Context) (work, output context.Context, clos
 		cancelWork(conversation.ErrShutdown)
 	}
 	unwatch := context.AfterFunc(parent, begin)
-	if parent.Err() != nil {
-		begin()
+	observeStop = func() {
+		if parent.Err() != nil {
+			begin()
+		}
 	}
-	return conversation.WithShutdownGrace(immediate, grace), grace, func() {
+	observeStop()
+	return conversation.WithShutdownGrace(immediate, grace), grace, observeStop, func() {
 		unwatch()
 		mu.Lock()
 		defer mu.Unlock()

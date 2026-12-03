@@ -104,7 +104,8 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 		pacers[id] = &messagePacer{group: id < 0}
 	}
-	ctx, grace, closeService := serviceShutdown(ctx)
+	intake := ctx
+	ctx, grace, observeStop, closeService := serviceShutdown(intake)
 	defer closeService()
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
@@ -120,11 +121,20 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var workers sync.WaitGroup
+	var topicsMu sync.Mutex
 	var stopTraceNames func()
 	defer func() {
-		if !conversation.IsShutdown(ctx) {
+		// Polling sees parent cancellation directly and can return before
+		// the shutdown callback has switched the workers into grace.
+		observeStop()
+		stopping := conversation.IsShutdown(ctx)
+		if !stopping {
 			closeService()
 		}
+		// Join any topic creation that passed admission before stop so
+		// background wakeups cannot race the worker wait.
+		topicsMu.Lock()
+		topicsMu.Unlock()
 		done := make(chan struct{})
 		go func() {
 			defer close(done)
@@ -136,7 +146,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 				stopTraceNames()
 			}
 		}()
-		if !conversation.IsShutdown(ctx) {
+		if !stopping {
 			<-done
 			return
 		}
@@ -145,7 +155,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		case <-grace.Done():
 		}
 	}()
-	var topicsMu sync.Mutex
 	topics := make(map[conversation.Key]*topicWorker)
 	tickerStore, _ := history.(conversation.TickerStore)
 	completionStore, _ := history.(conversation.ShellCompletionStore)
@@ -189,7 +198,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 		topicsMu.Lock()
 		defer topicsMu.Unlock()
-		if worker := topics[k]; worker != nil || !create || ctx.Err() != nil {
+		if worker := topics[k]; worker != nil || !create || intake.Err() != nil || ctx.Err() != nil {
 			return worker
 		}
 		if len(topics) >= maxTopics {
@@ -197,7 +206,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			return nil
 		}
 		worker := &topicWorker{queue: newTopicInbox()}
-		worker.queue.lifetime = ctx
+		worker.queue.lifetime = intake
 		topicCtx := context.WithValue(ctx, messagePacerKey{}, pacer)
 		if marker, ok := recoveryByTopic[k]; ok {
 			topicCtx = context.WithValue(topicCtx, recoveryWorkKey{}, recoveryWork{
@@ -240,7 +249,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	var ids [dedupeWindow]updateIdentity
 	nextID := 0
 	enqueue := func(b *bot.Bot, k conversation.Key, item incoming, id updateIdentity) {
-		if ctx.Err() != nil {
+		if intake.Err() != nil {
 			return
 		}
 		if _, seen := recent[id.updateID]; seen {
@@ -289,12 +298,15 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 	}
 	enqueueMessage := func(b *bot.Bot, u *models.Update, command contextCommand) {
+		if intake.Err() != nil {
+			return
+		}
 		m := u.Message
 		if m == nil {
 			return
 		}
 		if pacers[m.Chat.ID] == nil || !humanSender(m) || m.From.ID != userID {
-			if notice, ok := newAccessNotice(m); ok && ctx.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
+			if notice, ok := newAccessNotice(m); ok && intake.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
 				select {
 				case notices <- notice:
 					noticed[nextNotice] = u.ID
@@ -321,18 +333,18 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			enqueueMessage(b, u, "")
 			return
 		}
-		if q.ID == "" || len(q.ID) > 256 || ctx.Err() != nil {
+		if q.ID == "" || len(q.ID) > 256 || intake.Err() != nil {
 			return
 		}
 		m := q.Message.Message
 		var k conversation.Key
 		var click questionCallback
 		var allowed bool
-		ackCtx := ctx
+		ackCtx := intake
 		if m != nil && pacers[m.Chat.ID] != nil {
 			k, click, allowed = routeQuestionCallback(q, m.Chat.ID, userID)
 			if allowed {
-				ackCtx = context.WithValue(ctx, messagePacerKey{}, pacers[m.Chat.ID])
+				ackCtx = context.WithValue(intake, messagePacerKey{}, pacers[m.Chat.ID])
 			}
 		}
 		// A topic may be busy with inference. Acknowledge independently with
@@ -361,7 +373,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		bot.WithErrorsHandler(func(err error) {
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
-			if ctx.Err() == nil {
+			if intake.Err() == nil {
 				noteTelegramThrottle(context.WithValue(ctx, messagePacerKey{}, noticePacer), err)
 				for _, pacer := range pacers {
 					noteTelegramThrottle(context.WithValue(ctx, messagePacerKey{}, pacer), err)
@@ -420,7 +432,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	}
 	workers.Go(func() { runAccessNotices(ctx, b, notices, pacers, noticePacer) })
 	logger.Info("FlashClaw polling started")
-	b.Start(ctx)
+	b.Start(intake)
 	return nil
 }
 
@@ -932,15 +944,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		completed = true
 		return nil, active
 	}
+	deliveryCtx := ctx
 	if err == nil && savedFinal {
-		completed = deliverTurn(conversation.ShutdownGrace(ctx), b, k, "answer", reply, nil, turnID, turnLogger)
-		if completed {
-			return reply.question, active
-		}
-		return nil, active
+		deliveryCtx = conversation.ShutdownGrace(ctx)
 	}
-	if deliverTurn(ctx, b, k, "answer", reply, err, turnID, turnLogger) && err == nil {
-		completed = true
+	completed = deliverTurn(deliveryCtx, b, k, "answer", reply, err, turnID, turnLogger)
+	if completed && err == nil {
 		return reply.question, active
 	}
 	return nil, active
