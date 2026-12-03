@@ -491,6 +491,8 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				ctx := t.Context()
 				checkTrace := func() {}
 				const marker = "private image refusal fixture"
+				const suffix = " after image; Bearer synthetic-fixture"
+				const credentialField = `"api_key": "sk-fixture-vision"`
 				if tc.trace {
 					archive := traceArchiveDir(t)
 					debugCtx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
@@ -509,7 +511,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				calls := 0
 				handler := func(w http.ResponseWriter, _ *http.Request) {
 					calls++
-					payload := fmt.Sprintf(`{%s,"private":%q}`, tc.fields, marker+" "+img.DataURL())
+					payload := fmt.Sprintf(`{%s, "private": %q, %s }`, tc.fields, marker+" "+img.DataURL()+suffix, credentialField)
 					if tc.event != "" {
 						w.Header().Set("Content-Type", "text/event-stream")
 						if tc.event == "error" {
@@ -570,6 +572,13 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 					(tc.want && refusal.Summary != tc.summary) || calls != 1 ||
 					(!tc.text && strings.Contains(requestErr.Error(), marker)) || strings.Contains(requestErr.Error(), img.DataURL()) {
 					t.Fatalf("wrong refusal handling: %v, requests %d", requestErr, calls)
+				}
+				if tc.text {
+					want := fmt.Sprintf(`{"error":{%s, "private": %q, %s }}`, tc.fields, marker+" [inline image omitted]"+suffix, credentialField)
+					require.ErrorContains(t, requestErr, want)
+				} else {
+					require.ErrorContains(t, requestErr, "provider diagnostic omitted (model response included image input data)")
+					require.NotContains(t, requestErr.Error(), credentialField)
 				}
 				if backend == "codex" && tc.name == "quota stream priority" && !errors.Is(requestErr, ErrQuota) {
 					t.Fatal("image refusal displaced quota classification")

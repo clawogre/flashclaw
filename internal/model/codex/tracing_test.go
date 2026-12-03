@@ -662,9 +662,9 @@ func TestTraceCodexMemorySummary(t *testing.T) {
 	if generation.Name != "model.memory.week" || attr(generation, traceMetadata+"http_status") != "200" ||
 		attr(generation, traceModel) != "returned-model" ||
 		attr(generation, traceParameters) != `{"reasoning.effort":"xhigh","store":false,"stream":true}` ||
-		!strings.Contains(attr(generation, traceInput), "weekly notes") ||
-		!strings.Contains(attr(generation, traceOutput), "weekly summary") ||
-		strings.Contains(attr(generation, traceOutput), "encrypted_content") {
+		!strings.Contains(attr(generation, traceInput), "weekly notes "+testBotToken) ||
+		!strings.Contains(attr(generation, traceOutput), "weekly summary "+testAccess) ||
+		!strings.Contains(attr(generation, traceOutput), `"encrypted_content":"opaque-reasoning-fixture"`) {
 		t.Errorf("unexpected Codex memory generation: %v", generation)
 	}
 }
