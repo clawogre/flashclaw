@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
@@ -204,9 +205,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 			for _, logged := range logs.All() {
 				text := fmt.Sprint(logged.Message, logged.ContextMap())
 				for _, secret := range []string{token, question, answer, first, second, description, strconv.Itoa(messageID), strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10)} {
-					if strings.Contains(text, secret) {
-						t.Errorf("Telegram log included sensitive data %q: %s", secret, text)
-					}
+					assert.NotContains(t, text, secret, "Telegram log included sensitive data %q: %s", secret, text)
 				}
 			}
 		})

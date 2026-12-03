@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -45,9 +46,7 @@ func appendContextTestTurns(t *testing.T, store *sqlite.Store, key conversation.
 		id, err := store.BeginTurn(t.Context(), key, turn.User)
 		require.NoError(t, err)
 		if turn.Assistant != "" {
-			if err := store.FinishTurn(t.Context(), key, id, turn.Assistant); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.FinishTurn(t.Context(), key, id, turn.Assistant))
 		}
 	}
 }
@@ -136,9 +135,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 				if err != nil {
 					return "", err
 				}
-				if len(got) != 0 {
-					t.Errorf("input %q collected across a barrier: %v", input, got)
-				}
+				assert.Len(t, got, 0, "input %q collected across a barrier: %v", input, got)
 				if input == "with raw tail" {
 					return "", errors.New("simulated provider error")
 				}
@@ -171,9 +168,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 		defer func() {
 			cancel()
 			if !stopped {
-				if err := <-done; err != nil {
-					t.Errorf("stop polling: %v", err)
-				}
+				assert.NoError(t, <-done, "stop polling")
 			}
 		}()
 		synctest.Wait()
@@ -477,9 +472,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 							{Role: "assistant", Content: tail.Assistant},
 							{Role: "user", Content: "new question"},
 						}
-						if !reflect.DeepEqual(got, want) {
-							t.Error("normal request did not contain the summary and verbatim suffix")
-						}
+						assert.Equal(t, want, got, "normal request did not contain the summary and verbatim suffix")
 						return "reply", nil
 					},
 					summarize: func(ctx context.Context, transcript string) (string, error) {
@@ -507,9 +500,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 							return "", fmt.Errorf("%w: %s", tc.providerError, private)
 						}
 						if tc.staleCAS {
-							if err := store.ResetContext(ctx, key); err != nil {
-								t.Error(err)
-							}
+							assert.NoError(t, store.ResetContext(ctx, key))
 						}
 						return summary, nil
 					},

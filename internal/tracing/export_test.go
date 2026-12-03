@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"go.uber.org/zap"
@@ -111,9 +112,7 @@ func TestExportFailureReportsSafeDiagnostic(t *testing.T) {
 			recorder := testRecorder(t, zap.New(core), func(req *http.Request) (*http.Response, error) {
 				defer req.Body.Close()
 				calls++
-				if req.Header.Get("Authorization") == "" {
-					t.Error("expected authenticated export request")
-				}
+				assert.NotEqual(t, "", req.Header.Get("Authorization"), "expected authenticated export request")
 				if tc.transportErr != nil {
 					return nil, tc.transportErr
 				}
@@ -178,9 +177,7 @@ func TestExportFailureLatestDiagnosticAndRateLimit(t *testing.T) {
 	for i := 1; i <= 4; i++ {
 		_, root := StartTurn(ctx, "request", "")
 		root.End(nil)
-		if err := recorder.queue.ForceFlush(ctx); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, recorder.queue.ForceFlush(ctx))
 		if calls != i || logs.Len() != 1 {
 			t.Fatalf("after flush %d, got %d requests and %d warnings; want %d and 1", i, calls, logs.Len(), i)
 		}

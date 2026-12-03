@@ -121,9 +121,7 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 			if !failRound && reports != 1 {
 				t.Errorf("tool round reports = %d, want 1", reports)
 			}
-			if err := store.Close(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.Close())
 			store = openModelHistory(t, path)
 			reply, err = conversation.New(p, store, key).Reply(t.Context(), next)
 			wantEffects := 2
@@ -217,9 +215,7 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 			t.Fatalf("%s: reply = %q, error = %v", batch.input, reply, err)
 		}
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.Close())
 	store = openModelHistory(t, path)
 	rows := modelHistoryRows(t, store, key)
 	if len(rows) != len(rejected)+1 {
@@ -320,15 +316,9 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 	require.NoError(t, err)
 	roundID, err := store.SaveToolRound(t.Context(), key, keepID, "small round text", openAIHistoryCalls([]openAIToolCall{keep}))
 	require.NoError(t, err)
-	if err := store.SaveToolResult(t.Context(), key, keepID, roundID, 0, "small raw result"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.FinishTurn(t.Context(), key, keepID, "small answer"); err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.SaveToolResult(t.Context(), key, keepID, roundID, 0, "small raw result"))
+	require.NoError(t, store.FinishTurn(t.Context(), key, keepID, "small answer"))
+	require.NoError(t, store.Close())
 	store = openModelHistory(t, path)
 	if reply, err := conversation.New(p, store, key).Reply(t.Context(), "next input"); err != nil || reply != "plain answer" {
 		t.Fatalf("compacted reply = %q, error = %v", reply, err)
@@ -339,9 +329,7 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 		history[0].ToolRound.Calls[0].ToolCall != openAIHistoryCalls([]openAIToolCall{big})[0] {
 		t.Fatal("single compaction request lost raw tool traffic")
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.Close())
 	store = openModelHistory(t, path)
 	state, err := store.LoadContext(t.Context(), key)
 	rows := modelHistoryRows(t, store, key)

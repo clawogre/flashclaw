@@ -10,6 +10,9 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -81,11 +84,9 @@ func TestCodexDiagnosticsScrubRotatedCredentials(t *testing.T) {
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
-		if err := json.NewEncoder(w).Encode(map[string]any{"unknown": []string{
+		assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"unknown": []string{
 			retained, testAccess, testRefresh, access, refresh, testAccount,
-		}}); err != nil {
-			t.Errorf("write diagnostic response: %v", err)
-		}
+		}}), "write diagnostic response")
 	})
 	const expected = "Codex inference HTTP 503: {\"unknown\":[\"echoed synthetic workspace note\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\"]}\n"
 	for range 2 {
@@ -94,9 +95,7 @@ func TestCodexDiagnosticsScrubRotatedCredentials(t *testing.T) {
 			t.Fatalf("unexpected rotated credential diagnostic: %v", err)
 		}
 	}
-	if refreshes != 1 {
-		t.Fatalf("refresh requests = %d", refreshes)
-	}
+	require.Equal(t, 1, refreshes, "refresh requests = %d", refreshes)
 }
 
 func TestCodexFailureEventOmitsIncompleteOrAmbiguousFrame(t *testing.T) {

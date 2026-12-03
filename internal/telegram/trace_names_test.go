@@ -15,6 +15,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -59,9 +60,7 @@ func TestChatTraceNamePersistsOnlyGroupNames(t *testing.T) {
 		t.Fatalf("private display name = %q", got)
 	}
 	writer.flush(ctx, false)
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.Close())
 	store = open()
 	defer store.Close()
 	// A newly recreated worker with no Telegram message or bot reference can
@@ -216,9 +215,7 @@ func TestSlowTraceNameSaveDoesNotBlockAnotherGroupsUpdate(t *testing.T) {
 		defer func() {
 			close(store.release)
 			cancel()
-			if err := <-done; err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, <-done)
 		}()
 		slow := update(1, 1, 20, slowGroup, owner, "")
 		slow.Message.Chat.Title = "Slow cache"

@@ -27,14 +27,10 @@ func TestReadContextPreservesCompleteCurrentFiles(t *testing.T) {
 		want = append(want, note{name, text})
 	}
 	for _, n := range want {
-		if err := root.WriteFile(n.File, []byte(n.Text), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, root.WriteFile(n.File, []byte(n.Text), 0600))
 	}
 	for _, name := range []string{"2026-12-01.md", "2026-11-w48.md", "2026-11.md"} {
-		if err := root.WriteFile(name, []byte("older period"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, root.WriteFile(name, []byte("older period"), 0600))
 	}
 
 	wire := readContext(t.Context(), root, root, day, zap.NewNop())

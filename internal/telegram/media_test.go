@@ -18,6 +18,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -174,14 +175,10 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	}
 	updates = append(updates, unauthorizedVoice)
 	ws := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(ws, "media", "outbound"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(ws, "media", "outbound"), 0o700))
 	testJPEG, _ := testAttachmentPhotos(t)
 	for name, data := range map[string]string{"send.jpg": testJPEG, "send.bin": "example outbound document"} {
-		if err := os.WriteFile(filepath.Join(ws, "media", "outbound", name), []byte(data), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(ws, "media", "outbound", name), []byte(data), 0o600))
 	}
 	var batch atomic.Bool
 	var getFiles, downloads, uploads atomic.Int32
@@ -273,9 +270,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 		calls.Add(1)
 		text := messages[len(messages)-1].Content
 		_, imageURL, err := conversation.TakeModelImageURL(ctx, messages)
-		if err != nil {
-			t.Errorf("invalid model image input: %v", err)
-		}
+		assert.NoError(t, err, "invalid model image input")
 		if imageURL != "" || text == caption {
 			if !strings.HasPrefix(imageURL, "data:image/jpeg;base64,") || text != caption {
 				t.Error("authorized photo did not reach the model by default with its caption")
@@ -333,9 +328,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, <-done)
 	}()
 	seen := map[string]bool{}
 	for range 3 {

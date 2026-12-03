@@ -79,9 +79,7 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 		t.Fatal("failed summary was accepted")
 	}
 	want := []string{"chat.invalid:chat-model:chat", "summary.invalid:summary-model:compact", "summary.invalid:summary-model:memory", "summary.invalid:summary-model:fail"}
-	if !reflect.DeepEqual(sequence, want) {
-		t.Fatalf("requests: %v", sequence)
-	}
+	require.Equal(t, want, sequence, "requests: %v", sequence)
 }
 
 func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
@@ -92,9 +90,7 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 	defer store.Close()
 	images := vision.NewStore(dir, store)
 	var fixture bytes.Buffer
-	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
 	id, err := images.Put(ctx, &fixture)
 	require.NoError(t, err)
 	ctx = conversation.WithImageStore(ctx, images)
@@ -123,9 +119,7 @@ summary_model:
   image_tokens_per_image: 190000
 `
 	path := filepath.Join(dir, "fixture.yaml")
-	if err := os.WriteFile(path, []byte(yamlConfig), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(yamlConfig), 0600))
 	cfg, err := config.Load(path)
 	require.NoError(t, err)
 	providers, err := modelsFromConfig(cfg, "", nil, nil)
@@ -233,14 +227,10 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			id, err := store.BeginTurn(ctx, key, user)
 			require.NoError(t, err)
 			const answer = "prior answer"
-			if err := store.FinishTurn(ctx, key, id, answer); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.FinishTurn(ctx, key, id, answer))
 			result, err := conversation.New(provider, store, key).Compact(ctx)
 			state, loadErr := store.LoadContext(ctx, key)
-			if loadErr != nil {
-				t.Fatal(loadErr)
-			}
+			require.NoError(t, loadErr)
 			if tc.applied {
 				count := provider.TextCounter()
 				userTokens, _ := count(user)

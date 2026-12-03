@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -64,9 +65,7 @@ func TestPollingGroupAllowlistAndAccessNotices(t *testing.T) {
 		}()
 		defer func() {
 			cancel()
-			if err := <-done; err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, <-done)
 		}()
 		for _, id := range []int64{owner, group, otherGroup} {
 			if got := waitTicker(t, ctx, menus); got != id {
@@ -200,9 +199,7 @@ func TestRevokedGroupTimersDoNotReturnAfterReauthorization(t *testing.T) {
 		}()
 		defer func() {
 			cancel()
-			if err := <-done; err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, <-done)
 		}()
 		waitTicker(t, ctx, ready)
 		for _, k := range removed {

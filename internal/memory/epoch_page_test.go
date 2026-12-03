@@ -60,9 +60,7 @@ func TestEpochPageFailureDiagnostic(t *testing.T) {
 			}, zap.New(core))
 			require.NoError(t, err)
 			defer w.Close()
-			if err := w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))))
 			w.drain(t.Context())
 			if src.reads != wantReads {
 				t.Fatalf("query count = %d, want %d", src.reads, wantReads)

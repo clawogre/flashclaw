@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -95,9 +96,7 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, <-done)
 	})
 	t.Cleanup(stop)
 	return batches, outputs, stop
@@ -129,9 +128,7 @@ func startShellFixtureCall(id string, code int) tickerTestCall {
 
 func releaseShellFixture(t *testing.T, workspace, id string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(workspace, id), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, id), nil, 0600))
 }
 
 func shellFixtureToolResult(t *testing.T, req tickerTestRequest, id string) string {
@@ -465,9 +462,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	previous, err := sqlite.Open(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = previous.Close() })
-	if err := previous.ResetContext(ctx, tickerTestKey); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, previous.ResetContext(ctx, tickerTestKey))
 	scope := conversation.ShellJobScope{Key: tickerTestKey, Generation: 1}
 	observed, releaseWrite := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(releaseWrite) })
@@ -528,9 +523,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	if created, err := previous.CreateShellJob(ctx, scope, abandoned); !created || err != nil {
 		t.Fatalf("persist interrupted fixture = %v, %v", created, err)
 	}
-	if err := previous.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, previous.Close())
 	current, err := sqlite.Open(ctx, path)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = current.Close() })
@@ -571,9 +564,7 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 			}()
 			base := waitTicker(t, ctx, requests)
 			base.reply <- tickerTestResponse{text: "Measured"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, done))
 			for _, tc := range []struct {
 				name string
 				room int
@@ -615,9 +606,7 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 						t.Fatalf("sent %d bytes, request limit %d", req.bytes, backend.limit)
 					}
 					req.reply <- tickerTestResponse{text: "Budget checked"}
-					if err := waitTicker(t, ctx, done); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, waitTicker(t, ctx, done))
 					unclaimed, err := store.TakeShellCompletions(ctx, scope, 2)
 					if err != nil || !slices.Equal(unclaimed, want[tc.want:]) {
 						t.Fatalf("remaining events = %+v, %v", unclaimed, err)

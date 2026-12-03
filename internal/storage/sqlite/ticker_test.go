@@ -253,12 +253,8 @@ func TestTickerMigrationIsAdditive(t *testing.T) {
 	require.NoError(t, err)
 	round, err := s.SaveToolRound(ctx, key, id, "", []conversation.ToolCall{{ID: "call", Name: "read_file", Arguments: "{}"}})
 	require.NoError(t, err)
-	if err := s.SaveToolResult(ctx, key, id, round, 0, "legacy result"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FinishTurn(ctx, key, id, "legacy reply"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.SaveToolResult(ctx, key, id, round, 0, "legacy result"))
+	require.NoError(t, s.FinishTurn(ctx, key, id, "legacy reply"))
 	allMigrations, err := fs.Sub(migrationFiles, "migrations")
 	require.NoError(t, err)
 	current, err := goose.NewProvider(goose.DialectSQLite3, s.conn, allMigrations)
@@ -293,9 +289,7 @@ func TestPruneGroupTickersRollsBackSchedulesWhenEventDeletionFails(t *testing.T)
 		BEGIN SELECT RAISE(ABORT, 'fixture failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.PruneGroupTickers(ctx, nil); err == nil {
-		t.Fatal("expected prune failure")
-	}
+	require.Error(t, store.PruneGroupTickers(ctx, nil), "expected prune failure")
 	if got, err := store.ListTickers(ctx, key, start); err != nil || len(got) != 1 {
 		t.Fatalf("schedule deletion was not rolled back: %v, %v", got, err)
 	}

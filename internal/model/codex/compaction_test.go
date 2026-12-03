@@ -70,12 +70,8 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 			session, err := NewSession(state)
 			require.NoError(t, err)
 			access := mockAccess("test-account")
-			if err := os.Mkdir(state, 0700); err != nil {
-				t.Fatal(err)
-			}
-			if err := writePrivate(filepath.Join(state, tokenFile), credentials{Access: access, Refresh: "test-refresh", Account: "test-account", Expires: time.Now().Add(time.Hour)}); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Mkdir(state, 0700))
+			require.NoError(t, writePrivate(filepath.Join(state, tokenFile), credentials{Access: access, Refresh: "test-refresh", Account: "test-account", Expires: time.Now().Add(time.Hour)}))
 			requests := 0
 			session.client.endpoints = endpoints{auth: "https://model.invalid", responses: endpoint}
 			session.client.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -173,9 +169,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 			defer store.Close()
 			images := vision.NewStore(dir, store)
 			var fixture bytes.Buffer
-			if err := png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))))
 			id, err := images.Put(ctx, &fixture)
 			require.NoError(t, err)
 			key := conversation.Key{ChatID: 42}
@@ -193,9 +187,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 					_, err := store.SaveToolRound(ctx, key, turnID, "tool step", []conversation.ToolCall{{ID: "one", Name: "read_file", Arguments: "{}"}})
 					require.NoError(t, err)
 				}
-				if err := store.FinishTurn(ctx, key, turnID, "old answer"); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, store.FinishTurn(ctx, key, turnID, "old answer"))
 			}
 			before, err := store.LoadContext(ctx, key)
 			require.NoError(t, err)

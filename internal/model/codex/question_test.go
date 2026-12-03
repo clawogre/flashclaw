@@ -38,13 +38,9 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			session, err := NewSession(state)
 			require.NoError(t, err)
-			if err := os.Mkdir(state, 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Mkdir(state, 0700))
 			creds := credentials{Access: mockAccess("test-account"), Refresh: "test-refresh", Account: "test-account", Expires: time.Now().Add(time.Hour)}
-			if err := writePrivate(filepath.Join(state, tokenFile), creds); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, writePrivate(filepath.Join(state, tokenFile), creds))
 			requests := 0
 			session.client.endpoints = endpoints{auth: "https://model.invalid", responses: endpoint}
 			session.client.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {

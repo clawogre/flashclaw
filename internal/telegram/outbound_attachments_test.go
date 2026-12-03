@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -32,12 +33,8 @@ func testAttachmentPhotos(t *testing.T) (string, string) {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, 2, 2))
 	var jpg, pngData bytes.Buffer
-	if err := jpeg.Encode(&jpg, img, nil); err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(&pngData, img); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, jpeg.Encode(&jpg, img, nil))
+	require.NoError(t, png.Encode(&pngData, img))
 	return jpg.String(), pngData.String()
 }
 
@@ -73,13 +70,9 @@ func attachmentTestWorkspace(t *testing.T, files map[string]string) *mediaTransp
 	t.Helper()
 	ws := t.TempDir()
 	out := filepath.Join(ws, "media", "outbound")
-	if err := os.MkdirAll(out, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(out, 0o700))
 	for name, content := range files {
-		if err := os.WriteFile(filepath.Join(out, name), []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(out, name), []byte(content), 0o600))
 	}
 	return newMediaTransport(ws, nil)
 }
@@ -87,9 +80,7 @@ func attachmentTestWorkspace(t *testing.T, files map[string]string) *mediaTransp
 func testMultipartFile(t *testing.T, r *http.Request, field string) attachmentTestFile {
 	t.Helper()
 	f, hdr, err := r.FormFile(field)
-	if err != nil {
-		t.Fatalf("multipart field %q: %v", field, err)
-	}
+	require.NoError(t, err, "multipart field %q: %v", field, err)
 	defer f.Close()
 	data, err := io.ReadAll(f)
 	require.NoError(t, err)
@@ -451,9 +442,7 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 	if err := os.Symlink(filepath.Join(out, "ok.txt"), filepath.Join(out, "symlink")); err == nil {
 		fixtures = append(fixtures, struct{ name, kind, path string }{"symlink", "document", "media/outbound/symlink"})
 	}
-	if err := os.WriteFile(filepath.Join(out, "linked"), []byte("example"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(out, "linked"), []byte("example"), 0o600))
 	if err := os.Link(filepath.Join(out, "linked"), filepath.Join(out, "hardlink")); err == nil {
 		fixtures = append(fixtures, struct{ name, kind, path string }{"hardlink", "document", "media/outbound/hardlink"})
 	}
@@ -465,9 +454,7 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 		b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 			methods = append(methods, method)
 			checkAttachmentTopic(t, method, r, k)
-			if len(r.MultipartForm.File) != 0 {
-				t.Error("a partially valid batch uploaded bytes")
-			}
+			assert.Len(t, r.MultipartForm.File, 0, "a partially valid batch uploaded bytes")
 			switch method {
 			case "sendRichMessage":
 				if testRichMarkdown(t, r.FormValue("rich_message")) != prose {

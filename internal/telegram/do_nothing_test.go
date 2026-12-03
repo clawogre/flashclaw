@@ -6,6 +6,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -15,9 +17,7 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 			t.Run(fmt.Sprintf("%s/progress=%t", backend, existingProgress), func(t *testing.T) {
 				store := openContextTestStore(t)
 				finalized := make(chan int64, 2)
-				if err := store.EnableEpochs(t.Context(), func(id int64) { finalized <- id }); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, store.EnableEpochs(t.Context(), func(id int64) { finalized <- id }))
 				ctx, requests, provider := tickerTestModel(t, backend)
 				queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 				input := "Ordinary request"
@@ -72,9 +72,7 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 					t.Fatalf("silent history replay = %+v", req.items)
 				}
 				for _, item := range req.items {
-					if item.kind == "assistant" {
-						t.Fatalf("unexpected assistant reply in replay: %+v", item)
-					}
+					require.NotEqual(t, "assistant", item.kind, "unexpected assistant reply in replay: %+v", item)
 				}
 				if req.callArgs["done"] != args {
 					t.Fatalf("replayed reason = %s, want %s", req.callArgs["done"], args)

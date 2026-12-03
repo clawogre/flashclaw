@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -22,9 +23,7 @@ func openTestStore(t *testing.T, path string) *Store {
 	s, err := Open(t.Context(), path)
 	require.NoError(t, err, "open store")
 	t.Cleanup(func() {
-		if err := s.Close(); err != nil {
-			t.Errorf("close store: %v", err)
-		}
+		assert.NoError(t, s.Close(), "close store")
 	})
 	return s
 }
@@ -32,9 +31,7 @@ func openTestStore(t *testing.T, path string) *Store {
 func appendTestTurn(t *testing.T, s *Store, key conversation.Key, turn conversation.Turn) {
 	t.Helper()
 	id, err := s.BeginTurn(t.Context(), key, turn.User)
-	if err != nil {
-		t.Fatalf("begin turn in %+v: %v", key, err)
-	}
+	require.NoError(t, err, "begin turn in %+v: %v", key, err)
 	if turn.Assistant != "" {
 		if err := s.FinishTurn(t.Context(), key, id, turn.Assistant); err != nil {
 			t.Fatalf("finish turn in %+v: %v", key, err)
@@ -45,13 +42,9 @@ func appendTestTurn(t *testing.T, s *Store, key conversation.Key, turn conversat
 func checkNewestTurns(t *testing.T, s *Store, key conversation.Key, limit int, want ...conversation.Turn) {
 	t.Helper()
 	state, err := s.LoadContext(t.Context(), key)
-	if err != nil {
-		t.Fatalf("load context for %+v: %v", key, err)
-	}
+	require.NoError(t, err, "load context for %+v: %v", key, err)
 	rows, err := s.NewestTurns(t.Context(), key, state.ThroughID, state.LastID, limit)
-	if err != nil {
-		t.Fatalf("newest turns for %+v: %v", key, err)
-	}
+	require.NoError(t, err, "newest turns for %+v: %v", key, err)
 	got := make([]conversation.Turn, 0, len(rows))
 	for _, row := range rows {
 		got = append(got, row.Turn)
@@ -64,13 +57,9 @@ func checkNewestTurns(t *testing.T, s *Store, key conversation.Key, limit int, w
 func checkFirstMigrationAppliedOnce(t *testing.T, s *Store) {
 	t.Helper()
 	var count int
-	if err := s.conn.QueryRowContext(t.Context(),
-		"SELECT count(*) FROM goose_db_version WHERE version_id = 1 AND is_applied").Scan(&count); err != nil {
-		t.Fatalf("read Goose version: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("applied Goose version 1 entries = %d, want 1", count)
-	}
+	require.NoError(t, s.conn.QueryRowContext(t.Context(),
+		"SELECT count(*) FROM goose_db_version WHERE version_id = 1 AND is_applied").Scan(&count), "read Goose version")
+	require.Equal(t, 1, count, "applied Goose version 1 entries = %d, want 1", count)
 }
 
 func checkPrivateMode(t *testing.T, path string, want fs.FileMode) {
@@ -110,12 +99,8 @@ func TestStoreMigrationPersistenceAndIsolation(t *testing.T) {
 		checkNewestTurns(t, s, primary, 1, primaryTurns[1])
 
 		var journalMode string
-		if err := s.conn.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&journalMode); err != nil {
-			t.Fatalf("read journal mode: %v", err)
-		}
-		if journalMode != "wal" {
-			t.Errorf("journal mode = %q, want wal", journalMode)
-		}
+		require.NoError(t, s.conn.QueryRowContext(t.Context(), "PRAGMA journal_mode").Scan(&journalMode), "read journal mode")
+		assert.Equal(t, "wal", journalMode, "journal mode = %q, want wal", journalMode)
 		// WAL sidecars can disappear on close, so check them after writes while open.
 		checkPrivateMode(t, dir, fs.ModeDir|0700)
 		for _, suffix := range []string{"", "-wal", "-shm"} {
@@ -152,32 +137,18 @@ func TestTurnWritesRequireScopedUnfinishedRow(t *testing.T) {
 		{conversation.Key{ChatID: -21, ThreadID: key.ThreadID}, id},
 		{key, id + 1},
 	} {
-		if err := s.AddTurnInputs(ctx, target.key, target.id, "other input"); err == nil {
-			t.Fatalf("appended to an unmatched turn at %+v", target)
-		}
-		if err := s.FinishTurn(ctx, target.key, target.id, "other answer"); err == nil {
-			t.Fatalf("finished an unmatched turn at %+v", target)
-		}
+		require.Error(t, s.AddTurnInputs(ctx, target.key, target.id, "other input"), "appended to an unmatched turn at %+v", target)
+		require.Error(t, s.FinishTurn(ctx, target.key, target.id, "other answer"), "finished an unmatched turn at %+v", target)
 	}
-	if err := s.FinishTurn(ctx, key, id, " \t "); err == nil {
-		t.Fatal("finished turn with a blank reply")
-	}
+	require.Error(t, s.FinishTurn(ctx, key, id, " \t "), "finished turn with a blank reply")
 	for _, batch := range []string{"one\n\ntwo", "three"} {
-		if err := s.AddTurnInputs(ctx, key, id, batch); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.AddTurnInputs(ctx, key, id, batch))
 	}
 	turn := conversation.Turn{User: "initial\n\none\n\ntwo\n\nthree"}
 	checkNewestTurns(t, s, key, 10, turn)
-	if err := s.FinishTurn(ctx, key, id, "answer"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddTurnInputs(ctx, key, id, "late input"); err == nil {
-		t.Fatal("appended to completed turn")
-	}
-	if err := s.FinishTurn(ctx, key, id, "replacement"); err == nil {
-		t.Fatal("overwrote completed answer")
-	}
+	require.NoError(t, s.FinishTurn(ctx, key, id, "answer"))
+	require.Error(t, s.AddTurnInputs(ctx, key, id, "late input"), "appended to completed turn")
+	require.Error(t, s.FinishTurn(ctx, key, id, "replacement"), "overwrote completed answer")
 	checkContext(t, s, key, conversation.ContextState{LastID: id})
 	turn.Assistant = "answer"
 	checkNewestTurns(t, s, key, 10, turn)
@@ -262,9 +233,7 @@ ORDER BY n
 
 func checkPagePlan(t *testing.T, recorder *pageQueryRecorder) {
 	t.Helper()
-	if recorder.query == "" {
-		t.Fatal("page read did not issue the sqlc query")
-	}
+	require.NotEqual(t, "", recorder.query, "page read did not issue the sqlc query")
 	rows, err := recorder.DB.QueryContext(t.Context(), "EXPLAIN QUERY PLAN "+recorder.query, recorder.args...)
 	require.NoError(t, err, "explain page query")
 	defer rows.Close()
@@ -274,9 +243,7 @@ func checkPagePlan(t *testing.T, recorder *pageQueryRecorder) {
 	for rows.Next() {
 		var id, parent, unused int
 		var detail string
-		if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
-			t.Fatalf("read query plan: %v", err)
-		}
+		require.NoError(t, rows.Scan(&id, &parent, &unused, &detail), "read query plan")
 		details = append(details, detail)
 		upper := strings.ToUpper(detail)
 		if strings.Contains(upper, "SCAN ") || strings.Contains(upper, "TEMP B-TREE") {
@@ -287,11 +254,7 @@ func checkPagePlan(t *testing.T, recorder *pageQueryRecorder) {
 			indexedSearch = true
 		}
 	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read query plan: %v", err)
-	}
-	if !indexedSearch {
-		t.Fatalf("expected indexed search on both conversation keys and ID bounds, plan = %v", details)
-	}
+	require.NoError(t, rows.Err(), "read query plan")
+	require.True(t, indexedSearch, "expected indexed search on both conversation keys and ID bounds, plan = %v", details)
 	t.Logf("page query plan: %v", details)
 }

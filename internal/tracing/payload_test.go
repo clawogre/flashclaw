@@ -4,9 +4,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/url"
-	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -32,14 +32,10 @@ func TestPayloadScrubsNestedAndTextCredentials(t *testing.T) {
 		"header-fixture", "fixture secret value", "nested-fixture", "partial-fixture", "query-fixture", "bearer-fixture",
 		known, url.QueryEscape(known), base64.StdEncoding.EncodeToString([]byte(known)),
 	} {
-		if strings.Contains(string(clean), forbidden) {
-			t.Errorf("retained synthetic credential %q", forbidden)
-		}
+		assert.NotContains(t, string(clean), forbidden, "retained synthetic credential %q", forbidden)
 	}
 	for _, expected := range []string{"visible ending", "sample", "useful", "9007199254740993"} {
-		if !strings.Contains(string(clean), expected) {
-			t.Errorf("lost expected value %q", expected)
-		}
+		assert.Contains(t, string(clean), expected, "lost expected value %q", expected)
 	}
 }
 

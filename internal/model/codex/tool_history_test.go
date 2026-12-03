@@ -37,9 +37,7 @@ func TestCodexToolHistoryAfterReopen(t *testing.T) {
 	}
 	legacy, err := store.BeginTurn(t.Context(), key, "legacy input")
 	require.NoError(t, err)
-	if err := store.FinishTurn(t.Context(), key, legacy, "legacy answer"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.FinishTurn(t.Context(), key, legacy, "legacy answer"))
 	const firstArgs = `{ "path": "a" }`
 	const secondArgs = `{"path":"b"}`
 	const laterArgs = `{"path":"c"}`

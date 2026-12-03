@@ -17,9 +17,7 @@ func TestToolHistoryMigrationAfterRevertedVersionThree(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
 	key := conversation.Key{ChatID: -20, ThreadID: 1}
 	t.Run("version three database", func(t *testing.T) {
-		if err := privateFiles(path); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, privateFiles(path))
 		conn, err := sql.Open("sqlite", path)
 		require.NoError(t, err)
 		defer conn.Close()
@@ -104,18 +102,10 @@ END;`); err != nil {
 	}
 	roundID, err := s.SaveToolRound(ctx, first, id, "checking", calls)
 	require.NoError(t, err)
-	if err := s.SaveToolResult(ctx, other, otherID, roundID, 0, "wrong turn"); err == nil {
-		t.Fatal("another turn wrote a result")
-	}
-	if err := s.SaveToolResult(ctx, first, id, roundID, 0, ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SaveToolResult(ctx, first, id, roundID, 0, "overwrite"); err == nil {
-		t.Fatal("a second write overwrote the result")
-	}
-	if err := s.AddTurnInputs(ctx, first, id, "🍂 supplement"); err != nil {
-		t.Fatal(err)
-	}
+	require.Error(t, s.SaveToolResult(ctx, other, otherID, roundID, 0, "wrong turn"), "another turn wrote a result")
+	require.NoError(t, s.SaveToolResult(ctx, first, id, roundID, 0, ""))
+	require.Error(t, s.SaveToolResult(ctx, first, id, roundID, 0, "overwrite"), "a second write overwrote the result")
+	require.NoError(t, s.AddTurnInputs(ctx, first, id, "🍂 supplement"))
 	if _, err := s.SaveToolRound(ctx, first, id, "", calls[:1]); err != nil {
 		t.Fatal(err)
 	}
@@ -143,9 +133,7 @@ func TestToolHistoryRejectsCorruptOffsets(t *testing.T) {
 	calls := []conversation.ToolCall{{ID: "one", Name: "read_file", Arguments: "{}"}}
 	firstRound, err := s.SaveToolRound(ctx, key, id, "", calls)
 	require.NoError(t, err)
-	if err := s.AddTurnInputs(ctx, key, id, followUp); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.AddTurnInputs(ctx, key, id, followUp))
 	if _, err := s.SaveToolRound(ctx, key, id, "", calls); err != nil {
 		t.Fatal(err)
 	}

@@ -53,9 +53,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	var wantURL string
 	if withImage {
 		var fixture bytes.Buffer
-		if err := png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))))
 		wantURL = "data:image/png;base64," + base64.StdEncoding.EncodeToString(fixture.Bytes())
 		id, err := images.Put(ctx, &fixture)
 		require.NoError(t, err)
@@ -225,9 +223,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 			first, err = store.BeginTurn(ctx, key, large)
 		}
 		require.NoError(t, err)
-		if err := store.FinishTurn(ctx, key, first, "old answer"); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, store.FinishTurn(ctx, key, first, "old answer"))
 		last, err := store.BeginTurn(ctx, key, tail)
 		require.NoError(t, err)
 		session := conversation.New(provider, store, key)
@@ -237,9 +233,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 			_, operationErr = session.Reply(ctx, current)
 		}
 		state, loadErr := store.LoadContext(ctx, key)
-		if loadErr != nil {
-			t.Fatal(loadErr)
-		}
+		require.NoError(t, loadErr)
 		wantThrough, wantSummary := int64(0), ""
 		if status == http.StatusOK {
 			wantThrough, wantSummary = first, answer

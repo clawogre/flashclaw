@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -209,9 +210,7 @@ func TestDeliverTurnRequiresTelegramReceipt(t *testing.T) {
 			}
 			for _, entry := range logs.All() {
 				fields, _ := json.Marshal(entry.ContextMap())
-				if strings.Contains(entry.Message+string(fields), "private receipt fixture") {
-					t.Error("log exposed receipt contents")
-				}
+				assert.NotContains(t, entry.Message+string(fields), "private receipt fixture", "log exposed receipt contents")
 			}
 		})
 	}

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -29,9 +30,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 	}
 	s := &Store{conn: conn, q: db.New(conn)}
 	key := conversation.Key{ChatID: -10, ThreadID: 42}
-	if err := s.q.ResetContext(ctx, db.ResetContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.q.ResetContext(ctx, db.ResetContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}))
 	scope := conversation.ShellJobScope{Key: key, Generation: 1}
 	code := 21
 	legacy := conversation.ShellJob{
@@ -39,9 +38,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 		Stdout: "fixture\x00\xff", Stderr: "stderr", Truncated: true,
 	}
 	createCompletionJob(t, s, scope, legacy.ID)
-	if err := s.SaveShellJob(ctx, scope, legacy); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.SaveShellJob(ctx, scope, legacy))
 	after := legacy
 	after.ID = "after migration"
 	for _, step := range []string{"up", "down", "up again"} {
@@ -120,9 +117,7 @@ func TestShellCompletionClaims(t *testing.T) {
 		{ID: "ordinary-save", State: conversation.ShellExited, ExitCode: &code},
 		{ID: "launch-failure", State: conversation.ShellLaunchFailed},
 	} {
-		if err := s.SaveShellJob(ctx, scope, job); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, s.SaveShellJob(ctx, scope, job))
 	}
 	check(scope, 1, conversation.ShellCompletion{ID: "A", State: conversation.ShellExited, ExitCode: 0})
 
@@ -131,9 +126,7 @@ func TestShellCompletionClaims(t *testing.T) {
 	for range 2 {
 		claims.Go(func() {
 			events, err := s.TakeShellCompletions(ctx, scope, 1)
-			if err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, err)
 			for _, e := range events {
 				taken <- e
 			}
@@ -149,9 +142,7 @@ func TestShellCompletionClaims(t *testing.T) {
 	}
 	check(scope, 8)
 	record(scope, "queued-before-reset", 23, true)
-	if err := s.ResetContext(ctx, scope.Key); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.ResetContext(ctx, scope.Key))
 	record(scope, "exits-after-reset", 24, false)
 	var pending int
 	if err := s.conn.QueryRowContext(ctx, "SELECT count(*) FROM shell_jobs WHERE chat_id = ? AND thread_id = ? AND completion_pending = 1", scope.ChatID, scope.ThreadID).Scan(&pending); err != nil || pending != 0 {

@@ -50,13 +50,15 @@ func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
 		t.Fatal("album or later messages escaped the quiet window")
 	}
 	sealed := q.popAt(now.Add(time.Second))
-	if sealed.album == nil || sealed.messageID != 12 || len(sealed.album.members) != 3 ||
-		sealed.album.members[0].messageID != 10 || sealed.album.caption() != "Photo 2:\nsecond\n\nPhoto 3:\nthird" {
-		t.Fatal("album did not retain ordered and associated captions")
-	}
-	if x := other.popAt(now.Add(time.Second)); x.album == nil || len(x.album.members) != 1 || x.messageID != 90 {
-		t.Fatal("album IDs crossed topic queues")
-	}
+	require.NotNil(t, sealed.album)
+	require.Equal(t, 12, sealed.messageID, "album envelope")
+	require.Len(t, sealed.album.members, 3)
+	require.Equal(t, 10, sealed.album.members[0].messageID, "first ordered album member")
+	require.Equal(t, "Photo 2:\nsecond\n\nPhoto 3:\nthird", sealed.album.caption())
+	otherAlbum := other.popAt(now.Add(time.Second))
+	require.NotNil(t, otherAlbum.album)
+	require.Len(t, otherAlbum.album.members, 1)
+	require.Equal(t, 90, otherAlbum.messageID, "album IDs crossed topic queues")
 	if q.admit(first, now.Add(2*time.Second)) != inboxDuplicate ||
 		q.admit(member("A", 13, ""), now.Add(2*time.Second)) != inboxLateAlbum ||
 		q.popAt(now.Add(2*time.Second)).messageID != 101 ||
@@ -83,9 +85,7 @@ func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
 			t.Fatal("hard-window member rejected early")
 		}
 	}
-	if hard.popAt(now.Add(albumHardWindow)).album == nil {
-		t.Fatal("quiet updates extended the hard window")
-	}
+	require.NotNil(t, hard.popAt(now.Add(albumHardWindow)).album, "quiet updates extended the hard window")
 }
 
 func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
@@ -103,16 +103,14 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			var urls, ids []string
 			for i := range 6 {
 				var b bytes.Buffer
-				if err := png.Encode(&b, image.NewGray(image.Rect(0, 0, 8+i, 8))); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, png.Encode(&b, image.NewGray(image.Rect(0, 0, 8+i, 8))))
 				bodies = append(bodies, b.String())
 				urls = append(urls, "data:image/png;base64,"+base64.StdEncoding.EncodeToString(b.Bytes()))
 				ids = append(ids, fmt.Sprintf("%x.png", sha1.Sum(b.Bytes())))
 			}
-			if id, err := media.images.Put(ctx, strings.NewReader(bodies[5])); err != nil || id != ids[5] {
-				t.Fatalf("could not store literal-reference fixture: %v", err)
-			}
+			id, err := media.images.Put(ctx, strings.NewReader(bodies[5]))
+			require.NoError(t, err, "store literal-reference fixture")
+			require.Equal(t, ids[5], id, "literal-reference fixture ID")
 			var captions [5]string
 			var labeled [5]string
 			for i := range captions {
@@ -223,9 +221,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				t.Error("album history failed to replay as one user message")
 			}
 			req.reply <- tickerTestResponse{text: "Next answer"}
-			if err := waitTicker(t, ctx, result); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, result))
 			group, err := media.restoreGroup(ctx, key, mediaGroupReply{messageID: 22, kind: "photo", userID: user})
 			if err != nil || group.ID != "five-photo-fixture" || !slices.Equal(groupReferences(group), ids[:5]) {
 				t.Fatalf("member lookup did not restore exact group order: %v", err)
@@ -282,19 +278,13 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				t.Error("new photo reply included pixels from the old album")
 			}
 			req.reply <- tickerTestResponse{text: "New photo answer"}
-			if err := waitTicker(t, ctx, result); err != nil {
-				t.Fatal(err)
-			}
-			if downloads != 6 {
-				t.Fatal("new photo reply did not download exactly one member")
-			}
+			require.NoError(t, waitTicker(t, ctx, result))
+			require.Equal(t, 6, downloads, "new photo reply did not download exactly one member")
 			if !serveContextCommand(ctx, b, key, sess, commandNew, zap.NewNop()) {
 				t.Fatal("/new did not reset the new-photo turn")
 			}
 			quote(6, false)
-			if err := os.Remove(filepath.Join(media.workspace, "image", ids[0][:2], ids[0])); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Remove(filepath.Join(media.workspace, "image", ids[0][:2], ids[0])))
 			go func() {
 				serveTurn(ctx, b, key, sess, q, item, zap.NewNop(), media, nil)
 				result <- nil
@@ -342,16 +332,10 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			calls := []conversation.ToolCall{{ID: "fixture", Name: "read_file", Arguments: "{}"}}
 			round, err := history.SaveToolRound(ctx, key, turn, "", calls)
 			require.NoError(t, err)
-			if err := history.SaveToolResult(ctx, key, turn, round, 0, "result text"); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, history.SaveToolResult(ctx, key, turn, round, 0, "result text"))
 			literal := "image://" + id + " stays text"
-			if err := history.AddTurnInputs(ctx, key, turn, literal); err != nil {
-				t.Fatal(err)
-			}
-			if err := history.FinishTurn(ctx, key, turn, "Album answer"); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, history.AddTurnInputs(ctx, key, turn, literal))
+			require.NoError(t, history.FinishTurn(ctx, key, turn, "Album answer"))
 			_, rows := loadContextTestTurns(t, history, key)
 			if len(rows) != 1 || rows[0].User != literal || len(rows[0].ToolRounds) != 1 ||
 				rows[0].ToolRounds[0].InputBytes != 0 || !slices.Equal(rows[0].ImageIDs, ids) {
@@ -376,9 +360,7 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 				t.Error("wrong captionless album wire replay")
 			}
 			req.reply <- tickerTestResponse{text: "Next answer"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, done))
 			rec, err := images.Metadata(ctx, id)
 			if err != nil || rec.UseCount != 1 {
 				t.Fatalf("identical parts did not share one image load: %d, %v", rec.UseCount, err)
@@ -402,9 +384,7 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 				id, err := images.Put(ctx, strings.NewReader(pngData))
 				require.NoError(t, err)
 				var otherPNG bytes.Buffer
-				if err := png.Encode(&otherPNG, image.NewGray(image.Rect(0, 0, 7, 13))); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, png.Encode(&otherPNG, image.NewGray(image.Rect(0, 0, 7, 13))))
 				otherID, err := images.Put(ctx, &otherPNG)
 				require.NoError(t, err)
 				session := conversation.New(provider, store, tickerTestKey)
@@ -447,14 +427,10 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 				}
 				post("Other album", "other", 1)
 				next().reply <- tickerTestResponse{text: "Other answer"}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 				post("Target album", "target", 2)
 				next().reply <- tickerTestResponse{text: "Target answer"}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 				post("Which target?", "target", 2)
 				req := next()
 				ref := req.items[len(req.items)-1].text
@@ -465,9 +441,7 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 					t.Fatal("active mixed-album reference lost the video path")
 				}
 				req.reply <- tickerTestResponse{text: "Fixture answer"}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 				appendContextTestTurns(t, store, tickerTestKey, conversation.Turn{User: strings.Repeat("x", 25_000), Assistant: "Prior answer"})
 				post(strings.Repeat("q", 4096), "target", 2)
 				summary := next()
@@ -488,9 +462,7 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 					}
 				}
 				retry.reply <- tickerTestResponse{text: "Recovered"}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 			})
 		}
 	}

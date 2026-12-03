@@ -41,22 +41,16 @@ func TestBackgroundMemoryTracing(t *testing.T) {
 func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	const secret = "synthetic-memory-credential"
 	dir, archive := t.TempDir(), t.TempDir()
-	if err := os.Chmod(archive, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(archive, 0700))
 	periods := filepath.Join(dir, "memory")
-	if err := os.Mkdir(periods, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(periods, 0700))
 	for daysAgo, body := range map[int]string{
 		21: "weekly source " + secret,
 		14: "failed source",
 		7:  "  ",
 	} {
 		name := time.Now().AddDate(0, 0, -daysAgo).Format(time.DateOnly) + ".md"
-		if err := os.WriteFile(filepath.Join(periods, name), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(periods, name), []byte(body), 0600))
 	}
 
 	var requests []string // Written only by the worker and read after it joins.
@@ -149,9 +143,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	key := conversation.Key{ChatID: 1}
 	id, err := history.BeginTurn(ctx, key, "daily source "+secret)
 	require.NoError(t, err)
-	if err := history.FinishTurn(ctx, key, id, "daily assistant fixture"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, history.FinishTurn(ctx, key, id, "daily assistant fixture"))
 	synctest.Wait()
 	time.Sleep(time.Hour)
 	synctest.Wait()

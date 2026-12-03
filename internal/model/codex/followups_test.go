@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -43,9 +44,7 @@ func followUpTestRequest(t *testing.T, r *http.Request, summary bool) []followUp
 	t.Helper()
 	req := summaryTestRequest(t, r, summary)
 	var input []followUpTestItem
-	if err := json.Unmarshal(req["input"], &input); err != nil {
-		t.Errorf("decode input: %v", err)
-	}
+	assert.NoError(t, json.Unmarshal(req["input"], &input), "decode input")
 	return input
 }
 
@@ -181,9 +180,7 @@ func TestCodexFollowUpsAfterToolKeepOutputsBeforeMessages(t *testing.T) {
 		if i == 1 {
 			add <- "during second tool"
 			add <- "one more detail"
-			if err := ctx.Err(); err != nil {
-				t.Errorf("follow-up canceled the tool: %v", err)
-			}
+			assert.NoError(t, ctx.Err(), "follow-up canceled the tool")
 		}
 		return outputs[i]
 	})

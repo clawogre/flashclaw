@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -30,9 +31,7 @@ import (
 
 func TestVisionRequestAndTraceIsolation(t *testing.T) {
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
 	img, err := vision.Read(&buf)
 	require.NoError(t, err)
 	wantURL := img.DataURL()
@@ -54,9 +53,7 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 				// errors. Neither trace bodies nor private archive files may store it.
 				const derived = "synthetic description of the image"
 				workspace := t.TempDir()
-				if err := os.WriteFile(filepath.Join(workspace, "fixture.txt"), []byte("synthetic data"), 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(workspace, "fixture.txt"), []byte("synthetic data"), 0600))
 				attempt := 0
 				handler := func(w http.ResponseWriter, r *http.Request) {
 					attempt++
@@ -195,9 +192,7 @@ func checkVisionRequest(t *testing.T, r *http.Request, backend, caption, wantURL
 		Messages []message `json:"messages"`
 		Input    []message `json:"input"`
 	}
-	if err := json.NewDecoder(r.Body).Decode(&wire); err != nil {
-		t.Fatalf("invalid JSON request: %v", err)
-	}
+	require.NoError(t, json.NewDecoder(r.Body).Decode(&wire), "invalid JSON request")
 	messages, current, imageType, textType := wire.Messages, 3, "image_url", "text"
 	if backend == "codex" {
 		messages, current, imageType, textType = wire.Input, 2, "input_image", "input_text"
@@ -214,9 +209,7 @@ func checkVisionRequest(t *testing.T, r *http.Request, backend, caption, wantURL
 		URL        json.RawMessage `json:"image_url"`
 		Detail     string          `json:"detail"`
 	}
-	if err := json.Unmarshal(messages[current].Content, &parts); err != nil {
-		t.Fatalf("missing visual content array: %v", err)
-	}
+	require.NoError(t, json.Unmarshal(messages[current].Content, &parts), "missing visual content array")
 	if caption != "" {
 		if len(parts) < 1 || parts[0].Type != textType || parts[0].Text != caption {
 			t.Fatal("missing caption in the current user message")
@@ -233,14 +226,10 @@ func checkVisionRequest(t *testing.T, r *http.Request, backend, caption, wantURL
 		}
 	} else {
 		var url struct{ URL string }
-		if err := json.Unmarshal(parts[0].URL, &url); err != nil {
-			t.Fatal("wrong Chat Completions image wire shape")
-		}
+		require.NoError(t, json.Unmarshal(parts[0].URL, &url), "wrong Chat Completions image wire shape")
 		got = url.URL
 	}
-	if got != wantURL {
-		t.Fatal("wrong normalized image bytes")
-	}
+	require.Equal(t, wantURL, got, "wrong normalized image bytes")
 	for i, msg := range messages {
 		if i != current && bytes.Contains(msg.Content, []byte(wantURL)) {
 			t.Fatal("image appeared outside the current user message")
@@ -265,9 +254,7 @@ func TestVisionInputRejectsMissingCurrentUserMessage(t *testing.T) {
 
 func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	var buf bytes.Buffer
-	if err := png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
 	dir := t.TempDir()
 	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
 	require.NoError(t, err)
@@ -276,9 +263,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	id, err := images.Put(t.Context(), &buf)
 	require.NoError(t, err)
 	encoder := png.Encoder{CompressionLevel: png.NoCompression}
-	if err := encoder.Encode(&buf, image.NewGray(image.Rect(0, 0, 2048, 1024))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, encoder.Encode(&buf, image.NewGray(image.Rect(0, 0, 2048, 1024))))
 	largeID, err := images.Put(t.Context(), &buf)
 	require.NoError(t, err)
 	type budgetProvider interface {
@@ -468,9 +453,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 
 func TestExplicitImageInputRefusal(t *testing.T) {
 	var fixture bytes.Buffer
-	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
 	require.NoError(t, err)
 	accepted := `"code":"unsupported_image_input","type":"invalid_request_error"`
@@ -568,9 +551,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 					key := conversation.Key{ChatID: 42}
 					turn, err := db.BeginImageTurn(ctx, key, "Fixture caption", "", []string{id})
 					require.NoError(t, err)
-					if err := db.FinishTurn(ctx, key, turn, "fixture reply"); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, db.FinishTurn(ctx, key, turn, "fixture reply"))
 					_, requestErr = conversation.New(provider, db, key).Compact(conversation.WithImageStore(ctx, images))
 					state, err := db.LoadContext(ctx, key)
 					if err != nil || state.ThroughID != 0 || state.LastID != turn || state.Summary != "" || !errors.Is(requestErr, conversation.ErrCompaction) {
@@ -599,9 +580,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 
 func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 	var fixture bytes.Buffer
-	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
 	img, err := vision.Read(&fixture)
 	require.NoError(t, err)
 	var readErr error
@@ -623,9 +602,7 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 
 func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 	var fixture bytes.Buffer
-	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
 	require.NoError(t, err)
 	type providerWithSummary interface {
@@ -771,9 +748,7 @@ func TestCodexImageEstimateModel(t *testing.T) {
 
 func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
 	var fixture bytes.Buffer
-	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 64, 32))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 64, 32))))
 	ctx := t.Context()
 	dir := t.TempDir()
 	db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
@@ -818,9 +793,7 @@ func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
 						}
 					}
 				}
-				if count != 1 {
-					t.Errorf("native image count = %d, want 1", count)
-				}
+				assert.Equal(t, 1, count, "native image count = %d, want 1", count)
 				emitCompletion(w, followUpTestAnswer("fixture answer"))
 			})
 			p.name = tc.name

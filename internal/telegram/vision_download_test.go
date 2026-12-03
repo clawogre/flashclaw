@@ -25,9 +25,7 @@ import (
 
 func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
 	pngData := b.String()
 	for _, tc := range []struct {
 		name       string
@@ -114,9 +112,7 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 				}
 				return
 			}
-			if id != wantID {
-				t.Fatalf("id=%q want %q", id, wantID)
-			}
+			require.Equal(t, wantID, id, "id=%q want %q", id, wantID)
 			body, err := os.ReadFile(filepath.Join(data, "image", id[:2], id))
 			if err != nil || string(body) != pngData {
 				t.Fatalf("original download not preserved: %v", err)

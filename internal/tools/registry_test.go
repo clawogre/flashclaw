@@ -15,14 +15,10 @@ import (
 func TestRegistryVersionWireContract(t *testing.T) {
 	dir := t.TempDir()
 	filename := filepath.Join(dir, "fixture.txt")
-	if err := os.WriteFile(filename, []byte("abc"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filename, []byte("abc"), 0600))
 	r := New(dir)
 	var read map[string]any
-	if err := json.Unmarshal([]byte(r.Execute(t.Context(), "read_file", "{\"path\":\"fixture.txt\",\"max_chars\":1}")), &read); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(r.Execute(t.Context(), "read_file", "{\"path\":\"fixture.txt\",\"max_chars\":1}")), &read))
 	if read["version"] != "ba7816bf" || read["sha256"] != nil || read["content"] != "a" || read["next_char"] != float64(2) {
 		t.Fatalf("wrong model-facing paging or version fields: %v", read)
 	}
@@ -36,9 +32,7 @@ func TestRegistryVersionWireContract(t *testing.T) {
 		}
 	}
 	var written map[string]any
-	if err := json.Unmarshal([]byte(r.Execute(t.Context(), "write_file", "{\"path\":\"fixture.txt\",\"start_char\":1,\"content\":\"x\",\"expected_version\":\"ba7816bf\"}")), &written); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(r.Execute(t.Context(), "write_file", "{\"path\":\"fixture.txt\",\"start_char\":1,\"content\":\"x\",\"expected_version\":\"ba7816bf\"}")), &written))
 	data, err := os.ReadFile(filename)
 	version, _ := written["version"].(string)
 	if err != nil || string(data) != "xabc" || len(version) != 8 || version == "ba7816bf" || written["sha256"] != nil {
@@ -51,9 +45,7 @@ func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 	// The actual filename contains a line separator that changes in the report.
 	path := filepath.Join("project", "nested", "fi\u2028xture.txt")
 	filename := filepath.Join(workspace, path)
-	if err := os.MkdirAll(filepath.Dir(filename), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(filename), 0700))
 	putPrimitiveFile(t, filepath.Join(workspace, "skills", "sample-skill", "SKILL.md"),
 		"---\nname: sample-skill\ndescription: internal fixture\n---\nprivate skill instructions\n", 0600)
 
@@ -160,9 +152,7 @@ func TestShellSchemaRequiresDescription(t *testing.T) {
 	}
 	for _, def := range New(t.TempDir()).Definitions() {
 		if def.Name == "run_shell" {
-			if err := json.Unmarshal(def.Parameters, &schema); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, json.Unmarshal(def.Parameters, &schema))
 			break
 		}
 	}

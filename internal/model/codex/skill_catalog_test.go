@@ -10,6 +10,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -17,16 +20,12 @@ import (
 func TestCodexSkillCatalogRequestScope(t *testing.T) {
 	workspace := t.TempDir()
 	dir := filepath.Join(workspace, "skills", "fixture")
-	if err := os.MkdirAll(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(dir, 0700))
 	path := filepath.Join(dir, "SKILL.md")
 	writeSkill := func(description string) error {
 		return os.WriteFile(path, []byte("---\nname: fixture\ndescription: "+description+"\nextra: ignored metadata\n---\nprivate body"), 0600)
 	}
-	if err := writeSkill("first"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writeSkill("first"))
 	const label = "Workspace skill catalog"
 	var requests atomic.Int32
 	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
@@ -57,9 +56,7 @@ func TestCodexSkillCatalogRequestScope(t *testing.T) {
 			t.Errorf("request %d has unexpected instructions %q", i, req.Instructions)
 		}
 		if i == 1 {
-			if err := writeSkill("second"); err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, writeSkill("second"))
 			emitCompletion(w, functionCall("load", "load_skill", `{"name":"fixture"}`))
 			return
 		}

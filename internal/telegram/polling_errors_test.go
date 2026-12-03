@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -71,13 +72,9 @@ func TestPollingFailureLog(t *testing.T) {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			core, observed := observer.New(zap.WarnLevel)
-			if err := run(ctx, token, []int64{123}, 123, nil, nil, zap.New(core), t.TempDir(),
-				bot.WithSkipGetMe(), bot.WithServerURL(server), bot.WithHTTPClient(2*time.Second, client)); err != nil {
-				t.Fatal(err)
-			}
-			if polls != 2 {
-				t.Fatalf("poll requests = %d, want one failure and a retry before cancellation", polls)
-			}
+			require.NoError(t, run(ctx, token, []int64{123}, 123, nil, nil, zap.New(core), t.TempDir(),
+				bot.WithSkipGetMe(), bot.WithServerURL(server), bot.WithHTTPClient(2*time.Second, client)))
+			require.Equal(t, 2, polls, "poll requests = %d, want one failure and a retry before cancellation", polls)
 			logs := observed.All()
 			if len(logs) != 1 || logs[0].Message != "Telegram polling failed" {
 				t.Fatalf("warnings = %+v, want exactly one polling warning", logs)

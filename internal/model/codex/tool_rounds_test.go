@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -22,15 +23,11 @@ func TestCodexReportsOnlyAcceptedToolRoundText(t *testing.T) {
 	const visible = " Checking the first source.\nThen I’ll compare the results. "
 	const endpoint = "https://model.invalid/responses"
 	state := t.TempDir()
-	if err := os.Chmod(state, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(state, 0700))
 	session, err := NewSession(state)
 	require.NoError(t, err)
 	cred := credentials{Access: mockAccess("test"), Refresh: "test-refresh", Account: "test", Expires: time.Now().Add(time.Hour)}
-	if err := writePrivate(filepath.Join(session.state, tokenFile), cred); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePrivate(filepath.Join(session.state, tokenFile), cred))
 	ctx, add := followUpTestSource(t.Context())
 	requests := 0
 	session.client.endpoints = endpoints{responses: endpoint}
@@ -103,9 +100,7 @@ func toolContinuationInput(t *testing.T, r *http.Request) []followUpTestItem {
 		ToolChoice   string `json:"tool_choice"`
 		Instructions string
 	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		t.Errorf("decode request: %v", err)
-	}
+	assert.NoError(t, json.NewDecoder(r.Body).Decode(&req), "decode request")
 	if len(req.Tools) != 1 || req.Tools[0].Type != "function" || req.Tools[0].Name != "read_file" ||
 		req.ToolChoice != "" || req.Instructions != "System prompt" {
 		t.Errorf("unexpected continuation settings: tools=%+v, choice=%q, instructions=%q", req.Tools, req.ToolChoice, req.Instructions)
@@ -233,9 +228,7 @@ func TestCodexFollowUpsAfterLargeBatchPreserveResultsAndDeadline(t *testing.T) {
 		}
 		if executions == callCount {
 			add <- "during last tool"
-			if err := ctx.Err(); err != nil {
-				t.Errorf("follow-up canceled the tool: %v", err)
-			}
+			assert.NoError(t, ctx.Err(), "follow-up canceled the tool")
 		}
 		return args
 	})

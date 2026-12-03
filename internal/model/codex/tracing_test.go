@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
@@ -133,9 +134,7 @@ func traceAttempts(t *testing.T, spans []*tracepb.Span, rootName string, want in
 			root = span
 		}
 	}
-	if root == nil {
-		t.Fatalf("missing root %q", rootName)
-	}
+	require.NotNil(t, root, "missing root %q", rootName)
 	if got := attr(root, traceName); got != rootName {
 		t.Errorf("root trace name = %q, want %q", got, rootName)
 	}
@@ -168,18 +167,14 @@ func traceAttempts(t *testing.T, spans []*tracepb.Span, rootName string, want in
 func syntheticCodex(t *testing.T, refresh bool, handler http.HandlerFunc) *Model {
 	t.Helper()
 	state := t.TempDir()
-	if err := os.Chmod(state, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(state, 0700))
 	session, err := NewSession(state)
 	require.NoError(t, err)
 	expires := time.Now().Add(time.Hour)
 	if refresh {
 		expires = time.Now().Add(-time.Hour)
 	}
-	if err := writePrivate(filepath.Join(state, tokenFile), credentials{Access: testAccess, Refresh: testRefresh, Account: testAccount, Expires: expires}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePrivate(filepath.Join(state, tokenFile), credentials{Access: testAccess, Refresh: testRefresh, Account: testAccount, Expires: expires}))
 	session.client.endpoints = endpoints{auth: "https://upstream.invalid", responses: "https://upstream.invalid/responses"}
 	session.client.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -241,9 +236,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 			t.Error("unexpected synthetic OAuth credential")
 		}
 		var request map[string]any
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, json.NewDecoder(r.Body).Decode(&request))
 		switch inferenceRequests {
 		case 1:
 			if request["instructions"] != conversation.CompactionPrompt || request["reasoning"] != nil {
@@ -286,9 +279,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 	key := conversation.Key{}
 	id, err := store.BeginTurn(ctx, key, strings.Repeat("fixture archived history ", 8))
 	require.NoError(t, err)
-	if err := store.FinishTurn(ctx, key, id, "fixture archived reply"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.FinishTurn(ctx, key, id, "fixture archived reply"))
 	session := conversation.New(provider, store, key)
 	if result, err := session.Compact(ctx); err != nil || result.Outcome != conversation.CompactionApplied {
 		t.Fatalf("compact = %+v, %v", result, err)
@@ -417,9 +408,7 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, enabled)
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, "note.txt"), []byte("fixture file contains "+testSecretKey), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "note.txt"), []byte("fixture file contains "+testSecretKey), 0600))
 			var sent []string
 			client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
 				defer r.Body.Close()
@@ -457,9 +446,7 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 			spans := sink.snapshot()
 			if !enabled {
 				baseline = sent
-				if len(spans) != 0 {
-					t.Fatal("disabled tracing exported spans")
-				}
+				require.Len(t, spans, 0, "disabled tracing exported spans")
 				return
 			}
 			if strings.Join(sent, "\n") != strings.Join(baseline, "\n") || len(spans) != 5 {

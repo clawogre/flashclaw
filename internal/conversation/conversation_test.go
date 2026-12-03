@@ -4,11 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"reflect"
 	"sort"
 	"strings"
 	"testing"
 	"unicode/utf16"
+
+	"github.com/stretchr/testify/require"
 )
 
 type modelFunc func(context.Context, []Message) (string, error)
@@ -178,9 +179,7 @@ func TestActiveHistoryAndFailedTurn(t *testing.T) {
 	}
 	want = append(want, Message{Role: "user", Content: unfinishedHistoryHeading + `"fail"`},
 		Message{Role: "user", Content: unfinishedHistoryHeading + `"empty"`}, Message{Role: "user", Content: "next"})
-	if !reflect.DeepEqual(request, want) {
-		t.Fatalf("model context = %+v, want %+v", request, want)
-	}
+	require.Equal(t, want, request, "model context = %+v, want %+v", request, want)
 	if got := history.turns[len(history.turns)-1].Turn; got != (Turn{User: "next", Assistant: "answer"}) {
 		t.Fatalf("last stored turn = %+v", got)
 	}

@@ -31,17 +31,11 @@ func TestSaveTelegramInboundSameFilename(t *testing.T) {
 func TestTelegramMediaPathConfinement(t *testing.T) {
 	ws, outside := t.TempDir(), t.TempDir()
 	out := filepath.Join(ws, "media", "outbound")
-	if err := os.MkdirAll(filepath.Join(out, "nested"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Join(out, "nested"), 0o700))
 	secret := filepath.Join(outside, "secret")
-	if err := os.WriteFile(secret, []byte("private"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(secret, []byte("private"), 0o600))
 	okFile := filepath.Join(out, "nested", "清单.txt")
-	if err := os.WriteFile(okFile, []byte("shareable data"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(okFile, []byte("shareable data"), 0o600))
 	f, _, err := OpenTelegramOutbound(ws, "media/outbound/nested/清单.txt")
 	require.NoError(t, err)
 	data, err := io.ReadAll(f)
@@ -51,19 +45,13 @@ func TestTelegramMediaPathConfinement(t *testing.T) {
 	}
 
 	forbidden := []string{secret, "https://example.com/x", "media/outbound/../../secret", "media/outbound/./nested/清单.txt", "media/outbound//nested/清单.txt", "media/inbound/note", "media/outbound/nested", "media/outbound/a\r\nb", "media/outbound/empty", "media/outbound/huge", "media/outbound/C:secret", "media/outbound/a\\b"}
-	if err := os.WriteFile(filepath.Join(out, "empty"), nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(out, "empty"), nil, 0o600))
 	huge, err := os.Create(filepath.Join(out, "huge"))
 	require.NoError(t, err)
 	truncateErr := huge.Truncate(MaxTelegramUploadBytes + 1)
 	closeErr := huge.Close()
-	if truncateErr != nil {
-		t.Fatal(truncateErr)
-	}
-	if closeErr != nil {
-		t.Fatal(closeErr)
-	}
+	require.NoError(t, truncateErr)
+	require.NoError(t, closeErr)
 	if os.Symlink(outside, filepath.Join(out, "dir_link")) == nil {
 		forbidden = append(forbidden, "media/outbound/dir_link/secret")
 	}
@@ -103,15 +91,9 @@ func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
 	require.NoError(t, err)
 	registry := NewWithData(work, data)
 	got := registry.Execute(t.Context(), "read_file", `{"path":"`+path+`"}`)
-	if !strings.Contains(got, "migrated media") {
-		t.Fatalf("could not resolve historical attachment: %s", got)
-	}
-	if err := os.MkdirAll(filepath.Join(data, "skills", "example"), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(data, "skills", "example", "SKILL.md"), []byte("---\nname: example\ndescription: Never load this\n---\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.Contains(t, got, "migrated media", "could not resolve historical attachment: %s", got)
+	require.NoError(t, os.MkdirAll(filepath.Join(data, "skills", "example"), 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(data, "skills", "example", "SKILL.md"), []byte("---\nname: example\ndescription: Never load this\n---\n"), 0600))
 	if prompt, err := WithSkillCatalog("", registry, true); err != nil || strings.Contains(prompt, "example") {
 		t.Fatalf("data/skills must not be used for skill discovery: %q, %v", prompt, err)
 	}

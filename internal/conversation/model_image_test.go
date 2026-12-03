@@ -17,9 +17,7 @@ import (
 
 func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 	var data bytes.Buffer
-	if err := png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 8, 8))))
 	img, err := vision.Read(&data)
 	require.NoError(t, err)
 	url := img.DataURL()

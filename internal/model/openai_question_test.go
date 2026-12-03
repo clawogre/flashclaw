@@ -103,9 +103,7 @@ func TestOpenAIQuestionIsTerminal(t *testing.T) {
 				})
 			}
 			got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Plan this"}})
-			if len(stub.calls) != 0 {
-				t.Fatal("a sibling tool executed")
-			}
+			require.Len(t, stub.calls, 0, "a sibling tool executed")
 			if tc.wantErr != nil {
 				if got != "" || !errors.Is(err, tc.wantErr) || requests != 1 || staged != 0 {
 					t.Fatalf("reply=%q err=%v requests=%d staged=%d, want only %v", got, err, requests, staged, tc.wantErr)

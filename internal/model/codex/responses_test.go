@@ -78,12 +78,8 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 			t.Errorf("write fixture response: %v", err)
 		}
 	}))
-	if err := os.MkdirAll(s.state, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(s.state, 0700))
+	require.NoError(t, writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}))
 	m, err := NewModel(s, "test-model", prompt, "")
 	require.NoError(t, err)
 	got, err := m.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "prior"}, {Role: "user", Content: "follow-up"}})

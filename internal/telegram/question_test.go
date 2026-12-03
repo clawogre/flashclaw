@@ -18,6 +18,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -91,14 +92,10 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 			}
 			m.MessageThreadID, m.IsTopicMessage = thread, thread > 1
 			if raw := r.FormValue("reply_markup"); raw != "" {
-				if err := json.Unmarshal([]byte(raw), &m.ReplyMarkup); err != nil {
-					t.Errorf("bad keyboard: %v", err)
-				}
+				assert.NoError(t, json.Unmarshal([]byte(raw), &m.ReplyMarkup), "bad keyboard")
 			}
 			if raw := r.FormValue("entities"); raw != "" {
-				if err := json.Unmarshal([]byte(raw), &m.Entities); err != nil {
-					t.Errorf("bad entities: %v", err)
-				}
+				assert.NoError(t, json.Unmarshal([]byte(raw), &m.Entities), "bad entities")
 			}
 			if method == "sendRichMessage" {
 				m.Text = testRichMarkdown(t, r.FormValue("rich_message"))
@@ -162,9 +159,7 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 	}()
 	f.stop = sync.OnceFunc(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, <-done)
 	})
 	return f
 }

@@ -53,9 +53,7 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			require.NoError(t, err)
 			defer store.Close()
 			var notices []int64
-			if err := store.EnableEpochs(ctx, func(id int64) { notices = append(notices, id) }); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.EnableEpochs(ctx, func(id int64) { notices = append(notices, id) }))
 			key := conversation.Key{ChatID: 50, ThreadID: 1}
 			begin := func(k conversation.Key, text string) int64 {
 				t.Helper()
@@ -80,14 +78,10 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			require.NoError(t, err)
 			result := strings.Repeat("雪", 70_000)
 			for i := range calls {
-				if err := store.SaveToolResult(ctx, key, first, round, i, result); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, store.SaveToolResult(ctx, key, first, round, i, result))
 			}
 			finish(key, first)
-			if len(notices) != 1 {
-				t.Fatalf("expected the first completed turn to publish one epoch: %v", notices)
-			}
+			require.Len(t, notices, 1, "expected the first completed turn to publish one epoch: %v", notices)
 			oldID := notices[0]
 			last := begin(key, "retained tail")
 			var tailReply string
@@ -164,9 +158,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			require.NoError(t, err)
 			defer store.Close()
 			var epochID int64
-			if err := store.EnableEpochs(ctx, func(id int64) { epochID = id }); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.EnableEpochs(ctx, func(id int64) { epochID = id }))
 
 			images := vision.NewStore(dir, store)
 			put := func(width int) string {

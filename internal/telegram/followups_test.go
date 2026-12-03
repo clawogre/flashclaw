@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -42,9 +43,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			}
 			defer r.MultipartForm.RemoveAll()
 			d := display{method: method, text: r.FormValue("text"), topic: r.FormValue("message_thread_id")}
-			if r.MultipartForm.Value["reply_parameters"] != nil {
-				t.Errorf("%s unexpectedly quoted the user", method)
-			}
+			assert.Nil(t, r.MultipartForm.Value["reply_parameters"], "%s unexpectedly quoted the user", method)
 			if method == "sendRichMessage" {
 				d.text = testRichMarkdown(t, r.FormValue("rich_message"))
 

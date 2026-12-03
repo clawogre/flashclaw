@@ -27,9 +27,7 @@ func TestRunShellLoadsLoginProfile(t *testing.T) {
 	workspace := shellTestWorkspace(t)
 	home := os.Getenv("HOME")
 	profile := filepath.Join(home, ".bash_profile")
-	if err := os.WriteFile(profile, []byte("export FLASHCLAW_TEST_LOGIN_PROFILE=loaded\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(profile, []byte("export FLASHCLAW_TEST_LOGIN_PROFILE=loaded\n"), 0600))
 	result, err := runShell(t.Context(), workspace, ShellArgs{
 		Command:     `shopt -q login_shell && printf '%s\n' "$HOME" "$FLASHCLAW_TEST_LOGIN_PROFILE"`,
 		Description: "Check normal Bash login profile loading",
@@ -101,9 +99,7 @@ func TestRegistryRunsShell(t *testing.T) {
 	args, err := json.Marshal(ShellArgs{Command: "printf 'registry ok'; exit 3", Description: "Check registry shell dispatch"})
 	require.NoError(t, err)
 	var result shellResult
-	if err := json.Unmarshal([]byte(r.Execute(t.Context(), "run_shell", string(args))), &result); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(r.Execute(t.Context(), "run_shell", string(args))), &result))
 	if want := (shellResult{ExitCode: 3, Stdout: "registry ok"}); result != want {
 		t.Fatalf("got %#v, want %#v", result, want)
 	}

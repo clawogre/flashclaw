@@ -31,13 +31,9 @@ func TestTraceNameMigrationKeepsVersion7State(t *testing.T) {
 	if _, err := cmd.Execute(ctx, s, k, when); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.Close())
 	s = openTestStore(t, path)
-	if err := s.SaveTelegramGroupTraceName(ctx, k.ChatID, "Example group"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.SaveTelegramGroupTraceName(ctx, k.ChatID, "Example group"))
 	if name, err := s.TelegramGroupTraceName(ctx, k.ChatID); err != nil || name != "Example group" {
 		t.Fatalf("new name = %q, %v", name, err)
 	}

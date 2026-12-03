@@ -50,9 +50,7 @@ func TestContextStoreUpgradeAndRestart(t *testing.T) {
 	key := conversation.Key{ChatID: -20, ThreadID: 1}
 
 	t.Run("create migration one database", func(t *testing.T) {
-		if err := privateFiles(path); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, privateFiles(path))
 		conn, err := sql.Open("sqlite", path)
 		require.NoError(t, err)
 		defer conn.Close()
@@ -146,9 +144,7 @@ func TestContextStoreScopedCompactionAndReset(t *testing.T) {
 	checkSave(t, writer, key, wrongBoundary, 5, "stale boundary", false)
 
 	appendTestTurn(t, writer, otherTopic, conversation.Turn{User: "newest globally", Assistant: "out of scope"})
-	if err := writer.ResetContext(t.Context(), key); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writer.ResetContext(t.Context(), key))
 	checkSave(t, s, key, current, 7, "stale after reset", false)
 	reset := checkContext(t, s, key, conversation.ContextState{ThroughID: 7, LastID: 7})
 	checkPageIDs(t, s.OldestTurns, key, reset.ThroughID, reset.LastID, 10)

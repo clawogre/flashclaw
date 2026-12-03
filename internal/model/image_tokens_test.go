@@ -15,9 +15,7 @@ import (
 
 func TestImageTokenFallbackIsLimitedToUnknownRules(t *testing.T) {
 	var fixture bytes.Buffer
-	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
 	img, err := vision.Read(&fixture)
 	require.NoError(t, err)
 	prepared := img.ForModel()

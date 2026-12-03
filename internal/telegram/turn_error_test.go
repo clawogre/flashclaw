@@ -16,6 +16,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
@@ -69,12 +70,8 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 			core, logs := observer.New(zap.InfoLevel)
 			var notices []string
 			opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
-				if method != "sendMessage" {
-					t.Errorf("unexpected method %q", method)
-				}
-				if logs.FilterMessage("turn failed").Len() != 1 {
-					t.Error("expected original failure to be logged before sending")
-				}
+				assert.Equal(t, "sendMessage", method, "unexpected method %q", method)
+				assert.Equal(t, 1, logs.FilterMessage("turn failed").Len(), "expected original failure to be logged before sending")
 				notices = append(notices, r.FormValue("text"))
 				if tc.failSend {
 					http.Error(w, "fixture send failure", http.StatusForbidden)
@@ -118,9 +115,7 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 	calls := 0
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 		calls++
-		if method != "sendMessage" {
-			t.Errorf("method = %q, want sendMessage", method)
-		}
+		assert.Equal(t, "sendMessage", method, "method = %q, want sendMessage", method)
 		text := r.FormValue("text")
 		for _, want := range []string{
 			"与服务相同的系统用户和工作目录",
@@ -129,13 +124,9 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 			"docs/rpm.md 的「Codex 重新登录」",
 			"排障编号：" + turnID + " · " + reason,
 		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("notice = %q, missing %q", text, want)
-			}
+			assert.Contains(t, text, want, "notice = %q, missing %q", text, want)
 		}
-		if strings.Contains(text, privateDetail) {
-			t.Error("notice exposed the OAuth diagnostic")
-		}
+		assert.NotContains(t, text, privateDetail, "notice exposed the OAuth diagnostic")
 		var entities []models.MessageEntity
 		if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil ||
 			len(entities) != 1 || entities[0].Type != models.MessageEntityTypePre ||
@@ -151,9 +142,7 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 	if !deliverTurn(t.Context(), b, conversation.Key{ChatID: 40}, "answer", finalReply{}, failure, turnID, logger) || calls != 1 {
 		t.Fatalf("want one confirmed error notice, got %d requests", calls)
 	}
-	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", reason)).Len() != 1 {
-		t.Error("login failure should retain the original log reason")
-	}
+	assert.Equal(t, 1, logs.FilterMessage("turn failed").FilterField(zap.String("reason", reason)).Len(), "login failure should retain the original log reason")
 }
 
 func TestImageInputRefusalPointsToConfiguredEndpoint(t *testing.T) {
@@ -269,9 +258,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
 	require.NoError(t, err)
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.Close())
 	key := conversation.Key{ChatID: 40}
 	session := conversation.New(nil, store, key)
 	_, err = session.Reply(t.Context(), "synthetic turn")

@@ -71,16 +71,12 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Close()
 	day := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
-	if err := w.extract(t.Context(), 17, day); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, w.extract(t.Context(), 17, day))
 	if src.e.MemoryVersion != 5 {
 		t.Fatal("captured version not saved")
 	}
 	src.e.CurrentVersion = 5
-	if err := w.extract(t.Context(), 17, day); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, w.extract(t.Context(), 17, day))
 	if n != 1 || src.reads != 1 {
 		t.Fatalf("duplicate reprocessed: calls=%d reads=%d", n, src.reads)
 	}
@@ -119,9 +115,7 @@ func TestRollupsCloseSundayBeforeCrossMonthWeek(t *testing.T) {
 	w.rollups(t.Context(), today)
 	w.rollups(t.Context(), today)
 	want := []string{"week:2026-12-06.md:2026-11-w49.md", "month:2026-11-w49.md:2026-11.md"}
-	if !reflect.DeepEqual(sequence, want) {
-		t.Fatalf("rollup sequence %v", sequence)
-	}
+	require.Equal(t, want, sequence, "rollup sequence %v", sequence)
 	b, err := os.ReadFile(filepath.Join(dir, "memory", "2026-11.md"))
 	if err != nil || !strings.HasPrefix(string(b), "Prior monthly text\n") || strings.Count(string(b), "Sunday rollup") != 1 {
 		t.Fatalf("monthly content %q, %v", b, err)
@@ -136,12 +130,8 @@ func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 	source := &fakeEpochSource{}
 	w, err := Open(dir, "", source, nil, nil, zap.NewNop())
 	require.NoError(t, err)
-	if err := w.queue.Put([]byte{9, 0, 0, 0, 0, 0, 0, 0}); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, w.queue.Put([]byte{9, 0, 0, 0, 0, 0, 0, 0}))
+	require.NoError(t, w.Close())
 	w, err = Open(dir, "", source, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
@@ -161,22 +151,16 @@ func TestContextSnapshotIncludesOnlyCurrentPeriodsAndLongTerm(t *testing.T) {
 	defer w.Close()
 	day := time.Date(2026, 12, 2, 10, 0, 0, 0, time.Local)
 	for file, text := range map[string]string{"MEMORY.md": "stable preference", "2026-12-02.md": "day", "2026-11-w49.md": "week", "2026-12.md": "month", "2026-12-01.md": "old day"} {
-		if err := os.WriteFile(filepath.Join(dir, "memory", file), []byte(text), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "memory", file), []byte(text), 0600))
 	}
 	first := readContext(t.Context(), w.longTerm, w.files, day, zap.NewNop())
 	if strings.Contains(first, "old day") || !strings.Contains(first, "stable preference") || !strings.Contains(first, "2026-11-w49.md") || !strings.Contains(first, "2026-12.md") || !strings.Contains(first, "2026-12-02.md") {
 		t.Fatalf("snapshot: %s", first)
 	}
-	if err := appendBlock(w.files, "2026-12-02.md", "epoch 1 1", "clarification"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, appendBlock(w.files, "2026-12-02.md", "epoch 1 1", "clarification"))
 	second := readContext(t.Context(), w.longTerm, w.files, day, zap.NewNop())
 	var notes []note
-	if err := json.Unmarshal([]byte(second), &notes); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(second), &notes))
 	if len(notes) != 4 || notes[1] != (note{"2026-12-02.md", "day\n\nclarification\n" + markerLine("epoch 1 1") + "\n"}) {
 		t.Fatalf("updated snapshot: %s", second)
 	}
@@ -193,16 +177,10 @@ func TestSplitMemoryAndQueue(t *testing.T) {
 		filepath.Join(work, "memory", day):         "old layout note",
 		filepath.Join(data, "memory", "MEMORY.md"): "not long term",
 	} {
-		if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 	}
-	if err := appendBlock(w.files, day, "epoch 1 1", "private period note"); err != nil {
-		t.Fatal(err)
-	}
-	if err := w.queue.Put([]byte{1, 0, 0, 0, 0, 0, 0, 0}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, appendBlock(w.files, day, "epoch 1 1", "private period note"))
+	require.NoError(t, w.queue.Put([]byte{1, 0, 0, 0, 0, 0, 0, 0}))
 	for _, got := range []string{w.Context(t.Context()), ReadContext(t.Context(), work, data, zap.NewNop())} {
 		if !strings.Contains(got, "long term note") || !strings.Contains(got, "private period note") || strings.Contains(got, "old layout note") || strings.Contains(got, "not long term") {
 			t.Fatalf("unexpected split memory snapshot: %s", got)
@@ -283,9 +261,7 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 			require.NoError(t, err)
 			defer w.Close()
 			path := filepath.Join(dir, "memory", day.Format(time.DateOnly)+".md")
-			if err := os.WriteFile(path, []byte(literal), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte(literal), 0600))
 			err = w.extract(ctx, src.e.ID, day)
 			wantCalls := 1
 			if tc.invalid {
@@ -294,13 +270,9 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 			if !tc.invalid && src.reads != 2 {
 				t.Fatalf("read %d pages, want 2", src.reads)
 			}
-			if calls != wantCalls {
-				t.Fatalf("got %d summary calls, want %d", calls, wantCalls)
-			}
+			require.Equal(t, wantCalls, calls, "got %d summary calls, want %d", calls, wantCalls)
 			content, readErr := os.ReadFile(path)
-			if readErr != nil {
-				t.Fatal(readErr)
-			}
+			require.NoError(t, readErr)
 			if tc.invalid || tc.response != nil || tc.oversizedOutput {
 				if err == nil || string(content) != literal || advances != 0 || src.e.MemoryVersion != 1 {
 					t.Fatalf("failure changed daily or watermark: %v, %d", err, advances)

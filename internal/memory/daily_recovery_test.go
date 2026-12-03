@@ -70,9 +70,7 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 			}
 			w := open()
 			defer func() { _ = w.Close() }()
-			if err := w.files.WriteFile(day.Format(time.DateOnly)+".md", []byte(strings.Repeat("x", requestBudget+1)), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, w.files.WriteFile(day.Format(time.DateOnly)+".md", []byte(strings.Repeat("x", requestBudget+1)), 0600))
 			if err := w.extract(t.Context(), 17, day); err == nil || err.Error() != "advance_version" {
 				t.Fatalf("wanted injected watermark error, got %v", err)
 			}
@@ -82,9 +80,7 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 				t.Fatalf("failure did not leave written marker and old watermark: %q, %v, %d", before, err, src.e.MemoryVersion)
 			}
 			if tc.reopen {
-				if err := w.Close(); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, w.Close())
 				w = open()
 			}
 			wantAttempts, wantRequests := []int64{1, 1}, [][]int64{{1}}
@@ -95,9 +91,7 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 				wantRequests = append(wantRequests, []int64{2})
 			}
 			retryDay := day.AddDate(0, 0, tc.days)
-			if err := w.extract(t.Context(), 17, retryDay); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, w.extract(t.Context(), 17, retryDay))
 			if !reflect.DeepEqual(attempts, wantAttempts) || !reflect.DeepEqual(requested, wantRequests) || src.e.MemoryVersion != src.e.CurrentVersion || src.reads != len(wantRequests) {
 				t.Fatalf("attempts=%v, requested=%v, watermark=%d, history reads=%d", attempts, requested, src.e.MemoryVersion, src.reads)
 			}
@@ -138,17 +132,11 @@ func TestPendingDailyWithoutCommitMarkerDoesNotAdvance(t *testing.T) {
 		require.NoError(t, err)
 		defer w.Close()
 		const oldName = "2026-12-31.md"
-		if err := w.savePendingDaily(17, oldName, 1); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, w.savePendingDaily(17, oldName, 1))
 		if previous != "" {
-			if err := w.files.WriteFile(oldName, []byte(previous), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, w.files.WriteFile(oldName, []byte(previous), 0600))
 		}
-		if err := w.extract(t.Context(), 17, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, w.extract(t.Context(), 17, time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)))
 		b, err := w.files.ReadFile("2027-01-01.md")
 		if src.e.MemoryVersion != 1 || err != nil || !hasBlock(string(b), "epoch 17 1") {
 			t.Fatalf("did not recover: watermark=%d, daily=%q, err=%v", src.e.MemoryVersion, b, err)

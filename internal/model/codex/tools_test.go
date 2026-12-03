@@ -25,13 +25,9 @@ import (
 func fixtureModel(t *testing.T, h http.HandlerFunc) *Model {
 	t.Helper()
 	s := testSession(t, h)
-	if err := os.MkdirAll(s.state, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(s.state, 0700))
 	access := mockAccess("workspace")
-	if err := writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: access, Refresh: "refresh", Account: "workspace", Expires: time.Now().Add(time.Hour)}))
 	m, err := NewModel(s, "test-model", "System prompt", "")
 	require.NoError(t, err)
 	return m
@@ -50,14 +46,10 @@ func functionCall(id, name, data string) map[string]any {
 func TestCodexReplaysToolResultsWithoutPersistingProviderState(t *testing.T) {
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(workspace, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(workspace, 0700))
 	path := filepath.Join(dir, "note.txt")
 	const original = "markdown: 雪山\n"
-	if err := os.WriteFile(path, []byte(original), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(original), 0600))
 	digest := sha256.Sum256([]byte(original))
 	version := hex.EncodeToString(digest[:4])
 	var requests atomic.Int32
