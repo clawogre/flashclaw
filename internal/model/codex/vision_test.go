@@ -500,7 +500,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 						_, attempts := traceAttempts(t, sink.snapshot(), backend+".complete", 1)
 						span := attempts[0]
 						require.Contains(t, attr(span, traceInput), "data:image/")
-						require.Contains(t, traceOutputText(t, span), marker)
+						require.Contains(t, attr(span, traceOutput), marker)
 						if files, err := os.ReadDir(archive); err != nil || len(files) != 0 {
 							t.Fatal("image refusal reached archive")
 						}

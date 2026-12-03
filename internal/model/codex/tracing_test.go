@@ -404,8 +404,8 @@ func TestTraceCodexAttempts(t *testing.T) {
 		t.Fatal("fallback's failed generation is missing status, options or original response")
 	}
 	if params := attr(tool, traceParameters); params != `{"reasoning.effort":"xhigh","store":false,"stream":true,"text.verbosity":"low"}` ||
-		!strings.Contains(traceOutputText(t, tool), "returned summary fixture") || !strings.Contains(attr(tool, traceOutput), "synthetic.txt") {
-		t.Fatal("retry settings, raw summary or tool call are incorrect")
+		!strings.Contains(attr(tool, traceOutput), "returned summary fixture") || !strings.Contains(attr(tool, traceOutput), "synthetic.txt") {
+		t.Fatal("retry settings, summary or tool call are incorrect")
 	}
 	if input := attr(final, traceInput); !strings.Contains(input, compacted) || !strings.Contains(input, "workspace fixture prompt") ||
 		!strings.Contains(input, "fixture tool result") || strings.Contains(input, "fixture archived history") {
@@ -659,7 +659,7 @@ func TestTraceCodexMemorySummary(t *testing.T) {
 		attr(generation, traceParameters) != `{"reasoning.effort":"xhigh","store":false,"stream":true}` ||
 		!strings.Contains(attr(generation, traceInput), "weekly notes") ||
 		!strings.Contains(attr(generation, traceOutput), "weekly summary") ||
-		!strings.Contains(traceOutputText(t, generation), "encrypted_content") {
+		strings.Contains(attr(generation, traceOutput), "encrypted_content") {
 		t.Errorf("unexpected Codex memory generation: %v", generation)
 	}
 }
@@ -667,7 +667,7 @@ func TestTraceCodexMemorySummary(t *testing.T) {
 func TestTraceCodexSSEWireBytes(t *testing.T) {
 	const terminal = ": comment  \r\nevent: response.completed\r\n" +
 		"data: { \"type\": \"response.completed\",\r\n" +
-		"data: \"response\":{\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"fixture\"}]}]}}\r\n\r\n"
+		`data: "response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture"}]},{"type":"function_call","call_id":"lookup","name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}]}}` + "\r\n\r\n"
 	for _, completeBody := range []bool{true, false} {
 		t.Run(strconv.FormatBool(completeBody), func(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, true)
@@ -681,19 +681,33 @@ func TestTraceCodexSSEWireBytes(t *testing.T) {
 				}
 				sent = string(body)
 				length := int64(len(terminal))
+				var stream io.Reader = strings.NewReader(terminal)
 				if !completeBody {
 					length = -1
+					stream = io.MultiReader(stream, strings.NewReader(": unread tail\r\n\r\n"))
 				}
 				return &http.Response{StatusCode: 200, ContentLength: length, Header: http.Header{"Content-Type": {"text/event-stream"}},
-					Body: io.NopCloser(strings.NewReader(terminal))}, nil
+					Body: io.NopCloser(stream)}, nil
 			})
-			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+			ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
+			result, err := p.completeRound(ctx, []byte(`{"fixture":true}`), responseOptions{}, func(completion) error { return nil })
+			turn.End(err)
 			require.NoError(t, err)
-			require.Equal(t, "fixture", reply)
+			require.Equal(t, "fixture", result.text)
+			calls := result.calls()
+			require.Len(t, calls, 1)
+			require.Equal(t, "lookup", calls[0].CallID)
+			require.Equal(t, "read_file", calls[0].Name)
+			require.NotNil(t, calls[0].Arguments)
+			require.JSONEq(t, `{"path":"fixture.txt"}`, *calls[0].Arguments)
 			recorder.Close()
 			_, span := traceAttempts(t, sink.snapshot(), "codex.complete", 1)
 			assertRawRequest(t, span[0], sent)
-			require.Equal(t, terminal, traceOutputText(t, span[0]))
+			require.JSONEq(t, `{"status":"completed","output":[
+				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture"}]},
+				{"type":"function_call","call_id":"lookup","name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}
+			]}`, attr(span[0], traceOutput))
+			require.Equal(t, []byte(terminal), decodeRawBody(t, attr(span[0], traceMetadata+"raw_response_gzip_base64")))
 			wantLoss := ""
 			if !completeBody {
 				wantLoss = "body_not_fully_read"

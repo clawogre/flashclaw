@@ -916,6 +916,8 @@ const maxSSEEventBytes = 512 << 10
 
 func readCompletion(body io.Reader, options responseOptions) (completion, error) {
 	summaries := summaryRound{report: options.reportSummary}
+	capture := newStreamCapture(options.generation)
+	defer capture.finish()
 	limited := &io.LimitedReader{R: body, N: 8 << 20}
 	s := bufio.NewScanner(limited)
 	s.Buffer(make([]byte, 8192), maxSSEEventBytes)
@@ -948,6 +950,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		if json.Unmarshal([]byte(data), &ev) != nil || ev.Type == "" {
 			return completion{}, sseInvalidEvent
 		}
+		capture.event(ev.Type, data)
 		options.generation.ResponseDetails(ev.Response.Model, ev.Response.Usage)
 		switch ev.Type {
 		case "response.output_item.done", "response.completed", "response.done",
@@ -1036,6 +1039,13 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			default:
 				return completion{}, options.streamFailure(sseErrorEvent, data)
 			}
+		}
+	}
+	if capture != nil && frame.Len() != 0 {
+		// A complete JSON value may remain when its SSE delimiter is missing.
+		var tail struct{ Type string }
+		if json.Unmarshal([]byte(frame.String()), &tail) == nil {
+			capture.event(tail.Type, frame.String())
 		}
 	}
 	if err := s.Err(); err != nil {
