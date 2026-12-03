@@ -39,6 +39,7 @@ const (
 type questionTestEvent struct {
 	method string
 	models.Message
+	rich string
 }
 
 type questionBotTest struct {
@@ -101,8 +102,14 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 			if method == "sendRichMessage" {
 				m.Text = testRichMarkdown(t, r.FormValue("rich_message"))
 			}
-			f.output <- questionTestEvent{method, m}
-			if method == "editMessageText" && strings.HasPrefix(m.Text, "Rejected edit\n") {
+			rich := r.FormValue("rich_message")
+			if method == "editMessageText" {
+				assert.Empty(t, m.Text)
+				assert.Empty(t, m.Entities)
+				assert.NoError(t, json.Unmarshal([]byte(rich), &m.RichMessage))
+			}
+			f.output <- questionTestEvent{method, m, rich}
+			if method == "editMessageText" && strings.Contains(rich, "Rejected edit") {
 				w.WriteHeader(http.StatusBadRequest)
 				if _, err := fmt.Fprint(w, `{"ok":false,"error_code":400,"description":"Bad Request: synthetic edit rejection"}`); err != nil {
 					t.Errorf("write fixture response: %v", err)
@@ -201,15 +208,20 @@ func (f *questionBotTest) ack(updates ...models.Update) {
 
 func (f *questionBotTest) expect(method string) models.Message {
 	f.t.Helper()
+	return f.expectEvent(method).Message
+}
+
+func (f *questionBotTest) expectEvent(method string) questionTestEvent {
+	f.t.Helper()
 	select {
 	case got := <-f.output:
 		if got.method != method || got.MessageThreadID != questionTestTopic {
 			f.t.Fatalf("expected %s in the question topic, got %+v", method, got)
 		}
-		return got.Message
+		return got
 	case <-f.ctx.Done():
 		f.t.Fatalf("timed out waiting for %s", method)
-		return models.Message{}
+		return questionTestEvent{}
 	}
 }
 
@@ -280,7 +292,7 @@ func questionTestHistory(m models.Message) string {
 
 func (f *questionBotTest) closed(m models.Message, first, second bool) models.Message {
 	f.t.Helper()
-	cleared := f.expect("editMessageText")
+	cleared := f.expectEvent("editMessageText")
 	if cleared.ID != m.ID || cleared.ReplyMarkup == nil || len(cleared.ReplyMarkup.InlineKeyboard) != 0 {
 		f.t.Fatalf("keyboard was not cleared on the original message: %+v", cleared)
 	}
@@ -291,10 +303,11 @@ func (f *questionBotTest) closed(m models.Message, first, second bool) models.Me
 	if second {
 		secondPrefix = "✅ "
 	}
-	wantText := m.Text + "\n──────────\n" + firstPrefix + questionTestRecommendedLabel + "\n" + secondPrefix + questionTestOther
-	assert.Equal(f.t, wantText, cleared.Text)
-	assert.Empty(f.t, cleared.Entities)
-	return cleared
+	checkQuestionRichResult(f.t, cleared.rich, m.Text,
+		closedTestOption{firstPrefix, questionTestRecommendedLabel, first},
+		closedTestOption{secondPrefix, questionTestOther, second},
+	)
+	return cleared.Message
 }
 
 func (f *questionBotTest) answered(m models.Message, input string, first, second bool) models.Message {
@@ -490,9 +503,12 @@ func TestPollingAskQuestion(t *testing.T) {
 			restarted.push(press, restarted.msg("stale open reply after restart", &open), restarted.msg("stale legacy reply after restart", &legacy))
 			restarted.ack(press)
 			restarted.quiet()
-			// Closed text alone does not identify a question after restart.
+			// The closed message is an ordinary reply target after restart.
+			require.Empty(t, closed.Text)
+			require.NotNil(t, closed.RichMessage)
 			restarted.push(restarted.msg("ordinary after restart", &closed))
-			request := restarted.replyRequest("ordinary after restart", closed.Text)
+			wantReference := q.Text + "\n1️⃣ " + questionTestRecommendedLabel + "\n2️⃣ " + questionTestOther
+			request := restarted.replyRequest("ordinary after restart", wantReference)
 			if len(request) != 7 || request[1].Content != questionTestHistory(q) || request[3].Content != questionTestHistory(failed) || request[5].Content != questionTestHistory(open) {
 				t.Fatalf("restart lost saved questions or injected an answer: %+v", request)
 			}
@@ -564,7 +580,12 @@ func checkQuestionClosureEdit(t *testing.T, r *http.Request, q *pendingQuestion)
 	}
 	assert.Equal(t, strconv.Itoa(q.messageID), r.FormValue("message_id"))
 	assert.Equal(t, strconv.FormatInt(q.key.ChatID, 10), r.FormValue("chat_id"))
-	assert.Equal(t, q.spec.Text+"\n──────────\n1️⃣ "+questionTestRecommendedLabel+"\n2️⃣ "+questionTestOther, r.FormValue("text"))
+	assert.Empty(t, r.FormValue("text"))
+	assert.Empty(t, r.FormValue("entities"))
+	checkQuestionRichResult(t, r.FormValue("rich_message"), q.spec.Text,
+		closedTestOption{"1️⃣ ", questionTestRecommendedLabel, false},
+		closedTestOption{"2️⃣ ", questionTestOther, false},
+	)
 	assert.JSONEq(t, `{"inline_keyboard":[]}`, r.FormValue("reply_markup"))
 }
 
@@ -745,6 +766,6 @@ func TestQuestionResultKeepsOriginalOptionIndexes(t *testing.T) {
 		Mode: tools.QuestionMulti,
 	})
 
-	assert.Equal(t, "Choose\n──────────\n1️⃣ A\n2️⃣ B\n3️⃣ C\n4️⃣ D\n5️⃣ E\n6️⃣ F\n7️⃣ G\n8️⃣ H (推荐)", q.spec.ClosedText(0))
-	assert.Equal(t, "Choose\n──────────\n1️⃣ A\n✅ B\n3️⃣ C\n4️⃣ D\n5️⃣ E\n6️⃣ F\n7️⃣ G\n✅ H (推荐)", q.spec.ClosedText(1<<1|1<<7))
+	assert.Equal(t, "Choose\n1️⃣ A\n2️⃣ B\n3️⃣ C\n4️⃣ D\n5️⃣ E\n6️⃣ F\n7️⃣ G\n8️⃣ H (推荐)", q.spec.ClosedText(0))
+	assert.Equal(t, "Choose\n1️⃣ A\n✅ B\n3️⃣ C\n4️⃣ D\n5️⃣ E\n6️⃣ F\n7️⃣ G\n✅ H (推荐)", q.spec.ClosedText(1<<1|1<<7))
 }

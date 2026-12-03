@@ -21,8 +21,13 @@ func textReplyReference(m *models.Message, key conversation.Key) *conversation.T
 	if m.ExternalReply != nil || target != nil && !sameScope {
 		return &conversation.TelegramReplyReference{}
 	}
-	if target != nil && target.Text != "" {
-		return &conversation.TelegramReplyReference{Text: &target.Text}
+	if sameScope {
+		if target.Text != "" {
+			return &conversation.TelegramReplyReference{Text: &target.Text}
+		}
+		if text := closedQuestionRichText(target.RichMessage); text != "" {
+			return &conversation.TelegramReplyReference{Text: &text}
+		}
 	}
 	return nil
 }

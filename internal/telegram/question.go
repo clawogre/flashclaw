@@ -123,15 +123,154 @@ func (q *pendingQuestion) close(ctx context.Context, b *bot.Bot, selected uint8,
 	if err := paceTelegramMessage(editCtx, true); err != nil {
 		return
 	}
-	m, err := b.EditMessageText(editCtx, &bot.EditMessageTextParams{
-		ChatID: q.key.ChatID, MessageID: q.messageID, Text: q.spec.ClosedText(selected),
-		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
-		ReplyMarkup:        models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}},
-	})
+	params := &bot.EditMessageTextParams{
+		ChatID: q.key.ChatID, MessageID: q.messageID,
+		RichMessage: q.richResult(selected),
+		ReplyMarkup: models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}},
+	}
+	m, err := b.EditMessageText(editCtx, params)
 	noteTelegramThrottle(ctx, err)
+	if editCtx.Err() == nil && richQuestionEditUnsupported(err) {
+		if err := paceTelegramMessage(editCtx, true); err != nil {
+			return
+		}
+		params.RichMessage = nil
+		params.Text = q.spec.ClosedText(selected)
+		params.Entities = q.resultEntities(selected)
+		params.LinkPreviewOptions = &models.LinkPreviewOptions{IsDisabled: new(true)}
+		m, err = b.EditMessageText(editCtx, params)
+		noteTelegramThrottle(ctx, err)
+	}
 	if ctx.Err() == nil && (err != nil || m == nil || m.ID != q.messageID || messageKey(m) != q.key) {
 		logger.Warn("Telegram question result edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
 	}
+}
+
+func (q *pendingQuestion) richResult(selected uint8) *models.InputRichMessage {
+	rows := make([]models.RichText, 0, 3*len(q.spec.Options))
+	for i, option := range q.spec.Options {
+		if i > 0 {
+			rows = append(rows, models.RichText{PlainText: "\n"})
+		}
+		label := models.RichText{PlainText: option.Label()}
+		if selected&(1<<i) == 0 {
+			label = models.RichText{
+				Type:                  models.RichTextTypeStrikethrough,
+				RichTextStrikethrough: &models.RichTextStrikethrough{Text: label},
+			}
+		}
+		rows = append(rows,
+			models.RichText{PlainText: tools.ClosedOptionPrefix(i, selected)},
+			models.RichText{Type: models.RichTextTypeItalic, RichTextItalic: &models.RichTextItalic{Text: label}},
+		)
+	}
+	return &models.InputRichMessage{
+		SkipEntityDetection: true,
+		Blocks: []models.InputRichBlock{
+			{Type: models.RichBlockTypeParagraph, InputRichBlockParagraph: &models.InputRichBlockParagraph{
+				Text: models.RichText{PlainText: q.spec.Text},
+			}},
+			{Type: models.RichBlockTypeDivider, InputRichBlockDivider: &models.InputRichBlockDivider{}},
+			{Type: models.RichBlockTypeParagraph, InputRichBlockParagraph: &models.InputRichBlockParagraph{
+				Text: models.RichText{Array: rows},
+			}},
+		},
+	}
+}
+
+// closedQuestionRichText recognizes the structured result sent by richResult.
+func closedQuestionRichText(message *models.RichMessage) string {
+	if message == nil || len(message.Blocks) != 3 {
+		return ""
+	}
+	blocks := message.Blocks
+	prompt, options := blocks[0].RichBlockParagraph, blocks[2].RichBlockParagraph
+	if blocks[0].Type != models.RichBlockTypeParagraph || prompt == nil ||
+		blocks[1].Type != models.RichBlockTypeDivider || blocks[1].RichBlockDivider == nil ||
+		blocks[2].Type != models.RichBlockTypeParagraph || options == nil ||
+		!isLiteralRichText(prompt.Text) || prompt.Text.PlainText == "" {
+		return ""
+	}
+
+	var text strings.Builder
+	text.WriteString(prompt.Text.PlainText)
+	rows := options.Text.Array
+	count := 0
+	for len(rows) != 0 {
+		newline := ""
+		if count > 0 {
+			// Adjacent literal text may be returned as a single string.
+			if isLiteralRichText(rows[0]) && rows[0].PlainText == "\n" {
+				rows = rows[1:]
+			} else {
+				newline = "\n"
+			}
+		}
+		if count == 8 || len(rows) < 2 || !isLiteralRichText(rows[0]) ||
+			rows[1].Type != models.RichTextTypeItalic || rows[1].RichTextItalic == nil {
+			return ""
+		}
+		prefix, label := rows[0].PlainText, rows[1].RichTextItalic.Text
+		switch prefix {
+		case newline + tools.ClosedOptionPrefix(count, 0):
+			if label.Type != models.RichTextTypeStrikethrough || label.RichTextStrikethrough == nil {
+				return ""
+			}
+			label = label.RichTextStrikethrough.Text
+		case newline + tools.ClosedOptionPrefix(count, 1<<count):
+		default:
+			return ""
+		}
+		if !isLiteralRichText(label) || label.PlainText == "" || strings.ContainsAny(label.PlainText, "\r\n\u2028\u2029") {
+			return ""
+		}
+		text.WriteByte('\n')
+		text.WriteString(strings.TrimPrefix(prefix, newline))
+		text.WriteString(label.PlainText)
+		rows = rows[2:]
+		count++
+	}
+	if count < 2 {
+		return ""
+	}
+	return text.String()
+}
+
+func isLiteralRichText(text models.RichText) bool {
+	return text.Type == "" && text.Array == nil
+}
+
+func (q *pendingQuestion) resultEntities(selected uint8) []models.MessageEntity {
+	offset := utf16Length(q.spec.Text)
+	entities := make([]models.MessageEntity, 0, 2*len(q.spec.Options))
+	for i, option := range q.spec.Options {
+		offset += 1 + utf16Length(tools.ClosedOptionPrefix(i, selected))
+		length := utf16Length(option.Label())
+		entity := models.MessageEntity{Type: models.MessageEntityTypeItalic, Offset: offset, Length: length}
+		entities = append(entities, entity)
+		if selected&(1<<i) == 0 {
+			entity.Type = models.MessageEntityTypeStrikethrough
+			entities = append(entities, entity)
+		}
+		offset += length
+	}
+	return entities
+}
+
+func richQuestionEditUnsupported(err error) bool {
+	// Match only explicit compatibility rejections from the Bot API. The SDK
+	// wraps API 400 responses directly with ErrorBadRequest.
+	if errors.Unwrap(err) != bot.ErrorBadRequest {
+		return false
+	}
+	description := strings.ToLower(strings.TrimPrefix(err.Error(), bot.ErrorBadRequest.Error()+", "))
+	description = strings.TrimSpace(strings.TrimPrefix(description, "bad request:"))
+	switch strings.TrimSuffix(description, ".") {
+	case "message text is empty", "rich_message is not supported", "unknown parameter rich_message",
+		"rich message editing is not supported", "cannot convert a non-rich message to a rich message":
+		return true
+	}
+	return false
 }
 
 func utf16Length(text string) int {

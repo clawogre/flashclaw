@@ -78,7 +78,7 @@ func TestTelegramQuestionGraphemeLimit(t *testing.T) {
 
 func TestTelegramQuestionClosureBudget(t *testing.T) {
 	const prompt = "Choose 👍🏽"
-	const fixedText = prompt + "\n──────────\n1️⃣ e (推荐)\n2️⃣ B"
+	const fixedText = prompt + "\n1️⃣ e (推荐)\n2️⃣ B"
 	marks := 4096 - len(utf16.Encode([]rune(fixedText)))
 
 	for _, tc := range []struct {
