@@ -141,7 +141,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				errors.Is(err, conversation.ErrCompactionInputTooLarge) != tc.tooLarge {
 				t.Fatalf("summary = %q, err = %v, want %q", got, err, tc.want)
 			}
-			if err != nil && strings.Contains(err.Error(), "private") {
+			if err != nil && (strings.Contains(err.Error(), "private diagnostic") != strings.Contains(tc.events, "private diagnostic") || strings.Contains(err.Error(), "private partial text") || strings.Contains(err.Error(), "private refusal")) {
 				t.Fatal("provider output leaked into error")
 			}
 			if requests != 1 || tool.invocations.Load() != 0 {

@@ -48,9 +48,6 @@ func TestTraceOpenAIHTTPError(t *testing.T) {
 				}
 				return &http.Response{StatusCode: 429, Body: io.NopCloser(traceBodyReader(func(b []byte) (int, error) {
 					read = true
-					if !enabled {
-						t.Fatal("disabled tracing read the non-200 body")
-					}
 					if mode == "slow body" {
 						<-r.Context().Done()
 						return 0, r.Context().Err()
@@ -58,13 +55,13 @@ func TestTraceOpenAIHTTPError(t *testing.T) {
 					return body.Read(b)
 				}))}, nil
 			})
-			if _, err := p.Complete(ctx, nil); err == nil || err.Error() != "model HTTP status 429" {
+			if _, err := p.Complete(ctx, nil); err == nil || !strings.HasPrefix(err.Error(), "model HTTP status 429: ") || strings.Contains(err.Error(), testAPIKey) {
 				t.Fatalf("model error = %v", err)
 			}
 			recorder.Close()
 			spans := sink.snapshot()
 			if !enabled {
-				if read || len(spans) != 0 {
+				if !read || len(spans) != 0 {
 					t.Fatal("disabled tracing changed the error path")
 				}
 				return
@@ -177,7 +174,7 @@ func TestTraceArchivesOversizedChatPayloads(t *testing.T) {
 		return &http.Response{StatusCode: 429, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
 	_, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "large fixture input " + testSecretKey + large}})
-	if err == nil || err.Error() != "model HTTP status 429" {
+	if err == nil || err.Error() != "model HTTP status 429: provider diagnostic omitted (size limit)" {
 		t.Fatalf("model error = %v", err)
 	}
 	recorder.Close()

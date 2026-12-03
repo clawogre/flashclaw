@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -32,10 +34,11 @@ type client struct {
 	endpoints endpoints
 }
 type credentials struct {
-	Access  string    `json:"access_token"`
-	Refresh string    `json:"refresh_token"`
-	Expires time.Time `json:"expires_at"`
-	Account string    `json:"account_id"`
+	Access   string    `json:"access_token"`
+	Refresh  string    `json:"refresh_token"`
+	Expires  time.Time `json:"expires_at"`
+	Account  string    `json:"account_id"`
+	previous []string
 }
 type oauthResponse struct {
 	Access    string      `json:"access_token"`
@@ -60,6 +63,9 @@ var ErrLoginRequired = errors.New("Codex login required: run flashclaw login")
 type Session struct {
 	state  string
 	client client
+	// Retain the last rotation in memory for scrubbing inference diagnostics.
+	diagnosticMu      sync.Mutex
+	current, previous []string
 }
 
 func NewSession(state string) (*Session, error) {
@@ -87,7 +93,21 @@ func (s *Session) credentials(ctx context.Context) (credentials, error) {
 		return credentials{}, err
 	}
 	defer lock.Close()
-	return s.client.loadOrRefresh(ctx, s.state)
+	cred, err := s.client.loadOrRefresh(ctx, s.state)
+	if err != nil {
+		return credentials{}, err
+	}
+	s.diagnosticMu.Lock()
+	defer s.diagnosticMu.Unlock()
+	current := []string{cred.Access, cred.Refresh, cred.Account}
+	if len(cred.previous) != 0 {
+		s.previous = cred.previous
+	} else if !slices.Equal(s.current, current) && len(s.current) != 0 {
+		s.previous = s.current
+	}
+	s.current = current
+	cred.previous = s.previous
+	return cred, nil
 }
 
 type exchangeCode struct {
@@ -95,10 +115,17 @@ type exchangeCode struct {
 	Verifier string `json:"code_verifier"`
 }
 
+// Transport errors can include URLs, proxy credentials, and implementation
+// diagnostics. Keep the cause available without including them in Error().
+type transportError struct{ cause error }
+
+func (*transportError) Error() string   { return "Codex HTTP request failed" }
+func (e *transportError) Unwrap() error { return e.cause }
+
 func (c client) post(ctx context.Context, uri, contentType string, body io.Reader, headers map[string]string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uri, body)
 	if err != nil {
-		return nil, err
+		return nil, &transportError{err}
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("User-Agent", userAgent)
@@ -106,7 +133,11 @@ func (c client) post(ctx context.Context, uri, contentType string, body io.Reade
 	for k, v := range headers {
 		req.Header.Set(k, v)
 	}
-	return c.http.Do(req)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, &transportError{err}
+	}
+	return resp, nil
 }
 
 const maxJSONResponseBytes = 256 << 10
@@ -314,6 +345,7 @@ func (c client) loadOrRefresh(ctx context.Context, state string) (credentials, e
 	if err := writePrivate(path, refreshed); err != nil {
 		return credentials{}, fmt.Errorf("persist refreshed credentials: %w", err)
 	}
+	refreshed.previous = []string{cred.Access, cred.Refresh, cred.Account}
 	return refreshed, nil
 }
 

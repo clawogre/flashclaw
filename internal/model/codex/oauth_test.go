@@ -114,7 +114,7 @@ func TestRefreshSerializedAcrossSessions(t *testing.T) {
 	var wg sync.WaitGroup
 	for range 8 {
 		wg.Go(func() {
-			other := *s
+			other := &Session{state: s.state, client: s.client}
 			cc, err := other.credentials(t.Context())
 			if err != nil || cc.Refresh != "rotated" {
 				t.Errorf("refresh: %v", err)

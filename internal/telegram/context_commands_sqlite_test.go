@@ -387,7 +387,9 @@ func TestTelegramManualCompactionReportsContextOverflow(t *testing.T) {
 func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 	const (
 		summary    = "model-only new summary"
-		private    = "sensitive upstream diagnostic"
+		credential = "sk-fixture-compaction"
+		diagnostic = "synthetic compaction diagnostic"
+		private    = diagnostic + " " + credential
 		startLine  = "08:00 📂 正在压缩上下文…"
 		finishLine = "08:00 📁 上下文压缩完成 "
 		tooLarge   = "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。"
@@ -580,8 +582,15 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				} else if final.method != "sendMessage" || final.form.Get("text") != loggedTurnErrorNotice(t, logs, tc.notice, tc.reason) {
 					t.Fatalf("wrong compaction error notice or reason: %+v", final)
 				}
-				if strings.Contains(fmt.Sprint(logs.All()), private) {
-					t.Fatal("compaction diagnostic leaked into logs")
+				if strings.Contains(fmt.Sprint(logs.All()), credential) || strings.Contains(final.form.Get("text"), credential) {
+					t.Fatal("compaction credential leaked")
+				}
+				if tc.providerError != nil || tc.saveError || tc.reloadError {
+					fields := logs.FilterMessage("turn failed").All()[0].ContextMap()
+					want := diagnostic + " [REDACTED]"
+					if !strings.Contains(fields["error"].(string), want) || !strings.Contains(final.form.Get("text"), want) {
+						t.Fatal("compaction lost its sanitized diagnostic")
+					}
 				}
 			})
 		})

@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
@@ -218,7 +219,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 		var followUps []string
 		var calls []openAIToolCall
-		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), func(choice openAIChoice) error {
+		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), func(body string) error { return rejectEcho(true, body) }, func(choice openAIChoice) error {
 			if err := rejectEcho(false, choice.Message.Content); err != nil {
 				return err
 			}
@@ -336,7 +337,9 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		}
 		return "", err
 	}
-	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), func(choice openAIChoice) error {
+	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), func(body string) error {
+		return vision.RejectModelImageEcho(imageParts, true, body)
+	}, func(choice openAIChoice) error {
 		if err := vision.RejectModelImageEcho(imageParts, false, choice.Message.Content); err != nil {
 			return err
 		}
@@ -675,7 +678,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	return batch, terminal, nil
 }
 
-func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, validate func(openAIChoice) error) (choice openAIChoice, err error) {
+func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, rejectEcho func(string) error, validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	if err := ctx.Err(); err != nil {
 		return choice, err
 	}
@@ -687,13 +690,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	compaction := operation == "model.compaction"
 	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body, p.key)
-	var cancel context.CancelCauseFunc
-	if generation != nil || compaction || imageCount != 0 {
-		var requestCtx context.Context
-		requestCtx, cancel = context.WithCancelCause(ctx)
-		defer cancel(nil)
-		req = req.WithContext(requestCtx)
-	}
+	requestCtx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	req = req.WithContext(requestCtx)
 	phase := "request"
 	defer func() {
 		if err == nil {
@@ -722,44 +721,45 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		tooLarge := compaction && resp.StatusCode == http.StatusRequestEntityTooLarge
 		checkImageRefusal := imageCount != 0 && IsImageRefusalStatus(resp.StatusCode)
 		capture := imageCount == 0 && generation.CapturesOutput()
-		var limit int
+		limit := maxResponseBytes
 		if capture {
-			limit = generation.CaptureLimit()
+			limit = max(limit, generation.CaptureLimit())
 		}
-		if compaction && !tooLarge || checkImageRefusal {
-			limit = max(limit, maxResponseBytes)
+		timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
+		b, readErr := ReadProviderErrorBody(resp, limit)
+		timer.Stop()
+		if readErr != nil {
+			generation.Interrupted(readErr)
+			generation.Interrupted(context.Cause(req.Context()))
+			generation.LoseOutput("read_error")
 		}
-		if limit != 0 {
-			timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
-			b, readErr := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
-			timer.Stop()
-			if readErr != nil {
-				generation.Interrupted(readErr)
-				generation.Interrupted(context.Cause(req.Context()))
-				generation.LoseOutput("read_error")
+		if capture && readErr == nil {
+			generation.Output(b)
+		}
+		withDiagnostic := func(cause error) error {
+			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes, rejectEcho, func(text string) string {
+				return redact.Diagnostic(redact.WithSecrets(ctx, p.key, p.endpoint), text)
+			})
+		}
+		if (compaction || checkImageRefusal) && readErr == nil && len(b) <= maxResponseBytes {
+			var payload struct {
+				Error InferenceError `json:"error"`
 			}
-			if capture {
-				generation.Output(b)
+			if compaction && json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
+				tooLarge = true
 			}
-			if (compaction || checkImageRefusal) && readErr == nil && len(b) <= maxResponseBytes {
-				var payload struct {
-					Error InferenceError `json:"error"`
-				}
-				if compaction && json.Unmarshal(b, &payload) == nil && IsContextOverflow(payload.Error.Code, payload.Error.Type) {
-					tooLarge = true
-				}
-				if !tooLarge && checkImageRefusal {
-					payload.Error = InferenceError{}
-					if jsonv2.Unmarshal(b, &payload) == nil && payload.Error.RefusesImageInput() {
-						return choice, &ImageInputUnsupportedError{Summary: strings.HasPrefix(operation, "model.memory.") || compaction}
-					}
+			if !tooLarge && checkImageRefusal {
+				payload.Error = InferenceError{}
+				if jsonv2.Unmarshal(b, &payload) == nil && payload.Error.RefusesImageInput() {
+					cause := &ImageInputUnsupportedError{Summary: strings.HasPrefix(operation, "model.memory.") || compaction}
+					return choice, withDiagnostic(fmt.Errorf("%w (HTTP %d)", cause, resp.StatusCode))
 				}
 			}
 		}
 		if tooLarge {
-			return choice, fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode)
+			return choice, withDiagnostic(fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode))
 		}
-		return choice, fmt.Errorf("model HTTP status %d", resp.StatusCode)
+		return choice, withDiagnostic(fmt.Errorf("model HTTP status %d", resp.StatusCode))
 	}
 	phase = "read_response"
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))

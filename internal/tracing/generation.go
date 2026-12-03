@@ -164,7 +164,7 @@ func (g *Generation) End(phase, reason string) {
 	}
 	model, _ := output["model"].(string)
 	if model == "" {
-		model = g.secrets.text(g.requestModel)
+		model = g.secrets.Text(g.requestModel)
 	}
 	if model != "" && len(model) <= 256 {
 		g.span.SetAttributes(attribute.String("langfuse.observation.model.name", model))

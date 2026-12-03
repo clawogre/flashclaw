@@ -31,7 +31,15 @@ type sessionError struct {
 	cause     error
 }
 
-func (e *sessionError) Error() string { return e.category.Error() + ": " + e.operation }
+func (e *sessionError) Error() string {
+	text := e.category.Error() + ": " + e.operation
+	if e.cause != nil {
+		if cause := e.cause.Error(); cause != e.operation {
+			text += ": " + cause
+		}
+	}
+	return text
+}
 
 func (e *sessionError) Is(target error) bool { return target == e.category }
 

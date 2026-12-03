@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -46,24 +45,27 @@ func TestOpenAIRequest(t *testing.T) {
 	}
 }
 
-func TestOpenAIRejectsRedirectAndOmitsBodyFromErrors(t *testing.T) {
+func TestOpenAIRejectsRedirectAndRetainsBody(t *testing.T) {
 	var redirected atomic.Bool
-	svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	transport := summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		w := httptest.NewRecorder()
 		switch r.URL.Path {
 		case "/chat/completions":
-			http.Redirect(w, r, "/credential-sink", http.StatusTemporaryRedirect)
-			fmt.Fprint(w, "private-response-marker")
+			w.Header().Set("Location", "/credential-sink")
+			w.WriteHeader(http.StatusTemporaryRedirect)
+			fmt.Fprint(w, "synthetic response marker")
 		default:
 			redirected.Store(true)
 		}
-	}))
-	defer svc.Close()
-	client, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
+		return w.Result(), nil
+	})
+	client, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, &http.Client{Transport: transport})
 	if err != nil {
 		t.Fatal(err)
 	}
 	_, err = client.Complete(t.Context(), nil)
-	if err == nil || !strings.Contains(err.Error(), "307") || strings.Contains(err.Error(), "private-response-marker") || redirected.Load() {
+	if err == nil || err.Error() != "model HTTP status 307: synthetic response marker" || redirected.Load() {
 		t.Fatalf("unsafe redirect handling: %v", err)
 	}
 }
@@ -75,20 +77,22 @@ func TestOpenAIResponseFailures(t *testing.T) {
 		body   string
 		want   string
 	}{
-		{"unauthorized", 401, "private-response-marker", "model HTTP status 401"},
-		{"rate-limited", 429, "private-response-marker", "model HTTP status 429"},
-		{"upstream-error", 503, "private-response-marker", "model HTTP status 503"},
+		{"unauthorized", 401, "private-response-marker", "model HTTP status 401: private-response-marker"},
+		{"rate-limited", 429, "private-response-marker", "model HTTP status 429: private-response-marker"},
+		{"upstream-error", 503, "private-response-marker", "model HTTP status 503: private-response-marker"},
 		{"invalid-json", 200, "private-response-marker", "invalid model response"},
 		{"empty-choices", 200, `{"choices":[]}`, "model returned no text"},
 		{"empty-content", 200, `{"choices":[{"message":{"content":" "}}]}`, "model returned no text"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			svc := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			transport := summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				w := httptest.NewRecorder()
 				w.WriteHeader(tt.status)
 				fmt.Fprint(w, tt.body)
-			}))
-			defer svc.Close()
-			client, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
+				return w.Result(), nil
+			})
+			client, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, &http.Client{Transport: transport})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -48,7 +48,7 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 			const preamble = " Checking the records. "
 			const initial = "previous tool request"
 			const next = "new request"
-			diskErr := errors.New("private result write failure")
+			diskErr := errors.New("synthetic history write failure")
 			failRound := checkpoint == "before dispatch"
 
 			requests := 0
@@ -109,7 +109,7 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 				}
 			})
 			reply, err := conversation.New(p, failingToolHistory{store, failRound, diskErr}, key).Reply(ctx, initial)
-			if reply != "" || !errors.Is(err, conversation.ErrHistory) || !errors.Is(err, diskErr) || strings.Contains(err.Error(), diskErr.Error()) || requests != 1 {
+			if reply != "" || !errors.Is(err, conversation.ErrHistory) || !errors.Is(err, diskErr) || !strings.Contains(err.Error(), diskErr.Error()) || requests != 1 {
 				t.Fatalf("reply = %q, error = %v, requests = %d", reply, err, requests)
 			}
 			if !failRound && reports != 1 {
