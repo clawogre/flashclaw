@@ -158,7 +158,7 @@ func TestContextStoreScopedCompactionAndReset(t *testing.T) {
 }
 
 func TestRoutingSessionIDLifecycle(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "history.sqlite")
+	path := filepath.Join(t.TempDir(), "db", "history.sqlite")
 	ctx := t.Context()
 	key := conversation.Key{ChatID: -20, ThreadID: 1}
 	otherTopic := conversation.Key{ChatID: key.ChatID, ThreadID: 2}

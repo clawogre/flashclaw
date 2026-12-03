@@ -170,7 +170,7 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 		w.Header().Set(turnStateHeader, "must-stay-within-this-complete")
 		emitCompletion(w, followUpTestAnswer("finished"))
 	})
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "history.sqlite"))
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite"))
 	require.NoError(t, err)
 	defer store.Close()
 	first := conversation.New(m, store, conversation.Key{ChatID: -1, ThreadID: 10})
