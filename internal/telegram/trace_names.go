@@ -2,12 +2,14 @@ package telegram
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
 
@@ -35,6 +37,8 @@ type chatTraceName struct {
 	persisted string
 	dirty     bool
 	checked   bool
+	forum     bool
+	observed  bool
 	loading   chan struct{}
 }
 
@@ -42,7 +46,7 @@ func (c *chatTraceName) observeMessage(ctx context.Context, m *models.Message) {
 	if c.chatID > 0 {
 		c.observeUser(ctx, m.From)
 	} else if groupChat(m.Chat.Type) {
-		c.observe(ctx, m.Chat.Title)
+		c.observeName(ctx, m.Chat.Title, m.Chat.IsForum)
 	}
 }
 
@@ -57,12 +61,18 @@ func groupChat(kind models.ChatType) bool {
 }
 
 func (c *chatTraceName) observe(ctx context.Context, raw string) {
+	c.observeName(ctx, raw, false)
+}
+
+func (c *chatTraceName) observeName(ctx context.Context, raw string, forum bool) {
 	name := tracing.CleanTraceName(ctx, raw)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.observed = true
+	c.forum = forum
 	if name == "" {
 		return
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
 	changed := c.name != name
 	c.name = name
 	if changed || name != c.persisted {
@@ -189,8 +199,11 @@ func (c *chatTraceName) resolve(ctx context.Context, b *bot.Bot) string {
 		c.loading = flight
 		c.mu.Unlock()
 
-		name, saved := c.load(ctx, b)
+		name, saved, forum := c.load(ctx, b)
 		c.mu.Lock()
+		if !c.observed {
+			c.forum = forum
+		}
 		if c.name == "" && name != "" {
 			c.name = name
 			if saved {
@@ -207,36 +220,57 @@ func (c *chatTraceName) resolve(ctx context.Context, b *bot.Bot) string {
 	}
 }
 
-func (c *chatTraceName) load(ctx context.Context, b *bot.Bot) (name string, saved bool) {
+func (c *chatTraceName) load(ctx context.Context, b *bot.Bot) (name string, saved, forum bool) {
 	if c.store != nil {
 		read, cancel := context.WithTimeout(ctx, traceNameStoreTimeout)
 		raw, err := c.store.TelegramGroupTraceName(read, c.chatID)
 		cancel()
 		if err != nil {
-			return "", false
+			return "", false, false
 		}
-		if name = tracing.CleanTraceName(ctx, raw); name != "" {
-			return name, true
-		}
+		name = tracing.CleanTraceName(ctx, raw)
+		saved = name != ""
 	}
 	c.mu.Lock()
-	observed := c.name != ""
+	hasName := c.name != ""
 	c.mu.Unlock()
-	if observed || ctx.Err() != nil {
-		return "", false
+	if hasName || b == nil || ctx.Err() != nil {
+		return name, saved, false
 	}
+	// Persisted titles predate forum metadata. Resolve it once per cold
+	// chat, including when a restored timer fires before any messages.
 	lookup, cancel := context.WithTimeout(ctx, traceNameLookupTimeout)
 	defer cancel()
 	chat, err := b.GetChat(lookup, &bot.GetChatParams{ChatID: c.chatID})
 	if err != nil || chat == nil || chat.ID != c.chatID || !groupChat(chat.Type) {
-		return "", false
+		return name, saved, false
 	}
-	return tracing.CleanTraceName(ctx, chat.Title), false
+	if !saved {
+		name = tracing.CleanTraceName(ctx, chat.Title)
+	}
+	return name, saved, chat.IsForum
 }
 
-func startTelegramTurn(ctx context.Context, b *bot.Bot, kind, id string) (context.Context, *tracing.Turn) {
+func (c *chatTraceName) turnName(ctx context.Context, b *bot.Bot, threadID int) (name, suffix string) {
+	name = c.resolve(ctx, b)
+	c.mu.Lock()
+	forum := c.forum
+	c.mu.Unlock()
+	if c.chatID < 0 {
+		if threadID == 0 && forum {
+			threadID = 1
+		}
+		if threadID > 0 {
+			suffix = "/#" + strconv.Itoa(threadID)
+		}
+	}
+	return name, suffix
+}
+
+func startTelegramTurn(ctx context.Context, b *bot.Bot, k conversation.Key, kind, id string) (context.Context, *tracing.Turn) {
 	if c, _ := ctx.Value(chatTraceNameKey{}).(*chatTraceName); c != nil {
-		return tracing.StartTurnWithName(ctx, kind, id, c.resolve(ctx, b))
+		name, suffix := c.turnName(ctx, b, k.ThreadID)
+		return tracing.StartTurnWithNameSuffix(ctx, kind, id, name, suffix)
 	}
 	return tracing.StartTurn(ctx, kind, id)
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -47,11 +48,15 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	})}
 	provider, err := model.NewOpenAI("https://model.invalid", "test-model", "test-model-key", "test prompt", modelHTTP)
 	require.NoError(t, err)
+	threadID := int(^uint(0) >> 1)
+	suffix := "/#" + strconv.Itoa(threadID)
+	longTitle := strings.Repeat("雨", 170)
+	longTraceName := strings.Repeat("雨", 160-len(suffix)) + suffix
 	wantTraceNames := map[string]string{
-		"telegram.turn":    "项目讨论",
-		"model.complete":   "项目讨论",
-		"telegram.compact": "改名后的群",
-		"model.compaction": "改名后的群",
+		"telegram.turn":    "项目讨论" + suffix,
+		"model.complete":   "项目讨论" + suffix,
+		"telegram.compact": longTraceName,
+		"model.compaction": longTraceName,
 		"telegram.new":     "telegram.new",
 	}
 	spans := make(chan *tracepb.Span, len(wantTraceNames))
@@ -89,10 +94,10 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	ctx := recorder.Context(t.Context())
-	key := conversation.Key{ChatID: -101, ThreadID: 20}
+	key := conversation.Key{ChatID: -101, ThreadID: threadID}
 	store := openContextTestStore(t)
 	label := &chatTraceName{chatID: key.ChatID, store: store}
-	label.observe(ctx, "项目讨论")
+	label.observeMessage(ctx, &models.Message{Chat: models.Chat{Type: models.ChatTypeSupergroup, IsForum: true, Title: "项目讨论"}})
 	session := conversation.New(provider, store, key)
 	named := context.WithValue(ctx, chatTraceNameKey{}, label)
 	serveTurn(named, b, key, session, newTopicInbox(), incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil, nil)
@@ -100,9 +105,10 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	if _, saved := loadContextTestTurns(t, store, key); len(delivery) != 1 || len(saved) != 1 {
 		t.Fatal("expected one saved and delivered turn")
 	}
-	label.observe(ctx, "改名后的群")
+	label.observeMessage(ctx, &models.Message{Chat: models.Chat{Type: models.ChatTypeSupergroup, IsForum: true, Title: longTitle}})
 	serveContextCommand(named, b, key, session, commandCompact, logger)
-	serveContextCommand(ctx, b, key, session, commandNew, logger)
+	untitled := &chatTraceName{chatID: key.ChatID, forum: true, checked: true}
+	serveContextCommand(context.WithValue(ctx, chatTraceNameKey{}, untitled), b, key, session, commandNew, logger)
 	recorder.Close()
 	if got := len(spans); got != len(wantTraceNames) {
 		t.Fatalf("exported %d spans, want %d", got, len(wantTraceNames))
