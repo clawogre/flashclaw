@@ -34,14 +34,17 @@ jobs:
             exit 1
           fi
       - name: Install RPM build dependencies
-        run: |
-          dnf -y install golang git rpm-build systemd-rpm-macros findutils diffutils gzip tar
-          go version
+        run: dnf -y install git rpm-build systemd-rpm-macros findutils diffutils gzip tar
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Log Go version
+        run: go version
       - name: Verify release commit and build RPM
         id: build
         run: |
