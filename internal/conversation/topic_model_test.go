@@ -59,21 +59,19 @@ func TestTopicModelControlsAutoCompactionEstimate(t *testing.T) {
 					}
 					return 1, true
 				},
-				summarizingModel: summarizingModel{
-					modelFunc: func(_ context.Context, messages []Message) (string, error) {
-						chatCalls++
-						if tc.extra == 0 {
-							assert.Equal(t, previous, messages[0].Content)
-						} else {
-							assert.Equal(t, summaryHistoryHeading+"short summary", messages[0].Content)
-						}
-						return "reply", nil
-					},
-					summarize: func(_ context.Context, transcript string) (string, error) {
-						summaryCalls++
-						assert.Contains(t, transcript, previous)
-						return "short summary", nil
-					},
+				modelFunc: func(_ context.Context, messages []Message) (string, error) {
+					chatCalls++
+					if tc.extra == 0 {
+						assert.Equal(t, previous, messages[0].Content)
+					} else {
+						assert.Equal(t, summaryHistoryHeading+"short summary", messages[0].Content)
+					}
+					return "reply", nil
+				},
+				summarize: func(_ context.Context, transcript string) (string, error) {
+					summaryCalls++
+					assert.Contains(t, transcript, previous)
+					return "short summary", nil
 				},
 			}
 			defaultModel := modelResolverFixture{

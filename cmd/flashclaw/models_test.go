@@ -284,7 +284,8 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 
 func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 	ctx := t.Context()
-	state := t.TempDir()
+	state := filepath.Join(t.TempDir(), "codex")
+	require.NoError(t, os.Mkdir(state, 0700))
 	fixture, err := json.Marshal(map[string]any{
 		"access_token": "fixture-access", "refresh_token": "fixture-refresh", "account_id": "fixture-account",
 		"expires_at": time.Now().Add(time.Hour),
