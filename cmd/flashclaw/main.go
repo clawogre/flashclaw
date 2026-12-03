@@ -165,7 +165,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if cfg.Telegram.UserID <= 0 {
 		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
-	prompt = workspace.TelegramPromptWithData(prompt, layout.DataDir)
+	prompt = workspace.TelegramPrompt(prompt)
 	if cfg.Memory.Enabled {
 		prompt += "\n\n" + memory.ChatInstructions
 	}

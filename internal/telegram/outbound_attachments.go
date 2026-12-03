@@ -24,7 +24,7 @@ import (
 )
 
 const (
-	attachmentValidationNotice  = "⚠️ 未发送附件。请检查附件指令及出站目录下的文件类型和大小。"
+	attachmentValidationNotice  = "⚠️ 未发送附件。请检查附件指令中的原始文件路径、文件类型和大小。"
 	attachmentContextNotice     = "⚠️ 未发送附件。请在当前 Telegram 话题中直接提出发送请求。"
 	attachmentNotStartedNotice  = "⚠️ 附件发送未开始。"
 	attachmentUnconfirmedNotice = "⚠️ Telegram 未确认附件发送结果。部分或全部附件可能已送达，请先检查当前聊天或话题。"
@@ -43,7 +43,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		return attachmentNotStartedNotice, fmt.Errorf("start final attachment delivery: %w", err)
 	}
 	defer func() { <-m.slots }()
-	files, err := readOutboundAttachments(ctx, m.mediaRoot(), attachments)
+	files, err := m.readOutboundAttachments(ctx, attachments)
 	if err != nil {
 		_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
 		return attachmentValidationNotice, errors.Join(err, replyErr)
@@ -146,14 +146,19 @@ func appendPhotoBudgetNotice(reply, notice string) string {
 	return reply + suffix
 }
 
-func readOutboundAttachments(ctx context.Context, workspace string, attachments []outboundAttachment) ([]preparedAttachment, error) {
+func (m *mediaTransport) readOutboundAttachments(ctx context.Context, attachments []outboundAttachment) ([]preparedAttachment, error) {
 	if len(attachments) > maxAttachmentFiles {
 		return nil, errors.New("too many outbound attachments")
 	}
 	files := make([]preparedAttachment, 0, len(attachments))
 	remaining := int64(maxAttachmentBytes)
 	for _, attachment := range attachments {
-		file, err := readOutboundAttachment(ctx, workspace, attachment, remaining)
+		base := m.workspace
+		// Preserve the old logical name for deployments with a separate data directory.
+		if strings.HasPrefix(attachment.path, "media/outbound/") {
+			base = m.mediaRoot()
+		}
+		file, err := readOutboundAttachment(ctx, base, attachment, remaining)
 		if err != nil {
 			return nil, err
 		}
@@ -166,8 +171,8 @@ func readOutboundAttachments(ctx context.Context, workspace string, attachments 
 	return files, nil
 }
 
-func readOutboundAttachment(ctx context.Context, workspace string, attachment outboundAttachment, remaining int64) (preparedAttachment, error) {
-	f, info, err := tools.OpenTelegramOutbound(workspace, attachment.path)
+func readOutboundAttachment(ctx context.Context, base string, attachment outboundAttachment, remaining int64) (preparedAttachment, error) {
+	f, info, err := tools.OpenTelegramOutbound(base, attachment.path)
 	if err != nil {
 		return preparedAttachment{}, fmt.Errorf("open outbound attachment: %w", err)
 	}

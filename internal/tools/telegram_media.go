@@ -111,19 +111,44 @@ func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxByt
 	return "media/inbound/" + dirname + "/" + name, nil
 }
 
-// OpenTelegramOutbound opens a regular file under real, workspace-controlled
-// directories. Rooted opens and identity checks defend against path swaps.
-func OpenTelegramOutbound(workspace, path string) (*os.File, os.FileInfo, error) {
-	rel, ok := strings.CutPrefix(path, "media/outbound/")
-	if !ok || len(path) > 1024 || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:") || strings.ContainsFunc(rel, unicode.IsControl) {
-		return nil, nil, errors.New("use a workspace-relative path under media/outbound/")
+// OpenTelegramOutbound opens the original file, resolving relative names from
+// base. Walking from the volume root also checks ancestors of that base.
+func OpenTelegramOutbound(base, path string) (*os.File, os.FileInfo, error) {
+	volume := filepath.VolumeName(path)
+	absolute := filepath.IsAbs(path)
+	rel := path
+	if absolute {
+		rel = strings.TrimPrefix(path[len(volume):], "/")
 	}
-	if _, err := filepath.Localize(rel); err != nil || rel == "." {
-		return nil, nil, errors.New("invalid outbound path")
+	if len(path) > 1024 || (volume != "" && (!absolute || len(volume) != 2 || volume[1] != ':')) ||
+		rel == "." || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:") || strings.ContainsFunc(rel, unicode.IsControl) {
+		return nil, nil, errors.New("use an original local file path without traversal")
 	}
-	root, err := openMediaDir(workspace, "outbound", false)
+	local, err := filepath.Localize(rel)
 	if err != nil {
-		return nil, nil, errors.New("media/outbound is unavailable or unsafe")
+		return nil, nil, errors.New("invalid attachment path")
+	}
+	if runtime.GOOS == "windows" {
+		for component := range strings.SplitSeq(rel, "/") {
+			if strings.TrimRight(component, " .") != component {
+				return nil, nil, errors.New("attachment path has an ambiguous Windows component")
+			}
+		}
+	}
+	if !absolute {
+		if base == "" {
+			return nil, nil, errors.New("attachment workspace is unavailable")
+		}
+		path, err = filepath.Abs(filepath.Join(base, local))
+		if err != nil {
+			return nil, nil, fmt.Errorf("resolve attachment path: %w", err)
+		}
+		volume = filepath.VolumeName(path)
+		rel = filepath.ToSlash(path[len(volume)+1:])
+	}
+	root, err := os.OpenRoot(volume + string(filepath.Separator))
+	if err != nil {
+		return nil, nil, fmt.Errorf("open attachment volume: %w", err)
 	}
 	defer func() { _ = root.Close() }()
 	parts := strings.Split(rel, "/")

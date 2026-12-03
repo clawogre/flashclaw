@@ -68,7 +68,8 @@ func attachmentTestBot(t *testing.T, handle func(string, *http.Request) (*http.R
 
 func attachmentTestWorkspace(t *testing.T, files map[string]string) *mediaTransport {
 	t.Helper()
-	ws := t.TempDir()
+	ws, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
 	out := filepath.Join(ws, "media", "outbound")
 	require.NoError(t, os.MkdirAll(out, 0o700))
 	for name, content := range files {
@@ -334,7 +335,6 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 	const prose = "Here are the requested files."
 	const caption = "Weekly <report> *plain*"
 	testJPEG, _ := testAttachmentPhotos(t)
-	media := attachmentTestWorkspace(t, map[string]string{"周 报.pdf": "test-document", "photo.jpg": testJPEG, "last.txt": "third"})
 	k := conversation.Key{ChatID: -1001234}
 	files := []outboundAttachment{
 		{"document", "media/outbound/周 报.pdf", caption},
@@ -346,11 +346,13 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 		want                []string
 	}{
 		{name: "mixed files in order", want: []string{"sendRichMessage", "sendDocument", "sendPhoto", "sendDocument"}},
+		{name: "path replaced after validation", issue: "replace", want: []string{"sendRichMessage", "sendDocument", "sendPhoto", "sendDocument"}},
 		{name: "ordinary rich text fallback", issue: "rich", want: []string{"sendRichMessage", "sendMessage", "sendDocument", "sendPhoto", "sendDocument"}},
 		{name: "unconfirmed prose", issue: "text", notice: attachmentNotStartedNotice, want: []string{"sendRichMessage", "sendMessage"}},
 		{name: "unconfirmed photo after document", issue: "photo", notice: attachmentUnconfirmedNotice, want: []string{"sendRichMessage", "sendDocument", "sendPhoto", "sendMessage"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			media := attachmentTestWorkspace(t, map[string]string{"周 报.pdf": "test-document", "photo.jpg": testJPEG, "last.txt": "third"})
 			var methods []string
 			uploads := 0
 			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
@@ -363,6 +365,11 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 						t.Errorf("wrong final text: %v", r.Form)
 					}
 					switch tc.issue {
+					case "replace":
+						path := filepath.Join(media.workspace, filepath.FromSlash(files[0].path))
+						if assert.NoError(t, os.Rename(path, path+".original")) {
+							assert.NoError(t, os.WriteFile(path, []byte("replacement"), 0o600))
+						}
 					case "rich":
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"Bad Request"}`)
@@ -428,8 +435,9 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 	large("full-2", maxFile)
 	large("extra", 1)
 	fixtures := []struct{ name, kind, path string }{
-		{"absolute", "document", filepath.Join(out, "ok.txt")},
 		{"URL", "document", "https://example.invalid/file"},
+		{"absolute traversal", "document", filepath.ToSlash(out) + "/../outbound/ok.txt"},
+		{"directory", "document", filepath.ToSlash(out)},
 		{"traversal", "document", "media/outbound/../outbound/ok.txt"},
 		{"inbound", "document", "media/inbound/ok.txt"},
 		{"missing", "document", "media/outbound/missing.txt"},
@@ -479,9 +487,15 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 			reject(t, []outboundAttachment{{"document", "media/outbound/ok.txt", ""}, {tc.kind, tc.path, ""}})
 		})
 	}
+	t.Run("same file by relative and absolute paths", func(t *testing.T) {
+		reject(t, []outboundAttachment{
+			{"document", "media/outbound/ok.txt", ""},
+			{"document", filepath.ToSlash(filepath.Join(out, "ok.txt")), ""},
+		})
+	})
 	t.Run("aggregate", func(t *testing.T) {
 		files := []outboundAttachment{{"document", "media/outbound/full-1", ""}, {"document", "media/outbound/full-2", ""}}
-		if loaded, err := readOutboundAttachments(t.Context(), media.workspace, files); len(loaded) != 2 || err != nil {
+		if loaded, err := media.readOutboundAttachments(t.Context(), files); len(loaded) != 2 || err != nil {
 			t.Fatalf("exact byte limit: loaded %d files, %v", len(loaded), err)
 		}
 		reject(t, append(files, outboundAttachment{"document", "media/outbound/extra", ""}))
