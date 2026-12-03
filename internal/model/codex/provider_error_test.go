@@ -2,7 +2,6 @@ package codex
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -62,8 +61,9 @@ func TestInferenceHTTPDiagnosticsWithoutTracing(t *testing.T) {
 					prefix = ErrRateLimited.Error() + " (HTTP 429)"
 				}
 				_, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: echoed}})
-				if err == nil || err.Error() != prefix+": "+tc.want || (backend == "codex" && !errors.Is(err, ErrRateLimited)) {
-					t.Fatalf("wrong diagnostic: %v", err)
+				require.EqualError(t, err, prefix+": "+tc.want)
+				if backend == "codex" {
+					require.ErrorIs(t, err, ErrRateLimited)
 				}
 			})
 		}
@@ -91,9 +91,7 @@ func TestCodexDiagnosticsScrubRotatedCredentials(t *testing.T) {
 	const expected = "Codex inference HTTP 503: {\"unknown\":[\"echoed synthetic workspace note\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\",\"[REDACTED]\"]}\n"
 	for range 2 {
 		_, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
-		if err == nil || err.Error() != expected {
-			t.Fatalf("unexpected rotated credential diagnostic: %v", err)
-		}
+		require.EqualError(t, err, expected, "rotated credential diagnostic")
 	}
 	require.Equal(t, 1, refreshes, "refresh requests = %d", refreshes)
 }
@@ -101,12 +99,11 @@ func TestCodexDiagnosticsScrubRotatedCredentials(t *testing.T) {
 func TestCodexFailureEventOmitsIncompleteOrAmbiguousFrame(t *testing.T) {
 	const frame = `data: {"type":"error","code":"usage_limit_reached","message":"fixture marker"}`
 	_, err := readCompletion(strings.NewReader(frame+"\n"), responseOptions{})
-	if !errors.Is(err, sseUnexpectedEOF) || strings.Contains(err.Error(), "fixture marker") {
-		t.Fatalf("incomplete event error: %v", err)
-	}
+	require.ErrorIs(t, err, sseUnexpectedEOF)
+	require.NotContains(t, err.Error(), "fixture marker", "incomplete event diagnostic")
 	ambiguous := strings.Replace(frame, `"message":`, `"message":"extra","message":`, 1)
 	_, err = readCompletion(strings.NewReader(ambiguous+"\n\n"), responseOptions{})
-	if !errors.Is(err, ErrQuota) || !strings.Contains(err.Error(), "ambiguous event JSON") || strings.Contains(err.Error(), "fixture marker") {
-		t.Fatalf("ambiguous event error: %v", err)
-	}
+	require.ErrorIs(t, err, ErrQuota)
+	assert.ErrorContains(t, err, "ambiguous event JSON")
+	assert.NotContains(t, err.Error(), "fixture marker", "ambiguous event diagnostic")
 }

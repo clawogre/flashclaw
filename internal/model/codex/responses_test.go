@@ -14,6 +14,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -25,21 +26,19 @@ func TestCodexRequestTimeouts(t *testing.T) {
 	require.NoError(t, err)
 	m, err := NewModel(s, "test-model", "", "")
 	require.NoError(t, err)
-	if got, want := s.client.http.Timeout, 75*time.Second; got != want {
-		t.Errorf("OAuth request timeout = %v, want %v", got, want)
-	}
-	if got, want := m.inference.http.Timeout, 10*time.Minute; got != want {
-		t.Errorf("inference request timeout = %v, want %v", got, want)
-	}
+	assert.Equal(t, 75*time.Second, s.client.http.Timeout, "OAuth request timeout")
+	assert.Equal(t, 10*time.Minute, m.inference.http.Timeout, "inference request timeout")
 }
 
 func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 	const prompt = "Workspace test instructions.\n\n- Keep formatting."
 	access := mockAccess("workspace")
 	s := testSession(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/responses" || r.Header.Get("Authorization") != "Bearer "+access || r.Header.Get("ChatGPT-Account-Id") != "workspace" || r.Header.Get("originator") != "flashclaw" || r.Header.Get("Accept") != "text/event-stream" {
-			t.Error("wrong inference request")
-		}
+		assert.Equal(t, "/responses", r.URL.Path, "inference endpoint")
+		assert.Equal(t, "Bearer "+access, r.Header.Get("Authorization"), "Authorization header")
+		assert.Equal(t, "workspace", r.Header.Get("ChatGPT-Account-Id"), "account header")
+		assert.Equal(t, "flashclaw", r.Header.Get("originator"), "originator header")
+		assert.Equal(t, "text/event-stream", r.Header.Get("Accept"), "Accept header")
 		var req struct {
 			Model              string
 			Store              *bool
@@ -49,25 +48,41 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 			Tools              json.RawMessage
 			PreviousResponseID string `json:"previous_response_id"`
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Model != "test-model" || req.Store == nil || *req.Store || !req.Stream || req.Instructions != prompt || req.Tools != nil || req.PreviousResponseID != "" || len(req.Input) != 3 {
-			t.Error("wrong request body")
-			w.WriteHeader(400)
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req), "decode inference request") {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !assert.Equal(t, "test-model", req.Model, "inference model") ||
+			!assert.NotNil(t, req.Store, "store must be set explicitly") ||
+			!assert.False(t, *req.Store, "store must be disabled") ||
+			!assert.True(t, req.Stream, "streaming must be enabled") ||
+			!assert.Equal(t, prompt, req.Instructions) ||
+			!assert.Nil(t, req.Tools, "text-only request must omit tools") ||
+			!assert.Empty(t, req.PreviousResponseID, "history replay must not reference a previous response") ||
+			!assert.Len(t, req.Input, 3, "history replay messages") {
+			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
 		roles := []string{"user", "assistant", "user"}
 		text := []string{"first", "prior", "follow-up"}
 		for i, item := range req.Input {
-			if item.Type != "message" || item.Role != roles[i] || len(item.Content) != 1 || item.Content[0]["text"] != text[i] {
-				t.Errorf("wrong history item %d: %#v", i, item)
+			assert.Equal(t, "message", item.Type, "history item %d type", i)
+			assert.Equal(t, roles[i], item.Role, "history item %d role", i)
+			if !assert.Len(t, item.Content, 1, "history item %d content", i) {
 				continue
 			}
+			part := item.Content[0]
+			assert.Equal(t, text[i], part["text"], "history item %d text", i)
 			if i == 1 {
-				a, ok := item.Content[0]["annotations"].([]any)
-				if item.Status != "completed" || item.Content[0]["type"] != "output_text" || !ok || len(a) != 0 {
-					t.Error("wrong assistant replay shape")
+				assert.Equal(t, "completed", item.Status, "assistant replay status")
+				assert.Equal(t, "output_text", part["type"], "assistant replay part type")
+				annotations, ok := part["annotations"].([]any)
+				if assert.True(t, ok, "assistant annotations must be an array") {
+					assert.Len(t, annotations, 0, "assistant replay annotations")
 				}
-			} else if item.Content[0]["type"] != "input_text" || item.Status != "" {
-				t.Error("wrong user replay shape")
+			} else {
+				assert.Equal(t, "input_text", part["type"], "user replay part type")
+				assert.Empty(t, item.Status, "user replay status")
 			}
 		}
 		w.Header().Set("Content-Type", "text/plain")
@@ -83,9 +98,8 @@ func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
 	m, err := NewModel(s, "test-model", prompt, "")
 	require.NoError(t, err)
 	got, err := m.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "first"}, {Role: "assistant", Content: "prior"}, {Role: "user", Content: "follow-up"}})
-	if err != nil || got != "final text" {
-		t.Fatalf("got %q, %v", got, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, "final text", got)
 }
 
 func TestFailureNeverReturnsPartialText(t *testing.T) {
@@ -105,8 +119,12 @@ func TestFailureNeverReturnsPartialText(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			v, err := readResponse(&http.Response{StatusCode: tt.status, Header: http.Header{"Content-Type": {tt.typ}}, Body: io.NopCloser(strings.NewReader(tt.body))}, responseOptions{})
-			if v.text != "" || !errors.Is(err, tt.want) || strings.Contains(err.Error(), "private error") != (tt.status != http.StatusOK && strings.Contains(tt.body, "private error")) {
-				t.Fatalf("got %q, %v", v.text, err)
+			assert.Empty(t, v.text, "failure returned partial completion text")
+			require.ErrorIs(t, err, tt.want)
+			if tt.status != http.StatusOK && strings.Contains(tt.body, "private error") {
+				assert.Contains(t, err.Error(), "private error", "HTTP diagnostic must retain the response body")
+			} else {
+				assert.NotContains(t, err.Error(), "private error")
 			}
 		})
 	}
@@ -136,27 +154,27 @@ func TestProtocolReasonForStreamFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := readResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {tc.typ}}, Body: io.NopCloser(strings.NewReader(tc.body))}, responseOptions{})
-			if result.text != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("wrapped: %w", err)) != tc.reason || strings.Contains(err.Error(), secret) != (tc.name == "error") {
-				t.Fatalf("result text = %q, error = %v, reason = %q, want %q", result.text, err, ProtocolReason(err), tc.reason)
+			assert.Empty(t, result.text, "protocol failure returned completion text")
+			require.ErrorIs(t, err, ErrProtocol)
+			assert.Equal(t, tc.reason, ProtocolReason(fmt.Errorf("wrapped: %w", err)), "wrapped protocol reason")
+			if tc.name == "error" {
+				assert.Contains(t, err.Error(), secret, "upstream error event code")
+			} else {
+				assert.NotContains(t, err.Error(), secret)
 			}
 		})
 	}
 	_, err := readCompletion(iotest.ErrReader(errors.New(secret)), responseOptions{})
-	if !errors.Is(err, ErrProtocol) || ProtocolReason(err) != "sse_read_failed" || strings.Contains(err.Error(), secret) {
-		t.Fatalf("read fault = %v (%q)", err, ProtocolReason(err))
-	}
+	require.ErrorIs(t, err, ErrProtocol)
+	require.Equal(t, "sse_read_failed", ProtocolReason(err))
+	require.NotContains(t, err.Error(), secret)
 	_, err = readCompletion(iotest.ErrReader(context.DeadlineExceeded), responseOptions{})
-	if !errors.Is(err, context.DeadlineExceeded) || ProtocolReason(err) != "" {
-		t.Fatalf("read deadline = %v (%q)", err, ProtocolReason(err))
-	}
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.Empty(t, ProtocolReason(err), "read deadline is not a protocol failure")
 	for _, err := range []error{nil, ErrQuota, ErrRateLimited, ErrLoginRequired, errors.New(secret)} {
-		if reason := ProtocolReason(err); reason != "" {
-			t.Errorf("unrelated error %v got reason %q", err, reason)
-		}
+		assert.Empty(t, ProtocolReason(err), "unrelated error: %v", err)
 	}
-	if got := ProtocolReason(ErrProtocol); got != "unspecified" {
-		t.Errorf("bare sentinel reason = %q", got)
-	}
+	assert.Equal(t, "unspecified", ProtocolReason(ErrProtocol), "bare protocol sentinel")
 }
 
 func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
@@ -193,13 +211,17 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 			ctx := redact.WithSecrets(t.Context(), configured)
 			text, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "synthetic input"}})
 			prefix := tc.cause.Error() + ": "
+			assert.Empty(t, text, "failure returned streamed text")
+			require.ErrorIs(t, err, tc.cause)
+			assert.Equal(t, string(tc.reason), ProtocolReason(err))
 			diagnostic, ok := strings.CutPrefix(err.Error(), prefix)
-			if text != "" || !errors.Is(err, tc.cause) || ProtocolReason(err) != string(tc.reason) || !ok ||
-				!json.Valid([]byte(diagnostic)) || !strings.Contains(diagnostic, rawMarker) || !strings.Contains(diagnostic, code) ||
-				!strings.Contains(diagnostic, "Human diagnostic 🧪 [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]") ||
-				strings.Contains(diagnostic, "prior stream text") || strings.Contains(diagnostic, "prior reasoning fixture") ||
-				strings.Contains(diagnostic, "opaque reasoning fixture") {
-				t.Fatalf("text=%q error=%v protocol=%q", text, err, ProtocolReason(err))
+			require.True(t, ok, "missing diagnostic prefix %q", prefix)
+			assert.True(t, json.Valid([]byte(diagnostic)), "diagnostic must be valid JSON")
+			assert.Contains(t, diagnostic, rawMarker)
+			assert.Contains(t, diagnostic, code)
+			assert.Contains(t, diagnostic, "Human diagnostic 🧪 [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]")
+			for _, omitted := range []string{"prior stream text", "prior reasoning fixture", "opaque reasoning fixture"} {
+				assert.NotContains(t, diagnostic, omitted)
 			}
 		})
 	}
@@ -212,7 +234,6 @@ func TestCodexTransportErrorKeepsCause(t *testing.T) {
 		return nil, cause
 	})}}
 	_, err := c.post(t.Context(), "https://synthetic.invalid?token=opaque", "application/json", strings.NewReader("{}"), nil)
-	if !errors.Is(err, cause) || err.Error() != "Codex HTTP request failed" {
-		t.Fatalf("wrong transport error: %v", err)
-	}
+	require.ErrorIs(t, err, cause)
+	require.EqualError(t, err, "Codex HTTP request failed")
 }

@@ -71,11 +71,9 @@ func TestSendFinalReply(t *testing.T) {
 			client := &http.Client{Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
 				defer r.Body.Close()
 				method, ok := strings.CutPrefix(r.URL.String(), serverURL+"/bot"+token+"/")
-				if !ok || r.Method != http.MethodPost {
-					t.Errorf("unexpected Bot API request: %s %s", r.Method, r.URL)
-				}
-				if err := r.ParseMultipartForm(1 << 16); err != nil {
-					t.Errorf("parse Bot API form: %v", err)
+				assert.True(t, ok, "unexpected Bot API URL: %s", r.URL)
+				assert.Equal(t, http.MethodPost, r.Method, "Bot API request method")
+				if err := r.ParseMultipartForm(1 << 16); !assert.NoError(t, err, "parse Bot API form") {
 					return nil, err
 				}
 				defer r.MultipartForm.RemoveAll()
@@ -91,32 +89,22 @@ func TestSendFinalReply(t *testing.T) {
 				if got := form["message_thread_id"]; !slices.Equal(got, wantThread) {
 					t.Errorf("%s message_thread_id = %q, want %q", method, got, wantThread)
 				}
-				if form.Has("reply_parameters") {
-					t.Errorf("formal reply used quote metadata: %q", form.Get("reply_parameters"))
-				}
-				if form.Has("parse_mode") {
-					t.Errorf("%s unexpectedly set parse_mode", method)
-				}
+				assert.False(t, form.Has("reply_parameters"), "formal reply used quote metadata")
+				assert.False(t, form.Has("parse_mode"), "%s set parse_mode", method)
 				status, body := tc.status, tc.body
 				switch method {
 				case "sendRichMessage":
 					var rich map[string]any
-					if raw := form.Get("rich_message"); json.Unmarshal([]byte(raw), &rich) != nil || len(rich) != 1 || rich["markdown"] != reply {
-						t.Errorf("rich_message = %q, want only the original Markdown", raw)
+					if assert.NoError(t, json.Unmarshal([]byte(form.Get("rich_message")), &rich), "decode rich_message") {
+						assert.Equal(t, map[string]any{"markdown": reply}, rich, "rich_message must contain only the original Markdown")
 					}
-					if form.Has("text") {
-						t.Error("rich request unexpectedly set text")
-					}
+					assert.False(t, form.Has("text"), "rich request set text")
 					if tc.transportErr != nil {
 						return nil, tc.transportErr
 					}
 				case "sendMessage":
-					if got := form.Get("text"); got != reply {
-						t.Errorf("plain text = %q, want original %q", got, reply)
-					}
-					if form.Has("rich_message") {
-						t.Error("plain request unexpectedly set rich_message")
-					}
+					assert.Equal(t, reply, form.Get("text"), "plain fallback must preserve the original text")
+					assert.False(t, form.Has("rich_message"), "plain request set rich_message")
 					status, body = http.StatusOK, success
 					if tc.fallbackFails {
 						status, body = http.StatusBadRequest, badReply
@@ -130,24 +118,24 @@ func TestSendFinalReply(t *testing.T) {
 			require.NoError(t, err)
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core).With(zap.String("turn_id", "test"))
-			if _, err := sendFinalReply(t.Context(), b, key, reply, logger); (err != nil) != tc.wantErr {
-				t.Errorf("sendFinalReply error = %v, want error %t", err, tc.wantErr)
+			_, err = sendFinalReply(t.Context(), b, key, reply, logger)
+			if tc.wantErr {
+				assert.Error(t, err)
+			} else {
+				assert.NoError(t, err)
 			}
 			wantCalls := []string{"sendRichMessage"}
 			if tc.fallback != "" {
 				wantCalls = append(wantCalls, "sendMessage")
 				entries := logs.All()
-				if len(entries) != 1 {
-					t.Errorf("fallback logged %d entries, want 1", len(entries))
-				} else if fields := entries[0].ContextMap(); len(fields) != 2 || fields["reason"] != tc.fallback || fields["turn_id"] != "test" || strings.Contains(entries[0].Message, "private body") {
-					t.Errorf("unexpected fallback log: %q %v", entries[0].Message, fields)
+				if assert.Len(t, entries, 1, "fallback logs") {
+					assert.Equal(t, map[string]any{"reason": tc.fallback, "turn_id": "test"}, entries[0].ContextMap(), "fallback log fields")
+					assert.NotContains(t, entries[0].Message, "private body", "fallback log message")
 				}
-			} else if logs.Len() != 0 {
-				t.Error("unexpected fallback log")
+			} else {
+				assert.Zero(t, logs.Len(), "unexpected fallback log")
 			}
-			if !slices.Equal(calls, wantCalls) {
-				t.Errorf("Bot API methods = %v, want %v", calls, wantCalls)
-			}
+			assert.Equal(t, wantCalls, calls, "Bot API method sequence")
 		})
 	}
 }
@@ -193,20 +181,17 @@ func TestDeliverTurnRequiresTelegramReceipt(t *testing.T) {
 			} else if tc.plainFallback {
 				wantCalls = append(wantCalls, "sendMessage")
 			}
-			if got := deliverTurn(t.Context(), b, key, kind, finalReply{text: "sample reply"}, nil, "turn-fixture", zap.New(core)); got != tc.wantAccepted {
-				t.Errorf("deliverTurn = %t, want %t", got, tc.wantAccepted)
-			}
-			if !slices.Equal(calls, wantCalls) {
-				t.Errorf("Bot API methods = %v, want %v (no resend after uncertain results)", calls, wantCalls)
-			}
+			accepted := deliverTurn(t.Context(), b, key, kind, finalReply{text: "sample reply"}, nil, "turn-fixture", zap.New(core))
+			assert.Equal(t, tc.wantAccepted, accepted, "Telegram delivery accepted")
+			assert.Equal(t, wantCalls, calls, "no resend after uncertain results")
 			acked := logs.FilterMessage("Telegram reply acknowledged")
 			unconfirmed := logs.FilterMessage("Telegram reply unconfirmed")
 			if tc.wantAccepted {
-				if acked.Len() != 1 || unconfirmed.Len() != 0 {
-					t.Errorf("acknowledged=%d unconfirmed=%d, want 1/0", acked.Len(), unconfirmed.Len())
-				}
-			} else if acked.Len() != 0 || unconfirmed.FilterField(zap.String("outcome", "invalid_response")).Len() != 1 {
-				t.Errorf("acknowledged=%d unconfirmed=%v, want one invalid_response warning and no acknowledgment", acked.Len(), unconfirmed.All())
+				assert.Equal(t, 1, acked.Len(), "acknowledged replies")
+				assert.Zero(t, unconfirmed.Len(), "unconfirmed replies")
+			} else {
+				assert.Zero(t, acked.Len(), "acknowledged replies")
+				assert.Equal(t, 1, unconfirmed.FilterField(zap.String("outcome", "invalid_response")).Len(), "invalid-response warnings")
 			}
 			for _, entry := range logs.All() {
 				fields, _ := json.Marshal(entry.ContextMap())

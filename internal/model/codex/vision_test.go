@@ -357,9 +357,9 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 						return
 					}
 					var overflow *model.LocalImageRequestOverflow
-					if _, err := tc.call(); !errors.As(err, &overflow) || calls != before+2 {
-						t.Fatalf("expected local overflow with no outbound request: %v", err)
-					}
+					_, err := tc.call()
+					require.ErrorAs(t, err, &overflow)
+					require.Equal(t, before+2, calls, "local overflow must not POST")
 				})
 			}
 			t.Run("combined tokens", func(t *testing.T) {
@@ -373,9 +373,9 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				}
 				two := append(one, conversation.Message{Role: "user", ImageIDs: []string{largeID}})
 				var overflow *model.LocalImageTokenOverflow
-				if _, err := provider.Complete(ctx, two); !errors.As(err, &overflow) || calls != before+1 {
-					t.Fatalf("repeated image occurrence did not cause local overflow: %v", err)
-				}
+				_, err := provider.Complete(ctx, two)
+				require.ErrorAs(t, err, &overflow, "both image occurrences must count toward the budget")
+				require.Equal(t, before+1, calls, "local overflow must not POST")
 				plain := []conversation.Message{{Role: "user", Content: strings.Repeat("雪", 201_000) + " image://" + largeID}}
 				if _, err := provider.Complete(ctx, plain); err != nil || calls != before+2 {
 					t.Fatalf("combined budget changed text-only provider behavior: %v", err)
@@ -399,9 +399,8 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				}
 				setLimit(exact - 1)
 				var overflow *model.LocalImageRequestOverflow
-				if err := call(); !errors.As(err, &overflow) || calls != before+5 {
-					t.Fatalf("expected continuation overflow without second POST: %v", err)
-				}
+				require.ErrorAs(t, call(), &overflow)
+				require.Equal(t, before+5, calls, "overflowing continuation must not POST")
 			})
 			t.Run("warning", func(t *testing.T) {
 				messages := make([]conversation.Message, 7)
@@ -416,9 +415,9 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				before := calls
 				setLimit(16 << 20)
 				var overflow *model.LocalImageRequestOverflow
-				if err := call(); !errors.As(err, &overflow) || calls != before || logs.Len() != 0 {
-					t.Fatalf("rejected candidate posted or warned: %v", err)
-				}
+				require.ErrorAs(t, call(), &overflow)
+				require.Equal(t, before, calls, "rejected candidate must not POST")
+				require.Zero(t, logs.Len(), "rejected candidate must not warn")
 				setLimit(0)
 				if err := call(); err != nil || calls != before+2 {
 					t.Fatalf("large image continuation failed: %v", err)

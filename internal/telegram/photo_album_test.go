@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -184,9 +185,9 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				return w.Result(), nil
 			})
 			album := q.pop()
-			if album.album == nil || len(album.album.members) != 5 || q.pop() != (incoming{}) {
-				t.Fatal("expected exactly one sealed turn before inference")
-			}
+			require.NotNil(t, album.album, "sealed album")
+			require.Len(t, album.album.members, 5, "sealed members")
+			require.True(t, q.pop() == (incoming{}), "expected only one sealed turn before inference")
 			done := make(chan struct{})
 			sess := conversation.New(provider, history, key)
 			go func() {
@@ -202,30 +203,32 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			for i, id := range ids[:5] {
 				label += fmt.Sprintf("\n%d. image://%s", i+1, id)
 			}
-			if !slices.Equal(req.items, want) || !slices.Equal(req.imageURLs, urls[:5]) || !slices.Equal(req.imageLabels, []string{label}) || req.tools["manage_ticker"] {
-				t.Error("album was not encoded as an ordered image list on a single user message")
-			}
+			assert.Equal(t, want, req.items, "single user message with ordered image parts")
+			assert.Equal(t, urls[:5], req.imageURLs, "album image order")
+			assert.Equal(t, []string{label}, req.imageLabels, "album image labels")
+			assert.False(t, req.tools["manage_ticker"], "album turn advertised manage_ticker")
 			req.reply <- tickerTestResponse{text: answer}
 			waitTicker(t, ctx, done)
 			_, rows := loadContextTestTurns(t, history, key)
-			if replies != 1 || downloads != 5 || len(rows) != 1 || rows[0].Turn != (conversation.Turn{User: wantCaption, Assistant: answer}) ||
-				!slices.Equal(rows[0].ImageIDs, ids[:5]) {
-				t.Fatal("album did not persist as one turn and one reply")
-			}
+			require.Equal(t, 1, replies, "album reply count")
+			require.Equal(t, 5, downloads, "album download count")
+			require.Len(t, rows, 1, "stored album turns")
+			require.Equal(t, conversation.Turn{User: wantCaption, Assistant: answer}, rows[0].Turn)
+			require.Equal(t, ids[:5], rows[0].ImageIDs, "stored image order")
 			result := make(chan error, 1)
 			ctx = conversation.WithImageStore(ctx, media.images)
 			go func() { _, err := sess.Reply(ctx, "Next text"); result <- err }()
 			req = waitTicker(t, ctx, requests)
 			want = append(want, tickerTestItem{kind: "assistant", text: answer}, tickerTestItem{kind: "user", text: "Next text"})
-			if !slices.Equal(req.items, want) || !slices.Equal(req.imageURLs, urls[:5]) || !slices.Equal(req.imageLabels, []string{label}) {
-				t.Error("album history failed to replay as one user message")
-			}
+			assert.Equal(t, want, req.items, "album history must replay as one user message")
+			assert.Equal(t, urls[:5], req.imageURLs, "replayed image order")
+			assert.Equal(t, []string{label}, req.imageLabels, "replayed image labels")
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			require.NoError(t, waitTicker(t, ctx, result))
 			group, err := media.restoreGroup(ctx, key, mediaGroupReply{messageID: 22, kind: "photo", userID: user})
-			if err != nil || group.ID != "five-photo-fixture" || !slices.Equal(groupReferences(group), ids[:5]) {
-				t.Fatalf("member lookup did not restore exact group order: %v", err)
-			}
+			require.NoError(t, err, "restore album by member")
+			require.Equal(t, "five-photo-fixture", group.ID)
+			require.Equal(t, ids[:5], groupReferences(group), "restored member order")
 			if _, err := media.restoreGroup(ctx, key, mediaGroupReply{groupID: group.ID, messageID: 200, kind: "photo", userID: user}); !errors.Is(err, errMediaGroupUnavailable) {
 				t.Fatalf("unmatched late member bound to a completed group: %v", err)
 			}
@@ -337,10 +340,11 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			require.NoError(t, history.AddTurnInputs(ctx, key, turn, literal))
 			require.NoError(t, history.FinishTurn(ctx, key, turn, "Album answer"))
 			_, rows := loadContextTestTurns(t, history, key)
-			if len(rows) != 1 || rows[0].User != literal || len(rows[0].ToolRounds) != 1 ||
-				rows[0].ToolRounds[0].InputBytes != 0 || !slices.Equal(rows[0].ImageIDs, ids) {
-				t.Fatal("captionless turn lost its stored image order or zero tool boundary")
-			}
+			require.Len(t, rows, 1, "stored captionless turns")
+			require.Equal(t, literal, rows[0].User, "stored follow-up text")
+			require.Len(t, rows[0].ToolRounds, 1)
+			require.Zero(t, rows[0].ToolRounds[0].InputBytes, "tool boundary before follow-up text")
+			require.Equal(t, ids, rows[0].ImageIDs, "stored image order")
 			done := make(chan error, 1)
 			ctx = conversation.WithImageStore(ctx, images)
 			go func() {
@@ -356,8 +360,9 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 				{kind: "assistant", text: "Album answer"},
 				{kind: "user", text: "Next"},
 			}
-			if !slices.Equal(req.items, want) || len(req.imageURLs) != 2 || req.imageURLs[0] != req.imageURLs[1] {
-				t.Error("wrong captionless album wire replay")
+			assert.Equal(t, want, req.items, "captionless replay order")
+			if assert.Len(t, req.imageURLs, 2, "captionless replay images") {
+				assert.Equal(t, req.imageURLs[0], req.imageURLs[1], "repeated image bytes")
 			}
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			require.NoError(t, waitTicker(t, ctx, done))
