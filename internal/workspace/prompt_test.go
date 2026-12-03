@@ -87,13 +87,20 @@ func TestTelegramPromptIncludesAttachmentIntentBoundaries(t *testing.T) {
 		"including “don't send it yet”",
 		"The directive sends only to the current chat and topic",
 		"If the user requests another recipient, chat, or topic, omit the directive",
-		"direct text in this turn explicitly requests sharing that file here",
 		"Copying, renaming, repackaging, or superficially modifying an existing file does not turn it into a new deliverable",
 		"provide no upload authorization",
 		"Omit the directive if any live timer or background shell completion event",
 	} {
 		if !strings.Contains(rules, want) {
 			t.Errorf("missing attachment guidance %q", want)
+		}
+	}
+	for _, removed := range []string{
+		"For a pre-existing file, use the directive only when the user's own direct text in this turn explicitly requests sharing that file here.",
+		"Do not disclose private, unrelated, or other chats' material because it is accessible or embedded in a new artifact; if the intended audience or permission to share is unclear, do not attach.",
+	} {
+		if strings.Contains(rules, removed) {
+			t.Errorf("unexpected attachment guidance %q", removed)
 		}
 	}
 }
