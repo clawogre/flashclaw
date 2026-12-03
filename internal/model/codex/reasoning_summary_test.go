@@ -211,7 +211,7 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
 			first := make(chan map[string]json.RawMessage, 1)
-			m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+			m := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
 				switch requests.Add(1) {
 				case 1:
 					original := summaryTestRequest(t, r, true)
@@ -241,6 +241,7 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 					w.WriteHeader(http.StatusInternalServerError)
 				}
 			})
+			m.reasoningEffort = ""
 			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { t.Errorf("unexpected summary %q", text) })
 			got, err := summaryTestComplete(ctx, m)
 			wantRequests := int32(1)
@@ -256,14 +257,14 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 				}
 				return
 			}
-			if err == nil || got != "" || strings.Contains(err.Error(), "private") {
+			if err == nil || got != "" {
 				t.Fatalf("failure returned %q, %v", got, err)
 			}
 			if tc.wantError != nil {
 				if !errors.Is(err, tc.wantError) {
 					t.Fatalf("error = %v, want %v", err, tc.wantError)
 				}
-			} else if want := fmt.Sprintf("Codex inference HTTP %d", tc.status); err.Error() != want {
+			} else if want := fmt.Sprintf("Codex inference HTTP %d", tc.status); !strings.HasPrefix(err.Error(), want+": ") || !strings.HasSuffix(err.Error(), tc.body) {
 				t.Fatalf("error = %v, want %q", err, want)
 			}
 		})

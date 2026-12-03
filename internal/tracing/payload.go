@@ -22,20 +22,6 @@ func newScrubber(secrets []string) scrubber {
 	return scrubber{redact.New(secrets...)}
 }
 
-var keyNormalizer = strings.NewReplacer("_", "", "-", "", " ", "", ".", "")
-
-func sensitiveKey(key string) bool {
-	key = keyNormalizer.Replace(strings.ToLower(key))
-	switch key {
-	case "authorization", "proxyauthorization", "headers", "httpheaders", "requestheaders", "responseheaders",
-		"cookie", "cookies", "setcookie", "auth", "credentials", "secret", "password", "passwd", "privatekey",
-		"encryptedcontent", "codeverifier", "authorizationcode", "deviceauthid", "usercode", "chatgptaccountid":
-		return true
-	}
-	return strings.HasSuffix(key, "apikey") || strings.HasSuffix(key, "secret") || strings.HasSuffix(key, "secretkey") ||
-		strings.HasSuffix(key, "publickey") || strings.HasSuffix(key, "token")
-}
-
 func parseJSON(body []byte) (any, bool) {
 	if !json.Valid(body) {
 		return nil, false
@@ -54,7 +40,7 @@ func (s scrubber) value(value any, depth int, changed *bool) (any, error) {
 	switch v := value.(type) {
 	case map[string]any:
 		for key, item := range v {
-			if sensitiveKey(key) {
+			if redact.SensitiveKey(key) {
 				delete(v, key)
 				*changed = true
 				continue

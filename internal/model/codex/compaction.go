@@ -86,7 +86,9 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		}
 		return "", err
 	}
-	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation, imageCount: imageCount}, func(completed completion) error {
+	_, err = m.completeRound(ctx, body, responseOptions{compaction: true, operation: operation, imageCount: imageCount, rejectEcho: func(body string) error {
+		return vision.RejectModelImageEcho(imageParts, true, body)
+	}}, func(completed completion) error {
 		for _, urls := range imageParts {
 			for _, url := range urls {
 				if err := completed.rejectImageEcho(url.DataURL()); err != nil {

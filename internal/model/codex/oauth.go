@@ -12,8 +12,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -32,10 +34,11 @@ type client struct {
 	endpoints endpoints
 }
 type credentials struct {
-	Access  string    `json:"access_token"`
-	Refresh string    `json:"refresh_token"`
-	Expires time.Time `json:"expires_at"`
-	Account string    `json:"account_id"`
+	Access   string    `json:"access_token"`
+	Refresh  string    `json:"refresh_token"`
+	Expires  time.Time `json:"expires_at"`
+	Account  string    `json:"account_id"`
+	previous []string
 }
 type oauthResponse struct {
 	Access    string      `json:"access_token"`
@@ -60,6 +63,9 @@ var ErrLoginRequired = errors.New("Codex login required: run flashclaw login")
 type Session struct {
 	state  string
 	client client
+	// Retain the last rotation in memory for scrubbing inference diagnostics.
+	diagnosticMu      sync.Mutex
+	current, previous []string
 }
 
 func NewSession(state string) (*Session, error) {
@@ -87,7 +93,21 @@ func (s *Session) credentials(ctx context.Context) (credentials, error) {
 		return credentials{}, err
 	}
 	defer lock.Close()
-	return s.client.loadOrRefresh(ctx, s.state)
+	cred, err := s.client.loadOrRefresh(ctx, s.state)
+	if err != nil {
+		return credentials{}, err
+	}
+	s.diagnosticMu.Lock()
+	defer s.diagnosticMu.Unlock()
+	current := []string{cred.Access, cred.Refresh, cred.Account}
+	if len(cred.previous) != 0 {
+		s.previous = cred.previous
+	} else if !slices.Equal(s.current, current) && len(s.current) != 0 {
+		s.previous = s.current
+	}
+	s.current = current
+	cred.previous = s.previous
+	return cred, nil
 }
 
 type exchangeCode struct {
@@ -325,6 +345,7 @@ func (c client) loadOrRefresh(ctx context.Context, state string) (credentials, e
 	if err := writePrivate(path, refreshed); err != nil {
 		return credentials{}, fmt.Errorf("persist refreshed credentials: %w", err)
 	}
+	refreshed.previous = []string{cred.Access, cred.Refresh, cred.Account}
 	return refreshed, nil
 }
 

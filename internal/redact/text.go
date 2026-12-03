@@ -49,10 +49,26 @@ var credentialPatterns = []struct {
 	{regexp.MustCompile(`\beyJ[a-zA-Z0-9_-]{8,}(?:\.[a-zA-Z0-9_-]*){0,2}`), redacted},
 	{regexp.MustCompile(`(?i)\b(?:sk-|pk-lf-|sess-|rt[_-]|xox[baprs]-|gh[pousr]_|github_pat_)[a-z0-9_-]{3,}`), redacted},
 	{regexp.MustCompile(`(?i)(https?://)[^\s/@]+@`), "$1" + redacted + "@"},
-	{regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+[_-])*(?:api[_ -]?key|(?:access|refresh|id|oauth|bot|auth|session|bearer)[_ -]?token|token|` +
-		`client[_ -]?secret|secret(?:[_ -]?(?:access[_ -]?)?key)?|(?:private|public)[_ -]?key|password|passwd|authorization|` +
-		`set[_-]?cookie|cookie|code[_ -]?verifier|authorization[_ -]?code|device[_ -]?auth[_ -]?id|user[_ -]?code|chatgpt[_ -]?account[_ -]?id|encrypted[_ -]?content)\\*["']?[ \t]*[:=][ \t]*)` +
-		`(?:"(?:\\.|[^"\\\r\n])*(?:"|$)|\\+"[^\r\n]*?(?:\\+"|$)|'[^'\r\n]*(?:'|$)|\[REDACTED\]|[^,\s&;}\]]+)`), "$1" + redacted},
+}
+
+var credentialAssignment = regexp.MustCompile(`(?i)(\b(?:[a-z0-9]+[_-])*(?:api[_ -]?key|(?:access|refresh|id|oauth|bot|auth|session|bearer)[_ -]?token|token|` +
+	`client[_ -]?secret|secret(?:[_ -]?(?:access[_ -]?)?key)?|(?:private|public)[_ -]?key|password|passwd|authorization|` +
+	`set[_-]?cookie|cookie|code[_ -]?verifier|authorization[_ -]?code|device[_ -]?auth[_ -]?id|user[_ -]?code|chatgpt[_ -]?account[_ -]?id|encrypted[_ -]?content)\\*["']?[ \t]*[:=][ \t]*)` +
+	`(?:"(?:\\.|[^"\\\r\n])*(?:"|$)|\\+"[^\r\n]*?(?:\\+"|$)|'[^'\r\n]*(?:'|$)|\[REDACTED\]|[^,\s&;}\]]+)`)
+
+var keyNormalizer = strings.NewReplacer("_", "", "-", "", " ", "", ".", "")
+
+// SensitiveKey identifies fields carrying credentials or credential containers.
+func SensitiveKey(key string) bool {
+	key = keyNormalizer.Replace(strings.ToLower(key))
+	switch key {
+	case "authorization", "proxyauthorization", "headers", "httpheaders", "requestheaders", "responseheaders",
+		"cookie", "cookies", "setcookie", "auth", "credentials", "secret", "password", "passwd", "privatekey",
+		"encryptedcontent", "reasoningencryptedcontent", "codeverifier", "authorizationcode", "deviceauthid", "usercode", "chatgptaccountid":
+		return true
+	}
+	return strings.HasSuffix(key, "apikey") || strings.HasSuffix(key, "secret") || strings.HasSuffix(key, "secretkey") ||
+		strings.HasSuffix(key, "publickey") || strings.HasSuffix(key, "token")
 }
 
 // Text removes credentials from text.
@@ -63,7 +79,17 @@ func (s Scrubber) Text(value string) string {
 	for _, rule := range credentialPatterns {
 		value = rule.pattern.ReplaceAllString(value, rule.replacement)
 	}
-	return value
+	return credentialAssignment.ReplaceAllStringFunc(value, func(match string) string {
+		prefix := credentialAssignment.FindStringSubmatch(match)[1]
+		secret := match[len(prefix):]
+		if strings.HasPrefix(secret, `"`) {
+			return prefix + `"` + redacted + `"`
+		}
+		if strings.HasPrefix(secret, "'") {
+			return prefix + "'" + redacted + "'"
+		}
+		return prefix + redacted
+	})
 }
 
 type secretsKey struct{}

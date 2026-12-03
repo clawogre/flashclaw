@@ -586,7 +586,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				var refusal *model.ImageInputUnsupportedError
 				if requestErr == nil || reply != "" || errors.As(requestErr, &refusal) != tc.want ||
 					(tc.want && refusal.Summary != tc.summary) || calls != 1 ||
-					strings.Contains(requestErr.Error(), marker) || strings.Contains(requestErr.Error(), "base64,") {
+					(!tc.text && strings.Contains(requestErr.Error(), marker)) || strings.Contains(requestErr.Error(), img.DataURL()) {
 					t.Fatalf("wrong refusal handling: %v, requests %d", requestErr, calls)
 				}
 				if backend == "codex" && tc.name == "quota stream priority" && !errors.Is(requestErr, ErrQuota) {
@@ -619,7 +619,7 @@ func TestOpenAIImageRefusalReadTimesOutWithoutTracing(t *testing.T) {
 	ctx, cancel := context.WithTimeout(conversation.WithModelImage(t.Context(), img), 3*time.Second)
 	defer cancel()
 	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Fixture photo"}})
-	if !errors.Is(readErr, context.DeadlineExceeded) || ctx.Err() != nil || err == nil || err.Error() != "model HTTP status 400" {
+	if !errors.Is(readErr, context.DeadlineExceeded) || ctx.Err() != nil || err == nil || err.Error() != "model HTTP status 400: provider diagnostic omitted (incomplete read)" {
 		t.Fatalf("image error read did not use the short independent deadline: request=%v, read=%v, caller=%v", err, readErr, ctx.Err())
 	}
 }

@@ -128,7 +128,7 @@ func TestOpenAISummarizeReportsExplicitInputOverflow(t *testing.T) {
 			}
 			got, err := p.Summarize(t.Context(), `{"turns":[{"user":"the full transcript"}]}`)
 			if got != "" || err == nil || errors.Is(err, conversation.ErrCompactionInputTooLarge) != tc.tooLarge ||
-				strings.Contains(err.Error(), "private") || calls != 1 {
+				!strings.HasSuffix(err.Error(), ": "+tc.body) || calls != 1 {
 				t.Fatalf("summary=%q, err=%v, calls=%d", got, err, calls)
 			}
 		})

@@ -109,7 +109,7 @@ func TestFailureNeverReturnsPartialText(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			v, err := readResponse(&http.Response{StatusCode: tt.status, Header: http.Header{"Content-Type": {tt.typ}}, Body: io.NopCloser(strings.NewReader(tt.body))}, responseOptions{})
-			if v.text != "" || !errors.Is(err, tt.want) || strings.Contains(err.Error(), "private error") {
+			if v.text != "" || !errors.Is(err, tt.want) || strings.Contains(err.Error(), "private error") != (tt.status != http.StatusOK && strings.Contains(tt.body, "private error")) {
 				t.Fatalf("got %q, %v", v.text, err)
 			}
 		})
@@ -140,7 +140,7 @@ func TestProtocolReasonForStreamFailures(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			result, err := readResponse(&http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {tc.typ}}, Body: io.NopCloser(strings.NewReader(tc.body))}, responseOptions{})
-			if result.text != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("wrapped: %w", err)) != tc.reason || strings.Contains(err.Error(), secret) {
+			if result.text != "" || !errors.Is(err, ErrProtocol) || ProtocolReason(fmt.Errorf("wrapped: %w", err)) != tc.reason || strings.Contains(err.Error(), secret) != (tc.name == "error") {
 				t.Fatalf("result text = %q, error = %v, reason = %q, want %q", result.text, err, ProtocolReason(err), tc.reason)
 			}
 		})
@@ -181,20 +181,27 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 				code = "usage_limit_reached"
 			}
 			provider := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"prior stream text\"}\n\n")
+				sse(w, map[string]any{"type": "response.reasoning_text.done", "text": "prior reasoning fixture"})
 				message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ")
 				diagnostic := map[string]any{"code": code, "message": message, "body": rawMarker}
 				switch tc.name {
 				case "error":
-					sse(w, map[string]any{"type": "error", "code": code, "message": message, "body": rawMarker})
+					sse(w, map[string]any{"type": "error", "code": code, "message": message, "body": rawMarker, "encrypted_content": "opaque reasoning fixture"})
 				default:
-					sse(w, map[string]any{"type": "response.failed", "response": map[string]any{"error": diagnostic, "raw": rawMarker}})
+					sse(w, map[string]any{"type": "response.failed", "response": map[string]any{"error": diagnostic, "raw": rawMarker, "encrypted_content": "opaque reasoning fixture"}})
 				}
 			})
 			ctx := redact.WithSecrets(t.Context(), configured)
 			text, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "synthetic input"}})
-			want := tc.cause.Error() + ": " + code + ": Human diagnostic 🧪 [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]"
-			if text != "" || !errors.Is(err, tc.cause) || ProtocolReason(err) != string(tc.reason) || err.Error() != want {
-				t.Fatalf("text=%q error=%v protocol=%q, want %q (%q)", text, err, ProtocolReason(err), want, tc.reason)
+			prefix := tc.cause.Error() + ": "
+			diagnostic, ok := strings.CutPrefix(err.Error(), prefix)
+			if text != "" || !errors.Is(err, tc.cause) || ProtocolReason(err) != string(tc.reason) || !ok ||
+				!json.Valid([]byte(diagnostic)) || !strings.Contains(diagnostic, rawMarker) || !strings.Contains(diagnostic, code) ||
+				!strings.Contains(diagnostic, "Human diagnostic 🧪 [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED] [REDACTED]") ||
+				strings.Contains(diagnostic, "prior stream text") || strings.Contains(diagnostic, "prior reasoning fixture") ||
+				strings.Contains(diagnostic, "opaque reasoning fixture") {
+				t.Fatalf("text=%q error=%v protocol=%q", text, err, ProtocolReason(err))
 			}
 		})
 	}

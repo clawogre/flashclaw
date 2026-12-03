@@ -116,6 +116,7 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 							return nil, ctx.Err()
 						}
 						w.WriteHeader(http.StatusServiceUnavailable)
+						io.WriteString(w, "synthetic unavailable details")
 					case 3:
 						if len(req.Messages) != 8 || !reflect.DeepEqual(req.Messages[:3], priorMessages) ||
 							!reflect.DeepEqual(req.Messages[7], textMessage("user", "new request")) {
@@ -149,7 +150,7 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 				if failure == "timeout" && !errors.Is(err, context.DeadlineExceeded) {
 					t.Fatalf("expected timeout, got %v", err)
 				}
-				if failure == "provider error" && err.Error() != "model HTTP status 503" {
+				if failure == "provider error" && err.Error() != "model HTTP status 503: synthetic unavailable details" {
 					t.Fatalf("expected provider failure, got %v", err)
 				}
 				if err := store.Close(); err != nil {
