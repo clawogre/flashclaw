@@ -178,11 +178,12 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 			}
 			checkTickerEvents(t, second.items[2].text, 5)
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
-			queue.enqueue(incoming{messageID: 2, text: "still handle this user request"})
 			second.reply <- tickerTestResponse{calls: []tickerTestCall{
 				{"silent", "do_nothing", `{"reason":"Fixture handled"}`}, {"question", "ask_question", `{"question":"Optional?","options":["A","B"],"mode":"single"}`},
 			}}
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", tickerTestProcessing+"\n"+tickerTestCompletion, "104")
+			// The completion edit acknowledges that do_nothing has executed.
+			require.True(t, queue.enqueue(incoming{messageID: 2, text: "still handle this user request"}))
 			third := waitTicker(t, ctx, requests)
 			if !third.tools["do_nothing"] || len(third.items) != 8 ||
 				third.items[3] != (tickerTestItem{kind: "call", id: "silent", text: "do_nothing"}) ||
@@ -192,12 +193,15 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 				third.items[7] != (tickerTestItem{kind: "user", text: "still handle this user request"}) {
 				t.Fatalf("next user request after silent turn = %+v, tools = %v", third.items, third.tools)
 			}
+			require.Equal(t, second.items, third.items[:3])
 			third.reply <- tickerTestResponse{text: "queued user answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "queued user answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
 			if len(turns) != 3 || turns[0].User != "foreground request" || turns[0].Assistant != "foreground answer" ||
-				turns[1].Assistant != "" || len(turns[1].ToolRounds) != 1 || len(turns[1].ToolRounds[0].Calls) != 2 ||
-				turns[1].ToolRounds[0].Calls[0].HistoryResult() != `{"status":"handled"}` || turns[2].Assistant != "queued user answer" {
+				turns[1].User != second.items[2].text || turns[1].Assistant != "" || len(turns[1].ToolRounds) != 1 || len(turns[1].ToolRounds[0].Calls) != 2 ||
+				turns[1].ToolRounds[0].Calls[0].HistoryResult() != `{"status":"handled"}` ||
+				turns[1].ToolRounds[0].Calls[1].HistoryResult() != `{"error":"skipped: do_nothing must run on its own"}` ||
+				turns[2].User != "still handle this user request" || turns[2].Assistant != "queued user answer" {
 				t.Fatalf("silent turn archive = %+v", turns)
 			}
 		})
@@ -318,29 +322,54 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	store := openContextTestStore(t)
 	seedTicker(t, store, tickerTestKey)
 	ctx, requests, provider := tickerTestModel(t, "openai")
-	queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
+	executed, resume := make(chan struct{}), make(chan struct{})
+	firstTurn := true
+	gated := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		reply, err := provider.Complete(ctx, messages)
+		if err == nil && firstTurn {
+			firstTurn = false
+			close(executed)
+			select {
+			case <-resume:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		}
+		return reply, err
+	})
+	queue, outputs, tickers := startTickerTopic(t, ctx, gated, store, store)
 	pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
 	first := waitTicker(t, ctx, requests)
 	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
-	// Telegram has delivered the update, but it is still queued behind the
-	// timer-only turn. The old trigger is no longer the latest message.
+	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Fixture handled"}`}}}
+	waitTicker(t, ctx, executed)
+	// Inference has executed the terminal tool. Deliver the visible update
+	// and commit the next fire before the worker can publish or hand off.
 	tickers.display.noteMessage(102)
-	queue.enqueue(incoming{messageID: 102, text: "I have a new request"})
+	require.True(t, queue.enqueue(incoming{messageID: 102, text: "I have a new request"}))
 	if n, err := store.FireTickers(ctx, tickerTestKey.ChatID, tickerTestStart.Add(10*time.Minute), 8); n != 1 || err != nil {
 		t.Fatalf("fire behind queued user = %d, %v", n, err)
 	}
-	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Fixture handled"}`}}}
+	close(resume)
 	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestCompletion, "")
 	user := waitTicker(t, ctx, requests)
 	if !user.tools["do_nothing"] || len(user.items) < 2 || user.items[len(user.items)-2].text != "I have a new request" {
 		t.Fatalf("next user input = %+v, tools = %v", user.items, user.tools)
 	}
-	checkTickerEvents(t, user.items[len(user.items)-1].text, 10)
+	require.Equal(t, first.items[0], user.items[0])
+	require.Equal(t, `{"status":"handled"}`, shellFixtureToolResult(t, user, "done"))
+	secondTimer := user.items[len(user.items)-1].text
+	checkTickerEvents(t, secondTimer, 10)
 	if got := waitTicker(t, ctx, outputs); !strings.HasSuffix(progressTextWithoutTimestamps(t, got.form.Get("text")), tickerTestTrigger) {
 		t.Fatalf("second timer display = %+v", got)
 	}
 	user.reply <- tickerTestResponse{text: "user answer"}
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "user answer", "")
+	_, turns := loadContextTestTurns(t, store, tickerTestKey)
+	checkContextTestArchive(t, turns, []conversation.Turn{
+		{User: first.items[0].text},
+		{User: "I have a new request\n\n" + secondTimer, Assistant: "user answer"},
+	})
 }
 
 func TestTickerRecoveryLooksUpOnlyPendingTopics(t *testing.T) {
