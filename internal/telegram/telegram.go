@@ -974,7 +974,7 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	} else if deliveryKind == "answer" {
 		notice, err = reply.send(sendCtx, b, k, turnLogger)
 	} else {
-		_, err = sendPlainReply(sendCtx, b, k, reply.text)
+		_, err = sendPlainReply(sendCtx, b, k, reply.text, reply.entities...)
 	}
 	cancel()
 	if notice != "" && ctx.Err() == nil {

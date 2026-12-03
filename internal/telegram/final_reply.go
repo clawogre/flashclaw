@@ -14,6 +14,7 @@ import (
 
 type finalReply struct {
 	text             string
+	entities         []models.MessageEntity
 	question         *pendingQuestion
 	media            *mediaTransport
 	attachments      []outboundAttachment
@@ -70,19 +71,20 @@ func sendRichReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply mo
 	return m, confirmSend(k, m, err)
 }
 
-func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) (*models.Message, error) {
+func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, entities ...models.MessageEntity) (*models.Message, error) {
 	if err := paceTelegramMessage(ctx, false); err != nil {
 		return nil, err
 	}
-	return sendPacedPlainReply(ctx, b, k, reply)
+	return sendPacedPlainReply(ctx, b, k, reply, entities...)
 }
 
 // sendPacedPlainReply is used only after the caller acquires a message slot.
-func sendPacedPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string) (*models.Message, error) {
+func sendPacedPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, entities ...models.MessageEntity) (*models.Message, error) {
 	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		Text:            reply,
+		Entities:        entities,
 	})
 	noteBotMessage(ctx, m, err)
 	noteTelegramThrottle(ctx, err)
