@@ -757,8 +757,7 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		if p := r.URL.Path; p != "/chat/completions" && p != "/backend-api/codex/responses" {
 			return nil, fmt.Errorf("unexpected test model endpoint %q", p)
 		}
-		req := tickerTestRequest{prompt: body.Instructions, tools: make(map[string]bool), callArgs: make(map[string]string), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
-		req.toolWire = body.Tools
+		req := tickerTestRequest{prompt: body.Instructions, tools: make(map[string]bool), toolWire: body.Tools, callArgs: make(map[string]string), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
 		var defs []struct {
 			Name     string
 			Function struct{ Name string }
