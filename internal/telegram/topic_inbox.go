@@ -76,10 +76,14 @@ func (q *topicInbox) popAt(now time.Time) incoming {
 		sortAlbumMembers(album)
 		item.messageID = album.members[len(album.members)-1].messageID
 	}
+	q.removeHead()
+	return item
+}
+
+func (q *topicInbox) removeHead() {
 	last := copy(q.items, q.items[1:])
 	q.items[last] = incoming{}
 	q.items = q.items[:last]
-	return item
 }
 
 func (q *topicInbox) nextAlbumDeadline() time.Time {
@@ -109,20 +113,32 @@ func (q *topicInbox) nextIsReset() bool {
 	return len(q.items) != 0 && q.items[0].command == commandNew
 }
 
+// followUpHead is called with q.mu held. Pending precedes the inbox when
+// an automatic turn won the worker's handoff.
+func (q *topicInbox) followUpHead() incoming {
+	if q.pending != (incoming{}) {
+		return q.pending
+	}
+	if len(q.items) != 0 {
+		return q.items[0]
+	}
+	return incoming{}
+}
+
 // Drain only the messages already available at this checkpoint. Messages
 // arriving after the final checkpoint or exceeding the cap start a later turn.
 func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (items []incoming) {
-	if q.pending != (incoming{}) {
-		return
-	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	for range remaining {
-		item := q.pop()
-		if item == (incoming{}) {
+		item := q.followUpHead()
+		if item.blocksFollowUps(active) {
 			break
 		}
-		if item.blocksFollowUps(active) {
-			q.pending = item
-			break
+		if q.pending != (incoming{}) {
+			q.pending = incoming{}
+		} else {
+			q.removeHead()
 		}
 		items = append(items, item)
 	}

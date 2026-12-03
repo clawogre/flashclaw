@@ -59,7 +59,8 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 }
 
 func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
-	return item.groupReply != nil || item.album != nil || item.attachment != nil || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
+	return item.text == "" || item.ticker != nil || item.completion != nil ||
+		item.groupReply != nil || item.album != nil || item.attachment != nil || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
 }
 
 type updateIdentity struct {
@@ -581,7 +582,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		active = nil
 		closed.close(turnCtx, b, 0, turnLogger)
 	}
-	canAttach := false
+	// Keep replies to this question out of the turn even after admission closes it.
+	followUpQuestion := active
+	canAttach, canManage := false, false
 	var retired sync.WaitGroup
 	var allowShellStart atomic.Bool
 	onLiveEvent := func() {
@@ -594,43 +597,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	} else {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
-		canManage := !quoted && item.attachment == nil && item.album == nil
+		canManage = !quoted && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
 		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
-		var followUpMessageIDs []int
-		modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
-			followUps := queue.drainFollowUps(maxFollowUps-accepted, active)
-			accepted += len(followUps)
-			followUpMessageIDs = followUpMessageIDs[:0]
-			var batch []conversation.UserInput
-			for _, followUp := range followUps {
-				text, quoted := quoteEventInput(followUp.text)
-				batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply})
-				if followUp.messageID != 0 && strings.TrimSpace(text) != "" {
-					followUpMessageIDs = append(followUpMessageIDs, followUp.messageID)
-				}
-				canManage = canManage && !quoted
-				canAttach = canAttach && followUp.directText && !quoted
-				if followUp.indirect || !canManage {
-					allowShellStart.Store(false)
-				}
-			}
-			return batch, nil
-		})
-		modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
-			for _, messageID := range followUpMessageIDs {
-				markReceived(turnCtx, b, k, messageID)
-			}
-			// Finalize the old segment asynchronously. The next segment can
-			// collect progress immediately and publishes after the prior segment.
-			old, done := progress.finish, make(chan struct{})
-			closePendingQuestion()
-			retired.Go(func() {
-				defer close(done)
-				old().log(turnLogger)
-			})
-			progress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
-		})
 		if tickers != nil && canManage {
 			modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
 				if !canManage {
@@ -640,6 +609,40 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			})
 		}
 	}
+	var followUpMessageIDs []int
+	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
+		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
+		accepted += len(followUps)
+		followUpMessageIDs = followUpMessageIDs[:0]
+		var batch []conversation.UserInput
+		for _, followUp := range followUps {
+			text, quoted := quoteEventInput(followUp.text)
+			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply})
+			if followUp.messageID != 0 && strings.TrimSpace(text) != "" {
+				followUpMessageIDs = append(followUpMessageIDs, followUp.messageID)
+			}
+			canManage = canManage && !quoted
+			canAttach = canAttach && followUp.directText && !quoted
+			if followUp.indirect || !canManage {
+				allowShellStart.Store(false)
+			}
+		}
+		return batch, nil
+	})
+	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
+		for _, messageID := range followUpMessageIDs {
+			markReceived(turnCtx, b, k, messageID)
+		}
+		// Finalize the old segment asynchronously. The next segment can
+		// collect progress immediately and publishes after the prior segment.
+		old, done := progress.finish, make(chan struct{})
+		closePendingQuestion()
+		retired.Go(func() {
+			defer close(done)
+			old().log(turnLogger)
+		})
+		progress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
+	})
 	if tickers != nil {
 		modelCtx = conversation.WithTickerSource(modelCtx, func(limit int) ([]conversation.TickerEvent, error) {
 			notices, err := tickers.take(turnCtx, limit)
@@ -750,7 +753,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			}
 		}
 		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {
-			return queue.waitFor(ctx, tickers, item.ticker == nil && accepted < maxFollowUps, active, turnLogger)
+			return queue.waitFor(ctx, tickers, accepted < maxFollowUps, followUpQuestion, turnLogger)
 		})
 		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
 			reply.question = newPendingQuestion(k, spec)

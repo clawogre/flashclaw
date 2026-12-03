@@ -221,7 +221,7 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 		if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); !slices.Equal(got, tc.text) {
 			t.Fatalf("follow-ups=%v, want %v", got, tc.text)
 		}
-		if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); len(got) != 0 || queue.pending == (incoming{}) {
+		if got := drainFollowUpTexts(queue.drainFollowUps(maxFollowUps, nil)); len(got) != 0 {
 			t.Fatalf("checkpoint passed a pending barrier: %v", got)
 		}
 		item := queue.next()

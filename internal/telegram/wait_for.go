@@ -12,7 +12,7 @@ import (
 func (q *topicInbox) waitInput(allowFollowUp bool, active *pendingQuestion) tools.WaitReason {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if allowFollowUp && q.pending == (incoming{}) && len(q.items) != 0 && !q.items[0].blocksFollowUps(active) {
+	if allowFollowUp && !q.followUpHead().blocksFollowUps(active) {
 		return tools.WaitFollowUp
 	}
 	// A command can release the wait even if earlier items need separate turns.
