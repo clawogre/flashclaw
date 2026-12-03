@@ -31,7 +31,7 @@ func traceNameTestContext(t *testing.T) context.Context {
 		_ = req.Body.Close()
 		return httptest.NewRecorder().Result(), nil
 	})}
-	r, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret"}, "", zap.NewNop(), client)
+	r, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret"}, t.TempDir(), zap.NewNop(), client)
 	require.NoError(t, err)
 	t.Cleanup(r.Close)
 	return r.Context(t.Context())

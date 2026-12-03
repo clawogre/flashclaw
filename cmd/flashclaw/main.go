@@ -101,7 +101,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	if cfg.SummaryModel != nil {
 		secrets = append(secrets, strings.TrimSpace(cfg.SummaryModel.APIKey))
 	}
-	recorder, err := tracing.New(cfg.Tracing, layout.WorkDir, logger, nil, secrets...)
+	recorder, err := tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, logger, nil, secrets...)
 	if err != nil {
 		return err
 	}

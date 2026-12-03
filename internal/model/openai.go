@@ -140,9 +140,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	if err != nil {
 		return "", err
 	}
-	if len(messageImages) != 0 {
-		ctx = tracing.OmitVisionContent(ctx)
-	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
 	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
@@ -261,16 +258,12 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			continue
 		}
 		if len(calls) != 0 {
-			hadImages := len(imageParts) != 0
 			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
 			}
 			if terminal != nil {
 				return terminal.Text, nil
-			}
-			if !hadImages && len(imageParts) != 0 {
-				ctx = tracing.OmitVisionContent(ctx)
 			}
 			appendUser(batch)
 			continue
@@ -323,7 +316,6 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		if err != nil {
 			return "", err
 		}
-		ctx = tracing.OmitVisionContent(ctx)
 		for i, message := range messages[1:] {
 			index := len(input.Messages)
 			input.Messages = append(input.Messages, openAIMessage{Role: "user"})
@@ -726,26 +718,18 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	defer resp.Body.Close()
 	generation.HTTPStatus(resp.StatusCode)
+	generation.CaptureResponse(resp)
 	if resp.StatusCode != http.StatusOK {
 		phase = "http_status"
 		classifyInputLimit := IsUnboundedSummaryInput(operation)
 		tooLarge := classifyInputLimit && resp.StatusCode == http.StatusRequestEntityTooLarge
 		checkImageRefusal := imageCount != 0 && IsImageRefusalStatus(resp.StatusCode)
-		capture := imageCount == 0 && generation.CapturesOutput()
-		limit := maxResponseBytes
-		if capture {
-			limit = max(limit, generation.CaptureLimit())
-		}
 		timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
-		b, readErr := ReadProviderErrorBody(resp, limit)
+		b, readErr := ReadProviderErrorBody(resp, maxResponseBytes)
 		timer.Stop()
 		if readErr != nil {
 			generation.Interrupted(readErr)
 			generation.Interrupted(context.Cause(req.Context()))
-			generation.LoseOutput("read_error")
-		}
-		if capture && readErr == nil {
-			generation.Output(b)
 		}
 		withDiagnostic := func(cause error) error {
 			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes, rejectEcho, func(text string) string {
@@ -777,15 +761,11 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	if err != nil {
 		generation.Interrupted(err)
 		generation.Interrupted(ctx.Err())
-		generation.Output(b)
-		generation.LoseOutput("read_error")
 		return choice, errors.New("read model response")
 	}
 	if len(b) > maxResponseBytes {
-		generation.LoseOutput("upstream_body_limit")
 		return choice, errors.New("model response exceeds size limit")
 	}
-	generation.Output(b)
 	phase = "decode_response"
 	var result struct {
 		Choices []openAIChoice `json:"choices"`

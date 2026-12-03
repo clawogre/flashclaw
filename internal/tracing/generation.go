@@ -1,12 +1,16 @@
 package tracing
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
+	"net/http"
 	"strconv"
 	"time"
+	"unicode/utf8"
 
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -14,34 +18,21 @@ import (
 )
 
 type Generation struct {
-	span            trace.Span
-	now             func() time.Time
-	queue           *exportQueue
-	secrets         scrubber
-	requestModel    string
-	request, output []byte
-	inputLoss       string
-	outputOmitted   bool
-	outputLoss      string
-	interruption    string
-	start, first    time.Time
-	completion      time.Time
+	span          trace.Span
+	now           func() time.Time
+	queue         *exportQueue
+	secrets       scrubber
+	requestModel  string
+	request       []byte
+	response      *responseCapture
+	responseModel string
+	usage         map[string]any
+	interruption  string
+	start, first  time.Time
+	completion    time.Time
 }
 
-type omitInputKey struct{}
-type omitVisionKey struct{}
-
-// OmitWorkspaceMemoryInput prevents a chat request that includes shared memory
-// from being stored or exported by the tracing pipeline.
-func OmitWorkspaceMemoryInput(ctx context.Context) context.Context {
-	return context.WithValue(ctx, omitInputKey{}, true)
-}
-
-// OmitVisionContent excludes both request bodies with images and potentially
-// image-bearing responses (including errors) from diagnostic capture.
-func OmitVisionContent(ctx context.Context) context.Context {
-	return context.WithValue(ctx, omitVisionKey{}, true)
-}
+const dropGeneration = attribute.Key("flashclaw.internal.drop_generation")
 
 // StartGeneration is called once per inference POST, after acquiring credentials.
 // No transport options are used to construct span attributes.
@@ -61,18 +52,8 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 			attribute.String(metadata+"backend", backend),
 			attribute.String(metadata+"attempt", strconv.FormatInt(turn.attempts.Add(1), 10)),
 		))
-	var inputLoss string
-	if omitted, _ := ctx.Value(omitInputKey{}).(bool); omitted {
-		body = nil
-		inputLoss = "workspace_memory"
-	}
-	omitVision, _ := ctx.Value(omitVisionKey{}).(bool)
-	if omitVision {
-		body = nil
-		inputLoss = "vision_input"
-	}
 	allSecrets := append(append([]string(nil), recorder.secrets...), secrets...)
-	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body, inputLoss: inputLoss, outputOmitted: omitVision, secrets: newScrubber(allSecrets)}
+	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body, secrets: newScrubber(allSecrets)}
 }
 
 func (g *Generation) HTTPStatus(code int) {
@@ -93,18 +74,54 @@ func (g *Generation) CompletionStarted() {
 	}
 }
 
-// CapturesOutput reports whether the caller should collect response content.
-func (g *Generation) CapturesOutput() bool { return g != nil && !g.outputOmitted }
-
-func (g *Generation) Output(body []byte) {
-	if g.CapturesOutput() {
-		g.output = body
+// CaptureResponse observes the bytes consumed by the provider parser without
+// changing its reads, limits or ownership of the original body.
+func (g *Generation) CaptureResponse(resp *http.Response) {
+	if g == nil {
+		return
 	}
+	capture := &responseCapture{ReadCloser: resp.Body, length: resp.ContentLength}
+	g.response = capture
+	resp.Body = capture
 }
 
-func (g *Generation) LoseOutput(reason string) {
-	if g.CapturesOutput() {
-		g.outputLoss = reason
+type responseCapture struct {
+	io.ReadCloser
+	length                    int64
+	body                      []byte
+	eof, readError, oversized bool
+}
+
+func (r *responseCapture) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	if !r.oversized {
+		if n > PayloadLimit-len(r.body) {
+			r.oversized = true
+			r.body = nil
+		} else {
+			r.body = append(r.body, p[:n]...)
+		}
+	}
+	if err == io.EOF {
+		r.eof = true
+	} else if err != nil {
+		r.readError = true
+	}
+	return n, err
+}
+
+// ResponseDetails keeps only the model and usage from streamed responses.
+func (g *Generation) ResponseDetails(model string, rawUsage json.RawMessage) {
+	if g == nil {
+		return
+	}
+	if model != "" {
+		g.responseModel = model
+	}
+	if value, ok := parseJSON(rawUsage); ok {
+		if usage, ok := value.(map[string]any); ok {
+			g.usage = usage
+		}
 	}
 }
 
@@ -123,16 +140,7 @@ func (g *Generation) Interrupted(err error) {
 	}
 }
 
-// CaptureLimit bounds one payload before and after sanitization.
-func (g *Generation) CaptureLimit() int {
-	if g.queue.archive != nil {
-		return archivePayloadLimit
-	}
-	return PayloadLimit
-}
-
-// End records fixed failure labels and sanitizes the payloads before the SDK
-// sees them. The measured interval ends when model parsing and validation end.
+// End records fixed failure labels and the measured provider interval.
 func (g *Generation) End(phase, reason string) {
 	if g == nil {
 		return
@@ -154,23 +162,36 @@ func (g *Generation) End(phase, reason string) {
 	if !g.completion.IsZero() {
 		g.span.SetAttributes(attribute.String("langfuse.observation.completion_start_time", g.completion.UTC().Format(time.RFC3339Nano)))
 	}
-	input := g.recordPayload("input", g.request, "")
-	if g.inputLoss != "" {
-		g.span.SetAttributes(attribute.String(metadata+"input_omitted", g.inputLoss))
+	if !g.recordContent() {
+		g.queue.logger.Error("Langfuse generation exceeds size limit")
+		g.span.SetAttributes(dropGeneration.Bool(true))
+		g.span.End(trace.WithTimestamp(finished))
+		return
 	}
-	output := g.recordPayload("output", g.output, g.outputLoss)
-	if g.outputOmitted {
-		g.span.SetAttributes(attribute.String(metadata+"output_omitted", "vision_input"))
+	inputValue, _ := parseJSON(g.request)
+	input, _ := inputValue.(map[string]any)
+	model := g.responseModel
+	output := map[string]any{"usage": g.usage}
+	if g.response != nil {
+		value, _ := parseJSON(g.response.body)
+		if object, ok := value.(map[string]any); ok {
+			output = object
+			model, _ = object["model"].(string)
+		}
 	}
-	model, _ := output["model"].(string)
 	if model == "" {
-		model = g.secrets.Text(g.requestModel)
+		model = g.requestModel
 	}
-	if model != "" && len(model) <= 256 {
+	if model = g.secrets.Text(model); model != "" && len(model) <= 256 {
 		g.span.SetAttributes(attribute.String("langfuse.observation.model.name", model))
 	}
 	if settings := modelParameters(input); len(settings) != 0 {
-		g.setJSONObject("langfuse.observation.model.parameters", settings)
+		// Model settings are supplementary metadata. Preserve their existing
+		// scrubbing independently of wire capture.
+		changed := false
+		if cleaned, err := g.secrets.value(settings, 0, &changed); err == nil {
+			g.setJSONObject("langfuse.observation.model.parameters", cleaned)
+		}
 	}
 	if usage := tokenUsage(output); len(usage) != 0 {
 		g.setJSONObject("langfuse.observation.usage_details", usage)
@@ -178,33 +199,61 @@ func (g *Generation) End(phase, reason string) {
 	g.span.End(trace.WithTimestamp(finished))
 }
 
-func (g *Generation) recordPayload(side string, body []byte, loss string) map[string]any {
-	var object map[string]any
-	if len(body) != 0 {
-		var clean []byte
-		var payloadLoss string
-		clean, object, payloadLoss = g.secrets.payload(body, g.CaptureLimit())
-		switch {
-		case payloadLoss == "size_limit":
-			loss = "archive_payload_limit"
-			if g.queue.archive == nil {
-				loss = g.queue.archiveUnavailable
+func (g *Generation) recordContent() bool {
+	if len(g.request) > PayloadLimit {
+		return false
+	}
+	r := g.response
+	var wrapped []byte
+	var rawResponse string
+	if r != nil {
+		if r.oversized || r.length > PayloadLimit {
+			return false
+		}
+		output := string(r.body)
+		validText := utf8.Valid(r.body)
+		// An image URL may also be rewritten in Output during ingestion.
+		if !validText || bytes.Contains(r.body, []byte("data:image/")) {
+			var fits bool
+			rawResponse, fits = encodeWireBody(r.body)
+			if !fits {
+				return false
 			}
-		case payloadLoss != "":
-			loss = payloadLoss
-		case len(clean) > PayloadLimit:
-			if !g.queue.reserveArchive(g.span.SpanContext().SpanID(), side, clean) {
-				loss = "archive_queue_limit"
+			if !validText {
+				output = "[Response bytes are not UTF-8. See raw_response_gzip_base64.]"
 			}
-		default:
-			g.span.SetAttributes(attribute.String("langfuse.observation."+side, string(clean)))
+		}
+		// Langfuse interprets JSON-valued attributes. A JSON string wrapper
+		// keeps the response as text, including JSON whitespace and emptiness.
+		wrapped, _ = json.Marshal(output)
+		if len(wrapped) > PayloadLimit {
+			return false
 		}
 	}
-	if loss != "" {
-		g.queue.notePayloadLoss(loss)
-		g.span.SetAttributes(attribute.String(metadata+side+"_loss", loss))
+	if g.request != nil {
+		rawRequest, fits := encodeWireBody(g.request)
+		if !fits {
+			return false
+		}
+		g.span.SetAttributes(
+			attribute.String("langfuse.observation.input", string(g.request)),
+			attribute.String(metadata+"raw_request_gzip_base64", rawRequest),
+		)
 	}
-	return object
+	if r == nil {
+		return true
+	}
+	if rawResponse != "" {
+		g.span.SetAttributes(attribute.String(metadata+"raw_response_gzip_base64", rawResponse))
+	}
+	g.span.SetAttributes(attribute.String("langfuse.observation.output", string(wrapped)))
+	switch {
+	case r.readError || (r.eof && r.length > int64(len(r.body))):
+		g.span.SetAttributes(attribute.String(metadata+"output_loss", "read_error"))
+	case !r.eof && (r.length < 0 || r.length != int64(len(r.body))):
+		g.span.SetAttributes(attribute.String(metadata+"output_loss", "body_not_fully_read"))
+	}
+	return true
 }
 
 func (g *Generation) setJSONObject(key string, object any) {

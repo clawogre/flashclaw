@@ -15,10 +15,9 @@ import (
 )
 
 const (
-	archivePayloadLimit = 4 << 20
-	archiveDiskLimit    = 64 << 20
-	archiveFileLimit    = 128
-	archiveRetention    = 7 * 24 * time.Hour
+	archiveDiskLimit = 64 << 20
+	archiveFileLimit = 128
+	archiveRetention = 7 * 24 * time.Hour
 )
 
 var archiveName = regexp.MustCompile(`^[0-9a-f]{32}-[0-9a-f]{16}-(input|output)\.json(\.tmp)?$`)

@@ -85,7 +85,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	})}
 	core, logs := observer.New(zap.InfoLevel)
 	logger := zap.New(core)
-	recorder, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "test-public", SecretKey: "test-secret"}, "", logger, exportHTTP)
+	recorder, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "test-public", SecretKey: "test-secret"}, t.TempDir(), logger, exportHTTP)
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	ctx := recorder.Context(t.Context())
