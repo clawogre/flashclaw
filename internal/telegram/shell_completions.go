@@ -54,6 +54,9 @@ func (c *topicShellCompletions) signal() {
 }
 
 func (c *topicShellCompletions) take(ctx context.Context, scope conversation.ShellJobScope, limit int) ([]conversation.ShellCompletion, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	events, err := c.store.TakeShellCompletions(ctx, scope, limit)
 	if len(events) == limit {
 		c.signal()
@@ -108,11 +111,19 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	logger = logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, notice.scope.Key, "telegram.shell_completion", turnID)
 	var err error
-	defer func() { turn.End(err) }()
+	savedFinal, completed := false, false
+	defer func() {
+		if conversation.IsShutdown(ctx) && !completed {
+			err = conversation.ErrShutdown
+			markTopicInterrupted(ctx)
+		}
+		turn.End(err)
+	}()
 
 	modelCtx, cancel := context.WithCancel(ctx)
 	var silentReason string
 	modelCtx = tools.WithShellCompletion(modelCtx)
+	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	if shells := backgroundShellsIn(ctx); shells != nil {
 		modelCtx = shells.WithTools(modelCtx, notice.scope, func() bool { return true })
@@ -145,9 +156,14 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		progress := startTurnProgress(ctx, b, notice.scope.Key)
 		progress.reportSilentCompletion(silentReason)
 		progress.finish().log(logger)
+		completed = true
 		return
 	}
-	deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
+	if savedFinal {
+		completed = deliverTurn(conversation.ShutdownGrace(ctx), b, notice.scope.Key, "answer", reply, nil, turnID, logger)
+		return
+	}
+	completed = deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
 }
 
 func quoteEventInput(text string) (string, bool) {

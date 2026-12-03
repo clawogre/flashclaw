@@ -66,6 +66,17 @@ func (s *Session) Reply(ctx context.Context, text string) (string, error) {
 	return s.ReplyWithInput(ctx, UserInput{Text: text})
 }
 
+const RestartEvent = "FlashClaw 发生重启，请继续未完成的任务"
+
+type restartEventKey struct{}
+
+// ReplyAfterRestart generates a platform event. Its archival text is plain
+// history and cannot become a system instruction on later turns.
+func (s *Session) ReplyAfterRestart(ctx context.Context) (string, error) {
+	ctx = context.WithValue(ctx, restartEventKey{}, true)
+	return s.reply(ctx, RestartEvent, "Historical FlashClaw restart (platform event).", nil, nil)
+}
+
 func (s *Session) ReplyWithInput(ctx context.Context, input UserInput) (string, error) {
 	text := input.formatted()
 	return s.reply(ctx, text, text, nil, nil)
@@ -79,7 +90,10 @@ func (s *Session) ReplyWithAttachmentMetadata(ctx context.Context, text string) 
 func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string) (reply string, err error) {
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
-	defer func() { turn.End(err) }()
+	defer func() {
+		err = WorkInterruption(ctx, err)
+		turn.End(err)
+	}()
 	if text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
@@ -125,7 +139,7 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 			if err == nil {
 				return
 			}
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+			cleanup, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), time.Second)
 			defer cancel()
 			if lifecycle.FinalizeUnfinishedEpochTurn(cleanup, s.key, id) != nil {
 				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
@@ -147,7 +161,8 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
 	ctx = s.withPersistedTickerInputs(ctx, id)
 	ctx = s.withPersistedShellCompletions(ctx, id)
-	modelCtx := ctx
+	validatedFinal := false
+	modelCtx := context.WithValue(ctx, validatedFinalKey{}, &validatedFinal)
 	if image != nil {
 		img, err := image(ctx)
 		if err != nil {
@@ -159,7 +174,13 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	if err != nil {
 		return "", err
 	}
-	if err := ctx.Err(); err != nil {
+	writeCtx := ctx
+	if validatedFinal {
+		var release func()
+		writeCtx, release = keepDispatchedWork(ctx)
+		defer release()
+	}
+	if err := writeCtx.Err(); err != nil {
 		return "", err
 	}
 	if completed, _ := ctx.Value(silentCompletionKey{}).(func() bool); completed != nil && completed() {
@@ -175,11 +196,14 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	if reply == "" {
 		return "", errors.New("empty model reply")
 	}
-	if err := s.store.FinishTurn(ctx, s.key, id, reply); err != nil {
+	if err := s.store.FinishTurn(writeCtx, s.key, id, reply); err != nil {
 		tracing.Persistence(ctx, "history.finish", "failed")
 		return "", &sessionError{ErrHistory, "finish turn", err}
 	}
 	tracing.Persistence(ctx, "history.finish", "saved")
+	if saved, _ := ctx.Value(savedFinalKey{}).(func()); validatedFinal && saved != nil {
+		saved()
+	}
 	return reply, nil
 }
 

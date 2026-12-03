@@ -134,6 +134,7 @@ type openAIChoice struct {
 }
 
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
+	defer func() { err = conversation.WorkInterruption(ctx, err) }()
 	ctx, turn := tracing.StartTurn(ctx, "openai.complete", "")
 	defer func() { turn.End(err) }()
 	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
@@ -200,7 +201,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			input.Messages = append(input.Messages, openAIMessage{Role: "user", Content: &text})
 		}
 	}
-	for {
+	for ctx.Err() == nil {
 		prompt, err := tools.WithSkillCatalog(p.prompt, p.tools, turnTools.HasBaseTool("load_skill"))
 		if err != nil {
 			return "", err
@@ -221,9 +222,14 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				return err
 			}
 			var err error
-			followUps, err = conversation.TakeFollowUps(ctx)
-			if err != nil || len(followUps) != 0 {
-				return err
+			if ctx.Err() == nil {
+				followUps, err = conversation.TakeFollowUps(ctx)
+				if err != nil && !conversation.IsShutdown(ctx) {
+					return err
+				}
+				if len(followUps) != 0 {
+					return nil
+				}
 			}
 			if enabled {
 				calls, err = choice.toolCalls()
@@ -257,10 +263,16 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			appendUser(followUps)
 			continue
 		}
+		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || !choice.isFinalAssistant()) {
+			return "", ctx.Err()
+		}
 		if len(calls) != 0 {
 			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
+			}
+			if ctx.Err() != nil {
+				return "", ctx.Err()
 			}
 			if terminal != nil {
 				return terminal.Text, nil
@@ -269,10 +281,12 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			continue
 		}
 		if choice.isFinalAssistant() {
+			conversation.MarkValidatedFinal(ctx)
 			return conversation.FilterFinalReply(ctx, choice.Message.Content), nil
 		}
 		return choice.Message.Content, nil
 	}
+	return "", ctx.Err()
 }
 
 // Summarize makes one text-only request for a compaction transcript.
@@ -692,9 +706,6 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	compaction := operation == "model.compaction"
 	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body)
-	requestCtx, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	req = req.WithContext(requestCtx)
 	phase := "request"
 	defer func() {
 		if err == nil {
@@ -704,15 +715,20 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		}
 		generation.End(phase, "")
 	}()
-	if err := ctx.Err(); err != nil {
+	p.imageBudget.WarnOutbound(operation, len(body), imageCount)
+	dispatch, release, err := conversation.DispatchModelRequest(ctx)
+	if err != nil {
 		return choice, err
 	}
-	p.imageBudget.WarnOutbound(operation, len(body), imageCount)
+	defer release()
+	requestCtx, cancel := context.WithCancelCause(dispatch)
+	defer cancel(nil)
+	req = req.WithContext(requestCtx)
 	resp, err := p.http.Do(req)
 	if err != nil {
 		generation.Interrupted(err)
-		if ctx.Err() != nil {
-			return choice, ctx.Err()
+		if requestCtx.Err() != nil {
+			return choice, requestCtx.Err()
 		}
 		return choice, errors.New("model request failed")
 	}
@@ -758,7 +774,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil {
 		generation.Interrupted(err)
-		generation.Interrupted(ctx.Err())
+		generation.Interrupted(requestCtx.Err())
 		return choice, errors.New("read model response")
 	}
 	if len(b) > maxResponseBytes {
@@ -782,5 +798,8 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		choice = result.Choices[0]
 	}
 	phase = "validate_response"
+	if err := requestCtx.Err(); err != nil {
+		return choice, err
+	}
 	return choice, validate(choice)
 }

@@ -87,14 +87,19 @@ func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
 }
 
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
+	defer func() { err = conversation.WorkInterruption(ctx, err) }()
 	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
 	defer func() { turn.End(err) }()
 	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
 	}
-	if len(messages) == 0 || messages[len(messages)-1].Role != "user" {
-		return "", errors.New("expected Codex input to end with a user message")
+	if len(messages) == 0 {
+		return "", errors.New("expected Codex input")
+	}
+	current := messages[len(messages)-1]
+	if current.Role != "user" && (current.Role != "system" || current.Content != conversation.RestartEvent) {
+		return "", errors.New("expected Codex input to end with a user message or restart event")
 	}
 	var ids conversation.ToolCallIDs
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
@@ -178,7 +183,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		return m.encodeInference(req, "model.complete", input, imageParts)
 	}
 	firstRequest := true
-	for {
+	for ctx.Err() == nil {
 		prompt, err := tools.WithSkillCatalog(m.prompt, m.tools, turnTools.HasBaseTool("load_skill"))
 		if err != nil {
 			return "", err
@@ -217,9 +222,14 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				}
 			}
 			var err error
-			followUps, err = conversation.TakeFollowUps(ctx)
-			if err != nil || len(followUps) != 0 {
-				return err
+			if ctx.Err() == nil {
+				followUps, err = conversation.TakeFollowUps(ctx)
+				if err != nil && !conversation.IsShutdown(ctx) {
+					return err
+				}
+				if len(followUps) != 0 {
+					return nil
+				}
 			}
 			calls = completed.calls()
 			return validateCalls(calls, known, seen)
@@ -228,8 +238,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if errors.Is(err, conversation.ErrHistory) {
 			return "", err
 		}
-		if err := ctx.Err(); err != nil {
-			return "", err
+		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || err != nil || len(followUps) != 0 ||
+			len(calls) != 0 || completed.finalAssistantText() == "") {
+			return "", ctx.Err()
 		}
 		if firstRequest {
 			firstRequest = false
@@ -254,6 +265,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if len(calls) == 0 {
 			text := completed.text
 			if final := completed.finalAssistantText(); final != "" {
+				conversation.MarkValidatedFinal(ctx)
 				text = strings.TrimSuffix(text, final) + conversation.FilterFinalReply(ctx, final)
 			}
 			return strings.TrimSpace(text), nil
@@ -316,6 +328,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			input = append(input, functionOutput(wireIDs[i], output))
 		}
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
 		if terminal != nil {
 			return terminal.Text, nil
 		}
@@ -333,6 +348,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		appendFollowUps(followUps)
 	}
+	return "", ctx.Err()
 }
 
 func codexHistoryCalls(calls []responseItem) []conversation.ToolCall {
@@ -501,7 +517,12 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 			headers[turnStateHeader] = routing.state
 		}
 	}
-	resp, err := c.post(ctx, c.endpoints.responses, "application/json", bytes.NewReader(b), headers)
+	dispatch, release, err := conversation.DispatchModelRequest(ctx)
+	if err != nil {
+		return completion{}, err
+	}
+	defer release()
+	resp, err := c.post(dispatch, c.endpoints.responses, "application/json", bytes.NewReader(b), headers)
 	if err != nil {
 		if ctx.Err() != nil {
 			return completion{}, ctx.Err()
@@ -520,7 +541,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		return completion{}, err
 	}
 	phase = "validate_response"
-	if err := ctx.Err(); err != nil {
+	if err := dispatch.Err(); err != nil {
 		return completion{}, err
 	}
 	return result, validate(result)
@@ -565,6 +586,13 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 				wireImages[len(out)] = urls
 			}
 			out = append(out, userInputWithImages(msg.Content, urls, conversation.TelegramImageLabel(msg)))
+		case "system":
+			if msg.Content != conversation.RestartEvent {
+				return nil, nil, 0, errors.New("unsupported Codex system input")
+			}
+			item := userInput(msg.Content)
+			item.Role = "system"
+			out = append(out, item)
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
 		default:

@@ -86,6 +86,9 @@ func (t *topicTickers) announce(ctx context.Context) error {
 	if t.report == nil || remaining <= 0 {
 		return nil
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	events, err := t.store.AnnounceTickerEvents(ctx, t.key, min(remaining, tickerBatchSize))
 	if err != nil {
 		return err
@@ -113,6 +116,9 @@ func (t *topicTickers) runAnnouncements(ctx context.Context, logger *zap.Logger)
 func (t *topicTickers) take(ctx context.Context, limit int) ([]*tickerNotice, error) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	events, err := t.store.TakeTickerEvents(ctx, t.key, limit)
 	if err != nil {
 		return nil, err

@@ -1,7 +1,9 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
+	"slices"
 	"sync"
 	"time"
 
@@ -10,6 +12,8 @@ import (
 
 // The polling handler enqueues updates. Only the topic worker removes them.
 type topicInbox struct {
+	lifetime     context.Context
+	arrival      uint64
 	mu           sync.Mutex
 	items        []incoming
 	albums       map[string]*photoAlbum
@@ -35,6 +39,13 @@ func (q *topicInbox) enqueue(item incoming) bool {
 func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.lifetime != nil && q.lifetime.Err() != nil {
+		return inboxStopped
+	}
+	if q.lifetime != nil && item.isUserInput() {
+		q.arrival++
+		item.arrival = q.arrival
+	}
 	if item.albumGroup != "" {
 		admission, reservation := q.addAlbumMember(item, now)
 		if admission != inboxAccepted {
@@ -130,6 +141,9 @@ func (q *topicInbox) followUpHead() incoming {
 func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (items []incoming) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if q.lifetime != nil && q.lifetime.Err() != nil {
+		return nil
+	}
 	for range remaining {
 		item := q.followUpHead()
 		if item.blocksFollowUps(active) {
@@ -166,6 +180,9 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 	}()
 	for ctx.Err() == nil {
 		item := queue.next()
+		if ctx.Err() != nil {
+			return item, false
+		}
 		if item.command != "" || preferUser && item != (incoming{}) {
 			return item, true
 		}
@@ -188,6 +205,9 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		default:
 		}
 		for _, shell := range [2]bool{preferShell, !preferShell} {
+			if ctx.Err() != nil {
+				return item, false
+			}
 			var event incoming
 			switch {
 			case shell && shellReady:
@@ -238,4 +258,50 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		}
 	}
 	return incoming{}, false
+}
+
+// discardStopped runs only on the topic worker. Album reservations can span
+// other queued messages, so restore arrival order before rendering previews.
+func (q *topicInbox) discardStopped(selected incoming) []string {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	type dropped struct {
+		arrival uint64
+		preview string
+	}
+	var previews []dropped
+	add := func(item incoming) {
+		if !item.isUserInput() {
+			return
+		}
+		preview := item.dropPreview
+		if preview == "" {
+			preview = previewInput(item.text, "", item)
+		}
+		previews = append(previews, dropped{item.arrival, preview})
+	}
+	addItem := func(item incoming) {
+		if item.album == nil {
+			add(item)
+			return
+		}
+		for _, member := range item.album.members {
+			add(member)
+		}
+	}
+	addItem(selected)
+	addItem(q.pending)
+	for _, item := range q.items {
+		addItem(item)
+	}
+	q.pending = incoming{}
+	clear(q.items)
+	q.items = nil
+	q.albums = nil
+	slices.SortStableFunc(previews, func(a, b dropped) int { return cmp.Compare(a.arrival, b.arrival) })
+	lines := make([]string, 0, len(previews))
+	for _, item := range previews {
+		lines = append(lines, "🟠 已丢弃消息「"+item.preview+"」")
+	}
+	return lines
 }
