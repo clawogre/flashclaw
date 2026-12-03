@@ -8,7 +8,7 @@ import (
 
 type activitySinkKey struct{}
 
-// WithActivitySink attaches a synchronous callback for tool starts. The
+// WithActivitySink attaches a synchronous callback for tool activity. The
 // callback receives the registered tool name and a short display-only detail.
 // A nil callback disables reports for the returned context.
 func WithActivitySink(ctx context.Context, report func(name, detail string)) context.Context {

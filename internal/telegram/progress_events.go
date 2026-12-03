@@ -59,10 +59,12 @@ func formatEstimatedTokens(tokens int64) string {
 	return strings.TrimRight(strings.TrimRight(inThousands, "0"), ".") + "k"
 }
 
-// Registry activity details are already bounded display labels, not tool payloads.
+// Tool activity details are already bounded display labels, not tool payloads.
 func toolActivityLine(name, detail string) string {
 	var label string
 	switch name {
+	case "import_image":
+		label = "📥 导入"
 	case "get_image":
 		label = "🖼 查看"
 	case "read_file":
