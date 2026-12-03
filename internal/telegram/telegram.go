@@ -575,6 +575,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	tickers := tickersIn(ctx)
 	var silentReason string
+	modelCtx = tools.WithTelegramTurn(modelCtx)
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	accepted := 0
 	closePendingQuestion := func() {
@@ -588,26 +589,30 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var retired sync.WaitGroup
 	var allowShellStart atomic.Bool
 	onLiveEvent := func() {
-		allowShellStart.Store(false)
+		if item.ticker == nil {
+			allowShellStart.Store(false)
+		}
 		canAttach = false
 	}
 	if item.ticker != nil {
 		tickers.start(item.ticker)
+		canManage = true
+		allowShellStart.Store(true)
 		item.text = conversation.TickerInput([]conversation.TickerEvent{item.ticker.event})
 	} else {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
-		canManage = !quoted && item.attachment == nil && item.album == nil
+		canManage = !quoted && !item.indirect && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
-		allowShellStart.Store(canManage && !item.indirect && item.callback == nil)
-		if tickers != nil && canManage {
-			modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
-				if !canManage {
-					return conversation.TickerResult{}, errors.New("timer management requires direct Telegram user input")
-				}
-				return tickers.manage(ctx, cmd)
-			})
-		}
+		allowShellStart.Store(canManage && item.callback == nil)
+	}
+	if tickers != nil && canManage && tickers.key == k {
+		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+			if !canManage {
+				return conversation.TickerResult{}, errors.New("timer management is unavailable in this Telegram turn; continue without changing timers")
+			}
+			return tickers.manage(ctx, cmd)
+		})
 	}
 	var followUpMessageIDs []int
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
@@ -621,9 +626,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			if followUp.messageID != 0 && strings.TrimSpace(text) != "" {
 				followUpMessageIDs = append(followUpMessageIDs, followUp.messageID)
 			}
-			canManage = canManage && !quoted
+			canManage = canManage && !quoted && !followUp.indirect
 			canAttach = canAttach && followUp.directText && !quoted
-			if followUp.indirect || !canManage {
+			if !canManage {
 				allowShellStart.Store(false)
 			}
 		}

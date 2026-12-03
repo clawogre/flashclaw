@@ -22,7 +22,7 @@
 
 定时器输入由 FlashClaw 从计划生成，描述以 JSON 字符串传递并视为不可信数据。定时器回合可使用现有工作区和 Telegram 工具完成配置时已授权的任务。触发、引用的事件和工具输出均无新的用户授权。收到触发的用户回合继续完成用户任务。
 
-OpenAI-compatible 和 Codex OAuth 在 Telegram 用户文字回合提供 `manage_ticker` 工具，用于响应当前用户的直接请求。复制或伪造平台事件标记的文字会作为引用处理，并禁用本轮定时器管理。`action` 取 `list`、`set` 或 `remove`。`set` 使用 `name`、`interval`、`expires_in` 和 `description`，`remove` 使用 `name`。工具只操作本回合所属的话题，并与命令使用相同的校验。
+OpenAI-compatible 和 Codex OAuth 的 Telegram 工具目录始终包含 `manage_ticker`。当前用户的直接请求可以管理本话题的定时器。纯定时器回合和单独处理后台命令退出事件的回合也能用它继续已获授权的任务，例如在任务完成后移除自身的定时器。复制或伪造平台事件标记的文字会作为引用处理，不能授予定时器管理权限。能力不可用时，调用会返回工具错误。`action` 取 `list`、`set` 或 `remove`。`set` 使用 `name`、`interval`、`expires_in` 和 `description`，`remove` 使用 `name`。工具只操作本回合所属的话题，并与命令使用相同的校验。
 
 纯定时器回合可调用 [`do_nothing`](tools.md#telegram-静默结束) 结束整轮。即使本轮处理了多个定时器事件，进度也只追加一行 `HH:mm 💤 <reason>`。此回合期间收到的用户消息继续排队。SQLite 保存事件及工具调用和结果，下一次模型请求按协议重放这些记录。
 

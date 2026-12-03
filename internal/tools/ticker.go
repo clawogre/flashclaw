@@ -9,7 +9,7 @@ import (
 
 var manageTicker = Definition{
 	Name:        "manage_ticker",
-	Description: "List, create or replace, or remove a repeating timer in the current Telegram conversation. Use only when requested by the Telegram user. A timer first fires after its interval. Durations are whole numbers followed by m, h or d. Use only the fields for the requested action.",
+	Description: "List, create or replace, or remove a repeating timer in the current Telegram conversation. Use for a direct Telegram request or for already authorized work in a live timer-only or shell completion-only turn. A timer first fires after its interval. Durations are whole numbers followed by m, h or d. Use only the fields for the requested action.",
 	Parameters: json.RawMessage(`{
 		"type":"object","additionalProperties":false,"required":["action"],
 		"properties":{

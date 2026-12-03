@@ -84,7 +84,7 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 	defer cancel()
 	var progress []string
 	turn = WithActivitySink(turn, func(name, detail string) { progress = append(progress, name+" "+detail) })
-	set := ForTurn(shells.WithTools(turn, shellTestScope, func() bool { return true }), registry)
+	set := ForTurn(shells.WithTools(WithTelegramTurn(turn), shellTestScope, func() bool { return true }), registry)
 	bad := set.Execute(turn, "start_shell", `{"command":"printf invalid > invalid","description":"bad\nline"}`)
 	if !strings.Contains(bad.Output, "description must be one nonblank line") || len(progress) != 0 {
 		t.Fatalf("invalid start = %s, progress = %v", bad.Output, progress)
@@ -107,10 +107,18 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	}
 
 	ctx := t.Context()
-	readOnly := ForTurn(shells.WithTools(ctx, shellTestScope, nil), registry)
-	if got := readOnly.Execute(ctx, "start_shell", `{}`); got.Output != `{"error":"unknown tool"}` {
-		t.Fatalf("read-only turn exposed launch: %s", got.Output)
+	if got := set.Execute(ctx, "write_file", `{"path":"canceled","content":"fixture","create":true}`); got.Output != `{"error":"tool call canceled"}` {
+		t.Fatalf("expired turn reached the workspace: %s", got.Output)
 	}
+	_, err := os.Stat(filepath.Join(workspace, "canceled"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	readOnly := ForTurn(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, nil), registry)
+	require.True(t, hasDefinition(readOnly.Definitions(), "start_shell"))
+	got := readOnly.Execute(ctx, "start_shell", `{"command":"printf denied > denied","description":"Disabled fixture"}`)
+	require.Contains(t, got.Output, "start_shell is unavailable")
+	require.Nil(t, got.Terminal)
+	_, err = os.Stat(filepath.Join(workspace, "denied"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 	workspacePath, err := filepath.EvalSymlinks(workspace)
 	require.NoError(t, err)
 	prefix := workspacePath + "|loaded|inherited\n"

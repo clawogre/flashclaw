@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"time"
 
 	"github.com/go-telegram/bot"
@@ -114,9 +115,19 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	modelCtx = tools.WithShellCompletion(modelCtx)
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	if shells := backgroundShellsIn(ctx); shells != nil {
-		modelCtx = shells.WithTools(modelCtx, notice.scope, nil)
+		modelCtx = shells.WithTools(modelCtx, notice.scope, func() bool { return true })
 	}
-	modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, notice.scope, nil)
+	completions := shellCompletionsIn(ctx)
+	if tickers := tickersIn(ctx); tickers != nil && completions != nil && tickers.key == notice.scope.Key && completions.key == notice.scope.Key {
+		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+			generation, err := completions.store.ShellGeneration(ctx, notice.scope.Key)
+			if err != nil || generation != notice.scope.Generation {
+				return conversation.TickerResult{}, errors.New("shell session is unavailable or has changed; continue without changing timers")
+			}
+			return tickers.manage(ctx, cmd)
+		})
+	}
+	modelCtx = completions.withSource(modelCtx, queue, notice.scope, nil)
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		return reply.prepareAttachments(text, nil)

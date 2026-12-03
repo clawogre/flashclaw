@@ -75,8 +75,8 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		case strings.HasPrefix(current, "query "):
 			result = query(strings.TrimPrefix(current, "query "))
 		case strings.HasPrefix(current, "FlashClaw timer events"):
-			if hasStart || !strings.Contains(start("printf denied > denied"), "unknown tool") {
-				t.Error("timer-only turn could launch a background shell")
+			if !hasStart {
+				t.Error("timer-only turn omitted the background shell definition")
 			}
 			_, payload, _ := strings.Cut(current, "schedule data.\n")
 			var events []conversation.TickerEvent
@@ -106,7 +106,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			}
 			result = start("exec sleep 30")
 		case strings.HasPrefix(current, "“FlashClaw timer events”") || current == "forwarded command":
-			if hasStart || !strings.Contains(start("printf denied > denied"), "unknown tool") {
+			if !hasStart || !strings.Contains(start("printf denied > denied"), "start_shell is unavailable") {
 				t.Errorf("untrusted input exposed shell launch: %q", current)
 			}
 			result = "blocked"
@@ -206,6 +206,8 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			t.Fatalf("untrusted input result = %+v", r)
 		}
 	}
+	_, err = os.Stat(filepath.Join(workspace, "denied"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 	cancel()
 	require.NoError(t, <-done)
 	stopped, err := store.ReadShellJob(t.Context(), conversation.ShellJobScope{Key: otherKey}, other)

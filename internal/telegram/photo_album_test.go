@@ -94,6 +94,8 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
 			history := openContextTestStore(t)
+			ctx = withTopicTickers(ctx, history, tickerTestKey, func() time.Time { return tickerTestStart })
+			seedTicker(t, history, tickerTestKey)
 			media := newMediaTransport(t.TempDir(), nil)
 			media.images = vision.NewStore(media.workspace, history)
 			media.groups = history
@@ -206,8 +208,18 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			assert.Equal(t, want, req.items, "single user message with ordered image parts")
 			assert.Equal(t, urls[:5], req.imageURLs, "album image order")
 			assert.Equal(t, []string{label}, req.imageLabels, "album image labels")
-			assert.False(t, req.tools["manage_ticker"], "album turn advertised manage_ticker")
-			req.reply <- tickerTestResponse{text: answer}
+			checkTelegramToolCatalog(t, req)
+			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"album-remove", "manage_ticker", `{"action":"remove","name":"report"}`}}}
+			continued := waitTicker(t, ctx, requests)
+			require.Equal(t, req.toolWire, continued.toolWire)
+			require.Len(t, continued.items, len(want)+2)
+			require.Equal(t, want, continued.items[:len(want)])
+			require.Equal(t, tickerTestItem{kind: "call", id: "album-remove", text: "manage_ticker"}, continued.items[len(want)])
+			require.Contains(t, continued.items[len(want)+1].text, "manage_ticker is unavailable")
+			timers, err := history.ListTickers(ctx, key, tickerTestStart)
+			require.NoError(t, err)
+			require.Len(t, timers, 1)
+			continued.reply <- tickerTestResponse{text: answer}
 			waitTicker(t, ctx, done)
 			_, rows := loadContextTestTurns(t, history, key)
 			require.Equal(t, 1, replies, "album reply count")
@@ -219,7 +231,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			ctx = conversation.WithImageStore(ctx, media.images)
 			go func() { _, err := sess.Reply(ctx, "Next text"); result <- err }()
 			req = waitTicker(t, ctx, requests)
-			want = append(want, tickerTestItem{kind: "assistant", text: answer}, tickerTestItem{kind: "user", text: "Next text"})
+			want = append(slices.Clone(continued.items), tickerTestItem{kind: "assistant", text: answer}, tickerTestItem{kind: "user", text: "Next text"})
 			assert.Equal(t, want, req.items, "album history must replay as one user message")
 			assert.Equal(t, urls[:5], req.imageURLs, "replayed image order")
 			assert.Equal(t, []string{label}, req.imageLabels, "replayed image labels")
@@ -258,7 +270,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			quote(10, true)
+			quote(12, true)
 			if !serveContextCommand(ctx, b, key, sess, commandNew, zap.NewNop()) {
 				t.Fatal("/new did not reset the conversation")
 			}
