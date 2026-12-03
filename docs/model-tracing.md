@@ -15,6 +15,8 @@ tracing:
 
 ## 可见内容和关联
 
+- 根回合 span 和每条 Generation 都使用 `langfuse.release` 记录运行中的 FlashClaw 版本（例如 `v26.12.15`，开发构建为 `dev`），并使用 `langfuse.environment` 记录主机名。合法主机名原样保留。大写 ASCII 字母转为小写，其他不允许的字符替换为连字符（例如 `flashclaw.example.com` 变为 `flashclaw-example-com`）。规范化后以 `langfuse` 开头的名称加上 `host-`，最终最多保留 40 个字符。无法获取主机名时使用 `unknown`，不同主机可以共享同一 Environment。 [Langfuse 环境命名规则](https://langfuse.com/docs/observability/features/environments)
+
 - 每个实际模型请求生成一条 Generation。工具续轮、新消息补充、上下文压缩和 Codex 思考摘要参数回退都有各自的尝试序号。手动或自动压缩只请求一次；自动压缩后的正常答复另记一条 Generation。OAuth 登录和刷新交易、Telegram API 传输以及 FlashClaw 进程外运行的 `codex exec`（包括离线调用）均在采集范围之外。
 - Langfuse Input 使用实际发出的 JSON，包含系统提示、工作区记忆、历史、图像 data URL、模型设置、工具定义、参数及结果。Langfuse 在接收时将 Input 内嵌的图像转换为媒体引用。同一条 Generation 的 `raw_request_gzip_base64` 元数据保存完整 POST 正文，先用 gzip 压缩，再用标准 Base64 编码。
 - Codex SSE 的 Output 是脱敏后的结构化 Responses JSON。助手文本和函数调用保留在 `output` 中，未包含在完整条目中的已解析增量可出现在 `streamed_parts` 中。其他响应的 Output 保留模型解析器读取的文本，包括 JSON 的原始空白和非 200 正文。其他路径的空响应记录为空字符串。未取得 HTTP 响应时缺少 Output。

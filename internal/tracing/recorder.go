@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -36,15 +37,16 @@ type Recorder struct {
 	client       *http.Client
 	secrets      []string
 	nameScrubber scrubber
+	deployment   []attribute.KeyValue
 }
 
 // New returns nil when content tracing is disabled. The optional HTTP client
 // allows a local transport in tests. Creating the exporter does not dial it.
 func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
-	return NewWithData(cfg, workspace, "", logger, client, secrets...)
+	return NewWithData(cfg, workspace, "", "", logger, client, secrets...)
 }
 
-func NewWithData(cfg config.Tracing, workspace, dataDir string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
+func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
 	if !cfg.CaptureContent {
 		return nil, nil
 	}
@@ -95,8 +97,9 @@ func NewWithData(cfg config.Tracing, workspace, dataDir string, logger *zap.Logg
 		sdktrace.WithSpanProcessor(queue),
 	)
 	secrets = append([]string{cfg.PublicKey, cfg.SecretKey, auth}, secrets...)
+	hostname, _ := os.Hostname()
 	return &Recorder{provider: provider, tracer: provider.Tracer("flashclaw"), queue: queue, client: &httpClient,
-		secrets: secrets, nameScrubber: newScrubber(secrets)}, nil
+		secrets: secrets, nameScrubber: newScrubber(secrets), deployment: deploymentAttributes(buildVersion, hostname)}, nil
 }
 
 func validKey(key string) bool {
@@ -195,7 +198,7 @@ func StartTurnWithNameSuffix(ctx context.Context, kind, id, name, suffix string)
 	// Project every timestamp from the same wall-clock anchor using monotonic
 	// elapsed time. A later wall-clock change must not reorder related spans.
 	now := func() time.Time { return start.Add(time.Since(start)) }
-	ctx, span := recorder.tracer.Start(ctx, kind, trace.WithNewRoot(), trace.WithTimestamp(start))
+	ctx, span := recorder.tracer.Start(ctx, kind, trace.WithNewRoot(), trace.WithTimestamp(start), trace.WithAttributes(recorder.deployment...))
 	if id == "" {
 		id = span.SpanContext().TraceID().String()
 	}
