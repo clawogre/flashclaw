@@ -89,7 +89,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 					Scan(&state, &exitCode, &stdout, &stderr, &truncated)
 				require.NoError(t, err)
 				got := conversation.ShellJob{ID: want.ID, State: state, ExitCode: &exitCode,
-					ShellJobOutput: conversation.ShellJobOutput{Stdout: string(stdout), Stderr: string(stderr), Truncated: truncated != 0}}
+					Stdout: string(stdout), Stderr: string(stderr), Truncated: truncated != 0}
 				require.Equal(t, want, got)
 			}
 		})

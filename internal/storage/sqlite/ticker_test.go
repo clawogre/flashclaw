@@ -306,7 +306,7 @@ func TestPruneGroupTickersRollsBackSchedulesWhenEventDeletionFails(t *testing.T)
 
 func TestTickerTerminalFlagBelongsToEnqueuedSchedule(t *testing.T) {
 	ctx := t.Context()
-	store := openTestStore(t, filepath.Join(t.TempDir(), "history.sqlite3"))
+	store := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
 	key := conversation.Key{ChatID: -30, ThreadID: 12}
 	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	cmd := conversation.TickerCommand{Action: "set", Name: "check", Interval: "3m", ExpiresIn: "10m", Description: "original"}
