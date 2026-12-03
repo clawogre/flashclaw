@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,7 +20,17 @@ func TestTelegramWaitBounds(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				ctx := WithTelegramWait(t.Context(), func(ctx context.Context) WaitReason {
+				var reports int
+				ctx := WithActivitySink(t.Context(), func(name, detail string) {
+					reports++
+					if name != "wait_for" || detail != strconv.Itoa(int(tc.duration/time.Second)) {
+						t.Errorf("unexpected wait progress %q %q", name, detail)
+					}
+				})
+				ctx = WithTelegramWait(ctx, func(ctx context.Context) WaitReason {
+					if reports != 1 {
+						t.Errorf("wait started after %d reports, want one", reports)
+					}
 					<-ctx.Done()
 					return ""
 				})
@@ -29,6 +40,9 @@ func TestTelegramWaitBounds(t *testing.T) {
 				}
 				start := time.Now()
 				got := turn.Execute(ctx, "wait_for", tc.args)
+				if reports != 1 {
+					t.Errorf("wait reported %d times, want one", reports)
+				}
 				if got.Output != `{"reason":"timeout"}` || got.Terminal != nil || time.Since(start) != tc.duration {
 					t.Fatalf("wait result = %+v after %s, want timeout after %s", got, time.Since(start), tc.duration)
 				}

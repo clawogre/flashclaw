@@ -275,7 +275,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			// Seed a completed job without launching a command.
 			scope := conversation.ShellJobScope{Key: key}
 			exit := shellEvent(strings.Repeat("A", 26), 0)
-			if ok, err := store.CreateShellJob(ctx, scope, exit.ID); !ok || err != nil {
+			if ok, err := store.CreateShellJob(ctx, scope, exit.ID, ""); !ok || err != nil {
 				t.Fatalf("seed shell job = %t, %v", ok, err)
 			}
 			if ok, err := store.RecordShellExit(ctx, scope, conversation.ShellJob{ID: exit.ID, State: exit.State, ExitCode: &exit.ExitCode}); !ok || err != nil {

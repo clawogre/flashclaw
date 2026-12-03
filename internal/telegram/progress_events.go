@@ -68,8 +68,25 @@ func toolActivityLine(name, detail string) string {
 		label = "🔍 查看"
 	case "write_file":
 		label = "✏️ 编辑"
-	case "run_shell", "start_shell":
+	case "run_shell":
 		return "🛠️ " + detail
+	case "start_shell":
+		return "🚀 启动后台任务：" + detail
+	case "shell_status":
+		return "🔎 查询后台任务：" + detail
+	case "wait_for":
+		return "⏳ 等待 " + detail + " 秒"
+	case "manage_ticker":
+		action, timer, _ := strings.Cut(detail, " ")
+		switch action {
+		case "list":
+			return "🗓️ 查询定时器"
+		case "set":
+			return "▶️ 启动定时器 " + timer
+		case "remove":
+			return tickerStopLine(timer)
+		}
+		return ""
 	case "load_skill":
 		label = "📖 加载技能"
 	default:
@@ -79,4 +96,8 @@ func toolActivityLine(name, detail string) string {
 		label += " " + detail
 	}
 	return label
+}
+
+func tickerStopLine(name string) string {
+	return "⏹️ 终止定时器 " + name
 }

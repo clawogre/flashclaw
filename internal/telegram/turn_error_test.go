@@ -82,7 +82,7 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 			require.NoError(t, err)
 			key := conversation.Key{ChatID: 40, ThreadID: 42}
 			tickers := &topicTickers{store: failingTickerListStore{}, key: key, now: time.Now}
-			serveTickerCommand(t.Context(), b, key, "list", tickers, zap.New(core))
+			serveTickerCommand(t.Context(), b, key, tickers, zap.New(core))
 			want := loggedTurnErrorNotice(t, logs, "暂时无法读写对话记录。", "history_unavailable")
 			require.Equal(t, []string{want}, notices, "Telegram error notices")
 			failure := logs.FilterMessage("turn failed").All()[0].ContextMap()
@@ -264,11 +264,13 @@ func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	assert.Equal(t, diagnostic, entries[0].ContextMap()["error"], "logged storage error")
 }
 
-func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
+func TestShellCompletionFailureShowsExitProgress(t *testing.T) {
 	const keyValue = "opaque-shell-fixture"
 	core, logs := observer.New(zap.InfoLevel)
-	b, err := bot.New(contextTestToken, contextTestOptions(t, func(_ http.ResponseWriter, _ *http.Request, method string) {
-		t.Errorf("unexpected shell completion notification via %s", method)
+	const id = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	outputs := make(chan contextTestOutput, 4)
+	b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		contextTestReply(t, w, r, method, outputs)
 	})...)
 	require.NoError(t, err)
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
@@ -278,8 +280,13 @@ func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
 	session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {
 		return "", errors.New("shell model failed: " + keyValue)
 	}), store, key)
-	notice := &shellCompletionNotice{scope: conversation.ShellJobScope{Key: key}, event: conversation.ShellCompletion{ID: "synthetic-job"}}
+	notice := &shellCompletionNotice{scope: conversation.ShellJobScope{Key: key}, event: conversation.ShellCompletion{ID: id, State: conversation.ShellExited, ExitCode: 7}}
 	serveShellCompletion(t.Context(), b, session, nil, notice, zap.New(core))
+	require.Len(t, outputs, 1)
+	out := <-outputs
+	assert.Equal(t, "sendMessage", out.method)
+	assert.Equal(t, "40", out.form.Get("chat_id"))
+	assert.Equal(t, "🏁 后台任务结束：未命名任务", progressTextWithoutTimestamps(t, out.form.Get("text")))
 	entries := logs.FilterMessage("Shell completion turn failed").All()
 	if len(entries) != 1 {
 		t.Fatalf("want one shell failure log, got %d", len(entries))

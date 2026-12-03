@@ -41,7 +41,13 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 		ID: "before migration", State: conversation.ShellExited, ExitCode: &code,
 		Stdout: "fixture\x00\xff", Stderr: "stderr", Truncated: true,
 	}
-	createCompletionJob(t, s, scope, legacy.ID)
+	createLegacyJob := func(t *testing.T, id string) {
+		t.Helper()
+		_, err := conn.ExecContext(ctx, "INSERT INTO shell_jobs (id, chat_id, thread_id, generation) VALUES (?, ?, ?, ?)",
+			id, key.ChatID, key.ThreadID, scope.Generation)
+		require.NoError(t, err)
+	}
+	createLegacyJob(t, legacy.ID)
 	require.NoError(t, s.SaveShellJob(ctx, scope, legacy))
 	after := legacy
 	after.ID = "after migration"
@@ -66,7 +72,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 					t.Fatalf("migration queued historical exits: %v, %v", threads, err)
 				}
 				if step == "up" {
-					createCompletionJob(t, s, scope, after.ID)
+					createLegacyJob(t, after.ID)
 					if queued, err := s.RecordShellExit(ctx, scope, after); err != nil || !queued {
 						t.Fatalf("queue post-migration exit = %v, %v", queued, err)
 					}
@@ -76,9 +82,15 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 				t.Fatalf("session generation = %d, %v", gen, err)
 			}
 			for _, want := range []conversation.ShellJob{legacy, after} {
-				if got, err := s.ReadShellJob(ctx, scope, want.ID); err != nil || !reflect.DeepEqual(got, want) {
-					t.Fatalf("job %q = %+v, %v", want.ID, got, err)
-				}
+				var state conversation.ShellJobState
+				var exitCode, truncated int
+				var stdout, stderr []byte
+				err := conn.QueryRowContext(ctx, "SELECT state, exit_code, stdout, stderr, truncated FROM shell_jobs WHERE id = ?", want.ID).
+					Scan(&state, &exitCode, &stdout, &stderr, &truncated)
+				require.NoError(t, err)
+				got := conversation.ShellJob{ID: want.ID, State: state, ExitCode: &exitCode,
+					Stdout: string(stdout), Stderr: string(stderr), Truncated: truncated != 0}
+				require.Equal(t, want, got)
 			}
 		})
 	}
@@ -162,7 +174,61 @@ func TestShellCompletionClaims(t *testing.T) {
 
 func createCompletionJob(t *testing.T, s *Store, scope conversation.ShellJobScope, id string) {
 	t.Helper()
-	if created, err := s.CreateShellJob(t.Context(), scope, id); err != nil || !created {
+	if created, err := s.CreateShellJob(t.Context(), scope, id, ""); err != nil || !created {
 		t.Fatalf("create %q = %v, %v", id, created, err)
 	}
+}
+
+func TestLifecycleProgressMigrationPreservesLegacyEventsAndJobNames(t *testing.T) {
+	ctx := t.Context()
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "history.sqlite3"))
+	require.NoError(t, err)
+	defer conn.Close()
+	migrations, err := fs.Sub(migrationFiles, "migrations")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
+	require.NoError(t, err)
+	_, err = provider.UpTo(ctx, 15)
+	require.NoError(t, err)
+	key := conversation.Key{ChatID: -10, ThreadID: 42}
+	scope := conversation.ShellJobScope{Key: key}
+	_, err = conn.ExecContext(ctx, `INSERT INTO shell_jobs
+		(id, chat_id, thread_id, generation, state, exit_code, completion_pending)
+		VALUES ('legacy', ?, ?, 0, 'exited', 7, 1)`, key.ChatID, key.ThreadID)
+	require.NoError(t, err)
+	_, err = conn.ExecContext(ctx, `INSERT INTO session_ticker_events
+		(chat_id, thread_id, name, description, scheduled_at, announced)
+		VALUES (?, ?, 'check', 'old event', 1, 1)`, key.ChatID, key.ThreadID)
+	require.NoError(t, err)
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
+
+	store := &Store{conn: conn, q: db.New(conn)}
+	events, err := store.TakeTickerEvents(ctx, key, 1)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.True(t, events[0].Announced)
+	require.False(t, events[0].Last)
+	legacy, err := store.ReadShellJob(ctx, scope, "legacy")
+	require.NoError(t, err)
+	require.Empty(t, legacy.Name)
+	for _, id := range []string{"new-a", "new-b"} {
+		created, err := store.CreateShellJob(ctx, scope, id, "构建 RPM")
+		require.NoError(t, err)
+		require.True(t, created)
+		code := 0
+		queued, err := store.RecordShellExit(ctx, scope, conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &code})
+		require.NoError(t, err)
+		require.True(t, queued)
+		got, err := store.ReadShellJob(ctx, scope, id)
+		require.NoError(t, err)
+		require.Equal(t, "构建 RPM", got.Name)
+	}
+	completions, err := store.TakeShellCompletions(ctx, scope, 4)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.ShellCompletion{
+		{ID: "legacy", State: conversation.ShellExited, ExitCode: 7},
+		{ID: "new-a", Name: "构建 RPM", State: conversation.ShellExited},
+		{ID: "new-b", Name: "构建 RPM", State: conversation.ShellExited},
+	}, completions)
 }

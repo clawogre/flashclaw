@@ -37,7 +37,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	t.Helper()
 	const existingID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const pollArgs = `{"id":"` + existingID + `"}`
-	const deniedArgs = `{"command":"printf unexpected > denied","description":"Try an additional launch"}`
+	const deniedArgs = `{"command":"printf unexpected > denied","name":"Additional launch"}`
 	const userInput = "Run the fixture in the background"
 	workspace := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
@@ -54,7 +54,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	scope := conversation.ShellJobScope{Key: tickerTestKey}
-	if created, err := store.CreateShellJob(ctx, scope, existingID); err != nil || !created {
+	if created, err := store.CreateShellJob(ctx, scope, existingID, ""); err != nil || !created {
 		t.Fatalf("seed job: created = %v, error = %v", created, err)
 	}
 	exit := 7
@@ -143,20 +143,17 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	}
 
 	req.reply <- tickerTestResponse{text: "Mixed turn complete"}
-	for {
-		output := waitTicker(t, ctx, outputs)
-		if output.method == "sendRichMessage" {
-			checkTickerDisplay(t, output, "sendRichMessage", "Mixed turn complete", "")
-			break
-		}
-	}
+	progress := tickerProgressBeforeReply(t, ctx, outputs, "Mixed turn complete")
+	require.Contains(t, progress, "🔎 查询后台任务：未命名任务")
+	require.NotContains(t, progress, existingID)
+	require.NotContains(t, progress, "existing output")
 	queue.enqueue(incoming{messageID: 2, text: "Run another fixture in the background"})
 	req = waitTicker(t, ctx, requests)
 	if !req.tools["start_shell"] || req.items[len(req.items)-1].text != "Run another fixture in the background" {
 		t.Fatalf("fresh turn launch tools/input = %v, %+v", req.tools, req.items)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{
-		{"fresh-launch", "start_shell", `{"command":"printf launched","description":"Launch a local fixture"}`},
+		{"fresh-launch", "start_shell", `{"command":"printf launched","name":"Local fixture"}`},
 	}}
 	req = waitTicker(t, ctx, requests)
 	var started conversation.ShellJob

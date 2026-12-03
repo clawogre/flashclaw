@@ -177,8 +177,9 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 			}
 		}
 		const summary = "🧠 Plan ready"
+		const timerActivity = "🗓️ 查询定时器"
 		checkProgress("sendMessage", "", summary)
-		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText)
+		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n"+timerActivity)
 		synctest.Wait()
 		select {
 		case <-toolStarted:
@@ -187,7 +188,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		}
 		queue.enqueue(incoming{messageID: 20, text: "Also check skills"})
 		close(releaseTool)
-		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n📖 加载技能 fixture")
+		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n"+timerActivity+"\n📖 加载技能 fixture")
 		checkProgress("sendMessage", "", header)
 		checkProgress("editMessageText", "102", header+"\n💬 "+updateText+"\n📖 加载技能 fixture\n📖 加载技能 fixture")
 		if form := nextReasoningSummaryCall(t, calls, "sendRichMessage"); testRichMarkdown(t, form.Get("rich_message")) != reply || form.Get("message_thread_id") != "42" {

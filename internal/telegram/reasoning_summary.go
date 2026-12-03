@@ -35,6 +35,7 @@ var beijingLocation = func() *time.Location {
 }()
 
 type progressSegment struct {
+	reportLine             func(progressLine)
 	reportSummary          func(string)
 	reportToolRoundText    func(string)
 	reportActivity         func(string, string)
@@ -46,10 +47,10 @@ type progressSegment struct {
 // startTurnProgress coalesces progress for a turn. Its context outlives
 // inference so finish can flush the display.
 func startTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key) progressSegment {
-	return startProgressSegment(ctx, b, k, nil, "")
+	return startProgressSegment(ctx, b, k, nil, "", true)
 }
 
-func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string) progressSegment {
+func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, previous <-chan struct{}, initialLine string, attachTickers bool) progressSegment {
 	workerCtx, cancel := context.WithCancel(ctx)
 	lines := make(chan progressLine, turnProgressQueueLines)
 	silentCompletion := make(chan progressLine, 1)
@@ -88,7 +89,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}()
 
 	var detach func()
-	if tickers := tickersIn(ctx); tickers != nil {
+	if tickers := tickersIn(ctx); attachTickers && tickers != nil && tickers.key == k {
 		detach = tickers.setProgress(queueLine)
 	}
 	reportSummary := func(summary string) {
@@ -133,6 +134,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		}
 	}
 	return progressSegment{
+		reportLine:          queueLine,
 		reportSummary:       reportSummary,
 		reportToolRoundText: reportToolRoundText,
 		reportActivity:      reportActivity,
@@ -198,6 +200,9 @@ func reasoningSummaryLine(text string) string {
 
 func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports, silentCompletion <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) {
 	tickers := tickersIn(ctx)
+	if tickers != nil && tickers.key != k {
+		tickers = nil
+	}
 	message := new(progressMessage)
 	var current progressMessage
 	var batch []progressLine
@@ -230,7 +235,13 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				}
 				notices[line.ticker] = true
 			}
-			next.append(line.text)
+			text := line.text
+			// Keep the pair together through batching, trimming and recovery.
+			if line.ticker != nil && line.ticker.event.Last && line.ticker.display.Load() == nil {
+				stamp, _, _ := strings.Cut(text, " ")
+				text += "\n" + stamp + " " + tickerStopLine(line.ticker.event.Name)
+			}
+			next.append(text)
 			changed = true
 		}
 		return next, notices, changed

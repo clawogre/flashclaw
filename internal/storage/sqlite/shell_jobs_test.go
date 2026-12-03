@@ -52,10 +52,14 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 	checkSave(t, s, key, conversation.ContextState{LastID: id}, id, summary, true)
 	now := time.Unix(2000, 0)
 	timer := conversation.Ticker{Name: "poll", Description: "Check a fixture", IntervalMinutes: 5, ExpiresAt: now.Add(time.Hour), NextAt: now}
-	require.NoError(t, s.SetTicker(ctx, key, timer))
-	if n, err := s.FireTickers(ctx, key.ChatID, now, 1); err != nil || n != 1 {
-		t.Fatalf("seed timer event: %d, %v", n, err)
-	}
+	// Seed using the version 5 schema.
+	schedule := timer
+	schedule.NextAt = now.Add(5 * time.Minute)
+	require.NoError(t, s.SetTicker(ctx, key, schedule))
+	_, err = conn.ExecContext(ctx, `INSERT INTO session_ticker_events
+		(chat_id, thread_id, name, description, scheduled_at) VALUES (?, ?, ?, ?, ?)`,
+		key.ChatID, key.ThreadID, timer.Name, timer.Description, now.UnixNano())
+	require.NoError(t, err)
 	checkEarlierData := func(t *testing.T) {
 		t.Helper()
 		checkContext(t, s, key, conversation.ContextState{ThroughID: id, Summary: summary, LastID: id})
@@ -102,17 +106,20 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 					t.Fatalf("earlier session generation = %d, %v", generation, err)
 				}
 				scope := conversation.ShellJobScope{Key: key, Generation: generation}
-				if created, err := s.CreateShellJob(ctx, scope, "new fixture"); err != nil || !created {
-					t.Fatalf("new table create = %v, %v", created, err)
-				}
+				_, err = conn.ExecContext(ctx, "INSERT INTO shell_jobs (id, chat_id, thread_id, generation) VALUES (?, ?, ?, ?)",
+					"new fixture", key.ChatID, key.ThreadID, generation)
+				require.NoError(t, err)
 				code := 0
 				job := conversation.ShellJob{ID: "new fixture", State: conversation.ShellExited, ExitCode: &code,
 					Stdout: "fixture\x00\xff"}
 				require.NoError(t, s.SaveShellJob(ctx, scope, job))
-				got, err := s.ReadShellJob(ctx, scope, job.ID)
-				if err != nil || got.State != job.State || got.ExitCode == nil || *got.ExitCode != code || got.ShellJobOutput != job.ShellJobOutput {
-					t.Fatalf("new table status = %+v, %v", got, err)
-				}
+				var state conversation.ShellJobState
+				var exitCode int
+				var stdout []byte
+				require.NoError(t, conn.QueryRowContext(ctx, "SELECT state, exit_code, stdout FROM shell_jobs WHERE id = ?", job.ID).Scan(&state, &exitCode, &stdout))
+				require.Equal(t, job.State, state)
+				require.Equal(t, code, exitCode)
+				require.Equal(t, job.Stdout, string(stdout))
 			}
 			checkEarlierData(t)
 		})
@@ -125,7 +132,7 @@ func TestShellJobsSessionScope(t *testing.T) {
 	key := conversation.Key{ChatID: -10, ThreadID: 42}
 	scope := conversation.ShellJobScope{Key: key}
 	const id = "job"
-	if created, err := s.CreateShellJob(ctx, scope, id); err != nil || !created {
+	if created, err := s.CreateShellJob(ctx, scope, id, ""); err != nil || !created {
 		t.Fatalf("create = %v, %v", created, err)
 	}
 	turnID, err := s.BeginTurn(ctx, key, "user")
@@ -145,7 +152,7 @@ func TestShellJobsSessionScope(t *testing.T) {
 		}
 	}
 	require.NoError(t, s.ResetContext(ctx, key))
-	if created, err := s.CreateShellJob(ctx, scope, "stale"); err != nil || created {
+	if created, err := s.CreateShellJob(ctx, scope, "stale", ""); err != nil || created {
 		t.Fatalf("stale session create = %v, %v", created, err)
 	}
 	if _, err := s.ReadShellJob(ctx, scope, id); !errors.Is(err, conversation.ErrShellJobNotFound) {

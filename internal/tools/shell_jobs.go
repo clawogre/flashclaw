@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,14 +24,19 @@ var errShellJobsUnavailable = errors.New("shell job state is unavailable")
 
 var startShell = Definition{
 	Name:        "start_shell",
-	Description: "Start one explicit Bash command in the background for this Telegram session and return its job ID immediately. Uses the same workspace, login startup and permissions as run_shell. Use for a direct Telegram request for background work or for already authorized work in a live timer-only or shell completion-only turn.",
-	Parameters:  shellParameters,
+	Description: "Start one explicit Bash command in the background for this Telegram session and return its job ID immediately. Give it a short, non-sensitive name for Telegram progress. Uses the same workspace, login startup and permissions as run_shell. Use for a direct Telegram request for background work or for already authorized work in a live timer-only or shell completion-only turn.",
+	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["command","name"],"properties":{"command":{"type":"string","minLength":1},"name":{"type":"string","minLength":1,"maxLength":20,"description":"A nonblank, single-line job name without control characters."}}}`),
 }
 
 var shellStatus = Definition{
 	Name:        "shell_status",
 	Description: "Get the current state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. Use the ID from start_shell or a shell completion event.",
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^[A-Z2-7]{26,}$"}}}`),
+}
+
+type StartShellArgs struct {
+	Command string `json:"command"`
+	Name    string `json:"name"`
 }
 
 type shellStartResult struct {
@@ -47,6 +53,7 @@ type backgroundProcess interface {
 type activeShellJob struct {
 	scope       conversation.ShellJobScope
 	process     backgroundProcess
+	name        string
 	done        chan struct{}
 	interrupted conversation.ShellJobState
 	finished    bool
@@ -114,27 +121,35 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 		type input struct {
 			ID string `json:"id"`
 		}
-		return TurnResult{Output: invoke(args, func(a input) (any, error) { return m.status(ctx, scope, a.ID) })}
+		return TurnResult{Output: invoke(args, func(a input) (any, error) {
+			job, err := m.status(ctx, scope, a.ID)
+			if err == nil {
+				reportActivity(ctx, shellStatus.Name, conversation.ShellJobDisplayName(job.Name))
+			}
+			return job, err
+		})}
 	}})
 	if canStart == nil || !canStart() {
 		return ctx
 	}
 	return withTurnTool(ctx, turnTool{def: startShell, execute: func(ctx context.Context, args string) TurnResult {
-		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
+		return TurnResult{Output: invoke(args, func(a StartShellArgs) (any, error) {
 			if !canStart() {
 				return nil, errors.New("starting a shell job is unavailable in this Telegram turn; continue without a new background job")
 			}
-			description, err := a.activityDescription()
-			if err != nil {
-				return nil, err
+			if strings.TrimSpace(a.Command) == "" {
+				return nil, errors.New("command is required")
 			}
-			reportActivity(ctx, startShell.Name, description)
-			return m.start(ctx, scope, a.Command)
+			if !conversation.ValidShellJobName(a.Name) {
+				return nil, errors.New("name must be one nonblank line of at most 20 characters without control characters")
+			}
+			reportActivity(ctx, startShell.Name, a.Name)
+			return m.start(ctx, scope, a.Command, a.Name)
 		})}
 	}})
 }
 
-func (m *BackgroundShells) start(ctx context.Context, scope conversation.ShellJobScope, command string) (shellStartResult, error) {
+func (m *BackgroundShells) start(ctx context.Context, scope conversation.ShellJobScope, command, name string) (shellStartResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -151,7 +166,7 @@ func (m *BackgroundShells) start(ctx context.Context, scope conversation.ShellJo
 	}
 
 	id := rand.Text()
-	created, err := m.store.CreateShellJob(ctx, scope, id)
+	created, err := m.store.CreateShellJob(ctx, scope, id, name)
 	if err != nil {
 		return shellStartResult{}, errShellJobsUnavailable
 	}
@@ -165,7 +180,7 @@ func (m *BackgroundShells) start(ctx context.Context, scope conversation.ShellJo
 		changed := make(chan struct{}, 1)
 		process, err := startBackgroundProcess(m.workspace, command, changed)
 		if err == nil {
-			job := &activeShellJob{scope: scope, process: process, done: make(chan struct{})}
+			job := &activeShellJob{scope: scope, name: name, process: process, done: make(chan struct{})}
 			m.active[id] = job
 			go m.track(id, job, changed)
 			return shellStartResult{ID: id, State: conversation.ShellRunning}, nil
@@ -194,7 +209,7 @@ func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJ
 	if tracked && !active.finished {
 		output := active.process.output()
 		m.mu.Unlock()
-		return conversation.ShellJob{ID: id, State: conversation.ShellRunning, ShellJobOutput: output}, nil
+		return conversation.ShellJob{ID: id, Name: active.name, State: conversation.ShellRunning, ShellJobOutput: output}, nil
 	}
 	m.mu.Unlock()
 	job, err := m.store.ReadShellJob(ctx, scope, id)

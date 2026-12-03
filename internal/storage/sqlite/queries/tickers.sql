@@ -75,7 +75,7 @@ ORDER BY t.next_at, t.name LIMIT 1;
 UPDATE session_tickers SET next_at = next_at + interval_ns WHERE chat_id = ? AND thread_id = ? AND name = ?;
 
 -- name: InsertTickerEvent :exec
-INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at) VALUES (?, ?, ?, ?, ?);
+INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at, last_trigger) VALUES (?, ?, ?, ?, ?, ?);
 
 -- name: AnnounceTickerEvents :many
 UPDATE session_ticker_events SET announced = 1 WHERE id IN (

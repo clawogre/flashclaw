@@ -18,7 +18,7 @@ type contextCommand string
 const (
 	commandCompact contextCommand = "compact"
 	commandNew     contextCommand = "new"
-	commandTicker  contextCommand = "ticker"
+	commandTicker  contextCommand = "tickers"
 
 	commandMenuTimeout = 2 * time.Second
 )
@@ -26,7 +26,7 @@ const (
 var contextCommands = []models.BotCommand{
 	{Command: string(commandCompact), Description: "压缩当前对话上下文"},
 	{Command: string(commandNew), Description: "在此话题开启新对话"},
-	{Command: string(commandTicker), Description: "管理此话题的定时器"},
+	{Command: string(commandTicker), Description: "列出此话题的定时器"},
 }
 
 func registerContextCommands(b *bot.Bot, enqueue func(*bot.Bot, *models.Update, contextCommand)) {

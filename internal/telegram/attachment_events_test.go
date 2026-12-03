@@ -20,6 +20,7 @@ import (
 func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 	const prose = "Here is the requested report."
 	const input = "Please send the report as a file."
+	const shellCompletion = "🏁 后台任务结束：未命名任务"
 	marker := testAttachmentMarker("document", "media/outbound/report.txt", "")
 	for _, backend := range []string{"openai", "codex"} {
 		for _, tc := range []struct {
@@ -64,7 +65,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 						}
 						tickersIn(ctx).signal()
 					case "shell":
-						ok, err := store.CreateShellJob(ctx, scope, exit.ID)
+						ok, err := store.CreateShellJob(ctx, scope, exit.ID, "")
 						if !ok || err != nil {
 							t.Fatalf("seed shell job = %t, %v", ok, err)
 						}
@@ -90,6 +91,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					}
 				}
 				var deliveries []string
+				var sawShellCompletion bool
 				b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 					w := httptest.NewRecorder()
 					switch method {
@@ -107,11 +109,29 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 						}
 						deliveries = append(deliveries, "file")
 					case "sendMessage", "editMessageText":
-						if text := r.FormValue("text"); text == attachmentContextNotice {
+						text := r.FormValue("text")
+						if text == attachmentContextNotice {
 							deliveries = append(deliveries, "notice")
-						} else if len(r.MultipartForm.File) != 0 || (!strings.Contains(text, "定时器 report") &&
-							!strings.Contains(text, "已接入补充") && !strings.Contains(text, "加载技能 fixture") && !strings.Contains(text, "💤 Fixture handled")) {
-							t.Errorf("unexpected text or attachment: %q", text)
+						} else {
+							completed := false
+							if strings.Contains(text, shellCompletion) {
+								lines := strings.Split(progressTextWithoutTimestamps(t, text), "\n")
+								completionCount := 0
+								for _, line := range lines {
+									if line == shellCompletion {
+										completionCount++
+									}
+								}
+								if completionCount != 1 || tc.event != "shell" {
+									t.Errorf("unexpected shell completion progress: %q", text)
+								}
+								completed = completionCount == 1
+								sawShellCompletion = sawShellCompletion || completed
+							}
+							if len(r.MultipartForm.File) != 0 || (!completed && !strings.Contains(text, "定时器 report") &&
+								!strings.Contains(text, "已接入补充") && !strings.Contains(text, "加载技能 fixture") && !strings.Contains(text, "💤 Fixture handled")) {
+								t.Errorf("unexpected text or attachment: %q", text)
+							}
 						}
 					default:
 						t.Errorf("unexpected API method %s", method)
@@ -219,6 +239,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				if !slices.Equal(deliveries, want) {
 					t.Fatalf("deliveries = %v, want %v", deliveries, want)
 				}
+				require.Equal(t, tc.event == "shell", sawShellCompletion, "shell completion progress")
 				_, turns := loadContextTestTurns(t, store, key)
 				if len(turns) != 1 || (!tc.silent && turns[0].Assistant != prose) ||
 					(tc.silent && turns[0].Assistant != "") {

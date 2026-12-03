@@ -460,13 +460,7 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			item.albumKind = "document"
 		}
 	}
-	if command == commandTicker && a == nil {
-		args, ok := tickerArguments(m)
-		if !ok {
-			return conversation.Key{}, incoming{}, false
-		}
-		item.command, item.text = command, args
-	} else if command != "" && a == nil && standaloneCommand(m) {
+	if command != "" && a == nil && standaloneCommand(m) {
 		item.command, item.text = command, ""
 	} else if a == nil && item.albumGroup == "" && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
 		return conversation.Key{}, incoming{}, false
@@ -599,7 +593,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 		}
 		if item.command != "" {
 			if item.command == commandTicker {
-				serveTickerCommand(ctx, b, k, item.text, tickers, logger)
+				serveTickerCommand(ctx, b, k, tickers, logger)
 			} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
 				closed := active
 				active = nil
@@ -786,7 +780,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			defer close(done)
 			old().log(turnLogger)
 		})
-		progress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充")
+		progress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充", true)
 	})
 	if tickers != nil {
 		modelCtx = conversation.WithTickerSource(modelCtx, func(limit int) ([]conversation.TickerEvent, error) {
@@ -895,7 +889,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if shells := backgroundShellsIn(ctx); shells != nil {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
 				modelCtx = shells.WithTools(modelCtx, scope, allowShellStart.Load)
-				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, onLiveEvent)
+				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func(events []conversation.ShellCompletion) {
+					onLiveEvent()
+					for _, event := range events {
+						reportShellCompletion(progress.reportLine, event)
+					}
+				})
 			}
 		}
 		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {

@@ -22,9 +22,9 @@ func (s *Store) ShellGeneration(ctx context.Context, key conversation.Key) (int6
 	return generation, nil
 }
 
-func (s *Store) CreateShellJob(ctx context.Context, scope conversation.ShellJobScope, id string) (bool, error) {
+func (s *Store) CreateShellJob(ctx context.Context, scope conversation.ShellJobScope, id, name string) (bool, error) {
 	n, err := s.q.CreateShellJob(ctx, db.CreateShellJobParams{
-		ID: id, ChatID: scope.ChatID, ThreadID: int64(scope.ThreadID), Generation: scope.Generation,
+		ID: id, ChatID: scope.ChatID, ThreadID: int64(scope.ThreadID), Generation: scope.Generation, Name: name,
 	})
 	if err != nil {
 		return false, fmt.Errorf("create shell job: %w", err)
@@ -43,7 +43,7 @@ func (s *Store) ReadShellJob(ctx context.Context, scope conversation.ShellJobSco
 		return conversation.ShellJob{}, fmt.Errorf("read shell job: %w", err)
 	}
 	job := conversation.ShellJob{
-		ID: id, State: conversation.ShellJobState(row.State),
+		ID: id, Name: row.Name, State: conversation.ShellJobState(row.State),
 		Stdout: string(row.Stdout), Stderr: string(row.Stderr), Truncated: row.Truncated != 0,
 	}
 	if row.ExitCode.Valid {
@@ -118,7 +118,7 @@ func (s *Store) TakeShellCompletions(ctx context.Context, scope conversation.She
 	slices.SortFunc(rows, func(a, b db.TakeShellCompletionsRow) int { return cmp.Compare(a.ID, b.ID) })
 	events := make([]conversation.ShellCompletion, 0, len(rows))
 	for _, row := range rows {
-		events = append(events, conversation.ShellCompletion{ID: row.ID, State: conversation.ShellExited, ExitCode: int(row.ExitCode.Int64)})
+		events = append(events, conversation.ShellCompletion{ID: row.ID, Name: row.Name, State: conversation.ShellExited, ExitCode: int(row.ExitCode.Int64)})
 	}
 	return events, nil
 }

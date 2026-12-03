@@ -24,6 +24,16 @@ var manageTicker = Definition{
 
 func WithTickerManager(ctx context.Context, run func(context.Context, conversation.TickerCommand) (conversation.TickerResult, error)) context.Context {
 	return withTurnTool(ctx, turnTool{def: manageTicker, execute: func(ctx context.Context, args string) TurnResult {
-		return TurnResult{Output: invoke(args, func(cmd conversation.TickerCommand) (any, error) { return run(ctx, cmd) })}
+		return TurnResult{Output: invoke(args, func(cmd conversation.TickerCommand) (any, error) {
+			switch cmd.Action {
+			case "list":
+				reportActivity(ctx, manageTicker.Name, "list")
+			case "set", "remove":
+				if conversation.ValidTickerName(cmd.Name) {
+					reportActivity(ctx, manageTicker.Name, cmd.Action+" "+cmd.Name)
+				}
+			}
+			return run(ctx, cmd)
+		})}
 	}})
 }

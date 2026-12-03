@@ -69,6 +69,7 @@ type SessionTickerEvent struct {
 	Description string
 	ScheduledAt int64
 	Announced   int64
+	LastTrigger int64
 }
 
 type ShellJob struct {
@@ -82,6 +83,7 @@ type ShellJob struct {
 	Stderr            []byte
 	Truncated         int64
 	CompletionPending int64
+	Name              string
 }
 
 type TelegramGroupTraceName struct {
