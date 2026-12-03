@@ -579,3 +579,37 @@ func TestAttachmentIsFollowUpBarrier(t *testing.T) {
 		t.Fatalf("after attachment: %v", got)
 	}
 }
+
+func TestTelegramAPITransportErrorBoundary(t *testing.T) {
+	const token = "10012345:synthetic-bot-token"
+	const description = "API response echoed " + token
+	for _, transportFailure := range []bool{true, false} {
+		t.Run(strconv.FormatBool(transportFailure), func(t *testing.T) {
+			var cause error
+			client := &http.Client{Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
+				assert.Contains(t, r.URL.Path, token)
+				if transportFailure {
+					cause = fmt.Errorf("request to %s: %w", r.URL, context.DeadlineExceeded)
+					return nil, cause
+				}
+				w := httptest.NewRecorder()
+				w.WriteHeader(http.StatusBadRequest)
+				_, _ = fmt.Fprintf(w, `{"ok":false,"error_code":400,"description":%q}`, description)
+				return w.Result(), nil
+			})}
+			b, err := bot.New(token, bot.WithServerURL("https://bot-api.invalid"), bot.WithSkipGetMe(),
+				bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
+			require.NoError(t, err)
+			_, err = b.SendMessage(t.Context(), &bot.SendMessageParams{ChatID: 42, Text: "fixture"})
+			if transportFailure {
+				require.ErrorIs(t, err, cause)
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				assert.NotContains(t, err.Error(), token)
+				assert.Equal(t, "timeout", telegramRequestOutcome(err, false, ""))
+			} else {
+				require.ErrorIs(t, err, bot.ErrorBadRequest)
+				assert.ErrorContains(t, err, description)
+			}
+		})
+	}
+}

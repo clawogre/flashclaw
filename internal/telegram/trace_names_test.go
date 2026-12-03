@@ -65,7 +65,7 @@ func TestChatTraceNamePersistsOnlyGroupNames(t *testing.T) {
 	defer store.Close()
 	// A newly recreated worker with no Telegram message or bot reference can
 	// resolve the persisted name (the startup ticker/completion path).
-	if got := (&chatTraceName{chatID: -123, store: store}).resolve(ctx, nil); got != "项目 讨论 [REDACTED]" {
+	if got := (&chatTraceName{chatID: -123, store: store}).resolve(ctx, nil); got != "项目 讨论 fixture-secret" {
 		t.Fatalf("restarted group display name = %q", got)
 	}
 	if got, err := store.TelegramGroupTraceName(ctx, 21); err != nil || got != "" {

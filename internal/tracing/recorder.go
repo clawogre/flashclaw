@@ -31,22 +31,20 @@ const (
 )
 
 type Recorder struct {
-	provider     *sdktrace.TracerProvider
-	tracer       trace.Tracer
-	queue        *exportQueue
-	client       *http.Client
-	secrets      []string
-	nameScrubber scrubber
-	deployment   []attribute.KeyValue
+	provider   *sdktrace.TracerProvider
+	tracer     trace.Tracer
+	queue      *exportQueue
+	client     *http.Client
+	deployment []attribute.KeyValue
 }
 
 // New returns nil when content tracing is disabled. The optional HTTP client
 // allows a local transport in tests. Creating the exporter does not dial it.
-func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
-	return NewWithData(cfg, workspace, "", "", logger, client, secrets...)
+func New(cfg config.Tracing, workspace string, logger *zap.Logger, client *http.Client) (*Recorder, error) {
+	return NewWithData(cfg, workspace, "", "", logger, client)
 }
 
-func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, logger *zap.Logger, client *http.Client, secrets ...string) (*Recorder, error) {
+func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, logger *zap.Logger, client *http.Client) (*Recorder, error) {
 	if !cfg.CaptureContent {
 		return nil, nil
 	}
@@ -96,10 +94,9 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 		}),
 		sdktrace.WithSpanProcessor(queue),
 	)
-	secrets = append([]string{cfg.PublicKey, cfg.SecretKey, auth}, secrets...)
 	hostname, _ := os.Hostname()
 	return &Recorder{provider: provider, tracer: provider.Tracer("flashclaw"), queue: queue, client: &httpClient,
-		secrets: secrets, nameScrubber: newScrubber(secrets), deployment: deploymentAttributes(buildVersion, hostname)}, nil
+		deployment: deploymentAttributes(buildVersion, hostname)}, nil
 }
 
 func validKey(key string) bool {
@@ -123,7 +120,7 @@ func Enabled(ctx context.Context) bool {
 	return recorder != nil
 }
 
-// CleanTraceName bounds a display label and scrubs it before persisting or exporting it.
+// CleanTraceName normalizes and bounds a display label before persisting or exporting it.
 func CleanTraceName(ctx context.Context, name string) string {
 	return cleanTraceName(ctx, name, 160)
 }
@@ -133,7 +130,6 @@ func cleanTraceName(ctx context.Context, name string, limit int) string {
 	if recorder == nil || name == "" {
 		return ""
 	}
-	name = recorder.nameScrubber.Text(name)
 	name = strings.Map(func(r rune) rune {
 		switch r {
 		case '\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069':
@@ -144,7 +140,7 @@ func cleanTraceName(ctx context.Context, name string, limit int) string {
 		}
 		return r
 	}, name)
-	name = recorder.nameScrubber.Text(strings.Join(strings.Fields(name), " "))
+	name = strings.Join(strings.Fields(name), " ")
 	n := 0
 	for i := range name {
 		if n == limit {

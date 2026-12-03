@@ -198,10 +198,9 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 					t.Fatal("expected one classified photo failure in the original topic")
 				}
 				if tc.reject {
-					want := "visual model request failed: " + diagnostic + " [REDACTED]"
-					if !strings.Contains(sentError, "原始错误：\n"+want+"\n\n") || failures[0].ContextMap()["error"] != want ||
-						strings.Contains(sentError, credential) || strings.Contains(fmt.Sprint(logs.All()), credential) {
-						t.Fatal("visual failure did not retain the sanitized error")
+					want := "visual model request failed: " + diagnostic + " " + credential
+					if !strings.Contains(sentError, "原始错误：\n"+want+"\n\n") || failures[0].ContextMap()["error"] != want {
+						t.Fatal("visual failure did not retain the original error")
 					}
 				}
 			}

@@ -24,7 +24,6 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/redact"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 )
 
@@ -120,7 +119,7 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 		} {
 			assert.Contains(t, text, want, "notice = %q, missing %q", text, want)
 		}
-		assert.NotContains(t, text, privateDetail, "notice exposed the OAuth diagnostic")
+		assert.Contains(t, text, privateDetail, "notice retained the wrapped application error")
 		assertFullNoticePre(t, r.FormValue("entities"), text)
 		telegramOK(w, models.Message{ID: 50})
 	})
@@ -159,7 +158,6 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 	const version = "v1.32.0-fixture"
 	const configured = "opaque-fixture-key.with-punctuation"
 	const raw = "upstream 🧪 send failed " + configured + " Authorization: Bearer syntheticBearer"
-	const clean = "upstream 🧪 send failed [REDACTED] Authorization: [REDACTED]"
 	for _, tc := range []struct {
 		name                string
 		chat                int64
@@ -182,14 +180,12 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 			if !authorized || key != (conversation.Key{ChatID: tc.chat, ThreadID: tc.thread}) {
 				t.Fatalf("unexpected route: %+v, authorized=%v", key, authorized)
 			}
-			diagnostic := clean
 			source := raw
 			if tc.oversized {
 				source += strings.Repeat("🧪", 2100)
-				diagnostic += strings.Repeat("🧪", 2100)
 			}
 			failure := fmt.Errorf("%s: %w", source, context.DeadlineExceeded)
-			diagnostic += ": " + context.DeadlineExceeded.Error()
+			diagnostic := failure.Error()
 			calls := 0
 			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 				calls++
@@ -229,7 +225,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				telegramOK(w, models.Message{ID: 50})
 			})...)
 			require.NoError(t, err)
-			ctx := WithBuildVersion(redact.WithSecrets(t.Context(), configured), version)
+			ctx := WithBuildVersion(t.Context(), version)
 			logger := zap.New(core).With(zap.String("turn_id", turnID))
 			delivered := deliverTurn(ctx, b, key, "answer", finalReply{}, failure, turnID, logger)
 			require.Equal(t, 1, calls, "system error notice requests")
@@ -261,7 +257,7 @@ func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	require.ErrorIs(t, err, conversation.ErrHistory)
 	require.ErrorContains(t, err, "sql: database is closed")
 	core, logs := observer.New(zap.InfoLevel)
-	diagnostic, _ := logTurnError(t.Context(), zap.New(core), "turn failed", err, "history_unavailable", time.Now())
+	diagnostic, _ := logTurnError(zap.New(core), "turn failed", err, "history_unavailable", time.Now())
 	require.Equal(t, err.Error(), diagnostic, "diagnostic retained the outer storage error")
 	entries := logs.All()
 	require.NotEmpty(t, entries, "storage failure logs")
@@ -283,14 +279,14 @@ func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
 		return "", errors.New("shell model failed: " + keyValue)
 	}), store, key)
 	notice := &shellCompletionNotice{scope: conversation.ShellJobScope{Key: key}, event: conversation.ShellCompletion{ID: "synthetic-job"}}
-	serveShellCompletion(redact.WithSecrets(t.Context(), keyValue), b, session, nil, notice, zap.New(core))
+	serveShellCompletion(t.Context(), b, session, nil, notice, zap.New(core))
 	entries := logs.FilterMessage("Shell completion turn failed").All()
 	if len(entries) != 1 {
 		t.Fatalf("want one shell failure log, got %d", len(entries))
 	}
 	fields := entries[0].ContextMap()
 	turnID, _ := fields["turn_id"].(string)
-	if fields["error"] != "shell model failed: [REDACTED]" || fields["reason"] != "model_error" || !turnIDPattern.MatchString(turnID) {
+	if fields["error"] != "shell model failed: "+keyValue || fields["reason"] != "model_error" || !turnIDPattern.MatchString(turnID) {
 		t.Fatalf("wrong shell failure fields: %v", fields)
 	}
 }
