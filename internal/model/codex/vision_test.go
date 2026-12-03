@@ -371,7 +371,7 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				setLimit(0)
 				before := calls
 				ctx := summaryCtx
-				text := strings.Repeat("雪", 196_000)
+				text := strings.Repeat("123", 196_000)
 				one := []conversation.Message{{Role: "user", ImageIDs: []string{largeID}, Content: text}}
 				if _, err := provider.Complete(ctx, one); err != nil || calls != before+1 {
 					t.Fatalf("one image and text should fit, regardless of Base64 size: %v", err)

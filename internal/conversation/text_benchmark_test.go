@@ -52,7 +52,7 @@ func BenchmarkActiveHistoryTextCounts(b *testing.B) {
 		name     string
 		estimate historyEstimator
 	}{
-		{"character", historyEstimator{}},
+		{"character", historyEstimator{count: func(string) (int64, bool) { return 0, false }}},
 		{"local", local},
 	} {
 		b.Run(estimator.name, func(b *testing.B) {

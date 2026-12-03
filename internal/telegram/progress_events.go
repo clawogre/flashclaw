@@ -39,12 +39,9 @@ func limitProgressLine(prefix, line string, maxUnits int) string {
 func compactionProgressLine(event conversation.CompactionProgress) string {
 	switch event.Phase {
 	case conversation.CompactionStarted:
-		return "📂 正在压缩上下文…"
+		return "📂 正在压缩上下文 " + formatEstimatedTokens(event.Result.BeforeTokens) + " …"
 	case conversation.CompactionCompleted:
-		if event.Result.AfterTokens >= event.Result.BeforeTokens {
-			return "📁 上下文压缩完成"
-		}
-		return "📁 上下文压缩完成 " + formatEstimatedTokens(event.Result.BeforeTokens) + " → " + formatEstimatedTokens(event.Result.AfterTokens) + "（文本估算）"
+		return "📁 上下文压缩完成 " + formatEstimatedTokens(event.Result.AfterTokens)
 	default:
 		return ""
 	}
