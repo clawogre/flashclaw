@@ -23,7 +23,7 @@ const (
 	exportTimeout   = 2 * time.Second
 )
 
-var errSpoolFull = errors.New("Langfuse spool is full")
+var errSpoolFull = errors.New("trace spool is full")
 
 type exportQueue struct {
 	spans  chan sdktrace.ReadOnlySpan
@@ -154,5 +154,5 @@ func (q *exportQueue) Shutdown(ctx context.Context) error {
 }
 
 func (*exportQueue) ForceFlush(context.Context) error {
-	return errors.New("Langfuse queue drains asynchronously")
+	return errors.New("trace queue drains asynchronously")
 }

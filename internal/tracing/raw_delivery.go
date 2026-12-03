@@ -19,7 +19,7 @@ const (
 
 // The uploader returns this only for a known field-size rejection, not for a
 // generic write failure. A field-size rejection never enters the retry FIFO.
-var errRawTraceFieldTooLarge = errors.New("Langfuse trace field too large")
+var errRawTraceFieldTooLarge = errors.New("trace field too large")
 
 type deliveryQueue interface {
 	Take(context.Context) ([]byte, error)
