@@ -25,3 +25,15 @@ printf '%s\n' '刚才那个词是什么？只回复那个词。' | flashclaw --w
 ~~~
 
 Codex 模式不使用 `model.base_url` 或 `model.api_key`，不自动切换后端；支持 [本地文件和技能的函数调用](tools.md)。FlashClaw 自己向 ChatGPT Codex 后端发送请求，不运行 OpenClaw 或 Codex 子进程。这里使用的是 Codex OAuth 路线，不是 FlashClaw 获得独立注册资格的 Sign in with ChatGPT；后端兼容性和可用模型不保证。账号实际额度或积分以 ChatGPT 用量页面为准。
+
+## 原生图像的本地预算估算
+
+Codex OAuth 的聊天、上下文压缩和每日记忆请求临时借用以下模型的图像 token 公式。映射精确匹配模型 ID，仅用于本地预算估算。发送给后端的模型 ID 保持原样，OpenAI 兼容端点沿用原有估算规则。
+
+| Codex 请求模型 | 本地估算使用的公式 |
+| --- | --- |
+| `gpt-6.1-terra` | `gpt-5.6-terra` |
+| `gpt-6.1-sol`、`gpt-6-sol` | `gpt-5.6-sol` |
+| `gpt-6-luna` | `gpt-5.6-luna` |
+
+2026-12-03，在基于当时 main 的 `17ccb93` 的隔离环境中，对合成样本使用临时固定估算值，经授权的真实 Codex OAuth 请求均返回 HTTP 200 并完成。使用 `gpt-6-luna` 的图像压缩和每日记忆各完成一次，使用 `gpt-6.1-terra`、`gpt-6.1-sol` 和 `gpt-6-sol` 的原生图像聊天均识别出测试颜色。这些结果只确认对应请求接受了图像输入。上表公式仍为临时估算，实际 token 用量和计费未经此验证。

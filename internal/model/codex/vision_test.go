@@ -638,9 +638,16 @@ func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
 		conversation.ImageSummarizer
 		SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
 	}
-	for _, backend := range []string{"openai", "codex"} {
-		t.Run(backend, func(t *testing.T) {
-			const name = "undocumented-vision-fixture"
+	for _, tc := range []struct{ backend, name string }{
+		{"openai", "undocumented-vision-fixture"},
+		{"openai", "gpt-6.1-terra"},
+		{"openai", "gpt-6.1-sol"},
+		{"openai", "gpt-6-sol"},
+		{"openai", "gpt-6-luna"},
+		{"codex", "undocumented-vision-fixture"},
+	} {
+		t.Run(tc.backend+"/"+tc.name, func(t *testing.T) {
+			backend, name := tc.backend, tc.name
 			dir := t.TempDir()
 			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
 			if err != nil {
@@ -720,6 +727,129 @@ func TestUnknownImageTokenRuleRejectsOnlyNativeImageRequests(t *testing.T) {
 			if _, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); !errors.As(err, &overflow) ||
 				!errors.Is(err, conversation.ErrCompactionInputTooLarge) || calls != 5 {
 				t.Fatalf("daily extraction bypassed its lower cap: %v", err)
+			}
+		})
+	}
+}
+
+func TestCodexImageEstimateModel(t *testing.T) {
+	for _, profile := range []struct{ alias, parent string }{
+		{"gpt-6.1-terra", "gpt-5.6-terra"},
+		{"gpt-6.1-sol", "gpt-5.6-sol"},
+		{"gpt-6-sol", "gpt-5.6-sol"},
+		{"gpt-6-luna", "gpt-5.6-luna"},
+	} {
+		t.Run(profile.alias, func(t *testing.T) {
+			name := imageEstimateModel(profile.alias)
+			if name != profile.parent {
+				t.Fatalf("estimate profile = %q, want %q", name, profile.parent)
+			}
+			for _, tc := range []struct {
+				detail       string
+				w, h, tokens int
+				wantErr      error
+			}{
+				{"low", 4096, 512, 39, nil},
+				{"high", 4096, 512, 615, nil},
+				{"auto", 4096, 512, 2458, nil},
+				{"", 32, 33, 3, nil},
+				{"original", 8192, 8192, 0, vision.ErrExcessImagePatches},
+				{"invalid", 128, 64, 0, vision.ErrUnsupportedDetail},
+			} {
+				got, err := vision.EstimateTokens(name, tc.detail, tc.w, tc.h)
+				if got != tc.tokens || !errors.Is(err, tc.wantErr) {
+					t.Errorf("%q %dx%d: got %d, %v; want %d, %v", tc.detail, tc.w, tc.h, got, err, tc.tokens, tc.wantErr)
+				}
+			}
+			for _, variant := range []string{
+				strings.ToUpper(profile.alias), profile.alias + "-preview", "codex-" + profile.alias,
+			} {
+				if got := imageEstimateModel(variant); got != variant {
+					t.Errorf("variant %q mapped to %q", variant, got)
+				}
+			}
+		})
+	}
+	for _, name := range []string{"gpt-6.2-astra", "gpt-6.2-sol", "gpt-4o", "unknown"} {
+		if got := imageEstimateModel(name); got != name {
+			t.Errorf("%q mapped to %q", name, got)
+		}
+	}
+}
+
+func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
+	var fixture bytes.Buffer
+	if err := png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 64, 32))); err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	dir := t.TempDir()
+	db, err := sqlite.Open(ctx, filepath.Join(dir, "history.sqlite3"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	images := vision.NewStore(dir, db)
+	id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx = conversation.WithImageStore(ctx, images)
+	for _, tc := range []struct{ name, operation string }{
+		{"gpt-6.1-terra", "chat"},
+		{"gpt-6.1-sol", "chat"},
+		{"gpt-6-sol", "chat"},
+		{"gpt-6-luna", "chat"},
+		{"gpt-6-luna", "compaction"},
+		{"gpt-6-luna", "daily memory"},
+	} {
+		t.Run(tc.name+"/"+tc.operation, func(t *testing.T) {
+			calls := 0
+			p := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				var req struct {
+					Model string
+					Input []inputItem
+				}
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+					t.Fatal(err)
+				}
+				if req.Model != tc.name {
+					t.Errorf("wire model = %q, want %q", req.Model, tc.name)
+				}
+				count := 0
+				for _, item := range req.Input {
+					for _, part := range item.Content {
+						if part["type"] == "input_image" {
+							count++
+							if part["image_url"] != img.ForModel().DataURL() || part["detail"] != "auto" {
+								t.Error("native image payload or detail changed")
+							}
+						}
+					}
+				}
+				if count != 1 {
+					t.Errorf("native image count = %d, want 1", count)
+				}
+				emitCompletion(w, followUpTestAnswer("fixture answer"))
+			})
+			p.name = tc.name
+			p.WithImageRequestBudget(model.ImageRequestBudget{})
+			var err error
+			switch tc.operation {
+			case "chat":
+				_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "Describe this", ImageIDs: []string{id}}})
+			case "compaction":
+				_, err = p.SummarizeWithImages(ctx, "Compact this", []string{id})
+			case "daily memory":
+				_, err = p.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id})
+			}
+			if err != nil || calls != 1 {
+				t.Fatalf("request with fixed fallback disabled: calls = %d, err = %v", calls, err)
 			}
 		})
 	}
