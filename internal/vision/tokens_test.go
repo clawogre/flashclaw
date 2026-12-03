@@ -76,3 +76,29 @@ func TestEstimateTokensUnverifiedModelsStayUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestEstimateFallbackTokens(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		w, h, tokens int
+		wantErr      error
+	}{
+		{"minimum", 1, 1, 256, nil},
+		{"512 square", 512, 512, 308, nil},
+		{"1024 square", 1024, 1024, 1229, nil},
+		{"1080p", 1920, 1080, 2448, nil},
+		{"4K", 3840, 2160, 9792, nil},
+		{"partial patches on both axes", 513, 513, 347, nil},
+		{"no patch cap", 65535, 65535, 5033165, nil},
+		{"zero width", 0, 512, 0, ErrInvalidImage},
+		{"negative height", 512, -1, 0, ErrInvalidImage},
+		{"out of range", 65536, 512, 0, ErrInvalidImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := EstimateFallbackTokens(tc.w, tc.h)
+			if got != tc.tokens || !errors.Is(err, tc.wantErr) {
+				t.Fatalf("%dx%d: got %d, %v; want %d, %v", tc.w, tc.h, got, err, tc.tokens, tc.wantErr)
+			}
+		})
+	}
+}
