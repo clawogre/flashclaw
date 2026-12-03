@@ -16,7 +16,7 @@ jobs:
   go-quality:
     name: Go source and quality
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -62,7 +62,7 @@ jobs:
   shell-rpm:
     name: Shell and RPM scripts
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,7 +82,7 @@ jobs:
   race-tests:
     name: Go race tests
     if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
         with:
@@ -97,7 +97,7 @@ jobs:
     name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
     needs: [go-quality, shell-rpm, race-tests]
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions: {}
     steps:
       - name: Require all jobs to succeed

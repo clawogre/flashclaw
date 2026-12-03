@@ -14,7 +14,7 @@ jobs:
   build:
     name: Build Fedora x86_64 RPM
     if: ${{ !github.event.deleted }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     container: fedora:45
     permissions:
       contents: read
@@ -76,7 +76,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
