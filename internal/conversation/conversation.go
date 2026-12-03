@@ -62,7 +62,11 @@ func New(model Model, store ContextStore, key Key) *Session {
 }
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
-	text = limit(strings.TrimSpace(text))
+	return s.ReplyWithInput(ctx, UserInput{Text: text})
+}
+
+func (s *Session) ReplyWithInput(ctx context.Context, input UserInput) (string, error) {
+	text := input.formatted()
 	return s.reply(ctx, text, text, nil, nil)
 }
 

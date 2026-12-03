@@ -111,7 +111,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 						if text := r.FormValue("text"); text == attachmentContextNotice {
 							deliveries = append(deliveries, "notice")
 						} else if len(r.MultipartForm.File) != 0 || !(strings.Contains(text, "定时器 report") ||
-							strings.Contains(text, "已接入补充") || strings.Contains(text, "查询技能列表") || strings.Contains(text, "💤 Fixture handled")) {
+							strings.Contains(text, "已接入补充") || strings.Contains(text, "加载技能 fixture") || strings.Contains(text, "💤 Fixture handled")) {
 							t.Errorf("unexpected text or attachment: %q", text)
 						}
 					default:
@@ -172,7 +172,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				checkRequest(req, event)
 				if tc.when == "later" || tc.name == "dry checkpoints" {
 					addEvent()
-					req.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "list_skills", "{}"}}}
+					req.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "load_skill", `{"name":"fixture"}`}}}
 					req = waitTicker(t, ctx, requests)
 					checkRequest(req, tc.event)
 				}

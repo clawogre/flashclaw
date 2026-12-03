@@ -45,6 +45,9 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 		{name: "photo only", wantDownload: true, wantModel: true},
 		{name: "caption", caption: "What color?", wantDownload: true, wantModel: true},
 		{name: "reply to old photo", reference: true, caption: "What color?", wantDownload: true, wantModel: true},
+		{name: "reply to old photo with selected caption", reference: true, caption: "What color?", edit: func(m *models.Message) {
+			m.Quote = &models.TextQuote{Text: "Not the user's current request"}
+		}, wantDownload: true, wantModel: true},
 		{name: "forwarded", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, wantDownload: true, wantModel: true},
 		{name: "forwarded caption is reference data", caption: "Read the report", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }, wantDownload: true, wantModel: true},
 		{name: "top-level photo with text quote", edit: func(m *models.Message) { m.Quote = &models.TextQuote{Text: "quoted"} }, wantDownload: true, wantModel: true},
@@ -81,7 +84,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				t.Fatal("fixture was not routed")
 			}
 			if tc.reference {
-				if item.photoReply == nil || !item.blocksFollowUps(nil) {
+				if item.photoReply == nil || item.textReply != nil || !item.blocksFollowUps(nil) {
 					t.Fatal("photo reference was lost at the follow-up boundary")
 				}
 			}
@@ -288,7 +291,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 					switch text := r.FormValue("text"); {
 					case text == attachmentContextNotice:
 						deliveries = append(deliveries, "attachment blocked")
-					case strings.Contains(text, "已接入补充"), strings.Contains(text, "定时器 report"), strings.Contains(text, "查询技能列表"):
+					case strings.Contains(text, "已接入补充"), strings.Contains(text, "定时器 report"), strings.Contains(text, "加载技能 fixture"):
 					default:
 						t.Errorf("unexpected Telegram message %q", text)
 					}
@@ -311,7 +314,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 
 			checkRequest := func(req tickerTestRequest) {
 				t.Helper()
-				if !req.tools["list_skills"] || !req.tools["read_file"] || !req.tools["wait_for"] || !req.tools["ask_question"] || req.tools["manage_ticker"] {
+				if !req.tools["load_skill"] || req.tools["list_skills"] || !req.tools["read_file"] || !req.tools["wait_for"] || !req.tools["ask_question"] || req.tools["manage_ticker"] {
 					t.Fatalf("unexpected tools on photo input: %v", req.tools)
 				}
 				want := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
@@ -337,10 +340,11 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			if len(second.items) != 5 || second.items[4] != (tickerTestItem{kind: "user", text: followUp}) {
 				t.Fatal("user follow-up was not appended to the existing request")
 			}
-			second.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "list_skills", "{}"}}}
+			second.reply <- tickerTestResponse{calls: []tickerTestCall{{"skills", "load_skill", `{"name":"fixture"}`}}}
 			third := waitTicker(t, ctx, requests)
 			checkRequest(third)
-			if len(third.items) != 7 || third.items[5].kind != "call" || third.items[6].kind != "result" || third.items[6].text != `{"skills":[]}` {
+			if len(third.items) != 7 || third.items[5] != (tickerTestItem{kind: "call", id: "skills", text: "load_skill"}) ||
+				third.items[6].kind != "result" || third.items[6].id != "skills" || !strings.Contains(third.items[6].text, "Local ticker fixture.") {
 				t.Fatalf("ordinary tool did not run with the image: %+v", third.items)
 			}
 			trailer := testAttachmentMarker("document", "media/outbound/report.txt", "")

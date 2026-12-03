@@ -68,7 +68,7 @@ func TestEstimateTokensProvisionalAliases(t *testing.T) {
 
 func TestEstimateTokensUnverifiedModelsStayUnknown(t *testing.T) {
 	for _, model := range []string{
-		"gpt-6.2", "gpt-6.2-terra", "gpt-6.1-sol", "gpt-6-sol",
+		"gpt-6.2", "gpt-6.2-terra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-sol", "gpt-6-luna",
 		"gpt-6.2-astra-preview", "gpt-6.2-sol-2026-12-02", "gpt-6.2-sol-codex",
 	} {
 		if got, err := EstimateTokens(model, "auto", 4096, 512); got != 0 || !errors.Is(err, ErrUnknownTokenRule) {

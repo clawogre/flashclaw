@@ -114,10 +114,10 @@ func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(data, "skills", "example"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(data, "skills", "example", "SKILL.md"), []byte("---\ndescription: Never load this\n---\n"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(data, "skills", "example", "SKILL.md"), []byte("---\nname: example\ndescription: Never load this\n---\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := registry.Execute(t.Context(), "list_skills", `{}`); strings.Contains(got, "example") {
-		t.Fatalf("data/skills must not be used for skill discovery: %s", got)
+	if prompt, err := WithSkillCatalog("", registry, true); err != nil || strings.Contains(prompt, "example") {
+		t.Fatalf("data/skills must not be used for skill discovery: %q, %v", prompt, err)
 	}
 }

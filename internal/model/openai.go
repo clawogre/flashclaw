@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
@@ -36,6 +37,7 @@ type OpenAI struct {
 	http        *http.Client
 	tools       tools.ToolSet
 	imageBudget ImageRequestBudget
+	textCounter texttokens.Counter
 }
 
 func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI, error) {
@@ -54,7 +56,13 @@ func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI,
 		c = *client
 	}
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	return &OpenAI{endpoint: base.JoinPath("chat", "completions").String(), name: name, key: key, prompt: prompt, http: &c}, nil
+	return &OpenAI{endpoint: base.JoinPath("chat", "completions").String(), name: name, key: key, prompt: prompt, http: &c,
+		textCounter: texttokens.ForOpenAI(base, name)}, nil
+}
+
+// TextCounter provides the local text counter for this endpoint and model.
+func (p *OpenAI) TextCounter() texttokens.Counter {
+	return p.textCounter
 }
 
 // WithTools configures optional function calling. Call it before using the
@@ -195,6 +203,11 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 	}
 	for {
+		prompt, err := tools.WithSkillCatalog(p.prompt, p.tools, allowed["load_skill"])
+		if err != nil {
+			return "", err
+		}
+		input.Messages[0].Content = &prompt
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
 			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) {
@@ -336,7 +349,11 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		if calls, err := choice.toolCalls(); err != nil || len(calls) != 0 {
 			return errInvalidOpenAIToolCall
 		}
-		summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
+		if operation == "model.compaction" {
+			summary, err = conversation.ValidateCompactionResponse(ctx, choice.Message.Content, p.TextCounter())
+		} else {
+			summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
+		}
 		return err
 	})
 	if ctx.Err() != nil {

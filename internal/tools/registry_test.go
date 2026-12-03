@@ -73,7 +73,6 @@ func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 	}{
 		{"write_file", WriteArgs{Path: filepath.ToSlash(path), Content: primitivePtr("private file text"), Create: true}, `"created":true`},
 		{"read_file", ReadArgs{Path: filename}, `"content":"private file text"`},
-		{"list_skills", struct{}{}, `"name":"sample-skill"`},
 		{"load_skill", LoadSkillArgs{Name: "sample-skill"}, "private skill instructions"},
 	}
 	for _, call := range calls {
@@ -91,7 +90,6 @@ func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 	want := []activity{
 		{"write_file", "project/nested/fi�xture.txt"},
 		{"read_file", activityPath(filename)},
-		{"list_skills", ""},
 		{"load_skill", "sample-skill"},
 	}
 	if !slices.Equal(got, want) {
@@ -110,7 +108,7 @@ func TestRegistryDoesNotReportUndispatchedCalls(t *testing.T) {
 		{"read_file", `{"path":true}`},
 		{"read_file", `{"path":"fixture.txt"} {}`},
 		{"read_file", `{}`},
-		{"list_skills", `{"unexpected":"sensitive argument"}`},
+		{"list_skills", `{}`},
 		{"write_file", `{"path":"fixture.txt","create":true}`},
 		{"load_skill", `{"name":"../not-a-skill"}`},
 	} {
@@ -120,10 +118,10 @@ func TestRegistryDoesNotReportUndispatchedCalls(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if result := r.Execute(canceled, "list_skills", "{}"); !strings.Contains(result, "tool call canceled") {
+	if result := r.Execute(canceled, "load_skill", `{"name":"fixture"}`); !strings.Contains(result, "tool call canceled") {
 		t.Fatalf("canceled tool result = %s", result)
 	}
-	if result := r.Execute(WithActivitySink(ctx, nil), "list_skills", "{}"); !strings.Contains(result, `"skills":[]`) {
+	if result := r.Execute(WithActivitySink(ctx, nil), "load_skill", `{"name":"fixture"}`); strings.Contains(result, "unknown tool") {
 		t.Fatalf("nil sink tool result = %s", result)
 	}
 }

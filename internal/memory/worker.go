@@ -20,6 +20,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 )
 
 const (
@@ -49,6 +50,11 @@ func WithDailyImageSummarizer(summarize func(context.Context, string, []string) 
 	return func(w *Worker) { w.summarizeDailyImages = summarize }
 }
 
+// WithTextCounter selects the counter for the model receiving memory requests.
+func WithTextCounter(count texttokens.Counter) Option {
+	return func(w *Worker) { w.countText = count }
+}
+
 type Worker struct {
 	files                *os.Root
 	longTerm             *os.Root
@@ -59,6 +65,7 @@ type Worker struct {
 	dropped              atomic.Uint64
 	source               Source
 	advance              func(context.Context, int64, int64) error
+	countText            texttokens.Counter
 	summarize            Summarizer
 	summarizeDailyImages func(context.Context, string, []string) (string, error)
 	log                  *zap.Logger
@@ -343,11 +350,14 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 	if !hasBlock(daily, marker) {
 		input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
 		base, err := json.Marshal(input)
-		if err != nil || !fitsRequest(base) {
+		if err != nil || len(base) > requestBudget {
 			return errTooLarge
 		}
 		used := len(base)
-		tokens := estimateRequestTokens(base)
+		tokens := w.requestTokens(base)
+		if tokens > requestTokenBudget {
+			return errTooLarge
+		}
 		var imageIDs []string
 		for pos := e.BaseThroughID; pos < e.CurrentVersion; {
 			rows, err := w.source.EpochTurns(read, e, pos, pageSize)
@@ -368,8 +378,12 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 				imageIDs = append(imageIDs, t.RetrievedImageIDs...)
 				part, err := json.Marshal(t)
 				used += len(part) + 1
-				tokens += estimateRequestTokens(part) + 1
-				if err != nil || used > requestBudget || tokens > requestTokenBudget {
+				if err != nil || used > requestBudget {
+					return errTooLarge
+				}
+				// Count each serialized turn and allow one token for its separator.
+				tokens += w.requestTokens(part) + 1
+				if tokens > requestTokenBudget {
 					return errTooLarge
 				}
 				input.Turns = append(input.Turns, t)
@@ -412,8 +426,13 @@ func estimateRequestTokens(body []byte) int {
 	return (ascii+3)/4 + other
 }
 
-func fitsRequest(body []byte) bool {
-	return len(body) <= requestBudget && estimateRequestTokens(body) <= requestTokenBudget
+func (w *Worker) requestTokens(body []byte) int {
+	if w.countText != nil {
+		if tokens, ok := w.countText(string(body)); ok {
+			return int(tokens)
+		}
+	}
+	return estimateRequestTokens(body)
 }
 
 func stage(name string, err error) error {
@@ -445,7 +464,7 @@ func newSummaryRequestError(err error) *summaryRequestError {
 
 func (w *Worker) request(ctx context.Context, kind string, payload any, imageIDs ...string) (string, error) {
 	b, err := json.Marshal(payload)
-	if err != nil || !fitsRequest(b) {
+	if err != nil || len(b) > requestBudget || w.requestTokens(b) > requestTokenBudget {
 		return "", errTooLarge
 	}
 	request, cancel := context.WithTimeout(ctx, 3*time.Minute)

@@ -102,8 +102,8 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		}
 		responses := []string{
 			toolRound(preamble, "timers", "manage_ticker", `{"action":"list"}`),
-			toolRound(updateText, "skills", "list_skills", `{}`),
-			toolRound(emptyText, "quiet", "list_skills", `{}`),
+			toolRound(updateText, "skills", "load_skill", `{"name":"fixture"}`),
+			toolRound(emptyText, "quiet", "load_skill", `{"name":"fixture"}`),
 			fmt.Sprintf(`{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, reply),
 		}
 		requests := 0
@@ -152,7 +152,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 				case <-releaseTool:
 					// Report a local tool activity after the fake blocking
 					// call, using only the empty fixture workspace.
-					registry.Execute(ctx, "list_skills", "{}")
+					registry.Execute(ctx, "load_skill", `{"name":"fixture"}`)
 					return conversation.TickerResult{}, nil
 				case <-ctx.Done():
 					return conversation.TickerResult{}, ctx.Err()
@@ -187,9 +187,9 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		}
 		queue.enqueue(incoming{messageID: 20, text: "Also check skills"})
 		close(releaseTool)
-		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n📚 查询技能列表")
+		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n📖 加载技能 fixture")
 		checkProgress("sendMessage", "", header)
-		checkProgress("editMessageText", "102", header+"\n💬 "+updateText+"\n📚 查询技能列表\n📚 查询技能列表")
+		checkProgress("editMessageText", "102", header+"\n💬 "+updateText+"\n📖 加载技能 fixture\n📖 加载技能 fixture")
 		if form := nextReasoningSummaryCall(t, calls, "sendRichMessage"); testRichMarkdown(t, form.Get("rich_message")) != reply || form.Get("message_thread_id") != "42" {
 			t.Fatalf("final reply = %v, want %q in topic 42", form, reply)
 		}

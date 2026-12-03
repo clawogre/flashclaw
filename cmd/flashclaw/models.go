@@ -9,6 +9,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
 
@@ -22,6 +23,11 @@ type summaryModel interface {
 type turnModels struct {
 	conversation.Model
 	summaryModel
+}
+
+// TextCounter explicitly forwards the primary model's optional capability.
+func (m turnModels) TextCounter() texttokens.Counter {
+	return texttokens.FromModel(m.Model)
 }
 
 func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry, logger *zap.Logger) (turnModels, error) {

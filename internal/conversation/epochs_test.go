@@ -39,9 +39,9 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 	prior = append(prior, Message{Role: "user", Content: question})
 	var historyTokens int64
 	for _, msg := range prior {
-		historyTokens += estimateHistoryMessage(msg)
+		historyTokens += (historyEstimator{}).historyMessage(msg)
 	}
-	memoryTokens := estimateHistoryMessage(memory)
+	memoryTokens := (historyEstimator{}).historyMessage(memory)
 	if historyTokens < 194_000 || historyTokens > 196_000 || memoryTokens < 5_900 || memoryTokens > 6_100 ||
 		historyTokens+memoryTokens <= contextTokenBudget {
 		t.Fatalf("unexpected fixture estimates: history=%d memory=%d", historyTokens, memoryTokens)

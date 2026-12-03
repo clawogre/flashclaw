@@ -37,7 +37,7 @@ Telegram 普通文档沿用暂存流程。本地图片与已暂存的图片文�
 
 ## 模型内容追踪
 
-`tracing.capture_content` 默认关闭。获准处理对话内容的环境可以用 Langfuse 记录 FlashClaw 实际发出的模型请求。配置项、可见数据、访问权限、保留期和丢失告警见[模型内容追踪](model-tracing.md)。
+`tracing.capture_content` 默认关闭。获准传输对话及每日、每周和每月记忆内容的环境可以用 Langfuse 记录 FlashClaw 实际发出的模型请求。已启用追踪的部署升级后也会采集后台记忆请求。配置项、可见数据、访问权限、保留期和丢失告警见[模型内容追踪](model-tracing.md)。
 
 ## Telegram Bot
 

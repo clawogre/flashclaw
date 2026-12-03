@@ -111,6 +111,13 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(workspace, "prompts", "DEFAULT.md"), []byte(prompt), 0600); err != nil {
 		t.Fatal(err)
 	}
+	const skillBody = "Private ask fixture body."
+	const skillMetadata = `[{"name":"note-helper","description":"Synthetic note helper."}]`
+	skillDir := filepath.Join(workspace, "skills", "note-helper")
+	if err := os.MkdirAll(skillDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeConfig(t, filepath.Join(skillDir, "SKILL.md"), "---\nname: note-helper\ndescription: Synthetic note helper.\n---\n"+skillBody)
 	target := filepath.Join(root, "note.txt")
 	if err := os.WriteFile(target, []byte("abc"), 0600); err != nil {
 		t.Fatal(err)
@@ -143,12 +150,13 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		if first := req.Messages[0]; first.Role != "system" || first.Content != prompt {
-			t.Errorf("CLI system prompt = %q, want the workspace bytes", first.Content)
+		if first := req.Messages[0]; first.Role != "system" || !strings.HasPrefix(first.Content, prompt+"\n\n") ||
+			!strings.HasSuffix(first.Content, "\n"+skillMetadata) || strings.Contains(first.Content, skillBody) {
+			t.Errorf("CLI system prompt = %q, want exact workspace prefix followed by skill metadata", first.Content)
 		}
 		for _, tool := range req.Tools {
 			switch tool.Function.Name {
-			case "ask_question", "send_telegram_media", "wait_for":
+			case "ask_question", "send_telegram_media", "wait_for", "list_skills":
 				t.Errorf("CLI advertised %q", tool.Function.Name)
 			}
 		}

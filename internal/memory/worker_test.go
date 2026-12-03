@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -327,5 +328,93 @@ func TestDailyExtractionWithTypedImageAttachments(t *testing.T) {
 				t.Fatalf("daily extraction did not save reference and advance: %v, %d", err, advances)
 			}
 		})
+	}
+}
+
+func TestExtractCountsNearCapacityWithSummaryModel(t *testing.T) {
+	// The assembled JSON approaches the byte cap and exceeds the old token
+	// estimate. Repetition is intentional so the real codec fits the budget.
+	const line = "中华人民共和国 OpenAI\n"
+	user := strings.Repeat(line, (requestBudget-1024)/(len(line)+1))
+	payload := dailyInput{Turns: []memoryTurn{{ID: 1, User: user, Unfinished: true, New: true}}}
+	body, err := json.Marshal(payload)
+	if err != nil || len(body) < requestBudget-2048 || len(body) > requestBudget ||
+		estimateRequestTokens(body) <= requestTokenBudget {
+		t.Fatalf("invalid fixture: %d bytes: %v", len(body), err)
+	}
+
+	for _, tc := range []struct {
+		name string
+		base string
+		want bool
+	}{
+		{"public summary model", "https://api.openai.com/v1", true},
+		{"compatible summary model", "https://summary.invalid/v1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			provider, err := model.NewOpenAI(tc.base, "gpt-4o", "fixture", "", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := &fakeEpochSource{e: conversation.Epoch{ID: 1, CurrentVersion: 1},
+				rows: []conversation.StoredTurn{{ID: 1, Turn: conversation.Turn{User: user}}}}
+			requested, advanced := false, false
+			count := provider.TextCounter()
+			var counted []int
+			if count != nil {
+				localCount := count
+				count = func(text string) (int64, bool) {
+					counted = append(counted, len(text))
+					return localCount(text)
+				}
+			}
+			w, err := Open(t.TempDir(), "", source, func(context.Context, int64, int64) error {
+				advanced = true
+				return nil
+			}, func(_ context.Context, kind, input string) (string, error) {
+				requested = true
+				if kind != "day" || input != string(body) {
+					t.Fatalf("unexpected %s request (%d bytes)", kind, len(input))
+				}
+				return noChange, nil
+			}, zap.NewNop(), WithTextCounter(count))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close()
+			err = w.extract(t.Context(), 1, time.Now())
+			if tc.want {
+				if err != nil || !requested || !advanced {
+					t.Fatalf("request=%t advance=%t: %v", requested, advanced, err)
+				}
+				part, _ := json.Marshal(payload.Turns[0])
+				base, _ := json.Marshal(dailyInput{})
+				if want := []int{len(base), len(part), len(body)}; !reflect.DeepEqual(counted, want) {
+					t.Fatalf("counted JSON sizes = %v, want %v", counted, want)
+				}
+			} else if !errors.Is(err, errTooLarge) || requested || advanced {
+				t.Fatalf("request=%t advance=%t: %v", requested, advanced, err)
+			}
+		})
+	}
+}
+
+func TestRequestChecksFinalJSONAndByteCap(t *testing.T) {
+	w := &Worker{
+		countText: func(input string) (int64, bool) {
+			if len(input) > requestBudget {
+				t.Fatal("byte cap must run before counting")
+			}
+			return requestTokenBudget + 1, true
+		},
+		summarize: func(context.Context, string, string) (string, error) {
+			t.Fatal("oversized request reached the summarizer")
+			return "", nil
+		},
+	}
+	for _, payload := range []string{"fits bytes", strings.Repeat("a", requestBudget)} {
+		if _, err := w.request(t.Context(), "week", payload); !errors.Is(err, errTooLarge) {
+			t.Fatalf("request with %d payload bytes: %v", len(payload), err)
+		}
 	}
 }

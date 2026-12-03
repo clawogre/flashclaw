@@ -171,6 +171,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	firstRequest := true
 	for {
+		prompt, err := tools.WithSkillCatalog(m.prompt, m.tools, known["load_skill"])
+		if err != nil {
+			return "", err
+		}
+		req["instructions"] = prompt
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
 			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()
@@ -350,6 +355,20 @@ func validateCalls(calls []responseItem, known, seen map[string]bool) error {
 
 var errCodexRequestTooLarge = errors.New("Codex request exceeds size limit")
 
+// imageEstimateModel selects a provisional profile for local Codex image budgets.
+func imageEstimateModel(name string) string {
+	switch name {
+	case "gpt-6.1-terra":
+		return "gpt-5.6-terra"
+	case "gpt-6.1-sol", "gpt-6-sol":
+		return "gpt-5.6-sol"
+	case "gpt-6-luna":
+		return "gpt-5.6-luna"
+	default:
+		return name
+	}
+}
+
 func (m *Model) encodeInference(req map[string]any, operation string, input []any, parts map[int][]vision.ModelImage) ([]byte, error) {
 	if len(parts) != 0 {
 		textRequest := maps.Clone(req)
@@ -378,7 +397,7 @@ func (m *Model) encodeInference(req map[string]any, operation string, input []an
 			}
 		}
 		textRequest["input"] = textInput
-		if err := m.imageBudget.CheckImageTokens(m.name, operation, parts, textRequest); err != nil {
+		if err := m.imageBudget.CheckImageTokens(imageEstimateModel(m.name), operation, parts, textRequest); err != nil {
 			return nil, err
 		}
 	}
