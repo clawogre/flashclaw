@@ -15,6 +15,8 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
@@ -30,9 +32,7 @@ func traceNameTestContext(t *testing.T) context.Context {
 		return httptest.NewRecorder().Result(), nil
 	})}
 	r, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret"}, "", zap.NewNop(), client)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(r.Close)
 	return r.Context(t.Context())
 }
@@ -60,9 +60,7 @@ func TestChatTraceNamePersistsOnlyGroupNames(t *testing.T) {
 		t.Fatalf("private display name = %q", got)
 	}
 	writer.flush(ctx, false)
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.Close())
 	store = open()
 	defer store.Close()
 	// A newly recreated worker with no Telegram message or bot reference can
@@ -105,9 +103,7 @@ func TestChatTraceNameQueriesOnlyOnceOnColdCache(t *testing.T) {
 				telegramOK(w, tc.chat)
 			})
 			b, err := bot.New(contextTestToken, opts...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			writer := new(chatTraceNameWriter)
 			label := writer.add(-123, store)
 			answers := make(chan string, 5)
@@ -145,9 +141,7 @@ func TestChatTraceNameMessageWinsInFlightLookup(t *testing.T) {
 		}
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	writer := new(chatTraceNameWriter)
 	label := writer.add(-123, store)
 	answer := make(chan string, 1)
@@ -221,9 +215,7 @@ func TestSlowTraceNameSaveDoesNotBlockAnotherGroupsUpdate(t *testing.T) {
 		defer func() {
 			close(store.release)
 			cancel()
-			if err := <-done; err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, <-done)
 		}()
 		slow := update(1, 1, 20, slowGroup, owner, "")
 		slow.Message.Chat.Title = "Slow cache"

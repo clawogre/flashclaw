@@ -21,6 +21,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -443,9 +444,7 @@ func TestTickerPollRetriesAndKeepsOtherTopicsMoving(t *testing.T) {
 	}
 	close(fault.release)
 	// The first topic's failed attempt left its event pending and eligible.
-	if err := pollTickers(ctx, fault, first.ChatID, at, lookup); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, pollTickers(ctx, fault, first.ChatID, at, lookup))
 	if line := waitTicker(t, ctx, reports[first.ThreadID]); line.text != tickerTestTrigger {
 		t.Fatalf("retry notification = %+v", line)
 	}
@@ -528,9 +527,7 @@ func TestTickerCommittedAfterLastCheckpointStartsFollowOn(t *testing.T) {
 	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "timer answer", "")
 	third := waitTicker(t, ctx, requests)
-	if third[len(third)-1].Content != "queued user text" {
-		t.Fatalf("next user turn = %+v", third)
-	}
+	require.Equal(t, "queued user text", third[len(third)-1].Content, "next user turn = %+v", third)
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "queued answer", "")
 }
 
@@ -544,14 +541,12 @@ func seedTicker(t *testing.T, store conversation.TickerStore, key conversation.K
 
 func pollTestTicker(t *testing.T, ctx context.Context, tickers *topicTickers, at time.Time) {
 	t.Helper()
-	if err := pollTickers(ctx, tickers.store, tickers.key.ChatID, at, func(thread int) *topicTickers {
+	require.NoError(t, pollTickers(ctx, tickers.store, tickers.key.ChatID, at, func(thread int) *topicTickers {
 		if thread == tickers.key.ThreadID {
 			return tickers
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 }
 
 func checkTickerEvents(t *testing.T, input string, minutes ...int) {
@@ -631,9 +626,7 @@ func startTickerTopic(t *testing.T, ctx context.Context, provider conversation.M
 		}
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	queue := newTopicInbox()
 	worker, cancel := context.WithCancel(ctx)
 	worker = withTopicTickers(worker, tickerStore, tickerTestKey, func() time.Time { return tickerTestStart })
@@ -772,12 +765,8 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 	})
 	workspace := t.TempDir()
 	skill := filepath.Join(workspace, "skills", "fixture")
-	if err := os.MkdirAll(skill, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: fixture\ndescription: Synthetic ticker metadata.\n---\nLocal ticker fixture.\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(skill, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: fixture\ndescription: Synthetic ticker metadata.\n---\nLocal ticker fixture.\n"), 0600))
 	registry := tools.New(workspace)
 	var p conversation.Model
 	if backend == "codex" {
@@ -787,29 +776,19 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		http.DefaultTransport = transport
 		t.Cleanup(func() { http.DefaultTransport = previous })
 		dir := t.TempDir()
-		if err := os.Chmod(dir, 0700); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Chmod(dir, 0700))
 		data, _ := json.Marshal(map[string]any{
 			"access_token": "fixture-access", "refresh_token": "fixture-refresh", "account_id": "fixture-account", "expires_at": time.Now().Add(time.Hour),
 		})
-		if err := os.WriteFile(filepath.Join(dir, "tokens.json"), data, 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "tokens.json"), data, 0600))
 		session, err := codex.NewSession(dir)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		provider, err := codex.NewModel(session, "gpt-6.2-astra", prompt, "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	} else {
 		provider, err := model.NewOpenAI("https://model.invalid", "gpt-6.2-astra", "fixture-key", prompt, &http.Client{Transport: transport})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		p = provider.WithTools(registry).WithImageRequestBudget(budget)
 	}
 	return ctx, requests, p

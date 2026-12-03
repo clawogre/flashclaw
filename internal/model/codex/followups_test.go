@@ -11,6 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -41,9 +44,7 @@ func followUpTestRequest(t *testing.T, r *http.Request, summary bool) []followUp
 	t.Helper()
 	req := summaryTestRequest(t, r, summary)
 	var input []followUpTestItem
-	if err := json.Unmarshal(req["input"], &input); err != nil {
-		t.Errorf("decode input: %v", err)
-	}
+	assert.NoError(t, json.Unmarshal(req["input"], &input), "decode input")
 	return input
 }
 
@@ -179,9 +180,7 @@ func TestCodexFollowUpsAfterToolKeepOutputsBeforeMessages(t *testing.T) {
 		if i == 1 {
 			add <- "during second tool"
 			add <- "one more detail"
-			if err := ctx.Err(); err != nil {
-				t.Errorf("follow-up canceled the tool: %v", err)
-			}
+			assert.NoError(t, ctx.Err(), "follow-up canceled the tool")
 		}
 		return outputs[i]
 	})
@@ -277,9 +276,7 @@ func TestCodexFollowUpWriteFailureStopsTurn(t *testing.T) {
 			})
 
 			store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "private", "history.sqlite3"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			diskErr := errors.New("simulated follow-up write error")
 			attempts := 0

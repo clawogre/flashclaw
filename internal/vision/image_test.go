@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadNormalizesJPEGAndPNG(t *testing.T) {
@@ -33,9 +35,7 @@ func TestReadNormalizesJPEGAndPNG(t *testing.T) {
 				}
 			}
 			var b bytes.Buffer
-			if err := tc.encode(&b, orig); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, tc.encode(&b, orig))
 			// Add synthetic non-pixel content as well as trailing bytes.
 			const marker = "not visual fixture content"
 			data := b.Bytes()
@@ -49,13 +49,9 @@ func TestReadNormalizesJPEGAndPNG(t *testing.T) {
 				data = bytes.Join([][]byte{data[:33], chunk, data[33:]}, nil)
 			}
 			got, err := Read(bytes.NewReader(append(data, marker...)))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			encoded, ok := strings.CutPrefix(got.DataURL(), "data:"+tc.typeAndMagic+";base64,")
-			if !ok {
-				t.Fatal("unexpected data URL prefix")
-			}
+			require.True(t, ok, "unexpected data URL prefix")
 			decoded, err := base64.StdEncoding.DecodeString(encoded)
 			if err != nil || bytes.Contains(decoded, []byte(marker)) {
 				t.Fatalf("recoded image retained fixture metadata or was invalid: %v", err)
@@ -109,17 +105,11 @@ func TestReadPNGRemovesUnusedAndInvisibleColors(t *testing.T) {
 	}{{"indexed", paletted}, {"direct 8-bit", raster}, {"direct 16-bit", raster16}} {
 		t.Run(tc.name, func(t *testing.T) {
 			var b bytes.Buffer
-			if err := png.Encode(&b, tc.img); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, png.Encode(&b, tc.img))
 			got, err := Read(&b)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			out, err := png.Decode(bytes.NewReader(got.data))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if _, ok := out.(*image.Paletted); ok {
 				t.Fatal("normalized output retained a palette")
 			}
@@ -135,9 +125,7 @@ func TestReadPNGRemovesUnusedAndInvisibleColors(t *testing.T) {
 
 func TestReadRejectsImagesBeforeUnboundedWork(t *testing.T) {
 	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&b, image.NewRGBA(image.Rect(0, 0, 2, 2))))
 	patchDimensions := func(width, height uint32) []byte {
 		data := bytes.Clone(b.Bytes())
 		binary.BigEndian.PutUint32(data[16:20], width)
@@ -146,9 +134,7 @@ func TestReadRejectsImagesBeforeUnboundedWork(t *testing.T) {
 		return data
 	}
 	var jpg bytes.Buffer
-	if err := jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, jpeg.Encode(&jpg, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil))
 	jpegBytes := jpg.Bytes()
 	sof := bytes.Index(jpegBytes, []byte{0xff, 0xc0})
 	if sof < 2 || sof+9 > len(jpegBytes) {
@@ -184,9 +170,7 @@ func TestReadRejectsOverBudgetNormalizedOutput(t *testing.T) {
 		i.Pix[n] = byte(r.Uint32())
 	}
 	var b bytes.Buffer
-	if err := png.Encode(&b, i); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&b, i))
 	if b.Len() >= MaxSourceBytes || b.Len() <= maxImageBytes {
 		t.Fatal("fixture does not exercise the encoder cap independently")
 	}

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -218,9 +219,7 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 				}
 				for _, member := range group.Members {
 					if member.MessageID == target.ID {
-						if err := os.Remove(filepath.Join(media.workspace, filepath.FromSlash(member.Reference))); err != nil {
-							t.Fatal(err)
-						}
+						require.NoError(t, os.Remove(filepath.Join(media.workspace, filepath.FromSlash(member.Reference))))
 					}
 				}
 				before := replies

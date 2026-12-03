@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -34,9 +35,7 @@ func checkSave(t *testing.T, s *Store, key conversation.Key, expected conversati
 func checkPageIDs(t *testing.T, page func(context.Context, conversation.Key, int64, int64, int) ([]conversation.StoredTurn, error), key conversation.Key, afterID, lastID int64, limit int, want ...int64) {
 	t.Helper()
 	turns, err := page(t.Context(), key, afterID, lastID, limit)
-	if err != nil {
-		t.Fatalf("load page: %v", err)
-	}
+	require.NoError(t, err, "load page")
 	ids := make([]int64, 0, len(turns))
 	for _, turn := range turns {
 		ids = append(ids, turn.ID)
@@ -51,22 +50,14 @@ func TestContextStoreUpgradeAndRestart(t *testing.T) {
 	key := conversation.Key{ChatID: -20, ThreadID: 1}
 
 	t.Run("create migration one database", func(t *testing.T) {
-		if err := privateFiles(path); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, privateFiles(path))
 		conn, err := sql.Open("sqlite", path)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		defer conn.Close()
 		migrations, err := fs.Sub(migrationFiles, "migrations")
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		if _, err := provider.UpTo(t.Context(), 1); err != nil {
 			t.Fatal(err)
 		}
@@ -153,9 +144,7 @@ func TestContextStoreScopedCompactionAndReset(t *testing.T) {
 	checkSave(t, writer, key, wrongBoundary, 5, "stale boundary", false)
 
 	appendTestTurn(t, writer, otherTopic, conversation.Turn{User: "newest globally", Assistant: "out of scope"})
-	if err := writer.ResetContext(t.Context(), key); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writer.ResetContext(t.Context(), key))
 	checkSave(t, s, key, current, 7, "stale after reset", false)
 	reset := checkContext(t, s, key, conversation.ContextState{ThroughID: 7, LastID: 7})
 	checkPageIDs(t, s.OldestTurns, key, reset.ThroughID, reset.LastID, 10)

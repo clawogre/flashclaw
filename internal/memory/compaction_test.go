@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -49,14 +50,10 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "db", "history.sqlite3")
 			store, err := sqlite.Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			var notices []int64
-			if err := store.EnableEpochs(ctx, func(id int64) { notices = append(notices, id) }); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.EnableEpochs(ctx, func(id int64) { notices = append(notices, id) }))
 			key := conversation.Key{ChatID: 50, ThreadID: 1}
 			begin := func(k conversation.Key, text string) int64 {
 				t.Helper()
@@ -78,19 +75,13 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			calls := []conversation.ToolCall{{ID: "a", Name: "fixture", Arguments: "{}"},
 				{ID: "b", Name: "fixture", Arguments: "{}"}, {ID: "c", Name: "fixture", Arguments: "{}"}}
 			round, err := store.SaveToolRound(ctx, key, first, "", calls)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			result := strings.Repeat("雪", 70_000)
 			for i := range calls {
-				if err := store.SaveToolResult(ctx, key, first, round, i, result); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, store.SaveToolResult(ctx, key, first, round, i, result))
 			}
 			finish(key, first)
-			if len(notices) != 1 {
-				t.Fatalf("expected the first completed turn to publish one epoch: %v", notices)
-			}
+			require.Len(t, notices, 1, "expected the first completed turn to publish one epoch: %v", notices)
 			oldID := notices[0]
 			last := begin(key, "retained tail")
 			var tailReply string
@@ -112,9 +103,7 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			}
 			newID := notices[len(notices)-1]
 			reader, err := sqlite.OpenEpochReader(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer reader.Close()
 			var extracted [][]memoryTurn
 			w, err := Open(dir, "", reader, store.AdvanceEpochMemory, func(_ context.Context, kind, input string) (string, error) {
@@ -125,9 +114,7 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 				extracted = append(extracted, got.Turns)
 				return "- sample note", nil
 			}, zap.NewNop())
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
 			day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 			for _, id := range []int64{oldID, newID} {
@@ -168,14 +155,10 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "db", "history.sqlite3")
 			store, err := sqlite.Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			var epochID int64
-			if err := store.EnableEpochs(ctx, func(id int64) { epochID = id }); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.EnableEpochs(ctx, func(id int64) { epochID = id }))
 
 			images := vision.NewStore(dir, store)
 			put := func(width int) string {
@@ -234,9 +217,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			finish(other, foreign)
 			captioned := "image://" + unregistered + "\n\nOriginal caption"
 			last, err := store.BeginImageTurn(ctx, key, captioned, "", []string{initial})
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			round(key, last, []conversation.ToolCall{
 				call("get_image", retrieved), call("read_file", unregistered), call("get_image", unregistered),
 				call("get_image", "image://"+initial), call("get_image", unregistered),
@@ -245,9 +226,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			finish(key, last)
 
 			reader, err := sqlite.OpenEpochReader(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer reader.Close()
 			w, err := Open(dir, "", reader, store.AdvanceEpochMemory, func(context.Context, string, string) (string, error) {
 				t.Fatal("image extraction fell back to text")
@@ -266,16 +245,12 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 				_, _, _, err := conversation.TakeSummaryImages(conversation.WithImageStore(ctx, images), input, ids)
 				return "Keep image://" + retrieved, err
 			}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
 			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
 			extractErr := w.extract(ctx, epochID, day)
 			e, err := reader.Epoch(ctx, epochID)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			body, readErr := os.ReadFile(filepath.Join(dir, "memory", "2026-12-02.md"))
 			if missing {
 				if extractErr == nil || e.MemoryVersion != 0 || !errors.Is(readErr, os.ErrNotExist) {

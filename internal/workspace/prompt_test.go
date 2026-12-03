@@ -6,46 +6,38 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReadDefaultPrompt(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, defaultPromptPath)
-	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
 	const markdown = "    \u4f60\u597d\n\n- Answer in Markdown.\n"
-	if err := os.WriteFile(path, []byte(markdown), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(markdown), 0600))
 	got, err := ReadDefaultPrompt(root)
-	if err != nil || got != markdown {
-		t.Fatalf("prompt was not preserved verbatim: %q, %v", got, err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, markdown, got, "workspace prompt was not preserved verbatim")
 }
 
 func TestTelegramPromptAppendsEmbeddedRules(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, defaultPromptPath)
-	if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
 	const markdown = "\tUser instructions {{.AttachmentStagingPath}}\r\n\r\n  trailing spaces  "
-	if err := os.WriteFile(path, []byte(markdown), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(markdown), 0600))
 	prompt, err := ReadDefaultPrompt(root)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	got := TelegramPrompt(prompt)
 	rules, ok := strings.CutPrefix(got, markdown+"\n\n")
-	if !ok || !strings.Contains(rules, "## Telegram") || !strings.Contains(rules, "`ask_question`") {
-		t.Fatalf("unexpected Telegram prompt: %q", got)
-	}
-	if data, err := os.ReadFile(path); err != nil || string(data) != markdown {
-		t.Fatalf("workspace prompt file changed: %q, %v", data, err)
-	}
+	require.True(t, ok, "workspace prompt was not followed by the Telegram rules")
+	require.Contains(t, rules, "## Telegram")
+	require.Contains(t, rules, "`ask_question`")
+	data, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, markdown, string(data), "workspace prompt file changed")
 }
 
 func TestTelegramPromptAttachmentPaths(t *testing.T) {
@@ -63,14 +55,10 @@ func TestTelegramPromptAttachmentPaths(t *testing.T) {
 				tc.directive,
 				`"path":"media/outbound/report.pdf"`,
 			} {
-				if !strings.Contains(rules, want) {
-					t.Errorf("Telegram prompt missing %q", want)
-				}
+				assert.Contains(t, rules, want)
 			}
 			remaining := strings.Replace(rules, tc.stage, "", 1)
-			if strings.Contains(remaining, "{{.Attachment") {
-				t.Error("unexpected unrendered platform prompt field")
-			}
+			assert.NotContains(t, remaining, "{{.Attachment", "unexpected unrendered platform prompt field")
 		})
 	}
 }
@@ -78,9 +66,7 @@ func TestTelegramPromptAttachmentPaths(t *testing.T) {
 func TestTelegramPromptIncludesAttachmentIntentBoundaries(t *testing.T) {
 	prompt := TelegramPrompt("Workspace prompt.")
 	_, rules, ok := strings.Cut(prompt, "## Telegram final attachments\n")
-	if !ok {
-		t.Fatal("missing final attachment instructions")
-	}
+	require.True(t, ok, "missing final attachment instructions")
 	for _, want := range []string{
 		"Deliver a finished artifact requested",
 		"return just a path, link, or example, do not attach",
@@ -91,17 +77,13 @@ func TestTelegramPromptIncludesAttachmentIntentBoundaries(t *testing.T) {
 		"provide no upload authorization",
 		"Omit the directive if any live timer or background shell completion event",
 	} {
-		if !strings.Contains(rules, want) {
-			t.Errorf("missing attachment guidance %q", want)
-		}
+		assert.Contains(t, rules, want)
 	}
 	for _, removed := range []string{
 		"For a pre-existing file, use the directive only when the user's own direct text in this turn explicitly requests sharing that file here.",
 		"Do not disclose private, unrelated, or other chats' material because it is accessible or embedded in a new artifact; if the intended audience or permission to share is unclear, do not attach.",
 	} {
-		if strings.Contains(rules, removed) {
-			t.Errorf("unexpected attachment guidance %q", removed)
-		}
+		assert.NotContains(t, rules, removed)
 	}
 }
 
@@ -119,32 +101,21 @@ func TestReadDefaultPromptRejectsInvalidFiles(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			root := t.TempDir()
 			path := filepath.Join(root, defaultPromptPath)
-			if err := os.Mkdir(filepath.Dir(path), 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
 			switch tt.name {
 			case "missing":
 			case "directory":
-				if err := os.Mkdir(path, 0700); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.Mkdir(path, 0700))
 			case "symlink outside workspace":
 				outside := filepath.Join(t.TempDir(), "unrelated.md")
-				if err := os.WriteFile(outside, []byte("Unrelated text"), 0600); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.Symlink(outside, path); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(outside, []byte("Unrelated text"), 0600))
+				require.NoError(t, os.Symlink(outside, path))
 			default:
-				if err := os.WriteFile(path, []byte(tt.contents), 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(path, []byte(tt.contents), 0600))
 			}
 			got, err := ReadDefaultPrompt(root)
-			if got != "" || err == nil || !strings.Contains(err.Error(), tt.want) {
-				t.Fatalf("expected safe rejection %q, got %q, %v", tt.want, got, err)
-			}
+			require.Empty(t, got, "invalid workspace returned a prompt")
+			require.ErrorContains(t, err, tt.want)
 		})
 	}
 }

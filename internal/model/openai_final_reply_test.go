@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -32,9 +34,7 @@ func TestOpenAIFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			p, err := NewOpenAI("https://model.invalid", "test-model", "test-key", testPrompt, client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			p.tools = &openAIToolStub{}
 			calls := 0
 			ctx := conversation.WithFinalReplyFilter(t.Context(), func(text string) string {

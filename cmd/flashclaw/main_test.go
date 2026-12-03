@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
@@ -51,13 +53,9 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, config.DefaultPath)
 			body := fmt.Sprintf("model: {backend: %s, name: test-model, reasoning_effort: %s}\n", tc.backend, tc.effort)
-			if err := os.WriteFile(path, []byte(body), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 			cfg, err := config.Load(path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if cfg.Model.ReasoningEffort != tc.effort {
 				t.Fatal("YAML reasoning effort was not loaded")
 			}
@@ -108,20 +106,14 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	workspace := filepath.Join(root, "workspace")
 	createPrompt(t, workspace)
 	const prompt = "\tWorkspace fixture.\r\n  "
-	if err := os.WriteFile(filepath.Join(workspace, "prompts", "DEFAULT.md"), []byte(prompt), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "prompts", "DEFAULT.md"), []byte(prompt), 0600))
 	const skillBody = "Private ask fixture body."
 	const skillMetadata = `[{"name":"note-helper","description":"Synthetic note helper."}]`
 	skillDir := filepath.Join(workspace, "skills", "note-helper")
-	if err := os.MkdirAll(skillDir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(skillDir, 0700))
 	writeConfig(t, filepath.Join(skillDir, "SKILL.md"), "---\nname: note-helper\ndescription: Synthetic note helper.\n---\n"+skillBody)
 	target := filepath.Join(root, "note.txt")
-	if err := os.WriteFile(target, []byte("abc"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(target, []byte("abc"), 0600))
 	var requests atomic.Int32
 	const baseURL = "https://model.invalid/v1"
 	const secondReply = "Done\n\n" + `<!-- flashclaw:attach {"kind":"document","path":"media/outbound/report.txt"} -->`
@@ -234,9 +226,7 @@ func testDispatchAskWorkspaceMemory(t *testing.T) {
 			workspace := t.TempDir()
 			createPrompt(t, workspace)
 			const note = "Prefer replies in Markdown."
-			if err := os.Mkdir(filepath.Join(workspace, "memory"), 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Mkdir(filepath.Join(workspace, "memory"), 0700))
 			writeConfig(t, filepath.Join(workspace, "memory", "MEMORY.md"), note+"\n")
 			db := filepath.Join(workspace, "db", "history.sqlite3")
 			writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: 'https://model.invalid/v1', api_key: test-key}\nstorage: {db_path: %q}\n%s", db, tc.setting))
@@ -261,9 +251,7 @@ func testDispatchAskWorkspaceMemory(t *testing.T) {
 				return w.Result(), nil
 			})
 			t.Cleanup(func() { http.DefaultTransport = transport })
-			if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Hi"), io.Discard); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Hi"), io.Discard))
 			if _, err := os.Stat(filepath.Join(workspace, "data", "memory")); !os.IsNotExist(err) {
 				t.Fatalf("ask must not start a memory queue: %v", err)
 			}
@@ -283,9 +271,7 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", filepath.Join(root, "legacy-codex"))
 	for _, args := range [][]string{nil, {"login"}, {"ask"}} {
 		err := dispatch(t.Context(), quietLogger(), args, strings.NewReader("hi"), io.Discard)
-		if err == nil || !strings.Contains(err.Error(), "configuration file not found") {
-			t.Errorf("args %v: missing config should not fall back to the environment, got %v", args, err)
-		}
+		assert.ErrorContains(t, err, "configuration file not found", "args %v: missing config should not fall back to the environment, got %v", args, err)
 	}
 	writeConfig(t, config.DefaultPath, "codex: {state_dir: relative-path}\n")
 	createPrompt(t, root)
@@ -357,20 +343,14 @@ func quietLogger() *zap.Logger {
 
 func writeConfig(t *testing.T, path, contents string) {
 	t.Helper()
-	if err := os.WriteFile(path, []byte(contents), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
 }
 
 func createPrompt(t *testing.T, dir string) {
 	t.Helper()
 	path := filepath.Join(dir, "prompts", "DEFAULT.md")
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte("Workspace fixture.\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte("Workspace fixture.\n"), 0600))
 }
 
 func TestDispatchWorkspaceRequiresPromptOnlyForModelCommands(t *testing.T) {
@@ -395,9 +375,7 @@ func TestDispatchWorkspaceRequiresPromptOnlyForModelCommands(t *testing.T) {
 
 func TestDispatchUsesPrivateDataConfigurationAndKeepsAskDBExplicit(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
-	if err := os.Chmod(data, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(data, 0700))
 	createPrompt(t, work)
 	writeConfig(t, filepath.Join(work, config.DefaultPath), "unrecognized_legacy_fixture: true\n")
 	args := []string{"--workspace", work, "--data-dir", data}
@@ -422,9 +400,7 @@ func TestDispatchUsesPrivateDataConfigurationAndKeepsAskDBExplicit(t *testing.T)
 
 func TestDispatchLoginUsesSplitLayout(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
-	if err := os.Chmod(data, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(data, 0700))
 	t.Chdir(work)
 	// A relative state path stops login locally after the YAML is read.
 	writeConfig(t, filepath.Join(data, config.DefaultPath), "codex: {state_dir: relative-path}\n")

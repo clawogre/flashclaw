@@ -3,11 +3,11 @@ package sqlite
 import (
 	"io/fs"
 	"path/filepath"
-	"reflect"
 	"testing"
 	"testing/fstest"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
@@ -35,28 +35,18 @@ func TestMemoryEpochBoundaries(t *testing.T) {
 	old := begin(key, "pre-feature history")
 	finish(old)
 	var events []int64
-	if err := s.EnableEpochs(ctx, func(id int64) { events = append(events, id) }); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.EnableEpochs(ctx, func(id int64) { events = append(events, id) }))
 	a, err := s.BeginTurnWithReplyTarget(ctx, key, "second option", "1. A\n2. B")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(events) != 0 {
-		t.Fatal("in-flight turn was published")
-	}
+	require.NoError(t, err)
+	require.Len(t, events, 0, "in-flight turn was published")
 	finish(a)
 	n1 := events[0]
 	_ = begin(conversation.Key{ChatID: -2, ThreadID: 9}, "another topic")
 	b := begin(key, "retain as context")
 	finish(b)
-	if !reflect.DeepEqual(events, []int64{n1, n1}) {
-		t.Fatalf("events=%v", events)
-	}
+	require.Equal(t, []int64{n1, n1}, events, "published epochs")
 	reader, err := OpenEpochReader(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer reader.Close()
 	load := func(id int64) conversation.Epoch {
 		t.Helper()
@@ -72,9 +62,7 @@ func TestMemoryEpochBoundaries(t *testing.T) {
 	}
 	c := begin(key, "pending input that triggered auto compaction")
 	state, err := s.LoadContext(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	state.LastID = c - 1
 	if ok, err := s.SaveCompaction(ctx, key, state, a, "summary through A"); err != nil || !ok {
 		t.Fatalf("compact: %v %v", ok, err)
@@ -82,16 +70,12 @@ func TestMemoryEpochBoundaries(t *testing.T) {
 	if events[len(events)-1] != n1 {
 		t.Fatal("sealed epoch not published")
 	}
-	if err := s.FinalizeUnfinishedEpochTurn(ctx, key, c); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.FinalizeUnfinishedEpochTurn(ctx, key, c))
 	n2 := events[len(events)-1]
 	if n1 == n2 || load(n1) != snap {
 		t.Fatalf("sealed snapshot changed: %+v %+v", snap, load(n1))
 	}
-	if err := s.AdvanceEpochMemory(ctx, n1, a); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.AdvanceEpochMemory(ctx, n1, a))
 	if got := load(n1); got.MemoryVersion != a || got.CurrentVersion != b {
 		t.Fatalf("advance crossed captured version: %+v", got)
 	}
@@ -113,9 +97,7 @@ func TestMemoryEpochBoundaries(t *testing.T) {
 	if rows := read(latest); len(rows) != 2 || rows[0].ID != b || rows[1].ID != c || rows[1].Assistant != "" {
 		t.Fatalf("new rows: %+v", rows)
 	}
-	if err := s.ResetContext(ctx, key); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.ResetContext(ctx, key))
 	if events[len(events)-1] != n2 || load(n2) != latest {
 		t.Fatal("renew lost old epoch")
 	}
@@ -135,35 +117,21 @@ func TestMemoryEpochRecoversUnfinishedAfterReopen(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
 	key := conversation.Key{ChatID: 1}
 	s, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.EnableEpochs(ctx, func(int64) { t.Fatal("unexpected notice") }); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, s.EnableEpochs(ctx, func(int64) { t.Fatal("unexpected notice") }))
 	turn, err := s.BeginTurn(ctx, key, "remember this")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, s.Close())
 	s, err = Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer s.Close()
 	var id int64
-	if err := s.EnableEpochs(ctx, func(got int64) { id = got }); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.EnableEpochs(ctx, func(got int64) { id = got }))
 	e, err := s.Epoch(ctx, id)
 	if err != nil || e.CurrentVersion != turn || e.MemoryVersion != 0 {
 		t.Fatalf("recovery: %+v, %v", e, err)
 	}
-	if err := s.DisableEpochs(ctx); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.DisableEpochs(ctx))
 	if _, err := s.q.ActiveEpoch(ctx, db.ActiveEpochParams{ChatID: 1}); err == nil {
 		t.Fatal("disabled epoch is still active")
 	}
@@ -174,39 +142,25 @@ func TestMemoryEpochMigrationKeepsVersion8History(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
 	s := openTestStore(t, path)
 	files, err := fs.Sub(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectSQLite3, s.conn, files)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := provider.DownTo(ctx, 8); err != nil {
 		t.Fatal(err)
 	}
 	key := conversation.Key{ChatID: -50, ThreadID: 2}
 	old := seedLegacyTurn(t, s, key, "pre-upgrade input", "pre-upgrade reply")
-	if err := s.SaveTelegramGroupTraceName(ctx, key.ChatID, "pre-upgrade group"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.SaveTelegramGroupTraceName(ctx, key.ChatID, "pre-upgrade group"))
+	require.NoError(t, s.Close())
 	s = openTestStore(t, path)
 	var noticed int64
-	if err := s.EnableEpochs(ctx, func(id int64) { noticed = id }); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.EnableEpochs(ctx, func(id int64) { noticed = id }))
 	if noticed != 0 {
 		t.Fatal("upgrade automatically enqueued old history")
 	}
 	id, err := s.BeginTurn(ctx, key, "post-upgrade input")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FinishTurn(ctx, key, id, "post-upgrade reply"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, s.FinishTurn(ctx, key, id, "post-upgrade reply"))
 	e, err := s.Epoch(ctx, noticed)
 	if err != nil || e.OwnedAfterID != old || e.MemoryVersion != old || e.CurrentVersion != id {
 		t.Fatalf("bad migration baseline: %+v %v", e, err)
@@ -221,23 +175,17 @@ func TestMemoryEpochMigrationKeepsVersion8History(t *testing.T) {
 	}
 	oldFiles := fstest.MapFS{}
 	entries, err := fs.ReadDir(files, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, entry := range entries {
 		if entry.Name() >= "00009_context_epochs.sql" {
 			continue
 		}
 		body, err := fs.ReadFile(files, entry.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		oldFiles[entry.Name()] = &fstest.MapFile{Data: body}
 	}
 	previous, err := goose.NewProvider(goose.DialectSQLite3, s.conn, oldFiles)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if applied, err := previous.Up(ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("version 8 migration set could not reopen version 9: %v, %v", applied, err)
 	}

@@ -14,6 +14,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 )
@@ -73,9 +75,7 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 		PublicKey:      "synthetic-public",
 		SecretKey:      "synthetic-secret",
 	}, t.TempDir(), nil, client)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	closeRecorder := sync.OnceFunc(recorder.Close)
 	t.Cleanup(closeRecorder)
 	ctx, traceTurn := tracing.StartTurn(recorder.Context(t.Context()), "chat", "synthetic-turn")

@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -137,9 +139,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	}()
 	defer func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Errorf("stop polling: %v", err)
-		}
+		assert.NoError(t, <-done, "stop polling")
 	}()
 	batches <- []models.Update{
 		update(1, 1, firstTopic, chatID, userID+1, "unauthorized"),
@@ -207,16 +207,12 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		}
 	}
 	cancel()
-	if err := <-done; err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, <-done)
 	stopped, err := store.ReadShellJob(t.Context(), conversation.ShellJobScope{Key: otherKey}, other)
 	if err != nil || stopped.State != conversation.ShellInterruptedRestart || stopped.Stdout != "unrelated" {
 		t.Fatalf("shutdown result = %+v, %v", stopped, err)
 	}
-	if strings.Contains(fmt.Sprint(logs.All()), privateOutput) {
-		t.Fatal("shell payload appeared in service logs")
-	}
+	require.NotContains(t, fmt.Sprint(logs.All()), privateOutput, "shell payload appeared in service logs")
 }
 
 func readShellFixture(path string) string {

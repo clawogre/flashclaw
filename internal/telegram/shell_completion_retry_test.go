@@ -8,6 +8,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -48,9 +49,7 @@ func seedCompletionForRetry(t *testing.T, ctx context.Context, s *sqlite.Store, 
 	t.Helper()
 	key := conversation.Key{ChatID: -31, ThreadID: 42}
 	g, err := s.ShellGeneration(ctx, key)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	scope := conversation.ShellJobScope{Key: key, Generation: g}
 	if created, err := s.CreateShellJob(ctx, scope, id); err != nil || !created {
 		t.Fatalf("create shell record: %t, %v", created, err)

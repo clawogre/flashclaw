@@ -19,6 +19,9 @@ Go 代码用制表符缩进，包名沿用简短小写风格。用 `goimportsrev
 
 使用标准库 `testing`，测试与实现同目录，文件名为 `*_test.go`，函数名以 `Test` 开头。同一函数的多个场景用 `t.Run` 组织。集成测试使用本地模拟服务和临时 SQLite 数据库。
 
+- 常见断言优先使用 Testify：失败后不能继续（例如依赖错误、空值或长度检查）的用 `require`，可独立检查的用 `assert`。`require` 只在运行该测试的 goroutine 中调用；HTTP 模拟处理器等异步回调使用 `assert`，需要提前终止回调时显式 `return`。
+- 使用具体断言（如 `Equal`、`Len`、`Contains`、`ErrorIs`）；需要区分 nil 和空值、保持短路或比较指针身份时，不用会改变语义的断言替代。
+
 - `go test -race ./...` 运行全量测试并检测竞态。
 - `go test ./internal/telegram -run '^TestPollingWithSQLite$'` 单独运行 Telegram 与 SQLite 集成测试。
 

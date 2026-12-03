@@ -9,6 +9,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestExportHTTPTransportResetsAttemptStatus(t *testing.T) {
@@ -34,9 +36,7 @@ func TestExportHTTPTransportResetsAttemptStatus(t *testing.T) {
 		return client.Do(req)
 	}
 	resp, err := makeRequest()
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	_ = resp.Body.Close()
 	if status != http.StatusServiceUnavailable {
 		t.Fatalf("observed status = %d, want 503", status)
@@ -67,7 +67,8 @@ func (t *legacyExportTransport) RoundTrip(req *http.Request) (*http.Response, er
 }
 
 func (t *legacyExportTransport) CancelRequest(req *http.Request) { t.stopped <- req }
-func (t *legacyExportTransport) CloseIdleConnections()           { t.closed.Store(true) }
+
+func (t *legacyExportTransport) CloseIdleConnections() { t.closed.Store(true) }
 
 func TestExportHTTPTransportForwardsLifecycle(t *testing.T) {
 	base := &legacyExportTransport{started: make(chan *http.Request, 1), stopped: make(chan *http.Request, 1)}
@@ -76,9 +77,7 @@ func TestExportHTTPTransportForwardsLifecycle(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://trace-exporter.invalid", http.NoBody)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	legacyCancel := make(chan struct{})
 	req.Cancel = legacyCancel //nolint:staticcheck // Exercise cancellation by clients that still use Request.Cancel.
 	done := make(chan error, 1)

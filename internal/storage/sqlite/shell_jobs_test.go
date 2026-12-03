@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
@@ -18,13 +19,9 @@ import (
 func TestShellJobsMigrationUpDownUp(t *testing.T) {
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
-	if err := privateFiles(path); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, privateFiles(path))
 	conn, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer conn.Close()
 	migrations := fstest.MapFS{
 		"00003_background_tasks.sql": {Data: []byte(`-- +goose Up
@@ -33,20 +30,14 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 `)},
 	}
 	files, err := fs.ReadDir(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	for _, file := range files {
 		body, err := migrationFiles.ReadFile("migrations/" + file.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		migrations[file.Name()] = &fstest.MapFile{Data: body}
 	}
 	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := provider.UpTo(ctx, 5); err != nil {
 		t.Fatal(err)
 	}
@@ -55,21 +46,13 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 	const user, answer, summary = "existing input", "existing reply", "existing summary"
 	id := seedLegacyTurn(t, s, key, user, "")
 	round, err := s.SaveToolRound(ctx, key, id, "", []conversation.ToolCall{{ID: "call", Name: "read_file", Arguments: "{}"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SaveToolResult(ctx, key, id, round, 0, "existing result"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.FinishTurn(ctx, key, id, answer); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, s.SaveToolResult(ctx, key, id, round, 0, "existing result"))
+	require.NoError(t, s.FinishTurn(ctx, key, id, answer))
 	checkSave(t, s, key, conversation.ContextState{LastID: id}, id, summary, true)
 	now := time.Unix(2000, 0)
 	timer := conversation.Ticker{Name: "poll", Description: "Check a fixture", IntervalMinutes: 5, ExpiresAt: now.Add(time.Hour), NextAt: now}
-	if err := s.SetTicker(ctx, key, timer); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.SetTicker(ctx, key, timer))
 	if n, err := s.FireTickers(ctx, key.ChatID, now, 1); err != nil || n != 1 {
 		t.Fatalf("seed timer event: %d, %v", n, err)
 	}
@@ -125,9 +108,7 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 				code := 0
 				job := conversation.ShellJob{ID: "new fixture", State: conversation.ShellExited, ExitCode: &code,
 					Stdout: "fixture\x00\xff"}
-				if err := s.SaveShellJob(ctx, scope, job); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, s.SaveShellJob(ctx, scope, job))
 				got, err := s.ReadShellJob(ctx, scope, job.ID)
 				if err != nil || got.State != job.State || got.ExitCode == nil || *got.ExitCode != code || got.ShellJobOutput != job.ShellJobOutput {
 					t.Fatalf("new table status = %+v, %v", got, err)
@@ -148,9 +129,7 @@ func TestShellJobsSessionScope(t *testing.T) {
 		t.Fatalf("create = %v, %v", created, err)
 	}
 	turnID, err := s.BeginTurn(ctx, key, "user")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	checkSave(t, s, key, conversation.ContextState{LastID: turnID}, turnID, "summary", true)
 	if _, err := s.ReadShellJob(ctx, scope, id); err != nil {
 		t.Fatalf("compaction invalidated the job: %v", err)
@@ -165,24 +144,16 @@ func TestShellJobsSessionScope(t *testing.T) {
 			t.Fatalf("scope %+v could query: %v", other, err)
 		}
 	}
-	if err := s.ResetContext(ctx, key); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.ResetContext(ctx, key))
 	if created, err := s.CreateShellJob(ctx, scope, "stale"); err != nil || created {
 		t.Fatalf("stale session create = %v, %v", created, err)
 	}
 	if _, err := s.ReadShellJob(ctx, scope, id); !errors.Is(err, conversation.ErrShellJobNotFound) {
 		t.Fatalf("stale session could query: %v", err)
 	}
-	if err := s.SaveShellJob(ctx, scope, conversation.ShellJob{ID: id, State: conversation.ShellInterruptedReset}); err != nil {
-		t.Fatalf("finalize old job after reset: %v", err)
-	}
-	if err := s.SaveShellJob(ctx, scope, conversation.ShellJob{ID: id, State: conversation.ShellRunning}); err == nil {
-		t.Fatal("late output write overwrote terminal state")
-	}
-	if err := s.ResetContext(ctx, key); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.SaveShellJob(ctx, scope, conversation.ShellJob{ID: id, State: conversation.ShellInterruptedReset}), "finalize old job after reset")
+	require.Error(t, s.SaveShellJob(ctx, scope, conversation.ShellJob{ID: id, State: conversation.ShellRunning}), "late output write overwrote terminal state")
+	require.NoError(t, s.ResetContext(ctx, key))
 	if generation, err := s.ShellGeneration(ctx, key); err != nil || generation != 2 {
 		t.Fatalf("second reset without a new turn = %d, %v", generation, err)
 	}

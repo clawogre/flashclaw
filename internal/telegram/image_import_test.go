@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
@@ -22,9 +24,7 @@ func TestImportImageThenViewWithGetImage(t *testing.T) {
 			history := openContextTestStore(t)
 			images := vision.NewStore(t.TempDir(), history)
 			path := filepath.Join(t.TempDir(), "image with spaces.png")
-			if err := os.WriteFile(path, []byte(pngData), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.WriteFile(path, []byte(pngData), 0600))
 			ctx = conversation.WithImageStore(ctx, images)
 			var activity []string
 			ctx = tools.WithActivitySink(ctx, func(name, _ string) { activity = append(activity, name) })
@@ -60,9 +60,7 @@ func TestImportImageThenViewWithGetImage(t *testing.T) {
 				t.Fatal("get_image did not materialize the imported image")
 			}
 			third.reply <- tickerTestResponse{text: "Viewed"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, done))
 			if !slices.Equal(activity, []string{"get_image"}) {
 				t.Fatalf("wrong tool progress: %v", activity)
 			}
@@ -85,9 +83,7 @@ func TestImportImageFailuresAreToolResults(t *testing.T) {
 	store := vision.NewStore(root, history)
 	ctx = conversation.WithImageStore(ctx, store)
 	ctx = tools.WithImageImportWorkspace(ctx, root)
-	if err := os.WriteFile(filepath.Join(root, "malformed.png"), []byte("not PNG"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(root, "malformed.png"), []byte("not PNG"), 0600))
 	for _, tc := range []struct{ path, code string }{
 		{"missing.png", "image_not_found"},
 		{root, "not_regular_file"},
@@ -101,7 +97,5 @@ func TestImportImageFailuresAreToolResults(t *testing.T) {
 			t.Fatalf("import failure was not a safe tool result: %+v", result)
 		}
 	}
-	if tools.ForTurn(context.Background(), nil) != nil {
-		t.Fatal("image tools were exposed without an image store")
-	}
+	require.Nil(t, tools.ForTurn(context.Background(), nil), "image tools were exposed without an image store")
 }

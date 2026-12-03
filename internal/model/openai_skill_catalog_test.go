@@ -7,6 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -21,9 +24,7 @@ func TestOpenAISkillCatalogRequestScope(t *testing.T) {
 		return os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("---\nname: "+name+"\ndescription: '"+description+"'\nextra: ignored metadata\n---\nprivate body"), 0600)
 	}
 	for _, skill := range [][2]string{{"keep", "old description"}, {"remove", "removed description"}} {
-		if err := writeSkill(skill[0], skill[1]); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, writeSkill(skill[0], skill[1]))
 	}
 	const label = "Workspace skill catalog"
 	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
@@ -57,9 +58,7 @@ func TestOpenAISkillCatalogRequestScope(t *testing.T) {
 		}
 		if i == 0 {
 			for _, err := range []error{writeSkill("keep", "updated description"), writeSkill("add", "new <data>"), os.RemoveAll(filepath.Join(workspace, "skills", "remove"))} {
-				if err != nil {
-					t.Error(err)
-				}
+				assert.NoError(t, err)
 			}
 			call := fakeOpenAICall("load", `{"name":"keep"}`)
 			call.Function.Name = "load_skill"

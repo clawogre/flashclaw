@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -21,9 +22,7 @@ func checkTextReply(t *testing.T, input, wantText string, wantQuote *string) {
 		Text  string  `json:"user_text"`
 		Quote *string `json:"untrusted_reply_reference"`
 	}
-	if err := json.Unmarshal([]byte(data), &got); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, json.Unmarshal([]byte(data), &got))
 	if got.Text != wantText || (got.Quote == nil) != (wantQuote == nil) || got.Quote != nil && *got.Quote != *wantQuote {
 		t.Fatalf("unexpected reply payload: %s", data)
 	}
@@ -174,9 +173,7 @@ func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
 			checkTextReply(t, req.items[1].text, followUp, &marker)
 			req.reply <- tickerTestResponse{text: "Final answer"}
 			for out := waitTicker(t, ctx, outputs); out.method != "sendRichMessage"; out = waitTicker(t, ctx, outputs) {
-				if !strings.Contains(out.form.Get("text"), "已接入补充") {
-					t.Fatalf("unexpected follow-up activity: %+v", out)
-				}
+				require.Contains(t, out.form.Get("text"), "已接入补充", "unexpected follow-up activity: %+v", out)
 			}
 			_, rows := loadContextTestTurns(t, store, key)
 			want := req.items[0].text + "\n\n" + req.items[1].text

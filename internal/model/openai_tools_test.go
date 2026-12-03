@@ -13,6 +13,9 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -58,9 +61,7 @@ func newMockOpenAI(t *testing.T, handler func(int, openAIRequest) string) (*Open
 	}))
 	t.Cleanup(svc.Close)
 	p, err := NewOpenAI(svc.URL, "test-model", "test-key", testPrompt, svc.Client())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return p, &requests
 }
 
@@ -152,9 +153,7 @@ func TestOpenAIWithToolsIsOptional(t *testing.T) {
 				t.Error("WithTools did not advertise the four registry tools, including run_shell")
 			}
 		case 1:
-			if req.Tools != nil {
-				t.Error("text-only request advertised tools")
-			}
+			assert.Nil(t, req.Tools, "text-only request advertised tools")
 			// Text-only mode continues to ignore unknown response fields.
 			return `{"choices":[{"message":{"role":"assistant","content":"plain answer","tool_calls":{"not":"parsed"}}}]}`
 		}
@@ -235,9 +234,7 @@ func TestOpenAIToolCallsContinuePastFormerLimits(t *testing.T) {
 				want = append(want, fmt.Sprintf("call_%d_%d", j, k))
 			}
 		}
-		if !reflect.DeepEqual(results, want) {
-			t.Errorf("request %d results = %v, want %v", i, results, want)
-		}
+		assert.Equal(t, want, results, "request %d results = %v, want %v", i, results, want)
 		if i == len(batches) {
 			return finalOpenAIResponse
 		}
@@ -389,9 +386,7 @@ func TestOpenAIFollowUpsPreserveCompletedTools(t *testing.T) {
 		if args == first.Function.Arguments {
 			pending <- "change remaining work"
 		}
-		if err := ctx.Err(); err != nil {
-			t.Errorf("in-flight tool was canceled: %v", err)
-		}
+		assert.NoError(t, ctx.Err(), "in-flight tool was canceled")
 		return "completed without interruption"
 	}}
 	p.tools = stub
@@ -457,9 +452,7 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			p, err := NewOpenAI("https://model.invalid", "test-model", "fake-key", testPrompt, client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			stub := &openAIToolStub{}
 			p.tools = stub
 			ctx := t.Context()

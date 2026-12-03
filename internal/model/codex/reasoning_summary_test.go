@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -169,9 +171,7 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 					summaryTestFinal)
 			})
 			m, err := NewModel(fixture.session, "test-model", "Test prompt", " XHIGH ")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			ctx := t.Context()
 			wantRequests := int32(1)
 			if withSummary {

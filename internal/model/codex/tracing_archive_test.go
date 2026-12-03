@@ -14,6 +14,7 @@ import (
 	"testing"
 	"testing/iotest"
 
+	"github.com/stretchr/testify/require"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -28,9 +29,7 @@ func (f traceBodyReader) Read(b []byte) (int, error) { return f(b) }
 func traceOpenAI(t *testing.T, transport summaryTransport) *model.OpenAI {
 	t.Helper()
 	p, err := model.NewOpenAI("https://upstream.invalid", "gpt-6.2-astra", testAPIKey, "fixture system", &http.Client{Transport: transport})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return p
 }
 
@@ -132,12 +131,8 @@ func TestTraceTransportInterruptions(t *testing.T) {
 func traceArchiveDir(t *testing.T) string {
 	t.Helper()
 	dir, err := filepath.EvalSymlinks(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dir, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, os.Chmod(dir, 0700))
 	return dir
 }
 
@@ -236,13 +231,9 @@ func TestTraceArchiveUnavailableAndPayloadLimit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := traceArchiveDir(t)
-			if err := os.Chmod(dir, tc.mode); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Chmod(dir, tc.mode))
 			if tc.foreignFile {
-				if err := os.WriteFile(filepath.Join(dir, "unrelated-fixture"), nil, 0600); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, os.WriteFile(filepath.Join(dir, "unrelated-fixture"), nil, 0600))
 			}
 			ctx, recorder, sink := tracedContextWithArchive(t, true, dir, t.TempDir())
 			p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {

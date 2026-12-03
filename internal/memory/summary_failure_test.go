@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -53,17 +54,11 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 				}
 				return "", fmt.Errorf("%s: %w", summaryPrivateDetail, tc.cause)
 			}, zap.New(core))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
-			if err := w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))))
 			w.drain(t.Context())
-			if calls != 1 {
-				t.Fatalf("summarizer calls = %d, want 1", calls)
-			}
+			require.Equal(t, 1, calls, "summarizer calls = %d, want 1", calls)
 			if files, err := listDir(w.files); err != nil || len(files) != 0 {
 				t.Fatalf("failed summary wrote memory files: %v, %v", files, err)
 			}
@@ -87,16 +82,12 @@ func TestRollupSummaryFailureDiagnostic(t *testing.T) {
 			return "", nil
 		}
 	}, zap.New(core))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer w.Close()
 	// The failed daily source and existing closed weekly source belong to
 	// different weeks so the failed daily rollup does not block the monthly one.
 	for _, source := range []string{"2026-12-07.md", "2026-11-w49.md"} {
-		if err := w.files.WriteFile(source, []byte(summaryPrivateDetail), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, w.files.WriteFile(source, []byte(summaryPrivateDetail), 0600))
 	}
 	w.rollups(t.Context(), time.Date(2026, 12, 14, 0, 0, 0, 0, w.loc))
 	checkSummaryFailureLog(t, logs.FilterMessage("Memory weekly rollup failed").All(), "Memory weekly rollup failed", map[string]any{
@@ -169,9 +160,7 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 				return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			})}
 			p, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic-token", "", client)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			w, err := Open(t.TempDir(), "", src, func(_ context.Context, _, version int64) error {
 				src.e.MemoryVersion = version
 				return nil
@@ -179,13 +168,9 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 				t.Fatal("daily extraction counted input tokens")
 				return 0, false
 			}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer w.Close()
-			if err := w.files.WriteFile(noteName, []byte(note), 0600); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, w.files.WriteFile(noteName, []byte(note), 0600))
 			err = w.extract(t.Context(), src.e.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
 			var failure *summaryRequestError
 			if !errors.As(err, &failure) || failure.reason != "input_too_large" || calls != 1 || src.e.MemoryVersion != 1 {

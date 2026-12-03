@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -69,22 +71,14 @@ func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
 func finalReplyTestModel(t *testing.T, transport http.RoundTripper) *Model {
 	t.Helper()
 	state := t.TempDir()
-	if err := os.Chmod(state, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(state, 0700))
 	session, err := NewSession(state)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	creds := credentials{Access: mockAccess("fixture"), Refresh: "fixture", Account: "fixture", Expires: time.Now().Add(time.Hour)}
-	if err := writePrivate(filepath.Join(state, tokenFile), creds); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, writePrivate(filepath.Join(state, tokenFile), creds))
 	session.client.endpoints = endpoints{responses: "https://model.invalid/responses"}
 	session.client.http.Transport = transport
 	m, err := NewModel(session, "test-model", "System prompt", "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return m
 }

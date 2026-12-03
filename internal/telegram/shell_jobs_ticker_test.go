@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -43,32 +44,24 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	t.Setenv("BASH_ENV", "")
 	path := filepath.Join(t.TempDir(), "state", "history.sqlite3")
 	store, err := sqlite.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	db, err := sql.Open("sqlite", path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx, requests, provider := tickerTestModel(t, backend)
 	shells, err := tools.NewBackgroundShells(ctx, store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	scope := conversation.ShellJobScope{Key: tickerTestKey}
 	if created, err := store.CreateShellJob(ctx, scope, existingID); err != nil || !created {
 		t.Fatalf("seed job: created = %v, error = %v", created, err)
 	}
 	exit := 7
-	if err := store.SaveShellJob(ctx, scope, conversation.ShellJob{
+	require.NoError(t, store.SaveShellJob(ctx, scope, conversation.ShellJob{
 		ID: existingID, State: conversation.ShellExited, ExitCode: &exit,
 		Stdout: "existing output",
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	seedTicker(t, store, tickerTestKey)
 	fireTimer := func() {
 		t.Helper()

@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -72,9 +74,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 				tc.edit(m)
 			}
 			k, item, ok := route(m, chatID, userID, 100, "", nil)
-			if !ok {
-				t.Fatal("test message did not route")
-			}
+			require.True(t, ok, "test message did not route")
 			store := openContextTestStore(t)
 			ctx := t.Context()
 			if tc.ticker {
@@ -90,9 +90,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 					m.IsAutomaticForward = true
 				}
 				_, followUp, ok := route(m, chatID, userID, 100, "", nil)
-				if !ok {
-					t.Fatal("test follow-up did not route")
-				}
+				require.True(t, ok, "test follow-up did not route")
 				queue.enqueue(followUp)
 			}
 			finalText := tc.final
@@ -237,9 +235,7 @@ func TestServeFinalAttachmentWaitsForFinalReply(t *testing.T) {
 						telegramOK(w, true)
 						return w.Result(), nil
 					case "sendMessage", "editMessageText":
-						if len(r.MultipartForm.File) != 0 {
-							t.Error("progress carried file data")
-						}
+						assert.Len(t, r.MultipartForm.File, 0, "progress carried file data")
 						if strings.Contains(r.FormValue("text"), marker) {
 							sends <- "progress"
 						}
@@ -248,9 +244,7 @@ func TestServeFinalAttachmentWaitsForFinalReply(t *testing.T) {
 							t.Errorf("prose changed: %v", r.Form)
 						}
 						state, err := store.LoadContext(r.Context(), k)
-						if err != nil {
-							t.Errorf("read context at delivery: %v", err)
-						}
+						assert.NoError(t, err, "read context at delivery")
 						turns, err := store.OldestTurns(r.Context(), k, prior, state.LastID, 1)
 						if err != nil || len(turns) != 1 || turns[0].Assistant != prose {
 							t.Errorf("final prose had not been saved at delivery: %+v, %v", turns, err)

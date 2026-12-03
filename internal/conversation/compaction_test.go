@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/require"
 )
 
 type summarizingModel struct {
@@ -25,9 +27,7 @@ func decodeTranscript(t *testing.T, transcript string) compactionTranscript {
 	var got compactionTranscript
 	decoder := json.NewDecoder(strings.NewReader(transcript))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&got); err != nil {
-		t.Fatalf("decode transcript: %v", err)
-	}
+	require.NoError(t, decoder.Decode(&got), "decode transcript")
 	return got
 }
 

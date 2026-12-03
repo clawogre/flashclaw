@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -55,9 +57,7 @@ func TestReplyPreservesSQLiteInputOnFailure(t *testing.T) {
 				t.Fatalf("reply=%q, err=%v, want %v", reply, err, tc.wantErr)
 			}
 			if tc.failBegin {
-				if !errors.Is(err, sql.ErrNoRows) {
-					t.Fatalf("begin did not detect missing row: %v", err)
-				}
+				require.ErrorIs(t, err, sql.ErrNoRows, "begin did not detect missing row: %v", err)
 				checkNewestTurns(t, store, key, 10)
 			} else {
 				checkNewestTurns(t, store, key, 10, input)

@@ -16,6 +16,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
@@ -43,9 +45,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	ctx := t.Context()
 	dir := t.TempDir()
 	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer store.Close()
 	images := vision.NewStore(dir, store)
 	ctx = conversation.WithImageStore(ctx, images)
@@ -53,14 +53,10 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	var wantURL string
 	if withImage {
 		var fixture bytes.Buffer
-		if err := png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))))
 		wantURL = "data:image/png;base64," + base64.StdEncoding.EncodeToString(fixture.Bytes())
 		id, err := images.Put(ctx, &fixture)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		ids = []string{id}
 	}
 
@@ -68,9 +64,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	const current = "current question"
 	const answer = "fixture summary"
 	daily, err := json.Marshal(map[string]any{"turns": []conversation.Turn{{User: large}, {User: tail}}})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	calls := 0
 	handler := func(w http.ResponseWriter, r *http.Request) {
 		calls++
@@ -205,9 +199,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 				handler(w, r)
 				return w.Result(), nil
 			})})
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		provider = p.WithImageRequestBudget(budget)
 	}
 
@@ -230,16 +222,10 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 		} else {
 			first, err = store.BeginTurn(ctx, key, large)
 		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		if err := store.FinishTurn(ctx, key, first, "old answer"); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
+		require.NoError(t, store.FinishTurn(ctx, key, first, "old answer"))
 		last, err := store.BeginTurn(ctx, key, tail)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		session := conversation.New(provider, store, key)
 		if operation == "manual" {
 			_, operationErr = session.Compact(ctx)
@@ -247,9 +233,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 			_, operationErr = session.Reply(ctx, current)
 		}
 		state, loadErr := store.LoadContext(ctx, key)
-		if loadErr != nil {
-			t.Fatal(loadErr)
-		}
+		require.NoError(t, loadErr)
 		wantThrough, wantSummary := int64(0), ""
 		if status == http.StatusOK {
 			wantThrough, wantSummary = first, answer

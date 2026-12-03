@@ -18,6 +18,8 @@ import (
 	"testing"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -94,9 +96,7 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()
-		if err := <-done; err != nil {
-			t.Error(err)
-		}
+		assert.NoError(t, <-done)
 	})
 	t.Cleanup(stop)
 	return batches, outputs, stop
@@ -113,9 +113,7 @@ func startShellTopicFixture(t *testing.T, ctx context.Context, provider conversa
 		}
 		shellDone.signal()
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	queue, outputs, _ := startTickerTopic(t, ctx, provider, store, tickerStore)
@@ -130,9 +128,7 @@ func startShellFixtureCall(id string, code int) tickerTestCall {
 
 func releaseShellFixture(t *testing.T, workspace, id string) {
 	t.Helper()
-	if err := os.WriteFile(filepath.Join(workspace, id), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, id), nil, 0600))
 }
 
 func shellFixtureToolResult(t *testing.T, req tickerTestRequest, id string) string {
@@ -464,13 +460,9 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	workspace := shellCompletionWorkspace(t)
 	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
 	previous, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = previous.Close() })
-	if err := previous.ResetContext(ctx, tickerTestKey); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, previous.ResetContext(ctx, tickerTestKey))
 	scope := conversation.ShellJobScope{Key: tickerTestKey, Generation: 1}
 	observed, releaseWrite := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(releaseWrite) })
@@ -490,9 +482,7 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	defer stop()
 	wakes := make(chan conversation.Key, 8)
 	shells, err := tools.NewBackgroundShells(lifetime, probe, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	t.Cleanup(unblock)
 	set := tools.ForTurn(shells.WithTools(ctx, scope, func() bool { return true }), nil)
@@ -533,13 +523,9 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	if created, err := previous.CreateShellJob(ctx, scope, abandoned); !created || err != nil {
 		t.Fatalf("persist interrupted fixture = %v, %v", created, err)
 	}
-	if err := previous.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, previous.Close())
 	current, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = current.Close() })
 	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, workspace)
 	req := waitTicker(t, ctx, requests)
@@ -578,9 +564,7 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 			}()
 			base := waitTicker(t, ctx, requests)
 			base.reply <- tickerTestResponse{text: "Measured"}
-			if err := waitTicker(t, ctx, done); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, done))
 			for _, tc := range []struct {
 				name string
 				room int
@@ -622,9 +606,7 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 						t.Fatalf("sent %d bytes, request limit %d", req.bytes, backend.limit)
 					}
 					req.reply <- tickerTestResponse{text: "Budget checked"}
-					if err := waitTicker(t, ctx, done); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, waitTicker(t, ctx, done))
 					unclaimed, err := store.TakeShellCompletions(ctx, scope, 2)
 					if err != nil || !slices.Equal(unclaimed, want[tc.want:]) {
 						t.Fatalf("remaining events = %+v, %v", unclaimed, err)

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
 )
@@ -35,16 +37,10 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
 			session, err := NewSession(state)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Mkdir(state, 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
+			require.NoError(t, os.Mkdir(state, 0700))
 			creds := credentials{Access: mockAccess("test-account"), Refresh: "test-refresh", Account: "test-account", Expires: time.Now().Add(time.Hour)}
-			if err := writePrivate(filepath.Join(state, tokenFile), creds); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, writePrivate(filepath.Join(state, tokenFile), creds))
 			requests := 0
 			session.client.endpoints = endpoints{auth: "https://model.invalid", responses: endpoint}
 			session.client.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -102,9 +98,7 @@ func TestCodexQuestionIsTerminal(t *testing.T) {
 				return rec.Result(), nil
 			})
 			m, err := NewModel(session, "test-model", "Test prompt", "")
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			stub := &countTool{}
 			m.tools = stub
 			ctx := t.Context()

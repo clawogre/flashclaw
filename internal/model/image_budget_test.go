@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 )
@@ -27,9 +28,7 @@ func TestWarnOutboundImageRequest(t *testing.T) {
 	budget := ImageRequestBudget{Logger: zap.New(core)}
 	budget.WarnOutbound("model.complete", 16<<20, 1)
 	budget.WarnOutbound("model.complete", 16<<20+1, 0)
-	if logs.Len() != 0 {
-		t.Fatal("warning at threshold or for text-only request")
-	}
+	require.Equal(t, 0, logs.Len(), "warning at threshold or for text-only request")
 	budget.WarnOutbound("model.complete", 16<<20+1, 2)
 	entries := logs.All()
 	want := map[string]any{"operation": "model.complete", "serialized_bytes": int64(16<<20 + 1), "image_count": int64(2)}

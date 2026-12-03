@@ -15,6 +15,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func mockAccess(account string) string {
@@ -27,9 +30,7 @@ func testSession(t *testing.T, mux http.Handler) *Session {
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	s, err := NewSession(filepath.Join(t.TempDir(), "state"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	s.client = client{http: srv.Client(), endpoints: endpoints{auth: srv.URL, responses: srv.URL + "/responses"}}
 	return s
 }
@@ -58,9 +59,7 @@ func TestDeviceLoginAndCredentialReuse(t *testing.T) {
 			if r.ParseForm() != nil || r.Form.Get("grant_type") != "authorization_code" || r.Form.Get("client_id") != codexClientID || r.Form.Get("code_verifier") != "verifier" || r.Form.Get("redirect_uri") != liveEndpoints.auth+"/deviceauth/callback" {
 				t.Error("bad device exchange")
 			}
-			if err := json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "refresh", ExpiresIn: "3600"}); err != nil {
-				t.Errorf("write OAuth response: %v", err)
-			}
+			assert.NoError(t, json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "refresh", ExpiresIn: "3600"}), "write OAuth response")
 		default:
 			t.Errorf("unexpected endpoint %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -69,14 +68,12 @@ func TestDeviceLoginAndCredentialReuse(t *testing.T) {
 	if _, err := s.credentials(t.Context()); !errors.Is(err, ErrLoginRequired) {
 		t.Fatalf("missing login: %v", err)
 	}
-	if err := s.Login(t.Context(), func(v Verification) error {
+	require.NoError(t, s.Login(t.Context(), func(v Verification) error {
 		if v.URL != loginURL || v.Code != "TEST-CODE" {
 			t.Error("unexpected challenge")
 		}
 		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+	}))
 	cc, err := s.credentials(t.Context())
 	if err != nil || cc.Account != "workspace" || cc.Refresh != "refresh" {
 		t.Fatalf("reading stored credential: %v", err)
@@ -88,9 +85,7 @@ func TestDeviceLoginAndCredentialReuse(t *testing.T) {
 			t.Fatalf("private mode for %s: %v", p, e)
 		}
 	}
-	if err := os.Chmod(path, 0640); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(path, 0640))
 	if _, err := s.credentials(t.Context()); err == nil {
 		t.Fatal("accepted group-readable credential")
 	}
@@ -98,12 +93,8 @@ func TestDeviceLoginAndCredentialReuse(t *testing.T) {
 
 func seedExpired(t *testing.T, s *Session) {
 	t.Helper()
-	if err := os.MkdirAll(s.state, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: mockAccess("workspace"), Refresh: "prior", Account: "workspace", Expires: time.Now().Add(-time.Minute)}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(s.state, 0700))
+	require.NoError(t, writePrivate(filepath.Join(s.state, tokenFile), credentials{Access: mockAccess("workspace"), Refresh: "prior", Account: "workspace", Expires: time.Now().Add(-time.Minute)}))
 }
 
 func TestRefreshSerializedAcrossSessions(t *testing.T) {
@@ -114,9 +105,7 @@ func TestRefreshSerializedAcrossSessions(t *testing.T) {
 		}
 		calls.Add(1)
 		time.Sleep(35 * time.Millisecond)
-		if err := json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "rotated", ExpiresIn: "3600"}); err != nil {
-			t.Errorf("write OAuth response: %v", err)
-		}
+		assert.NoError(t, json.NewEncoder(w).Encode(oauthResponse{Access: mockAccess("workspace"), Refresh: "rotated", ExpiresIn: "3600"}), "write OAuth response")
 	}))
 	seedExpired(t, s)
 	var wg sync.WaitGroup

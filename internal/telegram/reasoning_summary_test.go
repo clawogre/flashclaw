@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -68,9 +69,7 @@ func newReasoningSummaryTestBot(t *testing.T, respond func(context.Context, stri
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
 	b, err := bot.New(testToken, bot.WithSkipGetMe(), bot.WithServerURL(testURL), bot.WithHTTPClient(time.Second, client))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return b, calls
 }
 

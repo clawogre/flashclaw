@@ -10,44 +10,35 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func putPrimitiveFile(t *testing.T, path, content string, mode os.FileMode) {
 	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(content), mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte(content), mode))
+	require.NoError(t, os.Chmod(path, mode))
 }
 
 func readPrimitive(t *testing.T, workspace string, args ReadArgs) textResult {
 	t.Helper()
 	v, err := readFile(workspace, args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return v.(textResult)
 }
 
 func writePrimitive(t *testing.T, workspace string, args WriteArgs) writeResult {
 	t.Helper()
 	v, err := writeFile(workspace, args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	return v.(writeResult)
 }
 
 func primitiveError(t *testing.T, err error, contains string) {
 	t.Helper()
-	if err == nil || !strings.Contains(err.Error(), contains) {
-		t.Fatalf("error = %v; want %q", err, contains)
-	}
+	require.ErrorContains(t, err, contains, "error = %v; want %q", err, contains)
 }
 
 func TestWorkspaceReadAccessAndUnicode(t *testing.T) {
@@ -89,9 +80,7 @@ func TestWorkspaceReadAccessAndUnicode(t *testing.T) {
 		t.Skipf("symlinks unavailable: %v", err)
 	}
 	linked := readPrimitive(t, ws, ReadArgs{Path: "alias/../marker"})
-	if linked.Content != "outside through symlink" {
-		t.Fatalf("read through symlink = %+v", linked)
-	}
+	require.Equal(t, "outside through symlink", linked.Content, "read through symlink = %+v", linked)
 }
 
 func TestWorkspaceReadLimitsAndInvalidSelectors(t *testing.T) {
@@ -157,15 +146,11 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 	}
 	absolute := filepath.Join(ws, path)
 	info, err := os.Stat(absolute)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
 		t.Fatalf("new mode = %v", info.Mode())
 	}
-	if err := os.Chmod(absolute, 0640); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(absolute, 0640))
 	insert := writePrimitive(t, ws, WriteArgs{Path: path, Content: new("猫\r\n"), StartText: new("b"), ExpectedVersion: &out.Version})
 	if insert.Created || readPrimitive(t, ws, ReadArgs{Path: path}).Content != "a猫\r\nbc" {
 		t.Fatalf("insert = %+v", insert)
@@ -177,9 +162,7 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 	}
 	last := utf8.RuneCountInString(lineText.Content) + 1
 	appended := writePrimitive(t, ws, WriteArgs{Path: path, Content: new("!"), StartChar: &last, ExpectedVersion: &line.Version})
-	if readPrimitive(t, ws, ReadArgs{Path: path}).Content != "a猫\r\n2bc!" {
-		t.Fatal("append did not preserve original bytes")
-	}
+	require.Equal(t, "a猫\r\n2bc!", readPrimitive(t, ws, ReadArgs{Path: path}).Content, "append did not preserve original bytes")
 	_, err = writeFile(ws, WriteArgs{Path: path, Content: new("stale"), Overwrite: true, ExpectedVersion: &out.Version})
 	primitiveError(t, err, "write conflict")
 	replaced := writePrimitive(t, ws, WriteArgs{Path: path, Content: new(""), Overwrite: true, ExpectedVersion: &appended.Version})
@@ -187,9 +170,7 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 		t.Fatalf("overwrite = %+v", final)
 	}
 	info, err = os.Stat(absolute)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0640 {
 		t.Fatalf("replacement mode = %v", info.Mode())
 	}
@@ -238,9 +219,7 @@ func testWriteFileRejectsInvalidOperations(t *testing.T) {
 func testWriteFilePaths(t *testing.T) {
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(ws, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(ws, 0700))
 	for _, tc := range []struct{ name, path, target string }{
 		{"outside via relative path", "../relative.txt", filepath.Join(dir, "relative.txt")},
 		{"outside via absolute path", filepath.Join(dir, "absolute.txt"), filepath.Join(dir, "absolute.txt")},
@@ -249,9 +228,7 @@ func testWriteFilePaths(t *testing.T) {
 		{"skill", "skills/note/SKILL.md", filepath.Join(ws, "skills", "note", "SKILL.md")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := os.MkdirAll(filepath.Dir(tc.target), 0700); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(tc.target), 0700))
 			created := writePrimitive(t, ws, WriteArgs{Path: tc.path, Create: true, Content: new("abc")})
 			if !created.Created || created.Version != "ba7816bf" {
 				t.Fatalf("create = %+v", created)
@@ -269,9 +246,7 @@ func testWriteFilePaths(t *testing.T) {
 func testWriteFileSymlinks(t *testing.T) {
 	dir := t.TempDir()
 	ws := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(ws, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(ws, 0700))
 	target := filepath.Join(dir, "outside", "note.txt")
 	putPrimitiveFile(t, target, "abc", 0600)
 	const aliasTarget = "../outside/note.txt"
@@ -291,12 +266,8 @@ func testWriteFileSymlinks(t *testing.T) {
 	}
 
 	nested := filepath.Join(dir, "outside", "nested")
-	if err := os.Mkdir(nested, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(nested, filepath.Join(ws, "nested")); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(nested, 0700))
+	require.NoError(t, os.Symlink(nested, filepath.Join(ws, "nested")))
 	writePrimitive(t, ws, WriteArgs{Path: "nested/../note.txt", StartChar: new(1), Content: new("!"), ExpectedVersion: &updated.Version})
 	if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "!updated" {
 		t.Fatalf("write through a linked directory and .. = %+v", got)
@@ -308,9 +279,7 @@ func testWriteFileSymlinks(t *testing.T) {
 
 	missing := filepath.Join(dir, "missing.txt")
 	dangling := filepath.Join(ws, "dangling")
-	if err := os.Symlink(missing, dangling); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Symlink(missing, dangling))
 	_, err = writeFile(ws, WriteArgs{Path: "dangling", Create: true, Content: new("new")})
 	primitiveError(t, err, "write conflict")
 	if _, err := writeFile(ws, WriteArgs{Path: "dangling", Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrNotExist) {
@@ -330,9 +299,7 @@ func testWriteFilePermissions(t *testing.T) {
 		target := filepath.Join(ws, "note.txt")
 		putPrimitiveFile(t, target, "abc", 0400)
 		if f, err := os.OpenFile(target, os.O_RDWR, 0); !errors.Is(err, os.ErrPermission) {
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			_ = f.Close()
 			t.Skip("the test account can open a read-only file for writing")
 		}
@@ -351,19 +318,13 @@ func testWriteFilePermissions(t *testing.T) {
 		ws := t.TempDir()
 		target := filepath.Join(ws, "note.txt")
 		putPrimitiveFile(t, target, "abc", 0600)
-		if err := os.Chmod(ws, 0500); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.Chmod(ws, 0500))
 		t.Cleanup(func() {
-			if err := os.Chmod(ws, 0700); err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, os.Chmod(ws, 0700))
 		})
 		probe, err := os.CreateTemp(ws, "permission-check-")
 		if !errors.Is(err, os.ErrPermission) {
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			_ = probe.Close()
 			t.Skip("the test account can write in a read-only directory")
 		}
@@ -435,28 +396,20 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	skill("huge-header", "---\nname: huge-header\ndescription: "+strings.Repeat("x", maxSkillFrontmatter)+"\n---\n")
 	skill("large-file", "---\nname: large-file\ndescription: should be skipped\n---\n"+strings.Repeat("x", maxFileBytes))
 	got, err := discoverSkills(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	list := got
-	if len(list) != 2 {
-		t.Fatalf("list = %+v", list)
-	}
+	require.Len(t, list, 2, "list = %+v", list)
 	if list[0].Name != "alpha" || list[0].Description != strings.Repeat("猫", 1000) || list[1] != (skillSummary{"zeta", "First line second line"}) {
 		t.Fatalf("list = %+v", list)
 	}
 	value, err := loadSkill(ws, LoadSkillArgs{Name: "zeta"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	full := value.(textResult)
 	if full.Content != zeta || full.Truncated {
 		t.Fatalf("load = %+v", full)
 	}
 	value, err = loadSkill(ws, LoadSkillArgs{Name: "zeta", MaxChars: new(3)})
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	partial := value.(textResult)
 	if partial.Content != "---" || !partial.Truncated || partial.NextChar != 4 || partial.Version != full.Version {
 		t.Fatalf("partial load = %+v", partial)
@@ -484,9 +437,7 @@ func TestWorkspaceSkillDiscoveryPastFormerCap(t *testing.T) {
 		putPrimitiveFile(t, filepath.Join(ws, "skills", name, "SKILL.md"), "---\nname: "+name+"\ndescription: test\n---\n", 0600)
 	}
 	got, err = discoverSkills(ws)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	list := got
 	if len(list) != count {
 		t.Fatalf("skill count = %d, want %d", len(list), count)

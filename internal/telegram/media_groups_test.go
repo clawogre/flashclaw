@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -34,31 +35,21 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			}
 			path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
 			store, err := sqlite.Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			key := conversation.Key{ChatID: -34, ThreadID: 56}
 			group := conversation.MediaGroup{ID: "documents", Kind: "document", UserID: 11}
 			for i, name := range []string{"a.pdf", "b.png"} {
 				ref, err := tools.SaveTelegramInbound(media.mediaRoot(), "document", name, strings.NewReader("fixture"), 100, 7)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				if separate {
 					ref = filepath.Join(media.dataDir, filepath.FromSlash(ref))
 				}
 				group.Members = append(group.Members, conversation.MediaGroupMember{MessageID: 20 + i, Reference: ref})
 			}
-			if err := store.SaveTelegramMediaGroup(ctx, key, group); err != nil {
-				t.Fatal(err)
-			}
-			if err := store.Close(); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, store.SaveTelegramMediaGroup(ctx, key, group))
+			require.NoError(t, store.Close())
 			store, err = sqlite.Open(ctx, path)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			defer store.Close()
 			media.groups = store
 			reply := mediaGroupReply{kind: "document", userID: 11, messageID: 21}
@@ -76,9 +67,7 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			if !separate {
 				missing = filepath.Join(media.workspace, filepath.FromSlash(missing))
 			}
-			if err := os.Remove(missing); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, os.Remove(missing))
 			if _, err := media.restoreGroup(ctx, key, reply); !errors.Is(err, errMediaGroupUnavailable) {
 				t.Fatalf("missing staged member did not fail the whole group: %v", err)
 			}
@@ -177,9 +166,7 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 	if err != nil || len(group.Members) != 2 {
 		t.Fatalf("could not get staged group: %v", err)
 	}
-	if err := os.Remove(filepath.Join(media.workspace, filepath.FromSlash(group.Members[0].Reference))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(filepath.Join(media.workspace, filepath.FromSlash(group.Members[0].Reference))))
 	serveTurn(ctx, b, key, session, queue, item, zap.NewNop(), media, nil)
 	if calls != 2 || replies != 2 || failures != 1 || downloads != 2 || lookups != 2 {
 		t.Fatalf("unexpected calls=%d replies=%d failures=%d downloads=%d lookups=%d", calls, replies, failures, downloads, lookups)

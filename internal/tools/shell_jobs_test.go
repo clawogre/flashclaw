@@ -17,6 +17,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -28,9 +30,7 @@ var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}
 func openShellTestStore(t *testing.T, path string) *sqlite.Store {
 	t.Helper()
 	s, err := sqlite.Open(t.Context(), path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = s.Close() })
 	return s
 }
@@ -38,9 +38,7 @@ func openShellTestStore(t *testing.T, path string) *sqlite.Store {
 func newTestBackgroundShells(t *testing.T, lifetime context.Context, store conversation.ShellJobStore, workspace string) *BackgroundShells {
 	t.Helper()
 	shells, err := NewBackgroundShells(lifetime, store, []int64{shellTestScope.ChatID}, workspace, zap.NewNop(), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	return shells
 }
@@ -59,9 +57,7 @@ func shellFixtureWait(t *testing.T, ready func() bool) {
 func shellToolCall[T any](t *testing.T, ctx context.Context, set *TurnTools, name string, args any) T {
 	t.Helper()
 	input, err := json.Marshal(args)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	output := set.Execute(ctx, name, string(input)).Output
 	var result T
 	if strings.HasPrefix(output, `{"error":`) || json.Unmarshal([]byte(output), &result) != nil {
@@ -72,9 +68,7 @@ func shellToolCall[T any](t *testing.T, ctx context.Context, set *TurnTools, nam
 
 func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 	workspace := shellTestWorkspace(t)
-	if err := os.WriteFile(filepath.Join(os.Getenv("HOME"), ".bash_profile"), []byte("export FLASHCLAW_BG_PROFILE=loaded\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".bash_profile"), []byte("export FLASHCLAW_BG_PROFILE=loaded\n"), 0600))
 	t.Setenv("FLASHCLAW_BG_FIXTURE", "inherited")
 	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
 	shells := newTestBackgroundShells(t, t.Context(), store, workspace)
@@ -118,9 +112,7 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 		t.Fatalf("read-only turn exposed launch: %s", got.Output)
 	}
 	workspacePath, err := filepath.EvalSymlinks(workspace)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	prefix := workspacePath + "|loaded|inherited\n"
 	shellFixtureWait(t, func() bool {
 		live := shellToolCall[conversation.ShellJob](t, ctx, readOnly, "shell_status", id)
@@ -133,9 +125,7 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	if sync != (shellResult{ExitCode: 3, Stdout: "sync"}) {
 		t.Fatalf("synchronous shell = %+v", sync)
 	}
-	if err := os.WriteFile(filepath.Join(workspace, "release"), nil, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
 	shellFixtureWait(t, func() bool {
 		job := shellToolCall[conversation.ShellJob](t, ctx, readOnly, "shell_status", id)
 		if job.State == conversation.ShellRunning {
@@ -173,9 +163,7 @@ func TestBackgroundShellAdmission(t *testing.T) {
 		other := shellTestScope
 		other.ChatID--
 		shells, err := NewBackgroundShells(ctx, store, []int64{shellTestScope.ChatID, other.ChatID}, shellTestWorkspace(t), zap.NewNop(), nil)
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		t.Cleanup(shells.Close)
 		if got, ok := shells.Scope(ctx, other.Key); !ok || got != other {
 			t.Fatalf("other authorized chat scope = %+v, %v", got, ok)
@@ -206,11 +194,9 @@ func TestBackgroundShellAdmission(t *testing.T) {
 		if got, err := shells.status(ctx, shellTestScope, existing); err != nil || got.State != conversation.ShellRunning {
 			t.Fatalf("job after failed reset = %+v, %v", got, err)
 		}
-		if err := shells.ResetTopic(ctx, shellTestScope.Key, func(ctx context.Context) error {
+		require.NoError(t, shells.ResetTopic(ctx, shellTestScope.Key, func(ctx context.Context) error {
 			return store.ResetContext(ctx, shellTestScope.Key)
-		}); err != nil {
-			t.Fatal(err)
-		}
+		}))
 		newScope := shellTestScope
 		newScope.Generation++
 		if got, err := shells.start(ctx, shellTestScope, "printf stale"); err == nil || got.ID != "" {
@@ -275,9 +261,7 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 		started := make(chan shellStartResult, 1)
 		go func() {
 			job, err := shells.start(ctx, shellTestScope, "printf forbidden > ran")
-			if err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, err)
 			started <- job
 		}()
 		waitShellTest(t, ctx, reserved)
@@ -352,9 +336,7 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 		default:
 		}
 		close(release)
-		if err := waitShellTest(t, ctx, reset); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, waitShellTest(t, ctx, reset))
 		waitShellTest(t, ctx, closed)
 	})
 }
@@ -382,9 +364,7 @@ func TestBackgroundShellShutdownAndRestart(t *testing.T) {
 	})
 	stop()
 	shells.Close()
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.Close())
 	reopened := openShellTestStore(t, path)
 	current := newTestBackgroundShells(t, ctx, reopened, workspace)
 	set := ForTurn(current.WithTools(ctx, shellTestScope, nil), nil)
@@ -428,12 +408,8 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	fixture.Env = append(os.Environ(), "FLASHCLAW_SHELL_CRASH_DB="+path, "FLASHCLAW_SHELL_CRASH_WORKSPACE="+workspace)
 	fixture.Stderr = os.Stderr
 	pipe, err := fixture.StdoutPipe()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.Start(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, fixture.Start())
 	defer func() { _ = fixture.Process.Kill(); _ = fixture.Wait() }()
 	r := bufio.NewScanner(pipe)
 	if !r.Scan() || len(r.Text()) < 26 {
@@ -453,15 +429,9 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	if _, err := os.Stat(proc); err != nil {
 		t.Fatalf("fixture child was not running: %v", err)
 	}
-	if err := fixture.Process.Kill(); err != nil {
-		t.Fatal(err)
-	}
-	if err := fixture.Wait(); err == nil {
-		t.Fatal("fixture exited successfully after SIGKILL")
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, fixture.Process.Kill())
+	require.Error(t, fixture.Wait(), "fixture exited successfully after SIGKILL")
+	require.NoError(t, store.Close())
 	reopened := openShellTestStore(t, path)
 	after := newTestBackgroundShells(t, ctx, reopened, workspace)
 	status, err := after.status(ctx, shellTestScope, jobID)

@@ -3,6 +3,8 @@ package sqlite
 import (
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
@@ -12,10 +14,8 @@ import (
 func seedLegacyTurn(t *testing.T, store *Store, key conversation.Key, user, assistant string) int64 {
 	t.Helper()
 	var id int64
-	if err := store.conn.QueryRowContext(t.Context(), `INSERT INTO turns (chat_id, thread_id, user_text, assistant_text)
-VALUES (?, ?, ?, ?) RETURNING id`, key.ChatID, key.ThreadID, user, assistant).Scan(&id); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, store.conn.QueryRowContext(t.Context(), `INSERT INTO turns (chat_id, thread_id, user_text, assistant_text)
+VALUES (?, ?, ?, ?) RETURNING id`, key.ChatID, key.ThreadID, user, assistant).Scan(&id))
 	return id
 }
 
@@ -23,11 +23,7 @@ func readLegacyTurn(t *testing.T, store *Store, key conversation.Key, id int64) 
 	t.Helper()
 	turns := []conversation.StoredTurn{{ID: id}}
 	row := store.conn.QueryRowContext(t.Context(), `SELECT user_text, assistant_text FROM turns WHERE id = ? AND chat_id = ? AND thread_id = ?`, id, key.ChatID, key.ThreadID)
-	if err := row.Scan(&turns[0].User, &turns[0].Assistant); err != nil {
-		t.Fatal(err)
-	}
-	if err := attachToolRounds(t.Context(), store.q, key, turns); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, row.Scan(&turns[0].User, &turns[0].Assistant))
+	require.NoError(t, attachToolRounds(t.Context(), store.q, key, turns))
 	return turns[0]
 }

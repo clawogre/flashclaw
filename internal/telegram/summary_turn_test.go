@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -98,15 +100,9 @@ func TestSummaryTurnHistoryScopesConcurrentTurns(t *testing.T) {
 				t.Error(err)
 				return
 			}
-			if err := history.AddTurnInputs(ctx, keys[1-i], id, "wrong topic"); err == nil {
-				t.Errorf("appended to turn %d from another topic", id)
-			}
-			if err := history.AddTurnInputs(ctx, key, id, fmt.Sprintf("supplement %d", i)); err != nil {
-				t.Error(err)
-			}
-			if err := history.FinishTurn(ctx, key, id, fmt.Sprintf("reply %d", i)); err != nil {
-				t.Error(err)
-			}
+			assert.Error(t, history.AddTurnInputs(ctx, keys[1-i], id, "wrong topic"), "appended to turn %d from another topic", id)
+			assert.NoError(t, history.AddTurnInputs(ctx, key, id, fmt.Sprintf("supplement %d", i)))
+			assert.NoError(t, history.FinishTurn(ctx, key, id, fmt.Sprintf("reply %d", i)))
 		})
 	}
 	for range keys {
@@ -122,9 +118,7 @@ func TestSummaryTurnHistoryScopesConcurrentTurns(t *testing.T) {
 		}
 		delete(want, turn.Assistant)
 	}
-	if len(want) != 0 {
-		t.Errorf("missing saved turns %v", want)
-	}
+	assert.Len(t, want, 0, "missing saved turns %v", want)
 }
 
 func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
@@ -169,25 +163,15 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 	}))
 	defer srv.Close()
 	b, err := bot.New("100:summary-test", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, srv.Client()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	const first, second, answer = "先核对输入", "再核对边界条件", "最终回复"
 	dir := t.TempDir()
 	workspace := filepath.Join(dir, "workspace")
-	if err := os.Mkdir(workspace, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte("private-file-content"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(workspace, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, ".gitignore"), []byte("private-file-content"), 0600))
 	skill := filepath.Join(workspace, "skills", "web-search")
-	if err := os.MkdirAll(skill, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: web-search\ndescription: Test skill\n---\nprivate-skill-content"), 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.MkdirAll(skill, 0700))
+	require.NoError(t, os.WriteFile(filepath.Join(skill, "SKILL.md"), []byte("---\nname: web-search\ndescription: Test skill\n---\nprivate-skill-content"), 0600))
 	registry := tools.New(workspace)
 	release := make(chan struct{})
 	model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {

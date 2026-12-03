@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -55,9 +56,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				}()
 				defer func() {
 					cancel()
-					if err := <-done; err != nil {
-						t.Error(err)
-					}
+					assert.NoError(t, <-done)
 				}()
 
 				const original = "wait for a supplement"

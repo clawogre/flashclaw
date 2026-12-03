@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/HugoSmits86/nativewebp"
+	"github.com/stretchr/testify/require"
 )
 
 func TestPrepareImagePreservesSupportedOriginals(t *testing.T) {
@@ -30,14 +31,10 @@ func TestPrepareImagePreservesSupportedOriginals(t *testing.T) {
 			var b bytes.Buffer
 			img := image.NewNRGBA(image.Rect(0, 0, 23, 17))
 			img.SetNRGBA(3, 4, color.NRGBA{R: 73, G: 99, B: 173, A: 255})
-			if err := tc.encode(&b, img); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, tc.encode(&b, img))
 			original := b.Bytes()
 			got, err := prepareImage(t.Context(), bytes.NewReader(original))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			if !bytes.Equal(got.body, original) || got.stored != got.original || got.stored.Suffix != tc.suffix || got.stored.Width != 23 || got.stored.Height != 17 {
 				t.Fatalf("original bytes or metadata changed: %+v vs %+v", got.stored, got.original)
 			}
@@ -48,9 +45,7 @@ func TestPrepareImagePreservesSupportedOriginals(t *testing.T) {
 func TestPrepareImageRejectsAnimationAndDamageSeparately(t *testing.T) {
 	frame := image.NewPaletted(image.Rect(0, 0, 3, 4), color.Palette{color.Black, color.White})
 	var b bytes.Buffer
-	if err := gif.EncodeAll(&b, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{1, 1}}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, gif.EncodeAll(&b, &gif.GIF{Image: []*image.Paletted{frame, frame}, Delay: []int{1, 1}}))
 	for _, tc := range []struct {
 		name string
 		data []byte
@@ -78,13 +73,9 @@ func TestPrepareImageFitsOversizeDimensions(t *testing.T) {
 			original.SetNRGBA(x, y, color.NRGBA{40, 80, 160, 255})
 		}
 	}
-	if err := png.Encode(&b, original); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&b, original))
 	got, err := prepareImage(t.Context(), bytes.NewReader(b.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got.original.Suffix != ".png" || got.original.Width != 10_240 || got.stored.Suffix != ".webp" || got.stored.Width != 8192 || got.stored.Height != 16 {
 		t.Fatalf("unexpected dimensions: %+v vs %+v", got.stored, got.original)
 	}
@@ -121,16 +112,12 @@ func TestPrepareImageCompressesBytesBeforeReducingDimensions(t *testing.T) {
 	original := image.NewNRGBA(image.Rect(0, 0, w, h))
 	original.SetNRGBA(4, 4, color.NRGBA{40, 80, 160, 255})
 	enc := png.Encoder{CompressionLevel: png.NoCompression}
-	if err := enc.Encode(&b, original); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, enc.Encode(&b, original))
 	if b.Len() <= MaxStoredBytes {
 		t.Fatal("fixture is not over the stored byte limit")
 	}
 	got, err := prepareImage(t.Context(), bytes.NewReader(b.Bytes()))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if got.stored.Suffix != ".webp" || got.stored.Size > MaxStoredBytes || got.stored.Width != w || got.stored.Height != h {
 		t.Fatalf("expected smaller bytes without resizing: %+v", got.stored)
 	}
@@ -150,9 +137,7 @@ func jpegWithOrientation(t *testing.T, width, height, orientation int, order bin
 		}
 	}
 	var jpg bytes.Buffer
-	if err := jpeg.Encode(&jpg, src, &jpeg.Options{Quality: 100}); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, jpeg.Encode(&jpg, src, &jpeg.Options{Quality: 100}))
 	tiff := make([]byte, 26)
 	if order == binary.LittleEndian {
 		copy(tiff, "II")
@@ -195,9 +180,7 @@ func TestPrepareOversizeJPEGOrientation(t *testing.T) {
 			const width, height = 10_240, 40
 			src := jpegWithOrientation(t, width, height, tc.orientation, order)
 			got, err := prepareImage(t.Context(), bytes.NewReader(src))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			w, h := 8192, 32
 			if tc.orientation >= 5 && tc.orientation <= 8 {
 				w, h = h, w

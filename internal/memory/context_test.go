@@ -7,15 +7,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
 func TestReadContextPreservesCompleteCurrentFiles(t *testing.T) {
 	day := time.Date(2026, 12, 2, 10, 0, 0, 0, time.UTC)
 	root, err := os.OpenRoot(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer root.Close()
 
 	want := []note{
@@ -28,14 +27,10 @@ func TestReadContextPreservesCompleteCurrentFiles(t *testing.T) {
 		want = append(want, note{name, text})
 	}
 	for _, n := range want {
-		if err := root.WriteFile(n.File, []byte(n.Text), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, root.WriteFile(n.File, []byte(n.Text), 0600))
 	}
 	for _, name := range []string{"2026-12-01.md", "2026-11-w48.md", "2026-11.md"} {
-		if err := root.WriteFile(name, []byte("older period"), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, root.WriteFile(name, []byte("older period"), 0600))
 	}
 
 	wire := readContext(t.Context(), root, root, day, zap.NewNop())

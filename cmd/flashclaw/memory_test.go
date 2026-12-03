@@ -15,6 +15,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/stretchr/testify/require"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"go.uber.org/zap"
@@ -40,22 +41,16 @@ func TestBackgroundMemoryTracing(t *testing.T) {
 func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	const secret = "synthetic-memory-credential"
 	dir, archive := t.TempDir(), t.TempDir()
-	if err := os.Chmod(archive, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Chmod(archive, 0700))
 	periods := filepath.Join(dir, "memory")
-	if err := os.Mkdir(periods, 0700); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Mkdir(periods, 0700))
 	for daysAgo, body := range map[int]string{
 		21: "weekly source " + secret,
 		14: "failed source",
 		7:  "  ",
 	} {
 		name := time.Now().AddDate(0, 0, -daysAgo).Format(time.DateOnly) + ".md"
-		if err := os.WriteFile(filepath.Join(periods, name), []byte(body), 0600); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, os.WriteFile(filepath.Join(periods, name), []byte(body), 0600))
 	}
 
 	var requests []string // Written only by the worker and read after it joins.
@@ -126,41 +121,29 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 		CaptureContent: enabled, PublicKey: "fixture-public", SecretKey: "fixture-secret",
 		Endpoint: "https://trace.invalid/api/public/otel/v1/traces", ArchiveDir: archive,
 	}, dir, zap.NewNop(), client, secret)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	closeRecorder := sync.OnceFunc(recorder.Close)
 	defer closeRecorder()
 
 	ctx := t.Context()
 	path := filepath.Join(dir, "db", "history.sqlite3")
 	history, err := sqlite.Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer history.Close()
 	provider, err := modelsFromConfig(config.Config{Model: config.Model{
 		Name: "fixture-model", BaseURL: "https://summary.invalid/v1", APIKey: secret,
 	}}, "", nil, zap.NewNop())
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	// Start with a chat omission flag on the caller to detect accidental inheritance.
 	_, stop, err := startMemory(tracing.OmitWorkspaceMemoryInput(ctx),
 		workspace.Layout{WorkDir: dir}, path, history, provider.summaryModel, zap.NewNop(), recorder)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	stopWorker := sync.OnceFunc(stop)
 	defer stopWorker()
 	key := conversation.Key{ChatID: 1}
 	id, err := history.BeginTurn(ctx, key, "daily source "+secret)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := history.FinishTurn(ctx, key, id, "daily assistant fixture"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, history.FinishTurn(ctx, key, id, "daily assistant fixture"))
 	synctest.Wait()
 	time.Sleep(time.Hour)
 	synctest.Wait()

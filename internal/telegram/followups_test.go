@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -41,9 +43,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			}
 			defer r.MultipartForm.RemoveAll()
 			d := display{method: method, text: r.FormValue("text"), topic: r.FormValue("message_thread_id")}
-			if r.MultipartForm.Value["reply_parameters"] != nil {
-				t.Errorf("%s unexpectedly quoted the user", method)
-			}
+			assert.Nil(t, r.MultipartForm.Value["reply_parameters"], "%s unexpectedly quoted the user", method)
 			if method == "sendRichMessage" {
 				d.text = testRichMarkdown(t, r.FormValue("rich_message"))
 
@@ -69,9 +69,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	}))
 	defer srv.Close()
 	b, err := bot.New("100:followups", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	release := make(chan struct{})
 	provider := modelFunc(func(ctx context.Context, req []conversation.Message) (string, error) {
 		if len(req) != 1 || req[0].Content != "original" {
@@ -171,9 +169,7 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 		}
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	store := openContextTestStore(t)
 	key := conversation.Key{ChatID: 40, ThreadID: 5}
 	queue := newTopicInbox()

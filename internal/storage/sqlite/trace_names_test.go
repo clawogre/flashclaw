@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/pressly/goose/v3"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -17,13 +18,9 @@ func TestTraceNameMigrationKeepsVersion7State(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
 	s := openTestStore(t, path)
 	all, err := fs.Sub(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	current, err := goose.NewProvider(goose.DialectSQLite3, s.conn, all)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if _, err := current.DownTo(ctx, 7); err != nil {
 		t.Fatal(err)
 	}
@@ -34,35 +31,25 @@ func TestTraceNameMigrationKeepsVersion7State(t *testing.T) {
 	if _, err := cmd.Execute(ctx, s, k, when); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.Close())
 	s = openTestStore(t, path)
-	if err := s.SaveTelegramGroupTraceName(ctx, k.ChatID, "Example group"); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, s.SaveTelegramGroupTraceName(ctx, k.ChatID, "Example group"))
 	if name, err := s.TelegramGroupTraceName(ctx, k.ChatID); err != nil || name != "Example group" {
 		t.Fatalf("new name = %q, %v", name, err)
 	}
 	entries, err := fs.ReadDir(all, ".")
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	oldFiles := make(fstest.MapFS)
 	for _, e := range entries {
 		if e.Name() >= "00008_telegram_trace_names.sql" {
 			continue
 		}
 		body, err := fs.ReadFile(all, e.Name())
-		if err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, err)
 		oldFiles[e.Name()] = &fstest.MapFile{Data: body}
 	}
 	old, err := goose.NewProvider(goose.DialectSQLite3, s.conn, oldFiles)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if applied, err := old.Up(ctx); err != nil || len(applied) != 0 {
 		t.Fatalf("version 7 could not reopen version 8: %v, %v", applied, err)
 	}

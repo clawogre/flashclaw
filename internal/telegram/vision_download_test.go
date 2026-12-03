@@ -18,15 +18,14 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/require"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 16, 16))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
 	pngData := b.String()
 	for _, tc := range []struct {
 		name       string
@@ -84,9 +83,7 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 				return w.Result(), nil
 			})}
 			b, err := bot.New("100:vision", bot.WithSkipGetMe(), bot.WithServerURL("https://bot-api.invalid"), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			work, data := t.TempDir(), t.TempDir()
 			m := newMediaTransport(work, client)
 			m.dataDir = data
@@ -115,9 +112,7 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 				}
 				return
 			}
-			if id != wantID {
-				t.Fatalf("id=%q want %q", id, wantID)
-			}
+			require.Equal(t, wantID, id, "id=%q want %q", id, wantID)
 			body, err := os.ReadFile(filepath.Join(data, "image", id[:2], id))
 			if err != nil || string(body) != pngData {
 				t.Fatalf("original download not preserved: %v", err)

@@ -20,6 +20,8 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -80,9 +82,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				t.Fatal("unexpected authorization for another user")
 			}
 			k, item, ok := route(msg, chat, user, 100, "", nil)
-			if !ok {
-				t.Fatal("fixture was not routed")
-			}
+			require.True(t, ok, "fixture was not routed")
 			if tc.reference {
 				if item.photoReply == nil || item.textReply != nil || !item.blocksFollowUps(nil) {
 					t.Fatal("photo reference was lost at the follow-up boundary")
@@ -105,9 +105,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 					telegramOK(w, true)
 				case "getFile":
 					getFiles++
-					if r.FormValue("file_id") != "photo-fixture" {
-						t.Error("unexpected photo selected")
-					}
+					assert.Equal(t, "photo-fixture", r.FormValue("file_id"), "unexpected photo selected")
 					telegramOK(w, models.File{FilePath: "photos/test.bin", FileSize: int64(len(content))})
 				case "sendRichMessage", "sendMessage":
 					checkAttachmentTopic(t, method, r, k)
@@ -140,9 +138,7 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 			wantID := fmt.Sprintf("%x.png", sha1.Sum([]byte(pngData)))
 			if tc.reference {
 				appendContextTestTurns(t, store, k, conversation.Turn{User: "before /new", Assistant: "old reply"})
-				if err := store.ResetContext(t.Context(), k); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, store.ResetContext(t.Context(), k))
 			}
 			provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				calls++
@@ -326,9 +322,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			}
 			first := waitTicker(t, ctx, requests)
 			checkRequest(first)
-			if len(first.items) != 4 {
-				t.Fatal("unexpected input before the user follow-up")
-			}
+			require.Len(t, first.items, 4, "unexpected input before the user follow-up")
 			msg = update(2, 18, key.ThreadID, key.ChatID, user, followUp).Message
 			_, next, ok := route(msg, key.ChatID, user, 100, "", nil)
 			if !ok || !next.directText || !queue.enqueue(next) {
@@ -424,9 +418,7 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 			history := openContextTestStore(t)
 			images := vision.NewStore(t.TempDir(), history)
 			id, err := images.Put(ctx, strings.NewReader(pngData))
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			sess := conversation.New(referenceHistoryModel{provider}, history, tickerTestKey)
 			ctx = conversation.WithImageStore(ctx, images)
 			result := make(chan error, 1)
@@ -436,9 +428,7 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 				t.Fatalf("first: %+v", req.items)
 			}
 			req.reply <- tickerTestResponse{text: "first reply"}
-			if err := waitTicker(t, ctx, result); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, result))
 
 			literal := "image://" + id + "\n\n" + next
 			go func() { _, err := sess.Reply(ctx, literal); result <- err }()
@@ -448,9 +438,7 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 				t.Fatalf("active history: got %+v, want %+v", req.items, want)
 			}
 			req.reply <- tickerTestResponse{text: "second reply"}
-			if err := waitTicker(t, ctx, result); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, result))
 			before, turns := loadContextTestTurns(t, history, tickerTestKey)
 			if len(turns) != 2 || !slices.Equal(turns[0].ImageIDs, []string{id}) || len(turns[1].ImageIDs) != 0 {
 				t.Fatalf("typed attachment history: %+v", turns)
@@ -462,18 +450,14 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 			if after != before {
 				t.Fatal("failed compaction changed history")
 			}
-			if err := sess.Reset(ctx); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, sess.Reset(ctx))
 			go func() { _, err := sess.Reply(ctx, "After reset"); result <- err }()
 			req = waitTicker(t, ctx, requests)
 			if !slices.Equal(req.items, []tickerTestItem{{kind: "user", text: "After reset"}}) {
 				t.Fatalf("reset replayed an old attachment: %+v", req.items)
 			}
 			req.reply <- tickerTestResponse{text: "third reply"}
-			if err := waitTicker(t, ctx, result); err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, waitTicker(t, ctx, result))
 			record, err := images.Metadata(ctx, id)
 			if err != nil || record.UseCount != 2 {
 				t.Fatalf("successful ID reads: %+v, %v", record, err)
@@ -491,9 +475,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				history := openContextTestStore(t)
 				images := vision.NewStore(t.TempDir(), history)
 				id, err := images.Put(ctx, strings.NewReader(pngData))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				requested := id
 				var wantErr error
 				switch mode {
@@ -546,9 +528,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 					extra.reply <- tickerTestResponse{fail: true}
 					t.Fatal("unexpected model request")
 				case err := <-done:
-					if !errors.Is(err, wantErr) {
-						t.Fatalf("tool turn error = %v, want %v", err, wantErr)
-					}
+					require.ErrorIs(t, err, wantErr, "tool turn error = %v, want %v", err, wantErr)
 				case <-ctx.Done():
 					t.Fatal("tool turn did not finish")
 				}
@@ -575,9 +555,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				if wantErr != nil {
 					wantOutput = fmt.Sprintf(`{"error":%q}`, wantErr.Error())
 				}
-				if *call.Result != wantOutput {
-					t.Fatal("persisted tool result contained unexpected data")
-				}
+				require.Equal(t, wantOutput, *call.Result, "persisted tool result contained unexpected data")
 
 				literal := "image://" + id
 				if wantErr == nil {
@@ -603,15 +581,11 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 					wantCount++
 				} else {
 					for _, item := range next.items {
-						if item.kind == "image" {
-							t.Fatal("failed tool call or literal reference replayed an image")
-						}
+						require.NotEqual(t, "image", item.kind, "failed tool call or literal reference replayed an image")
 					}
 				}
 				next.reply <- tickerTestResponse{text: "Synthetic follow-up"}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 				rec, err = images.Metadata(ctx, id)
 				if err != nil || rec.UseCount != wantCount || !slices.Equal(activity, wantActivity) {
 					t.Fatalf("history replay reran a tool or read the same image twice: %d reads, %v", rec.UseCount, err)
@@ -632,9 +606,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 					t.Fatalf("wrong compaction attachments: %+v", compact.items)
 				}
 				compact.reply <- tickerTestResponse{text: "Image reference: " + literal}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 				go func() { _, err := sess.Reply(ctx, literal); done <- err }()
 				after := waitTicker(t, ctx, requests)
 				if len(after.items) != 2 || after.items[0].kind != "assistant" || !strings.Contains(after.items[0].text, literal) ||
@@ -642,9 +614,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 					t.Fatalf("compacted references rehydrated: %+v", after.items)
 				}
 				after.reply <- tickerTestResponse{text: "Done"}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 				rec, err = images.Metadata(ctx, id)
 				if err != nil || rec.UseCount != wantCount+1 {
 					t.Fatalf("compaction or later reply read an unexpected number of images: %d, %v", rec.UseCount, err)
@@ -679,32 +649,18 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				history := openContextTestStore(t)
 				images := vision.NewStore(t.TempDir(), history)
 				current, err := images.Put(ctx, strings.NewReader(pngData))
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				var fixture bytes.Buffer
 				encoder := png.Encoder{CompressionLevel: png.NoCompression}
-				if err := encoder.Encode(&fixture, image.NewGray(image.Rect(0, 0, 480, 480))); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, encoder.Encode(&fixture, image.NewGray(image.Rect(0, 0, 480, 480))))
 				retrieved, err := images.Put(ctx, &fixture)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				oldID, err := history.BeginTurn(ctx, tickerTestKey, prior+oldText)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				oldRound, err := history.SaveToolRound(ctx, tickerTestKey, oldID, "", []conversation.ToolCall{{ID: "write", Name: "fixture_tool", Arguments: "{}"}})
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := history.SaveToolResult(ctx, tickerTestKey, oldID, oldRound, 0, "old result"); err != nil {
-					t.Fatal(err)
-				}
-				if err := history.FinishTurn(ctx, tickerTestKey, oldID, "old answer"); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
+				require.NoError(t, history.SaveToolResult(ctx, tickerTestKey, oldID, oldRound, 0, "old result"))
+				require.NoError(t, history.FinishTurn(ctx, tickerTestKey, oldID, "old answer"))
 				memoryLoads, lookups, writes := 0, 0, 0
 				ctx = conversation.WithWorkspaceMemory(ctx, func(context.Context) string {
 					memoryLoads++
@@ -752,9 +708,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 						unexpected.reply <- tickerTestResponse{fail: true}
 						t.Fatal("upstream 413 triggered another inference")
 					case err := <-done:
-						if err == nil || !strings.Contains(err.Error(), "413") {
-							t.Fatalf("wrong upstream error: %v", err)
-						}
+						require.ErrorContains(t, err, "413", "wrong upstream error: %v", err)
 					case <-ctx.Done():
 						t.Fatal("413 did not end the turn")
 					}
@@ -766,9 +720,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				}
 				if continuation {
 					path := filepath.Join(t.TempDir(), "bounded.txt")
-					if err := os.WriteFile(path, []byte(strings.Repeat("雪", 20_000)), 0600); err != nil {
-						t.Fatal(err)
-					}
+					require.NoError(t, os.WriteFile(path, []byte(strings.Repeat("雪", 20_000)), 0600))
 					request.reply <- tickerTestResponse{reasoning: "opaque fixture", calls: []tickerTestCall{
 						{id: "write", name: "write_file", args: `{"path":"effect.txt","content":"side effect","create":true}`},
 						{id: "read", name: "read_file", args: fmt.Sprintf(`{"path":%q,"max_chars":20000}`, path)},
@@ -844,9 +796,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					t.Fatalf("recovered current suffix changed: %+v", retry.items[3:])
 				}
 				retry.reply <- tickerTestResponse{text: "Recovered answer"}
-				if err := waitTicker(t, ctx, done); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, waitTicker(t, ctx, done))
 				state, _ := loadContextTestTurns(t, history, tickerTestKey)
 				if state.ThroughID != oldID || state.Summary != "Short prior summary" || memoryLoads != 1 {
 					t.Fatalf("wrong saved prior boundary or memory read count: %+v, %d", state, memoryLoads)

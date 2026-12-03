@@ -16,6 +16,8 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -31,19 +33,15 @@ var turnIDPattern = regexp.MustCompile(`^[A-Z2-7]{26,}$`)
 func loggedTurnErrorNotice(t *testing.T, logs *observer.ObservedLogs, detail, reason string) string {
 	t.Helper()
 	entries := logs.FilterMessage("turn failed").FilterField(zap.String("reason", reason)).All()
-	if len(entries) != 1 {
-		t.Fatalf("found %d turn failures with reason %q, want one", len(entries), reason)
-	}
+	require.Len(t, entries, 1, "turn failures with reason %q", reason)
 	fields := entries[0].ContextMap()
 	turnID, _ := fields["turn_id"].(string)
-	if !turnIDPattern.MatchString(turnID) {
-		t.Fatalf("turn_id = %q, want an opaque turn reference", turnID)
-	}
+	require.Regexp(t, turnIDPattern, turnID, "opaque turn reference")
 	diagnostic, _ := fields["error"].(string)
 	timestamp, _ := fields["occurred_at"].(string)
-	if _, err := time.Parse(time.RFC3339, timestamp); diagnostic == "" || err != nil {
-		t.Fatalf("missing diagnostic or time in %v", fields)
-	}
+	require.NotEmpty(t, diagnostic, "failure diagnostic")
+	_, err := time.Parse(time.RFC3339, timestamp)
+	require.NoError(t, err, "failure time")
 	return "⚠️ FlashClaw 未完成本轮\n" + detail + "\n\n原始错误：\n" + diagnostic +
 		"\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw："
 }
@@ -68,12 +66,8 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 			core, logs := observer.New(zap.InfoLevel)
 			var notices []string
 			opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
-				if method != "sendMessage" {
-					t.Errorf("unexpected method %q", method)
-				}
-				if logs.FilterMessage("turn failed").Len() != 1 {
-					t.Error("expected original failure to be logged before sending")
-				}
+				assert.Equal(t, "sendMessage", method, "unexpected method %q", method)
+				assert.Equal(t, 1, logs.FilterMessage("turn failed").Len(), "expected original failure to be logged before sending")
 				notices = append(notices, r.FormValue("text"))
 				if tc.failSend {
 					http.Error(w, "fixture send failure", http.StatusForbidden)
@@ -86,20 +80,16 @@ func TestTickerHistoryErrorReference(t *testing.T) {
 				telegramOK(w, models.Message{ID: 50})
 			})
 			b, err := bot.New(contextTestToken, opts...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			key := conversation.Key{ChatID: 40, ThreadID: 42}
 			tickers := &topicTickers{store: failingTickerListStore{}, key: key, now: time.Now}
 			serveTickerCommand(t.Context(), b, key, "list", tickers, zap.New(core))
 			want := loggedTurnErrorNotice(t, logs, "暂时无法读写对话记录。", "history_unavailable")
-			if len(notices) != 1 || notices[0] != want {
-				t.Fatalf("notices = %q, want exactly %q", notices, want)
-			}
+			require.Equal(t, []string{want}, notices, "Telegram error notices")
 			failure := logs.FilterMessage("turn failed").All()[0].ContextMap()
 			delivery := logs.FilterMessage(tc.deliveryLog).All()
-			if len(delivery) != 1 || delivery[0].ContextMap()["turn_id"] != failure["turn_id"] {
-				t.Errorf("delivery logs = %v, want one with matching turn ID", delivery)
+			if assert.Len(t, delivery, 1, "delivery logs") {
+				assert.Equal(t, failure["turn_id"], delivery[0].ContextMap()["turn_id"], "delivery log turn ID")
 			}
 			if tc.missingID && logs.FilterMessage("Telegram reply acknowledged").Len() != 0 {
 				t.Error("missing ID should not acknowledge the error notice")
@@ -119,9 +109,7 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 	calls := 0
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 		calls++
-		if method != "sendMessage" {
-			t.Errorf("method = %q, want sendMessage", method)
-		}
+		assert.Equal(t, "sendMessage", method, "method = %q, want sendMessage", method)
 		text := r.FormValue("text")
 		for _, want := range []string{
 			"与服务相同的系统用户和工作目录",
@@ -130,33 +118,19 @@ func TestCodexLoginErrorNotice(t *testing.T) {
 			"docs/rpm.md 的「Codex 重新登录」",
 			"排障编号：" + turnID + " · " + reason,
 		} {
-			if !strings.Contains(text, want) {
-				t.Errorf("notice = %q, missing %q", text, want)
-			}
+			assert.Contains(t, text, want, "notice = %q, missing %q", text, want)
 		}
-		if strings.Contains(text, privateDetail) {
-			t.Error("notice exposed the OAuth diagnostic")
-		}
-		var entities []models.MessageEntity
-		if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil ||
-			len(entities) != 1 || entities[0].Type != models.MessageEntityTypePre ||
-			entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(text))) {
-			t.Errorf("want one code block covering the full notice; got %v (decode error: %v)", entities, err)
-		}
+		assert.NotContains(t, text, privateDetail, "notice exposed the OAuth diagnostic")
+		assertFullNoticePre(t, r.FormValue("entities"), text)
 		telegramOK(w, models.Message{ID: 50})
 	})
 	b, err := bot.New(contextTestToken, opts...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	logger := zap.New(core).With(zap.String("turn_id", turnID))
 	failure := fmt.Errorf("%s: %w", privateDetail, codex.ErrLoginRequired)
-	if !deliverTurn(t.Context(), b, conversation.Key{ChatID: 40}, "answer", finalReply{}, failure, turnID, logger) || calls != 1 {
-		t.Fatalf("want one confirmed error notice, got %d requests", calls)
-	}
-	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", reason)).Len() != 1 {
-		t.Error("login failure should retain the original log reason")
-	}
+	require.True(t, deliverTurn(t.Context(), b, conversation.Key{ChatID: 40}, "answer", finalReply{}, failure, turnID, logger), "error notice confirmed")
+	require.Equal(t, 1, calls, "error notice requests")
+	assert.Equal(t, 1, logs.FilterMessage("turn failed").FilterField(zap.String("reason", reason)).Len(), "login failure should retain the original log reason")
 }
 
 func TestImageInputRefusalPointsToConfiguredEndpoint(t *testing.T) {
@@ -223,17 +197,18 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				if tc.thread != 0 {
 					thread = strconv.Itoa(tc.thread)
 				}
-				if method != "sendMessage" || r.FormValue("chat_id") != strconv.FormatInt(tc.chat, 10) || r.FormValue("message_thread_id") != thread {
-					t.Errorf("unexpected routing for %s: %v", method, r.MultipartForm.Value)
-				}
+				assert.Equal(t, "sendMessage", method)
+				assert.Equal(t, strconv.FormatInt(tc.chat, 10), r.FormValue("chat_id"))
+				assert.Equal(t, thread, r.FormValue("message_thread_id"))
 				entries := logs.FilterMessage("turn failed").All()
-				if len(entries) != 1 {
-					t.Fatalf("want one failure logged before send, got %d", len(entries))
+				if !assert.Len(t, entries, 1, "failure logged before sending") {
+					http.Error(w, "fixture expected one failure log", http.StatusInternalServerError)
+					return
 				}
 				fields := entries[0].ContextMap()
-				if fields["error"] != diagnostic || fields["turn_id"] != turnID || fields["reason"] != "deadline_exceeded" {
-					t.Errorf("wrong failure log fields: %v", fields)
-				}
+				assert.Equal(t, diagnostic, fields["error"], "failure log diagnostic")
+				assert.Equal(t, turnID, fields["turn_id"], "failure log turn ID")
+				assert.Equal(t, "deadline_exceeded", fields["reason"], "failure log reason")
 				timestamp, _ := fields["occurred_at"].(string)
 				if _, err := time.Parse(time.RFC3339, timestamp); err != nil {
 					t.Errorf("timestamp has no RFC3339 timezone: %q", timestamp)
@@ -244,52 +219,53 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				}
 				want += "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · deadline_exceeded\nFlashClaw：" + version
 				text := r.FormValue("text")
-				if text != want || r.MultipartForm.Value["parse_mode"] != nil {
-					t.Errorf("unexpected system error notice: %q", text)
-				}
-				var entities []models.MessageEntity
-				if err := json.Unmarshal([]byte(r.FormValue("entities")), &entities); err != nil || len(entities) != 1 ||
-					entities[0].Type != models.MessageEntityTypePre || entities[0].Offset != 0 ||
-					entities[0].Length != len(utf16.Encode([]rune(text))) {
-					t.Errorf("want one complete native pre entity, got %v (%v)", entities, err)
-				}
+				assert.Equal(t, want, text, "system error notice")
+				assert.Nil(t, r.MultipartForm.Value["parse_mode"], "system error must not use parse_mode")
+				assertFullNoticePre(t, r.FormValue("entities"), text)
 				if tc.rejected {
 					http.Error(w, "synthetic rejection", http.StatusForbidden)
 					return
 				}
 				telegramOK(w, models.Message{ID: 50})
 			})...)
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			ctx := WithBuildVersion(redact.WithSecrets(t.Context(), configured), version)
 			logger := zap.New(core).With(zap.String("turn_id", turnID))
-			if delivered := deliverTurn(ctx, b, key, "answer", finalReply{}, failure, turnID, logger); calls != 1 || delivered == tc.rejected {
-				t.Fatalf("delivery=%v requests=%d", delivered, calls)
-			}
+			delivered := deliverTurn(ctx, b, key, "answer", finalReply{}, failure, turnID, logger)
+			require.Equal(t, 1, calls, "system error notice requests")
+			require.Equal(t, !tc.rejected, delivered, "system error notice confirmed")
 		})
 	}
 }
 
+// assertFullNoticePre is safe to call from a mock HTTP handler.
+func assertFullNoticePre(t *testing.T, raw, text string) {
+	t.Helper()
+	var entities []models.MessageEntity
+	if !assert.NoError(t, json.Unmarshal([]byte(raw), &entities), "decode notice entities") ||
+		!assert.Len(t, entities, 1, "notice entities") {
+		return
+	}
+	assert.Equal(t, models.MessageEntityTypePre, entities[0].Type, "notice entity type")
+	assert.Zero(t, entities[0].Offset, "notice entity offset")
+	assert.Equal(t, len(utf16.Encode([]rune(text))), entities[0].Length, "entity must cover the full notice in UTF-16 units")
+}
+
 func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
 	key := conversation.Key{ChatID: 40}
 	session := conversation.New(nil, store, key)
 	_, err = session.Reply(t.Context(), "synthetic turn")
-	if !errors.Is(err, conversation.ErrHistory) || !strings.Contains(err.Error(), "sql: database is closed") {
-		t.Fatalf("SQLite cause missing from session error: %v", err)
-	}
+	require.ErrorIs(t, err, conversation.ErrHistory)
+	require.ErrorContains(t, err, "sql: database is closed")
 	core, logs := observer.New(zap.InfoLevel)
 	diagnostic, _ := logTurnError(t.Context(), zap.New(core), "turn failed", err, "history_unavailable", time.Now())
-	if diagnostic != err.Error() || logs.All()[0].ContextMap()["error"] != diagnostic {
-		t.Fatal("outer storage error was not retained")
-	}
+	require.Equal(t, err.Error(), diagnostic, "diagnostic retained the outer storage error")
+	entries := logs.All()
+	require.NotEmpty(t, entries, "storage failure logs")
+	assert.Equal(t, diagnostic, entries[0].ContextMap()["error"], "logged storage error")
 }
 
 func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
@@ -298,13 +274,9 @@ func TestShellCompletionFailureLogsWithoutNotification(t *testing.T) {
 	b, err := bot.New(contextTestToken, contextTestOptions(t, func(_ http.ResponseWriter, _ *http.Request, method string) {
 		t.Errorf("unexpected shell completion notification via %s", method)
 	})...)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	t.Cleanup(func() { _ = store.Close() })
 	key := conversation.Key{ChatID: 40}
 	session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {

@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -110,9 +111,7 @@ func TestPollingWithSQLite(t *testing.T) {
 			var payload sent
 			var err error
 			payload.ChatID, err = strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
-			if err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, err)
 			if strings.HasSuffix(r.URL.Path, "/sendRichMessage") {
 				payload.Text = testRichMarkdown(t, r.FormValue("rich_message"))
 				if strings.HasPrefix(payload.Text, turnErrorHeading) {
@@ -130,20 +129,14 @@ func TestPollingWithSQLite(t *testing.T) {
 					entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(payload.Text))) {
 					t.Errorf("warning must be a single code block covering the full text: %v (decode error: %v)", entities, err)
 				}
-				if r.MultipartForm.Value["parse_mode"] != nil {
-					t.Error("system error was parsed as Markdown")
-				}
+				assert.Nil(t, r.MultipartForm.Value["parse_mode"], "system error was parsed as Markdown")
 			}
 			if raw := r.FormValue("message_thread_id"); raw != "" {
 				id, err := strconv.Atoi(raw)
-				if err != nil {
-					t.Error(err)
-				}
+				assert.NoError(t, err)
 				payload.Thread = &id
 			}
-			if r.MultipartForm.Value["reply_parameters"] != nil {
-				t.Error("formal reply used quote metadata")
-			}
+			assert.Nil(t, r.MultipartForm.Value["reply_parameters"], "formal reply used quote metadata")
 			replies <- payload
 			respond(map[string]any{"message_id": 99})
 		default:
@@ -210,15 +203,11 @@ func TestPollingWithSQLite(t *testing.T) {
 			cancel()
 			select {
 			case <-done:
-				if runErr != nil {
-					t.Error(runErr)
-				}
+				assert.NoError(t, runErr)
 			case <-time.After(time.Second):
 				t.Error("bot did not stop")
 			}
-			if err := history.Close(); err != nil {
-				t.Error(err)
-			}
+			assert.NoError(t, history.Close())
 		})
 		t.Cleanup(stop)
 		next = func() sent {
@@ -296,17 +285,11 @@ func TestPollingWithSQLite(t *testing.T) {
 	}
 	stop()
 	assertNoExtraReply()
-	if logs.FilterMessage("Telegram reply acknowledged").FilterField(zap.String("kind", "system_error")).Len() != 2 {
-		t.Error("expected two acknowledged system error notices")
-	}
-	if logs.FilterMessage("turn failed").FilterField(zap.String("reason", "codex_protocol")).
-		FilterField(zap.String("protocol_reason", "unspecified")).Len() != 1 {
-		t.Error("expected one classified protocol failure")
-	}
+	assert.Equal(t, 2, logs.FilterMessage("Telegram reply acknowledged").FilterField(zap.String("kind", "system_error")).Len(), "expected two acknowledged system error notices")
+	assert.Equal(t, 1, logs.FilterMessage("turn failed").FilterField(zap.String("reason", "codex_protocol")).
+		FilterField(zap.String("protocol_reason", "unspecified")).Len(), "expected one classified protocol failure")
 	for _, entry := range logs.All() {
-		if strings.Contains(fmt.Sprint(entry.ContextMap()), "upstream fixture sk-fixture-secret") {
-			t.Error("logs contained the raw upstream credential")
-		}
+		assert.NotContains(t, fmt.Sprint(entry.ContextMap()), "upstream fixture sk-fixture-secret", "logs contained the raw upstream credential")
 	}
 
 	// Start a fresh polling run against the same file, with no in-memory session.

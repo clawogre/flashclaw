@@ -3,21 +3,19 @@ package config
 import (
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func configFile(t *testing.T, content string, mode os.FileMode) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), DefaultPath)
-	if err := os.WriteFile(path, []byte(content), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(path, mode); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
+	require.NoError(t, os.Chmod(path, mode))
 	return path
 }
 
@@ -36,9 +34,8 @@ func TestLoadAllSettings(t *testing.T) {
 		Codex:    Codex{StateDir: "/private/codex"},
 		Tracing:  Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test", ArchiveDir: "/private/trace-archive"},
 	}
-	if err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("Load did not return the configured values: %v", err)
-	}
+	require.NoError(t, err)
+	require.Equal(t, want, got)
 }
 
 func TestLoadMemoryEnabled(t *testing.T) {
@@ -53,9 +50,8 @@ func TestLoadMemoryEnabled(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg, err := Load(configFile(t, tt.content, 0600))
-			if err != nil || cfg.Memory.Enabled != tt.enabled {
-				t.Fatalf("memory.enabled = %t, want %t (load error: %v)", cfg.Memory.Enabled, tt.enabled, err)
-			}
+			require.NoError(t, err)
+			require.Equal(t, tt.enabled, cfg.Memory.Enabled, "memory.enabled")
 		})
 	}
 }
@@ -77,9 +73,8 @@ func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := Load(configFile(t, tt.content, 0600))
-			if err == nil || !strings.Contains(err.Error(), tt.message) || strings.Contains(err.Error(), secret) {
-				t.Fatalf("unexpected loading diagnostic: %v", err)
-			}
+			require.ErrorContains(t, err, tt.message)
+			require.NotContains(t, err.Error(), secret, "load error disclosed a configuration value")
 		})
 	}
 }
@@ -88,24 +83,23 @@ func TestLoadChecksPermissionsOnlyForSecrets(t *testing.T) {
 	for _, content := range []string{"telegram: {token: never-print-this}", "model: {api_key: never-print-this}",
 		"tracing: {public_key: never-print-this}", "tracing: {secret_key: never-print-this}"} {
 		for _, mode := range []os.FileMode{0644, 0640, 0700, 0400} {
-			if _, err := Load(configFile(t, content, mode)); err == nil || !strings.Contains(err.Error(), "0600") || strings.Contains(err.Error(), "never-print-this") {
-				t.Errorf("mode %o: expected a safe permission error, got %v", mode, err)
+			_, err := Load(configFile(t, content, mode))
+			if assert.ErrorContains(t, err, "0600", "mode %o", mode) {
+				assert.NotContains(t, err.Error(), "never-print-this", "mode %o: permission error disclosed a value", mode)
 			}
 		}
 	}
-	if cfg, err := Load(configFile(t, "model: {backend: codex-oauth}", 0644)); err != nil || cfg.Tracing.CaptureContent {
-		t.Fatalf("expected default disabled tracing and no load error: %v", err)
-	}
+	cfg, err := Load(configFile(t, "model: {backend: codex-oauth}", 0644))
+	require.NoError(t, err)
+	require.False(t, cfg.Tracing.CaptureContent, "content tracing should default to disabled")
 }
 
 func TestLoadRejectsMissingAndNonRegularFiles(t *testing.T) {
 	dir := t.TempDir()
-	if _, err := Load(filepath.Join(dir, DefaultPath)); err == nil || !strings.Contains(err.Error(), "not found") {
-		t.Fatalf("missing file: %v", err)
-	}
-	if _, err := Load(dir); err == nil || !strings.Contains(err.Error(), "regular file") {
-		t.Fatalf("directory: %v", err)
-	}
+	_, err := Load(filepath.Join(dir, DefaultPath))
+	require.ErrorContains(t, err, "not found")
+	_, err = Load(dir)
+	require.ErrorContains(t, err, "regular file")
 }
 
 func TestLoadGroupChatIDs(t *testing.T) {
@@ -133,14 +127,12 @@ func TestLoadGroupChatIDs(t *testing.T) {
 			}
 			got, err := Load(configFile(t, content, 0600))
 			if tc.diagnostic != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.diagnostic) {
-					t.Fatalf("expected %s, got %v", tc.diagnostic, err)
-				}
+				require.ErrorContains(t, err, tc.diagnostic)
 				return
 			}
-			if err != nil || got.Telegram.ChatID != -987 || !slices.Equal([]int64(got.Telegram.GroupChatIDs), tc.want) {
-				t.Fatalf("unexpected group config, err=%v", err)
-			}
+			require.NoError(t, err)
+			require.Equal(t, int64(-987), got.Telegram.ChatID)
+			require.True(t, slices.Equal(tc.want, []int64(got.Telegram.GroupChatIDs)), "group_chat_ids: want %v, got %v", tc.want, got.Telegram.GroupChatIDs)
 		})
 	}
 }
@@ -160,13 +152,13 @@ func TestLoadImageRequestMaxBytes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := Load(configFile(t, tc.yaml, 0600))
 			if tc.wantError != "" {
-				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
-					t.Fatalf("wanted %q, got %v", tc.wantError, err)
-				}
-			} else if err != nil || cfg.Model.ImageRequestMaxBytes != tc.main || cfg.SummaryModel == nil ||
-				cfg.SummaryModel.ImageRequestMaxBytes != tc.summary {
-				t.Fatalf("unexpected image limits: %+v, %v", cfg, err)
+				require.ErrorContains(t, err, tc.wantError)
+				return
 			}
+			require.NoError(t, err)
+			require.Equal(t, tc.main, cfg.Model.ImageRequestMaxBytes, "primary model image limit")
+			require.NotNil(t, cfg.SummaryModel)
+			require.Equal(t, tc.summary, cfg.SummaryModel.ImageRequestMaxBytes, "summary model image limit")
 		})
 	}
 }
@@ -188,23 +180,21 @@ func TestImageTokensPerImageConfig(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			cfg, err := Load(configFile(t, tc.yaml, 0600))
 			if tc.badField != "" {
-				if err == nil || !strings.HasPrefix(err.Error(), tc.badField+".image_tokens_per_image ") {
-					t.Fatalf("wrong field validation: %v", err)
-				}
+				require.Error(t, err)
+				require.True(t, strings.HasPrefix(err.Error(), tc.badField+".image_tokens_per_image "), "wrong field validation: %v", err)
 				return
 			}
-			if err != nil {
-				t.Fatal(err)
-			}
+			require.NoError(t, err)
 			main, mainErr := cfg.Model.ImageTokenFallback()
 			var summary int
 			var summaryErr error
 			if cfg.SummaryModel != nil {
 				summary, summaryErr = cfg.SummaryModel.ImageTokenFallback()
 			}
-			if mainErr != nil || summaryErr != nil || main != tc.main || summary != tc.summary {
-				t.Fatalf("wrong endpoint image token values: %d/%d, %v/%v", main, summary, mainErr, summaryErr)
-			}
+			require.NoError(t, mainErr, "primary model image tokens")
+			require.NoError(t, summaryErr, "summary model image tokens")
+			require.Equal(t, tc.main, main, "primary model image tokens")
+			require.Equal(t, tc.summary, summary, "summary model image tokens")
 		})
 	}
 }

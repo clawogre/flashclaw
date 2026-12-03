@@ -13,6 +13,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
@@ -22,15 +24,11 @@ func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "db", "history.sqlite3")
 	db, err := Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	store := vision.NewStore(dir, db)
 	var b bytes.Buffer
-	if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 12, 5))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, 12, 5))))
 	original := b.Bytes()
 	id, err := store.Put(ctx, bytes.NewReader(original))
 	if err != nil || id != fmt.Sprintf("%x.png", sha1.Sum(original)) {
@@ -48,16 +46,10 @@ func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
 	alt.Original.SHA1 = strings.Repeat("a", 40)
 	alt.Original.Width++
 	alt.CreatedAt = alt.CreatedAt.AddDate(0, 0, 1)
-	if err := db.RegisterImage(ctx, alt); err != nil {
-		t.Fatal(err)
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, db.RegisterImage(ctx, alt))
+	require.NoError(t, db.Close())
 	db, err = Open(ctx, path)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	store = vision.NewStore(dir, db)
 	img, err := store.Get(ctx, id)
@@ -74,15 +66,11 @@ func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
 	}
 	bad := bytes.Clone(original)
 	bad[len(bad)-1] ^= 1
-	if err := os.WriteFile(file, bad, 0600); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.WriteFile(file, bad, 0600))
 	if _, err := store.Get(ctx, id); !errors.Is(err, vision.ErrImageMismatch) {
 		t.Fatalf("retrieved changed content: %v", err)
 	}
-	if err := os.Remove(file); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, os.Remove(file))
 	if _, err := store.Get(ctx, id); err == nil {
 		t.Fatal("retrieved missing file")
 	}
@@ -99,26 +87,16 @@ func TestTakeModelImagesUsesStoredAndLegacyRasterDimensions(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	db, err := Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	defer db.Close()
 	store := vision.NewStore(dir, db)
 	var source bytes.Buffer
-	if err := png.Encode(&source, image.NewGray(image.Rect(0, 0, 10_240, 40))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&source, image.NewGray(image.Rect(0, 0, 10_240, 40))))
 	id, err := store.Put(ctx, &source)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := png.Encode(&source, image.NewGray(image.Rect(0, 0, 12, 5))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
+	require.NoError(t, png.Encode(&source, image.NewGray(image.Rect(0, 0, 12, 5))))
 	legacy, err := vision.Read(&source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	if w, h := legacy.Dimensions(); w != 12 || h != 5 {
 		t.Fatalf("legacy raster dimensions = %dx%d", w, h)
 	}

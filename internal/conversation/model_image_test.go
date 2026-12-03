@@ -10,18 +10,16 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/require"
+
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
 func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 	var data bytes.Buffer
-	if err := png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 8, 8))); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 8, 8))))
 	img, err := vision.Read(&data)
-	if err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, err)
 	url := img.DataURL()
 	for _, tc := range []struct{ name, caption string }{{"photo only", ""}, {"caption", "Caption for the photo"}} {
 		t.Run(tc.name, func(t *testing.T) {
