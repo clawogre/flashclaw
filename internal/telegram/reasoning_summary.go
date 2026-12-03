@@ -310,6 +310,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				notice.display.Store(message)
 			}
 		}
+		noteShutdownProgress(ctx, next.id, text)
 		current = next
 		clear(batch)
 		batch = batch[:0]

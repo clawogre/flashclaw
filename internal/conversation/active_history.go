@@ -158,7 +158,11 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 			messages = append(messages, target)
 		}
 	}
-	return append(messages, Message{Role: "user", Content: text}), nil
+	role := "user"
+	if restart, _ := ctx.Value(restartEventKey{}).(bool); restart {
+		role = "system"
+	}
+	return append(messages, Message{Role: role, Content: text}), nil
 }
 
 func matchesReplyTarget(message, target Message) bool {

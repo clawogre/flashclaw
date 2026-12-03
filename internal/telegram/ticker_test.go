@@ -777,11 +777,12 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 			req.tools[name] = true
 			req.toolOrder = append(req.toolOrder, name)
 		}
-		for _, item := range slices.Concat(body.Messages, body.Input) {
-			if item.Role == "system" {
+		for index, item := range slices.Concat(body.Messages, body.Input) {
+			if index == 0 && len(body.Messages) != 0 && item.Role == "system" {
 				if err := json.Unmarshal(item.Content, &req.prompt); err != nil {
 					return nil, err
 				}
+				continue
 			}
 			req.items = item.appendItems(req.items)
 			if item.Type == "function_call" {
@@ -898,7 +899,7 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 		return append(out, tickerTestItem{"result", i.CallID, i.Output})
 	case i.Role == "tool":
 		return append(out, tickerTestItem{"result", i.ToolCallID, text})
-	case i.Role == "user" || i.Role == "assistant" && text != "":
+	case i.Role == "user" || i.Role == "system" || i.Role == "assistant" && text != "":
 		out = append(out, tickerTestItem{kind: i.Role, text: text})
 		for _, part := range parts {
 			if part.Type == "image_url" || part.Type == "input_image" {

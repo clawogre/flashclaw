@@ -62,6 +62,9 @@ func (s *Session) withToolHistory(ctx context.Context, turnID int64) context.Con
 // RecordToolRound saves an accepted batch, reports its visible text, and returns
 // a recorder for its results by call position. Standalone calls skip the save.
 func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(int, string) error, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, WorkInterruption(ctx, err)
+	}
 	record := func(int, string) error { return nil }
 	if h, ok := ctx.Value(toolHistoryKey{}).(toolHistory); ok {
 		s := h.session
@@ -74,7 +77,7 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 		record = func(position int, output string) error {
 			// Cancellation can arrive after a tool already performed an effect.
 			// Give its output a bounded chance to reach SQLite before returning.
-			writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			writeCtx, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), 5*time.Second)
 			defer cancel()
 			if err := s.store.SaveToolResult(writeCtx, s.key, h.turnID, roundID, position, output); err != nil {
 				tracing.Persistence(ctx, "history.tool_result", "failed")

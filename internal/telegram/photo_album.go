@@ -31,6 +31,7 @@ const (
 	inboxDuplicate
 	inboxFull
 	inboxLateAlbum
+	inboxStopped
 )
 
 // addAlbumMember is called with the inbox locked. Only the first member

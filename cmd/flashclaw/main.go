@@ -197,6 +197,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 		}
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
+	ctx = telegram.WithRecoveryDirectory(ctx, path+".telegram-recovery", cfg.Telegram.UserID)
 	return telegram.Run(telegram.WithBuildVersion(ctx, version), token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
 }
 

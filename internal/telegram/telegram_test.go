@@ -273,16 +273,21 @@ func TestPollingWithSQLite(t *testing.T) {
 	}
 	// Acknowledgments are emitted after HTTP success, not when the request
 	// starts, so wait for the last response acknowledgment before stopping.
-	deadline := time.After(time.Second)
-	tick := time.NewTicker(5 * time.Millisecond)
-	defer tick.Stop()
-	for logs.FilterMessage("Telegram reply acknowledged").Len() < 8 {
-		select {
-		case <-tick.C:
-		case <-deadline:
-			t.Fatal("missing Telegram acknowledgments")
+	waitForAcknowledgments := func(want int) {
+		t.Helper()
+		deadline := time.NewTimer(time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for logs.FilterMessage("Telegram reply acknowledged").Len() < want {
+			select {
+			case <-tick.C:
+			case <-deadline.C:
+				t.Fatalf("missing Telegram acknowledgments, wanted %d", want)
+			}
 		}
 	}
+	waitForAcknowledgments(8)
 	stop()
 	assertNoExtraReply()
 	assert.Equal(t, 2, logs.FilterMessage("Telegram reply acknowledged").FilterField(zap.String("kind", "system_error")).Len(), "expected two acknowledged system error notices")
@@ -298,6 +303,7 @@ func TestPollingWithSQLite(t *testing.T) {
 	if got.ChatID != chatID || got.Thread == nil || *got.Thread != 10 || got.Text != "a first | a second | a after restart" {
 		t.Fatalf("restart did not resume persisted history: %+v", got)
 	}
+	waitForAcknowledgments(9)
 	stop()
 	assertNoExtraReply()
 }
