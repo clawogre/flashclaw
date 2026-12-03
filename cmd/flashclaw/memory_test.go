@@ -127,9 +127,10 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	history, err := sqlite.Open(ctx, path)
 	require.NoError(t, err)
 	defer history.Close()
-	provider, err := modelsFromConfig(config.Config{Model: config.Model{
-		Name: "fixture-model", BaseURL: "https://summary.invalid/v1", APIKey: secret,
-	}}, "", nil, zap.NewNop())
+	provider, err := modelsFromConfig(config.Config{
+		Providers: map[string]config.Provider{"summary": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: secret}},
+		Model:     config.Model{Ref: "summary/fixture-model"},
+	}, "", nil, zap.NewNop())
 	require.NoError(t, err)
 	_, stop, err := startMemory(ctx,
 		workspace.Layout{WorkDir: dir}, path, history, provider.summaryModel, zap.NewNop(), recorder)

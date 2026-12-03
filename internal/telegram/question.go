@@ -149,12 +149,16 @@ type questionCallback struct {
 }
 
 func routeQuestionCallback(q *models.CallbackQuery, chatID, userID int64) (conversation.Key, questionCallback, bool) {
+	return routeMenuCallback(q, chatID, userID, questionCallbackPrefix)
+}
+
+func routeMenuCallback(q *models.CallbackQuery, chatID, userID int64, prefix string) (conversation.Key, questionCallback, bool) {
 	m := q.Message.Message
 	if q.From.ID != userID || q.From.IsBot || q.InlineMessageID != "" || q.GameShortName != "" ||
 		q.Message.Type != models.MaybeInaccessibleMessageTypeMessage || m == nil || m.Date == 0 || m.Chat.ID != chatID || m.ID <= 0 {
 		return conversation.Key{}, questionCallback{}, false
 	}
-	data, ok := strings.CutPrefix(q.Data, questionCallbackPrefix)
+	data, ok := strings.CutPrefix(q.Data, prefix)
 	id, action, hasAction := strings.Cut(data, ":")
 	if !ok || len(q.Data) > 64 || id == "" || !hasAction || action == "" {
 		return conversation.Key{}, questionCallback{}, false

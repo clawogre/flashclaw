@@ -9,9 +9,11 @@
 新建一个私有测试工作区（以下用 `$HOME/flashclaw-ask`），复制[示例提示](../examples/workspace/prompts/DEFAULT.md)到对应的 `prompts/DEFAULT.md`。将以下内容保存为该工作区的 `flashclaw.yaml`，替换模型和绝对路径，两次请求共用一个独立测试库：
 
 ~~~yaml
+providers:
+  chatgpt:
+    backend: codex-oauth
 model:
-  backend: codex-oauth
-  name: gpt-6.2-sol
+  ref: chatgpt/gpt-6.2-sol
 storage:
   db_path: /absolute/private/test/history.sqlite3
 codex:
@@ -24,7 +26,7 @@ printf '%s\n' '记住这个词：雪山。只回复收到。' | flashclaw --work
 printf '%s\n' '刚才那个词是什么？只回复那个词。' | flashclaw --workspace "$HOME/flashclaw-ask" ask
 ~~~
 
-Codex 模式不使用 `model.base_url` 或 `model.api_key`，不自动切换后端；支持 [本地文件和技能的函数调用](tools.md)。FlashClaw 自己向 ChatGPT Codex 后端发送请求，不运行 OpenClaw 或 Codex 子进程。这里使用的是 Codex OAuth 路线，不是 FlashClaw 获得独立注册资格的 Sign in with ChatGPT；后端兼容性和可用模型不保证。账号实际额度或积分以 ChatGPT 用量页面为准。
+Codex OAuth 供应商使用内置端点及 `codex.state_dir` 的登录状态；支持 [本地文件和技能的函数调用](tools.md)。FlashClaw 自己向 ChatGPT Codex 后端发送请求，不运行 OpenClaw 或 Codex 子进程。这里使用的是 Codex OAuth 路线，不是 FlashClaw 获得独立注册资格的 Sign in with ChatGPT；后端兼容性和可用模型不保证。账号实际额度或积分以 ChatGPT 用量页面为准。
 
 ## 聊天请求路由
 

@@ -49,6 +49,7 @@ type incoming struct {
 	attachment        *attachment
 	command           contextCommand
 	callback          *questionCallback
+	modelClick        *questionCallback
 	replyTo           questionTarget
 	questionContext   string
 	ticker            *tickerNotice
@@ -259,8 +260,8 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		if _, seen := recentCallbacks[id.callbackID]; seen {
 			return
 		}
-		// There is no live question in a topic without a worker.
-		worker := topic(b, k, item.callback == nil && (!item.replyTo.marked || item.command != ""))
+		// A callback requires a menu or question owned by an existing worker.
+		worker := topic(b, k, item.callback == nil && item.modelClick == nil && (!item.replyTo.marked || item.command != ""))
 		if worker == nil {
 			return
 		}
@@ -341,15 +342,20 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		var k conversation.Key
 		var click questionCallback
 		var allowed bool
+		modelClick := strings.HasPrefix(q.Data, modelCallbackPrefix)
 		ackCtx := intake
 		if m != nil && pacers[m.Chat.ID] != nil {
-			k, click, allowed = routeQuestionCallback(q, m.Chat.ID, userID)
+			if modelClick {
+				k, click, allowed = routeMenuCallback(q, m.Chat.ID, userID, modelCallbackPrefix)
+			} else {
+				k, click, allowed = routeQuestionCallback(q, m.Chat.ID, userID)
+			}
 			if allowed {
 				ackCtx = context.WithValue(intake, messagePacerKey{}, pacers[m.Chat.ID])
 			}
 		}
 		// A topic may be busy with inference. Acknowledge independently with
-		// bounded concurrency and leave all question state to the topic worker.
+		// bounded concurrency and leave interaction state to the topic worker.
 		select {
 		case ackSlots <- struct{}{}:
 			id := q.ID
@@ -364,7 +370,11 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			if label := traceNames[k.ChatID]; label != nil {
 				label.observeUser(ctx, &q.From)
 			}
-			enqueue(b, k, incoming{callback: &click}, updateIdentity{updateID: u.ID, callbackID: q.ID})
+			item := incoming{callback: &click}
+			if modelClick {
+				item = incoming{command: commandModel, modelClick: &click, messageID: click.messageID}
+			}
+			enqueue(b, k, item, updateIdentity{updateID: u.ID, callbackID: q.ID})
 		}
 	}
 	opts = append([]bot.Option{bot.WithHTTPClient(50*time.Second, pollingClient)}, opts...)
@@ -460,6 +470,9 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			item.albumKind = "document"
 		}
 	}
+	if command == commandModel && (a != nil || strings.ContainsAny(m.Text, " \t\r\n") || !standaloneCommand(m)) {
+		return conversation.Key{}, incoming{}, false
+	}
 	if command != "" && a == nil && standaloneCommand(m) {
 		item.command, item.text = command, ""
 	} else if a == nil && item.albumGroup == "" && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
@@ -504,6 +517,9 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 		ctx = conversation.WithImageStore(ctx, media.images)
 	}
 	session := conversation.New(model, history, k)
+	modelMenu := topicModelMenu{key: k}
+	modelMenu.source, _ = model.(modelMenuSource)
+	modelMenu.store, _ = history.(conversation.TopicModelStore)
 	shutdown := new(topicShutdown)
 	ctx = context.WithValue(ctx, topicShutdownKey{}, shutdown)
 	var selected incoming
@@ -592,7 +608,9 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 			tickers.display.noteMessage(item.messageID)
 		}
 		if item.command != "" {
-			if item.command == commandTicker {
+			if item.command == commandModel {
+				modelMenu.serve(ctx, b, item.modelClick, logger)
+			} else if item.command == commandTicker {
 				serveTickerCommand(ctx, b, k, tickers, logger)
 			} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
 				closed := active

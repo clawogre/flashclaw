@@ -72,6 +72,9 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 	}{
 		{name: "bare compact", text: "/compact", command: commandCompact, routed: true},
 		{name: "bare new", text: "/new", command: commandNew, routed: true},
+		{name: "bare tickers", text: "/tickers", command: commandTicker, routed: true},
+		{name: "bare model", text: "/model", command: commandModel, routed: true},
+		{name: "model arguments", text: "/model provider/model", edit: func(m *models.Message) { m.Entities[0].Length = len("/model") }},
 		{name: "primary username", text: "/new@FlashClaw_Test_Bot", command: commandNew, routed: true},
 		{name: "active username", text: "/compact@flashclaw_alias_bot", command: commandCompact, routed: true},
 		{name: "General ignores a stray thread ID", text: "/new", command: commandNew, routed: true, general: true,
@@ -153,9 +156,9 @@ func checkContextCommandMenu(t *testing.T, r *http.Request, scopeType string, ch
 		t.Errorf("command scope = %q, err=%v", r.FormValue("scope"), err)
 	}
 	var commands []models.BotCommand
-	if err := json.Unmarshal([]byte(r.FormValue("commands")), &commands); err != nil || len(commands) != 3 ||
-		commands[0].Command != "compact" || commands[1].Command != "new" || commands[2].Command != "tickers" ||
-		commands[0].Description == "" || commands[1].Description == "" || commands[2].Description == "" {
+	if err := json.Unmarshal([]byte(r.FormValue("commands")), &commands); err != nil || len(commands) != 4 ||
+		commands[0].Command != "compact" || commands[1].Command != "new" || commands[2].Command != "tickers" || commands[3].Command != "model" ||
+		commands[0].Description == "" || commands[1].Description == "" || commands[2].Description == "" || commands[3].Description == "" {
 		t.Errorf("command menu = %+v, err=%v", commands, err)
 	}
 	if deadline, ok := r.Context().Deadline(); !ok || time.Until(deadline) > commandMenuTimeout {

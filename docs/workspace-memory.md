@@ -62,16 +62,19 @@ SQLite 仍是历史和上下文代内容的来源；磁盘队列不是历史副�
 
 ## 摘要模型配置
 
-在 `flashclaw.yaml` 增加可选的顶层 `summary_model`。它是手动 `/compact`、自动压缩、每小时的日记提取、日记汇总为周记及周记汇总为月记共用的一套模型配置。普通对话和工具续轮仍用 `model`。不配置 `summary_model` 时，这些摘要任务也使用 `model` 的模型及上游配置，但走不带工具的摘要请求。
+在 `flashclaw.yaml` 增加可选的顶层 `summary_model`。它是手动 `/compact`、自动压缩、每小时的日记提取、日记汇总为周记及周记汇总为月记共用的一套模型配置。普通对话和工具续轮使用当前话题的对话模型，默认取 `model.ref`。不配置 `summary_model` 时，这些摘要任务也使用 `model` 的模型及上游配置，但走不带工具的摘要请求。
 
-`summary_model` 使用与 `model` 相同的字段和后端校验，可单独选择后端、模型及后端支持的参数。OpenAI-compatible 使用该配置块自己的 `base_url` 和 `api_key`，不从 `model` 拼接凭据；Codex OAuth 沿用现有 `codex` 登录配置，可单独设置模型名和 `reasoning_effort`。例如：
+`summary_model.ref` 引用 `providers` 中的供应商及模型，可单独配置 Codex 的 `reasoning_effort`。聊天话题的模型选择不改变摘要或记忆路由。以下片段可加入现有配置：
 
 ```yaml
+providers:
+  summary:
+    backend: openai-compatible
+    base_url: https://summary-provider.example.invalid/v1
+    api_key: 'YOUR_SUMMARY_API_KEY'
+    models: [your-summary-model]
 summary_model:
-  backend: openai-compatible
-  name: your-summary-model
-  base_url: https://summary-provider.example/v1
-  api_key: 'YOUR_SUMMARY_API_KEY'
+  ref: summary/your-summary-model
 ```
 
 配置了摘要模型后，运行失败不静默回退到聊天模型。压缩沿用原有失败语义，不保存新摘要、不推进边界；后台记忆任务记 `error`，不提交失败的增订，也不把失败版本标为已入记忆。更换摘要端点意味着相关对话历史和记忆内容会发往该端点。摘要任务不开放对话工具，也不改变 `/compact` 的单次调用规则。

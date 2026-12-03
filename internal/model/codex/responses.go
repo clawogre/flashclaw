@@ -51,13 +51,13 @@ func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, e
 		return nil, errors.New("missing Codex OAuth session")
 	}
 	if strings.TrimSpace(name) == "" {
-		return nil, errors.New("model.name is required")
+		return nil, errors.New("model ID is required")
 	}
 	reasoningEffort = strings.ToLower(strings.TrimSpace(reasoningEffort))
 	switch reasoningEffort {
 	case "", "none", "minimal", "low", "medium", "high", "xhigh":
 	default:
-		return nil, errors.New("model.reasoning_effort must be one of none, minimal, low, medium, high, xhigh, or unset")
+		return nil, errors.New("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, or unset")
 	}
 	// Reuse the transport and redirect policy without extending the OAuth timeout.
 	inference := session.client
@@ -738,6 +738,8 @@ func classifyError(status int, codes ...string) error {
 			return ErrQuota
 		case "rate_limit_exceeded":
 			return ErrRateLimited
+		case "model_not_found", "model_not_supported", "unsupported_model":
+			return model.ErrModelNotFound
 		case "token_expired", "invalid_token", "invalid_api_key":
 			return ErrLoginRequired
 		}

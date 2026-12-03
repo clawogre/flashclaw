@@ -19,7 +19,6 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
@@ -199,38 +198,6 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
 	ctx = telegram.WithRecoveryDirectory(ctx, path+".telegram-recovery", cfg.Telegram.UserID)
 	return telegram.Run(telegram.WithBuildVersion(ctx, version), token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
-}
-
-func modelFromConfig(cfg config.Model, oauth config.Codex, prompt string, registry *tools.Registry, logger *zap.Logger) (conversation.Model, error) {
-	fallback, err := cfg.ImageTokenFallback()
-	if err != nil {
-		return nil, err
-	}
-	budget := model.ImageRequestBudget{MaxBytes: int(cfg.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
-	name := strings.TrimSpace(cfg.Name)
-	switch strings.TrimSpace(cfg.Backend) {
-	case "", "openai-compatible":
-		if strings.TrimSpace(cfg.ReasoningEffort) != "" {
-			return nil, errors.New("model.reasoning_effort requires the codex-oauth backend")
-		}
-		provider, err := model.NewOpenAI(strings.TrimSpace(cfg.BaseURL), name, strings.TrimSpace(cfg.APIKey), prompt, nil)
-		if err != nil {
-			return nil, err
-		}
-		return provider.WithTools(registry).WithImageRequestBudget(budget), nil
-	case "codex-oauth":
-		session, err := codexSession(oauth)
-		if err != nil {
-			return nil, err
-		}
-		provider, err := codex.NewModel(session, name, prompt, cfg.ReasoningEffort)
-		if err != nil {
-			return nil, err
-		}
-		return provider.WithTools(registry).WithImageRequestBudget(budget), nil
-	default:
-		return nil, errors.New("model.backend must be openai-compatible or codex-oauth")
-	}
 }
 
 // ask exercises the normal conversation path without a Telegram bot. An

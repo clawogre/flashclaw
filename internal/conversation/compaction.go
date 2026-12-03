@@ -178,6 +178,10 @@ func (s *Session) Compact(ctx context.Context) (result CompactionResult, err err
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.compact", "")
 	defer func() { turn.End(err) }()
+	s, err = s.forTopicModel(ctx)
+	if err != nil {
+		return CompactionResult{}, err
+	}
 	state, err := s.loadContext(ctx)
 	if err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "load context to compact", err}

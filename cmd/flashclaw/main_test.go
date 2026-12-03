@@ -21,27 +21,8 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 )
-
-func TestSelectModelBackend(t *testing.T) {
-	cfg := config.Model{Name: "test-model", BaseURL: "https://example.test/v1", APIKey: "test-key"}
-	oauth := config.Codex{StateDir: filepath.Join(t.TempDir(), "credentials")}
-	p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil, nil)
-	if _, ok := p.(*model.OpenAI); err != nil || !ok {
-		t.Fatalf("default backend %T: %v", p, err)
-	}
-	cfg.Backend, cfg.BaseURL, cfg.APIKey = "codex-oauth", ":ignored", ""
-	p, err = modelFromConfig(cfg, oauth, "Test prompt.", nil, nil)
-	if _, ok := p.(*codex.Model); err != nil || !ok {
-		t.Fatalf("Codex backend %T: %v", p, err)
-	}
-	cfg.Backend = "invalid"
-	if p, err := modelFromConfig(cfg, oauth, "Test prompt.", nil, nil); p != nil || err == nil {
-		t.Fatalf("invalid backend should not fall back: %T, %v", p, err)
-	}
-}
 
 func TestModelReasoningEffortConfig(t *testing.T) {
 	for _, tc := range []struct{ backend, effort, wantError string }{
@@ -52,16 +33,21 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 		t.Run(tc.backend+"/"+tc.effort, func(t *testing.T) {
 			dir := t.TempDir()
 			path := filepath.Join(dir, config.DefaultPath)
-			body := fmt.Sprintf("model: {backend: %s, name: test-model, reasoning_effort: %s}\n", tc.backend, tc.effort)
+			baseURL, key := "", ""
+			if tc.backend == "openai-compatible" {
+				baseURL, key = "https://model.invalid/v1", "fixture"
+			}
+			body := fmt.Sprintf("providers: {test: {backend: %s, base_url: %q, api_key: %q}}\nmodel: {ref: test/test-model, reasoning_effort: %s}\n", tc.backend, baseURL, key, tc.effort)
 			require.NoError(t, os.WriteFile(path, []byte(body), 0600))
 			cfg, err := config.Load(path)
 			require.NoError(t, err)
 			if cfg.Model.ReasoningEffort != tc.effort {
 				t.Fatal("YAML reasoning effort was not loaded")
 			}
-			provider, err := modelFromConfig(cfg.Model, config.Codex{StateDir: filepath.Join(dir, "codex")}, "Test prompt.", nil, nil)
+			cfg.Codex.StateDir = filepath.Join(dir, "codex")
+			provider, err := modelsFromConfig(cfg, "Test prompt.", nil, nil)
 			if tc.wantError == "" {
-				if _, ok := provider.(*codex.Model); err != nil || !ok {
+				if _, ok := provider.Model.(*codex.Model); err != nil || !ok {
 					t.Fatalf("expected a Codex model, got %T: %v", provider, err)
 				}
 			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "not-a-level") {
@@ -87,7 +73,7 @@ func testDispatchAskUsesYAMLWithoutTelegramOrFallback(t *testing.T) {
 	t.Setenv("FLASHCLAW_MODEL_BACKEND", "openai-compatible")
 	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", "invalid-legacy-path")
 	t.Setenv("FLASHCLAW_DB_PATH", filepath.Join(root, "legacy.sqlite3"))
-	writeConfig(t, path, fmt.Sprintf("model: {backend: codex-oauth, name: test-model, api_key: unused-key}\nstorage: {db_path: %q}\ncodex: {state_dir: %q}\n", db, creds))
+	writeConfig(t, path, fmt.Sprintf("providers: {test: {backend: codex-oauth}}\nmodel: {ref: test/test-model}\nstorage: {db_path: %q}\ncodex: {state_dir: %q}\n", db, creds))
 	var out bytes.Buffer
 	err := dispatch(t.Context(), quietLogger(), []string{"--workspace", selected, "ask"}, strings.NewReader("hi"), &out)
 	if !errors.Is(err, codex.ErrLoginRequired) || out.Len() != 0 {
@@ -200,7 +186,7 @@ func testDispatchAskWritesOutsideWorkspace(t *testing.T) {
 	t.Cleanup(func() { http.DefaultTransport = transport })
 
 	db := filepath.Join(root, "db", "history.sqlite3")
-	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: %q, api_key: test-key}\nstorage: {db_path: %q}\nmemory: {enabled: false}\n", baseURL, db))
+	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("providers: {test: {backend: openai-compatible, base_url: %q, api_key: test-key}}\nmodel: {ref: test/test-model}\nstorage: {db_path: %q}\nmemory: {enabled: false}\n", baseURL, db))
 	var out bytes.Buffer
 	if err := dispatch(t.Context(), quietLogger(), []string{"--workspace", workspace, "ask"}, strings.NewReader("Update the note."), &out); err != nil || out.String() != "Done\n" {
 		t.Fatalf("ask output = %q, %v", out.String(), err)
@@ -229,7 +215,7 @@ func testDispatchAskWorkspaceMemory(t *testing.T) {
 			require.NoError(t, os.Mkdir(filepath.Join(workspace, "memory"), 0700))
 			writeConfig(t, filepath.Join(workspace, "memory", "MEMORY.md"), note+"\n")
 			db := filepath.Join(workspace, "db", "history.sqlite3")
-			writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("model: {name: test-model, base_url: 'https://model.invalid/v1', api_key: test-key}\nstorage: {db_path: %q}\n%s", db, tc.setting))
+			writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf("providers: {test: {backend: openai-compatible, base_url: 'https://model.invalid/v1', api_key: test-key}}\nmodel: {ref: test/test-model}\nstorage: {db_path: %q}\n%s", db, tc.setting))
 
 			transport := http.DefaultTransport
 			http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -301,7 +287,7 @@ func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
 	}{
 		{0, 5, "telegram.chat_id"},
 		{-1009876543210, -5, "telegram.user_id"},
-		{-1009876543210, 9876543210, "model.base_url"},
+		{-1009876543210, 9876543210, "model.ref"},
 	} {
 		writeConfig(t, path, fmt.Sprintf("telegram: {token: fake, chat_id: %d, user_id: %d}\nstorage: {db_path: %q}\n", tt.chat, tt.user, db))
 		err := dispatch(t.Context(), quietLogger(), []string{"--workspace", root}, strings.NewReader(""), io.Discard)
@@ -382,7 +368,7 @@ func TestDispatchUsesPrivateDataConfigurationAndKeepsAskDBExplicit(t *testing.T)
 	if err := dispatch(t.Context(), quietLogger(), args, strings.NewReader("hi"), io.Discard); err == nil || !strings.Contains(err.Error(), "configuration file not found") {
 		t.Fatalf("split mode must not fall back to workspace config: %v", err)
 	}
-	writeConfig(t, filepath.Join(data, config.DefaultPath), "model: {backend: codex-oauth, name: test-model}\n")
+	writeConfig(t, filepath.Join(data, config.DefaultPath), "providers: {test: {backend: codex-oauth}}\nmodel: {ref: test/test-model}\n")
 	if err := dispatch(t.Context(), quietLogger(), append(args, "ask"), strings.NewReader("hi"), io.Discard); err == nil || !strings.Contains(err.Error(), "requires an absolute storage.db_path") {
 		t.Fatalf("ask must not open the bot database implicitly: %v", err)
 	}
@@ -427,7 +413,7 @@ func TestDispatchAskPreservesProviderDiagnostic(t *testing.T) {
 	const body = "{ \"api_key\": \"" + key + "\", \"message\": \"Bearer synthetic-fixture\" }\n"
 	db := filepath.Join(workspace, "db", "history.sqlite3")
 	writeConfig(t, filepath.Join(workspace, config.DefaultPath), fmt.Sprintf(
-		"model: {name: test-model, base_url: 'https://model.invalid/v1', api_key: %q}\nstorage: {db_path: %q}\nmemory: {enabled: false}\ntracing: {capture_content: false}\n", key, db))
+		"providers: {test: {backend: openai-compatible, base_url: 'https://model.invalid/v1', api_key: %q}}\nmodel: {ref: test/test-model}\nstorage: {db_path: %q}\nmemory: {enabled: false}\ntracing: {capture_content: false}\n", key, db))
 	transport := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = transport })
 	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
