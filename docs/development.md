@@ -12,9 +12,13 @@
 
 ## 验证与生成代码
 
-提交前运行 `./scripts/check.sh`（依赖 Bash、Go、Git 和 ShellCheck）。它依次检查 Go 格式、`go vet`、仓库中所有已跟踪的 Shell 脚本语法与 ShellCheck、RPM 发布流程的离线模拟测试，以及全量竞态测试；不需要配置模型、Telegram 或 Gitea Package 凭据。新建脚本先用 `git add` 加入索引才会纳入检查。
+面向 `main` 的非草稿 PR 在创建、重新打开、更新提交或标记为可供审查时，由 GitHub 托管的临时运行器执行 `./scripts/check.sh`。检查包括 Go 格式、`go vet`、已跟踪 Shell 脚本的语法和 ShellCheck、旧版 RPM 发布脚本的离线模拟测试，以及全量竞态测试。集成测试使用本地模拟服务和临时 SQLite 数据库，无需模型、Telegram 或软件包仓库凭据。
 
-只运行测试：`go test -race ./...`。集成测试在本机模拟 Telegram API 和模型，使用临时 SQLite 数据库。修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
+同一个 PR 的新运行会取消旧运行。转回草稿也会触发取消。草稿跳过测试，跳过的作业使用 `Draft (not run)`。唯一应设为必需的检查是 `CI checks`。
+
+当前私有仓库使用的 GitHub 方案未启用 `main` 的分支保护。工作流本身无法阻止合并。合并前，仓库维护者必须在 GitHub 上确认 `CI checks` 已针对 PR 当前的最新提交通过。
+
+修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
 
 ## 接入工具与模型
 
@@ -34,11 +38,13 @@ pid=$(systemctl show --value -p MainPID flashclaw-beta.service)
 
 ### 测试部署验收
 
-运行 `go test -race ./...` 和 `go vet ./...`。用独立测试 Bot、临时工作区和绝对路径的独立 `storage.db_path` 启动待验收二进制，确认 `--version` 返回预期版本与提交。请求 Bot 写入工作区外的临时文件，检查磁盘内容和正式回复，并在日志中核对 `Telegram reply acknowledged` 事件的 `kind` 为 `answer`。用 `ask` 和独立的测试库验证同样的写入行为。
+确认 GitHub 上的 `CI checks` 已通过。用独立测试 Bot、临时工作区和绝对路径的独立 `storage.db_path` 启动待验收二进制，确认 `--version` 返回预期版本与提交。请求 Bot 写入工作区外的临时文件，检查磁盘内容和正式回复，并在日志中核对 `Telegram reply acknowledged` 事件的 `kind` 为 `answer`。用 `ask` 和独立的测试库验证同样的写入行为。
 
 ### 创建发布 tag
 
-在测试通过的 `origin/main` 提交上（允许 detached HEAD）从仓库根目录执行：
+Gitea 已发布到 `v26.12.12`。编号脚本只读取 `origin` 上的 tags。如果 GitHub 缺少历史 tags，脚本可能重用 Gitea 已发布的版本号。首次发布前，请核对预览的 tag 与历史发布记录，确保版本号顺延。本次 PR 无需推送历史 tags。发布工作流启用前已存在的 tags 不会自动补发 GitHub Release。启用后批量推送旧 tags 可能触发旧版本发布，且 GitHub 在一次推送超过三个 tags 时不会创建 tag push 事件。
+
+确认 `origin` 指向 GitHub 仓库。在通过检查的最新 `origin/main` 提交上（允许 detached HEAD）从仓库根目录执行：
 
 ~~~sh
 ./scripts/tag-release.sh        # 只预览下一个 tag 和它指向的提交
@@ -47,4 +53,4 @@ pid=$(systemctl show --value -p MainPID flashclaw-beta.service)
 
 脚本按北京时间取年月，从远端该月最大序号加一（没有则从 `1` 开始），要求工作树干净且 HEAD 等于远端 `main`。同一提交已打过发布 tag 时拒绝重复发布；不覆盖 tag、不推分支。推送后回读标签和提交；如果推送没有确认，保留本地 tag，先核对远端再处理，不要重跑或强推。
 
-发布 RPM 请另行使用 [RPM 发布脚本](rpm.md#上传到-gitea-generic-packages)。
+推送后，在 GitHub Actions 查看 `Release`，成功后在对应 tag 的 GitHub Release 下载 [Fedora x86_64 RPM](rpm.md#下载-rpm)。
