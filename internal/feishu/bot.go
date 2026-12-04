@@ -134,9 +134,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	modelCtx, finishProgress := b.startProgress(ctx, in.id)
 	defer finishProgress()
-	if in.privateAuthorized {
-		modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
-	}
+	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	if b.questions != nil {
 		var number int
 		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) ([]int, error) {
