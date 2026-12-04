@@ -45,7 +45,7 @@ func TestFeishuKeyMigrationPreservesTelegramContext(t *testing.T) {
 	code := 7
 	job := conversation.ShellJob{
 		ID: "existing-job", Name: "report", State: conversation.ShellExited, ExitCode: &code,
-		ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture output", Stderr: "fixture error", Truncated: true},
+		Stdout: "fixture output", Stderr: "fixture error", Truncated: true,
 	}
 	generation, err := legacy.ShellGeneration(ctx, topic)
 	require.NoError(t, err)
