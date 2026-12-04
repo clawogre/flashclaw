@@ -74,6 +74,18 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 		m.render(ctx, b, action.page, logger)
 	case "fixed", "follow":
 		if action.kind == "fixed" {
+			if source, ok := m.source.(interface {
+				ValidateTopicModelChoice(context.Context, string) error
+			}); ok {
+				load, cancel := context.WithTimeout(ctx, 15*time.Second)
+				err := source.ValidateTopicModelChoice(load, action.value)
+				cancel()
+				if err != nil {
+					_, detail := turnErrorDetails(err)
+					m.send(ctx, b, detail, nil, logger)
+					return
+				}
+			}
 			if _, err := m.source.ResolveTopicModel(action.value); err != nil {
 				m.send(ctx, b, "所选模型不可用，请使用 /models 重选。", nil, logger)
 				return
@@ -126,11 +138,17 @@ func (m *topicModelMenu) showCatalog(ctx context.Context, b *bot.Bot, id string,
 	cancel()
 	name := providerDisplayName(m.source, id)
 	m.heading = "供应商 " + limitModelLabel(name, 400)
-	if name != id {
+	live, _ := m.source.(interface{ LiveModelCatalog(string) bool })
+	if name != id && (live == nil || !live.LiveModelCatalog(id)) {
 		m.heading += "\n目录未验证当前账号或档位能否调用这些模型。"
 	}
 	if err != nil {
-		m.heading += "\n自动发现失败。"
+		if live != nil && live.LiveModelCatalog(id) {
+			_, detail := turnErrorDetails(err)
+			m.heading += "\n" + detail
+		} else {
+			m.heading += "\n自动发现失败。"
+		}
 		if cached {
 			m.heading += "已合并上次发现的目录。"
 		}

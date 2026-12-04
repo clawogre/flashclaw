@@ -69,6 +69,14 @@ func turnErrorDetails(err error) (reason, detail string) {
 		return "compaction_failed", "上下文压缩失败，本次压缩未生效。"
 	case errors.Is(err, conversation.ErrHistory):
 		return "history_unavailable", "暂时无法读写对话记录。"
+	case errors.Is(err, model.ErrCopilotNotLoggedIn):
+		return "copilot_not_logged_in", "GitHub Copilot 尚未登录。请让服务管理员用相同的系统用户和启动目录运行 flashclaw login <供应商ID>。"
+	case errors.Is(err, model.ErrCopilotLoginExpired):
+		return "copilot_login_expired", "GitHub Copilot 登录已失效。请让服务管理员用 flashclaw login <供应商ID> 重新登录。"
+	case errors.Is(err, model.ErrCopilotAccessDenied):
+		return "copilot_access_denied", "GitHub Copilot 拒绝访问。请检查账号的 Copilot 权限和组织策略，再登录或重选模型。"
+	case errors.Is(err, model.ErrCopilotCatalog):
+		return "copilot_catalog_unavailable", "无法加载当前账号的 GitHub Copilot 模型目录，请稍后重试。"
 	case errors.Is(err, conversation.ErrTopicModelUnavailable):
 		return "topic_model_unavailable", "所选模型不可用，请使用 /models 重选。"
 	case errors.Is(err, codex.ErrLoginRequired):

@@ -45,6 +45,8 @@ OpenAI-compatible 的目录使用手填 `models`。Codex OAuth 可以省略 `mod
 
 Ark Agent Plan 个人版需要配齐 `api_key`、`access_key_id` 和 `secret_access_key`，配置文件权限须为 `0600`。套餐 Key 只用于北京套餐推理端点 `https://ark.cn-beijing.volces.com/api/plan/v3`。IAM AK/SK 只用于签名发送到北京管理端点的目录、订阅和用量请求。端点由后端固定。目录按个人版发现模型，可用 `models` 补充并按原始 ID 去重。已知非对话模型会隐藏，目录不验证模型是否可由当前档位调用。管理接口暂时失败时，已配置的推理连接仍可使用。
 
+GitHub Copilot 供应商填写 `backend: github-copilot`，通过 CLI 对该供应商完成设备码登录。模型目录与配额来自当前登录账号。见 [GitHub Copilot 配置与登录](github-copilot.md)。
+
 ## 模型思考等级
 
 `model.reasoning_effort` 仅适用于 `codex-oauth` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。

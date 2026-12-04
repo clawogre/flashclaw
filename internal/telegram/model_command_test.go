@@ -203,3 +203,73 @@ func TestProviderMenuRejectsExpiredBinding(t *testing.T) {
 	_, ok := menu.action(questionCallback{id: "fixture", messageID: 1, action: "0"})
 	assert.False(t, ok)
 }
+
+type copilotUsageMenuFixture struct {
+	modelFunc
+	queries []string
+}
+
+func (*copilotUsageMenuFixture) ModelProviders() []string    { return []string{"copilot"} }
+func (*copilotUsageMenuFixture) ProviderLabel(string) string { return "GitHub Copilot" }
+
+func (m *copilotUsageMenuFixture) ProviderUsage(_ context.Context, id string) (model.AccountUsage, error) {
+	m.queries = append(m.queries, id)
+	return model.AccountUsage{Plan: "fixture", Groups: []model.UsageGroup{
+		{Name: "GitHub Copilot", Windows: []model.UsageWindow{
+			{Name: "Premium", RemainingPercent: new(float64)}, {Name: "Chat"},
+		}},
+	}}, nil
+}
+
+func TestTelegramCopilotUsageMenu(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		key  conversation.Key
+	}{
+		{"private", conversation.Key{ChatID: questionTestUser}},
+		{"authorized group topic", conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := openContextTestStore(t)
+			require.NoError(t, store.SetTopicModel(t.Context(), tc.key, "chat/shared"))
+			synctest.Test(t, func(t *testing.T) {
+				backend := &copilotUsageMenuFixture{modelFunc: func(context.Context, []conversation.Message) (string, error) {
+					t.Error("unexpected inference")
+					return "", errors.New("unexpected inference")
+				}}
+				f := startQuestionBotTestForKey(t, store, backend, tc.key)
+				defer f.stop()
+				f.updateID++
+				command := commandUpdate(f.updateID, tc.key.ThreadID, tc.key.ChatID, questionTestUser, "/providers")
+				if tc.key.ChatID > 0 {
+					command.Message.Chat.Type = models.ChatTypePrivate
+				}
+				f.push(command)
+				menu := f.expect("sendMessage")
+				require.Len(t, menu.ReplyMarkup.InlineKeyboard, 1)
+				assert.Equal(t, "GitHub Copilot", menu.ReplyMarkup.InlineKeyboard[0][0].Text)
+
+				forbidden := f.click(menu, 0)
+				forbidden.CallbackQuery.From.ID++
+				f.push(forbidden)
+				f.ack(forbidden)
+				synctest.Wait()
+				assert.Empty(t, backend.queries)
+
+				click := f.click(menu, 0)
+				f.push(click)
+				f.ack(click)
+				result := f.expect("sendMessage")
+				assert.Equal(t, tc.key, messageKey(&result))
+				assert.Contains(t, result.Text, "Premium：剩余 0%")
+				assert.Contains(t, result.Text, "Chat：无数据")
+				assert.NotContains(t, result.Text, "下次重置")
+				f.stop()
+				assert.Equal(t, []string{"copilot"}, backend.queries)
+				fixed, err := store.TopicModel(t.Context(), tc.key)
+				require.NoError(t, err)
+				assert.Equal(t, "chat/shared", fixed)
+			})
+		})
+	}
+}
