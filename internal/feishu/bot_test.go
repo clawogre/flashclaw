@@ -143,7 +143,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	defer q.close()
 	handle := b.receiver(q)
 	denied := fixtureEvent(t)
-	denied.Event.Sender.SenderId.OpenId = ref("ou_intruder")
+	denied.Event.Sender.SenderId.OpenId = new("ou_intruder")
 	require.NoError(t, handle(ctx, denied))
 	entries, err := os.ReadDir(private)
 	require.NoError(t, err)
@@ -178,8 +178,8 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	e.EventV2Base.Header.EventID = "delivery-after-restart"
 	require.NoError(t, handle(ctx, e))
 
-	e.Event.Message.MessageId = ref("om_second")
-	e.Event.Message.Content = ref(`{"text":"again"}`)
+	e.Event.Message.MessageId = new("om_second")
+	e.Event.Message.Content = new(`{"text":"again"}`)
 	require.NoError(t, handle(ctx, e))
 	messages := receive(t, modelCalls)
 	assert.Equal(t, []conversation.Message{
@@ -210,7 +210,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	handle = b.receiver(groupQueue)
 	group := fixtureEvent(t)
 	fixtureGroup(group.Event.Message)
-	group.Event.Message.MessageId = ref("om_first")
+	group.Event.Message.MessageId = new("om_first")
 	require.NoError(t, handle(ctx, group))
 	assert.Equal(t, []conversation.Message{{Role: "user", Content: "hello"}}, receive(t, modelCalls))
 	assert.Equal(t, "om_first", receive(t, out).source)

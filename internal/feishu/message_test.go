@@ -31,13 +31,11 @@ func fixtureEvent(t *testing.T) *larkim.P2MessageReceiveV1 {
 	return &evt
 }
 
-func ref(s string) *string { return &s }
-
 func fixtureGroup(msg *larkim.EventMessage) {
-	msg.ChatType, msg.ChatId = ref("group"), ref("oc_group")
-	msg.Content = ref(`{"text":"@_user_1 hello"}`)
+	msg.ChatType, msg.ChatId = new("group"), new("oc_group")
+	msg.Content = new(`{"text":"@_user_1 hello"}`)
 	msg.Mentions = []*larkim.MentionEvent{{
-		Key: ref("@_user_1"), Id: &larkim.UserId{OpenId: ref("ou_bot")}, MentionedType: ref("bot"),
+		Key: new("@_user_1"), Id: &larkim.UserId{OpenId: new("ou_bot")}, MentionedType: new("bot"),
 	}}
 }
 
@@ -53,23 +51,23 @@ func TestAcceptMessage(t *testing.T) {
 		{"missing event ID", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.EventID = "" }, ""},
 		{"wrong event type", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.EventType = "im.other" }, ""},
 		{"missing sender", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender = nil }, ""},
-		{"wrong actor", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderId.OpenId = ref("ou_other") }, ""},
-		{"bot sender", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderType = ref("bot") }, ""},
+		{"wrong actor", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderId.OpenId = new("ou_other") }, ""},
+		{"bot sender", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderType = new("bot") }, ""},
 		{"invalid message ID", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageId = nil }, ""},
-		{"unknown chat type", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ChatType = ref("other") }, ""},
-		{"thread", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = ref("omt_thread") }, ""},
-		{"image", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageType = ref("image") }, ""},
-		{"malformed content", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.Content = ref("{") }, ""},
+		{"unknown chat type", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ChatType = new("other") }, ""},
+		{"thread", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = new("omt_thread") }, ""},
+		{"image", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageType = new("image") }, ""},
+		{"malformed content", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.Content = new("{") }, ""},
 		{"ambiguous text", func(e *larkim.P2MessageReceiveV1) {
-			e.Event.Message.Content = ref(`{"text":"one","text":"two"}`)
+			e.Event.Message.Content = new(`{"text":"one","text":"two"}`)
 		}, ""},
 		{"group outside allowlist", func(e *larkim.P2MessageReceiveV1) {
 			fixtureGroup(e.Event.Message)
-			e.Event.Message.ChatId = ref("oc_other")
+			e.Event.Message.ChatId = new("oc_other")
 		}, ""},
 		{"display name only", func(e *larkim.P2MessageReceiveV1) {
 			fixtureGroup(e.Event.Message)
-			e.Event.Message.Content = ref(`{"text":"@Bot hello"}`)
+			e.Event.Message.Content = new(`{"text":"@Bot hello"}`)
 			e.Event.Message.Mentions = nil
 		}, ""},
 		{"forged placeholder only", func(e *larkim.P2MessageReceiveV1) {
@@ -78,21 +76,21 @@ func TestAcceptMessage(t *testing.T) {
 		}, ""},
 		{"placeholder prefix only", func(e *larkim.P2MessageReceiveV1) {
 			fixtureGroup(e.Event.Message)
-			e.Event.Message.Content = ref(`{"text":"@_user_10 hello"}`)
+			e.Event.Message.Content = new(`{"text":"@_user_10 hello"}`)
 		}, ""},
 		{"all mention", func(e *larkim.P2MessageReceiveV1) {
 			fixtureGroup(e.Event.Message)
-			e.Event.Message.Mentions[0].Id.OpenId = ref("all")
+			e.Event.Message.Mentions[0].Id.OpenId = new("all")
 		}, ""},
 		{"conflicting structured mention key", func(e *larkim.P2MessageReceiveV1) {
 			fixtureGroup(e.Event.Message)
 			e.Event.Message.Mentions = append(e.Event.Message.Mentions, &larkim.MentionEvent{
-				Key: ref("@_user_1"), Id: &larkim.UserId{OpenId: ref("ou_other")}, MentionedType: ref("user"),
+				Key: new("@_user_1"), Id: &larkim.UserId{OpenId: new("ou_other")}, MentionedType: new("user"),
 			})
 		}, ""},
 		{"different bot", func(e *larkim.P2MessageReceiveV1) {
 			fixtureGroup(e.Event.Message)
-			e.Event.Message.Mentions[0].Id.OpenId = ref("ou_other")
+			e.Event.Message.Mentions[0].Id.OpenId = new("ou_other")
 		}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
