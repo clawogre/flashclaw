@@ -7,8 +7,8 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
 )
 
 // MaxTextUnits is the UTF-16 text budget for user inputs and replies.

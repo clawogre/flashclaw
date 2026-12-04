@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/vision"
 )
 
 func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {

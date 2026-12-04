@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 type compactionModel func(context.Context, string) (string, error)

@@ -11,7 +11,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/diskqueue"
+	"flashclaw/internal/diskqueue"
 )
 
 func TestDiagnosticLogger(t *testing.T) {

@@ -8,8 +8,8 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
 )
 
 const (

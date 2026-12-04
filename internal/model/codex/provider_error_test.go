@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func TestInferenceHTTPDiagnosticsWithoutTracing(t *testing.T) {

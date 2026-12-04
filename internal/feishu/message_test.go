@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"flashclaw/internal/config"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

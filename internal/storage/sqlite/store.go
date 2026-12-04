@@ -15,7 +15,7 @@ import (
 	"github.com/pressly/goose/v3"
 	_ "modernc.org/sqlite"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 //go:embed migrations/*.sql

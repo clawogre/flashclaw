@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"syscall"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/diskqueue"
+	"flashclaw/internal/diskqueue"
 )
 
 // Open stores two independent FIFOs in one private directory beneath the supplied data root.

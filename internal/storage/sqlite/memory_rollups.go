@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 // ActivateMemoryRollups records the first civil day and Monday used by rollups.

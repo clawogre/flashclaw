@@ -16,15 +16,15 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
-	"git.wolfogre.com/clawogre/flashclaw/internal/telegram"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
-	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/memory"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/telegram"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
+	"flashclaw/internal/workspace"
 )
 
 func newLogger(out io.Writer) *zap.Logger {

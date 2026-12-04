@@ -10,7 +10,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 const tickerBatchSize = 64

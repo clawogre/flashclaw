@@ -9,9 +9,9 @@ import (
 	"fmt"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/vision"
 )
 
 var _ conversation.ContextStore = (*Store)(nil)

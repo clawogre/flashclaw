@@ -12,7 +12,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, tickers *topicTickers, logger *zap.Logger) {

@@ -9,7 +9,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/diskfifo"
+	"flashclaw/internal/diskfifo"
 )
 
 const (

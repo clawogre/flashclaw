@@ -5,7 +5,7 @@ import (
 	"strings"
 	"unicode/utf16"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func toolRoundTextLine(text string) string {

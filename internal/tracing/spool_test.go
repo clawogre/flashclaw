@@ -13,7 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"flashclaw/internal/config"
 )
 
 func TestTraceSpoolResumesPriorityRowsInDataDir(t *testing.T) {

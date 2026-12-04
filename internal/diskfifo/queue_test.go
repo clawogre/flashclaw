@@ -11,7 +11,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/diskqueue"
+	"flashclaw/internal/diskqueue"
 )
 
 func testQueue(t *testing.T, path string) *Queue {

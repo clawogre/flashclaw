@@ -22,7 +22,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/protobuf/proto"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"flashclaw/internal/config"
 )
 
 type exportTransport func(*http.Request) (*http.Response, error)

@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 type guardedShell struct {

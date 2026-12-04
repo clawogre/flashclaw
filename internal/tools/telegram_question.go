@@ -13,7 +13,7 @@ import (
 
 	"github.com/clipperhouse/uax29/v2/graphemes"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 var telegramQuestion = Definition{

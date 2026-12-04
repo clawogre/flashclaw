@@ -1,4 +1,4 @@
-"""Track Codex catalog client version drift in boredbot/flashclaw."""
+"""Track Codex catalog client version drift in clawogre/flashclaw."""
 
 import json
 import os
@@ -10,9 +10,10 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 CATALOG = Path("internal/model/codex/catalog.go")
 LATEST = "/repos/openai/codex/releases/latest"
-ISSUES = "/repos/boredbot/flashclaw/issues"
+ISSUES = "/repos/clawogre/flashclaw/issues"
 RELEASE_URL = "https://github.com/openai/codex/releases/tag/rust-v"
 VERSION = r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}"
+# Preserve these markers so existing tracking issues can be reused after the repository move.
 MARKER = "<!-- boredbot/flashclaw:watch-codex-catalog-version:v1 -->"
 END_MARKER = "<!-- /boredbot/flashclaw:watch-codex-catalog-version:v1 -->"
 BOT = "github-actions[bot]"

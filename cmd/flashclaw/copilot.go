@@ -7,9 +7,9 @@ import (
 	"os"
 	"path/filepath"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
+	"flashclaw/internal/config"
+	"flashclaw/internal/model"
+	"flashclaw/internal/workspace"
 )
 
 func copilotSession(id string, provider config.Provider, layout workspace.Layout) (*model.CopilotSession, error) {

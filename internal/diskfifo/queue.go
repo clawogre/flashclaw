@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/diskqueue"
+	"flashclaw/internal/diskqueue"
 )
 
 var ErrClosed = errors.New("disk FIFO is closed")

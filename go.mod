@@ -1,4 +1,4 @@
-module git.wolfogre.com/clawogre/flashclaw
+module flashclaw
 
 go 1.27.0
 

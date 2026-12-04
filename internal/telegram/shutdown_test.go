@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 )
 
 func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {

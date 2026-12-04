@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 var manageTicker = Definition{
