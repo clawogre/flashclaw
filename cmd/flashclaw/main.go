@@ -166,7 +166,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if err != nil {
 		return err
 	}
-	path, err := botHistoryPath(cfg.Storage, layout.DataDir)
+	path, err := historyPath(cfg.Storage, layout.DataDir)
 	if err != nil {
 		return err
 	}
@@ -200,16 +200,12 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	return telegram.Run(telegram.WithBuildVersion(ctx, version), token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
 }
 
-func botHistoryPath(cfg config.Storage, dataDir string) (string, error) {
-	if dataDir != "" && strings.TrimSpace(cfg.DBPath) == "" {
-		return filepath.Join(dataDir, "database", "history.sqlite3"), nil
-	}
-	return historyPath(cfg)
-}
-
-func historyPath(cfg config.Storage) (string, error) {
+func historyPath(cfg config.Storage, dataDir string) (string, error) {
 	if configured := strings.TrimSpace(cfg.DBPath); configured != "" {
 		return configured, nil
+	}
+	if dataDir != "" {
+		return filepath.Join(dataDir, "database", "history.sqlite3"), nil
 	}
 	state := os.Getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(state) {
