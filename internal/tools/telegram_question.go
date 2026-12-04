@@ -178,3 +178,21 @@ func parseQuestion(args string) (TelegramQuestion, error) {
 	}
 	return q, nil
 }
+
+// WithFeishuQuestion binds the shared question schema to a tool result in the
+// running model turn. Only the Feishu transport supplies the answer.
+func WithFeishuQuestion(ctx context.Context, ask func(context.Context, TelegramQuestion) ([]int, error)) context.Context {
+	def := telegramQuestion
+	def.Description = "Ask the user to choose on a Feishu card. Use single for one choice or multi for several choices. Call this tool on its own and continue using the returned one-based option indices."
+	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
+		q, err := parseQuestion(args)
+		if err != nil {
+			return TurnResult{Output: resultJSON(nil, err)}
+		}
+		if err := ctx.Err(); err != nil {
+			return TurnResult{Err: err, Output: resultJSON(nil, err)}
+		}
+		selected, err := ask(ctx, q)
+		return TurnResult{Err: err, Output: resultJSON(map[string][]int{"selected": selected}, err)}
+	}})
+}
