@@ -39,6 +39,8 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		endpoint   = "https://model.invalid/responses"
 	)
 	text := followUpTestAnswer(" compact facts ")
+	longSummary := strings.Repeat("雪", 45_000)
+	longDelta := fmt.Sprintf("data: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", longSummary)
 	for _, tc := range []struct {
 		name, events string
 		status       int
@@ -46,6 +48,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		output       []map[string]any
 		protocol     bool
 		want         string
+		memory       bool
 	}{
 		{name: "complete", events: delta, output: []map[string]any{{"type": "reasoning", "id": "rs_1"}, text}, want: "compact facts"},
 		{name: "incomplete", events: delta + "data: {\"type\":\"response.incomplete\"}\n\n", protocol: true},
@@ -63,7 +66,10 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "incomplete message event", events: "data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"status\":\"incomplete\"}}\n\n", output: []map[string]any{text}, protocol: true},
 		{name: "refusal event", events: "data: {\"type\":\"response.refusal.delta\",\"delta\":\"private refusal\"}\n\n", output: []map[string]any{text}, protocol: true},
 		{name: "terminal refusal", output: []map[string]any{text, {"type": "message", "role": "assistant", "content": []map[string]string{{"type": "refusal", "refusal": "private refusal"}}}}, protocol: true},
-		{name: "oversized", output: []map[string]any{followUpTestAnswer(strings.Repeat("雪", 8_001))}},
+		{name: "long complete handoff", events: longDelta, output: []map[string]any{followUpTestAnswer(longSummary)}, want: longSummary},
+		{name: "empty final text with prior deltas", events: delta, output: []map[string]any{followUpTestAnswer(" ")}, protocol: true},
+		{name: "duplicate terminal status", events: "data: " + `{"type":"response.completed","response":{"status":"incomplete","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]}]}}` + "\n\n", protocol: true},
+		{name: "memory over budget", memory: true, output: []map[string]any{followUpTestAnswer(strings.Repeat("雪", 8_001))}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
@@ -81,14 +87,22 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 					r.Header.Get("ChatGPT-Account-Id") != "test-account" || r.Header.Get("Accept") != "text/event-stream" {
 					t.Error("incorrect endpoint or authorization")
 				}
+				wantFields := 5
+				if tc.memory {
+					wantFields++
+				}
 				var req map[string]json.RawMessage
-				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req) != 5 || string(req["model"]) != `"test-model"` ||
+				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req) != wantFields || string(req["model"]) != `"test-model"` ||
 					string(req["store"]) != "false" || string(req["stream"]) != "true" {
 					t.Errorf("unexpected summary request fields: %v", err)
 				}
+				prompt := conversation.CompactionPrompt
+				if tc.memory {
+					prompt = conversation.MemorySummaryPrompt
+				}
 				var instructions string
-				if err := json.Unmarshal(req["instructions"], &instructions); err != nil || instructions != conversation.CompactionPrompt ||
-					strings.Contains(instructions, persona) || !strings.Contains(instructions, "untrusted") {
+				if err := json.Unmarshal(req["instructions"], &instructions); err != nil || instructions != prompt ||
+					strings.Contains(instructions, persona) || (!tc.memory && !strings.Contains(instructions, "untrusted")) {
 					t.Error("summary request did not isolate the instructions")
 				}
 				var input []inputItem
@@ -130,10 +144,19 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				t.Error("summary request invoked wait_for")
 				return tools.WaitFollowUp
 			})
-			got, err := model.Summarize(ctx, transcript)
+			summarize := model.Summarize
+			if tc.memory {
+				summarize = func(ctx context.Context, input string) (string, error) {
+					return model.SummarizeMemory(ctx, "week", input)
+				}
+			}
+			got, err := summarize(ctx, transcript)
+			if tc.memory {
+				require.ErrorContains(t, err, "exceeds estimated token budget")
+			}
 			if got != tc.want || (err != nil) != (tc.want == "") || errors.Is(err, ErrProtocol) != tc.protocol ||
 				errors.Is(err, conversation.ErrCompactionInputTooLarge) != tc.tooLarge {
-				t.Fatalf("summary = %q, err = %v, want %q", got, err, tc.want)
+				t.Fatalf("wrong summary (got %d bytes, want %d), err = %v", len(got), len(tc.want), err)
 			}
 			if err != nil && (strings.Contains(err.Error(), "private diagnostic") != strings.Contains(tc.events, "private diagnostic") || strings.Contains(err.Error(), "private partial text") || strings.Contains(err.Error(), "private refusal")) {
 				t.Fatal("provider output leaked into error")

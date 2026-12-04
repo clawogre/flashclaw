@@ -36,7 +36,8 @@ func TestSessionCompactionFailurePreservesSQLiteContext(t *testing.T) {
 		{name: "context overflow", cause: conversation.ErrCompactionInputTooLarge},
 		{name: "canceled during request", cause: context.Canceled, cancel: true},
 		{name: "empty summary", summary: " \t "},
-		{name: "oversized summary", summary: strings.Repeat("雪", 8_001)},
+		{name: "invalid UTF-8 summary", summary: "partial text\xff"},
+		{name: "truncated provider response", summary: "partial text", cause: providerErr},
 		{name: "reset races with save", summary: "stale summary", reset: true},
 		{name: "summary would grow context", summary: strings.Repeat("long summary ", 50), noSavings: true},
 	} {
@@ -84,7 +85,7 @@ func TestSessionCompactionFailurePreservesSQLiteContext(t *testing.T) {
 					// A result arriving after cancellation must not be saved.
 					return "late summary", nil
 				case tc.cause != nil:
-					return "", tc.cause
+					return tc.summary, tc.cause
 				}
 				return tc.summary, nil
 			})

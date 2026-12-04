@@ -33,10 +33,10 @@ func TestHistoryInvalidTextPreservesGroupedFallback(t *testing.T) {
 	require.Equal(t, estimateWireMessage(envelope, "\xff"), estimate.wireMessage(envelope, "\xff"))
 }
 
-func TestCompactionSummaryUsesDefaultTokenizer(t *testing.T) {
+func TestMemorySummaryUsesDefaultTokenizer(t *testing.T) {
 	// Digits cost one token per three characters, more than the fallback.
-	summary := strings.Repeat("123", compactionSummaryTokens)
-	require.Less(t, estimateMessage(summaryHistoryHeading, summary), int64(compactionSummaryTokens))
-	_, err := ValidateCompactionSummary(summary, nil)
+	summary := strings.Repeat("123", memorySummaryTokens)
+	require.Less(t, estimateMessage(summaryHistoryHeading, summary), int64(memorySummaryTokens))
+	_, err := ValidateMemorySummary(summary, nil)
 	require.ErrorContains(t, err, "exceeds estimated token budget")
 }

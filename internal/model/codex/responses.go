@@ -996,6 +996,11 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		case "response.refusal.delta", "response.refusal.done":
 			refused = true
 		case "response.output_text.delta":
+			// Topic compaction uses only the final output, so there is no
+			// need to accumulate a second copy of the summary.
+			if options.operation == "model.compaction" {
+				continue
+			}
 			deltas.WriteString(ev.Delta)
 			if deltas.Len() > 128<<10 {
 				return completion{}, sseTextSizeLimit
@@ -1018,6 +1023,9 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			result := completion{
 				output:    ev.Response.Output,
 				completed: ev.Response.Status == "completed" && !refused && jsontext.Value(data).IsValid(),
+			}
+			if options.operation == "model.compaction" && !result.completed {
+				return completion{}, sseInvalidEvent
 			}
 			text, err := completedText(result.output, options.compaction)
 			if err != nil {

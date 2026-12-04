@@ -664,6 +664,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				const replyTarget = "Current quoted reply target"
 				const queued = "Queued after the tool calls"
 				continuation := strings.HasPrefix(mode, "continuation")
+				summary := "Short prior summary"
 				limit := 400_000
 				oldText := strings.Repeat("p", 350_000)
 				switch mode {
@@ -674,6 +675,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				case "continuation token overflow":
 					limit = 2 << 20
 					oldText = strings.Repeat("雪", 185_000)
+					summary = strings.Repeat("雪", 32_001)
 				}
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture prompt", limit)
 				history := openContextTestStore(t)
@@ -766,7 +768,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				if mode == "summary failure" {
 					request.reply <- tickerTestResponse{fail: true}
 				} else {
-					request.reply <- tickerTestResponse{text: "Short prior summary"}
+					request.reply <- tickerTestResponse{text: summary}
 				}
 				if mode == "summary failure" || mode == "still oversized" {
 					select {
@@ -786,7 +788,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 						if state.ThroughID != 0 || state.Summary != "" {
 							t.Fatal("failed summary changed the original boundary")
 						}
-					} else if state.ThroughID != oldID || state.Summary != "Short prior summary" {
+					} else if state.ThroughID != oldID || state.Summary != summary {
 						t.Fatal("second overflow did not preserve the committed prior summary")
 					}
 					return
@@ -794,7 +796,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				retry := waitRequest()
 				if retry.bytes > limit || len(retry.items) < 5 || retry.items[0].kind != "assistant" ||
 					!strings.Contains(retry.items[0].text, "Memory snapshot fixture") ||
-					!strings.Contains(retry.items[1].text, "Short prior summary") || retry.items[2].text != replyTarget {
+					!strings.Contains(retry.items[1].text, summary) || retry.items[2].text != replyTarget {
 					t.Fatal("recovery lost the memory snapshot, summary, or reply target")
 				}
 				want := []tickerTestItem{{kind: "user", text: caption}, {kind: "image"}}
@@ -828,7 +830,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				retry.reply <- tickerTestResponse{text: "Recovered answer"}
 				require.NoError(t, waitTicker(t, ctx, done))
 				state, _ := loadContextTestTurns(t, history, tickerTestKey)
-				if state.ThroughID != oldID || state.Summary != "Short prior summary" || memoryLoads != 1 {
+				if state.ThroughID != oldID || state.Summary != summary || memoryLoads != 1 {
 					t.Fatalf("wrong saved prior boundary or memory read count: %+v, %d", state, memoryLoads)
 				}
 				currentRecord, err := images.Metadata(ctx, current)
