@@ -83,8 +83,8 @@ summary_model:
 
 ## 运维与恢复
 
-- 默认布局在工作区的 `memory/` 存全部 Markdown，队列分别位于 `workspace/data/queue/memory-epochs/` 和 `workspace/data/queue/memory-epochs-retry/`。使用 `--data-dir` 时，工作区保留 `memory/MEMORY.md`，自动 Markdown 写到 `<data-dir>/memory/`，队列位于 `<data-dir>/queue/` 下的同名目录。队列文件基名与目录名一致，主队列和重试队列的数据段分别为 64 MiB、1 MiB。
-- 启动新版本时，旧队列、`.done`、`.pending` 和 `worker.lock` 留在原处。新队列正常重启时继续读取积压。队列不再使用进程间锁，部署时同一组队列只交给一个服务进程。记忆工作器初始化失败会记 `error`，聊天仍可用。
+- 默认布局在工作区的 `memory/` 存全部 Markdown，主队列和重试队列共享 `workspace/data/queue/memory-epochs/`。使用 `--data-dir` 时，工作区保留 `memory/MEMORY.md`，自动 Markdown 写到 `<data-dir>/memory/`，两条队列共享 `<data-dir>/queue/memory-epochs/`。主队列文件基名为 `memory-epochs`，重试队列文件基名为 `memory-epochs-retry`，数据段分别为 64 MiB、1 MiB，优先读取重试队列。
+- 两种布局在原数据目录升级时都保留主队列的数据和读取进度。共享目录内没有重试文件时，重试队列从空队列开始，之后重启会继续读取积压。旧的独立 `queue/memory-epochs-retry/` 目录留在原处，服务不会访问、迁移或清理它。更早的旧队列、`.done`、`.pending` 和 `worker.lock` 也留在原处。队列无进程间锁，部署时同一组队列只交给一个服务进程。记忆工作器初始化失败会记 `error`，聊天仍可用。
 - 自动压缩封存旧代时，从当前话题查出触发回合之前实际存在的最后一个回合，不使用全表 ID 的相邻位置。此修复只用于此后封存的代；不会改写已有旧代的水位，也不会批量重放旧通知。此前受影响且未提取的记录不自动补记，原始回合仍保存在历史库中。
 - 进程中断后，已提交而未标为完成的回合按未完成恢复。队列不保证零漏记，也不与 Markdown 或 SQLite 做跨存储原子提交。
 - 删除或修改记忆不等于删除原始聊天历史、追踪或备份。不要提交真实记忆、队列或带凭据的配置。

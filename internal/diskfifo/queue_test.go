@@ -2,6 +2,7 @@ package diskfifo
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -67,19 +68,91 @@ func TestWaitForPutAndCancellation(t *testing.T) {
 	require.ErrorIs(t, q.PutBack([]byte("closed")), ErrClosed)
 }
 
-func TestSegmentRotation(t *testing.T) {
-	for _, main := range []int64{64 << 20, 1 << 30} {
-		t.Run(fmt.Sprint(main>>20)+"MiB", func(t *testing.T) {
+func TestSharedDirectoryUpgrade(t *testing.T) {
+	for _, name := range []string{"memory-epochs", "langfuse-observations"} {
+		t.Run(name, func(t *testing.T) {
 			root, err := os.OpenRoot(t.TempDir())
 			require.NoError(t, err)
 			defer root.Close()
-			require.NoError(t, root.Mkdir("queue", 0700))
+			dir := filepath.Join("queue", name)
+			legacyDir := dir + "-retry"
+			require.NoError(t, root.MkdirAll(dir, 0700))
+			require.NoError(t, root.Mkdir(legacyDir, 0700))
+
+			frame := func(value string) []byte {
+				return append(binary.BigEndian.AppendUint32(nil, uint32(len(value))), value...)
+			}
+			mainRows := append(frame("consumed"), frame("old-main")...)
+			require.NoError(t, root.WriteFile(filepath.Join(dir, name+".diskqueue.000000.dat"), mainRows, 0600))
+			require.NoError(t, root.WriteFile(filepath.Join(dir, name+".diskqueue.meta.dat"), []byte("1\n0,12\n0,24\n"), 0600))
+			legacyFiles := map[string][]byte{
+				name + "-retry.diskqueue.000000.dat": frame("oldretry"),
+				name + "-retry.diskqueue.meta.dat":   []byte("1\n0,0\n0,12\n"),
+			}
+			for file, body := range legacyFiles {
+				require.NoError(t, root.WriteFile(filepath.Join(legacyDir, file), body, 0600))
+			}
+			// The old directory would fail the private-directory check if opened.
+			require.NoError(t, os.Chmod(filepath.Join(root.Name(), legacyDir), 0755))
+
+			cfg := Config{MaxBytesPerFile: 64 << 20, MinMessage: 8, MaxMessage: 8, SyncEvery: 1, SyncTimeout: time.Second}
+			if name == "langfuse-observations" {
+				cfg.MaxBytesPerFile = 1 << 30
+			}
+			open := func() *Queue {
+				q, err := Open(root, name, cfg, func(diskqueue.LogLevel, string, ...any) {})
+				require.NoError(t, err)
+				t.Cleanup(func() { require.NoError(t, q.Close()) })
+				return q
+			}
+			q := open()
+			require.Zero(t, q.priority.Depth())
+			require.EqualValues(t, 1, q.regular.Depth())
+			require.NoError(t, q.Put([]byte("new-main")))
+			require.NoError(t, q.PutBack([]byte("retry-01")))
+			require.NoError(t, q.PutBack([]byte("retry-02")))
+			require.NoError(t, q.Close())
+
+			q = open()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			for _, want := range []string{"retry-01", "retry-02", "old-main", "new-main"} {
+				got, err := q.Take(ctx)
+				require.NoError(t, err)
+				require.Equal(t, want, string(got))
+			}
+			require.Zero(t, q.Depth())
+			require.NoError(t, q.Close())
+			info, err := root.Stat(legacyDir)
+			require.NoError(t, err)
+			require.Equal(t, os.FileMode(0755), info.Mode().Perm())
+			entries, err := os.ReadDir(filepath.Join(root.Name(), legacyDir))
+			require.NoError(t, err)
+			require.Len(t, entries, len(legacyFiles))
+			for file, want := range legacyFiles {
+				got, err := root.ReadFile(filepath.Join(legacyDir, file))
+				require.NoError(t, err)
+				require.Equal(t, want, got)
+			}
+		})
+	}
+}
+
+func TestSegmentRotation(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		main int64
+	}{{"memory-epochs", 64 << 20}, {"langfuse-observations", 1 << 30}} {
+		t.Run(tc.name, func(t *testing.T) {
+			root, err := os.OpenRoot(t.TempDir())
+			require.NoError(t, err)
+			defer root.Close()
+			dir := filepath.Join("queue", tc.name)
+			require.NoError(t, root.MkdirAll(dir, 0700))
 			for _, part := range []struct {
 				name string
 				size int64
-			}{{"fixture", main}, {"fixture-retry", main / 64}} {
-				dir := filepath.Join("queue", part.name)
-				require.NoError(t, root.Mkdir(dir, 0700))
+			}{{tc.name, tc.main}, {tc.name + "-retry", tc.main / 64}} {
 				// Position an empty FIFO exactly one one-byte frame before rotation.
 				pos := part.size - 5
 				segment := filepath.Join(dir, part.name+".diskqueue.000000.dat")
@@ -88,20 +161,48 @@ func TestSegmentRotation(t *testing.T) {
 				require.NoError(t, root.WriteFile(filepath.Join(dir, part.name+".diskqueue.meta.dat"),
 					fmt.Appendf(nil, "0\n0,%d\n0,%d\n", pos, pos), 0600))
 			}
-			q, err := Open(root, "fixture", Config{MaxBytesPerFile: main, MinMessage: 1, MaxMessage: 50, SyncEvery: 1, SyncTimeout: time.Second}, func(diskqueue.LogLevel, string, ...any) {})
+			cfg := Config{MaxBytesPerFile: tc.main, MinMessage: 1, MaxMessage: 50, SyncEvery: 1, SyncTimeout: time.Second}
+			logf := func(diskqueue.LogLevel, string, ...any) {}
+			q, err := Open(root, tc.name, cfg, logf)
 			require.NoError(t, err)
 			defer q.Close()
 			require.NoError(t, q.Put([]byte("a")))
 			require.NoError(t, q.PutBack([]byte("b")))
-			for _, name := range []string{"fixture", "fixture-retry"} {
-				next := filepath.Join(root.Name(), "queue", name, name+".diskqueue.000001.dat")
+			mainPath := filepath.Join(root.Name(), dir, tc.name+".diskqueue.")
+			retryPath := filepath.Join(root.Name(), dir, tc.name+"-retry.diskqueue.")
+			for _, path := range []string{mainPath, retryPath} {
+				next := path + "000001.dat"
 				require.NoFileExists(t, next)
 			}
 			require.NoError(t, q.Put([]byte("c")))
 			require.NoError(t, q.PutBack([]byte("d")))
-			for _, name := range []string{"fixture", "fixture-retry"} {
-				require.FileExists(t, filepath.Join(root.Name(), "queue", name, name+".diskqueue.000001.dat"))
+			for _, path := range []string{mainPath, retryPath} {
+				require.FileExists(t, path+"000001.dat")
 			}
+			require.NoError(t, q.Close())
+
+			q, err = Open(root, tc.name, cfg, logf)
+			require.NoError(t, err)
+			defer q.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			for _, want := range []string{"b", "d"} {
+				got, err := q.Take(ctx)
+				require.NoError(t, err)
+				require.Equal(t, want, string(got))
+			}
+			require.EqualValues(t, 2, q.Depth())
+			require.NoFileExists(t, retryPath+"000000.dat")
+			require.FileExists(t, mainPath+"000000.dat")
+			for _, want := range []string{"a", "c"} {
+				got, err := q.Take(ctx)
+				require.NoError(t, err)
+				require.Equal(t, want, string(got))
+			}
+			require.Zero(t, q.Depth())
+			require.NoFileExists(t, mainPath+"000000.dat")
+			require.FileExists(t, mainPath+"000001.dat")
+			require.FileExists(t, retryPath+"000001.dat")
 		})
 	}
 }
