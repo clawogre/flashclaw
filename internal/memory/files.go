@@ -10,13 +10,26 @@ import (
 	"unicode/utf8"
 )
 
+var (
+	errInvalidMemoryDir  = errors.New("memory path must be a real directory")
+	errReplacedMemoryDir = errors.New("memory directory replaced")
+)
+
 func openDir(root *os.Root, name string, mode fs.FileMode) (*os.Root, error) {
 	if err := root.Mkdir(name, mode); err != nil && !errors.Is(err, fs.ErrExist) {
 		return nil, err
 	}
+	return openExistingDir(root, name, false)
+}
+
+// openExistingDir allows an optional child to be absent only at the initial lookup.
+func openExistingDir(root *os.Root, name string, optional bool) (*os.Root, error) {
 	stat, err := root.Lstat(name)
+	if optional && errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
 	if err != nil || !stat.IsDir() {
-		return nil, errors.New("memory path must be a real directory")
+		return nil, errInvalidMemoryDir
 	}
 	child, err := root.OpenRoot(name)
 	if err != nil {
@@ -25,7 +38,7 @@ func openDir(root *os.Root, name string, mode fs.FileMode) (*os.Root, error) {
 	actual, err := child.Stat(".")
 	if err != nil || !os.SameFile(stat, actual) {
 		_ = child.Close()
-		return nil, errors.New("memory directory replaced")
+		return nil, errReplacedMemoryDir
 	}
 	return child, nil
 }
