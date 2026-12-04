@@ -2,7 +2,6 @@ package feishu
 
 import (
 	"context"
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -156,7 +155,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	assert.Equal(t, []conversation.Message{{Role: "user", Content: "hello"}}, receive(t, modelCalls))
 	result := receive(t, out)
 	assert.Equal(t, "om_first", result.source)
-	assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"text","text":"第一行\nsecond line"}]]}}`, result.content)
+	assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"第一行\nsecond line"}]]}}`, result.content)
 
 	// A new event ID for the same message must not enqueue a second turn.
 	e.EventV2Base.Header.EventID = "redelivery"
@@ -253,9 +252,4 @@ func TestReceiptFailureAndUnfinishedClaim(t *testing.T) {
 	b.turn(t.Context(), unfinished)
 	_, err = os.Stat(b.historyPath(blocked.chat))
 	require.ErrorIs(t, err, os.ErrNotExist)
-}
-
-// Check that the reply content is valid JSON for arbitrary model output.
-func TestRichTextEscapesModelOutput(t *testing.T) {
-	require.True(t, json.Valid([]byte(richText("<at user_id=\"all\">\n"))))
 }

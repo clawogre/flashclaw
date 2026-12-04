@@ -48,7 +48,7 @@ func TestProgressCardsStayWithTheirTurns(t *testing.T) {
 			},
 		},
 		reply: func(_ context.Context, source, content string) error {
-			assert.JSONEq(t, richText("answer"), content)
+			assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"answer"}]]}}`, content)
 			replied <- source
 			return nil
 		},
@@ -138,7 +138,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 							posts++
 							postUUID = body.UUID
 							close(postSent)
-							assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"text","text":"synthetic answer"}]]}}`, body.Content)
+							assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic answer"}]]}}`, body.Content)
 						default:
 							assert.Fail(t, "unexpected reply type", body.Kind)
 						}

@@ -37,7 +37,7 @@ func TestSDKPostRepliesToSourceWithoutThread(t *testing.T) {
 				}
 				if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
 					assert.Equal(t, "post", body.MsgType)
-					assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"text","text":"hello"}]]}}`, body.Content)
+					assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"hello"}]]}}`, body.Content)
 					if assert.NotNil(t, body.ReplyInThread) {
 						assert.False(t, *body.ReplyInThread)
 					}
