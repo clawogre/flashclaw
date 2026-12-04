@@ -94,6 +94,18 @@ func (r FeishuEpochReader) Epoch(ctx context.Context, id int64) (conversation.Ep
 	return e, err
 }
 
+// EpochTurns supplies text to shared memory while typed pixels stay in chat history.
+func (r FeishuEpochReader) EpochTurns(ctx context.Context, e conversation.Epoch, afterID int64, limit int) ([]conversation.StoredTurn, error) {
+	turns, err := r.Store.EpochTurns(ctx, e, afterID, limit)
+	for i := range turns {
+		if len(turns[i].ImageIDs) != 0 && turns[i].User == "" {
+			turns[i].User = "User sent an image."
+		}
+		turns[i].ImageIDs = nil
+	}
+	return turns, err
+}
+
 func (s *Store) FeishuDailyCommit(ctx context.Context, epoch int64) (string, error) {
 	day, err := s.q.GetFeishuDailyCommit(ctx, epoch)
 	if errors.Is(err, sql.ErrNoRows) {

@@ -62,7 +62,11 @@ func TestAcceptMessage(t *testing.T) {
 		{"invalid message ID", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageId = nil }, ""},
 		{"unknown chat type", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ChatType = new("other") }, ""},
 		{"thread", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = new("omt_thread") }, ""},
-		{"image", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageType = new("image") }, ""},
+		{"group image", func(e *larkim.P2MessageReceiveV1) {
+			fixtureGroup(e.Event.Message)
+			e.Event.Message.MessageType = new("image")
+			e.Event.Message.Content = new(`{"image_key":"img_v3_fixture"}`)
+		}, ""},
 		{"blank private text", func(e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.Content = new(`{"text":"  "}`)
 		}, ""},

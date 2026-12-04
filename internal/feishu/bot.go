@@ -21,6 +21,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/vision"
 )
 
 type replyFunc func(ctx context.Context, in incoming, content string) error
@@ -37,6 +38,7 @@ type bot struct {
 	logger    *zap.Logger
 	memory    Memory
 	registry  *tools.Registry
+	images    *imageIngress
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
@@ -98,6 +100,25 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 
+	var images *vision.Store
+	var imageID string
+	if in.privateAuthorized && !in.group {
+		root := filepath.Join(b.state, digest(in.chat)+".images")
+		images = vision.NewStore(root, history)
+		if in.image {
+			imageID, err = b.images.ingest(ctx, in, root, images)
+			if err != nil {
+				if ctx.Err() == nil {
+					b.logger.Warn("Feishu inbound image unavailable")
+					if b.reply(ctx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+						b.logger.Warn("Feishu image notice failed")
+					}
+				}
+				return
+			}
+		}
+	}
+
 	// The file identifies the chat. Zero is outside the Telegram chat ID space.
 	session := conversation.New(b.model, history, conversation.Key{})
 	if b.react != nil && ctx.Err() == nil {
@@ -132,7 +153,12 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if b.memory.Load != nil {
 		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.memory.Load)
 	}
-	reply, err := session.Reply(modelCtx, in.text)
+	var reply string
+	if imageID != "" {
+		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)
+	} else {
+		reply, err = session.Reply(conversation.WithImageStore(modelCtx, images), in.text)
+	}
 	if err != nil {
 		b.logger.Warn("Feishu turn failed")
 		return
@@ -178,11 +204,11 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 		return err
 	}
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
-		lark.WithLogger(quietSDK{}), lark.WithReqTimeout(15*time.Second))
+		lark.WithLogger(quietSDK{}), lark.WithHttpClient(newImageBoundHTTPClient(nil)))
 	notices := newAccessNotices(ctx, api, logger)
 	defer notices.close()
 	b := bot{cfg: cfg, notices: notices, state: state, model: model, logger: logger, memory: workspaceMemory,
-		registry: registry, cards: newProgressCards(api),
+		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
 		}, logger),
