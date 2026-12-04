@@ -20,7 +20,7 @@ func telegramConfigured(cfg config.Telegram) bool {
 }
 
 func runWithFeishu(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder) error {
-	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. You have no workspace tools."
+	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."
 	state := filepath.Join(layout.DataDir, "feishu")
 	if layout.DataDir == "" {
 		state = filepath.Join(layout.WorkDir, ".flashclaw-feishu")
@@ -78,12 +78,13 @@ func runWithFeishu(ctx context.Context, logger *zap.Logger, cfg config.Config, p
 		shared.Sources = sources
 	}
 
-	if !withTelegram {
-		return feishu.Run(ctx, *cfg.Feishu, state, model, logger, shared)
+	runFeishu := func(runCtx context.Context) error {
+		return feishu.Run(runCtx, *cfg.Feishu, state, model, logger, shared, registry)
 	}
-	return runPlatforms(ctx, func(runCtx context.Context) error {
-		return feishu.Run(runCtx, *cfg.Feishu, state, model, logger, shared)
-	}, func(runCtx context.Context) error {
+	if !withTelegram {
+		return runFeishu(ctx)
+	}
+	return runPlatforms(ctx, runFeishu, func(runCtx context.Context) error {
 		return serveTelegram(runCtx, logger, cfg, layout, providers, history, path, load)
 	})
 }

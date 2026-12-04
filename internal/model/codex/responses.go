@@ -184,7 +184,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	firstRequest := true
 	for ctx.Err() == nil {
-		prompt, err := tools.WithSkillCatalog(m.prompt, m.tools, turnTools.HasBaseTool("load_skill"))
+		prompt, err := turnTools.WithSkillCatalog(m.prompt)
 		if err != nil {
 			return "", err
 		}
