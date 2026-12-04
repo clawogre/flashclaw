@@ -13,7 +13,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/nsqio/go-diskqueue"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"go.uber.org/zap"
@@ -61,14 +60,11 @@ func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (*diskfifo.Qu
 			return nil, nil, errors.New("detected replacement of Langfuse data directory")
 		}
 	}
-	fifo, err := diskfifo.Open(data, "langfuse-observations", diskfifo.Config{
+	const queueName = "langfuse-observations"
+	fifo, err := diskfifo.Open(data, queueName, diskfifo.Config{
 		MaxBytesPerFile: 1 << 30, MinMessage: 1, MaxMessage: maxExportBytes,
 		SyncEvery: 1, SyncTimeout: time.Second,
-	}, func(level diskqueue.LogLevel, _ string, _ ...any) {
-		if level >= diskqueue.WARN {
-			logger.Error("Langfuse disk queue error", zap.String("level", level.String()))
-		}
-	})
+	}, diskfifo.DiagnosticLogger(logger, queueName))
 	if err != nil {
 		return nil, nil, err
 	}
