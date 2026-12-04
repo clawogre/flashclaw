@@ -58,7 +58,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	exit := 7
 	require.NoError(t, store.SaveShellJob(ctx, scope, conversation.ShellJob{
 		ID: existingID, State: conversation.ShellExited, ExitCode: &exit,
-		ShellJobOutput: conversation.ShellJobOutput{Stdout: "existing output"},
+		Stdout: "existing output",
 	}))
 	seedTicker(t, store, tickerTestKey)
 	fireTimer := func() {

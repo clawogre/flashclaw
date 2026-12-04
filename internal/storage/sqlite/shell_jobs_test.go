@@ -112,7 +112,7 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 				require.NoError(t, err)
 				code := 0
 				job := conversation.ShellJob{ID: "new fixture", State: conversation.ShellExited, ExitCode: &code,
-					ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture\x00\xff"}}
+					Stdout: "fixture\x00\xff"}
 				require.NoError(t, s.SaveShellJob(ctx, scope, job))
 				var state conversation.ShellJobState
 				var exitCode int
@@ -144,8 +144,8 @@ func TestShellJobsSessionScope(t *testing.T) {
 	}
 
 	for _, other := range []conversation.ShellJobScope{
-		{Key: conversation.Key{ChatID: -11, ThreadID: key.ThreadID}},
-		{Key: conversation.Key{ChatID: key.ChatID, ThreadID: key.ThreadID + 1}},
+		{ChatID: -11, ThreadID: key.ThreadID},
+		{ChatID: key.ChatID, ThreadID: key.ThreadID + 1},
 		{Key: key, Generation: 1},
 	} {
 		if _, err := s.ReadShellJob(ctx, other, id); !errors.Is(err, conversation.ErrShellJobNotFound) {
