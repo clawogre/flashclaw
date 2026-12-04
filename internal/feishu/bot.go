@@ -153,6 +153,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if b.memory.Load != nil {
 		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.memory.Load)
 	}
+	if images != nil {
+		modelCtx = conversation.WithImageReplayOnly(modelCtx)
+	}
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)

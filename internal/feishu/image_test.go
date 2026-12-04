@@ -76,7 +76,8 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, png.Encode(&encoded, img))
 
-	state := t.TempDir()
+	state := filepath.Join(t.TempDir(), "feishu")
+	require.NoError(t, os.Mkdir(state, 0700))
 	cfg := fixtureConfig
 	cfg.AppID = "cli_imageintegration"
 	sources, err := OpenMemorySources(t.Context(), state, cfg, zap.NewNop())

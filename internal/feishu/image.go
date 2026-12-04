@@ -28,8 +28,8 @@ const (
 var (
 	imageKeyPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 	imageResourcePath     = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}/resources/[A-Za-z0-9_-]{1,128}$`)
-	errImageUnavailable   = errors.New("Feishu inbound image unavailable")
-	errImageDownloadLimit = errors.New("Feishu image download exceeds byte limit")
+	errImageUnavailable   = errors.New("inbound image unavailable")
+	errImageDownloadLimit = errors.New("image download exceeds byte limit")
 )
 
 func parseImageKey(raw string) string {
