@@ -49,7 +49,7 @@ func TestDebugSnapshotUTF16Boundary(t *testing.T) {
 			s.log(zap.New(core))
 			entry := logs.All()
 			require.Len(t, entry, 1)
-			assert.Equal(t, len(raw), entry[0].ContextMap()["tool_args_bytes"])
+			assert.Equal(t, int64(len(raw)), entry[0].ContextMap()["tool_args_bytes"])
 			assert.NotContains(t, fmt.Sprint(entry), marker)
 		})
 	}
@@ -210,7 +210,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 				default:
 					t.Errorf("unexpected debug reply scope %s/%s", chat, topic)
 				}
-				for _, line := range strings.Split(body, "\n") {
+				for line := range strings.SplitSeq(body, "\n") {
 					if id, ok := strings.CutPrefix(line, "日志 ID："); ok {
 						assert.Len(t, logs.FilterMessage("Telegram debug snapshot").FilterField(zap.String("debug_id", id)).All(), 1)
 						replyIDs <- id
@@ -347,7 +347,7 @@ func TestDebugSnapshotOmitsOversizedArgsInMemory(t *testing.T) {
 	s.log(zap.New(core))
 	logged := entries.All()
 	require.Len(t, logged, 1)
-	assert.Equal(t, len(raw), logged[0].ContextMap()["tool_args_bytes"])
+	assert.Equal(t, int64(len(raw)), logged[0].ContextMap()["tool_args_bytes"])
 	assert.NotContains(t, fmt.Sprint(logged), marker)
 }
 
