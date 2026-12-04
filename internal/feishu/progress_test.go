@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
@@ -110,7 +111,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 		{name: "malformed body", patchStatus: 200, patchBody: `{"code":0`, wantPatches: 1},
 		{name: "zero code on HTTP error", patchStatus: 400, patchBody: `{"code":0}`, wantPatches: 1},
 	} {
-		t.Run(scenario.name, func(t *testing.T) {
+		test := func(t *testing.T) {
 			created := make(chan struct{}, 1)
 			patchStarted := make(chan struct{}, 1)
 			postSent := make(chan struct{})
@@ -224,6 +225,9 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 			assert.NotEmpty(t, cardUUID)
 			assert.NotEmpty(t, postUUID)
 			assert.NotEqual(t, cardUUID, postUUID)
+		}
+		t.Run(scenario.name, func(t *testing.T) {
+			synctest.Test(t, test)
 		})
 	}
 }
@@ -271,6 +275,11 @@ func TestProgressClosesOnCancellation(t *testing.T) {
 }
 
 func TestProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
+	synctest.Test(t, testProgressCoalescesWhileCardIsBeingCreated)
+}
+
+func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
+	createStarted := make(chan struct{})
 	postStarted := make(chan struct{})
 	releasePost := make(chan struct{})
 	statuses := make(chan string, 4)
@@ -278,6 +287,7 @@ func TestProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 		state: t.TempDir(), logger: zap.NewNop(),
 		cards: &progressCards{
 			create: func(ctx context.Context, _ string, _ string) (string, error) {
+				close(createStarted)
 				select {
 				case <-postStarted:
 					return "om_fixturecard", nil
@@ -290,8 +300,13 @@ func TestProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 				return nil
 			},
 		},
-		model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
-			return "synthetic answer", nil
+		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			select {
+			case <-createStarted:
+				return "synthetic answer", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
 		}),
 		reply: func(ctx context.Context, _ incoming, _ string) error {
 			close(postStarted)
@@ -318,6 +333,10 @@ func TestProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 }
 
 func TestProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
+	synctest.Test(t, testProgressClosesAfterHTTPErrorOnCancellation)
+}
+
+func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 	patchStarted := make(chan struct{})
 	var patches int
 	api := lark.NewClient("cli_progresscancelfixture", "fake-value",

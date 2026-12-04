@@ -6,13 +6,17 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"sync/atomic"
+	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 const (
@@ -25,6 +29,8 @@ const (
 
 	progressInterval = time.Second
 	progressTimeout  = 3 * time.Second
+	progressMaxLines = 12
+	progressMaxRunes = 200
 )
 
 type progressCards struct {
@@ -32,28 +38,119 @@ type progressCards struct {
 	update func(context.Context, string, string) error
 }
 
+type progressHistory struct {
+	mu        sync.Mutex
+	phase     string
+	lines     []string
+	truncated bool
+}
+
+func (h *progressHistory) setPhase(phase string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.phase = phase
+}
+
+func (h *progressHistory) append(prefix, text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.truncated {
+		return
+	}
+	line := progressLine(text)
+	if line == "" {
+		return
+	}
+	line = prefix + line
+	n := len(h.lines)
+	if n > 0 && h.lines[n-1] == line {
+		return
+	}
+	if n == progressMaxLines {
+		h.truncated = true
+		return
+	}
+	h.lines = append(h.lines, line)
+}
+
+func progressLine(text string) string {
+	var line strings.Builder
+	count := 0
+	space := false
+	for _, r := range text {
+		if unicode.IsSpace(r) {
+			space = count > 0
+			continue
+		}
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+			continue
+		}
+		if count == progressMaxRunes || (space && count == progressMaxRunes-1) {
+			return line.String() + "…"
+		}
+		if space {
+			line.WriteByte(' ')
+			count++
+			space = false
+		}
+		line.WriteRune(r)
+		count++
+	}
+	return line.String()
+}
+
+// snapshot keeps the status separate from the ordered public event lines.
+func (h *progressHistory) snapshot(status string) (string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if status == "" {
+		status = h.phase
+	}
+	if len(h.lines) == 0 {
+		return status, false
+	}
+	content := status + "\n" + strings.Join(h.lines, "\n")
+	if h.truncated {
+		content += "\n… 后续过程已省略"
+	}
+	return content, true
+}
+
 func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func(string)) {
 	if b.cards == nil {
 		return ctx, func(string) {}
 	}
 
-	var latest atomic.Value
-	latest.Store(progressPreparing)
+	history := &progressHistory{phase: progressPreparing}
 	finished := make(chan string, 1)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.runProgress(ctx, sourceID, func() string { return latest.Load().(string) }, finished)
+		b.runProgress(ctx, sourceID, history, finished)
 	}()
 
 	observed := conversation.WithTurnObserver(ctx, conversation.TurnObserver{
 		Phase: func(phase conversation.TurnPhase) func() {
 			if phase == conversation.TurnModel {
-				latest.Store(progressModel)
-				return func() { latest.Store(progressSaving) }
+				history.setPhase(progressModel)
+				return func() { history.setPhase(progressSaving) }
 			}
 			return func() {}
 		},
+	})
+	observed = conversation.WithReasoningSummarySink(observed, func(text string) {
+		history.append("🧠 ", text)
+	})
+	observed = conversation.WithToolRoundTextSink(observed, func(text string) {
+		history.append("💬 ", text)
+	})
+	observed = tools.WithActivitySink(observed, func(name, _ string) {
+		// Use only the action label. Display details can identify paths, jobs,
+		// or other values supplied to tools.
+		history.append("工具 · ", progressToolLabel(name))
+	})
+	observed = conversation.WithCompactionObserver(observed, func(event conversation.CompactionProgress) {
+		history.append("", turnprogress.CompactionLine(event))
 	})
 	return observed, func(status string) {
 		finished <- status
@@ -61,59 +158,93 @@ func (b bot) startProgress(ctx context.Context, sourceID string) (context.Contex
 	}
 }
 
-func (b bot) runProgress(ctx context.Context, sourceID string, latest func() string, finished <-chan string) {
-	if ctx.Err() != nil {
-		return
+func progressToolLabel(name string) string {
+	switch name {
+	case "read_file":
+		return "查看文件"
+	case "write_file":
+		return "编辑文件"
+	case "exec_shell":
+		return "运行命令"
+	case "shell_handoff":
+		return "启动后台任务"
+	case "query_shell":
+		return "查询后台任务"
+	case "load_skill":
+		return "加载技能"
+	case "import_image":
+		return "导入图片"
+	case "get_image":
+		return "查看图片"
+	case "wait_for":
+		return "等待"
+	case "manage_ticker":
+		return "管理定时器"
+	default:
+		return ""
 	}
-	request, cancel := context.WithTimeout(ctx, progressTimeout)
-	id, err := b.cards.create(request, sourceID, progressPreparing)
-	cancel()
-	if err != nil {
-		b.logger.Warn("Feishu progress card creation failed")
-		return
-	}
+}
 
-	update := func(parent context.Context, status string) error {
-		request, cancel := context.WithTimeout(parent, progressTimeout)
-		defer cancel()
-		return b.cards.update(request, id, status)
-	}
-	// A single worker owns the card. The observer only replaces the latest
-	// phase, so a burst never adds work to a queue.
+func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan string) {
+	// Use one worker per turn. Reports only update the bounded history in memory.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
-	shown := progressPreparing
+	var id, shown string
+	publish := func(parent context.Context, content string) error {
+		request, cancel := context.WithTimeout(parent, progressTimeout)
+		defer cancel()
+		if id == "" {
+			var err error
+			id, err = b.cards.create(request, sourceID, content)
+			return err
+		}
+		return b.cards.update(request, id, content)
+	}
+
 	for {
 		var terminal string
 		select {
 		case terminal = <-finished:
 		case <-ctx.Done():
 			terminal = progressCanceled
-			select {
-			case terminal = <-finished:
-			default:
-			}
 		case <-tick.C:
-			if ctx.Err() != nil {
-				continue
-			}
-			status := latest()
-			if status == shown {
-				continue
-			}
-			if err := update(ctx, status); err != nil && ctx.Err() == nil {
-				b.logger.Warn("Feishu progress card update failed")
+		}
+		// Prefer completion to a pending refresh, including on cancellation.
+		select {
+		case terminal = <-finished:
+		default:
+		}
+		if terminal == "" && ctx.Err() != nil {
+			terminal = progressCanceled
+		}
+		if terminal != "" {
+			content, hasHistory := history.snapshot(terminal)
+			if id == "" && (!hasHistory || ctx.Err() != nil) {
 				return
 			}
-			shown = status
-			tick.Reset(progressInterval)
+			if err := publish(context.WithoutCancel(ctx), content); err != nil {
+				b.logger.Warn("Feishu progress card close failed")
+			}
+			return
+		}
+
+		content, hasHistory := history.snapshot("")
+		if id == "" && !hasHistory {
+			content = progressPreparing
+		}
+		if content == shown {
 			continue
 		}
-		// An already-created card gets one bounded chance to close on shutdown.
-		if err := update(context.WithoutCancel(ctx), terminal); err != nil {
-			b.logger.Warn("Feishu progress card close failed")
+		if err := publish(ctx, content); err != nil {
+			if id == "" || ctx.Err() == nil {
+				b.logger.Warn("Feishu progress card refresh failed")
+				return
+			}
+			// Try to close a known card even if cancellation interrupted a patch.
+			continue
 		}
-		return
+		shown = content
+		tick.Reset(progressInterval)
 	}
 }
 
