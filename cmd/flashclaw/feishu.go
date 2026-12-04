@@ -25,7 +25,7 @@ func runWithFeishu(ctx context.Context, logger *zap.Logger, cfg config.Config, p
 }
 
 func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder,
-	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, feishu.Memory, *tools.Registry) error,
+	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, feishu.Memory, *tools.Registry, feishu.Telemetry) error,
 	startTelegram func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Store, string, func(context.Context) string) error,
 ) error {
 	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."
@@ -87,7 +87,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	}
 
 	runFeishu := func(runCtx context.Context) error {
-		return startFeishu(runCtx, *cfg.Feishu, state, model, logger, shared, registry)
+		return startFeishu(runCtx, *cfg.Feishu, state, model, logger, shared, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version})
 	}
 	if !withTelegram {
 		return runFeishu(ctx)
