@@ -70,7 +70,7 @@ func turnErrorDetails(err error) (reason, detail string) {
 	case errors.Is(err, conversation.ErrHistory):
 		return "history_unavailable", "暂时无法读写对话记录。"
 	case errors.Is(err, conversation.ErrTopicModelUnavailable):
-		return "topic_model_unavailable", "所选模型不可用，请使用 /model 重选。"
+		return "topic_model_unavailable", "所选模型不可用，请使用 /models 重选。"
 	case errors.Is(err, codex.ErrLoginRequired):
 		return "codex_login_required", "Codex 登录已失效。请让服务管理员用与服务相同的系统用户和工作目录重新登录。\n" +
 			"在 flashclaw 的启动命令末尾加上 login，保留原有的 --workspace 和 --data-dir 参数。\n" +

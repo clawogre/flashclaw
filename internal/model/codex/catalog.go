@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"unicode"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 )
@@ -57,6 +58,10 @@ func (s *Session) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, err
 	}
 	entries := make([]model.CatalogEntry, 0, len(*result.Models))
 	for _, item := range *result.Models {
+		if len(item.Slug) > 256 || model.ProviderLabel(item.Slug, cred.Access, cred.Refresh, cred.Account) == "" ||
+			strings.ContainsFunc(item.Slug, func(r rune) bool { return !unicode.IsGraphic(r) || unicode.IsSpace(r) }) {
+			continue
+		}
 		capability := model.ChatUnknown
 		if item.SupportsChat != nil {
 			capability = model.ChatUnsupported

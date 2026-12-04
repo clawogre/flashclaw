@@ -5,7 +5,9 @@ import (
 	"crypto/rand"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -16,8 +18,10 @@ import (
 )
 
 const (
-	modelCallbackPrefix = "fm:"
-	modelMenuPageSize   = 20
+	modelCallbackPrefix    = "fm:"
+	providerCallbackPrefix = "fp:"
+	menuLifetime           = 5 * time.Minute
+	modelMenuPageSize      = 20
 )
 
 type modelMenuSource interface {
@@ -38,6 +42,8 @@ type modelMenuAction struct {
 type topicModelMenu struct {
 	key       conversation.Key
 	source    modelMenuSource
+	usage     providerMenuSource
+	expires   time.Time
 	store     conversation.TopicModelStore
 	id        string
 	messageID int
@@ -69,7 +75,7 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 	case "fixed", "follow":
 		if action.kind == "fixed" {
 			if _, err := m.source.ResolveTopicModel(action.value); err != nil {
-				m.send(ctx, b, "所选模型不可用，请使用 /model 重选。", nil, logger)
+				m.send(ctx, b, "所选模型不可用，请使用 /models 重选。", nil, logger)
 				return
 			}
 		}
@@ -84,7 +90,7 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 
 func (m *topicModelMenu) action(click questionCallback) (modelMenuAction, bool) {
 	i, err := strconv.Atoi(click.action)
-	if m.id == "" || click.id != m.id || click.messageID != m.messageID || err != nil || i < 0 || i >= len(m.actions) {
+	if m.id == "" || time.Now().After(m.expires) || click.id != m.id || click.messageID != m.messageID || err != nil || i < 0 || i >= len(m.actions) {
 		return modelMenuAction{}, false
 	}
 	return m.actions[i], true
@@ -103,13 +109,13 @@ func (m *topicModelMenu) showProviders(ctx context.Context, b *bot.Bot, logger *
 	if ref == "" {
 		ref, mode = m.source.DefaultModelRef(), "跟随全局默认"
 	} else if _, err := m.source.ResolveTopicModel(ref); err != nil {
-		unavailable = "\n所选模型不可用，请重选。"
+		unavailable = "\n所选模型不可用，请使用 /models 重选。"
 	}
 	m.heading = "当前模型（" + mode + "）\n" + limitModelLabel(ref, 400) + unavailable
 	m.choices = nil
 	m.catalog = false
 	for _, id := range m.source.ModelProviders() {
-		m.choices = append(m.choices, modelMenuAction{label: id, kind: "catalog", value: id})
+		m.choices = append(m.choices, modelMenuAction{label: providerDisplayName(m.source, id), kind: "catalog", value: id})
 	}
 	m.render(ctx, b, 0, logger)
 }
@@ -118,7 +124,11 @@ func (m *topicModelMenu) showCatalog(ctx context.Context, b *bot.Bot, id string,
 	load, cancel := context.WithTimeout(ctx, 15*time.Second)
 	entries, cached, err := m.source.ModelCatalog(load, id)
 	cancel()
-	m.heading = "供应商 " + limitModelLabel(id, 400)
+	name := providerDisplayName(m.source, id)
+	m.heading = "供应商 " + limitModelLabel(name, 400)
+	if name != id {
+		m.heading += "\n目录未验证当前账号或档位能否调用这些模型。"
+	}
 	if err != nil {
 		m.heading += "\n自动发现失败。"
 		if cached {
@@ -150,9 +160,13 @@ func (m *topicModelMenu) render(ctx context.Context, b *bot.Bot, page int, logge
 	first := page * modelMenuPageSize
 	last := min(first+modelMenuPageSize, len(m.choices))
 	var actions []modelMenuAction
-	if m.catalog {
+	prefix := modelCallbackPrefix
+	switch {
+	case m.usage != nil:
+		prefix = providerCallbackPrefix
+	case m.catalog:
 		actions = append(actions, modelMenuAction{label: "返回供应商列表", kind: "providers"})
-	} else {
+	default:
 		actions = append(actions, modelMenuAction{label: "跟随全局默认", kind: "follow"})
 	}
 	actions = append(actions, m.choices[first:last]...)
@@ -167,13 +181,14 @@ func (m *topicModelMenu) render(ctx context.Context, b *bot.Bot, page int, logge
 	for i, action := range actions {
 		rows = append(rows, []models.InlineKeyboardButton{{
 			Text:         limitModelLabel(action.label, 64),
-			CallbackData: fmt.Sprintf("%s%s:%d", modelCallbackPrefix, id, i),
+			CallbackData: fmt.Sprintf("%s%s:%d", prefix, id, i),
 		}})
 	}
 	m.id = ""
 	messageID := m.send(ctx, b, m.heading, models.InlineKeyboardMarkup{InlineKeyboard: rows}, logger)
 	if messageID != 0 {
 		m.id, m.messageID, m.actions = id, messageID, actions
+		m.expires = time.Now().Add(menuLifetime)
 	}
 }
 
@@ -192,11 +207,24 @@ func (m *topicModelMenu) send(ctx context.Context, b *bot.Bot, text string, mark
 	if err == nil && msg != nil && msg.ID > 0 && messageKey(msg) == m.key {
 		return msg.ID
 	}
-	logger.Warn("Telegram model menu delivery failed", zap.String("outcome", telegramRequestOutcome(err, false, "sent")))
+	logger.Warn("Telegram provider or model menu delivery failed", zap.String("outcome", telegramRequestOutcome(err, false, "sent")))
 	return 0
 }
 
+func providerDisplayName(source any, id string) string {
+	if named, ok := source.(interface{ ProviderLabel(string) string }); ok {
+		return named.ProviderLabel(id)
+	}
+	return id
+}
+
 func limitModelLabel(text string, maxRunes int) string {
+	text = strings.Map(func(r rune) rune {
+		if !unicode.IsGraphic(r) || unicode.IsSpace(r) {
+			return ' '
+		}
+		return r
+	}, text)
 	for i := range text {
 		if maxRunes == 0 {
 			return text[:i] + "…"

@@ -22,6 +22,7 @@ import (
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model"
 	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -322,6 +323,13 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 			assert.Len(t, r.URL.Query(), 1)
 			assert.NotEmpty(t, r.URL.Query().Get("client_version"))
 			_, _ = io.WriteString(w, `{"models":[{"slug":"shared","supports_chat":true},{"slug":"other"},{"slug":"hidden","supports_chat":false}]}`)
+		case "/backend-api/wham/usage":
+			assert.Equal(t, http.MethodGet, r.Method)
+			assert.Nil(t, r.Body)
+			assert.Empty(t, r.Header.Get("x-openai-codex-luna-reserve"))
+			_, _ = io.WriteString(w, `{"plan_type":"plus","rate_limit":{"primary_window":{"used_percent":0,"limit_window_seconds":7200,
+				"reset_at":1796346000},"secondary_window":null},"additional_rate_limits":[{"limit_name":"Fixture\nGroup",
+				"metered_feature":"fixture-access","rate_limit":{"secondary_window":{"limit_window_seconds":300}}}]}`)
 		case "/backend-api/codex/responses":
 			aiCalls++
 			defer r.Body.Close()
@@ -363,6 +371,24 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 	assert.Equal(t, "shared", entries[2].ID)
 	assert.Zero(t, aiCalls)
 	assert.Equal(t, 1, catalogCalls)
+	usage, err := models.ProviderUsage(ctx, "chatgpt")
+	require.NoError(t, err)
+	assert.Equal(t, "plus", usage.Plan)
+	require.Len(t, usage.Groups, 2)
+	require.Len(t, usage.Groups[0].Windows, 1)
+	window := usage.Groups[0].Windows[0]
+	require.NotNil(t, window.UsedPercent)
+	assert.Zero(t, *window.UsedPercent)
+	assert.Equal(t, 2*time.Hour, window.Duration)
+	assert.EqualValues(t, 1796346000, window.Reset.Unix())
+	assert.Equal(t, "Fixture Group", usage.Groups[1].Name)
+	assert.Empty(t, usage.Groups[1].Feature)
+	require.Len(t, usage.Groups[1].Windows, 1)
+	assert.Nil(t, usage.Groups[1].Windows[0].UsedPercent)
+	_, err = models.ProviderUsage(ctx, "compatible")
+	require.ErrorIs(t, err, model.ErrUsageUnsupported)
+	assert.Zero(t, aiCalls)
+
 	_, err = models.Complete(ctx, []conversation.Message{{Role: "user", Content: "private fixture input"}})
 	require.NoError(t, err)
 	_, err = models.Summarize(ctx, "private compaction fixture")
@@ -454,4 +480,146 @@ func TestTopicModelSwitchReplaysHistoryAndImagesWithoutFallback(t *testing.T) {
 	_, err = conversation.New(models, history, key).Reply(ctx, "removed provider fixture")
 	require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
 	assert.Len(t, hosts, 3)
+}
+
+func TestArkPlanProvider(t *testing.T) {
+	ctx := t.Context()
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var catalogFails, planFails, redirectInference bool
+	var calls []string
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		defer r.Body.Close()
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		w := httptest.NewRecorder()
+		var reply string
+		switch r.URL.Host {
+		case "ark.cn-beijing.volces.com":
+			calls = append(calls, "inference")
+			assert.Equal(t, "/api/plan/v3/chat/completions", r.URL.Path)
+			assert.Equal(t, "Bearer fixture-plan", r.Header.Get("Authorization"))
+			assert.Empty(t, r.Header.Get("X-Date"))
+			assert.Contains(t, string(body), `"model":"discovered"`)
+			if redirectInference {
+				w.Header().Set("Location", "https://redirect.invalid/")
+				w.WriteHeader(http.StatusTemporaryRedirect)
+				break
+			}
+			reply = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"fixture reply"}}]}`
+		case "ark.cn-beijing.volcengineapi.com":
+			action := r.URL.Query().Get("Action")
+			calls = append(calls, action)
+			assert.Equal(t, "/", r.URL.Path)
+			assert.Equal(t, "2024-01-01", r.URL.Query().Get("Version"))
+			assert.Contains(t, r.Header.Get("Authorization"), "HMAC-SHA256 Credential=fixture-ak/")
+			assert.NotContains(t, r.Header.Get("Authorization"), "fixture-plan")
+			switch action {
+			case "ListArkAgentPlanModel":
+				assert.JSONEq(t, `{"Edition":"personal"}`, string(body))
+				if catalogFails {
+					w.Header().Set("Location", "https://redirect.invalid/")
+					w.WriteHeader(http.StatusTemporaryRedirect)
+					break
+				}
+				reply = `{"Result":{"Datas":[{"ModelID":"discovered"},{"ModelID":"discovered"},{"ModelID":"doubao-embedding-fixture"},{"ModelID":"fixture-ak"}]}}`
+			case "GetPersonalPlan":
+				assert.JSONEq(t, `{"Plan":"AgentPlan"}`, string(body))
+				reply = `{"Result":{"PlanType":"Small","Status":"Running","EndTime":"2026-12-04T08:00:00+08:00"}}`
+				if planFails {
+					reply = `{"ResponseMetadata":{"Error":{"Message":"fixture-sk"}}}`
+				}
+			case "GetAFPUsage":
+				assert.JSONEq(t, `{}`, string(body))
+				reply = `{"Result":{"PlanType":"Small","AFPFiveHour":{"Quota":"1.3","Used":"0.9","ResetTime":1796346000123},"AFPDaily":null,"AFPWeekly":{"Used":"0"}}}`
+			default:
+				return nil, errors.New("unexpected management action")
+			}
+		default:
+			assert.Fail(t, "unexpected fixture host", "%s", r.URL.Host)
+			return nil, errors.New("unexpected fixture endpoint")
+		}
+		_, _ = io.WriteString(w, reply)
+		return w.Result(), nil
+	})
+
+	provider := config.Provider{Backend: "ark-agent-plan", APIKey: "fixture-plan", AccessKeyID: "fixture-ak",
+		SecretAccessKey: "fixture-sk", Models: []string{"manual", "doubao-seedance-fixture"}}
+	cfg := config.Config{Providers: map[string]config.Provider{"ark": provider}, Model: config.Model{Ref: "ark/manual"}}
+	for _, field := range []string{"api_key", "access_key_id", "secret_access_key"} {
+		t.Run(field, func(t *testing.T) {
+			missing := provider
+			switch field {
+			case "api_key":
+				missing.APIKey = ""
+			case "access_key_id":
+				missing.AccessKeyID = ""
+			case "secret_access_key":
+				missing.SecretAccessKey = ""
+			}
+			cfg.Providers["ark"] = missing
+			_, err := modelsFromConfig(cfg, "", nil, nil)
+			require.ErrorContains(t, err, "providers.ark."+field)
+			assert.NotContains(t, err.Error(), "fixture-")
+		})
+	}
+	cfg.Providers["ark"] = provider
+	registry, err := modelsFromConfig(cfg, "", nil, nil)
+	require.NoError(t, err)
+	assert.Empty(t, calls)
+	catalogFails = true
+	entries, cached, err := registry.ModelCatalog(ctx, "ark")
+	require.Error(t, err)
+	require.Len(t, entries, 1)
+	assert.Equal(t, "manual", entries[0].ID)
+	assert.False(t, cached)
+	catalogFails = false
+	entries, _, err = registry.ModelCatalog(ctx, "ark")
+	require.NoError(t, err)
+	require.Len(t, entries, 2)
+	assert.Equal(t, "discovered", entries[0].ID)
+	assert.Zero(t, entries[0].Chat)
+	catalogFails = true
+	entries, cached, err = registry.ModelCatalog(ctx, "ark")
+	require.Error(t, err)
+	assert.True(t, cached)
+	require.Len(t, entries, 2)
+	assert.True(t, entries[0].Stale)
+	assert.False(t, entries[1].Stale)
+
+	usage, err := registry.ProviderUsage(ctx, "ark")
+	require.NoError(t, err)
+	assert.Equal(t, "Small", usage.Plan)
+	assert.Equal(t, "Running", usage.Status)
+	assert.Equal(t, "2026-12-04T00:00:00Z", usage.Expires.UTC().Format(time.RFC3339))
+	require.Len(t, usage.Groups, 1)
+	windows := usage.Groups[0].Windows
+	require.Len(t, windows, 2)
+	assert.Equal(t, "0.4", windows[0].Left)
+	assert.EqualValues(t, 1796346000123, windows[0].Reset.UnixMilli())
+	assert.Equal(t, "0", windows[1].Used)
+	assert.Empty(t, windows[1].Left)
+	planFails = true
+	usage, err = registry.ProviderUsage(ctx, "ark")
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "fixture-sk")
+	assert.Equal(t, "Small", usage.Plan)
+	assert.Empty(t, usage.Status)
+	require.Len(t, usage.Groups, 1)
+	assert.Equal(t, windows, usage.Groups[0].Windows)
+	assert.Equal(t, []string{"ListArkAgentPlanModel", "ListArkAgentPlanModel", "ListArkAgentPlanModel",
+		"GetPersonalPlan", "GetAFPUsage", "GetPersonalPlan", "GetAFPUsage"}, calls)
+
+	selected, err := registry.ResolveTopicModel("ark/discovered")
+	require.NoError(t, err)
+	reply, err := selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture prompt"}})
+	require.NoError(t, err)
+	assert.Equal(t, "fixture reply", reply)
+	redirectInference = true
+	_, err = selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture prompt"}})
+	require.ErrorContains(t, err, "307")
+	assert.Equal(t, []string{"inference", "inference"}, calls[len(calls)-2:])
 }

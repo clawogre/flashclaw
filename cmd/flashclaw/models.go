@@ -12,6 +12,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/config"
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"git.wolfogre.com/clawogre/flashclaw/internal/model/ark"
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
@@ -39,6 +40,7 @@ type configuredProvider struct {
 	connection config.Provider
 	oauth      *codex.Session
 	catalog    *model.Catalog
+	usage      model.UsageQuery
 }
 
 func (m turnModels) TextCounter() texttokens.Counter {
@@ -61,13 +63,32 @@ func (m turnModels) ModelCatalog(ctx context.Context, id string) ([]model.Catalo
 	if !ok {
 		return nil, false, conversation.ErrTopicModelUnavailable
 	}
-	return p.catalog.List(ctx)
+	entries, cached, err := p.catalog.List(ctx)
+	if p.connection.Backend == "ark-agent-plan" {
+		entries = slices.DeleteFunc(entries, func(entry model.CatalogEntry) bool { return ark.KnownNonChat(entry.ID) })
+	}
+	return entries, cached, err
+}
+
+func (m turnModels) ProviderLabel(id string) string {
+	if m.providers[id].connection.Backend == "ark-agent-plan" {
+		return "Ark Agent Plan (" + id + ")"
+	}
+	return id
+}
+
+func (m turnModels) ProviderUsage(ctx context.Context, id string) (model.AccountUsage, error) {
+	query := m.providers[id].usage
+	if query == nil {
+		return model.AccountUsage{}, model.ErrUsageUnsupported
+	}
+	return query(ctx)
 }
 
 func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 	id, name, valid := config.SplitModelRef(ref)
 	p, found := m.providers[id]
-	if !valid || !found || p.catalog.KnownNonChat(name) {
+	if !valid || !found || p.catalog.KnownNonChat(name) || p.connection.Backend == "ark-agent-plan" && ark.KnownNonChat(name) {
 		return nil, conversation.ErrTopicModelUnavailable
 	}
 	if ref == m.defaultRef {
@@ -125,9 +146,25 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 				}
 			}
 			provider.oauth = oauth
+			provider.usage = oauth.Usage
 			provider.catalog = model.NewCatalog(connection.Models, oauth.DiscoverModels)
+		case "ark-agent-plan":
+			for _, field := range []struct{ name, value string }{
+				{"api_key", connection.APIKey}, {"access_key_id", connection.AccessKeyID}, {"secret_access_key", connection.SecretAccessKey},
+			} {
+				if strings.TrimSpace(field.value) == "" || strings.ContainsAny(field.value, "\r\n") {
+					return turnModels{}, fmt.Errorf("providers.%s.%s must be a non-empty single line", id, field.name)
+				}
+			}
+			if connection.BaseURL != "" {
+				return turnModels{}, fmt.Errorf("providers.%s.base_url: ark-agent-plan uses built-in endpoints", id)
+			}
+			management := ark.NewManagement(strings.TrimSpace(connection.AccessKeyID),
+				strings.TrimSpace(connection.SecretAccessKey), strings.TrimSpace(connection.APIKey))
+			provider.catalog = model.NewCatalog(connection.Models, management.DiscoverModels)
+			provider.usage = management.Usage
 		default:
-			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible or codex-oauth", id)
+			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth or ark-agent-plan", id)
 		}
 		result.providers[id] = provider
 	}
@@ -167,7 +204,13 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 	if strings.TrimSpace(params.ReasoningEffort) != "" {
 		return nil, errors.New("reasoning_effort requires the codex-oauth backend")
 	}
-	backend, err := model.NewOpenAI(strings.TrimSpace(p.connection.BaseURL), name, strings.TrimSpace(p.connection.APIKey), prompt, nil)
+	key := strings.TrimSpace(p.connection.APIKey)
+	var backend *model.OpenAI
+	if p.connection.Backend == "ark-agent-plan" {
+		backend, err = model.NewArkPlanInference(name, key, prompt, nil)
+	} else {
+		backend, err = model.NewOpenAI(strings.TrimSpace(p.connection.BaseURL), name, key, prompt, nil)
+	}
 	if err != nil {
 		return nil, err
 	}
