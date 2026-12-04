@@ -140,11 +140,12 @@ type Codex struct {
 }
 
 type Tracing struct {
-	CaptureContent bool   `yaml:"capture_content"`
-	Endpoint       string `yaml:"endpoint"`
-	PublicKey      string `yaml:"public_key"`
-	SecretKey      string `yaml:"secret_key"`
-	ArchiveDir     string `yaml:"archive_dir"`
+	CaptureContent   bool   `yaml:"capture_content"`
+	CaptureRawBodies bool   `yaml:"capture_raw_bodies"`
+	Endpoint         string `yaml:"endpoint"`
+	PublicKey        string `yaml:"public_key"`
+	SecretKey        string `yaml:"secret_key"`
+	ArchiveDir       string `yaml:"archive_dir"`
 }
 
 // Load reads one YAML document. Required fields depend on the selected command

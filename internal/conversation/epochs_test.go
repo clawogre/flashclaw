@@ -61,7 +61,7 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		if bytes.Contains(body, []byte(memoryFixture)) && bytes.Contains(body, []byte("langfuse.observation.metadata.raw_request_gzip_base64")) {
+		if bytes.Contains(body, []byte(memoryFixture)) && bytes.Contains(body, []byte("langfuse.observation.input")) {
 			captured.Store(true)
 		}
 		return httptest.NewRecorder().Result(), nil
