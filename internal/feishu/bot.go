@@ -21,17 +21,19 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
 )
 
 type replyFunc func(ctx context.Context, sourceID, content string) error
 
 type bot struct {
-	cfg    config.Feishu
-	state  string
-	model  conversation.Model
-	reply  replyFunc
-	cards  *progressCards
-	logger *zap.Logger
+	cfg       config.Feishu
+	state     string
+	model     conversation.Model
+	reply     replyFunc
+	cards     *progressCards
+	questions *questions
+	logger    *zap.Logger
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
@@ -84,6 +86,13 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		}
 		finishProgress(status)
 	}()
+	if b.questions != nil {
+		var number int
+		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) ([]int, error) {
+			number++
+			return b.questions.ask(ctx, in, number, spec)
+		})
+	}
 	reply, err := session.Reply(modelCtx, in.text)
 	if err != nil {
 		b.logger.Warn("Feishu turn failed")
@@ -138,14 +147,19 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 	}
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
 		lark.WithLogger(quietSDK{}), lark.WithReqTimeout(15*time.Second))
-	b := bot{cfg: cfg, state: state, model: model, logger: logger, cards: newProgressCards(api), reply: func(ctx context.Context, sourceID, content string) error {
-		return sendPost(ctx, api, sourceID, content)
-	}}
+	b := bot{cfg: cfg, state: state, model: model, logger: logger, cards: newProgressCards(api),
+		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
+			return updateCard(ctx, api, id, content)
+		}, logger),
+		reply: func(ctx context.Context, sourceID, content string) error {
+			return sendPost(ctx, api, sourceID, content)
+		}}
 	q := newInbox(ctx, b.turn)
 	defer q.close()
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
+	handler.OnP2CardActionTrigger(b.questions.callback)
 	ws := larkws.NewClient(cfg.AppID, cfg.AppSecret, larkws.WithDomain(lark.FeishuBaseUrl),
 		larkws.WithLogger(quietSDK{}), larkws.WithEventHandler(handler),
 		larkws.WithOnReady(func() { logger.Info("Feishu connection ready") }),
@@ -157,15 +171,11 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 }
 
 func sendPost(ctx context.Context, api *lark.Client, sourceID, content string) error {
-	_, err := sendReply(ctx, api, sourceID, "post", content)
+	_, err := sendReply(ctx, api, sourceID, "post", sourceID, content)
 	return err
 }
 
-func sendReply(ctx context.Context, api *lark.Client, sourceID, msgType, content string) (*larkim.ReplyMessageResp, error) {
-	uuidKey := sourceID
-	if msgType == "interactive" {
-		uuidKey = "progress:" + sourceID
-	}
+func sendReply(ctx context.Context, api *lark.Client, sourceID, msgType, uuidKey, content string) (*larkim.ReplyMessageResp, error) {
 	digest := sha256.Sum256([]byte(uuidKey))
 	body := larkim.NewReplyMessageReqBodyBuilder().MsgType(msgType).Content(content).
 		ReplyInThread(false).Uuid(hex.EncodeToString(digest[:16])).Build()

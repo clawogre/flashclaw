@@ -131,60 +131,75 @@ func progressContent(status string) string {
 func newProgressCards(api *lark.Client) *progressCards {
 	return &progressCards{
 		create: func(ctx context.Context, sourceID, status string) (string, error) {
-			resp, err := sendReply(ctx, api, sourceID, "interactive", progressContent(status))
-			if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.Data == nil || !messageID.MatchString(value(resp.Data.MessageId)) ||
-				value(resp.Data.MessageId) == sourceID {
-				return "", errors.New("the Feishu progress card reply failed")
-			}
-			return value(resp.Data.MessageId), nil
+			return sendCard(ctx, api, sourceID, "", "progress:"+sourceID, progressContent(status))
 		},
 		update: func(ctx context.Context, id, status string) error {
-			if !messageID.MatchString(id) {
-				return errors.New("the Feishu progress card message ID is invalid")
-			}
-			path := "/open-apis/im/v1/messages/" + id
-			body := map[string]string{"content": progressContent(status)}
-			for attempt := range 2 {
-				if ctx.Err() != nil {
-					return ctx.Err()
-				}
-				// Use the raw response so a text/plain 429 retains its status and headers.
-				resp, err := api.Patch(ctx, path, body, larkcore.AccessTokenTypeTenant)
-				if resp == nil {
-					if ctx.Err() != nil {
-						return ctx.Err()
-					}
-					break
-				}
-				var result struct {
-					Code *int `json:"code"`
-				}
-				hasCode := json.Unmarshal(resp.RawBody, &result) == nil && result.Code != nil
-				if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && hasCode && *result.Code == 0 {
-					return nil
-				}
-				rateLimited := resp.StatusCode == http.StatusTooManyRequests ||
-					(hasCode && (*result.Code == 230020 || *result.Code == 99991400))
-				if attempt > 0 || !rateLimited {
-					break
-				}
-				for _, header := range []string{"Retry-After", "X-RateLimit-Reset"} {
-					hint := resp.Header.Get(header)
-					if hint == "" {
-						continue
-					}
-					seconds, err := strconv.Atoi(hint)
-					if err != nil || seconds < 0 || seconds > 1 {
-						return errors.New("the Feishu progress card retry exceeds its budget")
-					}
-				}
-				select {
-				case <-ctx.Done():
-					return errors.New("the Feishu progress card rate-limit retry was canceled")
-				case <-time.After(progressInterval):
-				}
-			}
-			return errors.New("the Feishu progress card update failed")
+			return updateCard(ctx, api, id, progressContent(status))
 		},
 	}
+}
+
+func questionSender(api *lark.Client) func(context.Context, incoming, int, string) (string, error) {
+	return func(ctx context.Context, in incoming, number int, content string) (string, error) {
+		return sendCard(ctx, api, in.id, in.chat, questionReplyKey(in.id, number), content)
+	}
+}
+
+func sendCard(ctx context.Context, api *lark.Client, sourceID, chat, key, content string) (string, error) {
+	resp, err := sendReply(ctx, api, sourceID, "interactive", key, content)
+	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.Data == nil ||
+		!messageID.MatchString(value(resp.Data.MessageId)) || value(resp.Data.MessageId) == sourceID ||
+		(chat != "" && value(resp.Data.ChatId) != chat) {
+		return "", errors.New("the Feishu card reply failed")
+	}
+	return value(resp.Data.MessageId), nil
+}
+
+func updateCard(ctx context.Context, api *lark.Client, id, content string) error {
+	if !messageID.MatchString(id) {
+		return errors.New("the Feishu card message ID is invalid")
+	}
+	path := "/open-apis/im/v1/messages/" + id
+	body := map[string]string{"content": content}
+	for attempt := range 2 {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		// Use the raw response so a text/plain 429 retains its status and headers.
+		resp, err := api.Patch(ctx, path, body, larkcore.AccessTokenTypeTenant)
+		if resp == nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			break
+		}
+		var result struct {
+			Code *int `json:"code"`
+		}
+		hasCode := json.Unmarshal(resp.RawBody, &result) == nil && result.Code != nil
+		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && hasCode && *result.Code == 0 {
+			return nil
+		}
+		rateLimited := resp.StatusCode == http.StatusTooManyRequests ||
+			(hasCode && (*result.Code == 230020 || *result.Code == 99991400))
+		if attempt > 0 || !rateLimited {
+			break
+		}
+		for _, header := range []string{"Retry-After", "X-RateLimit-Reset"} {
+			hint := resp.Header.Get(header)
+			if hint == "" {
+				continue
+			}
+			seconds, err := strconv.Atoi(hint)
+			if err != nil || seconds < 0 || seconds > 1 {
+				return errors.New("the Feishu card retry exceeds its budget")
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("the Feishu card rate-limit retry was canceled")
+		case <-time.After(progressInterval):
+		}
+	}
+	return errors.New("the Feishu card update failed")
 }
