@@ -122,7 +122,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	_, err = tg.Reply(ctx, "Telegram input")
 	require.NoError(t, err)
 
-	type outbound struct{ source, content string }
+	type outbound struct{ source, chat, content string }
 	modelCalls := make(chan []conversation.Message, 8)
 	out := make(chan outbound, 8)
 	newBot := func() bot {
@@ -131,8 +131,8 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 				modelCalls <- messages
 				return "第一行\nsecond line", nil
 			}),
-			reply: func(_ context.Context, id, content string) error {
-				out <- outbound{id, content}
+			reply: func(_ context.Context, in incoming, content string) error {
+				out <- outbound{in.id, in.chat, content}
 				return nil
 			},
 		}
@@ -156,6 +156,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	assert.Equal(t, []conversation.Message{{Role: "user", Content: "hello"}}, receive(t, modelCalls))
 	result := receive(t, out)
 	assert.Equal(t, "om_first", result.source)
+	assert.Equal(t, "oc_private", result.chat)
 	assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"text","text":"第一行\nsecond line"}]]}}`, result.content)
 
 	// A new event ID for the same message must not enqueue a second turn.
@@ -213,7 +214,9 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	group.Event.Message.MessageId = new("om_first")
 	require.NoError(t, handle(ctx, group))
 	assert.Equal(t, []conversation.Message{{Role: "user", Content: "hello"}}, receive(t, modelCalls))
-	assert.Equal(t, "om_first", receive(t, out).source)
+	result = receive(t, out)
+	assert.Equal(t, "om_first", result.source)
+	assert.Equal(t, "oc_group", result.chat)
 
 	for _, origin := range []string{"oc_private", "oc_group"} {
 		saved, err := os.Stat(b.historyPath(origin))
@@ -230,7 +233,7 @@ func TestReceiptFailureAndUnfinishedClaim(t *testing.T) {
 			t.Error("receipt failure or unfinished claim reached inference")
 			return "unexpected answer", nil
 		}),
-		reply: func(context.Context, string, string) error {
+		reply: func(context.Context, incoming, string) error {
 			t.Error("receipt failure or unfinished claim sent a reply")
 			return nil
 		},
