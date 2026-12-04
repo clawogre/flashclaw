@@ -24,7 +24,11 @@ func (f summaryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 
 func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
-	const transcript = `{"previous_summary":"earlier decision","turns":[{"user":"Review \"<chunk>\"\n雪","assistant":"","unfinished":true}]}`
+	const transcript = `{"previous_summary":"earlier decision","turns":[
+		{"user":"Use gh to create the issue.","assistant":"","unfinished":true,"tool_history":"[{\"role\":\"tool\",\"content\":\"gh issue create: EOF\"},{\"role\":\"tool\",\"content\":\"gh api: read request succeeded\"}]"},
+		{"user":"Review \"<chunk>\"\n雪","assistant":"","unfinished":true}
+	]}`
+	const handoff = "The user required gh. gh issue create returned EOF, so issue creation is unverified. The separate gh api read succeeded."
 	const output = `"role":"assistant","content":"private output marker"`
 	longSummary := strings.Repeat("雪", 32_001)
 	call := `"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`
@@ -33,7 +37,7 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 		want                  string
 		memory                bool
 	}{
-		{name: "complete", message: `"role":"assistant","content":" compact facts ","refusal":null,"tool_calls":[]`, finish: "stop", want: "compact facts"},
+		{name: "complete", message: `"role":"assistant","content":` + fmt.Sprintf("%q", " "+handoff+" ") + `,"refusal":null,"tool_calls":[]`, finish: "stop", want: handoff},
 		{name: "length", message: output, finish: "length"},
 		{name: "filtered", message: output, finish: "content_filter"},
 		{name: "missing finish", message: output},
