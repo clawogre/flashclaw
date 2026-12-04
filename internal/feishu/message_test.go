@@ -40,6 +40,11 @@ func fixtureGroup(msg *larkim.EventMessage) {
 	}}
 }
 
+func accept(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incoming, bool) {
+	in, _ := classifyMessage(cfg, evt)
+	return in, in.id != ""
+}
+
 func TestAcceptMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

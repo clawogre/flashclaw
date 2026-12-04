@@ -27,6 +27,7 @@ type replyFunc func(ctx context.Context, in incoming, content string) error
 
 type bot struct {
 	cfg       config.Feishu
+	notices   *accessNotices
 	state     string
 	model     conversation.Model
 	reply     replyFunc
@@ -39,11 +40,14 @@ type bot struct {
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
 	return func(_ context.Context, evt *larkim.P2MessageReceiveV1) error {
-		in, ok := accept(b.cfg, evt)
-		if !ok {
-			return nil
+		in, notice := classifyMessage(b.cfg, evt)
+		if in.id != "" {
+			return q.submit(in)
 		}
-		return q.submit(in)
+		if notice.id != "" && b.notices != nil {
+			b.notices.submit(notice)
+		}
+		return nil
 	}
 }
 
@@ -171,7 +175,9 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 	}
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
 		lark.WithLogger(quietSDK{}), lark.WithReqTimeout(15*time.Second))
-	b := bot{cfg: cfg, state: state, model: model, logger: logger, memory: workspaceMemory, cards: newProgressCards(api),
+	notices := newAccessNotices(ctx, api, logger)
+	defer notices.close()
+	b := bot{cfg: cfg, notices: notices, state: state, model: model, logger: logger, memory: workspaceMemory, cards: newProgressCards(api),
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
 		}, logger),
