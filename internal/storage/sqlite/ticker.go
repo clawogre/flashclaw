@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"time"
 
@@ -47,25 +48,49 @@ func (s *Store) PruneGroupTickers(ctx context.Context, allowedChatIDs []int64) e
 }
 
 func (s *Store) ListTickers(ctx context.Context, key conversation.Key, now time.Time) ([]conversation.Ticker, error) {
-	rows, err := s.q.ListTickers(ctx, db.ListTickersParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Now: now.UnixNano()})
+	nowNs, err := tickerTimestamp(now)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := s.q.ListTickers(ctx, db.ListTickersParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Now: nowNs})
 	if err != nil {
 		return nil, fmt.Errorf("list timers: %w", err)
 	}
 	tickers := make([]conversation.Ticker, 0, len(rows))
 	for _, row := range rows {
-		tickers = append(tickers, conversation.Ticker{
+		ticker := conversation.Ticker{
 			Name: row.Name, Description: row.Description, IntervalMinutes: int(time.Duration(row.IntervalNs) / time.Minute),
-			ExpiresAt: time.Unix(0, row.ExpiresAt).UTC(), NextAt: time.Unix(0, row.NextAt).UTC(),
-		})
+			NextAt: time.Unix(0, row.NextAt).UTC(),
+		}
+		if row.ExpiresAt.Valid {
+			expiresAt := time.Unix(0, row.ExpiresAt.Int64).UTC()
+			ticker.ExpiresAt = &expiresAt
+		}
+		tickers = append(tickers, ticker)
 	}
 	return tickers, nil
 }
 
 func (s *Store) SetTicker(ctx context.Context, key conversation.Key, ticker conversation.Ticker) error {
+	nextAt, err := tickerTimestamp(ticker.NextAt)
+	if err != nil {
+		return err
+	}
+	var expiresAt sql.NullInt64
+	if ticker.ExpiresAt != nil {
+		expiry, err := tickerTimestamp(*ticker.ExpiresAt)
+		if err != nil {
+			return err
+		}
+		expiresAt = sql.NullInt64{Int64: expiry, Valid: true}
+	}
+	if ticker.IntervalMinutes <= 0 || int64(ticker.IntervalMinutes) > math.MaxInt64/int64(time.Minute) {
+		return fmt.Errorf("timer interval is outside the supported duration range")
+	}
 	n, err := s.q.SetTicker(ctx, db.SetTickerParams{
 		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Name: ticker.Name, Description: ticker.Description,
-		IntervalNs: int64(time.Duration(ticker.IntervalMinutes) * time.Minute), ExpiresAt: ticker.ExpiresAt.UnixNano(),
-		NextAt: ticker.NextAt.UnixNano(), MaxTickers: conversation.MaxTickers,
+		IntervalNs: int64(time.Duration(ticker.IntervalMinutes) * time.Minute), ExpiresAt: expiresAt,
+		NextAt: nextAt, MaxTickers: conversation.MaxTickers,
 	})
 	if err != nil {
 		return fmt.Errorf("save timer: %w", err)
@@ -85,17 +110,31 @@ func (s *Store) RemoveTicker(ctx context.Context, key conversation.Key, name str
 }
 
 func (s *Store) ResumeTickers(ctx context.Context, chatID int64, now time.Time, limit int) ([]int, error) {
+	nowNs, err := tickerTimestamp(now)
+	if err != nil {
+		return nil, err
+	}
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin timer recovery: %w", err)
 	}
 	defer tx.Rollback()
 	q := s.q.WithTx(tx)
-	if err := q.DeleteExpiredTickers(ctx, db.DeleteExpiredTickersParams{ChatID: chatID, Now: now.UnixNano()}); err != nil {
+	if err := q.DeleteExpiredTickers(ctx, db.DeleteExpiredTickersParams{ChatID: chatID, Now: nowNs}); err != nil {
 		return nil, fmt.Errorf("prune expired timers: %w", err)
 	}
-	if err := q.AdvanceOverdueTickers(ctx, db.AdvanceOverdueTickersParams{ChatID: chatID, Now: now.UnixNano()}); err != nil {
-		return nil, fmt.Errorf("advance missed timer deadlines: %w", err)
+	overdue, err := q.ListOverdueTickers(ctx, db.ListOverdueTickersParams{ChatID: chatID, Now: nowNs})
+	if err != nil {
+		return nil, fmt.Errorf("list missed timer deadlines: %w", err)
+	}
+	for _, row := range overdue {
+		// The elapsed distance can span the full unsigned range. Advance
+		// from now by the remaining fraction of the original interval.
+		elapsed := uint64(nowNs) - uint64(row.NextAt)
+		delta := row.IntervalNs - int64(elapsed%uint64(row.IntervalNs))
+		if err := moveTicker(ctx, q, row, nowNs, delta); err != nil {
+			return nil, fmt.Errorf("advance missed timer deadline: %w", err)
+		}
 	}
 	if err := q.DeleteExhaustedTickers(ctx, chatID); err != nil {
 		return nil, fmt.Errorf("prune exhausted timers: %w", err)
@@ -113,6 +152,10 @@ func (s *Store) ResumeTickers(ctx context.Context, chatID int64, now time.Time, 
 }
 
 func (s *Store) ActiveTickerChats(ctx context.Context, allowed []int64, now time.Time) ([]int64, error) {
+	nowNs, err := tickerTimestamp(now)
+	if err != nil {
+		return nil, err
+	}
 	if len(allowed) == 0 {
 		return nil, nil
 	}
@@ -120,7 +163,7 @@ func (s *Store) ActiveTickerChats(ctx context.Context, allowed []int64, now time
 	if err != nil {
 		return nil, fmt.Errorf("encode allowed timer chats: %w", err)
 	}
-	chats, err := s.q.ActiveTickerChats(ctx, db.ActiveTickerChatsParams{AllowedChatIds: string(encoded), Now: now.UnixNano()})
+	chats, err := s.q.ActiveTickerChats(ctx, db.ActiveTickerChatsParams{AllowedChatIds: string(encoded), Now: nowNs})
 	if err != nil {
 		return nil, fmt.Errorf("list active timer chats: %w", err)
 	}
@@ -128,6 +171,10 @@ func (s *Store) ActiveTickerChats(ctx context.Context, allowed []int64, now time
 }
 
 func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, limit int) (int, error) {
+	nowNs, err := tickerTimestamp(now)
+	if err != nil {
+		return 0, err
+	}
 	if limit <= 0 {
 		return 0, fmt.Errorf("positive timer firing limit required")
 	}
@@ -137,7 +184,7 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 	}
 	defer tx.Rollback()
 	q := s.q.WithTx(tx)
-	threads, err := q.DueTickerTopics(ctx, db.DueTickerTopicsParams{ChatID: chatID, Now: now.UnixNano(), TopicLimit: int64(limit)})
+	threads, err := q.DueTickerTopics(ctx, db.DueTickerTopicsParams{ChatID: chatID, Now: nowNs, TopicLimit: int64(limit)})
 	if err != nil {
 		return 0, fmt.Errorf("list due timer topics: %w", err)
 	}
@@ -149,7 +196,7 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 			i = 0
 		}
 		row, err := q.NextDueTicker(ctx, db.NextDueTickerParams{
-			ChatID: chatID, ThreadID: threads[i], Now: now.UnixNano(), LastPendingSlot: maxPendingTickerEvents - 1,
+			ChatID: chatID, ThreadID: threads[i], Now: nowNs, LastPendingSlot: maxPendingTickerEvents - 1,
 		})
 		if errors.Is(err, sql.ErrNoRows) {
 			threads = slices.Delete(threads, i, i+1)
@@ -159,7 +206,7 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 			return 0, fmt.Errorf("read next timer deadline: %w", err)
 		}
 		var last int64
-		if row.NextAt+row.IntervalNs > row.ExpiresAt {
+		if tickerExhausted(row, row.NextAt, row.IntervalNs) {
 			last = 1
 		}
 		if err := q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
@@ -168,7 +215,7 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 		}); err != nil {
 			return 0, fmt.Errorf("insert timer event: %w", err)
 		}
-		if err := q.AdvanceTicker(ctx, db.AdvanceTickerParams{ChatID: chatID, ThreadID: row.ThreadID, Name: row.Name}); err != nil {
+		if err := moveTicker(ctx, q, row, row.NextAt, row.IntervalNs); err != nil {
 			return 0, fmt.Errorf("advance timer deadline: %w", err)
 		}
 		fired++
@@ -184,6 +231,30 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 		return 0, fmt.Errorf("commit timer firing: %w", err)
 	}
 	return fired, nil
+}
+
+func tickerTimestamp(at time.Time) (int64, error) {
+	if at.Before(time.Unix(0, math.MinInt64)) || at.After(time.Unix(0, math.MaxInt64)) {
+		return 0, fmt.Errorf("timer date is outside the supported clock range")
+	}
+	return at.UnixNano(), nil
+}
+
+func tickerExhausted(row db.SessionTicker, base, delta int64) bool {
+	return row.ExpiresAt.Valid && (base > math.MaxInt64-delta || base+delta > row.ExpiresAt.Int64)
+}
+
+func moveTicker(ctx context.Context, q *db.Queries, row db.SessionTicker, base, delta int64) error {
+	if tickerExhausted(row, base, delta) {
+		_, err := q.RemoveTicker(ctx, db.RemoveTickerParams{ChatID: row.ChatID, ThreadID: row.ThreadID, Name: row.Name})
+		return err
+	}
+	if base > math.MaxInt64-delta {
+		return fmt.Errorf("next deadline for timer %q is outside the supported clock range", row.Name)
+	}
+	return q.AdvanceTicker(ctx, db.AdvanceTickerParams{
+		ChatID: row.ChatID, ThreadID: row.ThreadID, Name: row.Name, NextAt: base + delta,
+	})
 }
 
 func (s *Store) PendingTickerTopics(ctx context.Context, chatID int64, limit int) ([]int, error) {

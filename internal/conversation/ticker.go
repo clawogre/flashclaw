@@ -17,7 +17,7 @@ import (
 
 const (
 	MaxTickers              = 8
-	maxTickerLife           = 30 * 24 * time.Hour
+	maxTickerInterval       = 30 * 24 * time.Hour
 	maxTickerDescription    = 200
 	tickerEnvelopeWireBytes = 512
 	// The event JSON is itself encoded as a string. The longest escapes
@@ -28,17 +28,17 @@ const (
 
 var (
 	tickerName        = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
-	tickerDuration    = regexp.MustCompile(`^([0-9]{1,5})([mhd])$`)
+	tickerDuration    = regexp.MustCompile(`^([0-9]+)([mhd])$`)
 	ErrTickerLimit    = errors.New("this topic already has 8 timers")
 	ErrTickerNotFound = errors.New("timer not found")
 )
 
 type Ticker struct {
-	Name            string    `json:"name"`
-	Description     string    `json:"description"`
-	IntervalMinutes int       `json:"interval_minutes"`
-	ExpiresAt       time.Time `json:"expires_at"`
-	NextAt          time.Time `json:"next_at"`
+	Name            string     `json:"name"`
+	Description     string     `json:"description"`
+	IntervalMinutes int        `json:"interval_minutes"`
+	ExpiresAt       *time.Time `json:"expires_at"`
+	NextAt          time.Time  `json:"next_at"`
 }
 
 // ValidTickerName applies the same name rule to commands and progress labels.
@@ -102,23 +102,32 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerStore, key Key, 
 	switch c.Action {
 	case "set":
 		interval := parseTickerDuration(c.Interval)
-		if interval < 3*time.Minute {
+		if interval < 3*time.Minute || interval > maxTickerInterval {
 			return TickerResult{}, errors.New("interval must be 3m–30d, using a whole number followed by m, h or d")
 		}
-		lifetime := parseTickerDuration(c.ExpiresIn)
-		if lifetime < interval {
-			return TickerResult{}, errors.New("expiration must be at least the interval and at most 30d, using m, h or d")
+		var lifetime time.Duration
+		if c.ExpiresIn != "forever" {
+			lifetime = parseTickerDuration(c.ExpiresIn)
+			if lifetime < interval {
+				return TickerResult{}, errors.New("expires_in must be forever or a supported duration at least as long as the interval, using m, h or d")
+			}
 		}
 		description := strings.TrimSpace(c.Description)
 		if !utf8.ValidString(description) || description == "" || utf8.RuneCountInString(description) > maxTickerDescription ||
 			strings.ContainsFunc(description, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) {
 			return TickerResult{}, errors.New("description must contain 1–200 characters on one line")
 		}
-		expiresAt := now.Add(lifetime).UTC()
-		if now.Before(time.Unix(0, math.MinInt64)) || expiresAt.After(time.Unix(0, math.MaxInt64-int64(interval))) {
+		if now.Before(time.Unix(0, math.MinInt64)) || now.After(time.Unix(0, math.MaxInt64-int64(max(interval, lifetime)))) {
 			return TickerResult{}, errors.New("timer dates are outside the supported clock range")
 		}
-		ticker := Ticker{c.Name, description, int(interval / time.Minute), expiresAt, now.Add(interval).UTC()}
+		ticker := Ticker{
+			Name: c.Name, Description: description, IntervalMinutes: int(interval / time.Minute),
+			NextAt: now.Add(interval).UTC(),
+		}
+		if lifetime != 0 {
+			expiresAt := now.Add(lifetime).UTC()
+			ticker.ExpiresAt = &expiresAt
+		}
 		if err := store.SetTicker(ctx, key, ticker); err != nil {
 			if errors.Is(err, ErrTickerLimit) {
 				return TickerResult{}, err
@@ -152,7 +161,7 @@ func parseTickerDuration(text string) time.Duration {
 	if m == nil {
 		return 0
 	}
-	n, _ := strconv.Atoi(m[1])
+	n, err := strconv.ParseUint(m[1], 10, 64)
 	unit := time.Minute
 	switch m[2] {
 	case "h":
@@ -160,7 +169,7 @@ func parseTickerDuration(text string) time.Duration {
 	case "d":
 		unit = 24 * time.Hour
 	}
-	if n > int(maxTickerLife/unit) {
+	if err != nil || n > uint64(math.MaxInt64/int64(unit)) {
 		return 0
 	}
 	return time.Duration(n) * unit

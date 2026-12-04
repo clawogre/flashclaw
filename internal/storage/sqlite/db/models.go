@@ -68,7 +68,7 @@ type SessionTicker struct {
 	Name        string
 	Description string
 	IntervalNs  int64
-	ExpiresAt   int64
+	ExpiresAt   sql.NullInt64
 	NextAt      int64
 }
 

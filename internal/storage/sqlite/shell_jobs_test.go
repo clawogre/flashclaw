@@ -51,7 +51,8 @@ INSERT INTO background_tasks VALUES (1, 'legacy row');
 	require.NoError(t, s.FinishTurn(ctx, key, id, answer))
 	checkSave(t, s, key, conversation.ContextState{LastID: id}, id, summary, true)
 	now := time.Unix(2000, 0)
-	timer := conversation.Ticker{Name: "poll", Description: "Check a fixture", IntervalMinutes: 5, ExpiresAt: now.Add(time.Hour), NextAt: now}
+	expiresAt := now.Add(time.Hour)
+	timer := conversation.Ticker{Name: "poll", Description: "Check a fixture", IntervalMinutes: 5, ExpiresAt: &expiresAt, NextAt: now}
 	// Seed using the version 5 schema.
 	schedule := timer
 	schedule.NextAt = now.Add(5 * time.Minute)

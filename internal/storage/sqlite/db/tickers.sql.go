@@ -7,6 +7,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
 const activeTickerChats = `-- name: ActiveTickerChats :many
@@ -14,7 +15,7 @@ SELECT CAST(allowed.value AS INTEGER) AS chat_id
 FROM json_each(CAST(?1 AS TEXT)) AS allowed
 WHERE EXISTS (
     SELECT 1 FROM session_tickers AS t
-    WHERE t.chat_id = allowed.value AND t.next_at <= ?2 AND t.next_at <= t.expires_at
+    WHERE t.chat_id = allowed.value AND t.next_at <= ?2 AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
 ) OR EXISTS (
     SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = allowed.value
 )
@@ -48,34 +49,24 @@ func (q *Queries) ActiveTickerChats(ctx context.Context, arg ActiveTickerChatsPa
 	return items, nil
 }
 
-const advanceOverdueTickers = `-- name: AdvanceOverdueTickers :exec
-UPDATE session_tickers
-SET next_at = next_at + ((?1 - next_at) / interval_ns + 1) * interval_ns
-WHERE chat_id = ?2 AND next_at <= ?1 AND expires_at > ?1
-`
-
-type AdvanceOverdueTickersParams struct {
-	Now    int64
-	ChatID int64
-}
-
-func (q *Queries) AdvanceOverdueTickers(ctx context.Context, arg AdvanceOverdueTickersParams) error {
-	_, err := q.db.ExecContext(ctx, advanceOverdueTickers, arg.Now, arg.ChatID)
-	return err
-}
-
 const advanceTicker = `-- name: AdvanceTicker :exec
-UPDATE session_tickers SET next_at = next_at + interval_ns WHERE chat_id = ? AND thread_id = ? AND name = ?
+UPDATE session_tickers SET next_at = ?4 WHERE chat_id = ? AND thread_id = ? AND name = ?
 `
 
 type AdvanceTickerParams struct {
+	NextAt   int64
 	ChatID   int64
 	ThreadID int64
 	Name     string
 }
 
 func (q *Queries) AdvanceTicker(ctx context.Context, arg AdvanceTickerParams) error {
-	_, err := q.db.ExecContext(ctx, advanceTicker, arg.ChatID, arg.ThreadID, arg.Name)
+	_, err := q.db.ExecContext(ctx, advanceTicker,
+		arg.NextAt,
+		arg.ChatID,
+		arg.ThreadID,
+		arg.Name,
+	)
 	return err
 }
 
@@ -168,7 +159,7 @@ DELETE FROM session_tickers WHERE chat_id = ? AND expires_at <= ?2
 
 type DeleteExpiredTickersParams struct {
 	ChatID int64
-	Now    int64
+	Now    sql.NullInt64
 }
 
 func (q *Queries) DeleteExpiredTickers(ctx context.Context, arg DeleteExpiredTickersParams) error {
@@ -178,7 +169,7 @@ func (q *Queries) DeleteExpiredTickers(ctx context.Context, arg DeleteExpiredTic
 
 const dueTickerTopics = `-- name: DueTickerTopics :many
 SELECT DISTINCT thread_id FROM session_tickers
-WHERE chat_id = ? AND next_at <= ?2 AND next_at <= expires_at
+WHERE chat_id = ? AND next_at <= ?2 AND (expires_at IS NULL OR next_at <= expires_at)
 ORDER BY thread_id LIMIT ?3
 `
 
@@ -252,16 +243,56 @@ func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventPa
 	return err
 }
 
+const listOverdueTickers = `-- name: ListOverdueTickers :many
+SELECT chat_id, thread_id, name, description, interval_ns, expires_at, next_at FROM session_tickers WHERE chat_id = ? AND next_at <= ?2
+`
+
+type ListOverdueTickersParams struct {
+	ChatID int64
+	Now    int64
+}
+
+func (q *Queries) ListOverdueTickers(ctx context.Context, arg ListOverdueTickersParams) ([]SessionTicker, error) {
+	rows, err := q.db.QueryContext(ctx, listOverdueTickers, arg.ChatID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionTicker
+	for rows.Next() {
+		var i SessionTicker
+		if err := rows.Scan(
+			&i.ChatID,
+			&i.ThreadID,
+			&i.Name,
+			&i.Description,
+			&i.IntervalNs,
+			&i.ExpiresAt,
+			&i.NextAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listTickers = `-- name: ListTickers :many
 SELECT chat_id, thread_id, name, description, interval_ns, expires_at, next_at FROM session_tickers
-WHERE chat_id = ? AND thread_id = ? AND expires_at >= ?3 AND next_at <= expires_at
+WHERE chat_id = ? AND thread_id = ? AND (expires_at IS NULL OR (expires_at >= ?3 AND next_at <= expires_at))
 ORDER BY name
 `
 
 type ListTickersParams struct {
 	ChatID   int64
 	ThreadID int64
-	Now      int64
+	Now      sql.NullInt64
 }
 
 func (q *Queries) ListTickers(ctx context.Context, arg ListTickersParams) ([]SessionTicker, error) {
@@ -297,7 +328,7 @@ func (q *Queries) ListTickers(ctx context.Context, arg ListTickersParams) ([]Ses
 
 const nextDueTicker = `-- name: NextDueTicker :one
 SELECT t.chat_id, t.thread_id, t.name, t.description, t.interval_ns, t.expires_at, t.next_at FROM session_tickers AS t
-WHERE t.chat_id = ? AND t.thread_id = ? AND t.next_at <= ?3 AND t.next_at <= t.expires_at
+WHERE t.chat_id = ? AND t.thread_id = ? AND t.next_at <= ?3 AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
 AND NOT EXISTS (
     SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = t.chat_id AND e.thread_id = t.thread_id
     LIMIT 1 OFFSET ?4
@@ -419,7 +450,7 @@ type SetTickerParams struct {
 	Name        string
 	Description string
 	IntervalNs  int64
-	ExpiresAt   int64
+	ExpiresAt   sql.NullInt64
 	NextAt      int64
 	MaxTickers  int64
 }

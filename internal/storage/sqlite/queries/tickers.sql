@@ -1,11 +1,11 @@
 -- name: ListTickers :many
 SELECT * FROM session_tickers
-WHERE chat_id = ? AND thread_id = ? AND expires_at >= sqlc.arg(now) AND next_at <= expires_at
+WHERE chat_id = ? AND thread_id = ? AND (expires_at IS NULL OR (expires_at >= sqlc.arg(now) AND next_at <= expires_at))
 ORDER BY name;
 
 -- name: SetTicker :execrows
 INSERT INTO session_tickers (chat_id, thread_id, name, description, interval_ns, expires_at, next_at)
-SELECT sqlc.arg(chat_id), sqlc.arg(thread_id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(interval_ns), sqlc.arg(expires_at), sqlc.arg(next_at)
+SELECT sqlc.arg(chat_id), sqlc.arg(thread_id), sqlc.arg(name), sqlc.arg(description), sqlc.arg(interval_ns), sqlc.narg(expires_at), sqlc.arg(next_at)
 WHERE EXISTS (SELECT 1 FROM session_tickers AS t WHERE t.chat_id = sqlc.arg(chat_id) AND t.thread_id = sqlc.arg(thread_id) AND t.name = sqlc.arg(name))
    OR (SELECT count(*) FROM session_tickers AS t WHERE t.chat_id = sqlc.arg(chat_id) AND t.thread_id = sqlc.arg(thread_id)) < sqlc.arg(max_tickers)
 ON CONFLICT(chat_id, thread_id, name) DO UPDATE SET
@@ -29,10 +29,8 @@ WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(sqlc.arg(
 DELETE FROM session_ticker_events
 WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(sqlc.arg(allowed_chat_ids) AS TEXT)));
 
--- name: AdvanceOverdueTickers :exec
-UPDATE session_tickers
-SET next_at = next_at + ((sqlc.arg(now) - next_at) / interval_ns + 1) * interval_ns
-WHERE chat_id = sqlc.arg(chat_id) AND next_at <= sqlc.arg(now) AND expires_at > sqlc.arg(now);
+-- name: ListOverdueTickers :many
+SELECT * FROM session_tickers WHERE chat_id = ? AND next_at <= sqlc.arg(now);
 
 -- name: DeleteExpiredTickers :exec
 DELETE FROM session_tickers WHERE chat_id = ? AND expires_at <= sqlc.arg(now);
@@ -52,19 +50,19 @@ SELECT CAST(allowed.value AS INTEGER) AS chat_id
 FROM json_each(CAST(sqlc.arg(allowed_chat_ids) AS TEXT)) AS allowed
 WHERE EXISTS (
     SELECT 1 FROM session_tickers AS t
-    WHERE t.chat_id = allowed.value AND t.next_at <= sqlc.arg(now) AND t.next_at <= t.expires_at
+    WHERE t.chat_id = allowed.value AND t.next_at <= sqlc.arg(now) AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
 ) OR EXISTS (
     SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = allowed.value
 );
 
 -- name: DueTickerTopics :many
 SELECT DISTINCT thread_id FROM session_tickers
-WHERE chat_id = ? AND next_at <= sqlc.arg(now) AND next_at <= expires_at
+WHERE chat_id = ? AND next_at <= sqlc.arg(now) AND (expires_at IS NULL OR next_at <= expires_at)
 ORDER BY thread_id LIMIT sqlc.arg(topic_limit);
 
 -- name: NextDueTicker :one
 SELECT t.* FROM session_tickers AS t
-WHERE t.chat_id = ? AND t.thread_id = ? AND t.next_at <= sqlc.arg(now) AND t.next_at <= t.expires_at
+WHERE t.chat_id = ? AND t.thread_id = ? AND t.next_at <= sqlc.arg(now) AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
 AND NOT EXISTS (
     SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = t.chat_id AND e.thread_id = t.thread_id
     LIMIT 1 OFFSET sqlc.arg(last_pending_slot)
@@ -72,7 +70,7 @@ AND NOT EXISTS (
 ORDER BY t.next_at, t.name LIMIT 1;
 
 -- name: AdvanceTicker :exec
-UPDATE session_tickers SET next_at = next_at + interval_ns WHERE chat_id = ? AND thread_id = ? AND name = ?;
+UPDATE session_tickers SET next_at = sqlc.arg(next_at) WHERE chat_id = ? AND thread_id = ? AND name = ?;
 
 -- name: InsertTickerEvent :exec
 INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at, last_trigger) VALUES (?, ?, ?, ?, ?, ?);
