@@ -14,6 +14,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -301,6 +302,104 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	assert.Equal(t, 4, calls)
 	assert.Equal(t, 2, pixelCalls)
 	assert.Equal(t, 1, downloads)
+}
+
+func TestPrivateTurnsWithUnsafeImageDirectory(t *testing.T) {
+	for _, unsafe := range []string{"root symlink", "scope symlink", "scope permissions"} {
+		t.Run(unsafe, func(t *testing.T) {
+			ctx := t.Context()
+			history := testHistory(t, fixtureConfig)
+			dir := t.TempDir()
+			root := filepath.Join(dir, "images")
+			scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+			key, err := history.writer.ResolveFeishuKey(ctx, scope)
+			require.NoError(t, err)
+			_, identity, err := history.writer.FeishuImageCatalog(ctx, key, scope)
+			require.NoError(t, err)
+			other := filepath.Join(dir, "other")
+			require.NoError(t, os.Mkdir(other, 0700))
+			switch unsafe {
+			case "root symlink":
+				require.NoError(t, os.Symlink(other, root))
+			case "scope symlink":
+				require.NoError(t, os.Mkdir(root, 0700))
+				require.NoError(t, os.Symlink(other, filepath.Join(root, identity)))
+			case "scope permissions":
+				require.NoError(t, os.MkdirAll(filepath.Join(root, identity), 0700))
+				require.NoError(t, os.Chmod(filepath.Join(root, identity), 0755))
+			}
+
+			var modelCalls, requests int
+			var replies, notices []string
+			api := lark.NewClient("cli_unsafeimagefixture", fixtureConfig.AppSecret,
+				lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+				lark.WithHttpClient(newImageBoundHTTPClient(imageTestTransport(func(*http.Request) (*http.Response, error) {
+					t.Error("unsafe image input attempted a download")
+					return nil, errors.New("unexpected image download")
+				}))))
+			b := bot{cfg: fixtureConfig, history: history, imageRoot: root, logger: zap.NewNop(),
+				images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
+				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+					modelCalls++
+					assert.Nil(t, conversation.ImageStore(ctx))
+					assert.Nil(t, conversation.ImageToolStore(ctx))
+					if _, _, err := conversation.TakeModelImages(ctx, messages); err != nil {
+						assert.ErrorIs(t, err, vision.ErrImageStoreUnavailable)
+						return "", err
+					}
+					requests++
+					return "text reply", nil
+				}),
+				reply: func(ctx context.Context, in incoming, content string) error {
+					assert.Equal(t, "oc_private", in.chat)
+					if in.image {
+						assert.Equal(t, "om_first", in.id)
+						deadline, ok := ctx.Deadline()
+						assert.True(t, ok)
+						assert.LessOrEqual(t, time.Until(deadline), sdkRequestTimeout)
+					} else {
+						assert.Equal(t, "om_text", in.id)
+					}
+					replies = append(replies, content)
+					return nil
+				},
+				notice: func(_ context.Context, in incoming, content string) error {
+					assert.Equal(t, "oc_private", in.chat)
+					assert.Equal(t, "om_replay", in.id)
+					notices = append(notices, content)
+					return nil
+				},
+			}
+			b.turn(ctx, incoming{chat: "oc_private", id: "om_text", text: "plain text", privateAuthorized: true})
+			require.Equal(t, []string{richText("text reply")}, replies)
+			require.Equal(t, 1, requests)
+
+			in, ok := accept(b.cfg, imageEvent(t, `{"image_key":"img_v3_fixture"}`))
+			require.True(t, ok)
+			b.turn(ctx, in)
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			b.turn(canceled, in)
+			require.Equal(t, []string{richText("text reply"), encodeSingleNodePost("text", imageFailureNotice)}, replies)
+			require.Equal(t, 1, modelCalls)
+			turns, err := history.writer.OldestTurns(ctx, key, 0, math.MaxInt64, 10)
+			require.NoError(t, err)
+			require.Len(t, turns, 1)
+
+			id, err := history.writer.BeginImageTurn(ctx, key, "", "", []string{strings.Repeat("a", 40) + ".png"})
+			require.NoError(t, err)
+			require.NoError(t, history.writer.FinishTurn(ctx, key, id, "saved image reply"))
+			b.turn(ctx, incoming{chat: "oc_private", id: "om_replay", text: "what was in the image?", privateAuthorized: true})
+			require.Equal(t, 2, modelCalls)
+			require.Equal(t, 1, requests)
+			require.Len(t, replies, 2)
+			require.Len(t, notices, 1)
+			assert.Contains(t, notices[0], "image_replay_unavailable")
+			entries, err := os.ReadDir(other)
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+	}
 }
 
 func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {

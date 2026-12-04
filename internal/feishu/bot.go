@@ -91,27 +91,32 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	var images *vision.Store
 	var imageID string
 	if in.privateAuthorized && !in.group {
-		catalog, identity, err := history.FeishuImageCatalog(ctx, key, scope)
-		if err != nil {
-			b.logger.Warn("Feishu image catalog unavailable")
-			return
+		catalog, identity, imageErr := history.FeishuImageCatalog(ctx, key, scope)
+		if imageErr == nil {
+			root := filepath.Join(b.imageRoot, identity)
+			imageErr = checkImageDirectories(root)
+			if imageErr == nil {
+				images = vision.NewStore(root, catalog)
+				if in.image {
+					imageID, imageErr = b.images.ingest(ctx, in, root, images)
+				}
+			}
 		}
-		root := filepath.Join(b.imageRoot, identity)
-		images = vision.NewStore(root, catalog)
-		if in.image {
-			imageID, err = b.images.ingest(ctx, in, root, images)
-			if err != nil {
+		if imageErr != nil {
+			if in.image {
 				if ctx.Err() == nil {
 					b.logger.Warn("Feishu inbound image unavailable")
-					if b.reply(ctx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+					noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+					defer cancel()
+					if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
 						b.logger.Warn("Feishu image notice failed")
 					}
 				}
 				return
 			}
-		} else if err := checkImageDirectories(root); err != nil {
-			b.logger.Warn("Feishu image directory unavailable")
-			return
+			// Text-only requests can proceed without a catalog. The model
+			// rejects typed history attachments before sending its request.
+			b.logger.Warn("Feishu image replay unavailable")
 		}
 	}
 
@@ -140,7 +145,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if b.loadMemory != nil {
 		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.loadMemory)
 	}
-	if images != nil {
+	if in.privateAuthorized && !in.group {
 		modelCtx = conversation.WithImageReplayOnly(modelCtx)
 	}
 	var reply string
