@@ -39,7 +39,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 	code := 21
 	legacy := conversation.ShellJob{
 		ID: "before migration", State: conversation.ShellExited, ExitCode: &code,
-		Stdout: "fixture\x00\xff", Stderr: "stderr", Truncated: true,
+		ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture\x00\xff", Stderr: "stderr", Truncated: true},
 	}
 	createLegacyJob := func(t *testing.T, id string) {
 		t.Helper()
@@ -89,7 +89,7 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 					Scan(&state, &exitCode, &stdout, &stderr, &truncated)
 				require.NoError(t, err)
 				got := conversation.ShellJob{ID: want.ID, State: state, ExitCode: &exitCode,
-					Stdout: string(stdout), Stderr: string(stderr), Truncated: truncated != 0}
+					ShellJobOutput: conversation.ShellJobOutput{Stdout: string(stdout), Stderr: string(stderr), Truncated: truncated != 0}}
 				require.Equal(t, want, got)
 			}
 		})
@@ -99,12 +99,12 @@ func TestShellCompletionsMigrationUpDownUp(t *testing.T) {
 func TestShellCompletionClaims(t *testing.T) {
 	s := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
 	ctx := t.Context()
-	scope := conversation.ShellJobScope{ChatID: -10, ThreadID: 42}
-	otherTopic := conversation.ShellJobScope{ChatID: -10, ThreadID: 43}
-	otherChat := conversation.ShellJobScope{ChatID: -11, ThreadID: 42}
+	scope := conversation.ShellJobScope{Key: conversation.Key{ChatID: -10, ThreadID: 42}}
+	otherTopic := conversation.ShellJobScope{Key: conversation.Key{ChatID: -10, ThreadID: 43}}
+	otherChat := conversation.ShellJobScope{Key: conversation.Key{ChatID: -11, ThreadID: 42}}
 	record := func(scope conversation.ShellJobScope, id string, code int, wantPending bool) {
 		t.Helper()
-		r := conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &code, Stdout: "fixture"}
+		r := conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &code, ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture"}}
 		if pending, err := s.RecordShellExit(ctx, scope, r); err != nil || pending != wantPending {
 			t.Fatalf("record %q = %v, %v", id, pending, err)
 		}

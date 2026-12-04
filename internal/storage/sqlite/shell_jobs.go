@@ -44,7 +44,7 @@ func (s *Store) ReadShellJob(ctx context.Context, scope conversation.ShellJobSco
 	}
 	job := conversation.ShellJob{
 		ID: id, Name: row.Name, State: conversation.ShellJobState(row.State),
-		Stdout: string(row.Stdout), Stderr: string(row.Stderr), Truncated: row.Truncated != 0,
+		ShellJobOutput: conversation.ShellJobOutput{Stdout: string(row.Stdout), Stderr: string(row.Stderr), Truncated: row.Truncated != 0},
 	}
 	if row.ExitCode.Valid {
 		code := int(row.ExitCode.Int64)
