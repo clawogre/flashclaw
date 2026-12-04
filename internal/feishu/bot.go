@@ -30,6 +30,7 @@ type bot struct {
 	state  string
 	model  conversation.Model
 	reply  replyFunc
+	cards  *progressCards
 	logger *zap.Logger
 }
 
@@ -75,14 +76,24 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	defer history.Close()
 	// The file identifies the chat. Zero is outside the Telegram chat ID space.
 	session := conversation.New(b.model, history, conversation.Key{})
-	reply, err := session.Reply(ctx, in.text)
+	modelCtx, finishProgress := b.startProgress(ctx, in.id)
+	status := progressFailed
+	defer func() {
+		if ctx.Err() != nil && status != progressDone {
+			status = progressCanceled
+		}
+		finishProgress(status)
+	}()
+	reply, err := session.Reply(modelCtx, in.text)
 	if err != nil {
 		b.logger.Warn("Feishu turn failed")
 		return
 	}
 	if err := b.reply(ctx, in.id, richText(reply)); err != nil {
 		b.logger.Warn("Feishu reply failed")
+		return
 	}
+	status = progressDone
 }
 
 type postText struct {
@@ -127,7 +138,7 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 	}
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
 		lark.WithLogger(quietSDK{}), lark.WithReqTimeout(15*time.Second))
-	b := bot{cfg: cfg, state: state, model: model, logger: logger, reply: func(ctx context.Context, sourceID, content string) error {
+	b := bot{cfg: cfg, state: state, model: model, logger: logger, cards: newProgressCards(api), reply: func(ctx context.Context, sourceID, content string) error {
 		return sendPost(ctx, api, sourceID, content)
 	}}
 	q := newInbox(ctx, b.turn)
@@ -146,15 +157,24 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 }
 
 func sendPost(ctx context.Context, api *lark.Client, sourceID, content string) error {
-	digest := sha256.Sum256([]byte(sourceID))
-	body := larkim.NewReplyMessageReqBodyBuilder().MsgType("post").Content(content).
+	_, err := sendReply(ctx, api, sourceID, "post", content)
+	return err
+}
+
+func sendReply(ctx context.Context, api *lark.Client, sourceID, msgType, content string) (*larkim.ReplyMessageResp, error) {
+	uuidKey := sourceID
+	if msgType == "interactive" {
+		uuidKey = "progress:" + sourceID
+	}
+	digest := sha256.Sum256([]byte(uuidKey))
+	body := larkim.NewReplyMessageReqBodyBuilder().MsgType(msgType).Content(content).
 		ReplyInThread(false).Uuid(hex.EncodeToString(digest[:16])).Build()
 	req := larkim.NewReplyMessageReqBuilder().MessageId(sourceID).Body(body).Build()
 	resp, err := api.Im.Message.Reply(ctx, req)
 	if err != nil || resp == nil || !resp.Success() {
-		return errors.New("the Feishu message reply failed")
+		return nil, errors.New("the Feishu message reply failed")
 	}
-	return nil
+	return resp, nil
 }
 
 // SDK diagnostics can include remote errors or request details.
