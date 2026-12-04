@@ -58,7 +58,7 @@ func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (*diskfifo.Qu
 		info, statErr := handle.Stat()
 		actual, rootErr := data.Stat(".")
 		if statErr != nil || rootErr != nil || !os.SameFile(info, actual) {
-			return nil, nil, errors.New("Langfuse data directory replaced")
+			return nil, nil, errors.New("detected replacement of Langfuse data directory")
 		}
 	}
 	fifo, err := diskfifo.Open(data, "langfuse-observations", diskfifo.Config{
