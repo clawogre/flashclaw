@@ -135,6 +135,11 @@ func TestAccessNoticeIsolatedFromAuthorizedTurns(t *testing.T) {
 		name   string
 		change func(*larkim.P2MessageReceiveV1)
 	}{
+		// Keep the qualifying text and structured mention to exercise the message type gate.
+		{"unlisted group image with structured bot mention", func(e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.MessageType = new("image")
+			e.Event.Message.Content = new(`{"image_key":"img_v3_fixture","text":"@_user_1 synthetic user content"}`)
+		}},
 		{"unknown sender", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderId.OpenId = new("ou_other") }},
 		{"different bot", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.Mentions[0].Id.OpenId = new("ou_other") }},
 		{"everyone", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.Mentions[0].Id.OpenId = new("all") }},

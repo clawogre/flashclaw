@@ -1,4 +1,4 @@
-// Package feishu handles text conversations over the Feishu CN bot connection.
+// Package feishu handles conversations over the Feishu CN bot connection.
 package feishu
 
 import (
@@ -18,6 +18,8 @@ type incoming struct {
 	chat              string
 	id                string
 	text              string
+	image             bool
+	imageKey          string
 	group             bool
 	privateAuthorized bool
 }
@@ -45,11 +47,24 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	sender, msg := evt.Event.Sender, evt.Event.Message
 	if sender == nil || sender.SenderId == nil || value(sender.SenderType) != "user" ||
 		value(sender.SenderId.OpenId) != cfg.UserOpenID || msg == nil ||
-		value(msg.MessageType) != "text" || value(msg.ThreadId) != "" {
+		value(msg.ThreadId) != "" {
 		return incoming{}, messageKey{}
 	}
 	in := incoming{chat: value(msg.ChatId), id: value(msg.MessageId)}
 	if !chatID.MatchString(in.chat) || !messageID.MatchString(in.id) {
+		return incoming{}, messageKey{}
+	}
+	in.privateAuthorized = value(msg.ChatType) == "p2p"
+	switch value(msg.MessageType) {
+	case "image":
+		if !in.privateAuthorized {
+			return incoming{}, messageKey{}
+		}
+		in.image = true
+		in.imageKey = parseImageKey(value(msg.Content))
+		return in, messageKey{}
+	case "text":
+	default:
 		return incoming{}, messageKey{}
 	}
 	raw := value(msg.Content)
@@ -126,6 +141,5 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if unlisted {
 		return incoming{}, messageKey{chat: in.chat, id: in.id}
 	}
-	in.privateAuthorized = value(msg.ChatType) == "p2p"
 	return in, messageKey{}
 }
