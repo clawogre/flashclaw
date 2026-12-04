@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -18,6 +19,31 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 )
+
+func TestSendShutdownProgressRejectsUnconfirmedReceipts(t *testing.T) {
+	key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+	for _, tc := range []struct {
+		name, method, result string
+		id                   int
+	}{
+		{name: "send to wrong topic", method: "sendMessage", result: `{"message_id":505,"message_thread_id":43}`},
+		{name: "edit in wrong topic", method: "editMessageText", id: 505, result: `{"message_id":505,"message_thread_id":43}`},
+		{name: "edit with missing ID", method: "editMessageText", id: 505, result: `{}`},
+		{name: "edit with wrong ID", method: "editMessageText", id: 505, result: `{"message_id":506}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
+				assert.Equal(t, tc.method, method)
+				telegramOK(w, json.RawMessage(tc.result))
+			})...)
+			require.NoError(t, err)
+
+			progress, err := sendShutdownProgress(t.Context(), b, key, tc.id, shutdownProgressLine)
+			require.ErrorIs(t, err, errTelegramUnconfirmed)
+			assert.Equal(t, acknowledgedProgress{}, progress)
+		})
+	}
+}
 
 func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 	testCtx, cancel := context.WithTimeout(t.Context(), 5*time.Second)

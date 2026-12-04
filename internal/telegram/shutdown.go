@@ -156,27 +156,23 @@ func sendShutdownProgress(ctx context.Context, b *bot.Bot, k conversation.Key, i
 func sendProgressSnapshot(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string, version progressVersion) (acknowledgedProgress, error) {
 	entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: utf16Units(text)}}
 	preview := &models.LinkPreviewOptions{IsDisabled: bot.True()}
+	var message *models.Message
+	var err error
 	if id != 0 {
-		message, err := queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
+		message, err = queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
 			return b.EditMessageText(request, &bot.EditMessageTextParams{
 				ChatID: k.ChatID, MessageID: id, Text: text, Entities: entities, LinkPreviewOptions: preview,
 			})
 		})
-		if err != nil {
-			return acknowledgedProgress{}, err
-		}
-		if !acknowledgesTopic(message, k) || message.ID != id {
-			return acknowledgedProgress{}, errTelegramUnconfirmed
-		}
-		return acknowledgedProgress{MessageID: id, Text: text, version: version.number}, nil
+	} else {
+		message, err = sendTelegram(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, b.SendMessage, &bot.SendMessageParams{
+			ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: text, Entities: entities, LinkPreviewOptions: preview,
+		})
 	}
-	message, err := sendTelegram(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, b.SendMessage, &bot.SendMessageParams{
-		ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: text, Entities: entities, LinkPreviewOptions: preview,
-	})
 	if err != nil {
 		return acknowledgedProgress{}, err
 	}
-	if !acknowledgesTopic(message, k) {
+	if !acknowledgesTopic(message, k) || (id != 0 && message.ID != id) {
 		return acknowledgedProgress{}, errTelegramUnconfirmed
 	}
 	return acknowledgedProgress{MessageID: message.ID, Text: text, version: version.number}, nil
