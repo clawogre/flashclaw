@@ -35,8 +35,15 @@ type progressSegment struct {
 	finish                 func() summaryDelivery
 }
 
-func (p progressSegment) observe(ctx context.Context) context.Context {
-	return turnprogress.Observe(ctx, p.reportSummary, p.reportToolRoundText, p.reportActivity, p.reportCompaction)
+func (p *progressSegment) observe(ctx context.Context) context.Context {
+	// Follow-ups replace the active segment while the model keeps this context.
+	// Resolve model and tool reports at delivery, keeping compaction on the initial segment.
+	return turnprogress.Observe(ctx,
+		func(text string) { p.reportSummary(text) },
+		func(text string) { p.reportToolRoundText(text) },
+		func(name, detail string) { p.reportActivity(name, detail) },
+		p.reportCompaction,
+	)
 }
 
 // startTurnProgress coalesces progress for a turn. Its context outlives

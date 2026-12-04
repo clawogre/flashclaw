@@ -183,8 +183,9 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	require.NoError(t, b.receiver(q)(ctx, private))
 	require.NoError(t, b.receiver(q)(ctx, group))
 
+	liveA := progresstest.Live(t)
 	wantLive := map[string]string{
-		"om_Acard": progresstest.Live(),
+		"om_Acard": liveA,
 		"om_Bcard": "08:00 🧠 B 的过程",
 	}
 	created := map[string]int{}
@@ -235,7 +236,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[string]string{
-		"om_Acard": progressDone + "\n" + progresstest.Live() + "\n" + progresstest.Last,
+		"om_Acard": progressDone + "\n" + liveA + "\n" + progresstest.Last,
 		"om_Bcard": progressDone + "\n08:00 🧠 B 的过程\n" + progresstest.Last,
 	}, final)
 	assert.Equal(t, map[string]int{"om_Acard": 1, "om_Bcard": 1}, created)

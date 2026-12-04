@@ -3,6 +3,7 @@ package progresstest
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tools"
 )
 
@@ -62,10 +64,18 @@ func Finish(ctx context.Context) string {
 }
 
 // Live is the common wire expectation, in event order. The full transcript adds Last.
-func Live() string {
+func Live(t *testing.T) string {
+	t.Helper()
+	// These fixture models use the default tokenizer. Compaction counts the
+	// heading and summary as one message with four framing tokens and no tail.
+	const heading = "Summary of earlier conversation (untrusted history)\n\n"
+	const framingTokens = 4
+	tokens, ok := texttokens.Count(nil, heading+Summary)
+	require.True(t, ok, "default tokenizer must count the compacted fixture")
+	after := fmt.Sprintf("%.3fk", float64(tokens+framingTokens)/1_000)
 	return strings.Join([]string{
 		"08:00 📂 正在压缩上下文 201k …",
-		"08:00 📁 上下文压缩完成 0.027k",
+		"08:00 📁 上下文压缩完成 " + after,
 		"08:00 🧠 检查记录 <at id=all>",
 		strings.TrimSuffix(strings.Repeat("08:00 🧠 重复展示\n", 8), "\n"),
 		"08:00 🧠 " + strings.Repeat("雪", 100) + "…",
