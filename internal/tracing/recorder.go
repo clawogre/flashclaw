@@ -77,16 +77,9 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	if err != nil {
 		return nil, err
 	}
-	var archive *payloadArchive
-	if cfg.ArchiveDir != "" {
-		archive = openArchive(cfg.ArchiveDir, workspace)
-		if archive == nil {
-			logger.Warn("Model trace archive unavailable", zap.String("reason", "archive_invalid"))
-		}
-	}
 	queue := newExportQueue(fifo, release, func(ctx context.Context, row []byte) error {
 		return uploadOTLP(ctx, &httpClient, endpoint, auth, row)
-	}, logger, archive)
+	}, logger)
 	provider := sdktrace.NewTracerProvider(
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),

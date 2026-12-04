@@ -165,7 +165,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `data/media/` | Telegram 收发文件 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |
 
-显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。已有的 `tracing.archive_dir` 可继续用于清理旧归档。
+显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。
 
 升级队列布局时，若继续使用原数据目录，主队列沿用现有数据段和读取进度。重试队列使用主目录中以 `memory-epochs-retry` 或 `langfuse-observations-retry` 为基名的文件，首次没有这些文件时从空队列开始，之后重启会继续读取积压。旧的独立 `memory-epochs-retry/` 和 `langfuse-observations-retry/` 目录及其内容留在原处，服务不会访问、迁移或清理它们。默认布局和 `--data-dir` 布局都遵循此规则。
 

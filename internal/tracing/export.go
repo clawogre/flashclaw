@@ -63,38 +63,14 @@ func (q drainingFIFO) Take(ctx context.Context) ([]byte, error) {
 	return q.TakeUntil(ctx, q.ingressDone)
 }
 
-func newExportQueue(fifo *diskfifo.Queue, release func(), upload func(context.Context, []byte) error, logger *zap.Logger, archive *payloadArchive) *exportQueue {
+func newExportQueue(fifo *diskfifo.Queue, release func(), upload func(context.Context, []byte) error, logger *zap.Logger) *exportQueue {
 	ctx, cancel := context.WithCancel(context.Background())
 	q := &exportQueue{spans: make(chan sdktrace.ReadOnlySpan, exportQueueSize), done: make(chan struct{}), cancel: cancel, logger: logger}
 	ingressDone := make(chan struct{})
 	go func() {
 		defer close(ingressDone)
-		var maintenance <-chan time.Time
-		sweep := func() {
-			if reason := archive.sweep(); reason != "" {
-				logger.Warn("Model trace archive maintenance failed", zap.String("reason", reason))
-			}
-		}
-		if archive != nil {
-			defer archive.root.Close()
-			ticker := time.NewTicker(time.Hour)
-			defer ticker.Stop()
-			maintenance = ticker.C
-			sweep()
-		}
 		exporter := otlptrace.NewUnstarted(spoolClient{fifo})
-		for {
-			var span sdktrace.ReadOnlySpan
-			select {
-			case <-maintenance:
-				sweep()
-				continue
-			case next, open := <-q.spans:
-				if !open {
-					return
-				}
-				span = next
-			}
+		for span := range q.spans {
 			if err := exporter.ExportSpans(ctx, []sdktrace.ReadOnlySpan{span}); err != nil {
 				switch {
 				case errors.Is(err, errRawTraceFieldTooLarge):

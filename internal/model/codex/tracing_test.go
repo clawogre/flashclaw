@@ -59,20 +59,10 @@ type traceSink struct {
 
 func tracedContext(t *testing.T, enabled bool) (context.Context, *tracing.Recorder, *traceSink) {
 	t.Helper()
-	return tracedContextWithArchive(t, enabled, "", t.TempDir())
+	return tracedContextWithRaw(t, enabled, false)
 }
 
 func tracedContextWithRaw(t *testing.T, enabled, raw bool) (context.Context, *tracing.Recorder, *traceSink) {
-	t.Helper()
-	return tracedContextWithOptions(t, enabled, raw, "", t.TempDir())
-}
-
-func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace string) (context.Context, *tracing.Recorder, *traceSink) {
-	t.Helper()
-	return tracedContextWithOptions(t, enabled, false, archive, workspace)
-}
-
-func tracedContextWithOptions(t *testing.T, enabled, raw bool, archive, workspace string) (context.Context, *tracing.Recorder, *traceSink) {
 	t.Helper()
 	sink := &traceSink{}
 	client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -124,8 +114,7 @@ func tracedContextWithOptions(t *testing.T, enabled, raw bool, archive, workspac
 		sink.mu.Unlock()
 		return httptest.NewRecorder().Result(), nil
 	})}
-	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, CaptureRawBodies: raw, PublicKey: testPublicKey, SecretKey: testSecretKey,
-		ArchiveDir: archive}, workspace, zap.NewNop(), client)
+	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, CaptureRawBodies: raw, PublicKey: testPublicKey, SecretKey: testSecretKey}, t.TempDir(), zap.NewNop(), client)
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	return recorder.Context(t.Context()), recorder, sink
