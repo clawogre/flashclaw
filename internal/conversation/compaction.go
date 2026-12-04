@@ -8,7 +8,6 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
