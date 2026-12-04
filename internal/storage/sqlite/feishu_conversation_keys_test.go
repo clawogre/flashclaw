@@ -16,6 +16,16 @@ import (
 )
 
 func TestFeishuKeyMigrationPreservesTelegramContext(t *testing.T) {
+	t.Run("v26.12.22 schema 19", func(t *testing.T) {
+		testFeishuKeyMigrationPreservesTelegramContext(t, 19, []int64{20, 21, 22, 23})
+	})
+	t.Run("schema 21", func(t *testing.T) {
+		testFeishuKeyMigrationPreservesTelegramContext(t, 21, []int64{22, 23})
+	})
+}
+
+func testFeishuKeyMigrationPreservesTelegramContext(t *testing.T, version int64, wantMigrations []int64) {
+	t.Helper()
 	ctx := t.Context()
 	path := filepath.Join(t.TempDir(), "history.sqlite3")
 	require.NoError(t, privateFiles(path))
@@ -26,80 +36,82 @@ func TestFeishuKeyMigrationPreservesTelegramContext(t *testing.T) {
 	require.NoError(t, err)
 	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
 	require.NoError(t, err)
-	_, err = provider.UpTo(ctx, 21)
+	_, err = provider.UpTo(ctx, version)
 	require.NoError(t, err)
-	legacy := &Store{conn: conn, q: db.New(conn)}
-	topic := conversation.Key{ChatID: -100123, ThreadID: 42}
-	require.NoError(t, legacy.ResetContext(ctx, topic))
-	id, err := legacy.BeginTurn(ctx, topic, "legacy question")
+	actualVersion, err := provider.GetDBVersion(ctx)
 	require.NoError(t, err)
-	require.NoError(t, legacy.FinishTurn(ctx, topic, id, "legacy answer"))
-	session, err := legacy.RoutingSessionID(ctx, topic)
-	require.NoError(t, err)
-	state, err := legacy.LoadContext(ctx, topic)
-	require.NoError(t, err)
-	saved, err := legacy.SaveCompaction(ctx, topic, state, id, "legacy summary")
-	require.NoError(t, err)
-	require.True(t, saved)
+	require.Equal(t, version, actualVersion)
 
+	const (
+		id        int64 = 10
+		extracted int64 = 11
+		pending   int64 = 12
+		epochID   int64 = 3
+		session         = "legacy-routing-session"
+		summary         = "legacy summary"
+	)
+	topic := conversation.Key{ChatID: -100123, ThreadID: 42}
 	code := 7
 	job := conversation.ShellJob{
 		ID: "existing-job", Name: "report", State: conversation.ShellExited, ExitCode: &code,
 		Stdout: "fixture output", Stderr: "fixture error", Truncated: true,
 	}
-	generation, err := legacy.ShellGeneration(ctx, topic)
-	require.NoError(t, err)
-	require.Positive(t, generation)
-	jobScope := conversation.ShellJobScope{Key: topic, Generation: generation}
-	created, err := legacy.CreateShellJob(ctx, jobScope, job.ID, job.Name)
-	require.NoError(t, err)
-	require.True(t, created)
-	queued, err := legacy.RecordShellExit(ctx, jobScope, job)
-	require.NoError(t, err)
-	require.True(t, queued)
-
+	jobScope := conversation.ShellJobScope{Key: topic, Generation: 1}
 	due := time.Unix(1800000000, 0).UTC()
-	ticker := conversation.Ticker{Name: "report", Description: "check report", IntervalMinutes: 3, NextAt: due}
-	require.NoError(t, legacy.SetTicker(ctx, topic, ticker))
-	fired, err := legacy.FireTickers(ctx, topic.ChatID, due, 1)
-	require.NoError(t, err)
-	require.Equal(t, 1, fired)
-	ticker.NextAt = due.Add(3 * time.Minute)
-	readTickerEvent := func(store *Store) db.SessionTickerEvent {
-		t.Helper()
-		var event db.SessionTickerEvent
-		require.NoError(t, store.conn.QueryRowContext(ctx, `SELECT id, chat_id, thread_id, name, description,
-			scheduled_at, announced, last_trigger FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?`,
-			topic.ChatID, topic.ThreadID).Scan(&event.ID, &event.ChatID, &event.ThreadID, &event.Name,
-			&event.Description, &event.ScheduledAt, &event.Announced, &event.LastTrigger))
-		return event
+	interval := 3 * time.Minute
+	ticker := conversation.Ticker{Name: "report", Description: "check report", IntervalMinutes: 3, NextAt: due.Add(interval)}
+	event := db.SessionTickerEvent{
+		ID: 8, ChatID: topic.ChatID, ThreadID: int64(topic.ThreadID),
+		Name: ticker.Name, Description: ticker.Description, ScheduledAt: due.UnixNano(),
 	}
-	event := readTickerEvent(legacy)
-	require.Zero(t, event.Announced)
-
-	var epochID int64
-	require.NoError(t, legacy.EnableEpochs(ctx, func(id int64) { epochID = id }))
-	finishTurn := func(input string) int64 {
-		t.Helper()
-		turnID, err := legacy.BeginTurn(ctx, topic, input)
-		require.NoError(t, err)
-		require.NoError(t, legacy.FinishTurn(ctx, topic, turnID, "answer"))
-		return turnID
-	}
-	extracted := finishTurn("already extracted")
-	require.Positive(t, epochID)
-	require.NoError(t, legacy.AdvanceEpochMemory(ctx, epochID, extracted))
-	pending := finishTurn("awaiting extraction")
 	wantEpoch := conversation.Epoch{
-		ID: epochID, Key: topic, Summary: "legacy summary", BaseThroughID: id, OwnedAfterID: id,
+		ID: epochID, Key: topic, Summary: summary, BaseThroughID: id, OwnedAfterID: id,
 		CurrentVersion: pending, MemoryVersion: extracted,
 	}
 
+	// Use the column set from v26.12.22. The current BeginTurn uses
+	// memory_excluded, which was added in migration 21.
+	seed := func(query string, args ...any) {
+		t.Helper()
+		_, err := conn.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	seed(`INSERT INTO turns (id, chat_id, thread_id, user_text, assistant_text)
+		VALUES (?, ?, ?, 'legacy question', 'legacy answer'),
+		(?, ?, ?, 'already extracted', 'answer'), (?, ?, ?, 'awaiting extraction', 'answer')`,
+		id, topic.ChatID, topic.ThreadID, extracted, topic.ChatID, topic.ThreadID, pending, topic.ChatID, topic.ThreadID)
+	seed(`INSERT INTO conversation_contexts (chat_id, thread_id, through_id, summary, shell_generation, routing_session_id)
+		VALUES (?, ?, ?, ?, ?, ?)`, topic.ChatID, topic.ThreadID, id, summary, jobScope.Generation, session)
+	seed(`INSERT INTO shell_jobs (id, chat_id, thread_id, generation, name, state, exit_code, stdout, stderr, truncated, completion_pending)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)`,
+		job.ID, topic.ChatID, topic.ThreadID, jobScope.Generation, job.Name, job.State, code, []byte(job.Stdout), []byte(job.Stderr), job.Truncated)
+	seed(`INSERT INTO session_tickers (chat_id, thread_id, name, description, interval_ns, next_at)
+		VALUES (?, ?, ?, ?, ?, ?)`, topic.ChatID, topic.ThreadID, ticker.Name, ticker.Description, interval.Nanoseconds(), ticker.NextAt.UnixNano())
+	seed(`INSERT INTO session_ticker_events (id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger)
+		VALUES (?, ?, ?, ?, ?, ?, 0, 0)`, event.ID, event.ChatID, event.ThreadID, event.Name, event.Description, event.ScheduledAt)
+	seed(`INSERT INTO context_epochs
+		(id, chat_id, thread_id, base_through_id, owned_after_id, current_version, memory_version, summary, active)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)`, epochID, topic.ChatID, topic.ThreadID, id, id, pending, extracted, summary)
+
+	readTickerEvent := func(store *Store) db.SessionTickerEvent {
+		t.Helper()
+		var got db.SessionTickerEvent
+		require.NoError(t, store.conn.QueryRowContext(ctx, `SELECT id, chat_id, thread_id, name, description,
+			scheduled_at, announced, last_trigger FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?`,
+			topic.ChatID, topic.ThreadID).Scan(&got.ID, &got.ChatID, &got.ThreadID, &got.Name,
+			&got.Description, &got.ScheduledAt, &got.Announced, &got.LastTrigger))
+		return got
+	}
 	assertBackground := func(store *Store) {
 		t.Helper()
 		gotJob, err := store.ReadShellJob(ctx, jobScope, job.ID)
 		require.NoError(t, err)
 		assert.Equal(t, job, gotJob)
+		var completionPending int
+		require.NoError(t, store.conn.QueryRowContext(ctx, `SELECT completion_pending FROM shell_jobs
+			WHERE id = ? AND chat_id = ? AND thread_id = ? AND generation = ?`,
+			job.ID, jobScope.ChatID, jobScope.ThreadID, jobScope.Generation).Scan(&completionPending))
+		assert.Equal(t, 1, completionPending)
 		threads, err := store.PendingShellCompletionTopics(ctx, topic.ChatID, 10)
 		require.NoError(t, err)
 		assert.Equal(t, []int{topic.ThreadID}, threads)
@@ -114,24 +126,45 @@ func TestFeishuKeyMigrationPreservesTelegramContext(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, epochID, active.ID)
 	}
-	assertBackground(legacy)
-	require.NoError(t, legacy.Close())
+	if version == 21 {
+		assertBackground(&Store{conn: conn, q: db.New(conn)})
+	}
+	require.NoError(t, conn.Close())
 
 	store, err := Open(ctx, path)
 	require.NoError(t, err)
 	defer store.Close()
-	state, err = store.LoadContext(ctx, topic)
+	upgraded, err := goose.NewProvider(goose.DialectSQLite3, store.conn, migrations)
 	require.NoError(t, err)
-	assert.Equal(t, conversation.ContextState{LastID: pending, ThroughID: id, Summary: "legacy summary"}, state)
+	actualVersion, err = upgraded.GetDBVersion(ctx)
+	require.NoError(t, err)
+	require.EqualValues(t, 23, actualVersion)
+	statuses, err := upgraded.Status(ctx)
+	require.NoError(t, err)
+	var applied []int64
+	for _, status := range statuses {
+		if status.Source.Version > version && status.State == goose.StateApplied {
+			applied = append(applied, status.Source.Version)
+		}
+	}
+	require.Equal(t, wantMigrations, applied)
+
+	state, err := store.LoadContext(ctx, topic)
+	require.NoError(t, err)
+	assert.Equal(t, conversation.ContextState{LastID: pending, ThroughID: id, Summary: summary}, state)
 	gotSession, err := store.RoutingSessionID(ctx, topic)
 	require.NoError(t, err)
 	assert.Equal(t, session, gotSession)
-	turns, err := store.OldestTurns(ctx, topic, 0, id, 1)
+	turns, err := store.OldestTurns(ctx, topic, 0, pending, 3)
 	require.NoError(t, err)
-	require.Len(t, turns, 1)
-	assert.Equal(t, id, turns[0].ID)
-	assert.Equal(t, "legacy question", turns[0].User)
-	assert.Equal(t, "legacy answer", turns[0].Assistant)
+	assert.Equal(t, []conversation.StoredTurn{
+		{ID: id, User: "legacy question", Assistant: "legacy answer"},
+		{ID: extracted, User: "already extracted", Assistant: "answer"},
+		{ID: pending, User: "awaiting extraction", Assistant: "answer"},
+	}, turns)
+	memoryTurns, err := store.EpochTurns(ctx, wantEpoch, extracted, 3)
+	require.NoError(t, err)
+	assert.Equal(t, []conversation.StoredTurn{{ID: pending, User: "awaiting extraction", Assistant: "answer"}}, memoryTurns)
 	assertBackground(store)
 
 	scope := FeishuScope{AppID: "cli_fixture", UserOpenID: "ou_fixture", ChatID: "oc_fixture", ChatKind: "group"}

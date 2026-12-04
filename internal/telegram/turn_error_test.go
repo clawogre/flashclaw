@@ -27,6 +27,8 @@ import (
 	"flashclaw/internal/storage/sqlite"
 )
 
+const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
+
 var turnIDPattern = regexp.MustCompile(`^[A-Z2-7]{26,}$`)
 
 func loggedTurnErrorNotice(t *testing.T, logs *observer.ObservedLogs, detail, reason string) string {
@@ -296,4 +298,15 @@ func TestShellCompletionFailureShowsExitProgress(t *testing.T) {
 	if fields["error"] != "shell model failed: "+keyValue || fields["reason"] != "model_error" || !turnIDPattern.MatchString(turnID) {
 		t.Fatalf("wrong shell failure fields: %v", fields)
 	}
+}
+
+func TestTurnErrorDetailsSharedPrecedence(t *testing.T) {
+	t.Run("Telegram attachment failure precedes shared history failure", func(t *testing.T) {
+		reason, _ := turnErrorDetails(errors.Join(conversation.ErrHistory, errReceiveMedia))
+		assert.Equal(t, "telegram_attachment_unavailable", reason)
+	})
+	t.Run("shared history failure precedes Telegram login instructions", func(t *testing.T) {
+		reason, _ := turnErrorDetails(errors.Join(codex.ErrLoginRequired, conversation.ErrHistory))
+		assert.Equal(t, "history_unavailable", reason)
+	})
 }

@@ -304,6 +304,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 }
 
 func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
+	const buildVersion = "v0.0.0-image-fixture"
 	for _, test := range []struct {
 		name, raw                  string
 		edit                       func(*larkim.P2MessageReceiveV1)
@@ -351,6 +352,7 @@ func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
 				}))))
 			logCore, logs := observer.New(zap.WarnLevel)
 			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(logCore),
+				telemetry: Telemetry{BuildVersion: buildVersion},
 				model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
 					modelCalls++
 					return "", errors.New("unexpected model call")
@@ -381,8 +383,20 @@ func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
 			entries := logs.All()
 			require.Len(t, entries, test.notices)
 			for _, entry := range entries {
-				assert.True(t, entry.Message == "Feishu inbound image unavailable", "unexpected image log text")
-				assert.Len(t, entry.Context, 0)
+				assert.Equal(t, "Feishu inbound image unavailable", entry.Message)
+				assert.Len(t, entry.Context, 2)
+				fields := entry.ContextMap()
+				turnID, ok := fields["turn_id"].(string)
+				require.True(t, ok, "turn_id must be a string")
+				assert.NotEmpty(t, turnID)
+				assert.Equal(t, map[string]any{"turn_id": turnID, "version": buildVersion}, fields)
+				logText := fmt.Sprint(entry.Message, fields)
+				for _, sensitive := range []string{
+					raw, "../../fixture", "img_v3_fixture", "sensitive fixture diagnostic",
+					"synthetic-token", fixtureConfig.AppSecret,
+				} {
+					assert.NotContains(t, logText, sensitive)
+				}
 			}
 			if notices != 0 {
 				key, err := b.history.writer.ResolveFeishuKey(t.Context(), scopeFor(b.cfg, incoming{chat: "oc_private"}))

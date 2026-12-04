@@ -183,7 +183,7 @@ func TestAccessNoticeIsolatedFromAuthorizedTurns(t *testing.T) {
 	assert.Len(t, notices.seen, 2)
 	assert.Empty(t, notices.pending)
 	notices.mu.Unlock()
-	entries := logs.All()
+	entries := logs.FilterMessage("Feishu access notice delivery unconfirmed").All()
 	require.NotEmpty(t, entries)
 	assert.Equal(t, "Feishu access notice delivery unconfirmed", entries[0].Message)
 	assert.Empty(t, entries[0].Context)

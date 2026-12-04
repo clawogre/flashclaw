@@ -20,6 +20,7 @@ import (
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
 )
 
@@ -84,6 +85,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				Model: config.Model{Ref: "chat/fixture"},
 			}
 			registry := tools.New(dir)
+			recorder := new(tracing.Recorder)
 			var feishuCalls, telegramCalls int
 			var feishuModel conversation.Model
 			var feishuRegistry *tools.Registry
@@ -92,7 +94,9 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			var telegramProvider turnModels
 			var telegramHistory *sqlite.Store
 			var telegramPath string
-			startFeishu := func(ctx context.Context, _ config.Feishu, root string, chat conversation.Model, _ *zap.Logger, history *feishu.History, load func(context.Context) string, skills *tools.Registry) error {
+			startFeishu := func(ctx context.Context, _ config.Feishu, root string, chat conversation.Model, _ *zap.Logger, history *feishu.History, load func(context.Context) string, skills *tools.Registry, telemetry feishu.Telemetry) error {
+				assert.Equal(t, version, telemetry.BuildVersion)
+				assert.Same(t, recorder, telemetry.Recorder)
 				feishuCalls++
 				feishuModel, feishuRegistry, feishuHistory, imageRoot = chat, skills, history, root
 				assert.Nil(t, load)
@@ -108,7 +112,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				return nil
 			}
 
-			require.NoError(t, runFeishuStartup(t.Context(), zap.NewNop(), cfg, "fixture prompt", registry, layout, nil, startFeishu, startTelegram))
+			require.NoError(t, runFeishuStartup(t.Context(), zap.NewNop(), cfg, "fixture prompt", registry, layout, recorder, startFeishu, startTelegram))
 			require.Equal(t, 1, feishuCalls)
 			require.Same(t, registry, feishuRegistry)
 			require.NotNil(t, feishuHistory)

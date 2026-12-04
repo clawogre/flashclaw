@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -20,6 +21,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
 )
 
@@ -32,6 +34,8 @@ type bot struct {
 	history    *History
 	model      conversation.Model
 	reply      replyFunc
+	notice     replyFunc
+	telemetry  Telemetry
 	react      func(context.Context, string)
 	cards      *progressCards
 	questions  *questions
@@ -55,12 +59,13 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 }
 
 // Feishu turn roots inherit cancellation and deadlines but no platform values,
-// including any recorder or span installed by the shared process.
+// including any recorder or span on the parent context.
 type turnContext struct{ context.Context }
 
 func (turnContext) Value(any) any { return nil }
 
 func (b bot) turn(ctx context.Context, in incoming) {
+	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = turnContext{ctx}
 	if ctx.Err() != nil {
 		return
@@ -69,6 +74,12 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if !b.history.authorize(ctx, scope) || (!in.group && !in.privateAuthorized) {
 		return
 	}
+	turnID := rand.Text()
+	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
+	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.turn", turnID)
+	outcome := errTurnFailed
+	defer func() { turn.End(outcome) }()
+
 	history := b.history.writer
 	key, err := history.ResolveFeishuKey(ctx, scope)
 	if err != nil {
@@ -118,9 +129,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	modelCtx, finishProgress := b.startProgress(ctx, in.id)
 	defer finishProgress()
-	if in.privateAuthorized {
-		modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
-	}
+	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	if b.questions != nil {
 		var number int
 		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) ([]int, error) {
@@ -141,13 +150,15 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		reply, err = session.Reply(conversation.WithImageStore(modelCtx, images), in.text)
 	}
 	if err != nil {
-		b.logger.Warn("Feishu turn failed")
+		b.reportModelFailure(ctx, queueTurn, in, err, turnID)
 		return
 	}
 	if err := b.reply(ctx, in, richText(reply)); err != nil {
-		b.logger.Warn("Feishu reply failed")
+		b.reportFinalFailure(err)
 		return
 	}
+	outcome = nil
+	b.logger.Info("Feishu reply acknowledged")
 }
 
 func scopeFor(cfg config.Feishu, in incoming) sqlite.FeishuScope {
@@ -158,8 +169,14 @@ func scopeFor(cfg config.Feishu, in incoming) sqlite.FeishuScope {
 	return sqlite.FeishuScope{AppID: cfg.AppID, UserOpenID: cfg.UserOpenID, ChatID: in.chat, ChatKind: kind}
 }
 
+// Telemetry supplies process-owned tracing and diagnostic metadata.
+type Telemetry struct {
+	Recorder     *tracing.Recorder
+	BuildVersion string
+}
+
 // Run connects a self-built app to Feishu CN and waits for its chat workers on exit.
-func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model conversation.Model, logger *zap.Logger, history *History, load func(context.Context) string, registry *tools.Registry) error {
+func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model conversation.Model, logger *zap.Logger, history *History, load func(context.Context) string, registry *tools.Registry, telemetry Telemetry) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -170,7 +187,7 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		lark.WithLogger(quietSDK{}), lark.WithHttpClient(newImageBoundHTTPClient(nil)))
 	notices := newAccessNotices(ctx, api, logger)
 	defer notices.close()
-	b := bot{cfg: cfg, notices: notices, imageRoot: imageRoot, history: history, model: model, logger: logger, loadMemory: load,
+	b := bot{cfg: cfg, notices: notices, imageRoot: imageRoot, history: history, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
@@ -180,6 +197,9 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		},
 		reply: func(ctx context.Context, in incoming, content string) error {
 			return sendPost(ctx, api, in, content)
+		},
+		notice: func(ctx context.Context, in incoming, content string) error {
+			return sendNoticePost(ctx, api, in, content)
 		}}
 	q := newInbox(ctx, cfg, b.turn)
 	defer q.close()
@@ -206,14 +226,24 @@ func sendStartReaction(ctx context.Context, api *lark.Client, sourceID string) {
 
 func sendPost(ctx context.Context, api *lark.Client, in incoming, content string) error {
 	// Preserve the final reply UUID derived from the original message ID.
-	digest := sha256.Sum256([]byte(in.id))
-	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(in.chat).MsgType("post").Content(content).
+	return createPost(ctx, api, in.chat, in.id, content)
+}
+
+func sendNoticePost(ctx context.Context, api *lark.Client, in incoming, content string) error {
+	return createPost(ctx, api, in.chat, in.id+"\x00turn_error", content)
+}
+
+func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content string) error {
+	digest := sha256.Sum256([]byte(uuidKey))
+	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chat).MsgType("post").Content(content).
 		Uuid(hex.EncodeToString(digest[:16])).Build()
 	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").Body(body).Build()
 	resp, err := api.Im.Message.Create(ctx, req)
-	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || !resp.Success() ||
-		resp.Data == nil || value(resp.Data.MessageId) == "" {
-		return errors.New("the Feishu final post failed")
+	// Require a positive receipt. An error response cannot establish that
+	// the answer was never delivered.
+	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 ||
+		!resp.Success() || resp.Data == nil || value(resp.Data.MessageId) == "" {
+		return errPostUnconfirmed
 	}
 	return nil
 }

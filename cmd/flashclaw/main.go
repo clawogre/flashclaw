@@ -104,17 +104,13 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	var recorder *tracing.Recorder
-	withTelegram := cfg.Feishu == nil || telegramConfigured(cfg.Telegram)
-	if withTelegram || cfg.Memory.Enabled {
-		recorder, err = tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, version, logger, nil)
-		if err != nil {
-			return err
-		}
-		defer recorder.Close()
-		if withTelegram {
-			ctx = recorder.Context(ctx)
-		}
+	recorder, err := tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, version, logger, nil)
+	if err != nil {
+		return err
+	}
+	defer recorder.Close()
+	if cfg.Feishu == nil || telegramConfigured(cfg.Telegram) {
+		ctx = recorder.Context(ctx)
 	}
 	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
 	prompt += layout.DataInstructions()
