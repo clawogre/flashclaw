@@ -14,7 +14,7 @@ import (
 func TestVersionDoesNotRequireWorkspace(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "missing")
 	var out bytes.Buffer
-	require.NoError(t, dispatch(t.Context(), quietLogger(), []string{"--workspace", missing, "--version"}, nil, &out))
+	require.NoError(t, dispatch(t.Context(), quietLogger(), []string{"--workspace", missing, "--version"}, &out))
 	if want := fmt.Sprintf("flashclaw %s (commit %s)\n", version, buildCommit()); out.String() != want {
 		t.Fatalf("version output = %q, want %q", out.String(), want)
 	}
@@ -25,7 +25,7 @@ func TestBotStartupLogsBuildIdentity(t *testing.T) {
 	createPrompt(t, workspace)
 	writeConfig(t, filepath.Join(workspace, "flashclaw.yaml"), "model: {}\n")
 	var logs bytes.Buffer
-	err := dispatch(t.Context(), newLogger(&logs), []string{"--workspace", workspace}, nil, io.Discard)
+	err := dispatch(t.Context(), newLogger(&logs), []string{"--workspace", workspace}, io.Discard)
 	require.ErrorContains(t, err, "telegram.token", "expected token validation failure, got %v", err)
 	var e map[string]any
 	require.NoError(t, json.Unmarshal(logs.Bytes(), &e))

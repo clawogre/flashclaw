@@ -11,7 +11,7 @@ tracing:
   # archive_dir: /absolute/private/trace-archive
 ```
 
-省略 `endpoint` 时使用 Langfuse Cloud 日本区域的 `https://jp.cloud.langfuse.com/api/public/otel/v1/traces`。指定自托管地址时填写完整的 HTTPS traces URL。FlashClaw 用 OpenTelemetry Go SDK 经 OTLP/HTTP 发送 gzip 压缩的 Protobuf，以项目密钥做 Basic Auth，并指定 Langfuse v4 摄取头。启用时缺少密钥或端点格式有误会在启动阶段返回配置错误。修改 YAML 后重启 Bot，或重新运行 `flashclaw ask`。 [OpenTelemetry 集成](https://langfuse.com/integrations/native/opentelemetry) · [OTLP API 定义](https://github.com/langfuse/langfuse/blob/main/fern/apis/server/definition/opentelemetry.yml)
+省略 `endpoint` 时使用 Langfuse Cloud 日本区域的 `https://jp.cloud.langfuse.com/api/public/otel/v1/traces`。指定自托管地址时填写完整的 HTTPS traces URL。FlashClaw 用 OpenTelemetry Go SDK 经 OTLP/HTTP 发送 gzip 压缩的 Protobuf，以项目密钥做 Basic Auth，并指定 Langfuse v4 摄取头。启用时缺少密钥或端点格式有误会在启动阶段返回配置错误。修改 YAML 后重启 Bot。 [OpenTelemetry 集成](https://langfuse.com/integrations/native/opentelemetry) · [OTLP API 定义](https://github.com/langfuse/langfuse/blob/main/fern/apis/server/definition/opentelemetry.yml)
 
 ## 可见内容和关联
 
