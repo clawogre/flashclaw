@@ -6,7 +6,6 @@ require (
 	github.com/HugoSmits86/nativewebp v1.3.0
 	github.com/clipperhouse/uax29/v2 v2.7.0
 	github.com/go-telegram/bot v1.31.0
-	github.com/nsqio/go-diskqueue v1.1.0
 	github.com/pressly/goose/v3 v3.30.2
 	github.com/stretchr/testify v1.12.1
 	github.com/tiktoken-go/tokenizer v0.10.0

@@ -9,8 +9,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nsqio/go-diskqueue"
 	"github.com/stretchr/testify/require"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/diskqueue"
 )
 
 func testQueue(t *testing.T, path string) *Queue {
@@ -66,6 +67,35 @@ func TestWaitForPutAndCancellation(t *testing.T) {
 	_, err = q.Take(ctx)
 	require.ErrorIs(t, err, ErrClosed)
 	require.ErrorIs(t, q.PutBack([]byte("closed")), ErrClosed)
+}
+
+func TestRetryOpenFailureClosesMainFIFO(t *testing.T) {
+	root, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer root.Close()
+	const name = "messages"
+	dir := filepath.Join("queue", name)
+	require.NoError(t, root.MkdirAll(dir, 0700))
+	retryMeta := filepath.Join(dir, name+"-retry.diskqueue.meta.dat")
+	invalid := []byte("synthetic-private-checkpoint")
+	require.NoError(t, root.WriteFile(retryMeta, invalid, 0600))
+
+	cfg := Config{MaxBytesPerFile: 256, MinMessage: 1, MaxMessage: 50, SyncEvery: 1, SyncTimeout: time.Second}
+	q, err := Open(root, name, cfg, nil)
+	require.EqualError(t, err, `open retry FIFO "messages" failed`)
+	require.Nil(t, q)
+	got, err := root.ReadFile(retryMeta)
+	require.NoError(t, err)
+	require.Equal(t, invalid, got)
+	// Closing the successfully opened main FIFO writes its empty checkpoint.
+	got, err = root.ReadFile(filepath.Join(dir, name+".diskqueue.meta.dat"))
+	require.NoError(t, err)
+	require.Equal(t, "0\n0,0\n0,0\n", string(got))
+
+	require.NoError(t, root.Remove(retryMeta))
+	q, err = Open(root, name, cfg, nil)
+	require.NoError(t, err)
+	require.NoError(t, q.Close())
 }
 
 func TestSharedDirectoryUpgrade(t *testing.T) {
@@ -149,19 +179,31 @@ func TestSegmentRotation(t *testing.T) {
 			defer root.Close()
 			dir := filepath.Join("queue", tc.name)
 			require.NoError(t, root.MkdirAll(dir, 0700))
+			const headerSize = 4
+			const oneByteFrameSize = headerSize + 1
 			for _, part := range []struct {
 				name string
 				size int64
 			}{{tc.name, tc.main}, {tc.name + "-retry", tc.main / 64}} {
-				// Position an empty FIFO exactly one one-byte frame before rotation.
-				pos := part.size - 5
+				// A single consumed frame leaves room for exactly one one-byte frame.
+				pos := part.size - oneByteFrameSize
 				segment := filepath.Join(dir, part.name+".diskqueue.000000.dat")
-				require.NoError(t, root.WriteFile(segment, nil, 0600))
-				require.NoError(t, os.Truncate(filepath.Join(root.Name(), segment), pos))
+				header := binary.BigEndian.AppendUint32(nil, uint32(pos-headerSize))
+				require.NoError(t, root.WriteFile(segment, header, 0600))
+				f, err := root.OpenFile(segment, os.O_WRONLY, 0)
+				require.NoError(t, err)
+				truncateErr := f.Truncate(pos)
+				closeErr := f.Close()
+				require.NoError(t, truncateErr)
+				require.NoError(t, closeErr)
 				require.NoError(t, root.WriteFile(filepath.Join(dir, part.name+".diskqueue.meta.dat"),
 					fmt.Appendf(nil, "0\n0,%d\n0,%d\n", pos, pos), 0600))
 			}
-			cfg := Config{MaxBytesPerFile: tc.main, MinMessage: 1, MaxMessage: 50, SyncEvery: 1, SyncTimeout: time.Second}
+			cfg := Config{
+				MaxBytesPerFile: tc.main, MinMessage: 1,
+				MaxMessage: int32(tc.main - oneByteFrameSize - headerSize),
+				SyncEvery:  1, SyncTimeout: time.Second,
+			}
 			logf := func(diskqueue.LogLevel, string, ...any) {}
 			q, err := Open(root, tc.name, cfg, logf)
 			require.NoError(t, err)
