@@ -34,8 +34,11 @@ func TestRunPlatformsWaitsForPeerShutdown(t *testing.T) {
 				<-cleaning
 				synctest.Wait()
 				select {
-				case <-done:
+				case err := <-done:
+					close(allowReturn)
 					t.Error("shared runtime could close before peer cleanup completed")
+					require.ErrorIs(t, err, failure)
+					return
 				default:
 				}
 				close(allowReturn)

@@ -58,14 +58,12 @@ func (s *Store) ImportMemoryRollups(ctx context.Context, legacy *Store) error {
 	}
 	defer tx.Rollback()
 	q := s.q.WithTx(tx)
-	err = q.MergeMemoryRollupActivation(ctx, db.MergeMemoryRollupActivationParams{
-		FirstDay: activation.FirstDay, FirstWeek: activation.FirstWeek,
-	})
+	err = q.MergeMemoryRollupActivation(ctx, db.MergeMemoryRollupActivationParams(activation))
 	if err != nil {
 		return fmt.Errorf("import rollup activation: %w", err)
 	}
 	for _, source := range sources {
-		if err := q.CompleteMemoryRollup(ctx, db.CompleteMemoryRollupParams{Kind: source.Kind, Source: source.Source}); err != nil {
+		if err := q.CompleteMemoryRollup(ctx, db.CompleteMemoryRollupParams(source)); err != nil {
 			return fmt.Errorf("import rollup source: %w", err)
 		}
 	}

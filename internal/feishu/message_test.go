@@ -12,6 +12,7 @@ import (
 
 var fixtureConfig = config.Feishu{
 	AppID: "cli_fixture", UserOpenID: "ou_actor", BotOpenID: "ou_bot",
+	AppSecret:    "fake-feishu-test-secret",
 	GroupChatIDs: []string{"oc_group"},
 }
 
