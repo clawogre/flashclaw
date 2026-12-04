@@ -115,10 +115,14 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				assert.Equal(t, strconv.Itoa(key.ThreadID), green.form.Get("message_thread_id"))
 
 				first := waitTicker(t, ctx, requests)
+				restartRole := "system"
+				if backend == "codex" {
+					restartRole = "developer"
+				}
 				want := []tickerTestItem{
 					{kind: "user", text: conversation.RestartEvent},
 					{kind: "assistant", text: "prior answer"},
-					{kind: "system", text: conversation.RestartEvent},
+					{kind: restartRole, text: conversation.RestartEvent},
 				}
 				require.Equal(t, want, first.items)
 				startWaitFor(t, first, "supplement", "{}")

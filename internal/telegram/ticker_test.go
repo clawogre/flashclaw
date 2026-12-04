@@ -974,7 +974,7 @@ func (i tickerWireItem) appendItems(out []tickerTestItem) []tickerTestItem {
 		return append(out, tickerTestItem{"result", i.CallID, i.Output})
 	case i.Role == "tool":
 		return append(out, tickerTestItem{"result", i.ToolCallID, text})
-	case i.Role == "user" || i.Role == "system" || i.Role == "assistant" && text != "":
+	case i.Role == "user" || i.Role == "system" || i.Role == "developer" || i.Role == "assistant" && text != "":
 		out = append(out, tickerTestItem{kind: i.Role, text: text})
 		for _, part := range parts {
 			if part.Type == "image_url" || part.Type == "input_image" {
