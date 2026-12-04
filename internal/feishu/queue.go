@@ -16,7 +16,7 @@ const (
 	turnTimeout    = 10 * time.Minute
 )
 
-var errBusy = errors.New("Feishu message queue is full")
+var errBusy = errors.New("the Feishu message queue is full")
 
 type messageKey struct{ chat, id string }
 

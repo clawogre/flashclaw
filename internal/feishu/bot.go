@@ -107,7 +107,7 @@ func prepareHistory(state string, cfg config.Feishu) (string, error) {
 		}
 		info, err := os.Lstat(state)
 		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-			return "", errors.New("Feishu history directory must be private and must not be a symlink")
+			return "", errors.New("the Feishu history directory must be private and must not be a symlink")
 		}
 		if err := syncDirectory(filepath.Dir(state)); err != nil {
 			return "", errors.New("cannot sync Feishu history directory parent")
@@ -140,7 +140,7 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 		larkws.WithOnReady(func() { logger.Info("Feishu connection ready") }),
 		larkws.WithOnReconnecting(func() { logger.Warn("Feishu connection reconnecting") }))
 	if err := ws.Start(ctx); err != nil && ctx.Err() == nil {
-		return errors.New("Feishu long connection stopped")
+		return errors.New("the Feishu long connection stopped")
 	}
 	return nil
 }
@@ -152,7 +152,7 @@ func sendPost(ctx context.Context, api *lark.Client, sourceID, content string) e
 	req := larkim.NewReplyMessageReqBuilder().MessageId(sourceID).Body(body).Build()
 	resp, err := api.Im.Message.Reply(ctx, req)
 	if err != nil || resp == nil || !resp.Success() {
-		return errors.New("Feishu message reply failed")
+		return errors.New("the Feishu message reply failed")
 	}
 	return nil
 }
