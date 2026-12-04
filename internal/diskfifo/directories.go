@@ -12,7 +12,7 @@ import (
 	"github.com/nsqio/go-diskqueue"
 )
 
-// Open creates the two private FIFO directories beneath the supplied data root.
+// Open stores two independent FIFOs in one private directory beneath the supplied data root.
 func Open(data *os.Root, name string, cfg Config, logf diskqueue.AppLogFunc) (*Queue, error) {
 	parent, err := openDirectory(data, "queue")
 	if err != nil {
@@ -30,19 +30,15 @@ func Open(data *os.Root, name string, cfg Config, logf diskqueue.AppLogFunc) (*Q
 		return nil, errors.New("queue directory replaced")
 	}
 
-	main, mainPath, err := openFIFO(root, filepath.Join(data.Name(), "queue"), name)
+	// Keep the original main path and leave the former retry directory untouched.
+	dir, path, err := openFIFO(root, filepath.Join(data.Name(), "queue"), name)
 	if err != nil {
-		return nil, err
-	}
-	retry, retryPath, err := openFIFO(root, filepath.Join(data.Name(), "queue"), name+"-retry")
-	if err != nil {
-		_ = main.Close()
 		return nil, err
 	}
 	return &Queue{
-		regular:  diskqueue.New(name, mainPath, cfg.MaxBytesPerFile, cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf),
-		priority: diskqueue.New(name+"-retry", retryPath, max(cfg.MaxBytesPerFile/64, 1<<20), cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf),
-		dirs:     [2]*os.File{main, retry},
+		regular:  diskqueue.New(name, path, cfg.MaxBytesPerFile, cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf),
+		priority: diskqueue.New(name+"-retry", path, max(cfg.MaxBytesPerFile/64, 1<<20), cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf),
+		dir:      dir,
 		ready:    make(chan struct{}, 1),
 		closed:   make(chan struct{}),
 	}, nil

@@ -30,7 +30,7 @@ type Queue struct {
 	closed            chan struct{}
 	closeOnce         sync.Once
 	closeErr          error
-	dirs              [2]*os.File
+	dir               *os.File
 }
 
 func (q *Queue) Put(b []byte) error { return q.put(q.regular, b) }
@@ -122,7 +122,9 @@ func (q *Queue) tryTake(ctx context.Context) ([]byte, bool) {
 func (q *Queue) Close() error {
 	q.closeOnce.Do(func() {
 		close(q.closed)
-		q.closeErr = errors.Join(q.priority.Close(), q.regular.Close(), q.dirs[1].Close(), q.dirs[0].Close())
+		// Both FIFOs can use the directory path while flushing on close.
+		q.closeErr = errors.Join(q.priority.Close(), q.regular.Close())
+		q.closeErr = errors.Join(q.closeErr, q.dir.Close())
 	})
 	return q.closeErr
 }

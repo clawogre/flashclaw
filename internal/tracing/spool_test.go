@@ -29,21 +29,18 @@ func TestTraceSpoolResumesPriorityRowsInDataDir(t *testing.T) {
 	closeSpool()
 	require.NoError(t, errRegular)
 	require.NoError(t, errPriority)
+	dir := filepath.Join(data, "queue", "langfuse-observations")
+	info, err := os.Stat(dir)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0700), info.Mode().Perm())
 	for _, name := range []string{"langfuse-observations", "langfuse-observations-retry"} {
-		dir := filepath.Join(data, "queue", name)
-		info, err := os.Stat(dir)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0700), info.Mode().Perm())
-		entries, err := os.ReadDir(dir)
-		require.NoError(t, err)
-		require.NotEmpty(t, entries)
-		for _, entry := range entries {
-			info, err := entry.Info()
+		for _, suffix := range []string{".diskqueue.000000.dat", ".diskqueue.meta.dat"} {
+			info, err := os.Stat(filepath.Join(dir, name+suffix))
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
-			assert.Contains(t, entry.Name(), name+".diskqueue.")
 		}
 	}
+	assert.NoDirExists(t, filepath.Join(data, "queue", "langfuse-observations-retry"))
 	assert.NoDirExists(t, filepath.Join(work, "data", "queue"))
 
 	var rows [][]byte

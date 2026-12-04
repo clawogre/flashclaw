@@ -212,8 +212,9 @@ func TestSplitMemoryAndQueue(t *testing.T) {
 	require.NoError(t, w.queue.PutBack([]byte{2, 0, 0, 0, 0, 0, 0, 0}))
 	require.NoError(t, w.queue.Close())
 	for _, name := range []string{"memory-epochs", "memory-epochs-retry"} {
-		require.FileExists(t, filepath.Join(data, "queue", name, name+".diskqueue.meta.dat"))
+		require.FileExists(t, filepath.Join(data, "queue", "memory-epochs", name+".diskqueue.meta.dat"))
 	}
+	require.NoDirExists(t, filepath.Join(data, "queue", "memory-epochs-retry"))
 	for _, name := range oldNames {
 		got, err := os.ReadFile(filepath.Join(legacy, name))
 		require.NoError(t, err)
