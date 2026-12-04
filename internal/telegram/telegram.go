@@ -19,6 +19,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
@@ -1021,8 +1022,8 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
 		diagnostic, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
-		version, _ := ctx.Value(buildVersionKey{}).(string)
-		err = sendTurnError(ctx, b, k, formatTurnError(detail, diagnostic, timestamp, turnID, reason, version))
+		version := turnprogress.BuildVersion(ctx)
+		err = sendTurnError(ctx, b, k, turnprogress.FormatTurnError(detail, diagnostic, timestamp, turnID, reason, version, turnProgressMaxUTF16))
 	} else if reply.question != nil {
 		deliveryKind = "question"
 		err = reply.question.send(ctx, b)
