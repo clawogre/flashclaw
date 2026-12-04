@@ -7,30 +7,15 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRichTextInlineSmile(t *testing.T) {
-	for _, tc := range []struct {
-		name    string
-		input   string
-		content string
-	}{
-		{"marker only", ":feishu-SMILE:", `[{"tag":"emotion","emoji_type":"SMILE"}]`},
-		{"repeated with whitespace", "  :feishu-SMILE:  :feishu-SMILE: ",
-			`[{"tag":"text","text":"  "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":"  "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":" "}]`},
-		{"Unicode", "世界 :feishu-SMILE: 👩‍💻",
-			`[{"tag":"text","text":"世界 "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":" 👩‍💻"}]`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			require.JSONEq(t, `{"zh_cn":{"content":[`+tc.content+`]}}`, richText(tc.input))
-		})
-	}
-}
-
-func TestRichTextInlineSmileFallsBack(t *testing.T) {
+func TestRichTextKeepsSmileMarkerLiteral(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		input string
 		tag   string
 	}{
+		{"marker only", ":feishu-SMILE:", "md"},
+		{"repeated with whitespace", "  :feishu-SMILE:  :feishu-SMILE: ", "md"},
+		{"mixed Unicode", "世界 :feishu-SMILE: 👩‍💻", "md"},
 		{"Markdown", "**你好** :feishu-SMILE:", "md"},
 		{"list", "- 你好 :feishu-SMILE:", "md"},
 		{"inline code", "` :feishu-SMILE: `", "md"},

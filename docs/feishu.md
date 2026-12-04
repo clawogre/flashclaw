@@ -66,18 +66,17 @@ model:
 
 ## 离线验证与试用验收
 
-Issue #148 的合成预览采用该 Issue 引用的节点 `{"tag":"emotion","emoji_type":"SMILE"}`。官方页面通过普通 HTTP 抓取只返回 JavaScript 外壳，页面正文尚未独立核验。预览只识别模型答复中的 `:feishu-SMILE:`。标记区分大小写，两侧必须是普通 ASCII 空格或行首、行尾，可以单独发送，也可以重复。整条答复限单行，行首少于四个空格。标记之外接受普通空格、Unicode 字母、数字、组合标记、部分 Unicode 表情所用的符号和零宽连接符。其余输入沿用原富文本流程并保留标记字面文本，包括带标点、多行、制表符、Markdown、代码、链接、地址、转义、未知标记或方括号的输入。含表情节点的行只使用 `text` 和 `emotion`，保留相邻文字顺序及空格。入站仍沿用现有文本准入，方括号和标记作为字面文本传递。 [飞书发送消息内容结构](https://open.feishu.cn/document/server-docs/im-v1/message/create_json)
+PR #150 的维护者审阅回复记录了对飞书官方 `create_json` 页面缓存的核对，确认 `post` 支持 `{"tag":"emotion","emoji_type":"SMILE"}`。#148 的预览仅限显式调用的离线 Go 测试 `TestOfflineFeishuSmilePost`，由测试直接构造以下 `content`，交给进程内 SDK 假传输。运行时没有预览开关，普通回复中的标记保留为字面文本。 [维护者审阅回复](https://github.com/clawogre/flashclaw/pull/150#issuecomment-7419451364) · [飞书发送消息内容结构](https://open.feishu.cn/document/server-docs/im-v1/message/create_json)
 
-后续在已获授权的独立飞书试用环境中，用合成答复依次发送以下样例，核对发送是否成功、客户端显示及空格。混排布局和入站结构化表情的表示仍待实测。
+```json
+{"zh_cn":{"content":[[{"tag":"text","text":"你好  "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":"  👋"}]]}}
+```
 
-| 合成答复 | 客户端验收项 |
-| --- | --- |
-| `你好  :feishu-SMILE: 世界` | 表情显示在两段文字之间，核对两侧空格 |
-| `:feishu-SMILE:` | 独立表情可见 |
-| `你好 👋` | Unicode 表情按普通答复显示 |
-| `**你好** 👋 :feishu-SMILE:` | 粗体和 Unicode 表情沿用原 Markdown 显示，标记保留字面形式 |
+```json
+{"zh_cn":{"content":[[{"tag":"emotion","emoji_type":"SMILE"}]]}}
+```
 
-再从测试客户端分别发送字面 `[OK]`、Unicode 表情和客户端表情选择器中的表情，比较脱敏入站事件的消息类型、内容和模型收到的文本。根据客户端实测结果再讨论映射，Issue #148 继续开放。
+实际验收需另行授权，使用独立租户的专用测试应用、测试用户和获准的发送权限。获授权后，由独立测试工具以 `msg_type: "post"` 发送上述原样 `content`，核对接口回执、独立表情及混排顺序和空格，并以普通 Markdown 和 Unicode 回复为对照。实际接口接收、客户端渲染和入站结构化表情仍待验证。现有资料未确认任何 Create Message 状态及业务码组合可保证在投递前拒绝，缺失回执时不降级重发。#148 仍开放。
 
 离线测试使用合成 SDK 事件、临时 SQLite 和假模型及回复传输，覆盖鉴权、结构化提及键冲突、进程重启后的重复投递和历史续接、认领失败、按聊天并行、回复来源和追踪隔离。GitHub CI 负责运行 Go 测试；这些测试不会登录真实账号。
 

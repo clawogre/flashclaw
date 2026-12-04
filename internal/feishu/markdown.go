@@ -8,61 +8,22 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf8"
 )
 
-type postNode struct {
-	Tag       string  `json:"tag"`
-	Text      *string `json:"text,omitempty"`
-	EmojiType string  `json:"emoji_type,omitempty"`
-}
-
 func richText(text string) string {
-	nodes := inlineSmileNodes(text)
-	if nodes == nil {
-		tag := "text"
-		if text != "" && nativePostMarkdown(text) {
-			tag = "md"
-		}
-		nodes = []postNode{{Tag: tag, Text: &text}}
+	tag := "text"
+	if text != "" && nativePostMarkdown(text) {
+		tag = "md"
+	}
+	type node struct {
+		Tag  string `json:"tag"`
+		Text string `json:"text"`
 	}
 	post := map[string]struct {
-		Content [][]postNode `json:"content"`
-	}{"zh_cn": {Content: [][]postNode{nodes}}}
+		Content [][]node `json:"content"`
+	}{"zh_cn": {Content: [][]node{{{Tag: tag, Text: text}}}}}
 	content, _ := json.Marshal(post)
 	return string(content)
-}
-
-const inlineSmileMarker = ":feishu-SMILE:"
-
-func inlineSmileNodes(text string) []postNode {
-	if !strings.Contains(text, inlineSmileMarker) || strings.HasPrefix(text, "    ") || !utf8.ValidString(text) {
-		return nil
-	}
-	var nodes []postNode
-	for rest := text; ; {
-		before, after, found := strings.Cut(rest, inlineSmileMarker)
-		// Keep the preview to one line of plain text. The allowlist excludes
-		// punctuation, address syntax, escapes and other marker spellings.
-		if strings.ContainsFunc(before, func(r rune) bool {
-			return r != ' ' && !unicode.IsLetter(r) && !unicode.IsNumber(r) &&
-				!unicode.IsMark(r) && !unicode.Is(unicode.So, r) && r != '\u200d'
-		}) {
-			return nil
-		}
-		if before != "" {
-			nodes = append(nodes, postNode{Tag: "text", Text: &before})
-		}
-		if !found {
-			return nodes
-		}
-		if (before != "" && !strings.HasSuffix(before, " ")) ||
-			(after != "" && !strings.HasPrefix(after, " ")) {
-			return nil
-		}
-		nodes = append(nodes, postNode{Tag: "emotion", EmojiType: "SMILE"})
-		rest = after
-	}
 }
 
 var (

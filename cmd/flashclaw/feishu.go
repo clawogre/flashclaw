@@ -28,11 +28,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, feishu.Memory, *tools.Registry) error,
 	startTelegram func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Store, string, func(context.Context) string) error,
 ) error {
-	promptForFeishu := prompt + `
-
-You are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn.
-For the inline smile preview, you may use :feishu-SMILE: on its own or as a separate token bounded by ASCII spaces or the start or end of a single plain-text line. Keep the rest of that line to letters, numbers, ASCII spaces and simple Unicode emoji. Use at most three leading spaces and no tabs. Avoid punctuation, Markdown, code, links, addresses, escapes and other markers in that reply. Prefer ordinary Unicode emoji when using Markdown.
-`
+	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."
 	state := filepath.Join(layout.DataDir, "feishu")
 	if layout.DataDir == "" {
 		state = filepath.Join(layout.WorkDir, ".flashclaw-feishu")
