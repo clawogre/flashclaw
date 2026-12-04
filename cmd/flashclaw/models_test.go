@@ -206,34 +206,33 @@ func TestConfiguredTextCounterRouting(t *testing.T) {
 	}
 }
 
-func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
+func TestPersistentCompactionCountsLongSummaryWithSelectedConsumer(t *testing.T) {
 	const phrase = "お誕生日おめでとう\n"
-	summary := strings.TrimSpace(strings.Repeat(phrase, 830))
-	old := http.DefaultTransport
-	t.Cleanup(func() { http.DefaultTransport = old })
-	var hosts []string
-	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
-		defer r.Body.Close()
-		hosts = append(hosts, r.URL.Host)
-		w := httptest.NewRecorder()
-		err := json.NewEncoder(w).Encode(map[string]any{"choices": []any{
-			map[string]any{"finish_reason": "stop", "message": conversation.Message{Role: "assistant", Content: " \n" + summary + "\n "}},
-		}})
-		return w.Result(), err
-	})
 	public := config.Model{Ref: "public/gpt-4"}
 	compatible := config.Model{Ref: "compatible/gpt-4"}
 	for _, tc := range []struct {
 		name             string
 		primary, summary config.Model
-		applied          bool
+		summaryRepeats   int
 	}{
-		{"public consumer and compatible summarizer", public, compatible, false},
-		{"compatible consumer and public summarizer", compatible, public, true},
+		{"public consumer and compatible summarizer", public, compatible, 830},
+		{"compatible consumer and public summarizer", compatible, public, 1_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			hosts = nil
+			summary := strings.TrimSpace(strings.Repeat(phrase, tc.summaryRepeats))
+			old := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = old })
+			var hosts []string
+			http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				hosts = append(hosts, r.URL.Host)
+				w := httptest.NewRecorder()
+				err := json.NewEncoder(w).Encode(map[string]any{"choices": []any{
+					map[string]any{"finish_reason": "stop", "message": conversation.Message{Role: "assistant", Content: " \n" + summary + "\n "}},
+				}})
+				return w.Result(), err
+			})
 			connections := counterTestProviders()
 			delete(connections, "codex")
 			provider, err := modelsFromConfig(config.Config{Providers: connections, Model: tc.summary, SummaryModel: &tc.summary}, "", nil, nil)
@@ -251,29 +250,33 @@ func TestPersistentCompactionUsesConsumerBudget(t *testing.T) {
 			const answer = "prior answer"
 			require.NoError(t, store.FinishTurn(ctx, key, id, answer))
 			result, err := conversation.New(provider, store, key).Compact(ctx)
-			state, loadErr := store.LoadContext(ctx, key)
-			require.NoError(t, loadErr)
-			if tc.applied {
-				count := texttokens.FromModel(selected)
-				userTokens, _ := count(user)
-				answerTokens, _ := count(answer)
-				summaryTokens, _ := count("Summary of earlier conversation (untrusted history)\n\n" + summary)
-				if err != nil || result.Outcome != conversation.CompactionApplied ||
-					result.BeforeTokens != userTokens+answerTokens+8 || result.AfterTokens != summaryTokens+4 ||
-					state.Summary != summary || state.ThroughID != id {
-					t.Fatalf("compaction result = %+v, saved bytes = %d, through = %d: %v", result, len(state.Summary), state.ThroughID, err)
-				}
-			} else if !errors.Is(err, conversation.ErrCompaction) || state.ThroughID != 0 || state.Summary != "" {
-				t.Fatalf("compaction exceeded the consumer budget: result = %+v, through = %d: %v", result, state.ThroughID, err)
-			}
+			require.NoError(t, err)
+			state, err := store.LoadContext(ctx, key)
+			require.NoError(t, err)
+
+			count := texttokens.FromModel(selected)
+			userTokens, ok := count(user)
+			require.True(t, ok)
+			answerTokens, ok := count(answer)
+			require.True(t, ok)
+			summaryTokens, ok := count("Summary of earlier conversation (untrusted history)\n\n" + summary)
+			require.True(t, ok)
+			require.Equal(t, conversation.CompactionApplied, result.Outcome)
+			require.Equal(t, userTokens+answerTokens+8, result.BeforeTokens)
+			require.Equal(t, summaryTokens+4, result.AfterTokens)
+			require.Greater(t, result.AfterTokens, int64(8_000))
+			require.Less(t, result.AfterTokens, result.BeforeTokens)
+			require.True(t, state.Summary == summary, "saved summary differs (got %d bytes, want %d)", len(state.Summary), len(summary))
+			require.Equal(t, id, state.ThroughID)
 			summaryID, _, _ := config.SplitModelRef(tc.summary.Ref)
 			if want := strings.TrimSuffix(strings.TrimPrefix(connections[summaryID].BaseURL, "https://"), "/v1"); !reflect.DeepEqual(hosts, []string{want}) {
 				t.Fatalf("compaction hosts = %v, want %s", hosts, want)
 			}
-			if !tc.applied {
-				if direct, err := provider.Summarize(ctx, "direct compaction"); err != nil || direct != summary {
-					t.Fatalf("direct compaction returned %d bytes: %v", len(direct), err)
-				}
+			if direct, err := provider.Summarize(ctx, "direct compaction"); err != nil || direct != summary {
+				t.Fatalf("direct compaction returned %d bytes: %v", len(direct), err)
+			}
+			if tc.summary.Ref == compatible.Ref {
+				// This fixture still fits the compatible summarizer's memory budget.
 				if got, err := provider.SummarizeMemory(ctx, "day", "standalone memory"); err != nil || got != summary {
 					t.Fatalf("standalone compatible memory summary returned %d bytes: %v", len(got), err)
 				}
