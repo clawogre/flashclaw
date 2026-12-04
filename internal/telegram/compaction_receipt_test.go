@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
-	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -18,23 +17,20 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
-func TestManualCompactionReceiptWithGroupPacer(t *testing.T) {
+func TestManualCompactionReceipt(t *testing.T) {
 	const summary = "short summary"
 	key := conversation.Key{ChatID: -1002020, ThreadID: 42}
 	for _, tc := range []struct {
 		name        string
-		used        int
 		uncertain   string
 		failSummary bool
 		wantCalls   []string
 	}{
-		{name: "initial send paced", used: groupProgressQuota, wantCalls: []string{"receipt"}},
-		{name: "completion edit paced", used: groupProgressQuota - 1, wantCalls: []string{"start", "receipt"}},
 		{name: "edit acknowledged", wantCalls: []string{"start", "edit"}},
 		{name: "initial send uncertain", uncertain: "send", wantCalls: []string{"start"}},
 		{name: "edit uncertain", uncertain: "edit", wantCalls: []string{"start", "edit"}},
-		{name: "summary failed with progress paced", used: groupProgressQuota, failSummary: true, wantCalls: []string{"error"}},
-		{name: "all slots used", used: groupMessageQuota},
+		{name: "edit missing message ID", uncertain: "missing_edit_id", wantCalls: []string{"start", "edit"}},
+		{name: "summary failed", failSummary: true, wantCalls: []string{"start", "error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store := openContextTestStore(t)
@@ -42,13 +38,7 @@ func TestManualCompactionReceiptWithGroupPacer(t *testing.T) {
 			appendContextTestTurns(t, store, key, seed)
 			before, _ := loadContextTestTurns(t, store, key)
 			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithTimeout(withMessagePacer(t.Context(), true), time.Minute)
-				defer cancel()
-				for range tc.used {
-					if err := paceTelegramMessage(ctx, false); err != nil {
-						t.Fatal(err)
-					}
-				}
+				ctx := t.Context()
 				startSent := make(chan struct{}, 1)
 				core, logs := observer.New(zap.WarnLevel)
 				var calls []string
@@ -72,6 +62,10 @@ func TestManualCompactionReceiptWithGroupPacer(t *testing.T) {
 						calls = append(calls, "edit")
 						if r.FormValue("message_id") != "50" {
 							t.Errorf("edit did not use the progress message ID: %v", r.Form)
+						}
+						if tc.uncertain == "missing_edit_id" {
+							telegramOK(w, models.Message{})
+							return
 						}
 						if tc.uncertain == "edit" {
 							_, _ = w.Write([]byte("invalid result after edit"))
@@ -97,12 +91,10 @@ func TestManualCompactionReceiptWithGroupPacer(t *testing.T) {
 					t.Fatal(err)
 				}
 				model := contextTestModel{summarize: func(ctx context.Context, _ string) (string, error) {
-					if tc.used < groupProgressQuota {
-						select {
-						case <-startSent:
-						case <-ctx.Done():
-							return "", ctx.Err()
-						}
+					select {
+					case <-startSent:
+					case <-ctx.Done():
+						return "", ctx.Err()
 					}
 					if tc.failSummary {
 						return "", conversation.ErrCompactionInputTooLarge

@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
-	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -718,17 +717,14 @@ func startTickerTopic(t *testing.T, ctx context.Context, provider conversation.M
 	var nextID atomic.Int32
 	nextID.Store(100)
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		var sendID int
 		switch method {
 		case "sendMessage", "sendRichMessage", "editMessageText":
-			outputs <- contextTestOutput{method, r.MultipartForm.Value}
-			id := int(nextID.Add(1))
-			telegramOK(w, models.Message{ID: id})
-		case "setMessageReaction", "sendChatAction":
-			telegramOK(w, true)
-		default:
-			t.Errorf("unexpected Telegram call %s", method)
-			w.WriteHeader(http.StatusBadRequest)
+			// Keep the fixture's existing send IDs based on request order.
+			// Edit receipts echo their target ID.
+			sendID = int(nextID.Add(1))
 		}
+		contextTestReplyWithID(t, w, r, method, outputs, sendID)
 	})
 	b, err := bot.New(contextTestToken, opts...)
 	require.NoError(t, err)

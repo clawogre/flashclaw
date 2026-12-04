@@ -54,7 +54,7 @@ func TestSendFinalReply(t *testing.T) {
 		{name: "missing chat is not unsupported", status: 404, body: `{"ok":false,"error_code":404,"description":"Not Found: chat not found"}`, wantErr: true},
 		{name: "unauthorized", status: 401, body: `{"ok":false,"error_code":401,"description":"Unauthorized"}`, wantErr: true},
 		{name: "forbidden", status: 403, body: `{"ok":false,"error_code":403,"description":"Forbidden"}`, wantErr: true},
-		{name: "rate limited", status: 429, body: `{"ok":false,"error_code":429,"parameters":{"retry_after":1}}`, wantErr: true},
+		{name: "rate limited", status: 429, body: `{"ok":false,"error_code":429,"parameters":{"retry_after":60}}`, wantErr: true},
 		{name: "ambiguous server failure", status: 500, body: `{"ok":false,"error_code":500,"description":"Internal Server Error"}`, wantErr: true},
 		{name: "non-Telegram bad request", status: 400, body: "<html>Bad Request</html>", wantErr: true},
 		{name: "malformed success result", status: 200, body: `{"ok":true,"result":"unexpected","error_code":400}`, wantErr: true},

@@ -27,7 +27,7 @@ func TestRecoveryMarkerAuthorizationAndClaim(t *testing.T) {
 	require.NoError(t, store.save(allowed, progress))
 	require.NoError(t, store.save(denied, acknowledgedProgress{}))
 	require.NoError(t, otherUser.save(allowed, acknowledgedProgress{}))
-	markers, err := store.listAuthorized(map[int64]*messagePacer{allowed.ChatID: {}})
+	markers, err := store.listAuthorized(map[int64]bool{allowed.ChatID: true})
 	require.NoError(t, err)
 	require.Equal(t, []recoveryMarker{{key: allowed, progress: progress}}, markers)
 
@@ -47,7 +47,7 @@ func TestRecoveryMarkerAuthorizationAndClaim(t *testing.T) {
 	stopped, cancel := context.WithCancel(t.Context())
 	cancel()
 	require.ErrorIs(t, marker.resume(stopped, store.claim, send, turn), context.Canceled)
-	markers, err = store.listAuthorized(map[int64]*messagePacer{allowed.ChatID: {}})
+	markers, err = store.listAuthorized(map[int64]bool{allowed.ChatID: true})
 	require.NoError(t, err)
 	require.Len(t, markers, 1)
 	require.NoError(t, marker.resume(t.Context(), store.claim, send, turn))
@@ -206,7 +206,7 @@ func TestRecoveryWorkerPreservesMarkerAcrossStopBeforeDispatch(t *testing.T) {
 				return "", conversation.ErrShutdown
 			})
 			serve(ctx, b, key, queue, provider, &summaryTurnHistory{}, zap.NewNop(), nil, nil)
-			markers, err := files.listAuthorized(map[int64]*messagePacer{key.ChatID: {}})
+			markers, err := files.listAuthorized(map[int64]bool{key.ChatID: true})
 			require.NoError(t, err)
 			require.Len(t, markers, 1)
 			if duringNotice {

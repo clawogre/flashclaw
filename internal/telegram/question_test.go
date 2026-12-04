@@ -339,7 +339,6 @@ func (f *questionBotTest) answered(m models.Message, input string, first, second
 
 func (f *questionBotTest) quiet() {
 	f.t.Helper()
-	time.Sleep(2 * chatMessageSpacing)
 	synctest.Wait()
 	if len(f.requests) != 0 || len(f.output) != 0 || len(f.acks) != 0 {
 		f.t.Fatalf("unexpected pending requests=%d messages=%d acknowledgments=%d", len(f.requests), len(f.output), len(f.acks))

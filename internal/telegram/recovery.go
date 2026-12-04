@@ -112,7 +112,7 @@ type recoveryMarker struct {
 
 // listAuthorized builds a bounded startup worklist. The worker must still
 // claim its marker through the store before publishing or starting recovery.
-func (s recoveryFiles) listAuthorized(allowed map[int64]*messagePacer) ([]recoveryMarker, error) {
+func (s recoveryFiles) listAuthorized(allowed map[int64]bool) ([]recoveryMarker, error) {
 	entries, err := os.ReadDir(s.directory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -125,7 +125,7 @@ func (s recoveryFiles) listAuthorized(allowed map[int64]*messagePacer) ([]recove
 		var user int64
 		var key conversation.Key
 		n, err := fmt.Sscanf(entry.Name(), "%d_%d_%d.json", &user, &key.ChatID, &key.ThreadID)
-		if err != nil || n != 3 || user != s.userID || allowed[key.ChatID] == nil ||
+		if err != nil || n != 3 || user != s.userID || !allowed[key.ChatID] ||
 			key.ThreadID < 0 || key.ThreadID == 1 || filepath.Base(s.name(key)) != entry.Name() {
 			continue
 		}

@@ -17,6 +17,7 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -260,7 +261,7 @@ func TestReasoningSummaryStopsAfterAPIFailure(t *testing.T) {
 					if method == "sendMessage" {
 						return http.StatusOK, reasoningSummaryTestOK, nil
 					}
-					return status, fmt.Sprintf("{\"ok\":false,\"error_code\":%d,\"parameters\":{\"retry_after\":1}}", status), nil
+					return status, fmt.Sprintf("{\"ok\":false,\"error_code\":%d,\"parameters\":{\"retry_after\":60}}", status), nil
 				})
 				progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 				report, finish := progress.reportSummary, progress.finish
@@ -479,11 +480,11 @@ func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
 	})
 }
 
-func TestLastTickerNoticeStaysWithItsTriggerInPacedBatch(t *testing.T) {
+func TestLastTickerNoticeStaysWithItsTriggerInBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
 		key := reasoningSummaryTestTopic
-		ctx := withTopicTickers(withMessagePacer(t.Context(), false), nil, key, time.Now)
+		ctx := withTopicTickers(t.Context(), nil, key, time.Now)
 		tickers := tickersIn(ctx)
 		progress := startTurnProgress(ctx, b, key)
 		defer progress.finish()
@@ -509,6 +510,31 @@ func TestLastTickerNoticeStaysWithItsTriggerInPacedBatch(t *testing.T) {
 		resumed.finish()
 		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
 		require.Equal(t, "⏱️ 定时器 first 正在处理", progressTextWithoutTimestamps(t, sent.Get("text")))
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestReasoningSummaryCountsAttemptsSeparatelyFromSubmissions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		b, calls := newReasoningSummaryTestBot(t, func(context.Context, string) (int, string, error) {
+			attempts++
+			if attempts == 1 {
+				return http.StatusTooManyRequests, `{"ok":false,"error_code":429}`, nil
+			}
+			return http.StatusOK, reasoningSummaryTestOK, nil
+		})
+		o := newTelegramOutbox(t.Context(), zap.NewNop())
+		defer o.close()
+		progress := startTurnProgress(context.WithValue(t.Context(), outboxKey{}, o), b, reasoningSummaryTestTopic)
+		progress.reportSummary("fixture")
+		first := nextReasoningSummaryCall(t, calls, "sendMessage")
+		result := progress.finish()
+		second := nextReasoningSummaryCall(t, calls, "sendMessage")
+		require.Equal(t, first, second)
+		require.Equal(t, 1, result.send.submissions)
+		require.Equal(t, 2, result.send.attempts)
+		require.Equal(t, "sent", result.send.outcome)
 		noReasoningSummaryCall(t, calls)
 	})
 }
