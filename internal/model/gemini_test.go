@@ -1,0 +1,442 @@
+package model
+
+import (
+	"bytes"
+	"compress/gzip"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/png"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"google.golang.org/protobuf/proto"
+
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
+)
+
+const geminiFixtureKey = "synthetic-google-fixture"
+const geminiFixtureReply = `{"candidates":[{"content":{"role":"model","parts":[{"text":"final "}]}}]}
+
+data: {"candidates":[{"content":{"role":"model","parts":[{"text":"reply","thoughtSignature":"RklOQUw="}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":2,"thoughtsTokenCount":3,"totalTokenCount":17}}`
+
+func geminiFixtureTransport(t *testing.T, respond func(*http.Request) (*http.Response, error)) *Gemini {
+	t.Helper()
+	g, err := NewGemini(geminiFixtureKey, &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, "generativelanguage.googleapis.com", r.URL.Host)
+		assert.Equal(t, geminiFixtureKey, r.Header.Get("x-goog-api-key"))
+		assert.Empty(t, r.Header.Get("Authorization"))
+		assert.NotContains(t, r.URL.String(), geminiFixtureKey)
+		return respond(r)
+	})})
+	require.NoError(t, err)
+	return g
+}
+
+func TestGeminiCatalog(t *testing.T) {
+	var pages []string
+	var fail, loop bool
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, http.MethodGet, r.Method)
+		assert.Equal(t, "/v1beta/models", r.URL.Path)
+		assert.Equal(t, "100", r.URL.Query().Get("pageSize"))
+		token := r.URL.Query().Get("pageToken")
+		pages = append(pages, token)
+		w := httptest.NewRecorder()
+		switch {
+		case fail:
+			w.Header().Set("Location", "https://redirect.invalid/"+geminiFixtureKey)
+			w.WriteHeader(http.StatusTemporaryRedirect)
+		case token == "":
+			_, _ = io.WriteString(w, `{"nextPageToken":"second+/=","models":[
+				{"name":"models/gemini-3-pro","supportedGenerationMethods":["generateContent"]},
+				{"name":"models/gemini-3-pro-image","supportedGenerationMethods":["generateContent"]},
+				{"name":"models/gemini-2.5-flash-preview-tts","supportedGenerationMethods":["generateContent"]},
+				{"name":"models/gemini-embedding-001","supportedGenerationMethods":["embedContent"]},
+				{"name":"models/gemini-2.5-flash-native-audio","supportedGenerationMethods":["bidiGenerateContent"]},
+				{"name":"models/gemini-catalog-only","supportedGenerationMethods":["countTokens"]},
+				{"name":"models/imagen-4","supportedGenerationMethods":["predict"]}]}`)
+		case loop:
+			_, _ = io.WriteString(w, `{"nextPageToken":"second+/="}`)
+		default:
+			_, _ = io.WriteString(w, `{"models":[{"name":"gemini-3-pro","supportedGenerationMethods":["generateContent"]},
+				{"name":"models/gemini-2.5-flash","supportedGenerationMethods":["generateContent"]}]}`)
+		}
+		return w.Result(), nil
+	})
+	manual := g.ChatModelID(" models/gemini-manual ")
+	catalog := NewCatalog([]string{manual, "gemini-catalog-only"}, g.DiscoverModels)
+	fail = true
+	entries, cached, err := catalog.List(t.Context())
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), geminiFixtureKey)
+	assert.False(t, cached)
+	require.Len(t, entries, 2)
+	assert.Equal(t, "gemini-manual", entries[1].ID)
+
+	pages = nil
+	fail = false
+	entries, cached, err = catalog.List(t.Context())
+	require.NoError(t, err)
+	assert.False(t, cached)
+	assert.Equal(t, []string{"", "second+/="}, pages)
+	assert.Equal(t, []CatalogEntry{
+		{ID: "gemini-2.5-flash", Chat: ChatSupported},
+		{ID: "gemini-3-pro", Chat: ChatSupported},
+		{ID: "gemini-manual"},
+	}, entries)
+	assert.True(t, catalog.KnownNonChat("gemini-catalog-only"))
+
+	loop = true
+	entries, cached, err = catalog.List(t.Context())
+	require.ErrorContains(t, err, "page token")
+	assert.True(t, cached)
+	require.Len(t, entries, 3)
+	assert.True(t, entries[0].Stale)
+	assert.True(t, entries[1].Stale)
+	assert.False(t, entries[2].Stale)
+}
+
+func TestGeminiCatalogPageLimit(t *testing.T) {
+	pages := 0
+	g := geminiFixtureTransport(t, func(*http.Request) (*http.Response, error) {
+		pages++
+		w := httptest.NewRecorder()
+		_, _ = fmt.Fprintf(w, `{"nextPageToken":"page-%d"}`, pages)
+		return w.Result(), nil
+	})
+	_, err := g.DiscoverModels(t.Context())
+	require.ErrorContains(t, err, "page limit")
+	assert.Equal(t, geminiCatalogPages, pages)
+}
+
+func TestGeminiStreamingImageAndToolContinuation(t *testing.T) {
+	const thought = `{"text":"private thought","thought":true,"thoughtSignature":"VEhPVUdIVA=="}`
+	const signedText = `{"text":"Working. ","thoughtSignature":"VEVYVA=="}`
+	const first = `{"functionCall":{"id":"first","name":"lookup","args":{"q":"one"}},"thoughtSignature":"Q0FMTC0x"}`
+	const second = `{"functionCall":{"id":"second","name":"lookup","args":{"q":"two"}}}`
+	const third = `{"functionCall":{"name":"lookup","args":{"q":"three"},"willContinue":false},"thoughtSignature":"Q0FMTC0z"}`
+	var requests []string
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, http.MethodPost, r.Method)
+		assert.Equal(t, "sse", r.URL.Query().Get("alt"))
+		assert.NotNil(t, r.Body)
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer r.Body.Close()
+		requests = append(requests, string(raw))
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "text/event-stream")
+		switch len(requests) {
+		case 1:
+			assert.Equal(t, "/v1beta/models/gemini-3-pro:streamGenerateContent", r.URL.Path)
+			_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[%s,%s,%s]}}]}\n\n", thought, signedText, first)
+			_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[%s]},\"finishReason\":\"STOP\"}]}\n\n", second)
+		case 2:
+			_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[%s]},\"finishReason\":\"STOP\"}]}\n\n", third)
+		default:
+			_, _ = fmt.Fprintf(w, "data: %s\n\n", geminiFixtureReply)
+		}
+		return w.Result(), nil
+	})
+	p, err := g.NewModel("models/gemini-3-pro", "fixture instructions")
+	require.NoError(t, err)
+	tool := &openAIToolStub{}
+	p.tools = tool
+	dir := t.TempDir()
+	history := openModelHistory(t, filepath.Join(dir, "history.db"))
+	images := vision.NewStore(dir, history)
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
+	ctx := conversation.WithImageStore(t.Context(), images)
+	imageID, err := images.Put(ctx, &pixels)
+	require.NoError(t, err)
+
+	key := conversation.Key{ChatID: 38, ThreadID: 4}
+	var intermediate []string
+	ctx = conversation.WithToolRoundTextSink(ctx, func(text string) { intermediate = append(intermediate, text) })
+	reply, err := conversation.New(p, history, key).ReplyWithImageID(ctx, "fixture photo", imageID, images)
+	require.NoError(t, err)
+	assert.Equal(t, "final reply", reply)
+	assert.Equal(t, []string{"Working. "}, intermediate)
+	assert.Equal(t, []string{`{"q":"one"}`, `{"q":"two"}`, `{"q":"three"}`}, tool.calls)
+	require.Len(t, requests, 3)
+	assert.Contains(t, requests[0], `"systemInstruction":{"parts":[{"text":"fixture instructions"}]}`)
+	assert.Contains(t, requests[0], `"parametersJsonSchema":{"type":"object"}`)
+	assert.Contains(t, requests[0], `"inlineData":{"data":"`)
+	assert.Contains(t, requests[0], `"mimeType":"image/`)
+	assert.Contains(t, requests[0], "fixture photo")
+	assert.NotContains(t, requests[0], geminiFixtureKey)
+	assert.NotContains(t, requests[0], "thoughtSignature")
+
+	var wire struct {
+		Contents []struct {
+			Role  string
+			Parts []json.RawMessage
+		}
+	}
+	require.NoError(t, json.Unmarshal([]byte(requests[1]), &wire))
+	require.Len(t, wire.Contents, 3)
+	assert.Equal(t, "model", wire.Contents[1].Role)
+	assert.Equal(t, []json.RawMessage{json.RawMessage(thought), json.RawMessage(signedText), json.RawMessage(first), json.RawMessage(second)}, wire.Contents[1].Parts)
+	assert.Equal(t, "user", wire.Contents[2].Role)
+	require.Len(t, wire.Contents[2].Parts, 2)
+	for i, id := range []string{"first", "second"} {
+		assert.Contains(t, string(wire.Contents[2].Parts[i]), `"id":"`+id+`"`)
+		assert.Contains(t, string(wire.Contents[2].Parts[i]), `"name":"lookup"`)
+		assert.Contains(t, string(wire.Contents[2].Parts[i]), "result for")
+	}
+	assert.Contains(t, requests[2], third)
+	assert.Contains(t, requests[2], first)
+	assert.NotContains(t, requests[2], "RklOQUw=")
+
+	other, err := g.NewModel("gemini-2.5-flash", "fixture instructions")
+	require.NoError(t, err)
+	reply, err = conversation.New(other, history, key).Reply(ctx, "new Gemini family")
+	require.NoError(t, err)
+	assert.Equal(t, "final reply", reply)
+	require.Len(t, requests, 4)
+	assert.Contains(t, requests[3], "fixture photo")
+	assert.Contains(t, requests[3], "final reply")
+	assert.Contains(t, requests[3], "result for")
+	assert.NotContains(t, requests[3], `"functionCall"`)
+	assert.NotContains(t, requests[3], "thoughtSignature")
+
+	var openAIWire []byte
+	client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		assert.Equal(t, "compatible.invalid", r.URL.Host)
+		assert.Empty(t, r.Header.Get("x-goog-api-key"))
+		defer r.Body.Close()
+		openAIWire, err = io.ReadAll(r.Body)
+		w := httptest.NewRecorder()
+		_, _ = io.WriteString(w, finalOpenAIResponse)
+		return w.Result(), err
+	})}
+	compatible, err := NewOpenAI("https://compatible.invalid", "fixture-model", "fixture-compatible", "", client)
+	require.NoError(t, err)
+	_, err = conversation.New(compatible, history, key).Reply(ctx, "other provider")
+	require.NoError(t, err)
+	assert.Contains(t, string(openAIWire), "fixture photo")
+	assert.Contains(t, string(openAIWire), "final reply")
+	assert.Contains(t, string(openAIWire), "result for")
+	assert.NotContains(t, string(openAIWire), "thoughtSignature")
+	assert.NotContains(t, string(openAIWire), "private thought")
+}
+
+func TestGeminiRejectsUnsafeToolBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name, suffix, finish string
+	}{
+		{"missing signature", "", "STOP"},
+		{"unsuccessful finish", `,"thoughtSignature":"YQ=="`, "MAX_TOKENS"},
+		{"truncated stream", `,"thoughtSignature":"YQ=="`, ""},
+		{"unknown tool", `,"thoughtSignature":"YQ=="`, "STOP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			name := "lookup"
+			if tc.name == "unknown tool" {
+				name = "unavailable"
+			}
+			g := geminiFixtureTransport(t, func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"functionCall\":{\"name\":%q,\"args\":{}}%s}]},\"finishReason\":%q}]}\n\n", name, tc.suffix, tc.finish)
+				return w.Result(), nil
+			})
+			p, err := g.NewModel("gemini-3-flash", "")
+			require.NoError(t, err)
+			tool := &openAIToolStub{}
+			p.tools = tool
+			_, err = p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+			require.Error(t, err)
+			assert.Empty(t, tool.calls)
+		})
+	}
+}
+
+func TestGeminiRejectsIncompleteToolBatches(t *testing.T) {
+	const bufferedCall = "data: " + `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup","args":{"q":"first"}},"thoughtSignature":"YQ=="}]}}]}` + "\n\n"
+	const stop = "data: " + `{"candidates":[{"finishReason":"STOP"}]}` + "\n\n"
+	for _, tc := range []struct {
+		name, tail string
+		want       error
+	}{
+		{"named error after STOP", stop + "event: error\ndata: {\"message\":\"fixture unavailable\"}\n\n", errGeminiStream},
+		{"named error without data after STOP", stop + "event: error\n\n", errGeminiStream},
+		{"JSON error after STOP", stop + "data: {\"error\":{\"message\":\"fixture unavailable\"}}\n\n", errGeminiStream},
+		{"unterminated frame after STOP", stop + "data: {\"usageMetadata\":{}}\n", errGeminiStream},
+		{"unterminated empty data after STOP", stop + "data:\n", errGeminiStream},
+		{"STOP with partialArgs", geminiToolStop(`"args":{},"partialArgs":[]`), errInvalidOpenAIToolCall},
+		{"STOP with willContinue", geminiToolStop(`"args":{},"willContinue":true`), errInvalidOpenAIToolCall},
+		{"STOP with null willContinue", geminiToolStop(`"args":{},"willContinue":null`), errInvalidOpenAIToolCall},
+		{"STOP with null args", geminiToolStop(`"args":null`), errInvalidOpenAIToolCall},
+		{"STOP with array args", geminiToolStop(`"args":[]`), errInvalidOpenAIToolCall},
+		{"STOP with duplicate args members", geminiToolStop(`"args":{"q":"one","q":"two"}`), errGeminiStream},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			requests := 0
+			g := geminiFixtureTransport(t, func(*http.Request) (*http.Response, error) {
+				requests++
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, bufferedCall+tc.tail)
+				return w.Result(), nil
+			})
+			p, err := g.NewModel("gemini-3-flash", "")
+			require.NoError(t, err)
+			tool := &openAIToolStub{}
+			p.tools = tool
+			_, err = p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+			require.ErrorIs(t, err, tc.want)
+			assert.Empty(t, tool.calls)
+			assert.Equal(t, 1, requests)
+		})
+	}
+}
+
+func geminiToolStop(fields string) string {
+	return "data: " + `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"lookup",` +
+		fields + `}}]},"finishReason":"STOP"}]}` + "\n\n"
+}
+
+func TestGeminiToolFreeRequestLimit(t *testing.T) {
+	var sentSizes []int
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil {
+			return nil, err
+		}
+		sentSizes = append(sentSizes, int(n))
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", geminiFixtureReply)
+		return w.Result(), nil
+	})
+	p, err := g.NewModel("gemini-3-flash", "")
+	require.NoError(t, err)
+	r := openAIRequest{gemini: true, Messages: []openAIMessage{textMessage("system", ""), textMessage("user", "x")}}
+	base, err := r.marshalWireRequest()
+	require.NoError(t, err)
+	limit := r.requestLimit(false)
+	exact := strings.Repeat("x", limit-len(base)+1)
+
+	t.Run("chat at limit", func(t *testing.T) {
+		reply, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: exact}})
+		require.NoError(t, err)
+		assert.Equal(t, "final reply", reply)
+		assert.Equal(t, []int{limit}, sentSizes)
+	})
+	t.Run("chat over limit", func(t *testing.T) {
+		_, err := p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: exact + "x"}})
+		require.ErrorIs(t, err, errGeminiRequestTooLarge)
+		assert.Equal(t, []int{limit}, sentSizes)
+	})
+	t.Run("unbounded text summary", func(t *testing.T) {
+		reply, err := p.Summarize(t.Context(), exact+"x")
+		require.NoError(t, err)
+		assert.Equal(t, "final reply", reply)
+		require.Len(t, sentSizes, 2)
+		assert.Greater(t, sentSizes[1], limit)
+	})
+}
+
+func TestGeminiCancellation(t *testing.T) {
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		return nil, errors.New("unexpected provider request")
+	})
+	p, err := g.NewModel("gemini-3-pro", "")
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
+	g := geminiFixtureTransport(t, func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprintf(w, "data: %s\n\n", geminiFixtureReply)
+		return w.Result(), nil
+	})
+
+	var mu sync.Mutex
+	var generations []map[string]string
+	exporter := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		z, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer z.Close()
+		raw, err := io.ReadAll(z)
+		if err != nil {
+			return nil, err
+		}
+		assert.NotContains(t, string(raw), geminiFixtureKey)
+		assert.NotContains(t, string(raw), "RklOQUw=")
+		var packet collector.ExportTraceServiceRequest
+		if err := proto.Unmarshal(raw, &packet); err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		for _, resource := range packet.ResourceSpans {
+			for _, scope := range resource.ScopeSpans {
+				for _, span := range scope.Spans {
+					if span.Name == "model.complete" {
+						fields := make(map[string]string)
+						for _, field := range span.Attributes {
+							fields[field.Key] = field.Value.GetStringValue()
+						}
+						generations = append(generations, fields)
+					}
+				}
+			}
+		}
+		return httptest.NewRecorder().Result(), nil
+	})}
+	recorder, err := tracing.New(config.Tracing{
+		CaptureContent: true,
+		Endpoint:       "https://trace.invalid/api/public/otel/v1/traces",
+		PublicKey:      "fixture-public",
+		SecretKey:      "fixture-secret",
+	}, t.TempDir(), nil, exporter)
+	require.NoError(t, err)
+	closeRecorder := sync.OnceFunc(recorder.Close)
+	t.Cleanup(closeRecorder)
+	p, err := g.NewModel("gemini-3-pro", "")
+	require.NoError(t, err)
+	ctx, turn := tracing.StartTurn(recorder.Context(t.Context()), "chat", "fixture-gemini-turn")
+	reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+	turn.End(err)
+	require.NoError(t, err)
+	assert.Equal(t, "final reply", reply)
+	closeRecorder()
+
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, generations, 1)
+	fields := generations[0]
+	assert.Equal(t, "google-gemini", fields["langfuse.observation.metadata.backend"])
+	assert.JSONEq(t, `{"prompt_token_count":12,"candidates_token_count":2,"thoughts_token_count":3,"total":17}`,
+		fields["langfuse.observation.usage_details"])
+	assert.Empty(t, fields["langfuse.observation.metadata.raw_request_gzip_base64"])
+	assert.Empty(t, fields["langfuse.observation.metadata.raw_response_gzip_base64"])
+}

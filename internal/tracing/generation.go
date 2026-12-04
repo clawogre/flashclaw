@@ -350,6 +350,11 @@ func tokenUsage(body map[string]any) map[string]int64 {
 		return nil
 	}
 	result := make(map[string]int64)
+	for _, key := range []string{"prompt_token_count", "candidates_token_count", "cached_content_token_count", "thoughts_token_count", "tool_use_prompt_token_count"} {
+		if count, ok := tokenCount(usage[key]); ok {
+			result[key] = count
+		}
+	}
 	for _, pair := range []struct{ key, openAI, responses, detail, bucket string }{
 		{"input", "prompt_tokens", "input_tokens", "cached_tokens", "input_cached_tokens"},
 		{"output", "completion_tokens", "output_tokens", "reasoning_tokens", "output_reasoning_tokens"},

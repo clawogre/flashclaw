@@ -28,9 +28,10 @@ const (
 	errorBodyTimeout    = 250 * time.Millisecond
 )
 
-// OpenAI implements the OpenAI-compatible Chat Completions API.
+// OpenAI runs the shared completion and tool loop for Chat Completions and its provider adapters.
 type OpenAI struct {
 	arkPlan          bool
+	gemini           *Gemini
 	copilot          *CopilotSession
 	copilotInference *copilotInference
 	endpoint         string
@@ -109,6 +110,7 @@ func (p *OpenAI) WithImageRequestBudget(budget ImageRequestBudget) *OpenAI {
 }
 
 type openAIRequest struct {
+	gemini           bool
 	copilotReasoning map[string][]copilotObject
 	copilot          *copilotInference
 	Model            string          `json:"model"`
@@ -120,6 +122,7 @@ type openAIRequest struct {
 }
 
 type openAIMessage struct {
+	gemini     *geminiRound
 	Role       string           `json:"role"`
 	Content    *string          `json:"content"`
 	ToolCalls  []openAIToolCall `json:"tool_calls,omitempty"`
@@ -151,6 +154,7 @@ type openAIToolCall struct {
 }
 
 type openAIChoice struct {
+	gemini           *geminiRound
 	copilotReasoning []copilotObject
 	Message          struct {
 		Role               string          `json:"role"`
@@ -173,6 +177,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	if p.copilotInference != nil {
 		span = "github-copilot.complete"
 	}
+	if p.gemini != nil {
+		span = "google-gemini.complete"
+	}
 	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
 	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
@@ -180,7 +187,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return "", err
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	input := openAIRequest{copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
+	input := openAIRequest{gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
 	imageParts := make(map[int][]vision.ModelImage)
@@ -192,7 +199,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		if err != nil {
 			return err
 		}
-		prefix := openAIRequest{Messages: []openAIMessage{input.Messages[0]}}
+		prefix := openAIRequest{gemini: input.gemini, Messages: []openAIMessage{input.Messages[0]}}
 		wireImages := make(map[int][]vision.ModelImage)
 		newBoundary := prefix.appendMessages(messages, &ids, urls, wireImages, len(messages))
 		input.Messages = append(prefix.Messages, input.Messages[wireBoundary:]...)
@@ -234,6 +241,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	}
 	enabled := len(input.Tools) > 0
 	used := make(map[string]bool)
+	var geminiSequence int
 	appendUser := func(batch []string) {
 		for _, text := range batch {
 			input.Messages = append(input.Messages, openAIMessage{Role: "user", Content: &text})
@@ -276,7 +284,12 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				}
 				// Validate the entire batch before the first Execute, including
 				// IDs from prior rounds and functions we did not advertise.
-				for _, call := range calls {
+				for i, call := range calls {
+					if choice.gemini != nil {
+						geminiSequence++
+						call.ID = fmt.Sprintf("gemini_call_%d", geminiSequence)
+						calls[i].ID = call.ID
+					}
 					if err := rejectEcho(false, call.ID, call.Function.Name); err != nil {
 						return err
 					}
@@ -305,7 +318,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", ctx.Err()
 		}
 		if len(calls) != 0 {
-			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice.copilotReasoning, &ids, &imageParts, encode)
+			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
 			}
@@ -362,9 +375,12 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 	if p.copilotInference != nil {
 		span = "github-copilot.summarize"
 	}
+	if p.gemini != nil {
+		span = "google-gemini.summarize"
+	}
 	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
-	input := openAIRequest{copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: []openAIMessage{
+	input := openAIRequest{gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
 	}}
@@ -458,6 +474,10 @@ func (r *openAIRequest) appendMessages(messages []conversation.Message, ids *con
 }
 
 func (r *openAIRequest) appendHistory(message conversation.Message, ids *conversation.ToolCallIDs) {
+	if r.gemini && message.ToolRound != nil {
+		r.appendGeminiHistory(message)
+		return
+	}
 	if message.ToolRound == nil {
 		r.Messages = append(r.Messages, openAIMessage{Role: message.Role, Content: &message.Content})
 		return
@@ -537,13 +557,16 @@ func (r openAIRequest) encode() ([]byte, error) {
 
 func (r openAIRequest) requestLimit(hasImages bool) int {
 	if hasImages {
+		if r.gemini {
+			return min(r.imageBudget.Limit(), geminiInlineLimit)
+		}
 		return r.imageBudget.Limit()
 	}
 	return maxToolRequestBytes
 }
 
 func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.ModelImage) ([]byte, error) {
-	if IsUnboundedSummaryInput(operation) {
+	if IsUnboundedSummaryInput(operation) && (!r.gemini || len(parts) == 0) {
 		return r.marshalWireRequest()
 	}
 	if len(parts) != 0 {
@@ -565,6 +588,9 @@ func (r openAIRequest) endsWithToolResult() bool {
 }
 
 func (r openAIRequest) wireRequest(includePixels bool) any {
+	if r.gemini {
+		return r.geminiWire(includePixels)
+	}
 	if r.copilot != nil {
 		return r.copilot.wire(r, includePixels)
 	}
@@ -615,7 +641,13 @@ func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
 		if err := r.imageBudget.Check(len(body)); err != nil {
 			return nil, err
 		}
-	} else if len(r.Tools) > 0 && len(body) > maxToolRequestBytes {
+		if r.gemini && len(body) > geminiInlineLimit {
+			return nil, &LocalImageRequestOverflow{}
+		}
+	} else if (r.gemini || len(r.Tools) > 0) && len(body) > r.requestLimit(false) {
+		if r.gemini {
+			return nil, errGeminiRequestTooLarge
+		}
 		return nil, errOpenAIToolRequestTooLarge
 	}
 	return body, nil
@@ -629,18 +661,20 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, reasoning []copilotObject, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, choice openAIChoice, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
 	}
-	if len(reasoning) != 0 {
+	if reasoning := choice.copilotReasoning; len(reasoning) != 0 {
 		if input.copilotReasoning == nil {
 			input.copilotReasoning = make(map[string][]copilotObject)
 		}
 		input.copilotReasoning[wireCalls[0].ID] = reasoning
 	}
-	input.Messages = append(input.Messages, toolAssistantMessage(content, wireCalls))
+	message := toolAssistantMessage(content, wireCalls)
+	message.gemini = choice.gemini
+	input.Messages = append(input.Messages, message)
 	// Reserve space for all result envelopes (and their fallback content)
 	// before executing anything. Bound actual output by its JSON wire size.
 	fallback := `{"error":"tool result exceeds size limit"}`
@@ -762,6 +796,10 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, fromTool bool, rejectEcho func(string) error, validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	if err := ctx.Err(); err != nil {
 		return choice, err
+	}
+	if p.gemini != nil {
+		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
+		return p.gemini.chat(ctx, body, strict, operation, p.name, rejectEcho, validate)
 	}
 	if p.copilotInference != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
