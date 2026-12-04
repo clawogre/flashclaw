@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -115,19 +114,6 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 	status = progressDone
-}
-
-type postText struct {
-	Tag  string `json:"tag"`
-	Text string `json:"text"`
-}
-
-func richText(text string) string {
-	post := map[string]struct {
-		Content [][]postText `json:"content"`
-	}{"zh_cn": {Content: [][]postText{{{Tag: "text", Text: text}}}}}
-	content, _ := json.Marshal(post)
-	return string(content)
 }
 
 func prepareHistory(state string, cfg config.Feishu) (string, error) {

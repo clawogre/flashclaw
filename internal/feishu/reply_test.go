@@ -17,7 +17,7 @@ type sdkHTTPFunc func(*http.Request) (*http.Response, error)
 func (f sdkHTTPFunc) Do(req *http.Request) (*http.Response, error) { return f(req) }
 
 func TestSDKFinalPostUsesOriginalChat(t *testing.T) {
-	const content = `{"zh_cn":{"content":[[{"tag":"text","text":"synthetic\nanswer"}]]}}`
+	const content = `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic\nanswer"}]]}}`
 	var targets, dedupeIDs []string
 	api := lark.NewClient("cli_replyfixture", "fake-value",
 		lark.WithOpenBaseUrl("https://feishu.example.invalid"),
@@ -53,7 +53,7 @@ func TestSDKFinalPostUsesOriginalChat(t *testing.T) {
 	group, ok := accept(fixtureConfig, event)
 	require.True(t, ok)
 	for _, in := range []incoming{private, group, private} {
-		require.NoError(t, sendPost(t.Context(), api, in, content))
+		require.NoError(t, sendPost(t.Context(), api, in, richText("synthetic\nanswer")))
 	}
 	assert.Equal(t, []string{"oc_private", "oc_group", "oc_private"}, targets)
 	require.Len(t, dedupeIDs, 3)
