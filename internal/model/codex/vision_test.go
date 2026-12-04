@@ -153,7 +153,7 @@ type imageBlindTool struct {
 }
 
 func (x *imageBlindTool) Execute(ctx context.Context, name, args string) string {
-	if _, url, err := conversation.TakeModelImageURL(ctx, []conversation.Message{{Role: "user"}}); url != "" || err != nil {
+	if _, parts, err := conversation.TakeModelImages(ctx, []conversation.Message{{Role: "user"}}); len(parts) != 0 || err != nil {
 		x.t.Fatal("tool context could access the original image")
 	}
 	return x.countTool.Execute(ctx, name, args)
