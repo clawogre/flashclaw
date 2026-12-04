@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"syscall"
 
-	"github.com/nsqio/go-diskqueue"
+	"git.wolfogre.com/clawogre/flashclaw/internal/diskqueue"
 )
 
 // Open stores two independent FIFOs in one private directory beneath the supplied data root.
@@ -35,9 +35,25 @@ func Open(data *os.Root, name string, cfg Config, logf diskqueue.AppLogFunc) (*Q
 	if err != nil {
 		return nil, err
 	}
+	// The callback classifies underlying errors without exposing their paths or contents.
+	regular, err := diskqueue.Open(name, path, cfg.MaxBytesPerFile, cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf)
+	if err != nil {
+		_ = dir.Close()
+		return nil, fmt.Errorf("open main FIFO %q failed", name)
+	}
+	priority, err := diskqueue.Open(name+"-retry", path, max(cfg.MaxBytesPerFile/64, 1<<20), cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf)
+	if err != nil {
+		closeErr := regular.Close()
+		dirErr := dir.Close()
+		err := fmt.Errorf("open retry FIFO %q failed", name)
+		if closeErr != nil || dirErr != nil {
+			err = errors.Join(err, errors.New("clean up main FIFO after retry open failure"))
+		}
+		return nil, err
+	}
 	return &Queue{
-		regular:  diskqueue.New(name, path, cfg.MaxBytesPerFile, cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf),
-		priority: diskqueue.New(name+"-retry", path, max(cfg.MaxBytesPerFile/64, 1<<20), cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf),
+		regular:  regular,
+		priority: priority,
 		dir:      dir,
 		ready:    make(chan struct{}, 1),
 		closed:   make(chan struct{}),

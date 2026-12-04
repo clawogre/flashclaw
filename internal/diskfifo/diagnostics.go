@@ -1,9 +1,10 @@
 package diskfifo
 
 import (
-	"github.com/nsqio/go-diskqueue"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/diskqueue"
 )
 
 // DiagnosticLogger logs diskqueue callbacks for a fixed queue identifier.
@@ -23,7 +24,7 @@ func DiagnosticLogger(logger *zap.Logger, queue string) diskqueue.AppLogFunc {
 	}
 }
 
-// Match the unformatted WARN and ERROR templates in go-diskqueue v1.1.0.
+// Match the unformatted WARN and ERROR templates emitted by diskqueue.
 func diagnosticEvent(template string) string {
 	switch template {
 	case "DISKQUEUE(%s) reading at %d of %s - %s":
