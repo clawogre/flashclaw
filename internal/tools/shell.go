@@ -4,10 +4,43 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"time"
 	"unicode/utf8"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
-const maxShellDescriptionChars = 80
+const (
+	maxShellDescriptionChars = 80
+	shellHandoffDelay        = 8 * time.Second
+	activityShellHandoff     = "shell_handoff"
+)
+
+type shellHandoffDelayKey struct{}
+
+// WithShellHandoffDelayForTest shortens the wait in synthetic integration fixtures.
+func WithShellHandoffDelayForTest(ctx context.Context, delay time.Duration) context.Context {
+	return context.WithValue(ctx, shellHandoffDelayKey{}, delay)
+}
+
+type shellResult struct {
+	ExitCode  int    `json:"exit_code"`
+	Stdout    string `json:"stdout"`
+	Stderr    string `json:"stderr"`
+	Truncated bool   `json:"truncated"`
+}
+
+type shellWaitResult struct {
+	job conversation.ShellJob
+	err error
+}
+
+func (r shellWaitResult) syncResult() (any, error) {
+	if r.err != nil {
+		return nil, r.err
+	}
+	return shellResult{ExitCode: *r.job.ExitCode, Stdout: r.job.Stdout, Stderr: r.job.Stderr, Truncated: r.job.Truncated}, nil
+}
 
 type ShellArgs struct {
 	Command     string `json:"command"`
@@ -22,7 +55,7 @@ func runShell(ctx context.Context, workspace string, a ShellArgs) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	reportActivity(ctx, "run_shell", description)
+	reportActivity(ctx, execShellDefinition.Name, description)
 	return runShellCommand(ctx, workspace, a.Command)
 }
 

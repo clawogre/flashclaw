@@ -286,7 +286,7 @@ func TestShellCompletionFailureShowsExitProgress(t *testing.T) {
 	out := <-outputs
 	assert.Equal(t, "sendMessage", out.method)
 	assert.Equal(t, "40", out.form.Get("chat_id"))
-	assert.Equal(t, "🏁 后台任务结束：未命名任务", progressTextWithoutTimestamps(t, out.form.Get("text")))
+	assert.Equal(t, "🏁 任务结束：「未命名任务」", progressTextWithoutTimestamps(t, out.form.Get("text")))
 	entries := logs.FilterMessage("Shell completion turn failed").All()
 	if len(entries) != 1 {
 		t.Fatalf("want one shell failure log, got %d", len(entries))

@@ -149,8 +149,8 @@ func TestOpenAIWithToolsIsOptional(t *testing.T) {
 	p, requests := newMockOpenAI(t, func(i int, req openAIRequest) string {
 		switch i {
 		case 0:
-			if len(req.Tools) != 4 || req.Tools[2].Function.Name != "run_shell" {
-				t.Error("WithTools did not advertise the four registry tools, including run_shell")
+			if len(req.Tools) != 4 || req.Tools[2].Function.Name != "exec_shell" {
+				t.Error("WithTools did not advertise the four registry tools, including exec_shell")
 			}
 		case 1:
 			assert.Nil(t, req.Tools, "text-only request advertised tools")

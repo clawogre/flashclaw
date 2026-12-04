@@ -56,13 +56,13 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			args, _ := json.Marshal(value)
 			return set.Execute(ctx, name, string(args))
 		}
-		query := func(id string) string { return run("shell_status", map[string]string{"id": id}).Output }
+		query := func(id string) string { return run("query_shell", map[string]string{"id": id}).Output }
 		start := func(command string) string {
-			return run("start_shell", tools.StartShellArgs{Command: command, Name: "构建 RPM"}).Output
+			return run("exec_shell", tools.ShellArgs{Command: command, Description: "构建 RPM"}).Output
 		}
 		hasStart := false
 		for _, def := range set.Definitions() {
-			if def.Name == "start_shell" {
+			if def.Name == "exec_shell" {
 				hasStart = true
 			}
 		}
@@ -106,8 +106,8 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			}
 			result = start("exec sleep 30")
 		case strings.HasPrefix(current, "“FlashClaw timer events”") || current == "forwarded command":
-			if !hasStart || !strings.Contains(start("printf denied > denied"), "start_shell is unavailable") {
-				t.Errorf("untrusted input exposed shell launch: %q", current)
+			if !hasStart || start("printf fixture") != `{"exit_code":0,"stdout":"fixture","stderr":"","truncated":false}` {
+				t.Errorf("untrusted input turn did not remain synchronous: %q", current)
 			}
 			result = "blocked"
 		default:
@@ -135,7 +135,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		done <- run(ctx, contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
+		done <- run(tools.WithShellHandoffDelayForTest(ctx, 0), contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
 	}()
 	defer func() {
 		cancel()
@@ -206,8 +206,6 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			t.Fatalf("untrusted input result = %+v", r)
 		}
 	}
-	_, err = os.Stat(filepath.Join(workspace, "denied"))
-	require.ErrorIs(t, err, os.ErrNotExist)
 	cancel()
 	require.NoError(t, <-done)
 	stopped, err := store.ReadShellJob(t.Context(), conversation.ShellJobScope{Key: otherKey}, other)

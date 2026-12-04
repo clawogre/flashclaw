@@ -5,10 +5,12 @@ package tools
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"sync"
 	"syscall"
+	"time"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
@@ -16,12 +18,38 @@ import (
 type guardedShell struct {
 	cmd, guard *exec.Cmd
 	liveness   *os.File
+	exit       chan struct{}
+	readers    [2]*os.File
+	drained    chan error
 	stopOnce   sync.Once
 	stdout     shellOutput
 	stderr     shellOutput
 }
 
-func startBackgroundProcess(workspace, command string, changed chan<- struct{}) (backgroundProcess, error) {
+func startGuardedShell(workspace, command string, changed chan<- struct{}, check func() error) (backgroundProcess, error) {
+	var readers, writers [2]*os.File
+	started := false
+	defer func() {
+		for _, writer := range writers {
+			if writer != nil {
+				_ = writer.Close()
+			}
+		}
+		if !started {
+			for _, reader := range readers {
+				if reader != nil {
+					_ = reader.Close()
+				}
+			}
+		}
+	}()
+	for i := range readers {
+		var err error
+		readers[i], writers[i], err = os.Pipe()
+		if err != nil {
+			return nil, fmt.Errorf("create shell output pipe: %w", err)
+		}
+	}
 	reader, writer, err := os.Pipe()
 	if err != nil {
 		return nil, fmt.Errorf("create shell liveness pipe: %w", err)
@@ -29,10 +57,14 @@ func startBackgroundProcess(workspace, command string, changed chan<- struct{}) 
 	defer reader.Close()
 	// The guard leads the command's group and watches a close-on-exec pipe
 	// owned by the service. EOF also stops the group after an abrupt exit.
-	guard := exec.Command("/bin/bash", "--noprofile", "--norc", "-c", `IFS= read -r unused; kill -KILL -- "-$$"`)
+	guard := exec.Command("/bin/bash", "--noprofile", "--norc", "-c", `IFS= read -r unused || kill -KILL -- "-$$"`)
 	guard.Env = []string{}
 	guard.Stdin = reader
 	guard.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	if err := check(); err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
 	if err := guard.Start(); err != nil {
 		_ = writer.Close()
 		return nil, fmt.Errorf("start shell guard: %w", err)
@@ -40,20 +72,65 @@ func startBackgroundProcess(workspace, command string, changed chan<- struct{}) 
 
 	cmd := newShellCommand(workspace, command)
 	cmd.SysProcAttr.Pgid = guard.Process.Pid
-	p := &guardedShell{cmd: cmd, guard: guard, liveness: writer}
+	p := &guardedShell{
+		cmd: cmd, guard: guard, liveness: writer, exit: make(chan struct{}),
+		readers: readers, drained: make(chan error, len(readers)),
+	}
 	p.stdout.changed, p.stderr.changed = changed, changed
-	cmd.Stdout, cmd.Stderr = &p.stdout, &p.stderr
+	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
+	if err := check(); err != nil {
+		p.reapGuard(true)
+		return nil, err
+	}
 	if err := cmd.Start(); err != nil {
 		p.stop()
 		_ = guard.Wait()
-		return nil, fmt.Errorf("start background shell: %w", err)
+		return nil, fmt.Errorf("start shell: %w", err)
 	}
+	started = true
+	go p.capture(readers[0], &p.stdout)
+	go p.capture(readers[1], &p.stderr)
 	return p, nil
+}
+
+func (p *guardedShell) capture(reader *os.File, output *shellOutput) {
+	_, err := io.Copy(output, reader)
+	p.drained <- err
+}
+
+func (p *guardedShell) exited() <-chan struct{} {
+	return p.exit
+}
+
+func (p *guardedShell) drain() error {
+	timer := time.NewTimer(p.cmd.WaitDelay)
+	defer timer.Stop()
+	var err error
+	for remaining := len(p.readers); remaining > 0; remaining-- {
+		select {
+		case copyErr := <-p.drained:
+			if err == nil {
+				err = copyErr
+			}
+		case <-timer.C:
+			for _, reader := range p.readers {
+				_ = reader.Close()
+			}
+			for range remaining {
+				<-p.drained //nolint:errcheck // Join captures after forcibly closing the pipes. The timeout takes precedence over copy errors.
+			}
+			return exec.ErrWaitDelay
+		}
+	}
+	for _, reader := range p.readers {
+		_ = reader.Close()
+	}
+	return err
 }
 
 func (p *guardedShell) stop() {
 	p.stopOnce.Do(func() {
-		// The group leader's PID stays reserved until we reap it in wait.
+		// The group leader's PID stays reserved until the owner reaps the guard.
 		_ = syscall.Kill(-p.guard.Process.Pid, syscall.SIGKILL)
 		// Keep the command itself under management if it changes groups.
 		if p.cmd.Process != nil {
@@ -69,16 +146,34 @@ func (p *guardedShell) output() conversation.ShellJobOutput {
 	return conversation.ShellJobOutput{Stdout: stdout, Stderr: stderr, Truncated: outTruncated || errTruncated}
 }
 
-func (p *guardedShell) wait() conversation.ShellJob {
-	err := p.cmd.Wait()
-	p.stop()
-	_ = p.guard.Wait()
-	result := conversation.ShellJob{State: conversation.ShellWaitFailed, ShellJobOutput: p.output()}
-	if p.cmd.ProcessState != nil {
-		code := p.cmd.ProcessState.ExitCode()
-		result.ExitCode, result.State = &code, conversation.ShellExited
+// reapGuard is called by the owner after the command waiter returns.
+func (p *guardedShell) reapGuard(kill bool) {
+	if kill {
+		p.stop()
+	} else {
+		// A synchronous exit preserves the original shell's descendant behavior.
+		_, _ = p.liveness.WriteString("\n")
+		_ = p.liveness.Close()
 	}
+	_ = p.guard.Wait()
+}
+
+func (p *guardedShell) wait() shellWaitResult {
+	err := p.cmd.Wait()
+	// Wait observes process exit independently of inherited output pipes.
+	close(p.exit)
+	drainErr := p.drain()
+	job := conversation.ShellJob{State: conversation.ShellWaitFailed, ShellJobOutput: p.output()}
 	var exitErr *exec.ExitError
-	result.Truncated = result.Truncated || (err != nil && !errors.As(err, &exitErr))
-	return result
+	if err == nil && !errors.Is(drainErr, exec.ErrWaitDelay) {
+		err = drainErr
+	}
+	if err != nil && !errors.As(err, &exitErr) {
+		job.Truncated = true
+		return shellWaitResult{job: job, err: fmt.Errorf("wait for shell: %w", err)}
+	}
+	code := p.cmd.ProcessState.ExitCode()
+	job.ExitCode, job.State = &code, conversation.ShellExited
+	job.Truncated = job.Truncated || errors.Is(drainErr, exec.ErrWaitDelay)
+	return shellWaitResult{job: job}
 }

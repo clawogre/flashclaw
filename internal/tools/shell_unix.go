@@ -15,13 +15,6 @@ import (
 
 const maxShellOutputBytes = 16 << 10 // per stream
 
-type shellResult struct {
-	ExitCode  int    `json:"exit_code"`
-	Stdout    string `json:"stdout"`
-	Stderr    string `json:"stderr"`
-	Truncated bool   `json:"truncated"`
-}
-
 func runShellCommand(ctx context.Context, workspace, command string) (any, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err

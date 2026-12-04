@@ -6,8 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
-	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -37,7 +35,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	t.Helper()
 	const existingID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const pollArgs = `{"id":"` + existingID + `"}`
-	const deniedArgs = `{"command":"printf unexpected > denied","name":"Additional launch"}`
+	const syncArgs = `{"command":"printf synchronous","description":"Run a synchronous fixture"}`
 	const userInput = "Run the fixture in the background"
 	workspace := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
@@ -50,7 +48,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	ctx, requests, provider := tickerTestModel(t, backend)
-	shells, err := tools.NewBackgroundShells(ctx, store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), nil)
+	shells, err := tools.NewBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 0), store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), nil)
 	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	scope := conversation.ShellJobScope{Key: tickerTestKey}
@@ -85,17 +83,16 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 			t.Fatalf("first request before firing = %+v", req.items)
 		}
 		fireTimer()
-		req.reply <- tickerTestResponse{calls: []tickerTestCall{{"before-fire", "shell_status", pollArgs}}}
+		req.reply <- tickerTestResponse{calls: []tickerTestCall{{"before-fire", "query_shell", pollArgs}}}
 		req = waitTicker(t, ctx, requests)
 	}
 	checkTickerEvents(t, req.items[len(req.items)-1].text, 5)
-	if !req.tools["start_shell"] || !req.tools["shell_status"] || !req.tools["run_shell"] {
+	if !req.tools["exec_shell"] || !req.tools["query_shell"] {
 		t.Fatalf("tool definitions with a live timer = %v", req.tools)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{
-		{"blocked", "start_shell", deniedArgs},
-		{"poll", "shell_status", pollArgs},
-		{"sync", "run_shell", `{"command":"printf synchronous","description":"Run a synchronous fixture"}`},
+		{"poll", "query_shell", pollArgs},
+		{"sync", "exec_shell", syncArgs},
 	}}
 	result := func(req tickerTestRequest, id string) string {
 		t.Helper()
@@ -107,15 +104,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 		t.Fatalf("missing tool result %q in %+v", id, req.items)
 		return ""
 	}
-	assertDenied := func(output string) {
-		t.Helper()
-		var denial struct{ Error, ID string }
-		if err := json.Unmarshal([]byte(output), &denial); err != nil || denial.Error == "" || denial.ID != "" {
-			t.Fatalf("background launch with a live timer = %s", output)
-		}
-	}
 	req = waitTicker(t, ctx, requests)
-	assertDenied(result(req, "blocked"))
 	var polled conversation.ShellJob
 	if output := result(req, "poll"); json.Unmarshal([]byte(output), &polled) != nil || polled.ID != existingID ||
 		polled.State != conversation.ShellExited || polled.ExitCode == nil || *polled.ExitCode != exit || polled.Stdout != "existing output" {
@@ -127,9 +116,9 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	if pending, err := store.HasPendingTickerEvents(ctx, tickerTestKey); err != nil || pending {
 		t.Fatalf("timer checkpoint pending = %v, %v", pending, err)
 	}
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"still-blocked", "start_shell", deniedArgs}}}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"still-sync", "exec_shell", syncArgs}}}
 	req = waitTicker(t, ctx, requests)
-	assertDenied(result(req, "still-blocked"))
+	require.JSONEq(t, `{"exit_code":0,"stdout":"synchronous","stderr":"","truncated":false}`, result(req, "still-sync"))
 	countJobs := func(want int) {
 		t.Helper()
 		var count int
@@ -138,22 +127,19 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 		}
 	}
 	countJobs(1)
-	if _, err := os.Stat(filepath.Join(workspace, "denied")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("blocked command touched the workspace: %v", err)
-	}
 
 	req.reply <- tickerTestResponse{text: "Mixed turn complete"}
 	progress := tickerProgressBeforeReply(t, ctx, outputs, "Mixed turn complete")
-	require.Contains(t, progress, "🔎 查询后台任务：未命名任务")
+	require.Contains(t, progress, "🔎 查询任务：「未命名任务」")
 	require.NotContains(t, progress, existingID)
 	require.NotContains(t, progress, "existing output")
 	queue.enqueue(incoming{messageID: 2, text: "Run another fixture in the background"})
 	req = waitTicker(t, ctx, requests)
-	if !req.tools["start_shell"] || req.items[len(req.items)-1].text != "Run another fixture in the background" {
+	if !req.tools["exec_shell"] || req.items[len(req.items)-1].text != "Run another fixture in the background" {
 		t.Fatalf("fresh turn launch tools/input = %v, %+v", req.tools, req.items)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{
-		{"fresh-launch", "start_shell", `{"command":"printf launched","name":"Local fixture"}`},
+		{"fresh-launch", "exec_shell", `{"command":"exec sleep 30","description":"Local fixture"}`},
 	}}
 	req = waitTicker(t, ctx, requests)
 	var started conversation.ShellJob
