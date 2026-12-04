@@ -52,7 +52,7 @@ func (s *Store) ListTickers(ctx context.Context, key conversation.Key, now time.
 	if err != nil {
 		return nil, err
 	}
-	rows, err := s.q.ListTickers(ctx, db.ListTickersParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Now: nowNs})
+	rows, err := s.q.ListTickers(ctx, db.ListTickersParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Now: sql.NullInt64{Int64: nowNs, Valid: true}})
 	if err != nil {
 		return nil, fmt.Errorf("list timers: %w", err)
 	}
@@ -120,7 +120,7 @@ func (s *Store) ResumeTickers(ctx context.Context, chatID int64, now time.Time, 
 	}
 	defer tx.Rollback()
 	q := s.q.WithTx(tx)
-	if err := q.DeleteExpiredTickers(ctx, db.DeleteExpiredTickersParams{ChatID: chatID, Now: nowNs}); err != nil {
+	if err := q.DeleteExpiredTickers(ctx, db.DeleteExpiredTickersParams{ChatID: chatID, Now: sql.NullInt64{Int64: nowNs, Valid: true}}); err != nil {
 		return nil, fmt.Errorf("prune expired timers: %w", err)
 	}
 	overdue, err := q.ListOverdueTickers(ctx, db.ListOverdueTickersParams{ChatID: chatID, Now: nowNs})
