@@ -3,6 +3,7 @@ package telegram
 import (
 	"compress/gzip"
 	"context"
+	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -38,8 +39,12 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	})
 	b, err := bot.New(contextTestToken, opts...)
 	require.NoError(t, err)
+	key := conversation.Key{ChatID: -101, ThreadID: int(^uint(0) >> 1)}
+	queue := newTopicInbox()
+	var snapshot debugSnapshot
 	modelHTTP := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
+		snapshot = queue.takeDebugSnapshot(key, 2)
 		w := httptest.NewRecorder()
 		if _, err := io.WriteString(w, `{"choices":[{"message":{"role":"assistant","content":"synthetic answer"},"finish_reason":"stop"}]}`); err != nil {
 			t.Errorf("write fixture response: %v", err)
@@ -48,8 +53,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	})}
 	provider, err := model.NewOpenAI("https://model.invalid", "test-model", "test-model-key", "test prompt", modelHTTP)
 	require.NoError(t, err)
-	threadID := int(^uint(0) >> 1)
-	suffix := "/#" + strconv.Itoa(threadID)
+	suffix := "/#" + strconv.Itoa(key.ThreadID)
 	longTitle := strings.Repeat("雨", 170)
 	longTraceName := strings.Repeat("雨", 160-len(suffix)) + suffix
 	wantTraceNames := map[string]string{
@@ -94,17 +98,20 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	ctx := recorder.Context(t.Context())
-	key := conversation.Key{ChatID: -101, ThreadID: threadID}
 	store := openContextTestStore(t)
 	label := &chatTraceName{chatID: key.ChatID, store: store}
 	label.observeMessage(ctx, &models.Message{Chat: models.Chat{Type: models.ChatTypeSupergroup, IsForum: true, Title: "项目讨论"}})
 	session := conversation.New(provider, store, key)
 	named := context.WithValue(ctx, chatTraceNameKey{}, label)
-	serveTurn(named, b, key, session, newTopicInbox(), incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil, nil)
+	serveTurn(named, b, key, session, queue, incoming{messageID: 1, text: strings.Repeat("synthetic question ", 8)}, logger, nil, nil)
 	delivery := logs.FilterMessage("Telegram reply acknowledged").All()
-	if _, saved := loadContextTestTurns(t, store, key); len(delivery) != 1 || len(saved) != 1 {
-		t.Fatal("expected one saved and delivered turn")
-	}
+	_, saved := loadContextTestTurns(t, store, key)
+	require.Len(t, delivery, 1)
+	require.Len(t, saved, 1)
+	require.True(t, snapshot.active)
+	require.Equal(t, debugModel, snapshot.phase)
+	require.Equal(t, saved[0].ID, snapshot.turn.rowID)
+	require.NotEmpty(t, snapshot.turn.traceID)
 	label.observeMessage(ctx, &models.Message{Chat: models.Chat{Type: models.ChatTypeSupergroup, IsForum: true, Title: longTitle}})
 	serveContextCommand(named, b, key, session, commandCompact, logger)
 	untitled := &chatTraceName{chatID: key.ChatID, forum: true, checked: true}
@@ -115,6 +122,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	}
 
 	turnID, _ := delivery[0].ContextMap()["turn_id"].(string)
+	require.Equal(t, turnID, snapshot.turn.logID)
 	for range len(wantTraceNames) {
 		span := <-spans
 		want, ok := wantTraceNames[span.Name]
@@ -137,6 +145,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		if span.Name != "telegram.turn" && span.Name != "model.complete" {
 			continue
 		}
+		require.Equal(t, snapshot.turn.traceID, hex.EncodeToString(span.TraceId))
 		if turnID == "" || id != turnID {
 			t.Fatal("export and delivery logs do not share a turn ID")
 		}

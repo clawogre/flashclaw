@@ -67,17 +67,31 @@ func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64
 // serveContextCommand reports whether the current conversation was reset.
 func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) bool {
 	turnID := rand.Text()
+	queue := debugInbox(ctx)
+	var messageID int
+	if queue != nil {
+		queue.mu.Lock()
+		messageID = queue.debug.lastMessage.id
+		queue.mu.Unlock()
+	}
+	ctx = queue.beginDebugTurn(ctx, messageID, turnID)
+	defer queue.finishDebugTurn()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, k, "telegram."+string(command), turnID)
+	queue.debugTrace(ctx)
 	var notice string
 	var err error
 	defer func() { turn.End(err) }()
 	switch command {
 	case commandNew:
+		queue.debugPhase(debugStore)
 		if shells := backgroundShellsIn(ctx); shells != nil {
 			err = shells.ResetTopic(ctx, k, session.Reset)
 		} else {
 			err = session.Reset(ctx)
+		}
+		if err == nil {
+			queue.clearDebugTool()
 		}
 		notice = "已开启新对话。"
 	case commandCompact:
@@ -105,6 +119,7 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 	default:
 		return false
 	}
+	queue.debugPhase(debugSend)
 	deliverTurn(ctx, b, k, "context_command", finalReply{text: notice}, err, turnID, turnLogger)
 	return command == commandNew && err == nil
 }

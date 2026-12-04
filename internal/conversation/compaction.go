@@ -261,11 +261,13 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	}
 	summaryCtx := context.WithValue(ctx, compactionConsumerKey{}, estimate)
 	var summary string
+	endSummary := observeTurnPhase(ctx, TurnModel)
 	if len(imageIDs) != 0 {
 		summary, err = imageSummarizer.SummarizeWithImages(summaryCtx, string(body), imageIDs)
 	} else {
 		summary, err = summarizer.Summarize(summaryCtx, string(body))
 	}
+	endSummary()
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", ctxErr}
 	}
@@ -281,7 +283,9 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	if len(imageIDs) == 0 && after >= before {
 		return CompactionResult{CompactionNoSavings, before, before}, nil
 	}
+	endSave := observeTurnPersistence(ctx)
 	saved, err := s.store.SaveCompaction(ctx, s.key, state, throughID, summary)
+	endSave()
 	if err != nil {
 		tracing.Persistence(ctx, "history.compaction", "failed")
 		historyErr := &sessionError{ErrHistory, "save summary", err}
@@ -301,7 +305,9 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 // compactionPrefix excludes a contiguous verbatim suffix. IDs can be
 // interleaved across topics, so the scan records the actual last summarized ID.
 func (s *Session) compactionPrefix(ctx context.Context, state ContextState, estimate historyEstimator) (lastID, tailTokens int64, err error) {
+	endRead := observeTurnPersistence(ctx)
 	newest, err := s.store.NewestTurns(ctx, s.key, state.ThroughID, state.LastID, compactionTailTurns)
+	endRead()
 	if err != nil {
 		return 0, 0, &sessionError{ErrHistory, "read newest turns", err}
 	}

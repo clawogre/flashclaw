@@ -208,6 +208,7 @@ func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) conte
 		return ctx
 	}
 	return context.WithValue(ctx, tickerInputKey{}, func(limit int) (string, error) {
+		defer observeTurnPersistence(ctx)()
 		events, err := take(limit)
 		if err != nil {
 			return "", &sessionError{ErrHistory, "claim timer events", err}
