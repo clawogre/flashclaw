@@ -26,6 +26,12 @@ providers:
     base_url: https://models.example.invalid/v1
     api_key: 'YOUR_MODEL_API_KEY'
     models: [example-chat]
+  ark:
+    backend: ark-agent-plan
+    api_key: 'YOUR_AGENT_PLAN_API_KEY'
+    access_key_id: 'YOUR_IAM_ACCESS_KEY_ID'
+    secret_access_key: 'YOUR_IAM_SECRET_ACCESS_KEY'
+    # models 可选，用于补充自动发现结果
 
 model:
   ref: chatgpt/gpt-6.2-sol
@@ -36,6 +42,8 @@ summary_model:
 ```
 
 OpenAI-compatible 的目录使用手填 `models`。Codex OAuth 可以省略 `models`，或用手填项补充自动发现结果。两者按模型 ID 取并集。目录读取只请求模型目录，已知不支持对话的模型会隐藏，能力未知的模型会标记。发现失败时会显示手填项，并补充同一进程内上次成功发现的条目，沿用上次发现结果的条目标为「非最新」。
+
+Ark Agent Plan 个人版需要配齐 `api_key`、`access_key_id` 和 `secret_access_key`，配置文件权限须为 `0600`。套餐 Key 只用于北京套餐推理端点 `https://ark.cn-beijing.volces.com/api/plan/v3`。IAM AK/SK 只用于签名发送到北京管理端点的目录、订阅和用量请求。端点由后端固定。目录按个人版发现模型，可用 `models` 补充并按原始 ID 去重。已知非对话模型会隐藏，目录不验证模型是否可由当前档位调用。管理接口暂时失败时，已配置的推理连接仍可使用。
 
 ## 模型思考等级
 
@@ -81,11 +89,13 @@ telegram:
 
 要启用群聊，将 Bot 加入群，把该群的数字 ID 写入 `group_chat_ids`，再重启 FlashClaw。入群、管理员身份和 `@` 都不构成授权；运行中不热加载配置，也不提供群内授权命令。超级群 ID 通常以 `-100` 开头。要让 Telegram 投递未提及 Bot 的普通消息，通常需要在 BotFather 关闭 Group Privacy，并将 Bot 移出群后重新加入。
 
-获准用户在这些聊天发的普通文本、[照片和文档](telegram-media.md)无需 `@` 或回复 Bot。也支持[问答按钮](tools.md#telegram-问答)、[`/compact`、`/new`](history.md)、[`/tickers`](tickers.md)和 `/model`；其他命令（如 `/start`）不进入普通对话。授权覆盖该群的所有话题，历史按聊天及话题分别保存。群里有其他成员时仍会响应获准用户；其他成员不能触发模型或执行命令，但可以看到群内的回复和附件。以群身份发送的消息（例如匿名管理员发言）不放行。
+获准用户在这些聊天发的普通文本、[照片和文档](telegram-media.md)无需 `@` 或回复 Bot。也支持[问答按钮](tools.md#telegram-问答)、[`/compact`、`/new`](history.md)、[`/tickers`](tickers.md)、`/models` 和 `/providers`；其他命令（如 `/start`）不进入普通对话。授权覆盖该群的所有话题，历史按聊天及话题分别保存。群里有其他成员时仍会响应获准用户；其他成员不能触发模型或执行命令，但可以看到群内的回复和附件。以群身份发送的消息（例如匿名管理员发言）不放行。
 
 单独发送 `/tickers` 可只读查询当前话题的定时器。创建、替换或移除定时器时，在同一话题用普通消息向 Bot 提出请求。
 
-使用不带参数的 `/model` 查看当前话题的生效模型和选择模式。第一屏列出所有已配置的供应商，包括只作摘要用途的供应商。点供应商打开目录，点模型保存固定选择，点「跟随全局默认」清除固定选择。也可固定为与全局默认相同的引用。固定选择保留在 SQLite 中，重启与 `/new` 后仍生效。确认选择后，下一轮对话会向所选供应商发送现有上下文与图片。点按钮本身只处理目录或选择，不触发推理或压缩。固定选择失效时，请用 `/model` 重选。
+使用不带参数的 `/models`（旧命令 `/model` 仍可使用）查看当前话题的生效模型和选择模式。第一屏列出所有已配置的供应商，包括只作摘要用途的供应商。点供应商打开目录，点模型保存固定选择，点「跟随全局默认」清除固定选择。也可固定为与全局默认相同的引用。固定选择保留在 SQLite 中，重启与 `/new` 后仍生效。确认选择后，下一轮对话会向所选供应商发送现有上下文与图片。点按钮本身只处理目录或选择，不触发推理或压缩。固定选择失效时，请用 `/models` 重选。
+
+使用不带参数的 `/providers` 查看供应商套餐和用量。打开菜单仅列出配置项，点击后才查询该供应商。ChatGPT 使用现有 Codex OAuth 登录，展示 Codex 订阅额度的实际窗口、已用和剩余百分比及重置时间。Ark Agent Plan 个人版展示订阅状态和到期时间，以及实际返回的 AFP 窗口、配额、用量、余额及重置时间。查询可展示部分结果，普通 OpenAI-compatible 暂不支持。查询不会调用模型或修改话题选择。群内仅授权用户能发起和点击，查询结果留在同一话题并对群成员可见。
 
 自动压缩仍在 200k token 阈值触发。文字估算和压缩提示使用当前话题对话模型的分词规则，真正执行压缩和后台记忆的仍是摘要用途模型。
 

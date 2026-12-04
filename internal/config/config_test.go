@@ -225,3 +225,14 @@ func TestModelProviderMigration(t *testing.T) {
 		require.ErrorContains(t, err, field+".ref references an undefined provider")
 	}
 }
+
+func TestArkIAMFieldsRequirePrivateConfiguration(t *testing.T) {
+	for _, field := range []string{"access_key_id", "secret_access_key"} {
+		t.Run(field, func(t *testing.T) {
+			config := "providers: {ark: {backend: ark-agent-plan, " + field + ": fixture}}\nmodel: {ref: ark/chat}\n"
+			_, err := Load(configFile(t, config, 0644))
+			require.ErrorContains(t, err, "0600")
+			assert.NotContains(t, err.Error(), "fixture")
+		})
+	}
+}

@@ -75,10 +75,12 @@ func (t Telegram) validateGroupChatIDs() error {
 }
 
 type Provider struct {
-	Backend string   `yaml:"backend"`
-	BaseURL string   `yaml:"base_url"`
-	APIKey  string   `yaml:"api_key"`
-	Models  []string `yaml:"models"`
+	AccessKeyID     string   `yaml:"access_key_id"`
+	SecretAccessKey string   `yaml:"secret_access_key"`
+	Backend         string   `yaml:"backend"`
+	BaseURL         string   `yaml:"base_url"`
+	APIKey          string   `yaml:"api_key"`
+	Models          []string `yaml:"models"`
 }
 
 func SplitModelRef(ref string) (provider, name string, ok bool) {
@@ -222,7 +224,7 @@ func Load(path string) (Config, error) {
 	}
 	hasProviderKey := false
 	for _, provider := range cfg.Providers {
-		hasProviderKey = hasProviderKey || provider.APIKey != ""
+		hasProviderKey = hasProviderKey || provider.APIKey != "" || provider.AccessKeyID != "" || provider.SecretAccessKey != ""
 	}
 	if (hasProviderKey || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")

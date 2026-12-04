@@ -7,7 +7,7 @@ import (
 )
 
 // ErrTopicModelUnavailable identifies a fixed selection that requires user action.
-var ErrTopicModelUnavailable = errors.New("所选模型不可用，请使用 /model 重选")
+var ErrTopicModelUnavailable = errors.New("所选模型不可用，请使用 /models 重选")
 
 type TopicModelStore interface {
 	TopicModel(context.Context, Key) (string, error)

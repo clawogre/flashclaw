@@ -6,7 +6,9 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -62,6 +64,12 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		assert.Contains(t, providers.Text, "chat/shared")
 		require.Len(t, providers.ReplyMarkup.InlineKeyboard, 3)
 		assert.Equal(t, "summary", providers.ReplyMarkup.InlineKeyboard[2][0].Text)
+		f.updateID++
+		f.push(commandUpdate(f.updateID, key.ThreadID, key.ChatID, questionTestUser, "/models"))
+		primary := f.expect("sendMessage")
+		assert.Equal(t, providers.Text, primary.Text)
+		require.Len(t, primary.ReplyMarkup.InlineKeyboard, 3)
+		providers = primary
 		openChat := f.click(providers, 1)
 		f.push(openChat)
 		f.ack(openChat)
@@ -112,4 +120,86 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		assert.Zero(t, inference)
 		assert.Equal(t, []string{"chat", "summary"}, backend.catalogs)
 	})
+}
+
+type usageMenuTestModel struct {
+	menuTestModel
+	queries []string
+}
+
+func (m *usageMenuTestModel) ProviderUsage(_ context.Context, id string) (model.AccountUsage, error) {
+	m.queries = append(m.queries, id)
+	if id == "summary" {
+		return model.AccountUsage{}, model.ErrUsageUnsupported
+	}
+	return model.AccountUsage{Plan: "plus", Groups: []model.UsageGroup{
+		{Name: "Codex", Windows: []model.UsageWindow{{Name: "主要窗口", UsedPercent: new(float64)}}},
+		{Name: "AFP", Windows: []model.UsageWindow{{Name: "日", Used: "0", Left: "0.4"}, {Name: "周"}}},
+	}}, errors.New("unpublished fixture error")
+}
+
+func TestTelegramProviderUsageMenu(t *testing.T) {
+	store := openContextTestStore(t)
+	key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
+	require.NoError(t, store.SetTopicModel(t.Context(), key, "chat/shared"))
+	synctest.Test(t, func(t *testing.T) {
+		backend := &usageMenuTestModel{}
+		backend.modelFunc = func(context.Context, []conversation.Message) (string, error) {
+			t.Error("unexpected inference")
+			return "", errors.New("unexpected inference")
+		}
+		f := startQuestionBotTestWithModel(t, store, backend)
+		defer f.stop()
+		open := func() models.Message {
+			f.updateID++
+			f.push(commandUpdate(f.updateID, key.ThreadID, key.ChatID, questionTestUser, "/providers"))
+			menu := f.expect("sendMessage")
+			require.Len(t, menu.ReplyMarkup.InlineKeyboard, 2)
+			return menu
+		}
+		old := open()
+		menu := open()
+		unauthorized := f.click(menu, 0)
+		unauthorized.CallbackQuery.From.ID++
+		wrongTopic := f.click(menu, 0)
+		wrongTopic.CallbackQuery.Message.Message.MessageThreadID++
+		wrongMessage := f.click(menu, 0)
+		wrongMessage.CallbackQuery.Message.Message.ID++
+		stale := f.click(old, 0)
+		f.push(unauthorized, wrongTopic, wrongMessage, stale)
+		f.ack(unauthorized, wrongTopic, wrongMessage, stale)
+		synctest.Wait()
+		assert.Empty(t, backend.queries)
+
+		click := f.click(menu, 0)
+		f.push(click)
+		f.ack(click)
+		result := f.expect("sendMessage")
+		assert.Equal(t, key, messageKey(&result))
+		for _, text := range []string{"套餐档位：plus", "已用 0%", "剩余 100%", "已用 0 AFP", "剩余 0.4 AFP", "周：无数据", "部分数据"} {
+			assert.Contains(t, result.Text, text)
+		}
+		assert.NotContains(t, result.Text, "unpublished fixture error")
+
+		menu = open()
+		click = f.click(menu, 1)
+		f.push(click)
+		f.ack(click)
+		assert.Contains(t, f.expect("sendMessage").Text, "此供应商暂不支持查询用量")
+		f.stop()
+		assert.Equal(t, []string{"chat", "summary"}, backend.queries)
+		fixed, err := store.TopicModel(t.Context(), key)
+		require.NoError(t, err)
+		assert.Equal(t, "chat/shared", fixed)
+		assert.Empty(t, backend.catalogs)
+	})
+}
+
+func TestProviderMenuRejectsExpiredBinding(t *testing.T) {
+	menu := topicModelMenu{
+		id: "fixture", messageID: 1, expires: time.Now().Add(-time.Second),
+		actions: []modelMenuAction{{kind: "usage", value: "ark"}},
+	}
+	_, ok := menu.action(questionCallback{id: "fixture", messageID: 1, action: "0"})
+	assert.False(t, ok)
 }

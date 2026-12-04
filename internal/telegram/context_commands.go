@@ -16,10 +16,11 @@ import (
 type contextCommand string
 
 const (
-	commandCompact contextCommand = "compact"
-	commandNew     contextCommand = "new"
-	commandTicker  contextCommand = "tickers"
-	commandModel   contextCommand = "model"
+	commandCompact   contextCommand = "compact"
+	commandNew       contextCommand = "new"
+	commandTicker    contextCommand = "tickers"
+	commandModel     contextCommand = "models"
+	commandProviders contextCommand = "providers"
 
 	commandMenuTimeout = 2 * time.Second
 )
@@ -29,9 +30,12 @@ var contextCommands = []models.BotCommand{
 	{Command: string(commandNew), Description: "在此话题开启新对话"},
 	{Command: string(commandTicker), Description: "列出此话题的定时器"},
 	{Command: string(commandModel), Description: "选择此话题的对话模型"},
+	{Command: string(commandProviders), Description: "查看供应商套餐和用量"},
 }
 
 func registerContextCommands(b *bot.Bot, enqueue func(*bot.Bot, *models.Update, contextCommand)) {
+	b.RegisterHandler(bot.HandlerTypeMessageText, "model", bot.MatchTypeCommandStartOnly,
+		func(_ context.Context, b *bot.Bot, u *models.Update) { enqueue(b, u, commandModel) })
 	for _, command := range contextCommands {
 		b.RegisterHandler(bot.HandlerTypeMessageText, command.Command, bot.MatchTypeCommandStartOnly,
 			func(_ context.Context, b *bot.Bot, u *models.Update) {

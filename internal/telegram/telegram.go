@@ -49,7 +49,7 @@ type incoming struct {
 	attachment        *attachment
 	command           contextCommand
 	callback          *questionCallback
-	modelClick        *questionCallback
+	menuClick         *questionCallback
 	replyTo           questionTarget
 	questionContext   string
 	ticker            *tickerNotice
@@ -261,7 +261,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			return
 		}
 		// A callback requires a menu or question owned by an existing worker.
-		worker := topic(b, k, item.callback == nil && item.modelClick == nil && (!item.replyTo.marked || item.command != ""))
+		worker := topic(b, k, item.callback == nil && item.menuClick == nil && (!item.replyTo.marked || item.command != ""))
 		if worker == nil {
 			return
 		}
@@ -350,11 +350,18 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		var k conversation.Key
 		var click questionCallback
 		var allowed bool
-		modelClick := strings.HasPrefix(q.Data, modelCallbackPrefix)
+		var menuCommand contextCommand
+		var menuPrefix string
+		switch {
+		case strings.HasPrefix(q.Data, modelCallbackPrefix):
+			menuCommand, menuPrefix = commandModel, modelCallbackPrefix
+		case strings.HasPrefix(q.Data, providerCallbackPrefix):
+			menuCommand, menuPrefix = commandProviders, providerCallbackPrefix
+		}
 		ackCtx := intake
 		if m != nil && pacers[m.Chat.ID] != nil {
-			if modelClick {
-				k, click, allowed = routeMenuCallback(q, m.Chat.ID, userID, modelCallbackPrefix)
+			if menuCommand != "" {
+				k, click, allowed = routeMenuCallback(q, m.Chat.ID, userID, menuPrefix)
 			} else {
 				k, click, allowed = routeQuestionCallback(q, m.Chat.ID, userID)
 			}
@@ -379,8 +386,8 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 				label.observeUser(ctx, &q.From)
 			}
 			item := incoming{callback: &click}
-			if modelClick {
-				item = incoming{command: commandModel, modelClick: &click, messageID: click.messageID}
+			if menuCommand != "" {
+				item = incoming{command: menuCommand, menuClick: &click, messageID: click.messageID}
 			}
 			enqueue(b, k, item, updateIdentity{updateID: u.ID, callbackID: q.ID})
 		}
@@ -497,7 +504,7 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			item.albumKind = "document"
 		}
 	}
-	if command == commandModel && (a != nil || strings.ContainsAny(m.Text, " \t\r\n") || !standaloneCommand(m)) {
+	if (command == commandModel || command == commandProviders) && (a != nil || strings.ContainsAny(m.Text, " \t\r\n") || !standaloneCommand(m)) {
 		return conversation.Key{}, incoming{}, false
 	}
 	if command != "" && a == nil && standaloneCommand(m) {
@@ -548,6 +555,8 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 	modelMenu := topicModelMenu{key: k}
 	modelMenu.source, _ = model.(modelMenuSource)
 	modelMenu.store, _ = history.(conversation.TopicModelStore)
+	providerMenu := topicModelMenu{key: k}
+	providerMenu.usage, _ = model.(providerMenuSource)
 	shutdown := new(topicShutdown)
 	ctx = context.WithValue(ctx, topicShutdownKey{}, shutdown)
 	var selected incoming
@@ -638,7 +647,15 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 		}
 		if item.command != "" {
 			if item.command == commandModel {
-				modelMenu.serve(ctx, b, item.modelClick, logger)
+				if item.menuClick == nil {
+					providerMenu.id = ""
+				}
+				modelMenu.serve(ctx, b, item.menuClick, logger)
+			} else if item.command == commandProviders {
+				if item.menuClick == nil {
+					modelMenu.id = ""
+				}
+				providerMenu.serveUsage(ctx, b, item.menuClick, logger)
 			} else if item.command == commandTicker {
 				serveTickerCommand(ctx, b, k, tickers, logger)
 			} else if serveContextCommand(ctx, b, k, session, item.command, logger) {

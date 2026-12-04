@@ -30,6 +30,7 @@ const (
 
 // OpenAI implements the OpenAI-compatible Chat Completions API.
 type OpenAI struct {
+	arkPlan     bool
 	endpoint    string
 	name        string
 	key         string
@@ -72,6 +73,16 @@ func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI,
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &OpenAI{endpoint: base.JoinPath("chat", "completions").String(), name: name, key: key, prompt: prompt, http: &c,
 		textCounter: texttokens.ForOpenAI(base, name)}, nil
+}
+
+// NewArkPlanInference connects only to the dedicated Ark Agent Plan inference endpoint.
+func NewArkPlanInference(name, key, prompt string, client *http.Client) (*OpenAI, error) {
+	p, err := NewOpenAI("https://ark.cn-beijing.volces.com/api/plan/v3", name, key, prompt, client)
+	if err != nil {
+		return nil, err
+	}
+	p.arkPlan = true
+	return p, nil
 }
 
 // TextCounter provides the local text counter for this endpoint and model.
@@ -719,7 +730,11 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	compaction := operation == "model.compaction"
-	generation := tracing.StartGeneration(ctx, "openai-compatible", operation, p.name, body)
+	backend := "openai-compatible"
+	if p.arkPlan {
+		backend = "ark-agent-plan"
+	}
+	generation := tracing.StartGeneration(ctx, backend, operation, p.name, body)
 	phase := "request"
 	defer func() {
 		if err == nil {
@@ -762,6 +777,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 			generation.Interrupted(context.Cause(req.Context()))
 		}
 		withDiagnostic := func(cause error) error {
+			if p.arkPlan {
+				return cause
+			}
 			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes, rejectEcho)
 		}
 		if readErr == nil && len(b) <= maxResponseBytes {
