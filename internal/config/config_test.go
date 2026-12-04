@@ -24,7 +24,7 @@ func TestLoadAllSettings(t *testing.T) {
 	path := configFile(t, "telegram:\n  token: 'test:only'\n  chat_id: -1009876543210\n  user_id: 9876543210\n"+
 		"providers: {test: {backend: openai-compatible, base_url: https://example.test/v1, api_key: test-key}}\nmodel: {ref: test/test-model}\n"+
 		"storage:\n  db_path: /private/test.sqlite3\ncodex:\n  state_dir: /private/codex\n"+
-		"tracing:\n  capture_content: true\n  endpoint: https://traces.example.invalid/api/public/otel/v1/traces\n  public_key: pk-test\n  secret_key: sk-test\n  archive_dir: /private/trace-archive\n", 0600)
+		"tracing:\n  capture_content: true\n  endpoint: https://traces.example.invalid/api/public/otel/v1/traces\n  public_key: pk-test\n  secret_key: sk-test\n", 0600)
 	got, err := Load(path)
 	want := Config{
 		Telegram:  Telegram{Token: "test:only", ChatID: -1009876543210, UserID: 9876543210},
@@ -33,7 +33,7 @@ func TestLoadAllSettings(t *testing.T) {
 		Memory:    Memory{Enabled: true},
 		Storage:   Storage{DBPath: "/private/test.sqlite3"},
 		Codex:     Codex{StateDir: "/private/codex"},
-		Tracing:   Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test", ArchiveDir: "/private/trace-archive"},
+		Tracing:   Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test"},
 	}
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -82,6 +82,7 @@ func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
 		{"unknown block", secret + ": true\n", "invalid YAML"},
 		{"wrong field", "telegram:\n  tokne: " + secret + "\n", "invalid YAML"},
 		{"wrong memory field", "memory:\n  enable: " + secret + "\n", "invalid YAML"},
+		{"retired trace archive", "tracing: {archive_dir: /fixture/archive, secret_key: " + secret + "}\n", "invalid YAML"},
 		{"wrong type", "telegram:\n  user_id: " + secret + "\n", "invalid YAML"},
 		{"duplicate field", "model:\n  ref: " + secret + "\n  ref: two\n", "invalid YAML"},
 		{"syntax error", "model: [" + secret, "invalid YAML"},

@@ -47,8 +47,7 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 			{name: "blocks escaped tool echo", status: 200, calls: 1, echo: "tool"},
 		} {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
-				dir := traceArchiveDir(t)
-				ctx, recorder, sink := tracedContextWithArchive(t, true, dir, t.TempDir())
+				ctx, recorder, sink := tracedContext(t, true)
 				// An echoed image stays in the trace while provider diagnostics and replies apply their own filters.
 				const derived = "synthetic description of the image"
 				var sent []string
@@ -139,9 +138,6 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 					assertNoRawBodies(t, span)
 					require.Contains(t, attr(span, traceInput), wantURL)
 					require.NotEmpty(t, attr(span, traceOutput))
-				}
-				if files, err := os.ReadDir(dir); err != nil || len(files) != 0 {
-					t.Fatalf("visual trace generated an archive file: count=%d, err=%v", len(files), err)
 				}
 			})
 		}
@@ -495,8 +491,7 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				const suffix = " after image; Bearer synthetic-fixture"
 				const credentialField = `"api_key": "sk-fixture-vision"`
 				if tc.trace {
-					archive := traceArchiveDir(t)
-					debugCtx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
+					debugCtx, recorder, sink := tracedContext(t, true)
 					ctx = debugCtx
 					checkTrace = func() {
 						recorder.Close()
@@ -504,9 +499,6 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 						span := attempts[0]
 						require.Contains(t, attr(span, traceInput), "data:image/")
 						require.Contains(t, attr(span, traceOutput), marker)
-						if files, err := os.ReadDir(archive); err != nil || len(files) != 0 {
-							t.Fatal("image refusal reached archive")
-						}
 					}
 				}
 				calls := 0
