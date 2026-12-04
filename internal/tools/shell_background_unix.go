@@ -117,7 +117,7 @@ func (p *guardedShell) drain() error {
 				_ = reader.Close()
 			}
 			for range remaining {
-				<-p.drained
+				_ = <-p.drained // Keep the timeout result after closing the pipes.
 			}
 			return exec.ErrWaitDelay
 		}
