@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"os"
 	"strings"
 	"sync"
@@ -39,6 +40,27 @@ type Source interface {
 	EpochTurns(context.Context, conversation.Epoch, int64, int) ([]conversation.StoredTurn, error)
 }
 
+// EpochJob binds a local epoch and its progress writer to one database.
+type EpochJob struct {
+	SourceID          string
+	ID                int64
+	Source            Source
+	Advance           func(context.Context, int64, int64) error
+	DailyCommit       func(context.Context, int64) (string, error)
+	RecordDailyCommit func(context.Context, int64, string) error
+}
+
+// WithAdditionalEpochs supplies persistent work discovered outside the legacy
+// Telegram FIFO. Each yielded job is valid until the iterator resumes.
+func WithAdditionalEpochs(pending func(context.Context, int) iter.Seq[EpochJob]) Option {
+	return func(w *Worker) { w.pending = pending }
+}
+
+// WithoutTelegramQueue leaves both legacy FIFO files and their cursors alone.
+func WithoutTelegramQueue() Option {
+	return func(w *Worker) { w.skipQueue = true }
+}
+
 type Summarizer func(context.Context, string, string) (string, error)
 
 type Option func(*Worker)
@@ -59,6 +81,8 @@ type Worker struct {
 	rollupState          RollupState
 	firstDay, firstWeek  time.Time
 	queue                *diskfifo.Queue
+	skipQueue            bool
+	pending              func(context.Context, int) iter.Seq[EpochJob]
 	in                   chan int64
 	dropped              atomic.Uint64
 	source               Source
@@ -108,16 +132,18 @@ func Open(workspace, dataDir string, source Source, advance func(context.Context
 			}
 		}()
 	}
-	const queueName = "memory-epochs"
-	q, err := diskfifo.Open(data, queueName, diskfifo.Config{
-		MaxBytesPerFile: 64 << 20, MinMessage: 8, MaxMessage: 8, SyncEvery: 128, SyncTimeout: time.Second,
-	}, diskfifo.DiagnosticLogger(log, queueName))
-	if err != nil {
-		return nil, err
-	}
-	w := &Worker{files: files, longTerm: longTerm, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}
+	w := &Worker{files: files, longTerm: longTerm, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}
 	for _, opt := range opts {
 		opt(w)
+	}
+	if !w.skipQueue {
+		const queueName = "memory-epochs"
+		w.queue, err = diskfifo.Open(data, queueName, diskfifo.Config{
+			MaxBytesPerFile: 64 << 20, MinMessage: 8, MaxMessage: 8, SyncEvery: 128, SyncTimeout: time.Second,
+		}, diskfifo.DiagnosticLogger(log, queueName))
+		if err != nil {
+			return nil, err
+		}
 	}
 	return w, nil
 }
@@ -134,7 +160,9 @@ func (w *Worker) Notify(id int64) {
 // IDs while the model is busy. Call Close only after Run has returned.
 func (w *Worker) Run(ctx context.Context) {
 	var wg sync.WaitGroup
-	wg.Go(func() { w.produce(ctx) })
+	if w.queue != nil {
+		wg.Go(func() { w.produce(ctx) })
+	}
 	defer wg.Wait()
 	w.rollups(ctx, civilDay(time.Now().In(w.loc)))
 	for ctx.Err() == nil {
@@ -156,7 +184,11 @@ func (w *Worker) Close() error {
 	if w.files != w.longTerm {
 		splitErr = w.longTerm.Close()
 	}
-	return errors.Join(splitErr, w.queue.Close(), w.files.Close())
+	var queueErr error
+	if w.queue != nil {
+		queueErr = w.queue.Close()
+	}
+	return errors.Join(splitErr, queueErr, w.files.Close())
 }
 
 func (w *Worker) produce(ctx context.Context) {
@@ -189,24 +221,71 @@ func (w *Worker) produce(ctx context.Context) {
 func (w *Worker) drain(ctx context.Context) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
-	for remaining := min(w.queue.Depth(), maxHourlyItems); remaining > 0 && ctx.Err() == nil; remaining-- {
-		readCtx, stop := context.WithTimeout(ctx, time.Second)
-		b, err := w.queue.Take(readCtx)
-		stop()
-		if err != nil {
-			if ctx.Err() == nil && w.queue.Depth() > 0 {
-				w.log.Error("Memory disk queue read timed out")
+	var queued int
+	if w.queue != nil {
+		queued = int(min(w.queue.Depth(), maxHourlyItems))
+	}
+	var next func() (EpochJob, bool)
+	if w.pending != nil {
+		var stop func()
+		next, stop = iter.Pull(w.pending(ctx, maxHourlyItems))
+		defer stop()
+	}
+	preferAdditional := false
+	for remaining := maxHourlyItems; remaining > 0 && ctx.Err() == nil; {
+		if next != nil && (preferAdditional || queued == 0) {
+			job, ok := next()
+			if !ok {
+				next = nil
+				continue
 			}
-			return
-		}
-		if len(b) != 8 || int64(binary.LittleEndian.Uint64(b)) <= 0 {
-			w.log.Error("Invalid memory epoch notification")
+			w.process(ctx, job)
+			remaining--
+			preferAdditional = false
 			continue
 		}
-		id := int64(binary.LittleEndian.Uint64(b))
-		if err := w.extract(ctx, id, civilDay(time.Now().In(w.loc))); err != nil {
-			w.log.Error("Memory extraction failed", memoryFailureFields(err, zap.Int64("epoch_id", id))...)
+		if queued == 0 {
+			return
 		}
+		if w.takeTelegram(ctx) {
+			queued--
+			remaining--
+		} else {
+			queued = 0
+		}
+		preferAdditional = true
+	}
+}
+
+func (w *Worker) takeTelegram(ctx context.Context) bool {
+	readCtx, stop := context.WithTimeout(ctx, time.Second)
+	b, err := w.queue.Take(readCtx)
+	stop()
+	if err != nil {
+		if ctx.Err() == nil && w.queue.Depth() > 0 {
+			w.log.Error("Memory disk queue read timed out")
+		}
+		return false
+	}
+	if len(b) != 8 || int64(binary.LittleEndian.Uint64(b)) <= 0 {
+		w.log.Error("Invalid memory epoch notification")
+		return true
+	}
+	w.process(ctx, w.telegramJob(int64(binary.LittleEndian.Uint64(b))))
+	return true
+}
+
+func (w *Worker) telegramJob(id int64) EpochJob {
+	return EpochJob{ID: id, Source: w.source, Advance: w.advance}
+}
+
+func (w *Worker) process(ctx context.Context, job EpochJob) {
+	if err := w.extractJob(ctx, job, civilDay(time.Now().In(w.loc))); err != nil {
+		fields := []zap.Field{zap.Int64("epoch_id", job.ID)}
+		if job.SourceID != "" {
+			fields = append(fields, zap.String("source", "feishu"))
+		}
+		w.log.Error("Memory extraction failed", memoryFailureFields(err, fields...)...)
 	}
 }
 
@@ -263,16 +342,20 @@ type dailyInput struct {
 }
 
 func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
+	return w.extractJob(ctx, w.telegramJob(id), day)
+}
+
+func (w *Worker) extractJob(ctx context.Context, job EpochJob, day time.Time) error {
 	read, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	e, err := w.source.Epoch(read, id)
+	e, err := job.Source.Epoch(read, job.ID)
 	if err != nil {
 		return errors.New("read_epoch")
 	}
 	if e.CurrentVersion == e.MemoryVersion {
 		return nil
 	}
-	if err := w.recoverPendingDaily(ctx, id, &e); err != nil {
+	if err := w.recoverPendingDaily(ctx, job, &e); err != nil {
 		return err
 	}
 	if e.CurrentVersion == e.MemoryVersion {
@@ -283,11 +366,11 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 	if err != nil {
 		return stage("read_daily", err)
 	}
-	marker := dailyMarker(id, e.CurrentVersion)
+	marker := job.marker(e.CurrentVersion)
 	input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
 	var imageIDs []string
 	for pos := e.BaseThroughID; pos < e.CurrentVersion; {
-		rows, err := w.source.EpochTurns(read, e, pos, pageSize)
+		rows, err := job.Source.EpochTurns(read, e, pos, pageSize)
 		if err != nil || len(rows) == 0 {
 			return newEpochPageError(err, pos, e.CurrentVersion)
 		}
@@ -308,16 +391,27 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 		}
 	}
 	cancel()
+	if job.SourceID != "" && len(imageIDs) != 0 {
+		return errors.New("unexpected_source_images")
+	}
 	addition, err := w.request(ctx, "day", input, imageIDs...)
 	if err != nil {
 		return err
 	}
 	if addition != "" {
+		if job.RecordDailyCommit != nil {
+			record, stop := context.WithTimeout(ctx, 2*time.Second)
+			err := job.RecordDailyCommit(record, job.ID, day.Format(time.DateOnly))
+			stop()
+			if err != nil {
+				return errors.New("record_daily_commit")
+			}
+		}
 		if err := appendBlock(w.files, name, marker, addition); err != nil {
 			return errors.New("append_daily")
 		}
 	}
-	return w.advanceMemoryVersion(ctx, id, e.CurrentVersion)
+	return job.advanceMemoryVersion(ctx, e.CurrentVersion)
 }
 
 func estimateRequestTokens(body []byte) int {

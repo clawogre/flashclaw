@@ -56,9 +56,11 @@ func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
 
 	calls := 0
 	b := bot{state: state, logger: zap.NewNop(),
+		memory: Memory{Load: func(context.Context) string { return "feishu-private-shared-fixture" }},
 		model: modelFunc(func(modelCtx context.Context, messages []conversation.Message) (string, error) {
 			calls++
-			assert.Len(t, messages, 2*calls-1)
+			require.Len(t, messages, 2*calls)
+			assert.Contains(t, messages[0].Content, "feishu-private-shared-fixture")
 			assert.False(t, tracing.Enabled(modelCtx))
 			assert.Empty(t, tracing.TurnTraceID(modelCtx))
 			deadline, ok := modelCtx.Deadline()

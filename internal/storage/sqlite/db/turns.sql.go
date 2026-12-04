@@ -35,17 +35,18 @@ func (q *Queries) AddTurnInputs(ctx context.Context, arg AddTurnInputsParams) (i
 }
 
 const beginTurn = `-- name: BeginTurn :one
-INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, image_ids, image_group_id)
-VALUES (?, ?, ?, '', ?, ?)
+INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, image_ids, image_group_id, memory_excluded)
+VALUES (?, ?, ?, '', ?, ?, ?)
 RETURNING id
 `
 
 type BeginTurnParams struct {
-	ChatID       int64
-	ThreadID     int64
-	UserText     string
-	ImageIds     string
-	ImageGroupID string
+	ChatID         int64
+	ThreadID       int64
+	UserText       string
+	ImageIds       string
+	ImageGroupID   string
+	MemoryExcluded int64
 }
 
 func (q *Queries) BeginTurn(ctx context.Context, arg BeginTurnParams) (int64, error) {
@@ -55,6 +56,7 @@ func (q *Queries) BeginTurn(ctx context.Context, arg BeginTurnParams) (int64, er
 		arg.UserText,
 		arg.ImageIds,
 		arg.ImageGroupID,
+		arg.MemoryExcluded,
 	)
 	var id int64
 	err := row.Scan(&id)

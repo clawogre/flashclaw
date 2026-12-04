@@ -77,10 +77,10 @@ func TestProgressCardsStayWithTheirTurns(t *testing.T) {
 		[]patch{receive(t, patches), receive(t, patches)})
 
 	close(releaseB)
-	assert.Equal(t, incoming{chat: "oc_B", id: "om_B", text: "second"}, receive(t, replied))
+	assert.Equal(t, incoming{chat: "oc_B", id: "om_B", text: "second", group: true}, receive(t, replied))
 	assert.Equal(t, patch{"card_om_B", progressDone}, receive(t, patches))
 	close(releaseA)
-	assert.Equal(t, incoming{chat: "oc_A", id: "om_A", text: "first"}, receive(t, replied))
+	assert.Equal(t, incoming{chat: "oc_A", id: "om_A", text: "first", group: true}, receive(t, replied))
 	assert.Equal(t, patch{"card_om_A", progressDone}, receive(t, patches))
 	q.close()
 	assert.Empty(t, created)

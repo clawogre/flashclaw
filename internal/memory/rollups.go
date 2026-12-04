@@ -47,7 +47,7 @@ func weekFromName(name string, loc *time.Location) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-// RollupState stores activation and completed source files in the history database.
+// RollupState stores workspace activation and completed source files.
 type RollupState interface {
 	ActivateMemoryRollups(context.Context, string, string) (string, string, error)
 	MemoryRollupDone(context.Context, string, string) (bool, error)

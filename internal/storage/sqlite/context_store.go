@@ -59,6 +59,9 @@ func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, targ
 	if s.notifyEpoch != nil {
 		return s.beginEpochTurn(ctx, key, params, target)
 	}
+	if s.excludeUntrackedMemory {
+		params.MemoryExcluded = 1
+	}
 	id, err := s.q.BeginTurn(ctx, params)
 	if err != nil {
 		return 0, fmt.Errorf("begin turn: %w", err)

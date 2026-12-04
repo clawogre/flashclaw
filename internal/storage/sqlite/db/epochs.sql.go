@@ -82,7 +82,11 @@ func (q *Queries) CreateEpoch(ctx context.Context, arg CreateEpochParams) (int64
 
 const finalizeEpochTurn = `-- name: FinalizeEpochTurn :one
 UPDATE context_epochs SET current_version = ?1
-WHERE chat_id = ?2 AND thread_id = ?3 AND active = 1 AND current_version < ?1
+WHERE context_epochs.chat_id = ?2
+  AND context_epochs.thread_id = ?3
+  AND context_epochs.active = 1
+  AND context_epochs.current_version < ?1
+  AND EXISTS (SELECT 1 FROM turns AS t WHERE t.id = ?1 AND t.memory_excluded = 0)
 RETURNING id
 `
 
@@ -121,6 +125,7 @@ const listMemoryEpochTurns = `-- name: ListMemoryEpochTurns :many
 SELECT t.id, t.user_text, t.image_ids, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
 FROM turns AS t LEFT JOIN memory_reply_targets AS r ON r.turn_id = t.id
 WHERE t.chat_id = ?1 AND t.thread_id = ?2
+  AND t.memory_excluded = 0
   AND t.id > ?3 AND t.id <= ?4
 ORDER BY t.id LIMIT ?5
 `
@@ -199,8 +204,8 @@ func (q *Queries) MemoryEpoch(ctx context.Context, id int64) (ContextEpoch, erro
 
 const recoverEpochTurns = `-- name: RecoverEpochTurns :many
 UPDATE context_epochs
-SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id)
-WHERE active = 1 AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id)
+SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
+WHERE active = 1 AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
 RETURNING id
 `
 
