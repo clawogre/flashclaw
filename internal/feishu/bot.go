@@ -31,6 +31,7 @@ type bot struct {
 	state     string
 	model     conversation.Model
 	reply     replyFunc
+	react     func(context.Context, string)
 	cards     *progressCards
 	questions *questions
 	logger    *zap.Logger
@@ -78,6 +79,17 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	defer history.Close()
 	// The file identifies the chat. Zero is outside the Telegram chat ID space.
 	session := conversation.New(b.model, history, conversation.Key{})
+	if b.react != nil && ctx.Err() == nil {
+		request, cancel := context.WithTimeout(ctx, time.Second)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			defer cancel()
+			b.react(request, in.id)
+		}()
+		// Keep the request within the lifetime of this chat worker.
+		defer func() { <-done }()
+	}
 	modelCtx, finishProgress := b.startProgress(ctx, in.id)
 	status := progressFailed
 	defer func() {
@@ -151,6 +163,9 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
 		}, logger),
+		react: func(ctx context.Context, sourceID string) {
+			sendStartReaction(ctx, api, sourceID)
+		},
 		reply: func(ctx context.Context, sourceID, content string) error {
 			return sendPost(ctx, api, sourceID, content)
 		}}
@@ -168,6 +183,13 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 		return errors.New("the Feishu long connection stopped")
 	}
 	return nil
+}
+
+func sendStartReaction(ctx context.Context, api *lark.Client, sourceID string) {
+	emoji := larkim.NewEmojiBuilder().EmojiType("StatusFlashOfInspiration").Build()
+	body := larkim.NewCreateMessageReactionReqBodyBuilder().ReactionType(emoji).Build()
+	req := larkim.NewCreateMessageReactionReqBuilder().MessageId(sourceID).Body(body).Build()
+	_, _ = api.Im.MessageReaction.Create(ctx, req)
 }
 
 func sendPost(ctx context.Context, api *lark.Client, sourceID, content string) error {

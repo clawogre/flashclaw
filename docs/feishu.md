@@ -40,6 +40,7 @@ model:
 | 接收机器人单聊消息 | `im:message.p2p_msg:readonly` |
 | 接收群聊中提及机器人的消息，仅群聊试用需要 | `im:message.group_at_msg:readonly` |
 | 以应用机器人身份回复和更新卡片 | `im:message:send_as_bot` |
+| 在触发消息上添加原生灯泡表情（可选） | `im:message.reactions:write_only` |
 
 试用群需要添加机器人并允许它发言。避免申请群聊全量消息权限，例如 `im:message.group_msg`。如需使用提问卡，在测试应用的回调订阅中选择长连接，并添加新版 `card.action.trigger`。 [长连接接收回调](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/event-subscription-guide/callback-subscription/configure-callback-request-address)
 
@@ -54,6 +55,7 @@ model:
 - 早期开发版本的历史没有飞书原消息 ID，无法补建凭据。该版本已经处理过的消息若被重投，可能再执行一次。
 - 飞书沿用默认工作区提示词和模型配置，回复通过原消息 ID 发回原聊天，使用 `post` 富文本消息的文本段。飞书模型只获得本轮的 `ask_question`。工作区工具、Telegram 工具和工作区记忆只在原有 Telegram 路径使用。
 
+- 已授权的文本消息从队列取出、成功认领并打开会话后，机器人在原消息上尝试添加一次原生灯泡表情 `StatusFlashOfInspiration`。表情请求有一秒截止时间。缺权限、接口错误、限流或超时均不触发应用重试，模型、进度卡和回复照常执行。
 - 每个已授权并开始处理的回合最多创建一张进度卡。应用机器人以 `interactive` 回复原消息，再用返回的卡片消息 `message_id` 调用 `PATCH /open-apis/im/v1/messages/{message_id}`。创建与更新均使用 JSON 1.0 和 `config.update_multi: true`，沿用现有 `im:message:send_as_bot` 权限。[回复消息](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1/message/reply) · [更新已发送的消息卡片](https://open.feishu.cn/document/server-docs/im-v1/message-card/patch)
 - 进度卡只显示固定阶段文案，中间变更以一秒为间隔合并。卡片更新遇到限流时最多等待一秒后重试一次，服务端要求更长等待时结束本轮卡片更新。最终答复独立以 `post` 回复原消息，卡片请求失败或仍在执行时也可发送。已创建的卡片在回合正常结束、失败或取消时尽力收尾。
 
@@ -65,6 +67,8 @@ model:
 离线测试使用合成 SDK 事件、临时 SQLite 和假模型及回复传输，覆盖鉴权、结构化提及键冲突、进程重启后的重复投递和历史续接、认领失败、按聊天并行、回复来源和追踪隔离。GitHub CI 负责运行 Go 测试；这些测试不会登录真实账号。
 
 经授权的独立试用可使用新建的测试应用和测试用户，把上面的占位值替换为测试值，然后在部署环境按常规方式运行 FlashClaw，例如 `flashclaw --workspace /path/to/test-workspace --data-dir /path/to/private-test-data`。验证私聊和允许的群聊收到 `post`，无提及、仅提及所有人、其他用户或未允许的群聊没有回复，长连接重连后可继续使用，重启后原聊天能读到自己的历史。长连接订阅、权限生效和飞书客户端渲染需要真实试用确认。
+
+原生灯泡表情的真实飞书验收尚待进行。需在独立测试应用中确认私聊和已授权且提及机器人的群聊在原消息上显示灯泡，并核对重复投递及未授权消息的表现。还需验证未授予表情权限时照常收到回复。
 
 进度卡试用需确认私聊与普通群中的卡片原地更新，两个群并行时各自更新原卡，最终富文本单独送达。
 
