@@ -184,8 +184,7 @@ func TestCodexRollupsKeepLocalRequestSizeLimit(t *testing.T) {
 func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
-			archive := traceArchiveDir(t)
-			ctx, recorder, sink := tracedContextWithArchive(t, true, archive, t.TempDir())
+			ctx, recorder, sink := tracedContext(t, true)
 			dir := t.TempDir()
 			store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
 			require.NoError(t, err)
@@ -324,9 +323,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				require.Contains(t, attr(span, traceInput), "data:image/png;base64,")
 				require.NotEmpty(t, attr(span, traceOutput))
 			}
-			if files, err := os.ReadDir(archive); err != nil || len(files) != 0 || generations != 2 {
-				t.Fatalf("wrong archive or generation count: files=%d, generations=%d, err=%v", len(files), generations, err)
-			}
+			require.Equal(t, 2, generations)
 		})
 	}
 }

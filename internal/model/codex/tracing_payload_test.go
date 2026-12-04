@@ -10,7 +10,6 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/iotest"
@@ -137,15 +136,7 @@ func TestTraceTransportInterruptions(t *testing.T) {
 	}
 }
 
-func traceArchiveDir(t *testing.T) string {
-	t.Helper()
-	dir, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	require.NoError(t, os.Chmod(dir, 0700))
-	return dir
-}
-
-func TestTraceOversizeDoesNotUseArchive(t *testing.T) {
+func TestTraceOversizedFields(t *testing.T) {
 	for _, tc := range []struct {
 		name, mode string
 		raw        bool
@@ -156,8 +147,7 @@ func TestTraceOversizeDoesNotUseArchive(t *testing.T) {
 		{"binary response with default capture", "encoded binary response", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := traceArchiveDir(t)
-			ctx, recorder, sink := tracedContextWithOptions(t, true, tc.raw, dir, t.TempDir())
+			ctx, recorder, sink := tracedContextWithRaw(t, true, tc.raw)
 			input := "fixture request"
 			body := `{"choices":[{"message":{"role":"assistant","content":"fixture answer"}}]}`
 			status := http.StatusOK
@@ -194,9 +184,6 @@ func TestTraceOversizeDoesNotUseArchive(t *testing.T) {
 			} else {
 				traceAttempts(t, sink.snapshot(), "openai.complete", 0)
 			}
-			files, err := os.ReadDir(dir)
-			require.NoError(t, err)
-			require.Empty(t, files)
 		})
 	}
 }

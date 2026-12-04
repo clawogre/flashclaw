@@ -146,7 +146,6 @@ type Tracing struct {
 	Endpoint         string `yaml:"endpoint"`
 	PublicKey        string `yaml:"public_key"`
 	SecretKey        string `yaml:"secret_key"`
-	ArchiveDir       string `yaml:"archive_dir"`
 }
 
 // Load reads one YAML document. Required fields depend on the selected command

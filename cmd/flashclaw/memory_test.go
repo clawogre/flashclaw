@@ -40,8 +40,7 @@ func TestBackgroundMemoryTracing(t *testing.T) {
 
 func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	const secret = "synthetic-memory-credential"
-	dir, archive := t.TempDir(), t.TempDir()
-	require.NoError(t, os.Chmod(archive, 0700))
+	dir := t.TempDir()
 	periods := filepath.Join(dir, "memory")
 	require.NoError(t, os.Mkdir(periods, 0700))
 	now := time.Now().In(time.Local)
@@ -118,7 +117,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	})}
 	recorder, err := tracing.New(config.Tracing{
 		CaptureContent: enabled, PublicKey: "fixture-public", SecretKey: "fixture-secret",
-		Endpoint: "https://trace.invalid/api/public/otel/v1/traces", ArchiveDir: archive,
+		Endpoint: "https://trace.invalid/api/public/otel/v1/traces",
 	}, dir, zap.NewNop(), client)
 	require.NoError(t, err)
 	closeRecorder := sync.OnceFunc(recorder.Close)
@@ -161,10 +160,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 		t.Fatalf("model requests = %s", got)
 	}
 	if !enabled {
-		files, err := os.ReadDir(archive)
-		if err != nil || len(files) != 0 || len(spans) != 0 {
-			t.Fatalf("disabled tracing produced spans or archive entries: %d, %v, %v", len(spans), files, err)
-		}
+		require.Empty(t, spans, "disabled tracing produced spans")
 		return
 	}
 
@@ -187,7 +183,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 		status := attrs[metadata+"http_status"]
 		if status == "503" {
 			counts["failed"]++
-			if !strings.Contains(output, "failed response "+secret) || attrs[metadata+"output_archive_ref"] != "" {
+			if !strings.Contains(output, "failed response "+secret) {
 				t.Error("missing original failed weekly output")
 			}
 			if span.Name != "model.memory.week" || span.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR ||

@@ -9,7 +9,6 @@ tracing:
   public_key: 'YOUR_LANGFUSE_PUBLIC_KEY'
   secret_key: 'YOUR_LANGFUSE_SECRET_KEY'
   # endpoint: https://traces.example.invalid/api/public/otel/v1/traces
-  # archive_dir: /absolute/private/trace-archive
 ```
 
 省略 `endpoint` 时使用 Langfuse Cloud 日本区域的 `https://jp.cloud.langfuse.com/api/public/otel/v1/traces`。指定自托管地址时填写完整的 HTTPS traces URL。FlashClaw 用 OpenTelemetry Go SDK 经 OTLP/HTTP 发送 gzip 压缩的 Protobuf，以项目密钥做 Basic Auth，并指定 Langfuse v4 摄取头。启用时缺少密钥或端点格式有误会在启动阶段返回配置错误。修改 YAML 后重启 Bot。 [OpenTelemetry 集成](https://langfuse.com/integrations/native/opentelemetry) · [OTLP API 定义](https://github.com/langfuse/langfuse/blob/main/fern/apis/server/definition/opentelemetry.yml)
@@ -50,5 +49,3 @@ base64 -d < raw_response_gzip_base64.txt | gzip -dc > response.bin
 已完成的 observation 先进入容量为 32 的内存队列，由后台写入容量为 128 条的磁盘 FIFO。单条记录对应一个 OTLP envelope，保留原始 trace ID、span ID 和父子关系。主队列和重试队列共享 `<data-dir>/queue/langfuse-observations/`，未指定 `--data-dir` 时共享 `workspace/data/queue/langfuse-observations/`。主队列文件基名为 `langfuse-observations`，重试队列文件基名为 `langfuse-observations-retry`，数据段分别为 1 GiB、16 MiB，优先读取重试队列。目录权限为 `0700`，文件权限为 `0600`。队列无进程间锁，部署时同一组队列只交给一个服务进程。两种布局在原数据目录升级时都保留主队列的数据和读取进度。共享目录内没有重试文件时，重试队列从空队列开始，之后重启会继续读取积压。旧的独立 `queue/langfuse-observations-retry/` 目录留在原处，服务不会访问、迁移或清理它。更早的 `.flashclaw-langfuse/` 也留在原处。已发送记录所在的数据段可能保留到队列轮换。队列文件包含采集到的对话内容，也可能包含已启用的原始正文元数据，应按受限数据管理。重启时待发记录使用当前配置的 Langfuse 项目。
 
 每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、结构化 Output、Output JSON 字符串包装的大小计算。启用原始正文采集时，原始 SSE 正文和 gzip 后的 Base64 字段也适用各自的 1 MiB 限制。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。追踪导出日志只包含固定诊断或状态，不记录导出的 HTTP 正文或认证数据。
-
-`tracing.archive_dir` 仍可用于清理以前版本写入的脱敏 JSON 文件，按原规则移除超过七天的归档。保留期内的旧文件维持原样。清理不持有进程间锁，候选文件已被其他清理进程移除时会继续清理。当前版本不会写入正文归档或发布归档引用。
