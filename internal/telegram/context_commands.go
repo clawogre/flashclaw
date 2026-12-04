@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"crypto/rand"
+	"slices"
 	"strings"
 	"time"
 
@@ -62,7 +63,10 @@ func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64
 	}
 	setupCtx, cancel := context.WithTimeout(ctx, commandMenuTimeout)
 	defer cancel()
-	ok, err := b.SetMyCommands(setupCtx, &bot.SetMyCommandsParams{Commands: contextCommands, Scope: scope})
+	commands := slices.Concat(contextCommands, []models.BotCommand{
+		{Command: commandDebug, Description: "查看此话题的排障快照"},
+	})
+	ok, err := b.SetMyCommands(setupCtx, &bot.SetMyCommandsParams{Commands: commands, Scope: scope})
 	if ctx.Err() == nil && (err != nil || !ok) {
 		logger.Warn("Telegram command menu setup failed", zap.String("outcome", telegramRequestOutcome(err, ok, "registered")))
 	}
