@@ -111,10 +111,10 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 			case conversation.CompactionNoSavings:
 				notice = "压缩未能缩短上下文，已保留原样。"
 			case conversation.CompactionApplied:
-				// Use a final slot only if local pacing stopped the progress
-				// worker before it ever attempted to publish the completion.
+				// Preserve the plain receipt when the outbox rejected progress
+				// before any attempt to publish the completion.
 				if delivery.finish != "completed" || delivery.compactionCompletionAttempted ||
-					(delivery.send.outcome != "paced" && delivery.edit.outcome != "paced") {
+					(delivery.send.outcome != "queue_full" && delivery.edit.outcome != "queue_full") {
 					return false
 				}
 				notice = compactionProgressLine(conversation.CompactionProgress{Phase: conversation.CompactionCompleted, Result: result})

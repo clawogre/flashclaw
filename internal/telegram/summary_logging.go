@@ -14,9 +14,10 @@ import (
 )
 
 type summaryOperation struct {
-	outcome  string
-	attempts int
-	elapsed  time.Duration
+	outcome     string
+	submissions int
+	attempts    int
+	elapsed     time.Duration
 }
 
 type summaryDelivery struct {
@@ -57,25 +58,30 @@ func (t *summaryTelemetry) dropLine() {
 	t.mu.Unlock()
 }
 
-func (t *summaryTelemetry) begin(op *summaryOperation, compactionComplete bool) func(outcome string) {
+func (t *summaryTelemetry) submitted(op *summaryOperation) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	op.submissions++
+	op.outcome = "pending"
+}
+
+func (t *summaryTelemetry) begin(op *summaryOperation, compactionComplete bool) func() {
 	start := time.Now()
 	t.mu.Lock()
 	t.delivery.compactionCompletionAttempted = t.delivery.compactionCompletionAttempted || compactionComplete
 	op.attempts++
-	op.outcome = "pending"
 	t.mu.Unlock()
-	return func(outcome string) {
+	return func() {
 		t.mu.Lock()
 		op.elapsed += time.Since(start)
-		op.outcome = outcome
 		t.mu.Unlock()
 	}
 }
 
-func (t *summaryTelemetry) skip(op *summaryOperation, outcome string) {
+func (t *summaryTelemetry) finishOperation(op *summaryOperation, err error, success string) {
 	t.mu.Lock()
-	op.outcome = outcome
-	t.mu.Unlock()
+	defer t.mu.Unlock()
+	op.outcome = telegramRequestOutcome(err, err == nil, success)
 }
 
 func (t *summaryTelemetry) snapshot(finish string) summaryDelivery {
@@ -97,8 +103,12 @@ func telegramRequestOutcome(err error, valid bool, success string) string {
 	switch {
 	case errors.Is(err, errTelegramUnconfirmed):
 		return "invalid_response"
-	case errors.Is(err, errTelegramPaced):
-		return "paced"
+	case errors.Is(err, errTelegramOutboxFull):
+		return "queue_full"
+	case errors.Is(err, errTelegramRetryWindow):
+		return "retry_window_exhausted"
+	case errors.Is(err, errTelegramSuperseded):
+		return "superseded"
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
 	case errors.Is(err, context.Canceled):
@@ -132,8 +142,8 @@ func (d summaryDelivery) log(logger *zap.Logger) {
 	}
 	logger.Log(level, "Telegram reasoning summary",
 		zap.Int("segments_received", d.segments), zap.Int("operations_received", d.activities), zap.Int("lines_dropped_queue_full", d.dropped),
-		zap.String("send_outcome", d.send.outcome), zap.Int("send_attempts", d.send.attempts), zap.Int64("send_elapsed_ms", d.send.elapsed.Milliseconds()),
-		zap.String("edit_outcome", d.edit.outcome), zap.Int("edit_attempts", d.edit.attempts), zap.Int64("edit_elapsed_ms", d.edit.elapsed.Milliseconds()),
+		zap.String("send_outcome", d.send.outcome), zap.Int("send_submissions", d.send.submissions), zap.Int("send_attempts", d.send.attempts), zap.Int64("send_elapsed_ms", d.send.elapsed.Milliseconds()),
+		zap.String("edit_outcome", d.edit.outcome), zap.Int("edit_submissions", d.edit.submissions), zap.Int("edit_attempts", d.edit.attempts), zap.Int64("edit_elapsed_ms", d.edit.elapsed.Milliseconds()),
 		zap.String("finish_outcome", d.finish),
 	)
 }

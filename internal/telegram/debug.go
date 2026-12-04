@@ -335,11 +335,10 @@ func validDebugMessage(m *models.Message, userID int64) bool {
 		messageAttachment(m) == nil && !strings.ContainsAny(m.Text, " \t\r\n")
 }
 
-func sendDebugSnapshot(ctx context.Context, b *bot.Bot, params *bot.SendMessageParams, id string, logger *zap.Logger) {
-	ctx, cancel := context.WithTimeout(ctx, sendTimeout)
-	defer cancel()
-	if _, err := b.SendMessage(ctx, params); err != nil {
+func sendDebugSnapshot(ctx context.Context, b *bot.Bot, snapshot debugSnapshot, logger *zap.Logger) {
+	m, err := sendTelegram(ctx, snapshot.key.ChatID, outboxSendText, sendTimeout, b.SendMessage, snapshot.sendParams())
+	if confirmSend(snapshot.key, m, err) != nil {
 		// Telegram errors may echo request or response content.
-		logger.Warn("Telegram debug reply failed", zap.String("debug_id", id))
+		logger.Warn("Telegram debug reply failed", zap.String("debug_id", snapshot.id))
 	}
 }

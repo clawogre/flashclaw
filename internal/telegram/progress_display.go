@@ -20,9 +20,10 @@ type progressLine struct {
 // A progress message can outlive its segment. Keep its acknowledged text for
 // a later trigger or completion while it remains the latest visible message.
 type progressMessage struct {
-	id    int
-	lines []string
-	units int
+	id      int
+	lines   []string
+	units   int
+	version uint64
 }
 
 type topicDisplay struct {
@@ -40,10 +41,13 @@ func (d *topicDisplay) latestProgress() (*progressMessage, progressMessage) {
 	return d.latest, *d.latest
 }
 
-func (d *topicDisplay) published(target *progressMessage, id int, lines []string, units int, sent bool) {
+func (d *topicDisplay) published(target *progressMessage, id int, lines []string, units int, sent bool, version uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	*target = progressMessage{id: id, lines: slices.Clone(lines), units: units}
+	if target.id == id && target.version > version {
+		return
+	}
+	*target = progressMessage{id: id, lines: slices.Clone(lines), units: units, version: version}
 	if sent && id >= d.latestID {
 		d.latestID, d.latest = id, target
 	}

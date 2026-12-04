@@ -98,16 +98,21 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	if len(chatIDs) == 0 || userID <= 0 {
 		return errors.New("an allowed chat and user are required for Telegram")
 	}
-	pacers := make(map[int64]*messagePacer, len(chatIDs))
+	allowedChats := make(map[int64]bool, len(chatIDs))
 	for _, id := range chatIDs {
-		if id == 0 || pacers[id] != nil {
+		if id == 0 || allowedChats[id] {
 			return errors.New("invalid or duplicate allowed Telegram chat")
 		}
-		pacers[id] = &messagePacer{group: id < 0}
+		allowedChats[id] = true
 	}
 	intake := ctx
 	ctx, grace, observeStop, closeService := serviceShutdown(intake)
-	defer closeService()
+	outbox := newTelegramOutbox(grace, logger)
+	defer func() {
+		closeService()
+		outbox.close()
+	}()
+	ctx = context.WithValue(ctx, outboxKey{}, outbox)
 	// Telegram embeds the bot token in request URLs. Never follow redirects.
 	httpClient := &http.Client{
 		Timeout:       55 * time.Second,
@@ -182,7 +187,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	var markers []recoveryMarker
 	if recovery.directory != "" && recovery.userID == userID {
 		var err error
-		markers, err = recovery.listAuthorized(pacers)
+		markers, err = recovery.listAuthorized(allowedChats)
 		if err != nil {
 			logger.Warn("Load Telegram restart markers failed", zap.Error(err))
 		}
@@ -194,8 +199,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	}
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool) *topicWorker {
-		pacer := pacers[k.ChatID]
-		if pacer == nil {
+		if !allowedChats[k.ChatID] {
 			return nil
 		}
 		topicsMu.Lock()
@@ -209,7 +213,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 		worker := &topicWorker{queue: newTopicInbox()}
 		worker.queue.lifetime = intake
-		topicCtx := context.WithValue(ctx, messagePacerKey{}, pacer)
+		topicCtx := ctx
 		if marker, ok := recoveryByTopic[k]; ok {
 			topicCtx = context.WithValue(topicCtx, recoveryWorkKey{}, recoveryWork{
 				marker: marker, store: recovery, ready: pollingClient.ready,
@@ -245,7 +249,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	}
 	ackSlots := make(chan struct{}, maxCallbackAcks)
 	notices := make(chan accessNotice, accessNoticeQueueSize)
-	noticePacer := &messagePacer{group: true}
 	recent := make(map[int64]struct{})
 	recentCallbacks := make(map[string]struct{})
 	var ids [dedupeWindow]updateIdentity
@@ -315,7 +318,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 				return
 			}
 		}
-		if pacers[m.Chat.ID] == nil || !humanSender(m) || m.From.ID != userID {
+		if !allowedChats[m.Chat.ID] || !humanSender(m) || m.From.ID != userID {
 			if notice, ok := newAccessNotice(m); ok && intake.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
 				select {
 				case notices <- notice:
@@ -358,15 +361,11 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		case strings.HasPrefix(q.Data, providerCallbackPrefix):
 			menuCommand, menuPrefix = commandProviders, providerCallbackPrefix
 		}
-		ackCtx := intake
-		if m != nil && pacers[m.Chat.ID] != nil {
+		if m != nil && allowedChats[m.Chat.ID] {
 			if menuCommand != "" {
 				k, click, allowed = routeMenuCallback(q, m.Chat.ID, userID, menuPrefix)
 			} else {
 				k, click, allowed = routeQuestionCallback(q, m.Chat.ID, userID)
-			}
-			if allowed {
-				ackCtx = context.WithValue(intake, messagePacerKey{}, pacers[m.Chat.ID])
 			}
 		}
 		// A topic may be busy with inference. Acknowledge independently with
@@ -376,7 +375,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			id := q.ID
 			workers.Go(func() {
 				defer func() { <-ackSlots }()
-				answerQuestionCallback(ackCtx, b, id, logger)
+				answerQuestionCallback(intake, b, id, logger)
 			})
 		default:
 			logger.Warn("Telegram callback acknowledgment limit reached")
@@ -402,10 +401,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
 			if intake.Err() == nil {
-				noteTelegramThrottle(context.WithValue(ctx, messagePacerKey{}, noticePacer), err)
-				for _, pacer := range pacers {
-					noteTelegramThrottle(context.WithValue(ctx, messagePacerKey{}, pacer), err)
-				}
 				logger.Warn("Telegram polling failed", zap.String("reason", pollingFailureReason(err)))
 			}
 		}))
@@ -417,7 +412,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	b.RegisterHandler(bot.HandlerTypeMessageText, commandDebug, bot.MatchTypeCommandStartOnly,
 		func(_ context.Context, b *bot.Bot, u *models.Update) {
 			m := u.Message
-			if intake.Err() != nil || !validDebugMessage(m, userID) || pacers[m.Chat.ID] == nil {
+			if intake.Err() != nil || !validDebugMessage(m, userID) || !allowedChats[m.Chat.ID] {
 				return
 			}
 			key := messageKey(m)
@@ -428,7 +423,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 			snapshot := queue.takeDebugSnapshot(key, m.ID)
 			workers.Go(func() {
 				snapshot.log(logger)
-				sendDebugSnapshot(intake, b, snapshot.sendParams(), snapshot.id, logger)
+				sendDebugSnapshot(context.WithValue(intake, outboxKey{}, outbox), b, snapshot, logger)
 			})
 		})
 	for _, marker := range markers {
@@ -475,7 +470,7 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	if tickerStore != nil {
 		workers.Go(func() { runTickerDispatch(ctx, tickerStore, chatIDs, tickerWakes, logger) })
 	}
-	workers.Go(func() { runAccessNotices(ctx, b, notices, pacers, noticePacer) })
+	workers.Go(func() { runAccessNotices(ctx, b, notices, outbox) })
 	logger.Info("FlashClaw polling started")
 	b.Start(intake)
 	return nil
@@ -617,7 +612,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 		}, func(ctx context.Context, key conversation.Key, id int, text string) error {
 			progress, err := sendShutdownProgress(ctx, b, key, id, text)
 			if err == nil {
-				noteShutdownProgress(ctx, progress.MessageID, progress.Text)
+				noteShutdownProgress(ctx, progress.MessageID, progress.Text, progress.version)
 			}
 			return err
 		}, func(ctx context.Context) error {
@@ -1029,7 +1024,6 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	if ctx.Err() != nil || errors.Is(err, conversation.ErrShutdown) {
 		return false
 	}
-	sendCtx, cancel := context.WithTimeout(ctx, sendTimeout)
 	sendStarted := time.Now()
 	var notice string
 	if err != nil {
@@ -1037,22 +1031,19 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		reason, detail := turnErrorDetails(err)
 		diagnostic, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
 		version, _ := ctx.Value(buildVersionKey{}).(string)
-		err = sendTurnError(sendCtx, b, k, formatTurnError(detail, diagnostic, timestamp, turnID, reason, version))
+		err = sendTurnError(ctx, b, k, formatTurnError(detail, diagnostic, timestamp, turnID, reason, version))
 	} else if reply.question != nil {
 		deliveryKind = "question"
-		err = reply.question.send(sendCtx, b)
+		err = reply.question.send(ctx, b)
 	} else if deliveryKind == "answer" {
-		notice, err = reply.send(sendCtx, b, k, turnLogger)
+		notice, err = reply.send(ctx, b, k, turnLogger)
 	} else {
-		_, err = sendPlainReply(sendCtx, b, k, reply.text, reply.entities...)
+		_, err = sendPlainReply(ctx, b, k, reply.text, reply.entities...)
 	}
-	cancel()
 	if notice != "" && ctx.Err() == nil {
 		// Report uncertain delivery with a new text-only message. Do not
 		// replay the final reply or reuse an expired upload context.
-		noticeCtx, stop := context.WithTimeout(ctx, sendTimeout)
-		_, noticeErr := sendPlainReply(noticeCtx, b, k, notice)
-		stop()
+		_, noticeErr := sendPlainReply(ctx, b, k, notice)
 		err = errors.Join(err, noticeErr)
 	}
 	duration := zap.Int64("elapsed_ms", time.Since(sendStarted).Milliseconds())
