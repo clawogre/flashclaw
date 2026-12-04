@@ -48,7 +48,7 @@ func TestProgressCardsStayWithTheirTurns(t *testing.T) {
 			},
 		},
 		reply: func(_ context.Context, in incoming, content string) error {
-			assert.JSONEq(t, richText("answer"), content)
+			assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"answer"}]]}}`, content)
 			replied <- in
 			return nil
 		},
@@ -154,7 +154,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 						assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 						assert.Equal(t, "oc_fixture", body["receive_id"])
 						assert.Equal(t, "post", body["msg_type"])
-						assert.JSONEq(t, richText("synthetic answer"), body["content"])
+						assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic answer"}]]}}`, body["content"])
 						posts++
 						postUUID = body["uuid"]
 						data = `{"code":0,"data":{"message_id":"om_answer"}}`
