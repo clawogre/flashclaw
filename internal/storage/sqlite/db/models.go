@@ -29,6 +29,14 @@ type ConversationContext struct {
 	RoutingSessionID string
 }
 
+type FeishuConversationKey struct {
+	ID         int64
+	AppID      string
+	UserOpenID string
+	ChatID     string
+	ChatKind   string
+}
+
 type FeishuDailyCommit struct {
 	EpochID int64
 	Day     string

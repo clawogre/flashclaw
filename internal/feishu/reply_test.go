@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -237,7 +238,9 @@ func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
 			if tc.rejectPost {
 				require.Len(t, entries, 1)
 				assert.Equal(t, "Feishu reply failed", entries[0].Message)
-				assert.Empty(t, entries[0].Context)
+				fields := entries[0].ContextMap()
+				assert.Equal(t, "final_send_unconfirmed", fields["reason"])
+				assert.NotContains(t, fmt.Sprint(fields), "fixture-secret")
 			} else {
 				assert.Empty(t, entries)
 			}
