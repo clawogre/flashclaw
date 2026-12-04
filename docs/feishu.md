@@ -95,3 +95,13 @@ Issue #146 的合成用例通过本地 HTTP 假服务检查 SDK 创建消息的�
 独立真实飞书验收尚待进行。需确认 JSON 1.0 按钮在单聊与普通群中经长连接收到新版回调，并核实回调的操作人、聊天和消息字段及截止时限。随后验证多选切换、原卡回显、重复提交、双群并行隔离，以及同轮两道提问与最终富文本都能送达。 [JSON 1.0 按钮](https://open.feishu.cn/document/uAjLw4CM/ukzMukzMukzM/feishu-cards/card-components/interactive-components/button) · [卡片回传交互](https://open.feishu.cn/document/feishu-cards/card-callback-communication)
 
 私聊图片的独立试用需使用具备视觉能力的已配置主模型和已发布权限的测试应用。发送一张只在像素中写有随机编号的图片，随后在原私聊询问编号，并在 FlashClaw 重启后再问一次。核对原聊天中的独立富文本回复和跨聊天的图片隔离。用未获准用户与群聊发送图片，确认没有回复。保留单聊事件读取及发送权限，临时撤掉已在测试应用中确认的资源下载权限，使下载失败，再发一条纯图片，确认原单聊出现固定提示；恢复权限后用新消息验证成功。合成传输用例覆盖重复投递、重新构建机器人并重新打开历史后的同聊追问、无长度超限响应、下载超时后释放并发名额、拒绝图片重定向以及普通发帖重定向。
+
+## 回合诊断接入前置条件（#153）
+
+飞书接入共用诊断前，需为用户可复制的提示和结构化日志明确允许输出的字段，并在两处输出前验证诊断文本。对于无法确认可公开的错误，使用固定说明。合成用例需覆盖错误链和提供方响应中的 App Secret、访问令牌、模型 API 密钥、认证头和原始正文，验证这些内容不会进入提示或日志。
+
+- 飞书回合和最终回复失败目前仅记录固定告警。消息发送失败会转换为固定错误，SDK 日志由 `quietSDK` 丢弃，避免 SDK 的请求细节进入日志。 [飞书回合与 SDK 边界](../internal/feishu/bot.go)
+- OpenAI 兼容和 Codex 的部分推理失败经过 `WithProviderDiagnostic`。它过滤不完整、超限、非文本及部分图片诊断，仍会附加通过检查的提供方文本。该路径未统一过滤凭据、认证头或任意错误链中的正文。 [OpenAI 兼容推理](../internal/model/openai.go) · [Codex 推理](../internal/model/codex/responses.go) · [提供方诊断过滤](../internal/model/provider_error.go)
+- Telegram 继续选择 `err.Error()` 作为现有日志和提示的诊断文本。共用格式化和日志函数按调用者传入的文本输出，长度检查仅用于提示显示。飞书应使用经过验证的诊断文本。 [Telegram 诊断](../internal/telegram/turn_error.go) · [共用诊断](../internal/turnprogress/diagnostics.go)
+
+完成脱敏验证后，再接入飞书的原生投递和回合关联，核对飞书实际消息长度上限和复制效果。在经授权的独立试用中验证私聊、已授权群、发送失败和回执行为，以及提示与日志使用同一排障编号。
