@@ -71,7 +71,7 @@ func TestFeishuQueueTimeoutNotice(t *testing.T) {
 							assert.True(t, time.Now().Before(turnDeadline))
 						} else {
 							assert.False(t, time.Now().Before(turnDeadline))
-							assert.Equal(t, timeoutNoticeLimit, deadline.Sub(time.Now()))
+							assert.Equal(t, timeoutNoticeLimit, time.Until(deadline))
 						}
 						if tc.shutdownDuringNotice && attempts == 1 {
 							close(postStarted)
@@ -93,7 +93,7 @@ func TestFeishuQueueTimeoutNotice(t *testing.T) {
 						var ok bool
 						turnDeadline, ok = ctx.Deadline()
 						assert.True(t, ok)
-						assert.Equal(t, turnTimeout, turnDeadline.Sub(time.Now()))
+						assert.Equal(t, turnTimeout, time.Until(turnDeadline))
 						if tc.upstream {
 							request, stop := context.WithTimeout(ctx, time.Second)
 							defer stop()
