@@ -73,6 +73,55 @@ func TestTelegramTextReplyScope(t *testing.T) {
 	}
 }
 
+func TestTelegramRichQuoteUpdates(t *testing.T) {
+	const nested = `{"position":400,"rich_texts":[
+		"  ", {"type":"bold","text":["first ",{"type":"italic","text":["line",["\n",{"type":"code","text":"  second"}]]}]},
+		{"type":"url","text":" link","url":"https://example.invalid/hidden"},
+		{"type":"custom_emoji","custom_emoji_id":"123","alternative_text":"🙂"}, "  "
+	]}`
+	const noText = `{"text":"","position":0,"entities":[{"type":"bold","offset":0,"length":4}],"rich_texts":[
+		null, [], {"type":"bold","text":""}, {"type":"url","url":"https://example.invalid/hidden"},
+		{"type":"anchor","name":"hidden-anchor"}, {"type":"future","text":"hidden metadata"},
+		{"type":"mathematical_expression","expression":"x^2"}
+	]}`
+	const sameTopic = `{"message_id":10,"message_thread_id":2,"is_topic_message":true,
+		"chat":{"id":-100,"type":"supergroup"},"text":"Full original in the same topic"}`
+	const otherTopic = `{"message_id":10,"message_thread_id":3,"is_topic_message":true,
+		"chat":{"id":-100,"type":"supergroup"},"text":"Private other topic target"}`
+	const otherChat = `{"message_id":10,"chat":{"id":-200,"type":"supergroup"},"text":"Private other chat target"}`
+	const external = `,"external_reply":{"origin":{"type":"user","date":1,"sender_user":{"id":710}},
+		"chat":{"id":-100,"type":"supergroup"},"message_id":10}`
+	const selection = "  first line\n  second link🙂  "
+	for _, tc := range []struct {
+		name, quote, target, external string
+		want                          *string
+	}{
+		{name: "nested styles and arrays", quote: nested, target: sameTopic, want: new(selection)},
+		{name: "plain text takes precedence", quote: `{"text":" \nplain  ","rich_texts":["ignore"]}`, target: sameTopic, want: new(" \nplain  ")},
+		{name: "whitespace is preserved", quote: `{"rich_texts":[{"type":"italic","text":" \n "}]}`, target: sameTopic, want: new(" \n ")},
+		{name: "no usable text", quote: noText, target: sameTopic},
+		{name: "direct cross-topic selection", quote: nested, target: otherTopic, want: new(selection)},
+		{name: "external cross-topic selection", quote: nested, target: otherTopic, external: external, want: new(selection)},
+		{name: "external cross-topic missing text", quote: noText, target: otherTopic, external: external},
+		{name: "cross-chat selection", quote: nested, target: otherChat, external: strings.Replace(external, "-100", "-200", 1), want: new(selection)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			payload := `{"update_id":2,"message":{"message_id":20,"message_thread_id":2,"is_topic_message":true,
+				"chat":{"id":-100,"type":"supergroup"},"from":{"id":710,"first_name":"Test"},
+				"text":"Explain the excerpt","reply_to_message":` + tc.target + `,"quote":` + tc.quote + tc.external + `}}`
+			var update models.Update
+			require.NoError(t, json.Unmarshal([]byte(payload), &update))
+
+			key, item, ok := route(update.Message, -100, 710, 100, "", nil)
+			require.True(t, ok)
+			require.Equal(t, conversation.Key{ChatID: -100, ThreadID: 2}, key)
+			require.Equal(t, "Explain the excerpt", item.text)
+			require.NotNil(t, item.textReply)
+			require.Equal(t, tc.want, item.textReply.Text)
+		})
+	}
+}
+
 func TestTelegramTextReplyReplayAndReset(t *testing.T) {
 	store := openContextTestStore(t)
 	key := tickerTestKey

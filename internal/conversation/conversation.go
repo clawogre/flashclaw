@@ -70,6 +70,12 @@ const RestartEvent = "FlashClaw 发生重启，请继续未完成的任务"
 
 type restartEventKey struct{}
 
+// IsRestartTurn reports whether ReplyAfterRestart created this turn.
+func IsRestartTurn(ctx context.Context) bool {
+	restart, _ := ctx.Value(restartEventKey{}).(bool)
+	return restart
+}
+
 // ReplyAfterRestart generates a platform event. Its archival text is plain
 // history and cannot become a system instruction on later turns.
 func (s *Session) ReplyAfterRestart(ctx context.Context) (string, error) {

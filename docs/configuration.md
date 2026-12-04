@@ -33,6 +33,11 @@ providers:
     secret_access_key: 'YOUR_IAM_SECRET_ACCESS_KEY'
     # models 可选，用于补充自动发现结果
 
+  studio:
+    backend: google-gemini
+    api_key: 'YOUR_GEMINI_API_KEY'
+    # models 可选，例如 [gemini-3-flash-preview]
+
 model:
   ref: chatgpt/gpt-6.2-sol
   reasoning_effort: high
@@ -46,6 +51,12 @@ OpenAI-compatible 的目录使用手填 `models`。Codex OAuth 可以省略 `mod
 Ark Agent Plan 个人版需要配齐 `api_key`、`access_key_id` 和 `secret_access_key`，配置文件权限须为 `0600`。套餐 Key 只用于北京套餐推理端点 `https://ark.cn-beijing.volces.com/api/plan/v3`。IAM AK/SK 只用于签名发送到北京管理端点的目录、订阅和用量请求。端点由后端固定。目录按个人版发现模型，可用 `models` 补充并按原始 ID 去重。已知非对话模型会隐藏，目录不验证模型是否可由当前档位调用。管理接口暂时失败时，已配置的推理连接仍可使用。
 
 GitHub Copilot 供应商填写 `backend: github-copilot`，通过 CLI 对该供应商完成设备码登录。模型目录与配额来自当前登录账号。见 [GitHub Copilot 配置与登录](github-copilot.md)。
+
+Google Gemini 供应商填写 `backend: google-gemini` 和 AI Studio 签发的 `api_key`，配置文件权限须为 `0600`。后端固定使用 Gemini Developer API，密钥随 `x-goog-api-key` 请求头发送，无需 Vertex AI、ADC、项目或区域配置。
+
+Gemini 目录分页读取支持 `generateContent` 的候选对话模型，隐藏已知的图像生成、音频、嵌入和其他专用模型。可选的手填 `models` 与发现结果合并去重，`models/` 前缀会去除。若发现失败，菜单仍显示可用的手填项和上次成功发现的条目，并提示发现失败。使用 `studio/模型ID` 可显式配置全局对话或摘要模型。
+
+Gemini 使用流式推理、原生图片和现有工具权限。同一轮工具续接按原顺序重放服务返回的签名部件。新轮次沿用可见对话与工具结果记录，已保存的工具轮以历史文本提供给 Gemini。签名仅在当前轮的 Gemini 推理过程中保留。Gemini 原生图片请求同时受配置的字节限制与后端 20,000,000 字节上限约束。
 
 ## 模型思考等级
 
@@ -97,7 +108,7 @@ telegram:
 
 使用不带参数的 `/models`（旧命令 `/model` 仍可使用）查看当前话题的生效模型和选择模式。第一屏列出所有已配置的供应商，包括只作摘要用途的供应商。点供应商打开目录，点模型保存固定选择，点「跟随全局默认」清除固定选择。也可固定为与全局默认相同的引用。固定选择保留在 SQLite 中，重启与 `/new` 后仍生效。确认选择后，下一轮对话会向所选供应商发送现有上下文与图片。点按钮本身只处理目录或选择，不触发推理或压缩。固定选择失效时，请用 `/models` 重选。
 
-使用不带参数的 `/providers` 查看供应商套餐和用量。打开菜单仅列出配置项，点击后才查询该供应商。ChatGPT 使用现有 Codex OAuth 登录，展示 Codex 订阅额度的实际窗口、已用和剩余百分比及重置时间。Ark Agent Plan 个人版展示订阅状态和到期时间，以及实际返回的 AFP 窗口、配额、用量、余额及重置时间。查询可展示部分结果，普通 OpenAI-compatible 暂不支持。查询不会调用模型或修改话题选择。群内仅授权用户能发起和点击，查询结果留在同一话题并对群成员可见。
+使用不带参数的 `/providers` 查看供应商套餐和用量。打开菜单仅列出配置项。点击 Gemini 时会在原话题发送「查看 AI Studio 用量和月度支出上限」链接，关闭预览，Bot 无需查询 Google。点击其他支持用量查询的供应商时才发起查询。ChatGPT 使用现有 Codex OAuth 登录，展示 Codex 订阅额度的实际窗口、已用和剩余百分比及重置时间。Ark Agent Plan 个人版展示订阅状态和到期时间，以及实际返回的 AFP 窗口、配额、用量、余额及重置时间。查询可展示部分结果，普通 OpenAI-compatible 暂不支持。查询不会调用模型或修改话题选择。群内仅授权用户能发起和点击，查询结果留在同一话题并对群成员可见。
 
 自动压缩仍在 200k token 阈值触发。文字估算和压缩提示使用当前话题对话模型的分词规则，真正执行压缩和后台记忆的仍是摘要用途模型。
 

@@ -163,7 +163,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 		}
 	}
 	role := "user"
-	if restart, _ := ctx.Value(restartEventKey{}).(bool); restart {
+	if IsRestartTurn(ctx) {
 		role = "system"
 	}
 	return append(messages, Message{Role: role, Content: text}), nil

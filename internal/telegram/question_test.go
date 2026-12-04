@@ -109,6 +109,9 @@ func startQuestionBotTestForKey(t *testing.T, store conversation.ContextStore, o
 			if raw := r.FormValue("entities"); raw != "" {
 				assert.NoError(t, json.Unmarshal([]byte(raw), &m.Entities), "bad entities")
 			}
+			if m.Text == "查看 AI Studio 用量和月度支出上限" {
+				assert.JSONEq(t, `{"is_disabled":true}`, r.FormValue("link_preview_options"))
+			}
 			if method == "sendRichMessage" {
 				m.Text = testRichMarkdown(t, r.FormValue("rich_message"))
 			}

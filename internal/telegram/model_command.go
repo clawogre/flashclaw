@@ -210,9 +210,9 @@ func (m *topicModelMenu) render(ctx context.Context, b *bot.Bot, page int, logge
 	}
 }
 
-func (m *topicModelMenu) send(ctx context.Context, b *bot.Bot, text string, markup models.ReplyMarkup, logger *zap.Logger) int {
+func (m *topicModelMenu) send(ctx context.Context, b *bot.Bot, text string, markup models.ReplyMarkup, logger *zap.Logger, entities ...models.MessageEntity) int {
 	msg, err := sendTelegram(ctx, m.key.ChatID, outboxSendText, 10*time.Second, b.SendMessage, &bot.SendMessageParams{
-		ChatID: m.key.ChatID, MessageThreadID: m.key.ThreadID, Text: text, ReplyMarkup: markup,
+		ChatID: m.key.ChatID, MessageThreadID: m.key.ThreadID, Text: text, ReplyMarkup: markup, Entities: entities,
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
 	})
 	noteBotMessage(ctx, msg, err)
