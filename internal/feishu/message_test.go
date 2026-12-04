@@ -40,6 +40,11 @@ func fixtureGroup(msg *larkim.EventMessage) {
 	}}
 }
 
+func accept(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incoming, bool) {
+	in, _ := classifyMessage(cfg, evt)
+	return in, in.id != ""
+}
+
 func TestAcceptMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -58,6 +63,9 @@ func TestAcceptMessage(t *testing.T) {
 		{"unknown chat type", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ChatType = new("other") }, ""},
 		{"thread", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = new("omt_thread") }, ""},
 		{"image", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageType = new("image") }, ""},
+		{"blank private text", func(e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.Content = new(`{"text":"  "}`)
+		}, ""},
 		{"malformed content", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.Content = new("{") }, ""},
 		{"ambiguous text", func(e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.Content = new(`{"text":"one","text":"two"}`)
@@ -100,6 +108,7 @@ func TestAcceptMessage(t *testing.T) {
 			in, ok := accept(fixtureConfig, e)
 			if tc.chat == "" {
 				assert.False(t, ok)
+				assert.Zero(t, in)
 				return
 			}
 			require.True(t, ok)
