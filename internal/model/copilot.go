@@ -59,7 +59,7 @@ func (s *CopilotSession) request(ctx context.Context, method, endpoint, auth, ac
 		return nil, err
 	}
 	if resp.StatusCode != http.StatusOK {
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		return nil, copilotStatusError(resp.StatusCode)
 	}
 	return resp, nil

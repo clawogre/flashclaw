@@ -73,7 +73,7 @@ func TestCopilotTopicAndSummaryRouting(t *testing.T) {
 					return nil, errors.New("unexpected fixture request")
 				}
 				if r.Body != nil {
-					r.Body.Close()
+					_ = r.Body.Close()
 				}
 				return w.Result(), nil
 			})
