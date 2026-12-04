@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -26,6 +27,33 @@ type LoadSkillArgs struct {
 type skillSummary struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
+}
+
+// WithSkillLoading binds workspace skill loading and discovery to this turn.
+func WithSkillLoading(ctx context.Context, registry *Registry) context.Context {
+	if registry == nil {
+		return ctx
+	}
+	return withTurnTool(ctx, turnTool{
+		def:           loadSkillDefinition,
+		skillRegistry: registry,
+		execute: func(ctx context.Context, args string) TurnResult {
+			return TurnResult{Output: registry.Execute(ctx, loadSkillDefinition.Name, args)}
+		},
+	})
+}
+
+// WithSkillCatalog appends discovery data for the skill loader available in this turn.
+func (t *TurnTools) WithSkillCatalog(prompt string) (string, error) {
+	if t == nil {
+		return prompt, nil
+	}
+	for _, tool := range t.bound {
+		if tool.skillRegistry != nil {
+			return WithSkillCatalog(prompt, tool.skillRegistry, true)
+		}
+	}
+	return WithSkillCatalog(prompt, t.base, t.HasBaseTool(loadSkillDefinition.Name))
 }
 
 // WithSkillCatalog snapshots discovery data for one main-model request.

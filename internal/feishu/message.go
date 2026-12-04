@@ -15,10 +15,11 @@ import (
 )
 
 type incoming struct {
-	chat  string
-	id    string
-	text  string
-	group bool
+	chat              string
+	id                string
+	text              string
+	group             bool
+	privateAuthorized bool
 }
 
 var (
@@ -125,5 +126,6 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if unlisted {
 		return incoming{}, messageKey{chat: in.chat, id: in.id}
 	}
+	in.privateAuthorized = value(msg.ChatType) == "p2p"
 	return in, messageKey{}
 }
