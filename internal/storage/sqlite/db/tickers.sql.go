@@ -50,7 +50,8 @@ func (q *Queries) ActiveTickerChats(ctx context.Context, arg ActiveTickerChatsPa
 }
 
 const advanceTicker = `-- name: AdvanceTicker :exec
-UPDATE session_tickers SET next_at = ?4 WHERE chat_id = ? AND thread_id = ? AND name = ?
+UPDATE session_tickers SET next_at = ?1
+WHERE chat_id = ?2 AND thread_id = ?3 AND name = ?4
 `
 
 type AdvanceTickerParams struct {

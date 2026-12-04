@@ -70,7 +70,8 @@ AND NOT EXISTS (
 ORDER BY t.next_at, t.name LIMIT 1;
 
 -- name: AdvanceTicker :exec
-UPDATE session_tickers SET next_at = sqlc.arg(next_at) WHERE chat_id = ? AND thread_id = ? AND name = ?;
+UPDATE session_tickers SET next_at = sqlc.arg(next_at)
+WHERE chat_id = sqlc.arg(chat_id) AND thread_id = sqlc.arg(thread_id) AND name = sqlc.arg(name);
 
 -- name: InsertTickerEvent :exec
 INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at, last_trigger) VALUES (?, ?, ?, ?, ?, ?);
