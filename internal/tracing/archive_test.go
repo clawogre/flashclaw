@@ -1,10 +1,10 @@
 package tracing
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 	"time"
 
@@ -47,21 +47,28 @@ func TestArchiveCapacityAndRetention(t *testing.T) {
 	existing := filepath.Join(dir, name(1))
 	require.NoError(t, os.WriteFile(existing, body, 0600))
 	require.NoError(t, os.Truncate(existing, archiveDiskLimit))
-	if _, reason := archive.store(t.Context(), name(2), body); reason != "archive_capacity" {
-		t.Fatalf("disk quota failure = %q", reason)
-	}
+	kept := filepath.Join(dir, name(2))
+	require.NoError(t, os.WriteFile(kept, body, 0600))
+	require.Equal(t, "archive_capacity", archive.sweep())
 	expired := time.Now().Add(-archiveRetention - time.Hour)
 	require.NoError(t, os.Chtimes(existing, expired, expired))
-	if _, reason := archive.store(t.Context(), name(2), body); reason != "" {
-		t.Fatalf("store after expiration = %q", reason)
+	tmp := filepath.Join(dir, name(3)+".tmp")
+	require.NoError(t, os.WriteFile(tmp, body, 0600))
+
+	// A stale advisory lock held by another handle does not block cleanup.
+	handle, err := os.Open(dir)
+	require.NoError(t, err)
+	defer handle.Close()
+	require.NoError(t, syscall.Flock(int(handle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB))
+	require.Empty(t, archive.sweep())
+	require.Empty(t, archive.sweep())
+	require.NoFileExists(t, existing)
+	require.NoFileExists(t, tmp)
+	got, err := os.ReadFile(kept)
+	require.NoError(t, err)
+	require.Equal(t, body, got)
+	for i := range archiveFileLimit + 1 {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name(i+4)), body, 0600))
 	}
-	if _, err := os.Stat(existing); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("expired payload was not pruned")
-	}
-	for i := range archiveFileLimit - 1 {
-		require.NoError(t, os.WriteFile(filepath.Join(dir, name(i+3)), body, 0600))
-	}
-	if _, reason := archive.store(t.Context(), name(archiveFileLimit+4), body); reason != "archive_capacity" {
-		t.Fatalf("file quota failure = %q", reason)
-	}
+	require.Equal(t, "archive_capacity", archive.sweep())
 }

@@ -15,6 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
@@ -86,6 +87,17 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	}
 }
 
+func activateTestRollups(t *testing.T, w *Worker, firstDay string) *sqlite.Store {
+	t.Helper()
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	day, err := time.ParseInLocation(time.DateOnly, firstDay, w.loc)
+	require.NoError(t, err)
+	require.NoError(t, w.ActivateRollups(t.Context(), store, day))
+	return store
+}
+
 func TestRollupsCloseSundayBeforeCrossMonthWeek(t *testing.T) {
 	dir := t.TempDir()
 	var sequence []string
@@ -102,6 +114,7 @@ func TestRollupsCloseSundayBeforeCrossMonthWeek(t *testing.T) {
 	}, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
+	activateTestRollups(t, w, "2026-11-30")
 	put := func(name, text string) {
 		t.Helper()
 		if err := os.WriteFile(filepath.Join(dir, "memory", name), []byte(text), 0600); err != nil {
@@ -131,13 +144,17 @@ func TestDiskQueueOnlyPersistsEpochID(t *testing.T) {
 	w, err := Open(dir, "", source, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 	require.NoError(t, w.queue.Put([]byte{9, 0, 0, 0, 0, 0, 0, 0}))
+	require.NoError(t, w.queue.PutBack([]byte{8, 0, 0, 0, 0, 0, 0, 0}))
 	require.NoError(t, w.Close())
 	w, err = Open(dir, "", source, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
-	if w.queue.Depth() != 1 {
-		t.Fatalf("depth %d", w.queue.Depth())
-	}
+	require.EqualValues(t, 2, w.queue.Depth())
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	got, err := w.queue.Take(ctx)
+	require.NoError(t, err)
+	require.Equal(t, []byte{8, 0, 0, 0, 0, 0, 0, 0}, got)
 	w.drain(t.Context())
 	if w.queue.Depth() != 0 {
 		t.Fatalf("queue was not consumed")
@@ -168,6 +185,12 @@ func TestContextSnapshotIncludesOnlyCurrentPeriodsAndLongTerm(t *testing.T) {
 
 func TestSplitMemoryAndQueue(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
+	legacy := filepath.Join(data, "queue", "memory")
+	require.NoError(t, os.MkdirAll(filepath.Join(legacy, "queue"), 0700))
+	oldNames := []string{"worker.lock", "daily-epoch-1.pending", "week-2026-12-04.md.done", "queue/epochs.diskqueue.meta.dat"}
+	for _, name := range oldNames {
+		require.NoError(t, os.WriteFile(filepath.Join(legacy, name), []byte(name), 0600))
+	}
 	w, err := Open(work, data, nil, nil, nil, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
@@ -186,8 +209,15 @@ func TestSplitMemoryAndQueue(t *testing.T) {
 			t.Fatalf("unexpected split memory snapshot: %s", got)
 		}
 	}
-	if _, err := os.Stat(filepath.Join(data, "queue", "memory", "worker.lock")); err != nil {
-		t.Fatal(err)
+	require.NoError(t, w.queue.PutBack([]byte{2, 0, 0, 0, 0, 0, 0, 0}))
+	require.NoError(t, w.queue.Close())
+	for _, name := range []string{"memory-epochs", "memory-epochs-retry"} {
+		require.FileExists(t, filepath.Join(data, "queue", name, name+".diskqueue.meta.dat"))
+	}
+	for _, name := range oldNames {
+		got, err := os.ReadFile(filepath.Join(legacy, name))
+		require.NoError(t, err)
+		require.Equal(t, name, string(got))
 	}
 	if _, err := os.Stat(filepath.Join(work, "data")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("split worker created state inside workspace: %v", err)

@@ -4,6 +4,7 @@ package diskfifo
 import (
 	"context"
 	"errors"
+	"os"
 	"sync"
 	"time"
 
@@ -21,7 +22,7 @@ type Config struct {
 }
 
 // Queue has a single consumer. A Take is destructive; a caller that wants to
-// retry explicitly puts the original message back. Retry state is not stored.
+// retry explicitly puts the original message back. The queue persists messages returned through PutBack.
 type Queue struct {
 	regular, priority diskqueue.Interface
 	mu                sync.Mutex // Orders PutBack against the choice of queue in Take.
@@ -29,15 +30,7 @@ type Queue struct {
 	closed            chan struct{}
 	closeOnce         sync.Once
 	closeErr          error
-}
-
-// Open requires an existing directory owned exclusively by this queue.
-// The regular FIFO keeps its original diskqueue name and file format.
-func Open(dir, name string, cfg Config, logf diskqueue.AppLogFunc) *Queue {
-	open := func(name string) diskqueue.Interface {
-		return diskqueue.New(name, dir, cfg.MaxBytesPerFile, cfg.MinMessage, cfg.MaxMessage, cfg.SyncEvery, cfg.SyncTimeout, logf)
-	}
-	return &Queue{regular: open(name), priority: open(name + "-retry"), ready: make(chan struct{}, 1), closed: make(chan struct{})}
+	dirs              [2]*os.File
 }
 
 func (q *Queue) Put(b []byte) error { return q.put(q.regular, b) }
@@ -129,7 +122,7 @@ func (q *Queue) tryTake(ctx context.Context) ([]byte, bool) {
 func (q *Queue) Close() error {
 	q.closeOnce.Do(func() {
 		close(q.closed)
-		q.closeErr = errors.Join(q.priority.Close(), q.regular.Close())
+		q.closeErr = errors.Join(q.priority.Close(), q.regular.Close(), q.dirs[1].Close(), q.dirs[0].Close())
 	})
 	return q.closeErr
 }

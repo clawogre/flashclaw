@@ -84,6 +84,7 @@ func TestRollupSummaryFailureDiagnostic(t *testing.T) {
 	}, zap.New(core))
 	require.NoError(t, err)
 	defer w.Close()
+	store := activateTestRollups(t, w, "2026-11-30")
 	// The failed daily source and existing closed weekly source belong to
 	// different weeks so the failed daily rollup does not block the monthly one.
 	for _, source := range []string{"2026-12-07.md", "2026-11-w49.md"} {
@@ -96,16 +97,16 @@ func TestRollupSummaryFailureDiagnostic(t *testing.T) {
 	checkSummaryFailureLog(t, logs.FilterMessage("Memory monthly rollup failed").All(), "Memory monthly rollup failed", map[string]any{
 		"period": "2026-11-w49.md", "stage": "summary_request", "reason": "input_too_large",
 	})
-	for _, target := range []struct{ name, checkpoint string }{
-		{"2026-12-w50.md", "week-2026-12-07.md.done"},
-		{"2026-11.md", "month-2026-11-w49.md.done"},
+	for _, target := range []struct{ name, kind, source string }{
+		{"2026-12-w50.md", "week", "2026-12-07.md"},
+		{"2026-11.md", "month", "2026-11-w49.md"},
 	} {
 		if _, err := w.files.Lstat(target.name); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("failed summary wrote %s: %v", target.name, err)
 		}
-		if _, err := w.state.Lstat(target.checkpoint); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("failed summary checkpoint %s: %v", target.checkpoint, err)
-		}
+		done, err := store.MemoryRollupDone(t.Context(), target.kind, target.source)
+		require.NoError(t, err)
+		require.False(t, done)
 	}
 }
 
@@ -178,9 +179,6 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 			}
 			if got, err := w.files.ReadFile(noteName); err != nil || string(got) != note {
 				t.Fatalf("daily note changed: %v", err)
-			}
-			if _, err := w.state.Stat(pendingDailyName(src.e.ID)); !errors.Is(err, fs.ErrNotExist) {
-				t.Fatalf("failed request wrote pending progress: %v", err)
 			}
 		})
 	}

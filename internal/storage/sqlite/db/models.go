@@ -51,6 +51,17 @@ type MemoryReplyTarget struct {
 	Body   string
 }
 
+type MemoryRollupActivation struct {
+	ID        int64
+	FirstDay  string
+	FirstWeek string
+}
+
+type MemoryRollupSource struct {
+	Kind   string
+	Source string
+}
+
 type SessionTicker struct {
 	ChatID      int64
 	ThreadID    int64
@@ -123,6 +134,12 @@ type ToolRound struct {
 	TurnID        int64
 	InputBytes    int64
 	AssistantText string
+}
+
+type TopicModel struct {
+	ChatID   int64
+	ThreadID int64
+	ModelRef string
 }
 
 type Turn struct {

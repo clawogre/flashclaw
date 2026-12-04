@@ -1,13 +1,15 @@
 package memory
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
-	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"go.uber.org/zap"
 )
@@ -45,9 +47,35 @@ func weekFromName(name string, loc *time.Location) (time.Time, bool) {
 	return time.Time{}, false
 }
 
+// RollupState stores activation and completed source files in the history database.
+type RollupState interface {
+	ActivateMemoryRollups(context.Context, string, string) (string, string, error)
+	MemoryRollupDone(context.Context, string, string) (bool, error)
+	CompleteMemoryRollup(context.Context, string, string) error
+}
+
+// ActivateRollups initializes the boundary before the worker starts.
+func (w *Worker) ActivateRollups(ctx context.Context, state RollupState, now time.Time) error {
+	day := civilDay(now.In(w.loc))
+	firstDay, firstWeek, err := state.ActivateMemoryRollups(ctx, day.Format(time.DateOnly), monday(day).Format(time.DateOnly))
+	if err != nil {
+		return err
+	}
+	d, dayErr := time.ParseInLocation(time.DateOnly, firstDay, w.loc)
+	m, weekErr := time.ParseInLocation(time.DateOnly, firstWeek, w.loc)
+	if dayErr != nil || weekErr != nil || !m.Equal(monday(d)) {
+		return errors.New("invalid memory rollup activation")
+	}
+	w.rollupState, w.firstDay, w.firstWeek = state, d, m
+	return nil
+}
+
 // rollups catches up closed Markdown periods in date order. Failed daily rollups
 // hold their weekly source open so the month never consumes an incomplete week.
 func (w *Worker) rollups(ctx context.Context, today time.Time) {
+	if w.rollupState == nil {
+		return
+	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
 	entries, err := listDir(w.files)
@@ -61,7 +89,7 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 			return
 		}
 		d, ok := dayFromName(f.Name(), w.loc)
-		if !ok || !d.Before(today) {
+		if !ok || d.Before(w.firstDay) || !d.Before(today) {
 			continue
 		}
 		target := weekName(d)
@@ -80,7 +108,7 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 			return
 		}
 		start, ok := weekFromName(f.Name(), w.loc)
-		if !ok || start.AddDate(0, 0, 7).After(today) || pending[f.Name()] {
+		if !ok || start.Before(w.firstWeek) || start.AddDate(0, 0, 7).After(today) || pending[f.Name()] {
 			continue
 		}
 		if err := w.rollup(ctx, "month", f.Name(), start.Format("2006-01")+".md"); err != nil {
@@ -97,25 +125,26 @@ type rollupInput struct {
 }
 
 func (w *Worker) rollup(ctx context.Context, kind, source, target string) error {
-	checkpoint := kind + "-" + source + ".done"
-	if _, err := w.state.Lstat(checkpoint); err == nil {
-		return nil
-	} else if !errors.Is(err, fs.ErrNotExist) {
+	done, err := w.rollupState.MemoryRollupDone(ctx, kind, source)
+	if err != nil {
 		return errors.New("read_period_checkpoint")
 	}
-	notes, err := readText(w.files, source, requestBudget)
-	if err != nil {
-		return stage("read_period_source", err)
-	}
-	if strings.TrimSpace(notes) == "" {
+	if done {
 		return nil
 	}
-	existing, err := readText(w.files, target, requestBudget)
+	marker := kind + " " + source
+	existing, committed, err := w.readRollupTarget(target, marker)
 	if err != nil {
 		return stage("read_period_target", err)
 	}
-	marker := kind + " " + source
-	if !hasBlock(existing, marker) {
+	if !committed {
+		notes, err := readText(w.files, source, requestBudget)
+		if err != nil {
+			return stage("read_period_source", err)
+		}
+		if strings.TrimSpace(notes) == "" {
+			return nil
+		}
 		addition, err := w.request(ctx, kind, rollupInput{Source: source, Target: target, NewNotes: notes, Existing: existing})
 		if err != nil {
 			return err
@@ -126,15 +155,46 @@ func (w *Worker) rollup(ctx context.Context, kind, source, target string) error 
 			}
 		}
 	}
-	f, err := w.state.OpenFile(checkpoint, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-	if err != nil {
-		return errors.New("create_period_checkpoint")
-	}
-	if err := f.Close(); err != nil {
-		return errors.New("close_period_checkpoint")
-	}
-	if err := syncDir(w.state); err != nil {
-		return errors.New("sync_period_checkpoint")
+	if err := w.rollupState.CompleteMemoryRollup(ctx, kind, source); err != nil {
+		return errors.New("save_period_checkpoint")
 	}
 	return nil
+}
+
+func (w *Worker) readRollupTarget(target, marker string) (string, bool, error) {
+	f, err := openMemoryRead(w.files, target)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	defer f.Close()
+	// An append can put the target over the model-input limit before the DB commit.
+	want := []byte(markerLine(marker))
+	var committed bool
+	err = scanMemoryLines(f, func(line []byte) bool {
+		if withoutLF, ok := bytes.CutSuffix(line, []byte("\n")); ok {
+			line = bytes.TrimSuffix(withoutLF, []byte("\r"))
+		}
+		committed = bytes.Equal(line, want)
+		return !committed
+	})
+	if err != nil {
+		return "", false, err
+	}
+	if committed {
+		return "", true, syncMemoryFile(w.files, f)
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", false, err
+	}
+	b, err := readMemoryBytes(f, requestBudget)
+	if err != nil {
+		return "", false, err
+	}
+	if !utf8.Valid(b) {
+		return "", false, errors.New("memory file is not UTF-8")
+	}
+	return string(b), false, nil
 }
