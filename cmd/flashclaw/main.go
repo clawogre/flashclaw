@@ -105,13 +105,16 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 		return err
 	}
 	var recorder *tracing.Recorder
-	if cfg.Feishu == nil || telegramConfigured(cfg.Telegram) {
+	withTelegram := cfg.Feishu == nil || telegramConfigured(cfg.Telegram)
+	if withTelegram || cfg.Memory.Enabled {
 		recorder, err = tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, version, logger, nil)
 		if err != nil {
 			return err
 		}
 		defer recorder.Close()
-		ctx = recorder.Context(ctx)
+		if withTelegram {
+			ctx = recorder.Context(ctx)
+		}
 	}
 	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
 	prompt += layout.DataInstructions()
@@ -187,34 +190,31 @@ func telegramModels(cfg config.Config, prompt string, registry *tools.Registry, 
 }
 
 func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder, provider turnModels) error {
-	path, err := historyPath(cfg.Storage, layout.DataDir)
-	if err != nil {
-		return err
-	}
-	startupCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-	history, err := sqlite.Open(startupCtx, path)
-	cancel()
+	history, path, err := openTelegramHistory(ctx, cfg, layout)
 	if err != nil {
 		return err
 	}
 	defer history.Close()
-	if cfg.Memory.Enabled {
-		worker, closeWorker, err := startMemory(ctx, layout, path, history, provider.summaryModel, logger, recorder)
-		if err != nil {
-			logger.Error("Start workspace memory worker failed")
-			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {
-				return memory.ReadContext(load, layout.WorkDir, layout.DataDir, logger)
-			})
-		} else {
-			defer closeWorker()
-			ctx = conversation.WithWorkspaceMemory(ctx, worker.Context)
-		}
-	} else {
-		disable, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		if err := history.DisableEpochs(disable); err != nil {
-			logger.Error("Disable workspace memory epochs failed")
-		}
+	load, stop, _ := workspaceMemory(ctx, cfg, layout, path, history, provider.summaryModel, logger, recorder, nil)
+	defer stop()
+	return serveTelegram(ctx, logger, cfg, layout, provider, history, path, load)
+}
+
+func openTelegramHistory(ctx context.Context, cfg config.Config, layout workspace.Layout) (*sqlite.Store, string, error) {
+	path, err := historyPath(cfg.Storage, layout.DataDir)
+	if err != nil {
+		return nil, "", err
+	}
+	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	history, err := sqlite.Open(startup, path)
+	return history, path, err
+}
+
+func serveTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, provider turnModels,
+	history *sqlite.Store, path string, load func(context.Context) string) error {
+	if load != nil {
+		ctx = conversation.WithWorkspaceMemory(ctx, load)
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
 	ctx = telegram.WithRecoveryDirectory(ctx, path+".telegram-recovery", cfg.Telegram.UserID)

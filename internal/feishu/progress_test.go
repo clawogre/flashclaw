@@ -84,8 +84,8 @@ func testProgressCardsStayWithTheirTurns(t *testing.T) {
 		release chan struct{}
 		in      incoming
 	}{
-		{releaseB, incoming{chat: "oc_B", id: "om_B", text: "second"}},
-		{releaseA, incoming{chat: "oc_A", id: "om_A", text: "first"}},
+		{releaseB, incoming{chat: "oc_B", id: "om_B", text: "second", group: true}},
+		{releaseA, incoming{chat: "oc_A", id: "om_A", text: "first", group: true}},
 	} {
 		close(turn.release)
 		assert.Equal(t, turn.in, receive(t, replied))

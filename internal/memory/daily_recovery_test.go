@@ -221,3 +221,108 @@ func TestExtractIgnoresMarkerInOlderDaily(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 2, strings.Count(string(b), markerLine("epoch 17 1")))
 }
+
+func TestDailyRecoverySeparatesSourcesWithSameEpoch(t *testing.T) {
+	dir := t.TempDir()
+	day := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
+	name := day.Format(time.DateOnly) + ".md"
+	var inputs []string
+	w, err := Open(dir, "", nil, nil, func(_ context.Context, _ string, input string) (string, error) {
+		inputs = append(inputs, input)
+		return "- synthetic addition", nil
+	}, zap.NewNop(), WithoutTelegramQueue())
+	require.NoError(t, err)
+	defer w.Close()
+
+	sourceA := strings.Repeat("a", 64)
+	sourceB := strings.Repeat("b", 64)
+	require.NoError(t, appendBlock(w.files, name, "epoch 1 1", "- telegram addition"))
+	require.NoError(t, appendBlock(w.files, name, "feishu-epoch-v1 "+sourceA+" 1 1", "- fixture A addition"))
+
+	for _, test := range []struct {
+		source string
+		reads  int
+	}{{"", 0}, {sourceA, 0}, {sourceB, 1}} {
+		src := &fakeEpochSource{
+			e:    conversation.Epoch{ID: 1, CurrentVersion: 1},
+			rows: []conversation.StoredTurn{{ID: 1, User: "synthetic raw turn"}},
+		}
+		job := EpochJob{SourceID: test.source, ID: 1, Source: src,
+			Advance: func(_ context.Context, id, v int64) error {
+				require.EqualValues(t, 1, id)
+				src.e.MemoryVersion = v
+				return nil
+			},
+		}
+		require.NoError(t, w.extractJob(t.Context(), job, day))
+		require.EqualValues(t, 1, src.e.MemoryVersion)
+		require.Equal(t, test.reads, src.reads)
+	}
+	require.Len(t, inputs, 1)
+	require.Contains(t, inputs[0], "synthetic raw turn")
+	require.NoDirExists(t, filepath.Join(dir, "data", "queue"))
+}
+
+func TestFeishuDailyCommitRecoversAfterNewerDailyAndRestart(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	day := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
+	src := &fakeEpochSource{
+		e:    conversation.Epoch{ID: 1, CurrentVersion: 1},
+		rows: []conversation.StoredTurn{{ID: 1, User: "first fixture"}},
+	}
+	var commitDay string
+	var requests int
+	advanceFails := true
+	job := EpochJob{
+		SourceID: strings.Repeat("a", 64), ID: 1, Source: src,
+		DailyCommit: func(context.Context, int64) (string, error) { return commitDay, nil },
+		RecordDailyCommit: func(_ context.Context, _ int64, date string) error {
+			commitDay = date
+			return nil
+		},
+		Advance: func(_ context.Context, _, v int64) error {
+			if advanceFails {
+				return errors.New("synthetic progress failure")
+			}
+			src.e.MemoryVersion = v
+			commitDay = ""
+			return nil
+		},
+	}
+	open := func() *Worker {
+		t.Helper()
+		w, err := Open(dir, "", nil, nil, func(_ context.Context, _, input string) (string, error) {
+			requests++
+			if requests == 2 {
+				var data dailyInput
+				require.NoError(t, json.Unmarshal([]byte(input), &data))
+				require.Len(t, data.Turns, 2)
+				require.False(t, data.Turns[0].New)
+				require.True(t, data.Turns[1].New)
+			}
+			return "- synthetic addition", nil
+		}, zap.NewNop(), WithoutTelegramQueue())
+		require.NoError(t, err)
+		return w
+	}
+	first := open()
+	require.EqualError(t, first.extractJob(ctx, job, day), "advance_version")
+	require.Equal(t, day.Format(time.DateOnly), commitDay)
+	require.NoError(t, first.Close())
+
+	// Another source has written a more recent day's journal before the retry.
+	newDay := day.AddDate(0, 0, 15)
+	reopened := open()
+	defer reopened.Close()
+	require.NoError(t, appendBlock(reopened.files, newDay.Format(time.DateOnly)+".md", dailyMarker(2, 1), "- other source"))
+	advanceFails = false
+	src.e.CurrentVersion = 2
+	src.rows = append(src.rows, conversation.StoredTurn{ID: 2, User: "second fixture"})
+	require.NoError(t, reopened.extractJob(ctx, job, newDay))
+	require.Equal(t, 2, requests)
+	require.EqualValues(t, 2, src.e.MemoryVersion)
+	require.Empty(t, commitDay)
+	require.NoError(t, reopened.extractJob(ctx, job, newDay))
+	require.Equal(t, 2, requests)
+}

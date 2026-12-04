@@ -34,6 +34,7 @@ type bot struct {
 	cards     *progressCards
 	questions *questions
 	logger    *zap.Logger
+	memory    Memory
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
@@ -47,8 +48,7 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 }
 
 func (b bot) historyPath(chat string) string {
-	digest := sha256.Sum256([]byte(chat))
-	return filepath.Join(b.state, hex.EncodeToString(digest[:])+".sqlite3")
+	return filepath.Join(b.state, digest(chat)+".sqlite3")
 }
 
 // Feishu turn roots inherit cancellation and deadlines but no platform values,
@@ -70,12 +70,29 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if !claimed || ctx.Err() != nil {
 		return
 	}
+	if b.memory.Sources != nil {
+		defer b.memory.Sources.enter(in.chat)()
+	}
 	history, err := sqlite.Open(ctx, b.historyPath(in.chat))
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable")
 		return
 	}
 	defer history.Close()
+	history.ExcludeUntrackedTurnsFromMemory()
+	if b.memory.Sources != nil {
+		if err := b.memory.Sources.enable(ctx, in, history); err != nil {
+			if errors.Is(err, errUnsafeMemorySource) {
+				b.logger.Warn("Feishu history source authorization unavailable")
+				return
+			}
+			b.logger.Warn("Feishu memory unavailable for this turn")
+		}
+	} else if err := b.checkHistoryOnlySource(ctx, in, history); err != nil {
+		b.logger.Warn("Feishu history source authorization unavailable")
+		return
+	}
+
 	// The file identifies the chat. Zero is outside the Telegram chat ID space.
 	session := conversation.New(b.model, history, conversation.Key{})
 	if b.react != nil && ctx.Err() == nil {
@@ -103,6 +120,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 			number++
 			return b.questions.ask(ctx, in, number, spec)
 		})
+	}
+	if b.memory.Load != nil {
+		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.memory.Load)
 	}
 	reply, err := session.Reply(modelCtx, in.text)
 	if err != nil {
@@ -134,8 +154,14 @@ func prepareHistory(state string, cfg config.Feishu) (string, error) {
 	return state, nil
 }
 
+// Memory supplies read-only workspace context and the optional epoch catalog.
+type Memory struct {
+	Load    func(context.Context) string
+	Sources *MemorySources
+}
+
 // Run connects a self-built app to Feishu CN and waits for its chat workers on exit.
-func Run(ctx context.Context, cfg config.Feishu, state string, model conversation.Model, logger *zap.Logger) error {
+func Run(ctx context.Context, cfg config.Feishu, state string, model conversation.Model, logger *zap.Logger, workspaceMemory Memory) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -145,7 +171,7 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 	}
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
 		lark.WithLogger(quietSDK{}), lark.WithReqTimeout(15*time.Second))
-	b := bot{cfg: cfg, state: state, model: model, logger: logger, cards: newProgressCards(api),
+	b := bot{cfg: cfg, state: state, model: model, logger: logger, memory: workspaceMemory, cards: newProgressCards(api),
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
 		}, logger),

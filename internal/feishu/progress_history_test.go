@@ -198,19 +198,24 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 			assert.NotContains(t, call.content, private)
 		}
 	}
-	for len(wantLive) > 0 {
+	// Let both fixtures report their events before virtual time advances to the
+	// first refresh. A mismatched card should report its actual text immediately.
+	synctest.Wait()
+	for range len(wantLive) {
 		call := receive(t, cards)
 		checkCall(call)
-		if want, pending := wantLive[call.id]; pending && strings.HasSuffix(call.content, "\n"+want) {
-			delete(wantLive, call.id)
-		}
+		want, pending := wantLive[call.id]
+		require.True(t, pending, "unexpected live card %s: %q", call.id, call.content)
+		require.True(t, call.create, "first live card must be created for %s", call.id)
+		require.Equal(t, progressModel+"\n"+want, call.content, "live card %s", call.id)
+		delete(wantLive, call.id)
 	}
 
 	close(releaseB)
-	assert.Equal(t, incoming{chat: "oc_group", id: "om_B", text: inputB}, receive(t, posted))
+	assert.Equal(t, incoming{chat: "oc_group", id: "om_B", text: inputB, group: true}, receive(t, posted))
 	assert.Equal(t, "om_B", receive(t, completed))
 	close(releaseA)
-	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input}, receive(t, posted))
+	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input, group: false}, receive(t, posted))
 	assert.Equal(t, "om_A", receive(t, completed))
 	// Closing the inbox cancels live turns. Join each turn before shutting it down
 	// so the assertions below observe successful completion on its own merits.

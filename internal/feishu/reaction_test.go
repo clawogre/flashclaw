@@ -122,6 +122,7 @@ func TestFeishuStartReaction(t *testing.T) {
 			want := incoming{chat: "oc_private", id: source, text: "hello"}
 			if tc.group {
 				want.chat = "oc_group"
+				want.group = true
 			}
 			got, accepted := accept(b.cfg, e)
 			require.Equal(t, !tc.denied && !tc.noMention, accepted)
