@@ -4,6 +4,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -35,7 +37,12 @@ func TestFeishuStartReaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			const source = "om_reaction_source"
+			const source = "om_reactionSource"
+			state, err := prepareHistory(filepath.Join(t.TempDir(), "feishu"), fixtureConfig)
+			require.NoError(t, err)
+			started := make(chan struct{})
+			acknowledged := make(chan struct{})
+			timedOut := make(chan struct{})
 			var requests []string
 			api := lark.NewClient("cli_reactionfixture", "fake-value",
 				lark.WithOpenBaseUrl("https://feishu.example.invalid"),
@@ -57,7 +64,14 @@ func TestFeishuStartReaction(t *testing.T) {
 						return nil, context.DeadlineExceeded
 					}
 					if tc.status == 0 {
+						close(started)
 						<-req.Context().Done()
+						close(timedOut)
+						select {
+						case <-acknowledged:
+						default:
+							assert.Fail(t, "event acknowledgement waited for the reaction")
+						}
 						assert.ErrorIs(t, req.Context().Err(), context.DeadlineExceeded)
 						return nil, req.Context().Err()
 					}
@@ -65,15 +79,29 @@ func TestFeishuStartReaction(t *testing.T) {
 					return &http.Response{StatusCode: tc.status, Header: headers,
 						Body: io.NopCloser(strings.NewReader(tc.response))}, nil
 				})))
-			var replies []string
+			var replies []incoming
 			b := bot{
-				cfg: fixtureConfig, state: t.TempDir(), logger: zap.NewNop(),
-				model: modelFunc(func(_ context.Context, _ []conversation.Message) (string, error) {
+				cfg: fixtureConfig, state: state, logger: zap.NewNop(),
+				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+					if tc.status == 0 {
+						select {
+						case <-started:
+						case <-ctx.Done():
+							return "", ctx.Err()
+						}
+					}
 					return "synthetic answer", nil
 				}),
 				react: func(ctx context.Context, id string) { sendStartReaction(ctx, api, id) },
-				reply: func(_ context.Context, id, content string) error {
-					replies = append(replies, id)
+				reply: func(_ context.Context, in incoming, content string) error {
+					if tc.status == 0 {
+						select {
+						case <-timedOut:
+							assert.Fail(t, "final reply waited for the reaction")
+						default:
+						}
+					}
+					replies = append(replies, in)
 					assert.JSONEq(t, richText("synthetic answer"), content)
 					return nil
 				},
@@ -91,8 +119,17 @@ func TestFeishuStartReaction(t *testing.T) {
 				e.Event.Message.Content = new(`{"text":"hello"}`)
 				e.Event.Message.Mentions = nil
 			}
+			want := incoming{chat: "oc_private", id: source, text: "hello"}
+			if tc.group {
+				want.chat = "oc_group"
+			}
+			got, accepted := accept(b.cfg, e)
+			require.Equal(t, !tc.denied && !tc.noMention, accepted)
+			if accepted {
+				assert.Equal(t, want, got)
+			}
 			if tc.claimed {
-				claimed, err := b.claim(incoming{chat: "oc_private", id: source})
+				claimed, err := b.claim(want)
 				require.NoError(t, err)
 				require.True(t, claimed)
 			}
@@ -105,6 +142,7 @@ func TestFeishuStartReaction(t *testing.T) {
 			defer q.close()
 			handle := b.receiver(q)
 			require.NoError(t, handle(ctx, e))
+			close(acknowledged)
 			if tc.denied || tc.noMention {
 				q.mu.Lock()
 				admitted := len(q.seen)
@@ -118,12 +156,17 @@ func TestFeishuStartReaction(t *testing.T) {
 				assert.Empty(t, finished)
 			}
 			q.close()
+			if accepted {
+				assert.FileExists(t, b.receiptPath(want))
+			}
 			if tc.denied || tc.noMention || tc.claimed {
+				_, err := os.Stat(b.historyPath(want.chat))
+				assert.ErrorIs(t, err, os.ErrNotExist)
 				assert.Empty(t, requests)
 				assert.Empty(t, replies)
 			} else {
 				assert.Equal(t, []string{"/open-apis/im/v1/messages/" + source + "/reactions"}, requests)
-				assert.Equal(t, []string{source}, replies)
+				assert.Equal(t, []incoming{want}, replies)
 			}
 		})
 	}
