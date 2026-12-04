@@ -159,7 +159,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"text","text":"第一行\nsecond line"}]]}}`, result.content)
 
 	// A new event ID for the same message must not enqueue a second turn.
-	e.Header.EventID = "redelivery"
+	e.EventV2Base.Header.EventID = "redelivery"
 	require.NoError(t, handle(ctx, e))
 	q.mu.Lock()
 	waiting := 0
@@ -175,7 +175,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	restarted := newInbox(ctx, b.turn)
 	defer restarted.close()
 	handle = b.receiver(restarted)
-	e.Header.EventID = "delivery-after-restart"
+	e.EventV2Base.Header.EventID = "delivery-after-restart"
 	require.NoError(t, handle(ctx, e))
 
 	e.Event.Message.MessageId = ref("om_second")

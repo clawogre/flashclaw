@@ -34,9 +34,9 @@ func value(p *string) string {
 }
 
 func accept(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incoming, bool) {
-	if evt == nil || evt.EventV2Base == nil || evt.Schema != "2.0" || evt.Header == nil ||
-		evt.Header.AppID != cfg.AppID || evt.Header.EventType != "im.message.receive_v1" ||
-		strings.TrimSpace(evt.Header.EventID) == "" || evt.Event == nil {
+	if evt == nil || evt.EventV2Base == nil || evt.Schema != "2.0" || evt.EventV2Base.Header == nil ||
+		evt.EventV2Base.Header.AppID != cfg.AppID || evt.EventV2Base.Header.EventType != "im.message.receive_v1" ||
+		strings.TrimSpace(evt.EventV2Base.Header.EventID) == "" || evt.Event == nil {
 		return incoming{}, false
 	}
 	sender, msg := evt.Event.Sender, evt.Event.Message

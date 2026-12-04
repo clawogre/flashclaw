@@ -49,9 +49,9 @@ func TestAcceptMessage(t *testing.T) {
 	}{
 		{"private", func(*larkim.P2MessageReceiveV1) {}, "oc_private"},
 		{"allowed structured group mention", func(e *larkim.P2MessageReceiveV1) { fixtureGroup(e.Event.Message) }, "oc_group"},
-		{"wrong app", func(e *larkim.P2MessageReceiveV1) { e.Header.AppID = "cli_other" }, ""},
-		{"missing event ID", func(e *larkim.P2MessageReceiveV1) { e.Header.EventID = "" }, ""},
-		{"wrong event type", func(e *larkim.P2MessageReceiveV1) { e.Header.EventType = "im.other" }, ""},
+		{"wrong app", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.AppID = "cli_other" }, ""},
+		{"missing event ID", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.EventID = "" }, ""},
+		{"wrong event type", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.EventType = "im.other" }, ""},
 		{"missing sender", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender = nil }, ""},
 		{"wrong actor", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderId.OpenId = ref("ou_other") }, ""},
 		{"bot sender", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderType = ref("bot") }, ""},
