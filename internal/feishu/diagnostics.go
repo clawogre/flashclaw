@@ -10,8 +10,8 @@ import (
 )
 
 var (
-	errTurnFailed      = errors.New("Feishu turn did not complete")
-	errPostUnconfirmed = errors.New("Feishu post delivery unconfirmed")
+	errTurnFailed      = errors.New("feishu turn did not complete")
+	errPostUnconfirmed = errors.New("feishu post delivery unconfirmed")
 )
 
 func (b bot) reportModelFailure(ctx context.Context, in incoming, err error, turnID string) {
