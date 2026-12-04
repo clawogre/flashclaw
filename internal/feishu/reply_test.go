@@ -174,7 +174,7 @@ func TestOfflineFeishuSmilePost(t *testing.T) {
 								"receive_id": "oc_private",
 								"msg_type":   "post",
 								"content":    content,
-								"uuid":       "d5084c312ad91745717a789c1749aafaed",
+								"uuid":       "d5084c312ad91745717a789c1749aafa",
 							}, body)
 						}
 						if tc.waitErr != nil {
