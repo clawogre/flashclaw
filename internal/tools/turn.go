@@ -37,10 +37,11 @@ func SkipTerminalPeers(name string) string {
 type turnToolKey struct{}
 
 type turnTool struct {
-	ctx      context.Context
-	def      Definition
-	terminal bool
-	execute  func(context.Context, string) TurnResult
+	ctx       context.Context
+	def       Definition
+	terminal  bool
+	available func() bool
+	execute   func(context.Context, string) TurnResult
 }
 
 // withTurnTool binds a transport capability to one transport turn. It is
@@ -59,7 +60,7 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
 	var active []turnTool
 	for _, tool := range bound {
-		if tool.ctx.Err() == nil && (!completionOnly || tool.def.Name == shellStatus.Name || tool.def.Name == doNothing.Name || tool.def.Name == startShell.Name || tool.def.Name == manageTicker.Name) {
+		if tool.ctx.Err() == nil && (!completionOnly || tool.def.Name == queryShell.Name || tool.def.Name == doNothing.Name || tool.def.Name == execShellDefinition.Name || tool.def.Name == manageTicker.Name) {
 			active = append(active, tool)
 		}
 	}
@@ -98,7 +99,7 @@ var doNothing = Definition{
 }
 
 var telegramDefinitions = slices.Concat(definitions, []Definition{
-	doNothing, manageTicker, shellStatus, startShell, telegramWait, telegramQuestion, getImage, importImage,
+	doNothing, manageTicker, queryShell, telegramWait, telegramQuestion, getImage, importImage,
 })
 
 // WithDoNothing binds silent completion to a Telegram turn.
@@ -138,7 +139,9 @@ func (t *TurnTools) Definitions() []Definition {
 		defs = slices.Clone(t.base.Definitions())
 	}
 	for _, tool := range t.bound {
-		defs = append(defs, tool.def)
+		if !hasDefinition(defs, tool.def.Name) {
+			defs = append(defs, tool.def)
+		}
 	}
 	return defs
 }
@@ -173,7 +176,7 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 	}
 	start, _ := t.ctx.Value(executionObserverKey{}).(func(string, string) func())
 	for _, tool := range t.bound {
-		if name != tool.def.Name {
+		if name != tool.def.Name || (tool.available != nil && !tool.available()) {
 			continue
 		}
 		if tool.ctx.Err() != nil {

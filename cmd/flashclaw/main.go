@@ -104,12 +104,15 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	recorder, err := tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, version, logger, nil)
-	if err != nil {
-		return err
+	var recorder *tracing.Recorder
+	if cfg.Feishu == nil || telegramConfigured(cfg.Telegram) {
+		recorder, err = tracing.NewWithData(cfg.Tracing, layout.WorkDir, layout.DataDir, version, logger, nil)
+		if err != nil {
+			return err
+		}
+		defer recorder.Close()
+		ctx = recorder.Context(ctx)
 	}
-	defer recorder.Close()
-	ctx = recorder.Context(ctx)
 	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
 	prompt += layout.DataInstructions()
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
@@ -148,24 +151,42 @@ func codexSession(cfg config.Codex) (*codex.Session, error) {
 }
 
 func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder) error {
-	token := strings.TrimSpace(cfg.Telegram.Token)
+	if cfg.Feishu != nil {
+		return runWithFeishu(ctx, logger, cfg, prompt, registry, layout, recorder)
+	}
+	if err := validateTelegram(cfg.Telegram); err != nil {
+		return err
+	}
+	provider, err := telegramModels(cfg, prompt, registry, logger, layout)
+	if err != nil {
+		return err
+	}
+	return runTelegram(ctx, logger, cfg, layout, recorder, provider)
+}
+
+func validateTelegram(cfg config.Telegram) error {
+	token := strings.TrimSpace(cfg.Token)
 	if token == "" || strings.ContainsAny(token, "\r\n") {
 		return errors.New("telegram.token must be a non-empty single line")
 	}
-	if cfg.Telegram.ChatID == 0 {
+	if cfg.ChatID == 0 {
 		return errors.New("telegram.chat_id must be a non-zero Telegram chat ID")
 	}
-	if cfg.Telegram.UserID <= 0 {
+	if cfg.UserID <= 0 {
 		return errors.New("telegram.user_id must be a positive Telegram user ID")
 	}
+	return nil
+}
+
+func telegramModels(cfg config.Config, prompt string, registry *tools.Registry, logger *zap.Logger, layout workspace.Layout) (turnModels, error) {
 	prompt = workspace.TelegramPrompt(prompt)
 	if cfg.Memory.Enabled {
 		prompt += "\n\n" + memory.ChatInstructions
 	}
-	provider, err := modelsFromConfig(cfg, prompt, registry, logger, layout)
-	if err != nil {
-		return err
-	}
+	return modelsFromConfig(cfg, prompt, registry, logger, layout)
+}
+
+func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder, provider turnModels) error {
 	path, err := historyPath(cfg.Storage, layout.DataDir)
 	if err != nil {
 		return err
@@ -197,7 +218,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
 	ctx = telegram.WithRecoveryDirectory(ctx, path+".telegram-recovery", cfg.Telegram.UserID)
-	return telegram.Run(telegram.WithBuildVersion(ctx, version), token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
+	return telegram.Run(telegram.WithBuildVersion(ctx, version), strings.TrimSpace(cfg.Telegram.Token), chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
 }
 
 func historyPath(cfg config.Storage, dataDir string) (string, error) {

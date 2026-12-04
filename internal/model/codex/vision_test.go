@@ -135,7 +135,8 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 				recorder.Close()
 				_, requests := traceAttempts(t, sink.snapshot(), backend+".complete", tc.calls)
 				for i, span := range requests {
-					assertRawRequest(t, span, sent[i])
+					require.Equal(t, sent[i], attr(span, traceInput))
+					assertNoRawBodies(t, span)
 					require.Contains(t, attr(span, traceInput), wantURL)
 					require.NotEmpty(t, attr(span, traceOutput))
 				}

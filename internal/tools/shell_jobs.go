@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"strings"
 	"sync"
 	"time"
 
@@ -22,21 +21,10 @@ const (
 
 var errShellJobsUnavailable = errors.New("shell job state is unavailable")
 
-var startShell = Definition{
-	Name:        "start_shell",
-	Description: "Start one explicit Bash command in the background for this Telegram session and return its job ID immediately. Give it a short, non-sensitive name for Telegram progress. Uses the same workspace, login startup and permissions as run_shell. Use for a direct Telegram request for background work or for already authorized work in a live timer-only or shell completion-only turn.",
-	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["command","name"],"properties":{"command":{"type":"string","minLength":1},"name":{"type":"string","minLength":1,"maxLength":20,"description":"A nonblank, single-line job name without control characters."}}}`),
-}
-
-var shellStatus = Definition{
-	Name:        "shell_status",
-	Description: "Get the current state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. Use the ID from start_shell or a shell completion event.",
+var queryShell = Definition{
+	Name:        "query_shell",
+	Description: "Get the current state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. Use the ID from exec_shell or a shell completion event.",
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^[A-Z2-7]{26,}$"}}}`),
-}
-
-type StartShellArgs struct {
-	Command string `json:"command"`
-	Name    string `json:"name"`
 }
 
 type shellStartResult struct {
@@ -46,7 +34,9 @@ type shellStartResult struct {
 
 type backgroundProcess interface {
 	output() conversation.ShellJobOutput
-	wait() conversation.ShellJob
+	exited() <-chan struct{}
+	wait() shellWaitResult
+	reapGuard(kill bool)
 	stop()
 }
 
@@ -54,26 +44,44 @@ type activeShellJob struct {
 	scope       conversation.ShellJobScope
 	process     backgroundProcess
 	name        string
+	promoted    bool
+	cleaned     chan struct{}
+	result      shellWaitResult
+	handoff     bool
+	cleaning    bool
+	stopping    bool
 	done        chan struct{}
 	interrupted conversation.ShellJobState
 	finished    bool
+}
+
+// stop requests interruption under the lifecycle lock. Only the waiter reaps.
+func (job *activeShellJob) stop() {
+	if !job.cleaning && !job.stopping {
+		job.stopping = true
+		job.process.stop()
+	}
 }
 
 // BackgroundShells owns the live jobs of one Telegram service. The mutex
 // serializes admission, interruption and completion; no wait for a process
 // holds it.
 type BackgroundShells struct {
-	lifetime  context.Context
-	store     conversation.ShellJobStore
-	chatIDs   map[int64]struct{}
-	workspace string
-	logger    *zap.Logger
-	wake      func(conversation.Key)
+	lifetime     context.Context
+	store        conversation.ShellJobStore
+	chatIDs      map[int64]struct{}
+	workspace    string
+	logger       *zap.Logger
+	wake         func(conversation.Key)
+	handoffDelay time.Duration
 
-	mu        sync.Mutex
-	active    map[string]*activeShellJob
-	resetting map[conversation.Key]bool
-	closed    bool
+	mu           sync.Mutex
+	active       map[string]*activeShellJob
+	foreground   map[*activeShellJob]struct{}
+	reservations int
+	resetEpoch   map[conversation.Key]uint64
+	resetting    map[conversation.Key]bool
+	closed       bool
 }
 
 func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatIDs []int64, workspace string, logger *zap.Logger, wake func(conversation.Key)) (*BackgroundShells, error) {
@@ -86,9 +94,15 @@ func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, 
 			return nil, fmt.Errorf("recover background shell jobs: %w", err)
 		}
 	}
+	delay := shellHandoffDelay
+	if override, ok := ctx.Value(shellHandoffDelayKey{}).(time.Duration); ok {
+		delay = override
+	}
 	m := &BackgroundShells{
-		lifetime: ctx, store: store, chatIDs: make(map[int64]struct{}, len(chatIDs)), workspace: workspace, logger: logger, wake: wake,
-		active: make(map[string]*activeShellJob), resetting: make(map[conversation.Key]bool),
+		handoffDelay: delay,
+		lifetime:     ctx, store: store, chatIDs: make(map[int64]struct{}, len(chatIDs)), workspace: workspace, logger: logger, wake: wake,
+		active: make(map[string]*activeShellJob), foreground: make(map[*activeShellJob]struct{}),
+		resetting: make(map[conversation.Key]bool), resetEpoch: make(map[conversation.Key]uint64),
 	}
 	for _, chatID := range chatIDs {
 		m.chatIDs[chatID] = struct{}{}
@@ -113,84 +127,257 @@ func (m *BackgroundShells) Scope(ctx context.Context, key conversation.Key) (con
 }
 
 // WithTools binds job access to the turn's original persisted generation.
-func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.ShellJobScope, canStart func() bool) context.Context {
+func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.ShellJobScope, canHandoff func() bool) context.Context {
 	if _, allowed := m.chatIDs[scope.ChatID]; !allowed {
 		return ctx
 	}
-	ctx = withTurnTool(ctx, turnTool{def: shellStatus, execute: func(ctx context.Context, args string) TurnResult {
+	ctx = withTurnTool(ctx, turnTool{def: queryShell, execute: func(ctx context.Context, args string) TurnResult {
 		type input struct {
 			ID string `json:"id"`
 		}
 		return TurnResult{Output: invoke(args, func(a input) (any, error) {
 			job, err := m.status(ctx, scope, a.ID)
 			if err == nil {
-				reportActivity(ctx, shellStatus.Name, conversation.ShellJobDisplayName(job.Name))
+				reportActivity(ctx, queryShell.Name, conversation.ShellJobDisplayName(job.Name))
 			}
 			return job, err
 		})}
 	}})
-	if canStart == nil || !canStart() {
+	// A bound event-only turn has no workspace fallback. In a regular turn
+	// with no background capability, leave the synchronous registry in charge.
+	if canHandoff == nil || !canHandoff() {
 		return ctx
 	}
-	return withTurnTool(ctx, turnTool{def: startShell, execute: func(ctx context.Context, args string) TurnResult {
-		return TurnResult{Output: invoke(args, func(a StartShellArgs) (any, error) {
-			if !canStart() {
-				return nil, errors.New("starting a shell job is unavailable in this Telegram turn; continue without a new background job")
-			}
-			if strings.TrimSpace(a.Command) == "" {
-				return nil, errors.New("command is required")
-			}
-			if !conversation.ValidShellJobName(a.Name) {
-				return nil, errors.New("name must be one nonblank line of at most 20 characters without control characters")
-			}
-			reportActivity(ctx, startShell.Name, a.Name)
-			return m.start(ctx, scope, a.Command, a.Name)
+	return withTurnTool(ctx, turnTool{def: execShellDefinition, available: canHandoff, execute: func(ctx context.Context, args string) TurnResult {
+		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
+			return m.execute(ctx, scope, canHandoff, a)
 		})}
 	}})
 }
 
-func (m *BackgroundShells) start(ctx context.Context, scope conversation.ShellJobScope, command, name string) (shellStartResult, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
+func (m *BackgroundShells) execute(ctx context.Context, scope conversation.ShellJobScope, canHandoff func() bool, a ShellArgs) (any, error) {
+	description, err := a.activityDescription()
+	if err != nil {
+		return nil, err
+	}
 	if err := ctx.Err(); err != nil {
-		return shellStartResult{}, err
+		return nil, err
 	}
-	if m.closed || m.lifetime.Err() != nil {
-		return shellStartResult{}, errors.New("background shell service is stopping")
+	if !canHandoff() {
+		return nil, errors.New("shell execution is unavailable in this Telegram turn")
 	}
-	if m.resetting[scope.Key] {
-		return shellStartResult{}, errors.New("shell session is resetting")
+	changed := make(chan struct{}, 1)
+	job, err := m.launch(ctx, scope, canHandoff, a.Command, description, changed)
+	if err != nil {
+		return nil, err
 	}
-	if len(m.active) >= maxBackgroundShells {
-		return shellStartResult{}, fmt.Errorf("background shell limit reached (%d active jobs)", maxBackgroundShells)
+	timer := time.NewTimer(m.handoffDelay)
+	defer timer.Stop()
+	return m.awaitHandoff(ctx, canHandoff, job, changed, timer.C)
+}
+
+func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJobScope, canHandoff func() bool, command, description string, changed chan<- struct{}) (*activeShellJob, error) {
+	m.mu.Lock()
+	epoch := m.resetEpoch[scope.Key]
+	err := m.launchAllowed(ctx, scope.Key)
+	m.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	generation, err := m.store.ShellGeneration(ctx, scope.Key)
+	if err != nil {
+		return nil, errShellJobsUnavailable
+	}
+	if generation != scope.Generation {
+		return nil, errors.New("shell session has changed")
+	}
+	reportActivity(ctx, execShellDefinition.Name, description)
+	if !canHandoff() {
+		return nil, errors.New("shell execution is unavailable in this Telegram turn")
 	}
 
-	id := rand.Text()
-	created, err := m.store.CreateShellJob(ctx, scope, id, name)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.resetEpoch[scope.Key] != epoch {
+		return nil, errors.New("shell session has changed")
+	}
+	if err := m.launchAllowed(ctx, scope.Key); err != nil {
+		return nil, err
+	}
+	// The final lifetime checks, spawn and registration share the reset and
+	// shutdown gate. The process starter checks again before each spawn.
+	process, err := startGuardedShell(m.workspace, command, changed, func() error {
+		return m.launchAllowed(ctx, scope.Key)
+	})
 	if err != nil {
-		return shellStartResult{}, errShellJobsUnavailable
+		return nil, err
 	}
-	if !created {
-		return shellStartResult{}, errors.New("shell session has changed")
+	return m.manage(scope, description, process), nil
+}
+
+// launchAllowed is called with m.mu held.
+func (m *BackgroundShells) launchAllowed(ctx context.Context, key conversation.Key) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	state := conversation.ShellLaunchFailed
-	if m.lifetime.Err() != nil {
-		state = conversation.ShellInterruptedRestart
-	} else if ctx.Err() == nil {
-		changed := make(chan struct{}, 1)
-		process, err := startBackgroundProcess(m.workspace, command, changed)
-		if err == nil {
-			job := &activeShellJob{scope: scope, name: name, process: process, done: make(chan struct{})}
-			m.active[id] = job
+	if m.closed || m.lifetime.Err() != nil {
+		return errors.New("background shell service is stopping")
+	}
+	if m.resetting[key] {
+		return errors.New("shell session is resetting")
+	}
+	return nil
+}
+
+// manage registers the process and starts its sole waiter with m.mu held.
+func (m *BackgroundShells) manage(scope conversation.ShellJobScope, name string, process backgroundProcess) *activeShellJob {
+	job := &activeShellJob{
+		scope: scope, name: name, process: process, done: make(chan struct{}),
+		cleaned: make(chan struct{}),
+	}
+	m.foreground[job] = struct{}{}
+	go func() {
+		result := process.wait()
+		m.mu.Lock()
+		job.cleaning = true
+		// Service cancellation can precede the Close callback.
+		kill := m.closed || m.lifetime.Err() != nil || job.handoff || job.stopping || result.err != nil
+		m.mu.Unlock()
+		// Output writes and startup progress can block independently of cleanup.
+		process.reapGuard(kill)
+		job.result = result
+		close(job.cleaned)
+	}()
+	return job
+}
+
+func (m *BackgroundShells) awaitHandoff(ctx context.Context, canHandoff func() bool, job *activeShellJob, changed <-chan struct{}, threshold <-chan time.Time) (any, error) {
+	unwatch := context.AfterFunc(ctx, func() { m.stopForeground(job) })
+	defer unwatch()
+	defer func() {
+		m.mu.Lock()
+		if !job.promoted {
+			delete(m.foreground, job)
+			close(job.done)
+		}
+		m.mu.Unlock()
+	}()
+
+	select {
+	case <-threshold:
+		id, err := m.admit(ctx, canHandoff, job)
+		if id != "" {
+			// Startup is enqueued before any completion can be persisted or
+			// wake the topic. It is still best-effort Telegram progress.
+			reportCommittedActivity(ctx, activityShellHandoff, conversation.ShellJobDisplayName(job.name))
 			go m.track(id, job, changed)
 			return shellStartResult{ID: id, State: conversation.ShellRunning}, nil
 		}
+		if err != nil {
+			m.stopForeground(job)
+			<-job.cleaned
+			return nil, err
+		}
+		// An observed exit or lost background eligibility stays synchronous.
+	case <-job.cleaned:
+		return m.syncResult(ctx, job)
 	}
+	<-job.cleaned
+	return m.syncResult(ctx, job)
+}
 
-	if err := m.save(scope, conversation.ShellJob{ID: id, State: state}); err != nil {
-		m.logger.Warn("Background shell launch state write failed")
+func (m *BackgroundShells) stopForeground(job *activeShellJob) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, live := m.foreground[job]; live {
+		job.stop()
 	}
-	return shellStartResult{ID: id, State: state}, nil
+}
+
+func (m *BackgroundShells) syncResult(ctx context.Context, job *activeShellJob) (any, error) {
+	m.mu.Lock()
+	interrupted, closed := job.interrupted, m.closed
+	m.mu.Unlock()
+	if interrupted != "" {
+		return nil, fmt.Errorf("shell execution interrupted (%s)", interrupted)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if closed || m.lifetime.Err() != nil {
+		return nil, errors.New("background shell service is stopping")
+	}
+	return job.result.syncResult()
+}
+
+// admit reserves background capacity before writing the job. The process stays
+// registered as foreground until the reservation is confirmed under the
+// lifecycle gate. From this point the waiter uses background cleanup even
+// if the reservation loses a race to interruption.
+func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, job *activeShellJob) (string, error) {
+	eligible := canHandoff()
+	m.mu.Lock()
+	select {
+	case <-job.process.exited():
+		m.mu.Unlock()
+		return "", nil
+	default:
+	}
+	if err := m.launchAllowed(ctx, job.scope.Key); err != nil {
+		m.mu.Unlock()
+		return "", err
+	}
+	if !eligible {
+		m.mu.Unlock()
+		return "", nil
+	}
+	if len(m.active)+m.reservations >= maxBackgroundShells {
+		m.mu.Unlock()
+		return "", fmt.Errorf("background shell limit reached (%d active jobs)", maxBackgroundShells)
+	}
+	job.handoff = true
+	m.reservations++
+	m.mu.Unlock()
+
+	id := rand.Text()
+	// Give a committed reservation a terminal state even when the tool or
+	// service is canceled during the write.
+	reservation, cancel := context.WithTimeout(context.WithoutCancel(ctx), shellJobWriteTimeout)
+	created, err := m.store.CreateShellJob(reservation, job.scope, id, job.name)
+	cancel()
+	eligible = canHandoff()
+	m.mu.Lock()
+	m.reservations--
+	launchErr := m.launchAllowed(ctx, job.scope.Key)
+	interrupted := job.interrupted
+	if created && err == nil && launchErr == nil && interrupted == "" && eligible {
+		job.promoted = true
+		delete(m.foreground, job)
+		m.active[id] = job
+		m.mu.Unlock()
+		return id, nil
+	}
+	job.stop()
+	m.mu.Unlock()
+
+	if err != nil {
+		return "", errShellJobsUnavailable
+	}
+	if !created {
+		return "", errors.New("shell session has changed")
+	}
+	<-job.cleaned
+	state := interrupted
+	if state == "" {
+		state = conversation.ShellLaunchFailed
+		if m.lifetime.Err() != nil {
+			state = conversation.ShellInterruptedRestart
+		}
+	}
+	if err := m.save(job.scope, conversation.ShellJob{ID: id, State: state}); err != nil {
+		m.logger.Warn("Background shell reservation state write failed")
+	}
+	return "", errors.New("shell handoff canceled")
 }
 
 func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, error) {
@@ -204,13 +391,6 @@ func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJ
 	}
 	active := m.active[id]
 	tracked := active != nil && active.scope == scope
-	// Once wait has returned, prefer SQLite. Its exit can already have been
-	// claimed while this entry is still in the active map.
-	if tracked && !active.finished {
-		output := active.process.output()
-		m.mu.Unlock()
-		return conversation.ShellJob{ID: id, Name: active.name, State: conversation.ShellRunning, ShellJobOutput: output}, nil
-	}
 	m.mu.Unlock()
 	job, err := m.store.ReadShellJob(ctx, scope, id)
 	if errors.Is(err, conversation.ErrShellJobNotFound) {
@@ -229,8 +409,6 @@ func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJ
 }
 
 func (m *BackgroundShells) track(id string, job *activeShellJob, changed <-chan struct{}) {
-	waited := make(chan conversation.ShellJob, 1)
-	go func() { waited <- job.process.wait() }()
 	reported := false
 	for {
 		select {
@@ -240,8 +418,8 @@ func (m *BackgroundShells) track(id string, job *activeShellJob, changed <-chan 
 				m.logger.Warn("Background shell output write failed")
 				reported = true
 			}
-		case result := <-waited:
-			m.finish(id, job, result)
+		case <-job.cleaned:
+			m.finish(id, job, job.result.job)
 			return
 		}
 	}
@@ -287,6 +465,7 @@ func (m *BackgroundShells) ResetTopic(ctx context.Context, key conversation.Key,
 		return errors.New("shell session is already resetting")
 	}
 	m.resetting[key] = true
+	m.resetEpoch[key]++
 	m.mu.Unlock()
 	defer func() {
 		m.mu.Lock()
@@ -296,32 +475,45 @@ func (m *BackgroundShells) ResetTopic(ctx context.Context, key conversation.Key,
 	if err := reset(ctx); err != nil {
 		return err
 	}
-	m.interrupt(&key, conversation.ShellInterruptedReset)
+	m.mu.Lock()
+	done := m.interruptLocked(&key, conversation.ShellInterruptedReset)
+	m.mu.Unlock()
+	waitForShellJobs(done)
 	return nil
 }
 
-// Close stops all process groups and waits for their final state writes.
+// Close stops and joins managed processes, including pending handoffs.
 func (m *BackgroundShells) Close() {
 	m.mu.Lock()
 	m.closed = true
+	done := m.interruptLocked(nil, conversation.ShellInterruptedRestart)
 	m.mu.Unlock()
-	m.interrupt(nil, conversation.ShellInterruptedRestart)
+	waitForShellJobs(done)
 }
 
-func (m *BackgroundShells) interrupt(key *conversation.Key, state conversation.ShellJobState) {
-	m.mu.Lock()
+// interruptLocked marks and signals matching jobs with m.mu held.
+func (m *BackgroundShells) interruptLocked(key *conversation.Key, state conversation.ShellJobState) []chan struct{} {
 	var done []chan struct{}
-	for _, job := range m.active {
+	interrupt := func(job *activeShellJob) {
 		if key != nil && job.scope.Key != *key {
-			continue
+			return
 		}
 		if !job.finished && job.interrupted == "" {
 			job.interrupted = state
-			job.process.stop()
+			job.stop()
 		}
 		done = append(done, job.done)
 	}
-	m.mu.Unlock()
+	for job := range m.foreground {
+		interrupt(job)
+	}
+	for _, job := range m.active {
+		interrupt(job)
+	}
+	return done
+}
+
+func waitForShellJobs(done []chan struct{}) {
 	for _, ch := range done {
 		<-ch
 	}

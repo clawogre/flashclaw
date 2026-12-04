@@ -20,6 +20,7 @@ const (
 type Config struct {
 	Providers    map[string]Provider `yaml:"providers"`
 	Telegram     Telegram            `yaml:"telegram"`
+	Feishu       *Feishu             `yaml:"feishu"`
 	Model        Model               `yaml:"model"`
 	SummaryModel *Model              `yaml:"summary_model"`
 	Memory       Memory              `yaml:"memory"`
@@ -140,11 +141,12 @@ type Codex struct {
 }
 
 type Tracing struct {
-	CaptureContent bool   `yaml:"capture_content"`
-	Endpoint       string `yaml:"endpoint"`
-	PublicKey      string `yaml:"public_key"`
-	SecretKey      string `yaml:"secret_key"`
-	ArchiveDir     string `yaml:"archive_dir"`
+	CaptureContent   bool   `yaml:"capture_content"`
+	CaptureRawBodies bool   `yaml:"capture_raw_bodies"`
+	Endpoint         string `yaml:"endpoint"`
+	PublicKey        string `yaml:"public_key"`
+	SecretKey        string `yaml:"secret_key"`
+	ArchiveDir       string `yaml:"archive_dir"`
 }
 
 // Load reads one YAML document. Required fields depend on the selected command
@@ -208,6 +210,11 @@ func Load(path string) (Config, error) {
 	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
 		return Config{}, err
 	}
+	if cfg.Feishu != nil {
+		if err := cfg.Feishu.Validate(); err != nil {
+			return Config{}, err
+		}
+	}
 	if cfg.Model.ImageRequestMaxBytes < 0 {
 		return Config{}, errors.New("model.image_request_max_bytes must be nonnegative")
 	}
@@ -226,7 +233,7 @@ func Load(path string) (Config, error) {
 	for _, provider := range cfg.Providers {
 		hasProviderKey = hasProviderKey || provider.APIKey != "" || provider.AccessKeyID != "" || provider.SecretAccessKey != ""
 	}
-	if (hasProviderKey || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
+	if (hasProviderKey || cfg.Feishu != nil || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
 	if cfg.Model.Ref != "" || cfg.SummaryModel != nil || len(cfg.Providers) != 0 {

@@ -782,17 +782,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	followUpQuestion := active
 	canAttach, canManage := false, false
 	var retired sync.WaitGroup
-	var allowShellStart atomic.Bool
+	var allowShellHandoff atomic.Bool
 	platformTurn := item.ticker != nil || item.restart
 	onLiveEvent := func() {
 		if !platformTurn {
-			allowShellStart.Store(false)
+			allowShellHandoff.Store(false)
 		}
 		canAttach = false
 	}
 	if platformTurn {
 		canManage = true
-		allowShellStart.Store(true)
+		allowShellHandoff.Store(true)
 		if item.ticker != nil {
 			tickers.start(item.ticker)
 			item.text = conversation.TickerInput([]conversation.TickerEvent{item.ticker.event})
@@ -802,7 +802,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		item.text = text
 		canManage = !quoted && !item.indirect && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
-		allowShellStart.Store(canManage && item.callback == nil)
+		allowShellHandoff.Store(canManage && item.callback == nil)
 	}
 	if tickers != nil && canManage && tickers.key == k {
 		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
@@ -827,7 +827,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			canManage = canManage && !quoted && !followUp.indirect
 			canAttach = canAttach && followUp.directText && !quoted
 			if !canManage {
-				allowShellStart.Store(false)
+				allowShellHandoff.Store(false)
 			}
 		}
 		return batch, nil
@@ -851,7 +851,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			notices, err := tickers.take(turnCtx, limit)
 			if len(notices) != 0 {
 				// Providers build the tool set before taking ticker input.
-				// The start_shell handler checks this flag on each call.
+				// The shell handler checks this flag at execution and handoff.
 				onLiveEvent()
 			}
 			events := make([]conversation.TickerEvent, 0, len(notices))
@@ -952,7 +952,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		if shells := backgroundShellsIn(ctx); shells != nil {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
-				modelCtx = shells.WithTools(modelCtx, scope, allowShellStart.Load)
+				modelCtx = shells.WithTools(modelCtx, scope, allowShellHandoff.Load)
 				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func(events []conversation.ShellCompletion) {
 					onLiveEvent()
 					for _, event := range events {

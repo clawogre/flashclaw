@@ -20,7 +20,7 @@ import (
 func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 	const prose = "Here is the requested report."
 	const input = "Please send the report as a file."
-	const shellCompletion = "🏁 后台任务结束：未命名任务"
+	const shellCompletion = "🏁 任务结束：「未命名任务」"
 	marker := testAttachmentMarker("document", "media/outbound/report.txt", "")
 	for _, backend := range []string{"openai", "codex"} {
 		for _, tc := range []struct {
@@ -160,7 +160,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					if req.tools["send_telegram_media"] {
 						t.Error("advertised the removed Telegram upload tool")
 					}
-					if !tc.only && (!req.tools["shell_status"] || !req.tools["start_shell"] || !req.tools["wait_for"] || !req.tools["manage_ticker"] || !req.tools["ask_question"]) {
+					if !tc.only && (!req.tools["exec_shell"] || !req.tools["query_shell"] || !req.tools["wait_for"] || !req.tools["manage_ticker"] || !req.tools["ask_question"]) {
 						t.Errorf("foreground tools changed: %v", req.tools)
 					}
 					if tc.only && tc.event == "shell" {

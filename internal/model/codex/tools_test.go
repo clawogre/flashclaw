@@ -60,7 +60,7 @@ func TestCodexReplaysToolResultsWithoutPersistingProviderState(t *testing.T) {
 			Store              *bool
 			PreviousResponseID string `json:"previous_response_id"`
 		}
-		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Store == nil || *req.Store || req.PreviousResponseID != "" || len(req.Tools) != 4 || req.Tools[0]["name"] != "read_file" || req.Tools[2]["name"] != "run_shell" {
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Store == nil || *req.Store || req.PreviousResponseID != "" || len(req.Tools) != 4 || req.Tools[0]["name"] != "read_file" || req.Tools[2]["name"] != "exec_shell" {
 			t.Error("wrong stateless tool request")
 			w.WriteHeader(http.StatusBadRequest)
 			return

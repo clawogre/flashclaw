@@ -110,7 +110,8 @@ func TestArkInferenceContentTracing(t *testing.T) {
 			fields := generations[0]
 			assert.Equal(t, "ark-agent-plan", fields["langfuse.observation.metadata.backend"])
 			assert.Equal(t, string(sent), fields["langfuse.observation.input"])
-			assert.NotEmpty(t, fields["langfuse.observation.metadata.raw_request_gzip_base64"])
+			assert.NotContains(t, fields, "langfuse.observation.metadata.raw_request_gzip_base64")
+			assert.NotContains(t, fields, "langfuse.observation.metadata.raw_response_gzip_base64")
 			var output string
 			require.NoError(t, json.Unmarshal([]byte(fields["langfuse.observation.output"]), &output))
 			assert.Equal(t, tc.response, output)
