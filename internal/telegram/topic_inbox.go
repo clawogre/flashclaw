@@ -138,7 +138,7 @@ func (q *topicInbox) handoff(item incoming) {
 
 // noteDequeued is called with q.mu held.
 func (q *topicInbox) noteDequeued(item incoming, now time.Time) {
-	if item.messageID > 0 && item.callback == nil && item.modelClick == nil {
+	if item.messageID > 0 && item.callback == nil && item.menuClick == nil {
 		q.debug.lastMessage = debugMessage{id: item.messageID, at: now}
 	}
 }
