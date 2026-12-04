@@ -31,7 +31,7 @@ Fedora 系统服务的 RPM 安装、初始化和升级见 [RPM 指南](docs/rpm.
 ## 文档
 
 - [配置与 systemd 升级](docs/configuration.md)
-- [Codex OAuth 与命令行多轮测试](docs/codex-oauth.md)
+- [Codex OAuth 登录](docs/codex-oauth.md)
 - [对话历史、备份与限制](docs/history.md)
 - [开发、测试与代码生成](docs/development.md)
 - [自维护、升级与故障恢复交接](docs/maintenance.md)

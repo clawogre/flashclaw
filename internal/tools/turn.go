@@ -44,7 +44,7 @@ type turnTool struct {
 }
 
 // withTurnTool binds a transport capability to one transport turn. It is
-// never added to the workspace registry or advertised by a standalone ask.
+// never added to the workspace registry.
 func withTurnTool(ctx context.Context, tool turnTool) context.Context {
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
 	tool.ctx = ctx

@@ -2,13 +2,13 @@
 
 ## 工作区
 
-默认将进程当前目录作为工作区；可用 `--workspace DIR` 指定其他目录，如 `flashclaw --workspace /path/to/workspace ask`。有 `login` 或 `ask` 子命令时，参数必须放在子命令前。旧 `--config` 已移除，没有别名。
+默认将进程当前目录作为工作区；可用 `--workspace DIR` 指定其他目录，如 `flashclaw --workspace /path/to/workspace`。使用 `login` 时，参数必须放在子命令前。旧 `--config` 已移除，没有别名。
 
 从[示例工作区](../examples/workspace/)复制模板。默认读取工作区根目录的 `flashclaw.yaml`；传入 `--data-dir` 时只从该数据目录读取同名文件。未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
-Bot 和 `ask` 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。改动后须重启 Bot 或重新运行 `ask`。Bot 原样保留用户提示，在其后追加二进制内置的 `FLASHCLAW.md`。现有工作区可直接使用。`ask` 不追加 Telegram 内置提示；记忆开启时，Bot 和 `ask` 都追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
+Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。改动后须重启 Bot。Bot 原样保留用户提示，在其后追加二进制内置的 `FLASHCLAW.md`。现有工作区可直接使用。记忆开启时，Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
 
-Bot 和 `ask` 使用相同的文件工具。相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
+相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
 
 ## 供应商与模型
 
@@ -39,7 +39,7 @@ OpenAI-compatible 的目录使用手填 `models`。Codex OAuth 可以省略 `mod
 
 ## 模型思考等级
 
-`model.reasoning_effort` 仅适用于 `codex-oauth` 后端，Bot 和 `ask` 都会使用该设置。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
+`model.reasoning_effort` 仅适用于 `codex-oauth` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
 
 ```yaml
 model:
@@ -105,7 +105,7 @@ Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在
 
 普通正式回复使用 Telegram 富消息渲染 Markdown（包含表格），留在原 Topic 内但不引用用户消息；Telegram 明确拒绝富消息时降级为普通文本。问答的正式回复是一条附有内联按钮的纯文本问题。系统错误用普通消息单独展示，第一行显示加粗的「⚠️ FlashClaw 未完成本轮」，不渲染为模型回答。发送超时或结果不明时不再发送第二条，避免重复回复。
 
-Bot 和 `ask` 共用文本长度限制。每条用户输入（含每条补充）和最终回复超过 4096 个 UTF-16 单元时会被截断。
+每条用户输入（含每条补充）和最终回复超过 4096 个 UTF-16 单元时会被截断。
 
 同一聊天的所有 Topic 共用消息额度：发送和编辑之间至少间隔 1 秒，群聊每分钟最多 20 次，其中最后 4 个额度只留给正式回复。进度编辑会合并，突发大量事件或等不到额度时可能省略进度，不影响工具执行；Telegram 返回 429 时遵循其 `retry_after`，不会立即重试。反应和输入状态在冷却期间也会暂停。
 
@@ -119,12 +119,12 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 只选择 `--workspace` 不会改变 SQLite 或 OAuth 凭据的位置，也不会迁移任何状态文件。未指定 `--data-dir` 时：
 
-- `storage.db_path`：Bot 默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。`ask` 必须显式填写绝对路径，建议用独立测试数据库。
+- `storage.db_path`：Bot 默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。
 - `codex.state_dir`：显式填写时必须是绝对路径；省略则沿用系统用户配置目录下的 `flashclaw/codex`。见 [Codex OAuth](codex-oauth.md)。
 
 ### 独立运行数据目录
 
-使用 `flashclaw --workspace /path/flashclaw/workspace --data-dir /path/flashclaw/data` 启用分离布局。先建好两个目录，`data/` 权限设为 `0700`；两者不能互相嵌套。`login` 和 `ask` 使用同样的启动参数。布局如下：
+使用 `flashclaw --workspace /path/flashclaw/workspace --data-dir /path/flashclaw/data` 启用分离布局。先建好两个目录，`data/` 权限设为 `0700`；两者不能互相嵌套。`login` 使用同样的启动参数。布局如下：
 
 | 路径 | 内容 |
 | --- | --- |
@@ -137,7 +137,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `data/media/` | Telegram 收发文件 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |
 
-显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。已有的 `tracing.archive_dir` 可继续用于清理旧归档。`ask` 即使使用分离布局，也仍须显式设置独立测试库的绝对路径。
+显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。已有的 `tracing.archive_dir` 可继续用于清理旧归档。
 
 **已有实例不会自动搬迁。** 先确定正在使用的数据库和凭据路径，再停止服务并用 SQLite `.backup` 生成一致副本，校验完整性和外键；不要在活跃数据库上直接复制主文件，也不要用更旧的历史库覆盖现用库。把已核对的配置、备份和凭据迁到新路径，检查显式覆盖项、文件权限和 systemd 可写路径。停服状态下搬运旧 `workspace/data/memory/` 的队列与检查点到 `data/queue/memory/`；把周期 Markdown 和附件分别迁到 `data/memory/`、`data/media/`。手写 `MEMORY.md` 保留原位置。使用 `read_file` 读取历史 `media/inbound/…` 会转到已迁移的运行时目录；Shell 脚本中的旧路径须更新。检查登录、历史、队列、附件和回退路径后，再处理原目录与备份。若使用独立的宿主部署入口，也应在切换前更新其状态路径并重新验证。
 
@@ -164,7 +164,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 本轮处理失败时，FlashClaw 会在原私聊或已授权群组的原话题发送一条 Telegram 原生纯文本代码块。消息包含面向用户的说明、最终错误原文、带时区的发生时间、排障编号及当前运行的 FlashClaw 构建版本。如果加入原始错误后超过单条消息限制，会省略整个「原始错误」段落。错误通知发送失败时不会重发。
 
-服务日志以相同的 `turn_id` 和错误分类记录完整的最终错误，即使 Telegram 消息省略了错误详情或发送失败。`flashclaw ask` 失败时也会在运行日志中记录最终错误。这些诊断独立于 Langfuse 的内容追踪开关。错误原文可能包含上游回显的真实凭据、聊天内容或工作区数据。原话题中有权查看消息的成员以及有权访问服务或 CLI 日志的人员均可看到相应内容。限制日志访问，分享诊断前先检查并移除敏感内容。
+服务日志以相同的 `turn_id` 和错误分类记录完整的最终错误，即使 Telegram 消息省略了错误详情或发送失败。这些诊断独立于 Langfuse 的内容追踪开关。错误原文可能包含上游回显的真实凭据、聊天内容或工作区数据。原话题中有权查看消息的成员以及有权访问服务日志的人员均可看到相应内容。限制日志访问，分享诊断前先检查并移除敏感内容。
 
 模型推理 HTTP 错误会保留完整读取且符合大小限制的响应正文，包括纯文本和 JSON 未知字段。OpenAI 兼容接口保留最多 1 MiB，Codex 接口保留最多 256 KiB。Codex 流式失败只保留已完整接收的失败事件，单事件上限为 512 KiB。诊断可能包含供应商回显的聊天内容和工作区记忆，这些文字在失败对话和本地日志中可见。
 

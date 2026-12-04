@@ -37,16 +37,16 @@ func main() {
 	logger := newLogger(os.Stderr)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := dispatch(ctx, logger, os.Args[1:], os.Stdin, os.Stdout); err != nil {
+	if err := dispatch(ctx, logger, os.Args[1:], os.Stdout); err != nil {
 		logger.Error("FlashClaw stopped", zap.String("reason", err.Error()))
 		stop()
 		os.Exit(1)
 	}
 }
 
-const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login|ask] | flashclaw --version"
+const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login] | flashclaw --version"
 
-func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Reader, out io.Writer) error {
+func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("workspace", ".", "workspace directory")
@@ -68,7 +68,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	command := ""
 	if flags.NArg() == 1 {
 		command = flags.Arg(0)
-		if command != "ask" && command != "login" {
+		if command != "login" {
 			return errors.New(usage)
 		}
 	} else if flags.NArg() != 0 {
@@ -103,15 +103,6 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, in io.Read
 	ctx = recorder.Context(ctx)
 	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
 	prompt += layout.DataInstructions()
-	if command == "ask" {
-		if cfg.Memory.Enabled {
-			prompt += "\n\n" + memory.ChatInstructions
-			ctx = conversation.WithWorkspaceMemory(ctx, func(load context.Context) string {
-				return memory.ReadContext(load, layout.WorkDir, layout.DataDir, logger)
-			})
-		}
-		return ask(ctx, logger, cfg, prompt, registry, in, out)
-	}
 	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
 	return run(ctx, logger, cfg, prompt, registry, layout, recorder)
 }
@@ -198,42 +189,6 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
 	ctx = telegram.WithRecoveryDirectory(ctx, path+".telegram-recovery", cfg.Telegram.UserID)
 	return telegram.Run(telegram.WithBuildVersion(ctx, version), token, chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
-}
-
-// ask exercises the normal conversation path without a Telegram bot. An
-// explicit database path avoids accidentally writing to the default bot DB.
-func ask(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, in io.Reader, out io.Writer) (err error) {
-	path := strings.TrimSpace(cfg.Storage.DBPath)
-	if path == "" || !filepath.IsAbs(path) {
-		return errors.New("flashclaw ask requires an absolute storage.db_path for local conversation history")
-	}
-	const maxInput = 64 << 10
-	data, err := io.ReadAll(io.LimitReader(in, maxInput+1))
-	if err != nil {
-		return errors.New("read prompt from stdin")
-	}
-	if len(data) > maxInput {
-		return errors.New("prompt exceeds stdin size limit")
-	}
-	provider, err := modelsFromConfig(cfg, prompt, registry, logger)
-	if err != nil {
-		return err
-	}
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	history, err := sqlite.Open(startup, path)
-	cancel()
-	if err != nil {
-		return err
-	}
-	defer history.Close()
-	ctx, turn := tracing.StartTurn(ctx, "cli.ask", "")
-	defer func() { turn.End(err) }()
-	reply, err := conversation.New(provider, history, conversation.Key{}).Reply(ctx, string(data))
-	if err != nil {
-		return err
-	}
-	_, err = fmt.Fprintln(out, reply)
-	return err
 }
 
 func botHistoryPath(cfg config.Storage, dataDir string) (string, error) {
