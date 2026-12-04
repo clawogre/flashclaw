@@ -97,13 +97,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if len(messages) == 0 {
 		return "", errors.New("expected Codex input")
 	}
+	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
 	current := messages[len(messages)-1]
-	if current.Role != "user" && (current.Role != "system" || current.Content != conversation.RestartEvent) {
+	if current.Role != "user" && current.Role != "system" {
 		return "", errors.New("expected Codex input to end with a user message or restart event")
 	}
 	var ids conversation.ToolCallIDs
-	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary)
+	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary, conversation.IsRestartTurn(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -114,7 +114,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if err != nil {
 			return err
 		}
-		prefix, wireImages, newBoundary, err := encodeInput(messages, &ids, urls, len(messages))
+		prefix, wireImages, newBoundary, err := encodeInput(messages, &ids, urls, len(messages), false)
 		if err != nil {
 			return err
 		}
@@ -232,6 +232,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				}
 			}
 			calls = completed.calls()
+			if len(calls) != 0 {
+				for _, item := range completed.output {
+					if item.Type == "message" && (item.Role == "system" || item.Role == "developer") {
+						return fmt.Errorf("%w: unsupported message role in tool continuation", ErrProtocol)
+					}
+				}
+			}
 			return validateCalls(calls, known, seen)
 		})
 		// A validation checkpoint may fail to save input as the context ends.
@@ -554,7 +561,7 @@ type inputItem struct {
 	Content []map[string]any `json:"content"`
 }
 
-func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage, boundary int) ([]any, map[int][]vision.ModelImage, int, error) {
+func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage, boundary int, restartTurn bool) ([]any, map[int][]vision.ModelImage, int, error) {
 	wireImages := make(map[int][]vision.ModelImage)
 	wireBoundary := 0
 	out := make([]any, 0, len(messages))
@@ -562,7 +569,7 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 		if index == boundary {
 			wireBoundary = len(out)
 		}
-		if msg.ToolRound != nil {
+		if msg.Role == "assistant" && msg.ToolRound != nil {
 			if msg.Content != "" {
 				out = append(out, assistantInput(msg.Content))
 			}
@@ -587,11 +594,12 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 			}
 			out = append(out, userInputWithImages(msg.Content, urls, conversation.TelegramImageLabel(msg)))
 		case "system":
-			if msg.Content != conversation.RestartEvent {
+			if !restartTurn || index != boundary || index != len(messages)-1 ||
+				msg.Content != conversation.RestartEvent || msg.ToolRound != nil {
 				return nil, nil, 0, errors.New("unsupported Codex system input")
 			}
 			item := userInput(msg.Content)
-			item.Role = "system"
+			item.Role = "developer"
 			out = append(out, item)
 		case "assistant":
 			out = append(out, assistantInput(msg.Content))
