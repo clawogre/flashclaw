@@ -112,13 +112,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		defer func() { <-done }()
 	}
 	modelCtx, finishProgress := b.startProgress(ctx, in.id)
-	status := progressFailed
-	defer func() {
-		if ctx.Err() != nil && status != progressDone {
-			status = progressCanceled
-		}
-		finishProgress(status)
-	}()
+	defer finishProgress()
 	if in.privateAuthorized {
 		modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	}
@@ -141,7 +135,6 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		b.logger.Warn("Feishu reply failed")
 		return
 	}
-	status = progressDone
 }
 
 func prepareHistory(state string, cfg config.Feishu) (string, error) {

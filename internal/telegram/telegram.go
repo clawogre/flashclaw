@@ -753,16 +753,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	progressCtx, stopProgress := context.WithCancel(conversation.ShutdownGrace(ctx))
 	progress := startTurnProgress(progressCtx, b, k)
-	modelCtx := conversation.WithReasoningSummarySink(turnCtx, func(text string) {
-		progress.reportSummary(text)
-	})
-	modelCtx = conversation.WithToolRoundTextSink(modelCtx, func(text string) {
-		progress.reportToolRoundText(text)
-	})
-	modelCtx = tools.WithActivitySink(modelCtx, func(name, detail string) {
-		progress.reportActivity(name, detail)
-	})
-	modelCtx = conversation.WithCompactionObserver(modelCtx, progress.reportCompaction)
+	modelCtx := progress.observe(turnCtx)
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	photo := item.photoReply
 	if item.attachment != nil && item.attachment.kind == "photo" {

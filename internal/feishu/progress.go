@@ -6,23 +6,18 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
-	"sync/atomic"
+	"strings"
+	"sync"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 const (
-	progressPreparing = "正在准备对话"
-	progressModel     = "正在生成答复"
-	progressSaving    = "正在处理结果"
-	progressDone      = "答复已发送"
-	progressFailed    = "本轮未能完成"
-	progressCanceled  = "本轮已取消"
-
 	progressInterval = time.Second
 	progressTimeout  = 3 * time.Second
 )
@@ -32,96 +27,130 @@ type progressCards struct {
 	update func(context.Context, string, string) error
 }
 
-func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func(string)) {
+type progressHistory struct {
+	mu        sync.Mutex
+	lines     []string
+	units     int
+	summaries int
+}
+
+func (h *progressHistory) append(at time.Time, line string, summary bool) {
+	if line == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if summary {
+		if h.summaries == turnprogress.MaxSummaryLines {
+			return
+		}
+		h.summaries++
+	}
+	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
+}
+
+func (h *progressHistory) snapshot() string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return strings.Join(h.lines, "\n")
+}
+
+func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func()) {
 	if b.cards == nil {
-		return ctx, func(string) {}
+		return ctx, func() {}
 	}
 
-	var latest atomic.Value
-	latest.Store(progressPreparing)
-	finished := make(chan string, 1)
+	history := new(progressHistory)
+	finished := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.runProgress(ctx, sourceID, func() string { return latest.Load().(string) }, finished)
+		b.runProgress(ctx, sourceID, history, finished)
 	}()
 
-	observed := conversation.WithTurnObserver(ctx, conversation.TurnObserver{
-		Phase: func(phase conversation.TurnPhase) func() {
-			if phase == conversation.TurnModel {
-				latest.Store(progressModel)
-				return func() { latest.Store(progressSaving) }
-			}
-			return func() {}
+	observed := turnprogress.Observe(ctx,
+		func(text string) {
+			history.append(time.Now(), turnprogress.SummaryEntry(text), true)
 		},
-	})
-	return observed, func(status string) {
-		finished <- status
+		func(text string) {
+			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)
+		},
+		func(name, detail string) {
+			history.append(time.Now(), turnprogress.ToolActivityLine(name, detail), false)
+		},
+		func(event conversation.CompactionProgress) {
+			history.append(time.Now(), turnprogress.CompactionLine(event), false)
+		},
+	)
+	return observed, func() {
+		close(finished)
 		<-done
 	}
 }
 
-func (b bot) runProgress(ctx context.Context, sourceID string, latest func() string, finished <-chan string) {
-	if ctx.Err() != nil {
-		return
-	}
-	request, cancel := context.WithTimeout(ctx, progressTimeout)
-	id, err := b.cards.create(request, sourceID, progressPreparing)
-	cancel()
-	if err != nil {
-		b.logger.Warn("Feishu progress card creation failed")
-		return
-	}
-
-	update := func(parent context.Context, status string) error {
-		request, cancel := context.WithTimeout(parent, progressTimeout)
-		defer cancel()
-		return b.cards.update(request, id, status)
-	}
-	// A single worker owns the card. The observer only replaces the latest
-	// phase, so a burst never adds work to a queue.
+func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan struct{}) {
+	// Use one worker per turn. Reports only update the bounded history in memory.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
-	shown := progressPreparing
+	var id, shown string
+	publish := func(parent context.Context, content string) error {
+		request, cancel := context.WithTimeout(parent, progressTimeout)
+		defer cancel()
+		if id == "" {
+			var err error
+			id, err = b.cards.create(request, sourceID, content)
+			return err
+		}
+		return b.cards.update(request, id, content)
+	}
+
 	for {
-		var terminal string
+		finishing := true
 		select {
-		case terminal = <-finished:
+		case <-finished:
 		case <-ctx.Done():
-			terminal = progressCanceled
-			select {
-			case terminal = <-finished:
-			default:
-			}
 		case <-tick.C:
-			if ctx.Err() != nil {
-				continue
-			}
-			status := latest()
-			if status == shown {
-				continue
-			}
-			if err := update(ctx, status); err != nil && ctx.Err() == nil {
-				b.logger.Warn("Feishu progress card update failed")
+			finishing = false
+		}
+		// Prefer the final snapshot to a refresh when both are ready.
+		select {
+		case <-finished:
+			finishing = true
+		default:
+		}
+		canceled := ctx.Err() != nil
+		content := history.snapshot()
+		if finishing || canceled {
+			if content == "" || content == shown || (id == "" && canceled) {
 				return
 			}
-			shown = status
-			tick.Reset(progressInterval)
+			if err := publish(context.WithoutCancel(ctx), content); err != nil {
+				b.logger.Warn("Feishu progress card flush failed")
+			}
+			return
+		}
+		if content == "" || content == shown {
 			continue
 		}
-		// An already-created card gets one bounded chance to close on shutdown.
-		if err := update(context.WithoutCancel(ctx), terminal); err != nil {
-			b.logger.Warn("Feishu progress card close failed")
+
+		if err := publish(ctx, content); err != nil {
+			if id == "" || ctx.Err() == nil {
+				b.logger.Warn("Feishu progress card refresh failed")
+				return
+			}
+			// Let the final flush try any entries whose patch was interrupted.
+			continue
 		}
-		return
+		shown = content
+		tick.Reset(progressInterval)
 	}
 }
 
-func progressContent(status string) string {
+func progressContent(text string) string {
 	card := map[string]any{
 		"config": map[string]bool{"update_multi": true},
 		"elements": []map[string]any{{
-			"tag": "div", "text": map[string]string{"tag": "plain_text", "content": status},
+			"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text},
 		}},
 	}
 	content, _ := json.Marshal(card)
@@ -130,11 +159,11 @@ func progressContent(status string) string {
 
 func newProgressCards(api *lark.Client) *progressCards {
 	return &progressCards{
-		create: func(ctx context.Context, sourceID, status string) (string, error) {
-			return sendCard(ctx, api, sourceID, "", "progress:"+sourceID, progressContent(status))
+		create: func(ctx context.Context, sourceID, text string) (string, error) {
+			return sendCard(ctx, api, sourceID, "", "progress:"+sourceID, progressContent(text))
 		},
-		update: func(ctx context.Context, id, status string) error {
-			return updateCard(ctx, api, id, progressContent(status))
+		update: func(ctx context.Context, id, text string) error {
+			return updateCard(ctx, api, id, progressContent(text))
 		},
 	}
 }
