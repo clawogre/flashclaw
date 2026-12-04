@@ -1,18 +1,23 @@
 package tracing
 
 import (
+	"bytes"
 	"compress/gzip"
 	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 	"google.golang.org/protobuf/proto"
@@ -82,6 +87,50 @@ func TestOTLPDeliveryRetriesOriginalObservation(t *testing.T) {
 	assert.Equal(t, rootSpan.TraceId, span.TraceId)
 	assert.Equal(t, rootSpan.SpanId, span.ParentSpanId)
 	assert.Zero(t, logs.Len())
+}
+
+func TestOTLPUncompressedEnvelopeSizeLimit(t *testing.T) {
+	fifo, release, err := openTraceSpool(t.TempDir(), "", zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(release)
+	client := spoolClient{fifo: fifo}
+	value := strings.Repeat("x", PayloadLimit)
+	for _, tc := range []struct {
+		name     string
+		lastSize int
+		wantErr  bool
+	}{
+		{"fitting envelope", PayloadLimit - 1024, false},
+		{"oversized envelope including protobuf overhead", PayloadLimit, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			span := &tracepb.Span{Name: "fixture"}
+			for i, size := range []int{PayloadLimit, PayloadLimit, tc.lastSize} {
+				require.LessOrEqual(t, size, PayloadLimit)
+				span.Attributes = append(span.Attributes, &commonpb.KeyValue{
+					Key:   "fixture." + strconv.Itoa(i),
+					Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: value[:size]}},
+				})
+			}
+			spans := []*tracepb.ResourceSpans{{ScopeSpans: []*tracepb.ScopeSpans{{Spans: []*tracepb.Span{span}}}}}
+			row, err := proto.Marshal(&collector.ExportTraceServiceRequest{ResourceSpans: spans})
+			require.NoError(t, err)
+			if tc.wantErr {
+				require.Greater(t, len(row), maxExportBytes)
+				require.ErrorIs(t, client.UploadTraces(t.Context(), spans), errRawTraceFieldTooLarge)
+				require.Zero(t, fifo.Depth())
+				return
+			}
+			require.LessOrEqual(t, len(row), maxExportBytes)
+			require.NoError(t, client.UploadTraces(t.Context(), spans))
+			require.EqualValues(t, 1, fifo.Depth())
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			defer cancel()
+			queued, err := fifo.Take(ctx)
+			require.NoError(t, err)
+			require.True(t, bytes.Equal(row, queued), "queued envelope differs from marshaled protobuf")
+		})
+	}
 }
 
 func TestOTLPSizeRejectionDoesNotRetry(t *testing.T) {

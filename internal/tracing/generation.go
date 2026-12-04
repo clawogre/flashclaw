@@ -31,6 +31,8 @@ type Generation struct {
 	interruption    string
 	start, first    time.Time
 	completion      time.Time
+
+	captureRawBodies bool
 }
 
 const dropGeneration = attribute.Key("flashclaw.internal.drop_generation")
@@ -54,7 +56,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 			attribute.String(metadata+"backend", backend),
 			attribute.String(metadata+"attempt", strconv.FormatInt(turn.attempts.Add(1), 10)),
 		))
-	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body}
+	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, captureRawBodies: recorder.captureRawBodies, requestModel: model, request: body}
 }
 
 // CaptureRequest supplies a request body after provider-specific privacy checks.
@@ -103,13 +105,14 @@ func (g *Generation) CaptureResponse(resp *http.Response) {
 
 type responseCapture struct {
 	io.ReadCloser
-	length                    int64
+	length, bytesRead         int64
 	body                      []byte
 	eof, readError, oversized bool
 }
 
 func (r *responseCapture) Read(p []byte) (int, error) {
 	n, err := r.ReadCloser.Read(p)
+	r.bytesRead += int64(n)
 	if !r.oversized {
 		if n > PayloadLimit-len(r.body) {
 			r.oversized = true
@@ -126,7 +129,7 @@ func (r *responseCapture) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// StreamOutput supplies a structured SSE preview alongside the captured wire body.
+// StreamOutput supplies a structured SSE preview independently of raw wire export.
 func (g *Generation) StreamOutput(body []byte) {
 	// Even if the preview cannot be encoded, retain the SSE capture mode.
 	if body == nil {
@@ -239,30 +242,38 @@ func (g *Generation) recordContent() bool {
 	var wrapped []byte
 	var rawResponse string
 	if r != nil {
-		if r.oversized || r.length > PayloadLimit {
+		// For SSE, the separate wire limit applies only when exporting the raw field.
+		if (g.streamOutput == nil || g.captureRawBodies) && (r.oversized || r.length > PayloadLimit) {
 			return false
 		}
 		if g.streamOutput != nil {
-			var fits bool
-			rawResponse, fits = encodeWireBody(r.body)
-			if !fits {
-				return false
+			if g.captureRawBodies {
+				var fits bool
+				rawResponse, fits = encodeWireBody(r.body)
+				if !fits {
+					return false
+				}
 			}
 			if len(g.streamOutput) > PayloadLimit {
 				return false
 			}
 			wrapped = streamPreview(g.streamOutput)
 		} else {
-			output := string(r.body)
 			validText := utf8.Valid(r.body)
+			var output string
 			// An image URL may also be rewritten in Output during ingestion.
-			if !validText || bytes.Contains(r.body, []byte("data:image/")) {
+			if g.captureRawBodies && (!validText || bytes.Contains(r.body, []byte("data:image/"))) {
 				var fits bool
 				rawResponse, fits = encodeWireBody(r.body)
 				if !fits {
 					return false
 				}
-				if !validText {
+			}
+			if validText {
+				output = string(r.body)
+			} else {
+				output = "[Response bytes are not UTF-8. Raw body capture is disabled.]"
+				if rawResponse != "" {
 					output = "[Response bytes are not UTF-8. See raw_response_gzip_base64.]"
 				}
 			}
@@ -275,14 +286,14 @@ func (g *Generation) recordContent() bool {
 		}
 	}
 	if g.request != nil {
-		rawRequest, fits := encodeWireBody(g.request)
-		if !fits {
-			return false
+		if g.captureRawBodies {
+			rawRequest, fits := encodeWireBody(g.request)
+			if !fits {
+				return false
+			}
+			g.span.SetAttributes(attribute.String(metadata+"raw_request_gzip_base64", rawRequest))
 		}
-		g.span.SetAttributes(
-			attribute.String("langfuse.observation.input", string(g.request)),
-			attribute.String(metadata+"raw_request_gzip_base64", rawRequest),
-		)
+		g.span.SetAttributes(attribute.String("langfuse.observation.input", string(g.request)))
 	}
 	if r == nil {
 		if g.responsePreview != nil {
@@ -295,9 +306,9 @@ func (g *Generation) recordContent() bool {
 	}
 	g.span.SetAttributes(attribute.String("langfuse.observation.output", string(wrapped)))
 	switch {
-	case r.readError || (r.eof && r.length > int64(len(r.body))):
+	case r.readError || (r.eof && r.length > r.bytesRead):
 		g.span.SetAttributes(attribute.String(metadata+"output_loss", "read_error"))
-	case !r.eof && (r.length < 0 || r.length != int64(len(r.body))):
+	case !r.eof && (r.length < 0 || r.length != r.bytesRead):
 		g.span.SetAttributes(attribute.String(metadata+"output_loss", "body_not_fully_read"))
 	}
 	return true
