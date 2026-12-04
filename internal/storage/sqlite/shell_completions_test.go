@@ -12,8 +12,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 func TestShellCompletionsMigrationUpDownUp(t *testing.T) {

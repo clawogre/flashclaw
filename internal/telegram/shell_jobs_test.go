@@ -21,8 +21,8 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
 )
 
 func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
@@ -135,7 +135,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		done <- run(tools.WithShellHandoffDelayForTest(ctx, 0), contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
+		done <- run(tools.WithShellQueryWaitForTest(tools.WithShellHandoffDelayForTest(ctx, 0), 0), contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
 	}()
 	defer func() {
 		cancel()

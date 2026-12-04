@@ -13,7 +13,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"flashclaw/internal/model"
 )
 
 type providerMenuSource interface {

@@ -14,8 +14,8 @@ import (
 	"strconv"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tracing"
 )
 
 type geminiContent struct {

@@ -11,8 +11,8 @@ import (
 	"slices"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 var _ conversation.TickerStore = (*Store)(nil)

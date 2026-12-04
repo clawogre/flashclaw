@@ -10,10 +10,10 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/vision"
 )
 
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"

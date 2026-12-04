@@ -13,9 +13,9 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
 )
 
 const commandDebug = "debug"

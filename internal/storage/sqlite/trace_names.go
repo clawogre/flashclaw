@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 func (s *Store) TelegramGroupTraceName(ctx context.Context, chatID int64) (string, error) {

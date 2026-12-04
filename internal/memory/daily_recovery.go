@@ -9,7 +9,7 @@ import (
 	"strconv"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func dailyMarker(id, version int64) string { return fmt.Sprintf("epoch %d %d", id, version) }

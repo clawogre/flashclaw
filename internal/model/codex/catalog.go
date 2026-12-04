@@ -10,7 +10,7 @@ import (
 	"strings"
 	"unicode"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"flashclaw/internal/model"
 )
 
 const (

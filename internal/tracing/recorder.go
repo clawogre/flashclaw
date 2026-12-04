@@ -20,7 +20,7 @@ import (
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
+	"flashclaw/internal/config"
 )
 
 const (
@@ -31,11 +31,12 @@ const (
 )
 
 type Recorder struct {
-	provider   *sdktrace.TracerProvider
-	tracer     trace.Tracer
-	queue      *exportQueue
-	client     *http.Client
-	deployment []attribute.KeyValue
+	provider         *sdktrace.TracerProvider
+	tracer           trace.Tracer
+	queue            *exportQueue
+	client           *http.Client
+	deployment       []attribute.KeyValue
+	captureRawBodies bool
 }
 
 // New returns nil when content tracing is disabled. The optional HTTP client
@@ -96,7 +97,7 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	)
 	hostname, _ := os.Hostname()
 	return &Recorder{provider: provider, tracer: provider.Tracer("flashclaw"), queue: queue, client: &httpClient,
-		deployment: deploymentAttributes(buildVersion, hostname)}, nil
+		deployment: deploymentAttributes(buildVersion, hostname), captureRawBodies: cfg.CaptureRawBodies}, nil
 }
 
 func validKey(key string) bool {

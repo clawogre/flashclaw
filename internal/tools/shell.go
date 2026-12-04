@@ -7,7 +7,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 const (

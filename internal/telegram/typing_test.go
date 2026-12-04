@@ -12,7 +12,7 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func TestKeepTypingRefreshesUntilCanceled(t *testing.T) {

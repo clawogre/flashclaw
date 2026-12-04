@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 )
 
 var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}
@@ -72,7 +72,7 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".bash_profile"), []byte("export FLASHCLAW_BG_PROFILE=loaded\n"), 0600))
 	t.Setenv("FLASHCLAW_BG_FIXTURE", "inherited")
 	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
-	shells := newTestBackgroundShells(t, t.Context(), store, workspace)
+	shells := newTestBackgroundShells(t, WithShellQueryWaitForTest(t.Context(), 0), store, workspace)
 	registry := New(workspace)
 	for _, old := range []string{"run_shell", "start_shell", "shell_status"} {
 		require.JSONEq(t, `{"error":"unknown tool"}`, registry.Execute(t.Context(), old, `{}`))
@@ -190,7 +190,7 @@ func TestShellHandoffPreservesCapturedOutput(t *testing.T) {
 	started := got.value.(shellStartResult)
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
 	shellFixtureWait(t, func() bool {
-		job, err := shells.status(ctx, shellTestScope, started.ID)
+		job, _, err := shells.status(ctx, shellTestScope, started.ID)
 		require.NoError(t, err)
 		if job.State == conversation.ShellRunning {
 			return false
@@ -238,6 +238,7 @@ type handoffFixtureProcess struct {
 	waiting     chan struct{}
 	checked     chan struct{}
 	releaseReap <-chan struct{}
+	onOutput    func()
 	stopOnce    sync.Once
 }
 
@@ -253,6 +254,9 @@ func (p *handoffFixtureProcess) exited() <-chan struct{} {
 	return p.exit
 }
 func (p *handoffFixtureProcess) output() conversation.ShellJobOutput {
+	if p.onOutput != nil {
+		p.onOutput()
+	}
 	return conversation.ShellJobOutput{Stdout: "fixture"}
 }
 func (p *handoffFixtureProcess) stop() { p.stopOnce.Do(func() { close(p.stopped) }) }
@@ -271,6 +275,123 @@ func (p *handoffFixtureProcess) wait() shellWaitResult {
 		code = -1
 	}
 	return shellWaitResult{job: conversation.ShellJob{State: conversation.ShellExited, ExitCode: &code, ShellJobOutput: p.output()}}
+}
+
+type queryShellReadFailureStore struct {
+	*sqlite.Store
+	reads int
+}
+
+func (s *queryShellReadFailureStore) ReadShellJob(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, error) {
+	s.reads++
+	if s.reads == 2 {
+		return conversation.ShellJob{}, errors.New("fixture read failure")
+	}
+	return s.Store.ReadShellJob(ctx, scope, id)
+}
+
+func TestQueryShellWait(t *testing.T) {
+	for _, scenario := range []string{"completion", "timeout", "cancellation", "refresh failure"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+			lifetime := t.Context()
+			if scenario == "timeout" || scenario == "refresh failure" {
+				lifetime = WithShellQueryWaitForTest(lifetime, 10*time.Millisecond)
+			}
+			var jobStore conversation.ShellJobStore = store
+			if scenario == "refresh failure" {
+				jobStore = &queryShellReadFailureStore{Store: store}
+			}
+			shells := newTestBackgroundShells(t, lifetime, jobStore, t.TempDir())
+			snapshot := make(chan struct{})
+			process := newHandoffFixtureProcess()
+			process.onOutput = sync.OnceFunc(func() { close(snapshot) })
+			job := manageTestShell(shells, "fixture", process)
+			threshold := make(chan time.Time)
+			close(threshold)
+			value, err := shells.awaitHandoff(ctx, func() bool { return true }, job, nil, threshold)
+			require.NoError(t, err)
+			started, ok := value.(shellStartResult)
+			require.True(t, ok)
+			args := fmt.Sprintf(`{"id":%q}`, started.ID)
+
+			var activity []string
+			turn, cancelTurn := context.WithCancel(ctx)
+			defer cancelTurn()
+			turn = WithActivitySink(WithTelegramTurn(turn), func(name, detail string) {
+				activity = append(activity, name+" "+detail)
+			})
+			bind := func(scope conversation.ShellJobScope) *TurnTools {
+				return ForTurn(shells.WithTools(turn, scope, nil), nil)
+			}
+			set := bind(shellTestScope)
+			if scenario == "completion" {
+				other := shellTestScope
+				other.ThreadID++
+				require.Contains(t, bind(other).Execute(ctx, "query_shell", args).Output, "not found in this session")
+				fresh := shellTestScope
+				fresh.Generation++
+				require.Contains(t, bind(fresh).Execute(ctx, "query_shell", args).Output, "not found in this session")
+				require.Contains(t, set.Execute(ctx, "query_shell", `{"id":42}`).Output, "invalid tool arguments")
+				require.Contains(t, set.Execute(ctx, "query_shell", `{"id":"short"}`).Output, "not found in this session")
+				require.Contains(t, set.Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, rand.Text())).Output, "not found in this session")
+				require.Empty(t, activity)
+			}
+
+			result := make(chan string, 1)
+			go func() { result <- set.Execute(ctx, "query_shell", args).Output }()
+			waitShellTest(t, ctx, snapshot)
+			switch scenario {
+			case "completion":
+				require.Empty(t, result)
+			case "timeout":
+				var running conversation.ShellJob
+				require.NoError(t, json.Unmarshal([]byte(waitShellTest(t, ctx, result)), &running))
+				require.Equal(t, started.ID, running.ID)
+				require.Equal(t, conversation.ShellRunning, running.State)
+				require.Nil(t, running.ExitCode)
+				require.Equal(t, "fixture", running.Stdout)
+				require.Equal(t, []string{"query_shell fixture"}, activity)
+			case "refresh failure":
+				require.JSONEq(t, `{"error":"shell job state is unavailable"}`, waitShellTest(t, ctx, result))
+				require.Empty(t, activity)
+			case "cancellation":
+				cancelTurn()
+				require.JSONEq(t, `{"error":"tool call canceled"}`, waitShellTest(t, ctx, result))
+				require.Empty(t, activity)
+			}
+			select {
+			case <-process.stopped:
+				t.Fatal("query stopped the background process")
+			default:
+			}
+			close(process.exit)
+			close(process.drain)
+			if scenario == "completion" {
+				var completed conversation.ShellJob
+				require.NoError(t, json.Unmarshal([]byte(waitShellTest(t, ctx, result)), &completed))
+				require.Equal(t, started.ID, completed.ID)
+				require.Equal(t, conversation.ShellExited, completed.State)
+				require.Equal(t, "fixture", completed.Stdout)
+				require.NotNil(t, completed.ExitCode)
+				require.Equal(t, 7, *completed.ExitCode)
+				require.Equal(t, []string{"query_shell fixture"}, activity)
+			}
+			waitShellTest(t, ctx, job.done)
+
+			fresh := ForTurn(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, nil), nil)
+			completed := shellToolCall[conversation.ShellJob](t, ctx, fresh, "query_shell", map[string]string{"id": started.ID})
+			require.Equal(t, conversation.ShellExited, completed.State)
+			require.Equal(t, "fixture", completed.Stdout)
+			require.NotNil(t, completed.ExitCode)
+			require.Equal(t, 7, *completed.ExitCode)
+			events, err := store.TakeShellCompletions(ctx, shellTestScope, 2)
+			require.NoError(t, err)
+			require.Equal(t, []conversation.ShellCompletion{{ID: started.ID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
+		})
+	}
 }
 
 func TestManagedShellGuardReleaseAtServiceCancellation(t *testing.T) {
@@ -406,7 +527,7 @@ func TestManagedShellResetRacesWithPromotion(t *testing.T) {
 	require.Empty(t, shells.foreground)
 	fresh := shellTestScope
 	fresh.Generation++
-	_, err := shells.status(ctx, fresh, id)
+	_, _, err := shells.status(ctx, fresh, id)
 	require.ErrorIs(t, err, conversation.ErrShellJobNotFound)
 	events, err := store.TakeShellCompletions(ctx, fresh, 1)
 	require.NoError(t, err)
@@ -681,14 +802,14 @@ func TestBackgroundShellAdmission(t *testing.T) {
 		if got, err := startTestShell(shells, ctx, other, "printf blocked", "fixture"); err == nil || got.ID != "" {
 			t.Fatalf("start above limit = %+v, %v", got, err)
 		}
-		if _, err := shells.status(ctx, other, existing); !errors.Is(err, conversation.ErrShellJobNotFound) {
+		if _, _, err := shells.status(ctx, other, existing); !errors.Is(err, conversation.ErrShellJobNotFound) {
 			t.Fatalf("cross-chat job lookup error = %v", err)
 		}
 		failed := errors.New("fixture reset error")
 		if err := shells.ResetTopic(ctx, shellTestScope.Key, func(context.Context) error { return failed }); err != failed {
 			t.Fatalf("reset returned %v", err)
 		}
-		if got, err := shells.status(ctx, shellTestScope, existing); err != nil || got.State != conversation.ShellRunning {
+		if got, _, err := shells.status(ctx, shellTestScope, existing); err != nil || got.State != conversation.ShellRunning {
 			t.Fatalf("job after failed reset = %+v, %v", got, err)
 		}
 		require.NoError(t, shells.ResetTopic(ctx, shellTestScope.Key, func(ctx context.Context) error {
@@ -954,7 +1075,7 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	require.NoError(t, store.Close())
 	reopened := openShellTestStore(t, path)
 	after := newTestBackgroundShells(t, ctx, reopened, workspace)
-	status, err := after.status(ctx, shellTestScope, jobID)
+	status, _, err := after.status(ctx, shellTestScope, jobID)
 	if err != nil || status.State != conversation.ShellInterruptedRestart || status.ExitCode != nil || status.Stdout != before.Stdout {
 		t.Fatalf("job after crash = %+v, %v", status, err)
 	}

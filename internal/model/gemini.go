@@ -15,7 +15,7 @@ import (
 
 	jsonv2 "encoding/json/v2"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
+	"flashclaw/internal/texttokens"
 )
 
 const (

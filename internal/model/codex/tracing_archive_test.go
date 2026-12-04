@@ -2,6 +2,7 @@ package codex
 
 import (
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/base64"
 	"fmt"
@@ -16,9 +17,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/tracing"
 )
 
 type traceBodyReader func([]byte) (int, error)
@@ -112,7 +113,7 @@ func TestTraceTransportInterruptions(t *testing.T) {
 			}
 		})
 		t.Run("SSE "+tc.reason, func(t *testing.T) {
-			ctx, recorder, sink := tracedContext(t, true)
+			ctx, recorder, sink := tracedContextWithRaw(t, true, true)
 			p := syntheticCodex(t, false, nil)
 			const wire = "data: {\"type\":\"response.output_text.delta\",\"delta\":\"fixture partial\"}\n\n"
 			p.inference.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -145,14 +146,22 @@ func traceArchiveDir(t *testing.T) string {
 }
 
 func TestTraceOversizeDoesNotUseArchive(t *testing.T) {
-	for _, mode := range []string{"preview input", "output wrapper", "encoded binary response"} {
-		t.Run(mode, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mode string
+		raw        bool
+	}{
+		{"ordinary input limit", "preview input", false},
+		{"ordinary output wrapper limit", "output wrapper", false},
+		{"raw response limit with opt-in", "encoded binary response", true},
+		{"binary response with default capture", "encoded binary response", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := traceArchiveDir(t)
-			ctx, recorder, sink := tracedContextWithArchive(t, true, dir, t.TempDir())
+			ctx, recorder, sink := tracedContextWithOptions(t, true, tc.raw, dir, t.TempDir())
 			input := "fixture request"
 			body := `{"choices":[{"message":{"role":"assistant","content":"fixture answer"}}]}`
 			status := http.StatusOK
-			switch mode {
+			switch tc.mode {
 			case "preview input":
 				input = strings.Repeat("z", tracing.PayloadLimit)
 			case "output wrapper":
@@ -160,6 +169,8 @@ func TestTraceOversizeDoesNotUseArchive(t *testing.T) {
 			case "encoded binary response":
 				noise := make([]byte, tracing.PayloadLimit*7/8)
 				_, _ = rand.NewChaCha8([32]byte{1}).Read(noise)
+				require.Less(t, len(noise), tracing.PayloadLimit)
+				require.Greater(t, rawEncodedSize(t, noise), tracing.PayloadLimit)
 				body = string(noise)
 				status = http.StatusBadRequest
 			}
@@ -175,7 +186,14 @@ func TestTraceOversizeDoesNotUseArchive(t *testing.T) {
 				require.ErrorContains(t, err, "model HTTP status 400")
 			}
 			recorder.Close()
-			traceAttempts(t, sink.snapshot(), "openai.complete", 0)
+			if tc.mode == "encoded binary response" && !tc.raw {
+				_, attempts := traceAttempts(t, sink.snapshot(), "openai.complete", 1)
+				assertNoRawBodies(t, attempts[0])
+				require.Contains(t, attr(attempts[0], traceInput), input)
+				require.Equal(t, "[Response bytes are not UTF-8. Raw body capture is disabled.]", traceOutputText(t, attempts[0]))
+			} else {
+				traceAttempts(t, sink.snapshot(), "openai.complete", 0)
+			}
 			files, err := os.ReadDir(dir)
 			require.NoError(t, err)
 			require.Empty(t, files)
@@ -183,8 +201,70 @@ func TestTraceOversizeDoesNotUseArchive(t *testing.T) {
 	}
 }
 
+func rawEncodedSize(t *testing.T, body []byte) int {
+	t.Helper()
+	var compressed bytes.Buffer
+	writer, err := gzip.NewWriterLevel(&compressed, gzip.BestSpeed)
+	require.NoError(t, err)
+	_, err = writer.Write(body)
+	require.NoError(t, err)
+	require.NoError(t, writer.Close())
+	return base64.StdEncoding.EncodedLen(compressed.Len())
+}
+
+func TestTraceRawRequestSizeLimit(t *testing.T) {
+	// Use a broad, JSON-safe alphabet so the request remains large after gzip.
+	var alphabet []byte
+	for ch := byte(' '); ch <= '~'; ch++ {
+		if !strings.ContainsRune(`"\<>&`, rune(ch)) {
+			alphabet = append(alphabet, ch)
+		}
+	}
+	random := rand.New(rand.NewChaCha8([32]byte{2}))
+	input := make([]byte, tracing.PayloadLimit-4096)
+	for i := range input {
+		input[i] = alphabet[random.IntN(len(alphabet))]
+	}
+	const response = `{"choices":[{"message":{"role":"assistant","content":"fixture answer"}}]}`
+	for _, tc := range []struct {
+		name string
+		raw  bool
+		want int
+	}{
+		{"raw disabled", false, 1},
+		{"raw enabled", true, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, recorder, sink := tracedContextWithRaw(t, true, tc.raw)
+			var sent []byte
+			p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var err error
+				sent, err = io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(len(response)),
+					Body: io.NopCloser(strings.NewReader(response))}, nil
+			})
+			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: string(input)}})
+			require.NoError(t, err)
+			require.Equal(t, "fixture answer", reply)
+			require.LessOrEqual(t, len(sent), tracing.PayloadLimit)
+			require.Greater(t, rawEncodedSize(t, sent), tracing.PayloadLimit)
+			recorder.Close()
+			_, attempts := traceAttempts(t, sink.snapshot(), "openai.complete", tc.want)
+			if tc.want != 0 {
+				require.Equal(t, string(sent), attr(attempts[0], traceInput))
+				require.Equal(t, response, traceOutputText(t, attempts[0]))
+				assertNoRawBodies(t, attempts[0])
+			}
+		})
+	}
+}
+
 func TestTraceAcceptsCompressibleRequestAboveFormerBase64Limit(t *testing.T) {
-	ctx, recorder, sink := tracedContext(t, true)
+	ctx, recorder, sink := tracedContextWithRaw(t, true, true)
 	var sent []byte
 	p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -210,38 +290,57 @@ func TestTraceAcceptsCompressibleRequestAboveFormerBase64Limit(t *testing.T) {
 }
 
 func TestTraceOpenAIEmptyAbsentAndBinaryOutput(t *testing.T) {
-	for _, mode := range []string{"absent", "empty", "binary", "image URL"} {
-		t.Run(mode, func(t *testing.T) {
-			ctx, recorder, sink := tracedContext(t, true)
-			wire := []byte{0xff, 0x00, '\r', '\n'}
+	for _, tc := range []struct {
+		name string
+		raw  bool
+		wire []byte
+	}{
+		{"absent", false, nil},
+		{"empty", false, nil},
+		{"binary", true, []byte{0xff, 0x00, '\r', '\n'}},
+		{"JSON with image URL", true, []byte(" \r\n" + `{"error":{"message":"fixture image data:image/png;base64,AAECAw=="}}` + "\r\n")},
+		{"ordinary JSON", true, []byte(" \r\n" + `{"error":{"message":"fixture error"}}` + "\r\n")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, recorder, sink := tracedContextWithRaw(t, true, tc.raw)
+			var sent []byte
 			p := traceOpenAI(t, func(r *http.Request) (*http.Response, error) {
 				defer r.Body.Close()
-				if mode == "absent" {
+				var err error
+				sent, err = io.ReadAll(r.Body)
+				if err != nil {
+					return nil, err
+				}
+				if tc.name == "absent" {
 					return nil, io.ErrUnexpectedEOF
 				}
-				if mode == "empty" {
-					wire = nil
-				}
-				if mode == "image URL" {
-					wire = []byte("fixture image data:image/png;base64,AAECAw== \r\n")
-				}
-				return &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(bytes.NewReader(wire))}, nil
+				return &http.Response{StatusCode: http.StatusBadRequest, ContentLength: int64(len(tc.wire)),
+					Body: io.NopCloser(bytes.NewReader(tc.wire))}, nil
 			})
 			_, err := p.Complete(ctx, nil)
 			require.Error(t, err)
 			recorder.Close()
 			_, attempts := traceAttempts(t, sink.snapshot(), "openai.complete", 1)
 			generation := attempts[0]
-			switch mode {
+			if tc.raw {
+				assertRawRequest(t, generation, string(sent))
+			} else {
+				assertNoRawBodies(t, generation)
+			}
+			switch tc.name {
 			case "absent":
 				require.Empty(t, attr(generation, traceOutput))
 			case "empty":
 				require.Equal(t, `""`, attr(generation, traceOutput))
-			case "binary", "image URL":
-				require.Equal(t, wire, decodeRawBody(t, attr(generation, traceMetadata+"raw_response_gzip_base64")))
-				if mode == "image URL" {
-					require.Equal(t, string(wire), traceOutputText(t, generation))
-				}
+			case "ordinary JSON":
+				require.Empty(t, attr(generation, traceMetadata+"raw_response_gzip_base64"))
+				require.Equal(t, string(tc.wire), traceOutputText(t, generation))
+			case "binary":
+				require.Equal(t, tc.wire, decodeRawBody(t, attr(generation, traceMetadata+"raw_response_gzip_base64")))
+				require.Equal(t, "[Response bytes are not UTF-8. See raw_response_gzip_base64.]", traceOutputText(t, generation))
+			case "JSON with image URL":
+				require.Equal(t, tc.wire, decodeRawBody(t, attr(generation, traceMetadata+"raw_response_gzip_base64")))
+				require.Equal(t, string(tc.wire), traceOutputText(t, generation))
 			}
 		})
 	}

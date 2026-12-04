@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 type recoveryWorkKey struct{}
@@ -57,13 +57,18 @@ func (s recoveryFiles) name(key conversation.Key) string {
 	return filepath.Join(s.directory, fmt.Sprintf("%d_%d_%d.json", s.userID, key.ChatID, key.ThreadID))
 }
 
+func normalizeRecoveryProgress(progress acknowledgedProgress) acknowledgedProgress {
+	if progress.MessageID <= 0 || utf16Units(progress.Text) > turnProgressMaxUTF16 {
+		return acknowledgedProgress{}
+	}
+	return progress
+}
+
 func (s recoveryFiles) save(key conversation.Key, progress acknowledgedProgress) error {
 	if err := os.Mkdir(s.directory, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 		return err
 	}
-	if progress.MessageID <= 0 || utf16Units(progress.Text) > turnProgressMaxUTF16 {
-		progress = acknowledgedProgress{}
-	}
+	progress = normalizeRecoveryProgress(progress)
 	info, err := os.Lstat(s.directory)
 	if err != nil {
 		return err
@@ -146,10 +151,7 @@ func (s recoveryFiles) listAuthorized(allowed map[int64]bool) ([]recoveryMarker,
 		if err != nil || closeErr != nil {
 			return nil, errors.Join(err, closeErr)
 		}
-		if progress.MessageID <= 0 || utf16Units(progress.Text) > turnProgressMaxUTF16 {
-			progress = acknowledgedProgress{}
-		}
-		markers = append(markers, recoveryMarker{key: key, progress: progress})
+		markers = append(markers, recoveryMarker{key: key, progress: normalizeRecoveryProgress(progress)})
 	}
 	return markers, nil
 }

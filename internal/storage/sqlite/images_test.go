@@ -15,8 +15,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/vision"
 )
 
 func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {

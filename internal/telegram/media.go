@@ -15,8 +15,8 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/vision"
 )
 
 const (

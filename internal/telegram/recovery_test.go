@@ -2,10 +2,13 @@ package telegram
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -14,8 +17,48 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
+
+func TestRecoveryMarkerProgressNormalization(t *testing.T) {
+	// The supplementary character contributes two UTF-16 code units.
+	exact := strings.Repeat("a", turnProgressMaxUTF16-2) + "😀"
+	for _, tc := range []struct {
+		name     string
+		progress acknowledgedProgress
+		want     acknowledgedProgress
+	}{
+		{name: "zero message ID", progress: acknowledgedProgress{Text: "progress"}},
+		{name: "negative message ID", progress: acknowledgedProgress{MessageID: -1, Text: "progress"}},
+		{name: "over limit", progress: acknowledgedProgress{MessageID: 5, Text: exact + "a"}},
+		{name: "empty text", progress: acknowledgedProgress{MessageID: 5}, want: acknowledgedProgress{MessageID: 5}},
+		{name: "exact limit", progress: acknowledgedProgress{MessageID: 5, Text: exact}, want: acknowledgedProgress{MessageID: 5, Text: exact}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := conversation.Key{ChatID: -9, ThreadID: 4}
+			t.Run("save", func(t *testing.T) {
+				store := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 7}
+				require.NoError(t, store.save(key, tc.progress))
+
+				data, err := os.ReadFile(store.name(key))
+				require.NoError(t, err)
+				var stored acknowledgedProgress
+				require.NoError(t, json.Unmarshal(data, &stored))
+				assert.Equal(t, tc.want, stored)
+			})
+			t.Run("list authorized", func(t *testing.T) {
+				store := recoveryFiles{directory: t.TempDir(), userID: 7}
+				data, err := json.Marshal(tc.progress)
+				require.NoError(t, err)
+				require.NoError(t, os.WriteFile(store.name(key), data, 0600))
+
+				markers, err := store.listAuthorized(map[int64]bool{key.ChatID: true})
+				require.NoError(t, err)
+				assert.Equal(t, []recoveryMarker{{key: key, progress: tc.want}}, markers)
+			})
+		})
+	}
+}
 
 func TestRecoveryMarkerAuthorizationAndClaim(t *testing.T) {
 	store := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 7}

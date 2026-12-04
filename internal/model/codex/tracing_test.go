@@ -27,12 +27,12 @@ import (
 	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
 )
 
 const (
@@ -62,7 +62,17 @@ func tracedContext(t *testing.T, enabled bool) (context.Context, *tracing.Record
 	return tracedContextWithArchive(t, enabled, "", t.TempDir())
 }
 
+func tracedContextWithRaw(t *testing.T, enabled, raw bool) (context.Context, *tracing.Recorder, *traceSink) {
+	t.Helper()
+	return tracedContextWithOptions(t, enabled, raw, "", t.TempDir())
+}
+
 func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace string) (context.Context, *tracing.Recorder, *traceSink) {
+	t.Helper()
+	return tracedContextWithOptions(t, enabled, false, archive, workspace)
+}
+
+func tracedContextWithOptions(t *testing.T, enabled, raw bool, archive, workspace string) (context.Context, *tracing.Recorder, *traceSink) {
 	t.Helper()
 	sink := &traceSink{}
 	client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -114,7 +124,7 @@ func tracedContextWithArchive(t *testing.T, enabled bool, archive, workspace str
 		sink.mu.Unlock()
 		return httptest.NewRecorder().Result(), nil
 	})}
-	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, PublicKey: testPublicKey, SecretKey: testSecretKey,
+	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, CaptureRawBodies: raw, PublicKey: testPublicKey, SecretKey: testSecretKey,
 		ArchiveDir: archive}, workspace, zap.NewNop(), client)
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
@@ -126,6 +136,14 @@ func assertRawRequest(t *testing.T, span *tracepb.Span, want string) {
 	request := decodeRawBody(t, attr(span, traceMetadata+"raw_request_gzip_base64"))
 	assert.Equal(t, want, string(request))
 	assert.Equal(t, want, attr(span, traceInput))
+}
+
+func assertNoRawBodies(t *testing.T, span *tracepb.Span) {
+	t.Helper()
+	for _, a := range span.GetAttributes() {
+		assert.NotEqual(t, traceMetadata+"raw_request_gzip_base64", a.Key)
+		assert.NotEqual(t, traceMetadata+"raw_response_gzip_base64", a.Key)
+	}
 }
 
 func decodeRawBody(t *testing.T, field string) []byte {
@@ -396,7 +414,8 @@ func TestTraceCodexAttempts(t *testing.T) {
 	}
 	failed, tool, final := attempts[0], attempts[1], attempts[2]
 	for i, attempt := range attempts {
-		assertRawRequest(t, attempt, sent[i+1])
+		assert.Equal(t, sent[i+1], attr(attempt, traceInput))
+		assertNoRawBodies(t, attempt)
 	}
 	if failed.GetStatus().GetCode() != tracepb.Status_STATUS_CODE_ERROR || attr(failed, traceMetadata+"http_status") != "400" ||
 		attr(failed, traceMetadata+"failure_reason") != "reasoning_summary_rejected" || !strings.Contains(attr(failed, traceParameters), `"reasoning.summary":"auto"`) ||
@@ -429,7 +448,7 @@ func TestTraceCodexFailedStreams(t *testing.T) {
 		{"error event", "sse_error_event", http.StatusOK, ErrProtocol},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx, recorder, sink := tracedContext(t, true)
+			ctx, recorder, sink := tracedContextWithRaw(t, true, tc.status == http.StatusOK)
 			p := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("X-Private", "header-only-marker")
 				if tc.status != http.StatusOK {
@@ -488,7 +507,7 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 	var baseline []string
 	for _, enabled := range []bool{false, true} {
 		t.Run(strconv.FormatBool(enabled), func(t *testing.T) {
-			ctx, recorder, sink := tracedContext(t, enabled)
+			ctx, recorder, sink := tracedContextWithRaw(t, enabled, !enabled)
 			dir := t.TempDir()
 			require.NoError(t, os.WriteFile(filepath.Join(dir, "note.txt"), []byte("fixture file contains "+testSecretKey), 0600))
 			var sent, received []string
@@ -529,6 +548,7 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 			recorder.Close()
 			spans := sink.snapshot()
 			if !enabled {
+				require.Nil(t, recorder)
 				baseline = sent
 				require.Len(t, spans, 0, "disabled tracing exported spans")
 				return
@@ -539,7 +559,8 @@ func TestTraceOpenAIToolRounds(t *testing.T) {
 			_, attempts := traceAttempts(t, spans, "openai.complete", 2)
 			_, compact := traceAttempts(t, spans, "openai.summarize", 1)
 			for i, span := range append(attempts, compact...) {
-				assertRawRequest(t, span, sent[i])
+				assert.Equal(t, sent[i], attr(span, traceInput))
+				assertNoRawBodies(t, span)
 				assert.Equal(t, received[i], traceOutputText(t, span))
 			}
 			if !strings.Contains(attr(attempts[0], traceInput), "synthetic chat prompt") ||
@@ -658,7 +679,8 @@ func TestTraceCodexMemorySummary(t *testing.T) {
 	recorder.Close()
 	_, generations := traceAttempts(t, sink.snapshot(), "codex.summarize", 1)
 	generation := generations[0]
-	assertRawRequest(t, generation, sent)
+	assert.Equal(t, sent, attr(generation, traceInput))
+	assertNoRawBodies(t, generation)
 	if generation.Name != "model.memory.week" || attr(generation, traceMetadata+"http_status") != "200" ||
 		attr(generation, traceModel) != "returned-model" ||
 		attr(generation, traceParameters) != `{"reasoning.effort":"xhigh","store":false,"stream":true}` ||
@@ -672,10 +694,24 @@ func TestTraceCodexMemorySummary(t *testing.T) {
 func TestTraceCodexSSEWireBytes(t *testing.T) {
 	const terminal = ": comment  \r\nevent: response.completed\r\n" +
 		"data: { \"type\": \"response.completed\",\r\n" +
-		`data: "response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture"}]},{"type":"function_call","call_id":"lookup","name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}]}}` + "\r\n\r\n"
-	for _, completeBody := range []bool{true, false} {
-		t.Run(strconv.FormatBool(completeBody), func(t *testing.T) {
-			ctx, recorder, sink := tracedContext(t, true)
+		`data: "response":{"status":"completed","model":"fixture-sse-model","usage":{"input_tokens":4,"output_tokens":2},"output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture"}]},{"type":"function_call","call_id":"lookup","name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}]}}` + "\r\n\r\n"
+	for _, tc := range []struct {
+		name                             string
+		raw, completeBody, oversizedWire bool
+	}{
+		{"opted in", true, true, false},
+		{"opted in with unread tail", true, false, false},
+		{"default with unread tail", false, false, false},
+		{"default with oversized wire", false, true, true},
+		{"opted in with oversized wire", true, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, recorder, sink := tracedContextWithRaw(t, true, tc.raw)
+			wire := terminal
+			if tc.oversizedWire {
+				wire = strings.Repeat(": fixture comment\r\n", tracing.PayloadLimit/16) + terminal
+				require.Greater(t, len(wire), tracing.PayloadLimit)
+			}
 			p := syntheticCodex(t, false, nil)
 			var sent string
 			p.inference.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -685,9 +721,9 @@ func TestTraceCodexSSEWireBytes(t *testing.T) {
 					return nil, err
 				}
 				sent = string(body)
-				length := int64(len(terminal))
-				var stream io.Reader = strings.NewReader(terminal)
-				if !completeBody {
+				length := int64(len(wire))
+				var stream io.Reader = strings.NewReader(wire)
+				if !tc.completeBody {
 					length = -1
 					stream = io.MultiReader(stream, strings.NewReader(": unread tail\r\n\r\n"))
 				}
@@ -706,18 +742,100 @@ func TestTraceCodexSSEWireBytes(t *testing.T) {
 			require.NotNil(t, calls[0].Arguments)
 			require.JSONEq(t, `{"path":"fixture.txt"}`, *calls[0].Arguments)
 			recorder.Close()
+			if tc.raw && tc.oversizedWire {
+				traceAttempts(t, sink.snapshot(), "codex.complete", 0)
+				return
+			}
 			_, span := traceAttempts(t, sink.snapshot(), "codex.complete", 1)
-			assertRawRequest(t, span[0], sent)
-			require.JSONEq(t, `{"status":"completed","output":[
+			if tc.raw {
+				assertRawRequest(t, span[0], sent)
+				require.Equal(t, []byte(wire), decodeRawBody(t, attr(span[0], traceMetadata+"raw_response_gzip_base64")))
+			} else {
+				require.Equal(t, sent, attr(span[0], traceInput))
+				assertNoRawBodies(t, span[0])
+			}
+			require.JSONEq(t, `{"status":"completed","model":"fixture-sse-model","usage":{"input_tokens":4,"output_tokens":2},"output":[
 				{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture"}]},
 				{"type":"function_call","call_id":"lookup","name":"read_file","arguments":"{\"path\":\"fixture.txt\"}"}
 			]}`, attr(span[0], traceOutput))
-			require.Equal(t, []byte(terminal), decodeRawBody(t, attr(span[0], traceMetadata+"raw_response_gzip_base64")))
+			require.Equal(t, "fixture-sse-model", attr(span[0], traceModel))
+			require.JSONEq(t, `{"input":4,"output":2}`, attr(span[0], traceUsage))
 			wantLoss := ""
-			if !completeBody {
+			if !tc.completeBody {
 				wantLoss = "body_not_fully_read"
 			}
 			require.Equal(t, wantLoss, attr(span[0], traceMetadata+"output_loss"))
+		})
+	}
+}
+
+func TestTraceCodexStructuredOutputSizeLimit(t *testing.T) {
+	const input = `{"fixture":true}`
+	const message = `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture answer"}]}`
+	payload := strings.Repeat("x", 352<<10)
+	response := fmt.Sprintf(`{"status":"completed","output":[%s],"fixture_metadata":%q}`, message, payload)
+	terminal := fmt.Sprintf(`{"type":"response.completed","response":%s}`, response)
+	item := func(id string) string {
+		return fmt.Sprintf(`{"id":%q,"type":"reasoning","fixture_data":%q}`, id, payload)
+	}
+	first := item("item-a")
+	for _, tc := range []struct {
+		name, secondID string
+		want           int
+	}{
+		{"fitting preview with repeated item", "item-a", 1},
+		{"oversized preview with distinct items", "item-b", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			second := item(tc.secondID)
+			items := []json.RawMessage{[]byte(message), []byte(first)}
+			if second != first {
+				items = append(items, []byte(second))
+			}
+			preview, err := json.Marshal(map[string]any{
+				"status": "completed", "output": items, "fixture_metadata": payload,
+			})
+			require.NoError(t, err)
+			if tc.want == 0 {
+				require.Greater(t, len(preview), tracing.PayloadLimit)
+			} else {
+				require.LessOrEqual(t, len(preview), tracing.PayloadLimit)
+			}
+
+			// Both streams have the same wire size. Only the distinct items
+			// both contribute to the assembled Output.
+			var wire strings.Builder
+			for _, data := range []string{
+				fmt.Sprintf(`{"type":"response.output_item.done","item":%s}`, first),
+				fmt.Sprintf(`{"type":"response.output_item.done","item":%s}`, second),
+				terminal,
+			} {
+				require.Less(t, len("data: ")+len(data)+1, maxSSEEventBytes)
+				fmt.Fprintf(&wire, "data: %s\n\n", data)
+			}
+			require.Greater(t, wire.Len(), tracing.PayloadLimit)
+
+			ctx, recorder, sink := tracedContext(t, true)
+			p := syntheticCodex(t, false, nil)
+			p.inference.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
+				_ = r.Body.Close()
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: int64(wire.Len()),
+					Header: http.Header{"Content-Type": {"text/event-stream"}},
+					Body:   io.NopCloser(strings.NewReader(wire.String()))}, nil
+			})
+			ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
+			result, err := p.completeRound(ctx, []byte(input), responseOptions{}, func(completion) error { return nil })
+			turn.End(err)
+			require.NoError(t, err)
+			require.Equal(t, "fixture answer", result.text)
+			recorder.Close()
+
+			_, attempts := traceAttempts(t, sink.snapshot(), "codex.complete", tc.want)
+			if tc.want != 0 {
+				require.Equal(t, input, attr(attempts[0], traceInput))
+				require.Equal(t, string(preview), attr(attempts[0], traceOutput))
+				assertNoRawBodies(t, attempts[0])
+			}
 		})
 	}
 }

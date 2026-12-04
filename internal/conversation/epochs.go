@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
+	"flashclaw/internal/texttokens"
 )
 
 // Epoch is a coherent, bounded view of conversation history and its memory progress.

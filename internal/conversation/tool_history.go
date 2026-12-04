@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/tracing"
 )
 
 const missingToolResult = "Synthetic tool result: result not recorded; execution status unknown."

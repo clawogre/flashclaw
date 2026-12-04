@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 // ToolSet is the workspace function-calling surface shared by the providers.

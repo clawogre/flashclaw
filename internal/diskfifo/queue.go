@@ -8,7 +8,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/nsqio/go-diskqueue"
+	"flashclaw/internal/diskqueue"
 )
 
 var ErrClosed = errors.New("disk FIFO is closed")

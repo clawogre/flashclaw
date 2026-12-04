@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite"
 )
 
 func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {

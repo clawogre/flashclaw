@@ -5,7 +5,7 @@ import (
 	"errors"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 )

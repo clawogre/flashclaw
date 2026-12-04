@@ -4,8 +4,8 @@ import (
 	"errors"
 	"maps"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/vision"
 )
 
 // EncodeWithPrefixRecovery retries serialization after replacing only the

@@ -3,7 +3,7 @@ package telegram
 import (
 	"github.com/go-telegram/bot/models"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func textReplyReference(m *models.Message, key conversation.Key) *conversation.TelegramReplyReference {

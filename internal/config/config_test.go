@@ -39,6 +39,25 @@ func TestLoadAllSettings(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+func TestLoadCaptureRawBodies(t *testing.T) {
+	for _, tc := range []struct {
+		name, tracing string
+		content, raw  bool
+	}{
+		{"omitted", "capture_content: true", true, false},
+		{"explicit false", "capture_content: true, capture_raw_bodies: false", true, false},
+		{"explicit true", "capture_content: true, capture_raw_bodies: true", true, true},
+		{"content disabled", "capture_content: false, capture_raw_bodies: true", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg, err := Load(configFile(t, "tracing: {"+tc.tracing+"}", 0600))
+			require.NoError(t, err)
+			assert.Equal(t, tc.content, cfg.Tracing.CaptureContent)
+			assert.Equal(t, tc.raw, cfg.Tracing.CaptureRawBodies)
+		})
+	}
+}
+
 func TestLoadMemoryEnabled(t *testing.T) {
 	for _, tt := range []struct {
 		name, content string

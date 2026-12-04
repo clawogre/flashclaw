@@ -3,7 +3,7 @@ package model
 import (
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/vision"
 )
 
 const (

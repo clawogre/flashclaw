@@ -4,7 +4,7 @@ import (
 	"context"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/tracing"
 )
 
 type followUpKey struct{}

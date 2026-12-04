@@ -15,9 +15,9 @@ import (
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tracing"
 )
 
 func TestArkInferenceContentTracing(t *testing.T) {
@@ -110,7 +110,8 @@ func TestArkInferenceContentTracing(t *testing.T) {
 			fields := generations[0]
 			assert.Equal(t, "ark-agent-plan", fields["langfuse.observation.metadata.backend"])
 			assert.Equal(t, string(sent), fields["langfuse.observation.input"])
-			assert.NotEmpty(t, fields["langfuse.observation.metadata.raw_request_gzip_base64"])
+			assert.NotContains(t, fields, "langfuse.observation.metadata.raw_request_gzip_base64")
+			assert.NotContains(t, fields, "langfuse.observation.metadata.raw_response_gzip_base64")
 			var output string
 			require.NoError(t, json.Unmarshal([]byte(fields["langfuse.observation.output"]), &output))
 			assert.Equal(t, tc.response, output)

@@ -7,8 +7,8 @@ import (
 	"fmt"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 func (s *Store) SaveToolRound(ctx context.Context, key conversation.Key, turnID int64, text string, calls []conversation.ToolCall) (int64, error) {

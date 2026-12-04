@@ -13,9 +13,9 @@ import (
 	"net/http"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/texttokens"
+	"flashclaw/internal/tracing"
 )
 
 var errCopilotStream = errors.New("invalid or incomplete GitHub Copilot stream")
