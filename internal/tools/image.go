@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/vision"
 )
 
 var getImage = Definition{

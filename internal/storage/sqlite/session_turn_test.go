@@ -9,7 +9,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 type turnTestModel func(context.Context, []conversation.Message) (string, error)

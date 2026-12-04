@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
 )
 
 // Summarize makes one text-only inference request using the normal OAuth transport.

@@ -9,14 +9,14 @@ import (
 
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/ark"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/model/ark"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/texttokens"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/workspace"
 )
 
 type summaryModel interface {

@@ -8,7 +8,7 @@ GitHub Release 提供 Fedora x86_64 的 RPM。私有仓库需要有仓库访问�
 gh auth login --hostname github.com
 tag='vYY.M.N' # 替换成 Releases 中的实际 tag
 file="flashclaw-${tag#v}-1.x86_64.rpm"
-gh release download "$tag" --repo boredbot/flashclaw --pattern "$file"
+gh release download "$tag" --repo clawogre/flashclaw --pattern "$file"
 ~~~
 
 ## 首次安装

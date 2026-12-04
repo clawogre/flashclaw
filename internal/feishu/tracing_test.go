@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tracing"
 )
 
 type traceTransport func(*http.Request) (*http.Response, error)

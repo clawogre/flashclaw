@@ -9,8 +9,8 @@ import (
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
 )
 
 const (

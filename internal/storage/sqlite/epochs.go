@@ -8,8 +8,8 @@ import (
 	"net/url"
 	"path/filepath"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 // EnableEpochs is called before serving. Incomplete rows from a previous

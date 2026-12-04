@@ -12,7 +12,7 @@ import (
 	"github.com/go-telegram/bot"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func TestServeTurnHasNoInternalDeadlineAndHonorsShutdown(t *testing.T) {

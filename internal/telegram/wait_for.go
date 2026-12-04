@@ -6,7 +6,7 @@ import (
 
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/tools"
 )
 
 func (q *topicInbox) waitInput(allowFollowUp bool, active *pendingQuestion) tools.WaitReason {

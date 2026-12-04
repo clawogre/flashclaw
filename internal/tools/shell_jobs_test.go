@@ -22,8 +22,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 )
 
 var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}

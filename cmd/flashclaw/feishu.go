@@ -6,11 +6,11 @@ import (
 
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/feishu"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
-	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
+	"flashclaw/internal/config"
+	"flashclaw/internal/feishu"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
+	"flashclaw/internal/workspace"
 )
 
 func telegramConfigured(cfg config.Telegram) bool {

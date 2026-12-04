@@ -5,6 +5,8 @@ from unittest.mock import patch
 
 import watch_codex_catalog_version as watcher
 
+ISSUES = "/repos/clawogre/flashclaw/issues"
+
 
 class FakeGitHub:
     def __init__(self):
@@ -31,11 +33,11 @@ class FakeGitHub:
                 return self.release
             if path == "/repos/openai/codex/releases":
                 return self.releases
-            if path.startswith(watcher.ISSUES + "?state=open&") and token == "fake":
+            if path.startswith(ISSUES + "?state=open&") and token == "fake":
                 page = int(path.rsplit("=", 1)[1])
                 opened = [issue for issue in self.issues if issue["state"] == "open"]
                 return opened[(page - 1) * 100 : page * 100]
-        if method == "POST" and path == watcher.ISSUES and token == "fake":
+        if method == "POST" and path == ISSUES and token == "fake":
             issue = {
                 **payload,
                 "number": len(self.issues) + 1,
@@ -46,7 +48,7 @@ class FakeGitHub:
             self.writes.append((method, path, payload))
             self.issues.append(issue)
             return {**issue, "labels": [{"name": label} for label in issue["labels"]]}
-        if method == "PATCH" and path.startswith(watcher.ISSUES + "/") and token == "fake":
+        if method == "PATCH" and path.startswith(ISSUES + "/") and token == "fake":
             number = int(path.rsplit("/", 1)[1])
             issue = next(issue for issue in self.issues if issue["number"] == number)
             self.writes.append((method, path, payload))
@@ -108,6 +110,31 @@ class WatchCatalogVersionTests(unittest.TestCase):
         self.assertEqual(issue["labels"], ["confirmed", "manual-label"])
         self.assertEqual(len(self.api.issues), 1)
         self.assertEqual([write[0] for write in self.api.writes], ["POST", "PATCH", "PATCH"])
+
+    def test_reuses_issue_with_pre_migration_markers(self):
+        body = (
+            "<!-- boredbot/flashclaw:watch-codex-catalog-version:v1 -->\n"
+            "- FlashClaw catalog client version: `0.172.0`\n"
+            "- Latest stable Codex release: [`rust-v0.173.0`]"
+            "(https://github.com/openai/codex/releases/tag/rust-v0.173.0)\n"
+            "<!-- /boredbot/flashclaw:watch-codex-catalog-version:v1 -->"
+        )
+        issue = {
+            "number": 42,
+            "state": "open",
+            "user": {"login": "github-actions[bot]"},
+            "body": body,
+        }
+        self.api.issues.append(issue)
+        self.watch()
+        self.assertEqual(self.api.writes, [])
+
+        self.api.release = self.api.stable("0.174.0")
+        self.watch()
+        expected_body = body.replace("0.173.0", "0.174.0")
+        self.assertEqual(self.api.writes, [("PATCH", f"{ISSUES}/42", {"body": expected_body})])
+        self.assertEqual(len(self.api.issues), 1)
+        self.assertEqual(issue["body"], expected_body)
 
     def test_recreates_after_manual_close(self):
         self.watch()

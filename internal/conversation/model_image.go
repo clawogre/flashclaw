@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/vision"
 )
 
 type modelImageKey struct{}

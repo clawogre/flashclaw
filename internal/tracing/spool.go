@@ -19,7 +19,7 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 	"google.golang.org/protobuf/proto"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/diskfifo"
+	"flashclaw/internal/diskfifo"
 )
 
 func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (*diskfifo.Queue, func(), error) {

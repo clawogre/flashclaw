@@ -12,7 +12,7 @@ import (
 	"strings"
 	"sync"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 type recoveryWorkKey struct{}

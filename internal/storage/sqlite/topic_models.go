@@ -6,7 +6,7 @@ import (
 	"errors"
 	"fmt"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 func (s *Store) TopicModel(ctx context.Context, key conversation.Key) (string, error) {

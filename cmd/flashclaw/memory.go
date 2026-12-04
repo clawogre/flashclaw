@@ -7,13 +7,13 @@ import (
 
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/memory"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
-	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/memory"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/texttokens"
+	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
+	"flashclaw/internal/workspace"
 )
 
 func startMemory(ctx context.Context, layout workspace.Layout, path string, history *sqlite.Store, summary summaryModel, logger *zap.Logger, recorder *tracing.Recorder) (*memory.Worker, func(), error) {

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
+	"flashclaw/internal/texttokens"
 )
 
 const (

@@ -6,8 +6,8 @@ import (
 	"errors"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/vision"
 )
 
 var _ vision.Catalog = (*Store)(nil)
