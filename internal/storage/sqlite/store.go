@@ -85,8 +85,8 @@ func privateFiles(path string) error {
 	if err != nil {
 		return err
 	}
-	if !d.IsDir() || d.Mode().Perm()&0077 != 0 {
-		return errors.New("database directory must be private (0700)")
+	if !d.IsDir() || d.Mode().Perm()&0022 != 0 {
+		return errors.New("database parent must be a real directory and must not be writable by group or others")
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err == nil {

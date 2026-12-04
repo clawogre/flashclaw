@@ -73,6 +73,126 @@ func checkPrivateMode(t *testing.T, path string, want fs.FileMode) {
 	}
 }
 
+func TestStorePermissions(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode fs.FileMode
+	}{
+		{"existing readable parent", 0755},
+		{"fresh parent", 0700},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "db")
+			if tc.mode == 0755 {
+				require.NoError(t, os.Mkdir(dir, 0700))
+				require.NoError(t, os.Chmod(dir, tc.mode))
+			}
+			path := filepath.Join(dir, "history.sqlite3")
+			key := conversation.Key{ChatID: -1}
+			turn := conversation.Turn{User: "test question", Assistant: "test reply"}
+
+			t.Run("create and write", func(t *testing.T) {
+				s := openTestStore(t, path)
+				appendTestTurn(t, s, key, turn)
+				checkPrivateMode(t, dir, fs.ModeDir|tc.mode)
+				// SQLite can remove the WAL and SHM files when the store closes.
+				for _, suffix := range []string{"", "-wal", "-shm"} {
+					checkPrivateMode(t, path+suffix, 0600)
+				}
+			})
+			t.Run("reopen", func(t *testing.T) {
+				s := openTestStore(t, path)
+				checkNewestTurns(t, s, key, 10, turn)
+				checkPrivateMode(t, dir, fs.ModeDir|tc.mode)
+				checkPrivateMode(t, path, 0600)
+			})
+		})
+	}
+}
+
+func TestStoreRejectsUnsafeParent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		mode fs.FileMode
+	}{
+		{"group writable", 0775},
+		{"other writable", 0757},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "history.sqlite3")
+			require.NoError(t, os.WriteFile(path, nil, 0600))
+			require.NoError(t, os.Chmod(path, 0600))
+			require.NoError(t, os.Chmod(dir, tc.mode))
+
+			_, err := Open(t.Context(), path)
+			require.ErrorContains(t, err, "must not be writable by group or others")
+			checkPrivateMode(t, dir, fs.ModeDir|tc.mode)
+			checkPrivateMode(t, path, 0600)
+		})
+	}
+
+	t.Run("symlink", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "db")
+		require.NoError(t, os.Symlink(t.TempDir(), dir))
+		_, err := Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+		require.ErrorContains(t, err, "database parent must be a real directory")
+	})
+	t.Run("regular file", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "db")
+		require.NoError(t, os.WriteFile(dir, nil, 0600))
+		_, err := Open(t.Context(), filepath.Join(dir, "history.sqlite3"))
+		require.ErrorContains(t, err, "prepare private database")
+	})
+}
+
+func TestStoreRejectsUnsafeDatabaseFiles(t *testing.T) {
+	for _, file := range []struct {
+		name   string
+		suffix string
+	}{
+		{"main", ""},
+		{"wal", "-wal"},
+		{"shm", "-shm"},
+		{"journal", "-journal"},
+	} {
+		t.Run(file.name, func(t *testing.T) {
+			for _, tc := range []struct {
+				name  string
+				setup func(*testing.T, string)
+			}{
+				{"group readable", func(t *testing.T, path string) {
+					require.NoError(t, os.WriteFile(path, nil, 0600))
+					require.NoError(t, os.Chmod(path, 0640))
+				}},
+				{"other readable", func(t *testing.T, path string) {
+					require.NoError(t, os.WriteFile(path, nil, 0600))
+					require.NoError(t, os.Chmod(path, 0604))
+				}},
+				{"symlink", func(t *testing.T, path string) {
+					target := filepath.Join(t.TempDir(), "target")
+					require.NoError(t, os.WriteFile(target, nil, 0600))
+					require.NoError(t, os.Symlink(target, path))
+				}},
+				{"directory", func(t *testing.T, path string) {
+					require.NoError(t, os.Mkdir(path, 0700))
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					dir := t.TempDir()
+					require.NoError(t, os.Chmod(dir, 0755))
+					path := filepath.Join(dir, "history.sqlite3")
+					unsafePath := path + file.suffix
+					tc.setup(t, unsafePath)
+
+					_, err := Open(t.Context(), path)
+					require.ErrorContains(t, err, fmt.Sprintf("database file %q must be private and regular", filepath.Base(unsafePath)))
+				})
+			}
+		})
+	}
+}
+
 func TestStoreMigrationPersistenceAndIsolation(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "private")
 	path := filepath.Join(dir, "history.sqlite3")
