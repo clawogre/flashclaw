@@ -42,6 +42,7 @@ type configuredProvider struct {
 	oauth      *codex.Session
 	copilot    *model.CopilotSession
 	catalog    *model.Catalog
+	gemini     *model.Gemini
 	usage      model.UsageQuery
 }
 
@@ -96,9 +97,16 @@ func (m turnModels) ValidateTopicModelChoice(ctx context.Context, ref string) er
 	return nil
 }
 
+func (m turnModels) ProviderUsesAIStudio(id string) bool {
+	return m.providers[id].gemini != nil
+}
+
 func (m turnModels) ProviderLabel(id string) string {
 	if m.providers[id].copilot != nil {
 		return "GitHub Copilot (" + id + ")"
+	}
+	if m.ProviderUsesAIStudio(id) {
+		return "Google Gemini (" + id + ")"
 	}
 	if m.providers[id].connection.Backend == "ark-agent-plan" {
 		return "Ark Agent Plan (" + id + ")"
@@ -117,6 +125,10 @@ func (m turnModels) ProviderUsage(ctx context.Context, id string) (model.Account
 func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 	id, name, valid := config.SplitModelRef(ref)
 	p, found := m.providers[id]
+	if p.gemini != nil {
+		name = p.gemini.ChatModelID(name)
+		valid = valid && name != ""
+	}
 	if !valid || !found || p.catalog != nil && p.catalog.KnownNonChat(name) || p.connection.Backend == "ark-agent-plan" && ark.KnownNonChat(name) {
 		return nil, conversation.ErrTopicModelUnavailable
 	}
@@ -188,6 +200,25 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			}
 			provider.copilot = session
 			provider.usage = session.Usage
+		case "google-gemini":
+			if connection.BaseURL != "" || connection.AccessKeyID != "" || connection.SecretAccessKey != "" {
+				return turnModels{}, errors.New("google-gemini accepts api_key and optional models and uses the built-in Developer API endpoint")
+			}
+			gemini, err := model.NewGemini(connection.APIKey, nil)
+			if err != nil {
+				return turnModels{}, fmt.Errorf("google-gemini: %w", err)
+			}
+			if strings.Contains(id, connection.APIKey) {
+				return turnModels{}, errors.New("google-gemini provider ID contains credential data")
+			}
+			var manual []string
+			for _, name := range connection.Models {
+				if id := gemini.ChatModelID(name); id != "" {
+					manual = append(manual, id)
+				}
+			}
+			provider.gemini = gemini
+			provider.catalog = model.NewCatalog(manual, gemini.DiscoverModels)
 		case "ark-agent-plan":
 			for _, field := range []struct{ name, value string }{
 				{"api_key", connection.APIKey}, {"access_key_id", connection.AccessKeyID}, {"secret_access_key", connection.SecretAccessKey},
@@ -204,7 +235,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			provider.catalog = model.NewCatalog(connection.Models, management.DiscoverModels)
 			provider.usage = management.Usage
 		default:
-			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth, github-copilot or ark-agent-plan", id)
+			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth, github-copilot, google-gemini or ark-agent-plan", id)
 		}
 		result.providers[id] = provider
 	}
@@ -246,6 +277,13 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 	}
 	if p.copilot != nil {
 		return p.copilot.NewModel(name, prompt).WithTools(registry).WithImageRequestBudget(budget), nil
+	}
+	if p.gemini != nil {
+		backend, err := p.gemini.NewModel(name, prompt)
+		if err != nil {
+			return nil, err
+		}
+		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 	}
 	key := strings.TrimSpace(p.connection.APIKey)
 	var backend *model.OpenAI

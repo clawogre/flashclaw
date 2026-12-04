@@ -273,3 +273,94 @@ func TestTelegramCopilotUsageMenu(t *testing.T) {
 		})
 	}
 }
+
+type geminiMenuFixture struct {
+	modelFunc
+	catalogs   int
+	usageCalls int
+}
+
+func (*geminiMenuFixture) DefaultModelRef() string             { return "chat/default" }
+func (*geminiMenuFixture) ModelProviders() []string            { return []string{"studio"} }
+func (*geminiMenuFixture) ProviderUsesAIStudio(id string) bool { return id == "studio" }
+func (*geminiMenuFixture) ProviderLabel(string) string         { return "Google Gemini (studio)" }
+
+func (m *geminiMenuFixture) ResolveTopicModel(ref string) (conversation.Model, error) {
+	if ref == "studio/gemini-3-flash" {
+		return m, nil
+	}
+	return nil, conversation.ErrTopicModelUnavailable
+}
+
+func (m *geminiMenuFixture) ModelCatalog(context.Context, string) ([]model.CatalogEntry, bool, error) {
+	m.catalogs++
+	return []model.CatalogEntry{{ID: "gemini-3-flash"}}, false, errors.New("fixture catalog unavailable")
+}
+
+func (m *geminiMenuFixture) ProviderUsage(context.Context, string) (model.AccountUsage, error) {
+	m.usageCalls++
+	return model.AccountUsage{}, errors.New("unexpected provider usage query")
+}
+
+func TestTelegramGeminiMenus(t *testing.T) {
+	store := openContextTestStore(t)
+	synctest.Test(t, func(t *testing.T) {
+		backend := &geminiMenuFixture{modelFunc: func(context.Context, []conversation.Message) (string, error) {
+			t.Error("unexpected inference")
+			return "", errors.New("unexpected inference")
+		}}
+		f := startQuestionBotTestWithModel(t, store, backend)
+		defer f.stop()
+		open := func(command string) models.Message {
+			f.updateID++
+			f.push(commandUpdate(f.updateID, f.key.ThreadID, f.key.ChatID, questionTestUser, command))
+			return f.expect("sendMessage")
+		}
+
+		providers := open("/providers")
+		require.Len(t, providers.ReplyMarkup.InlineKeyboard, 1)
+		assert.Equal(t, "Google Gemini (studio)", providers.ReplyMarkup.InlineKeyboard[0][0].Text)
+		forbidden := f.click(providers, 0)
+		forbidden.CallbackQuery.From.ID++
+		f.push(forbidden)
+		f.ack(forbidden)
+		synctest.Wait()
+		select {
+		case output := <-f.output:
+			t.Fatalf("unexpected denied callback output: %v", output.method)
+		default:
+		}
+		click := f.click(providers, 0)
+		f.push(click)
+		f.ack(click)
+		link := f.expect("sendMessage")
+		const label = "查看 AI Studio 用量和月度支出上限"
+		assert.Equal(t, label, link.Text)
+		assert.Equal(t, f.key, messageKey(&link))
+		assert.Empty(t, link.ReplyMarkup)
+		assert.Equal(t, []models.MessageEntity{{
+			Type: models.MessageEntityTypeTextLink, Length: len([]rune(label)), URL: "https://aistudio.google.com/spend",
+		}}, link.Entities)
+		require.Zero(t, backend.catalogs)
+		require.Zero(t, backend.usageCalls)
+		ref, err := store.TopicModel(t.Context(), f.key)
+		require.NoError(t, err)
+		assert.Empty(t, ref)
+
+		menu := open("/models")
+		assert.Contains(t, menu.Text, "chat/default")
+		f.push(f.click(menu, 1))
+		catalog := f.expect("sendMessage")
+		assert.Contains(t, catalog.Text, "自动发现失败")
+		require.Len(t, catalog.ReplyMarkup.InlineKeyboard, 2)
+		assert.Contains(t, catalog.ReplyMarkup.InlineKeyboard[1][0].Text, "gemini-3-flash")
+		f.push(f.click(catalog, 1))
+		assert.Contains(t, f.expect("sendMessage").Text, "固定选择")
+		ref, err = store.TopicModel(t.Context(), f.key)
+		require.NoError(t, err)
+		assert.Equal(t, "studio/gemini-3-flash", ref)
+		f.stop()
+		assert.Equal(t, 1, backend.catalogs)
+		assert.Zero(t, backend.usageCalls)
+	})
+}

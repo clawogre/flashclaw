@@ -10,6 +10,7 @@ import (
 	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/model"
@@ -47,6 +48,14 @@ func (m *topicModelMenu) serveUsage(ctx context.Context, b *bot.Bot, click *ques
 		return
 	}
 	m.id = ""
+	if studio, ok := m.usage.(interface{ ProviderUsesAIStudio(string) bool }); ok && studio.ProviderUsesAIStudio(action.value) {
+		const label = "查看 AI Studio 用量和月度支出上限"
+		m.send(ctx, b, label, nil, logger, models.MessageEntity{
+			Type: models.MessageEntityTypeTextLink, Length: len(utf16.Encode([]rune(label))),
+			URL: "https://aistudio.google.com/spend",
+		})
+		return
+	}
 	load, cancel := context.WithTimeout(ctx, 15*time.Second)
 	usage, err := m.usage.ProviderUsage(load, action.value)
 	cancel()
