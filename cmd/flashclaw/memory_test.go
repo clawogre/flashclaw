@@ -44,12 +44,14 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	require.NoError(t, os.Chmod(archive, 0700))
 	periods := filepath.Join(dir, "memory")
 	require.NoError(t, os.Mkdir(periods, 0700))
+	now := time.Now().In(time.Local)
+	const oldestDaysAgo = 21
 	for daysAgo, body := range map[int]string{
-		21: "weekly source " + secret,
-		14: "failed source",
-		7:  "  ",
+		oldestDaysAgo: "weekly source " + secret,
+		14:            "failed source",
+		7:             "  ",
 	} {
-		name := time.Now().AddDate(0, 0, -daysAgo).Format(time.DateOnly) + ".md"
+		name := now.AddDate(0, 0, -daysAgo).Format(time.DateOnly) + ".md"
 		require.NoError(t, os.WriteFile(filepath.Join(periods, name), []byte(body), 0600))
 	}
 
@@ -127,6 +129,12 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	history, err := sqlite.Open(ctx, path)
 	require.NoError(t, err)
 	defer history.Close()
+	// These historical notes predate this worker run, but were written after activation.
+	firstDay := now.AddDate(0, 0, -oldestDaysAgo)
+	daysSinceMonday := (int(firstDay.Weekday()) + 6) % 7
+	firstWeek := firstDay.AddDate(0, 0, -daysSinceMonday)
+	_, _, err = history.ActivateMemoryRollups(ctx, firstDay.Format(time.DateOnly), firstWeek.Format(time.DateOnly))
+	require.NoError(t, err)
 	provider, err := modelsFromConfig(config.Config{
 		Providers: map[string]config.Provider{"summary": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: secret}},
 		Model:     config.Model{Ref: "summary/fixture-model"},

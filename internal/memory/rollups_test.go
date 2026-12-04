@@ -17,7 +17,7 @@ import (
 func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {
 	ctx := t.Context()
 	work := t.TempDir()
-	path := filepath.Join(work, "history.db")
+	path := filepath.Join(work, "db", "history.sqlite3")
 	loc := time.FixedZone("service", 8*60*60)
 	day := func(s string) time.Time {
 		t.Helper()

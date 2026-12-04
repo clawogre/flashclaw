@@ -89,7 +89,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 
 func activateTestRollups(t *testing.T, w *Worker, firstDay string) *sqlite.Store {
 	t.Helper()
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "history.db"))
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	day, err := time.ParseInLocation(time.DateOnly, firstDay, w.loc)
