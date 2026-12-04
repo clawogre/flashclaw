@@ -17,6 +17,10 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
 )
 
+func hasBlock(text, marker string) bool {
+	return strings.Contains("\n"+text+"\n", "\n"+markerLine(marker)+"\n")
+}
+
 func TestExtractRecoversDailyWatermark(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
@@ -70,9 +74,17 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 			}
 			w := open()
 			defer func() { _ = w.Close() }()
-			require.NoError(t, w.files.WriteFile(day.Format(time.DateOnly)+".md", []byte(strings.Repeat("x", requestBudget+1)), 0600))
+			// A marker-shaped suffix of a long line is still part of that line.
+			notes := strings.Repeat("x", requestBudget) + markerLine("epoch 17 3") + "\n"
+			require.NoError(t, w.files.WriteFile(day.Format(time.DateOnly)+".md", []byte(notes), 0600))
 			if err := w.extract(t.Context(), 17, day); err == nil || err.Error() != "advance_version" {
 				t.Fatalf("wanted injected watermark error, got %v", err)
+			}
+			if tc.newVersion {
+				require.NoError(t, appendBlock(w.files, day.Format(time.DateOnly)+".md", "epoch 17 2", "Second commit"))
+				require.NoError(t, appendBlock(w.files, day.Format(time.DateOnly)+".md", "epoch 23 7", "Interleaved notes"))
+				require.NoError(t, appendBlock(w.files, day.Format(time.DateOnly)+".md", "epoch 17 1", "Lower version later in file"))
+				require.NoError(t, appendBlock(w.files, day.Format(time.DateOnly)+".md", "epoch 17 99", "Out-of-range notes"))
 			}
 			oldPath := filepath.Join(dir, "memory", day.Format(time.DateOnly)+".md")
 			before, err := os.ReadFile(oldPath)
@@ -85,10 +97,11 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 			}
 			wantAttempts, wantRequests := []int64{1, 1}, [][]int64{{1}}
 			if tc.newVersion {
-				src.e.CurrentVersion = 2
-				src.rows = append(src.rows, conversation.StoredTurn{ID: 2, User: "second decision"})
-				wantAttempts = append(wantAttempts, 2)
-				wantRequests = append(wantRequests, []int64{2})
+				src.e.CurrentVersion = 3
+				src.rows = append(src.rows, conversation.StoredTurn{ID: 2, User: "second decision"},
+					conversation.StoredTurn{ID: 3, User: "third decision"})
+				wantAttempts = []int64{1, 2, 3}
+				wantRequests = append(wantRequests, []int64{3})
 			}
 			retryDay := day.AddDate(0, 0, tc.days)
 			require.NoError(t, w.extract(t.Context(), 17, retryDay))
@@ -103,7 +116,7 @@ func TestExtractRecoversDailyWatermark(t *testing.T) {
 				b, err := os.ReadFile(filepath.Join(dir, "memory", retryDay.Format(time.DateOnly)+".md"))
 				switch {
 				case tc.newVersion:
-					if err != nil || !hasBlock(string(b), "epoch 17 2") || hasBlock(string(b), "epoch 17 1") || strings.Count(string(b), "- Daily addition") != 1 {
+					if err != nil || !hasBlock(string(b), "epoch 17 3") || hasBlock(string(b), "epoch 17 1") || strings.Count(string(b), "- Daily addition") != 1 {
 						t.Fatalf("invalid new daily: %q, %v", b, err)
 					}
 				case !errors.Is(err, os.ErrNotExist):
@@ -132,7 +145,6 @@ func TestPendingDailyWithoutCommitMarkerDoesNotAdvance(t *testing.T) {
 		require.NoError(t, err)
 		defer w.Close()
 		const oldName = "2026-12-31.md"
-		require.NoError(t, w.savePendingDaily(17, oldName, 1))
 		if previous != "" {
 			require.NoError(t, w.files.WriteFile(oldName, []byte(previous), 0600))
 		}
@@ -140,9 +152,6 @@ func TestPendingDailyWithoutCommitMarkerDoesNotAdvance(t *testing.T) {
 		b, err := w.files.ReadFile("2027-01-01.md")
 		if src.e.MemoryVersion != 1 || err != nil || !hasBlock(string(b), "epoch 17 1") {
 			t.Fatalf("did not recover: watermark=%d, daily=%q, err=%v", src.e.MemoryVersion, b, err)
-		}
-		if _, err := w.state.Lstat(pendingDailyName(17)); !errors.Is(err, os.ErrNotExist) {
-			t.Fatalf("checkpoint not removed: %v", err)
 		}
 	}
 }
@@ -179,8 +188,36 @@ func TestDailyMarkerIsWrittenOnlyAfterPayloadSync(t *testing.T) {
 			}
 			return nil
 		}}
-		if err := writeMemoryBlock(f, marker, "- New fact", true); !errors.Is(err, injected) || hasBlock(f.String(), marker) == failPayload {
+		if err := writeMemoryBlock(f, marker, "- New fact"); !errors.Is(err, injected) || hasBlock(f.String(), marker) == failPayload {
 			t.Fatalf("failed payload=%t, unexpected state: text=%q, err=%v", failPayload, f.String(), err)
 		}
 	}
+}
+
+func TestExtractIgnoresMarkerInOlderDaily(t *testing.T) {
+	src := &fakeEpochSource{e: conversation.Epoch{ID: 17, CurrentVersion: 1}, rows: []conversation.StoredTurn{{ID: 1}}}
+	calls := 0
+	w, err := Open(t.TempDir(), "", src, func(_ context.Context, _, version int64) error {
+		src.e.MemoryVersion = version
+		return nil
+	}, func(_ context.Context, _ string, input string) (string, error) {
+		calls++
+		var got dailyInput
+		require.NoError(t, json.Unmarshal([]byte(input), &got))
+		require.Contains(t, got.ExistingDaily, "Older commit")
+		require.True(t, got.Turns[0].New)
+		return "Extracted again", nil
+	}, zap.NewNop())
+	require.NoError(t, err)
+	defer w.Close()
+	require.NoError(t, appendBlock(w.files, "2026-12-01.md", "epoch 17 1", "Older commit"))
+	require.NoError(t, appendBlock(w.files, "2026-12-02.md", "epoch 23 1", "Newest daily"))
+	require.NoError(t, w.files.Mkdir("2026-12-03.md", 0700))
+	// Processing into the older date still uses its notes for the prompt, but
+	// deliberately ignores its marker when deciding whether to extract.
+	require.NoError(t, w.extract(t.Context(), 17, time.Date(2026, 12, 1, 0, 0, 0, 0, w.loc)))
+	require.Equal(t, 1, calls)
+	b, err := w.files.ReadFile("2026-12-01.md")
+	require.NoError(t, err)
+	require.Equal(t, 2, strings.Count(string(b), markerLine("epoch 17 1")))
 }

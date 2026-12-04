@@ -43,8 +43,8 @@ base64 -d < raw_response_gzip_base64.txt | gzip -dc > response.bin
 
 ## 限额和故障
 
-已完成的 observation 先进入容量为 32 的内存队列，由后台写入容量为 128 条的磁盘 FIFO。单条记录对应一个 OTLP envelope，保留原始 trace ID、span ID 和父子关系。磁盘队列位于 `--data-dir/.flashclaw-langfuse`，未指定 `--data-dir` 时位于工作区下的同名目录。目录权限为 `0700`，文件权限为 `0600`，同一状态目录由单个进程持有队列锁。已发送记录所在的数据段可能保留到队列轮换。队列文件包含原始正文，应按受限数据管理。重启时待发记录使用当前配置的 Langfuse 项目。
+已完成的 observation 先进入容量为 32 的内存队列，由后台写入容量为 128 条的磁盘 FIFO。单条记录对应一个 OTLP envelope，保留原始 trace ID、span ID 和父子关系。主队列和重试队列分别位于 `<data-dir>/queue/langfuse-observations/` 和 `<data-dir>/queue/langfuse-observations-retry/`，未指定 `--data-dir` 时位于 `workspace/data/queue/` 下的同名目录。队列文件基名与目录名一致，主队列和重试队列的数据段分别为 1 GiB、16 MiB。目录权限为 `0700`，文件权限为 `0600`。队列无进程间锁，部署时同一组队列只交给一个服务进程。旧 `.flashclaw-langfuse/` 留在原处，新队列在正常重启时继续上传积压。已发送记录所在的数据段可能保留到队列轮换。队列文件包含原始正文，应按受限数据管理。重启时待发记录使用当前配置的 Langfuse 项目。
 
 每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、结构化 Output、Output JSON 字符串包装或 gzip 后的 Base64 字符串大小计算。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。追踪导出日志只包含固定诊断或状态，不记录导出的 HTTP 正文或认证数据。
 
-`tracing.archive_dir` 仍可用于清理以前版本写入的脱敏 JSON 文件，按原规则移除超过七天的归档。保留期内的旧文件维持原样。当前版本不会写入正文归档或发布归档引用。
+`tracing.archive_dir` 仍可用于清理以前版本写入的脱敏 JSON 文件，按原规则移除超过七天的归档。保留期内的旧文件维持原样。清理不持有进程间锁，候选文件已被其他清理进程移除时会继续清理。当前版本不会写入正文归档或发布归档引用。

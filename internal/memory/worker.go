@@ -8,11 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
-	"syscall"
 	"time"
 
 	"github.com/nsqio/go-diskqueue"
@@ -59,8 +57,8 @@ func WithTextCounter(count texttokens.Counter) Option {
 type Worker struct {
 	files                *os.Root
 	longTerm             *os.Root
-	state                *os.Root
-	lock                 *os.File
+	rollupState          RollupState
+	firstDay, firstWeek  time.Time
 	queue                *diskfifo.Queue
 	in                   chan int64
 	dropped              atomic.Uint64
@@ -73,7 +71,7 @@ type Worker struct {
 	loc                  *time.Location
 }
 
-// Open takes exclusive ownership of the local workspace queue until Close.
+// Open initializes the local workspace queues.
 func Open(workspace, dataDir string, source Source, advance func(context.Context, int64, int64) error, summarize Summarizer, log *zap.Logger, opts ...Option) (_ *Worker, err error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
@@ -100,8 +98,6 @@ func Open(workspace, dataDir string, source Source, advance func(context.Context
 		return nil, err
 	}
 	defer data.Close()
-	stateParent := data
-	queuePrefix := filepath.Join(workspace, "data")
 	if dataDir != "" {
 		files, err = openDir(data, "memory", 0700)
 		if err != nil {
@@ -112,70 +108,18 @@ func Open(workspace, dataDir string, source Source, advance func(context.Context
 				_ = files.Close()
 			}
 		}()
-		stateParent, err = openDir(data, "queue", 0700)
-		if err != nil {
-			return nil, err
-		}
-		defer stateParent.Close()
-		queuePrefix = filepath.Join(dataDir, "queue")
 	}
-	state, err := openDir(stateParent, "memory", 0700)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil {
-			_ = state.Close()
-		}
-	}()
-	lock, err := state.OpenFile("worker.lock", os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err != nil {
-			_ = lock.Close()
-		}
-	}()
-	info, err := lock.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-		return nil, errors.New("invalid memory lock file")
-	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return nil, fmt.Errorf("lock workspace memory: %w", err)
-	}
-	qd, err := openDir(state, "queue", 0700)
-	if err != nil {
-		return nil, err
-	}
-	defer qd.Close()
-	for _, dir := range []*os.Root{state, qd} {
-		info, err := dir.Stat(".")
-		if err != nil || info.Mode().Perm()&0077 != 0 {
-			return nil, errors.New("memory state directory must be private")
-		}
-	}
-	list, err := listDir(qd)
-	if err != nil {
-		return nil, err
-	}
-	for _, item := range list {
-		if !item.Type().IsRegular() {
-			return nil, errors.New("nonregular file in memory queue")
-		}
-	}
-	abs, err := filepath.Abs(queuePrefix)
-	if err != nil {
-		return nil, err
-	}
-	q := diskfifo.Open(filepath.Join(abs, "memory", "queue"), "epochs", diskfifo.Config{
-		MaxBytesPerFile: 1 << 20, MinMessage: 8, MaxMessage: 8, SyncEvery: 128, SyncTimeout: time.Second,
+	q, err := diskfifo.Open(data, "memory-epochs", diskfifo.Config{
+		MaxBytesPerFile: 64 << 20, MinMessage: 8, MaxMessage: 8, SyncEvery: 128, SyncTimeout: time.Second,
 	}, func(level diskqueue.LogLevel, _ string, _ ...any) {
 		if level >= diskqueue.WARN {
 			log.Error("Memory disk queue error", zap.String("level", level.String()))
 		}
 	})
-	w := &Worker{files: files, longTerm: longTerm, state: state, lock: lock, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}
+	if err != nil {
+		return nil, err
+	}
+	w := &Worker{files: files, longTerm: longTerm, queue: q, in: make(chan int64, 256), source: source, advance: advance, summarize: summarize, log: log, loc: time.Local}
 	for _, opt := range opts {
 		opt(w)
 	}
@@ -216,7 +160,7 @@ func (w *Worker) Close() error {
 	if w.files != w.longTerm {
 		splitErr = w.longTerm.Close()
 	}
-	return errors.Join(splitErr, w.queue.Close(), w.files.Close(), w.state.Close(), w.lock.Close())
+	return errors.Join(splitErr, w.queue.Close(), w.files.Close())
 }
 
 func (w *Worker) produce(ctx context.Context) {
@@ -344,53 +288,40 @@ func (w *Worker) extract(ctx context.Context, id int64, day time.Time) error {
 		return stage("read_daily", err)
 	}
 	marker := dailyMarker(id, e.CurrentVersion)
-	pending := false
-	if !hasBlock(daily, marker) {
-		input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
-		var imageIDs []string
-		for pos := e.BaseThroughID; pos < e.CurrentVersion; {
-			rows, err := w.source.EpochTurns(read, e, pos, pageSize)
-			if err != nil || len(rows) == 0 {
-				return newEpochPageError(err, pos, e.CurrentVersion)
-			}
-			for _, row := range rows {
-				if row.ID <= pos || row.ID > e.CurrentVersion {
-					return errors.New("invalid_epoch_turn_order")
-				}
-				t := memoryTurn{ID: row.ID, User: row.User, Assistant: row.Assistant, ReplyTarget: row.MemoryReplyTarget, Unfinished: row.Unfinished(), New: row.ID > max(e.MemoryVersion, e.OwnedAfterID)}
-				if err := conversation.ValidateImageIDs(row.ImageIDs); err != nil {
-					return newSummaryRequestError(err)
-				}
-				t.ImageIDs = row.ImageIDs
-				imageIDs = append(imageIDs, t.ImageIDs...)
-				t.RetrievedImageIDs = row.RetrievedImageIDs()
-				imageIDs = append(imageIDs, t.RetrievedImageIDs...)
-				input.Turns = append(input.Turns, t)
-				pos = row.ID
-			}
+	input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
+	var imageIDs []string
+	for pos := e.BaseThroughID; pos < e.CurrentVersion; {
+		rows, err := w.source.EpochTurns(read, e, pos, pageSize)
+		if err != nil || len(rows) == 0 {
+			return newEpochPageError(err, pos, e.CurrentVersion)
 		}
-		cancel()
-		addition, err := w.request(ctx, "day", input, imageIDs...)
-		if err != nil {
-			return err
-		}
-		if addition != "" {
-			if err := w.savePendingDaily(id, name, e.CurrentVersion); err != nil {
-				return errors.New("save_pending_daily")
+		for _, row := range rows {
+			if row.ID <= pos || row.ID > e.CurrentVersion {
+				return errors.New("invalid_epoch_turn_order")
 			}
-			if err := appendDailyBlock(w.files, name, marker, addition); err != nil {
-				return errors.New("append_daily")
+			t := memoryTurn{ID: row.ID, User: row.User, Assistant: row.Assistant, ReplyTarget: row.MemoryReplyTarget, Unfinished: row.Unfinished(), New: row.ID > max(e.MemoryVersion, e.OwnedAfterID)}
+			if err := conversation.ValidateImageIDs(row.ImageIDs); err != nil {
+				return newSummaryRequestError(err)
 			}
-			pending = true
+			t.ImageIDs = row.ImageIDs
+			imageIDs = append(imageIDs, t.ImageIDs...)
+			t.RetrievedImageIDs = row.RetrievedImageIDs()
+			imageIDs = append(imageIDs, t.RetrievedImageIDs...)
+			input.Turns = append(input.Turns, t)
+			pos = row.ID
 		}
 	}
-	if err := w.advanceMemoryVersion(ctx, id, e.CurrentVersion); err != nil {
+	cancel()
+	addition, err := w.request(ctx, "day", input, imageIDs...)
+	if err != nil {
 		return err
 	}
-	if pending {
-		return w.removePendingDaily(id)
+	if addition != "" {
+		if err := appendBlock(w.files, name, marker, addition); err != nil {
+			return errors.New("append_daily")
+		}
 	}
-	return nil
+	return w.advanceMemoryVersion(ctx, id, e.CurrentVersion)
 }
 
 func estimateRequestTokens(body []byte) int {

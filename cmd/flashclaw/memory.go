@@ -37,6 +37,11 @@ func startMemory(ctx context.Context, layout workspace.Layout, path string, hist
 		_ = reader.Close()
 		return nil, nil, fmt.Errorf("open workspace memory queue: %w", err)
 	}
+	if err := worker.ActivateRollups(startup, history, time.Now()); err != nil {
+		_ = worker.Close()
+		_ = reader.Close()
+		return nil, nil, fmt.Errorf("activate workspace memory rollups: %w", err)
+	}
 	if err := history.EnableEpochs(startup, worker.Notify); err != nil {
 		_ = worker.Close()
 		_ = reader.Close()
