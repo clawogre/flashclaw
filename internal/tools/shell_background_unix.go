@@ -117,7 +117,7 @@ func (p *guardedShell) drain() error {
 				_ = reader.Close()
 			}
 			for range remaining {
-				_ = <-p.drained // Keep the timeout result after closing the pipes.
+				<-p.drained //nolint:errcheck // Join captures after forcibly closing the pipes. The timeout takes precedence over copy errors.
 			}
 			return exec.ErrWaitDelay
 		}
