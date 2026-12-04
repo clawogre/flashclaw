@@ -60,9 +60,9 @@ func (qs *questions) callback(_ context.Context, evt *callback.CardActionTrigger
 }
 
 func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
-	if evt == nil || evt.EventV2Base == nil || evt.Schema != "2.0" || evt.Header == nil ||
-		evt.Header.AppID != qs.cfg.AppID || evt.Header.EventType != "card.action.trigger" ||
-		evt.Header.EventID == "" || evt.Event == nil {
+	if evt == nil || evt.EventV2Base == nil || evt.Schema != "2.0" || evt.EventV2Base.Header == nil ||
+		evt.EventV2Base.Header.AppID != qs.cfg.AppID || evt.EventV2Base.Header.EventType != "card.action.trigger" ||
+		evt.EventV2Base.Header.EventID == "" || evt.Event == nil {
 		return false
 	}
 	e := evt.Event

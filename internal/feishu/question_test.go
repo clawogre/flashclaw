@@ -191,7 +191,7 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 		name string
 		edit func(*callback.CardActionTriggerEvent)
 	}{
-		{"app", func(e *callback.CardActionTriggerEvent) { e.Header.AppID = "cli_other" }},
+		{"app", func(e *callback.CardActionTriggerEvent) { e.EventV2Base.Header.AppID = "cli_other" }},
 		{"operator", func(e *callback.CardActionTriggerEvent) { e.Event.Operator.OpenID = "ou_intruder" }},
 		{"chat", func(e *callback.CardActionTriggerEvent) { e.Event.Context.OpenChatID = other.chat }},
 		{"message", func(e *callback.CardActionTriggerEvent) { e.Event.Context.OpenMessageID = other.id }},
