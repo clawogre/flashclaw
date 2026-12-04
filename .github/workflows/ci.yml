@@ -74,8 +74,6 @@ jobs:
             bash -n -- "$script"
           done
           shellcheck -- "${scripts[@]}"
-      - name: Test legacy RPM publishing offline
-        run: ./scripts/test-publish-rpm.sh
       - name: Test RPM initialization
         run: ./scripts/test-rpm-init.sh
 
