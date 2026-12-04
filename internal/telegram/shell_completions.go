@@ -115,8 +115,11 @@ func reportShellCompletion(report func(progressLine), event conversation.ShellCo
 
 func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, logger *zap.Logger) {
 	turnID := rand.Text()
+	ctx = queue.beginDebugTurn(ctx, 0, turnID)
+	defer queue.finishDebugTurn()
 	logger = logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, notice.scope.Key, "telegram.shell_completion", turnID)
+	queue.debugTrace(ctx)
 	var err error
 	savedFinal, completed := false, false
 	defer func() {
@@ -176,6 +179,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		completed = true
 		return
 	}
+	queue.debugPhase(debugSend)
 	if savedFinal {
 		completed = deliverTurn(conversation.ShutdownGrace(ctx), b, notice.scope.Key, "answer", reply, nil, turnID, logger)
 		return

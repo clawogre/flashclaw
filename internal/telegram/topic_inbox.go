@@ -25,10 +25,14 @@ type topicInbox struct {
 
 	// The worker holds the first item that needs separate handling here.
 	pending incoming
+	debug   topicDebug
 }
 
 func newTopicInbox() *topicInbox {
-	return &topicInbox{items: make([]incoming, 0, topicQueue), arrived: make(chan struct{}, 1)}
+	return &topicInbox{
+		items: make([]incoming, 0, topicQueue), arrived: make(chan struct{}, 1),
+		debug: topicDebug{phase: debugIdle, since: time.Now()},
+	}
 }
 
 func (q *topicInbox) enqueue(item incoming) bool {
@@ -70,6 +74,10 @@ func (q *topicInbox) pop() incoming { return q.popAt(time.Now()) }
 func (q *topicInbox) popAt(now time.Time) incoming {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.popHead(now)
+}
+
+func (q *topicInbox) popHead(now time.Time) incoming {
 	if len(q.items) == 0 {
 		return incoming{}
 	}
@@ -106,21 +114,49 @@ func (q *topicInbox) nextAlbumDeadline() time.Time {
 	return time.Time{}
 }
 
-func (q *topicInbox) next() incoming {
-	if q.pending != (incoming{}) {
-		item := q.pending
-		q.pending = incoming{}
-		return item
+// Hold the candidate while checking automatic events. It remains pending
+// until it is actually handed to the processing path.
+func (q *topicInbox) holdNext() incoming {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.pending == (incoming{}) {
+		q.pending = q.popHead(time.Now())
 	}
-	return q.pop()
+	return q.pending
+}
+
+func (q *topicInbox) handoff(item incoming) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if item == q.pending {
+		q.pending = incoming{}
+	}
+	now := time.Now()
+	q.noteDequeued(item, now)
+	q.debug.phase, q.debug.since = debugInput, now
+}
+
+// noteDequeued is called with q.mu held.
+func (q *topicInbox) noteDequeued(item incoming, now time.Time) {
+	if item.messageID > 0 && item.callback == nil && item.modelClick == nil {
+		q.debug.lastMessage = debugMessage{id: item.messageID, at: now}
+	}
+}
+
+func (q *topicInbox) next() incoming {
+	item := q.holdNext()
+	if item != (incoming{}) {
+		q.handoff(item)
+	}
+	return item
 }
 
 func (q *topicInbox) nextIsReset() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
 	if q.pending != (incoming{}) {
 		return q.pending.command == commandNew
 	}
-	q.mu.Lock()
-	defer q.mu.Unlock()
 	return len(q.items) != 0 && q.items[0].command == commandNew
 }
 
@@ -154,6 +190,7 @@ func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (ite
 		} else {
 			q.removeHead()
 		}
+		q.noteDequeued(item, time.Now())
 		items = append(items, item)
 	}
 	return
@@ -179,11 +216,12 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		}
 	}()
 	for ctx.Err() == nil {
-		item := queue.next()
+		item := queue.holdNext()
 		if ctx.Err() != nil {
-			return item, false
+			return incoming{}, false
 		}
 		if item.command != "" || preferUser && item != (incoming{}) {
+			queue.handoff(item)
 			return item, true
 		}
 		select {
@@ -206,18 +244,20 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		}
 		for _, shell := range [2]bool{preferShell, !preferShell} {
 			if ctx.Err() != nil {
-				return item, false
+				return incoming{}, false
 			}
 			var event incoming
 			switch {
 			case shell && shellReady:
 				shellReady = false
+				queue.debugPhase(debugStore)
 				event.completion = completions.takeNext(ctx, logger)
 				if !completions.retryAt.IsZero() {
 					shellWait = nil
 				}
 			case !shell && tickerReady:
 				tickerReady = false
+				queue.debugPhase(debugStore)
 				notices, err := tickers.take(ctx, 1)
 				if err != nil && ctx.Err() == nil {
 					logger.Warn("session timer claim failed", zap.Error(err))
@@ -227,13 +267,15 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 				}
 			}
 			if event != (incoming{}) {
-				queue.pending = item
+				queue.handoff(event)
 				return event, true
 			}
 		}
 		if item != (incoming{}) {
+			queue.handoff(item)
 			return item, true
 		}
+		queue.debugPhase(debugIdle)
 		var timer *time.Timer
 		var retry <-chan time.Time
 		deadline := queue.nextAlbumDeadline()

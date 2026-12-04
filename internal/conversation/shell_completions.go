@@ -69,6 +69,7 @@ func (s *Session) withPersistedShellCompletions(ctx context.Context, id int64) c
 		return ctx
 	}
 	return context.WithValue(ctx, shellCompletionInputKey{}, func(limit int) (string, error) {
+		defer observeTurnPersistence(ctx)()
 		events, err := take(limit)
 		if err != nil {
 			return "", &sessionError{ErrHistory, "claim shell completions", err}

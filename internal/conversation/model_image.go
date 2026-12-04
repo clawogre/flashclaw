@@ -186,11 +186,14 @@ func TakeModelImages(ctx context.Context, messages []Message) (context.Context, 
 		for _, id := range message.ImageIDs {
 			part, ok := cache[id]
 			if !ok {
+				endAttachment := observeTurnPhase(ctx, TurnAttachment)
 				img, err := images.Get(ctx, id)
 				if err != nil {
+					endAttachment()
 					return ctx, nil, err
 				}
 				part = img.ForModel()
+				endAttachment()
 				cache[id] = part
 			}
 			parts[index] = append(parts[index], part)

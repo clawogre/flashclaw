@@ -46,7 +46,9 @@ func (e *sessionError) Is(target error) bool { return target == e.category }
 func (e *sessionError) Unwrap() error { return e.cause }
 
 func (s *Session) loadContext(ctx context.Context) (ContextState, error) {
+	endRead := observeTurnPersistence(ctx)
 	state, err := s.store.LoadContext(ctx, s.key)
+	endRead()
 	if err != nil {
 		return ContextState{}, &sessionError{ErrHistory, "load context", err}
 	}
@@ -71,7 +73,9 @@ func (s *Session) walkTurns(ctx context.Context, afterID, lastID int64, visit fu
 		if err := ctx.Err(); err != nil {
 			return err
 		}
+		endRead := observeTurnPersistence(ctx)
 		turns, err := s.store.OldestTurns(ctx, s.key, afterID, lastID, historyPageSize)
+		endRead()
 		if err != nil {
 			return &sessionError{ErrHistory, "read active turns", err}
 		}

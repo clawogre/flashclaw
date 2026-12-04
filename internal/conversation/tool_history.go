@@ -68,7 +68,9 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 	record := func(int, string) error { return nil }
 	if h, ok := ctx.Value(toolHistoryKey{}).(toolHistory); ok {
 		s := h.session
+		done := observeTurnPersistence(ctx)
 		roundID, err := s.store.SaveToolRound(ctx, s.key, h.turnID, text, calls)
+		done()
 		if err != nil {
 			tracing.Persistence(ctx, "history.tool_round", "failed")
 			return nil, &sessionError{ErrHistory, "save tool calls", err}
@@ -79,6 +81,7 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 			// Give its output a bounded chance to reach SQLite before returning.
 			writeCtx, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), 5*time.Second)
 			defer cancel()
+			defer observeTurnPersistence(ctx)()
 			if err := s.store.SaveToolResult(writeCtx, s.key, h.turnID, roundID, position, output); err != nil {
 				tracing.Persistence(ctx, "history.tool_result", "failed")
 				return &sessionError{ErrHistory, "save tool result", err}
