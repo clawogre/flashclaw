@@ -16,7 +16,16 @@ const (
 	turnTimeout    = 10 * time.Minute
 )
 
-var errBusy = errors.New("the Feishu message queue is full")
+var (
+	errBusy        = errors.New("the Feishu message queue is full")
+	errTurnTimeout = errors.New("feishu turn timed out")
+)
+
+// queuedTurnContext identifies the queue-owned timeout and its live parent.
+type queuedTurnContext struct {
+	context.Context
+	parent context.Context
+}
 
 type messageKey struct{ chat, id string }
 
@@ -80,8 +89,8 @@ func (q *inbox) run(l *lane, in incoming) {
 	defer q.workers.Done()
 	for {
 		if q.ctx.Err() == nil {
-			ctx, cancel := context.WithTimeout(q.ctx, turnTimeout)
-			q.handle(ctx, in)
+			ctx, cancel := context.WithTimeoutCause(q.ctx, turnTimeout, errTurnTimeout)
+			q.handle(queuedTurnContext{Context: ctx, parent: q.ctx}, in)
 			cancel()
 		}
 		q.mu.Lock()

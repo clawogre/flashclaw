@@ -9,27 +9,44 @@ import (
 	"flashclaw/internal/turnprogress"
 )
 
+const timeoutNoticeLimit = 3 * time.Second
+
 var (
 	errTurnFailed      = errors.New("feishu turn did not complete")
 	errPostUnconfirmed = errors.New("feishu post delivery unconfirmed")
 )
 
-func (b bot) reportModelFailure(ctx context.Context, in incoming, err error, turnID string) {
+func (b bot) reportModelFailure(ctx context.Context, queueTurn queuedTurnContext, in incoming, err error, turnID string) {
 	reason, detail := turnprogress.SharedTurnErrorDetails(err)
 	if reason == "" {
 		reason, detail = "model_error", "模型暂时没能给出答复。"
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		reason, detail = "deadline_exceeded", "处理超时。"
-	}
-	canceled := errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown)
-	if canceled {
+	canceled := ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown) ||
+		(queueTurn.parent != nil && queueTurn.parent.Err() == context.Canceled)
+	localTimeout := queueTurn.parent != nil && context.Cause(queueTurn) == errTurnTimeout
+	switch {
+	case canceled:
 		reason = "canceled"
+	case localTimeout:
+		reason, detail = "turn_timeout", "本轮已达到十分钟处理时限。"
+	case ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
+		reason, detail = "upstream_timeout", "上游模型请求超时。"
+	case errors.Is(ctx.Err(), context.DeadlineExceeded):
+		reason = "deadline_exceeded"
 	}
-	timestamp := turnprogress.LogTurnError(b.logger, "Feishu turn failed", err, "模型处理失败。", reason, time.Now())
-	if !canceled {
-		b.sendTurnNotice(ctx, in, detail, "模型处理失败。", timestamp, turnID, reason)
+	const diagnostic = "模型处理失败。"
+	timestamp := turnprogress.LogTurnError(b.logger, "Feishu turn failed", err, diagnostic, reason, time.Now())
+	if canceled {
+		return
 	}
+	if localTimeout {
+		// Only the queue's own deadline may be replaced. Shutdown and any
+		// deadline on the parent still bound this one notice attempt.
+		noticeCtx, cancel := context.WithTimeout(queueTurn.parent, timeoutNoticeLimit)
+		defer cancel()
+		ctx = turnContext{noticeCtx}
+	}
+	b.sendTurnNotice(ctx, in, detail, diagnostic, timestamp, turnID, reason)
 }
 
 func (b bot) reportFinalFailure(err error) {

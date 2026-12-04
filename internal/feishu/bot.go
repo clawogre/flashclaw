@@ -69,6 +69,7 @@ type turnContext struct{ context.Context }
 func (turnContext) Value(any) any { return nil }
 
 func (b bot) turn(ctx context.Context, in incoming) {
+	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = turnContext{ctx}
 	if ctx.Err() != nil {
 		return
@@ -165,7 +166,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		reply, err = session.Reply(conversation.WithImageStore(modelCtx, images), in.text)
 	}
 	if err != nil {
-		b.reportModelFailure(ctx, in, err, turnID)
+		b.reportModelFailure(ctx, queueTurn, in, err, turnID)
 		return
 	}
 	if err := b.reply(ctx, in, richText(reply)); err != nil {
