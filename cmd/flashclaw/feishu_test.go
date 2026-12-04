@@ -8,6 +8,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
@@ -17,6 +18,7 @@ import (
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
 )
 
@@ -81,13 +83,16 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				Model: config.Model{Ref: "chat/fixture"},
 			}
 			registry := tools.New(dir)
+			recorder := new(tracing.Recorder)
 			var feishuCalls, telegramCalls int
 			var feishuModel conversation.Model
 			var feishuRegistry *tools.Registry
 			var telegramProvider turnModels
 			var telegramHistory *sqlite.Store
 			var telegramPath string
-			startFeishu := func(_ context.Context, _ config.Feishu, _ string, chat conversation.Model, _ *zap.Logger, _ feishu.Memory, skills *tools.Registry) error {
+			startFeishu := func(_ context.Context, _ config.Feishu, _ string, chat conversation.Model, _ *zap.Logger, _ feishu.Memory, skills *tools.Registry, telemetry feishu.Telemetry) error {
+				assert.Equal(t, version, telemetry.BuildVersion)
+				assert.Same(t, recorder, telemetry.Recorder)
 				feishuCalls++
 				feishuModel, feishuRegistry = chat, skills
 				return nil
@@ -98,7 +103,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				return nil
 			}
 
-			require.NoError(t, runFeishuStartup(t.Context(), zap.NewNop(), cfg, "fixture prompt", registry, layout, nil, startFeishu, startTelegram))
+			require.NoError(t, runFeishuStartup(t.Context(), zap.NewNop(), cfg, "fixture prompt", registry, layout, recorder, startFeishu, startTelegram))
 			require.Equal(t, 1, feishuCalls)
 			require.Same(t, registry, feishuRegistry)
 			require.True(t, openAIBaseTools(t, feishuModel).IsNil(), "Feishu model must rely on turn-bound tools")
