@@ -18,6 +18,7 @@ func (f sdkHTTPFunc) Do(req *http.Request) (*http.Response, error) { return f(re
 
 func TestSDKFinalPostUsesOriginalChat(t *testing.T) {
 	const content = `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic\nanswer"}]]}}`
+	const smileContent = `{"zh_cn":{"content":[[{"tag":"text","text":"你好  "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":" 👋"}]]}}`
 	var targets, dedupeIDs []string
 	api := lark.NewClient("cli_replyfixture", "fake-value",
 		lark.WithOpenBaseUrl("https://feishu.example.invalid"),
@@ -31,10 +32,14 @@ func TestSDKFinalPostUsesOriginalChat(t *testing.T) {
 				assert.Equal(t, "receive_id_type=chat_id", req.URL.RawQuery)
 				var body map[string]string
 				if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
+					expected := content
+					if len(targets) == 3 {
+						expected = smileContent
+					}
 					assert.Equal(t, map[string]string{
 						"receive_id": body["receive_id"],
 						"msg_type":   "post",
-						"content":    content,
+						"content":    expected,
 						"uuid":       body["uuid"],
 					}, body)
 					targets = append(targets, body["receive_id"])
@@ -55,11 +60,15 @@ func TestSDKFinalPostUsesOriginalChat(t *testing.T) {
 	for _, in := range []incoming{private, group, private} {
 		require.NoError(t, sendPost(t.Context(), api, in, richText("synthetic\nanswer")))
 	}
-	assert.Equal(t, []string{"oc_private", "oc_group", "oc_private"}, targets)
-	require.Len(t, dedupeIDs, 3)
+	group.id = "om_smile"
+	require.NoError(t, sendPost(t.Context(), api, group, richText("你好  :feishu-SMILE: 👋")))
+	assert.Equal(t, []string{"oc_private", "oc_group", "oc_private", "oc_group"}, targets)
+	require.Len(t, dedupeIDs, 4)
 	assert.NotEmpty(t, dedupeIDs[0])
 	assert.Equal(t, dedupeIDs[0], dedupeIDs[2])
 	assert.NotEqual(t, dedupeIDs[0], dedupeIDs[1])
+	assert.NotEmpty(t, dedupeIDs[3])
+	assert.NotEqual(t, dedupeIDs[1], dedupeIDs[3])
 }
 
 func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {

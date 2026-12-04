@@ -40,6 +40,14 @@ func fixtureGroup(msg *larkim.EventMessage) {
 	}}
 }
 
+func TestAcceptPreservesLiteralEmotionText(t *testing.T) {
+	event := fixtureEvent(t)
+	event.Event.Message.Content = new(`{"text":"你好  [OK] :feishu-SMILE: 👋"}`)
+	in, ok := accept(fixtureConfig, event)
+	require.True(t, ok)
+	assert.Equal(t, "你好  [OK] :feishu-SMILE: 👋", in.text)
+}
+
 func TestAcceptMessage(t *testing.T) {
 	for _, tc := range []struct {
 		name   string

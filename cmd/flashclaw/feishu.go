@@ -20,7 +20,11 @@ func telegramConfigured(cfg config.Telegram) bool {
 }
 
 func runWithFeishu(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder) error {
-	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. You have no workspace tools."
+	promptForFeishu := prompt + `
+
+You are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. You have no workspace tools.
+For the inline smile preview, you may use :feishu-SMILE: on its own or as a separate token bounded by ASCII spaces or the start or end of a single plain-text line. Keep the rest of that line to letters, numbers, ASCII spaces and simple Unicode emoji. Use at most three leading spaces and no tabs. Avoid punctuation, Markdown, code, links, addresses, escapes and other markers in that reply. Prefer ordinary Unicode emoji when using Markdown.
+`
 	state := filepath.Join(layout.DataDir, "feishu")
 	if layout.DataDir == "" {
 		state = filepath.Join(layout.WorkDir, ".flashclaw-feishu")

@@ -7,6 +7,57 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRichTextInlineSmile(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		input   string
+		content string
+	}{
+		{"marker only", ":feishu-SMILE:", `[{"tag":"emotion","emoji_type":"SMILE"}]`},
+		{"repeated with whitespace", "  :feishu-SMILE:  :feishu-SMILE: ",
+			`[{"tag":"text","text":"  "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":"  "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":" "}]`},
+		{"Unicode", "世界 :feishu-SMILE: 👩‍💻",
+			`[{"tag":"text","text":"世界 "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":" 👩‍💻"}]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.JSONEq(t, `{"zh_cn":{"content":[`+tc.content+`]}}`, richText(tc.input))
+		})
+	}
+}
+
+func TestRichTextInlineSmileFallsBack(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		tag   string
+	}{
+		{"Markdown", "**你好** :feishu-SMILE:", "md"},
+		{"list", "- 你好 :feishu-SMILE:", "md"},
+		{"inline code", "` :feishu-SMILE: `", "md"},
+		{"fenced code", "```\n:feishu-SMILE:\n```", "md"},
+		{"indented code", "    :feishu-SMILE:", "md"},
+		{"multiline", "你好\n:feishu-SMILE:", "md"},
+		{"tab", "你好\t:feishu-SMILE:", "md"},
+		{"link", "[example](https://example.org) :feishu-SMILE:", "md"},
+		{"bare address", "example.org :feishu-SMILE:", "md"},
+		{"email address", "user@example.org :feishu-SMILE:", "text"},
+		{"escape", `\:feishu-SMILE: :feishu-SMILE:`, "md"},
+		{"unknown", ":feishu-WINK: :feishu-SMILE:", "md"},
+		{"wrong case", ":feishu-smile:", "md"},
+		{"brackets", "[OK] :feishu-SMILE:", "text"},
+		{"Unicode only", "你好 👋", "md"},
+		{"attached on left", "你好:feishu-SMILE:", "md"},
+		{"attached on right", ":feishu-SMILE:你好", "md"},
+		{"punctuation", "你好， :feishu-SMILE:", "md"},
+		{"mention", `<at user_id="all"></at> :feishu-SMILE:`, "text"},
+		{"image", "![图](img_fixture) :feishu-SMILE:", "text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSinglePostNode(t, tc.input, tc.tag)
+		})
+	}
+}
+
 func TestRichTextMarkdown(t *testing.T) {
 	for _, tc := range []struct {
 		name string
