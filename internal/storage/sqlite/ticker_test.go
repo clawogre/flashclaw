@@ -146,16 +146,19 @@ func TestTickerDurationAndClockBounds(t *testing.T) {
 	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name, interval, life string
+		wantLife             time.Duration
 		now                  time.Time
 		valid                bool
 	}{
-		{"exact limits", "3m", "30d", start, true},
-		{"exact final deadline", "30d", "30d", start, true},
-		{"below minimum", "2m", "30d", start, false},
-		{"expired before first slot", "1h", "59m", start, false},
-		{"overflowing input", "99999999999999999999d", "30d", start, false},
-		{"five digit duration out of range", "5m", "99999d", start, false},
-		{"unrepresentable deadline", "5m", "5m", time.Unix(0, math.MaxInt64).Add(-time.Minute), false},
+		{"exact limits", "3m", "30d", 30 * 24 * time.Hour, start, true},
+		{"exact final deadline", "30d", "30d", 30 * 24 * time.Hour, start, true},
+		{"long lifetime", "7d", "90d", 90 * 24 * time.Hour, start, true},
+		{"above maximum", "43201m", "90d", 0, start, false},
+		{"below minimum", "2m", "30d", 0, start, false},
+		{"expired before first slot", "1h", "59m", 0, start, false},
+		{"overflowing input", "99999999999999999999d", "30d", 0, start, false},
+		{"five digit duration out of range", "5m", "99999d", 0, start, false},
+		{"unrepresentable deadline", "5m", "5m", 0, time.Unix(0, math.MaxInt64).Add(-time.Minute), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			cmd := conversation.TickerCommand{Action: "set", Name: "bounds", Interval: tc.interval, ExpiresIn: tc.life, Description: "check time bounds"}
@@ -163,7 +166,7 @@ func TestTickerDurationAndClockBounds(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("set = %+v, %v", got, err)
 			}
-			if tc.valid && (len(got.Tickers) != 1 || got.Tickers[0].NextAt.Sub(start) < 3*time.Minute || got.Tickers[0].ExpiresAt.Sub(start) != 30*24*time.Hour) {
+			if tc.valid && (len(got.Tickers) != 1 || got.Tickers[0].NextAt.Sub(start) < 3*time.Minute || got.Tickers[0].ExpiresAt.Sub(start) != tc.wantLife) {
 				t.Fatalf("valid schedule = %+v", got)
 			}
 		})
@@ -199,16 +202,17 @@ func TestTickerMinimumIntervalMigration(t *testing.T) {
 	_, err = conn.ExecContext(ctx, "UPDATE session_tickers SET next_at = ? WHERE chat_id = ? AND thread_id = ?",
 		start.Add(15*time.Minute).UnixNano(), key.ChatID, key.ThreadID)
 	require.NoError(t, err)
+	expiresAt := start.Add(time.Hour)
 	wantSchedule := conversation.Ticker{
 		Name: "legacy", Description: "existing schedule", IntervalMinutes: 5,
-		ExpiresAt: start.Add(time.Hour), NextAt: start.Add(15 * time.Minute),
+		ExpiresAt: &expiresAt, NextAt: start.Add(15 * time.Minute),
 	}
 	if _, err := provider.UpTo(ctx, 14); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.ListTickers(ctx, key, start); err != nil || !slices.Equal(got, []conversation.Ticker{wantSchedule}) {
-		t.Fatalf("schedule after Up = %+v, %v", got, err)
-	}
+	got, err := store.ListTickers(ctx, key, start)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.Ticker{wantSchedule}, got)
 
 	short := conversation.TickerCommand{Action: "set", Name: "short", Interval: "3m", ExpiresIn: "1h", Description: "short schedule"}
 	result, err := short.Execute(ctx, store, key, start)
@@ -216,18 +220,18 @@ func TestTickerMinimumIntervalMigration(t *testing.T) {
 	if _, err := provider.DownTo(ctx, 13); err == nil {
 		t.Fatal("Down succeeded with an incompatible short timer")
 	}
-	if got, err := store.ListTickers(ctx, key, start); err != nil || !slices.Equal(got, append([]conversation.Ticker{wantSchedule}, result.Tickers...)) {
-		t.Fatalf("schedules after failed Down = %+v, %v", got, err)
-	}
+	got, err = store.ListTickers(ctx, key, start)
+	require.NoError(t, err)
+	require.Equal(t, append([]conversation.Ticker{wantSchedule}, result.Tickers...), got)
 	if _, err := store.RemoveTicker(ctx, key, short.Name); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := provider.DownTo(ctx, 13); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := store.ListTickers(ctx, key, start); err != nil || !slices.Equal(got, []conversation.Ticker{wantSchedule}) {
-		t.Fatalf("schedule after Down = %+v, %v", got, err)
-	}
+	got, err = store.ListTickers(ctx, key, start)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.Ticker{wantSchedule}, got)
 	_, err = provider.Up(ctx)
 	require.NoError(t, err)
 	wantEvents := []conversation.TickerEvent{
@@ -334,4 +338,202 @@ func TestTickerTerminalFlagBelongsToEnqueuedSchedule(t *testing.T) {
 	claimed, err := store.TakeTickerEvents(ctx, key, 8)
 	require.NoError(t, err)
 	require.Equal(t, events, claimed)
+}
+
+func TestTickerPermanentMigration(t *testing.T) {
+	ctx := t.Context()
+	conn, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "history.sqlite3"))
+	require.NoError(t, err)
+	defer conn.Close()
+	migrations, err := fs.Sub(migrationFiles, "migrations")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
+	require.NoError(t, err)
+	_, err = provider.UpTo(ctx, 18)
+	require.NoError(t, err)
+
+	key := conversation.Key{ChatID: -30, ThreadID: 3}
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	next, expiry := start.Add(9*time.Minute), start.Add(time.Hour)
+	_, err = conn.ExecContext(ctx, `INSERT INTO session_tickers
+		(chat_id, thread_id, name, description, interval_ns, expires_at, next_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		key.ChatID, key.ThreadID, "legacy", "old schedule", int64(3*time.Minute), expiry.UnixNano(), next.UnixNano())
+	require.NoError(t, err)
+	events := []conversation.TickerEvent{
+		{ID: 11, Announced: true, Name: "previous", Description: "finished plan", ScheduledAt: start.Add(3 * time.Minute), Last: true},
+		{ID: 12, Name: "legacy", Description: "old schedule", ScheduledAt: start.Add(6 * time.Minute)},
+	}
+	for _, event := range events {
+		_, err = conn.ExecContext(ctx, `INSERT INTO session_ticker_events
+			(id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			event.ID, key.ChatID, key.ThreadID, event.Name, event.Description, event.ScheduledAt.UnixNano(), event.Announced, event.Last)
+		require.NoError(t, err)
+	}
+
+	_, err = provider.UpTo(ctx, 19)
+	require.NoError(t, err)
+	store := &Store{conn: conn, q: db.New(conn)}
+	list, err := store.ListTickers(ctx, key, start)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.Ticker{{
+		Name: "legacy", Description: "old schedule", IntervalMinutes: 3, ExpiresAt: &expiry, NextAt: next,
+	}}, list)
+
+	cmd := conversation.TickerCommand{Action: "set", Name: "permanent", Interval: "3m", ExpiresIn: "forever", Description: "weekly report"}
+	_, err = cmd.Execute(ctx, store, key, start)
+	require.NoError(t, err)
+	_, err = provider.DownTo(ctx, 18)
+	require.Error(t, err)
+	list, err = store.ListTickers(ctx, key, start)
+	require.NoError(t, err)
+	require.Len(t, list, 2)
+	require.Nil(t, list[1].ExpiresAt)
+	removed, err := store.RemoveTicker(ctx, key, cmd.Name)
+	require.NoError(t, err)
+	require.True(t, removed)
+	_, err = provider.DownTo(ctx, 18)
+	require.NoError(t, err)
+	gotEvents, err := store.TakeTickerEvents(ctx, key, 8)
+	require.NoError(t, err)
+	require.Equal(t, events, gotEvents)
+}
+
+func TestPermanentTickerRestartAndReplacement(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
+	key := conversation.Key{ChatID: 19}
+	start := time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
+	const week = 7 * 24 * time.Hour
+	cmd := conversation.TickerCommand{Action: "set", Name: "report", Interval: "7d", ExpiresIn: "90d", Description: "finite"}
+	t.Run("replace finite schedule and queue a permanent event", func(t *testing.T) {
+		store := openTestStore(t, path)
+		_, err := cmd.Execute(ctx, store, key, start)
+		require.NoError(t, err)
+		fired, err := store.FireTickers(ctx, key.ChatID, start.Add(week), 8)
+		require.NoError(t, err)
+		require.Equal(t, 1, fired)
+		cmd.ExpiresIn, cmd.Description = "forever", "permanent"
+		_, err = cmd.Execute(ctx, store, key, start.Add(week))
+		require.NoError(t, err)
+		fired, err = store.FireTickers(ctx, key.ChatID, start.Add(2*week), 8)
+		require.NoError(t, err)
+		require.Equal(t, 1, fired)
+	})
+	t.Run("resume on the original cadence without replaying missed slots", func(t *testing.T) {
+		store := openTestStore(t, path)
+		restart := start.Add(5*week + time.Hour)
+		threads, err := store.ResumeTickers(ctx, key.ChatID, restart, 8)
+		require.NoError(t, err)
+		require.Equal(t, []int{key.ThreadID}, threads)
+		timers, err := store.ListTickers(ctx, key, restart)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		require.Nil(t, timers[0].ExpiresAt)
+		due := start.Add(6 * week)
+		require.Equal(t, due, timers[0].NextAt)
+		pending, err := store.TakeTickerEvents(ctx, key, 8)
+		require.NoError(t, err)
+		require.Len(t, pending, 2)
+		chats, err := store.ActiveTickerChats(ctx, []int64{key.ChatID}, due.Add(-time.Nanosecond))
+		require.NoError(t, err)
+		require.Empty(t, chats)
+		chats, err = store.ActiveTickerChats(ctx, []int64{key.ChatID + 1}, due)
+		require.NoError(t, err)
+		require.Empty(t, chats)
+		chats, err = store.ActiveTickerChats(ctx, []int64{key.ChatID}, due)
+		require.NoError(t, err)
+		require.Equal(t, []int64{key.ChatID}, chats)
+		fired, err := store.FireTickers(ctx, key.ChatID, due.Add(-time.Nanosecond), 8)
+		require.NoError(t, err)
+		require.Zero(t, fired)
+		fired, err = store.FireTickers(ctx, key.ChatID, due, 8)
+		require.NoError(t, err)
+		require.Equal(t, 1, fired)
+
+		for _, invalid := range []string{"", "invalid", "106752d", "106751d", "6d"} {
+			candidate := cmd
+			candidate.ExpiresIn = invalid
+			_, err := candidate.Execute(ctx, store, key, due)
+			require.Error(t, err, "expires_in %q", invalid)
+		}
+		timers, err = store.ListTickers(ctx, key, due)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		require.Nil(t, timers[0].ExpiresAt)
+		require.Equal(t, due.Add(week), timers[0].NextAt)
+
+		cmd.ExpiresIn, cmd.Description = "7d", "finite replacement"
+		_, err = cmd.Execute(ctx, store, key, due)
+		require.NoError(t, err)
+		fired, err = store.FireTickers(ctx, key.ChatID, due.Add(week), 8)
+		require.NoError(t, err)
+		require.Equal(t, 1, fired)
+		timers, err = store.ListTickers(ctx, key, due.Add(week))
+		require.NoError(t, err)
+		require.Empty(t, timers)
+
+		cmd.ExpiresIn = "forever"
+		_, err = cmd.Execute(ctx, store, key, due)
+		require.NoError(t, err)
+		_, err = (conversation.TickerCommand{Action: "remove", Name: cmd.Name}).Execute(ctx, store, key, due)
+		require.NoError(t, err)
+		timers, err = store.ListTickers(ctx, key, due)
+		require.NoError(t, err)
+		require.Empty(t, timers)
+		events, err := store.TakeTickerEvents(ctx, key, 8)
+		require.NoError(t, err)
+		events = append(pending, events...)
+		require.Len(t, events, 4)
+		for i, at := range []time.Time{start.Add(week), start.Add(2 * week), due, due.Add(week)} {
+			require.Equal(t, at, events[i].ScheduledAt)
+			require.Equal(t, i == 3, events[i].Last)
+		}
+		require.Equal(t, "finite", events[0].Description)
+		require.Equal(t, "permanent", events[2].Description)
+		require.Equal(t, "finite replacement", events[3].Description)
+	})
+}
+
+func TestTickerAdvanceAtTimestampBounds(t *testing.T) {
+	ctx := t.Context()
+	store := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	key := conversation.Key{ChatID: 19}
+	const interval = 3 * time.Minute
+	first := time.Unix(0, math.MinInt64).UTC()
+	last := time.Unix(0, math.MaxInt64).UTC()
+	t.Run("recover across more than a signed duration", func(t *testing.T) {
+		timer := conversation.Ticker{Name: "permanent", Description: "check report", IntervalMinutes: 3, NextAt: first}
+		require.NoError(t, store.SetTicker(ctx, key, timer))
+		// Pick a slot near the upper bound using the full unsigned distance.
+		slot := last.Add(-time.Duration(uint64(math.MaxUint64) % uint64(interval)))
+		now := slot.Add(-time.Nanosecond)
+		_, err := store.ResumeTickers(ctx, key.ChatID, now, 8)
+		require.NoError(t, err)
+		timers, err := store.ListTickers(ctx, key, now)
+		require.NoError(t, err)
+		require.Len(t, timers, 1)
+		require.Equal(t, slot, timers[0].NextAt)
+		fired, err := store.FireTickers(ctx, key.ChatID, slot, 8)
+		require.ErrorContains(t, err, "outside the supported clock range")
+		require.Zero(t, fired)
+		events, err := store.TakeTickerEvents(ctx, key, 8)
+		require.NoError(t, err)
+		require.Empty(t, events)
+		removed, err := store.RemoveTicker(ctx, key, timer.Name)
+		require.NoError(t, err)
+		require.True(t, removed)
+	})
+	t.Run("fire a finite deadline exactly at the maximum", func(t *testing.T) {
+		cmd := conversation.TickerCommand{Action: "set", Name: "finite", Interval: "3m", ExpiresIn: "3m", Description: "check report"}
+		_, err := cmd.Execute(ctx, store, key, last.Add(-interval))
+		require.NoError(t, err)
+		fired, err := store.FireTickers(ctx, key.ChatID, last, 8)
+		require.NoError(t, err)
+		require.Equal(t, 1, fired)
+		events, err := store.TakeTickerEvents(ctx, key, 8)
+		require.NoError(t, err)
+		require.Len(t, events, 1)
+		require.True(t, events[0].Last)
+		require.Equal(t, last, events[0].ScheduledAt)
+	})
 }

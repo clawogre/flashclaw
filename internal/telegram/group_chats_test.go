@@ -150,7 +150,7 @@ func TestRevokedGroupTimersDoNotReturnAfterReauthorization(t *testing.T) {
 	store, workspace := openContextTestStore(t), t.TempDir()
 	removed := []conversation.Key{{ChatID: revoked}, {ChatID: revoked, ThreadID: 20}}
 	retained := []conversation.Key{{ChatID: owner}, {ChatID: kept, ThreadID: 20}}
-	cmd := conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check fixture", Interval: "5m", ExpiresIn: "1h"}
+	cmd := conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check fixture", Interval: "5m", ExpiresIn: "forever"}
 	setAt := time.Now().Truncate(time.Second)
 	for _, k := range removed {
 		appendContextTestTurns(t, store, k, conversation.Turn{User: "archived", Assistant: "archived answer"})

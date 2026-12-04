@@ -58,7 +58,7 @@ func TestManageTickerMinimumInterval(t *testing.T) {
 				{"create", "3m", "1h", `"interval_minutes":3`},
 				{"update", "4m", "1h", `"interval_minutes":4`},
 				{"short-update", "2m", "1h", "interval must be 3m–30d"},
-				{"short-lifetime", "3m", "2m", "expiration must be at least the interval"},
+				{"short-lifetime", "3m", "2m", "duration at least as long as the interval"},
 			}
 			var calls []tickerTestCall
 			for _, step := range steps {
@@ -101,7 +101,7 @@ func checkTickerFirstFire(t *testing.T, store conversation.TickerStore, minutes 
 	due := tickerTestStart.Add(time.Duration(minutes) * time.Minute)
 	timers, err := store.ListTickers(ctx, tickerTestKey, tickerTestStart)
 	if err != nil || len(timers) != 1 || timers[0].Name != "report" || timers[0].Description != description || timers[0].IntervalMinutes != minutes ||
-		!timers[0].NextAt.Equal(due) || !timers[0].ExpiresAt.Equal(tickerTestStart.Add(time.Hour)) {
+		!timers[0].NextAt.Equal(due) || timers[0].ExpiresAt == nil || !timers[0].ExpiresAt.Equal(tickerTestStart.Add(time.Hour)) {
 		t.Fatalf("stored timers = %+v, %v, want first due at %v with a 1h lifetime", timers, err, due)
 	}
 	for _, at := range []time.Time{tickerTestStart, due.Add(-time.Nanosecond)} {

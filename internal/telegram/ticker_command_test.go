@@ -81,6 +81,11 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 		checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "当前话题没有定时器。", "")
 
 		seedTicker(t, store, tickerTestKey)
+		permanent := conversation.TickerCommand{
+			Action: "set", Name: "weekly", Interval: "7d", ExpiresIn: "forever", Description: "📋 Weekly report",
+		}
+		_, err := permanent.Execute(ctx, store, tickerTestKey, tickerTestStart)
+		require.NoError(t, err)
 		require.True(t, queue.enqueue(incoming{command: commandTicker}))
 		got := waitTicker(t, ctx, outputs)
 		require.Equal(t, "sendMessage", got.method)
@@ -88,14 +93,20 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 		assert.Equal(t, strconv.Itoa(tickerTestKey.ThreadID), got.form.Get("message_thread_id"))
 		assert.Empty(t, got.form.Get("parse_mode"))
 		assert.Empty(t, got.form.Get("reply_markup"))
-		const prefix = "🗓️ 当前话题的定时器（1 个）\n\nreport\n间隔：每 5 分钟\n下次：今天 18:05\n到期：今天 19:00\n\n"
-		assert.Equal(t, prefix+tickerTestDescription, got.form.Get("text"))
+		const prefix = "🗓️ 当前话题的定时器（2 个）\n\nreport\n间隔：每 5 分钟\n下次：今天 18:05\n到期：今天 19:00\n\n"
+		weekly := prefix + tickerTestDescription + "\n\nweekly\n间隔：每 10080 分钟\n下次：" +
+			tickerTestStart.Add(7*24*time.Hour).In(beijingLocation).Format("2006-01-02 15:04") + "\n到期时间：永久\n\n"
+		assert.Equal(t, weekly+permanent.Description, got.form.Get("text"))
 		var entities []models.MessageEntity
 		require.NoError(t, json.Unmarshal([]byte(got.form.Get("entities")), &entities))
 		assert.Equal(t, []models.MessageEntity{{
 			Type:   models.MessageEntityTypeExpandableBlockquote,
 			Offset: len(utf16.Encode([]rune(prefix))),
 			Length: len(utf16.Encode([]rune(tickerTestDescription))),
+		}, {
+			Type:   models.MessageEntityTypeExpandableBlockquote,
+			Offset: len(utf16.Encode([]rune(weekly))),
+			Length: len(utf16.Encode([]rune(permanent.Description))),
 		}}, entities)
 		require.Empty(t, outputs)
 	})
@@ -105,11 +116,12 @@ func TestFormatTickerList(t *testing.T) {
 	t.Run("Beijing dates and literal description", func(t *testing.T) {
 		now := time.Date(2026, 12, 2, 16, 10, 0, 0, time.UTC)
 		const description = "🔍 *检查* <report> & [原文](https://example.invalid) >"
+		expiresAt := time.Date(2027, 1, 1, 15, 22, 47, 0, time.UTC)
 		reply := formatTickerList([]conversation.Ticker{{
 			Name:            "report",
 			IntervalMinutes: 30,
 			NextAt:          time.Date(2026, 12, 3, 15, 52, 24, 0, time.UTC),
-			ExpiresAt:       time.Date(2027, 1, 1, 15, 22, 47, 0, time.UTC),
+			ExpiresAt:       &expiresAt,
 			Description:     description,
 		}}, now)
 		const prefix = "🗓️ 当前话题的定时器（1 个）\n\nreport\n间隔：每 30 分钟\n下次：今天 23:52\n到期：2027-01-01 23:22\n\n"
@@ -132,7 +144,7 @@ func TestFormatTickerList(t *testing.T) {
 			description := strings.Repeat(string(rune('😀'+i)), 200)
 			at := now.Add(30 * 24 * time.Hour)
 			tickers[i] = conversation.Ticker{
-				Name: name, IntervalMinutes: 43200, NextAt: at, ExpiresAt: at, Description: description,
+				Name: name, IntervalMinutes: 43200, NextAt: at, ExpiresAt: &at, Description: description,
 			}
 			fmt.Fprintf(&want, "\n\n%s\n间隔：每 43200 分钟\n下次：2027-01-03 00:00\n到期：2027-01-03 00:00\n\n", name)
 			expectedEntities = append(expectedEntities, models.MessageEntity{
@@ -153,7 +165,11 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 	for _, command := range []contextCommand{commandNew, commandCompact} {
 		t.Run(string(command), func(t *testing.T) {
 			store := openContextTestStore(t)
-			seedTicker(t, store, tickerTestKey)
+			cmd := conversation.TickerCommand{
+				Action: "set", Name: "report", Interval: "5m", ExpiresIn: "forever", Description: tickerTestDescription,
+			}
+			_, err := cmd.Execute(t.Context(), store, tickerTestKey, tickerTestStart)
+			require.NoError(t, err)
 			other := conversation.Key{ChatID: tickerTestKey.ChatID, ThreadID: 43}
 			seedTicker(t, store, other)
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)

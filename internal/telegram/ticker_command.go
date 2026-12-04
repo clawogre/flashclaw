@@ -55,8 +55,13 @@ func formatTickerList(tickers []conversation.Ticker, now time.Time) finalReply {
 	// Eight entries with 200 astral characters each still fit in one message.
 	entities := make([]models.MessageEntity, 0, len(tickers))
 	for _, ticker := range tickers {
-		fmt.Fprintf(&text, "\n\n%s\n间隔：每 %d 分钟\n下次：%s\n到期：%s\n\n",
-			ticker.Name, ticker.IntervalMinutes, formatTime(ticker.NextAt), formatTime(ticker.ExpiresAt))
+		fmt.Fprintf(&text, "\n\n%s\n间隔：每 %d 分钟\n下次：%s\n",
+			ticker.Name, ticker.IntervalMinutes, formatTime(ticker.NextAt))
+		if ticker.ExpiresAt == nil {
+			text.WriteString("到期时间：永久\n\n")
+		} else {
+			fmt.Fprintf(&text, "到期：%s\n\n", formatTime(*ticker.ExpiresAt))
+		}
 		entities = append(entities, models.MessageEntity{
 			Type:   models.MessageEntityTypeExpandableBlockquote,
 			Offset: utf16Units(text.String()),
