@@ -102,11 +102,11 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerStore, key Key, 
 	switch c.Action {
 	case "set":
 		interval := parseTickerDuration(c.Interval)
-		if interval < 3*time.Minute || interval > maxTickerLife {
+		if interval < 3*time.Minute {
 			return TickerResult{}, errors.New("interval must be 3m–30d, using a whole number followed by m, h or d")
 		}
 		lifetime := parseTickerDuration(c.ExpiresIn)
-		if lifetime < interval || lifetime > maxTickerLife {
+		if lifetime < interval {
 			return TickerResult{}, errors.New("expiration must be at least the interval and at most 30d, using m, h or d")
 		}
 		description := strings.TrimSpace(c.Description)
