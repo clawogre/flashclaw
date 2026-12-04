@@ -18,18 +18,19 @@ import (
 )
 
 type Generation struct {
-	span          trace.Span
-	now           func() time.Time
-	queue         *exportQueue
-	requestModel  string
-	request       []byte
-	response      *responseCapture
-	streamOutput  []byte
-	responseModel string
-	usage         map[string]any
-	interruption  string
-	start, first  time.Time
-	completion    time.Time
+	span            trace.Span
+	now             func() time.Time
+	queue           *exportQueue
+	requestModel    string
+	request         []byte
+	response        *responseCapture
+	streamOutput    []byte
+	responsePreview []byte
+	responseModel   string
+	usage           map[string]any
+	interruption    string
+	start, first    time.Time
+	completion      time.Time
 }
 
 const dropGeneration = attribute.Key("flashclaw.internal.drop_generation")
@@ -54,6 +55,21 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 			attribute.String(metadata+"attempt", strconv.FormatInt(turn.attempts.Add(1), 10)),
 		))
 	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, requestModel: model, request: body}
+}
+
+// CaptureRequest supplies a request body after provider-specific privacy checks.
+func (g *Generation) CaptureRequest(body []byte) {
+	if g != nil {
+		g.request = body
+	}
+}
+
+// OmitRequest records a fixed reason for withholding request content.
+func (g *Generation) OmitRequest(reason string) {
+	if g != nil {
+		g.request = nil
+		g.span.SetAttributes(attribute.String(metadata+"input_loss", reason))
+	}
 }
 
 func (g *Generation) HTTPStatus(code int) {
@@ -117,6 +133,18 @@ func (g *Generation) StreamOutput(body []byte) {
 		body = []byte("{}")
 	}
 	g.streamOutput = body
+}
+
+// OmitWireResponse records a fixed loss reason and an optional preview that
+// the provider has checked for sensitive content. No response bytes are read.
+func (g *Generation) OmitWireResponse(reason string, preview []byte) {
+	if g == nil {
+		return
+	}
+	g.span.SetAttributes(attribute.String(metadata+"output_loss", reason))
+	if len(preview) <= PayloadLimit {
+		g.responsePreview = preview
+	}
 }
 
 // ResponseDetails keeps only the model and usage from streamed responses.
@@ -257,6 +285,9 @@ func (g *Generation) recordContent() bool {
 		)
 	}
 	if r == nil {
+		if g.responsePreview != nil {
+			g.span.SetAttributes(attribute.String("langfuse.observation.output", string(g.responsePreview)))
+		}
 		return true
 	}
 	if rawResponse != "" {

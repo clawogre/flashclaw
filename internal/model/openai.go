@@ -30,15 +30,17 @@ const (
 
 // OpenAI implements the OpenAI-compatible Chat Completions API.
 type OpenAI struct {
-	arkPlan     bool
-	endpoint    string
-	name        string
-	key         string
-	prompt      string
-	http        *http.Client
-	tools       tools.ToolSet
-	imageBudget ImageRequestBudget
-	textCounter texttokens.Counter
+	arkPlan          bool
+	copilot          *CopilotSession
+	copilotInference *copilotInference
+	endpoint         string
+	name             string
+	key              string
+	prompt           string
+	http             *http.Client
+	tools            tools.ToolSet
+	imageBudget      ImageRequestBudget
+	textCounter      texttokens.Counter
 }
 
 // ValidateOpenAIConnection checks provider settings without constructing a model.
@@ -107,12 +109,14 @@ func (p *OpenAI) WithImageRequestBudget(budget ImageRequestBudget) *OpenAI {
 }
 
 type openAIRequest struct {
-	Model       string          `json:"model"`
-	Messages    []openAIMessage `json:"messages"`
-	Tools       []openAITool    `json:"tools,omitempty"`
-	images      map[int][]openAIContentPart
-	imageBudget ImageRequestBudget
-	textCounter texttokens.Counter
+	copilotReasoning map[string][]copilotObject
+	copilot          *copilotInference
+	Model            string          `json:"model"`
+	Messages         []openAIMessage `json:"messages"`
+	Tools            []openAITool    `json:"tools,omitempty"`
+	images           map[int][]openAIContentPart
+	imageBudget      ImageRequestBudget
+	textCounter      texttokens.Counter
 }
 
 type openAIMessage struct {
@@ -147,7 +151,8 @@ type openAIToolCall struct {
 }
 
 type openAIChoice struct {
-	Message struct {
+	copilotReasoning []copilotObject
+	Message          struct {
 		Role               string          `json:"role"`
 		Phase              string          `json:"phase"`
 		Content            string          `json:"content"`
@@ -160,14 +165,22 @@ type openAIChoice struct {
 
 func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	defer func() { err = conversation.WorkInterruption(ctx, err) }()
-	ctx, turn := tracing.StartTurn(ctx, "openai.complete", "")
+	p, err = p.resolveCopilot(ctx)
+	if err != nil {
+		return "", err
+	}
+	span := "openai.complete"
+	if p.copilotInference != nil {
+		span = "github-copilot.complete"
+	}
+	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
 	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
 		return "", err
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
+	input := openAIRequest{copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
 	imageParts := make(map[int][]vision.ModelImage)
@@ -242,7 +255,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 		var followUps []string
 		var calls []openAIToolCall
-		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), func(body string) error { return rejectEcho(true, body) }, func(choice openAIChoice) error {
+		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(body string) error { return rejectEcho(true, body) }, func(choice openAIChoice) error {
 			if err := rejectEcho(false, choice.Message.Content); err != nil {
 				return err
 			}
@@ -292,7 +305,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", ctx.Err()
 		}
 		if len(calls) != 0 {
-			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, &ids, &imageParts, encode)
+			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice.copilotReasoning, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
 			}
@@ -341,9 +354,17 @@ func (p *OpenAI) SummarizeDailyMemoryWithImages(ctx context.Context, input strin
 }
 
 func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript string, imageIDs []string) (summary string, err error) {
-	ctx, turn := tracing.StartTurn(ctx, "openai.summarize", "")
+	p, err = p.resolveCopilot(ctx)
+	if err != nil {
+		return "", err
+	}
+	span := "openai.summarize"
+	if p.copilotInference != nil {
+		span = "github-copilot.summarize"
+	}
+	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
-	input := openAIRequest{Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: []openAIMessage{
+	input := openAIRequest{copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
 	}}
@@ -368,7 +389,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		}
 		return "", err
 	}
-	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), func(body string) error {
+	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), false, func(body string) error {
 		return vision.RejectModelImageEcho(imageParts, true, body)
 	}, func(choice openAIChoice) error {
 		if err := vision.RejectModelImageEcho(imageParts, false, choice.Message.Content); err != nil {
@@ -533,7 +554,20 @@ func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.
 	return r.encode()
 }
 
+func (r openAIRequest) endsWithToolResult() bool {
+	for i := len(r.Messages) - 1; i > 0; i-- {
+		if len(r.images[i]) != 0 && r.Messages[i].Content == nil {
+			continue
+		}
+		return r.Messages[i].Role == "tool"
+	}
+	return false
+}
+
 func (r openAIRequest) wireRequest(includePixels bool) any {
+	if r.copilot != nil {
+		return r.copilot.wire(r, includePixels)
+	}
 	var request any = r
 	if len(r.images) != 0 {
 		messages := make([]any, len(r.Messages))
@@ -595,10 +629,16 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, reasoning []copilotObject, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
+	}
+	if len(reasoning) != 0 {
+		if input.copilotReasoning == nil {
+			input.copilotReasoning = make(map[string][]copilotObject)
+		}
+		input.copilotReasoning[wireCalls[0].ID] = reasoning
 	}
 	input.Messages = append(input.Messages, toolAssistantMessage(content, wireCalls))
 	// Reserve space for all result envelopes (and their fallback content)
@@ -719,9 +759,13 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	return batch, terminal, nil
 }
 
-func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, rejectEcho func(string) error, validate func(openAIChoice) error) (choice openAIChoice, err error) {
+func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, fromTool bool, rejectEcho func(string) error, validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	if err := ctx.Err(); err != nil {
 		return choice, err
+	}
+	if p.copilotInference != nil {
+		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
+		return p.copilotInference.chat(ctx, body, strict, operation, p.name, imageCount, fromTool, validate)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, bytes.NewReader(body))
 	if err != nil {

@@ -68,6 +68,10 @@ func usageLines(usage model.AccountUsage, err error) []string {
 	if errors.Is(err, model.ErrUsageUnsupported) {
 		return []string{"此供应商暂不支持查询用量。"}
 	}
+	if errors.Is(err, model.ErrCopilotNotLoggedIn) || errors.Is(err, model.ErrCopilotLoginExpired) || errors.Is(err, model.ErrCopilotAccessDenied) {
+		_, detail := turnErrorDetails(err)
+		return []string{detail}
+	}
 	var lines []string
 	if err != nil {
 		if usage.Plan == "" && usage.Status == "" && usage.Expires.IsZero() && len(usage.Groups) == 0 {
@@ -109,7 +113,10 @@ func usageWindowLine(window model.UsageWindow) string {
 		name += "（" + window.Duration.String() + "）"
 	}
 	var parts []string
-	if window.UsedPercent != nil {
+	if window.RemainingPercent != nil {
+		left := strconv.FormatFloat(*window.RemainingPercent, 'f', -1, 64)
+		parts = append(parts, "剩余 "+left+"%")
+	} else if window.UsedPercent != nil {
 		used := strconv.FormatFloat(*window.UsedPercent, 'f', -1, 64)
 		left := strconv.FormatFloat(max(0, 100-*window.UsedPercent), 'f', 6, 64)
 		left = strings.TrimRight(strings.TrimRight(left, "0"), ".")

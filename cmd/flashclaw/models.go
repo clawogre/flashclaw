@@ -16,6 +16,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
 	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"git.wolfogre.com/clawogre/flashclaw/internal/workspace"
 )
 
 type summaryModel interface {
@@ -39,6 +40,7 @@ type turnModels struct {
 type configuredProvider struct {
 	connection config.Provider
 	oauth      *codex.Session
+	copilot    *model.CopilotSession
 	catalog    *model.Catalog
 	usage      model.UsageQuery
 }
@@ -63,6 +65,10 @@ func (m turnModels) ModelCatalog(ctx context.Context, id string) ([]model.Catalo
 	if !ok {
 		return nil, false, conversation.ErrTopicModelUnavailable
 	}
+	if p.copilot != nil {
+		entries, err := p.copilot.DiscoverModels(ctx)
+		return entries, false, err
+	}
 	entries, cached, err := p.catalog.List(ctx)
 	if p.connection.Backend == "ark-agent-plan" {
 		entries = slices.DeleteFunc(entries, func(entry model.CatalogEntry) bool { return ark.KnownNonChat(entry.ID) })
@@ -70,7 +76,30 @@ func (m turnModels) ModelCatalog(ctx context.Context, id string) ([]model.Catalo
 	return entries, cached, err
 }
 
+func (m turnModels) LiveModelCatalog(id string) bool {
+	return m.providers[id].copilot != nil
+}
+
+func (m turnModels) ValidateTopicModelChoice(ctx context.Context, ref string) error {
+	id, name, _ := config.SplitModelRef(ref)
+	p := m.providers[id]
+	if p.copilot == nil {
+		return nil
+	}
+	entries, err := p.copilot.DiscoverModels(ctx)
+	if err != nil {
+		return err
+	}
+	if !slices.ContainsFunc(entries, func(entry model.CatalogEntry) bool { return entry.ID == name }) {
+		return conversation.ErrTopicModelUnavailable
+	}
+	return nil
+}
+
 func (m turnModels) ProviderLabel(id string) string {
+	if m.providers[id].copilot != nil {
+		return "GitHub Copilot (" + id + ")"
+	}
 	if m.providers[id].connection.Backend == "ark-agent-plan" {
 		return "Ark Agent Plan (" + id + ")"
 	}
@@ -88,7 +117,7 @@ func (m turnModels) ProviderUsage(ctx context.Context, id string) (model.Account
 func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 	id, name, valid := config.SplitModelRef(ref)
 	p, found := m.providers[id]
-	if !valid || !found || p.catalog.KnownNonChat(name) || p.connection.Backend == "ark-agent-plan" && ark.KnownNonChat(name) {
+	if !valid || !found || p.catalog != nil && p.catalog.KnownNonChat(name) || p.connection.Backend == "ark-agent-plan" && ark.KnownNonChat(name) {
 		return nil, conversation.ErrTopicModelUnavailable
 	}
 	if ref == m.defaultRef {
@@ -116,12 +145,16 @@ func (m fixedTurnModel) Complete(ctx context.Context, messages []conversation.Me
 	return reply, err
 }
 
-func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry, logger *zap.Logger) (turnModels, error) {
+func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry, logger *zap.Logger, layouts ...workspace.Layout) (turnModels, error) {
 	if err := cfg.ValidateModelRefs(); err != nil {
 		return turnModels{}, err
 	}
 	result := turnModels{defaultRef: cfg.Model.Ref, chat: cfg.Model, prompt: prompt,
 		registry: registry, logger: logger, providers: make(map[string]configuredProvider)}
+	var layout workspace.Layout
+	if len(layouts) != 0 {
+		layout = layouts[0]
+	}
 	var oauth *codex.Session
 	for id, connection := range cfg.Providers {
 		provider := configuredProvider{connection: connection}
@@ -148,6 +181,13 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			provider.oauth = oauth
 			provider.usage = oauth.Usage
 			provider.catalog = model.NewCatalog(connection.Models, oauth.DiscoverModels)
+		case "github-copilot":
+			session, err := copilotSession(id, connection, layout)
+			if err != nil {
+				return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
+			}
+			provider.copilot = session
+			provider.usage = session.Usage
 		case "ark-agent-plan":
 			for _, field := range []struct{ name, value string }{
 				{"api_key", connection.APIKey}, {"access_key_id", connection.AccessKeyID}, {"secret_access_key", connection.SecretAccessKey},
@@ -164,7 +204,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			provider.catalog = model.NewCatalog(connection.Models, management.DiscoverModels)
 			provider.usage = management.Usage
 		default:
-			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth or ark-agent-plan", id)
+			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth, github-copilot or ark-agent-plan", id)
 		}
 		result.providers[id] = provider
 	}
@@ -203,6 +243,9 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 	}
 	if strings.TrimSpace(params.ReasoningEffort) != "" {
 		return nil, errors.New("reasoning_effort requires the codex-oauth backend")
+	}
+	if p.copilot != nil {
+		return p.copilot.NewModel(name, prompt).WithTools(registry).WithImageRequestBudget(budget), nil
 	}
 	key := strings.TrimSpace(p.connection.APIKey)
 	var backend *model.OpenAI

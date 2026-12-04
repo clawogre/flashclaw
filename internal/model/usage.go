@@ -28,6 +28,7 @@ type UsageWindow struct {
 	Duration          time.Duration
 	Reset             time.Time
 	UsedPercent       *float64
+	RemainingPercent  *float64
 	Quota, Used, Left string // Decimal AFP values. Empty means unavailable.
 }
 

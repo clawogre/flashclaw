@@ -44,7 +44,7 @@ func main() {
 	}
 }
 
-const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login] | flashclaw --version"
+const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id]] | flashclaw --version"
 
 func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
@@ -65,13 +65,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 		_, err := fmt.Fprintf(out, "flashclaw %s (commit %s)\n", version, buildCommit())
 		return err
 	}
-	command := ""
-	if flags.NArg() == 1 {
-		command = flags.Arg(0)
-		if command != "login" {
-			return errors.New(usage)
-		}
-	} else if flags.NArg() != 0 {
+	if flags.NArg() > 2 || (flags.NArg() != 0 && flags.Arg(0) != "login") {
 		return errors.New(usage)
 	}
 	if *dir == "" {
@@ -88,7 +82,22 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if layout.DataDir != "" && strings.TrimSpace(cfg.Codex.StateDir) == "" {
 		cfg.Codex.StateDir = filepath.Join(layout.DataDir, "credentials", "codex")
 	}
-	if command == "login" {
+	if flags.NArg() == 2 {
+		id := flags.Arg(1)
+		session, err := copilotSession(id, cfg.Providers[id], layout)
+		if err != nil {
+			return err
+		}
+		if err := session.Login(ctx, func(address, code string) error {
+			_, err := fmt.Fprintf(out, "Open %s and enter the one-time code %s. Do not share it.\n", address, code)
+			return err
+		}); err != nil {
+			return err
+		}
+		_, err = fmt.Fprintln(out, "GitHub Copilot login completed")
+		return err
+	}
+	if flags.NArg() == 1 {
 		return login(ctx, cfg.Codex, out)
 	}
 	prompt, err := workspace.ReadDefaultPrompt(layout.WorkDir)
@@ -153,7 +162,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if cfg.Memory.Enabled {
 		prompt += "\n\n" + memory.ChatInstructions
 	}
-	provider, err := modelsFromConfig(cfg, prompt, registry, logger)
+	provider, err := modelsFromConfig(cfg, prompt, registry, logger, layout)
 	if err != nil {
 		return err
 	}

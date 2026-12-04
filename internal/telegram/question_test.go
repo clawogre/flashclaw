@@ -43,6 +43,7 @@ type questionTestEvent struct {
 }
 
 type questionBotTest struct {
+	key      conversation.Key
 	t        *testing.T
 	ctx      context.Context
 	updates  chan []models.Update
@@ -59,9 +60,14 @@ func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questi
 
 func startQuestionBotTestWithModel(t *testing.T, store conversation.ContextStore, override conversation.Model) *questionBotTest {
 	t.Helper()
+	return startQuestionBotTestForKey(t, store, override, conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic})
+}
+
+func startQuestionBotTestForKey(t *testing.T, store conversation.ContextStore, override conversation.Model, key conversation.Key) *questionBotTest {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	f := &questionBotTest{
-		t: t, ctx: ctx, updates: make(chan []models.Update, 1), requests: make(chan []conversation.Message, 20),
+		t: t, key: key, ctx: ctx, updates: make(chan []models.Update, 1), requests: make(chan []conversation.Message, 20),
 		output: make(chan questionTestEvent, 20), acks: make(chan string, 32),
 	}
 	var sentID atomic.Int32
@@ -84,7 +90,7 @@ func startQuestionBotTestWithModel(t *testing.T, store conversation.ContextStore
 		case "sendMessage", "sendRichMessage", "editMessageReplyMarkup", "editMessageText":
 			chat, _ := strconv.ParseInt(r.FormValue("chat_id"), 10, 64)
 			thread, _ := strconv.Atoi(r.FormValue("message_thread_id"))
-			if chat != questionTestChat || r.FormValue("parse_mode") != "" {
+			if chat != key.ChatID || r.FormValue("parse_mode") != "" {
 				t.Errorf("unexpected chat or parse_mode for %s", method)
 			}
 			m := models.Message{
@@ -92,7 +98,7 @@ func startQuestionBotTestWithModel(t *testing.T, store conversation.ContextStore
 			}
 			if method == "editMessageReplyMarkup" || method == "editMessageText" {
 				m.ID, _ = strconv.Atoi(r.FormValue("message_id"))
-				thread = questionTestTopic
+				thread = key.ThreadID
 			} else {
 				m.ID = 1000 + int(sentID.Add(1))
 			}
@@ -161,7 +167,7 @@ func startQuestionBotTestWithModel(t *testing.T, store conversation.ContextStore
 	done := make(chan error, 1)
 	workspace := t.TempDir()
 	go func() {
-		done <- run(ctx, contextTestToken, []int64{questionTestChat}, questionTestUser, backend, store, zap.NewNop(), workspace, opts...)
+		done <- run(ctx, contextTestToken, []int64{key.ChatID}, questionTestUser, backend, store, zap.NewNop(), workspace, opts...)
 	}()
 	f.stop = sync.OnceFunc(func() {
 		cancel()
@@ -223,7 +229,7 @@ func (f *questionBotTest) expectEvent(method string) questionTestEvent {
 	f.t.Helper()
 	select {
 	case got := <-f.output:
-		if got.method != method || got.MessageThreadID != questionTestTopic {
+		if got.method != method || got.MessageThreadID != f.key.ThreadID {
 			f.t.Fatalf("expected %s in the question topic, got %+v", method, got)
 		}
 		return got
