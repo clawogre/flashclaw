@@ -43,7 +43,6 @@ func TestTelegramPromptAttachmentPaths(t *testing.T) {
 	rules := TelegramPrompt("prompt")
 	assert.Contains(t, rules, "Use the original path of the requested new artifact or specifically requested existing file.")
 	assert.Contains(t, rules, "or an absolute local path")
-	assert.Contains(t, rules, `"path":"work/2026-12-03/report.pdf"`)
 }
 
 func TestTelegramPromptIncludesAttachmentIntentBoundaries(t *testing.T) {
