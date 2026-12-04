@@ -143,8 +143,8 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 			}
 			return marker + result.Output, nil
 		}),
-		reply: func(_ context.Context, source, content string) error {
-			posts <- testQuestionCard{id: source, content: content}
+		reply: func(_ context.Context, in incoming, content string) error {
+			posts <- testQuestionCard{id: in.id, content: content}
 			return nil
 		},
 	}
