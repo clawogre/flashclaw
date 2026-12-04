@@ -140,7 +140,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}, "", nil, zap.NewNop())
 	require.NoError(t, err)
 	_, stop, err := startMemory(ctx,
-		workspace.Layout{WorkDir: dir}, path, history, provider.summaryModel, zap.NewNop(), recorder)
+		workspace.Layout{WorkDir: dir}, path, history, provider.summaryModel, zap.NewNop(), recorder, nil)
 	require.NoError(t, err)
 	stopWorker := sync.OnceFunc(stop)
 	defer stopWorker()

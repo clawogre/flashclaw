@@ -1,6 +1,6 @@
 -- name: BeginTurn :one
-INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, image_ids, image_group_id)
-VALUES (?, ?, ?, '', ?, ?)
+INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, image_ids, image_group_id, memory_excluded)
+VALUES (?, ?, ?, '', ?, ?, ?)
 RETURNING id;
 
 -- name: AddTurnInputs :execrows

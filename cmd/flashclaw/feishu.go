@@ -3,11 +3,13 @@ package main
 import (
 	"context"
 	"path/filepath"
+	"time"
 
 	"go.uber.org/zap"
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/feishu"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
@@ -24,35 +26,79 @@ func runWithFeishu(ctx context.Context, logger *zap.Logger, cfg config.Config, p
 		state = filepath.Join(layout.WorkDir, ".flashclaw-feishu")
 	}
 
-	if !telegramConfigured(cfg.Telegram) {
-		providers, err := modelsFromConfig(cfg, promptForFeishu, nil, logger, layout)
+	if err := cfg.Feishu.Validate(); err != nil {
+		return err
+	}
+	var history *sqlite.Store
+	var path string
+	var providers turnModels
+	var err error
+	withTelegram := telegramConfigured(cfg.Telegram)
+	if withTelegram {
+		if err := validateTelegram(cfg.Telegram); err != nil {
+			return err
+		}
+		providers, err = telegramModels(cfg, prompt, registry, logger, layout)
+	} else {
+		providers, err = modelsFromConfig(cfg, promptForFeishu, nil, logger, layout)
+	}
+	if err != nil {
+		return err
+	}
+	model := providers.Model
+	if withTelegram {
+		id, name, _ := config.SplitModelRef(cfg.Model.Ref)
+		// Reuse provider sessions with a separate prompt and grants.
+		model, err = providers.providers[id].newModel(name, cfg.Model, promptForFeishu, nil, logger)
 		if err != nil {
 			return err
 		}
-		return feishu.Run(ctx, *cfg.Feishu, state, providers.Model, logger)
+		history, path, err = openTelegramHistory(ctx, cfg, layout)
+		if err != nil {
+			return err
+		}
+		defer history.Close()
 	}
 
-	if err := validateTelegram(cfg.Telegram); err != nil {
-		return err
+	var sources *feishu.MemorySources
+	if cfg.Memory.Enabled {
+		startup, cancel := context.WithTimeout(ctx, 5*time.Second)
+		sources, err = feishu.OpenMemorySources(startup, state, *cfg.Feishu, logger)
+		cancel()
+		if err != nil {
+			logger.Error("Start Feishu memory sources failed")
+		} else {
+			defer sources.Close()
+		}
 	}
-	providers, err := telegramModels(cfg, prompt, registry, logger, layout)
-	if err != nil {
-		return err
+	load, stop, collecting := workspaceMemory(ctx, cfg, layout, path, history, providers.summaryModel, logger, recorder, sources)
+	defer stop()
+	shared := feishu.Memory{Load: load}
+	if collecting {
+		shared.Sources = sources
 	}
-	id, name, _ := config.SplitModelRef(cfg.Model.Ref)
-	// Reuse the provider sessions and bind a separate platform prompt and grants.
-	model, err := providers.providers[id].newModel(name, cfg.Model, promptForFeishu, nil, logger)
-	if err != nil {
-		return err
+
+	if !withTelegram {
+		return feishu.Run(ctx, *cfg.Feishu, state, model, logger, shared)
 	}
+	return runPlatforms(ctx, func(runCtx context.Context) error {
+		return feishu.Run(runCtx, *cfg.Feishu, state, model, logger, shared)
+	}, func(runCtx context.Context) error {
+		return serveTelegram(runCtx, logger, cfg, layout, providers, history, path, load)
+	})
+}
+
+// runPlatforms joins both transports before the caller closes shared storage.
+func runPlatforms(ctx context.Context, runFeishu, runTelegram func(context.Context) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	exit := make(chan error, 1)
 	go func() {
-		exit <- feishu.Run(ctx, *cfg.Feishu, state, model, logger)
+		err := runFeishu(ctx)
 		cancel()
+		exit <- err
 	}()
-	telegramErr := runTelegram(ctx, logger, cfg, layout, recorder, providers)
+	telegramErr := runTelegram(ctx)
 	cancel()
 	if feishuErr := <-exit; feishuErr != nil {
 		return feishuErr

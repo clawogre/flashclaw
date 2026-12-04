@@ -29,6 +29,18 @@ type ConversationContext struct {
 	RoutingSessionID string
 }
 
+type FeishuDailyCommit struct {
+	EpochID int64
+	Day     string
+}
+
+type FeishuMemorySource struct {
+	ChatDigest string
+	Identity   string
+	IsGroup    int64
+	LastEpoch  int64
+}
+
 type Image struct {
 	ID                string
 	Sha1              string
@@ -143,11 +155,12 @@ type TopicModel struct {
 }
 
 type Turn struct {
-	ID            int64
-	ChatID        int64
-	ThreadID      int64
-	UserText      string
-	AssistantText string
-	ImageIds      string
-	ImageGroupID  string
+	ID             int64
+	ChatID         int64
+	ThreadID       int64
+	UserText       string
+	AssistantText  string
+	ImageIds       string
+	ImageGroupID   string
+	MemoryExcluded int64
 }

@@ -43,6 +43,33 @@ func (q *Queries) GetMemoryRollupActivation(ctx context.Context) (GetMemoryRollu
 	return i, err
 }
 
+const listMemoryRollupSources = `-- name: ListMemoryRollupSources :many
+SELECT kind, source FROM memory_rollup_sources ORDER BY kind, source
+`
+
+func (q *Queries) ListMemoryRollupSources(ctx context.Context) ([]MemoryRollupSource, error) {
+	rows, err := q.db.QueryContext(ctx, listMemoryRollupSources)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []MemoryRollupSource
+	for rows.Next() {
+		var i MemoryRollupSource
+		if err := rows.Scan(&i.Kind, &i.Source); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const memoryRollupDone = `-- name: MemoryRollupDone :one
 SELECT EXISTS (
     SELECT 1 FROM memory_rollup_sources WHERE kind = ? AND source = ?
@@ -59,6 +86,23 @@ func (q *Queries) MemoryRollupDone(ctx context.Context, arg MemoryRollupDonePara
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
+}
+
+const mergeMemoryRollupActivation = `-- name: MergeMemoryRollupActivation :exec
+INSERT INTO memory_rollup_activation (id, first_day, first_week)
+VALUES (1, ?, ?)
+ON CONFLICT (id) DO UPDATE SET first_day = excluded.first_day, first_week = excluded.first_week
+WHERE excluded.first_day < memory_rollup_activation.first_day
+`
+
+type MergeMemoryRollupActivationParams struct {
+	FirstDay  string
+	FirstWeek string
+}
+
+func (q *Queries) MergeMemoryRollupActivation(ctx context.Context, arg MergeMemoryRollupActivationParams) error {
+	_, err := q.db.ExecContext(ctx, mergeMemoryRollupActivation, arg.FirstDay, arg.FirstWeek)
+	return err
 }
 
 const recordMemoryRollupActivation = `-- name: RecordMemoryRollupActivation :exec

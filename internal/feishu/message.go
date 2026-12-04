@@ -15,9 +15,10 @@ import (
 )
 
 type incoming struct {
-	chat string
-	id   string
-	text string
+	chat  string
+	id    string
+	text  string
+	group bool
 }
 
 var (
@@ -59,6 +60,7 @@ func accept(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incoming, bool) 
 	switch value(msg.ChatType) {
 	case "p2p":
 	case "group":
+		in.group = true
 		if !slices.Contains(cfg.GroupChatIDs, in.chat) {
 			return incoming{}, false
 		}

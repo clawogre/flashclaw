@@ -2,8 +2,10 @@ package memory
 
 import (
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"iter"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -351,4 +353,62 @@ func TestRequestChecksFinalJSONAndByteCap(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSharedWorkerKeepsTelegramBacklogAcrossFeishuOnlyRun(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	telegram := &fakeEpochSource{
+		e:    conversation.Epoch{ID: 1, CurrentVersion: 1},
+		rows: []conversation.StoredTurn{{ID: 1, User: "telegram-only source fixture"}},
+	}
+	feishu := &fakeEpochSource{
+		e:    conversation.Epoch{ID: 1, CurrentVersion: 1},
+		rows: []conversation.StoredTurn{{ID: 1, User: "feishu-only source fixture"}},
+	}
+	var collected []string
+	summary := func(_ context.Context, kind, input string) (string, error) {
+		require.Equal(t, "day", kind)
+		var data dailyInput
+		require.NoError(t, json.Unmarshal([]byte(input), &data))
+		require.Len(t, data.Turns, 1)
+		collected = append(collected, data.Turns[0].User)
+		return noChange, nil
+	}
+	advance := func(source *fakeEpochSource) func(context.Context, int64, int64) error {
+		return func(_ context.Context, _, v int64) error {
+			source.e.MemoryVersion = v
+			return nil
+		}
+	}
+	pending := WithAdditionalEpochs(func(_ context.Context, _ int) iter.Seq[EpochJob] {
+		return func(yield func(EpochJob) bool) {
+			if feishu.e.MemoryVersion < feishu.e.CurrentVersion {
+				yield(EpochJob{SourceID: strings.Repeat("a", 64), ID: 1, Source: feishu, Advance: advance(feishu)})
+			}
+		}
+	})
+
+	legacy, err := Open(dir, "", telegram, advance(telegram), summary, zap.NewNop())
+	require.NoError(t, err)
+	require.NoError(t, legacy.queue.Put(binary.LittleEndian.AppendUint64(nil, 1)))
+	require.NoError(t, legacy.Close())
+
+	feishuOnly, err := Open(dir, "", nil, nil, summary, zap.NewNop(), WithoutTelegramQueue(), pending)
+	require.NoError(t, err)
+	feishuOnly.drain(ctx)
+	require.NoError(t, feishuOnly.Close())
+	require.Equal(t, []string{"feishu-only source fixture"}, collected)
+	require.Zero(t, telegram.e.MemoryVersion)
+	require.EqualValues(t, 1, feishu.e.MemoryVersion)
+
+	feishu.e.CurrentVersion = 2
+	feishu.rows = []conversation.StoredTurn{{ID: 2, User: "second Feishu fixture"}}
+	both, err := Open(dir, "", telegram, advance(telegram), summary, zap.NewNop(), pending)
+	require.NoError(t, err)
+	defer both.Close()
+	both.drain(ctx)
+	require.Equal(t, []string{"feishu-only source fixture", "telegram-only source fixture", "second Feishu fixture"}, collected)
+	require.EqualValues(t, 1, telegram.e.MemoryVersion)
+	require.EqualValues(t, 2, feishu.e.MemoryVersion)
 }
