@@ -7,10 +7,11 @@ import (
 	"io"
 	"testing"
 
-	"github.com/nsqio/go-diskqueue"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zapcore"
+
+	"flashclaw/internal/diskqueue"
 )
 
 func TestDiagnosticLogger(t *testing.T) {
@@ -23,6 +24,7 @@ func TestDiagnosticLogger(t *testing.T) {
 		{"read failure", "langfuse-observations", "DISKQUEUE(%s) reading at %d of %s - %s", diskqueue.ERROR, "error", "read_failed"},
 		{"quarantine attempt", "langfuse-observations", "DISKQUEUE(%s) jump to next file and saving bad file as %s", diskqueue.WARN, "warn", "segment_quarantine_attempt"},
 		{"quarantine failure", "memory-epochs", "DISKQUEUE(%s) failed to rename bad diskqueue file %s to %s", diskqueue.ERROR, "error", "segment_quarantine_failed"},
+		{"metadata read failure", "memory-epochs", "DISKQUEUE(%s) failed to retrieveMetaData - %s", diskqueue.ERROR, "error", "metadata_read_failed"},
 		{"fatal sync failure", "memory-epochs", "DISKQUEUE(%s) failed to sync - %s", diskqueue.FATAL, "error", "sync_failed"},
 		{"higher unknown severity", "memory-epochs", "DISKQUEUE(%s) failed to sync - %s", diskqueue.FATAL + 1, "error", "sync_failed"},
 		{"unknown template", "memory-epochs", "DISKQUEUE(%s) failed to sync - %s /synthetic/private-template", diskqueue.WARN, "warn", "unknown"},
