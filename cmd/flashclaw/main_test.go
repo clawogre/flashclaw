@@ -108,26 +108,58 @@ func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
 	}
 }
 
-func TestHistoryPathKeepsXDGDefault(t *testing.T) {
+func TestHistoryPath(t *testing.T) {
 	root := t.TempDir()
-	t.Setenv("HOME", root)
-	t.Setenv("XDG_STATE_HOME", "relative-path")
+	data := filepath.Join(root, "data")
+	state := filepath.Join(root, "xdg")
 	t.Setenv("FLASHCLAW_DB_PATH", "legacy-ignored.sqlite3")
-	for _, tt := range []struct {
-		cfg  config.Storage
-		want string
+	for _, tc := range []struct {
+		name            string
+		dbPath, dataDir string
+		state, home     string
+		want, wantError string
 	}{
-		{config.Storage{}, filepath.Join(root, ".local", "state", "flashclaw", "history.sqlite3")},
-		{config.Storage{DBPath: "explicit.sqlite3"}, "explicit.sqlite3"},
+		{
+			name:   "trimmed relative override takes priority",
+			dbPath: " \tspecified.db\n", dataDir: data, state: state, home: root,
+			want: "specified.db",
+		},
+		{
+			name:   "explicit path without a data directory",
+			dbPath: "explicit.sqlite3",
+			want:   "explicit.sqlite3",
+		},
+		{
+			name:   "data directory takes priority over XDG",
+			dbPath: " \t", dataDir: data, state: state, home: root,
+			want: filepath.Join(data, "database", "history.sqlite3"),
+		},
+		{
+			name:  "absolute XDG state directory",
+			state: state, home: root,
+			want: filepath.Join(state, "flashclaw", "history.sqlite3"),
+		},
+		{
+			name:  "relative XDG state directory falls back to home",
+			state: "relative-path", home: root,
+			want: filepath.Join(root, ".local", "state", "flashclaw", "history.sqlite3"),
+		},
+		{
+			name:      "home directory unavailable",
+			wantError: "set storage.db_path or provide a home directory",
+		},
 	} {
-		got, err := historyPath(tt.cfg)
-		if err != nil || got != tt.want {
-			t.Errorf("wanted %q, got %q, %v", tt.want, got, err)
-		}
-	}
-	t.Setenv("XDG_STATE_HOME", filepath.Join(root, "xdg"))
-	if got, err := historyPath(config.Storage{}); err != nil || got != filepath.Join(root, "xdg", "flashclaw", "history.sqlite3") {
-		t.Fatalf("XDG history path: %q, %v", got, err)
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", tc.home)
+			t.Setenv("XDG_STATE_HOME", tc.state)
+			got, err := historyPath(config.Storage{DBPath: tc.dbPath}, tc.dataDir)
+			if tc.wantError != "" {
+				require.EqualError(t, err, tc.wantError)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.want, got)
+		})
 	}
 }
 
@@ -177,13 +209,6 @@ func TestDispatchUsesPrivateDataConfiguration(t *testing.T) {
 	}
 	writeConfig(t, filepath.Join(data, config.DefaultPath), "providers: {test: {backend: codex-oauth}}\nmodel: {ref: test/test-model}\n")
 	assert.ErrorContains(t, dispatch(t.Context(), quietLogger(), args, io.Discard), "telegram.token")
-	want := filepath.Join(data, "database", "history.sqlite3")
-	if got, err := botHistoryPath(config.Storage{}, data); err != nil || got != want {
-		t.Fatalf("default database path = %q, %v, want %q", got, err, want)
-	}
-	if got, err := botHistoryPath(config.Storage{DBPath: "specified.db"}, data); err != nil || got != "specified.db" {
-		t.Fatalf("custom database path changed: %q, %v", got, err)
-	}
 }
 
 func TestDispatchLoginUsesSplitLayout(t *testing.T) {
