@@ -11,6 +11,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
 )
 
 type summarizingModel struct {
@@ -96,7 +98,10 @@ func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
 
 func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 	const priorSummary = "summary from a prior compaction"
-	const newSummary = "summary of all eligible turns"
+	newSummary := strings.Repeat("雪", 32_001)
+	tokens, ok := texttokens.Count(nil, newSummary)
+	require.True(t, ok)
+	require.EqualValues(t, 32_001, tokens)
 	const initialInput = "initial input"
 	history := &fakeHistory{}
 	history.seed(Turn{User: "archived question", Assistant: "archived reply"})
@@ -265,6 +270,7 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 		history.seed(turn.Turn)
 	}
 	snapshot := history.state
+	summary := strings.Repeat("雪", 32_001)
 	var calls int
 	model := summarizingModel{summarize: func(_ context.Context, transcript string) (string, error) {
 		calls++
@@ -272,11 +278,11 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 		if calls != 1 || history.state != snapshot || got.PreviousSummary != prior || !reflect.DeepEqual(got.Turns, want) {
 			t.Fatal("manual compaction did not send the full active snapshot before saving")
 		}
-		return "compact facts", nil
+		return summary, nil
 	}}
 	result, err := New(model, history, Key{}).Compact(t.Context())
 	if err != nil || result.Outcome != CompactionApplied || calls != 1 || history.saves != 1 ||
-		history.state.ThroughID != snapshot.LastID || len(history.turns) != len(want)+1 {
+		history.state.ThroughID != snapshot.LastID || history.state.Summary != summary || len(history.turns) != len(want)+1 {
 		t.Fatalf("manual result=%+v calls=%d saves=%d err=%v", result, calls, history.saves, err)
 	}
 }
@@ -287,19 +293,26 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 	overflowErr := fmt.Errorf("%w: %s", ErrCompactionInputTooLarge, providerDetail)
 	readErr := errors.New("test context reload error")
 	for _, tc := range []struct {
-		name        string
-		failReload  bool
-		summaryErr  error
-		wantErr     error
-		wantCommits int
+		name         string
+		failReload   bool
+		largeHandoff bool
+		summaryErr   error
+		wantErr      error
+		wantCommits  int
 	}{
 		{name: "provider fails", summaryErr: providerErr, wantErr: providerErr},
 		{name: "backend rejects the context", summaryErr: overflowErr, wantErr: ErrCompactionInputTooLarge},
 		{name: "reload fails after save", failReload: true, wantErr: readErr, wantCommits: 1},
+		{name: "saved summary still exceeds the active budget", largeHandoff: true, wantErr: errContextOverBudget, wantCommits: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{}
 			large := Turn{User: strings.Repeat("雪", contextTokenBudget+1), Assistant: "a reply"}
+			summary := "short summary"
+			if tc.largeHandoff {
+				summary = strings.Repeat("雪", contextTokenBudget)
+				large.User += strings.Repeat("雪", 1_000)
+			}
 			history.seed(large)
 			original := history.state
 			if tc.failReload {
@@ -317,13 +330,13 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 					if calls != 1 || !reflect.DeepEqual(got.Turns, []transcriptTurn{{Turn: large}}) {
 						t.Fatal("compaction did not submit the large turn intact in one request")
 					}
-					return "short summary", tc.summaryErr
+					return summary, tc.summaryErr
 				},
 			}
 			reply, err := New(model, history, Key{}).Reply(t.Context(), "input")
 			wantDetail := providerDetail
-			if tc.failReload {
-				wantDetail = readErr.Error()
+			if tc.wantCommits != 0 {
+				wantDetail = tc.wantErr.Error()
 			}
 			if reply != "" || !errors.Is(err, ErrCompaction) || !errors.Is(err, tc.wantErr) || !strings.Contains(err.Error(), wantDetail) {
 				t.Fatalf("reply=%q, error=%v", reply, err)
@@ -333,7 +346,8 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 			}
 			if calls != 1 || history.saves != tc.wantCommits || history.finishes != 0 || len(history.turns) != 2 ||
 				history.turns[1].Turn != (Turn{User: "input"}) ||
-				(tc.wantCommits == 0 && (history.state.ThroughID != original.ThroughID || history.state.Summary != original.Summary)) {
+				(tc.wantCommits == 0 && (history.state.ThroughID != original.ThroughID || history.state.Summary != original.Summary)) ||
+				(tc.wantCommits != 0 && (history.state.ThroughID != original.LastID || history.state.Summary != summary)) {
 				t.Fatalf("calls=%d saves=%d finishes=%d state=%+v", calls, history.saves, history.finishes, history.state)
 			}
 		})

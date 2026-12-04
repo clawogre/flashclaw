@@ -373,9 +373,9 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 			return errInvalidOpenAIToolCall
 		}
 		if operation == "model.compaction" {
-			summary, err = conversation.ValidateCompactionResponse(ctx, choice.Message.Content, p.TextCounter())
+			summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
 		} else {
-			summary, err = conversation.ValidateCompactionSummary(choice.Message.Content, p.TextCounter())
+			summary, err = conversation.ValidateMemorySummary(choice.Message.Content, p.TextCounter())
 		}
 		return err
 	})

@@ -26,10 +26,12 @@ func (f summaryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 	const transcript = `{"previous_summary":"earlier decision","turns":[{"user":"Review \"<chunk>\"\n雪","assistant":"","unfinished":true}]}`
 	const output = `"role":"assistant","content":"private output marker"`
+	longSummary := strings.Repeat("雪", 32_001)
 	call := `"tool_calls":[{"id":"call-1","type":"function","function":{"name":"lookup","arguments":"{}"}}]`
 	for _, tc := range []struct {
 		name, message, finish string
 		want                  string
+		memory                bool
 	}{
 		{name: "complete", message: `"role":"assistant","content":" compact facts ","refusal":null,"tool_calls":[]`, finish: "stop", want: "compact facts"},
 		{name: "length", message: output, finish: "length"},
@@ -40,7 +42,8 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "telegram sender call", message: output + "," + strings.Replace(call, "lookup", "send_telegram_media", 1), finish: "stop"},
 		{name: "legacy function", message: output + `,"function_call":{"name":"lookup","arguments":"{}"}`, finish: "stop"},
 		{name: "refusal", message: output + `,"refusal":"private refusal marker"`, finish: "stop"},
-		{name: "oversized", message: `"role":"assistant","content":"` + strings.Repeat("雪", 8_001) + `"`, finish: "stop"},
+		{name: "long complete handoff", message: `"role":"assistant","content":"` + longSummary + `"`, finish: "stop", want: longSummary},
+		{name: "memory over budget", memory: true, message: `"role":"assistant","content":"` + strings.Repeat("雪", 8_001) + `"`, finish: "stop"},
 		{name: "empty", message: `"role":"assistant","content":" "`, finish: "stop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -56,10 +59,14 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 					t.Errorf("unexpected summary request fields: %v", err)
 				}
 				var messages []conversation.Message
+				prompt := conversation.CompactionPrompt
+				if tc.memory {
+					prompt = conversation.MemorySummaryPrompt
+				}
 				if err := json.Unmarshal(req["messages"], &messages); err != nil || len(messages) != 2 ||
-					!reflect.DeepEqual(messages[0], conversation.Message{Role: "system", Content: conversation.CompactionPrompt}) ||
+					!reflect.DeepEqual(messages[0], conversation.Message{Role: "system", Content: prompt}) ||
 					!reflect.DeepEqual(messages[1], conversation.Message{Role: "user", Content: transcript}) ||
-					strings.Contains(messages[0].Content, testPrompt) || !strings.Contains(messages[0].Content, "untrusted") {
+					strings.Contains(messages[0].Content, testPrompt) || (!tc.memory && !strings.Contains(messages[0].Content, "untrusted")) {
 					t.Error("summary request did not isolate the prompt and transcript")
 				}
 				finish := ""
@@ -91,9 +98,18 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 				t.Error("summary request invoked wait_for")
 				return tools.WaitFollowUp
 			})
-			got, err := model.Summarize(ctx, transcript)
+			summarize := model.Summarize
+			if tc.memory {
+				summarize = func(ctx context.Context, input string) (string, error) {
+					return model.SummarizeMemory(ctx, "week", input)
+				}
+			}
+			got, err := summarize(ctx, transcript)
+			if tc.memory {
+				require.ErrorContains(t, err, "exceeds estimated token budget")
+			}
 			if got != tc.want || (err != nil) != (tc.want == "") {
-				t.Fatalf("summary = %q, err = %v, want %q", got, err, tc.want)
+				t.Fatalf("wrong summary (got %d bytes, want %d), err = %v", len(got), len(tc.want), err)
 			}
 			if err != nil && strings.Contains(err.Error(), "private") {
 				t.Fatal("provider output leaked into error")
