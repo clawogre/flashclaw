@@ -176,15 +176,11 @@ type Turn struct {
 // StartTurn opens a logical request only if one is not already in scope. The
 // owner gets a non-nil handle; nested entry points leave its lifetime alone.
 func StartTurn(ctx context.Context, kind, id string) (context.Context, *Turn) {
-	return StartTurnWithName(ctx, kind, id, "")
+	return StartTurnWithNameSuffix(ctx, kind, id, "", "")
 }
 
-// StartTurnWithName overrides the Langfuse trace label without renaming the root span.
-func StartTurnWithName(ctx context.Context, kind, id, name string) (context.Context, *Turn) {
-	return StartTurnWithNameSuffix(ctx, kind, id, name, "")
-}
-
-// StartTurnWithNameSuffix reserves space for a trusted ASCII suffix in the trace label.
+// StartTurnWithNameSuffix overrides the Langfuse trace label without renaming the root span.
+// It reserves space for a trusted ASCII suffix in the trace label.
 func StartTurnWithNameSuffix(ctx context.Context, kind, id, name, suffix string) (context.Context, *Turn) {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
 	if recorder == nil || ctx.Value(turnKey{}) != nil {
