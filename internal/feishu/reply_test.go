@@ -193,7 +193,7 @@ func TestOfflineFeishuSmilePost(t *testing.T) {
 			if tc.wantSuccess {
 				assert.NoError(t, err)
 			} else {
-				assert.EqualError(t, err, "the Feishu final post failed")
+				assert.ErrorIs(t, err, errPostUnconfirmed)
 			}
 			assert.Equal(t, 1, posts)
 		})
