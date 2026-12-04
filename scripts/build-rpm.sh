@@ -6,6 +6,8 @@ if [[ $# -gt 1 ]]; then
     exit 2
 fi
 output=$(cd -- "${1:-.}" && pwd -P)
+# shellcheck source=scripts/release-tag.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 if ! command -v rpm >/dev/null || ! command -v rpmbuild >/dev/null; then
@@ -30,7 +32,8 @@ install -m 0644 -- examples/workspace/prompts/DEFAULT.md "$stage/SOURCES/DEFAULT
 install -m 0644 -- THIRD_PARTY_NOTICES.txt "$stage/SOURCES/THIRD_PARTY_NOTICES.txt"
 CGO_ENABLED=0 GOOS=linux GOARCH=$go_arch ./scripts/build.sh "$binary"
 version_line=$("$binary" --version)
-if [[ ! $version_line =~ ^flashclaw\ v([0-9]{2}\.(0?[1-9]|1[0-2])\.[1-9][0-9]*)\ \(commit\ [0-9a-f]{40}\)$ ]]; then
+pattern="^flashclaw v($(release_version_pattern)) \(commit [0-9a-f]{40}\)$"
+if [[ ! $version_line =~ $pattern ]]; then
     printf 'RPM builds require a clean checkout at exactly one release tag.\n' >&2
     exit 1
 fi

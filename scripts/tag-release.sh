@@ -18,6 +18,9 @@ case $# in
     *) die "Usage: $0 [--push]" ;;
 esac
 
+# shellcheck source=scripts/release-tag.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
+
 cd -- "$(dirname -- "$0")/.."
 status=$(git status --porcelain)
 [[ -z $status ]] || die 'Release requires a clean working tree.'
@@ -38,7 +41,7 @@ main=$(remote_main)
 release_date=$(TZ=Asia/Shanghai date '+%y %m')
 read -r year month <<< "$release_date"
 month=$((10#$month))
-pattern='^v([0-9]{2})\.(0?[1-9]|1[0-2])\.([1-9][0-9]*)$'
+pattern="^v$(release_version_pattern)$"
 
 local_tags=$(git tag --points-at "$head")
 while IFS= read -r tag; do
