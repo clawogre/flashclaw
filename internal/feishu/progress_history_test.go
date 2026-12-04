@@ -3,20 +3,22 @@ package feishu
 import (
 	"context"
 	"encoding/json"
-	"fmt"
-	"os"
-	"path/filepath"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
+	"flashclaw/internal/turnprogress/progresstest"
 )
 
 func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
@@ -32,7 +34,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			// Signal completion before the first refresh to exercise the fast path
 			// without depending on SQLite or the scheduling of a real timer.
 			history := &progressHistory{phase: progressSaving}
-			history.append("🧠 ", tc.summary)
+			history.append(time.Unix(0, 0), turnprogress.SummaryEntry(tc.summary), true)
 			finished := make(chan string, 1)
 			finished <- progressDone
 			var creates []string
@@ -51,16 +53,30 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
-				assert.Equal(t, []string{progressDone + "\n🧠 " + tc.summary}, creates)
+				assert.Equal(t, []string{progressDone + "\n08:00 🧠 " + tc.summary}, creates)
 			}
 		})
 	}
 }
 
+func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b := bot{logger: zap.NewNop(), cards: &progressCards{
+			create: func(context.Context, string, string) (string, error) {
+				t.Error("eventless turn created a card")
+				return "", io.ErrUnexpectedEOF
+			},
+		}}
+		_, finish := b.startProgress(t.Context(), "om_empty")
+		time.Sleep(3 * progressInterval)
+		finish(progressDone)
+	})
+}
+
 type progressFixtureModel struct{ modelFunc }
 
 func (progressFixtureModel) Summarize(_ context.Context, _ string) (string, error) {
-	return "private compacted transcript", nil
+	return progresstest.Summary, nil
 }
 
 func TestFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
@@ -76,25 +92,56 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	posted := make(chan incoming, 2)
 	completed := make(chan string, 2)
 	releaseA, releaseB := make(chan struct{}), make(chan struct{})
-	const inputA, inputB = "private incoming A", "private incoming B"
-	const firstA = "🧠 <at id=all>检查合成记录</at>\n💬 正在检查 文件\n工具 · 查看文件"
-	workspace := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(workspace, "private-path"), []byte("private result"), 0600))
-	registry := tools.New(workspace)
+	const inputB = "private incoming B"
+	registry := progresstest.Registry(t)
+	api := lark.NewClient("cli_parityfixture", "fake-value",
+		lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+		lark.WithLogger(quietSDK{}),
+		lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+			const base = "/open-apis/im/v1/messages/"
+			data := `{"code":0}`
+			if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+				data = `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
+			} else {
+				id := strings.TrimPrefix(req.URL.Path, base)
+				var body map[string]any
+				assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				content, ok := body["content"].(string)
+				assert.True(t, ok)
+				var card struct {
+					Elements []struct {
+						Text map[string]string `json:"text"`
+					} `json:"elements"`
+				}
+				assert.NoError(t, json.Unmarshal([]byte(content), &card))
+				if !assert.Len(t, card.Elements, 1) {
+					return nil, io.ErrUnexpectedEOF
+				}
+				text := card.Elements[0].Text
+				assert.Equal(t, "plain_text", text["tag"])
+				create := req.Method == http.MethodPost
+				if create {
+					assert.Equal(t, "interactive", body["msg_type"])
+					assert.Equal(t, false, body["reply_in_thread"])
+					assert.True(t, strings.HasSuffix(id, "/reply"))
+					id = strings.TrimSuffix(id, "/reply") + "card"
+					data = `{"code":0,"data":{"message_id":"` + id + `"}}`
+				} else {
+					assert.Equal(t, http.MethodPatch, req.Method)
+				}
+				cards <- cardCall{id: id, content: text["content"], create: create}
+			}
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(data)),
+				Header: http.Header{"Content-Type": {"application/json"}}}, nil
+		})))
 
 	b := bot{
 		cfg: fixtureConfig, state: t.TempDir(), logger: zap.NewNop(),
 		model: progressFixtureModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 			release := releaseB
-			if messages[len(messages)-1].Content == inputA {
+			if messages[len(messages)-1].Content == progresstest.Input {
 				release = releaseA
-				conversation.ReportReasoningSummary(ctx, "<at id=all>检查合成记录</at>")
-				calls := []conversation.ToolCall{{ID: "fixture", Name: "read_file", Arguments: `{"path":"private-path"}`}}
-				record, err := conversation.RecordToolRound(ctx, "正在检查\n文件", calls)
-				if err != nil {
-					return "", err
-				}
-				if err := record(0, registry.Execute(ctx, calls[0].Name, calls[0].Arguments)); err != nil {
+				if err := progresstest.Report(ctx, registry); err != nil {
 					return "", err
 				}
 			} else {
@@ -102,23 +149,12 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 			}
 			select {
 			case <-release:
-				conversation.ReportReasoningSummary(ctx, "收尾检查")
-				return "synthetic answer", nil
+				return progresstest.Finish(ctx), nil
 			case <-ctx.Done():
 				return "", ctx.Err()
 			}
 		}},
-		cards: &progressCards{
-			create: func(_ context.Context, source, content string) (string, error) {
-				id := source + "_card"
-				cards <- cardCall{id: id, content: content, create: true}
-				return id, nil
-			},
-			update: func(_ context.Context, id, content string) error {
-				cards <- cardCall{id: id, content: content}
-				return nil
-			},
-		},
+		cards: newProgressCards(api),
 		reply: func(_ context.Context, in incoming, content string) error {
 			assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic answer"}]]}}`, content)
 			posted <- in
@@ -128,13 +164,9 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	ctx := t.Context()
 	store, err := sqlite.Open(ctx, b.historyPath("oc_private"))
 	require.NoError(t, err)
-	key := conversation.Key{}
-	prior, err := store.BeginTurn(ctx, key, strings.Repeat("雪", 201_000))
-	if err == nil {
-		err = store.FinishTurn(ctx, key, prior, "prior answer")
-	}
+	progresstest.Seed(t, store, conversation.Key{})
 	require.NoError(t, store.Close())
-	require.NoError(t, err)
+	progresstest.Align()
 
 	q := newInbox(ctx, func(ctx context.Context, in incoming) {
 		b.turn(ctx, in)
@@ -143,7 +175,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	defer q.close()
 	private := fixtureEvent(t)
 	private.Event.Message.MessageId = new("om_A")
-	private.Event.Message.Content = new(`{"text":"private incoming A"}`)
+	private.Event.Message.Content = new(`{"text":"` + progresstest.Input + `"}`)
 	group := fixtureEvent(t)
 	fixtureGroup(group.Event.Message)
 	group.Event.Message.MessageId = new("om_B")
@@ -151,10 +183,9 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	require.NoError(t, b.receiver(q)(ctx, private))
 	require.NoError(t, b.receiver(q)(ctx, group))
 
-	const compaction = "📂 正在压缩上下文 201k …\n📁 上下文压缩完成 0.025k"
 	wantLive := map[string]string{
-		"om_A_card": compaction + "\n" + firstA,
-		"om_B_card": "🧠 B 的过程",
+		"om_Acard": progresstest.Live(),
+		"om_Bcard": "08:00 🧠 B 的过程",
 	}
 	created := map[string]int{}
 	checkCall := func(call cardCall) {
@@ -162,8 +193,8 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		if call.create {
 			created[call.id]++
 		}
-		assert.Contains(t, []string{"om_A_card", "om_B_card"}, call.id)
-		for _, private := range []string{inputA, inputB, "private-path", "private result", "private compacted transcript"} {
+		assert.Contains(t, []string{"om_Acard", "om_Bcard"}, call.id)
+		for _, private := range []string{progresstest.Input, inputB, progresstest.Arguments, "max_chars", progresstest.Result, progresstest.Summary} {
 			assert.NotContains(t, call.content, private)
 		}
 	}
@@ -179,7 +210,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	assert.Equal(t, incoming{chat: "oc_group", id: "om_B", text: inputB}, receive(t, posted))
 	assert.Equal(t, "om_B", receive(t, completed))
 	close(releaseA)
-	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: inputA}, receive(t, posted))
+	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input}, receive(t, posted))
 	assert.Equal(t, "om_A", receive(t, completed))
 	// Closing the inbox cancels live turns. Join each turn before shutting it down
 	// so the assertions below observe successful completion on its own merits.
@@ -199,34 +230,27 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		}
 	}
 	assert.Equal(t, map[string]string{
-		"om_A_card": progressDone + "\n" + compaction + "\n" + firstA + "\n🧠 收尾检查",
-		"om_B_card": progressDone + "\n🧠 B 的过程\n🧠 收尾检查",
+		"om_Acard": progressDone + "\n" + progresstest.Live() + "\n" + progresstest.Last,
+		"om_Bcard": progressDone + "\n08:00 🧠 B 的过程\n" + progresstest.Last,
 	}, final)
-	assert.Equal(t, map[string]int{"om_A_card": 1, "om_B_card": 1}, created)
-	var card struct {
-		Elements []struct {
-			Text map[string]string `json:"text"`
-		} `json:"elements"`
-	}
-	require.NoError(t, json.Unmarshal([]byte(progressContent(final["om_A_card"])), &card))
-	require.Len(t, card.Elements, 1)
-	assert.Equal(t, map[string]string{"tag": "plain_text", "content": final["om_A_card"]}, card.Elements[0].Text)
+	assert.Equal(t, map[string]int{"om_Acard": 1, "om_Bcard": 1}, created)
 }
 
-func TestProgressHistoryBoundsAndMergesAdjacentRepeats(t *testing.T) {
-	history := &progressHistory{}
-	long := strings.Repeat("雪", progressMaxRunes+1)
-	history.append("🧠 ", long)
-	history.append("🧠 ", long)
-	for i := range progressMaxLines * 4 {
-		history.append("💬 ", fmt.Sprintf("过程 %d", i))
-	}
+func TestProgressHistoryUsesSharedVisibleBudget(t *testing.T) {
+	var history progressHistory
+	at := time.Unix(0, 0)
+	old := turnprogress.ToolRoundTextLine(strings.Repeat("甲", turnprogress.MaxUTF16))
+	newer := turnprogress.ToolRoundTextLine(strings.Repeat("乙", turnprogress.MaxUTF16))
+	history.append(at, old, false)
+	history.append(at, newer, false)
+	history.append(at, newer, false)
 	content, visible := history.snapshot(progressDone)
 	assert.True(t, visible)
-	lines := strings.Split(content, "\n")
-	require.Len(t, lines, progressMaxLines+2)
-	assert.Equal(t, progressDone, lines[0])
-	assert.Equal(t, "🧠 "+strings.Repeat("雪", progressMaxRunes)+"…", lines[1])
-	assert.Equal(t, fmt.Sprintf("💬 过程 %d", progressMaxLines-2), lines[progressMaxLines])
-	assert.Equal(t, "… 后续过程已省略", lines[progressMaxLines+1])
+	// Two maximal lines would exceed the shared visible budget.
+	assert.Equal(t, progressDone+"\n08:00 "+newer, content)
+	history.append(at, "💬 保留重复条目", false)
+	history.append(at, "💬 保留重复条目", false)
+	content, visible = history.snapshot(progressDone)
+	assert.True(t, visible)
+	assert.Equal(t, progressDone+"\n08:00 "+newer+"\n08:00 💬 保留重复条目\n08:00 💬 保留重复条目", content)
 }

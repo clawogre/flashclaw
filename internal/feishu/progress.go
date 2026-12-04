@@ -9,13 +9,11 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -29,8 +27,6 @@ const (
 
 	progressInterval = time.Second
 	progressTimeout  = 3 * time.Second
-	progressMaxLines = 12
-	progressMaxRunes = 200
 )
 
 type progressCards struct {
@@ -42,7 +38,8 @@ type progressHistory struct {
 	mu        sync.Mutex
 	phase     string
 	lines     []string
-	truncated bool
+	units     int
+	summaries int
 }
 
 func (h *progressHistory) setPhase(phase string) {
@@ -51,52 +48,19 @@ func (h *progressHistory) setPhase(phase string) {
 	h.phase = phase
 }
 
-func (h *progressHistory) append(prefix, text string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.truncated {
-		return
-	}
-	line := progressLine(text)
+func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	if line == "" {
 		return
 	}
-	line = prefix + line
-	n := len(h.lines)
-	if n > 0 && h.lines[n-1] == line {
-		return
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if summary {
+		if h.summaries == turnprogress.MaxSummaryLines {
+			return
+		}
+		h.summaries++
 	}
-	if n == progressMaxLines {
-		h.truncated = true
-		return
-	}
-	h.lines = append(h.lines, line)
-}
-
-func progressLine(text string) string {
-	var line strings.Builder
-	count := 0
-	space := false
-	for _, r := range text {
-		if unicode.IsSpace(r) {
-			space = count > 0
-			continue
-		}
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			continue
-		}
-		if count == progressMaxRunes || (space && count == progressMaxRunes-1) {
-			return line.String() + "…"
-		}
-		if space {
-			line.WriteByte(' ')
-			count++
-			space = false
-		}
-		line.WriteRune(r)
-		count++
-	}
-	return line.String()
+	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
 }
 
 // snapshot keeps the status separate from the ordered public event lines.
@@ -109,11 +73,7 @@ func (h *progressHistory) snapshot(status string) (string, bool) {
 	if len(h.lines) == 0 {
 		return status, false
 	}
-	content := status + "\n" + strings.Join(h.lines, "\n")
-	if h.truncated {
-		content += "\n… 后续过程已省略"
-	}
-	return content, true
+	return status + "\n" + strings.Join(h.lines, "\n"), true
 }
 
 func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func(string)) {
@@ -138,50 +98,23 @@ func (b bot) startProgress(ctx context.Context, sourceID string) (context.Contex
 			return func() {}
 		},
 	})
-	observed = conversation.WithReasoningSummarySink(observed, func(text string) {
-		history.append("🧠 ", text)
-	})
-	observed = conversation.WithToolRoundTextSink(observed, func(text string) {
-		history.append("💬 ", text)
-	})
-	observed = tools.WithActivitySink(observed, func(name, _ string) {
-		// Use only the action label. Display details can identify paths, jobs,
-		// or other values supplied to tools.
-		history.append("工具 · ", progressToolLabel(name))
-	})
-	observed = conversation.WithCompactionObserver(observed, func(event conversation.CompactionProgress) {
-		history.append("", turnprogress.CompactionLine(event))
-	})
+	observed = turnprogress.Observe(observed,
+		func(text string) {
+			history.append(time.Now(), turnprogress.SummaryEntry(text), true)
+		},
+		func(text string) {
+			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)
+		},
+		func(name, detail string) {
+			history.append(time.Now(), turnprogress.ToolActivityLine(name, detail), false)
+		},
+		func(event conversation.CompactionProgress) {
+			history.append(time.Now(), turnprogress.CompactionLine(event), false)
+		},
+	)
 	return observed, func(status string) {
 		finished <- status
 		<-done
-	}
-}
-
-func progressToolLabel(name string) string {
-	switch name {
-	case "read_file":
-		return "查看文件"
-	case "write_file":
-		return "编辑文件"
-	case "exec_shell":
-		return "运行命令"
-	case "shell_handoff":
-		return "启动后台任务"
-	case "query_shell":
-		return "查询后台任务"
-	case "load_skill":
-		return "加载技能"
-	case "import_image":
-		return "导入图片"
-	case "get_image":
-		return "查看图片"
-	case "wait_for":
-		return "等待"
-	case "manage_ticker":
-		return "管理定时器"
-	default:
-		return ""
 	}
 }
 
@@ -230,7 +163,7 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 
 		content, hasHistory := history.snapshot("")
 		if id == "" && !hasHistory {
-			content = progressPreparing
+			continue
 		}
 		if content == shown {
 			continue

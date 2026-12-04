@@ -18,6 +18,10 @@ import (
 )
 
 func TestProgressCardsStayWithTheirTurns(t *testing.T) {
+	synctest.Test(t, testProgressCardsStayWithTheirTurns)
+}
+
+func testProgressCardsStayWithTheirTurns(t *testing.T) {
 	type patch struct{ id, status string }
 	created := make(chan string, 4)
 	patches := make(chan patch, 8)
@@ -26,6 +30,7 @@ func TestProgressCardsStayWithTheirTurns(t *testing.T) {
 	b := bot{
 		state: t.TempDir(), logger: zap.NewNop(),
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+			conversation.ReportReasoningSummary(ctx, "合成过程")
 			release := releaseA
 			if messages[len(messages)-1].Content == "second" {
 				release = releaseB
@@ -39,7 +44,8 @@ func TestProgressCardsStayWithTheirTurns(t *testing.T) {
 		}),
 		cards: &progressCards{
 			create: func(_ context.Context, source, status string) (string, error) {
-				assert.Equal(t, progressPreparing, status)
+				assert.True(t, strings.HasPrefix(status, progressModel+"\n"))
+				assert.True(t, strings.HasSuffix(status, "🧠 合成过程"))
 				created <- source
 				return "card_" + source, nil
 			},
@@ -74,15 +80,21 @@ func TestProgressCardsStayWithTheirTurns(t *testing.T) {
 	require.NoError(t, q.submit(first))
 	require.NoError(t, q.submit(second))
 	assert.ElementsMatch(t, []string{"om_A", "om_B"}, []string{receive(t, created), receive(t, created)})
-	assert.ElementsMatch(t, []patch{{"card_om_A", progressModel}, {"card_om_B", progressModel}},
-		[]patch{receive(t, patches), receive(t, patches)})
+	for _, turn := range []struct {
+		release chan struct{}
+		in      incoming
+	}{
+		{releaseB, incoming{chat: "oc_B", id: "om_B", text: "second"}},
+		{releaseA, incoming{chat: "oc_A", id: "om_A", text: "first"}},
+	} {
+		close(turn.release)
+		assert.Equal(t, turn.in, receive(t, replied))
+		final := receive(t, patches)
+		assert.Equal(t, "card_"+turn.in.id, final.id)
+		assert.True(t, strings.HasPrefix(final.status, progressDone+"\n"))
+		assert.True(t, strings.HasSuffix(final.status, "🧠 合成过程"))
+	}
 
-	close(releaseB)
-	assert.Equal(t, incoming{chat: "oc_B", id: "om_B", text: "second"}, receive(t, replied))
-	assert.Equal(t, patch{"card_om_B", progressDone}, receive(t, patches))
-	close(releaseA)
-	assert.Equal(t, incoming{chat: "oc_A", id: "om_A", text: "first"}, receive(t, replied))
-	assert.Equal(t, patch{"card_om_A", progressDone}, receive(t, patches))
 	q.close()
 	assert.Empty(t, created)
 	assert.Empty(t, patches)
@@ -112,7 +124,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 		{name: "zero code on HTTP error", patchStatus: 400, patchBody: `{"code":0}`, wantPatches: 1},
 	} {
 		test := func(t *testing.T) {
-			created := make(chan struct{}, 1)
+			created := make(chan struct{})
 			patchStarted := make(chan struct{}, 1)
 			postSent := make(chan struct{})
 			var cardUUID, postUUID string
@@ -142,12 +154,12 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 						assert.Equal(t, "interactive", body.Kind)
 						creates++
 						cardUUID = body.UUID
-						assert.JSONEq(t, `{"config":{"update_multi":true},"elements":[{"tag":"div","text":{"tag":"plain_text","content":"正在准备对话"}}]}`, body.Content)
+						assert.JSONEq(t, `{"config":{"update_multi":true},"elements":[{"tag":"div","text":{"tag":"plain_text","content":"正在生成答复\n08:00 🧠 合成过程"}}]}`, body.Content)
 						data = `{"code":0,"data":{"message_id":"om_card"}}`
 						if scenario.failCreate {
 							status, data = 400, `{"code":230027,"msg":"fixture-secret"}`
 						}
-						created <- struct{}{}
+						close(created)
 					case "/open-apis/im/v1/messages":
 						assert.Equal(t, http.MethodPost, req.Method)
 						assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
@@ -175,7 +187,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 						} else if scenario.emptyPostReceipt && patches == 2 {
 							want = progressFailed
 						}
-						assert.JSONEq(t, progressContent(want), body["content"])
+						assert.JSONEq(t, progressContent(want+"\n08:00 🧠 合成过程\n08:00 🧠 继续检查"), body["content"])
 						if patches == 1 {
 							patchStarted <- struct{}{}
 							// The post must be sent while this update is still in flight.
@@ -201,16 +213,21 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 			b := bot{
 				state: t.TempDir(), logger: zap.NewNop(), cards: newProgressCards(api),
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-					signal := patchStarted
-					if scenario.failCreate {
-						signal = created
-					}
+					conversation.ReportReasoningSummary(ctx, "合成过程")
 					select {
-					case <-signal:
-						return "synthetic answer", nil
+					case <-created:
 					case <-ctx.Done():
 						return "", ctx.Err()
 					}
+					if !scenario.failCreate {
+						conversation.ReportReasoningSummary(ctx, "继续检查")
+						select {
+						case <-patchStarted:
+						case <-ctx.Done():
+							return "", ctx.Err()
+						}
+					}
+					return "synthetic answer", nil
 				}),
 				reply: func(ctx context.Context, in incoming, content string) error {
 					return sendPost(ctx, api, in, content)
@@ -252,6 +269,7 @@ func TestProgressClosesOnCancellation(t *testing.T) {
 			},
 		},
 		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			conversation.ReportReasoningSummary(ctx, "合成过程")
 			<-ctx.Done()
 			return "", ctx.Err()
 		}),
@@ -270,7 +288,9 @@ func TestProgressClosesOnCancellation(t *testing.T) {
 	receive(t, created)
 	cancel()
 	receive(t, done)
-	assert.Equal(t, progressCanceled, receive(t, statuses))
+	status := receive(t, statuses)
+	assert.True(t, strings.HasPrefix(status, progressCanceled+"\n"))
+	assert.True(t, strings.HasSuffix(status, "🧠 合成过程"))
 	assert.Empty(t, statuses)
 }
 
@@ -301,6 +321,7 @@ func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 			},
 		},
 		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			conversation.ReportReasoningSummary(ctx, "合成过程")
 			select {
 			case <-createStarted:
 				return "synthetic answer", nil
@@ -325,10 +346,10 @@ func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 		defer close(done)
 		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic"})
 	}()
-	assert.Equal(t, progressSaving, receive(t, statuses))
+	assert.Equal(t, progressSaving+"\n08:00 🧠 合成过程", receive(t, statuses))
 	close(releasePost)
 	receive(t, done)
-	assert.Equal(t, progressDone, receive(t, statuses))
+	assert.Equal(t, progressDone+"\n08:00 🧠 合成过程", receive(t, statuses))
 	assert.Empty(t, statuses)
 }
 
@@ -337,6 +358,7 @@ func TestProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 }
 
 func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
+	created := make(chan struct{})
 	patchStarted := make(chan struct{})
 	var patches int
 	api := lark.NewClient("cli_progresscancelfixture", "fake-value",
@@ -358,6 +380,7 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 					return nil, io.ErrUnexpectedEOF
 				}
 				data = `{"code":0,"data":{"message_id":"om_fixturecard"}}`
+				close(created)
 			case "/open-apis/im/v1/messages/om_fixturecard":
 				assert.Equal(t, http.MethodPatch, req.Method)
 				var body map[string]string
@@ -365,13 +388,13 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 				patches++
 				switch patches {
 				case 1:
-					assert.JSONEq(t, progressContent(progressModel), body["content"])
+					assert.JSONEq(t, progressContent(progressModel+"\n08:00 🧠 合成过程\n08:00 🧠 继续检查"), body["content"])
 					close(patchStarted)
 					<-req.Context().Done()
 					assert.ErrorIs(t, req.Context().Err(), context.Canceled)
 					status, data = http.StatusBadRequest, `{"code":230027}`
 				case 2:
-					assert.JSONEq(t, progressContent(progressCanceled), body["content"])
+					assert.JSONEq(t, progressContent(progressCanceled+"\n08:00 🧠 合成过程\n08:00 🧠 继续检查"), body["content"])
 					assert.NoError(t, req.Context().Err())
 					_, bounded := req.Context().Deadline()
 					assert.True(t, bounded)
@@ -390,6 +413,13 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 	b := bot{
 		state: t.TempDir(), logger: zap.NewNop(), cards: newProgressCards(api),
 		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			conversation.ReportReasoningSummary(ctx, "合成过程")
+			select {
+			case <-created:
+				conversation.ReportReasoningSummary(ctx, "继续检查")
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
 			<-ctx.Done()
 			return "", ctx.Err()
 		}),

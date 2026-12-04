@@ -175,7 +175,6 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 		e.Event.Message.MessageId = &source
 		e.Event.Message.Content = new(`{"text":"@_user_1 ` + prompt + `"}`)
 		require.NoError(t, b.receiver(inbox)(ctx, e))
-		require.Equal(t, source, receive(t, progress))
 		card := receive(t, sent)
 		require.Equal(t, chat, card.chat)
 		waitQuestion(t, qs, card, 0)
@@ -253,6 +252,8 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 	post = receive(t, posts)
 	assert.Equal(t, "om_first", post.id)
 	assert.Contains(t, post.content, `first{\"selected\":[2]}{\"selected\":[1]}`)
+	inbox.close()
+	assert.Empty(t, progress)
 }
 
 func TestFeishuQuestionCancellationAndSendFailure(t *testing.T) {
