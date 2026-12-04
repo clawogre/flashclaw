@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"time"
 
@@ -20,8 +21,7 @@ func (w *Worker) recoverPendingDaily(ctx context.Context, id int64, e *conversat
 	}
 	// ReadDir orders entries by name, which is also civil date order.
 	var newest string
-	for i := len(entries) - 1; i >= 0; i-- {
-		entry := entries[i]
+	for _, entry := range slices.Backward(entries) {
 		if _, ok := dayFromName(entry.Name(), w.loc); ok && entry.Type().IsRegular() {
 			newest = entry.Name()
 			break
