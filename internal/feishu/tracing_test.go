@@ -74,7 +74,7 @@ func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
 			}
 			return "feishu-private-reply", nil
 		}),
-		reply: func(replyCtx context.Context, _, _ string) error {
+		reply: func(replyCtx context.Context, _ incoming, _ string) error {
 			assert.False(t, tracing.Enabled(replyCtx))
 			assert.Empty(t, tracing.TurnTraceID(replyCtx))
 			return nil

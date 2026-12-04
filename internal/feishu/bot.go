@@ -23,7 +23,7 @@ import (
 	"flashclaw/internal/tools"
 )
 
-type replyFunc func(ctx context.Context, sourceID, content string) error
+type replyFunc func(ctx context.Context, in incoming, content string) error
 
 type bot struct {
 	cfg       config.Feishu
@@ -97,7 +97,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		b.logger.Warn("Feishu turn failed")
 		return
 	}
-	if err := b.reply(ctx, in.id, richText(reply)); err != nil {
+	if err := b.reply(ctx, in, richText(reply)); err != nil {
 		b.logger.Warn("Feishu reply failed")
 		return
 	}
@@ -137,8 +137,8 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
 		}, logger),
-		reply: func(ctx context.Context, sourceID, content string) error {
-			return sendPost(ctx, api, sourceID, content)
+		reply: func(ctx context.Context, in incoming, content string) error {
+			return sendPost(ctx, api, in, content)
 		}}
 	q := newInbox(ctx, b.turn)
 	defer q.close()
@@ -156,9 +156,18 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 	return nil
 }
 
-func sendPost(ctx context.Context, api *lark.Client, sourceID, content string) error {
-	_, err := sendReply(ctx, api, sourceID, "post", sourceID, content)
-	return err
+func sendPost(ctx context.Context, api *lark.Client, in incoming, content string) error {
+	// Preserve the final reply UUID derived from the original message ID.
+	digest := sha256.Sum256([]byte(in.id))
+	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(in.chat).MsgType("post").Content(content).
+		Uuid(hex.EncodeToString(digest[:16])).Build()
+	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").Body(body).Build()
+	resp, err := api.Im.Message.Create(ctx, req)
+	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || !resp.Success() ||
+		resp.Data == nil || value(resp.Data.MessageId) == "" {
+		return errors.New("the Feishu final post failed")
+	}
+	return nil
 }
 
 func sendReply(ctx context.Context, api *lark.Client, sourceID, msgType, uuidKey, content string) (*larkim.ReplyMessageResp, error) {

@@ -29,6 +29,9 @@ func richText(text string) string {
 var (
 	imageSyntax       = regexp.MustCompile(`!\\*\[`)
 	inlineWeb         = regexp.MustCompile(`^\[[^\[\]<>\r\n\\]+\]\(([^\s()<>"'\[\]\\]+)\)`)
+	mapTypePrefix     = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])map$`)
+	mapTypeSuffix     = regexp.MustCompile(`^\[string\]int\b`)
+	sliceType         = regexp.MustCompile(`^\[\]string\b`)
 	numericIndex      = regexp.MustCompile(`^\[[0-9]+\]`)
 	numericComparison = regexp.MustCompile(`^<=?[ 	]+[0-9]`)
 	angleWeb          = regexp.MustCompile(`^<([^\s<>"'\\]+)>`)
@@ -51,6 +54,20 @@ func nativePostMarkdown(text string) bool {
 		}
 		if !barePostAddresses(rest[:i]) {
 			return false
+		}
+		if rest[i] == '[' {
+			literal := sliceType.FindString(rest[i:])
+			if literal == "" && mapTypePrefix.MatchString(rest[:i]) {
+				literal = mapTypeSuffix.FindString(rest[i:])
+			}
+			if literal != "" {
+				after := rest[i+len(literal):]
+				// Keep scanning the rest of the original payload, even in code.
+				if next := strings.TrimLeftFunc(after, unicode.IsSpace); next == "" || !strings.ContainsRune("([:\\", rune(next[0])) {
+					rest = after
+					continue
+				}
+			}
 		}
 		if i > 0 {
 			before := rest[i-1]
