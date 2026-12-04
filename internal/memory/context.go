@@ -3,8 +3,6 @@ package memory
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"io/fs"
 	"os"
 	"time"
 
@@ -43,26 +41,18 @@ func openOptionalMemory(dir string, log *zap.Logger) *os.Root {
 		return nil
 	}
 	defer root.Close()
-	stat, err := root.Lstat("memory")
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil || !stat.IsDir() {
+	files, err := openExistingDir(root, "memory", true)
+	switch err {
+	case nil:
+		return files
+	case errInvalidMemoryDir:
 		log.Error("Invalid memory directory")
-		return nil
-	}
-	files, err := root.OpenRoot("memory")
-	if err != nil {
-		log.Error("Open memory directory failed")
-		return nil
-	}
-	actual, err := files.Stat(".")
-	if err != nil || !os.SameFile(stat, actual) {
-		_ = files.Close()
+	case errReplacedMemoryDir:
 		log.Error("Memory directory replaced")
-		return nil
+	default:
+		log.Error("Open memory directory failed")
 	}
-	return files
+	return nil
 }
 
 type note struct {
