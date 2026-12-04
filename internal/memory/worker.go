@@ -293,12 +293,15 @@ func memoryFailureFields(err error, fields ...zap.Field) []zap.Field {
 	fields = append(fields, zap.String("stage", err.Error()))
 	var page *epochPageError
 	var summary *summaryRequestError
+	var invalid *invalidSummaryError
 	switch {
 	case errors.As(err, &page):
 		fields = append(fields, zap.String("reason", page.reason),
 			zap.Int64("after_turn_id", page.afterTurnID), zap.Int64("target_version", page.targetVersion))
 	case errors.As(err, &summary):
 		fields = append(fields, zap.String("reason", summary.reason))
+	case errors.As(err, &invalid):
+		fields = append(fields, zap.String("reason", invalid.reason))
 	}
 	return fields
 }
@@ -460,6 +463,11 @@ func newSummaryRequestError(err error) *summaryRequestError {
 	return &summaryRequestError{reason: reason}
 }
 
+// invalidSummaryError retains only a fixed reason for rejecting model output.
+type invalidSummaryError struct{ reason string }
+
+func (*invalidSummaryError) Error() string { return "invalid_summary" }
+
 func (w *Worker) request(ctx context.Context, kind string, payload any, imageIDs ...string) (string, error) {
 	b, err := json.Marshal(payload)
 	if kind != "day" && (err != nil || len(b) > requestBudget || w.requestTokens(b) > requestTokenBudget) {
@@ -486,8 +494,13 @@ func (w *Worker) request(ctx context.Context, kind string, payload any, imageIDs
 	if result == noChange {
 		return "", nil
 	}
-	if result == "" || len(result) > outputBudget || strings.Contains(result, blockPrefix) {
-		return "", errors.New("invalid_summary")
+	switch {
+	case result == "":
+		return "", &invalidSummaryError{reason: "empty_after_trim"}
+	case len(result) > outputBudget:
+		return "", &invalidSummaryError{reason: "output_too_large"}
+	case strings.Contains(result, blockPrefix):
+		return "", &invalidSummaryError{reason: "reserved_block_marker"}
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
