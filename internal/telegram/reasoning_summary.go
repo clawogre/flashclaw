@@ -2,37 +2,28 @@ package telegram
 
 import (
 	"context"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 const (
-	reasoningSummaryMaxRunes       = 100
-	reasoningSummaryMaxLines       = 24
-	turnProgressMaxUTF16           = 4096 // Conservative text limit, also used for entity ranges.
+	reasoningSummaryMaxLines       = turnprogress.MaxSummaryLines
+	turnProgressMaxUTF16           = turnprogress.MaxUTF16 // Conservative text limit, also used for entity ranges.
 	turnProgressQueueLines         = 256
 	reasoningSummaryEditInterval   = time.Second
 	reasoningSummaryRequestTimeout = 3 * time.Second
 	reasoningSummaryFinishTimeout  = 4 * time.Second
 )
 
-var beijingLocation = func() *time.Location {
-	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
-		return loc
-	}
-	// Keep Beijing time independent of the server's local zone even if the
-	// deployed environment has no IANA time zone data.
-	return time.FixedZone("Asia/Shanghai", 8*60*60)
-}()
+var beijingLocation = turnprogress.BeijingLocation
 
 type progressSegment struct {
 	reportLine             func(progressLine)
@@ -42,6 +33,17 @@ type progressSegment struct {
 	reportSilentCompletion func(string)
 	reportCompaction       func(conversation.CompactionProgress)
 	finish                 func() summaryDelivery
+}
+
+func (p *progressSegment) observe(ctx context.Context) context.Context {
+	// Follow-ups replace the active segment while the model keeps this context.
+	// Resolve model and tool reports at delivery, keeping compaction on the initial segment.
+	return turnprogress.Observe(ctx,
+		func(text string) { p.reportSummary(text) },
+		func(text string) { p.reportToolRoundText(text) },
+		func(name, detail string) { p.reportActivity(name, detail) },
+		p.reportCompaction,
+	)
 }
 
 // startTurnProgress coalesces progress for a turn. Its context outlives
@@ -57,7 +59,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	finishing := make(chan struct{})
 	done := make(chan struct{})
 	telemetry := newSummaryTelemetry()
-	queueLine := func(line progressLine) {
+	queueAt := func(at time.Time, line progressLine) {
 		select {
 		case <-workerCtx.Done():
 			return
@@ -65,13 +67,14 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			return
 		default:
 		}
-		line.text = timestampProgressLine(line.text)
+		line.text = turnprogress.Timestamp(at, line.text)
 		select {
 		case lines <- line:
 		default:
 			telemetry.dropLine() // A slow publisher must never stall a tool call.
 		}
 	}
+	queueLine := func(line progressLine) { queueAt(time.Now(), line) }
 	if initialLine != "" {
 		queueLine(progressLine{text: initialLine})
 	}
@@ -93,26 +96,31 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		detach = tickers.setProgress(queueLine)
 	}
 	reportSummary := func(summary string) {
-		if line := reasoningSummaryLine(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
-			queueLine(progressLine{text: "🧠 " + line})
+		at := time.Now()
+		if line := turnprogress.SummaryEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
+			queueAt(at, progressLine{text: line})
 		}
 	}
 	reportToolRoundText := func(text string) {
+		at := time.Now()
 		if line := toolRoundTextLine(text); line != "" {
-			queueLine(progressLine{text: line})
+			queueAt(at, progressLine{text: line})
 		}
 	}
 	reportActivity := func(name, detail string) {
+		at := time.Now()
 		if line := toolActivityLine(name, detail); line != "" {
 			telemetry.receive(true)
-			queueLine(progressLine{text: line})
+			queueAt(at, progressLine{text: line})
 		}
 	}
 	reportCompaction := func(event conversation.CompactionProgress) {
+		at := time.Now()
 		if line := compactionProgressLine(event); line != "" {
-			queueLine(progressLine{text: line, compactionComplete: event.Phase == conversation.CompactionCompleted})
+			queueAt(at, progressLine{text: line, compactionComplete: event.Phase == conversation.CompactionCompleted})
 		}
 	}
+
 	var once sync.Once
 	finish := func() summaryDelivery {
 		once.Do(func() {
@@ -159,43 +167,11 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 
 // Preserve the record's time through batching and later edits.
 func timestampProgressLine(text string) string {
-	return time.Now().In(beijingLocation).Format("15:04") + " " + text
+	return turnprogress.Timestamp(time.Now(), text)
 }
 
-// Provider summaries sometimes begin with Markdown, even though the progress
-// message is plain text. Strip common decoration before taking the visible line.
-var (
-	summaryLineBreaks  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
-	summaryLinks       = regexp.MustCompile(`!?\[([^]\[]+)\]\([^)]*\)`)
-	summaryEmphasis    = regexp.MustCompile(`\*([^*]+)\*`)
-	summaryDecorations = strings.NewReplacer("**", "", "__", "", "~~", "", "\x60", "")
-)
-
 func reasoningSummaryLine(text string) string {
-	text = summaryLineBreaks.Replace(strings.TrimSpace(text))
-	for text != "" {
-		raw, rest, _ := strings.Cut(text, "\n")
-		text = rest
-		line := strings.TrimSpace(raw)
-		if mark, rest, ok := strings.Cut(line, " "); ok && (mark == ">" || mark == "-" || mark == "*" || (mark != "" && strings.Trim(mark, "#") == "")) {
-			line = rest
-		}
-		line = summaryLinks.ReplaceAllString(line, "$1")
-		line = summaryDecorations.Replace(line)
-		line = strings.TrimSpace(summaryEmphasis.ReplaceAllString(line, "$1"))
-		if line == "" {
-			continue
-		}
-		count := 0
-		for i := range line {
-			if count == reasoningSummaryMaxRunes {
-				return strings.TrimSpace(line[:i]) + "…"
-			}
-			count++
-		}
-		return strings.Clone(line)
-	}
-	return ""
+	return turnprogress.SummaryLine(text)
 }
 
 func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports, silentCompletion <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) {
@@ -367,23 +343,9 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 }
 
 func (p *progressMessage) append(line string) {
-	p.units += utf16Units(line)
-	if len(p.lines) != 0 {
-		p.units++
-	}
-	p.lines = append(p.lines, line)
-	// Keep complete recent lines when the message reaches Telegram's limit.
-	for p.units > turnProgressMaxUTF16 && len(p.lines) > 1 {
-		p.units -= utf16Units(p.lines[0]) + 1
-		p.lines[0] = ""
-		p.lines = p.lines[1:]
-	}
+	p.lines, p.units = turnprogress.AppendVisible(p.lines, p.units, line)
 }
 
 func utf16Units(text string) int {
-	units := 0
-	for _, r := range text {
-		units += utf16.RuneLen(r)
-	}
-	return units
+	return turnprogress.UTF16Units(text)
 }

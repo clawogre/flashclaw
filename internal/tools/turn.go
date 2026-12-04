@@ -65,7 +65,7 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 			active = append(active, tool)
 		}
 	}
-	if store := conversation.ImageStore(ctx); !completionOnly && store != nil && ctx.Err() == nil {
+	if store := conversation.ImageToolStore(ctx); !completionOnly && store != nil && ctx.Err() == nil {
 		active = append(active, turnTool{ctx: ctx, def: getImage, execute: func(ctx context.Context, args string) TurnResult {
 			return retrieveImage(ctx, store, args)
 		}}, turnTool{ctx: ctx, def: importImage, execute: func(ctx context.Context, args string) TurnResult {

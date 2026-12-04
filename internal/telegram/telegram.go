@@ -19,6 +19,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
@@ -753,16 +754,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	progressCtx, stopProgress := context.WithCancel(conversation.ShutdownGrace(ctx))
 	progress := startTurnProgress(progressCtx, b, k)
-	modelCtx := conversation.WithReasoningSummarySink(turnCtx, func(text string) {
-		progress.reportSummary(text)
-	})
-	modelCtx = conversation.WithToolRoundTextSink(modelCtx, func(text string) {
-		progress.reportToolRoundText(text)
-	})
-	modelCtx = tools.WithActivitySink(modelCtx, func(name, detail string) {
-		progress.reportActivity(name, detail)
-	})
-	modelCtx = conversation.WithCompactionObserver(modelCtx, progress.reportCompaction)
+	modelCtx := progress.observe(turnCtx)
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	photo := item.photoReply
 	if item.attachment != nil && item.attachment.kind == "photo" {
@@ -1030,8 +1022,8 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
 		diagnostic, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
-		version, _ := ctx.Value(buildVersionKey{}).(string)
-		err = sendTurnError(ctx, b, k, formatTurnError(detail, diagnostic, timestamp, turnID, reason, version))
+		version := turnprogress.BuildVersion(ctx)
+		err = sendTurnError(ctx, b, k, turnprogress.FormatTurnError(detail, diagnostic, timestamp, turnID, reason, version, turnProgressMaxUTF16))
 	} else if reply.question != nil {
 		deliveryKind = "question"
 		err = reply.question.send(ctx, b)

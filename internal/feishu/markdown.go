@@ -15,6 +15,10 @@ func richText(text string) string {
 	if text != "" && nativePostMarkdown(text) {
 		tag = "md"
 	}
+	return encodeSingleNodePost(tag, text)
+}
+
+func encodeSingleNodePost(tag, text string) string {
 	type node struct {
 		Tag  string `json:"tag"`
 		Text string `json:"text"`

@@ -12,8 +12,9 @@ import (
 
 type modelImageKey struct{}
 type imageStoreKey struct{}
+type imageReplayOnlyKey struct{}
 
-// WithImageStore provides the instance-wide store to the model request.
+// WithImageStore provides the turn's store for resolving typed image references.
 func WithImageStore(ctx context.Context, images *vision.Store) context.Context {
 	if images == nil {
 		return ctx
@@ -21,10 +22,24 @@ func WithImageStore(ctx context.Context, images *vision.Store) context.Context {
 	return context.WithValue(ctx, imageStoreKey{}, images)
 }
 
-// ImageStore returns the instance-wide catalog bound to the current request.
+// ImageStore returns the image catalog bound to the current request.
 func ImageStore(ctx context.Context) *vision.Store {
 	images, _ := ctx.Value(imageStoreKey{}).(*vision.Store)
 	return images
+}
+
+// WithImageReplayOnly allows typed image resolution without binding image tools.
+// The restriction persists when a session helper binds the image store.
+func WithImageReplayOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, imageReplayOnlyKey{}, true)
+}
+
+// ImageToolStore returns the catalog available for automatic image tool binding.
+func ImageToolStore(ctx context.Context) *vision.Store {
+	if replayOnly, _ := ctx.Value(imageReplayOnlyKey{}).(bool); replayOnly {
+		return nil
+	}
+	return ImageStore(ctx)
 }
 
 // ImageRetrievalTool is the shared name of the registered image lookup tool.

@@ -40,6 +40,11 @@ func fixtureGroup(msg *larkim.EventMessage) {
 	}}
 }
 
+func accept(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incoming, bool) {
+	in, _ := classifyMessage(cfg, evt)
+	return in, in.id != ""
+}
+
 func TestAcceptPreservesLiteralEmotionText(t *testing.T) {
 	event := fixtureEvent(t)
 	event.Event.Message.Content = new(`{"text":"你好  [OK] :feishu-SMILE: 👋"}`)
@@ -65,7 +70,14 @@ func TestAcceptMessage(t *testing.T) {
 		{"invalid message ID", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageId = nil }, ""},
 		{"unknown chat type", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ChatType = new("other") }, ""},
 		{"thread", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = new("omt_thread") }, ""},
-		{"image", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.MessageType = new("image") }, ""},
+		{"group image", func(e *larkim.P2MessageReceiveV1) {
+			fixtureGroup(e.Event.Message)
+			e.Event.Message.MessageType = new("image")
+			e.Event.Message.Content = new(`{"image_key":"img_v3_fixture"}`)
+		}, ""},
+		{"blank private text", func(e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.Content = new(`{"text":"  "}`)
+		}, ""},
 		{"malformed content", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.Content = new("{") }, ""},
 		{"ambiguous text", func(e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.Content = new(`{"text":"one","text":"two"}`)
@@ -108,6 +120,7 @@ func TestAcceptMessage(t *testing.T) {
 			in, ok := accept(fixtureConfig, e)
 			if tc.chat == "" {
 				assert.False(t, ok)
+				assert.Zero(t, in)
 				return
 			}
 			require.True(t, ok)

@@ -1,0 +1,178 @@
+package turnprogress
+
+import (
+	"context"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf16"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
+)
+
+const (
+	MaxUTF16        = 4096
+	MaxSummaryLines = 24
+	summaryMaxRunes = 100
+)
+
+// Observe connects the shared public events to the current turn's progress.
+func Observe(ctx context.Context, summary, roundText func(string), activity func(string, string), compaction func(conversation.CompactionProgress)) context.Context {
+	ctx = conversation.WithReasoningSummarySink(ctx, summary)
+	ctx = conversation.WithToolRoundTextSink(ctx, roundText)
+	ctx = tools.WithActivitySink(ctx, activity)
+	return conversation.WithCompactionObserver(ctx, compaction)
+}
+
+var BeijingLocation = func() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Shanghai"); err == nil {
+		return loc
+	}
+	// Keep Beijing time independent of the server's local zone even if the
+	// deployed environment has no IANA time zone data.
+	return time.FixedZone("Asia/Shanghai", 8*60*60)
+}()
+
+func Timestamp(at time.Time, text string) string {
+	return at.In(BeijingLocation).Format("15:04") + " " + text
+}
+
+func SingleLine(text string) string {
+	return strings.ReplaceAll(summaryLineBreaks.Replace(text), "\n", " ")
+}
+
+// Provider summaries sometimes begin with Markdown, even though the progress
+// message is plain text. Strip common decoration before taking the visible line.
+var (
+	summaryLineBreaks  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
+	summaryLinks       = regexp.MustCompile(`!?\[([^]\[]+)\]\([^)]*\)`)
+	summaryEmphasis    = regexp.MustCompile(`\*([^*]+)\*`)
+	summaryDecorations = strings.NewReplacer("**", "", "__", "", "~~", "", "\x60", "")
+)
+
+func SummaryEntry(text string) string {
+	if line := SummaryLine(text); line != "" {
+		return "🧠 " + line
+	}
+	return ""
+}
+
+func SummaryLine(text string) string {
+	text = summaryLineBreaks.Replace(strings.TrimSpace(text))
+	for text != "" {
+		raw, rest, _ := strings.Cut(text, "\n")
+		text = rest
+		line := strings.TrimSpace(raw)
+		if mark, rest, ok := strings.Cut(line, " "); ok && (mark == ">" || mark == "-" || mark == "*" || (mark != "" && strings.Trim(mark, "#") == "")) {
+			line = rest
+		}
+		line = summaryLinks.ReplaceAllString(line, "$1")
+		line = summaryDecorations.Replace(line)
+		line = strings.TrimSpace(summaryEmphasis.ReplaceAllString(line, "$1"))
+		if line == "" {
+			continue
+		}
+		count := 0
+		for i := range line {
+			if count == summaryMaxRunes {
+				return strings.TrimSpace(line[:i]) + "…"
+			}
+			count++
+		}
+		return strings.Clone(line)
+	}
+	return ""
+}
+
+func ToolRoundTextLine(text string) string {
+	const maxUnits = MaxUTF16 / 2
+	line := strings.Join(strings.Fields(text), " ")
+	if line == "" {
+		return ""
+	}
+	return LimitLine("💬 ", line, maxUnits)
+}
+
+func LimitLine(prefix, line string, maxUnits int) string {
+	units, ellipsis := UTF16Units(prefix), 0
+	for i, r := range line {
+		if units < maxUnits {
+			ellipsis = i
+		}
+		units += utf16.RuneLen(r)
+		if units > maxUnits {
+			return prefix + strings.TrimRight(line[:ellipsis], " ") + "…"
+		}
+	}
+	return prefix + line
+}
+
+// Tool activity details are already bounded display labels, not tool payloads.
+func ToolActivityLine(name, detail string) string {
+	var label string
+	switch name {
+	case "import_image":
+		label = "📥 导入"
+	case "get_image":
+		label = "🖼 查看"
+	case "read_file":
+		label = "🔍 查看"
+	case "write_file":
+		label = "✏️ 编辑"
+	case "exec_shell":
+		return "🛠️ " + detail
+	case "shell_handoff":
+		return "🚀 启动任务：「" + detail + "」"
+	case "query_shell":
+		return "🔎 查询任务：「" + detail + "」"
+	case "wait_for":
+		return "⏳ 等待 " + detail + " 秒"
+	case "manage_ticker":
+		action, timer, _ := strings.Cut(detail, " ")
+		switch action {
+		case "list":
+			return "🗓️ 查询定时器"
+		case "set":
+			return "▶️ 启动定时器 " + timer
+		case "remove":
+			return TickerStopLine(timer)
+		}
+		return ""
+	case "load_skill":
+		label = "📖 加载技能"
+	default:
+		return ""
+	}
+	if detail != "" {
+		label += " " + detail
+	}
+	return label
+}
+
+func TickerStopLine(name string) string {
+	return "⏹️ 终止定时器 " + name
+}
+
+// AppendVisible keeps complete recent lines within the shared display budget.
+func AppendVisible(lines []string, units int, line string) ([]string, int) {
+	units += UTF16Units(line)
+	if len(lines) != 0 {
+		units++
+	}
+	lines = append(lines, line)
+	for units > MaxUTF16 && len(lines) > 1 {
+		units -= UTF16Units(lines[0]) + 1
+		lines[0] = ""
+		lines = lines[1:]
+	}
+	return lines, units
+}
+
+func UTF16Units(text string) int {
+	units := 0
+	for _, r := range text {
+		units += utf16.RuneLen(r)
+	}
+	return units
+}
