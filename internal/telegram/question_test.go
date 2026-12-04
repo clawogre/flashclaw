@@ -22,9 +22,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
 )
 
 const (
@@ -339,7 +339,6 @@ func (f *questionBotTest) answered(m models.Message, input string, first, second
 
 func (f *questionBotTest) quiet() {
 	f.t.Helper()
-	time.Sleep(2 * chatMessageSpacing)
 	synctest.Wait()
 	if len(f.requests) != 0 || len(f.output) != 0 || len(f.acks) != 0 {
 		f.t.Fatalf("unexpected pending requests=%d messages=%d acknowledgments=%d", len(f.requests), len(f.output), len(f.acks))

@@ -16,7 +16,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 const summaryTestFinal = `{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","id":"unsolicited","summary":[{"type":"summary_text","text":"unsolicited"}]},{"type":"message","content":[{"type":"output_text","text":"final answer"}]}]}}`

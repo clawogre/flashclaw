@@ -17,9 +17,9 @@ import (
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	"google.golang.org/protobuf/proto"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tracing"
 )
 
 func copilotSSE(events ...string) string {
@@ -114,7 +114,7 @@ func TestCopilotInferenceTraceExcludesCredentials(t *testing.T) {
 				return httptest.NewRecorder().Result(), nil
 			})}
 			recorder, err := tracing.New(config.Tracing{
-				CaptureContent: tc.capture, PublicKey: "fixture-public", SecretKey: "fixture-secret",
+				CaptureContent: tc.capture, CaptureRawBodies: true, PublicKey: "fixture-public", SecretKey: "fixture-secret",
 				Endpoint: "https://trace.invalid/api/public/otel/v1/traces",
 			}, t.TempDir(), nil, exporter)
 			require.NoError(t, err)
@@ -147,13 +147,14 @@ func TestCopilotInferenceTraceExcludesCredentials(t *testing.T) {
 			assert.Equal(t, "github-copilot", fields[metadata+"backend"])
 			assert.Equal(t, strconv.Itoa(tc.status), fields[metadata+"http_status"])
 			assert.Equal(t, tc.loss, fields[metadata+"output_loss"])
-			assert.Empty(t, fields[metadata+"raw_response_gzip_base64"])
+			assert.NotContains(t, fields, metadata+"raw_response_gzip_base64")
 			assert.Equal(t, tc.inputLoss, fields[metadata+"input_loss"])
 			if tc.inputLoss == "" {
+				assert.NotEmpty(t, fields[metadata+"raw_request_gzip_base64"])
 				assert.Contains(t, fields["langfuse.observation.input"], "fixture input")
 			} else {
 				assert.Empty(t, fields["langfuse.observation.input"])
-				assert.Empty(t, fields[metadata+"raw_request_gzip_base64"])
+				assert.NotContains(t, fields, metadata+"raw_request_gzip_base64")
 			}
 			if tc.success {
 				assert.JSONEq(t, `{"text":"fixture output"}`, fields["langfuse.observation.output"])

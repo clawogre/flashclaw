@@ -5,7 +5,7 @@ import (
 	"slices"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/tracing"
 )
 
 // A terminal response is the canonical output. Retain finished items and

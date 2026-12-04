@@ -23,9 +23,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
 )
 
 const (
@@ -90,7 +90,7 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 			contextTestReply(t, w, r, method, outputs)
 		}
 	})
-	ctx, cancel := context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(tools.WithShellHandoffDelayForTest(ctx, 0))
 	done := make(chan error, 1)
 	go func() {
 		done <- run(ctx, contextTestToken, []int64{tickerTestKey.ChatID}, 710, provider, store, zap.NewNop(), workspace, opts...)
@@ -107,7 +107,7 @@ func startShellTopicFixture(t *testing.T, ctx context.Context, provider conversa
 	t.Helper()
 	ctx = withTopicShellCompletions(ctx, store, tickerTestKey)
 	shellDone := shellCompletionsIn(ctx)
-	shells, err := tools.NewBackgroundShells(ctx, store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) {
+	shells, err := tools.NewBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 0), store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) {
 		if key != tickerTestKey {
 			t.Errorf("shell woke wrong topic: %+v", key)
 			return
@@ -122,8 +122,8 @@ func startShellTopicFixture(t *testing.T, ctx context.Context, provider conversa
 
 func startShellFixtureCall(id string, code int) tickerTestCall {
 	cmd := fmt.Sprintf(`while [[ ! -e %s ]]; do sleep .01; done; printf 'fixture stdout'; printf 'fixture stderr' >&2; exit %d`, id, code)
-	args, _ := json.Marshal(tools.StartShellArgs{Command: cmd, Name: "构建 RPM"})
-	return tickerTestCall{id, "start_shell", string(args)}
+	args, _ := json.Marshal(tools.ShellArgs{Command: cmd, Description: "构建 RPM"})
+	return tickerTestCall{id, "exec_shell", string(args)}
 }
 
 func releaseShellFixture(t *testing.T, workspace, id string) {
@@ -186,7 +186,7 @@ func shellEvent(id string, code int) conversation.ShellCompletion {
 }
 
 func shellStatusCall(callID, jobID string) tickerTestCall {
-	return tickerTestCall{callID, "shell_status", fmt.Sprintf(`{"id":%q}`, jobID)}
+	return tickerTestCall{callID, "query_shell", fmt.Sprintf(`{"id":%q}`, jobID)}
 }
 
 func waitShellFixtureAnswer(t *testing.T, ctx context.Context, outputs <-chan contextTestOutput, thread int, want string) {
@@ -248,7 +248,7 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 				baseDone <- err
 			}()
 			base := waitTicker(t, ctx, requests)
-			require.Equal(t, []string{"read_file", "write_file", "run_shell", "load_skill"}, base.toolOrder)
+			require.Equal(t, []string{"read_file", "write_file", "exec_shell", "load_skill"}, base.toolOrder)
 			base.reply <- tickerTestResponse{text: "Standalone answer"}
 			require.NoError(t, waitTicker(t, ctx, baseDone))
 
@@ -294,8 +294,8 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			require.Len(t, remaining, 1)
 			req.reply <- tickerTestResponse{text: "Timer fixture complete"}
 			progress := tickerProgressBeforeReply(t, ctx, outputs, "Timer fixture complete")
+			require.Contains(t, progress, "🛠️ 构建 RPM\n🚀 启动任务：「构建 RPM」")
 			require.Contains(t, progress, "⏹️ 终止定时器 report")
-			require.Contains(t, progress, "🚀 启动后台任务：构建 RPM")
 
 			releaseShellFixture(t, workspace, "timer-launch")
 			timerExit := waitTicker(t, ctx, probe.exits)
@@ -329,10 +329,11 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			chained := shellFixtureJob(t, req, "completion-launch", conversation.ShellRunning)
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			checkShellSilentProgress(t, ctx, outputs,
-				"🏁 后台任务结束：构建 RPM",
-				"🔎 查询后台任务：构建 RPM",
+				"🏁 任务结束：「构建 RPM」",
+				"🔎 查询任务：「构建 RPM」",
 				"🗓️ 查询定时器",
-				"🚀 启动后台任务：构建 RPM")
+				"🛠️ 构建 RPM",
+				"🚀 启动任务：「构建 RPM」")
 			require.Empty(t, outputs, "disabled question and file tools produced no Telegram delivery")
 
 			releaseShellFixture(t, workspace, "completion-launch")
@@ -396,18 +397,18 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			require.Contains(t, shellFixtureToolResult(t, completion, "unknown"), "shell job not found")
 			job := shellFixtureJob(t, completion, "status", conversation.ShellExited)
 			if job.ExitCode == nil || *job.ExitCode != 0 || job.Stdout != "fixture stdout" || job.Stderr != "fixture stderr" {
-				t.Fatalf("completion shell_status = %+v", job)
+				t.Fatalf("completion query_shell = %+v", job)
 			}
 			completion.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			checkShellSilentProgress(t, ctx, outputs,
-				"🏁 后台任务结束：构建 RPM",
-				"🔎 查询后台任务：构建 RPM",
-				"🏁 后台任务结束：发布 RPM")
+				"🏁 任务结束：「构建 RPM」",
+				"🔎 查询任务：「构建 RPM」",
+				"🏁 任务结束：「发布 RPM」")
 
 			send(3, thread, envelope)
 			req = waitTicker(t, ctx, requests)
 			checkLiveShellEvents(t, req)
-			if !req.tools["do_nothing"] || !req.tools["start_shell"] || !req.tools["manage_ticker"] || !req.tools["shell_status"] ||
+			if !req.tools["do_nothing"] || !req.tools["exec_shell"] || !req.tools["manage_ticker"] || !req.tools["query_shell"] ||
 				!strings.Contains(req.items[len(req.items)-1].text, "quoted Telegram text") {
 				t.Fatalf("copied completion input/tools = %+v, %v", req.items, req.tools)
 			}
@@ -424,11 +425,11 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			default:
 			}
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{
-				startShellFixtureCall("copied-denied", 0),
+				{"copied-sync", "exec_shell", `{"command":"printf fixture","description":"Check synchronous fixture"}`},
 				{"copied-timer", "manage_ticker", `{"action":"list"}`},
 			}}
 			req = waitTicker(t, ctx, requests)
-			require.Contains(t, shellFixtureToolResult(t, req, "copied-denied"), "start_shell is unavailable")
+			require.JSONEq(t, `{"exit_code":0,"stdout":"fixture","stderr":"","truncated":false}`, shellFixtureToolResult(t, req, "copied-sync"))
 			require.Contains(t, shellFixtureToolResult(t, req, "copied-timer"), "manage_ticker is unavailable")
 			req.reply <- tickerTestResponse{text: "Copied input acknowledged"}
 			waitShellFixtureAnswer(t, ctx, outputs, thread, "Copied input acknowledged")
@@ -445,7 +446,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			send(4, thread, "Run a fresh background fixture")
 			req = waitTicker(t, ctx, requests)
 			checkLiveShellEvents(t, req)
-			if !req.tools["start_shell"] || !req.tools["do_nothing"] {
+			if !req.tools["exec_shell"] || !req.tools["do_nothing"] {
 				t.Fatalf("fresh direct turn tools = %v", req.tools)
 			}
 			req.reply <- tickerTestResponse{text: "Fresh answer"}
@@ -510,19 +511,21 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	if !req.tools["do_nothing"] || shellFixtureToolResult(t, req, "list") != `{"tickers":[]}` {
 		t.Fatalf("pending tool did not finish in original turn: %+v", req.items)
 	}
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{startShellFixtureCall("denied", 0), shellStatusCall("verify", first)}}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"mixed-sync", "exec_shell", `{"command":"printf fixture","description":"Check synchronous fixture"}`}, shellStatusCall("verify", first)}}
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req, shellEvent(first, 7), shellEvent(second, 0))
-	if got := shellFixtureToolResult(t, req, "denied"); !strings.Contains(got, "is unavailable in this Telegram turn") {
-		t.Fatalf("mixed turn shell launch = %s", got)
-	}
+	require.JSONEq(t, `{"exit_code":0,"stdout":"fixture","stderr":"","truncated":false}`, shellFixtureToolResult(t, req, "mixed-sync"))
 	shellFixtureJob(t, req, "verify", conversation.ShellExited)
 	req.reply <- tickerTestResponse{text: "Mixed answer"}
 	progress := tickerProgressBeforeReply(t, ctx, outputs, "Mixed answer")
-	require.Equal(t, 2, strings.Count(progress, "🏁 后台任务结束：构建 RPM"))
+	require.Equal(t, 2, strings.Count(progress, "🏁 任务结束：「构建 RPM」"))
+	startup := strings.LastIndex(progress, "🚀 启动任务：「构建 RPM」")
+	completion := strings.Index(progress, "🏁 任务结束：「构建 RPM」")
+	require.GreaterOrEqual(t, startup, 0)
+	require.Less(t, startup, completion)
 	require.NotContains(t, progress, first)
 	require.NotContains(t, progress, second)
-	require.Contains(t, progress, "🔎 查询后台任务：构建 RPM")
+	require.Contains(t, progress, "🔎 查询任务：「构建 RPM」")
 	require.NotContains(t, progress, "fixture stdout")
 	if threads, err := store.PendingShellCompletionTopics(ctx, tickerTestKey.ChatID, 2); err != nil || len(threads) != 0 {
 		t.Fatalf("claimed completions remained pending: %v, %v", threads, err)
@@ -530,7 +533,7 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	queue.enqueue(incoming{messageID: 2, text: "Next direct request"})
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req)
-	if !req.tools["start_shell"] || !req.tools["do_nothing"] {
+	if !req.tools["exec_shell"] || !req.tools["do_nothing"] {
 		t.Fatalf("normal tools after mixed turn = %v", req.tools)
 	}
 	req.reply <- tickerTestResponse{text: "Next answer"}
@@ -596,7 +599,7 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	}
 	queue.enqueue(incoming{messageID: 3, text: "Run a fresh fixture in the new session"})
 	req = waitTicker(t, ctx, requests)
-	if len(req.items) != 1 || !req.tools["start_shell"] {
+	if len(req.items) != 1 || !req.tools["exec_shell"] {
 		t.Fatalf("new generation provider request = %+v, %v", req.items, req.tools)
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{startShellFixtureCall("fresh", 0)}}
@@ -642,19 +645,22 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	lifetime, stop := context.WithCancel(ctx)
 	defer stop()
 	wakes := make(chan conversation.Key, 8)
-	shells, err := tools.NewBackgroundShells(lifetime, probe, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
+	shells, err := tools.NewBackgroundShells(tools.WithShellHandoffDelayForTest(lifetime, 0), probe, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
 	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	t.Cleanup(unblock)
 	set := tools.ForTurn(shells.WithTools(ctx, scope, func() bool { return true }), nil)
 	start := func(command string) string {
 		t.Helper()
-		args, _ := json.Marshal(tools.StartShellArgs{Command: command, Name: "恢复任务"})
+		gate := rand.Text()
+		command = fmt.Sprintf("while [[ ! -e %s ]]; do sleep .01; done; %s", gate, command)
+		args, _ := json.Marshal(tools.ShellArgs{Command: command, Description: "恢复任务"})
 		var result conversation.ShellJob
-		out := set.Execute(ctx, "start_shell", string(args)).Output
+		out := set.Execute(ctx, "exec_shell", string(args)).Output
 		if err := json.Unmarshal([]byte(out), &result); err != nil || result.ID == "" || result.State != conversation.ShellRunning {
 			t.Fatalf("start fixture = %s, %v", out, err)
 		}
+		releaseShellFixture(t, workspace, gate)
 		return result.ID
 	}
 	claimed := start("exit 14")

@@ -36,14 +36,14 @@ SQLite 按聊天和话题保留回合，General 使用独立的会话键。重�
 
 ### 本地文本计数
 
-仅 HTTPS 公共 OpenAI API 的 `https://api.openai.com:443/v1` 启用已确认模型的本地计数，省略默认端口或带尾部斜杠也可。模型 ID 必须与下表完全匹配。[OpenAI tiktoken 映射](https://github.com/openai/tiktoken/blob/main/tiktoken/model.py)
+本地文本计数默认使用 `o200k_base`。对于 HTTPS 公共 OpenAI API 的 `https://api.openai.com:443/v1`（可省略默认端口，也可带尾部斜杠），模型 ID 与下表完全匹配时，使用表中已确认的编码。表外模型、自定义兼容端点和 Codex OAuth 均使用默认编码。[OpenAI tiktoken 映射](https://github.com/openai/tiktoken/blob/main/tiktoken/model.py)
 
 | 编码 | 模型 ID |
 | --- | --- |
 | `o200k_base` | `gpt-5`、`gpt-5-2025-08-07`、`gpt-4.1`、`gpt-4.1-2025-04-14`、`gpt-4o`、`gpt-4o-2024-05-13` |
 | `cl100k_base` | `gpt-4`、`gpt-4-0314`、`gpt-3.5-turbo`、`gpt-3.5-turbo-0125` |
 
-内嵌词表在本地按普通文本计数。每段最多 32 KiB，超过时优先在靠近段尾的换行处分段，否则在 UTF-8 字符边界切分。分段独立计数，接缝处的 token 合并属于近似估算。超过 1 MiB、无有效 UTF-8 或无法完成计数时，沿用原有字符估算。自定义兼容端点、表外模型（包括 GPT-6）和 Codex OAuth 也沿用该估算。活动历史按每四个 ASCII 字符约一 token、普通非 ASCII 字符一 token、补充平面字符两 token 计算，并保留原有转义和舍入规则。
+内嵌词表在本地按普通文本计数。每段最多 32 KiB，超过时优先在靠近段尾的换行处分段，否则在 UTF-8 字符边界切分。分段独立计数，接缝处的 token 合并属于近似估算。超过 1 MiB 的文本仍可分段计数，请求大小和上下文仍受各自的限制。只有选定的分词器无法完成计数时（例如文本含无效 UTF-8），才回退到原有的加权字符估算。活动历史回退时按每四个 ASCII 字符约一 token、普通非 ASCII 字符一 token、补充平面字符两 token 计算，并保留原有转义和舍入规则。
 
 分词结果用于本地文本预算。消息封装、工具协议及分段边界均可能使估算与服务端报告的用量不同。Linux/amd64 Skylake 上的初步合成基准中，约 16 KiB 文本的本地计数耗时约 1.5–5.2 ms，字符估算约 13–22 µs。
 

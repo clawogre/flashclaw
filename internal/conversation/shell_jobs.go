@@ -26,19 +26,21 @@ const (
 
 var ErrShellJobNotFound = errors.New("shell job not found in this session")
 
-// ValidShellJobName bounds the label used in Telegram progress.
-func ValidShellJobName(name string) bool {
-	return strings.TrimSpace(name) != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 20 &&
+func validShellJobName(name string) bool {
+	return strings.TrimSpace(name) != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 80 &&
 		!strings.ContainsFunc(name, func(r rune) bool {
 			return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control)
 		})
 }
 
 func ShellJobDisplayName(name string) string {
-	if ValidShellJobName(name) {
-		return name
+	if !validShellJobName(name) {
+		return "未命名任务"
 	}
-	return "未命名任务"
+	if runes := []rune(name); len(runes) > 10 {
+		return string(runes[:10]) + "…"
+	}
+	return name
 }
 
 type ShellJobOutput struct {

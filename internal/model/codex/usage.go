@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"flashclaw/internal/model"
 )
 
 type usageWindow struct {

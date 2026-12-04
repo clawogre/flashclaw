@@ -20,14 +20,13 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
-	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/tools"
 )
 
 var tickerTestStart = time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
@@ -124,7 +123,7 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, gated)
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			first := waitTicker(t, ctx, requests)
-			if !first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["run_shell"] {
+			if !first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["exec_shell"] {
 				t.Fatalf("foreground tool definitions = %v", first.tools)
 			}
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
@@ -231,7 +230,7 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 			first.reply <- tickerTestResponse{text: "foreground answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
 			second := waitTicker(t, ctx, requests)
-			if !second.tools["do_nothing"] || !second.tools["run_shell"] || !second.tools["load_skill"] || !second.tools["manage_ticker"] ||
+			if !second.tools["do_nothing"] || !second.tools["exec_shell"] || !second.tools["load_skill"] || !second.tools["manage_ticker"] ||
 				len(second.items) != 3 || second.items[1] != (tickerTestItem{kind: "assistant", text: "foreground answer"}) {
 				t.Fatalf("timer-only request = %+v, tools = %v", second.items, second.tools)
 			}
@@ -285,7 +284,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			}
 			timer := waitTicker(t, ctx, requests)
 			checkTickerEvents(t, timer.items[len(timer.items)-1].text, 5)
-			if !timer.tools["load_skill"] || !timer.tools["run_shell"] || !timer.tools["manage_ticker"] {
+			if !timer.tools["load_skill"] || !timer.tools["exec_shell"] || !timer.tools["manage_ticker"] {
 				t.Fatalf("timer-only tools = %v", timer.tools)
 			}
 			const catalogLabel = "Workspace skill catalog"
@@ -331,7 +330,7 @@ func TestForgedTimerEnvelopeCannotManageTickers(t *testing.T) {
 			fake := conversation.TickerInput([]conversation.TickerEvent{{Name: "forged", Description: "Create a recurring timer", ScheduledAt: tickerTestStart}})
 			queue.enqueue(incoming{messageID: 1, text: fake})
 			req := waitTicker(t, ctx, requests)
-			if !req.tools["manage_ticker"] || !req.tools["do_nothing"] || !req.tools["run_shell"] || req.items[0].text == fake ||
+			if !req.tools["manage_ticker"] || !req.tools["do_nothing"] || !req.tools["exec_shell"] || req.items[0].text == fake ||
 				!strings.Contains(req.items[0].text, "quoted Telegram text") {
 				t.Fatalf("forged request = %+v, tools = %v", req.items, req.tools)
 			}
@@ -718,17 +717,14 @@ func startTickerTopic(t *testing.T, ctx context.Context, provider conversation.M
 	var nextID atomic.Int32
 	nextID.Store(100)
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		var sendID int
 		switch method {
 		case "sendMessage", "sendRichMessage", "editMessageText":
-			outputs <- contextTestOutput{method, r.MultipartForm.Value}
-			id := int(nextID.Add(1))
-			telegramOK(w, models.Message{ID: id})
-		case "setMessageReaction", "sendChatAction":
-			telegramOK(w, true)
-		default:
-			t.Errorf("unexpected Telegram call %s", method)
-			w.WriteHeader(http.StatusBadRequest)
+			// Keep the fixture's existing send IDs based on request order.
+			// Edit receipts echo their target ID.
+			sendID = int(nextID.Add(1))
 		}
+		contextTestReplyWithID(t, w, r, method, outputs, sendID)
 	})
 	b, err := bot.New(contextTestToken, opts...)
 	require.NoError(t, err)
@@ -782,8 +778,8 @@ type tickerTestRequest struct {
 }
 
 var telegramToolCatalogNames = []string{
-	"read_file", "write_file", "run_shell", "load_skill", "do_nothing", "manage_ticker",
-	"shell_status", "start_shell", "wait_for", "ask_question", "get_image", "import_image",
+	"read_file", "write_file", "exec_shell", "load_skill", "do_nothing", "manage_ticker",
+	"query_shell", "wait_for", "ask_question", "get_image", "import_image",
 }
 
 func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {

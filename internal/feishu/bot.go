@@ -1,0 +1,188 @@
+package feishu
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
+	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+)
+
+type replyFunc func(ctx context.Context, sourceID, content string) error
+
+type bot struct {
+	cfg    config.Feishu
+	state  string
+	model  conversation.Model
+	reply  replyFunc
+	cards  *progressCards
+	logger *zap.Logger
+}
+
+func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
+	return func(_ context.Context, evt *larkim.P2MessageReceiveV1) error {
+		in, ok := accept(b.cfg, evt)
+		if !ok {
+			return nil
+		}
+		return q.submit(in)
+	}
+}
+
+func (b bot) historyPath(chat string) string {
+	digest := sha256.Sum256([]byte(chat))
+	return filepath.Join(b.state, hex.EncodeToString(digest[:])+".sqlite3")
+}
+
+// Feishu turn roots inherit cancellation and deadlines but no platform values,
+// including any recorder or span installed by the shared process.
+type turnContext struct{ context.Context }
+
+func (turnContext) Value(any) any { return nil }
+
+func (b bot) turn(ctx context.Context, in incoming) {
+	ctx = turnContext{ctx}
+	if ctx.Err() != nil {
+		return
+	}
+	claimed, err := b.claim(in)
+	if err != nil {
+		b.logger.Warn("Feishu message receipt unavailable")
+		return
+	}
+	if !claimed || ctx.Err() != nil {
+		return
+	}
+	history, err := sqlite.Open(ctx, b.historyPath(in.chat))
+	if err != nil {
+		b.logger.Warn("Feishu history unavailable")
+		return
+	}
+	defer history.Close()
+	// The file identifies the chat. Zero is outside the Telegram chat ID space.
+	session := conversation.New(b.model, history, conversation.Key{})
+	modelCtx, finishProgress := b.startProgress(ctx, in.id)
+	status := progressFailed
+	defer func() {
+		if ctx.Err() != nil && status != progressDone {
+			status = progressCanceled
+		}
+		finishProgress(status)
+	}()
+	reply, err := session.Reply(modelCtx, in.text)
+	if err != nil {
+		b.logger.Warn("Feishu turn failed")
+		return
+	}
+	if err := b.reply(ctx, in.id, richText(reply)); err != nil {
+		b.logger.Warn("Feishu reply failed")
+		return
+	}
+	status = progressDone
+}
+
+type postText struct {
+	Tag  string `json:"tag"`
+	Text string `json:"text"`
+}
+
+func richText(text string) string {
+	post := map[string]struct {
+		Content [][]postText `json:"content"`
+	}{"zh_cn": {Content: [][]postText{{{Tag: "text", Text: text}}}}}
+	content, _ := json.Marshal(post)
+	return string(content)
+}
+
+func prepareHistory(state string, cfg config.Feishu) (string, error) {
+	// Check each component owned by this transport before opening any history.
+	for _, component := range []string{"", cfg.AppID, cfg.UserOpenID} {
+		state = filepath.Join(state, component)
+		if err := os.MkdirAll(state, 0700); err != nil {
+			return "", errors.New("cannot create Feishu history directory")
+		}
+		info, err := os.Lstat(state)
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return "", errors.New("the Feishu history directory must be private and must not be a symlink")
+		}
+		if err := syncDirectory(filepath.Dir(state)); err != nil {
+			return "", errors.New("cannot sync Feishu history directory parent")
+		}
+	}
+	return state, nil
+}
+
+// Run connects a self-built app to Feishu CN and waits for its chat workers on exit.
+func Run(ctx context.Context, cfg config.Feishu, state string, model conversation.Model, logger *zap.Logger) error {
+	if err := cfg.Validate(); err != nil {
+		return err
+	}
+	state, err := prepareHistory(state, cfg)
+	if err != nil {
+		return err
+	}
+	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
+		lark.WithLogger(quietSDK{}), lark.WithReqTimeout(15*time.Second))
+	b := bot{cfg: cfg, state: state, model: model, logger: logger, cards: newProgressCards(api), reply: func(ctx context.Context, sourceID, content string) error {
+		return sendPost(ctx, api, sourceID, content)
+	}}
+	q := newInbox(ctx, b.turn)
+	defer q.close()
+	handler := dispatcher.NewEventDispatcher("", "")
+	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
+	handler.OnP2MessageReceiveV1(b.receiver(q))
+	ws := larkws.NewClient(cfg.AppID, cfg.AppSecret, larkws.WithDomain(lark.FeishuBaseUrl),
+		larkws.WithLogger(quietSDK{}), larkws.WithEventHandler(handler),
+		larkws.WithOnReady(func() { logger.Info("Feishu connection ready") }),
+		larkws.WithOnReconnecting(func() { logger.Warn("Feishu connection reconnecting") }))
+	if err := ws.Start(ctx); err != nil && ctx.Err() == nil {
+		return errors.New("the Feishu long connection stopped")
+	}
+	return nil
+}
+
+func sendPost(ctx context.Context, api *lark.Client, sourceID, content string) error {
+	_, err := sendReply(ctx, api, sourceID, "post", content)
+	return err
+}
+
+func sendReply(ctx context.Context, api *lark.Client, sourceID, msgType, content string) (*larkim.ReplyMessageResp, error) {
+	uuidKey := sourceID
+	if msgType == "interactive" {
+		uuidKey = "progress:" + sourceID
+	}
+	digest := sha256.Sum256([]byte(uuidKey))
+	body := larkim.NewReplyMessageReqBodyBuilder().MsgType(msgType).Content(content).
+		ReplyInThread(false).Uuid(hex.EncodeToString(digest[:16])).Build()
+	req := larkim.NewReplyMessageReqBuilder().MessageId(sourceID).Body(body).Build()
+	resp, err := api.Im.Message.Reply(ctx, req)
+	if err != nil || resp == nil || !resp.Success() {
+		return nil, errors.New("the Feishu message reply failed")
+	}
+	return resp, nil
+}
+
+// SDK diagnostics can include remote errors or request details.
+type quietSDK struct{}
+
+func (quietSDK) Debug(context.Context, ...any) {}
+func (quietSDK) Info(context.Context, ...any)  {}
+func (quietSDK) Warn(context.Context, ...any)  {}
+func (quietSDK) Error(context.Context, ...any) {}
+
+var _ larkcore.Logger = quietSDK{}

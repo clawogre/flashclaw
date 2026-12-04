@@ -18,8 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
 )
 
 type pendingSummaryTurn struct {
@@ -183,7 +183,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		}
 		registry.Execute(ctx, "read_file", `{"path":".gitignore"}`)
 		registry.Execute(ctx, "write_file", `{"path":"../made.txt","create":true,"content":"private-write-content"}`)
-		registry.Execute(ctx, "run_shell", `{"command":"printf private-shell-output","description":"检查工作区"}`)
+		registry.Execute(ctx, "exec_shell", `{"command":"printf private-shell-output","description":"检查工作区"}`)
 		conversation.ReportReasoningSummary(ctx, second)
 		registry.Execute(ctx, "load_skill", `{"name":"web-search"}`)
 		return answer, nil

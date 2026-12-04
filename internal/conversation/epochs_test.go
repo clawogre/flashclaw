@@ -16,8 +16,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/config"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/config"
+	"flashclaw/internal/tracing"
 )
 
 type memoryTraceTransport func(*http.Request) (*http.Response, error)
@@ -61,7 +61,7 @@ func TestReplyIncludesFullWorkspaceMemoryAboveHistoryBudget(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		if bytes.Contains(body, []byte(memoryFixture)) && bytes.Contains(body, []byte("langfuse.observation.metadata.raw_request_gzip_base64")) {
+		if bytes.Contains(body, []byte(memoryFixture)) && bytes.Contains(body, []byte("langfuse.observation.input")) {
 			captured.Store(true)
 		}
 		return httptest.NewRecorder().Result(), nil

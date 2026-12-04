@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"flashclaw/internal/model"
 )
 
 type afpWindow struct {

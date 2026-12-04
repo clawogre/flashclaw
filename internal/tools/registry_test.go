@@ -151,7 +151,7 @@ func TestShellSchemaRequiresDescription(t *testing.T) {
 		}
 	}
 	for _, def := range New(t.TempDir()).Definitions() {
-		if def.Name == "run_shell" {
+		if def.Name == "exec_shell" {
 			require.NoError(t, json.Unmarshal(def.Parameters, &schema))
 			break
 		}

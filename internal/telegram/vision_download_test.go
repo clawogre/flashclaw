@@ -20,7 +20,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/vision"
 )
 
 func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {

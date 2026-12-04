@@ -9,7 +9,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 type finalReply struct {
@@ -46,7 +46,7 @@ func (reply finalReply) send(ctx context.Context, b *bot.Bot, k conversation.Key
 }
 
 func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, logger *zap.Logger) (*models.Message, error) {
-	m, err := sendRichReply(ctx, b, k, models.InputRichMessage{Markdown: reply})
+	m, err := sendRichReply(ctx, b, k, func() models.InputRichMessage { return models.InputRichMessage{Markdown: reply} })
 	reason := finalReplyFallbackReason(err)
 	if reason == "" || ctx.Err() != nil {
 		return m, err
@@ -57,37 +57,26 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	return sendPlainReply(ctx, b, k, reply)
 }
 
-func sendRichReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply models.InputRichMessage) (*models.Message, error) {
-	if err := paceTelegramMessage(ctx, false); err != nil {
-		return nil, err
-	}
-	m, err := b.SendRichMessage(ctx, &bot.SendRichMessageParams{
-		ChatID:          k.ChatID,
-		MessageThreadID: k.ThreadID,
-		RichMessage:     reply,
+func sendRichReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply func() models.InputRichMessage) (*models.Message, error) {
+	m, err := queueTelegramMessage(ctx, k.ChatID, outboxSendRich, sendTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
+		return b.SendRichMessage(request, &bot.SendRichMessageParams{
+			ChatID:          k.ChatID,
+			MessageThreadID: k.ThreadID,
+			RichMessage:     reply(),
+		})
 	})
 	noteBotMessage(ctx, m, err)
-	noteTelegramThrottle(ctx, err)
 	return m, confirmSend(k, m, err)
 }
 
 func sendPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, entities ...models.MessageEntity) (*models.Message, error) {
-	if err := paceTelegramMessage(ctx, false); err != nil {
-		return nil, err
-	}
-	return sendPacedPlainReply(ctx, b, k, reply, entities...)
-}
-
-// sendPacedPlainReply is used only after the caller acquires a message slot.
-func sendPacedPlainReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, entities ...models.MessageEntity) (*models.Message, error) {
-	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
+	m, err := sendTelegram(ctx, k.ChatID, outboxSendText, sendTimeout, b.SendMessage, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		Text:            reply,
 		Entities:        entities,
 	})
 	noteBotMessage(ctx, m, err)
-	noteTelegramThrottle(ctx, err)
 	return m, confirmSend(k, m, err)
 }
 

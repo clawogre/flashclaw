@@ -15,10 +15,10 @@ import (
 
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/diskfifo"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/diskfifo"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/texttokens"
 )
 
 const (

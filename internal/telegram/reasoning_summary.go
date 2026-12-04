@@ -12,7 +12,7 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 const (
@@ -211,17 +211,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		batch = append(batch, line)
 		trackLatest = trackLatest || line.ticker != nil
 	}
-	// Snapshot again after pacing. A later visible message may arrive while
-	// this publisher waits for its Telegram send slot.
 	prepare := func() (progressMessage, map[*tickerNotice]bool, bool) {
-		if trackLatest {
-			latest, snapshot := tickers.display.latestProgress()
-			if latest != nil {
-				message, current = latest, snapshot
-			} else if current.id != 0 {
-				message, current = new(progressMessage), progressMessage{}
-			}
-		}
 		next := progressMessage{id: current.id, lines: slices.Clone(current.lines), units: current.units}
 		var notices map[*tickerNotice]bool
 		changed := false
@@ -255,73 +245,67 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		if len(batch) == 0 {
 			return true
 		}
+		version, release := reserveProgressVersion(ctx, k.ChatID)
+		defer release()
+		if trackLatest {
+			latest, snapshot := tickers.display.latestProgress()
+			if latest != nil {
+				message, current = latest, snapshot
+			} else if current.id != 0 {
+				message, current = new(progressMessage), progressMessage{}
+			}
+		}
+		version.messageID = current.id
 		next, notices, changed := prepare()
 		if !changed {
 			clear(batch)
 			batch = batch[:0]
 			return true
 		}
-		requestCtx, cancel := context.WithTimeout(ctx, reasoningSummaryRequestTimeout)
-		defer cancel()
-		op := &telemetry.delivery.edit
-		if current.id == 0 {
-			op = &telemetry.delivery.send
-		}
-		if err := paceTelegramMessage(requestCtx, true); err != nil {
-			telemetry.skip(op, telegramRequestOutcome(err, false, ""))
-			return false
-		}
-		if trackLatest {
-			next, notices, changed = prepare()
-			if !changed {
-				clear(batch)
-				batch = batch[:0]
-				return true
-			}
-		}
 		text := strings.Join(next.lines, "\n")
 		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: next.units}}
 		completion := slices.ContainsFunc(batch, func(line progressLine) bool { return line.compactionComplete })
 		sent := next.id == 0
 		if sent {
-			observe := telemetry.begin(&telemetry.delivery.send, completion)
-			m, err := b.SendMessage(requestCtx, &bot.SendMessageParams{
-				ChatID:             k.ChatID,
-				MessageThreadID:    k.ThreadID,
-				Text:               text,
-				Entities:           entities,
-				LinkPreviewOptions: preview,
+			telemetry.submitted(&telemetry.delivery.send)
+			m, err := queueTelegramMessage(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
+				defer telemetry.begin(&telemetry.delivery.send, completion)()
+				m, err := b.SendMessage(request, &bot.SendMessageParams{
+					ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: text,
+					Entities: entities, LinkPreviewOptions: preview,
+				})
+				return m, confirmSend(k, m, err)
 			})
-			noteTelegramThrottle(ctx, err)
-			confirmed := acknowledgesTopic(m, k)
-			observe(telegramRequestOutcome(err, confirmed, "sent"))
-			if err != nil || !confirmed {
-				return false // A failed send may still have reached the chat. Never send twice.
+			telemetry.finishOperation(&telemetry.delivery.send, err, "sent")
+			if err != nil {
+				return false
 			}
 			next.id = m.ID
 		} else {
-			observe := telemetry.begin(&telemetry.delivery.edit, completion)
-			_, err := b.EditMessageText(requestCtx, &bot.EditMessageTextParams{
-				ChatID:             k.ChatID,
-				MessageID:          next.id,
-				Text:               text,
-				Entities:           entities,
-				LinkPreviewOptions: preview,
+			telemetry.submitted(&telemetry.delivery.edit)
+			_, err := queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
+				defer telemetry.begin(&telemetry.delivery.edit, completion)()
+				m, err := b.EditMessageText(request, &bot.EditMessageTextParams{
+					ChatID: k.ChatID, MessageID: version.messageID, Text: text,
+					Entities: entities, LinkPreviewOptions: preview,
+				})
+				if err == nil && (!acknowledgesTopic(m, k) || m.ID != version.messageID) {
+					err = errTelegramUnconfirmed
+				}
+				return m, err
 			})
-			noteTelegramThrottle(ctx, err)
-			observe(telegramRequestOutcome(err, true, "edited"))
+			telemetry.finishOperation(&telemetry.delivery.edit, err, "edited")
 			if err != nil {
-				// Best effort: stop on rejection, including forbidden and rate limiting.
 				return false
 			}
 		}
 		if tickers != nil {
-			tickers.display.published(message, next.id, next.lines, next.units, sent)
+			tickers.display.published(message, next.id, next.lines, next.units, sent, version.number)
 			for notice := range notices {
 				notice.display.Store(message)
 			}
 		}
-		noteShutdownProgress(ctx, next.id, text)
+		noteShutdownProgress(ctx, next.id, text, version.number)
 		current = next
 		clear(batch)
 		batch = batch[:0]

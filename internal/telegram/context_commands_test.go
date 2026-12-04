@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -19,7 +20,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 const contextTestToken = "100:context-test"
@@ -283,12 +284,27 @@ type contextTestOutput struct {
 
 func contextTestReply(t *testing.T, w http.ResponseWriter, r *http.Request, method string, outputs chan<- contextTestOutput) {
 	t.Helper()
+	contextTestReplyWithID(t, w, r, method, outputs, 801)
+}
+
+func contextTestReplyWithID(t *testing.T, w http.ResponseWriter, r *http.Request, method string, outputs chan<- contextTestOutput, sendID int) {
+	t.Helper()
 	switch method {
 	case "setMessageReaction", "sendChatAction":
 		telegramOK(w, true)
 	case "sendMessage", "editMessageText", "sendRichMessage":
+		id := sendID
+		if method == "editMessageText" {
+			var err error
+			id, err = strconv.Atoi(r.FormValue("message_id"))
+			if err != nil || id <= 0 {
+				t.Errorf("invalid edit target %q", r.FormValue("message_id"))
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+		}
 		outputs <- contextTestOutput{method, r.MultipartForm.Value}
-		telegramOK(w, models.Message{ID: 801})
+		telegramOK(w, models.Message{ID: id})
 	default:
 		t.Errorf("unexpected Bot API method %s", method)
 		w.WriteHeader(http.StatusBadRequest)

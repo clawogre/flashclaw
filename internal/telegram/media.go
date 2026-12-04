@@ -15,8 +15,8 @@ import (
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/vision"
 )
 
 const (
@@ -153,7 +153,6 @@ func (m *mediaTransport) download(ctx context.Context, b *bot.Bot, a *attachment
 	defer func() { <-m.slots }()
 	file, err := b.GetFile(ctx, &bot.GetFileParams{FileID: a.id})
 	if err != nil || file == nil || !validTelegramFilePath(file.FilePath) || file.FileSize < 0 {
-		noteTelegramThrottle(ctx, err)
 		return errReceiveMedia
 	}
 	if file.FileSize > max {
@@ -241,8 +240,12 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	method := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
 	upload := method == "sendPhoto" || method == "sendDocument" ||
 		(method == "sendRichMessage" && req.Context().Value(richPhotoUploadKey{}) != nil)
-	if upload {
-		// The SDK provides a rewindable body. Keep uploads as one attempt,
+	attempt, _ := req.Context().Value(outboxAttemptKey{}).(*outboxAttempt)
+	if attempt != nil {
+		attempt.checked = true
+	}
+	if upload || attempt != nil {
+		// The SDK provides a rewindable body. Keep each send or edit to one attempt,
 		// including at the HTTP transport layer.
 		req = req.Clone(req.Context())
 		req.GetBody = nil
@@ -251,7 +254,11 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	if err != nil {
 		return nil, &telegramTransportError{err}
 	}
-	if !upload && method != "getFile" {
+	if attempt != nil {
+		attempt.status = resp.StatusCode
+	}
+	checkThrottle := attempt != nil && resp.StatusCode == http.StatusTooManyRequests
+	if !upload && method != "getFile" && !checkThrottle {
 		return resp, nil
 	}
 	defer resp.Body.Close()
@@ -262,7 +269,19 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	if err != nil || len(data) > maxMediaAPIResponse {
 		return nil, errors.New("invalid Telegram media API response")
 	}
-	if upload {
+	if checkThrottle {
+		var rejection struct {
+			OK        *bool           `json:"ok"`
+			ErrorCode int             `json:"error_code"`
+			Result    json.RawMessage `json:"result"`
+		}
+		if jsonv2.Unmarshal(data, &rejection) != nil || rejection.OK == nil || *rejection.OK ||
+			rejection.ErrorCode != http.StatusTooManyRequests ||
+			(len(rejection.Result) != 0 && string(rejection.Result) != "null") {
+			return nil, errTelegramUnconfirmed
+		}
+		attempt.verified429 = true
+	} else if upload {
 		// Only a coherent Bot API rejection can allow a later fallback.
 		// The SDK itself uses the JSON error code regardless of HTTP status.
 		if !validUploadResponse(resp.StatusCode, data) {

@@ -22,11 +22,11 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
+	"flashclaw/internal/vision"
 )
 
 func TestVisionRequestAndTraceIsolation(t *testing.T) {
@@ -135,7 +135,8 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 				recorder.Close()
 				_, requests := traceAttempts(t, sink.snapshot(), backend+".complete", tc.calls)
 				for i, span := range requests {
-					assertRawRequest(t, span, sent[i])
+					require.Equal(t, sent[i], attr(span, traceInput))
+					assertNoRawBodies(t, span)
 					require.Contains(t, attr(span, traceInput), wantURL)
 					require.NotEmpty(t, attr(span, traceOutput))
 				}
@@ -153,7 +154,7 @@ type imageBlindTool struct {
 }
 
 func (x *imageBlindTool) Execute(ctx context.Context, name, args string) string {
-	if _, url, err := conversation.TakeModelImageURL(ctx, []conversation.Message{{Role: "user"}}); url != "" || err != nil {
+	if _, parts, err := conversation.TakeModelImages(ctx, []conversation.Message{{Role: "user"}}); len(parts) != 0 || err != nil {
 		x.t.Fatal("tool context could access the original image")
 	}
 	return x.countTool.Execute(ctx, name, args)

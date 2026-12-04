@@ -17,8 +17,9 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 const reasoningSummaryTestOK = "{\"ok\":true,\"result\":{\"message_id\":815}}"
@@ -260,7 +261,7 @@ func TestReasoningSummaryStopsAfterAPIFailure(t *testing.T) {
 					if method == "sendMessage" {
 						return http.StatusOK, reasoningSummaryTestOK, nil
 					}
-					return status, fmt.Sprintf("{\"ok\":false,\"error_code\":%d,\"parameters\":{\"retry_after\":1}}", status), nil
+					return status, fmt.Sprintf("{\"ok\":false,\"error_code\":%d,\"parameters\":{\"retry_after\":60}}", status), nil
 				})
 				progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 				report, finish := progress.reportSummary, progress.finish
@@ -388,12 +389,12 @@ func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		activity, finish := progress.reportActivity, progress.finish
 		defer finish()
-		activity("run_shell", "step 0")
+		activity("exec_shell", "step 0")
 		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
 		want := sent.Get("text")
 		for i := 1; i <= 10; i++ {
 			detail := fmt.Sprintf("step %d", i)
-			activity("run_shell", detail)
+			activity("exec_shell", detail)
 			want += "\n08:00 🛠️ " + detail
 			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 			if edit.Get("message_id") != "815" || edit.Get("text") != want {
@@ -414,15 +415,15 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		// 26 lines of 156 UTF-16 units plus 25 newlines = 4081.
 		detail := strings.Repeat("🙂", 73)
 		line := "08:01 🛠️ " + detail
-		activity("run_shell", detail)
+		activity("exec_shell", detail)
 		nextReasoningSummaryCall(t, calls, "sendMessage")
 		time.Sleep(time.Minute)
 		for range 25 {
-			activity("run_shell", detail)
+			activity("exec_shell", detail)
 		}
 		boundaryDetail := "xxxx"
 		boundaryLine := "08:01 🛠️ " + boundaryDetail
-		activity("run_shell", boundaryDetail) // Exactly 4096 including separator.
+		activity("exec_shell", boundaryDetail) // Exactly 4096 including separator.
 		full := nextReasoningSummaryCall(t, calls, "editMessageText")
 		want := "08:00 🛠️ " + detail + "\n" + strings.Repeat(line+"\n", 25) + boundaryLine
 		if got := full.Get("text"); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
@@ -430,7 +431,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		}
 		noReasoningSummaryCall(t, calls)
 		time.Sleep(time.Minute)
-		activity("run_shell", "next step")
+		activity("exec_shell", "next step")
 		finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 		want = strings.Repeat(line+"\n", 25) + boundaryLine + "\n08:02 🛠️ next step"
@@ -479,11 +480,11 @@ func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
 	})
 }
 
-func TestLastTickerNoticeStaysWithItsTriggerInPacedBatch(t *testing.T) {
+func TestLastTickerNoticeStaysWithItsTriggerInBatch(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
 		key := reasoningSummaryTestTopic
-		ctx := withTopicTickers(withMessagePacer(t.Context(), false), nil, key, time.Now)
+		ctx := withTopicTickers(t.Context(), nil, key, time.Now)
 		tickers := tickersIn(ctx)
 		progress := startTurnProgress(ctx, b, key)
 		defer progress.finish()
@@ -511,4 +512,47 @@ func TestLastTickerNoticeStaysWithItsTriggerInPacedBatch(t *testing.T) {
 		require.Equal(t, "⏱️ 定时器 first 正在处理", progressTextWithoutTimestamps(t, sent.Get("text")))
 		noReasoningSummaryCall(t, calls)
 	})
+}
+
+func TestReasoningSummaryCountsAttemptsSeparatelyFromSubmissions(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		attempts := 0
+		b, calls := newReasoningSummaryTestBot(t, func(context.Context, string) (int, string, error) {
+			attempts++
+			if attempts == 1 {
+				return http.StatusTooManyRequests, `{"ok":false,"error_code":429}`, nil
+			}
+			return http.StatusOK, reasoningSummaryTestOK, nil
+		})
+		o := newTelegramOutbox(t.Context(), zap.NewNop())
+		defer o.close()
+		progress := startTurnProgress(context.WithValue(t.Context(), outboxKey{}, o), b, reasoningSummaryTestTopic)
+		progress.reportSummary("fixture")
+		first := nextReasoningSummaryCall(t, calls, "sendMessage")
+		result := progress.finish()
+		second := nextReasoningSummaryCall(t, calls, "sendMessage")
+		require.Equal(t, first, second)
+		require.Equal(t, 1, result.send.submissions)
+		require.Equal(t, 2, result.send.attempts)
+		require.Equal(t, "sent", result.send.outcome)
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestShellProgressShortNames(t *testing.T) {
+	for _, tc := range []struct{ description, short string }{
+		{"定位已有开发记录并", "定位已有开发记录并"},
+		{"定位已有开发记录并更", "定位已有开发记录并更"},
+		{"定位已有开发记录并更新", "定位已有开发记录并更…"},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			require.Equal(t, "🛠️ "+tc.description, toolActivityLine("exec_shell", tc.description))
+			short := conversation.ShellJobDisplayName(tc.description)
+			require.Equal(t, "🚀 启动任务：「"+tc.short+"」", toolActivityLine("shell_handoff", short))
+			require.Equal(t, "🔎 查询任务：「"+tc.short+"」", toolActivityLine("query_shell", short))
+			reportShellCompletion(func(line progressLine) {
+				require.Equal(t, "🏁 任务结束：「"+tc.short+"」", line.text)
+			}, conversation.ShellCompletion{ID: "synthetic-job-id", State: conversation.ShellExited, Name: tc.description})
+		})
+	}
 }

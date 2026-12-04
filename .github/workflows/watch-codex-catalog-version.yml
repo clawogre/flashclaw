@@ -16,7 +16,7 @@ permissions: {}
 
 jobs:
   watch:
-    if: github.event_name == 'schedule' && github.repository == 'boredbot/flashclaw'
+    if: github.event_name == 'schedule' && github.repository == 'clawogre/flashclaw'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

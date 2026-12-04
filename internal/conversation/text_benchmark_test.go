@@ -5,7 +5,7 @@ import (
 	"strings"
 	"testing"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
+	"flashclaw/internal/texttokens"
 )
 
 func BenchmarkHistoryTextCount(b *testing.B) {

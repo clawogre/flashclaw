@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/texttokens"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/texttokens"
+	"flashclaw/internal/vision"
 )
 
 // LocalImageTokenOverflow reports an estimated input budget breach before sending.

@@ -11,7 +11,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
+	"flashclaw/internal/conversation"
 )
 
 const shutdownTimeout = time.Minute
@@ -73,6 +73,7 @@ type topicShutdown struct {
 type acknowledgedProgress struct {
 	MessageID int
 	Text      string
+	version   uint64
 }
 
 func markTopicInterrupted(ctx context.Context) {
@@ -81,12 +82,12 @@ func markTopicInterrupted(ctx context.Context) {
 	}
 }
 
-func noteShutdownProgress(ctx context.Context, id int, text string) {
+func noteShutdownProgress(ctx context.Context, id int, text string, version uint64) {
 	if state, _ := ctx.Value(topicShutdownKey{}).(*topicShutdown); state != nil {
 		state.mu.Lock()
 		defer state.mu.Unlock()
-		if id >= state.progress.MessageID {
-			state.progress = acknowledgedProgress{MessageID: id, Text: text}
+		if id > state.progress.MessageID || (id == state.progress.MessageID && version >= state.progress.version) {
+			state.progress = acknowledgedProgress{MessageID: id, Text: text, version: version}
 		}
 	}
 }
@@ -99,9 +100,12 @@ func (s *topicShutdown) acknowledged() acknowledgedProgress {
 
 func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.Key, lines []string, logger *zap.Logger) acknowledgedProgress {
 	ctx = conversation.ShutdownGrace(ctx)
+	version, release := reserveProgressVersion(ctx, k.ChatID)
+	defer release()
 	previous := s.acknowledged()
 	var last acknowledgedProgress
 	for len(lines) != 0 && ctx.Err() == nil {
+		version.messageID = previous.MessageID
 		count := 0
 		base := previous.Text
 		var text string
@@ -120,7 +124,7 @@ func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.
 			previous = acknowledgedProgress{}
 			continue
 		}
-		progress, err := sendShutdownProgress(ctx, b, k, previous.MessageID, text)
+		progress, err := sendProgressSnapshot(ctx, b, k, previous.MessageID, text, version)
 		if err != nil {
 			if previous.MessageID != 0 && canFallbackProgressEdit(err) {
 				previous = acknowledgedProgress{}
@@ -143,37 +147,39 @@ func canFallbackProgressEdit(err error) bool {
 }
 
 func sendShutdownProgress(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string) (acknowledgedProgress, error) {
-	if err := paceTelegramMessage(ctx, true); err != nil {
-		return acknowledgedProgress{}, err
-	}
-	request, cancel := context.WithTimeout(ctx, reasoningSummaryRequestTimeout)
-	defer cancel()
+	version, release := reserveProgressVersion(ctx, k.ChatID)
+	version.messageID = id
+	defer release()
+	return sendProgressSnapshot(ctx, b, k, id, text, version)
+}
+
+func sendProgressSnapshot(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string, version progressVersion) (acknowledgedProgress, error) {
 	entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: utf16Units(text)}}
 	preview := &models.LinkPreviewOptions{IsDisabled: bot.True()}
 	if id != 0 {
-		message, err := b.EditMessageText(request, &bot.EditMessageTextParams{
-			ChatID: k.ChatID, MessageID: id, Text: text, Entities: entities, LinkPreviewOptions: preview,
+		message, err := queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
+			return b.EditMessageText(request, &bot.EditMessageTextParams{
+				ChatID: k.ChatID, MessageID: id, Text: text, Entities: entities, LinkPreviewOptions: preview,
+			})
 		})
-		noteTelegramThrottle(ctx, err)
 		if err != nil {
 			return acknowledgedProgress{}, err
 		}
 		if !acknowledgesTopic(message, k) || message.ID != id {
 			return acknowledgedProgress{}, errTelegramUnconfirmed
 		}
-		return acknowledgedProgress{MessageID: id, Text: text}, nil
+		return acknowledgedProgress{MessageID: id, Text: text, version: version.number}, nil
 	}
-	message, err := b.SendMessage(request, &bot.SendMessageParams{
+	message, err := sendTelegram(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, b.SendMessage, &bot.SendMessageParams{
 		ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: text, Entities: entities, LinkPreviewOptions: preview,
 	})
-	noteTelegramThrottle(ctx, err)
 	if err != nil {
 		return acknowledgedProgress{}, err
 	}
 	if !acknowledgesTopic(message, k) {
 		return acknowledgedProgress{}, errTelegramUnconfirmed
 	}
-	return acknowledgedProgress{MessageID: message.ID, Text: text}, nil
+	return acknowledgedProgress{MessageID: message.ID, Text: text, version: version.number}, nil
 }
 
 func (item incoming) isUserInput() bool {

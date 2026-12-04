@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite/db"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 func (s *Store) SaveTelegramMediaGroup(ctx context.Context, key conversation.Key, group conversation.MediaGroup) error {

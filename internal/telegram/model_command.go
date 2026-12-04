@@ -13,8 +13,8 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 )
 
 const (
@@ -211,17 +211,11 @@ func (m *topicModelMenu) render(ctx context.Context, b *bot.Bot, page int, logge
 }
 
 func (m *topicModelMenu) send(ctx context.Context, b *bot.Bot, text string, markup models.ReplyMarkup, logger *zap.Logger) int {
-	send, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	if err := paceTelegramMessage(send, false); err != nil {
-		return 0
-	}
-	msg, err := b.SendMessage(send, &bot.SendMessageParams{
+	msg, err := sendTelegram(ctx, m.key.ChatID, outboxSendText, 10*time.Second, b.SendMessage, &bot.SendMessageParams{
 		ChatID: m.key.ChatID, MessageThreadID: m.key.ThreadID, Text: text, ReplyMarkup: markup,
 		LinkPreviewOptions: &models.LinkPreviewOptions{IsDisabled: new(true)},
 	})
 	noteBotMessage(ctx, msg, err)
-	noteTelegramThrottle(ctx, err)
 	if err == nil && msg != nil && msg.ID > 0 && messageKey(msg) == m.key {
 		return msg.ID
 	}

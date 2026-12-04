@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/vision"
 )
 
 const maxImportImageBytes = 20 << 20

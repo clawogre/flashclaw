@@ -16,8 +16,8 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
 )
 
 const (
@@ -75,10 +75,7 @@ func (q *pendingQuestion) keyboard() models.InlineKeyboardMarkup {
 }
 
 func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
-	if err := paceTelegramMessage(ctx, false); err != nil {
-		return err
-	}
-	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
+	m, err := sendTelegram(ctx, q.key.ChatID, outboxSendText, sendTimeout, b.SendMessage, &bot.SendMessageParams{
 		ChatID:             q.key.ChatID,
 		MessageThreadID:    q.key.ThreadID,
 		Text:               q.spec.Text,
@@ -86,7 +83,6 @@ func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
 		ReplyMarkup:        q.keyboard(),
 	})
 	noteBotMessage(ctx, m, err)
-	noteTelegramThrottle(ctx, err)
 	if err != nil {
 		return err
 	}
@@ -98,15 +94,9 @@ func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
 }
 
 func (q *pendingQuestion) editKeyboard(ctx context.Context, b *bot.Bot, markup models.InlineKeyboardMarkup, logger *zap.Logger) bool {
-	editCtx, cancel := context.WithTimeout(ctx, questionEditTimeout)
-	defer cancel()
-	if err := paceTelegramMessage(editCtx, true); err != nil {
-		return false
-	}
-	m, err := b.EditMessageReplyMarkup(editCtx, &bot.EditMessageReplyMarkupParams{
+	m, err := sendTelegram(ctx, q.key.ChatID, outboxEditKeyboard, questionEditTimeout, b.EditMessageReplyMarkup, &bot.EditMessageReplyMarkupParams{
 		ChatID: q.key.ChatID, MessageID: q.messageID, ReplyMarkup: markup,
 	})
-	noteTelegramThrottle(ctx, err)
 	confirmed := err == nil && m != nil && m.ID == q.messageID && messageKey(m) == q.key
 	if !confirmed && ctx.Err() == nil {
 		logger.Warn("Telegram question keyboard edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
@@ -118,28 +108,18 @@ func (q *pendingQuestion) close(ctx context.Context, b *bot.Bot, selected uint8,
 	if q == nil {
 		return
 	}
-	editCtx, cancel := context.WithTimeout(ctx, questionEditTimeout)
-	defer cancel()
-	if err := paceTelegramMessage(editCtx, true); err != nil {
-		return
-	}
 	params := &bot.EditMessageTextParams{
 		ChatID: q.key.ChatID, MessageID: q.messageID,
 		RichMessage: q.richResult(selected),
 		ReplyMarkup: models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}},
 	}
-	m, err := b.EditMessageText(editCtx, params)
-	noteTelegramThrottle(ctx, err)
-	if editCtx.Err() == nil && richQuestionEditUnsupported(err) {
-		if err := paceTelegramMessage(editCtx, true); err != nil {
-			return
-		}
+	m, err := sendTelegram(ctx, q.key.ChatID, outboxEditText, questionEditTimeout, b.EditMessageText, params)
+	if ctx.Err() == nil && richQuestionEditUnsupported(err) {
 		params.RichMessage = nil
 		params.Text = q.spec.ClosedText(selected)
 		params.Entities = q.resultEntities(selected)
 		params.LinkPreviewOptions = &models.LinkPreviewOptions{IsDisabled: new(true)}
-		m, err = b.EditMessageText(editCtx, params)
-		noteTelegramThrottle(ctx, err)
+		m, err = sendTelegram(ctx, q.key.ChatID, outboxEditText, questionEditTimeout, b.EditMessageText, params)
 	}
 	if ctx.Err() == nil && (err != nil || m == nil || m.ID != q.messageID || messageKey(m) != q.key) {
 		logger.Warn("Telegram question result edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
@@ -309,7 +289,6 @@ func answerQuestionCallback(ctx context.Context, b *bot.Bot, id string, logger *
 	ackCtx, cancel := context.WithTimeout(ctx, callbackAckTimeout)
 	defer cancel()
 	ok, err := b.AnswerCallbackQuery(ackCtx, &bot.AnswerCallbackQueryParams{CallbackQueryID: id})
-	noteTelegramThrottle(ctx, err)
 	if ctx.Err() == nil && (err != nil || !ok) {
 		logger.Warn("Telegram callback acknowledgment failed", zap.String("outcome", telegramRequestOutcome(err, ok, "acknowledged")))
 	}

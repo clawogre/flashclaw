@@ -23,8 +23,8 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/tools"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
 )
 
 func telegramOK(w http.ResponseWriter, result any) {
@@ -269,10 +269,11 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		calls.Add(1)
 		text := messages[len(messages)-1].Content
-		_, imageURL, err := conversation.TakeModelImageURL(ctx, messages)
+		_, parts, err := conversation.TakeModelImages(ctx, messages)
 		assert.NoError(t, err, "invalid model image input")
-		if imageURL != "" || text == caption {
-			if !strings.HasPrefix(imageURL, "data:image/jpeg;base64,") || text != caption {
+		if len(parts) != 0 || text == caption {
+			current := parts[len(messages)-1]
+			if len(parts) != 1 || len(current) != 1 || !strings.HasPrefix(current[0].DataURL(), "data:image/jpeg;base64,") || text != caption {
 				t.Error("authorized photo did not reach the model by default with its caption")
 			}
 			final := "received\n\n" + testAttachmentMarker("photo", "media/outbound/send.jpg", "plain <caption>")

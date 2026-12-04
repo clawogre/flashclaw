@@ -15,8 +15,8 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/vision"
 )
 
 func TestImageStorePersistsFirstOriginalAndCountsSuccessfulReads(t *testing.T) {
@@ -115,7 +115,7 @@ func TestTakeModelImagesUsesStoredAndLegacyRasterDimensions(t *testing.T) {
 	if w, h := parts[2][1].Dimensions(); w != 12 || h != 5 || parts[2][1].DataURL() != legacy.DataURL() {
 		t.Fatalf("legacy resolved dimensions = %dx%d or URL changed", w, h)
 	}
-	if _, url, err := conversation.TakeModelImageURL(clean, nil); err != nil || url != "" {
+	if _, remaining, err := conversation.TakeModelImages(clean, nil); err != nil || len(remaining) != 0 {
 		t.Fatalf("legacy image remained in downstream context: %v", err)
 	}
 	record, err := store.Metadata(ctx, id)

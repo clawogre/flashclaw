@@ -10,10 +10,10 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/vision"
 )
 
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
@@ -117,10 +117,7 @@ func formatTurnError(detail, diagnostic, timestamp, turnID, reason, version stri
 }
 
 func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text string) error {
-	if err := paceTelegramMessage(ctx, false); err != nil {
-		return err
-	}
-	m, err := b.SendMessage(ctx, &bot.SendMessageParams{
+	m, err := sendTelegram(ctx, k.ChatID, outboxSendText, sendTimeout, b.SendMessage, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
 		Text:            text,
@@ -130,7 +127,6 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text str
 	})
 	noteBotMessage(ctx, m, err)
 	// This is already a native Telegram message; never resend an uncertain result.
-	noteTelegramThrottle(ctx, err)
 	return confirmSend(k, m, err)
 }
 

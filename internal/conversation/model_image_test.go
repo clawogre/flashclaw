@@ -12,7 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/vision"
 )
 
 func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
@@ -35,11 +35,11 @@ func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 			provider := summarizingModel{
 				modelFunc: func(ctx context.Context, messages []Message) (string, error) {
 					completions++
-					cleanCtx, imageURL, err := TakeModelImageURL(ctx, messages)
+					cleanCtx, parts, err := TakeModelImages(ctx, messages)
 					if err != nil {
 						t.Fatal(err)
 					}
-					if _, imageAfterTake, err := TakeModelImageURL(cleanCtx, messages); imageAfterTake != "" || err != nil {
+					if _, imageAfterTake, err := TakeModelImages(cleanCtx, messages); len(imageAfterTake) != 0 || err != nil {
 						t.Fatal("image remained readable from the downstream context")
 					}
 					for _, m := range messages {
@@ -49,14 +49,15 @@ func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 					}
 					switch completions {
 					case 1:
-						if summaries != 1 || imageURL != url || !reflect.DeepEqual(messages[len(messages)-1], Message{Role: "user", Content: tc.caption}) {
+						current := parts[len(messages)-1]
+						if summaries != 1 || len(parts) != 1 || len(current) != 1 || current[0].DataURL() != url || !reflect.DeepEqual(messages[len(messages)-1], Message{Role: "user", Content: tc.caption}) {
 							t.Fatal("first main model call did not get the photo and original caption after compaction")
 						}
 						if history.turns[1].User != stored {
 							t.Fatal("current turn was not saved as text only")
 						}
 					case 2:
-						if imageURL != "" || len(messages) < 3 || messages[len(messages)-3].Content != stored || messages[len(messages)-1].Content != "next turn" {
+						if len(parts) != 0 || len(messages) < 3 || messages[len(messages)-3].Content != stored || messages[len(messages)-1].Content != "next turn" {
 							t.Fatal("later turn did not get text-only photo history")
 						}
 					default:
@@ -66,7 +67,7 @@ func TestSessionKeepsImageOutOfHistoryAndCompaction(t *testing.T) {
 				},
 				summarize: func(ctx context.Context, raw string) (string, error) {
 					summaries++
-					if _, imageURL, err := TakeModelImageURL(ctx, nil); imageURL != "" || err != nil || strings.Contains(raw, url) {
+					if _, parts, err := TakeModelImages(ctx, nil); len(parts) != 0 || err != nil || strings.Contains(raw, url) {
 						t.Fatal("summary was able to read the in-turn image")
 					}
 					transcript := decodeTranscript(t, raw)

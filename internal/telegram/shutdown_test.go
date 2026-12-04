@@ -15,8 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 )
 
 func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
@@ -110,7 +110,7 @@ func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 		{"sendRichMessage", "90", "saved final"},
 		{"sendMessage", "91", "🟠 已丢弃消息「  一二三四五六…」\n🟠 已丢弃消息「文件」"},
 	}, []message{<-messages, <-messages})
-	markers, err := files.listAuthorized(map[int64]*messagePacer{-20: {}})
+	markers, err := files.listAuthorized(map[int64]bool{-20: true})
 	require.NoError(t, err)
 	require.Len(t, markers, 1)
 	assert.Equal(t, idle, markers[0].key)

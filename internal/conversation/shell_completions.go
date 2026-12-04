@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/tracing"
+	"flashclaw/internal/tracing"
 )
 
 const (

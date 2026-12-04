@@ -7,7 +7,7 @@ import (
 	"slices"
 	"strings"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
+	"flashclaw/internal/vision"
 )
 
 type modelImageKey struct{}
@@ -214,31 +214,4 @@ func TakeModelImages(ctx context.Context, messages []Message) (context.Context, 
 		parts[n-1] = append(parts[n-1], part)
 	}
 	return ctx, parts, nil
-}
-
-// TakeModelImageURLs projects typed image parts for legacy callers.
-func TakeModelImageURLs(ctx context.Context, messages []Message) (context.Context, map[int][]string, error) {
-	ctx, parts, err := TakeModelImages(ctx, messages)
-	if len(parts) == 0 || err != nil {
-		return ctx, nil, err
-	}
-	urls := make(map[int][]string, len(parts))
-	for index, images := range parts {
-		for _, image := range images {
-			urls[index] = append(urls[index], image.DataURL())
-		}
-	}
-	return ctx, urls, nil
-}
-
-// TakeModelImageURL is a compatibility helper for single-image callers.
-func TakeModelImageURL(ctx context.Context, messages []Message) (context.Context, string, error) {
-	ctx, urls, err := TakeModelImageURLs(ctx, messages)
-	if err != nil {
-		return ctx, "", err
-	}
-	if current := urls[len(messages)-1]; len(current) != 0 {
-		return ctx, current[0], nil
-	}
-	return ctx, "", nil
 }

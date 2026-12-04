@@ -23,9 +23,9 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
-	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
-	"git.wolfogre.com/clawogre/flashclaw/internal/model/codex"
-	"git.wolfogre.com/clawogre/flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
