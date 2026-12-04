@@ -1,0 +1,48 @@
+name: Watch Codex catalog version
+
+on:
+  schedule:
+    - cron: '23 3 * * 1'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/watch-codex-catalog-version.yml'
+      - 'scripts/watch_codex_catalog_version.py'
+      - 'scripts/test_watch_codex_catalog_version.py'
+      - 'internal/model/codex/catalog.go'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  watch:
+    if: github.event_name == 'schedule' && github.repository == 'boredbot/flashclaw'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: watch-codex-catalog-version
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: refs/heads/${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Track an outdated catalog version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/watch_codex_catalog_version.py
+
+  synthetic-tests:
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Run offline watcher tests
+        run: python3 -m unittest discover -s scripts -p 'test_watch_codex_catalog_version.py'
