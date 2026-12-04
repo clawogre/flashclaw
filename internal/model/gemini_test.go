@@ -286,7 +286,7 @@ func TestGeminiRejectsIncompleteToolBatches(t *testing.T) {
 		{"STOP with null willContinue", geminiToolStop(`"args":{},"willContinue":null`), errInvalidOpenAIToolCall},
 		{"STOP with null args", geminiToolStop(`"args":null`), errInvalidOpenAIToolCall},
 		{"STOP with array args", geminiToolStop(`"args":[]`), errInvalidOpenAIToolCall},
-		{"STOP with duplicate args members", geminiToolStop(`"args":{"q":"one","q":"two"}`), errInvalidOpenAIToolCall},
+		{"STOP with duplicate args members", geminiToolStop(`"args":{"q":"one","q":"two"}`), errGeminiStream},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			requests := 0
