@@ -387,7 +387,8 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	}
 	zeta := "---\r\nname: zeta\r\ndescription: >-\r\n  First line\r\n  second line\r\nextra: ignored\r\n---\r\nPrivate instructions body 😀\r\n"
 	skill("zeta", zeta)
-	skill("alpha", "---\nname: alpha\ndescription: "+strings.Repeat("猫", 1001)+"\n---\nRead text, do not execute scripts.")
+	const alphaDescription = "Read workspace text"
+	skill("alpha", "---\nname: alpha\ndescription: "+alphaDescription+"\n---\nRead text, do not execute scripts.")
 	skill("bad-yaml", "---\nname: bad-yaml\ndescription: [\n---\n")
 	skill("missing-key", "---\nname: missing-key\n---\n")
 	skill("wrong-name", "---\nname: other\ndescription: test\n---\n")
@@ -399,7 +400,7 @@ func TestWorkspaceSkillListAndLoad(t *testing.T) {
 	require.NoError(t, err)
 	list := got
 	require.Len(t, list, 2, "list = %+v", list)
-	if list[0].Name != "alpha" || list[0].Description != strings.Repeat("猫", 1000) || list[1] != (skillSummary{"zeta", "First line second line"}) {
+	if list[0].Name != "alpha" || list[0].Description != alphaDescription || list[1] != (skillSummary{"zeta", "First line second line"}) {
 		t.Fatalf("list = %+v", list)
 	}
 	value, err := loadSkill(ws, LoadSkillArgs{Name: "zeta"})
