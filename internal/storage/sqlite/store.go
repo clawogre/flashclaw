@@ -25,6 +25,7 @@ type Store struct {
 	conn                   *sql.DB
 	q                      *db.Queries
 	notifyEpoch            func(int64)
+	collectFeishuEpochs    bool
 	excludeUntrackedMemory bool
 }
 

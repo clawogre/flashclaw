@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -16,7 +17,6 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/turnprogress/progresstest"
 )
@@ -136,7 +136,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		})))
 
 	b := bot{
-		cfg: fixtureConfig, state: t.TempDir(), logger: zap.NewNop(),
+		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
 		model: progressFixtureModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 			release := releaseB
 			if messages[len(messages)-1].Content == progresstest.Input {
@@ -162,13 +162,13 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		},
 	}
 	ctx := t.Context()
-	store, err := sqlite.Open(ctx, b.historyPath("oc_private"))
+	store := b.history.writer
+	key, err := store.ResolveFeishuKey(ctx, scopeFor(b.cfg, incoming{chat: "oc_private"}))
 	require.NoError(t, err)
-	progresstest.Seed(t, store, conversation.Key{})
-	require.NoError(t, store.Close())
+	progresstest.Seed(t, store, key)
 	progresstest.Align()
 
-	q := newInbox(ctx, func(ctx context.Context, in incoming) {
+	q := newInbox(ctx, b.cfg, func(ctx context.Context, in incoming) {
 		b.turn(ctx, in)
 		completed <- in.id
 	})

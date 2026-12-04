@@ -30,16 +30,36 @@ type ConversationContext struct {
 }
 
 type FeishuConversationKey struct {
-	ID         int64
-	AppID      string
-	UserOpenID string
-	ChatID     string
-	ChatKind   string
+	ID             int64
+	AppID          string
+	UserOpenID     string
+	ChatID         string
+	ChatKind       string
+	MemoryIdentity string
+	MemoryCursor   int64
 }
 
 type FeishuDailyCommit struct {
 	EpochID int64
 	Day     string
+}
+
+type FeishuImage struct {
+	ScopeID           int64
+	ID                string
+	Sha1              string
+	Suffix            string
+	SizeBytes         int64
+	Width             int64
+	Height            int64
+	OriginalSha1      string
+	OriginalSuffix    string
+	OriginalSizeBytes int64
+	OriginalWidth     int64
+	OriginalHeight    int64
+	CreatedAtNs       int64
+	UseCount          int64
+	LastUsedAtNs      sql.NullInt64
 }
 
 type FeishuMemorySource struct {

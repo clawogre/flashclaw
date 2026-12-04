@@ -143,6 +143,9 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 			return err
 		}
 		for _, message := range historyMessages(turn) {
+			if imageReplayOnly(ctx) {
+				message.LabelImageIDs = false
+			}
 			tokens += estimate.historyMessage(message)
 			if tokens > contextTokenBudget {
 				return errContextOverBudget

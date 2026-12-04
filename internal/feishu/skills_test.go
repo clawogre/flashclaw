@@ -76,11 +76,9 @@ func TestFeishuPrivateSkillTurn(t *testing.T) {
 	}
 	provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Feishu text fixture", client)
 	require.NoError(t, err)
-	state := filepath.Join(dir, "feishu")
-	require.NoError(t, os.Mkdir(state, 0700))
 	var posts []string
 	b := bot{
-		cfg: fixtureConfig, state: state, model: provider, registry: registry, logger: zap.NewNop(),
+		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), model: provider, registry: registry, logger: zap.NewNop(),
 		questions: &questions{},
 		reply: func(_ context.Context, _ incoming, content string) error {
 			posts = append(posts, content)

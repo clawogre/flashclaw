@@ -30,6 +30,17 @@ func (s *Store) DisableEpochs(ctx context.Context) error {
 	return s.q.SealAllActiveEpochs(ctx)
 }
 
+// EnableFeishuEpochs is called on the shared writer before starting the transports,
+// after all workspace worker startup steps that can fail have completed.
+func (s *Store) EnableFeishuEpochs() { s.collectFeishuEpochs = true }
+
+func (s *Store) tracksEpochs(key conversation.Key) bool {
+	if isFeishuConversationKey(key) {
+		return s.collectFeishuEpochs
+	}
+	return s.notifyEpoch != nil
+}
+
 func advanceEpoch(ctx context.Context, q *db.Queries, key conversation.Key, turn int64) (int64, error) {
 	id, err := q.FinalizeEpochTurn(ctx, db.FinalizeEpochTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), TurnID: turn})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -55,26 +66,29 @@ func rotateEpoch(ctx context.Context, q *db.Queries, key conversation.Key, previ
 	return e.ID, err
 }
 
-func (s *Store) publishEpoch(id int64) {
-	if id != 0 && s.notifyEpoch != nil {
+func (s *Store) publishEpoch(key conversation.Key, id int64) {
+	if id != 0 && s.notifyEpoch != nil && !isFeishuConversationKey(key) {
 		s.notifyEpoch(id)
 	}
 }
 
 // FinalizeUnfinishedEpochTurn publishes the stable end of a turn without an assistant reply.
 func (s *Store) FinalizeUnfinishedEpochTurn(ctx context.Context, key conversation.Key, turn int64) error {
-	if s.notifyEpoch == nil || isFeishuConversationKey(key) {
+	if !s.tracksEpochs(key) {
 		return nil
 	}
 	id, err := advanceEpoch(ctx, s.q, key, turn)
 	if err != nil {
 		return fmt.Errorf("finalize unfinished epoch turn: %w", err)
 	}
-	s.publishEpoch(id)
+	s.publishEpoch(key, id)
 	return nil
 }
 
 func (s *Store) AdvanceEpochMemory(ctx context.Context, id, version int64) error {
+	if _, err := s.Epoch(ctx, id); err != nil {
+		return err
+	}
 	n, err := s.q.AdvanceEpochMemory(ctx, db.AdvanceEpochMemoryParams{ID: id, Version: version})
 	if err != nil {
 		return fmt.Errorf("advance epoch memory: %w", err)
@@ -107,6 +121,14 @@ func OpenEpochReader(ctx context.Context, path string) (*Store, error) {
 }
 
 func (s *Store) Epoch(ctx context.Context, id int64) (conversation.Epoch, error) {
+	e, err := s.memoryEpoch(ctx, id)
+	if err == nil && isFeishuConversationKey(e.Key) {
+		return conversation.Epoch{}, sql.ErrNoRows
+	}
+	return e, err
+}
+
+func (s *Store) memoryEpoch(ctx context.Context, id int64) (conversation.Epoch, error) {
 	e, err := s.q.MemoryEpoch(ctx, id)
 	return conversation.Epoch{ID: e.ID, Key: conversation.Key{ChatID: e.ChatID, ThreadID: int(e.ThreadID)},
 		Summary: e.Summary, BaseThroughID: e.BaseThroughID, OwnedAfterID: e.OwnedAfterID,
@@ -114,7 +136,13 @@ func (s *Store) Epoch(ctx context.Context, id int64) (conversation.Epoch, error)
 }
 
 func (s *Store) EpochTurns(ctx context.Context, e conversation.Epoch, afterID int64, limit int) ([]conversation.StoredTurn, error) {
-	// Read the bounded raw epoch page, then load its tool rounds in one batch.
+	if isFeishuConversationKey(e.Key) {
+		return nil, sql.ErrNoRows
+	}
+	return s.epochTurns(ctx, e, afterID, limit, false)
+}
+
+func (s *Store) epochTurns(ctx context.Context, e conversation.Epoch, afterID int64, limit int, textOnly bool) ([]conversation.StoredTurn, error) {
 	rows, err := s.q.ListMemoryEpochTurns(ctx, db.ListMemoryEpochTurnsParams{ChatID: e.Key.ChatID, ThreadID: int64(e.Key.ThreadID),
 		AfterID: max(afterID, e.BaseThroughID), ThroughID: e.CurrentVersion, TurnLimit: int64(limit)})
 	if err != nil {
@@ -126,7 +154,20 @@ func (s *Store) EpochTurns(ctx context.Context, e conversation.Epoch, afterID in
 		if err != nil {
 			return nil, err
 		}
-		turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, User: row.UserText, Assistant: row.AssistantText, MemoryReplyTarget: row.ReplyTarget})
+		turn := conversation.StoredTurn{
+			ID:                row.ID,
+			ImageIDs:          ids,
+			User:              row.UserText,
+			Assistant:         row.AssistantText,
+			MemoryReplyTarget: row.ReplyTarget,
+		}
+		if textOnly {
+			projectFeishuMemoryTurn(&turn)
+		}
+		turns = append(turns, turn)
+	}
+	if textOnly {
+		return turns, nil
 	}
 	if err := attachToolRounds(ctx, s.q, e.Key, turns); err != nil {
 		return nil, err
@@ -141,8 +182,30 @@ func (s *Store) beginEpochTurn(ctx context.Context, key conversation.Key, params
 	}
 	defer tx.Rollback()
 	q := s.q.WithTx(tx)
-	_, err = q.ActiveEpoch(ctx, db.ActiveEpochParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
-	if errors.Is(err, sql.ErrNoRows) {
+	active, err := q.ActiveEpoch(ctx, db.ActiveEpochParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return 0, fmt.Errorf("read active epoch: %w", err)
+	}
+	if err == nil && isFeishuConversationKey(key) {
+		// The Feishu lane serializes turns. Before this insert, any unpublished
+		// tracked input belongs to a previous, no-longer-writable turn.
+		if _, err := q.RecoverScopedFeishuEpochTurns(ctx, int64(key.ThreadID)); err != nil {
+			return 0, fmt.Errorf("recover previous Feishu turn: %w", err)
+		}
+		paused, err := q.HasExcludedMemoryAfter(ctx, db.HasExcludedMemoryAfterParams{
+			ThreadID: int64(key.ThreadID), AfterID: active.CurrentVersion,
+		})
+		if err != nil {
+			return 0, fmt.Errorf("check Feishu history-only interval: %w", err)
+		}
+		if paused {
+			if err := q.SealEpoch(ctx, active.ID); err != nil {
+				return 0, fmt.Errorf("seal Feishu epoch before resuming collection: %w", err)
+			}
+			active.ID = 0
+		}
+	}
+	if active.ID == 0 {
 		state, err := q.LoadContext(ctx, db.LoadContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
 		if err != nil {
 			return 0, fmt.Errorf("load epoch boundary: %w", err)
@@ -151,8 +214,6 @@ func (s *Store) beginEpochTurn(ctx context.Context, key conversation.Key, params
 			BaseThroughID: state.ThroughID, OwnedAfterID: state.LastID, Summary: state.Summary}); err != nil {
 			return 0, fmt.Errorf("create initial epoch: %w", err)
 		}
-	} else if err != nil {
-		return 0, fmt.Errorf("read active epoch: %w", err)
 	}
 	id, err := q.BeginTurn(ctx, params)
 	if err != nil {
@@ -190,7 +251,7 @@ func (s *Store) finishEpochTurn(ctx context.Context, key conversation.Key, param
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit epoch reply: %w", err)
 	}
-	s.publishEpoch(id)
+	s.publishEpoch(key, id)
 	return nil
 }
 
@@ -224,6 +285,6 @@ func (s *Store) compactEpoch(ctx context.Context, key conversation.Key, upperID 
 	if err := tx.Commit(); err != nil {
 		return false, fmt.Errorf("commit epoch compaction: %w", err)
 	}
-	s.publishEpoch(id)
+	s.publishEpoch(key, id)
 	return true, nil
 }

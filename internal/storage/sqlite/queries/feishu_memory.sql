@@ -16,6 +16,7 @@ WHERE chat_digest = sqlc.arg(chat_digest) AND identity = sqlc.arg(identity);
 -- name: NextFeishuMemoryEpoch :one
 SELECT id FROM context_epochs
 WHERE current_version > memory_version AND id > sqlc.arg(after_epoch)
+  AND NOT (context_epochs.chat_id = 0 AND context_epochs.thread_id < 0)
 ORDER BY id LIMIT 1;
 
 -- name: HasExcludedMemoryThrough :one

@@ -15,7 +15,11 @@ WHERE context_epochs.chat_id = sqlc.arg(chat_id)
   AND context_epochs.thread_id = sqlc.arg(thread_id)
   AND context_epochs.active = 1
   AND context_epochs.current_version < sqlc.arg(turn_id)
-  AND EXISTS (SELECT 1 FROM turns AS t WHERE t.id = sqlc.arg(turn_id) AND t.memory_excluded = 0)
+  AND EXISTS (
+      SELECT 1 FROM turns AS t
+      WHERE t.id = sqlc.arg(turn_id) AND t.chat_id = context_epochs.chat_id
+        AND t.thread_id = context_epochs.thread_id AND t.memory_excluded = 0
+  )
 RETURNING id;
 
 -- name: LastTurnAtOrBefore :one
@@ -26,7 +30,7 @@ ORDER BY id DESC LIMIT 1;
 UPDATE context_epochs SET active = 0 WHERE id = ? AND active = 1;
 
 -- name: SealAllActiveEpochs :exec
-UPDATE context_epochs SET active = 0 WHERE active = 1;
+UPDATE context_epochs SET active = 0 WHERE active = 1 AND NOT (chat_id = 0 AND thread_id < 0);
 
 -- name: AdvanceEpochMemory :execrows
 UPDATE context_epochs SET memory_version = sqlc.arg(version)
@@ -35,7 +39,17 @@ WHERE id = sqlc.arg(id) AND memory_version <= sqlc.arg(version) AND current_vers
 -- name: RecoverEpochTurns :many
 UPDATE context_epochs
 SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-WHERE active = 1 AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
+WHERE active = 1
+  AND NOT (context_epochs.chat_id = 0 AND context_epochs.thread_id < 0)
+  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
+RETURNING id;
+
+-- name: RecoverScopedFeishuEpochTurns :many
+UPDATE context_epochs
+SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
+WHERE active = 1
+  AND context_epochs.chat_id = 0 AND context_epochs.thread_id = sqlc.arg(thread_id)
+  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
 RETURNING id;
 
 -- name: SaveMemoryReplyTarget :exec
@@ -48,3 +62,9 @@ WHERE t.chat_id = sqlc.arg(chat_id) AND t.thread_id = sqlc.arg(thread_id)
   AND t.memory_excluded = 0
   AND t.id > sqlc.arg(after_id) AND t.id <= sqlc.arg(through_id)
 ORDER BY t.id LIMIT sqlc.arg(turn_limit);
+
+-- name: HasExcludedMemoryAfter :one
+SELECT EXISTS (
+    SELECT 1 FROM turns WHERE chat_id = 0 AND thread_id = sqlc.arg(thread_id)
+      AND id > sqlc.arg(after_id) AND memory_excluded = 1
+);

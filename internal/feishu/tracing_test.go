@@ -44,8 +44,6 @@ func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
 	})})
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
-	state, err := prepareHistory(filepath.Join(parent, "feishu"), fixtureConfig)
-	require.NoError(t, err)
 
 	ctx, cancel := context.WithTimeout(recorder.Context(t.Context()), time.Minute)
 	defer cancel()
@@ -55,8 +53,8 @@ func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
 	require.NotEmpty(t, telegramTraceID)
 
 	calls := 0
-	b := bot{state: state, logger: zap.NewNop(),
-		memory: Memory{Load: func(context.Context) string { return "feishu-private-shared-fixture" }},
+	b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+		loadMemory: func(context.Context) string { return "feishu-private-shared-fixture" },
 		model: modelFunc(func(modelCtx context.Context, messages []conversation.Message) (string, error) {
 			calls++
 			require.Len(t, messages, 2*calls)
@@ -82,8 +80,8 @@ func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
 			return nil
 		},
 	}
-	b.turn(telegramCtx, incoming{chat: "oc_private", id: "om_traceone", text: "feishu-private-history"})
-	b.turn(telegramCtx, incoming{chat: "oc_private", id: "om_tracetwo", text: "feishu-private-prompt"})
+	b.turn(telegramCtx, incoming{chat: "oc_private", privateAuthorized: true, id: "om_traceone", text: "feishu-private-history"})
+	b.turn(telegramCtx, incoming{chat: "oc_private", privateAuthorized: true, id: "om_tracetwo", text: "feishu-private-prompt"})
 	require.Equal(t, 2, calls)
 	assert.True(t, tracing.Enabled(telegramCtx))
 	assert.Equal(t, telegramTraceID, tracing.TurnTraceID(telegramCtx))

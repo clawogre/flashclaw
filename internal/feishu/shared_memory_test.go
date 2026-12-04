@@ -37,9 +37,6 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	logger := zap.NewNop()
 	cfg := fixtureConfig
 	cfg.GroupChatIDs = []string{"oc_group", "oc_observer"}
-	sources, err := OpenMemorySources(ctx, filepath.Join(dir, "feishu"), cfg, logger)
-	require.NoError(t, err)
-	defer sources.Close()
 
 	const (
 		privateRaw  = "fixture_private_raw"
@@ -79,18 +76,19 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		}
 	}
 
-	telegramPath := filepath.Join(dir, "telegram", "history.sqlite3")
-	var telegram *sqlite.Store
+	pathDB := filepath.Join(dir, "database", "history.sqlite3")
+	telegram, err := sqlite.Open(ctx, pathDB)
+	require.NoError(t, err)
+	defer telegram.Close()
+	telegram.EnableFeishuEpochs()
+	history := NewHistory(telegram, cfg, logger)
+	r, err := sqlite.OpenEpochReader(ctx, pathDB)
+	require.NoError(t, err)
+	defer r.Close()
 	var reader memory.Source
 	var advance func(context.Context, int64, int64) error
-	options := []memory.Option{memory.WithAdditionalEpochs(sources.Pending)}
+	options := []memory.Option{memory.WithAdditionalEpochs(history.Pending(r))}
 	if coexist {
-		telegram, err = sqlite.Open(ctx, telegramPath)
-		require.NoError(t, err)
-		defer telegram.Close()
-		r, err := sqlite.OpenEpochReader(ctx, telegramPath)
-		require.NoError(t, err)
-		defer r.Close()
 		reader, advance = r, telegram.AdvanceEpochMemory
 	} else {
 		options = append(options, memory.WithoutTelegramQueue())
@@ -112,7 +110,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 
 	var feishuRequest []conversation.Message
 	replies := 0
-	b := bot{cfg: cfg, state: sources.state, logger: logger, memory: Memory{Load: worker.Context, Sources: sources},
+	b := bot{cfg: cfg, history: history, imageRoot: filepath.Join(t.TempDir(), "images"), logger: logger, loadMemory: worker.Context,
 		model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 			feishuRequest = messages
 			return "feishu fixture reply", nil
@@ -187,10 +185,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	if !coexist {
 		stop()
 		require.NoDirExists(t, filepath.Join(dir, "data", "queue"))
-		require.NoFileExists(t, telegramPath)
-		telegram, err = sqlite.Open(ctx, telegramPath)
-		require.NoError(t, err)
-		defer telegram.Close()
+		require.FileExists(t, pathDB)
 		_, err := telegramSession().Reply(ctx, telegramRaw)
 		require.NoError(t, err)
 		load = func(ctx context.Context) string { return memory.ReadContext(ctx, dir, "", logger) }
