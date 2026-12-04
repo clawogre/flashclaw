@@ -35,6 +35,7 @@ type bot struct {
 	questions *questions
 	logger    *zap.Logger
 	memory    Memory
+	registry  *tools.Registry
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
@@ -114,6 +115,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		}
 		finishProgress(status)
 	}()
+	if in.privateAuthorized {
+		modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
+	}
 	if b.questions != nil {
 		var number int
 		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) ([]int, error) {
@@ -161,7 +165,7 @@ type Memory struct {
 }
 
 // Run connects a self-built app to Feishu CN and waits for its chat workers on exit.
-func Run(ctx context.Context, cfg config.Feishu, state string, model conversation.Model, logger *zap.Logger, workspaceMemory Memory) error {
+func Run(ctx context.Context, cfg config.Feishu, state string, model conversation.Model, logger *zap.Logger, workspaceMemory Memory, registry *tools.Registry) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
@@ -171,7 +175,7 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 	}
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
 		lark.WithLogger(quietSDK{}), lark.WithReqTimeout(15*time.Second))
-	b := bot{cfg: cfg, state: state, model: model, logger: logger, memory: workspaceMemory, cards: newProgressCards(api),
+	b := bot{cfg: cfg, state: state, model: model, logger: logger, memory: workspaceMemory, registry: registry, cards: newProgressCards(api),
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
 		}, logger),

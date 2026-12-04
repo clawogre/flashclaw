@@ -37,11 +37,12 @@ func SkipTerminalPeers(name string) string {
 type turnToolKey struct{}
 
 type turnTool struct {
-	ctx       context.Context
-	def       Definition
-	terminal  bool
-	available func() bool
-	execute   func(context.Context, string) TurnResult
+	ctx           context.Context
+	def           Definition
+	terminal      bool
+	skillRegistry *Registry
+	available     func() bool
+	execute       func(context.Context, string) TurnResult
 }
 
 // withTurnTool binds a transport capability to one transport turn. It is

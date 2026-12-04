@@ -216,7 +216,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	assert.Equal(t, incoming{chat: "oc_group", id: "om_B", text: inputB, group: true}, receive(t, posted))
 	assert.Equal(t, "om_B", receive(t, completed))
 	close(releaseA)
-	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input, group: false}, receive(t, posted))
+	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input, group: false, privateAuthorized: true}, receive(t, posted))
 	assert.Equal(t, "om_A", receive(t, completed))
 	// Closing the inbox cancels live turns. Join each turn before shutting it down
 	// so the assertions below observe successful completion on its own merits.

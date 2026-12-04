@@ -103,7 +103,7 @@ func TestAcceptMessage(t *testing.T) {
 				return
 			}
 			require.True(t, ok)
-			assert.Equal(t, incoming{chat: tc.chat, id: "om_first", text: "hello", group: value(e.Event.Message.ChatType) == "group"}, in)
+			assert.Equal(t, incoming{chat: tc.chat, id: "om_first", text: "hello", group: value(e.Event.Message.ChatType) == "group", privateAuthorized: value(e.Event.Message.ChatType) == "p2p"}, in)
 		})
 	}
 }
