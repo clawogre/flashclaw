@@ -132,11 +132,11 @@ func (s *Store) OldestTurns(ctx context.Context, key conversation.Key, afterID, 
 		}
 		turns := make([]conversation.StoredTurn, 0, len(rows))
 		for _, row := range rows {
-			ids, err := decodeTurnImageIDs(row.ImageIds)
+			turn, err := decodeStoredTurn(row)
 			if err != nil {
 				return nil, err
 			}
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, User: row.UserText, Assistant: row.AssistantText})
+			turns = append(turns, turn)
 		}
 		return turns, nil
 	})
@@ -152,14 +152,28 @@ func (s *Store) NewestTurns(ctx context.Context, key conversation.Key, afterID, 
 		}
 		turns := make([]conversation.StoredTurn, 0, len(rows))
 		for _, row := range rows {
-			ids, err := decodeTurnImageIDs(row.ImageIds)
+			turn, err := decodeStoredTurn(db.ListOldestTurnsRow(row))
 			if err != nil {
 				return nil, err
 			}
-			turns = append(turns, conversation.StoredTurn{ID: row.ID, ImageIDs: ids, ImageGroupID: row.ImageGroupID, User: row.UserText, Assistant: row.AssistantText})
+			turns = append(turns, turn)
 		}
 		return turns, nil
 	})
+}
+
+func decodeStoredTurn(row db.ListOldestTurnsRow) (conversation.StoredTurn, error) {
+	ids, err := decodeTurnImageIDs(row.ImageIds)
+	if err != nil {
+		return conversation.StoredTurn{}, err
+	}
+	return conversation.StoredTurn{
+		ID:           row.ID,
+		ImageIDs:     ids,
+		ImageGroupID: row.ImageGroupID,
+		User:         row.UserText,
+		Assistant:    row.AssistantText,
+	}, nil
 }
 
 func (s *Store) readTurns(ctx context.Context, key conversation.Key, limit int, read func(*db.Queries) ([]conversation.StoredTurn, error)) ([]conversation.StoredTurn, error) {
