@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -87,9 +88,7 @@ func (s *CopilotSession) doRequest(ctx context.Context, method, endpoint, auth, 
 	}
 	req.Header.Set("User-Agent", "FlashClaw")
 	for _, fields := range headers {
-		for key, values := range fields {
-			req.Header[key] = values
-		}
+		maps.Copy(req.Header, fields)
 	}
 	if auth != "" {
 		req.Header.Set("Editor-Version", "vscode/1.107.0")
