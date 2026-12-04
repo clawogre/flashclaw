@@ -13,7 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/nsqio/go-diskqueue"
 	"go.uber.org/zap"
 
 	"git.wolfogre.com/clawogre/flashclaw/internal/conversation"
@@ -109,13 +108,10 @@ func Open(workspace, dataDir string, source Source, advance func(context.Context
 			}
 		}()
 	}
-	q, err := diskfifo.Open(data, "memory-epochs", diskfifo.Config{
+	const queueName = "memory-epochs"
+	q, err := diskfifo.Open(data, queueName, diskfifo.Config{
 		MaxBytesPerFile: 64 << 20, MinMessage: 8, MaxMessage: 8, SyncEvery: 128, SyncTimeout: time.Second,
-	}, func(level diskqueue.LogLevel, _ string, _ ...any) {
-		if level >= diskqueue.WARN {
-			log.Error("Memory disk queue error", zap.String("level", level.String()))
-		}
-	})
+	}, diskfifo.DiagnosticLogger(log, queueName))
 	if err != nil {
 		return nil, err
 	}
