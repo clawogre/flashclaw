@@ -20,9 +20,9 @@ const (
 )
 
 var (
-	errTelegramOutboxFull  = errors.New("Telegram outbox full")
-	errTelegramRetryWindow = errors.New("Telegram retry window exhausted")
-	errTelegramSuperseded  = errors.New("Telegram progress edit superseded")
+	errTelegramOutboxFull  = errors.New("telegram outbox full")
+	errTelegramRetryWindow = errors.New("telegram retry window exhausted")
+	errTelegramSuperseded  = errors.New("telegram progress edit superseded")
 )
 
 type outboxKey struct{}
