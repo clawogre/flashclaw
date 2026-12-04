@@ -113,14 +113,10 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 			return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
 		}
 		target, _ := ctx.Value(replyTargetKey{}).(string)
-		if groupID != "" {
-			if groupStore, ok := s.store.(interface {
-				BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
-			}); ok {
-				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
-			} else {
-				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
-			}
+		if groupStore, ok := s.store.(interface {
+			BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
+		}); groupID != "" && ok {
+			id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
 		} else {
 			id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
 		}
