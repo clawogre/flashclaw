@@ -91,7 +91,7 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 		})))
 	in := incoming{chat: "oc_group", id: "om_source"}
 	for range 2 {
-		_, err := newProgressCards(api).create(t.Context(), in.id, progressPreparing)
+		_, err := newProgressCards(api).create(t.Context(), in.id, "08:00 🧠 合成过程")
 		require.NoError(t, err)
 		for number := 1; number <= 2; number++ {
 			_, err := questionSender(api)(t.Context(), in, number, progressContent("synthetic question"))

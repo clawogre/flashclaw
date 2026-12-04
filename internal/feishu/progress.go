@@ -18,13 +18,6 @@ import (
 )
 
 const (
-	progressPreparing = "正在准备对话"
-	progressModel     = "正在生成答复"
-	progressSaving    = "正在处理结果"
-	progressDone      = "答复已发送"
-	progressFailed    = "本轮未能完成"
-	progressCanceled  = "本轮已取消"
-
 	progressInterval = time.Second
 	progressTimeout  = 3 * time.Second
 )
@@ -36,16 +29,9 @@ type progressCards struct {
 
 type progressHistory struct {
 	mu        sync.Mutex
-	phase     string
 	lines     []string
 	units     int
 	summaries int
-}
-
-func (h *progressHistory) setPhase(phase string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	h.phase = phase
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -63,42 +49,26 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
 }
 
-// snapshot keeps the status separate from the ordered public event lines.
-func (h *progressHistory) snapshot(status string) (string, bool) {
+func (h *progressHistory) snapshot() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if status == "" {
-		status = h.phase
-	}
-	if len(h.lines) == 0 {
-		return status, false
-	}
-	return status + "\n" + strings.Join(h.lines, "\n"), true
+	return strings.Join(h.lines, "\n")
 }
 
-func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func(string)) {
+func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func()) {
 	if b.cards == nil {
-		return ctx, func(string) {}
+		return ctx, func() {}
 	}
 
-	history := &progressHistory{phase: progressPreparing}
-	finished := make(chan string, 1)
+	history := new(progressHistory)
+	finished := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		b.runProgress(ctx, sourceID, history, finished)
 	}()
 
-	observed := conversation.WithTurnObserver(ctx, conversation.TurnObserver{
-		Phase: func(phase conversation.TurnPhase) func() {
-			if phase == conversation.TurnModel {
-				history.setPhase(progressModel)
-				return func() { history.setPhase(progressSaving) }
-			}
-			return func() {}
-		},
-	})
-	observed = turnprogress.Observe(observed,
+	observed := turnprogress.Observe(ctx,
 		func(text string) {
 			history.append(time.Now(), turnprogress.SummaryEntry(text), true)
 		},
@@ -112,13 +82,13 @@ func (b bot) startProgress(ctx context.Context, sourceID string) (context.Contex
 			history.append(time.Now(), turnprogress.CompactionLine(event), false)
 		},
 	)
-	return observed, func(status string) {
-		finished <- status
+	return observed, func() {
+		close(finished)
 		<-done
 	}
 }
 
-func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan string) {
+func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan struct{}) {
 	// Use one worker per turn. Reports only update the bounded history in memory.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
@@ -135,45 +105,40 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 	}
 
 	for {
-		var terminal string
+		finishing := true
 		select {
-		case terminal = <-finished:
+		case <-finished:
 		case <-ctx.Done():
-			terminal = progressCanceled
 		case <-tick.C:
+			finishing = false
 		}
-		// Prefer completion to a pending refresh, including on cancellation.
+		// Prefer the final snapshot to a refresh when both are ready.
 		select {
-		case terminal = <-finished:
+		case <-finished:
+			finishing = true
 		default:
 		}
-		if terminal == "" && ctx.Err() != nil {
-			terminal = progressCanceled
-		}
-		if terminal != "" {
-			content, hasHistory := history.snapshot(terminal)
-			if id == "" && (!hasHistory || ctx.Err() != nil) {
+		canceled := ctx.Err() != nil
+		content := history.snapshot()
+		if finishing || canceled {
+			if content == "" || content == shown || (id == "" && canceled) {
 				return
 			}
 			if err := publish(context.WithoutCancel(ctx), content); err != nil {
-				b.logger.Warn("Feishu progress card close failed")
+				b.logger.Warn("Feishu progress card flush failed")
 			}
 			return
 		}
+		if content == "" || content == shown {
+			continue
+		}
 
-		content, hasHistory := history.snapshot("")
-		if id == "" && !hasHistory {
-			continue
-		}
-		if content == shown {
-			continue
-		}
 		if err := publish(ctx, content); err != nil {
 			if id == "" || ctx.Err() == nil {
 				b.logger.Warn("Feishu progress card refresh failed")
 				return
 			}
-			// Try to close a known card even if cancellation interrupted a patch.
+			// Let the final flush try any entries whose patch was interrupted.
 			continue
 		}
 		shown = content
@@ -181,11 +146,11 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 	}
 }
 
-func progressContent(status string) string {
+func progressContent(text string) string {
 	card := map[string]any{
 		"config": map[string]bool{"update_multi": true},
 		"elements": []map[string]any{{
-			"tag": "div", "text": map[string]string{"tag": "plain_text", "content": status},
+			"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text},
 		}},
 	}
 	content, _ := json.Marshal(card)
@@ -194,11 +159,11 @@ func progressContent(status string) string {
 
 func newProgressCards(api *lark.Client) *progressCards {
 	return &progressCards{
-		create: func(ctx context.Context, sourceID, status string) (string, error) {
-			return sendCard(ctx, api, sourceID, "", "progress:"+sourceID, progressContent(status))
+		create: func(ctx context.Context, sourceID, text string) (string, error) {
+			return sendCard(ctx, api, sourceID, "", "progress:"+sourceID, progressContent(text))
 		},
-		update: func(ctx context.Context, id, status string) error {
-			return updateCard(ctx, api, id, progressContent(status))
+		update: func(ctx context.Context, id, text string) error {
+			return updateCard(ctx, api, id, progressContent(text))
 		},
 	}
 }

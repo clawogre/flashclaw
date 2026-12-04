@@ -33,10 +33,10 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			// Signal completion before the first refresh to exercise the fast path
 			// without depending on SQLite or the scheduling of a real timer.
-			history := &progressHistory{phase: progressSaving}
+			history := new(progressHistory)
 			history.append(time.Unix(0, 0), turnprogress.SummaryEntry(tc.summary), true)
-			finished := make(chan string, 1)
-			finished <- progressDone
+			finished := make(chan struct{})
+			close(finished)
 			var creates []string
 			b := bot{logger: zap.NewNop(), cards: &progressCards{
 				create: func(_ context.Context, source, content string) (string, error) {
@@ -53,7 +53,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
-				assert.Equal(t, []string{progressDone + "\n08:00 🧠 " + tc.summary}, creates)
+				assert.Equal(t, []string{"08:00 🧠 " + tc.summary}, creates)
 			}
 		})
 	}
@@ -69,7 +69,7 @@ func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
 		}}
 		_, finish := b.startProgress(t.Context(), "om_empty")
 		time.Sleep(3 * progressInterval)
-		finish(progressDone)
+		finish()
 	})
 }
 
@@ -208,16 +208,18 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		want, pending := wantLive[call.id]
 		require.True(t, pending, "unexpected live card %s: %q", call.id, call.content)
 		require.True(t, call.create, "first live card must be created for %s", call.id)
-		require.Equal(t, progressModel+"\n"+want, call.content, "live card %s", call.id)
+		require.Equal(t, want, call.content, "live card %s", call.id)
 		delete(wantLive, call.id)
 	}
 
+	finishedAt := time.Now()
 	close(releaseB)
 	assert.Equal(t, incoming{chat: "oc_group", id: "om_B", text: inputB, group: true}, receive(t, posted))
 	assert.Equal(t, "om_B", receive(t, completed))
 	close(releaseA)
 	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input, group: false, privateAuthorized: true}, receive(t, posted))
 	assert.Equal(t, "om_A", receive(t, completed))
+	assert.Equal(t, finishedAt, time.Now(), "final entries must flush before the next refresh")
 	// Closing the inbox cancels live turns. Join each turn before shutting it down
 	// so the assertions below observe successful completion on its own merits.
 	q.close()
@@ -226,18 +228,13 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	for len(cards) > 0 {
 		call := <-cards
 		checkCall(call)
-		switch {
-		case strings.HasPrefix(call.content, progressDone+"\n"):
-			assert.False(t, call.create, "terminal status must patch the existing card")
-			assert.NotContains(t, final, call.id)
-			final[call.id] = call.content
-		case strings.HasPrefix(call.content, progressCanceled), strings.HasPrefix(call.content, progressFailed):
-			t.Errorf("unexpected terminal state on %s: %q", call.id, call.content)
-		}
+		assert.False(t, call.create, "last events must patch the existing card")
+		assert.NotContains(t, final, call.id)
+		final[call.id] = call.content
 	}
 	assert.Equal(t, map[string]string{
-		"om_Acard": progressDone + "\n" + liveA + "\n" + progresstest.Last,
-		"om_Bcard": progressDone + "\n08:00 🧠 B 的过程\n" + progresstest.Last,
+		"om_Acard": liveA + "\n" + progresstest.Last,
+		"om_Bcard": "08:00 🧠 B 的过程\n" + progresstest.Last,
 	}, final)
 	assert.Equal(t, map[string]int{"om_Acard": 1, "om_Bcard": 1}, created)
 }
@@ -250,13 +247,11 @@ func TestProgressHistoryUsesSharedVisibleBudget(t *testing.T) {
 	history.append(at, old, false)
 	history.append(at, newer, false)
 	history.append(at, newer, false)
-	content, visible := history.snapshot(progressDone)
-	assert.True(t, visible)
+	content := history.snapshot()
 	// Two maximal lines would exceed the shared visible budget.
-	assert.Equal(t, progressDone+"\n08:00 "+newer, content)
+	assert.Equal(t, "08:00 "+newer, content)
 	history.append(at, "💬 保留重复条目", false)
 	history.append(at, "💬 保留重复条目", false)
-	content, visible = history.snapshot(progressDone)
-	assert.True(t, visible)
-	assert.Equal(t, progressDone+"\n08:00 "+newer+"\n08:00 💬 保留重复条目\n08:00 💬 保留重复条目", content)
+	content = history.snapshot()
+	assert.Equal(t, "08:00 "+newer+"\n08:00 💬 保留重复条目\n08:00 💬 保留重复条目", content)
 }
