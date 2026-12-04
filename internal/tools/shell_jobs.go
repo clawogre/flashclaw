@@ -16,6 +16,7 @@ import (
 
 const (
 	maxBackgroundShells  = 8
+	shellQueryWait       = 8 * time.Second
 	shellJobWriteTimeout = 5 * time.Second
 )
 
@@ -23,8 +24,15 @@ var errShellJobsUnavailable = errors.New("shell job state is unavailable")
 
 var queryShell = Definition{
 	Name:        "query_shell",
-	Description: "Get the current state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. Use the ID from exec_shell or a shell completion event.",
+	Description: "Get the state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. If it is running, wait up to 8 seconds for completion before returning the latest state and output. Use the ID from exec_shell or a shell completion event.",
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^[A-Z2-7]{26,}$"}}}`),
+}
+
+type shellQueryWaitKey struct{}
+
+// WithShellQueryWaitForTest shortens the query wait in synthetic fixtures.
+func WithShellQueryWaitForTest(ctx context.Context, delay time.Duration) context.Context {
+	return context.WithValue(ctx, shellQueryWaitKey{}, delay)
 }
 
 type shellStartResult struct {
@@ -136,7 +144,7 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 			ID string `json:"id"`
 		}
 		return TurnResult{Output: invoke(args, func(a input) (any, error) {
-			job, err := m.status(ctx, scope, a.ID)
+			job, err := m.query(ctx, scope, a.ID)
 			if err == nil {
 				reportActivity(ctx, queryShell.Name, conversation.ShellJobDisplayName(job.Name))
 			}
@@ -380,32 +388,65 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	return "", errors.New("shell handoff canceled")
 }
 
-func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, error) {
+func (m *BackgroundShells) query(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, error) {
+	job, done, err := m.status(ctx, scope, id)
+	if ctx.Err() != nil {
+		return conversation.ShellJob{}, errors.New("tool call canceled")
+	}
+	if err != nil {
+		return job, err
+	}
+	if done == nil {
+		return job, nil
+	}
+
+	delay := shellQueryWait
+	if override, ok := m.lifetime.Value(shellQueryWaitKey{}).(time.Duration); ok {
+		delay = min(delay, override)
+	}
+	timer := time.NewTimer(delay)
+	defer timer.Stop()
+	select {
+	case <-done:
+	case <-timer.C:
+	case <-ctx.Done():
+	}
+	if ctx.Err() == nil {
+		job, _, err = m.status(ctx, scope, id)
+		if ctx.Err() == nil {
+			return job, err
+		}
+	}
+	return conversation.ShellJob{}, errors.New("tool call canceled")
+}
+
+func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, <-chan struct{}, error) {
 	if len(id) < 26 {
-		return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+		return conversation.ShellJob{}, nil, conversation.ErrShellJobNotFound
 	}
 	m.mu.Lock()
 	if m.resetting[scope.Key] {
 		m.mu.Unlock()
-		return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+		return conversation.ShellJob{}, nil, conversation.ErrShellJobNotFound
 	}
 	active := m.active[id]
 	tracked := active != nil && active.scope == scope
 	m.mu.Unlock()
 	job, err := m.store.ReadShellJob(ctx, scope, id)
 	if errors.Is(err, conversation.ErrShellJobNotFound) {
-		return conversation.ShellJob{}, err
+		return conversation.ShellJob{}, nil, err
 	}
 	if err != nil {
-		return conversation.ShellJob{}, errShellJobsUnavailable
+		return conversation.ShellJob{}, nil, errShellJobsUnavailable
 	}
 	if job.State == conversation.ShellRunning {
 		if !tracked {
-			return conversation.ShellJob{}, errShellJobsUnavailable
+			return conversation.ShellJob{}, nil, errShellJobsUnavailable
 		}
 		job.ShellJobOutput = active.process.output()
+		return job, active.done, nil
 	}
-	return job, nil
+	return job, nil, nil
 }
 
 func (m *BackgroundShells) track(id string, job *activeShellJob, changed <-chan struct{}) {
