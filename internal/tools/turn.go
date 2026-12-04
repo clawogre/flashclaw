@@ -44,7 +44,7 @@ type turnTool struct {
 }
 
 // withTurnTool binds a transport capability to one transport turn. It is
-// never added to the workspace registry or advertised by a standalone ask.
+// never added to the workspace registry.
 func withTurnTool(ctx context.Context, tool turnTool) context.Context {
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
 	tool.ctx = ctx
@@ -160,10 +160,18 @@ func (t *TurnTools) IsTerminal(name string) bool {
 	})
 }
 
+type executionObserverKey struct{}
+
+// WithExecutionObserver observes actual tool dispatch, including in-flight calls.
+func WithExecutionObserver(ctx context.Context, start func(name, args string) func()) context.Context {
+	return context.WithValue(ctx, executionObserverKey{}, start)
+}
+
 func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 	if ctx.Err() != nil || t.ctx.Err() != nil {
 		return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
 	}
+	start, _ := t.ctx.Value(executionObserverKey{}).(func(string, string) func())
 	for _, tool := range t.bound {
 		if name != tool.def.Name {
 			continue
@@ -176,6 +184,9 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
+		if start != nil {
+			defer start(name, args)()
+		}
 		return tool.execute(callCtx, args)
 	}
 	if t.base != nil && (!t.telegram || t.HasBaseTool(name)) {
@@ -185,6 +196,9 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 		defer stop()
 		if t.ctx.Err() != nil {
 			return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
+		}
+		if start != nil {
+			defer start(name, args)()
 		}
 		return TurnResult{Output: t.base.Execute(callCtx, name, args)}
 	}

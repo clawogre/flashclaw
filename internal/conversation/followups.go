@@ -87,7 +87,10 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id int64) context.
 		if len(batch) == 0 {
 			return nil, nil
 		}
-		if err := s.store.AddTurnInputs(ctx, s.key, id, strings.Join(batch, "\n\n")); err != nil {
+		done := observeTurnPersistence(ctx)
+		err = s.store.AddTurnInputs(ctx, s.key, id, strings.Join(batch, "\n\n"))
+		done()
+		if err != nil {
 			tracing.Persistence(ctx, "history.add_inputs", "failed")
 			return nil, &sessionError{ErrHistory, "add turn inputs", err}
 		}

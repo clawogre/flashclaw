@@ -24,7 +24,9 @@ func (s *Session) forTopicModel(ctx context.Context) (*Session, error) {
 	if !enabled || !persisted {
 		return s, nil
 	}
+	endRead := observeTurnPersistence(ctx)
 	ref, err := store.TopicModel(ctx, s.key)
+	endRead()
 	if err != nil {
 		return nil, fmt.Errorf("resolve topic model: %w", err)
 	}

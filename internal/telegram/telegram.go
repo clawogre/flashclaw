@@ -307,6 +307,14 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		if m == nil {
 			return
 		}
+		// Addressed commands for another bot, including replies to an active
+		// question, must never fall through to the normal input path.
+		if text := strings.TrimSpace(m.Text); strings.HasPrefix(text, "/"+commandDebug) {
+			name, _, _ := strings.Cut(strings.Fields(text)[0], "@")
+			if name == "/"+commandDebug {
+				return
+			}
+		}
 		if pacers[m.Chat.ID] == nil || !humanSender(m) || m.From.ID != userID {
 			if notice, ok := newAccessNotice(m); ok && intake.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
 				select {
@@ -388,6 +396,8 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	opts = append(opts, bot.WithWorkers(1), bot.WithNotAsyncHandlers(),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithDefaultHandler(handleUpdate),
+		// The SDK debug logger can dump entire request and response bodies.
+		bot.WithDebugHandler(func(string, ...any) {}),
 		bot.WithErrorsHandler(func(err error) {
 			// The upstream error can contain request URLs (including the bot token)
 			// or raw update bodies. Never log it verbatim.
@@ -404,6 +414,23 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		return errors.New("getMe failed for Telegram; check the test bot token and connectivity")
 	}
 	registerContextCommands(b, enqueueMessage)
+	b.RegisterHandler(bot.HandlerTypeMessageText, commandDebug, bot.MatchTypeCommandStartOnly,
+		func(_ context.Context, b *bot.Bot, u *models.Update) {
+			m := u.Message
+			if intake.Err() != nil || !validDebugMessage(m, userID) || pacers[m.Chat.ID] == nil {
+				return
+			}
+			key := messageKey(m)
+			var queue *topicInbox
+			if worker := topic(b, key, false); worker != nil {
+				queue = worker.queue
+			}
+			snapshot := queue.takeDebugSnapshot(key, m.ID)
+			workers.Go(func() {
+				snapshot.log(logger)
+				sendDebugSnapshot(intake, b, snapshot.sendParams(), snapshot.id, logger)
+			})
+		})
 	for _, marker := range markers {
 		topic(b, marker.key, true)
 	}
@@ -523,6 +550,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 	if media != nil {
 		ctx = conversation.WithImageStore(ctx, media.images)
 	}
+	ctx = context.WithValue(ctx, topicDebugKey{}, queue)
 	session := conversation.New(model, history, k)
 	modelMenu := topicModelMenu{key: k}
 	modelMenu.source, _ = model.(modelMenuSource)
@@ -607,6 +635,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 	}
 	preferUser, preferShell := false, false
 	for ctx.Err() == nil {
+		queue.finishDebugTurn()
 		item, ok := nextTopicItem(ctx, queue, preferUser, preferShell, logger)
 		selected = item
 		if !ok || ctx.Err() != nil {
@@ -690,20 +719,25 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 }
 
 func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue *topicInbox, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) (sent, remaining *pendingQuestion) {
+	turnID := rand.Text()
+	ctx = queue.beginDebugTurn(ctx, item.messageID, turnID)
+	defer queue.finishDebugTurn()
 	allowTyping := item.messageID == 0 || markReceived(ctx, b, k, item.messageID)
 	if ctx.Err() != nil {
 		if conversation.IsShutdown(ctx) {
 			if item.isUserInput() {
+				queue.mu.Lock()
 				queue.pending = item
+				queue.mu.Unlock()
 			} else {
 				markTopicInterrupted(ctx)
 			}
 		}
 		return nil, active
 	}
-	turnID := rand.Text()
 	turnLogger := logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, k, "telegram.turn", turnID)
+	queue.debugTrace(ctx)
 	var err error
 	savedFinal, completed := false, false
 	defer func() {
@@ -968,6 +1002,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if silentReason != "" && err == nil {
 		progress.reportSilentCompletion(silentReason)
 	}
+	queue.debugPhase(debugSend)
 	cancel()
 	if typingDone != nil {
 		<-typingDone

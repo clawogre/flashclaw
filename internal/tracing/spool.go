@@ -10,8 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime"
-	"strconv"
 	"syscall"
 	"time"
 
@@ -25,7 +23,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/diskfifo"
 )
 
-func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (_ *diskfifo.Queue, _ func(), err error) {
+func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (*diskfifo.Queue, func(), error) {
 	parent := dataDir
 	if parent == "" {
 		parent = workspace
@@ -33,62 +31,51 @@ func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (_ *diskfifo.
 	if parent == "" {
 		return nil, nil, errors.New("trace spool requires a state directory")
 	}
-	parent, err = filepath.EvalSymlinks(parent)
+	parent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
 		return nil, nil, errors.New("resolve Langfuse spool parent")
 	}
-	dir := filepath.Join(parent, ".flashclaw-langfuse")
-	if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, nil, errors.New("create Langfuse spool directory")
-	}
-	handle, err := os.OpenFile(dir, syscall.O_DIRECTORY|syscall.O_NOFOLLOW|os.O_RDONLY, 0)
+	root, err := os.OpenRoot(parent)
 	if err != nil {
-		return nil, nil, errors.New("open Langfuse spool directory")
+		return nil, nil, errors.New("open Langfuse spool parent")
 	}
-	defer func() {
+	defer root.Close()
+	data := root
+	if dataDir == "" {
+		if err := root.Mkdir("data", 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, nil, errors.New("create Langfuse data directory")
+		}
+		handle, err := root.OpenFile("data", syscall.O_DIRECTORY|syscall.O_NOFOLLOW|os.O_RDONLY, 0)
 		if err != nil {
-			_ = handle.Close()
+			return nil, nil, errors.New("open Langfuse data directory")
 		}
-	}()
-	info, err := handle.Stat()
-	if err != nil || !privateDirectory(info) {
-		return nil, nil, errors.New("trace spool directory must be private")
-	}
-	if err := syscall.Flock(int(handle.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return nil, nil, errors.New("lock Langfuse spool directory")
-	}
-	entries, err := handle.Readdir(-1)
-	if err != nil {
-		return nil, nil, errors.New("list Langfuse spool directory")
-	}
-	for _, entry := range entries {
-		stat, ok := entry.Sys().(*syscall.Stat_t)
-		if !entry.Mode().IsRegular() || entry.Mode().Perm() != 0600 || !ok || stat.Nlink != 1 || int(stat.Uid) != os.Geteuid() {
-			return nil, nil, errors.New("invalid Langfuse spool file")
+		defer handle.Close()
+		data, err = root.OpenRoot("data")
+		if err != nil {
+			return nil, nil, errors.New("anchor Langfuse data directory")
+		}
+		defer data.Close()
+		info, statErr := handle.Stat()
+		actual, rootErr := data.Stat(".")
+		if statErr != nil || rootErr != nil || !os.SameFile(info, actual) {
+			return nil, nil, errors.New("detected replacement of Langfuse data directory")
 		}
 	}
-	if runtime.GOOS == "linux" {
-		// diskqueue takes a path. Anchor its opens to the locked directory
-		// so replacing a component of the original path cannot redirect writes.
-		dir = "/proc/self/fd/" + strconv.FormatUint(uint64(handle.Fd()), 10)
-		anchored, statErr := os.Stat(dir)
-		if statErr != nil || !os.SameFile(info, anchored) {
-			return nil, nil, errors.New("resolve locked Langfuse spool directory")
-		}
-	}
-	fifo := diskfifo.Open(dir, "observations", diskfifo.Config{
-		MaxBytesPerFile: maxExportBytes, MinMessage: 1, MaxMessage: maxExportBytes,
+	fifo, err := diskfifo.Open(data, "langfuse-observations", diskfifo.Config{
+		MaxBytesPerFile: 1 << 30, MinMessage: 1, MaxMessage: maxExportBytes,
 		SyncEvery: 1, SyncTimeout: time.Second,
 	}, func(level diskqueue.LogLevel, _ string, _ ...any) {
 		if level >= diskqueue.WARN {
 			logger.Error("Langfuse disk queue error", zap.String("level", level.String()))
 		}
 	})
+	if err != nil {
+		return nil, nil, err
+	}
 	return fifo, func() {
 		if fifo.Close() != nil {
 			logger.Error("Langfuse disk queue close failed")
 		}
-		_ = handle.Close()
 	}, nil
 }
 

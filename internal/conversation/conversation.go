@@ -11,7 +11,7 @@ import (
 	"git.wolfogre.com/clawogre/flashclaw/internal/vision"
 )
 
-// MaxTextUnits is the UTF-16 text budget shared by Telegram and CLI turns.
+// MaxTextUnits is the UTF-16 text budget for user inputs and replies.
 const MaxTextUnits = 4096
 
 type Message struct {
@@ -103,11 +103,13 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	}
 	var id int64
 	groupID, _ := ctx.Value(imageGroupKey{}).(string)
+	endBegin := observeTurnPersistence(ctx)
 	if len(imageIDs) != 0 {
 		store, ok := s.store.(interface {
 			BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
 		})
 		if !ok {
+			endBegin()
 			return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
 		}
 		target, _ := ctx.Value(replyTargetKey{}).(string)
@@ -130,10 +132,12 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	} else {
 		id, err = s.store.BeginTurn(ctx, s.key, storedInput)
 	}
+	endBegin()
 	if err != nil {
 		tracing.Persistence(ctx, "history.begin", "failed")
 		return "", &sessionError{ErrHistory, "begin turn", err}
 	}
+	observeTurnRow(ctx, id)
 	tracing.Persistence(ctx, "history.begin", "saved")
 	lifecycle, _ := s.store.(interface {
 		FinalizeUnfinishedEpochTurn(context.Context, Key, int64) error
@@ -145,6 +149,7 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 			}
 			cleanup, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), time.Second)
 			defer cancel()
+			defer observeTurnPersistence(ctx)()
 			if lifecycle.FinalizeUnfinishedEpochTurn(cleanup, s.key, id) != nil {
 				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
 			}
@@ -168,13 +173,17 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	validatedFinal := false
 	modelCtx := context.WithValue(ctx, validatedFinalKey{}, &validatedFinal)
 	if image != nil {
+		endAttachment := observeTurnPhase(ctx, TurnAttachment)
 		img, err := image(ctx)
+		endAttachment()
 		if err != nil {
 			return "", err
 		}
 		modelCtx = WithModelImage(modelCtx, img)
 	}
+	endModel := observeTurnPhase(ctx, TurnModel)
 	reply, err = s.model.Complete(s.withRoutingSession(modelCtx), request)
+	endModel()
 	if err != nil {
 		return "", err
 	}
@@ -189,7 +198,10 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	}
 	if completed, _ := ctx.Value(silentCompletionKey{}).(func() bool); completed != nil && completed() {
 		if lifecycle != nil {
-			if err := lifecycle.FinalizeUnfinishedEpochTurn(ctx, s.key, id); err != nil {
+			endFinalize := observeTurnPersistence(ctx)
+			err := lifecycle.FinalizeUnfinishedEpochTurn(ctx, s.key, id)
+			endFinalize()
+			if err != nil {
 				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
 				return "", &sessionError{ErrHistory, "finalize silent turn", err}
 			}
@@ -200,7 +212,10 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	if reply == "" {
 		return "", errors.New("empty model reply")
 	}
-	if err := s.store.FinishTurn(writeCtx, s.key, id, reply); err != nil {
+	endFinish := observeTurnPersistence(ctx)
+	err = s.store.FinishTurn(writeCtx, s.key, id, reply)
+	endFinish()
+	if err != nil {
 		tracing.Persistence(ctx, "history.finish", "failed")
 		return "", &sessionError{ErrHistory, "finish turn", err}
 	}
@@ -211,7 +226,6 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	return reply, nil
 }
 
-// Telegram and CLI turns use the same UTF-16 limit for each input and the reply.
 func limit(text string) string {
 	return limitUTF16(text, MaxTextUnits)
 }

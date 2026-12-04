@@ -208,6 +208,16 @@ func StartTurnWithNameSuffix(ctx context.Context, kind, id, name, suffix string)
 	return context.WithValue(ctx, turnKey{}, turn), turn
 }
 
+// TurnTraceID reports the trace of the existing logical turn.
+func TurnTraceID(ctx context.Context) string {
+	if turn, _ := ctx.Value(turnKey{}).(*Turn); turn != nil {
+		if id := turn.span.SpanContext().TraceID(); id.IsValid() {
+			return id.String()
+		}
+	}
+	return ""
+}
+
 func (t *Turn) End(err error) {
 	if t == nil {
 		return

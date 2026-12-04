@@ -1,9 +1,6 @@
 package tracing
 
 import (
-	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"io"
 	"os"
@@ -67,7 +64,7 @@ func containsPath(parent, child string) bool {
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
 }
 
-func (a *payloadArchive) locked(use func(*os.File) string) string {
+func (a *payloadArchive) sweep() string {
 	dir, err := a.root.Open(".")
 	if err != nil {
 		return "archive_write_failed"
@@ -78,87 +75,38 @@ func (a *payloadArchive) locked(use func(*os.File) string) string {
 	if err != nil || pathErr != nil || !privateDirectory(info) || !os.SameFile(info, pathInfo) {
 		return "archive_invalid"
 	}
-	// Bot and CLI processes may share the archive. Lock its directory handle
-	// so pruning and quota checks are atomic across writers and crash-safe.
-	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		if errors.Is(err, syscall.EWOULDBLOCK) {
-			return "archive_busy"
-		}
-		return "archive_write_failed"
-	}
-	return use(dir)
+	return a.prune(dir)
 }
 
-func (a *payloadArchive) prune(dir *os.File) (count int, size int64, reason string) {
+func (a *payloadArchive) prune(dir *os.File) string {
 	entries, err := dir.ReadDir(archiveFileLimit + 2)
 	if err != nil && !errors.Is(err, io.EOF) {
-		return 0, 0, "archive_write_failed"
+		return "archive_write_failed"
 	}
 	if len(entries) > archiveFileLimit+1 {
-		return 0, 0, "archive_capacity"
+		return "archive_capacity"
 	}
+	var size int64
 	cutoff := time.Now().Add(-archiveRetention)
 	for _, entry := range entries {
 		name := entry.Name()
 		info, err := a.root.Lstat(name)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
 		if err != nil || !archiveName.MatchString(name) || !info.Mode().IsRegular() || info.Mode().Perm() != 0600 {
-			return 0, 0, "archive_invalid"
+			return "archive_invalid"
 		}
 		if strings.HasSuffix(name, ".tmp") || info.ModTime().Before(cutoff) {
-			if err := a.root.Remove(name); err != nil {
-				return 0, 0, "archive_write_failed"
+			if err := a.root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return "archive_write_failed"
 			}
 			continue
 		}
-		count++
 		if info.Size() > archiveDiskLimit-size {
-			return 0, 0, "archive_capacity"
+			return "archive_capacity"
 		}
 		size += info.Size()
 	}
-	return count, size, ""
-}
-
-func (a *payloadArchive) sweep() string {
-	return a.locked(func(dir *os.File) string {
-		_, _, reason := a.prune(dir)
-		return reason
-	})
-}
-
-func (a *payloadArchive) store(ctx context.Context, name string, body []byte) (string, string) {
-	reason := a.locked(func(dir *os.File) string {
-		count, size, reason := a.prune(dir)
-		if reason != "" {
-			return reason
-		}
-		if count >= archiveFileLimit || int64(len(body)) > archiveDiskLimit-size {
-			return "archive_capacity"
-		}
-		if _, err := a.root.Lstat(name); !errors.Is(err, os.ErrNotExist) || ctx.Err() != nil {
-			return "archive_write_failed"
-		}
-		tmp := name + ".tmp"
-		f, err := a.root.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err != nil {
-			return "archive_write_failed"
-		}
-		defer a.root.Remove(tmp)
-		err = f.Chmod(0600)
-		if err == nil {
-			_, err = f.Write(body)
-		}
-		if closeErr := f.Close(); err != nil || closeErr != nil || ctx.Err() != nil {
-			return "archive_write_failed"
-		}
-		if err := a.root.Rename(tmp, name); err != nil {
-			return "archive_write_failed"
-		}
-		return ""
-	})
-	if reason != "" {
-		return "", reason
-	}
-	digest := sha256.Sum256(body)
-	return hex.EncodeToString(digest[:]), ""
+	return ""
 }
