@@ -9,6 +9,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
 )
 

@@ -26,7 +26,6 @@ import (
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
-	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
