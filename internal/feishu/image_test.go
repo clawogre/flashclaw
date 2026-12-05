@@ -149,10 +149,16 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 			}
 			assert.True(t, req.Model == "fixture-main", "unexpected provider model")
 			if calls <= 2 {
-				if assert.Len(t, req.Tools, 1) {
+				if assert.Len(t, req.Tools, 2) {
 					assert.Equal(t, conversation.ImageRetrievalTool, req.Tools[0].Function.Name)
+					assert.Equal(t, "wait_for", req.Tools[1].Function.Name)
+				}
+			} else if calls == 3 {
+				if assert.Len(t, req.Tools, 1) {
+					assert.Equal(t, "wait_for", req.Tools[0].Function.Name)
 				}
 			} else {
+				// The direct Telegram session below has no transport tool bindings.
 				assert.Empty(t, req.Tools)
 			}
 			answer := "Text response"

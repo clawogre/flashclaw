@@ -29,6 +29,9 @@ var (
 type queuedTurnContext struct {
 	context.Context
 	parent context.Context
+	inbox  *inbox
+	lane   *lane
+	scope  sqlite.FeishuScope
 }
 
 type messageKey struct{ chat, id string }
@@ -44,7 +47,9 @@ type completedMessage struct {
 }
 
 type lane struct {
-	waiting []incoming
+	waiting  []incoming
+	arrived  chan struct{}
+	consumed []string // Follow-up IDs stay pinned until the current turn ends.
 }
 
 type inbox struct {
@@ -91,9 +96,15 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	q.pending++
 	if l != nil {
 		l.waiting = append(l.waiting, in)
+		if len(l.waiting) == 1 && in.followUpText() {
+			select {
+			case l.arrived <- struct{}{}:
+			default:
+			}
+		}
 		return nil
 	}
-	l = new(lane)
+	l = &lane{arrived: make(chan struct{}, 1)}
 	q.lanes[scope] = l
 	q.workers.Add(1)
 	go q.run(scope, l, in)
@@ -105,29 +116,43 @@ func (q *inbox) run(scope sqlite.FeishuScope, l *lane, in incoming) {
 	for {
 		if q.ctx.Err() == nil {
 			ctx, cancel := context.WithTimeoutCause(q.ctx, turnTimeout, errTurnTimeout)
-			q.handle(queuedTurnContext{Context: ctx, parent: q.ctx}, in)
+			q.handle(queuedTurnContext{Context: ctx, parent: q.ctx, inbox: q, lane: l, scope: scope}, in)
 			cancel()
 		}
 		q.mu.Lock()
 		q.pending--
-		key := admissionKey{scope: scope, id: in.id}
-		if q.ctx.Err() == nil {
-			now := time.Now()
-			q.completed.PushBack(completedMessage{key: key, expires: now.Add(redeliveryTTL)})
-			q.pruneCompleted(now)
-		} else {
-			delete(q.seen, key)
+		q.complete(admissionKey{scope: scope, id: in.id})
+		for _, id := range l.consumed {
+			q.complete(admissionKey{scope: scope, id: id})
 		}
+		clear(l.consumed)
+		l.consumed = l.consumed[:0]
 		if len(l.waiting) == 0 {
 			delete(q.lanes, scope)
 			q.mu.Unlock()
 			return
 		}
-		in = l.waiting[0]
-		l.waiting[0] = incoming{}
-		l.waiting = l.waiting[1:]
+		in = l.pop()
 		q.mu.Unlock()
 	}
+}
+
+// pop and complete run with the admission lock held.
+func (l *lane) pop() incoming {
+	in := l.waiting[0]
+	l.waiting[0] = incoming{}
+	l.waiting = l.waiting[1:]
+	return in
+}
+
+func (q *inbox) complete(key admissionKey) {
+	if q.ctx.Err() != nil {
+		delete(q.seen, key)
+		return
+	}
+	now := time.Now()
+	q.completed.PushBack(completedMessage{key: key, expires: now.Add(redeliveryTTL)})
+	q.pruneCompleted(now)
 }
 
 // pruneCompleted runs with the admission lock and never removes live IDs.
