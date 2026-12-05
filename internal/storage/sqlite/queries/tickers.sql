@@ -61,7 +61,8 @@ WHERE chat_id = ? AND next_at <= sqlc.arg(now) AND (expires_at IS NULL OR next_a
 ORDER BY thread_id LIMIT sqlc.arg(topic_limit);
 
 -- name: NextDueTicker :one
-SELECT t.* FROM session_tickers AS t
+-- Use the per-key primary index before sorting the bounded timer set.
+SELECT t.* FROM session_tickers AS t INDEXED BY sqlite_autoindex_session_tickers_1
 WHERE t.chat_id = ? AND t.thread_id = ? AND t.next_at <= sqlc.arg(now) AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
 AND NOT EXISTS (
     SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = t.chat_id AND e.thread_id = t.thread_id
@@ -89,3 +90,15 @@ DELETE FROM session_ticker_events WHERE id IN (
     ORDER BY e.scheduled_at, e.id LIMIT sqlc.arg(event_limit)
 )
 RETURNING *;
+
+-- name: ListOverdueFeishuTickers :many
+SELECT * FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
+WHERE chat_id = 0 AND thread_id = ? AND next_at <= sqlc.arg(now);
+
+-- name: DeleteExpiredFeishuTickers :exec
+DELETE FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
+WHERE chat_id = 0 AND thread_id = ? AND expires_at <= sqlc.arg(now);
+
+-- name: DeleteExhaustedFeishuTickers :exec
+DELETE FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
+WHERE chat_id = 0 AND thread_id = ? AND next_at > expires_at;
