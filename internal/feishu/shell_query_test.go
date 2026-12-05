@@ -44,8 +44,10 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 				job := conversation.ShellJob{
 					ID: fmt.Sprintf("AAAAAAAAAAAAAAAAAAAAAAAAAA%c", 'A'+sequence), Name: "synthetic check",
 					State: conversation.ShellExited, ExitCode: new(7),
-					ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture stdout", Stderr: "fixture stderr", Truncated: true},
 				}
+				job.Stdout = "fixture stdout"
+				job.Stderr = "fixture stderr"
+				job.Truncated = true
 				created, err := store.CreateShellJob(ctx, jobScope, job.ID, job.Name)
 				require.NoError(t, err)
 				require.True(t, created)
@@ -68,7 +70,9 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			jobScope := conversation.ShellJobScope{Key: key, Generation: generation}
 			finished := seed(jobScope, false)
 			running := seed(jobScope, true)
-			foreign := []string{old.ID, seed(conversation.ShellJobScope{Key: conversation.Key{ChatID: 123}}, false).ID}
+			telegramScope := conversation.ShellJobScope{}
+			telegramScope.ChatID = 123
+			foreign := []string{old.ID, seed(telegramScope, false).ID}
 			for _, other := range []sqlite.FeishuScope{
 				{AppID: scope.AppID, UserOpenID: scope.UserOpenID, ChatKind: kind, ChatID: "oc_other"},
 				{AppID: "cli_other", UserOpenID: scope.UserOpenID, ChatKind: kind, ChatID: scope.ChatID},
