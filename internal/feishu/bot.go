@@ -96,7 +96,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	defer b.history.enter(key)()
 
-	images, imageID, imageErr := b.turnImages(ctx, key, scope, &in)
+	images, imageID, imageImport, imageErr := b.turnImages(ctx, key, scope, &in)
 	if imageErr != nil && in.image {
 		if ctx.Err() == nil {
 			b.logger.Warn("Feishu inbound image unavailable")
@@ -133,6 +133,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	var silentReason string
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
+	if imageImport != nil {
+		modelCtx = b.bindImageImport(modelCtx, in, scope, key, images, imageImport.workspace, imageImport.directory)
+	}
 	canManage := !in.image && !in.quotedTimer
 	var bound *sqlite.ScopedFeishuTickers
 	if b.timerPost != nil {
@@ -168,16 +171,26 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	b.logger.Info("Feishu reply acknowledged")
 }
 
-// turnImages opens the existing scoped replay catalog. Only an actual
-// inbound image may ingest data or create its directory.
-func (b bot) turnImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, in *incoming) (*vision.Store, string, error) {
+type turnImageImport struct {
+	workspace string
+	directory string
+}
+
+// turnImages opens the scoped replay catalog. A message turn may prepare an
+// import target without creating its directory; a timer turn cannot import.
+func (b bot) turnImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, in *incoming) (*vision.Store, string, *turnImageImport, error) {
 	var images *vision.Store
 	var imageID string
+	var imageImport *turnImageImport
 	catalog, identity, err := b.history.writer.FeishuImageCatalog(ctx, key, scope)
 	if err == nil {
 		root := filepath.Join(b.imageRoot, identity)
 		err = checkImageDirectories(root)
-		if err == nil || in != nil && in.image && errors.Is(err, os.ErrNotExist) {
+		if in != nil && b.registry != nil && filepath.IsAbs(b.imageRoot) && b.registry.Workspace() != "" &&
+			(err == nil || errors.Is(err, os.ErrNotExist)) && allowsScope(b.cfg, scope) && b.history.authorize(ctx, scope) {
+			imageImport = &turnImageImport{workspace: b.registry.Workspace(), directory: root}
+		}
+		if err == nil || errors.Is(err, os.ErrNotExist) && (in != nil && in.image || imageImport != nil) {
 			images = vision.NewStore(root, catalog)
 			if in != nil && in.image {
 				imageID, err = b.images.ingest(ctx, *in, root, images)
@@ -187,7 +200,7 @@ func (b bot) turnImages(ctx context.Context, key conversation.Key, scope sqlite.
 	if err != nil && (in == nil || !in.image) && !errors.Is(err, os.ErrNotExist) {
 		b.logger.Warn("Feishu image replay unavailable")
 	}
-	return images, imageID, err
+	return images, imageID, imageImport, err
 }
 
 func (b bot) turnTools(ctx context.Context, images *vision.Store, silentReason *string) context.Context {
@@ -227,7 +240,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.timer", turnID)
 	var outcome error
 	defer func() { turn.End(outcome) }()
-	images, _, _ := b.turnImages(ctx, key, scope, nil)
+	images, _, _, _ := b.turnImages(ctx, key, scope, nil)
 	var silentReason string
 	canManage := true
 	modelCtx := b.turnTools(tools.WithSkillLoading(ctx, b.registry), images, &silentReason)
