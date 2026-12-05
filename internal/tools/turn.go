@@ -90,7 +90,12 @@ type shellCompletionTurnKey struct{}
 
 // WithShellCompletion restricts execution to the capabilities of a completion-only turn.
 func WithShellCompletion(ctx context.Context) context.Context {
-	return context.WithValue(WithTelegramTurn(ctx), shellCompletionTurnKey{}, true)
+	return WithShellCompletionOnly(WithTelegramTurn(ctx))
+}
+
+// WithShellCompletionOnly disables the workspace tool set for a completion turn.
+func WithShellCompletionOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, shellCompletionTurnKey{}, true)
 }
 
 var doNothing = Definition{
