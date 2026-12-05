@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"os"
 	"path/filepath"
 	"time"
 
@@ -90,32 +91,30 @@ func (b bot) turn(ctx context.Context, in incoming) {
 
 	var images *vision.Store
 	var imageID string
-	if in.privateAuthorized && !in.group {
-		catalog, identity, imageErr := history.FeishuImageCatalog(ctx, key, scope)
-		if imageErr == nil {
-			root := filepath.Join(b.imageRoot, identity)
-			imageErr = checkImageDirectories(root)
-			if imageErr == nil {
-				images = vision.NewStore(root, catalog)
-				if in.image {
-					imageID, imageErr = b.images.ingest(ctx, in, root, images)
-				}
+	catalog, identity, imageErr := history.FeishuImageCatalog(ctx, key, scope)
+	if imageErr == nil {
+		root := filepath.Join(b.imageRoot, identity)
+		imageErr = checkImageDirectories(root)
+		if imageErr == nil || in.image && errors.Is(imageErr, os.ErrNotExist) {
+			images = vision.NewStore(root, catalog)
+			if in.image {
+				imageID, imageErr = b.images.ingest(ctx, in, root, images)
 			}
 		}
-		if imageErr != nil {
-			if in.image {
-				if ctx.Err() == nil {
-					b.logger.Warn("Feishu inbound image unavailable")
-					noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
-					defer cancel()
-					if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
-						b.logger.Warn("Feishu image notice failed")
-					}
+	}
+	if imageErr != nil {
+		if in.image {
+			if ctx.Err() == nil {
+				b.logger.Warn("Feishu inbound image unavailable")
+				noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+				defer cancel()
+				if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+					b.logger.Warn("Feishu image notice failed")
 				}
-				return
 			}
-			// Text-only requests can proceed without a catalog. The model
-			// rejects typed history attachments before sending its request.
+			return
+		}
+		if !errors.Is(imageErr, os.ErrNotExist) {
 			b.logger.Warn("Feishu image replay unavailable")
 		}
 	}
@@ -145,14 +144,16 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if b.loadMemory != nil {
 		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.loadMemory)
 	}
-	if in.privateAuthorized && !in.group {
+	if images != nil {
+		modelCtx = tools.WithScopedImageLookup(modelCtx, images)
+	} else {
 		modelCtx = conversation.WithImageReplayOnly(modelCtx)
 	}
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)
 	} else {
-		reply, err = session.Reply(conversation.WithImageStore(modelCtx, images), in.text)
+		reply, err = session.Reply(modelCtx, in.text)
 	}
 	if err != nil {
 		b.reportModelFailure(ctx, queueTurn, in, err, turnID)

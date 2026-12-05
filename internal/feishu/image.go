@@ -83,9 +83,7 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, ima
 // A missing scoped directory is normal until the first image is saved.
 func checkImageDirectories(root string) error {
 	for _, dir := range []string{filepath.Dir(root), root} {
-		if err := checkImageDirectory(dir); errors.Is(err, os.ErrNotExist) {
-			return nil
-		} else if err != nil {
+		if err := checkImageDirectory(dir); err != nil {
 			return err
 		}
 	}

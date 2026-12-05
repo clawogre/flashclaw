@@ -13,6 +13,7 @@ import (
 type modelImageKey struct{}
 type imageStoreKey struct{}
 type imageReplayOnlyKey struct{}
+type scopedImageReferencesKey struct{}
 
 // WithImageStore provides the turn's store for resolving typed image references.
 func WithImageStore(ctx context.Context, images *vision.Store) context.Context {
@@ -39,9 +40,20 @@ func WithImageReplayOnly(ctx context.Context) context.Context {
 	return context.WithValue(ctx, imageReplayOnlyKey{}, true)
 }
 
+// WithScopedImageReferences labels attachments for a scoped conversation and
+// requires the transport to bind any image tools explicitly.
+func WithScopedImageReferences(ctx context.Context) context.Context {
+	return context.WithValue(ctx, scopedImageReferencesKey{}, true)
+}
+
+func scopedImageReferences(ctx context.Context) bool {
+	scoped, _ := ctx.Value(scopedImageReferencesKey{}).(bool)
+	return scoped
+}
+
 // ImageToolStore returns the catalog available for automatic image tool binding.
 func ImageToolStore(ctx context.Context) *vision.Store {
-	if imageReplayOnly(ctx) {
+	if imageReplayOnly(ctx) || scopedImageReferences(ctx) {
 		return nil
 	}
 	return ImageStore(ctx)
