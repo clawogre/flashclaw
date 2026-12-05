@@ -17,10 +17,10 @@ import (
 
 func TestFeishuKeyMigrationPreservesTelegramContext(t *testing.T) {
 	t.Run("v26.12.22 schema 19", func(t *testing.T) {
-		testFeishuKeyMigrationPreservesTelegramContext(t, 19, []int64{20, 21, 22})
+		testFeishuKeyMigrationPreservesTelegramContext(t, 19, []int64{20, 21, 22, 23})
 	})
 	t.Run("schema 21", func(t *testing.T) {
-		testFeishuKeyMigrationPreservesTelegramContext(t, 21, []int64{22})
+		testFeishuKeyMigrationPreservesTelegramContext(t, 21, []int64{22, 23})
 	})
 }
 
@@ -138,7 +138,7 @@ func testFeishuKeyMigrationPreservesTelegramContext(t *testing.T, version int64,
 	require.NoError(t, err)
 	actualVersion, err = upgraded.GetDBVersion(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 22, actualVersion)
+	require.EqualValues(t, 23, actualVersion)
 	statuses, err := upgraded.Status(ctx)
 	require.NoError(t, err)
 	var applied []int64

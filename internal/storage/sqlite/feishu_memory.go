@@ -82,10 +82,17 @@ type FeishuEpochReader struct{ *Store }
 
 func (r FeishuEpochReader) Epoch(ctx context.Context, id int64) (conversation.Epoch, error) {
 	e, err := r.Store.Epoch(ctx, id)
-	if err != nil || e.Summary == "" {
+	if err != nil {
 		return e, err
 	}
-	excluded, err := r.q.HasExcludedMemoryThrough(ctx, db.HasExcludedMemoryThroughParams{
+	return r.feishuMemorySummary(ctx, e)
+}
+
+func (s *Store) feishuMemorySummary(ctx context.Context, e conversation.Epoch) (conversation.Epoch, error) {
+	if e.Summary == "" {
+		return e, nil
+	}
+	excluded, err := s.q.HasExcludedMemoryThrough(ctx, db.HasExcludedMemoryThroughParams{
 		ChatID: e.Key.ChatID, ThreadID: int64(e.Key.ThreadID), ThroughID: e.BaseThroughID,
 	})
 	if excluded {
@@ -98,15 +105,33 @@ func (r FeishuEpochReader) Epoch(ctx context.Context, id int64) (conversation.Ep
 func (r FeishuEpochReader) EpochTurns(ctx context.Context, e conversation.Epoch, afterID int64, limit int) ([]conversation.StoredTurn, error) {
 	turns, err := r.Store.EpochTurns(ctx, e, afterID, limit)
 	for i := range turns {
-		if len(turns[i].ImageIDs) != 0 && turns[i].User == "" {
-			turns[i].User = "User sent an image."
-		}
-		turns[i].ImageIDs = nil
+		projectFeishuMemoryTurn(&turns[i])
 	}
 	return turns, err
 }
 
+func projectFeishuMemoryTurn(turn *conversation.StoredTurn) {
+	if len(turn.ImageIDs) != 0 && turn.User == "" {
+		turn.User = "User sent an image."
+	}
+	turn.ImageIDs = nil
+}
+
 func (s *Store) FeishuDailyCommit(ctx context.Context, epoch int64) (string, error) {
+	e, err := s.memoryEpoch(ctx, epoch)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if isFeishuConversationKey(e.Key) {
+		return "", sql.ErrNoRows
+	}
+	return s.feishuDailyCommit(ctx, epoch)
+}
+
+func (s *Store) feishuDailyCommit(ctx context.Context, epoch int64) (string, error) {
 	day, err := s.q.GetFeishuDailyCommit(ctx, epoch)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
@@ -115,10 +140,24 @@ func (s *Store) FeishuDailyCommit(ctx context.Context, epoch int64) (string, err
 }
 
 func (s *Store) RecordFeishuDailyCommit(ctx context.Context, epoch int64, day string) error {
+	if _, err := s.Epoch(ctx, epoch); err != nil {
+		return err
+	}
+	return s.recordFeishuDailyCommit(ctx, epoch, day)
+}
+
+func (s *Store) recordFeishuDailyCommit(ctx context.Context, epoch int64, day string) error {
 	return s.q.RecordFeishuDailyCommit(ctx, db.RecordFeishuDailyCommitParams{EpochID: epoch, Day: day})
 }
 
 func (s *Store) AdvanceFeishuEpochMemory(ctx context.Context, epoch, version int64) error {
+	if _, err := s.Epoch(ctx, epoch); err != nil {
+		return err
+	}
+	return s.advanceFeishuEpochMemory(ctx, epoch, version)
+}
+
+func (s *Store) advanceFeishuEpochMemory(ctx context.Context, epoch, version int64) error {
 	tx, err := s.conn.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin Feishu memory progress: %w", err)

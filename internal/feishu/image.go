@@ -70,14 +70,7 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, ima
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
 		return "", errImageUnavailable
 	}
-	if err := os.Mkdir(root, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return "", errImageUnavailable
-	}
-	info, err := os.Lstat(root)
-	if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return "", errImageUnavailable
-	}
-	if err := syncDirectory(filepath.Dir(root)); err != nil {
+	if err := prepareImageDirectory(root); err != nil {
 		return "", errImageUnavailable
 	}
 	id, err := images.Put(ctx, resp.File)
@@ -85,6 +78,46 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, ima
 		return "", errImageUnavailable
 	}
 	return id, nil
+}
+
+// A missing scoped directory is normal until the first image is saved.
+func checkImageDirectories(root string) error {
+	for _, dir := range []string{filepath.Dir(root), root} {
+		if err := checkImageDirectory(dir); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkImageDirectory(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return errImageUnavailable
+	}
+	return nil
+}
+
+func prepareImageDirectory(root string) error {
+	for _, dir := range []string{filepath.Dir(root), root} {
+		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
+			return errImageUnavailable
+		}
+		if err := checkImageDirectory(dir); err != nil {
+			return err
+		}
+		parent, err := os.Open(filepath.Dir(dir))
+		if err != nil {
+			return err
+		}
+		if err := errors.Join(parent.Sync(), parent.Close()); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // The SDK reads RawBody eagerly. Apply the limit before handing it a body.

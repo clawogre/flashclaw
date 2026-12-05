@@ -86,7 +86,11 @@ WHERE context_epochs.chat_id = ?2
   AND context_epochs.thread_id = ?3
   AND context_epochs.active = 1
   AND context_epochs.current_version < ?1
-  AND EXISTS (SELECT 1 FROM turns AS t WHERE t.id = ?1 AND t.memory_excluded = 0)
+  AND EXISTS (
+      SELECT 1 FROM turns AS t
+      WHERE t.id = ?1 AND t.chat_id = context_epochs.chat_id
+        AND t.thread_id = context_epochs.thread_id AND t.memory_excluded = 0
+  )
 RETURNING id
 `
 
@@ -101,6 +105,25 @@ func (q *Queries) FinalizeEpochTurn(ctx context.Context, arg FinalizeEpochTurnPa
 	var id int64
 	err := row.Scan(&id)
 	return id, err
+}
+
+const hasExcludedMemoryAfter = `-- name: HasExcludedMemoryAfter :one
+SELECT EXISTS (
+    SELECT 1 FROM turns WHERE chat_id = 0 AND thread_id = ?1
+      AND id > ?2 AND memory_excluded = 1
+)
+`
+
+type HasExcludedMemoryAfterParams struct {
+	ThreadID int64
+	AfterID  int64
+}
+
+func (q *Queries) HasExcludedMemoryAfter(ctx context.Context, arg HasExcludedMemoryAfterParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasExcludedMemoryAfter, arg.ThreadID, arg.AfterID)
+	var exists bool
+	err := row.Scan(&exists)
+	return exists, err
 }
 
 const lastTurnAtOrBefore = `-- name: LastTurnAtOrBefore :one
@@ -205,12 +228,46 @@ func (q *Queries) MemoryEpoch(ctx context.Context, id int64) (ContextEpoch, erro
 const recoverEpochTurns = `-- name: RecoverEpochTurns :many
 UPDATE context_epochs
 SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-WHERE active = 1 AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
+WHERE active = 1
+  AND NOT (context_epochs.chat_id = 0 AND context_epochs.thread_id < 0)
+  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
 RETURNING id
 `
 
 func (q *Queries) RecoverEpochTurns(ctx context.Context) ([]int64, error) {
 	rows, err := q.db.QueryContext(ctx, recoverEpochTurns)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const recoverScopedFeishuEpochTurns = `-- name: RecoverScopedFeishuEpochTurns :many
+UPDATE context_epochs
+SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
+WHERE active = 1
+  AND context_epochs.chat_id = 0 AND context_epochs.thread_id = ?1
+  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
+RETURNING id
+`
+
+func (q *Queries) RecoverScopedFeishuEpochTurns(ctx context.Context, threadID int64) ([]int64, error) {
+	rows, err := q.db.QueryContext(ctx, recoverScopedFeishuEpochTurns, threadID)
 	if err != nil {
 		return nil, err
 	}
@@ -247,7 +304,7 @@ func (q *Queries) SaveMemoryReplyTarget(ctx context.Context, arg SaveMemoryReply
 }
 
 const sealAllActiveEpochs = `-- name: SealAllActiveEpochs :exec
-UPDATE context_epochs SET active = 0 WHERE active = 1
+UPDATE context_epochs SET active = 0 WHERE active = 1 AND NOT (chat_id = 0 AND thread_id < 0)
 `
 
 func (q *Queries) SealAllActiveEpochs(ctx context.Context) error {

@@ -20,9 +20,10 @@ import (
 )
 
 func workspaceMemory(ctx context.Context, cfg config.Config, layout workspace.Layout, path string, history *sqlite.Store,
-	summary summaryModel, logger *zap.Logger, recorder *tracing.Recorder, sources *feishu.MemorySources) (func(context.Context) string, func(), bool) {
+	summary summaryModel, logger *zap.Logger, recorder *tracing.Recorder, sources *feishu.History) (func(context.Context) string, func(), bool) {
+	withTelegram := sources == nil || telegramConfigured(cfg.Telegram)
 	if !cfg.Memory.Enabled {
-		if history != nil {
+		if withTelegram {
 			disable, cancel := context.WithTimeout(ctx, 5*time.Second)
 			defer cancel()
 			if err := history.DisableEpochs(disable); err != nil {
@@ -31,7 +32,7 @@ func workspaceMemory(ctx context.Context, cfg config.Config, layout workspace.La
 		}
 		return nil, func() {}, false
 	}
-	worker, stop, err := startMemory(ctx, layout, path, history, summary, logger, recorder, sources)
+	worker, stop, err := startMemory(ctx, layout, path, history, summary, logger, recorder, sources, withTelegram)
 	if err != nil {
 		logger.Error("Start workspace memory worker failed")
 		return func(load context.Context) string {
@@ -42,7 +43,7 @@ func workspaceMemory(ctx context.Context, cfg config.Config, layout workspace.La
 }
 
 func startMemory(ctx context.Context, layout workspace.Layout, path string, history *sqlite.Store, summary summaryModel,
-	logger *zap.Logger, recorder *tracing.Recorder, sources *feishu.MemorySources) (_ *memory.Worker, _ func(), err error) {
+	logger *zap.Logger, recorder *tracing.Recorder, sources *feishu.History, withTelegram bool) (_ *memory.Worker, _ func(), err error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
@@ -60,25 +61,26 @@ func startMemory(ctx context.Context, layout workspace.Layout, path string, hist
 		}
 	}()
 
-	var reader *sqlite.Store
 	var source memory.Source
 	var advance func(context.Context, int64, int64) error
 	options := []memory.Option{memory.WithTextCounter(texttokens.FromModel(summary))}
-	if history == nil {
+	if !withTelegram {
 		options = append(options, memory.WithoutTelegramQueue())
 	} else {
 		if err := rollups.ImportMemoryRollups(startup, history); err != nil {
 			return nil, nil, err
 		}
-		reader, err = sqlite.OpenEpochReader(startup, path)
+	}
+	reader, err := sqlite.OpenEpochReader(startup, path)
+	if err != nil {
+		return nil, nil, fmt.Errorf("open workspace memory reader: %w", err)
+	}
+	defer func() {
 		if err != nil {
-			return nil, nil, fmt.Errorf("open workspace memory reader: %w", err)
+			_ = reader.Close()
 		}
-		defer func() {
-			if err != nil {
-				_ = reader.Close()
-			}
-		}()
+	}()
+	if withTelegram {
 		source, advance = reader, history.AdvanceEpochMemory
 		imageRoot := layout.WorkDir
 		if layout.DataDir != "" {
@@ -90,7 +92,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, path string, hist
 		}))
 	}
 	if sources != nil {
-		options = append(options, memory.WithAdditionalEpochs(sources.Pending))
+		options = append(options, memory.WithAdditionalEpochs(sources.Pending(reader)))
 	}
 	worker, err := memory.Open(layout.WorkDir, layout.DataDir, source, advance, summary.SummarizeMemory, logger, options...)
 	if err != nil {
@@ -104,10 +106,13 @@ func startMemory(ctx context.Context, layout workspace.Layout, path string, hist
 	if err := worker.ActivateRollups(startup, rollups, time.Now()); err != nil {
 		return nil, nil, fmt.Errorf("activate workspace memory rollups: %w", err)
 	}
-	if history != nil {
+	if withTelegram {
 		if err := history.EnableEpochs(startup, worker.Notify); err != nil {
 			return nil, nil, err
 		}
+	}
+	if sources != nil {
+		history.EnableFeishuEpochs()
 	}
 	// Background model requests use the configured service recorder.
 	workerCtx, stop := context.WithCancel(recorder.Context(context.Background()))
@@ -122,9 +127,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, path string, hist
 		if worker.Close() != nil {
 			logger.Error("Close workspace memory failed")
 		}
-		if reader != nil {
-			_ = reader.Close()
-		}
+		_ = reader.Close()
 		_ = rollups.Close()
 	}, nil
 }

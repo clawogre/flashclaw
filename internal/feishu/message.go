@@ -55,6 +55,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		return incoming{}, messageKey{}
 	}
 	in.privateAuthorized = value(msg.ChatType) == "p2p"
+	if in.privateAuthorized && slices.Contains(cfg.GroupChatIDs, in.chat) {
+		return incoming{}, messageKey{}
+	}
 	switch value(msg.MessageType) {
 	case "image":
 		if !in.privateAuthorized {

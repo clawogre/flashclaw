@@ -29,37 +29,34 @@ import (
 type replyFunc func(ctx context.Context, in incoming, content string) error
 
 type bot struct {
-	cfg       config.Feishu
-	notices   *accessNotices
-	state     string
-	model     conversation.Model
-	reply     replyFunc
-	notice    replyFunc
-	telemetry Telemetry
-	react     func(context.Context, string)
-	cards     *progressCards
-	questions *questions
-	logger    *zap.Logger
-	memory    Memory
-	registry  *tools.Registry
-	images    *imageIngress
+	cfg        config.Feishu
+	notices    *accessNotices
+	imageRoot  string
+	history    *History
+	model      conversation.Model
+	reply      replyFunc
+	notice     replyFunc
+	telemetry  Telemetry
+	react      func(context.Context, string)
+	cards      *progressCards
+	questions  *questions
+	logger     *zap.Logger
+	loadMemory func(context.Context) string
+	registry   *tools.Registry
+	images     *imageIngress
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
-	return func(_ context.Context, evt *larkim.P2MessageReceiveV1) error {
+	return func(ctx context.Context, evt *larkim.P2MessageReceiveV1) error {
 		in, notice := classifyMessage(b.cfg, evt)
 		if in.id != "" {
-			return q.submit(in)
+			return q.submit(ctx, in)
 		}
 		if notice.id != "" && b.notices != nil {
 			b.notices.submit(notice)
 		}
 		return nil
 	}
-}
-
-func (b bot) historyPath(chat string) string {
-	return filepath.Join(b.state, digest(chat)+".sqlite3")
 }
 
 // Feishu turn roots inherit cancellation and deadlines but no platform values,
@@ -74,12 +71,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if ctx.Err() != nil {
 		return
 	}
-	claimed, err := b.claim(in)
-	if err != nil {
-		b.logger.Warn("Feishu message receipt unavailable")
-		return
-	}
-	if !claimed || ctx.Err() != nil {
+	scope := scopeFor(b.cfg, in)
+	if !b.history.authorize(ctx, scope) || (!in.group && !in.privateAuthorized) {
 		return
 	}
 	turnID := rand.Text()
@@ -88,50 +81,45 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	outcome := errTurnFailed
 	defer func() { turn.End(outcome) }()
 
-	if b.memory.Sources != nil {
-		defer b.memory.Sources.enter(in.chat)()
-	}
-	history, err := sqlite.Open(ctx, b.historyPath(in.chat))
+	history := b.history.writer
+	key, err := history.ResolveFeishuKey(ctx, scope)
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable")
 		return
 	}
-	defer history.Close()
-	history.ExcludeUntrackedTurnsFromMemory()
-	if b.memory.Sources != nil {
-		if err := b.memory.Sources.enable(ctx, in, history); err != nil {
-			if errors.Is(err, errUnsafeMemorySource) {
-				b.logger.Warn("Feishu history source authorization unavailable")
-				return
-			}
-			b.logger.Warn("Feishu memory unavailable for this turn")
-		}
-	} else if err := b.checkHistoryOnlySource(ctx, in, history); err != nil {
-		b.logger.Warn("Feishu history source authorization unavailable")
-		return
-	}
+	defer b.history.enter(key)()
 
 	var images *vision.Store
 	var imageID string
-	if in.privateAuthorized && !in.group {
-		root := filepath.Join(b.state, digest(in.chat)+".images")
-		images = vision.NewStore(root, history)
-		if in.image {
-			imageID, err = b.images.ingest(ctx, in, root, images)
-			if err != nil {
-				if ctx.Err() == nil {
-					b.logger.Warn("Feishu inbound image unavailable")
-					if b.reply(ctx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
-						b.logger.Warn("Feishu image notice failed")
-					}
-				}
-				return
+	catalog, identity, imageErr := history.FeishuImageCatalog(ctx, key, scope)
+	if imageErr == nil {
+		root := filepath.Join(b.imageRoot, identity)
+		imageErr = checkImageDirectories(root)
+		if imageErr == nil || in.image && errors.Is(imageErr, os.ErrNotExist) {
+			images = vision.NewStore(root, catalog)
+			if in.image {
+				imageID, imageErr = b.images.ingest(ctx, in, root, images)
 			}
 		}
 	}
+	if imageErr != nil {
+		if in.image {
+			if ctx.Err() == nil {
+				b.logger.Warn("Feishu inbound image unavailable")
+				noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+				defer cancel()
+				if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+					b.logger.Warn("Feishu image notice failed")
+				}
+			}
+			return
+		}
+		if !errors.Is(imageErr, os.ErrNotExist) {
+			b.logger.Warn("Feishu image replay unavailable")
+		}
+	}
 
-	// The file identifies the chat. Zero is outside the Telegram chat ID space.
-	session := conversation.New(b.model, history, conversation.Key{})
+	session := conversation.New(b.model, history, key)
 	if b.react != nil && ctx.Err() == nil {
 		request, cancel := context.WithTimeout(ctx, time.Second)
 		done := make(chan struct{})
@@ -153,17 +141,19 @@ func (b bot) turn(ctx context.Context, in incoming) {
 			return b.questions.ask(ctx, in, number, spec)
 		})
 	}
-	if b.memory.Load != nil {
-		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.memory.Load)
+	if b.loadMemory != nil {
+		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.loadMemory)
 	}
 	if images != nil {
+		modelCtx = tools.WithScopedImageLookup(modelCtx, images)
+	} else {
 		modelCtx = conversation.WithImageReplayOnly(modelCtx)
 	}
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)
 	} else {
-		reply, err = session.Reply(conversation.WithImageStore(modelCtx, images), in.text)
+		reply, err = session.Reply(modelCtx, in.text)
 	}
 	if err != nil {
 		b.reportModelFailure(ctx, queueTurn, in, err, turnID)
@@ -177,28 +167,12 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	b.logger.Info("Feishu reply acknowledged")
 }
 
-func prepareHistory(state string, cfg config.Feishu) (string, error) {
-	// Check each component owned by this transport before opening any history.
-	for _, component := range []string{"", cfg.AppID, cfg.UserOpenID} {
-		state = filepath.Join(state, component)
-		if err := os.MkdirAll(state, 0700); err != nil {
-			return "", errors.New("cannot create Feishu history directory")
-		}
-		info, err := os.Lstat(state)
-		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-			return "", errors.New("the Feishu history directory must be private and must not be a symlink")
-		}
-		if err := syncDirectory(filepath.Dir(state)); err != nil {
-			return "", errors.New("cannot sync Feishu history directory parent")
-		}
+func scopeFor(cfg config.Feishu, in incoming) sqlite.FeishuScope {
+	kind := "p2p"
+	if in.group {
+		kind = "group"
 	}
-	return state, nil
-}
-
-// Memory supplies read-only workspace context and the optional epoch catalog.
-type Memory struct {
-	Load    func(context.Context) string
-	Sources *MemorySources
+	return sqlite.FeishuScope{AppID: cfg.AppID, UserOpenID: cfg.UserOpenID, ChatID: in.chat, ChatKind: kind}
 }
 
 // Telemetry supplies process-owned tracing and diagnostic metadata.
@@ -208,19 +182,18 @@ type Telemetry struct {
 }
 
 // Run connects a self-built app to Feishu CN and waits for its chat workers on exit.
-func Run(ctx context.Context, cfg config.Feishu, state string, model conversation.Model, logger *zap.Logger, workspaceMemory Memory, registry *tools.Registry, telemetry Telemetry) error {
+func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model conversation.Model, logger *zap.Logger, history *History, load func(context.Context) string, registry *tools.Registry, telemetry Telemetry) error {
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	state, err := prepareHistory(state, cfg)
-	if err != nil {
-		return err
+	if history == nil || !filepath.IsAbs(imageRoot) {
+		return errors.New("missing main history or absolute image directory for Feishu")
 	}
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
 		lark.WithLogger(quietSDK{}), lark.WithHttpClient(newImageBoundHTTPClient(nil)))
 	notices := newAccessNotices(ctx, api, logger)
 	defer notices.close()
-	b := bot{cfg: cfg, notices: notices, state: state, model: model, logger: logger, memory: workspaceMemory, telemetry: telemetry,
+	b := bot{cfg: cfg, notices: notices, imageRoot: imageRoot, history: history, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 			return updateCard(ctx, api, id, content)
@@ -234,7 +207,7 @@ func Run(ctx context.Context, cfg config.Feishu, state string, model conversatio
 		notice: func(ctx context.Context, in incoming, content string) error {
 			return sendNoticePost(ctx, api, in, content)
 		}}
-	q := newInbox(ctx, b.turn)
+	q := newInbox(ctx, cfg, b.turn)
 	defer q.close()
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))

@@ -34,8 +34,8 @@ func (q *Queries) FindFeishuConversationKey(ctx context.Context, arg FindFeishuC
 }
 
 const insertFeishuConversationKey = `-- name: InsertFeishuConversationKey :exec
-INSERT INTO feishu_conversation_keys (app_id, user_open_id, chat_id, chat_kind)
-SELECT ?1, ?2, ?3, ?4
+INSERT INTO feishu_conversation_keys (app_id, user_open_id, chat_id, chat_kind, memory_identity)
+SELECT ?1, ?2, ?3, ?4, lower(hex(randomblob(32)))
 WHERE NOT EXISTS (
     SELECT 1 FROM feishu_conversation_keys
     WHERE app_id = ?1 AND user_open_id = ?2
@@ -61,6 +61,62 @@ func (q *Queries) InsertFeishuConversationKey(ctx context.Context, arg InsertFei
 	return err
 }
 
+const listFeishuMappings = `-- name: ListFeishuMappings :many
+SELECT id, app_id, user_open_id, chat_id, chat_kind
+FROM feishu_conversation_keys
+WHERE app_id = ? AND user_open_id = ? AND id > ?3
+ORDER BY id LIMIT ?4
+`
+
+type ListFeishuMappingsParams struct {
+	AppID      string
+	UserOpenID string
+	AfterID    int64
+	PageSize   int64
+}
+
+type ListFeishuMappingsRow struct {
+	ID         int64
+	AppID      string
+	UserOpenID string
+	ChatID     string
+	ChatKind   string
+}
+
+func (q *Queries) ListFeishuMappings(ctx context.Context, arg ListFeishuMappingsParams) ([]ListFeishuMappingsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listFeishuMappings,
+		arg.AppID,
+		arg.UserOpenID,
+		arg.AfterID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFeishuMappingsRow
+	for rows.Next() {
+		var i ListFeishuMappingsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AppID,
+			&i.UserOpenID,
+			&i.ChatID,
+			&i.ChatKind,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const loadFeishuConversationKey = `-- name: LoadFeishuConversationKey :one
 SELECT app_id, user_open_id, chat_id, chat_kind FROM feishu_conversation_keys WHERE id = ?
 `
@@ -82,4 +138,53 @@ func (q *Queries) LoadFeishuConversationKey(ctx context.Context, id int64) (Load
 		&i.ChatKind,
 	)
 	return i, err
+}
+
+const loadFeishuMemoryPosition = `-- name: LoadFeishuMemoryPosition :one
+SELECT memory_identity, memory_cursor FROM feishu_conversation_keys WHERE id = ?
+`
+
+type LoadFeishuMemoryPositionRow struct {
+	MemoryIdentity string
+	MemoryCursor   int64
+}
+
+func (q *Queries) LoadFeishuMemoryPosition(ctx context.Context, id int64) (LoadFeishuMemoryPositionRow, error) {
+	row := q.db.QueryRowContext(ctx, loadFeishuMemoryPosition, id)
+	var i LoadFeishuMemoryPositionRow
+	err := row.Scan(&i.MemoryIdentity, &i.MemoryCursor)
+	return i, err
+}
+
+const nextScopedFeishuEpoch = `-- name: NextScopedFeishuEpoch :one
+SELECT id FROM context_epochs
+WHERE chat_id = 0 AND thread_id = ?1
+  AND id > ?2 AND current_version > memory_version
+ORDER BY id LIMIT 1
+`
+
+type NextScopedFeishuEpochParams struct {
+	ThreadID   int64
+	AfterEpoch int64
+}
+
+func (q *Queries) NextScopedFeishuEpoch(ctx context.Context, arg NextScopedFeishuEpochParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, nextScopedFeishuEpoch, arg.ThreadID, arg.AfterEpoch)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
+}
+
+const setFeishuMappingCursor = `-- name: SetFeishuMappingCursor :exec
+UPDATE feishu_conversation_keys SET memory_cursor = ?1 WHERE id = ?2
+`
+
+type SetFeishuMappingCursorParams struct {
+	EpochID int64
+	ScopeID int64
+}
+
+func (q *Queries) SetFeishuMappingCursor(ctx context.Context, arg SetFeishuMappingCursorParams) error {
+	_, err := q.db.ExecContext(ctx, setFeishuMappingCursor, arg.EpochID, arg.ScopeID)
+	return err
 }

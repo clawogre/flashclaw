@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -218,7 +219,7 @@ func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
 			core, logs := observer.New(zap.WarnLevel)
 			posts := 0
 			b := bot{
-				cfg: fixtureConfig, state: t.TempDir(), logger: zap.New(core),
+				cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core),
 				model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
 					return tc.reply, nil
 				}),

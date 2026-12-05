@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -106,7 +107,7 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 		}
 		return nil
 	}, logger)
-	b := bot{cfg: cfg, state: t.TempDir(), logger: logger, questions: qs,
+	b := bot{cfg: cfg, history: testHistory(t, cfg), imageRoot: filepath.Join(t.TempDir(), "images"), logger: logger, questions: qs,
 		cards: &progressCards{
 			create: func(_ context.Context, source, _ string) (string, error) {
 				progress <- source
@@ -149,7 +150,7 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 		},
 	}
 
-	inbox := newInbox(ctx, b.turn)
+	inbox := newInbox(ctx, b.cfg, b.turn)
 	defer inbox.close()
 	sdk := dispatcher.NewEventDispatcher("", "").OnP2CardActionTrigger(qs.callback)
 	dispatch := func(evt *callback.CardActionTriggerEvent, allowed bool) {

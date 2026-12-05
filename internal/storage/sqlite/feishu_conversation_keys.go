@@ -2,10 +2,12 @@ package sqlite
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
+	"strings"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/db"
@@ -69,4 +71,44 @@ func (s *Store) LoadFeishuScope(ctx context.Context, key conversation.Key) (Feis
 		return FeishuScope{}, errors.New("invalid stored Feishu conversation scope")
 	}
 	return scope, nil
+}
+
+// FeishuMapping identifies one existing history partition.
+type FeishuMapping struct {
+	Key   conversation.Key
+	Scope FeishuScope
+}
+
+func (s *Store) ListFeishuMappings(ctx context.Context, app, account string, after int64, limit int) ([]FeishuMapping, error) {
+	if limit <= 0 {
+		return nil, errors.New("positive Feishu mapping page size required")
+	}
+	rows, err := s.q.ListFeishuMappings(ctx, db.ListFeishuMappingsParams{
+		AppID: app, UserOpenID: account, AfterID: after, PageSize: int64(limit),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list Feishu mappings: %w", err)
+	}
+	mappings := make([]FeishuMapping, 0, len(rows))
+	for _, row := range rows {
+		mappings = append(mappings, FeishuMapping{
+			Key:   conversation.Key{ThreadID: -int(row.ID)},
+			Scope: FeishuScope{AppID: row.AppID, UserOpenID: row.UserOpenID, ChatID: row.ChatID, ChatKind: row.ChatKind},
+		})
+	}
+	return mappings, nil
+}
+
+func (s *Store) feishuMemoryPosition(ctx context.Context, key conversation.Key) (string, int64, error) {
+	row, err := s.q.LoadFeishuMemoryPosition(ctx, -int64(key.ThreadID))
+	if err != nil {
+		return "", 0, fmt.Errorf("load Feishu source position: %w", err)
+	}
+	if len(row.MemoryIdentity) != 64 {
+		return "", 0, errors.New("invalid Feishu source identity")
+	}
+	if _, err := hex.DecodeString(row.MemoryIdentity); err != nil || strings.ToLower(row.MemoryIdentity) != row.MemoryIdentity {
+		return "", 0, errors.New("invalid Feishu source identity")
+	}
+	return row.MemoryIdentity, row.MemoryCursor, nil
 }

@@ -56,10 +56,10 @@ func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, targ
 		imageIDs = string(body)
 	}
 	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: input, ImageIds: imageIDs, ImageGroupID: groupID}
-	if s.notifyEpoch != nil && !isFeishuConversationKey(key) {
+	if s.tracksEpochs(key) {
 		return s.beginEpochTurn(ctx, key, params, target)
 	}
-	// Shared Feishu history stays out of memory extraction until its source is wired.
+	// History written while Feishu collection is off stays outside extraction.
 	if s.excludeUntrackedMemory || isFeishuConversationKey(key) {
 		params.MemoryExcluded = 1
 	}
@@ -105,7 +105,7 @@ func (s *Store) FinishTurn(ctx context.Context, key conversation.Key, id int64, 
 		return errors.New("nonempty turn answer required")
 	}
 	params := db.FinishTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ID: id, AssistantText: answer}
-	if s.notifyEpoch != nil && !isFeishuConversationKey(key) {
+	if s.tracksEpochs(key) {
 		return s.finishEpochTurn(ctx, key, params)
 	}
 	n, err := s.q.FinishTurn(ctx, params)
@@ -211,7 +211,7 @@ func (s *Store) SaveCompaction(ctx context.Context, key conversation.Key, expect
 	}
 	params := db.SaveCompactionParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ThroughID: throughID, Summary: summary,
 		ExpectedThroughID: expected.ThroughID, ExpectedSummary: expected.Summary}
-	if s.notifyEpoch != nil && !isFeishuConversationKey(key) {
+	if s.tracksEpochs(key) {
 		return s.compactEpoch(ctx, key, expected.LastID, params)
 	}
 	n, err := s.q.SaveCompaction(ctx, params)
@@ -260,7 +260,7 @@ func (s *Store) ResetContext(ctx context.Context, key conversation.Key) error {
 		return fmt.Errorf("clear session shell completions: %w", err)
 	}
 	var epochID int64
-	if s.notifyEpoch != nil && !isFeishuConversationKey(key) {
+	if s.tracksEpochs(key) {
 		state, err := q.LoadContext(ctx, db.LoadContextParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
 		if err != nil {
 			return fmt.Errorf("load reset boundary: %w", err)
@@ -273,6 +273,6 @@ func (s *Store) ResetContext(ctx context.Context, key conversation.Key) error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit context reset: %w", err)
 	}
-	s.publishEpoch(epochID)
+	s.publishEpoch(key, epochID)
 	return nil
 }

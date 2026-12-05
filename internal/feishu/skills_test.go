@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -19,7 +20,6 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -107,8 +107,6 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 	}
 	provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Feishu text fixture", client)
 	require.NoError(t, err)
-	state := filepath.Join(dir, "feishu")
-	require.NoError(t, os.Mkdir(state, 0700))
 	type post struct {
 		Chat    string `json:"receive_id"`
 		Type    string `json:"msg_type"`
@@ -139,13 +137,13 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 				Header: http.Header{"Content-Type": {"application/json"}}}, nil
 		})))
 	b := bot{
-		cfg: fixtureConfig, state: state, model: provider, registry: registry, logger: zap.NewNop(),
+		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), model: provider, registry: registry, logger: zap.NewNop(),
 		questions: &questions{},
 		reply: func(ctx context.Context, in incoming, content string) error {
 			return sendPost(ctx, api, in, content)
 		},
 	}
-	q := newInbox(ctx, b.turn)
+	q := newInbox(ctx, b.cfg, b.turn)
 	defer q.close()
 	receive := b.receiver(q)
 	event := func(chat, id, text string, group bool) *larkim.P2MessageReceiveV1 {
@@ -191,9 +189,7 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 
 	telegram, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Telegram text fixture", client)
 	require.NoError(t, err)
-	store, err := sqlite.Open(ctx, filepath.Join(dir, "telegram", "history.sqlite3"))
-	require.NoError(t, err)
-	defer store.Close()
+	store := b.history.writer
 	session := conversation.New(telegram.WithTools(registry), store, conversation.Key{ChatID: 123})
 	telegramTurn := func(text, answer string) request {
 		t.Helper()
@@ -248,6 +244,10 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 		assert.Contains(t, reqs[0].Messages, message{Role: "user", Content: tc.text})
 		assert.Contains(t, reqs[0].Messages, message{Role: "assistant", Content: tc.answer})
 		assert.Equal(t, message{Role: "user", Content: followup}, reqs[0].Messages[len(reqs[0].Messages)-1])
+		assert.True(t, slices.ContainsFunc(reqs[0].Messages, func(msg message) bool {
+			return msg.Role == "tool" && strings.Contains(msg.Content, instruction)
+		}), "follow-up should replay the saved skill result")
+
 		require.Equal(t, []post{{Chat: tc.chat, Type: "post", Content: richText(tc.answer)}}, sent)
 
 		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group), call("write_file", string(forgedArgs)))
@@ -256,16 +256,9 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 		require.NoFileExists(t, blockedPath)
 	}
 
-	// Bind the existing group history to its source before testing a category conflict.
-	groupStore, err := sqlite.Open(ctx, b.historyPath("oc_group"))
-	require.NoError(t, err)
-	_, err = groupStore.RegisterFeishuMemorySource(ctx, sqlite.FeishuMemorySource{
-		ChatDigest: digest(memoryScope(b.cfg) + digest("oc_group")),
-		Identity:   digest("fixture group identity"),
-		Group:      true,
-	})
-	require.NoError(t, groupStore.Close())
-	require.NoError(t, err)
+	reqs, sent := run(event("oc_otherprivate", "om_otherprivate", "Start another private chat", false), final("New private chat"))
+	checkFeishu(reqs[0], instruction, privateText, privateAnswer, groupText, groupAnswer, telegramText, telegramAnswer)
+	require.Equal(t, []post{{Chat: "oc_otherprivate", Type: "post", Content: richText("New private chat")}}, sent)
 
 	deniedSender := event("oc_group", "om_deniedsender", groupText, true)
 	deniedSender.Event.Sender.SenderId.OpenId = new("ou_other")

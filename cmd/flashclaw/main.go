@@ -186,7 +186,7 @@ func telegramModels(cfg config.Config, prompt string, registry *tools.Registry, 
 }
 
 func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder, provider turnModels) error {
-	history, path, err := openTelegramHistory(ctx, cfg, layout)
+	history, path, err := openMainHistory(ctx, cfg, layout)
 	if err != nil {
 		return err
 	}
@@ -196,7 +196,7 @@ func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	return serveTelegram(ctx, logger, cfg, layout, provider, history, path, load)
 }
 
-func openTelegramHistory(ctx context.Context, cfg config.Config, layout workspace.Layout) (*sqlite.Store, string, error) {
+func openMainHistory(ctx context.Context, cfg config.Config, layout workspace.Layout) (*sqlite.Store, string, error) {
 	path, err := historyPath(cfg.Storage, layout.DataDir)
 	if err != nil {
 		return nil, "", err

@@ -215,7 +215,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 				text = conversation.TelegramImageGroupReference(current)
 			} else {
 				parts := messageImages[boundary]
-				input.setImages(newBoundary, text, parts, conversation.TelegramImageLabel(current))
+				input.setImages(newBoundary, text, parts, conversation.ImageReferenceLabel(current))
 				imageParts[newBoundary] = parts
 			}
 			input.Messages[newBoundary].Content = &text
@@ -350,7 +350,7 @@ func (p *OpenAI) SummarizeWithImages(ctx context.Context, transcript string, ima
 	if len(imageIDs) == 0 {
 		return p.Summarize(ctx, transcript)
 	}
-	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.CompactionImagePrompt, transcript, imageIDs)
+	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.ImageCompactionPrompt(ctx), transcript, imageIDs)
 }
 
 // SummarizeMemory runs a text-only memory consolidation request.
@@ -461,7 +461,7 @@ func (r *openAIRequest) appendMessages(messages []conversation.Message, ids *con
 			if conversation.ImageGroupInPrefix(messages[:i], message) {
 				message.Content = conversation.TelegramImageGroupReference(message)
 			} else {
-				r.setImages(index, message.Content, images, conversation.TelegramImageLabel(message))
+				r.setImages(index, message.Content, images, conversation.ImageReferenceLabel(message))
 				wireImages[index] = images
 			}
 		}
