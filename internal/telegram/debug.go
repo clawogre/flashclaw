@@ -330,9 +330,23 @@ func debugValue(value, fallback string) string {
 
 func validDebugMessage(m *models.Message, userID int64) bool {
 	return humanSender(m) && m.From.ID == userID && standaloneCommand(m) &&
-		m.ReplyToMessage == nil && m.ExternalReply == nil && m.Quote == nil &&
+		m.ExternalReply == nil && m.Quote == nil && validDebugReplyTarget(m) &&
 		!m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline &&
 		messageAttachment(m) == nil && !strings.ContainsAny(m.Text, " \t\r\n")
+}
+
+// Bot API can attach the forum topic starter as an implicit reply target. An
+// explicit reply to that starter without distinguishing metadata can look
+// identical. This exception is limited to the starter and grants no access.
+func validDebugReplyTarget(m *models.Message) bool {
+	target := m.ReplyToMessage
+	if target == nil {
+		return true
+	}
+	return m.IsTopicMessage && m.MessageThreadID > 1 && m.Chat.Type == models.ChatTypeSupergroup && m.Chat.IsForum &&
+		m.ReplyToStory == nil && m.ReplyToChecklistTaskID == 0 && m.ReplyToPollOptionID == "" &&
+		target.Chat.ID == m.Chat.ID && target.ForumTopicCreated != nil && target.ID == m.MessageThreadID &&
+		(target.MessageThreadID == 0 || target.MessageThreadID == m.MessageThreadID)
 }
 
 func sendDebugSnapshot(ctx context.Context, b *bot.Bot, snapshot debugSnapshot, logger *zap.Logger) {
