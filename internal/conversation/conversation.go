@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -94,14 +95,30 @@ func (s *Session) ReplyWithAttachmentMetadata(ctx context.Context, text string) 
 	return s.reply(ctx, text, text, nil, nil)
 }
 
-func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string) (reply string, err error) {
+func (s *Session) reply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string) (string, error) {
+	return s.runReply(ctx, text, storedInput, image, imageIDs, nil)
+}
+
+// ReplyToTicker runs a normal session turn whose row is created only when a
+// provider has prepared a request with a nonempty, committed timer batch.
+func (s *Session) ReplyToTicker(ctx context.Context, claim func(context.Context, Key, int, func(string) error) (int64, error)) (string, int64, error) {
+	var id int64
+	reply, err := s.runReply(ctx, "", "", nil, nil, func(ctx context.Context, key Key, limit int, validate func(string) error) (int64, error) {
+		var err error
+		id, err = claim(ctx, key, limit, validate)
+		return id, err
+	})
+	return reply, id, err
+}
+
+func (s *Session) runReply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string, claim func(context.Context, Key, int, func(string) error) (int64, error)) (reply string, err error) {
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() {
 		err = WorkInterruption(ctx, err)
 		turn.End(err)
 	}()
-	if text == "" && image == nil && len(imageIDs) == 0 {
+	if claim == nil && text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
 	s, err = s.forTopicModel(ctx)
@@ -110,44 +127,46 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	}
 	var id int64
 	groupID, _ := ctx.Value(imageGroupKey{}).(string)
-	endBegin := observeTurnPersistence(ctx)
-	if len(imageIDs) != 0 {
-		store, ok := s.store.(interface {
-			BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
-		})
-		if !ok {
-			endBegin()
-			return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
-		}
-		target, _ := ctx.Value(replyTargetKey{}).(string)
-		if groupStore, ok := s.store.(interface {
-			BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
-		}); groupID != "" && ok {
-			id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
+	if claim == nil {
+		endBegin := observeTurnPersistence(ctx)
+		if len(imageIDs) != 0 {
+			store, ok := s.store.(interface {
+				BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
+			})
+			if !ok {
+				endBegin()
+				return "", &sessionError{ErrHistory, "begin image turn", vision.ErrImageStoreUnavailable}
+			}
+			target, _ := ctx.Value(replyTargetKey{}).(string)
+			if groupStore, ok := s.store.(interface {
+				BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
+			}); groupID != "" && ok {
+				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
+			} else {
+				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+			}
+		} else if store, ok := s.store.(interface {
+			BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
+		}); ok {
+			target, _ := ctx.Value(replyTargetKey{}).(string)
+			id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, limit(target))
 		} else {
-			id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+			id, err = s.store.BeginTurn(ctx, s.key, storedInput)
 		}
-	} else if store, ok := s.store.(interface {
-		BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
-	}); ok {
-		target, _ := ctx.Value(replyTargetKey{}).(string)
-		id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, limit(target))
-	} else {
-		id, err = s.store.BeginTurn(ctx, s.key, storedInput)
+		endBegin()
+		if err != nil {
+			tracing.Persistence(ctx, "history.begin", "failed")
+			return "", &sessionError{ErrHistory, "begin turn", err}
+		}
+		observeTurnRow(ctx, id)
+		tracing.Persistence(ctx, "history.begin", "saved")
 	}
-	endBegin()
-	if err != nil {
-		tracing.Persistence(ctx, "history.begin", "failed")
-		return "", &sessionError{ErrHistory, "begin turn", err}
-	}
-	observeTurnRow(ctx, id)
-	tracing.Persistence(ctx, "history.begin", "saved")
 	lifecycle, _ := s.store.(interface {
 		FinalizeUnfinishedEpochTurn(context.Context, Key, int64) error
 	})
 	if lifecycle != nil {
 		defer func() {
-			if err == nil {
+			if err == nil || id == 0 {
 				return
 			}
 			cleanup, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), time.Second)
@@ -159,7 +178,11 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 		}()
 	}
 
-	request, err := s.replyMessages(ctx, id, text)
+	priorTo := id
+	if claim != nil {
+		priorTo = math.MaxInt64
+	}
+	request, err := s.replyMessages(ctx, priorTo, text)
 	if err != nil {
 		return "", err
 	}
@@ -170,10 +193,28 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	}
 	originalSize := len(request)
 	request = withMemoryReference(ctx, request)
-	ctx = s.withRequestRecovery(ctx, id, text, len(request)-1, request[:len(request)-originalSize])
-	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, id), id)
-	ctx = s.withPersistedTickerInputs(ctx, id)
-	ctx = s.withPersistedShellCompletions(ctx, id)
+	memory := request[:len(request)-originalSize]
+	boundary := len(request) - 1
+	if claim != nil {
+		request = request[:boundary] // The initial timer input comes from the claim.
+	}
+
+	ctx = s.withRequestRecovery(ctx, priorTo, text, boundary, memory)
+	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, &id), &id)
+	ctx = s.withPersistedTickerInputs(ctx, &id)
+	ctx = s.withPersistedShellCompletions(ctx, &id)
+	if claim != nil {
+		ctx = withTickerFirstRequestGate(ctx, func(requestCtx context.Context, limit int, validate func(string) error) error {
+			defer observeTurnPersistence(requestCtx)()
+			var claimErr error
+			id, claimErr = claim(requestCtx, s.key, limit, validate)
+			if id != 0 {
+				observeTurnRow(requestCtx, id)
+				tracing.Persistence(requestCtx, "history.claim_ticker_turn", "saved")
+			}
+			return claimErr
+		})
+	}
 	validatedFinal := false
 	modelCtx := context.WithValue(ctx, validatedFinalKey{}, &validatedFinal)
 	if image != nil {
@@ -190,6 +231,9 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	endModel()
 	if err != nil {
 		return "", err
+	}
+	if claim != nil && id == 0 {
+		return "", ErrTickerNoEvents
 	}
 	writeCtx := ctx
 	if validatedFinal {

@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	MaxTickers                    = 8
-	maxTickerInterval             = 30 * 24 * time.Hour
-	maxTickerDescription          = 200
-	tickerEnvelopeWireBytes       = 512
-	maxRecordedFeishuTickerEvents = 8
+	MaxTickers              = 8
+	maxTickerInterval       = 30 * 24 * time.Hour
+	maxTickerDescription    = 200
+	tickerEnvelopeWireBytes = 512
+	maxRecordedTickerEvents = 8
 	// The event JSON is itself encoded as a string. The longest escapes
 	// are seven bytes per description character after both encodings.
 	maxTickerEventWireBytes = 7*maxTickerDescription + 200
@@ -256,17 +256,24 @@ func TakeTickerInput(ctx context.Context, requestRoom int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if requestRoom < tickerEnvelopeWireBytes+maxTickerEventWireBytes {
+	limit := tickerRequestLimit(requestRoom)
+	if limit == 0 {
 		return "", nil
 	}
-	limit := (requestRoom - tickerEnvelopeWireBytes) / maxTickerEventWireBytes
 	if take, _ := ctx.Value(tickerInputKey{}).(func(context.Context, int) (string, error)); take != nil {
 		return take(ctx, limit)
 	}
 	return "", nil
 }
 
-func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) context.Context {
+func tickerRequestLimit(requestRoom int) int {
+	if requestRoom < tickerEnvelopeWireBytes+maxTickerEventWireBytes {
+		return 0
+	}
+	return (requestRoom - tickerEnvelopeWireBytes) / maxTickerEventWireBytes
+}
+
+func (s *Session) withPersistedTickerInputs(ctx context.Context, id *int64) context.Context {
 	source, _ := ctx.Value(tickerSourceKey{}).(tickerSource)
 	if source.claim != nil {
 		return context.WithValue(ctx, tickerInputKey{}, func(requestCtx context.Context, limit int) (string, error) {
@@ -274,7 +281,10 @@ func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) conte
 			if err := requestCtx.Err(); err != nil {
 				return "", err
 			}
-			input, err := source.claim(requestCtx, s.key, id, min(limit, maxRecordedFeishuTickerEvents))
+			if *id == 0 {
+				return "", nil
+			}
+			input, err := source.claim(requestCtx, s.key, *id, min(limit, maxRecordedTickerEvents))
 			if err != nil {
 				tracing.Persistence(requestCtx, "history.claim_ticker_events", "failed")
 				return "", &sessionError{ErrHistory, "claim and save timer events", err}
@@ -298,7 +308,7 @@ func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) conte
 			return "", nil
 		}
 		input := source.platform.render(events)
-		if err := s.store.AddTurnInputs(ctx, s.key, id, input); err != nil {
+		if err := s.store.AddTurnInputs(ctx, s.key, *id, input); err != nil {
 			tracing.Persistence(ctx, "history.add_ticker_events", "failed")
 			return "", &sessionError{ErrHistory, "save timer events", err}
 		}

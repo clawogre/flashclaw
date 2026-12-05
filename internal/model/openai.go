@@ -253,11 +253,12 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", err
 		}
 		input.Messages[0].Content = &prompt
+		encodeBatch := func() ([]byte, error) { return input.encodeInference("model.complete", imageParts) }
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
 			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) {
-			return encode(func() ([]byte, error) { return input.encodeInference("model.complete", imageParts) })
-		})
+			return encode(encodeBatch)
+		}, encodeBatch)
 		if err != nil {
 			return "", err
 		}

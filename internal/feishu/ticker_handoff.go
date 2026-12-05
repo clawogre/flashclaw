@@ -4,13 +4,12 @@ import (
 	"context"
 	"fmt"
 
-	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 )
 
-// prepareTickerWake returns a request context for the wake's existing mapping.
-// A nil context and nil error mean there is no pending work. The request
-// lifecycle decides whether it has room to claim and record the events.
-func (h *History) prepareTickerWake(ctx context.Context, wake tickerWake) (context.Context, error) {
+// bindTickerWake revalidates the exact persisted mapping before opening a turn.
+// A nil store and nil error mean there is no pending work.
+func (h *History) bindTickerWake(ctx context.Context, wake tickerWake) (*sqlite.ScopedFeishuTickers, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -30,5 +29,5 @@ func (h *History) prepareTickerWake(ctx context.Context, wake tickerWake) (conte
 	if !pending {
 		return nil, nil
 	}
-	return conversation.WithRecordedFeishuTickerSource(ctx, timers.ClaimTurnInputs), nil
+	return timers, nil
 }

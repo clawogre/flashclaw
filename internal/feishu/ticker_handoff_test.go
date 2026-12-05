@@ -41,7 +41,7 @@ func TestPrepareTickerWakeRequestClaim(t *testing.T) {
 			otherMapping := setTickerFixture(t, store, scopeFor(fixtureConfig, other), tickerHandoffDue)
 			fireHandoffFixture(t, store, otherMapping)
 
-			skip, err := history.prepareTickerWake(ctx, wake)
+			skip, err := history.bindTickerWake(ctx, wake)
 			require.NoError(t, err)
 			assert.Nil(t, skip)
 			assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
@@ -50,9 +50,10 @@ func TestPrepareTickerWakeRequestClaim(t *testing.T) {
 			require.Len(t, pending, 1)
 			assert.False(t, pending[0].Announced)
 
-			request, err := history.prepareTickerWake(ctx, wake)
+			bound, err := history.bindTickerWake(ctx, wake)
 			require.NoError(t, err)
-			require.NotNil(t, request)
+			require.NotNil(t, bound)
+			request := conversation.WithRecordedFeishuTickerSource(ctx, bound.ClaimTurnInputs)
 			input, err := conversation.TakeTickerInput(request, 1<<20)
 			require.NoError(t, err)
 			assert.Empty(t, input)
@@ -90,7 +91,7 @@ func TestPrepareTickerWakeRequestClaim(t *testing.T) {
 			_, err = session.Reply(request, in.text)
 			require.NoError(t, err)
 			assert.True(t, called)
-			skip, err = history.prepareTickerWake(ctx, wake)
+			skip, err = history.bindTickerWake(ctx, wake)
 			require.NoError(t, err)
 			assert.Nil(t, skip)
 			assert.Equal(t, pending, readTickerFixtureEvents(t, reader, otherMapping))
@@ -133,7 +134,7 @@ func TestPrepareTickerWakeRejectsInvalidScopes(t *testing.T) {
 		{"unlisted group", ctx, history, unlisted},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			request, err := tc.history.prepareTickerWake(tc.ctx, tickerWake{mapping: tc.mapping})
+			request, err := tc.history.bindTickerWake(tc.ctx, tickerWake{mapping: tc.mapping})
 			require.Error(t, err)
 			if tc.ctx == canceled {
 				assert.ErrorIs(t, err, context.Canceled)

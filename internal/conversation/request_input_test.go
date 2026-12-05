@@ -73,7 +73,7 @@ func TestPrepareModelRequest(t *testing.T) {
 			}, func() ([]byte, error) {
 				encodes++
 				return []byte(wire), step(fmt.Sprintf("encode %d", encodes))
-			})
+			}, nil)
 			var wantErr error
 			if tc.failAt != "" {
 				wantErr = failure

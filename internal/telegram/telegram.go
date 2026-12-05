@@ -88,8 +88,8 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir)
+func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir, opts...)
 }
 
 func run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
@@ -449,13 +449,19 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 		}
 	}
 	if tickerStore != nil {
-		cutoff := time.Now()
 		source := TickerSource(tickerStore, chatIDs, func(_ context.Context, key conversation.Key) {
 			if worker := topic(b, key, true); worker != nil && worker.tickers != nil {
 				worker.tickers.notify()
 			}
 		})
-		workers.Go(func() { timers.Run(ctx, cutoff, logger, source) })
+		unregister, registered := timers.Register(intake, source)
+		if !registered {
+			// Direct Run callers own a standalone Telegram service.
+			standalone, stop := timers.WithScheduler(intake, time.Now(), logger)
+			defer stop()
+			unregister, _ = timers.Register(standalone, source)
+		}
+		defer unregister()
 	}
 	workers.Go(func() { runAccessNotices(ctx, b, notices, outbox) })
 	logger.Info("FlashClaw polling started")

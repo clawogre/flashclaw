@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -11,6 +12,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/feishu"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
@@ -68,6 +70,8 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	load, stop, _ := workspaceMemory(ctx, cfg, layout, path, history, providers.summaryModel, logger, recorder, shared)
 	defer stop()
 
+	ctx, stopTimers := timers.WithScheduler(ctx, time.Now(), logger)
+	defer stopTimers()
 	runFeishu := func(runCtx context.Context) error {
 		return startFeishu(runCtx, *cfg.Feishu, absolute+".feishu-images", model, logger, shared, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version})
 	}

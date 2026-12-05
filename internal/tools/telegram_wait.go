@@ -33,22 +33,17 @@ func WithTelegramWait(ctx context.Context, wait func(context.Context) WaitReason
 
 var feishuWait = Definition{
 	Name:        telegramWait.Name,
-	Description: "Pause the current Feishu turn for 1 to 60 seconds (default 15). Resume on an eligible text follow-up at the head of this chat's queue or when the wait expires. Returns a reason of follow_up or timeout. A follow_up adds one user message to this turn, up to eight per turn.",
+	Description: "Pause the current Feishu turn for 1 to 60 seconds (default 15). Resume on an eligible text follow-up at the head of this chat's queue or a pending timer at the head of the queue. Returns a reason of follow_up, ticker or timeout. A follow_up adds one user message to this turn, up to eight per turn.",
 	Parameters:  telegramWait.Parameters,
 }
 
-// WithFeishuWait binds a same-chat text observer. Resume makes the observed
-// text available to the provider only after a successful wait.
-func WithFeishuWait(ctx context.Context, wait func(context.Context) bool, resume func()) context.Context {
-	return withWait(ctx, feishuWait, func(ctx context.Context) WaitReason {
-		if wait(ctx) {
-			return WaitFollowUp
-		}
-		return ""
-	}, resume)
+// WithFeishuWait binds a same-chat queue observer. Resume exposes input
+// to the provider only after a successful wait.
+func WithFeishuWait(ctx context.Context, wait func(context.Context) WaitReason, resume func(WaitReason)) context.Context {
+	return withWait(ctx, feishuWait, wait, resume)
 }
 
-func withWait(ctx context.Context, def Definition, wait func(context.Context) WaitReason, resume func()) context.Context {
+func withWait(ctx context.Context, def Definition, wait func(context.Context) WaitReason, resume func(WaitReason)) context.Context {
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
 		var input struct {
 			Seconds int `json:"seconds"`
@@ -71,8 +66,8 @@ func withWait(ctx context.Context, def Definition, wait func(context.Context) Wa
 		if waitCtx.Err() != nil {
 			reason = "timeout"
 		}
-		if reason == WaitFollowUp && resume != nil {
-			resume()
+		if (reason == WaitFollowUp || reason == WaitTicker) && resume != nil {
+			resume(reason)
 		}
 		return TurnResult{Output: resultJSON(map[string]WaitReason{"reason": reason}, nil)}
 	}})

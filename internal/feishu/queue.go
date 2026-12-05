@@ -143,7 +143,7 @@ func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
 		if work.timer != nil {
 			l.timer = work.timer
 		}
-		if len(l.waiting) == 1 && work.followUpText() {
+		if len(l.waiting) == 1 && (work.timer != nil || work.message.followUpText()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
@@ -162,15 +162,16 @@ func (q *inbox) run(scope sqlite.FeishuScope, l *lane, work laneWork) {
 	for {
 		if q.ctx.Err() == nil {
 			ctx, cancel := context.WithTimeoutCause(q.ctx, turnTimeout, errTurnTimeout)
+			turn := queuedTurnContext{Context: ctx, parent: q.ctx, inbox: q, lane: l, scope: scope}
 			if work.timer != nil {
 				q.mu.Lock()
 				allowed := allowsScope(q.cfg, scope)
 				q.mu.Unlock()
 				if allowed && ctx.Err() == nil {
-					q.handleTimer(ctx, *work.timer)
+					q.handleTimer(turn, *work.timer)
 				}
 			} else {
-				q.handle(queuedTurnContext{Context: ctx, parent: q.ctx, inbox: q, lane: l, scope: scope}, work.message)
+				q.handle(turn, work.message)
 			}
 			cancel()
 		}
