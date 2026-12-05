@@ -234,11 +234,13 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
 	modelCtx = queueTurn.withTimerWait(modelCtx, scope, nil, &canManage)
 	session := conversation.New(b.model, b.history.writer, key)
-	reply, id, err := session.ReplyToTicker(modelCtx, bound.ClaimTickerTurn)
+	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err != nil {
 		outcome = err
-		if ctx.Err() == nil && !errors.Is(err, conversation.ErrTickerNoEvents) {
-			b.logger.Warn("Feishu timer turn failed")
+		if id != 0 {
+			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")
+		} else if ctx.Err() == nil && !errors.Is(err, conversation.ErrTickerNoEvents) {
+			b.logger.Warn("Feishu timer turn failed before dispatch")
 		}
 		return
 	}

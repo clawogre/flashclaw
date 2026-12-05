@@ -10,18 +10,22 @@ var (
 	ErrTickerRequestRoom = errors.New("insufficient request room for a timer event")
 )
 
+// PrepareTickerBatch reads an ordered batch without claiming it. The commit
+// callback must atomically verify and consume that exact batch and save its
+// turn. An empty input means no events were available.
+type PrepareTickerBatch func(context.Context, Key, int) (input string, commit func(context.Context) (int64, error), err error)
+
 type tickerFirstRequestKey struct{}
 
 type tickerFirstRequestGate struct {
-	claim    func(context.Context, int, func(string) error) error
-	err      error
-	released bool
+	prepare    func(context.Context, int) (string, func(context.Context) error, error)
+	commit     func(context.Context) error
+	err        error
+	dispatched bool
 }
 
-// withTickerFirstRequestGate binds one serial provider loop to a deferred
-// claim. The claim validates the encoded batch before committing it.
-func withTickerFirstRequestGate(ctx context.Context, claim func(context.Context, int, func(string) error) error) context.Context {
-	return context.WithValue(ctx, tickerFirstRequestKey{}, &tickerFirstRequestGate{claim: claim})
+func withTickerFirstRequestGate(ctx context.Context, prepare func(context.Context, int) (string, func(context.Context) error, error)) context.Context {
+	return context.WithValue(ctx, tickerFirstRequestKey{}, &tickerFirstRequestGate{prepare: prepare})
 }
 
 // PrepareModelRequest appends newly available inputs in priority order before
@@ -30,16 +34,16 @@ func withTickerFirstRequestGate(ctx context.Context, claim func(context.Context,
 // Providers supporting deferred timer turns supply a batch encoder that only
 // serializes the request. It must not perform history recovery or I/O.
 func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser func([]string), encode, encodeBatch func() ([]byte, error)) ([]byte, error) {
-	if gate, _ := ctx.Value(tickerFirstRequestKey{}).(*tickerFirstRequestGate); gate != nil && !gate.released {
+	if gate, _ := ctx.Value(tickerFirstRequestKey{}).(*tickerFirstRequestGate); gate != nil && !gate.dispatched {
 		if gate.err != nil {
 			return nil, gate.err
 		}
-		if encodeBatch == nil {
-			return nil, errors.New("timer requests require a batch encoder")
+		if gate.commit != nil || encodeBatch == nil {
+			gate.err = errors.New("invalid timer request preparation")
+			return nil, gate.err
 		}
-		body, err := gate.prepare(ctx, maxBytes, appendUser, encode, encodeBatch)
+		body, err := gate.prepareRequest(ctx, maxBytes, appendUser, encode, encodeBatch)
 		gate.err = err
-		gate.released = err == nil
 		return body, err
 	}
 	followUps, err := TakeFollowUps(ctx)
@@ -68,7 +72,7 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 	return body, nil
 }
 
-func (gate *tickerFirstRequestGate) prepare(ctx context.Context, maxBytes func() int, appendUser func([]string), encode, encodeBatch func() ([]byte, error)) ([]byte, error) {
+func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes func() int, appendUser func([]string), encode, encodeBatch func() ([]byte, error)) ([]byte, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -77,43 +81,54 @@ func (gate *tickerFirstRequestGate) prepare(ctx context.Context, maxBytes func()
 		return nil, err
 	}
 	limit := min(tickerRequestLimit(maxBytes()-len(body)), maxRecordedTickerEvents)
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
 	if limit == 0 {
 		return nil, ErrTickerRequestRoom
 	}
-	if gate.claim == nil {
-		return nil, errors.New("missing timer claim callback")
-	}
-	prepared := false
-	err = gate.claim(ctx, limit, func(envelope string) error {
-		if envelope == "" {
-			return ErrTickerNoEvents
-		}
-		appendUser([]string{envelope})
-		body, err = encodeBatch()
-		if err != nil {
-			return err
-		}
-		if len(body) > maxBytes() {
-			return ErrTickerRequestRoom
-		}
-		prepared = true
-		return ctx.Err()
-	})
+	input, commit, err := gate.prepare(ctx, limit)
 	if err != nil {
 		return nil, err
 	}
-	if !prepared {
+	if input == "" {
 		return nil, ErrTickerNoEvents
 	}
-	return body, ctx.Err()
+	if commit == nil {
+		return nil, errors.New("missing timer dispatch callback")
+	}
+	appendUser([]string{input})
+	body, err = encodeBatch()
+	if err != nil {
+		return nil, err
+	}
+	if len(body) > maxBytes() {
+		return nil, ErrTickerRequestRoom
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	gate.commit = commit
+	return body, nil
 }
 
 // HasTickerFirstRequestGate tells a provider that its initial messages are
 // history and the current input will be supplied during request preparation.
 func HasTickerFirstRequestGate(ctx context.Context) bool {
 	gate, _ := ctx.Value(tickerFirstRequestKey{}).(*tickerFirstRequestGate)
-	return gate != nil && !gate.released
+	return gate != nil && !gate.dispatched
+}
+
+func commitPreparedTickerRequest(ctx context.Context) error {
+	gate, _ := ctx.Value(tickerFirstRequestKey{}).(*tickerFirstRequestGate)
+	if gate == nil || gate.dispatched {
+		return nil
+	}
+	if gate.err != nil {
+		return gate.err
+	}
+	if gate.commit == nil {
+		gate.err = errors.New("timer inference request was not prepared")
+		return gate.err
+	}
+	gate.err = gate.commit(ctx)
+	gate.dispatched = gate.err == nil
+	return gate.err
 }

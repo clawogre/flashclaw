@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -156,7 +157,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 }
 
 func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
-	for _, failure := range []string{"empty", "request budget", "canceled validation", "wrong scope", "revoked group"} {
+	for _, failure := range []string{"empty", "request budget", "canceled preparation", "wrong scope", "revoked group"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx := t.Context()
 			store, reader := openTickerFixture(t)
@@ -186,21 +187,17 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 				}),
 			})
 			require.NoError(t, err)
-			if failure == "canceled validation" {
+			if failure == "canceled preparation" {
 				bound, err := history.bindTickerWake(ctx, wake)
 				require.NoError(t, err)
 				require.NotNil(t, bound)
 				claimCtx, cancel := context.WithCancel(ctx)
 				defer cancel()
 				session := conversation.New(provider, store, mapping.Key)
-				_, id, err := session.ReplyToTicker(claimCtx, func(ctx context.Context, key conversation.Key, limit int, validate func(string) error) (int64, error) {
-					return bound.ClaimTickerTurn(ctx, key, limit, func(input string) error {
-						if err := validate(input); err != nil {
-							return err
-						}
-						cancel()
-						return ctx.Err()
-					})
+				_, id, err := session.ReplyToTicker(claimCtx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
+					input, commit, err := bound.PrepareTickerTurn(ctx, key, limit)
+					cancel()
+					return input, commit, err
 				})
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Zero(t, id)
@@ -352,4 +349,185 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 		require.Len(t, turns, 2)
 		assert.Equal(t, firstText+"\n\n"+live, turns[1].User)
 	})
+}
+
+func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
+	for _, outcome := range []string{"success", "uncertain inference", "uncertain post"} {
+		t.Run(outcome, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "history.sqlite3")
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				logger := zap.NewNop()
+				scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+				foreign := scope
+				foreign.UserOpenID = "ou_other"
+				at := time.Now().Add(-time.Minute).UTC()
+				open := func() *sqlite.Store {
+					t.Helper()
+					s, err := sqlite.Open(ctx, path)
+					require.NoError(t, err)
+					return s
+				}
+				s := open()
+				key, err := s.ResolveFeishuKey(ctx, scope)
+				require.NoError(t, err)
+				foreignKey, err := s.ResolveFeishuKey(ctx, foreign)
+				require.NoError(t, err)
+				arm := func(key conversation.Key, owner sqlite.FeishuScope, name string, when time.Time) {
+					t.Helper()
+					bound, err := s.BindFeishuTickers(ctx, key, owner, func(_ context.Context, got sqlite.FeishuScope) bool { return got == owner })
+					require.NoError(t, err)
+					require.NoError(t, bound.SetTicker(ctx, key, conversation.Ticker{
+						Name: name, Description: "scheduled " + name, IntervalMinutes: 3, NextAt: when, ExpiresAt: &when,
+					}))
+					n, err := bound.FireTickers(ctx, when, 1)
+					require.NoError(t, err)
+					require.Equal(t, 1, n)
+				}
+				arm(key, scope, "second", at.Add(time.Second))
+				arm(key, scope, "first", at)
+				arm(foreignKey, foreign, "foreign", at)
+				mapping := sqlite.FeishuMapping{Key: key, Scope: scope}
+				batch := func() string {
+					t.Helper()
+					bound, err := s.BindFeishuTickers(ctx, key, scope, NewHistory(s, fixtureConfig, logger).authorize)
+					require.NoError(t, err)
+					input, _, err := bound.PrepareTickerTurn(ctx, key, 8)
+					require.NoError(t, err)
+					return input
+				}
+				original := batch()
+				require.Equal(t, conversation.FeishuTickerInput([]conversation.TickerEvent{
+					{Name: "first", Description: "scheduled first", ScheduledAt: at},
+					{Name: "second", Description: "scheduled second", ScheduledAt: at.Add(time.Second)},
+				}), original)
+
+				var requests, posts int
+				resumeInference := make(chan struct{})
+				client := &http.Client{Transport: skillTransport(func(req *http.Request) (*http.Response, error) {
+					requests++
+					defer req.Body.Close()
+					var wire struct{ Messages []conversation.Message }
+					if err := json.NewDecoder(req.Body).Decode(&wire); err != nil {
+						return nil, err
+					}
+					if assert.Len(t, wire.Messages, 2) {
+						assert.Equal(t, "user", wire.Messages[1].Role)
+						assert.Equal(t, original, wire.Messages[1].Content)
+					}
+					// Storage must already be durable and available to another query.
+					state, err := s.LoadContext(req.Context(), key)
+					assert.NoError(t, err)
+					assert.Positive(t, state.LastID)
+					select {
+					case <-resumeInference:
+					case <-req.Context().Done():
+						return nil, req.Context().Err()
+					}
+					if outcome == "uncertain inference" {
+						return nil, errors.New("fixture connection lost")
+					}
+					return tickerFixtureResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"fixture final"}}]}`), nil
+				})}
+				provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "fixture-key", "fixture prompt", client)
+				require.NoError(t, err)
+				const guardKey = "fixture_gemini_local_guard"
+				gemini, err := model.NewGemini(guardKey, &http.Client{Transport: skillTransport(func(*http.Request) (*http.Response, error) {
+					t.Error("Gemini pre-dispatch guard sent a request")
+					return nil, errors.New("unexpected inference")
+				})})
+				require.NoError(t, err)
+				// Gemini rejects its synthetic key in the fully encoded body before
+				// dispatch. This simulates stopping between preparation and the gate.
+				beforeDispatch, err := gemini.NewModel("gemini-fixture", guardKey)
+				require.NoError(t, err)
+				api := lark.NewClient("cli_tickerreopen", "synthetic",
+					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+						if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+							return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+						}
+						posts++
+						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+						assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
+						var post map[string]string
+						if err := json.NewDecoder(req.Body).Decode(&post); err != nil {
+							return nil, err
+						}
+						assert.Equal(t, scope.ChatID, post["receive_id"])
+						assert.Equal(t, richText("fixture final"), post["content"])
+						assert.Equal(t, "post", post["msg_type"])
+						assert.NotEmpty(t, post["uuid"])
+						if outcome == "uncertain post" {
+							return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
+						}
+						return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_fixture"}}`), nil
+					})))
+				var interrupted error
+				start := func(m conversation.Model) (*inbox, func()) {
+					clock, stop := timers.WithScheduler(ctx, time.Now(), logger)
+					b := bot{cfg: fixtureConfig, history: NewHistory(s, fixtureConfig, logger), model: m, logger: logger, imageRoot: dir,
+						timerPost: func(ctx context.Context, chat, id, content string) error {
+							return createPost(ctx, api, chat, id, content)
+						},
+					}
+					q, closeInbox := b.startInbox(clock)
+					return q, func() { closeInbox(); stop() }
+				}
+				_, closeFirst := start(modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+					answer, err := beforeDispatch.Complete(ctx, messages)
+					interrupted = err
+					return answer, err
+				}))
+				synctest.Wait()
+				closeFirst()
+				require.ErrorContains(t, interrupted, "Gemini request contains credential data")
+				assert.Zero(t, requests)
+				assert.Zero(t, posts)
+				assert.Equal(t, original, batch())
+				assert.Empty(t, handoffFixtureTurns(t, s, mapping))
+				require.NoError(t, s.Close())
+
+				s = open()
+				assert.Equal(t, original, batch())
+				q, closeSecond := start(provider)
+				defer closeSecond()
+				synctest.Wait()
+				require.Equal(t, 1, requests)
+				assert.Empty(t, batch())
+				require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+				require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+				close(resumeInference)
+				synctest.Wait()
+				closeSecond()
+				assert.Equal(t, 1, requests)
+				wantPosts := 1
+				if outcome == "uncertain inference" {
+					wantPosts = 0
+				}
+				assert.Equal(t, wantPosts, posts)
+				assert.Empty(t, batch())
+				turns := handoffFixtureTurns(t, s, mapping)
+				require.Len(t, turns, 1)
+				assert.Equal(t, original, turns[0].User)
+				require.NoError(t, s.Close())
+
+				s = open()
+				defer s.Close()
+				_, closeThird := start(provider)
+				defer closeThird()
+				time.Sleep(2 * time.Second)
+				synctest.Wait()
+				assert.Equal(t, 1, requests)
+				assert.Equal(t, wantPosts, posts)
+				assert.Empty(t, batch())
+				foreignBound, err := s.BindFeishuTickers(ctx, foreignKey, foreign, func(context.Context, sqlite.FeishuScope) bool { return true })
+				require.NoError(t, err)
+				pending, err := foreignBound.HasPendingTickerEvents(ctx, foreignKey)
+				require.NoError(t, err)
+				assert.True(t, pending)
+			})
+		})
+	}
 }

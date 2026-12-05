@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"flashclaw/internal/conversation"
@@ -215,19 +216,33 @@ func (s *ScopedFeishuTickers) ClaimTurnInputs(ctx context.Context, key conversat
 	return batch, nil
 }
 
-// ClaimTickerTurn claims pending events and uses their Feishu envelope as
-// the entire initial input of a new turn in the bound mapping. The caller
-// must first ensure the model request has room for the batch. It returns
-// the turn ID after commit, or zero on no events or error. Validation runs
-// within the transaction and must not perform I/O.
-func (s *ScopedFeishuTickers) ClaimTickerTurn(ctx context.Context, key conversation.Key, limit int, validate func(string) error) (int64, error) {
-	if validate == nil {
-		return 0, errors.New("timer request validation is required")
-	}
+// PrepareTickerTurn snapshots the pending head without consuming it. The
+// dispatch callback compares the exact batch inside the claim transaction.
+func (s *ScopedFeishuTickers) PrepareTickerTurn(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
 	if err := s.check(ctx, key); err != nil {
-		return 0, err
+		return "", nil, err
 	}
 	if err := checkFeishuTickerClaimLimit(limit); err != nil {
+		return "", nil, err
+	}
+	rows, err := s.store.q.PeekTickerEvents(ctx, db.PeekTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), EventLimit: int64(limit)})
+	if err != nil {
+		return "", nil, fmt.Errorf("prepare timer events: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", nil, ctx.Err()
+	}
+	events := tickerEvents(rows)
+	batch := conversation.FeishuTickerInput(events)
+	return batch, func(ctx context.Context) (int64, error) {
+		return s.commitTickerTurn(ctx, key, events, batch)
+	}, nil
+}
+
+func (s *ScopedFeishuTickers) commitTickerTurn(ctx context.Context, key conversation.Key, prepared []conversation.TickerEvent, batch string) (int64, error) {
+	// Bind already checked the append-only mapping. Recheck current in-memory
+	// authorization before touching the writer and again inside the transaction.
+	if err := s.check(ctx, key); err != nil {
 		return 0, err
 	}
 	tx, err := s.store.conn.BeginTx(ctx, nil)
@@ -236,16 +251,12 @@ func (s *ScopedFeishuTickers) ClaimTickerTurn(ctx context.Context, key conversat
 	}
 	defer tx.Rollback()
 	q := s.store.q.WithTx(tx)
-	events, err := takeTickerEvents(ctx, q, key, limit)
+	events, err := takeTickerEvents(ctx, q, key, len(prepared))
 	if err != nil {
 		return 0, err
 	}
-	if len(events) == 0 {
-		return 0, ctx.Err()
-	}
-	batch := conversation.FeishuTickerInput(events)
-	if err := validate(batch); err != nil {
-		return 0, err
+	if !slices.Equal(events, prepared) {
+		return 0, errors.New("prepared Feishu timer batch changed")
 	}
 	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: batch, ImageIds: "[]"}
 	var id int64

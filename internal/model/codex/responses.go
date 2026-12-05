@@ -94,7 +94,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if err != nil {
 		return "", err
 	}
-	if !conversation.HasTickerFirstRequestGate(ctx) {
+	deferredTicker := conversation.HasTickerFirstRequestGate(ctx)
+	if !deferredTicker {
 		if len(messages) == 0 {
 			return "", errors.New("expected Codex input")
 		}
@@ -253,7 +254,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if firstRequest {
 			firstRequest = false
-			if _, ok := errors.AsType[*summaryParameterError](err); ok {
+			if _, ok := errors.AsType[*summaryParameterError](err); ok && !deferredTicker {
 				// Fall back only on an explicit pre-stream validation error
 				// on the first request. Poll again before the fallback request.
 				delete(reasoning, "summary")

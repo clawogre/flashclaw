@@ -84,6 +84,10 @@ UPDATE session_ticker_events SET announced = 1 WHERE id IN (
 )
 RETURNING *;
 
+-- name: PeekTickerEvents :many
+SELECT * FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?
+ORDER BY scheduled_at, id LIMIT sqlc.arg(event_limit);
+
 -- name: TakeTickerEvents :many
 DELETE FROM session_ticker_events WHERE id IN (
     SELECT e.id FROM session_ticker_events AS e WHERE e.chat_id = ? AND e.thread_id = ?

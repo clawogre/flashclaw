@@ -85,19 +85,19 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 
 	for _, failure := range []string{"encoded batch too large", "revoked before commit"} {
 		t.Run(failure, func(t *testing.T) {
-			_, id, err := session.ReplyToTicker(ctx, func(ctx context.Context, key conversation.Key, limit int, validate func(string) error) (int64, error) {
-				return bound.ClaimTickerTurn(ctx, key, limit, func(input string) error {
-					if failure == "encoded batch too large" {
-						// The base history fits. Force the actual provider encoder to reject
-						// its appended input while SQLite holds the provisional claim.
-						return validate(input + strings.Repeat("x", maxCodexRequestBytes))
-					}
-					if err := validate(input); err != nil {
-						return err
-					}
+			_, id, err := session.ReplyToTicker(ctx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
+				input, commit, err := bound.PrepareTickerTurn(ctx, key, limit)
+				if err != nil || commit == nil {
+					return input, commit, err
+				}
+				if failure == "encoded batch too large" {
+					// The base history fits. The real encoder rejects its appended input.
+					return input + strings.Repeat("x", maxCodexRequestBytes), commit, nil
+				}
+				return input, func(ctx context.Context) (int64, error) {
 					authorized = false
-					return nil
-				})
+					return commit(ctx)
+				}, nil
 			})
 			authorized = true
 			if failure == "encoded batch too large" {
@@ -119,7 +119,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	ctx = tools.WithTickerManager(ctx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
 		return cmd.Execute(ctx, bound, key, due)
 	})
-	reply, id, err := session.ReplyToTicker(ctx, bound.ClaimTickerTurn)
+	reply, id, err := session.ReplyToTicker(ctx, bound.PrepareTickerTurn)
 	require.NoError(t, err)
 	require.Positive(t, id)
 	assert.Equal(t, "report finished", reply)
@@ -132,7 +132,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	require.Len(t, turns[0].ToolRounds[0].Calls, 1)
 	assert.Equal(t, "manage_ticker", turns[0].ToolRounds[0].Calls[0].Name)
 
-	_, id, err = session.ReplyToTicker(ctx, bound.ClaimTickerTurn)
+	_, id, err = session.ReplyToTicker(ctx, bound.PrepareTickerTurn)
 	require.ErrorIs(t, err, conversation.ErrTickerNoEvents)
 	assert.Zero(t, id)
 	assert.EqualValues(t, 2, requests.Load())

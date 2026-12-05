@@ -99,26 +99,34 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	return s.runReply(ctx, text, storedInput, image, imageIDs, nil)
 }
 
-// ReplyToTicker runs a normal session turn whose row is created only when a
-// provider has prepared a request with a nonempty, committed timer batch.
-func (s *Session) ReplyToTicker(ctx context.Context, claim func(context.Context, Key, int, func(string) error) (int64, error)) (string, int64, error) {
+// ReplyToTicker creates a turn only at the durable first-dispatch boundary.
+func (s *Session) ReplyToTicker(ctx context.Context, prepare PrepareTickerBatch) (string, int64, error) {
 	var id int64
-	reply, err := s.runReply(ctx, "", "", nil, nil, func(ctx context.Context, key Key, limit int, validate func(string) error) (int64, error) {
-		var err error
-		id, err = claim(ctx, key, limit, validate)
-		return id, err
+	if prepare == nil {
+		return "", 0, errors.New("missing timer batch preparation")
+	}
+	reply, err := s.runReply(ctx, "", "", nil, nil, func(ctx context.Context, key Key, limit int) (string, func(context.Context) (int64, error), error) {
+		input, commit, err := prepare(ctx, key, limit)
+		if err != nil || commit == nil {
+			return input, nil, err
+		}
+		return input, func(ctx context.Context) (int64, error) {
+			var err error
+			id, err = commit(ctx)
+			return id, err
+		}, nil
 	})
 	return reply, id, err
 }
 
-func (s *Session) runReply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string, claim func(context.Context, Key, int, func(string) error) (int64, error)) (reply string, err error) {
+func (s *Session) runReply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string, prepare PrepareTickerBatch) (reply string, err error) {
 	ctx = withoutModelImage(ctx)
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() {
 		err = WorkInterruption(ctx, err)
 		turn.End(err)
 	}()
-	if claim == nil && text == "" && image == nil && len(imageIDs) == 0 {
+	if prepare == nil && text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
 	s, err = s.forTopicModel(ctx)
@@ -127,7 +135,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	}
 	var id int64
 	groupID, _ := ctx.Value(imageGroupKey{}).(string)
-	if claim == nil {
+	if prepare == nil {
 		endBegin := observeTurnPersistence(ctx)
 		if len(imageIDs) != 0 {
 			store, ok := s.store.(interface {
@@ -179,7 +187,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	}
 
 	priorTo := id
-	if claim != nil {
+	if prepare != nil {
 		priorTo = math.MaxInt64
 	}
 	request, err := s.replyMessages(ctx, priorTo, text)
@@ -195,24 +203,37 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	request = withMemoryReference(ctx, request)
 	memory := request[:len(request)-originalSize]
 	boundary := len(request) - 1
-	if claim != nil {
-		request = request[:boundary] // The initial timer input comes from the claim.
+	if prepare != nil {
+		request = request[:boundary] // The initial timer input comes from the prepared batch.
 	}
 
+	// Prefix compaction captures the context before the timer dispatch gate.
 	ctx = s.withRequestRecovery(ctx, priorTo, text, boundary, memory)
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, &id), &id)
 	ctx = s.withPersistedTickerInputs(ctx, &id)
 	ctx = s.withPersistedShellCompletions(ctx, &id)
-	if claim != nil {
-		ctx = withTickerFirstRequestGate(ctx, func(requestCtx context.Context, limit int, validate func(string) error) error {
-			defer observeTurnPersistence(requestCtx)()
-			var claimErr error
-			id, claimErr = claim(requestCtx, s.key, limit, validate)
-			if id != 0 {
-				observeTurnRow(requestCtx, id)
-				tracing.Persistence(requestCtx, "history.claim_ticker_turn", "saved")
+	if prepare != nil {
+		ctx = withTickerFirstRequestGate(ctx, func(requestCtx context.Context, limit int) (string, func(context.Context) error, error) {
+			endRead := observeTurnPersistence(requestCtx)
+			input, commit, err := prepare(requestCtx, s.key, limit)
+			endRead()
+			if err != nil || commit == nil {
+				return input, nil, err
 			}
-			return claimErr
+			return input, func(dispatchCtx context.Context) error {
+				defer observeTurnPersistence(dispatchCtx)()
+				var err error
+				id, err = commit(dispatchCtx)
+				if err != nil {
+					return &sessionError{ErrHistory, "commit timer dispatch", err}
+				}
+				if id == 0 {
+					return errors.New("missing committed timer turn")
+				}
+				observeTurnRow(dispatchCtx, id)
+				tracing.Persistence(dispatchCtx, "history.commit_ticker_dispatch", "saved")
+				return nil
+			}, nil
 		})
 	}
 	validatedFinal := false
@@ -232,7 +253,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	if err != nil {
 		return "", err
 	}
-	if claim != nil && id == 0 {
+	if prepare != nil && id == 0 {
 		return "", ErrTickerNoEvents
 	}
 	writeCtx := ctx
