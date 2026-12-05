@@ -16,7 +16,7 @@ func WithFeishuFileTools(ctx context.Context, registry *Registry, authorize func
 				return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
 			}
 			if !authorize(ctx) {
-				return TurnResult{Output: resultJSON(nil, errors.New("Feishu file tool authorization unavailable"))}
+				return TurnResult{Output: resultJSON(nil, errors.New("file tool authorization unavailable in Feishu"))}
 			}
 			return TurnResult{Output: registry.executeFile(ctx, def.Name, args, false)}
 		}})

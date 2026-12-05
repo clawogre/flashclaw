@@ -212,7 +212,7 @@ func TestFeishuFileCallRequiresCurrentScope(t *testing.T) {
 				require.NotNil(t, bound)
 				callCtx, cancelCall := context.WithCancel(t.Context())
 				defer cancelCall()
-				want := "Feishu file tool authorization unavailable"
+				want := "file tool authorization unavailable in Feishu"
 				switch scenario {
 				case "revoked group":
 					history.cfg.GroupChatIDs = nil
