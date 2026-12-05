@@ -317,7 +317,11 @@ func (s *Store) AnnounceTickerEvents(ctx context.Context, key conversation.Key, 
 }
 
 func (s *Store) TakeTickerEvents(ctx context.Context, key conversation.Key, limit int) ([]conversation.TickerEvent, error) {
-	rows, err := s.q.TakeTickerEvents(ctx, db.TakeTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), EventLimit: int64(limit)})
+	return takeTickerEvents(ctx, s.q, key, limit)
+}
+
+func takeTickerEvents(ctx context.Context, q *db.Queries, key conversation.Key, limit int) ([]conversation.TickerEvent, error) {
+	rows, err := q.TakeTickerEvents(ctx, db.TakeTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), EventLimit: int64(limit)})
 	if err != nil {
 		return nil, fmt.Errorf("claim timer events: %w", err)
 	}

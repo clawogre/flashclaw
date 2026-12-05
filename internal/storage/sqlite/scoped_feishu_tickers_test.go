@@ -10,7 +10,152 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
 )
+
+func TestClaimFeishuTickerTurnInputs(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "history.sqlite3"))
+	scope := FeishuScope{AppID: "cli_app", UserOpenID: "ou_operator", ChatID: "oc_group", ChatKind: "group"}
+	otherScope := scope
+	otherScope.ChatID = "oc_other"
+	key, err := s.ResolveFeishuKey(ctx, scope)
+	require.NoError(t, err)
+	otherKey, err := s.ResolveFeishuKey(ctx, otherScope)
+	require.NoError(t, err)
+	require.NotEqual(t, key, otherKey)
+
+	authorize := func(context.Context, FeishuScope) bool { return true }
+	timers, err := s.BindFeishuTickers(ctx, key, scope, func(ctx context.Context, scope FeishuScope) bool {
+		return authorize(ctx, scope)
+	})
+	require.NoError(t, err)
+	turnID, err := s.BeginTurn(ctx, key, "question")
+	require.NoError(t, err)
+	otherID, err := s.BeginTurn(ctx, otherKey, "other question")
+	require.NoError(t, err)
+	completedID, err := s.BeginTurn(ctx, key, "completed question")
+	require.NoError(t, err)
+	require.NoError(t, s.FinishTurn(ctx, key, completedID, "answer"))
+	silentID, err := s.BeginTurn(ctx, key, "silent question")
+	require.NoError(t, err)
+	roundID, err := s.SaveToolRound(ctx, key, silentID, "", []conversation.ToolCall{
+		{ID: "call_silent", Name: "do_nothing", Arguments: "{}"},
+	})
+	require.NoError(t, err)
+	require.NoError(t, s.SaveToolResult(ctx, key, silentID, roundID, 0, `{"status":"handled"}`))
+
+	assertInput := func(t *testing.T, key conversation.Key, id int64, want string) {
+		t.Helper()
+		turns, err := s.NewestTurns(ctx, key, id-1, id, 1)
+		require.NoError(t, err)
+		require.Len(t, turns, 1)
+		assert.Equal(t, want, turns[0].User)
+	}
+	first := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+	insert := func(key conversation.Key, at time.Time, description string) {
+		t.Helper()
+		require.NoError(t, s.q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
+			ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Name: "jobs",
+			ScheduledAt: at.UnixNano(), Description: description,
+		}))
+	}
+	insert(key, first.Add(time.Minute), "later")
+	insert(key, first, "earlier")
+	insert(key, first, "same deadline")
+	insert(otherKey, first, "other mapping")
+	events, err := timers.AnnounceTickerEvents(ctx, key, 8)
+	require.NoError(t, err)
+	require.Len(t, events, 3)
+	require.Equal(t, "earlier", events[0].Description)
+	require.Equal(t, "same deadline", events[1].Description)
+	require.Equal(t, "later", events[2].Description)
+	want := conversation.FeishuTickerInput(events)
+
+	for _, tc := range []struct {
+		name  string
+		key   conversation.Key
+		id    int64
+		limit int
+	}{
+		{"wrong key", otherKey, otherID, 8},
+		{"wrong mapping turn", key, otherID, 8},
+		{"completed turn", key, completedID, 8},
+		{"silently completed turn", key, silentID, 8},
+		{"missing turn", key, silentID + 1, 8},
+		{"invalid turn ID", key, 0, 8},
+		{"zero limit", key, turnID, 0},
+		{"oversized limit", key, turnID, maxPendingTickerEvents + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			batch, err := timers.ClaimTurnInputs(ctx, tc.key, tc.id, tc.limit)
+			assert.Error(t, err)
+			assert.Empty(t, batch)
+		})
+	}
+
+	t.Run("history write fails", func(t *testing.T) {
+		_, err := s.conn.ExecContext(ctx, `CREATE TRIGGER reject_turn_input
+			BEFORE UPDATE OF user_text ON turns BEGIN
+				SELECT RAISE(ABORT, 'test history write failure');
+			END`)
+		require.NoError(t, err)
+		t.Cleanup(func() {
+			_, err := s.conn.ExecContext(ctx, "DROP TRIGGER reject_turn_input")
+			assert.NoError(t, err)
+		})
+		batch, err := timers.ClaimTurnInputs(ctx, key, turnID, 8)
+		require.ErrorContains(t, err, "test history write failure")
+		assert.Empty(t, batch)
+	})
+
+	t.Run("revoked before commit", func(t *testing.T) {
+		defer func() { authorize = func(context.Context, FeishuScope) bool { return true } }()
+		checks := 0
+		authorize = func(context.Context, FeishuScope) bool {
+			checks++
+			return checks == 1
+		}
+		batch, err := timers.ClaimTurnInputs(ctx, key, turnID, 8)
+		assert.Error(t, err)
+		assert.Empty(t, batch)
+		assert.Equal(t, 2, checks)
+		assertInput(t, key, turnID, "question")
+	})
+
+	t.Run("canceled before commit", func(t *testing.T) {
+		defer func() { authorize = func(context.Context, FeishuScope) bool { return true } }()
+		claimCtx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		checks := 0
+		authorize = func(context.Context, FeishuScope) bool {
+			checks++
+			if checks == 2 {
+				cancel()
+			}
+			return true
+		}
+		batch, err := timers.ClaimTurnInputs(claimCtx, key, turnID, 8)
+		assert.ErrorIs(t, err, context.Canceled)
+		assert.Empty(t, batch)
+		assertInput(t, key, turnID, "question")
+	})
+
+	batch, err := timers.ClaimTurnInputs(ctx, key, turnID, 8)
+	require.NoError(t, err)
+	assert.Equal(t, want, batch)
+	batch, err = timers.ClaimTurnInputs(ctx, key, turnID, 8)
+	require.NoError(t, err)
+	assert.Empty(t, batch)
+	assertInput(t, key, turnID, "question\n\n"+want)
+	assertInput(t, key, completedID, "completed question")
+	assertInput(t, key, silentID, "silent question")
+	assertInput(t, otherKey, otherID, "other question")
+	remaining, err := s.TakeTickerEvents(ctx, otherKey, 8)
+	require.NoError(t, err)
+	require.Len(t, remaining, 1)
+	assert.Equal(t, "other mapping", remaining[0].Description)
+}
 
 func TestScopedFeishuTickers(t *testing.T) {
 	ctx := t.Context()
