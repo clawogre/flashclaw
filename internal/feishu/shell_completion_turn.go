@@ -45,10 +45,10 @@ func (b bot) replyToShellCompletion(ctx context.Context, mapping sqlite.FeishuMa
 	}
 
 	content := richText(reply)
-	if _, err := b.history.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, b.history.authorizeShellCompletion); err != nil {
+	if _, err := b.history.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, b.history.authorizeShellScope); err != nil {
 		return err
 	}
-	if !b.history.authorizeShellCompletion(ctx, mapping.Scope) {
+	if !b.history.authorizeShellScope(ctx, mapping.Scope) {
 		return errors.New("shell completion delivery is no longer authorized")
 	}
 	if err := ctx.Err(); err != nil {

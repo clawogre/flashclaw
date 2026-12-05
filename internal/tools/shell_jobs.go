@@ -139,18 +139,9 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 	if _, allowed := m.chatIDs[scope.ChatID]; !allowed {
 		return ctx
 	}
-	ctx = withTurnTool(ctx, turnTool{def: queryShell, execute: func(ctx context.Context, args string) TurnResult {
-		type input struct {
-			ID string `json:"id"`
-		}
-		return TurnResult{Output: invoke(args, func(a input) (any, error) {
-			job, err := m.query(ctx, scope, a.ID)
-			if err == nil {
-				reportActivity(ctx, queryShell.Name, conversation.ShellJobDisplayName(job.Name))
-			}
-			return job, err
-		})}
-	}})
+	ctx = withShellQuery(ctx, queryShell, func(ctx context.Context, id string) (conversation.ShellJob, error) {
+		return m.query(ctx, scope, id)
+	})
 	// A bound event-only turn has no workspace fallback. In a regular turn
 	// with no background capability, leave the synchronous registry in charge.
 	if canHandoff == nil || !canHandoff() {
@@ -159,6 +150,49 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 	return withTurnTool(ctx, turnTool{def: execShellDefinition, available: canHandoff, execute: func(ctx context.Context, args string) TurnResult {
 		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
 			return m.execute(ctx, scope, canHandoff, a)
+		})}
+	}})
+}
+
+// WithFeishuShellQuery exposes only persisted terminal jobs in the bound turn.
+func WithFeishuShellQuery(ctx context.Context, read func(context.Context, string) (conversation.ShellJob, error)) context.Context {
+	def := queryShell
+	def.Description = "Get the persisted state, exit code when available, and bounded stdout and stderr of a finished background shell job in this Feishu session. Provide its ID."
+	return withShellQuery(ctx, def, func(ctx context.Context, id string) (conversation.ShellJob, error) {
+		if len(id) < 26 {
+			return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+		}
+		job, err := read(ctx, id)
+		if ctx.Err() != nil {
+			return conversation.ShellJob{}, errors.New("tool call canceled")
+		}
+		if errors.Is(err, conversation.ErrShellJobNotFound) {
+			return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+		}
+		if err != nil {
+			return conversation.ShellJob{}, errShellJobsUnavailable
+		}
+		switch job.State {
+		case conversation.ShellExited, conversation.ShellLaunchFailed, conversation.ShellWaitFailed,
+			conversation.ShellInterruptedRestart, conversation.ShellInterruptedReset:
+			return job, nil
+		default:
+			return conversation.ShellJob{}, errShellJobsUnavailable
+		}
+	})
+}
+
+func withShellQuery(ctx context.Context, def Definition, read func(context.Context, string) (conversation.ShellJob, error)) context.Context {
+	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
+		type input struct {
+			ID string `json:"id"`
+		}
+		return TurnResult{Output: invoke(args, func(a input) (any, error) {
+			job, err := read(ctx, a.ID)
+			if err == nil {
+				reportActivity(ctx, queryShell.Name, conversation.ShellJobDisplayName(job.Name))
+			}
+			return job, err
 		})}
 	}})
 }

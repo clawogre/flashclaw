@@ -108,6 +108,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 							assert.Contains(t, last.Content, "synthetic timer task")
 							return tickerFixtureResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"timer set"}}]}`), nil
 						case 3:
+							assert.NotContains(t, names, "query_shell")
 							assert.Equal(t, "user", last.Role)
 							assert.Contains(t, last.Content, "platform-generated")
 							assert.Contains(t, last.Content, "synthetic timer task")

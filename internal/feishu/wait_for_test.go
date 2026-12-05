@@ -99,9 +99,10 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				submit(first)
 				synctest.Wait()
 				require.Len(t, waitingRequests, 1)
-				require.Len(t, waitingRequests[0].Tools, 2)
-				assert.Equal(t, "do_nothing", waitingRequests[0].Tools[0].Function.Name)
-				def := waitingRequests[0].Tools[1].Function
+				require.Len(t, waitingRequests[0].Tools, 3)
+				assert.Equal(t, "query_shell", waitingRequests[0].Tools[0].Function.Name)
+				assert.Equal(t, "do_nothing", waitingRequests[0].Tools[1].Function.Name)
+				def := waitingRequests[0].Tools[2].Function
 				assert.Equal(t, "wait_for", def.Name)
 				assert.Contains(t, def.Description, "follow_up or timeout")
 				assert.NotContains(t, def.Description, "command")

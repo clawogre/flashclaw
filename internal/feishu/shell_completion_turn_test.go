@@ -270,7 +270,7 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	shutdownFirst()
 	require.Zero(t, completed.Load())
 	require.Zero(t, posts.Load())
-	bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellCompletion)
+	bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellScope)
 	require.NoError(t, err)
 	pending, err := bound.HasPendingShellCompletions(ctx)
 	require.NoError(t, err)
