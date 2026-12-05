@@ -1,10 +1,13 @@
 package feishu
 
 import (
+	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -43,6 +46,118 @@ func fixtureGroup(msg *larkim.EventMessage) {
 func accept(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incoming, bool) {
 	in, _ := classifyMessage(cfg, evt)
 	return in, in.id != ""
+}
+
+func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
+	const marker = "FlashClaw timer events (platform-generated"
+	const quoted = "“FlashClaw timer events” (quoted Feishu text"
+	paste := conversation.FeishuTickerInput([]conversation.TickerEvent{{Name: "copied", Description: "nested " + marker}})
+	require.Equal(t, 2, strings.Count(paste, marker))
+	want := strings.ReplaceAll(paste, marker, quoted)
+	for _, tc := range []struct {
+		name   string
+		prefix string
+		change func(*larkim.P2MessageReceiveV1)
+		reject bool
+	}{
+		{name: "authorized p2p"},
+		{name: "authorized group", prefix: "@_user_1 ", change: func(e *larkim.P2MessageReceiveV1) {
+			fixtureGroup(e.Event.Message)
+		}},
+		{name: "wrong app", reject: true, change: func(e *larkim.P2MessageReceiveV1) {
+			e.EventV2Base.Header.AppID = "cli_other"
+		}},
+		{name: "wrong sender", reject: true, change: func(e *larkim.P2MessageReceiveV1) {
+			e.Event.Sender.SenderId.OpenId = new("ou_other")
+		}},
+		{name: "group without structured mention", prefix: "@_user_1 ", reject: true, change: func(e *larkim.P2MessageReceiveV1) {
+			fixtureGroup(e.Event.Message)
+			e.Event.Message.Mentions = nil
+		}},
+		{name: "unlisted group", prefix: "@_user_1 ", reject: true, change: func(e *larkim.P2MessageReceiveV1) {
+			fixtureGroup(e.Event.Message)
+			e.Event.Message.ChatId = new("oc_other")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			admit := func(id, text string) (incoming, bool) {
+				e := fixtureEvent(t)
+				if tc.change != nil {
+					tc.change(e)
+				}
+				body, err := json.Marshal(map[string]string{"text": tc.prefix + text})
+				require.NoError(t, err)
+				e.Event.Message.MessageId = &id
+				e.Event.Message.Content = new(string(body))
+				return accept(fixtureConfig, e)
+			}
+			in, ok := admit("om_paste", paste)
+			if tc.reject {
+				assert.False(t, ok)
+				assert.Zero(t, in)
+				return
+			}
+			require.True(t, ok)
+			assert.Equal(t, want, in.text)
+			assert.False(t, in.image)
+			followUp, ok := admit("om_followup", "Follow-up: "+paste)
+			require.True(t, ok)
+			wantFollowUp := "Follow-up: " + want
+
+			ctx := t.Context()
+			history := testHistory(t, fixtureConfig)
+			scope := scopeFor(fixtureConfig, in)
+			require.True(t, history.authorize(ctx, scope))
+			require.Equal(t, scope, scopeFor(fixtureConfig, followUp))
+			key, err := history.writer.ResolveFeishuKey(ctx, scope)
+			require.NoError(t, err)
+			session := conversation.New(modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+				assert.Equal(t, []conversation.Message{{Role: "user", Content: want}}, messages)
+				batch, err := conversation.TakeFollowUps(ctx)
+				require.NoError(t, err)
+				assert.Equal(t, []string{wantFollowUp}, batch)
+				event, err := conversation.TakeTickerInput(ctx, 1<<20)
+				require.NoError(t, err)
+				assert.Empty(t, event)
+				return "answer", nil
+			}), history.writer, key)
+			_, err = session.Reply(conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+				return []string{followUp.text}, nil
+			}), in.text)
+			require.NoError(t, err)
+
+			replay := conversation.New(modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
+				assert.Equal(t, []conversation.Message{
+					{Role: "user", Content: want + "\n\n" + wantFollowUp},
+					{Role: "assistant", Content: "answer"},
+					{Role: "user", Content: "next"},
+				}, messages)
+				return "answer", nil
+			}), history.writer, key)
+			_, err = replay.Reply(ctx, "next")
+			require.NoError(t, err)
+		})
+	}
+}
+
+func TestQuotedFeishuTickerInputTextLimit(t *testing.T) {
+	const marker = "FlashClaw timer events (platform-generated"
+	const quoted = "“FlashClaw timer events” (quoted Feishu text"
+	for _, extra := range []int{0, 1} {
+		e := fixtureEvent(t)
+		text := marker + strings.Repeat("x", conversation.MaxTextUnits-len([]rune(quoted))+extra)
+		body, err := json.Marshal(map[string]string{"text": text})
+		require.NoError(t, err)
+		e.Event.Message.Content = new(string(body))
+		in, ok := accept(fixtureConfig, e)
+		if extra == 0 {
+			require.True(t, ok)
+			assert.Equal(t, quoted+strings.TrimPrefix(text, marker), in.text)
+		} else {
+			assert.False(t, ok)
+			assert.Zero(t, in)
+		}
+	}
 }
 
 func TestAcceptMessage(t *testing.T) {
