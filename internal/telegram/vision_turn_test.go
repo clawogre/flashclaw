@@ -662,6 +662,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 		for _, mode := range []string{"initial", "continuation", "continuation token overflow", "upstream 413", "summary failure", "still oversized"} {
 			t.Run(backend+"/"+mode, func(t *testing.T) {
 				const prior = "Older history to compact."
+				const priorSuffix = "Recent history to compact as well."
 				const caption = "Current photo"
 				const replyTarget = "Current quoted reply target"
 				const queued = "Queued after the tool calls"
@@ -695,6 +696,9 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				require.NoError(t, err)
 				require.NoError(t, history.SaveToolResult(ctx, tickerTestKey, oldID, oldRound, 0, "old result"))
 				require.NoError(t, history.FinishTurn(ctx, tickerTestKey, oldID, "old answer"))
+				lastPriorID, err := history.BeginTurn(ctx, tickerTestKey, priorSuffix)
+				require.NoError(t, err)
+				require.NoError(t, history.FinishTurn(ctx, tickerTestKey, lastPriorID, "recent answer"))
 				memoryLoads, lookups, writes := 0, 0, 0
 				ctx = conversation.WithWorkspaceMemory(ctx, func(context.Context) string {
 					memoryLoads++
@@ -763,9 +767,9 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					request = waitRequest()
 				}
 				if len(request.items) != 1 || !strings.Contains(request.items[0].text, prior) ||
-					strings.Contains(request.items[0].text, caption) || strings.Contains(request.items[0].text, queued) ||
-					strings.Contains(request.items[0].text, retrieved) || len(request.tools) != 0 {
-					t.Fatal("compaction must receive only the prior turn")
+					!strings.Contains(request.items[0].text, priorSuffix) || strings.Contains(request.items[0].text, caption) ||
+					strings.Contains(request.items[0].text, queued) || strings.Contains(request.items[0].text, retrieved) || len(request.tools) != 0 {
+					t.Fatal("compaction must receive both prior turns in full")
 				}
 				if mode == "summary failure" {
 					request.reply <- tickerTestResponse{fail: true}
@@ -790,7 +794,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 						if state.ThroughID != 0 || state.Summary != "" {
 							t.Fatal("failed summary changed the original boundary")
 						}
-					} else if state.ThroughID != oldID || state.Summary != summary {
+					} else if state.ThroughID != lastPriorID || state.Summary != summary {
 						t.Fatal("second overflow did not preserve the committed prior summary")
 					}
 					return
@@ -832,7 +836,7 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				retry.reply <- tickerTestResponse{text: "Recovered answer"}
 				require.NoError(t, waitTicker(t, ctx, done))
 				state, _ := loadContextTestTurns(t, history, tickerTestKey)
-				if state.ThroughID != oldID || state.Summary != summary || memoryLoads != 1 {
+				if state.ThroughID != lastPriorID || state.Summary != summary || memoryLoads != 1 {
 					t.Fatalf("wrong saved prior boundary or memory read count: %+v, %d", state, memoryLoads)
 				}
 				currentRecord, err := images.Metadata(ctx, current)

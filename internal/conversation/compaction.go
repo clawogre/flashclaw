@@ -12,10 +12,7 @@ import (
 	"flashclaw/internal/vision"
 )
 
-const (
-	compactionTailTokens = 8_000
-	compactionTailTurns  = 4
-)
+const compactionPrefixTokens = 100_000
 
 // CompactionPrompt is shared by the dedicated provider requests.
 const CompactionPrompt = `Write a plain-text handoff that lets a later assistant continue answering questions or take over work described in the supplied JSON transcript. Organize by topic when there are several topics, with no fixed sections required. Preserve useful facts, preferences, questions and conclusions, decisions and their reasons. Merge repeated information, keep useful detail, and avoid filler.
@@ -100,8 +97,9 @@ var ErrCompactionInputTooLarge = errors.New("compaction input exceeds model or t
 var ErrCompactionRebuild = errors.New("could not rebuild context after saving compaction")
 
 var (
-	errNoSummarizer       = errors.New("model does not support compaction")
-	errCompactionConflict = errors.New("active context changed during compaction")
+	errNoSummarizer             = errors.New("model does not support compaction")
+	errCompactionConflict       = errors.New("active context changed during compaction")
+	errCompactionPrefixTooSmall = errors.New("raw history does not exceed the local compaction prefix threshold")
 )
 
 type CompactionOutcome uint8
@@ -185,20 +183,20 @@ func (s *Session) Compact(ctx context.Context) (result CompactionResult, err err
 	return s.compact(ctx, state, false)
 }
 
-func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool) (CompactionResult, error) {
+func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixOnly bool) (CompactionResult, error) {
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
 	estimate := s.historyEstimator()
-	lastID, tailTokens := state.LastID, int64(0)
-	if keepTail && lastID > state.ThroughID {
+	lastID, suffixTokens := state.LastID, int64(0)
+	if oldestPrefixOnly && lastID > state.ThroughID {
 		var err error
-		lastID, tailTokens, err = s.compactionPrefix(ctx, state, estimate)
+		lastID, suffixTokens, err = s.compactionPrefix(ctx, state, estimate)
 		if err != nil {
-			return CompactionResult{}, &sessionError{ErrCompaction, "read recent turns to retain", err}
+			return CompactionResult{}, &sessionError{ErrCompaction, "select oldest history prefix", err}
 		}
 	}
-	before := estimate.summary(state.Summary) + tailTokens
+	before := estimate.summary(state.Summary) + suffixTokens
 	if lastID <= state.ThroughID {
 		return CompactionResult{CompactionNoRawTurns, before, before}, nil
 	}
@@ -276,7 +274,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	if err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "validate summary", err}
 	}
-	after := estimate.summary(summary) + tailTokens
+	after := estimate.summary(summary) + suffixTokens
 	// Removing raw attachments is useful independently of text savings.
 	if len(imageIDs) == 0 && after >= before {
 		return CompactionResult{CompactionNoSavings, before, before}, nil
@@ -300,23 +298,27 @@ func (s *Session) compact(ctx context.Context, state ContextState, keepTail bool
 	return result, nil
 }
 
-// compactionPrefix excludes a contiguous verbatim suffix. IDs can be
-// interleaved across topics, so the scan records the actual last summarized ID.
-func (s *Session) compactionPrefix(ctx context.Context, state ContextState, estimate historyEstimator) (lastID, tailTokens int64, err error) {
-	endRead := observeTurnPersistence(ctx)
-	newest, err := s.store.NewestTurns(ctx, s.key, state.ThroughID, state.LastID, compactionTailTurns)
-	endRead()
-	if err != nil {
-		return 0, 0, &sessionError{ErrHistory, "read newest turns", err}
-	}
-	lastID = state.LastID
-	for _, turn := range newest {
+// compactionPrefix selects whole turns through the first threshold crossing.
+// The rest of the snapshot is counted for compaction progress.
+func (s *Session) compactionPrefix(ctx context.Context, state ContextState, estimate historyEstimator) (int64, int64, error) {
+	lastID := state.ThroughID
+	var prefixTokens, suffixTokens int64
+	err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
 		tokens := estimate.turn(turn)
-		if tailTokens+tokens > compactionTailTokens {
-			break
+		if prefixTokens > compactionPrefixTokens {
+			suffixTokens += tokens
+		} else {
+			prefixTokens += tokens
+			lastID = turn.ID
 		}
-		lastID = turn.ID - 1
-		tailTokens += tokens
+		return nil
+	})
+	if err != nil {
+		return 0, 0, err
 	}
-	return lastID, tailTokens, nil
+	if lastID != state.ThroughID && prefixTokens <= compactionPrefixTokens {
+		// Local compaction requires a prefix that strictly crosses the threshold.
+		return 0, 0, errCompactionPrefixTooSmall
+	}
+	return lastID, suffixTokens, nil
 }
