@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 	"time"
@@ -12,6 +13,184 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/db"
 )
+
+func TestClaimFeishuTickerTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		memory     bool
+	}{
+		{name: "private with memory disabled", kind: "p2p"},
+		{name: "allowlisted group with memory enabled", kind: "group", memory: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTestStore(t, filepath.Join(t.TempDir(), "history.sqlite3"))
+			if tc.memory {
+				s.EnableFeishuEpochs()
+			}
+			scope := FeishuScope{AppID: "cli_app", UserOpenID: "ou_operator", ChatID: "oc_chat", ChatKind: tc.kind}
+			other := scope
+			other.UserOpenID = "ou_other"
+			key, err := s.ResolveFeishuKey(ctx, scope)
+			require.NoError(t, err)
+			otherKey, err := s.ResolveFeishuKey(ctx, other)
+			require.NoError(t, err)
+			require.NotEqual(t, key, otherKey)
+			mayClaim := func() bool { return true }
+			timers, err := s.BindFeishuTickers(ctx, key, scope, func(_ context.Context, candidate FeishuScope) bool {
+				return candidate == scope && mayClaim()
+			})
+			require.NoError(t, err)
+
+			epochParams := db.ActiveEpochParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)}
+			assertNoHistory := func(t *testing.T) {
+				t.Helper()
+				var turns, epochs int
+				require.NoError(t, s.conn.QueryRowContext(ctx, "SELECT count(*) FROM turns").Scan(&turns))
+				require.NoError(t, s.conn.QueryRowContext(ctx, "SELECT count(*) FROM context_epochs").Scan(&epochs))
+				assert.Zero(t, turns)
+				assert.Zero(t, epochs)
+			}
+			assertNoClaim := func(t *testing.T) {
+				t.Helper()
+				id, batch, err := timers.ClaimTickerTurn(ctx, key, 1)
+				require.NoError(t, err)
+				assert.Zero(t, id)
+				assert.Empty(t, batch)
+			}
+			first := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
+			insert := func(key conversation.Key, at time.Time, description string) {
+				t.Helper()
+				require.NoError(t, s.q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
+					ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Name: "jobs",
+					ScheduledAt: at.UnixNano(), Description: description,
+				}))
+			}
+			assertNoClaim(t)
+			assertNoHistory(t)
+			insert(otherKey, first, "other operator")
+			assertNoClaim(t)
+			assertNoHistory(t)
+			insert(key, first.Add(time.Minute), "later")
+			firstDescription := "untrusted <data>\n\"提醒\""
+			insert(key, first, firstDescription)
+			events, err := timers.AnnounceTickerEvents(ctx, key, 2)
+			require.NoError(t, err)
+			require.Len(t, events, 2)
+			require.Equal(t, firstDescription, events[0].Description)
+			assertEventsPending := func(t *testing.T) {
+				t.Helper()
+				var pending int
+				require.NoError(t, s.conn.QueryRowContext(ctx,
+					"SELECT count(*) FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?",
+					key.ChatID, key.ThreadID).Scan(&pending))
+				assert.Equal(t, len(events), pending)
+			}
+
+			for _, invalid := range []struct {
+				key   conversation.Key
+				limit int
+			}{
+				{otherKey, 1},
+				{key, 0},
+				{key, maxPendingTickerEvents + 1},
+			} {
+				id, batch, err := timers.ClaimTickerTurn(ctx, invalid.key, invalid.limit)
+				assert.Error(t, err)
+				assert.Zero(t, id)
+				assert.Empty(t, batch)
+			}
+			t.Run("forced insert failure", func(t *testing.T) {
+				_, err := s.conn.ExecContext(ctx, `CREATE TRIGGER reject_timer_turn
+					BEFORE INSERT ON turns BEGIN
+						SELECT RAISE(ABORT, 'test timer turn write failure');
+					END`)
+				require.NoError(t, err)
+				t.Cleanup(func() {
+					_, err := s.conn.ExecContext(ctx, "DROP TRIGGER reject_timer_turn")
+					assert.NoError(t, err)
+				})
+				id, batch, err := timers.ClaimTickerTurn(ctx, key, 2)
+				require.ErrorContains(t, err, "test timer turn write failure")
+				assert.Zero(t, id)
+				assert.Empty(t, batch)
+				assertNoHistory(t)
+				assertEventsPending(t)
+			})
+			for _, cancelClaim := range []bool{false, true} {
+				name := "revoked before commit"
+				if cancelClaim {
+					name = "canceled before commit"
+				}
+				t.Run(name, func(t *testing.T) {
+					claimCtx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					defer func() { mayClaim = func() bool { return true } }()
+					checks := 0
+					mayClaim = func() bool {
+						checks++
+						if checks == 1 {
+							return true
+						}
+						if cancelClaim {
+							cancel()
+						}
+						return cancelClaim
+					}
+					id, batch, err := timers.ClaimTickerTurn(claimCtx, key, 2)
+					if cancelClaim {
+						assert.ErrorIs(t, err, context.Canceled)
+					} else {
+						assert.ErrorContains(t, err, "unauthorized Feishu timer scope")
+					}
+					assert.Equal(t, 2, checks)
+					assert.Zero(t, id)
+					assert.Empty(t, batch)
+					assertNoHistory(t)
+					assertEventsPending(t)
+				})
+			}
+
+			var previousID int64
+			for i := range events {
+				id, batch, err := timers.ClaimTickerTurn(ctx, key, 1)
+				require.NoError(t, err)
+				require.Greater(t, id, previousID)
+				want := conversation.FeishuTickerInput(events[i : i+1])
+				assert.Equal(t, want, batch)
+				var stored string
+				var excluded int
+				require.NoError(t, s.conn.QueryRowContext(ctx,
+					"SELECT user_text, memory_excluded FROM turns WHERE id = ? AND chat_id = ? AND thread_id = ?",
+					id, key.ChatID, key.ThreadID).Scan(&stored, &excluded))
+				assert.Equal(t, want, stored)
+				epoch, err := s.q.ActiveEpoch(ctx, epochParams)
+				if tc.memory {
+					require.NoError(t, err)
+					assert.Zero(t, excluded)
+					assert.Equal(t, previousID, epoch.CurrentVersion)
+				} else {
+					assert.ErrorIs(t, err, sql.ErrNoRows)
+					assert.Equal(t, 1, excluded)
+				}
+				previousID = id
+			}
+			assertNoClaim(t)
+			if tc.memory {
+				epoch, err := s.q.ActiveEpoch(ctx, epochParams)
+				require.NoError(t, err)
+				assert.Less(t, epoch.CurrentVersion, previousID)
+			}
+			var count int
+			require.NoError(t, s.conn.QueryRowContext(ctx, "SELECT count(*) FROM turns").Scan(&count))
+			assert.Equal(t, 2, count)
+			remaining, err := s.TakeTickerEvents(ctx, otherKey, 2)
+			require.NoError(t, err)
+			require.Len(t, remaining, 1)
+			assert.Equal(t, "other operator", remaining[0].Description)
+		})
+	}
+}
 
 func TestClaimFeishuTickerTurnInputs(t *testing.T) {
 	ctx := t.Context()
