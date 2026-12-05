@@ -105,10 +105,14 @@ func (s *Store) PendingShellCompletionTopics(ctx context.Context, chatID int64, 
 }
 
 func (s *Store) TakeShellCompletions(ctx context.Context, scope conversation.ShellJobScope, limit int) ([]conversation.ShellCompletion, error) {
+	return takeShellCompletions(ctx, s.q, scope, limit)
+}
+
+func takeShellCompletions(ctx context.Context, q *db.Queries, scope conversation.ShellJobScope, limit int) ([]conversation.ShellCompletion, error) {
 	if limit <= 0 {
 		return nil, errors.New("positive shell completion claim limit required")
 	}
-	rows, err := s.q.TakeShellCompletions(ctx, db.TakeShellCompletionsParams{
+	rows, err := q.TakeShellCompletions(ctx, db.TakeShellCompletionsParams{
 		ChatID: scope.ChatID, ThreadID: int64(scope.ThreadID), Generation: scope.Generation, EventLimit: int64(limit),
 	})
 	if err != nil {

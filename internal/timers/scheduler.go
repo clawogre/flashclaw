@@ -16,7 +16,8 @@ const (
 )
 
 // Operations are the persisted operations for one destination. Recovery and
-// Pending return opaque lane IDs local to that destination.
+// Pending return opaque lane IDs local to that destination. Recover and Fire
+// are optional for sources that only wake already-persisted work.
 type Operations struct {
 	Recover func(context.Context, time.Time) ([]int, error)
 	Fire    func(context.Context, time.Time, int) (int, error)
@@ -213,7 +214,7 @@ func runPass(ctx context.Context, cutoff time.Time, logger *zap.Logger, work pas
 	defer cancel()
 	ops, err := work.target.Open(storeCtx)
 	if err == nil && !recovered {
-		if work.active {
+		if work.active && ops.Recover != nil {
 			// Poll will read pending events after firing, including recovered ones.
 			_, err = ops.Recover(storeCtx, cutoff)
 		} else {
@@ -241,6 +242,9 @@ func wakePending(ctx context.Context, lanes []int, wake func(context.Context, in
 
 // Recover applies the fixed restart cutoff and wakes previously persisted work.
 func Recover(ctx context.Context, ops Operations, cutoff time.Time, wake func(context.Context, int)) error {
+	if ops.Recover == nil {
+		return nil
+	}
 	lanes, err := ops.Recover(ctx, cutoff)
 	if err == nil {
 		wakePending(ctx, lanes, wake)
@@ -251,7 +255,10 @@ func Recover(ctx context.Context, ops Operations, cutoff time.Time, wake func(co
 // Poll fires a bounded batch and retries every listed pending wake, including
 // when firing fails. A wake does not consume persisted work.
 func Poll(ctx context.Context, ops Operations, at time.Time, wake func(context.Context, int)) error {
-	_, fireErr := ops.Fire(ctx, at, BatchSize)
+	var fireErr error
+	if ops.Fire != nil {
+		_, fireErr = ops.Fire(ctx, at, BatchSize)
+	}
 	lanes, err := ops.Pending(ctx)
 	if err == nil {
 		wakePending(ctx, lanes, wake)

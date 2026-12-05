@@ -49,10 +49,12 @@ type completedMessage struct {
 type laneWork struct {
 	message incoming
 	timer   *tickerWake
+	shell   *sqlite.FeishuMapping
 }
 
 type lane struct {
 	waiting  []laneWork
+	shell    *sqlite.FeishuMapping
 	timer    *tickerWake // The lane pins one wake from admission through completion.
 	arrived  chan struct{}
 	consumed []string // Follow-up IDs stay pinned until the current turn ends.
@@ -65,6 +67,7 @@ type inbox struct {
 	handle func(context.Context, incoming)
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
+	handleShell func(context.Context, sqlite.FeishuMapping)
 	mu          sync.Mutex
 	workers     sync.WaitGroup
 	lanes       map[sqlite.FeishuScope]*lane
@@ -128,6 +131,26 @@ func (q *inbox) tryAdmitTimer(ctx context.Context, wake tickerWake) bool {
 	return true
 }
 
+func (q *inbox) tryAdmitShellCompletion(ctx context.Context, mapping sqlite.FeishuMapping) bool {
+	if !q.mu.TryLock() {
+		return false
+	}
+	defer q.mu.Unlock()
+	if q.handleShell == nil || q.ctx.Err() != nil || ctx.Err() != nil ||
+		!mapping.Valid() || !allowsScope(q.cfg, mapping.Scope) {
+		return false
+	}
+	l := q.lanes[mapping.Scope]
+	if l != nil && l.shell != nil {
+		return *l.shell == mapping
+	}
+	if q.full(l) {
+		return false
+	}
+	q.enqueue(mapping.Scope, laneWork{shell: &mapping})
+	return true
+}
+
 // full and enqueue run with the admission lock held.
 func (q *inbox) full(l *lane) bool {
 	return q.pending >= maxPending ||
@@ -143,6 +166,9 @@ func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
 		if work.timer != nil {
 			l.timer = work.timer
 		}
+		if work.shell != nil {
+			l.shell = work.shell
+		}
 		if len(l.waiting) == 1 && (work.timer != nil || work.message.followUpText()) {
 			select {
 			case l.arrived <- struct{}{}:
@@ -151,7 +177,7 @@ func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
 		}
 		return
 	}
-	l = &lane{arrived: make(chan struct{}, 1), timer: work.timer}
+	l = &lane{arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell}
 	q.lanes[scope] = l
 	q.workers.Add(1)
 	go q.run(scope, l, work)
@@ -170,6 +196,8 @@ func (q *inbox) run(scope sqlite.FeishuScope, l *lane, work laneWork) {
 				if allowed && ctx.Err() == nil {
 					q.handleTimer(turn, *work.timer)
 				}
+			} else if work.shell != nil {
+				q.handleShell(turn, *work.shell)
 			} else {
 				q.handle(turn, work.message)
 			}
@@ -179,6 +207,8 @@ func (q *inbox) run(scope sqlite.FeishuScope, l *lane, work laneWork) {
 		q.pending--
 		if work.timer != nil {
 			l.timer = nil
+		} else if work.shell != nil {
+			l.shell = nil
 		} else {
 			q.complete(admissionKey{scope: scope, id: work.message.id})
 		}
