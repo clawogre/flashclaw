@@ -50,7 +50,7 @@ func TestPrepareModelRequest(t *testing.T) {
 				return []string{follow}, step("follow-up")
 			})
 			var timerLimit, shellLimit int
-			ctx = context.WithValue(ctx, tickerInputKey{}, func(limit int) (string, error) {
+			ctx = context.WithValue(ctx, tickerInputKey{}, func(_ context.Context, limit int) (string, error) {
 				timerLimit = limit
 				err := step("timer")
 				if tc.noEvents || err != nil {
