@@ -15,7 +15,7 @@ import (
 
 const (
 	// The catalog uses the client version to select compatible model metadata.
-	catalogClientVersion = "0.134.0"
+	catalogClientVersion = "0.174.0"
 	maxCatalogBytes      = 8 << 20
 )
 
