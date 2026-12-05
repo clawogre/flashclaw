@@ -182,7 +182,7 @@ func (s *ScopedFeishuTickers) ClaimTurnInputs(ctx context.Context, key conversat
 		return "", errors.New("positive Feishu timer turn ID required")
 	}
 	if limit <= 0 || limit > maxPendingTickerEvents {
-		return "", fmt.Errorf("Feishu timer claim limit must be between 1 and %d", maxPendingTickerEvents)
+		return "", fmt.Errorf("claim limit for Feishu timers must be between 1 and %d", maxPendingTickerEvents)
 	}
 	tx, err := s.store.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -221,7 +221,7 @@ func checkFeishuTickerTurn(ctx context.Context, q *db.Queries, key conversation.
 		return fmt.Errorf("read Feishu timer turn: %w", err)
 	}
 	if len(rows) != 1 {
-		return errors.New("Feishu timer turn does not exist in the bound mapping")
+		return errors.New("no Feishu timer turn with that ID in the bound mapping")
 	}
 	turn, err := decodeStoredTurn(db.ListOldestTurnsRow(rows[0]))
 	if err != nil {
@@ -233,7 +233,7 @@ func checkFeishuTickerTurn(ctx context.Context, q *db.Queries, key conversation.
 		return fmt.Errorf("read Feishu timer turn tool rounds: %w", err)
 	}
 	if !turns[0].Unfinished() {
-		return errors.New("Feishu timer turn is already complete")
+		return errors.New("cannot claim inputs for an already completed Feishu timer turn")
 	}
 	return nil
 }
