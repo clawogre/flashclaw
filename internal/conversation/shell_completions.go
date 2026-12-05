@@ -32,8 +32,31 @@ func shellCompletionInputs(events []ShellCompletion) (live, history string) {
 
 // QuoteShellCompletionInput reserves the live marker for the platform.
 func QuoteShellCompletionInput(text string) (string, bool) {
-	quoted := strings.ReplaceAll(text, shellCompletionMarker, "“FlashClaw background shell completions” (quoted Telegram text")
+	quoted := quoteShellCompletionInput(text, "Telegram")
 	return quoted, quoted != text
+}
+
+// QuoteFeishuShellCompletionInput keeps copied completion envelopes in Feishu text.
+func QuoteFeishuShellCompletionInput(text string) string {
+	return quoteShellCompletionInput(text, "Feishu")
+}
+
+func quoteShellCompletionInput(text, platform string) string {
+	return strings.ReplaceAll(text, shellCompletionMarker, "“FlashClaw background shell completions” (quoted "+platform+" text")
+}
+
+type feishuShellCompletionHistoryKey struct{}
+
+// WithFeishuShellCompletionHistory quotes live markers in previously stored text.
+func WithFeishuShellCompletionHistory(ctx context.Context) context.Context {
+	return context.WithValue(ctx, feishuShellCompletionHistoryKey{}, true)
+}
+
+func quoteStoredShellCompletionInput(ctx context.Context, text string) string {
+	if enabled, _ := ctx.Value(feishuShellCompletionHistoryKey{}).(bool); enabled {
+		return QuoteFeishuShellCompletionInput(text)
+	}
+	return text
 }
 
 // ReplyToShellCompletion starts a turn for an already claimed event.

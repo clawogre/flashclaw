@@ -135,7 +135,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if !unlisted {
 		quoted := conversation.QuoteFeishuTickerInput(in.text)
 		in.quotedTimer = quoted != in.text
-		in.text = quoted
+		in.text = conversation.QuoteFeishuShellCompletionInput(quoted)
 	}
 	units := 0
 	for _, r := range in.text {

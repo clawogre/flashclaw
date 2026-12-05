@@ -256,12 +256,13 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
+	input := quoteStoredShellCompletionInput(ctx, string(body))
 	var summary string
 	endSummary := observeTurnPhase(ctx, TurnModel)
 	if len(imageIDs) != 0 {
-		summary, err = imageSummarizer.SummarizeWithImages(ctx, string(body), imageIDs)
+		summary, err = imageSummarizer.SummarizeWithImages(ctx, input, imageIDs)
 	} else {
-		summary, err = summarizer.Summarize(ctx, string(body))
+		summary, err = summarizer.Summarize(ctx, input)
 	}
 	endSummary()
 	if ctxErr := ctx.Err(); ctxErr != nil {

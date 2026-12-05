@@ -130,19 +130,21 @@ func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, tex
 
 func (s *Session) activeMessages(ctx context.Context, state ContextState, text string) ([]Message, error) {
 	estimate := s.historyEstimator()
-	tokens := estimate.message(text) + estimate.summary(state.Summary)
+	summary := quoteStoredShellCompletionInput(ctx, state.Summary)
+	tokens := estimate.message(text) + estimate.summary(summary)
 	if tokens > contextTokenBudget {
 		return nil, errContextOverBudget
 	}
 	var messages []Message
-	if state.Summary != "" {
-		messages = append(messages, Message{Role: "assistant", Content: summaryHistoryHeading + state.Summary})
+	if summary != "" {
+		messages = append(messages, Message{Role: "assistant", Content: summaryHistoryHeading + summary})
 	}
 	if err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
 		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
 			return err
 		}
 		for _, message := range historyMessages(turn) {
+			message.Content = quoteStoredShellCompletionInput(ctx, message.Content)
 			message.ScopedImageIDs = scopedImageReferences(ctx)
 			if imageReplayOnly(ctx) {
 				message.LabelImageIDs = false

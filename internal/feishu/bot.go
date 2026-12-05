@@ -39,6 +39,7 @@ type bot struct {
 	model      conversation.Model
 	reply      replyFunc
 	timerPost  func(context.Context, string, string, string) error
+	shellPost  func(context.Context, string, string, string) error
 	notice     replyFunc
 	telemetry  Telemetry
 	react      func(context.Context, string)
@@ -74,7 +75,7 @@ func (turnContext) Value(any) any { return nil }
 
 func (b bot) turn(ctx context.Context, in incoming) {
 	queueTurn, _ := ctx.(queuedTurnContext)
-	ctx = turnContext{ctx}
+	ctx = conversation.WithFeishuShellCompletionHistory(turnContext{ctx})
 	if ctx.Err() != nil {
 		return
 	}
@@ -232,7 +233,7 @@ func bindTickerManager(ctx context.Context, key conversation.Key, bound *sqlite.
 
 func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	queueTurn, _ := ctx.(queuedTurnContext)
-	ctx = turnContext{ctx}
+	ctx = conversation.WithFeishuShellCompletionHistory(turnContext{ctx})
 	scope, key := wake.mapping.Scope, wake.mapping.Key
 	bound, err := b.history.bindTickerWake(ctx, wake)
 	if err != nil || bound == nil {
@@ -324,6 +325,9 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		lark.WithLogger(quietSDK{}), lark.WithHttpClient(newImageBoundHTTPClient(nil)))
 	notices := newAccessNotices(ctx, api, logger)
 	defer notices.close()
+	post := func(ctx context.Context, chat, id, content string) error {
+		return createPost(ctx, api, chat, id, content)
+	}
 	b := bot{cfg: cfg, notices: notices, imageRoot: imageRoot, history: history, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
 		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
@@ -335,9 +339,8 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		reply: func(ctx context.Context, in incoming, content string) error {
 			return sendPost(ctx, api, in, content)
 		},
-		timerPost: func(ctx context.Context, chat, id, content string) error {
-			return createPost(ctx, api, chat, id, content)
-		},
+		timerPost: post,
+		shellPost: post,
 		notice: func(ctx context.Context, in incoming, content string) error {
 			return sendNoticePost(ctx, api, in, content)
 		}}
@@ -369,7 +372,9 @@ func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
 		q.handleTimer = nil
 		return q, q.close
 	}
+	unregisterShell := b.registerShellCompletions(q)
 	return q, func() {
+		unregisterShell()
 		unregister()
 		q.close()
 	}
