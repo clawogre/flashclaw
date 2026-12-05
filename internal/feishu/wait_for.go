@@ -14,6 +14,10 @@ func (in incoming) followUpText() bool {
 	return !in.image && in.text != "" && (in.group || in.privateAuthorized)
 }
 
+func (work laneWork) followUpText() bool {
+	return work.timer == nil && work.message.followUpText()
+}
+
 // The worker owns the head throughout the turn. Admission can only append,
 // so the source can take the observed head at the next provider checkpoint.
 func (turn queuedTurnContext) withWait(ctx context.Context, scope sqlite.FeishuScope) context.Context {
@@ -33,7 +37,7 @@ func (turn queuedTurnContext) withWait(ctx context.Context, scope sqlite.FeishuS
 		if err := turn.Err(); err != nil {
 			return nil, err
 		}
-		in := l.pop()
+		in := l.pop().message
 		q.pending--
 		l.consumed = append(l.consumed, in.id)
 		return []string{in.text}, nil

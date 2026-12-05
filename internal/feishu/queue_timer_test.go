@@ -1,0 +1,255 @@
+package feishu
+
+import (
+	"context"
+	"fmt"
+	"testing"
+	"testing/synctest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
+)
+
+func inboxTimer(in incoming, threadID int) tickerWake {
+	return tickerWake{mapping: sqlite.FeishuMapping{
+		Scope: scopeFor(fixtureConfig, in),
+		Key:   conversation.Key{ThreadID: threadID},
+	}}
+}
+
+func TestInboxTimerFIFO(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		first := incoming{chat: "oc_private", id: "first", text: "start", privateAuthorized: true}
+		next := incoming{chat: first.chat, id: "next", text: "follow-up", privateAuthorized: true}
+		other := incoming{chat: "oc_other", id: first.id, privateAuthorized: true}
+		wake := inboxTimer(first, -1)
+		startWait := make(chan struct{})
+		timerStarted := make(chan struct{})
+		finishTimer := make(chan struct{})
+		var order []string
+		var otherHandled bool
+		q := newInbox(ctx, fixtureConfig, func(ctx context.Context, in incoming) {
+			if in == other {
+				otherHandled = true
+				return
+			}
+			order = append(order, in.id)
+			if in == first {
+				select {
+				case <-startWait:
+				case <-ctx.Done():
+					return
+				}
+				ctx = ctx.(queuedTurnContext).withWait(ctx, wake.mapping.Scope)
+				got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
+				assert.JSONEq(t, `{"reason":"timeout"}`, got.Output)
+				batch, err := conversation.TakeFollowUps(ctx)
+				assert.NoError(t, err)
+				assert.Empty(t, batch)
+			}
+		})
+		q.handleTimer = func(ctx context.Context, got tickerWake) {
+			assert.Equal(t, wake, got)
+			_, hasUserTurn := ctx.(queuedTurnContext)
+			assert.False(t, hasUserTurn)
+			order = append(order, "timer")
+			close(timerStarted)
+			select {
+			case <-finishTimer:
+			case <-ctx.Done():
+			}
+		}
+		defer q.close()
+
+		require.NoError(t, q.submit(ctx, first))
+		synctest.Wait()
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		require.False(t, q.tryAdmitTimer(ctx, inboxTimer(first, -2)))
+		require.False(t, q.tryAdmitTimer(ctx, inboxTimer(other, -1)))
+		require.NoError(t, q.submit(ctx, next))
+		require.NoError(t, q.submit(ctx, next))
+		require.NoError(t, q.submit(ctx, other))
+		synctest.Wait()
+		assert.True(t, otherHandled)
+		assert.Equal(t, []string{"first"}, order)
+		assert.Len(t, q.lanes[wake.mapping.Scope].arrived, 0)
+		assert.Equal(t, 3, q.pending)
+
+		close(startWait)
+		<-timerStarted
+		synctest.Wait()
+		assert.Equal(t, []string{"first", "timer"}, order)
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		close(finishTimer)
+		q.workers.Wait()
+		assert.Equal(t, []string{"first", "timer", "next"}, order)
+		assert.Len(t, q.seen, 3)
+		assert.Zero(t, q.pending)
+		assert.Empty(t, q.lanes)
+	})
+}
+
+func TestInboxTimerCapacity(t *testing.T) {
+	for _, limit := range []string{"per chat", "global", "active chats"} {
+		t.Run(limit, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				release := make(chan struct{})
+				block := func(ctx context.Context) {
+					select {
+					case <-release:
+					case <-ctx.Done():
+					}
+				}
+				first := incoming{chat: "oc_first"}
+				wake := inboxTimer(first, -1)
+				q := newInbox(ctx, fixtureConfig, func(ctx context.Context, _ incoming) { block(ctx) })
+				q.handleTimer = func(ctx context.Context, _ tickerWake) { block(ctx) }
+				defer q.close()
+				require.True(t, q.tryAdmitTimer(ctx, wake))
+				synctest.Wait()
+
+				chats, perChat := 1, maxPerChat
+				switch limit {
+				case "global":
+					chats = maxPending / maxPerChat
+				case "active chats":
+					chats, perChat = maxActiveChats, 1
+				}
+				for i := range chats {
+					chat := first.chat
+					if i > 0 {
+						chat = fmt.Sprintf("oc_chat%d", i)
+					}
+					for j := range perChat {
+						if i != 0 || j != 0 {
+							require.NoError(t, q.submit(ctx, incoming{chat: chat, id: fmt.Sprint(j)}))
+						}
+					}
+				}
+				synctest.Wait()
+				assert.Equal(t, chats*perChat, q.pending)
+				retry := inboxTimer(incoming{chat: "oc_retry"}, -2)
+				if limit == "per chat" {
+					// The full lane already has a wake. Fill a second lane with text
+					// to exercise capacity rejection independently of mapping conflicts.
+					for j := range maxPerChat {
+						require.NoError(t, q.submit(ctx, incoming{chat: retry.mapping.Scope.ChatID, id: fmt.Sprint(j)}))
+					}
+					synctest.Wait()
+				}
+				require.False(t, q.tryAdmitTimer(ctx, retry))
+				require.True(t, q.tryAdmitTimer(ctx, wake))
+				close(release)
+				q.workers.Wait()
+				assert.Zero(t, q.pending)
+				require.True(t, q.tryAdmitTimer(ctx, retry))
+				q.close()
+				assert.False(t, q.tryAdmitTimer(ctx, retry))
+				assert.Zero(t, q.pending)
+				assert.Empty(t, q.lanes)
+			})
+		})
+	}
+}
+
+func TestInboxTimerAuthorization(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		group := incoming{chat: "oc_group", group: true, id: "first"}
+		wake := inboxTimer(group, -1)
+		release := make(chan struct{})
+		q := newInbox(ctx, fixtureConfig, func(ctx context.Context, _ incoming) {
+			select {
+			case <-release:
+			case <-ctx.Done():
+			}
+		})
+		defer q.close()
+		require.False(t, q.tryAdmitTimer(ctx, wake))
+		var handled []tickerWake
+		q.handleTimer = func(_ context.Context, wake tickerWake) { handled = append(handled, wake) }
+
+		for _, invalid := range []func(*sqlite.FeishuMapping){
+			func(m *sqlite.FeishuMapping) { m.Scope.AppID = "cli_other" },
+			func(m *sqlite.FeishuMapping) { m.Scope.UserOpenID = "ou_other" },
+			func(m *sqlite.FeishuMapping) { m.Scope.ChatKind = "other" },
+			func(m *sqlite.FeishuMapping) { m.Scope.ChatID = "oc_" },
+			func(m *sqlite.FeishuMapping) { m.Scope.ChatID = "oc_unlisted" },
+			func(m *sqlite.FeishuMapping) { m.Key.ChatID = 1 },
+			func(m *sqlite.FeishuMapping) { m.Key.ThreadID = 0 },
+		} {
+			bad := wake
+			invalid(&bad.mapping)
+			assert.False(t, q.tryAdmitTimer(ctx, bad))
+		}
+		assert.False(t, q.tryAdmitTimer(ctx, tickerWake{}))
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		assert.False(t, q.tryAdmitTimer(canceled, wake))
+		q.mu.Lock()
+		accepted := q.tryAdmitTimer(ctx, wake)
+		q.mu.Unlock()
+		require.False(t, accepted)
+
+		require.NoError(t, q.submit(ctx, group))
+		synctest.Wait()
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		q.mu.Lock()
+		q.cfg.GroupChatIDs = nil
+		q.mu.Unlock()
+		require.False(t, q.tryAdmitTimer(ctx, wake))
+		close(release)
+		q.workers.Wait()
+		assert.Empty(t, handled)
+		assert.Zero(t, q.pending)
+
+		q.cfg.GroupChatIDs = fixtureConfig.GroupChatIDs
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		q.workers.Wait()
+		assert.Equal(t, []tickerWake{wake}, handled)
+	})
+}
+
+func TestInboxTimerShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		active := inboxTimer(incoming{chat: "oc_active"}, -1)
+		message := incoming{chat: "oc_waiting", id: "first"}
+		queued := inboxTimer(message, -2)
+		var handled []tickerWake
+		q := newInbox(ctx, fixtureConfig, func(ctx context.Context, _ incoming) { <-ctx.Done() })
+		q.handleTimer = func(ctx context.Context, wake tickerWake) {
+			handled = append(handled, wake)
+			<-ctx.Done()
+		}
+		defer q.close()
+
+		discovery, done := context.WithCancel(ctx)
+		defer done()
+		require.True(t, q.tryAdmitTimer(discovery, active))
+		done()
+		synctest.Wait()
+		assert.Equal(t, []tickerWake{active}, handled)
+		require.NoError(t, q.submit(ctx, message))
+		synctest.Wait()
+		require.True(t, q.tryAdmitTimer(ctx, queued))
+		activeLane, queuedLane := q.lanes[active.mapping.Scope], q.lanes[queued.mapping.Scope]
+		require.NotNil(t, activeLane)
+		require.NotNil(t, queuedLane)
+		q.close()
+		assert.Equal(t, []tickerWake{active}, handled)
+		assert.Nil(t, activeLane.timer)
+		assert.Nil(t, queuedLane.timer)
+		assert.Zero(t, q.pending)
+		assert.Empty(t, q.lanes)
+		assert.False(t, q.tryAdmitTimer(ctx, active))
+	})
+}

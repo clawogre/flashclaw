@@ -35,8 +35,12 @@ func NewHistory(writer *sqlite.Store, cfg config.Feishu, logger *zap.Logger) *Hi
 }
 
 func (h *History) authorize(_ context.Context, scope sqlite.FeishuScope) bool {
-	return scope.AppID == h.cfg.AppID && scope.UserOpenID == h.cfg.UserOpenID &&
-		(scope.ChatKind == "p2p" || scope.ChatKind == "group" && slices.Contains(h.cfg.GroupChatIDs, scope.ChatID))
+	return allowsScope(h.cfg, scope)
+}
+
+func allowsScope(cfg config.Feishu, scope sqlite.FeishuScope) bool {
+	return scope.AppID == cfg.AppID && scope.UserOpenID == cfg.UserOpenID &&
+		(scope.ChatKind == "p2p" || scope.ChatKind == "group" && slices.Contains(cfg.GroupChatIDs, scope.ChatID))
 }
 
 func (h *History) enter(key conversation.Key) func() {

@@ -36,6 +36,10 @@ func isFeishuConversationKey(key conversation.Key) bool {
 	return key.ChatID == 0 && key.ThreadID < 0
 }
 
+func isAllocatedFeishuKey(key conversation.Key) bool {
+	return isFeishuConversationKey(key) && key.ThreadID >= -math.MaxInt32
+}
+
 // ResolveFeishuKey returns the storage key for an authorized scope in this database.
 // Callers must authorize the source before resolution and use the key only with
 // this database. The mapping is append-only.
@@ -59,7 +63,7 @@ func (s *Store) ResolveFeishuKey(ctx context.Context, scope FeishuScope) (conver
 
 // LoadFeishuScope reverses a key in this database. It performs no authorization.
 func (s *Store) LoadFeishuScope(ctx context.Context, key conversation.Key) (FeishuScope, error) {
-	if !isFeishuConversationKey(key) || key.ThreadID < -math.MaxInt32 {
+	if !isAllocatedFeishuKey(key) {
 		return FeishuScope{}, errors.New("invalid Feishu conversation key")
 	}
 	row, err := s.q.LoadFeishuConversationKey(ctx, -int64(key.ThreadID))
@@ -77,6 +81,12 @@ func (s *Store) LoadFeishuScope(ctx context.Context, key conversation.Key) (Feis
 type FeishuMapping struct {
 	Key   conversation.Key
 	Scope FeishuScope
+}
+
+// Valid reports whether the mapping has a valid scope and key shape.
+// The caller must still bind the mapping against the database before using it.
+func (m FeishuMapping) Valid() bool {
+	return m.Scope.valid() && isAllocatedFeishuKey(m.Key)
 }
 
 func (s *Store) ListFeishuMappings(ctx context.Context, app, account string, after int64, limit int) ([]FeishuMapping, error) {
