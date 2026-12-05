@@ -64,12 +64,15 @@ func WithFollowUpObserver(ctx context.Context, report func()) context.Context {
 	return context.WithValue(ctx, followUpObserverKey{}, report)
 }
 
-func (s *Session) withPersistedFollowUps(ctx context.Context, id int64) context.Context {
+func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context.Context {
 	source, _ := ctx.Value(followUpKey{}).(followUpSource)
 	if source.take == nil {
 		return ctx
 	}
 	return WithFollowUpSource(ctx, func() ([]string, error) {
+		if *id == 0 {
+			return nil, nil
+		}
 		batch, err := TakeFollowUps(ctx)
 		if err != nil {
 			return nil, err
@@ -88,7 +91,7 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id int64) context.
 			return nil, nil
 		}
 		done := observeTurnPersistence(ctx)
-		err = s.store.AddTurnInputs(ctx, s.key, id, strings.Join(batch, "\n\n"))
+		err = s.store.AddTurnInputs(ctx, s.key, *id, strings.Join(batch, "\n\n"))
 		done()
 		if err != nil {
 			tracing.Persistence(ctx, "history.add_inputs", "failed")

@@ -63,13 +63,16 @@ func TakeShellCompletionInput(ctx context.Context, requestRoom int) (string, err
 	return "", nil
 }
 
-func (s *Session) withPersistedShellCompletions(ctx context.Context, id int64) context.Context {
+func (s *Session) withPersistedShellCompletions(ctx context.Context, id *int64) context.Context {
 	take, _ := ctx.Value(shellCompletionSourceKey{}).(func(int) ([]ShellCompletion, error))
 	if take == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, shellCompletionInputKey{}, func(limit int) (string, error) {
 		defer observeTurnPersistence(ctx)()
+		if *id == 0 {
+			return "", nil
+		}
 		events, err := take(limit)
 		if err != nil {
 			return "", &sessionError{ErrHistory, "claim shell completions", err}
@@ -78,7 +81,7 @@ func (s *Session) withPersistedShellCompletions(ctx context.Context, id int64) c
 			return "", nil
 		}
 		live, history := shellCompletionInputs(events)
-		if err := s.store.AddTurnInputs(ctx, s.key, id, history); err != nil {
+		if err := s.store.AddTurnInputs(ctx, s.key, *id, history); err != nil {
 			tracing.Persistence(ctx, "history.add_shell_completions", "failed")
 			return "", &sessionError{ErrHistory, "save shell completions", err}
 		}

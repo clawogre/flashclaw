@@ -101,3 +101,16 @@ func TestReadDefaultPromptRejectsInvalidFiles(t *testing.T) {
 		})
 	}
 }
+
+func TestTimerAuthorityPromptIsShared(t *testing.T) {
+	const supplied = "  workspace instructions\n"
+	telegram, feishu := TelegramPrompt(supplied), FeishuPrompt(supplied)
+	for _, prompt := range []string{telegram, feishu} {
+		assert.True(t, strings.HasPrefix(prompt, supplied+"\n\n"))
+		assert.Equal(t, 1, strings.Count(prompt, timerAuthority))
+		assert.NotContains(t, prompt, "{{.TimerAuthority}}")
+	}
+	assert.Contains(t, telegram, "A shell completion-only turn can check job status, manage timers")
+	assert.NotContains(t, feishu, "A shell completion-only turn")
+	assert.True(t, strings.HasPrefix(feishu, supplied+"\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."))
+}

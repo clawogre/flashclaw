@@ -22,6 +22,7 @@ import (
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/telegram"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
@@ -193,6 +194,8 @@ func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	defer history.Close()
 	load, stop, _ := workspaceMemory(ctx, cfg, layout, path, history, provider.summaryModel, logger, recorder, nil)
 	defer stop()
+	ctx, stopTimers := timers.WithScheduler(ctx, time.Now(), logger)
+	defer stopTimers()
 	return serveTelegram(ctx, logger, cfg, layout, provider, history, path, load)
 }
 

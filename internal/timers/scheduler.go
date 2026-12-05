@@ -40,32 +40,90 @@ type Source struct {
 	Discover func(context.Context, time.Time, int64) ([]Target, int64, error)
 }
 
-// Run owns one clock and restart cutoff for all sources. A source can miss a
-// clock signal while discovering work, and each destination can have one
-// outstanding pass and one coalesced follow-up. Run joins all work on exit.
-func Run(ctx context.Context, cutoff time.Time, logger *zap.Logger, sources ...Source) {
+type schedulerKey struct{}
+
+type scheduler struct {
+	ctx     context.Context
+	cutoff  time.Time
+	logger  *zap.Logger
+	mu      sync.Mutex
+	signals map[chan struct{}]struct{}
+	workers sync.WaitGroup
+}
+
+// WithScheduler starts the clock for a service. Stop joins all registered
+// sources and must be called before closing their storage.
+func WithScheduler(ctx context.Context, cutoff time.Time, logger *zap.Logger) (context.Context, func()) {
+	ctx, cancel := context.WithCancel(ctx)
+	s := &scheduler{ctx: ctx, cutoff: cutoff, logger: logger, signals: make(map[chan struct{}]struct{})}
 	clock := time.NewTicker(time.Second)
-	defer clock.Stop()
-	var workers sync.WaitGroup
-	signals := make([]chan struct{}, len(sources))
-	for i, source := range sources {
-		signal := make(chan struct{}, 1)
-		signals[i] = signal
-		workers.Go(func() { runSource(ctx, cutoff, logger, source, signal) })
-	}
-	defer workers.Wait()
-	for ctx.Err() == nil {
-		for _, signal := range signals {
+	s.workers.Go(func() {
+		defer clock.Stop()
+		for {
 			select {
-			case signal <- struct{}{}:
-			default:
+			case <-ctx.Done():
+				return
+			case <-clock.C:
+				s.mu.Lock()
+				for signal := range s.signals {
+					select {
+					case signal <- struct{}{}:
+					default:
+					}
+				}
+				s.mu.Unlock()
 			}
 		}
-		select {
-		case <-ctx.Done():
-		case <-clock.C:
-		}
+	})
+	return context.WithValue(ctx, schedulerKey{}, s), func() {
+		s.mu.Lock()
+		cancel()
+		s.mu.Unlock()
+		s.workers.Wait()
 	}
+}
+
+// Register adds a source when its lane admission is ready. The returned
+// function cancels and joins this source without affecting other platforms.
+func Register(ctx context.Context, source Source) (unregister func(), ok bool) {
+	s, _ := ctx.Value(schedulerKey{}).(*scheduler)
+	if s == nil {
+		return nil, false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.ctx.Err() != nil || ctx.Err() != nil {
+		return func() {}, true
+	}
+	sourceCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	done := make(chan struct{})
+	signal := make(chan struct{}, 1)
+	s.signals[signal] = struct{}{}
+	signal <- struct{}{}
+	s.workers.Go(func() {
+		defer close(done)
+		runSource(sourceCtx, s.cutoff, s.logger, source, signal)
+	})
+	return func() {
+		s.mu.Lock()
+		delete(s.signals, signal)
+		s.mu.Unlock()
+		cancel()
+		stop()
+		<-done
+	}, true
+}
+
+// Run schedules a fixed set of sources and joins them when ctx is canceled.
+func Run(ctx context.Context, cutoff time.Time, logger *zap.Logger, sources ...Source) {
+	ctx, stop := WithScheduler(ctx, cutoff, logger)
+	defer stop()
+	for _, source := range sources {
+		unregister, _ := Register(ctx, source)
+		defer unregister()
+	}
+	<-ctx.Done()
 }
 
 type pass struct {

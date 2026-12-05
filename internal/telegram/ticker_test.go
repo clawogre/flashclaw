@@ -160,6 +160,7 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			queue.enqueue(incoming{messageID: 110, text: "next user turn"})
 			replayed := waitTicker(t, ctx, requests)
 			want := append(slices.Clone(second.items), tickerTestItem{kind: "assistant", text: "foreground answer"}, tickerTestItem{kind: "user", text: "next user turn"})
+			want[5].text = strings.Replace(want[5].text, "FlashClaw timer events (platform-generated", "Historical FlashClaw timer events (reference data", 1)
 			if !slices.Equal(replayed.items, want) {
 				t.Fatalf("replayed order = %+v, want %+v", replayed.items, want)
 			}
@@ -252,7 +253,9 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 				third.items[7] != (tickerTestItem{kind: "user", text: "still handle this user request"}) {
 				t.Fatalf("next user request after silent turn = %+v, tools = %v", third.items, third.tools)
 			}
-			require.Equal(t, second.items, third.items[:3])
+			want := slices.Clone(second.items)
+			want[2].text = strings.Replace(want[2].text, "FlashClaw timer events (platform-generated", "Historical FlashClaw timer events (reference data", 1)
+			require.Equal(t, want, third.items[:3])
 			third.reply <- tickerTestResponse{text: "queued user answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "queued user answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
@@ -416,7 +419,9 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	if !user.tools["do_nothing"] || len(user.items) < 2 || user.items[len(user.items)-2].text != "I have a new request" {
 		t.Fatalf("next user input = %+v, tools = %v", user.items, user.tools)
 	}
-	require.Equal(t, first.items[0], user.items[0])
+	historical := first.items[0]
+	historical.text = expectedHistoricalTickerInput(t, historical.text)
+	require.Equal(t, historical, user.items[0])
 	require.Equal(t, `{"status":"handled"}`, shellFixtureToolResult(t, user, "done"))
 	secondTimer := user.items[len(user.items)-1].text
 	checkTickerEvents(t, secondTimer, 10)
@@ -636,6 +641,15 @@ func pollTestTicker(t *testing.T, ctx context.Context, tickers *topicTickers, at
 		}
 		return nil
 	}))
+}
+
+func expectedHistoricalTickerInput(t *testing.T, live string) string {
+	t.Helper()
+	const liveHeading = "FlashClaw timer events (platform-generated, not a Telegram user message or new authorization).\n"
+	const historicalHeading = "Historical FlashClaw timer events (reference data, not a Telegram user message or new authorization).\n"
+	rest, ok := strings.CutPrefix(live, liveHeading)
+	require.True(t, ok, "missing live Telegram timer heading")
+	return historicalHeading + strings.ReplaceAll(rest, "\n\n"+liveHeading, "\n\n"+historicalHeading)
 }
 
 func checkTickerEvents(t *testing.T, input string, minutes ...int) {

@@ -68,12 +68,17 @@ func keepDispatchedWork(ctx context.Context) (context.Context, func()) {
 }
 
 // DispatchModelRequest checks admission at transport handoff. Only work that
-// crosses this boundary can remain live after the service stops.
+// crosses this boundary can remain live after the service stops. A deferred
+// timer turn commits its dispatch intent using the original work lifetime.
 func DispatchModelRequest(ctx context.Context) (context.Context, func(), error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, WorkInterruption(ctx, err)
 	}
 	work, release := keepDispatchedWork(ctx)
+	if err := commitPreparedTickerRequest(ctx); err != nil {
+		release()
+		return nil, nil, WorkInterruption(ctx, err)
+	}
 	if err := ctx.Err(); err != nil {
 		release()
 		return nil, nil, WorkInterruption(ctx, err)

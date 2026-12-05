@@ -201,6 +201,9 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 			message.ImageIDs, message.ImageGroupID, message.LabelImageIDs = turn.ImageIDs, turn.ImageGroupID, len(turn.ImageIDs) != 0
 			initial = false
 		}
+		if activeHistory {
+			message.Content = historicalTickerInput(message.Content)
+		}
 		if unfinished {
 			quoted, _ := json.Marshal(message.Content)
 			message.Content = unfinishedHistoryHeading + string(quoted)
