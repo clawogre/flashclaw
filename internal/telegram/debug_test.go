@@ -116,6 +116,66 @@ func (s *debugCountingStore) LoadContext(ctx context.Context, key conversation.K
 	return s.emptyContextStore.LoadContext(ctx, key)
 }
 
+func withDebugTopicAnchor(m *models.Message) {
+	m.Chat.IsForum = true
+	m.ReplyToMessage = &models.Message{
+		ID: m.MessageThreadID, Chat: m.Chat, From: m.From,
+		IsTopicMessage: true, MessageThreadID: m.MessageThreadID,
+		ForumTopicCreated: &models.ForumTopicCreated{Name: "Synthetic topic"},
+	}
+}
+
+func TestValidDebugMessageWithTopicAnchor(t *testing.T) {
+	const chatID, userID = -100123, 456
+	for _, tc := range []struct {
+		name string
+		edit func(*models.Message)
+		want bool
+	}{
+		{name: "exact anchor", want: true},
+		{name: "anchor without thread fields", want: true, edit: func(m *models.Message) {
+			m.ReplyToMessage.IsTopicMessage = false
+			m.ReplyToMessage.MessageThreadID = 0
+		}},
+		{name: "quote", edit: func(m *models.Message) { m.Quote = &models.TextQuote{Text: "synthetic quote"} }},
+		{name: "external reply", edit: func(m *models.Message) { m.ExternalReply = &models.ExternalReplyInfo{} }},
+		{name: "story reply", edit: func(m *models.Message) { m.ReplyToStory = &models.Story{} }},
+		{name: "checklist task reply", edit: func(m *models.Message) { m.ReplyToChecklistTaskID = 1 }},
+		{name: "poll option reply", edit: func(m *models.Message) { m.ReplyToPollOptionID = "synthetic-option" }},
+		{name: "other message in the same topic", edit: func(m *models.Message) {
+			m.ReplyToMessage.ID++
+			m.ReplyToMessage.ForumTopicCreated = nil
+		}},
+		{name: "different starter ID", edit: func(m *models.Message) { m.ReplyToMessage.ID++ }},
+		{name: "different chat", edit: func(m *models.Message) { m.ReplyToMessage.Chat.ID-- }},
+		{name: "contradictory nested thread ID", edit: func(m *models.Message) { m.ReplyToMessage.MessageThreadID++ }},
+		{name: "missing topic creation marker", edit: func(m *models.Message) { m.ReplyToMessage.ForumTopicCreated = nil }},
+		{name: "private", edit: func(m *models.Message) {
+			m.Chat = models.Chat{ID: userID, Type: models.ChatTypePrivate}
+			m.ReplyToMessage.Chat = m.Chat
+		}},
+		{name: "general", edit: func(m *models.Message) {
+			m.MessageThreadID = 1
+			m.ReplyToMessage.ID = 1
+			m.ReplyToMessage.MessageThreadID = 1
+		}},
+		{name: "non-forum supergroup", edit: func(m *models.Message) {
+			m.Chat.IsForum = false
+			m.ReplyToMessage.Chat.IsForum = false
+		}},
+		{name: "missing inbound topic marker", edit: func(m *models.Message) { m.IsTopicMessage = false }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := commandUpdate(100, 42, chatID, userID, "/debug").Message
+			withDebugTopicAnchor(m)
+			if tc.edit != nil {
+				tc.edit(m)
+			}
+			assert.Equal(t, tc.want, validDebugMessage(m, userID))
+		})
+	}
+}
+
 func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const group, private, user = int64(-123), int64(456), int64(456)
@@ -125,6 +185,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 		defer cancel()
 		core, logs := observer.New(zap.InfoLevel)
 		var modelCalls atomic.Int32
+		var waitReturned atomic.Bool
 		releaseBatch := make(chan struct{})
 		releaseFailedReply := make(chan struct{})
 		provider := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
@@ -133,6 +194,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 				return "", context.Canceled
 			}
 			wait := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", args)
+			waitReturned.Store(true)
 			assert.Contains(t, wait.Output, "tool call canceled")
 			return "", ctx.Err()
 		})
@@ -159,8 +221,9 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 		})
 		add(group, thread, "/debug", func(m *models.Message) { m.ReplyToMessage = &models.Message{ID: 100} })
 		add(group, thread, "/debug", func(m *models.Message) { m.Quote = &models.TextQuote{Text: "synthetic quote"} })
-		add(group, thread, "/debug@FlashClaw_Test_Bot", nil)
-		add(group, thread, "/debug", nil)
+		firstAccepted := len(batch)
+		add(group, thread, "/debug@FlashClaw_Test_Bot", withDebugTopicAnchor)
+		add(group, thread, "/debug", withDebugTopicAnchor)
 		add(group, thread+1, "/debug", nil)
 		add(private, 0, "/debug", func(m *models.Message) { m.Chat.Type = models.ChatTypePrivate })
 
@@ -240,10 +303,15 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 		close(releaseFailedReply)
 		synctest.Wait()
 		assert.Equal(t, int32(4), replies.Load())
+		assert.False(t, waitReturned.Load())
 		assert.Equal(t, int32(1), modelCalls.Load())
 		assert.Equal(t, int32(1), store.begins.Load())
 		assert.Equal(t, int32(1), store.loads.Load())
-		assert.Len(t, logs.FilterMessage("Telegram debug snapshot").All(), 4)
+		snapshots := logs.FilterMessage("Telegram debug snapshot")
+		assert.Len(t, snapshots.All(), 4)
+		for _, u := range batch[firstAccepted:] {
+			assert.Len(t, snapshots.FilterField(zap.Int("debug_message_id", u.Message.ID)).All(), 1)
+		}
 		failures := logs.FilterMessage("Telegram debug reply failed").All()
 		if assert.Len(t, failures, 1) {
 			id, _ := failures[0].ContextMap()["debug_id"].(string)
