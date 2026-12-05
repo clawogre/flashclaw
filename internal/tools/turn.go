@@ -95,7 +95,7 @@ func WithShellCompletion(ctx context.Context) context.Context {
 
 var doNothing = Definition{
 	Name:        "do_nothing",
-	Description: "End the current Telegram turn without a final reply. Give a reason to show in progress. Call this tool on its own.",
+	Description: "End the current turn without a final reply. Give a reason to show in progress. Call this tool on its own.",
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["reason"],"properties":{"reason":{"type":"string"}}}`),
 }
 
@@ -103,7 +103,7 @@ var telegramDefinitions = slices.Concat(definitions, []Definition{
 	doNothing, manageTicker, queryShell, telegramWait, telegramQuestion, getImage, importImage,
 })
 
-// WithDoNothing binds silent completion to a Telegram turn.
+// WithDoNothing binds silent completion to the current turn.
 func WithDoNothing(ctx context.Context, finish func(string)) context.Context {
 	var completed bool
 	ctx = conversation.WithSilentCompletion(ctx, func() bool { return completed })

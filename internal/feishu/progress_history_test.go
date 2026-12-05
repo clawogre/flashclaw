@@ -67,7 +67,7 @@ func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
 				return "", io.ErrUnexpectedEOF
 			},
 		}}
-		_, finish := b.startProgress(t.Context(), "om_empty")
+		_, _, finish := b.startProgress(t.Context(), "om_empty")
 		time.Sleep(3 * progressInterval)
 		finish()
 	})

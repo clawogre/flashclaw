@@ -132,7 +132,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		// Keep the request within the lifetime of this chat worker.
 		defer func() { <-done }()
 	}
-	modelCtx, finishProgress := b.startProgress(ctx, in.id)
+	modelCtx, reportSilentCompletion, finishProgress := b.startProgress(ctx, in.id)
 	defer finishProgress()
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	if b.questions != nil {
@@ -142,6 +142,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 			return b.questions.ask(ctx, in, number, spec)
 		})
 	}
+	var silentReason string
+	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	if b.loadMemory != nil {
 		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.loadMemory)
 	}
@@ -156,6 +158,11 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	if err != nil {
 		b.reportModelFailure(ctx, queueTurn, in, err, turnID)
+		return
+	}
+	if silentReason != "" {
+		reportSilentCompletion(silentReason)
+		outcome = nil
 		return
 	}
 	if err := b.reply(ctx, in, richText(reply)); err != nil {
