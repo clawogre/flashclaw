@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -14,7 +15,8 @@ import (
 )
 
 func TestShellRecoveryGateProcessLifetime(t *testing.T) {
-	ctx := t.Context()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
 	path := filepath.Join(t.TempDir(), "history.sqlite3")
 	store, err := sqlite.Open(ctx, path)
 	require.NoError(t, err)
@@ -49,7 +51,10 @@ func TestShellRecoveryGateProcessLifetime(t *testing.T) {
 			// Pause at the transaction's final authorization check.
 			if leaderChecks == 4 {
 				close(recovering)
-				<-release
+				select {
+				case <-release:
+				case <-ctx.Done():
+				}
 			}
 		}
 		if ctx == waiterCtx {
@@ -58,31 +63,27 @@ func TestShellRecoveryGateProcessLifetime(t *testing.T) {
 		return history.authorize(ctx, scope)
 	})
 
-	type result struct {
-		wake *shellRecoveryWake
-		err  error
-	}
-	leader := make(chan result, 1)
+	unexpected := unexpectedShellRecoveryEnqueue(t)
+	accepted := make(chan sqlite.FeishuMapping, 1)
+	leader := make(chan error, 1)
 	go func() {
-		wake, err := gate.admit(leaderCtx, group)
-		leader <- result{wake, err}
+		leader <- gate.admit(leaderCtx, group, func(_ context.Context, got sqlite.FeishuMapping) bool {
+			accepted <- got
+			return true
+		})
 	}()
-	<-recovering
-	waiter := make(chan result, 1)
+	awaitShellRecoveryTest(t, ctx, recovering)
+	waiter := make(chan error, 1)
 	go func() {
-		wake, err := gate.admit(waiterCtx, group)
-		waiter <- result{wake, err}
+		waiter <- gate.admit(waiterCtx, group, unexpected)
 	}()
-	<-waiterAuthorized
+	awaitShellRecoveryTest(t, ctx, waiterAuthorized)
 	cancelWaiter()
-	gotWaiter := <-waiter
+	gotWaiter := awaitShellRecoveryTest(t, ctx, waiter)
 	close(release)
-	gotLeader := <-leader
-	require.ErrorIs(t, gotWaiter.err, context.Canceled)
-	assert.Nil(t, gotWaiter.wake)
-	require.NoError(t, gotLeader.err)
-	require.NotNil(t, gotLeader.wake)
-	assert.Equal(t, group, gotLeader.wake.mapping)
+	require.ErrorIs(t, gotWaiter, context.Canceled)
+	require.NoError(t, awaitShellRecoveryTest(t, ctx, leader))
+	assert.Equal(t, group, awaitShellRecoveryTest(t, ctx, accepted))
 	assertShellRecoveryState(t, store, scope, "leftover", conversation.ShellInterruptedRestart)
 	assertShellRecoveryState(t, store, telegram, "telegram", conversation.ShellRunning)
 
@@ -92,27 +93,21 @@ func TestShellRecoveryGateProcessLifetime(t *testing.T) {
 	for range 12 {
 		callers.Go(func() {
 			<-start
-			wake, err := gate.admit(ctx, group)
-			assert.NoError(t, err)
-			assert.Nil(t, wake)
+			assert.NoError(t, gate.admit(ctx, group, unexpected))
 		})
 	}
 	close(start)
 	callers.Wait()
 	assertShellRecoveryState(t, store, scope, "live", conversation.ShellRunning)
 
-	wake, err := gate.admit(ctx, other)
-	require.NoError(t, err)
-	assert.Nil(t, wake)
+	require.NoError(t, gate.admit(ctx, other, unexpected))
 	for _, bad := range []sqlite.FeishuMapping{
 		{Key: group.Key, Scope: other.Scope},
 		{Key: other.Key, Scope: group.Scope},
 		{Key: telegram.Key, Scope: group.Scope},
 		{Key: conversation.Key{ThreadID: -1000}, Scope: group.Scope},
 	} {
-		wake, err := gate.admit(ctx, bad)
-		assert.Error(t, err)
-		assert.Nil(t, wake)
+		assert.Error(t, gate.admit(ctx, bad, unexpected))
 	}
 	topics, err := store.PendingShellCompletionTopics(ctx, group.Key.ChatID, 10)
 	require.NoError(t, err)
@@ -155,9 +150,9 @@ func TestShellRecoveryGateDeniedAdmission(t *testing.T) {
 				}
 				return allowsScope(cfg, scope)
 			})
-			wake, err := gate.admit(opCtx, group)
+			unexpected := unexpectedShellRecoveryEnqueue(t)
+			err = gate.admit(opCtx, group, unexpected)
 			require.Error(t, err)
-			assert.Nil(t, wake)
 			state := conversation.ShellRunning
 			if mode != "revoked before commit" {
 				assert.ErrorIs(t, err, context.Canceled)
@@ -171,20 +166,128 @@ func TestShellRecoveryGateDeniedAdmission(t *testing.T) {
 			if mode == "canceled after commit" {
 				seedShellRecoveryJob(t, store, scope, "postcommit")
 			}
-			wake, err = gate.admit(ctx, group)
-			require.NoError(t, err)
-			require.NotNil(t, wake)
-			assert.Equal(t, group, wake.mapping)
+			accepted := 0
+			require.NoError(t, gate.admit(ctx, group, func(_ context.Context, got sqlite.FeishuMapping) bool {
+				assert.Equal(t, group, got)
+				accepted++
+				return true
+			}))
+			assert.Equal(t, 1, accepted)
 			assertShellRecoveryState(t, store, scope, "leftover", conversation.ShellInterruptedRestart)
 			if mode == "canceled after commit" {
 				assertShellRecoveryState(t, store, scope, "postcommit", conversation.ShellRunning)
 			}
 
 			cfg.GroupChatIDs = nil
-			wake, err = gate.admit(ctx, group)
-			assert.Error(t, err)
-			assert.Nil(t, wake)
+			assert.Error(t, gate.admit(ctx, group, unexpected))
 		})
+	}
+}
+
+func TestShellRecoveryGateRetriesUnacceptedWake(t *testing.T) {
+	for _, mode := range []string{"rejected", "canceled before acceptance"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "history.sqlite3"))
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, store.Close()) })
+			group := seedShellRecoveryMapping(t, store, "oc_group", true)
+			other := seedShellRecoveryMapping(t, store, "oc_private", false)
+			scope := conversation.ShellJobScope{Key: group.Key}
+			seedShellRecoveryJob(t, store, scope, "completion")
+			pending, err := store.RecordShellExit(ctx, scope, conversation.ShellJob{
+				ID: "completion", State: conversation.ShellExited, ExitCode: new(0),
+			})
+			require.NoError(t, err)
+			require.True(t, pending)
+
+			cfg := fixtureConfig
+			gate := newShellRecoveryGate(store, func(_ context.Context, scope sqlite.FeishuScope) bool {
+				return allowsScope(cfg, scope)
+			})
+			firstCtx, cancelFirst := context.WithCancel(ctx)
+			defer cancelFirst()
+			entered := make(chan sqlite.FeishuMapping, 1)
+			reject := make(chan struct{})
+			first := make(chan error, 1)
+			go func() {
+				first <- gate.admit(firstCtx, group, func(ctx context.Context, got sqlite.FeishuMapping) bool {
+					entered <- got
+					select {
+					case <-reject:
+					case <-ctx.Done():
+					}
+					return false
+				})
+			}()
+			assert.Equal(t, group, awaitShellRecoveryTest(t, ctx, entered))
+
+			// The callback is still in flight. Other admissions and the main
+			// SQLite writer must be available while it waits.
+			unexpected := unexpectedShellRecoveryEnqueue(t)
+			overlap := make(chan error, 1)
+			unrelated := make(chan error, 1)
+			go func() { overlap <- gate.admit(ctx, group, unexpected) }()
+			go func() { unrelated <- gate.admit(ctx, other, unexpected) }()
+			require.NoError(t, awaitShellRecoveryTest(t, ctx, overlap))
+			require.NoError(t, awaitShellRecoveryTest(t, ctx, unrelated))
+			created, err := store.CreateShellJob(ctx, scope, "live", "")
+			require.NoError(t, err)
+			require.True(t, created)
+
+			if mode == "rejected" {
+				close(reject)
+				require.NoError(t, awaitShellRecoveryTest(t, ctx, first))
+			} else {
+				cancelFirst()
+				require.ErrorIs(t, awaitShellRecoveryTest(t, ctx, first), context.Canceled)
+			}
+
+			cfg.GroupChatIDs = nil
+			require.Error(t, gate.admit(ctx, group, unexpected))
+			cfg.GroupChatIDs = fixtureConfig.GroupChatIDs
+			cancelFirst()
+			require.ErrorIs(t, gate.admit(firstCtx, group, unexpected), context.Canceled)
+
+			retryCtx, cancelRetry := context.WithCancel(ctx)
+			defer cancelRetry()
+			accepted := 0
+			err = gate.admit(retryCtx, group, func(_ context.Context, got sqlite.FeishuMapping) bool {
+				assert.Equal(t, group, got)
+				accepted++
+				cancelRetry() // The synthetic queue already accepted the wake.
+				return true
+			})
+			assert.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, 1, accepted)
+			require.NoError(t, gate.admit(ctx, group, unexpected))
+			require.NoError(t, gate.admit(ctx, other, unexpected))
+			assertShellRecoveryState(t, store, scope, "live", conversation.ShellRunning)
+			topics, err := store.PendingShellCompletionTopics(ctx, group.Key.ChatID, 10)
+			require.NoError(t, err)
+			assert.Equal(t, []int{group.Key.ThreadID}, topics)
+		})
+	}
+}
+
+func unexpectedShellRecoveryEnqueue(t *testing.T) enqueueShellRecoveryWake {
+	t.Helper()
+	return func(_ context.Context, mapping sqlite.FeishuMapping) bool {
+		t.Errorf("unexpected shell recovery wake for %v", mapping)
+		return false
+	}
+}
+
+func awaitShellRecoveryTest[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
+	t.Helper()
+	select {
+	case result := <-ch:
+		return result
+	case <-ctx.Done():
+		t.Fatal("waiting for shell recovery test:", ctx.Err())
+		var zero T
+		return zero
 	}
 }
 

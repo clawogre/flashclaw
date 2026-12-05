@@ -22,18 +22,19 @@ type shellRecoveryGate struct {
 }
 
 type shellRecoveryAttempt struct {
-	done    chan struct{}
-	err     error // Published by closing done.
-	pending bool  // Protected by the gate mutex.
+	done      chan struct{}
+	err       error // Published by closing done.
+	pending   bool  // Protected by the gate mutex.
+	enqueuing bool  // Protected by the gate mutex.
 }
 
-// shellRecoveryWake identifies the mapping with a pending completion at
-// recovery commit. Future Feishu service wiring owns this wake and must route
-// it to that mapping's completion lifecycle, which revalidates access and
-// current-generation pending work before claiming it.
-type shellRecoveryWake struct {
-	mapping sqlite.FeishuMapping
-}
+// enqueueShellRecoveryWake attempts synchronous acceptance by the verified
+// mapping's original conversation queue. The callback must honor cancellation
+// before acceptance. True means the queue accepted the wake, even if ctx was
+// canceled afterward. False means definitely not accepted.
+// Acceptance is local to the queue. The consumer must revalidate the exact
+// mapping, authorization and current generation before claiming durable work.
+type enqueueShellRecoveryWake func(context.Context, sqlite.FeishuMapping) bool
 
 func newShellRecoveryGate(writer *sqlite.Store, authorize func(context.Context, sqlite.FeishuScope) bool) *shellRecoveryGate {
 	return &shellRecoveryGate{
@@ -59,11 +60,13 @@ func (g *shellRecoveryGate) checkAdmission(ctx context.Context, mapping sqlite.F
 	return nil
 }
 
-// admit gates task admission. A nil error permits admission, with an optional
-// wake handed to at most one authorized caller. Waiters can cancel independently.
-func (g *shellRecoveryGate) admit(ctx context.Context, mapping sqlite.FeishuMapping) (*shellRecoveryWake, error) {
+// admit gates task admission. An optional enqueue runs after recovery commits.
+// Overlapping admissions skip an in-flight enqueue. A later authorized
+// admission can retry a wake that the queue did not accept. The returned error
+// describes admission. Acceptance is recorded even if admission is later denied.
+func (g *shellRecoveryGate) admit(ctx context.Context, mapping sqlite.FeishuMapping, enqueue enqueueShellRecoveryWake) error {
 	if err := g.checkAdmission(ctx, mapping); err != nil {
-		return nil, err
+		return err
 	}
 
 	g.mu.Lock()
@@ -78,32 +81,43 @@ func (g *shellRecoveryGate) admit(ctx context.Context, mapping sqlite.FeishuMapp
 	if exists {
 		select {
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		case <-attempt.done:
 		}
 	} else {
 		g.recover(ctx, mapping, attempt)
 	}
 	if err := ctx.Err(); err != nil {
-		return nil, err
+		return err
 	}
 	if attempt.err != nil {
-		return nil, attempt.err
-	}
-	if err := g.checkAdmission(ctx, mapping); err != nil {
-		return nil, err
+		return attempt.err
 	}
 
 	g.mu.Lock()
-	defer g.mu.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, err
+	tryEnqueue := enqueue != nil && attempt.pending && !attempt.enqueuing
+	if tryEnqueue {
+		attempt.enqueuing = true
 	}
-	if !attempt.pending {
-		return nil, nil
+	g.mu.Unlock()
+
+	err := g.checkAdmission(ctx, mapping)
+	if !tryEnqueue {
+		return err
 	}
-	attempt.pending = false
-	return &shellRecoveryWake{mapping: mapping}, nil
+
+	accepted := err == nil && enqueue(ctx, mapping)
+	g.mu.Lock()
+	attempt.enqueuing = false
+	if accepted {
+		attempt.pending = false
+	}
+	g.mu.Unlock()
+
+	if err != nil {
+		return err
+	}
+	return g.checkAdmission(ctx, mapping)
 }
 
 func (g *shellRecoveryGate) recover(ctx context.Context, mapping sqlite.FeishuMapping, attempt *shellRecoveryAttempt) {
