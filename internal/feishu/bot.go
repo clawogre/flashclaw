@@ -80,7 +80,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 	scope := scopeFor(b.cfg, in)
-	if !b.history.authorize(ctx, scope) || (!in.group && !in.privateAuthorized) {
+	if b.history == nil || b.history.writer == nil || !b.history.authorize(ctx, scope) || (!in.group && !in.privateAuthorized) {
 		return
 	}
 	turnID := rand.Text()
@@ -96,6 +96,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 	defer b.history.enter(key)()
+	readShellJob := b.history.bindShellQuery(ctx, key, scope)
 
 	images, imageID, imageImport, imageErr := b.turnImages(ctx, key, scope, &in)
 	if imageErr != nil && in.image {
@@ -127,6 +128,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	defer finishProgress()
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
+	if readShellJob != nil {
+		modelCtx = tools.WithFeishuShellQuery(modelCtx, readShellJob)
+	}
 	if b.questions != nil {
 		var number int
 		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) ([]int, error) {

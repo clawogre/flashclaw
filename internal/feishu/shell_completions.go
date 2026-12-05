@@ -24,13 +24,13 @@ func (h *History) shellCompletionSource(tryWake enqueueShellRecoveryWake) timers
 			}
 			targets := make([]timers.Target, 0, len(page))
 			for _, mapping := range page {
-				if !h.authorizeShellCompletion(ctx, mapping.Scope) {
+				if !h.authorizeShellScope(ctx, mapping.Scope) {
 					continue
 				}
 				targets = append(targets, timers.Target{
 					ID: int64(mapping.Key.ThreadID),
 					Open: func(ctx context.Context) (timers.Operations, error) {
-						bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellCompletion)
+						bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellScope)
 						if err != nil {
 							return timers.Operations{}, errors.New("open Feishu shell completion mapping")
 						}
@@ -46,7 +46,7 @@ func (h *History) shellCompletionSource(tryWake enqueueShellRecoveryWake) timers
 						}}, nil
 					},
 					Wake: func(ctx context.Context, _ int) {
-						if h.authorizeShellCompletion(ctx, mapping.Scope) {
+						if h.authorizeShellScope(ctx, mapping.Scope) {
 							tryWake(ctx, mapping)
 						}
 					},
@@ -64,7 +64,7 @@ func (h *History) shellCompletionSource(tryWake enqueueShellRecoveryWake) timers
 // deliverShellCompletion claims one event from the original mapping. A
 // delivery error leaves the claim consumed because the send may have succeeded.
 func (h *History) deliverShellCompletion(ctx context.Context, mapping sqlite.FeishuMapping, deliver func(context.Context, sqlite.FeishuMapping, conversation.ShellCompletion) error) error {
-	bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellCompletion)
+	bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellScope)
 	if err != nil {
 		return err
 	}
@@ -76,7 +76,7 @@ func (h *History) deliverShellCompletion(ctx context.Context, mapping sqlite.Fei
 }
 
 // Match the inbound private-chat rule as well as the current group allowlist.
-func (h *History) authorizeShellCompletion(ctx context.Context, scope sqlite.FeishuScope) bool {
+func (h *History) authorizeShellScope(ctx context.Context, scope sqlite.FeishuScope) bool {
 	return h.authorize(ctx, scope) && chatID.MatchString(scope.ChatID) &&
 		(scope.ChatKind != "p2p" || !slices.Contains(h.cfg.GroupChatIDs, scope.ChatID))
 }
