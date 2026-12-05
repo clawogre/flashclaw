@@ -1,15 +1,23 @@
 package feishu
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	"flashclaw/internal/conversation"
 )
 
 type sdkHTTPFunc func(*http.Request) (*http.Response, error)
@@ -110,4 +118,133 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 
 	_, err := questionSender(api)(t.Context(), incoming{chat: "oc_mismatch", id: in.id}, 1, progressContent("wrong chat"))
 	require.Error(t, err)
+}
+
+func TestOfflineFeishuSmilePost(t *testing.T) {
+	const smileContent = `{"zh_cn":{"content":[[{"tag":"text","text":"你好  "},{"tag":"emotion","emoji_type":"SMILE"},{"tag":"text","text":"  👋"}]]}}`
+	const smileOnlyContent = `{"zh_cn":{"content":[[{"tag":"emotion","emoji_type":"SMILE"}]]}}`
+	const receipt = `{"code":0,"data":{"message_id":"om_answer"}}`
+	for _, tc := range []struct {
+		name        string
+		status      int
+		response    string
+		waitErr     error
+		payload     string
+		wantSuccess bool
+	}{
+		{name: "mixed post accepted by fake", status: 200, response: receipt, wantSuccess: true},
+		{name: "emotion only accepted by fake", status: 200, response: receipt, payload: smileOnlyContent, wantSuccess: true},
+		{name: "transport error", waitErr: errors.New("fixture-secret")},
+		{name: "timeout", waitErr: context.DeadlineExceeded},
+		{name: "canceled", waitErr: context.Canceled},
+		{name: "rate limit", status: 429, response: `{"code":99991400}`},
+		{name: "unknown HTTP rejection", status: 400, response: `{"code":123456789,"msg":"invalid parameter fixture-secret"}`},
+		{name: "unknown API rejection", status: 200, response: `{"code":123456789}`},
+		{name: "server failure", status: 500, response: `{"code":123456789}`},
+		{name: "gateway timeout", status: 504, response: `{"code":123456789}`},
+		{name: "malformed envelope", status: 400, response: `{"code":123456789`},
+		{name: "missing code and receipt", status: 200, response: `{}`},
+		{name: "missing receipt", status: 200, response: `{"code":0}`},
+		{name: "malformed receipt", status: 400, response: `{"code":123456789,"data":{"message_id":42}}`},
+		{name: "error with receipt", status: 400, response: `{"code":123456789,"data":{"message_id":"om_answer"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, accepted := accept(fixtureConfig, fixtureEvent(t))
+			require.True(t, accepted)
+			content := tc.payload
+			if content == "" {
+				content = smileContent
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			posts := 0
+			api := lark.NewClient("cli_failurefixture", "fake-value",
+				lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+				lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+					assert.Equal(t, "feishu.example.invalid", req.URL.Host)
+					assert.Equal(t, http.MethodPost, req.Method)
+					status, data := http.StatusOK, `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
+					if req.URL.Path != "/open-apis/auth/v3/tenant_access_token/internal" {
+						posts++
+						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+						assert.Equal(t, "receive_id_type=chat_id", req.URL.RawQuery)
+						assert.Equal(t, "Bearer synthetic-token", req.Header.Get("Authorization"))
+						var body map[string]string
+						if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
+							assert.Equal(t, map[string]string{
+								"receive_id": "oc_private",
+								"msg_type":   "post",
+								"content":    content,
+								"uuid":       "d5084c312ad91745717a789c1749aafa",
+							}, body)
+						}
+						if tc.waitErr != nil {
+							if tc.waitErr == context.Canceled {
+								cancel()
+							}
+							return nil, tc.waitErr
+						}
+						status, data = tc.status, tc.response
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(data)),
+						Header: http.Header{"Content-Type": {"application/json"}}}, nil
+				})))
+			err := sendPost(ctx, api, in, content)
+			if tc.wantSuccess {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorIs(t, err, errPostUnconfirmed)
+			}
+			assert.Equal(t, 1, posts)
+		})
+	}
+}
+
+func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		reply      string
+		content    string
+		rejectPost bool
+	}{
+		{"marker only", ":feishu-SMILE:", `{"zh_cn":{"content":[[{"tag":"md","text":":feishu-SMILE:"}]]}}`, false},
+		{"mixed plain text", "你好  :feishu-SMILE:  👋", `{"zh_cn":{"content":[[{"tag":"md","text":"你好  :feishu-SMILE:  👋"}]]}}`, false},
+		{"Markdown and Unicode", "**你好** 👋 :feishu-SMILE:", `{"zh_cn":{"content":[[{"tag":"md","text":"**你好** 👋 :feishu-SMILE:"}]]}}`, false},
+		{"literal brackets and rejection", "[OK] :feishu-SMILE: 👋", `{"zh_cn":{"content":[[{"tag":"text","text":"[OK] :feishu-SMILE: 👋"}]]}}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in, accepted := accept(fixtureConfig, fixtureEvent(t))
+			require.True(t, accepted)
+			core, logs := observer.New(zap.WarnLevel)
+			posts := 0
+			b := bot{
+				cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core),
+				model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
+					return tc.reply, nil
+				}),
+				reply: func(_ context.Context, target incoming, content string) error {
+					posts++
+					assert.Equal(t, in, target)
+					assert.Equal(t, tc.content, content)
+					if tc.rejectPost {
+						return errors.New("fixture-secret")
+					}
+					return nil
+				},
+			}
+			b.turn(t.Context(), in)
+			assert.Equal(t, 1, posts)
+			entries := logs.All()
+			if tc.rejectPost {
+				require.Len(t, entries, 1)
+				assert.Equal(t, "Feishu reply failed", entries[0].Message)
+				fields := entries[0].ContextMap()
+				assert.Equal(t, "final_send_unconfirmed", fields["reason"])
+				assert.NotContains(t, fmt.Sprint(fields), "fixture-secret")
+			} else {
+				assert.Empty(t, entries)
+			}
+		})
+	}
 }

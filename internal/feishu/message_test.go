@@ -48,6 +48,14 @@ func accept(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incoming, bool) 
 	return in, in.id != ""
 }
 
+func TestAcceptPreservesLiteralEmotionText(t *testing.T) {
+	event := fixtureEvent(t)
+	event.Event.Message.Content = new(`{"text":"你好  [OK] :feishu-SMILE: 👋"}`)
+	in, ok := accept(fixtureConfig, event)
+	require.True(t, ok)
+	assert.Equal(t, "你好  [OK] :feishu-SMILE: 👋", in.text)
+}
+
 func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 	const marker = "FlashClaw timer events (platform-generated"
 	const quoted = "“FlashClaw timer events” (quoted Feishu text"
