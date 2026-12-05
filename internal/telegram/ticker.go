@@ -2,8 +2,6 @@ package telegram
 
 import (
 	"context"
-	"errors"
-	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -11,9 +9,10 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/timers"
 )
 
-const tickerBatchSize = 64
+const tickerBatchSize = timers.BatchSize
 
 type tickerTopicKey struct{}
 
@@ -164,88 +163,52 @@ func (t *topicTickers) reset() {
 	t.display.mu.Unlock()
 }
 
-func pollTickers(ctx context.Context, store conversation.TickerStore, chatID int64, now time.Time, topic func(int) *topicTickers) error {
-	_, fireErr := store.FireTickers(ctx, chatID, now, tickerBatchSize)
-	threads, err := store.PendingTickerTopics(ctx, chatID, maxTopics)
-	if err != nil {
-		return errors.Join(fireErr, err)
+func tickerTarget(store conversation.TickerStore, chatID int64, wake func(context.Context, conversation.Key)) timers.Target {
+	return timers.Target{
+		ID: chatID,
+		Open: func(context.Context) (timers.Operations, error) {
+			return timers.Operations{
+				Recover: func(ctx context.Context, at time.Time) ([]int, error) {
+					return store.ResumeTickers(ctx, chatID, at, maxTopics)
+				},
+				Fire: func(ctx context.Context, at time.Time, limit int) (int, error) {
+					return store.FireTickers(ctx, chatID, at, limit)
+				},
+				Pending: func(ctx context.Context) ([]int, error) {
+					return store.PendingTickerTopics(ctx, chatID, maxTopics)
+				},
+			}, nil
+		},
+		Wake: func(ctx context.Context, thread int) {
+			wake(ctx, conversation.Key{ChatID: chatID, ThreadID: thread})
+		},
 	}
-	for _, thread := range threads {
-		if t := topic(thread); t != nil {
-			t.notify()
-		}
-	}
-	return fireErr
 }
 
-func resumeTickers(ctx context.Context, store conversation.TickerStore, chatID int64, at time.Time, topic func(int) *topicTickers) error {
-	startup, cancel := context.WithTimeout(ctx, sendTimeout)
-	defer cancel()
-	threads, err := store.ResumeTickers(startup, chatID, at, maxTopics)
-	if err != nil {
-		return fmt.Errorf("resume Telegram timers: %w", err)
+// TickerSource selects the configured chats and routes pending timer
+// notifications to the owning topic through wake.
+func TickerSource(store conversation.TickerStore, chatIDs []int64, wake func(context.Context, conversation.Key)) timers.Source {
+	targets := make(map[int64]timers.Target, len(chatIDs))
+	initial := make([]timers.Target, 0, len(chatIDs))
+	for _, chatID := range chatIDs {
+		target := tickerTarget(store, chatID, wake)
+		targets[chatID] = target
+		initial = append(initial, target)
 	}
-	for _, thread := range threads {
-		topic(thread)
-	}
-	return nil
-}
-
-// Each chat keeps at most one queued wake. A busy or recovering chat does not
-// hold up dispatch to other chats, and each still has its own firing batch.
-func runTickerDispatch(ctx context.Context, store conversation.TickerStore, chatIDs []int64, wakes map[int64]chan struct{}, logger *zap.Logger) {
-	clock := time.NewTicker(time.Second)
-	defer clock.Stop()
-	for ctx.Err() == nil {
-		active, err := store.ActiveTickerChats(ctx, chatIDs, time.Now())
-		if err != nil && ctx.Err() == nil {
-			logger.Warn("discover active session timer chats failed", zap.Error(err))
-		}
-		for _, chatID := range active {
-			select {
-			case wakes[chatID] <- struct{}{}:
-			default:
+	return timers.Source{
+		Initial: initial,
+		Discover: func(ctx context.Context, now time.Time, _ int64) ([]timers.Target, int64, error) {
+			active, err := store.ActiveTickerChats(ctx, chatIDs, now)
+			if err != nil {
+				return nil, 0, err
 			}
-		}
-		select {
-		case <-ctx.Done():
-		case <-clock.C:
-		}
-	}
-}
-
-func retryTickerRecovery(ctx context.Context, store conversation.TickerStore, chatID int64, resumeAt time.Time, topic func(int) *topicTickers, logger *zap.Logger) bool {
-	clock := time.NewTicker(time.Second)
-	defer clock.Stop()
-	for ctx.Err() == nil {
-		if err := resumeTickers(ctx, store, chatID, resumeAt, topic); err == nil {
-			return true
-		} else if ctx.Err() == nil {
-			logger.Warn("session timer poll failed", zap.Error(err))
-		}
-		select {
-		case <-ctx.Done():
-		case <-clock.C:
-		}
-	}
-	return false
-}
-
-func runTickerChat(ctx context.Context, store conversation.TickerStore, chatID int64, resumeAt time.Time, topic func(int) *topicTickers, wake <-chan struct{}, logger *zap.Logger) {
-	if !resumeAt.IsZero() && !retryTickerRecovery(ctx, store, chatID, resumeAt, topic, logger) {
-		return
-	}
-	for ctx.Err() == nil {
-		select {
-		case <-ctx.Done():
-			return
-		case <-wake:
-		}
-		if ctx.Err() != nil {
-			return
-		}
-		if err := pollTickers(ctx, store, chatID, time.Now(), topic); err != nil && ctx.Err() == nil {
-			logger.Warn("session timer poll failed", zap.Error(err))
-		}
+			result := make([]timers.Target, 0, len(active))
+			for _, chatID := range active {
+				if target, ok := targets[chatID]; ok {
+					result = append(result, target)
+				}
+			}
+			return result, 0, nil
+		},
 	}
 }

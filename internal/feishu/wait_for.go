@@ -14,24 +14,40 @@ func (in incoming) followUpText() bool {
 	return !in.image && in.text != "" && (in.group || in.privateAuthorized)
 }
 
-func (work laneWork) followUpText() bool {
-	return work.timer == nil && work.message.followUpText()
-}
-
 // The worker owns the head throughout the turn. Admission can only append,
 // so the source can take the observed head at the next provider checkpoint.
-func (turn queuedTurnContext) withWait(ctx context.Context, scope sqlite.FeishuScope) context.Context {
+func (turn queuedTurnContext) withTimerWait(ctx context.Context, scope sqlite.FeishuScope, bound *sqlite.ScopedFeishuTickers, canManage *bool) context.Context {
 	if turn.inbox == nil || turn.scope != scope {
 		return ctx
 	}
 	q, l := turn.inbox, turn.lane
-	ready := false
+	textReady, timerReady, timerObserved := false, false, false
+	if bound != nil {
+		ctx = conversation.WithRecordedFeishuTickerSource(ctx, func(ctx context.Context, key conversation.Key, id int64, limit int) (string, error) {
+			if !timerReady {
+				return "", nil
+			}
+			q.mu.Lock()
+			wake := l.waiting[0].timer
+			q.mu.Unlock()
+			if wake == nil || wake.mapping.Key != key || wake.mapping.Scope != scope {
+				return "", nil
+			}
+			input, err := bound.ClaimTurnInputs(ctx, key, id, limit)
+			if err == nil {
+				timerReady = false
+			}
+			// Keep the wake at the head. It can retry an unclaimed batch after the
+			// current turn, and text behind it cannot overtake it.
+			return input, err
+		})
+	}
 	// Provider tool dispatch and source calls are serial within a reply.
 	ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
-		if !ready {
+		if !textReady {
 			return nil, nil
 		}
-		ready = false
+		textReady = false
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		if err := turn.Err(); err != nil {
@@ -40,25 +56,37 @@ func (turn queuedTurnContext) withWait(ctx context.Context, scope sqlite.FeishuS
 		in := l.pop().message
 		q.pending--
 		l.consumed = append(l.consumed, in.id)
+		if canManage != nil && in.quotedTimer {
+			*canManage = false
+		}
 		return []string{in.text}, nil
 	})
-	return tools.WithFeishuWait(ctx, func(waitCtx context.Context) bool {
-		if ready || len(l.consumed) == maxWaitFollowUps {
-			<-waitCtx.Done()
-			return false
-		}
+	return tools.WithFeishuWait(ctx, bound != nil, func(waitCtx context.Context) tools.WaitReason {
 		for waitCtx.Err() == nil {
 			q.mu.Lock()
-			eligible := len(l.waiting) > 0 && l.waiting[0].followUpText()
+			var head laneWork
+			if len(l.waiting) > 0 {
+				head = l.waiting[0]
+			}
 			q.mu.Unlock()
-			if eligible {
-				return true
+			if bound != nil && head.timer != nil && !timerObserved {
+				return tools.WaitTicker
+			}
+			if !textReady && len(l.consumed) < maxWaitFollowUps && head.timer == nil && head.message.followUpText() {
+				return tools.WaitFollowUp
 			}
 			select {
 			case <-waitCtx.Done():
 			case <-l.arrived:
 			}
 		}
-		return false
-	}, func() { ready = true })
+		return ""
+	}, func(reason tools.WaitReason) {
+		switch reason {
+		case tools.WaitFollowUp:
+			textReady = true
+		case tools.WaitTicker:
+			timerReady, timerObserved = true, true
+		}
+	})
 }

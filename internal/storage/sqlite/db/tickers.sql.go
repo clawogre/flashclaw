@@ -431,6 +431,49 @@ func (q *Queries) NextDueTicker(ctx context.Context, arg NextDueTickerParams) (S
 	return i, err
 }
 
+const peekTickerEvents = `-- name: PeekTickerEvents :many
+SELECT id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?
+ORDER BY scheduled_at, id LIMIT ?3
+`
+
+type PeekTickerEventsParams struct {
+	ChatID     int64
+	ThreadID   int64
+	EventLimit int64
+}
+
+func (q *Queries) PeekTickerEvents(ctx context.Context, arg PeekTickerEventsParams) ([]SessionTickerEvent, error) {
+	rows, err := q.db.QueryContext(ctx, peekTickerEvents, arg.ChatID, arg.ThreadID, arg.EventLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionTickerEvent
+	for rows.Next() {
+		var i SessionTickerEvent
+		if err := rows.Scan(
+			&i.ID,
+			&i.ChatID,
+			&i.ThreadID,
+			&i.Name,
+			&i.Description,
+			&i.ScheduledAt,
+			&i.Announced,
+			&i.LastTrigger,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const pendingTickerTopics = `-- name: PendingTickerTopics :many
 SELECT DISTINCT thread_id FROM session_ticker_events WHERE chat_id = ?
 ORDER BY thread_id LIMIT ?2

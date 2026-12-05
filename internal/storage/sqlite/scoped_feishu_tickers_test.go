@@ -402,3 +402,65 @@ func TestScopedFeishuTickers(t *testing.T) {
 		assert.Empty(t, events)
 	})
 }
+
+func TestPreparedTickerDispatchComparesBatchAndRollsBack(t *testing.T) {
+	ctx := t.Context()
+	s := openTestStore(t, filepath.Join(t.TempDir(), "history.sqlite3"))
+	scope := FeishuScope{AppID: "cli_app", UserOpenID: "ou_operator", ChatID: "oc_group", ChatKind: "group"}
+	key, err := s.ResolveFeishuKey(ctx, scope)
+	require.NoError(t, err)
+	bound, err := s.BindFeishuTickers(ctx, key, scope, func(context.Context, FeishuScope) bool { return true })
+	require.NoError(t, err)
+	insert := func(at int64, description string) {
+		t.Helper()
+		require.NoError(t, s.q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
+			ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Name: "fixture", ScheduledAt: at, Description: description,
+		}))
+	}
+	insert(2, "first prepared")
+	insert(3, "second prepared")
+	original, staleCommit, err := bound.PrepareTickerTurn(ctx, key, 2)
+	require.NoError(t, err)
+	require.NotNil(t, staleCommit)
+	require.Contains(t, original, "first prepared")
+	insert(1, "earlier new event")
+
+	id, err := staleCommit(ctx)
+	require.ErrorContains(t, err, "batch changed")
+	assert.Zero(t, id)
+	input, commit, err := bound.PrepareTickerTurn(ctx, key, 3)
+	require.NoError(t, err)
+	require.NotNil(t, commit)
+	assert.Contains(t, input, "earlier new event")
+	assert.Contains(t, input, "first prepared")
+	assert.Contains(t, input, "second prepared")
+
+	_, err = s.conn.ExecContext(ctx, `CREATE TRIGGER reject_timer_turn BEFORE INSERT ON turns BEGIN SELECT RAISE(ABORT, 'fixture turn failure'); END`)
+	require.NoError(t, err)
+	id, err = commit(ctx)
+	require.ErrorContains(t, err, "fixture turn failure")
+	assert.Zero(t, id)
+	after, _, err := bound.PrepareTickerTurn(ctx, key, 3)
+	require.NoError(t, err)
+	assert.Equal(t, input, after)
+	state, err := s.LoadContext(ctx, key)
+	require.NoError(t, err)
+	assert.Zero(t, state.LastID)
+
+	_, err = s.conn.ExecContext(ctx, "DROP TRIGGER reject_timer_turn")
+	require.NoError(t, err)
+	id, err = commit(ctx)
+	require.NoError(t, err)
+	require.Positive(t, id)
+	duplicate, err := commit(ctx)
+	require.ErrorContains(t, err, "batch changed")
+	assert.Zero(t, duplicate)
+	turns, err := s.NewestTurns(ctx, key, 0, id, 2)
+	require.NoError(t, err)
+	require.Len(t, turns, 1)
+	assert.Equal(t, input, turns[0].User)
+	empty, noCommit, err := bound.PrepareTickerTurn(ctx, key, 3)
+	require.NoError(t, err)
+	assert.Empty(t, empty)
+	assert.Nil(t, noCommit)
+}

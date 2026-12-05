@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -21,6 +23,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
@@ -35,6 +38,7 @@ type bot struct {
 	history    *History
 	model      conversation.Model
 	reply      replyFunc
+	timerPost  func(context.Context, string, string, string) error
 	notice     replyFunc
 	telemetry  Telemetry
 	react      func(context.Context, string)
@@ -92,34 +96,17 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	defer b.history.enter(key)()
 
-	var images *vision.Store
-	var imageID string
-	catalog, identity, imageErr := history.FeishuImageCatalog(ctx, key, scope)
-	if imageErr == nil {
-		root := filepath.Join(b.imageRoot, identity)
-		imageErr = checkImageDirectories(root)
-		if imageErr == nil || in.image && errors.Is(imageErr, os.ErrNotExist) {
-			images = vision.NewStore(root, catalog)
-			if in.image {
-				imageID, imageErr = b.images.ingest(ctx, in, root, images)
+	images, imageID, imageImport, imageErr := b.turnImages(ctx, key, scope, &in)
+	if imageErr != nil && in.image {
+		if ctx.Err() == nil {
+			b.logger.Warn("Feishu inbound image unavailable")
+			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+			defer cancel()
+			if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+				b.logger.Warn("Feishu image notice failed")
 			}
 		}
-	}
-	if imageErr != nil {
-		if in.image {
-			if ctx.Err() == nil {
-				b.logger.Warn("Feishu inbound image unavailable")
-				noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
-				defer cancel()
-				if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
-					b.logger.Warn("Feishu image notice failed")
-				}
-			}
-			return
-		}
-		if !errors.Is(imageErr, os.ErrNotExist) {
-			b.logger.Warn("Feishu image replay unavailable")
-		}
+		return
 	}
 
 	session := conversation.New(b.model, history, key)
@@ -146,16 +133,22 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		})
 	}
 	var silentReason string
-	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
-	if b.loadMemory != nil {
-		modelCtx = conversation.WithWorkspaceMemory(modelCtx, b.loadMemory)
+	modelCtx = b.turnTools(modelCtx, images, &silentReason)
+	if imageImport != nil {
+		modelCtx = b.bindImageImport(modelCtx, in, scope, key, images, imageImport.workspace, imageImport.directory)
 	}
-	if images != nil {
-		modelCtx = tools.WithScopedImageLookup(modelCtx, images)
-	} else {
-		modelCtx = conversation.WithImageReplayOnly(modelCtx)
+	canManage := !in.image && !in.quotedTimer
+	var bound *sqlite.ScopedFeishuTickers
+	if b.timerPost != nil {
+		bound, err = history.BindFeishuTickers(ctx, key, scope, b.history.authorize)
+		if err != nil && ctx.Err() == nil {
+			b.logger.Warn("Feishu timer scope unavailable")
+		}
 	}
-	modelCtx = queueTurn.withWait(modelCtx, scope)
+	if canManage && bound != nil {
+		modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
+	}
+	modelCtx = queueTurn.withTimerWait(modelCtx, scope, bound, &canManage)
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)
@@ -177,6 +170,113 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	outcome = nil
 	b.logger.Info("Feishu reply acknowledged")
+}
+
+type turnImageImport struct {
+	workspace string
+	directory string
+}
+
+// turnImages opens the scoped replay catalog. A message turn may prepare an
+// import target without creating its directory; a timer turn cannot import.
+func (b bot) turnImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, in *incoming) (*vision.Store, string, *turnImageImport, error) {
+	var images *vision.Store
+	var imageID string
+	var imageImport *turnImageImport
+	catalog, identity, err := b.history.writer.FeishuImageCatalog(ctx, key, scope)
+	if err == nil {
+		root := filepath.Join(b.imageRoot, identity)
+		err = checkImageDirectories(root)
+		if in != nil && b.registry != nil && filepath.IsAbs(b.imageRoot) && b.registry.Workspace() != "" &&
+			(err == nil || errors.Is(err, os.ErrNotExist)) && allowsScope(b.cfg, scope) && b.history.authorize(ctx, scope) {
+			imageImport = &turnImageImport{workspace: b.registry.Workspace(), directory: root}
+		}
+		if err == nil || errors.Is(err, os.ErrNotExist) && (in != nil && in.image || imageImport != nil) {
+			images = vision.NewStore(root, catalog)
+			if in != nil && in.image {
+				imageID, err = b.images.ingest(ctx, *in, root, images)
+			}
+		}
+	}
+	if err != nil && (in == nil || !in.image) && !errors.Is(err, os.ErrNotExist) {
+		b.logger.Warn("Feishu image replay unavailable")
+	}
+	return images, imageID, imageImport, err
+}
+
+func (b bot) turnTools(ctx context.Context, images *vision.Store, silentReason *string) context.Context {
+	ctx = tools.WithDoNothing(ctx, func(reason string) { *silentReason = reason })
+	if b.loadMemory != nil {
+		ctx = conversation.WithWorkspaceMemory(ctx, b.loadMemory)
+	}
+	if images != nil {
+		return tools.WithScopedImageLookup(ctx, images)
+	}
+	return conversation.WithImageReplayOnly(ctx)
+}
+
+func bindTickerManager(ctx context.Context, key conversation.Key, bound *sqlite.ScopedFeishuTickers, allowed *bool) context.Context {
+	return tools.WithTickerManager(ctx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+		if !*allowed {
+			return conversation.TickerResult{}, errors.New("timer management is unavailable in this turn")
+		}
+		return cmd.Execute(ctx, bound, key, time.Now())
+	})
+}
+
+func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
+	queueTurn, _ := ctx.(queuedTurnContext)
+	ctx = turnContext{ctx}
+	scope, key := wake.mapping.Scope, wake.mapping.Key
+	bound, err := b.history.bindTickerWake(ctx, wake)
+	if err != nil || bound == nil {
+		if err != nil && ctx.Err() == nil {
+			b.logger.Warn("Feishu timer wake could not be opened")
+		}
+		return
+	}
+	defer b.history.enter(key)()
+	turnID := rand.Text()
+	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
+	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.timer", turnID)
+	var outcome error
+	defer func() { turn.End(outcome) }()
+	images, _, _, _ := b.turnImages(ctx, key, scope, nil)
+	var silentReason string
+	canManage := true
+	modelCtx := b.turnTools(tools.WithSkillLoading(ctx, b.registry), images, &silentReason)
+	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
+	modelCtx = queueTurn.withTimerWait(modelCtx, scope, nil, &canManage)
+	session := conversation.New(b.model, b.history.writer, key)
+	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
+	if err != nil {
+		outcome = err
+		if id != 0 {
+			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")
+		} else if ctx.Err() == nil && !errors.Is(err, conversation.ErrTickerNoEvents) {
+			b.logger.Warn("Feishu timer turn failed before dispatch")
+		}
+		return
+	}
+	if silentReason != "" || ctx.Err() != nil {
+		return
+	}
+	// The persisted turn ID and exact owner identify this post independently of
+	// inbound message IDs. A send with an uncertain outcome is never retried.
+	if _, err := b.history.writer.BindFeishuTickers(ctx, key, scope, b.history.authorize); err != nil {
+		outcome = err
+		return
+	}
+	outcome = b.timerPost(ctx, scope.ChatID, tickerPostKey(wake.mapping, id), richText(reply))
+	if outcome != nil {
+		b.reportFinalFailure(outcome)
+	}
+}
+
+func tickerPostKey(mapping sqlite.FeishuMapping, id int64) string {
+	scope := mapping.Scope
+	return strings.Join([]string{"timer", scope.AppID, scope.UserOpenID, scope.ChatKind, scope.ChatID,
+		strconv.Itoa(mapping.Key.ThreadID), strconv.FormatInt(id, 10)}, "\x00")
 }
 
 func scopeFor(cfg config.Feishu, in incoming) sqlite.FeishuScope {
@@ -216,11 +316,14 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		reply: func(ctx context.Context, in incoming, content string) error {
 			return sendPost(ctx, api, in, content)
 		},
+		timerPost: func(ctx context.Context, chat, id, content string) error {
+			return createPost(ctx, api, chat, id, content)
+		},
 		notice: func(ctx context.Context, in incoming, content string) error {
 			return sendNoticePost(ctx, api, in, content)
 		}}
-	q := newInbox(ctx, cfg, b.turn)
-	defer q.close()
+	q, closeInbox := b.startInbox(ctx)
+	defer closeInbox()
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
@@ -233,6 +336,24 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		return errors.New("the Feishu long connection stopped")
 	}
 	return nil
+}
+
+func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
+	q := newInbox(ctx, b.cfg, b.turn)
+	q.handleTimer = b.timerTurn
+	source := b.history.tickerSource(q.tryAdmitTimer)
+	unregister, registered := timers.Register(ctx, source)
+	if !registered {
+		// A direct caller without the service scheduler can still handle messages.
+		b.timerPost = nil
+		q.handle = b.turn
+		q.handleTimer = nil
+		return q, q.close
+	}
+	return q, func() {
+		unregister()
+		q.close()
+	}
 }
 
 func sendStartReaction(ctx context.Context, api *lark.Client, sourceID string) {

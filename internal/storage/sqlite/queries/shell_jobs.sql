@@ -55,3 +55,16 @@ RETURNING id, exit_code, name;
 
 -- name: ClearShellCompletions :exec
 UPDATE shell_jobs SET completion_pending = 0 WHERE chat_id = ? AND thread_id = ? AND completion_pending = 1;
+
+-- name: InterruptShellJobsForKey :exec
+UPDATE shell_jobs SET state = 'interrupted_by_restart'
+WHERE chat_id = sqlc.arg(chat_id) AND thread_id = sqlc.arg(thread_id) AND state = 'running';
+
+-- name: HasPendingShellCompletionsForKey :one
+SELECT EXISTS (
+    SELECT 1 FROM shell_jobs AS job
+    WHERE job.chat_id = sqlc.arg(chat_id) AND job.thread_id = sqlc.arg(thread_id)
+      AND job.completion_pending = 1
+      AND job.generation = CAST(COALESCE((SELECT c.shell_generation FROM conversation_contexts AS c
+          WHERE c.chat_id = job.chat_id AND c.thread_id = job.thread_id), 0) AS INTEGER)
+) AS pending;

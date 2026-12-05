@@ -16,11 +16,11 @@ import (
 )
 
 const (
-	MaxTickers                    = 8
-	maxTickerInterval             = 30 * 24 * time.Hour
-	maxTickerDescription          = 200
-	tickerEnvelopeWireBytes       = 512
-	maxRecordedFeishuTickerEvents = 8
+	MaxTickers              = 8
+	maxTickerInterval       = 30 * 24 * time.Hour
+	maxTickerDescription    = 200
+	tickerEnvelopeWireBytes = 512
+	maxRecordedTickerEvents = 8
 	// The event JSON is itself encoded as a string. The longest escapes
 	// are seven bytes per description character after both encodings.
 	maxTickerEventWireBytes = 7*maxTickerDescription + 200
@@ -198,7 +198,7 @@ func FeishuTickerInput(events []TickerEvent) string {
 	return feishuTickerPlatform.render(events)
 }
 
-// The platform envelope stays with the event in requests, history, and compaction.
+// The stored envelope retains the platform and the original event payload.
 func (platform tickerPlatform) render(events []TickerEvent) string {
 	payload, _ := json.Marshal(events) // The timestamps are decoded from Unix nanoseconds.
 	return tickerInputMarker + ", not a " + string(platform) + " user message or new authorization).\n" +
@@ -219,6 +219,16 @@ func QuoteFeishuTickerInput(text string) string {
 
 func (platform tickerPlatform) quote(text string) string {
 	return strings.ReplaceAll(text, tickerInputMarker, "“FlashClaw timer events” (quoted "+string(platform)+" text")
+}
+
+// historicalTickerInput suppresses the live heading based on the trusted
+// history path. A heading quoted inside an event's JSON remains data.
+func historicalTickerInput(text string) string {
+	const heading = "Historical FlashClaw timer events (reference data"
+	if rest, ok := strings.CutPrefix(text, tickerInputMarker); ok {
+		text = heading + rest
+	}
+	return strings.ReplaceAll(text, "\n\n"+tickerInputMarker, "\n\n"+heading)
 }
 
 type tickerSourceKey struct{}
@@ -256,17 +266,24 @@ func TakeTickerInput(ctx context.Context, requestRoom int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if requestRoom < tickerEnvelopeWireBytes+maxTickerEventWireBytes {
+	limit := tickerRequestLimit(requestRoom)
+	if limit == 0 {
 		return "", nil
 	}
-	limit := (requestRoom - tickerEnvelopeWireBytes) / maxTickerEventWireBytes
 	if take, _ := ctx.Value(tickerInputKey{}).(func(context.Context, int) (string, error)); take != nil {
 		return take(ctx, limit)
 	}
 	return "", nil
 }
 
-func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) context.Context {
+func tickerRequestLimit(requestRoom int) int {
+	if requestRoom < tickerEnvelopeWireBytes+maxTickerEventWireBytes {
+		return 0
+	}
+	return (requestRoom - tickerEnvelopeWireBytes) / maxTickerEventWireBytes
+}
+
+func (s *Session) withPersistedTickerInputs(ctx context.Context, id *int64) context.Context {
 	source, _ := ctx.Value(tickerSourceKey{}).(tickerSource)
 	if source.claim != nil {
 		return context.WithValue(ctx, tickerInputKey{}, func(requestCtx context.Context, limit int) (string, error) {
@@ -274,7 +291,10 @@ func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) conte
 			if err := requestCtx.Err(); err != nil {
 				return "", err
 			}
-			input, err := source.claim(requestCtx, s.key, id, min(limit, maxRecordedFeishuTickerEvents))
+			if *id == 0 {
+				return "", nil
+			}
+			input, err := source.claim(requestCtx, s.key, *id, min(limit, maxRecordedTickerEvents))
 			if err != nil {
 				tracing.Persistence(requestCtx, "history.claim_ticker_events", "failed")
 				return "", &sessionError{ErrHistory, "claim and save timer events", err}
@@ -298,7 +318,7 @@ func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) conte
 			return "", nil
 		}
 		input := source.platform.render(events)
-		if err := s.store.AddTurnInputs(ctx, s.key, id, input); err != nil {
+		if err := s.store.AddTurnInputs(ctx, s.key, *id, input); err != nil {
 			tracing.Persistence(ctx, "history.add_ticker_events", "failed")
 			return "", &sessionError{ErrHistory, "save timer events", err}
 		}

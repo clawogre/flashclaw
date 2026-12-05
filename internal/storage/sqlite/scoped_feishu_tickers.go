@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"flashclaw/internal/conversation"
@@ -15,7 +16,9 @@ const maxFeishuTickerMappingPage = 32
 
 // ScopedFeishuTickers binds timer operations to an existing, append-only
 // mapping in this database. The authorizer must check the current app and
-// operator and allow private chats and currently allowlisted groups.
+// operator and allow private chats and currently allowlisted groups. Claim
+// operations can call it within a transaction, so it must check in-memory
+// state only and must not access the database.
 type ScopedFeishuTickers struct {
 	store     *Store
 	key       conversation.Key
@@ -181,8 +184,8 @@ func (s *ScopedFeishuTickers) ClaimTurnInputs(ctx context.Context, key conversat
 	if turnID <= 0 {
 		return "", errors.New("positive Feishu timer turn ID required")
 	}
-	if limit <= 0 || limit > maxPendingTickerEvents {
-		return "", fmt.Errorf("claim limit for Feishu timers must be between 1 and %d", maxPendingTickerEvents)
+	if err := checkFeishuTickerClaimLimit(limit); err != nil {
+		return "", err
 	}
 	tx, err := s.store.conn.BeginTx(ctx, nil)
 	if err != nil {
@@ -211,6 +214,74 @@ func (s *ScopedFeishuTickers) ClaimTurnInputs(ctx context.Context, key conversat
 		return "", fmt.Errorf("commit Feishu timer input claim: %w", err)
 	}
 	return batch, nil
+}
+
+// PrepareTickerTurn snapshots the pending head without consuming it. The
+// dispatch callback compares the exact batch inside the claim transaction.
+func (s *ScopedFeishuTickers) PrepareTickerTurn(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
+	if err := s.check(ctx, key); err != nil {
+		return "", nil, err
+	}
+	if err := checkFeishuTickerClaimLimit(limit); err != nil {
+		return "", nil, err
+	}
+	rows, err := s.store.q.PeekTickerEvents(ctx, db.PeekTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), EventLimit: int64(limit)})
+	if err != nil {
+		return "", nil, fmt.Errorf("prepare timer events: %w", err)
+	}
+	if len(rows) == 0 {
+		return "", nil, ctx.Err()
+	}
+	events := tickerEvents(rows)
+	batch := conversation.FeishuTickerInput(events)
+	return batch, func(ctx context.Context) (int64, error) {
+		return s.commitTickerTurn(ctx, key, events, batch)
+	}, nil
+}
+
+func (s *ScopedFeishuTickers) commitTickerTurn(ctx context.Context, key conversation.Key, prepared []conversation.TickerEvent, batch string) (int64, error) {
+	// Bind already checked the append-only mapping. Recheck current in-memory
+	// authorization before touching the writer and again inside the transaction.
+	if err := s.check(ctx, key); err != nil {
+		return 0, err
+	}
+	tx, err := s.store.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return 0, fmt.Errorf("begin Feishu timer turn claim: %w", err)
+	}
+	defer tx.Rollback()
+	q := s.store.q.WithTx(tx)
+	events, err := takeTickerEvents(ctx, q, key, len(prepared))
+	if err != nil {
+		return 0, err
+	}
+	if !slices.Equal(events, prepared) {
+		return 0, errors.New("prepared Feishu timer batch changed")
+	}
+	params := db.BeginTurnParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), UserText: batch, ImageIds: "[]"}
+	var id int64
+	if s.store.tracksEpochs(key) {
+		id, err = insertEpochTurn(ctx, q, key, params, "")
+	} else {
+		id, err = insertUntrackedTurn(ctx, q, params, true)
+	}
+	if err != nil {
+		return 0, err
+	}
+	if err := s.check(ctx, key); err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit Feishu timer turn claim: %w", err)
+	}
+	return id, nil
+}
+
+func checkFeishuTickerClaimLimit(limit int) error {
+	if limit <= 0 || limit > maxPendingTickerEvents {
+		return fmt.Errorf("claim limit for Feishu timers must be between 1 and %d", maxPendingTickerEvents)
+	}
+	return nil
 }
 
 func checkFeishuTickerTurn(ctx context.Context, q *db.Queries, key conversation.Key, id int64) error {

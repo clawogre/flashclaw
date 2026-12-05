@@ -15,6 +15,9 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
 
@@ -48,6 +51,34 @@ type imageIngress struct {
 	slots chan struct{}
 }
 
+func (b bot) bindImageImport(ctx context.Context, in incoming, scope sqlite.FeishuScope, key conversation.Key, images *vision.Store, workspace, root string) context.Context {
+	authorize := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if !allowsScope(b.cfg, scope) || !b.history.authorize(ctx, scope) || (!in.group && !in.privateAuthorized) {
+			return errImageUnavailable
+		}
+		current, err := b.history.writer.LoadFeishuScope(ctx, key)
+		if err != nil || current != scope {
+			return errImageUnavailable
+		}
+		if err := checkImageDirectories(root); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return errImageUnavailable
+		}
+		return nil
+	}
+	if authorize(ctx) != nil {
+		return ctx
+	}
+	return tools.WithScopedImageImport(ctx, images, workspace, authorize, func(ctx context.Context) error {
+		if err := authorize(ctx); err != nil {
+			return err
+		}
+		return prepareImageDirectory(ctx, root)
+	})
+}
+
 func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, images *vision.Store) (string, error) {
 	if i == nil || in.imageKey == "" {
 		return "", errImageUnavailable
@@ -70,7 +101,7 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, ima
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
 		return "", errImageUnavailable
 	}
-	if err := prepareImageDirectory(root); err != nil {
+	if err := prepareImageDirectory(ctx, root); err != nil {
 		return "", errImageUnavailable
 	}
 	id, err := images.Put(ctx, resp.File)
@@ -101,8 +132,11 @@ func checkImageDirectory(dir string) error {
 	return nil
 }
 
-func prepareImageDirectory(root string) error {
+func prepareImageDirectory(ctx context.Context, root string) error {
 	for _, dir := range []string{filepath.Dir(root), root} {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return errImageUnavailable
 		}

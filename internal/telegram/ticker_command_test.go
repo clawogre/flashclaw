@@ -267,7 +267,7 @@ func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 	done := make(chan error, 1)
 	recovery := &tickerStartupFault{Store: store}
 	go func() {
-		done <- run(ctx, contextTestToken, []int64{tickerTestKey.ChatID}, 9, provider, recovery, zap.NewNop(), t.TempDir(), opts...)
+		done <- Run(ctx, contextTestToken, []int64{tickerTestKey.ChatID}, 9, provider, recovery, zap.NewNop(), t.TempDir(), "", opts...)
 	}()
 	t.Cleanup(func() {
 		cancel()

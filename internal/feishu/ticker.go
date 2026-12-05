@@ -4,17 +4,11 @@ import (
 	"context"
 	"time"
 
-	"go.uber.org/zap"
-
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/timers"
 )
 
-const (
-	tickerCandidatePage = 8
-	tickerFireBatch     = 8
-	tickerPollInterval  = time.Second
-	tickerPollTimeout   = time.Second
-)
+const tickerCandidatePage = 8
 
 // tickerWake identifies the existing lane and storage partition for pending
 // timer work. A wake carries no event payload or user message.
@@ -27,84 +21,53 @@ type tickerWake struct {
 // pending regardless of the result, so the receiver must tolerate repeats.
 type tryTickerWake func(context.Context, tickerWake) bool
 
-// tickerDispatcher polls one app/operator using its current scope authorizer.
-// The caller owns the store and runs one dispatcher for this actor.
-type tickerDispatcher struct {
-	store          *sqlite.Store
-	app, operator  string
-	authorizeScope func(context.Context, sqlite.FeishuScope) bool
-	tryWake        tryTickerWake
-	now            func() time.Time
-	logger         *zap.Logger
+// tickerSource is ready to register with the service scheduler once the
+// Feishu lane can consume timer wakes.
+func (h *History) tickerSource(tryWake tryTickerWake) timers.Source {
+	return timers.Source{
+		Discover: func(ctx context.Context, now time.Time, cursor int64) ([]timers.Target, int64, error) {
+			page, next, err := h.writer.ListFeishuTickerCandidates(ctx, h.cfg.AppID, h.cfg.UserOpenID, cursor, tickerCandidatePage, now, h.authorize)
+			if err != nil {
+				return nil, cursor, err
+			}
+			targets := make([]timers.Target, 0, len(page))
+			for _, mapping := range page {
+				targets = append(targets, h.tickerTarget(mapping, tryWake))
+			}
+			return targets, next, nil
+		},
+	}
 }
 
-func (d tickerDispatcher) authorize(ctx context.Context, scope sqlite.FeishuScope) bool {
-	return ctx.Err() == nil && scope.AppID == d.app && scope.UserOpenID == d.operator &&
-		d.authorizeScope(ctx, scope)
-}
-
-// run owns the poll clock and returns on cancellation with no background work.
-func (d tickerDispatcher) run(ctx context.Context) {
-	startedAt := d.now()
-	clock := time.NewTicker(tickerPollInterval)
-	defer clock.Stop()
-	var cursor int64
-	for ctx.Err() == nil {
-		cursor = d.poll(ctx, startedAt, cursor)
-		select {
-		case <-ctx.Done():
-			return
-		case <-clock.C:
+func (h *History) tickerTarget(mapping sqlite.FeishuMapping, tryWake tryTickerWake) timers.Target {
+	key, scope := mapping.Key, mapping.Scope
+	lanes := func(pending bool, err error) ([]int, error) {
+		if err != nil || !pending {
+			return nil, err
 		}
+		return []int{key.ThreadID}, nil
 	}
-}
-
-// poll processes one page per iteration, including pages with no candidates.
-func (d tickerDispatcher) poll(ctx context.Context, startedAt time.Time, cursor int64) int64 {
-	if ctx.Err() != nil {
-		return cursor
-	}
-	now := d.now()
-	discovery, cancel := context.WithTimeout(ctx, tickerPollTimeout)
-	page, next, err := d.store.ListFeishuTickerCandidates(discovery, d.app, d.operator, cursor, tickerCandidatePage, now, d.authorize)
-	cancel()
-	if err != nil {
-		if ctx.Err() == nil {
-			d.logger.Warn("Feishu timer candidate discovery failed")
-		}
-		return cursor
-	}
-	for _, mapping := range page {
-		if ctx.Err() != nil {
-			break
-		}
-		work, cancel := context.WithTimeout(ctx, tickerPollTimeout)
-		d.dispatch(work, mapping, startedAt, now)
-		cancel()
-	}
-	return next
-}
-
-func (d tickerDispatcher) dispatch(ctx context.Context, mapping sqlite.FeishuMapping, startedAt, now time.Time) {
-	// Binding checks current authorization and the exact stored mapping.
-	timers, err := d.store.BindFeishuTickers(ctx, mapping.Key, mapping.Scope, d.authorize)
-	if err != nil {
-		d.logger.Debug("Feishu timer scope unavailable")
-		return
-	}
-	// Replay recovery lazily against the same cutoff. Once missed deadlines
-	// are advanced, later passes leave them alone. This also covers scopes
-	// that become authorized after startup without retaining a scope cache.
-	pending, err := timers.ResumeTickers(ctx, startedAt)
-	if err != nil {
-		d.logger.Warn("Feishu timer recovery failed")
-		return
-	}
-	fired, err := timers.FireTickers(ctx, now, tickerFireBatch)
-	if err != nil && ctx.Err() == nil {
-		d.logger.Warn("Feishu timer firing failed")
-	}
-	if (pending || fired > 0) && d.authorize(ctx, mapping.Scope) && ctx.Err() == nil {
-		d.tryWake(ctx, tickerWake{mapping: mapping})
+	return timers.Target{
+		ID: int64(key.ThreadID),
+		Open: func(ctx context.Context) (timers.Operations, error) {
+			store, err := h.writer.BindFeishuTickers(ctx, key, scope, h.authorize)
+			if err != nil {
+				return timers.Operations{}, err
+			}
+			return timers.Operations{
+				Recover: func(ctx context.Context, at time.Time) ([]int, error) {
+					return lanes(store.ResumeTickers(ctx, at))
+				},
+				Fire: store.FireTickers,
+				Pending: func(ctx context.Context) ([]int, error) {
+					return lanes(store.HasPendingTickerEvents(ctx, key))
+				},
+			}, nil
+		},
+		Wake: func(ctx context.Context, _ int) {
+			if h.authorize(ctx, scope) {
+				tryWake(ctx, tickerWake{mapping: mapping})
+			}
+		},
 	}
 }

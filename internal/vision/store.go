@@ -73,9 +73,25 @@ func (s *Store) Metadata(ctx context.Context, id string) (Record, error) {
 }
 
 func (s *Store) Put(ctx context.Context, source io.Reader) (string, error) {
+	return s.PutWithPreparation(ctx, source, nil)
+}
+
+// PutWithPreparation runs prepareWrite after image validation and before publishing.
+func (s *Store) PutWithPreparation(ctx context.Context, source io.Reader, prepareWrite func(context.Context) error) (string, error) {
 	img, err := prepareImage(ctx, source)
 	if err != nil {
 		return "", err
+	}
+	if prepareWrite != nil {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if err := prepareWrite(ctx); err != nil {
+			return "", fmt.Errorf("%w: prepare image write: %w", ErrImageStoreUnavailable, err)
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 	root, err := os.OpenRoot(s.dataDir)
 	if err != nil {

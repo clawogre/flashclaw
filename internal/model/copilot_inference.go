@@ -187,11 +187,6 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 	if imageCount != 0 && !c.vision {
 		return openAIChoice{}, &ImageInputUnsupportedError{Summary: operation != "model.complete"}
 	}
-	dispatch, release, err := conversation.DispatchModelRequest(ctx)
-	if err != nil {
-		return openAIChoice{}, err
-	}
-	defer release()
 	initiator := "user"
 	if fromTool {
 		initiator = "agent"
@@ -226,6 +221,11 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		generation.OmitWireResponse(loss, preview)
 		generation.End(phase, "")
 	}()
+	dispatch, release, err := conversation.DispatchModelRequest(ctx)
+	if err != nil {
+		return openAIChoice{}, err
+	}
+	defer release()
 	resp, err := c.session.doRequest(dispatch, http.MethodPost, c.origin+c.endpoint, "Bearer "+c.token,
 		"text/event-stream", "application/json", bytes.NewReader(body), headers)
 	if err != nil {

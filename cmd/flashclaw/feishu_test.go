@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,6 +20,7 @@ import (
 	"flashclaw/internal/feishu"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
@@ -94,6 +96,45 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			var telegramProvider turnModels
 			var telegramHistory *sqlite.Store
 			var telegramPath string
+			feishuReady, telegramReady := make(chan struct{}), make(chan struct{})
+			var feishuCutoff, telegramCutoff time.Time
+			observeScheduler := func(ctx context.Context, ready chan struct{}, peer <-chan struct{}, cutoff *time.Time) error {
+				seen := make(chan time.Time, 1)
+				stop, ok := timers.Register(ctx, timers.Source{
+					Initial: []timers.Target{{ID: 1, Open: func(context.Context) (timers.Operations, error) {
+						return timers.Operations{Recover: func(_ context.Context, at time.Time) ([]int, error) {
+							seen <- at
+							return nil, nil
+						}}, nil
+					}}},
+					Discover: func(context.Context, time.Time, int64) ([]timers.Target, int64, error) {
+						return nil, 0, nil
+					},
+				})
+				if !ok {
+					return errors.New("service scheduler missing from platform startup")
+				}
+				defer stop()
+				select {
+				case *cutoff = <-seen:
+					close(ready)
+				case <-ctx.Done():
+					return ctx.Err()
+				}
+				if peer != nil {
+					select {
+					case <-peer:
+					case <-ctx.Done():
+						// A peer may exit immediately after announcing readiness.
+						select {
+						case <-peer:
+						default:
+							return ctx.Err()
+						}
+					}
+				}
+				return nil
+			}
 			startFeishu := func(ctx context.Context, _ config.Feishu, root string, chat conversation.Model, _ *zap.Logger, history *feishu.History, load func(context.Context) string, skills *tools.Registry, telemetry feishu.Telemetry) error {
 				assert.Equal(t, version, telemetry.BuildVersion)
 				assert.Same(t, recorder, telemetry.Recorder)
@@ -104,15 +145,25 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				if !assert.NoError(t, err) {
 					return err
 				}
-				return reader.Close()
+				if err := reader.Close(); err != nil {
+					return err
+				}
+				var peer <-chan struct{}
+				if tc.telegram.Token != "" {
+					peer = telegramReady
+				}
+				return observeScheduler(ctx, feishuReady, peer, &feishuCutoff)
 			}
-			startTelegram := func(_ context.Context, _ *zap.Logger, _ config.Config, _ workspace.Layout, models turnModels, history *sqlite.Store, path string, _ func(context.Context) string) error {
+			startTelegram := func(ctx context.Context, _ *zap.Logger, _ config.Config, _ workspace.Layout, models turnModels, history *sqlite.Store, path string, _ func(context.Context) string) error {
 				telegramCalls++
 				telegramProvider, telegramHistory, telegramPath = models, history, path
-				return nil
+				return observeScheduler(ctx, telegramReady, feishuReady, &telegramCutoff)
 			}
 
-			require.NoError(t, runFeishuStartup(t.Context(), zap.NewNop(), cfg, "fixture prompt", registry, layout, recorder, startFeishu, startTelegram))
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			require.NoError(t, runFeishuStartup(ctx, zap.NewNop(), cfg, "fixture prompt", registry, layout, recorder, startFeishu, startTelegram))
+			assert.False(t, feishuCutoff.IsZero())
 			require.Equal(t, 1, feishuCalls)
 			require.Same(t, registry, feishuRegistry)
 			require.NotNil(t, feishuHistory)
@@ -120,12 +171,14 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			require.FileExists(t, historyPath)
 			require.NoDirExists(t, filepath.Join(dir, ".flashclaw-feishu"))
 			require.True(t, openAIBaseTools(t, feishuModel).IsNil(), "Feishu model must rely on turn-bound tools")
+			assert.Equal(t, workspace.FeishuPrompt("fixture prompt"), reflect.ValueOf(feishuModel).Elem().FieldByName("prompt").String())
 
 			if tc.telegram.Token == "" {
 				require.Zero(t, telegramCalls)
 				return
 			}
 			require.Equal(t, 1, telegramCalls)
+			assert.Equal(t, feishuCutoff, telegramCutoff)
 			require.NotNil(t, telegramHistory)
 			require.Equal(t, historyPath, telegramPath)
 			require.FileExists(t, historyPath)
