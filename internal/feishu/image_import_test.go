@@ -125,9 +125,9 @@ func TestFeishuScopedImageImport(t *testing.T) {
 						}
 					}
 					if tc.destination == "unsafe" {
-						assert.Equal(t, []string{"load_skill", "do_nothing", "wait_for"}, names)
+						assert.Equal(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "wait_for"}, names)
 					} else {
-						assert.Equal(t, []string{"load_skill", "do_nothing", "get_image", "import_image", "wait_for"}, names)
+						assert.Equal(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "get_image", "import_image", "wait_for"}, names)
 					}
 					if calls == 2 {
 						foreign = turn.Execute(ctx, "get_image", lookupArgs)

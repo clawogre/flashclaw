@@ -124,6 +124,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	modelCtx, reportSilentCompletion, finishProgress := b.startProgress(ctx, in.id)
 	defer finishProgress()
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
+	modelCtx = b.withFileTools(modelCtx, key, scope)
 	if b.questions != nil {
 		var number int
 		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) ([]int, error) {
