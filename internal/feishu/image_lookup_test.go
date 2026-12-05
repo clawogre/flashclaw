@@ -139,11 +139,14 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					}
 					answer := "Text reply"
 					if tc.unavailable {
-						assert.Empty(t, req.Tools)
-					} else if assert.Len(t, req.Tools, 1) {
+						if assert.Len(t, req.Tools, 1) {
+							assert.Equal(t, "wait_for", req.Tools[0].Function.Name)
+						}
+					} else if assert.Len(t, req.Tools, 2) {
 						tool := req.Tools[0].Function
 						assert.Equal(t, conversation.ImageRetrievalTool, tool.Name)
 						assert.JSONEq(t, `{"type":"object","additionalProperties":false,"properties":{"image_id":{"type":"string","pattern":"^[0-9a-f]{40}\\.(jpg|png|gif|webp)$"}},"required":["image_id"]}`, string(tool.Parameters))
+						assert.Equal(t, "wait_for", req.Tools[1].Function.Name)
 					}
 					if !tc.unavailable && requests == 1 {
 						lookups++

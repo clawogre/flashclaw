@@ -1,0 +1,255 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/tools"
+)
+
+func TestFeishuWaitProviderFollowUp(t *testing.T) {
+	for _, tc := range []struct {
+		name, chat string
+		group      bool
+	}{
+		{"private", "oc_private", false},
+		{"allowlisted group", "oc_group", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				history := testHistory(t, fixtureConfig)
+				imageRoot := filepath.Join(t.TempDir(), "images")
+				const initial, followUp, otherText = "Wait for my next message", "The answer is violet", "Other chat secret"
+				type message struct{ Role, Content string }
+				type request struct {
+					Tools    []struct{ Function tools.Definition }
+					Messages []message
+				}
+				var waitingRequests, otherRequests []request
+				resumeModel := make(chan struct{})
+				client := &http.Client{Transport: skillTransport(func(r *http.Request) (*http.Response, error) {
+					defer r.Body.Close()
+					var req request
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						return nil, err
+					}
+					if len(req.Messages) < 2 {
+						return nil, fmt.Errorf("missing test input")
+					}
+					switch req.Messages[1].Content {
+					case otherText:
+						otherRequests = append(otherRequests, req)
+					case initial:
+						waitingRequests = append(waitingRequests, req)
+						if len(waitingRequests) == 1 {
+							return fixtureResponse(http.StatusOK, `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"wait_fixture","type":"function","function":{"name":"wait_for","arguments":"{}"}}]}}]}`), nil
+						}
+						select {
+						case <-resumeModel:
+						case <-r.Context().Done():
+							return nil, r.Context().Err()
+						}
+					default:
+						return nil, fmt.Errorf("unexpected test input")
+					}
+					return fixtureResponse(http.StatusOK, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"fixture answer"}}]}`), nil
+				})}
+				provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Feishu wait fixture", client)
+				require.NoError(t, err)
+				posts := make(chan incoming, 8)
+				b := bot{cfg: fixtureConfig, history: history, imageRoot: imageRoot, logger: zap.NewNop(), model: provider,
+					reply: func(_ context.Context, in incoming, content string) error {
+						assert.JSONEq(t, richText("fixture answer"), content)
+						posts <- in
+						return nil
+					},
+				}
+				q := newInbox(t.Context(), b.cfg, b.turn)
+				defer q.close()
+				event := func(chat, id, body string, group bool) *larkim.P2MessageReceiveV1 {
+					evt := fixtureEvent(t)
+					msg := evt.Event.Message
+					if group {
+						fixtureGroup(msg)
+						body = "@_user_1 " + body
+					}
+					content, err := json.Marshal(map[string]string{"text": body})
+					require.NoError(t, err)
+					msg.ChatId, msg.MessageId, msg.Content = new(chat), new(id), new(string(content))
+					return evt
+				}
+				submit := func(evt *larkim.P2MessageReceiveV1) {
+					require.NoError(t, b.receiver(q)(t.Context(), evt))
+				}
+
+				first := event(tc.chat, "om_initial", initial, tc.group)
+				submit(first)
+				synctest.Wait()
+				require.Len(t, waitingRequests, 1)
+				require.Len(t, waitingRequests[0].Tools, 1)
+				def := waitingRequests[0].Tools[0].Function
+				assert.Equal(t, "wait_for", def.Name)
+				assert.Contains(t, def.Description, "follow_up or timeout")
+				assert.NotContains(t, def.Description, "command")
+				assert.NotContains(t, def.Description, "ticker")
+
+				submit(first)
+				foreign := event(tc.chat, "om_foreign", "Denied sender", tc.group)
+				foreign.Event.Sender.SenderId.OpenId = new("ou_other")
+				submit(foreign)
+				if tc.group {
+					unaddressed := event(tc.chat, "om_unaddressed", "Missing mention", true)
+					unaddressed.Event.Message.Mentions = nil
+					submit(unaddressed)
+				}
+				// Reuse the ID across scopes so the later same-chat text must
+				// still be admitted even after the other chat finishes.
+				submit(event("oc_other", "om_next", otherText, false))
+				synctest.Wait()
+				require.Len(t, waitingRequests, 1)
+				require.Len(t, otherRequests, 1)
+				assert.Equal(t, []message{{Role: "user", Content: otherText}}, otherRequests[0].Messages[1:])
+				require.Len(t, posts, 1)
+				assert.Equal(t, "oc_other", (<-posts).chat)
+
+				next := event(tc.chat, "om_next", followUp, tc.group)
+				submit(next)
+				synctest.Wait()
+				require.Len(t, waitingRequests, 2)
+				require.Empty(t, posts)
+				submit(next)
+				close(resumeModel)
+				q.workers.Wait()
+				submit(next)
+				q.workers.Wait()
+				require.Len(t, waitingRequests, 2)
+				assert.Contains(t, waitingRequests[1].Messages, message{Role: "tool", Content: `{"reason":"follow_up"}`})
+				msgs := waitingRequests[1].Messages
+				require.NotEmpty(t, msgs)
+				assert.Equal(t, message{Role: "user", Content: followUp}, msgs[len(msgs)-1])
+				for _, msg := range msgs {
+					assert.NotContains(t, msg.Content, otherText)
+					assert.NotContains(t, msg.Content, "Denied sender")
+					assert.NotContains(t, msg.Content, "Missing mention")
+				}
+				require.Len(t, posts, 1)
+				post := <-posts
+				assert.Equal(t, tc.chat, post.chat)
+				assert.Equal(t, "om_initial", post.id)
+
+				ctx := t.Context()
+				key, err := history.writer.ResolveFeishuKey(ctx, scopeFor(b.cfg, post))
+				require.NoError(t, err)
+				state, err := history.writer.LoadContext(ctx, key)
+				require.NoError(t, err)
+				turns, err := history.writer.OldestTurns(ctx, key, 0, state.LastID, 10)
+				require.NoError(t, err)
+				require.Len(t, turns, 1)
+				assert.Equal(t, initial+"\n\n"+followUp, turns[0].User)
+				assert.Equal(t, "fixture answer", turns[0].Assistant)
+				require.Len(t, turns[0].ToolRounds, 1)
+				require.Len(t, turns[0].ToolRounds[0].Calls, 1)
+				assert.JSONEq(t, `{"reason":"follow_up"}`, turns[0].ToolRounds[0].Calls[0].HistoryResult())
+			})
+		})
+	}
+}
+
+func TestFeishuWaitQueue(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, result string
+		items              []incoming
+		consume            int
+		elapsed            time.Duration
+		cancel             bool
+	}{
+		{name: "timeout", args: `{}`, result: `{"reason":"timeout"}`, elapsed: 15 * time.Second},
+		{name: "invalid", args: `{"seconds":61}`, result: `"error":`, items: []incoming{{text: "queued"}}},
+		{name: "canceled", args: `{}`, result: `{"error":"tool call canceled"}`, items: []incoming{{image: true}, {text: "queued"}}, cancel: true},
+		{name: "attachment at head", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, items: []incoming{{image: true}, {text: "queued"}}, elapsed: time.Second},
+		{name: "cap", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, consume: maxWaitFollowUps, elapsed: time.Second,
+			items: []incoming{{text: "1"}, {text: "2"}, {text: "3"}, {text: "4"}, {text: "5"}, {text: "6"}, {text: "7"}, {text: "8"}, {text: "9"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				first := incoming{chat: "oc_private", id: "om_initial", text: "start", privateAuthorized: true}
+				scope := scopeFor(fixtureConfig, first)
+				start := make(chan struct{})
+				cancelWait := make(chan context.CancelFunc, 1)
+				var handled []incoming
+				q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
+					handled = append(handled, in)
+					if in != first {
+						return
+					}
+					<-start
+					queued := ctx.(queuedTurnContext)
+					wrongApp, wrongUser, wrongKind, wrongChat := scope, scope, scope, scope
+					wrongApp.AppID, wrongUser.UserOpenID = "cli_other", "ou_other"
+					wrongKind.ChatKind, wrongChat.ChatID = "group", "oc_other"
+					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongApp), nil))
+					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongUser), nil))
+					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongKind), nil))
+					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongChat), nil))
+					ctx = queued.withWait(ctx, scope)
+					turn := tools.ForTurn(ctx, nil)
+					batch, err := conversation.TakeFollowUps(ctx)
+					assert.NoError(t, err)
+					assert.Empty(t, batch)
+					for i := range tc.consume {
+						before := time.Now()
+						got := turn.Execute(ctx, "wait_for", tc.args)
+						assert.JSONEq(t, `{"reason":"follow_up"}`, got.Output)
+						assert.Equal(t, before, time.Now())
+						batch, err := conversation.TakeFollowUps(ctx)
+						assert.NoError(t, err)
+						assert.Equal(t, []string{tc.items[i].text}, batch)
+					}
+					callCtx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					if tc.cancel {
+						cancelWait <- cancel
+					}
+					before := time.Now()
+					got := turn.Execute(callCtx, "wait_for", tc.args)
+					assert.Contains(t, got.Output, tc.result)
+					assert.Equal(t, tc.elapsed, time.Since(before))
+					batch, err = conversation.TakeFollowUps(ctx)
+					assert.NoError(t, err)
+					assert.Empty(t, batch)
+				})
+				defer q.close()
+				require.NoError(t, q.submit(t.Context(), first))
+				var queued []incoming
+				for i, item := range tc.items {
+					item.chat, item.id, item.privateAuthorized = first.chat, fmt.Sprintf("om_item%d", i), true
+					require.NoError(t, q.submit(t.Context(), item))
+					queued = append(queued, item)
+				}
+				close(start)
+				if tc.cancel {
+					cancel := <-cancelWait
+					synctest.Wait()
+					cancel()
+				}
+				q.workers.Wait()
+				assert.Equal(t, append([]incoming{first}, queued[tc.consume:]...), handled)
+				assert.Zero(t, q.pending)
+				assert.Empty(t, q.lanes)
+			})
+		})
+	}
+}
