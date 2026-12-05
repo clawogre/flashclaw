@@ -14,6 +14,7 @@ import (
 const (
 	MaxUTF16        = 4096
 	MaxSummaryLines = 24
+	FinishTimeout   = 4 * time.Second
 	summaryMaxRunes = 100
 )
 
@@ -153,6 +154,23 @@ func ToolActivityLine(name, detail string) string {
 		label += " " + detail
 	}
 	return label
+}
+
+func TickerTriggerLine(event conversation.TickerEvent, resume bool) string {
+	status := " 触发"
+	if resume {
+		status = " 正在处理"
+	}
+	return "⏱️ 定时器 " + event.Name + status
+}
+
+// TickerEntry groups the trigger and its terminal line as one display entry.
+func TickerEntry(at time.Time, event conversation.TickerEvent, resume, showStop bool) string {
+	text := Timestamp(at, TickerTriggerLine(event, resume))
+	if event.Last && showStop {
+		text += "\n" + Timestamp(at, TickerStopLine(event.Name))
+	}
+	return text
 }
 
 func TickerStopLine(name string) string {

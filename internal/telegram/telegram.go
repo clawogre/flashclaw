@@ -1005,7 +1005,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 }
 
 func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind string, reply finalReply, err error, turnID string, turnLogger *zap.Logger) bool {
-	if ctx.Err() != nil || errors.Is(err, conversation.ErrShutdown) {
+	if !turnprogress.CanDeliverTurn(ctx, err) {
 		return false
 	}
 	sendStarted := time.Now()

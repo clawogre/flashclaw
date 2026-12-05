@@ -20,7 +20,7 @@ const (
 	turnProgressQueueLines         = 256
 	reasoningSummaryEditInterval   = time.Second
 	reasoningSummaryRequestTimeout = 3 * time.Second
-	reasoningSummaryFinishTimeout  = 4 * time.Second
+	reasoningSummaryFinishTimeout  = turnprogress.FinishTimeout
 )
 
 var beijingLocation = turnprogress.BeijingLocation
@@ -67,7 +67,11 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			return
 		default:
 		}
-		line.text = turnprogress.Timestamp(at, line.text)
+		if line.ticker == nil {
+			line.text = turnprogress.Timestamp(at, line.text)
+		} else {
+			line.at = at
+		}
 		select {
 		case lines <- line:
 		default:
@@ -202,10 +206,8 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				notices[line.ticker] = true
 			}
 			text := line.text
-			// Keep the pair together through batching, trimming and recovery.
-			if line.ticker != nil && line.ticker.event.Last && line.ticker.display.Load() == nil {
-				stamp, _, _ := strings.Cut(text, " ")
-				text += "\n" + stamp + " " + tickerStopLine(line.ticker.event.Name)
+			if line.ticker != nil {
+				text = turnprogress.TickerEntry(line.at, line.ticker.event, line.resume, line.ticker.display.Load() == nil)
 			}
 			next.append(text)
 			changed = true

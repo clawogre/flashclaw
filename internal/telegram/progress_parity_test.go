@@ -52,3 +52,44 @@ func TestPublicProgressFixtureOnTelegramWire(t *testing.T) {
 		require.Equal(t, progresstest.Live(t)+"\n"+progresstest.Last, last)
 	})
 }
+
+func TestTelegramClaimedTimerProgressParity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		key := reasoningSummaryTestTopic
+		store := openContextTestStore(t)
+		for _, event := range progresstest.TimerBatch() {
+			timer := conversation.Ticker{
+				Name: event.Name, Description: event.Description, NextAt: event.ScheduledAt, IntervalMinutes: 3,
+			}
+			if event.Last {
+				timer.ExpiresAt = &event.ScheduledAt
+			}
+			require.NoError(t, store.SetTicker(t.Context(), key, timer))
+			fired, err := store.FireTickers(t.Context(), key.ChatID, event.ScheduledAt, 1)
+			require.NoError(t, err)
+			require.Equal(t, 1, fired)
+		}
+		events, err := store.TakeTickerEvents(t.Context(), key, 8)
+		require.NoError(t, err)
+		require.Len(t, events, 2)
+		for i, expected := range progresstest.TimerBatch() {
+			assertEvent := events[i]
+			require.Positive(t, assertEvent.ID)
+			expected.ID = assertEvent.ID
+			require.Equal(t, expected, assertEvent)
+		}
+		require.True(t, time.Now().Equal(progresstest.TimerDisplayTime))
+		ctx := withTopicTickers(t.Context(), store, key, time.Now)
+		progress := startTurnProgress(ctx, b, key)
+		for _, event := range events {
+			tickersIn(ctx).start(&tickerNotice{event: event})
+		}
+		progress.finish()
+		text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text")
+		for len(calls) != 0 {
+			text = nextReasoningSummaryCall(t, calls, "editMessageText").Get("text")
+		}
+		require.Equal(t, progresstest.TimerLines, text)
+	})
+}

@@ -99,6 +99,16 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	return s.runReply(ctx, text, storedInput, image, imageIDs, nil)
 }
 
+type tickerModelFailure struct{ error }
+
+func (e *tickerModelFailure) Unwrap() error { return e.error }
+
+// IsTickerModelFailure identifies model failures after a durable timer claim.
+func IsTickerModelFailure(err error) bool {
+	var failure *tickerModelFailure
+	return errors.As(err, &failure)
+}
+
 // ReplyToTicker creates a turn only at the durable first-dispatch boundary.
 func (s *Session) ReplyToTicker(ctx context.Context, prepare PrepareTickerBatch) (string, int64, error) {
 	var id int64
@@ -251,6 +261,9 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	reply, err = s.model.Complete(s.withRoutingSession(modelCtx), request)
 	endModel()
 	if err != nil {
+		if prepare != nil && id != 0 {
+			err = &tickerModelFailure{err}
+		}
 		return "", err
 	}
 	if prepare != nil && id == 0 {
@@ -279,7 +292,11 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	}
 	reply = limit(strings.TrimSpace(reply))
 	if reply == "" {
-		return "", errors.New("empty model reply")
+		err := errors.New("empty model reply")
+		if prepare != nil && id != 0 {
+			return "", &tickerModelFailure{err}
+		}
+		return "", err
 	}
 	endFinish := observeTurnPersistence(ctx)
 	err = s.store.FinishTurn(writeCtx, s.key, id, reply)
