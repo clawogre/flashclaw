@@ -35,13 +35,17 @@ func ImageGroupInPrefix(prefix []Message, message Message) bool {
 	return false
 }
 
-// TelegramImageLabel pairs each native part with its runtime image ID.
-func TelegramImageLabel(message Message) string {
+// ImageReferenceLabel pairs each native part with its runtime image ID.
+func ImageReferenceLabel(message Message) string {
 	if !message.LabelImageIDs || len(message.ImageIDs) == 0 {
 		return ""
 	}
 	var label strings.Builder
-	label.WriteString("Telegram photo image references (in image part order):")
+	heading := "Telegram photo image references (in image part order):"
+	if message.ScopedImageIDs {
+		heading = "Image references scoped to this chat (in image part order):"
+	}
+	label.WriteString(heading)
 	for i, id := range message.ImageIDs {
 		fmt.Fprintf(&label, "\n%d. image://%s", i+1, id)
 	}
@@ -51,5 +55,5 @@ func TelegramImageLabel(message Message) string {
 func TelegramImageGroupReference(message Message) string {
 	const prefix = "Telegram reply references the complete media group shown in an earlier user message. Native-image positions refer to the earlier message’s photo payloads."
 	message.LabelImageIDs = true
-	return prefix + "\n" + TelegramImageLabel(message) + "\n\n" + message.Content
+	return prefix + "\n" + ImageReferenceLabel(message) + "\n\n" + message.Content
 }

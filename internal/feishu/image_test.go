@@ -16,7 +16,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -149,13 +148,23 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 				return nil, errors.New("decode synthetic provider request")
 			}
 			assert.True(t, req.Model == "fixture-main", "unexpected provider model")
-			for _, tool := range req.Tools {
-				assert.False(t, slices.Contains([]string{"get_image", "list_images", "import_image"}, tool.Function.Name), "image tool advertised")
+			switch calls {
+			case 1, 2:
+				if assert.Len(t, req.Tools, 2) {
+					assert.Equal(t, "do_nothing", req.Tools[0].Function.Name)
+					assert.Equal(t, conversation.ImageRetrievalTool, req.Tools[1].Function.Name)
+				}
+			case 3:
+				if assert.Len(t, req.Tools, 1) {
+					assert.Equal(t, "do_nothing", req.Tools[0].Function.Name)
+				}
+			case 4:
+				// The direct Telegram session has no transport tool bindings.
+				assert.Empty(t, req.Tools)
 			}
 			answer := "Text response"
 			count := 0
 			for _, message := range req.Messages {
-				assert.NotContains(t, string(message.Content), "image://")
 				assert.NotContains(t, string(message.Content), "img_v3_fixture")
 				var parts []struct {
 					Type string
@@ -170,6 +179,8 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 					}
 					count++
 					assert.Equal(t, "user", message.Role)
+					assert.Contains(t, string(message.Content), "Image references scoped to this chat")
+					assert.Contains(t, string(message.Content), "image://")
 					data, ok := strings.CutPrefix(part.URL.URL, "data:image/png;base64,")
 					if !ok {
 						return nil, errors.New("expected PNG data URL")

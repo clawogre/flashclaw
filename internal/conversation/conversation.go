@@ -15,12 +15,13 @@ import (
 const MaxTextUnits = 4096
 
 type Message struct {
-	Role          string     `json:"role"`
-	Content       string     `json:"content"`
-	ToolRound     *ToolRound `json:"tool_round,omitempty"`
-	ImageIDs      []string   `json:"-"`
-	ImageGroupID  string     `json:"-"`
-	LabelImageIDs bool       `json:"-"`
+	Role           string     `json:"role"`
+	Content        string     `json:"content"`
+	ToolRound      *ToolRound `json:"tool_round,omitempty"`
+	ImageIDs       []string   `json:"-"`
+	ImageGroupID   string     `json:"-"`
+	ScopedImageIDs bool       `json:"-"`
+	LabelImageIDs  bool       `json:"-"`
 }
 
 type Model interface {
@@ -165,6 +166,7 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	if len(imageIDs) != 0 {
 		current := &request[len(request)-1]
 		current.ImageIDs, current.ImageGroupID, current.LabelImageIDs = imageIDs, groupID, !imageReplayOnly(ctx)
+		current.ScopedImageIDs = scopedImageReferences(ctx)
 	}
 	originalSize := len(request)
 	request = withMemoryReference(ctx, request)

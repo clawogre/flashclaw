@@ -15,6 +15,14 @@ var getImage = Definition{
 	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"image_id":{"type":"string","pattern":"^[0-9a-f]{40}\\.(jpg|png|gif|webp)$"}},"required":["image_id"]}`),
 }
 
+// WithScopedImageLookup binds read-only lookup to the transport's authorized store.
+func WithScopedImageLookup(ctx context.Context, store *vision.Store) context.Context {
+	ctx = conversation.WithScopedImageReferences(conversation.WithImageStore(ctx, store))
+	return withTurnTool(ctx, turnTool{def: getImage, execute: func(ctx context.Context, args string) TurnResult {
+		return retrieveImage(ctx, store, args)
+	}})
+}
+
 // RetrievedImage accompanies a successful tool result in memory only.
 type RetrievedImage struct {
 	ID    string
