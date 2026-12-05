@@ -173,7 +173,7 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 	}
 	checkFeishu := func(req request, hidden ...string) {
 		t.Helper()
-		require.Equal(t, []string{"load_skill", "ask_question"}, names(req))
+		require.Equal(t, []string{"load_skill", "ask_question", "wait_for"}, names(req))
 		require.NotEmpty(t, req.Messages)
 		assert.Equal(t, "system", req.Messages[0].Role)
 		assert.Contains(t, req.Messages[0].Content, catalog)
