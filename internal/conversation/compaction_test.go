@@ -148,10 +148,12 @@ func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
 	round := StoredToolRound{
 		InputBytes: len(initial),
 		Text:       "tool call text",
-		ToolRound: ToolRound{Calls: []RecordedToolCall{{
-			ToolCall: ToolCall{ID: "fixture", Name: "fixture_tool", Arguments: "{}"},
-			Result:   &result,
-		}}},
+		Calls: []RecordedToolCall{{
+			ID:        "fixture",
+			Name:      "fixture_tool",
+			Arguments: "{}",
+			Result:    &result,
+		}},
 	}
 	crossing.Assistant += strings.Repeat("答", int(8_000-estimate.turn(StoredTurn{Turn: crossing, ToolRounds: []StoredToolRound{round}})))
 	history.seed(crossing)
@@ -346,9 +348,9 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 	prior := "prior summary " + strings.Repeat("\x00", 16_100)
 	history.state.ThroughID, history.state.Summary = history.state.LastID, prior
 	want := []transcriptTurn{
-		{Turn: Turn{User: "preceding question", Assistant: "preceding answer"}},
-		{Turn: Turn{User: strings.Repeat("<file>用户🙂\x00\n", 27_000), Assistant: strings.Repeat("رد雪🦊\\\t", 1_000)}},
-		{Turn: Turn{User: "last unfinished question"}, Unfinished: true},
+		{User: "preceding question", Assistant: "preceding answer"},
+		{User: strings.Repeat("<file>用户🙂\x00\n", 27_000), Assistant: strings.Repeat("رد雪🦊\\\t", 1_000)},
+		{User: "last unfinished question", Unfinished: true},
 	}
 	for _, turn := range want {
 		history.seed(turn.Turn)
