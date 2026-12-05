@@ -78,7 +78,7 @@ func TestScopedFeishuTickers(t *testing.T) {
 		checked = nil
 		var candidates []FeishuMapping
 		var cursor int64
-		for i := 0; i < 4; i++ {
+		for i := range 4 {
 			page, next, err := s.ListFeishuTickerCandidates(ctx, private.AppID, private.UserOpenID, cursor, 1, first, authorize)
 			require.NoError(t, err)
 			if i == 0 {
