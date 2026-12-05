@@ -55,9 +55,9 @@ func (h *progressHistory) snapshot() string {
 	return strings.Join(h.lines, "\n")
 }
 
-func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func()) {
+func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func(string), func()) {
 	if b.cards == nil {
-		return ctx, func() {}
+		return ctx, func(string) {}, func() {}
 	}
 
 	history := new(progressHistory)
@@ -82,10 +82,14 @@ func (b bot) startProgress(ctx context.Context, sourceID string) (context.Contex
 			history.append(time.Now(), turnprogress.CompactionLine(event), false)
 		},
 	)
-	return observed, func() {
-		close(finished)
-		<-done
-	}
+	return observed, func(reason string) {
+			if ctx.Err() == nil {
+				history.append(time.Now(), turnprogress.SilentCompletionLine(reason), false)
+			}
+		}, func() {
+			close(finished)
+			<-done
+		}
 }
 
 func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan struct{}) {

@@ -94,6 +94,11 @@ func ToolRoundTextLine(text string) string {
 	return LimitLine("💬 ", line, maxUnits)
 }
 
+// SilentCompletionLine formats the terminal reason within the timestamped progress budget.
+func SilentCompletionLine(reason string) string {
+	return LimitLine("💤 ", SingleLine(reason), MaxUTF16-len("15:04 "))
+}
+
 func LimitLine(prefix, line string, maxUnits int) string {
 	units, ellipsis := UTF16Units(prefix), 0
 	for i, r := range line {

@@ -157,7 +157,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			}
 			// Reserve the terminal line even when ordinary progress fills the queue.
 			select {
-			case silentCompletion <- progressLine{text: timestampProgressLine(silentCompletionLine(reason))}:
+			case silentCompletion <- progressLine{text: timestampProgressLine(turnprogress.SilentCompletionLine(reason))}:
 			default:
 			}
 		},
