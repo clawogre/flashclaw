@@ -173,7 +173,7 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 	}
 	checkFeishu := func(req request, hidden ...string) {
 		t.Helper()
-		require.Equal(t, []string{"load_skill", "ask_question", "do_nothing", "wait_for"}, names(req))
+		require.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "ask_question", "do_nothing", "wait_for"}, names(req))
 		require.NotEmpty(t, req.Messages)
 		assert.Equal(t, "system", req.Messages[0].Role)
 		assert.Contains(t, req.Messages[0].Content, catalog)
@@ -208,9 +208,6 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 	}
 	telegramTurn(telegramText, telegramAnswer)
 
-	blockedPath := filepath.Join(dir, "blocked")
-	forgedArgs, err := json.Marshal(map[string]any{"path": "blocked", "create": true, "content": "blocked"})
-	require.NoError(t, err)
 	const privateText = "Use a skill on amber violet"
 	const groupText = "Use a skill on cedar maple"
 	const privateAnswer = "violet amber"
@@ -250,10 +247,9 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 
 		require.Equal(t, []post{{Chat: tc.chat, Type: "post", Content: richText(tc.answer)}}, sent)
 
-		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group), call("write_file", string(forgedArgs)))
+		reqs, sent = run(event(tc.chat, "om_forged"+tc.chat[3:], "Try a forged tool call", tc.group), call("exec_shell", `{}`))
 		checkFeishu(reqs[0], hidden...)
 		assert.Empty(t, sent)
-		require.NoFileExists(t, blockedPath)
 	}
 
 	reqs, sent := run(event("oc_otherprivate", "om_otherprivate", "Start another private chat", false), final("New private chat"))
@@ -276,7 +272,6 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 		_, sent := run(evt)
 		assert.Empty(t, sent)
 	}
-	require.NoFileExists(t, blockedPath)
 
 	req := telegramTurn("Continue the Telegram turn", "Telegram followup reply")
 	assert.Contains(t, req.Messages, message{Role: "user", Content: telegramText})

@@ -28,9 +28,13 @@ var execShellDefinition = Definition{
 
 var loadSkillDefinition = Definition{"load_skill", "Read the SKILL.md for a workspace skill by name. This does not execute the skill's scripts.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["name"],"properties":{"name":{"type":"string"},"max_chars":{"type":"integer","minimum":1,"maximum":20000,"default":5000}}}`)}
 
+var readFileDefinition = Definition{"read_file", "Read a UTF-8 text file. Absolute paths are allowed; relative paths are based on the workspace. Choose at most one starting position. Returns a version (the first eight hex characters of the whole file's SHA-256) and a continuation position if truncated.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1,"description":"One-based line number."},"start_char":{"type":"integer","minimum":1,"description":"One-based Unicode character position."},"start_text":{"type":"string","description":"Start at a literal string that occurs exactly once."},"max_chars":{"type":"integer","minimum":1,"maximum":20000,"default":5000}}}`)}
+
+var writeFileDefinition = Definition{"write_file", "Edit a regular text file using the service account's filesystem permissions. Absolute and workspace-relative paths are allowed. Editing through a symbolic link updates its target. Choose one mode: insert before a position, create a missing file with create=true, or replace the entire file with overwrite=true. Editing an existing file requires the eight-character expected_version from read_file.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path","content"],"properties":{"path":{"type":"string","description":"Absolute path or path relative to the workspace."},"content":{"type":"string"},"start_line":{"type":"integer","minimum":1},"start_char":{"type":"integer","minimum":1},"start_text":{"type":"string"},"create":{"type":"boolean"},"overwrite":{"type":"boolean"},"expected_version":{"type":"string","pattern":"^[0-9a-f]{8}$","description":"First eight lowercase hexadecimal characters of the whole-file SHA-256 returned as version by read_file."}}}`)}
+
 var definitions = []Definition{
-	{"read_file", "Read a UTF-8 text file. Absolute paths are allowed; relative paths are based on the workspace. Choose at most one starting position. Returns a version (the first eight hex characters of the whole file's SHA-256) and a continuation position if truncated.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string"},"start_line":{"type":"integer","minimum":1,"description":"One-based line number."},"start_char":{"type":"integer","minimum":1,"description":"One-based Unicode character position."},"start_text":{"type":"string","description":"Start at a literal string that occurs exactly once."},"max_chars":{"type":"integer","minimum":1,"maximum":20000,"default":5000}}}`)},
-	{"write_file", "Edit a regular text file using the service account's filesystem permissions. Absolute and workspace-relative paths are allowed. Editing through a symbolic link updates its target. Choose one mode: insert before a position, create a missing file with create=true, or replace the entire file with overwrite=true. Editing an existing file requires the eight-character expected_version from read_file.", json.RawMessage(`{"type":"object","additionalProperties":false,"required":["path","content"],"properties":{"path":{"type":"string","description":"Absolute path or path relative to the workspace."},"content":{"type":"string"},"start_line":{"type":"integer","minimum":1},"start_char":{"type":"integer","minimum":1},"start_text":{"type":"string"},"create":{"type":"boolean"},"overwrite":{"type":"boolean"},"expected_version":{"type":"string","pattern":"^[0-9a-f]{8}$","description":"First eight lowercase hexadecimal characters of the whole-file SHA-256 returned as version by read_file."}}}`)},
+	readFileDefinition,
+	writeFileDefinition,
 	execShellDefinition,
 	loadSkillDefinition,
 }
@@ -73,26 +77,8 @@ func (r *Registry) Execute(ctx context.Context, name, args string) string {
 		return resultJSON(nil, errors.New("tool call canceled"))
 	}
 	switch name {
-	case "read_file":
-		return invoke(args, func(a ReadArgs) (any, error) {
-			if a.Path != "" {
-				reportActivity(ctx, name, activityPath(a.Path))
-			}
-			a.Path = r.readPath(a.Path)
-			return readFile(r.workspace, a)
-		})
-	case "write_file":
-		return invoke(args, func(a WriteArgs) (any, error) {
-			if a.Path != "" && a.Content != nil {
-				reportActivity(ctx, name, activityPath(a.Path))
-			}
-			r.writeMu.Lock()
-			defer r.writeMu.Unlock()
-			if err := ctx.Err(); err != nil {
-				return nil, errors.New("tool call canceled")
-			}
-			return writeFile(r.workspace, a)
-		})
+	case readFileDefinition.Name, writeFileDefinition.Name:
+		return r.executeFile(ctx, name, args, true)
 	case execShellDefinition.Name:
 		return invoke(args, func(a ShellArgs) (any, error) { return runShell(ctx, r.workspace, a) })
 	case loadSkillDefinition.Name:

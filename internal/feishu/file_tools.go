@@ -1,0 +1,19 @@
+package feishu
+
+import (
+	"context"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
+)
+
+func (b bot) withFileTools(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope) context.Context {
+	return tools.WithFeishuFileTools(ctx, b.registry, func(ctx context.Context) bool {
+		if !b.history.authorize(ctx, scope) {
+			return false
+		}
+		current, err := b.history.writer.LoadFeishuScope(ctx, key)
+		return err == nil && current == scope
+	})
+}
