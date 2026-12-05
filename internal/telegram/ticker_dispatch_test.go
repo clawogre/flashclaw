@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/timers"
 )
 
 type tickerDispatchProbe struct {
@@ -56,17 +57,12 @@ func startTickerDispatchFixture(t *testing.T, store conversation.TickerStore, ch
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	var workers sync.WaitGroup
-	wakes := make(map[int64]chan struct{}, len(chats))
-	for _, chat := range chats {
-		wake := make(chan struct{}, 1)
-		wakes[chat] = wake
-		workers.Go(func() {
-			runTickerChat(ctx, store, chat, time.Time{}, func(thread int) *topicTickers {
-				return lookup(conversation.Key{ChatID: chat, ThreadID: thread})
-			}, wake, zap.NewNop())
-		})
-	}
-	workers.Go(func() { runTickerDispatch(ctx, store, chats, wakes, zap.NewNop()) })
+	source := TickerSource(store, chats, func(_ context.Context, key conversation.Key) {
+		if topic := lookup(key); topic != nil {
+			topic.notify()
+		}
+	})
+	workers.Go(func() { timers.Run(ctx, time.Time{}, zap.NewNop(), source) })
 	t.Cleanup(func() { cancel(); workers.Wait() })
 }
 

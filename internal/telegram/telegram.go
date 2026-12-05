@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/turnprogress"
@@ -430,10 +431,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	for _, marker := range markers {
 		topic(b, marker.key, true)
 	}
-	var tickerWakes map[int64]chan struct{}
-	if tickerStore != nil {
-		tickerWakes = make(map[int64]chan struct{}, len(chatIDs))
-	}
 	for _, chatID := range chatIDs {
 		setContextCommandMenu(ctx, b, chatID, userID, logger)
 		if completionStore != nil {
@@ -450,26 +447,15 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 				wakeShellTopic(conversation.Key{ChatID: chatID, ThreadID: thread})
 			}
 		}
-		if tickerStore != nil {
-			lookup := func(thread int) *topicTickers {
-				if worker := topic(b, conversation.Key{ChatID: chatID, ThreadID: thread}, true); worker != nil {
-					return worker.tickers
-				}
-				return nil
-			}
-			resumeAt := time.Now()
-			if err := resumeTickers(ctx, tickerStore, chatID, resumeAt, lookup); err == nil {
-				resumeAt = time.Time{}
-			} else if ctx.Err() == nil {
-				logger.Warn("session timer recovery will retry", zap.Error(err))
-			}
-			wake := make(chan struct{}, 1)
-			tickerWakes[chatID] = wake
-			workers.Go(func() { runTickerChat(ctx, tickerStore, chatID, resumeAt, lookup, wake, logger) })
-		}
 	}
 	if tickerStore != nil {
-		workers.Go(func() { runTickerDispatch(ctx, tickerStore, chatIDs, tickerWakes, logger) })
+		cutoff := time.Now()
+		source := TickerSource(tickerStore, chatIDs, func(_ context.Context, key conversation.Key) {
+			if worker := topic(b, key, true); worker != nil && worker.tickers != nil {
+				worker.tickers.notify()
+			}
+		})
+		workers.Go(func() { timers.Run(ctx, cutoff, logger, source) })
 	}
 	workers.Go(func() { runAccessNotices(ctx, b, notices, outbox) })
 	logger.Info("FlashClaw polling started")
