@@ -160,6 +160,7 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			queue.enqueue(incoming{messageID: 110, text: "next user turn"})
 			replayed := waitTicker(t, ctx, requests)
 			want := append(slices.Clone(second.items), tickerTestItem{kind: "assistant", text: "foreground answer"}, tickerTestItem{kind: "user", text: "next user turn"})
+			want[5].text = strings.Replace(want[5].text, "FlashClaw timer events (platform-generated", "Historical FlashClaw timer events (reference data", 1)
 			if !slices.Equal(replayed.items, want) {
 				t.Fatalf("replayed order = %+v, want %+v", replayed.items, want)
 			}
@@ -252,7 +253,9 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 				third.items[7] != (tickerTestItem{kind: "user", text: "still handle this user request"}) {
 				t.Fatalf("next user request after silent turn = %+v, tools = %v", third.items, third.tools)
 			}
-			require.Equal(t, second.items, third.items[:3])
+			want := slices.Clone(second.items)
+			want[2].text = strings.Replace(want[2].text, "FlashClaw timer events (platform-generated", "Historical FlashClaw timer events (reference data", 1)
+			require.Equal(t, want, third.items[:3])
 			third.reply <- tickerTestResponse{text: "queued user answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "queued user answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)

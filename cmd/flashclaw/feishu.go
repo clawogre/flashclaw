@@ -30,7 +30,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, *feishu.History, func(context.Context) string, *tools.Registry, feishu.Telemetry) error,
 	startTelegram func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Store, string, func(context.Context) string) error,
 ) error {
-	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."
+	promptForFeishu := workspace.FeishuPrompt(prompt)
 	if err := cfg.Feishu.Validate(); err != nil {
 		return err
 	}

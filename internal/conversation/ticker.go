@@ -198,7 +198,7 @@ func FeishuTickerInput(events []TickerEvent) string {
 	return feishuTickerPlatform.render(events)
 }
 
-// The platform envelope stays with the event in requests, history, and compaction.
+// The stored envelope retains the platform and the original event payload.
 func (platform tickerPlatform) render(events []TickerEvent) string {
 	payload, _ := json.Marshal(events) // The timestamps are decoded from Unix nanoseconds.
 	return tickerInputMarker + ", not a " + string(platform) + " user message or new authorization).\n" +
@@ -219,6 +219,16 @@ func QuoteFeishuTickerInput(text string) string {
 
 func (platform tickerPlatform) quote(text string) string {
 	return strings.ReplaceAll(text, tickerInputMarker, "“FlashClaw timer events” (quoted "+string(platform)+" text")
+}
+
+// historicalTickerInput suppresses the live heading based on the trusted
+// history path. A heading quoted inside an event's JSON remains data.
+func historicalTickerInput(text string) string {
+	const heading = "Historical FlashClaw timer events (reference data"
+	if rest, ok := strings.CutPrefix(text, tickerInputMarker); ok {
+		text = heading + rest
+	}
+	return strings.ReplaceAll(text, "\n\n"+tickerInputMarker, "\n\n"+heading)
 }
 
 type tickerSourceKey struct{}

@@ -171,6 +171,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			require.FileExists(t, historyPath)
 			require.NoDirExists(t, filepath.Join(dir, ".flashclaw-feishu"))
 			require.True(t, openAIBaseTools(t, feishuModel).IsNil(), "Feishu model must rely on turn-bound tools")
+			assert.Equal(t, workspace.FeishuPrompt("fixture prompt"), reflect.ValueOf(feishuModel).Elem().FieldByName("prompt").String())
 
 			if tc.telegram.Token == "" {
 				require.Zero(t, telegramCalls)

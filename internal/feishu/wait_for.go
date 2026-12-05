@@ -61,7 +61,7 @@ func (turn queuedTurnContext) withTimerWait(ctx context.Context, scope sqlite.Fe
 		}
 		return []string{in.text}, nil
 	})
-	return tools.WithFeishuWait(ctx, func(waitCtx context.Context) tools.WaitReason {
+	return tools.WithFeishuWait(ctx, bound != nil, func(waitCtx context.Context) tools.WaitReason {
 		for waitCtx.Err() == nil {
 			q.mu.Lock()
 			var head laneWork
