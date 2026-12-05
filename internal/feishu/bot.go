@@ -50,6 +50,9 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 	return func(ctx context.Context, evt *larkim.P2MessageReceiveV1) error {
 		in, notice := classifyMessage(b.cfg, evt)
 		if in.id != "" {
+			if scopeFor(b.cfg, in) != scopeFor(q.cfg, in) {
+				return nil
+			}
 			return q.submit(ctx, in)
 		}
 		if notice.id != "" && b.notices != nil {
@@ -151,6 +154,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	} else {
 		modelCtx = conversation.WithImageReplayOnly(modelCtx)
 	}
+	modelCtx = queueTurn.withWait(modelCtx, scope)
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)

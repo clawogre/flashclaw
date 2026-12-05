@@ -145,12 +145,37 @@ func (q *Queries) ClearTickers(ctx context.Context, arg ClearTickersParams) erro
 	return err
 }
 
+const deleteExhaustedFeishuTickers = `-- name: DeleteExhaustedFeishuTickers :exec
+DELETE FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
+WHERE chat_id = 0 AND thread_id = ? AND next_at > expires_at
+`
+
+func (q *Queries) DeleteExhaustedFeishuTickers(ctx context.Context, threadID int64) error {
+	_, err := q.db.ExecContext(ctx, deleteExhaustedFeishuTickers, threadID)
+	return err
+}
+
 const deleteExhaustedTickers = `-- name: DeleteExhaustedTickers :exec
 DELETE FROM session_tickers WHERE chat_id = ? AND next_at > expires_at
 `
 
 func (q *Queries) DeleteExhaustedTickers(ctx context.Context, chatID int64) error {
 	_, err := q.db.ExecContext(ctx, deleteExhaustedTickers, chatID)
+	return err
+}
+
+const deleteExpiredFeishuTickers = `-- name: DeleteExpiredFeishuTickers :exec
+DELETE FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
+WHERE chat_id = 0 AND thread_id = ? AND expires_at <= ?2
+`
+
+type DeleteExpiredFeishuTickersParams struct {
+	ThreadID int64
+	Now      sql.NullInt64
+}
+
+func (q *Queries) DeleteExpiredFeishuTickers(ctx context.Context, arg DeleteExpiredFeishuTickersParams) error {
+	_, err := q.db.ExecContext(ctx, deleteExpiredFeishuTickers, arg.ThreadID, arg.Now)
 	return err
 }
 
@@ -244,6 +269,47 @@ func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventPa
 	return err
 }
 
+const listOverdueFeishuTickers = `-- name: ListOverdueFeishuTickers :many
+SELECT chat_id, thread_id, name, description, interval_ns, expires_at, next_at FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
+WHERE chat_id = 0 AND thread_id = ? AND next_at <= ?2
+`
+
+type ListOverdueFeishuTickersParams struct {
+	ThreadID int64
+	Now      int64
+}
+
+func (q *Queries) ListOverdueFeishuTickers(ctx context.Context, arg ListOverdueFeishuTickersParams) ([]SessionTicker, error) {
+	rows, err := q.db.QueryContext(ctx, listOverdueFeishuTickers, arg.ThreadID, arg.Now)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SessionTicker
+	for rows.Next() {
+		var i SessionTicker
+		if err := rows.Scan(
+			&i.ChatID,
+			&i.ThreadID,
+			&i.Name,
+			&i.Description,
+			&i.IntervalNs,
+			&i.ExpiresAt,
+			&i.NextAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listOverdueTickers = `-- name: ListOverdueTickers :many
 SELECT chat_id, thread_id, name, description, interval_ns, expires_at, next_at FROM session_tickers WHERE chat_id = ? AND next_at <= ?2
 `
@@ -328,7 +394,7 @@ func (q *Queries) ListTickers(ctx context.Context, arg ListTickersParams) ([]Ses
 }
 
 const nextDueTicker = `-- name: NextDueTicker :one
-SELECT t.chat_id, t.thread_id, t.name, t.description, t.interval_ns, t.expires_at, t.next_at FROM session_tickers AS t
+SELECT t.chat_id, t.thread_id, t.name, t.description, t.interval_ns, t.expires_at, t.next_at FROM session_tickers AS t INDEXED BY sqlite_autoindex_session_tickers_1
 WHERE t.chat_id = ? AND t.thread_id = ? AND t.next_at <= ?3 AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
 AND NOT EXISTS (
     SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = t.chat_id AND e.thread_id = t.thread_id
@@ -344,6 +410,7 @@ type NextDueTickerParams struct {
 	LastPendingSlot int64
 }
 
+// Use the per-key primary index before sorting the bounded timer set.
 func (q *Queries) NextDueTicker(ctx context.Context, arg NextDueTickerParams) (SessionTicker, error) {
 	row := q.db.QueryRowContext(ctx, nextDueTicker,
 		arg.ChatID,

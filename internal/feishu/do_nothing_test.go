@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -27,10 +28,12 @@ func TestFeishuDoNothing(t *testing.T) {
 		name                    string
 		group, earlier, invalid bool
 		noCards, unauthorized   bool
+		waitForFollowUp         bool
 	}{
 		{name: "private creates card"},
 		{name: "group creates card", group: true},
 		{name: "private updates card", earlier: true},
+		{name: "same-chat follow-up then silent completion", earlier: true, waitForFollowUp: true},
 		{name: "group updates card", group: true, earlier: true},
 		{name: "invalid reason continues to final reply", group: true, invalid: true},
 		{name: "silent without cards", noCards: true},
@@ -53,25 +56,42 @@ func TestFeishuDoNothing(t *testing.T) {
 				}
 				encodedArgs, err := json.Marshal(args)
 				require.NoError(t, err)
+				const followUp = "The answer is violet"
+				type message struct{ Role, Content string }
+				silentCall := `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"fixture_silent","type":"function","function":{"name":"do_nothing","arguments":` + string(encodedArgs) + `}}]}}]}`
+				waitRequested := make(chan struct{})
 				var requests int
 				client := &http.Client{Transport: skillTransport(func(r *http.Request) (*http.Response, error) {
 					defer r.Body.Close()
 					var request struct {
 						Tools    []struct{ Function tools.Definition }
-						Messages []struct{ Role, Content string }
+						Messages []message
 					}
 					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
 						return nil, io.ErrUnexpectedEOF
 					}
-					if assert.Len(t, request.Tools, 1) {
+					if assert.Len(t, request.Tools, 2) {
 						assert.Equal(t, "do_nothing", request.Tools[0].Function.Name)
+						assert.Equal(t, "wait_for", request.Tools[1].Function.Name)
 					}
 					requests++
 					var body string
 					switch requests {
 					case 1:
-						body = `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"fixture_silent","type":"function","function":{"name":"do_nothing","arguments":` + string(encodedArgs) + `}}]}}]}`
+						body = silentCall
+						if scenario.waitForFollowUp {
+							close(waitRequested)
+							body = `{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"fixture_wait","type":"function","function":{"name":"wait_for","arguments":"{}"}}]}}]}`
+						}
 					case 2:
+						if scenario.waitForFollowUp {
+							assert.Contains(t, request.Messages, message{Role: "tool", Content: `{"reason":"follow_up"}`})
+							if assert.NotEmpty(t, request.Messages) {
+								assert.Equal(t, message{Role: "user", Content: followUp}, request.Messages[len(request.Messages)-1])
+							}
+							body = silentCall
+							break
+						}
 						if !assert.True(t, scenario.invalid, "unexpected second model request") {
 							return nil, io.ErrUnexpectedEOF
 						}
@@ -168,7 +188,25 @@ func TestFeishuDoNothing(t *testing.T) {
 				defer cancel()
 				q := newInbox(ctx, cfg, b.turn)
 				defer q.close()
-				require.NoError(t, b.receiver(q)(ctx, event))
+				submit := b.receiver(q)
+				require.NoError(t, submit(ctx, event))
+				if scenario.waitForFollowUp {
+					receive(t, waitRequested)
+					synctest.Wait()
+					require.Equal(t, 1, requests)
+					require.Len(t, creates, 1)
+					require.Empty(t, posts)
+					next := fixtureEvent(t)
+					next.Event.Message.ChatId = new(chat)
+					next.Event.Message.MessageId = new("om_follow")
+					content, err := json.Marshal(map[string]string{"text": followUp})
+					require.NoError(t, err)
+					next.Event.Message.Content = new(string(content))
+					require.NoError(t, submit(ctx, next))
+					q.workers.Wait()
+					// A redelivery of the consumed message must not open another turn.
+					require.NoError(t, submit(ctx, next))
+				}
 				q.workers.Wait()
 
 				switch {
@@ -178,6 +216,22 @@ func TestFeishuDoNothing(t *testing.T) {
 					assert.Equal(t, 2, requests)
 					require.Len(t, posts, 1)
 					assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic answer"}]]}}`, posts[0])
+				case scenario.waitForFollowUp:
+					require.Equal(t, 2, requests)
+					in, ok := accept(cfg, event)
+					require.True(t, ok)
+					key, err := b.history.writer.ResolveFeishuKey(ctx, scopeFor(cfg, in))
+					require.NoError(t, err)
+					turns, err := b.history.writer.OldestTurns(ctx, key, 0, math.MaxInt64, 10)
+					require.NoError(t, err)
+					require.Len(t, turns, 1)
+					assert.Equal(t, in.text+"\n\n"+followUp, turns[0].User)
+					assert.Empty(t, turns[0].Assistant)
+					require.Len(t, turns[0].ToolRounds, 2)
+					require.Len(t, turns[0].ToolRounds[0].Calls, 1)
+					require.Len(t, turns[0].ToolRounds[1].Calls, 1)
+					assert.JSONEq(t, `{"reason":"follow_up"}`, turns[0].ToolRounds[0].Calls[0].HistoryResult())
+					assert.JSONEq(t, `{"status":"handled"}`, turns[0].ToolRounds[1].Calls[0].HistoryResult())
 				default:
 					assert.Equal(t, 1, requests)
 				}
@@ -201,7 +255,11 @@ func TestFeishuDoNothing(t *testing.T) {
 				if scenario.earlier {
 					checkCard(creates[0], "08:00 🧠 working")
 					require.Len(t, patches, 1)
-					checkCard(patches[0], "08:00 🧠 working\n"+terminal)
+					want := "08:00 🧠 working\n"
+					if scenario.waitForFollowUp {
+						want += "08:00 ⏳ 等待 15 秒\n"
+					}
+					checkCard(patches[0], want+terminal)
 				} else {
 					checkCard(creates[0], terminal)
 					assert.Empty(t, patches)
