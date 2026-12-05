@@ -171,6 +171,73 @@ func (s *ScopedFeishuTickers) TakeTickerEvents(ctx context.Context, key conversa
 	return s.store.TakeTickerEvents(ctx, key, limit)
 }
 
+// ClaimTurnInputs claims pending events and appends their Feishu envelope to
+// the bound mapping's unfinished turn. It returns the envelope after commit,
+// or an empty string if there were no events or the transaction failed.
+func (s *ScopedFeishuTickers) ClaimTurnInputs(ctx context.Context, key conversation.Key, turnID int64, limit int) (string, error) {
+	if err := s.check(ctx, key); err != nil {
+		return "", err
+	}
+	if turnID <= 0 {
+		return "", errors.New("positive Feishu timer turn ID required")
+	}
+	if limit <= 0 || limit > maxPendingTickerEvents {
+		return "", fmt.Errorf("Feishu timer claim limit must be between 1 and %d", maxPendingTickerEvents)
+	}
+	tx, err := s.store.conn.BeginTx(ctx, nil)
+	if err != nil {
+		return "", fmt.Errorf("begin Feishu timer input claim: %w", err)
+	}
+	defer tx.Rollback()
+	q := s.store.q.WithTx(tx)
+	events, err := takeTickerEvents(ctx, q, key, limit)
+	if err != nil {
+		return "", err
+	}
+	if len(events) == 0 {
+		return "", ctx.Err()
+	}
+	if err := checkFeishuTickerTurn(ctx, q, key, turnID); err != nil {
+		return "", err
+	}
+	batch := conversation.FeishuTickerInput(events)
+	if err := addTurnInputs(ctx, q, key, turnID, batch); err != nil {
+		return "", err
+	}
+	if err := s.check(ctx, key); err != nil {
+		return "", err
+	}
+	if err := tx.Commit(); err != nil {
+		return "", fmt.Errorf("commit Feishu timer input claim: %w", err)
+	}
+	return batch, nil
+}
+
+func checkFeishuTickerTurn(ctx context.Context, q *db.Queries, key conversation.Key, id int64) error {
+	rows, err := q.ListNewestTurns(ctx, db.ListNewestTurnsParams{
+		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), AfterID: id - 1, ThroughID: id, TurnLimit: 1,
+	})
+	if err != nil {
+		return fmt.Errorf("read Feishu timer turn: %w", err)
+	}
+	if len(rows) != 1 {
+		return errors.New("Feishu timer turn does not exist in the bound mapping")
+	}
+	turn, err := decodeStoredTurn(db.ListOldestTurnsRow(rows[0]))
+	if err != nil {
+		return fmt.Errorf("decode Feishu timer turn: %w", err)
+	}
+	// A successful terminal tool result can finish a turn with no assistant text.
+	turns := []conversation.StoredTurn{turn}
+	if err := attachToolRounds(ctx, q, key, turns); err != nil {
+		return fmt.Errorf("read Feishu timer turn tool rounds: %w", err)
+	}
+	if !turns[0].Unfinished() {
+		return errors.New("Feishu timer turn is already complete")
+	}
+	return nil
+}
+
 // ListFeishuTickerCandidates checks one page of existing mappings for the given
 // app and operator. Only currently authorized mappings are checked for due
 // schedules or pending events. The cursor advances across inactive and denied

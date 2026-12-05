@@ -85,10 +85,14 @@ func decodeTurnImageIDs(raw string) ([]string, error) {
 }
 
 func (s *Store) AddTurnInputs(ctx context.Context, key conversation.Key, id int64, batch string) error {
+	return addTurnInputs(ctx, s.q, key, id, batch)
+}
+
+func addTurnInputs(ctx context.Context, q *db.Queries, key conversation.Key, id int64, batch string) error {
 	if strings.TrimSpace(batch) == "" {
 		return errors.New("nonempty turn input batch required")
 	}
-	n, err := s.q.AddTurnInputs(ctx, db.AddTurnInputsParams{
+	n, err := q.AddTurnInputs(ctx, db.AddTurnInputsParams{
 		ChatID: key.ChatID, ThreadID: int64(key.ThreadID), ID: id, Inputs: batch,
 	})
 	if err != nil {
