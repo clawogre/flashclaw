@@ -407,7 +407,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 			key := conversation.Key{ChatID: -1002020, ThreadID: 42}
 			store := openContextTestStore(t)
 			large := conversation.Turn{User: strings.Repeat("雪", 200_010), Assistant: "large raw reply"}
-			tail := conversation.Turn{User: "tail question", Assistant: "tail answer"}
+			tail := conversation.Turn{User: strings.Repeat("雪", 9_000), Assistant: "tail answer"}
 			turns := []conversation.Turn{{User: "old archived question", Assistant: "old archived answer"}, large, tail}
 			appendContextTestTurns(t, store, key, turns...)
 			initial, rows := loadContextTestTurns(t, store, key)
@@ -555,7 +555,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				}
 				if wantOutputs == 3 {
 					progress := <-outputs
-					if progress.method != "editMessageText" || !strings.HasPrefix(progress.form.Get("text"), first.form.Get("text")+"\n"+finishLine+"0.") ||
+					if progress.method != "editMessageText" || !strings.HasPrefix(progress.form.Get("text"), first.form.Get("text")+"\n"+finishLine+"9k") ||
 						strings.Contains(progress.form.Get("text"), summary) || progress.form.Has("parse_mode") {
 						t.Fatalf("bad compaction completion: %+v", progress)
 					}

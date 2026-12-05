@@ -97,7 +97,24 @@ func TestEstimateUnfinishedTurnIncludesEscapedInputAndMarker(t *testing.T) {
 }
 
 func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
-	const priorSummary = "summary from a prior compaction"
+	for _, tc := range []struct {
+		name   string
+		tokens int64
+	}{
+		{"98k followed by a whole 8k turn", 98_000},
+		{"exactly 100k followed by another turn", 100_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			testReplyAutoCompactsOnceAndRebuilds(t, tc.tokens)
+		})
+	}
+}
+
+func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
+	t.Helper()
+	estimate := historyEstimator{count: func(string) (int64, bool) { return 0, false }}
+	priorSummary := strings.Repeat("旧", 5_000-int(estimate.summary("旧"))+1)
+	require.EqualValues(t, 5_000, estimate.summary(priorSummary))
 	newSummary := strings.Repeat("雪", 32_001)
 	tokens, ok := texttokens.Count(nil, newSummary)
 	require.True(t, ok)
@@ -107,20 +124,48 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 	history.seed(Turn{User: "archived question", Assistant: "archived reply"})
 	history.state.ThroughID, history.state.Summary = history.state.LastID, priorSummary
 	var prefix []transcriptTurn
-	for i := range 112 {
-		turn := Turn{User: fmt.Sprintf("turn %d %s", i, strings.Repeat("雪", 970)), Assistant: strings.Repeat("雪", 970)}
+	var pageTokens int64
+	for i := range historyPageSize {
+		turn := Turn{User: fmt.Sprintf("turn %d ", i), Assistant: "historical answer"}
 		if i == 0 {
 			turn.Assistant = ""
 		}
+		size := int64(3_000)
+		if i == historyPageSize-1 {
+			size = firstPageTokens - pageTokens
+		}
+		turn.User += strings.Repeat("雪", int(size-estimate.turn(StoredTurn{Turn: turn})))
 		history.seed(turn)
+		pageTokens += estimate.turn(history.turns[len(history.turns)-1])
 		prefix = append(prefix, transcriptTurn{Turn: turn, Unfinished: i == 0})
 	}
-	wantThrough := history.state.LastID
-	var tail []Turn
-	for i := range compactionTailTurns {
-		turn := Turn{User: fmt.Sprintf("recent %d", i), Assistant: fmt.Sprintf("verbatim reply %d", i)}
+	require.Equal(t, firstPageTokens, pageTokens)
+
+	initial := strings.Repeat("初", 1_900)
+	followUp := strings.Repeat("続", 2_000)
+	result := strings.Repeat("果", 2_000)
+	crossing := Turn{User: initial + "\n\n" + followUp, Assistant: "final answer "}
+	round := StoredToolRound{
+		InputBytes: len(initial),
+		Text:       "tool call text",
+		ToolRound: ToolRound{Calls: []RecordedToolCall{{
+			ToolCall: ToolCall{ID: "fixture", Name: "fixture_tool", Arguments: "{}"},
+			Result:   &result,
+		}}},
+	}
+	crossing.Assistant += strings.Repeat("答", int(8_000-estimate.turn(StoredTurn{Turn: crossing, ToolRounds: []StoredToolRound{round}})))
+	history.seed(crossing)
+	crossingRow := &history.turns[len(history.turns)-1]
+	crossingRow.ToolRounds = []StoredToolRound{round}
+	crossingTokens := estimate.turn(*crossingRow)
+	require.EqualValues(t, 8_000, crossingTokens)
+	wantThrough := crossingRow.ID
+
+	var suffix []Turn
+	for i := range 6 {
+		turn := Turn{User: fmt.Sprintf("recent %d ", i) + strings.Repeat("雪", 17_000), Assistant: fmt.Sprintf("verbatim reply %d", i)}
 		history.seed(turn)
-		tail = append(tail, turn)
+		suffix = append(suffix, turn)
 	}
 	snapshot := history.state
 	currentIndex := len(history.turns)
@@ -143,18 +188,26 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 				t.Fatal("current input was not saved before compaction")
 			}
 			got := decodeTranscript(t, transcript)
-			if calls != 1 || !reflect.DeepEqual(got.Turns, prefix) {
-				t.Fatalf("summary request %d contained %d raw turns, want %d in order", calls, len(got.Turns), len(prefix))
-			}
-			if got.PreviousSummary != priorSummary || strings.Count(transcript, priorSummary) != 1 {
-				t.Fatal("summary request did not include the previous summary exactly once")
-			}
+			require.Equal(t, 1, calls)
+			require.Len(t, got.Turns, len(prefix)+1)
+			require.Equal(t, prefix, got.Turns[:len(prefix)])
+			last := got.Turns[len(prefix)]
+			require.Equal(t, Turn{User: initial, Assistant: crossing.Assistant}, last.Turn)
+			require.False(t, last.Unfinished)
+			var toolHistory []Message
+			require.NoError(t, json.Unmarshal([]byte(last.ToolHistory), &toolHistory))
+			require.Equal(t, []Message{
+				{Role: "assistant", Content: round.Text, ToolRound: &round.ToolRound},
+				{Role: "user", Content: followUp},
+			}, toolHistory)
+			require.Equal(t, priorSummary, got.PreviousSummary)
+			require.Equal(t, 1, strings.Count(transcript, priorSummary))
 			return newSummary, nil
 		},
 		modelFunc: func(ctx context.Context, request []Message) (string, error) {
 			events = append(events, "reply")
 			want := []Message{{Role: "assistant", Content: summaryHistoryHeading + newSummary}}
-			for _, turn := range tail {
+			for _, turn := range suffix {
 				want = append(want, Message{Role: "user", Content: turn.User}, Message{Role: "assistant", Content: turn.Assistant})
 			}
 			want = append(want, Message{Role: "user", Content: initialInput})
@@ -179,21 +232,18 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 			if history.saves != 1 || history.state.ThroughID != wantThrough || history.state.Summary != newSummary {
 				t.Fatalf("completion before save or cursor on wrong turn: %+v", history.state)
 			}
-			var tailTokens int64
-			for _, turn := range tail {
-				tailTokens += (historyEstimator{}).turn(StoredTurn{Turn: turn})
+			var suffixTokens int64
+			for _, turn := range suffix {
+				suffixTokens += estimate.turn(StoredTurn{Turn: turn})
 			}
-			before := (historyEstimator{}).summary(priorSummary) + tailTokens
-			for _, turn := range prefix {
-				before += (historyEstimator{}).turn(StoredTurn{Turn: turn.Turn})
-			}
-			want := CompactionResult{CompactionApplied, before, (historyEstimator{}).summary(newSummary) + tailTokens}
+			before := estimate.summary(priorSummary) + suffixTokens + firstPageTokens + crossingTokens
+			want := CompactionResult{CompactionApplied, before, estimate.summary(newSummary) + suffixTokens}
 			if progress.Result != want || startedBefore != before {
 				t.Fatalf("progress result = %+v, want %+v", progress.Result, want)
 			}
 		}
 	})
-	reply, err := New(model, history, Key{}).Reply(ctx, initialInput)
+	reply, err := New(countedSummaryFixture{model, estimate.count}, history, Key{ChatID: 42, ThreadID: 7}).Reply(ctx, initialInput)
 	if err != nil || reply != "answer" || calls != 1 || !slices.Equal(events, []string{"start", "finish", "reply"}) {
 		t.Fatalf("reply=%q err=%v calls=%d events=%v", reply, err, calls, events)
 	}
@@ -204,15 +254,49 @@ func TestReplyAutoCompactsOnceAndRebuilds(t *testing.T) {
 	}
 }
 
-func TestCompactionTailStopsBeforeOversizedPair(t *testing.T) {
-	history := &fakeHistory{}
-	history.seed(Turn{User: "small but before the oversized pair"})
-	history.seed(Turn{User: strings.Repeat("雪", compactionTailTokens)})
-	history.seed(Turn{User: "newest", Assistant: "recent reply"})
-	session := New(nil, history, Key{})
-	lastID, tokens, err := session.compactionPrefix(t.Context(), history.state, historyEstimator{})
-	if err != nil || lastID != history.turns[2].ID-1 || tokens != (historyEstimator{}).turn(history.turns[2]) {
-		t.Fatalf("prefix ends at %d, tail tokens=%d, err=%v", lastID, tokens, err)
+func TestReplyLocalCompactionWithoutCrossingPrefix(t *testing.T) {
+	const current = "current input"
+	for _, tc := range []struct {
+		name      string
+		rawTokens int64
+		wantErr   error
+	}{
+		{name: "no raw turns", wantErr: errContextOverBudget},
+		{name: "90k raw history", rawTokens: 90_000, wantErr: errCompactionPrefixTooSmall},
+		{name: "100k raw history", rawTokens: 100_000, wantErr: errCompactionPrefixTooSmall},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			estimate := historyEstimator{count: func(string) (int64, bool) { return 0, false }}
+			history := &fakeHistory{}
+			history.seed(Turn{User: "archived input", Assistant: "archived answer"})
+			history.state.ThroughID = history.state.LastID
+			history.state.Summary = strings.Repeat("旧", contextTokenBudget)
+			if tc.rawTokens != 0 {
+				turn := Turn{Assistant: "old answer"}
+				turn.User = strings.Repeat("雪", int(tc.rawTokens-estimate.message(turn.Assistant)-messageFramingTokens))
+				history.seed(turn)
+				require.Equal(t, tc.rawTokens, estimate.turn(history.turns[len(history.turns)-1]))
+			}
+			original := history.state
+			model := summarizingModel{
+				modelFunc: func(context.Context, []Message) (string, error) {
+					t.Fatal("normal completion ran")
+					return "", nil
+				},
+				summarize: func(context.Context, string) (string, error) {
+					t.Fatal("summarization ran")
+					return "", nil
+				},
+			}
+			_, err := New(countedSummaryFixture{model, estimate.count}, history, Key{}).Reply(t.Context(), current)
+			require.ErrorIs(t, err, ErrCompaction)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Zero(t, history.saves)
+			require.Zero(t, history.finishes)
+			require.Equal(t, original.ThroughID, history.state.ThroughID)
+			require.Equal(t, original.Summary, history.state.Summary)
+			require.Equal(t, Turn{User: current}, history.turns[len(history.turns)-1].Turn)
+		})
 	}
 }
 
@@ -262,9 +346,9 @@ func TestManualCompactionSendsLargeTranscriptIntact(t *testing.T) {
 	prior := "prior summary " + strings.Repeat("\x00", 16_100)
 	history.state.ThroughID, history.state.Summary = history.state.LastID, prior
 	want := []transcriptTurn{
-		{User: "preceding question", Assistant: "preceding answer"},
-		{User: strings.Repeat("<file>用户🙂\x00\n", 27_000), Assistant: strings.Repeat("رد雪🦊\\\t", 1_000)},
-		{User: "last unfinished question", Unfinished: true},
+		{Turn: Turn{User: "preceding question", Assistant: "preceding answer"}},
+		{Turn: Turn{User: strings.Repeat("<file>用户🙂\x00\n", 27_000), Assistant: strings.Repeat("رد雪🦊\\\t", 1_000)}},
+		{Turn: Turn{User: "last unfinished question"}, Unfinished: true},
 	}
 	for _, turn := range want {
 		history.seed(turn.Turn)
@@ -307,13 +391,21 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			history := &fakeHistory{}
+			estimate := historyEstimator{count: func(string) (int64, bool) { return 0, false }}
 			large := Turn{User: strings.Repeat("雪", contextTokenBudget+1), Assistant: "a reply"}
 			summary := "short summary"
 			if tc.largeHandoff {
-				summary = strings.Repeat("雪", contextTokenBudget)
-				large.User += strings.Repeat("雪", 1_000)
+				large.User = strings.Repeat("雪", 111_000)
 			}
 			history.seed(large)
+			wantThrough := history.state.LastID
+			if tc.largeHandoff {
+				history.seed(Turn{User: strings.Repeat("雪", 95_000), Assistant: "verbatim suffix"})
+				suffixTokens := estimate.turn(history.turns[1])
+				summary = strings.Repeat("雪", int(205_000-suffixTokens-estimate.message("input")-estimate.summary("雪")+1))
+				require.EqualValues(t, 205_000, estimate.summary(summary)+suffixTokens+estimate.message("input"))
+			}
+			currentIndex := len(history.turns)
 			original := history.state
 			if tc.failReload {
 				history.beforeSave = func() { history.readErr = readErr }
@@ -333,7 +425,7 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 					return summary, tc.summaryErr
 				},
 			}
-			reply, err := New(model, history, Key{}).Reply(t.Context(), "input")
+			reply, err := New(countedSummaryFixture{model, estimate.count}, history, Key{}).Reply(t.Context(), "input")
 			wantDetail := providerDetail
 			if tc.wantCommits != 0 {
 				wantDetail = tc.wantErr.Error()
@@ -344,10 +436,10 @@ func TestReplyDoesNotProceedWhenCompactionCannotFit(t *testing.T) {
 			if errors.Is(err, ErrCompactionRebuild) != (tc.wantCommits != 0) {
 				t.Fatalf("compaction rebuild category = %v for %d commits", err, tc.wantCommits)
 			}
-			if calls != 1 || history.saves != tc.wantCommits || history.finishes != 0 || len(history.turns) != 2 ||
-				history.turns[1].Turn != (Turn{User: "input"}) ||
+			if calls != 1 || history.saves != tc.wantCommits || history.finishes != 0 || len(history.turns) != currentIndex+1 ||
+				history.turns[currentIndex].Turn != (Turn{User: "input"}) ||
 				(tc.wantCommits == 0 && (history.state.ThroughID != original.ThroughID || history.state.Summary != original.Summary)) ||
-				(tc.wantCommits != 0 && (history.state.ThroughID != original.LastID || history.state.Summary != summary)) {
+				(tc.wantCommits != 0 && (history.state.ThroughID != wantThrough || history.state.Summary != summary)) {
 				t.Fatalf("calls=%d saves=%d finishes=%d state=%+v", calls, history.saves, history.finishes, history.state)
 			}
 		})

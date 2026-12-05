@@ -83,21 +83,24 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			finish(key, first)
 			require.Len(t, notices, 1, "expected the first completed turn to publish one epoch: %v", notices)
 			oldID := notices[0]
+			if tc.interleave {
+				other := conversation.Key{ChatID: key.ChatID, ThreadID: 2}
+				finish(other, begin(other, "other topic"))
+			}
 			last := begin(key, "retained tail")
 			var tailReply string
 			if !tc.unfinished {
 				finish(key, last)
 				tailReply = "historical reply"
 			}
-			if tc.interleave {
-				other := conversation.Key{ChatID: key.ChatID, ThreadID: 2}
-				finish(other, begin(other, "other topic"))
-			}
 			model := &automaticCompactionModel{}
 			reply, err := conversation.New(model, store, key).Reply(ctx, "triggering input")
 			if err != nil || reply != "new reply" || model.summaries != 1 {
 				t.Fatalf("automatic compaction: reply=%q summaries=%d err=%v", reply, model.summaries, err)
 			}
+			state, err := store.LoadContext(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, first, state.ThroughID)
 			if len(notices) < 3 || notices[len(notices)-2] != oldID || notices[len(notices)-1] == oldID {
 				t.Fatalf("expected old epoch seal and new epoch reply: %v", notices)
 			}
