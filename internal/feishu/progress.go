@@ -293,7 +293,7 @@ func (b bot) timerProgressCards(mapping sqlite.FeishuMapping, turnID string) *pr
 		},
 		update: func(ctx context.Context, id, content string) error {
 			if ctx.Err() != nil || !b.history.authorize(ctx, scope) {
-				return errors.New("Feishu timer progress can no longer be delivered")
+				return errors.New("timer progress can no longer be delivered")
 			}
 			return b.cards.update(ctx, id, content)
 		},
