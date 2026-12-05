@@ -419,7 +419,9 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	if !user.tools["do_nothing"] || len(user.items) < 2 || user.items[len(user.items)-2].text != "I have a new request" {
 		t.Fatalf("next user input = %+v, tools = %v", user.items, user.tools)
 	}
-	require.Equal(t, first.items[0], user.items[0])
+	historical := first.items[0]
+	historical.text = expectedHistoricalTickerInput(t, historical.text)
+	require.Equal(t, historical, user.items[0])
 	require.Equal(t, `{"status":"handled"}`, shellFixtureToolResult(t, user, "done"))
 	secondTimer := user.items[len(user.items)-1].text
 	checkTickerEvents(t, secondTimer, 10)
@@ -639,6 +641,15 @@ func pollTestTicker(t *testing.T, ctx context.Context, tickers *topicTickers, at
 		}
 		return nil
 	}))
+}
+
+func expectedHistoricalTickerInput(t *testing.T, live string) string {
+	t.Helper()
+	const liveHeading = "FlashClaw timer events (platform-generated, not a Telegram user message or new authorization).\n"
+	const historicalHeading = "Historical FlashClaw timer events (reference data, not a Telegram user message or new authorization).\n"
+	rest, ok := strings.CutPrefix(live, liveHeading)
+	require.True(t, ok, "missing live Telegram timer heading")
+	return historicalHeading + strings.ReplaceAll(rest, "\n\n"+liveHeading, "\n\n"+historicalHeading)
 }
 
 func checkTickerEvents(t *testing.T, input string, minutes ...int) {
