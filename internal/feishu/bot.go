@@ -94,14 +94,20 @@ func (b bot) turn(ctx context.Context, in incoming) {
 
 	var images *vision.Store
 	var imageID string
+	var importWorkspace string
+	var imageDirectory string
 	catalog, identity, imageErr := history.FeishuImageCatalog(ctx, key, scope)
 	if imageErr == nil {
-		root := filepath.Join(b.imageRoot, identity)
-		imageErr = checkImageDirectories(root)
-		if imageErr == nil || in.image && errors.Is(imageErr, os.ErrNotExist) {
-			images = vision.NewStore(root, catalog)
+		imageDirectory = filepath.Join(b.imageRoot, identity)
+		imageErr = checkImageDirectories(imageDirectory)
+		if b.registry != nil && filepath.IsAbs(b.imageRoot) && b.registry.Workspace() != "" &&
+			(imageErr == nil || errors.Is(imageErr, os.ErrNotExist)) && allowsScope(b.cfg, scope) && b.history.authorize(ctx, scope) {
+			importWorkspace = b.registry.Workspace()
+		}
+		if imageErr == nil || errors.Is(imageErr, os.ErrNotExist) && (in.image || importWorkspace != "") {
+			images = vision.NewStore(imageDirectory, catalog)
 			if in.image {
-				imageID, imageErr = b.images.ingest(ctx, in, root, images)
+				imageID, imageErr = b.images.ingest(ctx, in, imageDirectory, images)
 			}
 		}
 	}
@@ -151,6 +157,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	if images != nil {
 		modelCtx = tools.WithScopedImageLookup(modelCtx, images)
+		if importWorkspace != "" {
+			modelCtx = b.bindImageImport(modelCtx, in, scope, key, images, importWorkspace, imageDirectory)
+		}
 	} else {
 		modelCtx = conversation.WithImageReplayOnly(modelCtx)
 	}

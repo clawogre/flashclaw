@@ -53,6 +53,11 @@ func NewWithData(workspace, dataDir string) *Registry {
 	return &Registry{workspace: workspace, dataDir: dataDir}
 }
 
+// Workspace returns the configured workspace for independently bound tools.
+func (r *Registry) Workspace() string {
+	return r.workspace
+}
+
 func (r *Registry) readPath(path string) string {
 	if r.dataDir != "" {
 		if name, ok := strings.CutPrefix(path, "media/inbound/"); ok && name != "." && fs.ValidPath(name) && !strings.ContainsRune(name, '\\') {

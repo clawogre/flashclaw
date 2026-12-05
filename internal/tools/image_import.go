@@ -29,7 +29,18 @@ func WithImageImportWorkspace(ctx context.Context, workspace string) context.Con
 	return context.WithValue(ctx, imageImportWorkspaceKey{}, workspace)
 }
 
-func importImageResult(ctx context.Context, store *vision.Store, base ToolSet, args string) TurnResult {
+// WithScopedImageImport binds local import to a transport-authorized turn.
+func WithScopedImageImport(ctx context.Context, store *vision.Store, workspace string, authorize, prepareWrite func(context.Context) error) context.Context {
+	ctx = WithImageImportWorkspace(ctx, workspace)
+	return withTurnTool(ctx, turnTool{def: importImage, execute: func(ctx context.Context, args string) TurnResult {
+		if err := authorize(ctx); err != nil {
+			return TurnResult{Output: resultJSON(nil, errors.New("image_store_unavailable"))}
+		}
+		return importImageResult(ctx, store, nil, prepareWrite, args)
+	}})
+}
+
+func importImageResult(ctx context.Context, store *vision.Store, base ToolSet, prepareWrite func(context.Context) error, args string) TurnResult {
 	output := func(code string) TurnResult {
 		return TurnResult{Output: resultJSON(nil, errors.New(code))}
 	}
@@ -80,7 +91,7 @@ func importImageResult(ctx context.Context, store *vision.Store, base ToolSet, a
 	if len(data) > maxImportImageBytes {
 		return output("image_too_large")
 	}
-	id, err := store.Put(ctx, bytes.NewReader(data))
+	id, err := store.PutWithPreparation(ctx, bytes.NewReader(data), prepareWrite)
 	switch {
 	case errors.Is(err, vision.ErrImageLimit), errors.Is(err, vision.ErrSourceSafetyLimit):
 		return output("image_too_large")
