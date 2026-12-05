@@ -16,10 +16,11 @@ import (
 )
 
 const (
-	MaxTickers              = 8
-	maxTickerInterval       = 30 * 24 * time.Hour
-	maxTickerDescription    = 200
-	tickerEnvelopeWireBytes = 512
+	MaxTickers                    = 8
+	maxTickerInterval             = 30 * 24 * time.Hour
+	maxTickerDescription          = 200
+	tickerEnvelopeWireBytes       = 512
+	maxRecordedFeishuTickerEvents = 8
 	// The event JSON is itself encoded as a string. The longest escapes
 	// are seven bytes per description character after both encodings.
 	maxTickerEventWireBytes = 7*maxTickerDescription + 200
@@ -225,6 +226,7 @@ type tickerSourceKey struct{}
 type tickerSource struct {
 	platform tickerPlatform
 	take     func(int) ([]TickerEvent, error)
+	claim    func(context.Context, Key, int64, int) (string, error)
 }
 
 // WithTickerSource supplies timer events only at the start of a model request.
@@ -238,25 +240,55 @@ func WithFeishuTickerSource(ctx context.Context, take func(int) ([]TickerEvent, 
 	return context.WithValue(ctx, tickerSourceKey{}, tickerSource{platform: feishuTickerPlatform, take: take})
 }
 
+// WithRecordedFeishuTickerSource binds a trusted, transport-selected callback for
+// an already authorized conversation mapping. The callback atomically claims up
+// to limit events and stores their untrusted Feishu envelope on the supplied turn.
+// It returns the exact envelope it committed, or an empty string if there were
+// no events. This binding grants no authorization and must not accept user text
+// as the envelope.
+func WithRecordedFeishuTickerSource(ctx context.Context, claim func(ctx context.Context, key Key, turnID int64, limit int) (string, error)) context.Context {
+	return context.WithValue(ctx, tickerSourceKey{}, tickerSource{claim: claim})
+}
+
 type tickerInputKey struct{}
 
 func TakeTickerInput(ctx context.Context, requestRoom int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
+	if requestRoom < tickerEnvelopeWireBytes+maxTickerEventWireBytes {
+		return "", nil
+	}
 	limit := (requestRoom - tickerEnvelopeWireBytes) / maxTickerEventWireBytes
-	if take, _ := ctx.Value(tickerInputKey{}).(func(int) (string, error)); take != nil && limit > 0 {
-		return take(limit)
+	if take, _ := ctx.Value(tickerInputKey{}).(func(context.Context, int) (string, error)); take != nil {
+		return take(ctx, limit)
 	}
 	return "", nil
 }
 
 func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) context.Context {
 	source, _ := ctx.Value(tickerSourceKey{}).(tickerSource)
+	if source.claim != nil {
+		return context.WithValue(ctx, tickerInputKey{}, func(requestCtx context.Context, limit int) (string, error) {
+			defer observeTurnPersistence(requestCtx)()
+			if err := requestCtx.Err(); err != nil {
+				return "", err
+			}
+			input, err := source.claim(requestCtx, s.key, id, min(limit, maxRecordedFeishuTickerEvents))
+			if err != nil {
+				tracing.Persistence(requestCtx, "history.claim_ticker_events", "failed")
+				return "", &sessionError{ErrHistory, "claim and save timer events", err}
+			}
+			if input != "" {
+				tracing.Persistence(requestCtx, "history.claim_ticker_events", "saved")
+			}
+			return input, nil
+		})
+	}
 	if source.take == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, tickerInputKey{}, func(limit int) (string, error) {
+	return context.WithValue(ctx, tickerInputKey{}, func(_ context.Context, limit int) (string, error) {
 		defer observeTurnPersistence(ctx)()
 		events, err := source.take(limit)
 		if err != nil {

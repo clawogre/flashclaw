@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"math"
 	"strings"
 	"testing"
@@ -89,6 +90,104 @@ func TestTickerInputRenderingAndReplay(t *testing.T) {
 		same, changed := QuoteTickerInput(text)
 		assert.False(t, changed)
 		assert.Equal(t, text, same)
+	})
+}
+
+func TestRecordedFeishuTickerInput(t *testing.T) {
+	const room = tickerEnvelopeWireBytes + 2*maxTickerEventWireBytes
+	key := Key{ChatID: 42, ThreadID: 7}
+	want := FeishuTickerInput([]TickerEvent{{Name: "report", Description: "check report"}})
+	history := &fakeHistory{}
+	var requests [][]Message
+	var requestCtx context.Context
+	claims := 0
+	ctx := WithRecordedFeishuTickerSource(t.Context(), func(ctx context.Context, gotKey Key, turnID int64, limit int) (string, error) {
+		claims++
+		assert.Same(t, requestCtx, ctx)
+		assert.Equal(t, key, gotKey)
+		require.Len(t, history.turns, claims)
+		assert.Equal(t, history.turns[claims-1].ID, turnID)
+		if claims == 1 {
+			assert.Equal(t, 2, limit)
+			return want, history.AddTurnInputs(ctx, gotKey, turnID, want)
+		}
+		assert.Equal(t, 8, limit)
+		return "", nil
+	})
+	session := New(modelFunc(func(ctx context.Context, messages []Message) (string, error) {
+		requests = append(requests, messages)
+		var cancel context.CancelFunc
+		requestCtx, cancel = context.WithCancel(ctx)
+		defer cancel()
+		if len(requests) == 1 {
+			for _, budget := range []int{tickerEnvelopeWireBytes + maxTickerEventWireBytes - 1, 0, math.MinInt} {
+				input, err := TakeTickerInput(requestCtx, budget)
+				require.NoError(t, err)
+				assert.Empty(t, input)
+			}
+			require.Zero(t, claims)
+			input, err := TakeTickerInput(requestCtx, room)
+			require.NoError(t, err)
+			assert.Equal(t, want, input)
+		} else {
+			input, err := TakeTickerInput(requestCtx, math.MaxInt)
+			require.NoError(t, err)
+			assert.Empty(t, input)
+		}
+		return "answer", nil
+	}), history, key)
+
+	_, err := session.Reply(ctx, "initial")
+	require.NoError(t, err)
+	require.Equal(t, 1, claims)
+	assert.Equal(t, "initial\n\n"+want, history.turns[0].User)
+
+	_, err = session.Reply(ctx, "next")
+	require.NoError(t, err)
+	require.Equal(t, 2, claims)
+	assert.Equal(t, "next", history.turns[1].User)
+	assert.Equal(t, []Message{
+		{Role: "user", Content: "initial\n\n" + want},
+		{Role: "assistant", Content: "answer"},
+		{Role: "user", Content: "next"},
+	}, requests[1])
+}
+
+func TestRecordedFeishuTickerClaimFailure(t *testing.T) {
+	const room = tickerEnvelopeWireBytes + maxTickerEventWireBytes
+	t.Run("history error", func(t *testing.T) {
+		history := &fakeHistory{}
+		claimErr := errors.New("claim failed")
+		ctx := WithRecordedFeishuTickerSource(t.Context(), func(context.Context, Key, int64, int) (string, error) {
+			return "discard this input", claimErr
+		})
+		session := New(modelFunc(func(ctx context.Context, _ []Message) (string, error) {
+			input, err := TakeTickerInput(ctx, room)
+			assert.Empty(t, input)
+			return "", err
+		}), history, Key{})
+		_, err := session.Reply(ctx, "initial")
+		require.ErrorIs(t, err, ErrHistory)
+		assert.ErrorIs(t, err, claimErr)
+		require.Len(t, history.turns, 1)
+		assert.Equal(t, "initial", history.turns[0].User)
+	})
+	t.Run("canceled request", func(t *testing.T) {
+		claims := 0
+		ctx := WithRecordedFeishuTickerSource(t.Context(), func(context.Context, Key, int64, int) (string, error) {
+			claims++
+			return "", nil
+		})
+		session := New(modelFunc(func(ctx context.Context, _ []Message) (string, error) {
+			requestCtx, cancel := context.WithCancel(ctx)
+			cancel()
+			input, err := TakeTickerInput(requestCtx, room)
+			assert.Empty(t, input)
+			return "", err
+		}), &fakeHistory{}, Key{})
+		_, err := session.Reply(ctx, "initial")
+		require.ErrorIs(t, err, context.Canceled)
+		assert.Zero(t, claims)
 	})
 }
 
