@@ -55,14 +55,19 @@ type TickerEvent struct {
 	ScheduledAt time.Time `json:"scheduled_at"`
 }
 
+// TickerCommandStore provides the schedule operations used by TickerCommand.
+type TickerCommandStore interface {
+	ListTickers(context.Context, Key, time.Time) ([]Ticker, error)
+	SetTicker(context.Context, Key, Ticker) error
+	RemoveTicker(context.Context, Key, string) (bool, error)
+}
+
 // TickerStore is an optional Telegram capability. Except for pruning and
 // candidate discovery, operations are scoped to one chat or topic. A claim
 // removes the events durably.
 type TickerStore interface {
+	TickerCommandStore
 	PruneGroupTickers(context.Context, []int64) error
-	ListTickers(context.Context, Key, time.Time) ([]Ticker, error)
-	SetTicker(context.Context, Key, Ticker) error
-	RemoveTicker(context.Context, Key, string) (bool, error)
 	ResumeTickers(context.Context, int64, time.Time, int) ([]int, error)
 	// ActiveTickerChats returns allowed chats with a due schedule or an unclaimed
 	// event. This is a read-only hint; callers still use the per-chat operations.
@@ -86,7 +91,7 @@ type TickerResult struct {
 	Tickers []Ticker `json:"tickers"`
 }
 
-func (c TickerCommand) Execute(ctx context.Context, store TickerStore, key Key, now time.Time) (TickerResult, error) {
+func (c TickerCommand) Execute(ctx context.Context, store TickerCommandStore, key Key, now time.Time) (TickerResult, error) {
 	switch c.Action {
 	case "list":
 		if c.Name != "" || c.Interval != "" || c.ExpiresIn != "" || c.Description != "" {

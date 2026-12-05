@@ -35,6 +35,64 @@ func TestScopedFeishuTickers(t *testing.T) {
 	keys := make(map[FeishuScope]conversation.Key)
 	ticker := conversation.Ticker{Name: "jobs", IntervalMinutes: 5, NextAt: first}
 
+	t.Run("ticker commands", func(t *testing.T) {
+		s := openTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+		groupKey, err := s.ResolveFeishuKey(ctx, group)
+		require.NoError(t, err)
+		groupTimers, err := s.BindFeishuTickers(ctx, groupKey, group, authorize)
+		require.NoError(t, err)
+		privateKey, err := s.ResolveFeishuKey(ctx, private)
+		require.NoError(t, err)
+		privateTimers, err := s.BindFeishuTickers(ctx, privateKey, private, authorize)
+		require.NoError(t, err)
+
+		set := conversation.TickerCommand{
+			Action: "set", Name: "stretch", Interval: "5m", ExpiresIn: "20m",
+			Description: "Stretch break",
+		}
+		otherSet := set
+		otherSet.Description = "Water break"
+		other, err := otherSet.Execute(ctx, privateTimers, privateKey, start)
+		require.NoError(t, err)
+
+		invalid := set
+		invalid.Interval = "2m"
+		_, err = invalid.Execute(ctx, groupTimers, groupKey, start)
+		assert.ErrorContains(t, err, "interval must be 3m–30d")
+		allowedGroup = false
+		_, err = set.Execute(ctx, groupTimers, groupKey, start)
+		allowedGroup = true
+		assert.ErrorIs(t, err, conversation.ErrHistory)
+		assert.ErrorContains(t, err, "save timer: unauthorized Feishu timer scope")
+
+		list := conversation.TickerCommand{Action: "list"}
+		result, err := list.Execute(ctx, groupTimers, groupKey, start)
+		require.NoError(t, err)
+		assert.Empty(t, result.Tickers)
+
+		expires := restart
+		want := []conversation.Ticker{{
+			Name: set.Name, Description: set.Description, IntervalMinutes: 5,
+			NextAt: first, ExpiresAt: &expires,
+		}}
+		result, err = set.Execute(ctx, groupTimers, groupKey, start)
+		require.NoError(t, err)
+		assert.Equal(t, want, result.Tickers)
+		result, err = list.Execute(ctx, groupTimers, groupKey, start)
+		require.NoError(t, err)
+		assert.Equal(t, want, result.Tickers)
+
+		stop := conversation.TickerCommand{Action: "remove", Name: set.Name}
+		_, err = stop.Execute(ctx, groupTimers, groupKey, start)
+		require.NoError(t, err)
+		result, err = list.Execute(ctx, groupTimers, groupKey, start)
+		require.NoError(t, err)
+		assert.Empty(t, result.Tickers)
+		result, err = list.Execute(ctx, privateTimers, privateKey, start)
+		require.NoError(t, err)
+		assert.Equal(t, other.Tickers, result.Tickers)
+	})
+
 	t.Run("bind fire and discover", func(t *testing.T) {
 		s := openTestStore(t, path)
 		// Put a denied mapping first to exercise progress through an empty page.
