@@ -49,7 +49,7 @@ func (b bot) replyToShellCompletion(ctx context.Context, mapping sqlite.FeishuMa
 		return err
 	}
 	if !b.history.authorizeShellCompletion(ctx, mapping.Scope) {
-		return errors.New("Feishu shell completion delivery is no longer authorized")
+		return errors.New("shell completion delivery is no longer authorized")
 	}
 	if err := ctx.Err(); err != nil {
 		return err
