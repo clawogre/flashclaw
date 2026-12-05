@@ -26,20 +26,19 @@ func TestPrepareTickerWakeRequestClaim(t *testing.T) {
 			defer cancel()
 			store, reader := openTickerFixture(t)
 			history := NewHistory(store, fixtureConfig, zap.NewNop())
-			dispatcher := newTickerFixtureDispatcher(store, func() time.Time { return tickerHandoffDue })
 			event := fixtureEvent(t)
 			if kind == "group" {
 				fixtureGroup(event.Event.Message)
 			}
 			in, ok := accept(fixtureConfig, event)
 			require.True(t, ok)
-			mapping := setTickerFixture(t, dispatcher, scopeFor(fixtureConfig, in), tickerHandoffDue)
+			mapping := setTickerFixture(t, store, scopeFor(fixtureConfig, in), tickerHandoffDue)
 			wake := tickerWake{mapping: mapping}
 			other := incoming{chat: "oc_group", group: true}
 			if kind == "group" {
 				other = incoming{chat: "oc_private"}
 			}
-			otherMapping := setTickerFixture(t, dispatcher, scopeFor(fixtureConfig, other), tickerHandoffDue)
+			otherMapping := setTickerFixture(t, store, scopeFor(fixtureConfig, other), tickerHandoffDue)
 			fireHandoffFixture(t, store, otherMapping)
 
 			skip, err := history.prepareTickerWake(ctx, wake)
@@ -107,10 +106,9 @@ func TestPrepareTickerWakeRejectsInvalidScopes(t *testing.T) {
 	cfg := fixtureConfig
 	cfg.GroupChatIDs = nil
 	revoked := NewHistory(store, cfg, zap.NewNop())
-	dispatcher := newTickerFixtureDispatcher(store, func() time.Time { return tickerHandoffDue })
-	private := setTickerFixture(t, dispatcher, scopeFor(fixtureConfig, incoming{chat: "oc_private"}), tickerHandoffDue)
-	group := setTickerFixture(t, dispatcher, scopeFor(fixtureConfig, incoming{chat: "oc_group", group: true}), tickerHandoffDue)
-	unlisted := setTickerFixture(t, dispatcher, scopeFor(fixtureConfig, incoming{chat: "oc_unlisted", group: true}), tickerHandoffDue)
+	private := setTickerFixture(t, store, scopeFor(fixtureConfig, incoming{chat: "oc_private"}), tickerHandoffDue)
+	group := setTickerFixture(t, store, scopeFor(fixtureConfig, incoming{chat: "oc_group", group: true}), tickerHandoffDue)
+	unlisted := setTickerFixture(t, store, scopeFor(fixtureConfig, incoming{chat: "oc_unlisted", group: true}), tickerHandoffDue)
 
 	before := make(map[sqlite.FeishuMapping][]conversation.TickerEvent)
 	for _, mapping := range []sqlite.FeishuMapping{private, group, unlisted} {

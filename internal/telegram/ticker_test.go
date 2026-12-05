@@ -26,6 +26,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 )
 
@@ -1023,4 +1024,34 @@ func (r tickerTestResponse) respond(backend string) *http.Response {
 		_ = json.NewEncoder(w).Encode(map[string]any{"choices": []map[string]any{{"message": message, "finish_reason": finish}}})
 	}
 	return w.Result()
+}
+
+// Use the same persisted operations and wake handoff as production, with fixed
+// times for the individual recovery and firing assertions.
+func pollTickers(ctx context.Context, store conversation.TickerStore, chatID int64, at time.Time, lookup func(int) *topicTickers) error {
+	target := testTickerTarget(store, chatID, lookup)
+	ops, err := target.Open(ctx)
+	if err != nil {
+		return err
+	}
+	return timers.Poll(ctx, ops, at, target.Wake)
+}
+
+func resumeTickers(ctx context.Context, store conversation.TickerStore, chatID int64, at time.Time, lookup func(int) *topicTickers) error {
+	target := testTickerTarget(store, chatID, lookup)
+	ops, err := target.Open(ctx)
+	if err != nil {
+		return err
+	}
+	return timers.Recover(ctx, ops, at, target.Wake)
+}
+
+func testTickerTarget(store conversation.TickerStore, chatID int64, lookup func(int) *topicTickers) timers.Target {
+	return tickerTarget(store, chatID, func(_ context.Context, key conversation.Key) {
+		if lookup != nil {
+			if topic := lookup(key.ThreadID); topic != nil {
+				topic.notify()
+			}
+		}
+	})
 }
