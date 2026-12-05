@@ -21,7 +21,7 @@ func (m *Model) SummarizeWithImages(ctx context.Context, transcript string, imag
 	if len(imageIDs) == 0 {
 		return m.Summarize(ctx, transcript)
 	}
-	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.CompactionImagePrompt, transcript, imageIDs)
+	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.ImageCompactionPrompt(ctx), transcript, imageIDs)
 }
 
 func (m *Model) WithCompactionEffort() *Model {

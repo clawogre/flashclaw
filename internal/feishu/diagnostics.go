@@ -7,6 +7,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
+	"flashclaw/internal/vision"
 )
 
 const timeoutNoticeLimit = 3 * time.Second
@@ -18,7 +19,9 @@ var (
 
 func (b bot) reportModelFailure(ctx context.Context, queueTurn queuedTurnContext, in incoming, err error, turnID string) {
 	reason, detail := turnprogress.SharedTurnErrorDetails(err)
-	if reason == "" {
+	if errors.Is(err, vision.ErrImageStoreUnavailable) {
+		reason, detail = "image_replay_unavailable", "暂时无法读取此聊天的历史图片，本轮请求未发送。"
+	} else if reason == "" {
 		reason, detail = "model_error", "模型暂时没能给出答复。"
 	}
 	canceled := ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown) ||

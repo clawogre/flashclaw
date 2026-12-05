@@ -1,17 +1,21 @@
 package feishu
 
 import (
+	"container/list"
 	"context"
 	"errors"
 	"sync"
 	"time"
+
+	"flashclaw/internal/config"
+	"flashclaw/internal/storage/sqlite"
 )
 
 const (
 	maxPending     = 128
 	maxPerChat     = 32
 	maxActiveChats = 32
-	maxSeen        = 4096
+	maxCompleted   = 4096
 	redeliveryTTL  = time.Hour
 	turnTimeout    = 10 * time.Minute
 )
@@ -29,63 +33,74 @@ type queuedTurnContext struct {
 
 type messageKey struct{ chat, id string }
 
+type admissionKey struct {
+	scope sqlite.FeishuScope
+	id    string
+}
+
+type completedMessage struct {
+	key     admissionKey
+	expires time.Time
+}
+
 type lane struct {
 	waiting []incoming
 }
 
 type inbox struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	handle  func(context.Context, incoming)
-	mu      sync.Mutex
-	workers sync.WaitGroup
-	lanes   map[string]*lane
-	seen    map[messageKey]time.Time
-	pending int
+	cfg       config.Feishu
+	ctx       context.Context
+	cancel    context.CancelFunc
+	handle    func(context.Context, incoming)
+	mu        sync.Mutex
+	workers   sync.WaitGroup
+	lanes     map[sqlite.FeishuScope]*lane
+	seen      map[admissionKey]struct{}
+	completed list.List
+	pending   int
 }
 
-func newInbox(ctx context.Context, handle func(context.Context, incoming)) *inbox {
+func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
 	ctx, cancel := context.WithCancel(ctx)
-	return &inbox{ctx: ctx, cancel: cancel, handle: handle,
-		lanes: make(map[string]*lane), seen: make(map[messageKey]time.Time)}
+	return &inbox{cfg: cfg, ctx: ctx, cancel: cancel, handle: handle,
+		lanes: make(map[sqlite.FeishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
-func (q *inbox) submit(in incoming) error {
+func (q *inbox) submit(ctx context.Context, in incoming) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	if q.ctx.Err() != nil {
-		return q.ctx.Err()
+	if err := q.ctx.Err(); err != nil {
+		return err
 	}
-	now := time.Now()
-	for id, expiry := range q.seen {
-		if !expiry.IsZero() && !now.Before(expiry) {
-			delete(q.seen, id)
-		}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-	key := messageKey{in.chat, in.id}
+	q.pruneCompleted(time.Now())
+	scope := scopeFor(q.cfg, in)
+	key := admissionKey{scope: scope, id: in.id}
 	if _, duplicate := q.seen[key]; duplicate {
 		return nil
 	}
-	l := q.lanes[in.chat]
-	if q.pending >= maxPending || len(q.seen) >= maxSeen ||
+	l := q.lanes[scope]
+	if q.pending >= maxPending ||
 		(l != nil && len(l.waiting) >= maxPerChat-1) ||
 		(l == nil && len(q.lanes) >= maxActiveChats) {
 		return errBusy
 	}
-	q.seen[key] = time.Time{} // Keep every queued or running ID pinned.
+	q.seen[key] = struct{}{} // Keep every queued or running ID pinned.
 	q.pending++
 	if l != nil {
 		l.waiting = append(l.waiting, in)
 		return nil
 	}
 	l = new(lane)
-	q.lanes[in.chat] = l
+	q.lanes[scope] = l
 	q.workers.Add(1)
-	go q.run(l, in)
+	go q.run(scope, l, in)
 	return nil
 }
 
-func (q *inbox) run(l *lane, in incoming) {
+func (q *inbox) run(scope sqlite.FeishuScope, l *lane, in incoming) {
 	defer q.workers.Done()
 	for {
 		if q.ctx.Err() == nil {
@@ -95,9 +110,16 @@ func (q *inbox) run(l *lane, in incoming) {
 		}
 		q.mu.Lock()
 		q.pending--
-		q.seen[messageKey{in.chat, in.id}] = time.Now().Add(redeliveryTTL)
+		key := admissionKey{scope: scope, id: in.id}
+		if q.ctx.Err() == nil {
+			now := time.Now()
+			q.completed.PushBack(completedMessage{key: key, expires: now.Add(redeliveryTTL)})
+			q.pruneCompleted(now)
+		} else {
+			delete(q.seen, key)
+		}
 		if len(l.waiting) == 0 {
-			delete(q.lanes, in.chat)
+			delete(q.lanes, scope)
 			q.mu.Unlock()
 			return
 		}
@@ -105,6 +127,18 @@ func (q *inbox) run(l *lane, in incoming) {
 		l.waiting[0] = incoming{}
 		l.waiting = l.waiting[1:]
 		q.mu.Unlock()
+	}
+}
+
+// pruneCompleted runs with the admission lock and never removes live IDs.
+func (q *inbox) pruneCompleted(now time.Time) {
+	for front := q.completed.Front(); front != nil; front = q.completed.Front() {
+		entry := front.Value.(completedMessage)
+		if q.completed.Len() <= maxCompleted && now.Before(entry.expires) {
+			return
+		}
+		delete(q.seen, entry.key)
+		q.completed.Remove(front)
 	}
 }
 

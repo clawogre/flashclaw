@@ -164,7 +164,7 @@ func (s *Session) reply(ctx context.Context, text, storedInput string, image fun
 	}
 	if len(imageIDs) != 0 {
 		current := &request[len(request)-1]
-		current.ImageIDs, current.ImageGroupID, current.LabelImageIDs = imageIDs, groupID, true
+		current.ImageIDs, current.ImageGroupID, current.LabelImageIDs = imageIDs, groupID, !imageReplayOnly(ctx)
 	}
 	originalSize := len(request)
 	request = withMemoryReference(ctx, request)

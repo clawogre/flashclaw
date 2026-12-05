@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -27,8 +28,10 @@ func testProgressCardsStayWithTheirTurns(t *testing.T) {
 	patches := make(chan patch, 8)
 	replied := make(chan incoming, 4)
 	releaseA, releaseB := make(chan struct{}), make(chan struct{})
+	cfg := fixtureConfig
+	cfg.GroupChatIDs = []string{"oc_A", "oc_B"}
 	b := bot{
-		state: t.TempDir(), logger: zap.NewNop(),
+		cfg: cfg, history: testHistory(t, cfg), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			conversation.ReportReasoningSummary(ctx, "合成过程")
 			release := releaseA
@@ -59,10 +62,8 @@ func testProgressCardsStayWithTheirTurns(t *testing.T) {
 			return nil
 		},
 	}
-	q := newInbox(t.Context(), b.turn)
+	q := newInbox(t.Context(), b.cfg, b.turn)
 	defer q.close()
-	cfg := fixtureConfig
-	cfg.GroupChatIDs = []string{"oc_A", "oc_B"}
 	event := fixtureEvent(t)
 	fixtureGroup(event.Event.Message)
 	event.Event.Message.ChatId = new("oc_A")
@@ -75,9 +76,9 @@ func testProgressCardsStayWithTheirTurns(t *testing.T) {
 	event.Event.Message.Content = new(`{"text":"@_user_1 second"}`)
 	second, ok := accept(cfg, event)
 	require.True(t, ok)
-	require.NoError(t, q.submit(first))
-	require.NoError(t, q.submit(first))
-	require.NoError(t, q.submit(second))
+	require.NoError(t, q.submit(t.Context(), first))
+	require.NoError(t, q.submit(t.Context(), first))
+	require.NoError(t, q.submit(t.Context(), second))
 	assert.ElementsMatch(t, []string{"om_A", "om_B"}, []string{receive(t, created), receive(t, created)})
 	for _, turn := range []struct {
 		release chan struct{}
@@ -205,7 +206,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(data)), Header: header}, nil
 				})))
 			b := bot{
-				state: t.TempDir(), logger: zap.NewNop(), cards: newProgressCards(api),
+				cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(), cards: newProgressCards(api),
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 					conversation.ReportReasoningSummary(ctx, "合成过程")
 					select {
@@ -232,7 +233,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 8*progressInterval)
 			defer cancel()
-			b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic"})
+			b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
 			assert.Equal(t, 1, creates)
 			assert.Equal(t, 1, posts)
 			assert.Equal(t, scenario.wantPatches, patches)
@@ -254,7 +255,7 @@ func testProgressClosesOnCancellation(t *testing.T) {
 	created := make(chan struct{}, 1)
 	statuses := make(chan string, 4)
 	b := bot{
-		state: t.TempDir(), logger: zap.NewNop(),
+		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
 		cards: &progressCards{
 			create: func(_ context.Context, _, text string) (string, error) {
 				assert.Equal(t, "08:00 🧠 合成过程", text)
@@ -285,7 +286,7 @@ func testProgressClosesOnCancellation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic"})
+		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
 	}()
 	receive(t, created)
 	cancel()
@@ -303,7 +304,7 @@ func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 	releasePost := make(chan struct{})
 	statuses := make(chan string, 4)
 	b := bot{
-		state: t.TempDir(), logger: zap.NewNop(),
+		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
 		cards: &progressCards{
 			create: func(ctx context.Context, _ string, _ string) (string, error) {
 				close(createStarted)
@@ -344,7 +345,7 @@ func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic"})
+		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
 	}()
 	assert.Equal(t, "08:00 🧠 合成过程\n08:00 🧠 继续检查", receive(t, statuses))
 	close(releasePost)
@@ -410,7 +411,7 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 				Body: io.NopCloser(strings.NewReader(data)), Header: http.Header{"Content-Type": {"application/json"}}}, nil
 		})))
 	b := bot{
-		state: t.TempDir(), logger: zap.NewNop(), cards: newProgressCards(api),
+		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(), cards: newProgressCards(api),
 		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 			conversation.ReportReasoningSummary(ctx, "合成过程")
 			select {
@@ -431,7 +432,7 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic"})
+		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
 	}()
 	receive(t, patchStarted)
 	cancel()

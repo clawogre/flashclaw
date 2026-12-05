@@ -350,7 +350,7 @@ func (p *OpenAI) SummarizeWithImages(ctx context.Context, transcript string, ima
 	if len(imageIDs) == 0 {
 		return p.Summarize(ctx, transcript)
 	}
-	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.CompactionImagePrompt, transcript, imageIDs)
+	return p.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.ImageCompactionPrompt(ctx), transcript, imageIDs)
 }
 
 // SummarizeMemory runs a text-only memory consolidation request.

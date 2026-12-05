@@ -32,6 +32,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/vision"
 )
 
 const (
@@ -76,23 +77,22 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, png.Encode(&encoded, img))
 
-	state := filepath.Join(t.TempDir(), "feishu")
-	require.NoError(t, os.Mkdir(state, 0700))
+	path := filepath.Join(t.TempDir(), "history.sqlite3")
 	cfg := fixtureConfig
 	cfg.AppID = "cli_imageintegration"
-	sources, err := OpenMemorySources(t.Context(), state, cfg, zap.NewNop())
+	writer, err := sqlite.Open(t.Context(), path)
 	require.NoError(t, err)
-	defer func() {
-		if sources != nil {
-			assert.NoError(t, sources.Close())
-		}
-	}()
+	writer.EnableFeishuEpochs()
+	t.Cleanup(func() { _ = writer.Close() })
+	reader, err := sqlite.OpenEpochReader(t.Context(), path)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = reader.Close() })
+	history := NewHistory(writer, cfg, zap.NewNop())
 	event := imageEvent(t, `{"image_key":"img_v3_fixture"}`)
 	event.EventV2Base.Header.AppID = cfg.AppID
-	in, ok := accept(cfg, event)
+	_, ok := accept(cfg, event)
 	require.True(t, ok)
 
-	var b bot
 	var downloads int
 	var posts []string
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl("https://feishu.example.invalid"),
@@ -111,8 +111,6 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 				assert.True(t, r.Header.Get("Authorization") == "Bearer synthetic-token", "unexpected SDK authorization")
 				_, deadline := r.Context().Deadline()
 				assert.True(t, deadline)
-				receipt, err := os.ReadFile(b.receiptPath(in))
-				assert.True(t, err == nil && len(receipt) == 0, "durable receipt unavailable before download")
 				w.Header().Set("Content-Type", "image/png")
 				if _, err := w.Write(encoded.Bytes()); err != nil {
 					return nil, errors.New("write synthetic PNG response")
@@ -157,6 +155,8 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 			answer := "Text response"
 			count := 0
 			for _, message := range req.Messages {
+				assert.NotContains(t, string(message.Content), "image://")
+				assert.NotContains(t, string(message.Content), "img_v3_fixture")
 				var parts []struct {
 					Type string
 					URL  struct{ URL string } `json:"image_url"`
@@ -198,16 +198,16 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 			return w.Result(), nil
 		})})
 	require.NoError(t, err)
-	newBot := func(sources *MemorySources) bot {
-		return bot{cfg: cfg, state: sources.state, model: main, logger: zap.NewNop(), memory: Memory{Sources: sources},
+	newBot := func(history *History) bot {
+		return bot{cfg: cfg, history: history, imageRoot: path + ".feishu-images", model: main, logger: zap.NewNop(),
 			images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
 			reply: func(ctx context.Context, in incoming, content string) error {
 				return sendPost(ctx, api, in, content)
 			},
 		}
 	}
-	b = newBot(sources)
-	q := newInbox(t.Context(), b.turn)
+	b := newBot(history)
+	q := newInbox(t.Context(), b.cfg, b.turn)
 	defer q.close()
 	receive := b.receiver(q)
 	require.NoError(t, receive(t.Context(), event))
@@ -218,7 +218,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	require.Len(t, posts, 1)
 	assert.Contains(t, posts[0], "Center RGB is 89,114,217")
 	jobs := 0
-	for job := range sources.Pending(t.Context(), 1) {
+	for job := range history.Pending(reader)(t.Context(), 1) {
 		jobs++
 		epoch, err := job.Source.Epoch(t.Context(), job.ID)
 		require.NoError(t, err)
@@ -231,19 +231,17 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	}
 	require.Equal(t, 1, jobs)
 
-	// Close the first inbox and catalog. Each finished turn also closes its chat DB.
+	// Restart the shared writer and replay the image in the next text turn.
 	q.close()
-	require.NoError(t, sources.Close())
-	sources, err = OpenMemorySources(t.Context(), state, cfg, zap.NewNop())
+	require.NoError(t, reader.Close())
+	require.NoError(t, writer.Close())
+	reopened, err := sqlite.Open(t.Context(), path)
 	require.NoError(t, err)
-	restarted := newBot(sources)
-	restartedInbox := newInbox(t.Context(), restarted.turn)
+	writer = reopened
+	restarted := newBot(NewHistory(writer, cfg, zap.NewNop()))
+	restartedInbox := newInbox(t.Context(), restarted.cfg, restarted.turn)
 	defer restartedInbox.close()
 	receive = restarted.receiver(restartedInbox)
-	require.NoError(t, receive(t.Context(), event))
-	restartedInbox.workers.Wait()
-	assert.Equal(t, 1, downloads)
-	require.Len(t, posts, 1)
 	follow := fixtureEvent(t)
 	follow.EventV2Base.Header.AppID = cfg.AppID
 	follow.Event.Message.MessageId = new("om_follow")
@@ -260,16 +258,148 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	assert.Contains(t, posts[2], "oc_other:")
 	assert.Contains(t, posts[2], "Text response")
 
-	telegramHistory, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "telegram.sqlite3"))
+	scope := scopeFor(cfg, incoming{chat: "oc_private"})
+	key, err := writer.ResolveFeishuKey(t.Context(), scope)
 	require.NoError(t, err)
-	defer telegramHistory.Close()
-	telegramSession := conversation.New(main, telegramHistory, conversation.Key{ChatID: 42})
+	catalog, _, err := writer.FeishuImageCatalog(t.Context(), key, scope)
+	require.NoError(t, err)
+	rows, err := writer.OldestTurns(t.Context(), key, 0, math.MaxInt64, 10)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	require.Len(t, rows[0].ImageIDs, 1)
+	imageID := rows[0].ImageIDs[0]
+	record, err := catalog.ImageRecord(t.Context(), imageID)
+	require.NoError(t, err)
+	_, err = writer.ImageRecord(t.Context(), imageID)
+	require.ErrorIs(t, err, vision.ErrImageNotFound)
+	require.NoError(t, writer.RegisterImage(t.Context(), record))
+
+	otherScope := scopeFor(cfg, incoming{chat: "oc_other"})
+	otherKey, err := writer.ResolveFeishuKey(t.Context(), otherScope)
+	require.NoError(t, err)
+	_, _, err = writer.FeishuImageCatalog(t.Context(), key, otherScope)
+	require.Error(t, err)
+	otherCatalog, _, err := writer.FeishuImageCatalog(t.Context(), otherKey, otherScope)
+	require.NoError(t, err)
+	_, err = otherCatalog.ImageRecord(t.Context(), imageID)
+	require.ErrorIs(t, err, vision.ErrImageNotFound)
+	require.ErrorIs(t, otherCatalog.RecordImageUse(t.Context(), imageID, time.Now()), vision.ErrImageNotFound)
+	for _, other := range []sqlite.FeishuScope{
+		{AppID: "cli_other", UserOpenID: scope.UserOpenID, ChatID: scope.ChatID, ChatKind: scope.ChatKind},
+		{AppID: scope.AppID, UserOpenID: "ou_other", ChatID: scope.ChatID, ChatKind: scope.ChatKind},
+	} {
+		key, err := writer.ResolveFeishuKey(t.Context(), other)
+		require.NoError(t, err)
+		catalog, _, err := writer.FeishuImageCatalog(t.Context(), key, other)
+		require.NoError(t, err)
+		_, err = catalog.ImageRecord(t.Context(), imageID)
+		require.ErrorIs(t, err, vision.ErrImageNotFound)
+	}
+	telegramSession := conversation.New(main, writer, conversation.Key{ChatID: 42})
 	answer, err := telegramSession.Reply(t.Context(), "Telegram text")
 	require.NoError(t, err)
 	assert.Equal(t, "Text response", answer)
 	assert.Equal(t, 4, calls)
 	assert.Equal(t, 2, pixelCalls)
 	assert.Equal(t, 1, downloads)
+}
+
+func TestPrivateTurnsWithUnsafeImageDirectory(t *testing.T) {
+	for _, unsafe := range []string{"root symlink", "scope symlink", "scope permissions"} {
+		t.Run(unsafe, func(t *testing.T) {
+			ctx := t.Context()
+			history := testHistory(t, fixtureConfig)
+			dir := t.TempDir()
+			root := filepath.Join(dir, "images")
+			scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+			key, err := history.writer.ResolveFeishuKey(ctx, scope)
+			require.NoError(t, err)
+			_, identity, err := history.writer.FeishuImageCatalog(ctx, key, scope)
+			require.NoError(t, err)
+			other := filepath.Join(dir, "other")
+			require.NoError(t, os.Mkdir(other, 0700))
+			switch unsafe {
+			case "root symlink":
+				require.NoError(t, os.Symlink(other, root))
+			case "scope symlink":
+				require.NoError(t, os.Mkdir(root, 0700))
+				require.NoError(t, os.Symlink(other, filepath.Join(root, identity)))
+			case "scope permissions":
+				require.NoError(t, os.MkdirAll(filepath.Join(root, identity), 0700))
+				require.NoError(t, os.Chmod(filepath.Join(root, identity), 0755))
+			}
+
+			var modelCalls, requests int
+			var replies, notices []string
+			api := lark.NewClient("cli_unsafeimagefixture", fixtureConfig.AppSecret,
+				lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+				lark.WithHttpClient(newImageBoundHTTPClient(imageTestTransport(func(*http.Request) (*http.Response, error) {
+					t.Error("unsafe image input attempted a download")
+					return nil, errors.New("unexpected image download")
+				}))))
+			b := bot{cfg: fixtureConfig, history: history, imageRoot: root, logger: zap.NewNop(),
+				images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
+				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+					modelCalls++
+					assert.Nil(t, conversation.ImageStore(ctx))
+					assert.Nil(t, conversation.ImageToolStore(ctx))
+					if _, _, err := conversation.TakeModelImages(ctx, messages); err != nil {
+						assert.ErrorIs(t, err, vision.ErrImageStoreUnavailable)
+						return "", err
+					}
+					requests++
+					return "text reply", nil
+				}),
+				reply: func(ctx context.Context, in incoming, content string) error {
+					assert.Equal(t, "oc_private", in.chat)
+					if in.image {
+						assert.Equal(t, "om_first", in.id)
+						deadline, ok := ctx.Deadline()
+						assert.True(t, ok)
+						assert.LessOrEqual(t, time.Until(deadline), sdkRequestTimeout)
+					} else {
+						assert.Equal(t, "om_text", in.id)
+					}
+					replies = append(replies, content)
+					return nil
+				},
+				notice: func(_ context.Context, in incoming, content string) error {
+					assert.Equal(t, "oc_private", in.chat)
+					assert.Equal(t, "om_replay", in.id)
+					notices = append(notices, content)
+					return nil
+				},
+			}
+			b.turn(ctx, incoming{chat: "oc_private", id: "om_text", text: "plain text", privateAuthorized: true})
+			require.Equal(t, []string{richText("text reply")}, replies)
+			require.Equal(t, 1, requests)
+
+			in, ok := accept(b.cfg, imageEvent(t, `{"image_key":"img_v3_fixture"}`))
+			require.True(t, ok)
+			b.turn(ctx, in)
+			canceled, cancel := context.WithCancel(ctx)
+			cancel()
+			b.turn(canceled, in)
+			require.Equal(t, []string{richText("text reply"), encodeSingleNodePost("text", imageFailureNotice)}, replies)
+			require.Equal(t, 1, modelCalls)
+			turns, err := history.writer.OldestTurns(ctx, key, 0, math.MaxInt64, 10)
+			require.NoError(t, err)
+			require.Len(t, turns, 1)
+
+			id, err := history.writer.BeginImageTurn(ctx, key, "", "", []string{strings.Repeat("a", 40) + ".png"})
+			require.NoError(t, err)
+			require.NoError(t, history.writer.FinishTurn(ctx, key, id, "saved image reply"))
+			b.turn(ctx, incoming{chat: "oc_private", id: "om_replay", text: "what was in the image?", privateAuthorized: true})
+			require.Equal(t, 2, modelCalls)
+			require.Equal(t, 1, requests)
+			require.Len(t, replies, 2)
+			require.Len(t, notices, 1)
+			assert.Contains(t, notices[0], "image_replay_unavailable")
+			entries, err := os.ReadDir(other)
+			require.NoError(t, err)
+			assert.Empty(t, entries)
+		})
+	}
 }
 
 func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
@@ -320,7 +450,7 @@ func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
 					return w.Result(), nil
 				}))))
 			logCore, logs := observer.New(zap.WarnLevel)
-			b := bot{cfg: fixtureConfig, state: t.TempDir(), logger: zap.New(logCore),
+			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(logCore),
 				telemetry: Telemetry{BuildVersion: buildVersion},
 				model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
 					modelCalls++
@@ -342,7 +472,7 @@ func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
 			if test.edit != nil {
 				test.edit(e)
 			}
-			q := newInbox(t.Context(), b.turn)
+			q := newInbox(t.Context(), b.cfg, b.turn)
 			defer q.close()
 			require.NoError(t, b.receiver(q)(t.Context(), e))
 			q.workers.Wait()
@@ -368,10 +498,9 @@ func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
 				}
 			}
 			if notices != 0 {
-				history, err := sqlite.Open(t.Context(), b.historyPath("oc_private"))
+				key, err := b.history.writer.ResolveFeishuKey(t.Context(), scopeFor(b.cfg, incoming{chat: "oc_private"}))
 				require.NoError(t, err)
-				defer history.Close()
-				turns, err := history.OldestTurns(t.Context(), conversation.Key{}, 0, math.MaxInt64, 10)
+				turns, err := b.history.writer.OldestTurns(t.Context(), key, 0, math.MaxInt64, 10)
 				require.NoError(t, err)
 				assert.Empty(t, turns)
 			}

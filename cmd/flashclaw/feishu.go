@@ -2,8 +2,8 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
-	"time"
 
 	"go.uber.org/zap"
 
@@ -25,20 +25,13 @@ func runWithFeishu(ctx context.Context, logger *zap.Logger, cfg config.Config, p
 }
 
 func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder,
-	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, feishu.Memory, *tools.Registry, feishu.Telemetry) error,
+	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, *feishu.History, func(context.Context) string, *tools.Registry, feishu.Telemetry) error,
 	startTelegram func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Store, string, func(context.Context) string) error,
 ) error {
 	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."
-	state := filepath.Join(layout.DataDir, "feishu")
-	if layout.DataDir == "" {
-		state = filepath.Join(layout.WorkDir, ".flashclaw-feishu")
-	}
-
 	if err := cfg.Feishu.Validate(); err != nil {
 		return err
 	}
-	var history *sqlite.Store
-	var path string
 	var providers turnModels
 	var err error
 	withTelegram := telegramConfigured(cfg.Telegram)
@@ -61,33 +54,22 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 		if err != nil {
 			return err
 		}
-		history, path, err = openTelegramHistory(ctx, cfg, layout)
-		if err != nil {
-			return err
-		}
-		defer history.Close()
 	}
-
-	var sources *feishu.MemorySources
-	if cfg.Memory.Enabled {
-		startup, cancel := context.WithTimeout(ctx, 5*time.Second)
-		sources, err = feishu.OpenMemorySources(startup, state, *cfg.Feishu, logger)
-		cancel()
-		if err != nil {
-			logger.Error("Start Feishu memory sources failed")
-		} else {
-			defer sources.Close()
-		}
+	history, path, err := openMainHistory(ctx, cfg, layout)
+	if err != nil {
+		return err
 	}
-	load, stop, collecting := workspaceMemory(ctx, cfg, layout, path, history, providers.summaryModel, logger, recorder, sources)
+	defer history.Close()
+	absolute, err := filepath.Abs(path)
+	if err != nil {
+		return fmt.Errorf("resolve Feishu image directory: %w", err)
+	}
+	shared := feishu.NewHistory(history, *cfg.Feishu, logger)
+	load, stop, _ := workspaceMemory(ctx, cfg, layout, path, history, providers.summaryModel, logger, recorder, shared)
 	defer stop()
-	shared := feishu.Memory{Load: load}
-	if collecting {
-		shared.Sources = sources
-	}
 
 	runFeishu := func(runCtx context.Context) error {
-		return startFeishu(runCtx, *cfg.Feishu, state, model, logger, shared, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version})
+		return startFeishu(runCtx, *cfg.Feishu, absolute+".feishu-images", model, logger, shared, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version})
 	}
 	if !withTelegram {
 		return runFeishu(ctx)

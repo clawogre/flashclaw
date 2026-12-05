@@ -28,6 +28,11 @@ func ImageStore(ctx context.Context) *vision.Store {
 	return images
 }
 
+func imageReplayOnly(ctx context.Context) bool {
+	replayOnly, _ := ctx.Value(imageReplayOnlyKey{}).(bool)
+	return replayOnly
+}
+
 // WithImageReplayOnly allows typed image resolution without binding image tools.
 // The restriction persists when a session helper binds the image store.
 func WithImageReplayOnly(ctx context.Context) context.Context {
@@ -36,7 +41,7 @@ func WithImageReplayOnly(ctx context.Context) context.Context {
 
 // ImageToolStore returns the catalog available for automatic image tool binding.
 func ImageToolStore(ctx context.Context) *vision.Store {
-	if replayOnly, _ := ctx.Value(imageReplayOnlyKey{}).(bool); replayOnly {
+	if imageReplayOnly(ctx) {
 		return nil
 	}
 	return ImageStore(ctx)

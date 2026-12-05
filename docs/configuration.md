@@ -144,7 +144,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 只选择 `--workspace` 不会改变 SQLite 或 OAuth 凭据的位置，也不会迁移任何状态文件。未指定 `--data-dir` 时：
 
-- `storage.db_path`：Bot 默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。
+- `storage.db_path`：Telegram 和飞书共用主库。默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。
 - `codex.state_dir`：显式填写时必须是绝对路径；省略则沿用系统用户配置目录下的 `flashclaw/codex`。见 [Codex OAuth](codex-oauth.md)。
 
 - 磁盘队列位于工作区的 `data/queue/`。记忆和 Langfuse 分别使用 `memory-epochs/` 和 `langfuse-observations/`，各自的主队列和重试队列共享目录，保留各自的文件基名。见[工作区记忆](workspace-memory.md#运维与恢复)和[模型内容追踪](model-tracing.md)。

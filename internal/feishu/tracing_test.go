@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -135,7 +136,7 @@ func TestFeishuTurnTracing(t *testing.T) {
 				})})
 			require.NoError(t, err)
 			core, logs := observer.New(zap.InfoLevel)
-			b := bot{cfg: fixtureConfig, state: t.TempDir(), logger: zap.New(core),
+			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core),
 				telemetry: Telemetry{Recorder: recorder, BuildVersion: "dev"},
 				model: modelFunc(func(modelCtx context.Context, messages []conversation.Message) (string, error) {
 					assert.Equal(t, tc.content, tracing.Enabled(modelCtx))
@@ -161,7 +162,7 @@ func TestFeishuTurnTracing(t *testing.T) {
 				require.True(t, ok)
 				b.turn(parent, in)
 			}
-			q := newInbox(parent, b.turn)
+			q := newInbox(parent, b.cfg, b.turn)
 			t.Cleanup(q.close)
 			for _, group := range []bool{false, true} {
 				unauthorized := fixtureEvent(t)
@@ -346,7 +347,7 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 					return fixtureResponse(http.StatusOK, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"}}]}`), nil
 				})})
 			require.NoError(t, err)
-			b := bot{cfg: fixtureConfig, state: t.TempDir(), logger: zap.New(core), telemetry: Telemetry{Recorder: recorder, BuildVersion: build},
+			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core), telemetry: Telemetry{Recorder: recorder, BuildVersion: build},
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					modelCalls++
 					answer, err := backend.Complete(ctx, messages)
@@ -367,9 +368,13 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 			in, ok := accept(fixtureConfig, event)
 			require.True(t, ok)
 			in.text = request
-			b.turn(t.Context(), in)
-			b.turn(t.Context(), in)
-			assert.Equal(t, 1, modelCalls, "failed receipts still prevent replay")
+			q := newInbox(t.Context(), b.cfg, b.turn)
+			defer q.close()
+			require.NoError(t, q.submit(t.Context(), in))
+			q.workers.Wait()
+			require.NoError(t, q.submit(t.Context(), in))
+			q.workers.Wait()
+			assert.Equal(t, 1, modelCalls, "completed admissions suppress in-process replay")
 			require.Len(t, posts, 1, "send only the answer attempt or the model failure notice")
 			assert.Equal(t, in.chat, posts[0].ReceiveID)
 			assert.Equal(t, "post", posts[0].Type)
@@ -452,7 +457,7 @@ func TestFeishuCanceledTurnSkipsFailureNotice(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	core, logs := observer.New(zap.InfoLevel)
-	b := bot{cfg: fixtureConfig, state: t.TempDir(), logger: zap.New(core),
+	b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core),
 		telemetry: Telemetry{Recorder: recorder, BuildVersion: "dev"},
 		model: modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
 			cancel()
@@ -477,4 +482,78 @@ func TestFeishuCanceledTurnSkipsFailureNotice(t *testing.T) {
 	spans := finish()
 	require.Len(t, spans, 1)
 	assert.Equal(t, entries[0].ContextMap()["turn_id"], spanFields(spans[0])["langfuse.observation.metadata.turn_id"])
+}
+
+func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
+	parent := t.TempDir()
+	var packets [][]byte
+	recorder, err := tracing.New(config.Tracing{
+		CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret",
+		Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces",
+	}, parent, zap.NewNop(), &http.Client{Transport: traceTransport(func(req *http.Request) (*http.Response, error) {
+		defer req.Body.Close()
+		gz, err := gzip.NewReader(req.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer gz.Close()
+		packet, err := io.ReadAll(gz)
+		if err != nil {
+			return nil, err
+		}
+		packets = append(packets, packet)
+		return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+	})})
+	require.NoError(t, err)
+	t.Cleanup(recorder.Close)
+
+	ctx, cancel := context.WithTimeout(recorder.Context(t.Context()), time.Minute)
+	defer cancel()
+	telegramCtx, telegramTurn := tracing.StartTurn(ctx, "telegram-fixture", "")
+	require.NotNil(t, telegramTurn)
+	telegramTraceID := tracing.TurnTraceID(telegramCtx)
+	require.NotEmpty(t, telegramTraceID)
+
+	calls := 0
+	b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+		loadMemory: func(context.Context) string { return "feishu-private-shared-fixture" },
+		model: modelFunc(func(modelCtx context.Context, messages []conversation.Message) (string, error) {
+			calls++
+			require.Len(t, messages, 2*calls)
+			assert.Contains(t, messages[0].Content, "feishu-private-shared-fixture")
+			assert.False(t, tracing.Enabled(modelCtx))
+			assert.Empty(t, tracing.TurnTraceID(modelCtx))
+			deadline, ok := modelCtx.Deadline()
+			want, _ := ctx.Deadline()
+			assert.True(t, ok)
+			assert.Equal(t, want, deadline)
+			assert.Equal(t, ctx.Done(), modelCtx.Done())
+			g := tracing.StartGeneration(modelCtx, "fixture", "inference", "fake", []byte(`{"input":"feishu-private-prompt-history"}`))
+			assert.Nil(t, g)
+			if g != nil {
+				g.StreamOutput([]byte(`{"output":"feishu-private-reply"}`))
+				g.End("", "")
+			}
+			return "feishu-private-reply", nil
+		}),
+		reply: func(replyCtx context.Context, _ incoming, _ string) error {
+			assert.False(t, tracing.Enabled(replyCtx))
+			assert.Empty(t, tracing.TurnTraceID(replyCtx))
+			return nil
+		},
+	}
+	b.turn(telegramCtx, incoming{chat: "oc_private", privateAuthorized: true, id: "om_traceone", text: "feishu-private-history"})
+	b.turn(telegramCtx, incoming{chat: "oc_private", privateAuthorized: true, id: "om_tracetwo", text: "feishu-private-prompt"})
+	require.Equal(t, 2, calls)
+	assert.True(t, tracing.Enabled(telegramCtx))
+	assert.Equal(t, telegramTraceID, tracing.TurnTraceID(telegramCtx))
+	g := tracing.StartGeneration(telegramCtx, "fixture", "inference", "fake", []byte(`{"input":"telegram-public-fixture"}`))
+	require.NotNil(t, g)
+	g.End("", "")
+	telegramTurn.End(nil)
+	recorder.Close()
+	require.Len(t, packets, 2) // The Telegram root and generation.
+	for _, packet := range packets {
+		assert.NotContains(t, string(packet), "feishu-private-")
+	}
 }

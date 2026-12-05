@@ -4,7 +4,6 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,7 +21,6 @@ func TestFeishuStartReaction(t *testing.T) {
 		group     bool
 		denied    bool
 		noMention bool
-		claimed   bool
 		status    int
 		response  string
 	}{
@@ -30,7 +28,6 @@ func TestFeishuStartReaction(t *testing.T) {
 		{name: "authorized group", group: true, status: http.StatusOK, response: `{"code":0}`},
 		{name: "denied sender", denied: true},
 		{name: "group without mention", group: true, noMention: true},
-		{name: "already claimed", claimed: true},
 		{name: "permission error", status: http.StatusForbidden, response: `{"code":99991672}`},
 		{name: "rate limited", status: http.StatusTooManyRequests, response: `{"code":99991400}`},
 		{name: "request timeout"},
@@ -38,8 +35,7 @@ func TestFeishuStartReaction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			const source = "om_reactionSource"
-			state, err := prepareHistory(filepath.Join(t.TempDir(), "feishu"), fixtureConfig)
-			require.NoError(t, err)
+			history := testHistory(t, fixtureConfig)
 			started := make(chan struct{})
 			acknowledged := make(chan struct{})
 			timedOut := make(chan struct{})
@@ -81,7 +77,7 @@ func TestFeishuStartReaction(t *testing.T) {
 				})))
 			var replies []incoming
 			b := bot{
-				cfg: fixtureConfig, state: state, logger: zap.NewNop(),
+				cfg: fixtureConfig, history: history, imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 					if tc.status == 0 {
 						select {
@@ -129,14 +125,9 @@ func TestFeishuStartReaction(t *testing.T) {
 			if accepted {
 				assert.Equal(t, want, got)
 			}
-			if tc.claimed {
-				claimed, err := b.claim(want)
-				require.NoError(t, err)
-				require.True(t, claimed)
-			}
 
 			finished := make(chan struct{}, 2)
-			q := newInbox(ctx, func(ctx context.Context, in incoming) {
+			q := newInbox(ctx, b.cfg, func(ctx context.Context, in incoming) {
 				b.turn(ctx, in)
 				finished <- struct{}{}
 			})
@@ -157,12 +148,10 @@ func TestFeishuStartReaction(t *testing.T) {
 				assert.Empty(t, finished)
 			}
 			q.close()
-			if accepted {
-				assert.FileExists(t, b.receiptPath(want))
-			}
-			if tc.denied || tc.noMention || tc.claimed {
-				_, err := os.Stat(b.historyPath(want.chat))
-				assert.ErrorIs(t, err, os.ErrNotExist)
+			if tc.denied || tc.noMention {
+				mappings, err := history.writer.ListFeishuMappings(ctx, b.cfg.AppID, b.cfg.UserOpenID, 0, 10)
+				assert.NoError(t, err)
+				assert.Empty(t, mappings)
 				assert.Empty(t, requests)
 				assert.Empty(t, replies)
 			} else {
