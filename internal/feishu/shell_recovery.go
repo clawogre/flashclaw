@@ -48,7 +48,7 @@ func (g *shellRecoveryGate) checkAdmission(ctx context.Context, mapping sqlite.F
 		return err
 	}
 	if g.writer == nil || g.authorize == nil || !mapping.Valid() {
-		return errors.New("Feishu shell admission requires a writer, authorizer and valid mapping")
+		return errors.New("cannot admit Feishu shell recovery without a writer, authorizer and valid mapping")
 	}
 	allowed := g.authorize(ctx, mapping.Scope)
 	if err := ctx.Err(); err != nil {
