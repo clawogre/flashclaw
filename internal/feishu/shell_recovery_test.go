@@ -23,7 +23,7 @@ func TestShellRecoveryGateProcessLifetime(t *testing.T) {
 	group := seedShellRecoveryMapping(t, store, "oc_group", true)
 	other := seedShellRecoveryMapping(t, store, "oc_private", false)
 	scope := conversation.ShellJobScope{Key: group.Key}
-	telegram := conversation.ShellJobScope{Key: conversation.Key{ChatID: -42, ThreadID: group.Key.ThreadID}}
+	telegram := conversation.ShellJobScope{ChatID: -42, ThreadID: group.Key.ThreadID}
 	seedShellRecoveryJob(t, store, scope, "leftover")
 	seedShellRecoveryJob(t, store, scope, "completion")
 	seedShellRecoveryJob(t, store, telegram, "telegram")
