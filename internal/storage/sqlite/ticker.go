@@ -101,6 +101,8 @@ func (s *Store) SetTicker(ctx context.Context, key conversation.Key, ticker conv
 	return nil
 }
 
+// RemoveTicker deletes the schedule. Pending events remain claimable, and
+// events already claimed by a caller are unaffected.
 func (s *Store) RemoveTicker(ctx context.Context, key conversation.Key, name string) (bool, error) {
 	n, err := s.q.RemoveTicker(ctx, db.RemoveTickerParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID), Name: name})
 	if err != nil {
@@ -109,6 +111,8 @@ func (s *Store) RemoveTicker(ctx context.Context, key conversation.Key, name str
 	return n != 0, nil
 }
 
+// ResumeTickers skips deadlines at or before restart and preserves already
+// enqueued events, including events whose announcements were attempted.
 func (s *Store) ResumeTickers(ctx context.Context, chatID int64, now time.Time, limit int) ([]int, error) {
 	nowNs, err := tickerTimestamp(now)
 	if err != nil {
@@ -127,14 +131,8 @@ func (s *Store) ResumeTickers(ctx context.Context, chatID int64, now time.Time, 
 	if err != nil {
 		return nil, fmt.Errorf("list missed timer deadlines: %w", err)
 	}
-	for _, row := range overdue {
-		// The elapsed distance can span the full unsigned range. Advance
-		// from now by the remaining fraction of the original interval.
-		elapsed := uint64(nowNs) - uint64(row.NextAt)
-		delta := row.IntervalNs - int64(elapsed%uint64(row.IntervalNs))
-		if err := moveTicker(ctx, q, row, nowNs, delta); err != nil {
-			return nil, fmt.Errorf("advance missed timer deadline: %w", err)
-		}
+	if err := skipMissedTickerDeadlines(ctx, q, overdue, nowNs); err != nil {
+		return nil, err
 	}
 	if err := q.DeleteExhaustedTickers(ctx, chatID); err != nil {
 		return nil, fmt.Errorf("prune exhausted timers: %w", err)
@@ -188,6 +186,42 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 	if err != nil {
 		return 0, fmt.Errorf("list due timer topics: %w", err)
 	}
+	fired, err := fireTickerTopics(ctx, q, chatID, threads, nowNs, limit)
+	if err != nil {
+		return 0, err
+	}
+	if fired == 0 {
+		return 0, nil
+	}
+	if err := q.DeleteExhaustedTickers(ctx, chatID); err != nil {
+		return 0, fmt.Errorf("prune exhausted timers: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit timer firing: %w", err)
+	}
+	return fired, nil
+}
+
+func skipMissedTickerDeadlines(ctx context.Context, q *db.Queries, overdue []db.SessionTicker, nowNs int64) error {
+	for _, row := range overdue {
+		// The elapsed distance can span the full unsigned range. Advance
+		// from now by the remaining fraction of the original interval.
+		elapsed := uint64(nowNs) - uint64(row.NextAt)
+		delta := row.IntervalNs - int64(elapsed%uint64(row.IntervalNs))
+		if err := moveTicker(ctx, q, row, nowNs, delta); err != nil {
+			return fmt.Errorf("advance missed timer deadline: %w", err)
+		}
+	}
+	return nil
+}
+
+func nextDueTicker(ctx context.Context, q *db.Queries, chatID, threadID, nowNs int64) (db.SessionTicker, error) {
+	return q.NextDueTicker(ctx, db.NextDueTickerParams{
+		ChatID: chatID, ThreadID: threadID, Now: nowNs, LastPendingSlot: maxPendingTickerEvents - 1,
+	})
+}
+
+func fireTickerTopics(ctx context.Context, q *db.Queries, chatID int64, threads []int64, nowNs int64, limit int) (int, error) {
 	fired := 0
 	// Give each due topic a slot before returning to a topic with a backlog.
 	// A full topic keeps its next deadline and releases SQLite for others.
@@ -195,9 +229,7 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 		if i == len(threads) {
 			i = 0
 		}
-		row, err := q.NextDueTicker(ctx, db.NextDueTickerParams{
-			ChatID: chatID, ThreadID: threads[i], Now: nowNs, LastPendingSlot: maxPendingTickerEvents - 1,
-		})
+		row, err := nextDueTicker(ctx, q, chatID, threads[i], nowNs)
 		if errors.Is(err, sql.ErrNoRows) {
 			threads = slices.Delete(threads, i, i+1)
 			continue
@@ -220,15 +252,6 @@ func (s *Store) FireTickers(ctx context.Context, chatID int64, now time.Time, li
 		}
 		fired++
 		i++
-	}
-	if fired == 0 {
-		return 0, nil
-	}
-	if err := q.DeleteExhaustedTickers(ctx, chatID); err != nil {
-		return 0, fmt.Errorf("prune exhausted timers: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit timer firing: %w", err)
 	}
 	return fired, nil
 }
@@ -266,7 +289,11 @@ func (s *Store) PendingTickerTopics(ctx context.Context, chatID int64, limit int
 }
 
 func (s *Store) HasPendingTickerEvents(ctx context.Context, key conversation.Key) (bool, error) {
-	pending, err := s.q.HasPendingTickerEvents(ctx, db.HasPendingTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
+	return hasPendingTickerEvents(ctx, s.q, key)
+}
+
+func hasPendingTickerEvents(ctx context.Context, q *db.Queries, key conversation.Key) (bool, error) {
+	pending, err := q.HasPendingTickerEvents(ctx, db.HasPendingTickerEventsParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
 	if err != nil {
 		return false, fmt.Errorf("check pending timer events: %w", err)
 	}
