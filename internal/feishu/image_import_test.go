@@ -192,14 +192,15 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			if tc.reject != "" || tc.failure != "" || tc.plain {
 				_, err := catalog.ImageRecord(ctx, id)
 				assert.ErrorIs(t, err, vision.ErrImageNotFound)
-				if tc.destination == "" {
+				switch tc.destination {
+				case "":
 					_, err := os.Lstat(root)
 					assert.ErrorIs(t, err, os.ErrNotExist)
-				} else if tc.destination == "unsafe" {
+				case "unsafe":
 					entries, err := os.ReadDir(root)
 					require.NoError(t, err)
 					assert.Empty(t, entries)
-				} else {
+				default:
 					body, err := os.ReadFile(root)
 					require.NoError(t, err)
 					assert.Equal(t, "synthetic obstruction", string(body))
