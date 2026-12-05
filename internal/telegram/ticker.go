@@ -10,6 +10,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/timers"
+	"flashclaw/internal/turnprogress"
 )
 
 const tickerBatchSize = timers.BatchSize
@@ -140,11 +141,7 @@ func (t *topicTickers) take(ctx context.Context, limit int) ([]*tickerNotice, er
 
 func (t *topicTickers) reportEvent(notice *tickerNotice, resume bool) {
 	if t.report != nil {
-		status := " 触发"
-		if resume {
-			status = " 正在处理"
-		}
-		(*t.report)(progressLine{text: "⏱️ 定时器 " + notice.event.Name + status, ticker: notice, resume: resume})
+		(*t.report)(progressLine{text: turnprogress.TickerTriggerLine(notice.event, resume), ticker: notice, resume: resume})
 	}
 }
 

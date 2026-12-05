@@ -49,7 +49,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 					return nil
 				},
 			}}
-			b.runProgress(t.Context(), "om_fast", history, finished)
+			b.runProgress(t.Context(), "om_fast", history, finished, false)
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
@@ -67,7 +67,7 @@ func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
 				return "", io.ErrUnexpectedEOF
 			},
 		}}
-		_, _, finish := b.startProgress(t.Context(), "om_empty")
+		_, _, finish := b.startProgressHistory(t.Context(), "om_empty", new(progressHistory), false)
 		time.Sleep(3 * progressInterval)
 		finish()
 	})

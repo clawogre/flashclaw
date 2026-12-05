@@ -85,3 +85,17 @@ func Live(t *testing.T) string {
 }
 
 const Last = "08:01 🧠 收尾检查"
+
+// TimerDisplayTime is the fixed time at the start of each channel's synctest.
+var TimerDisplayTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
+
+// TimerBatch supplies the same ordered raw events to both channel fixtures.
+func TimerBatch() []conversation.TickerEvent {
+	at := TimerDisplayTime.Add(-10 * time.Minute)
+	return []conversation.TickerEvent{
+		{ID: 1, Name: "first", Description: "private schedule A", ScheduledAt: at},
+		{ID: 2, Name: "second", Description: "private schedule B", ScheduledAt: at.Add(time.Minute), Last: true},
+	}
+}
+
+const TimerLines = "08:00 ⏱️ 定时器 first 触发\n08:00 ⏱️ 定时器 second 触发\n08:00 ⏹️ 终止定时器 second"

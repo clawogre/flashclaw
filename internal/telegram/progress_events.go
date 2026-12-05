@@ -16,7 +16,3 @@ func compactionProgressLine(event conversation.CompactionProgress) string {
 func toolActivityLine(name, detail string) string {
 	return turnprogress.ToolActivityLine(name, detail)
 }
-
-func tickerStopLine(name string) string {
-	return turnprogress.TickerStopLine(name)
-}

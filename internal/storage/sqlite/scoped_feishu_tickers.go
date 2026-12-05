@@ -24,6 +24,14 @@ type ScopedFeishuTickers struct {
 	key       conversation.Key
 	scope     FeishuScope
 	authorize func(context.Context, FeishuScope) bool
+	onClaim   func([]conversation.TickerEvent)
+}
+
+// WithClaimObserver returns a turn-local binding that reports events in claim
+// order after the transaction commits. The observer must not block dispatch.
+func (s ScopedFeishuTickers) WithClaimObserver(report func([]conversation.TickerEvent)) *ScopedFeishuTickers {
+	s.onClaim = report
+	return &s
 }
 
 func (s *Store) BindFeishuTickers(ctx context.Context, key conversation.Key, scope FeishuScope, authorize func(context.Context, FeishuScope) bool) (*ScopedFeishuTickers, error) {
@@ -213,6 +221,9 @@ func (s *ScopedFeishuTickers) ClaimTurnInputs(ctx context.Context, key conversat
 	if err := tx.Commit(); err != nil {
 		return "", fmt.Errorf("commit Feishu timer input claim: %w", err)
 	}
+	if s.onClaim != nil {
+		s.onClaim(events)
+	}
 	return batch, nil
 }
 
@@ -273,6 +284,9 @@ func (s *ScopedFeishuTickers) commitTickerTurn(ctx context.Context, key conversa
 	}
 	if err := tx.Commit(); err != nil {
 		return 0, fmt.Errorf("commit Feishu timer turn claim: %w", err)
+	}
+	if s.onClaim != nil {
+		s.onClaim(events)
 	}
 	return id, nil
 }

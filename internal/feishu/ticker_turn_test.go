@@ -202,7 +202,16 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Zero(t, id)
 			} else {
-				b := bot{cfg: fixtureConfig, history: history, imageRoot: t.TempDir(), model: provider, logger: zap.NewNop()}
+				b := bot{cfg: fixtureConfig, history: history, imageRoot: t.TempDir(), model: provider, logger: zap.NewNop(),
+					cards: &progressCards{createTimer: func(context.Context, string, string, string) (string, error) {
+						t.Error("unclaimed wake created progress")
+						return "", nil
+					}},
+					timerPost: func(context.Context, string, string, string) error {
+						t.Error("unclaimed wake sent a post")
+						return nil
+					},
+				}
 				b.timerTurn(ctx, wake)
 			}
 			assert.Empty(t, handoffFixtureTurns(t, store, mapping))
@@ -320,7 +329,20 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 		require.NoError(t, err)
 
 		var order []string
+		var cards []string
 		b := bot{cfg: fixtureConfig, history: history, model: provider, logger: zap.NewNop(), imageRoot: t.TempDir(),
+			cards: &progressCards{
+				create: func(_ context.Context, id, content string) (string, error) {
+					assert.Equal(t, "om_first", id)
+					cards = append(cards, content)
+					return "om_wait_card", nil
+				},
+				update: func(_ context.Context, id, content string) error {
+					assert.Equal(t, "om_wait_card", id)
+					cards = append(cards, content)
+					return nil
+				},
+			},
 			reply: func(_ context.Context, in incoming, _ string) error {
 				order = append(order, in.id)
 				return nil
@@ -344,6 +366,8 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 		synctest.Wait()
 		assert.Equal(t, 3, requests)
 		assert.Equal(t, []string{"om_first", "wake", "om_next"}, order)
+		require.NotEmpty(t, cards)
+		assert.Equal(t, 1, strings.Count(cards[len(cards)-1], "⏱️ 定时器 linked 触发"))
 		assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
 		turns := handoffFixtureTurns(t, store, mapping)
 		require.Len(t, turns, 2)
@@ -456,7 +480,12 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 							return nil, err
 						}
 						assert.Equal(t, scope.ChatID, post["receive_id"])
-						assert.Equal(t, richText("fixture final"), post["content"])
+						if outcome == "uncertain inference" {
+							assert.Contains(t, post["content"], "排障编号：")
+							assert.NotContains(t, post["content"], "fixture connection lost")
+						} else {
+							assert.Equal(t, richText("fixture final"), post["content"])
+						}
 						assert.Equal(t, "post", post["msg_type"])
 						assert.NotEmpty(t, post["uuid"])
 						if outcome == "uncertain post" {
@@ -502,10 +531,7 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				synctest.Wait()
 				closeSecond()
 				assert.Equal(t, 1, requests)
-				wantPosts := 1
-				if outcome == "uncertain inference" {
-					wantPosts = 0
-				}
+				const wantPosts = 1
 				assert.Equal(t, wantPosts, posts)
 				assert.Empty(t, batch())
 				turns := handoffFixtureTurns(t, s, mapping)

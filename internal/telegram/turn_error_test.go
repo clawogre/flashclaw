@@ -310,3 +310,57 @@ func TestTurnErrorDetailsSharedPrecedence(t *testing.T) {
 		assert.Equal(t, "history_unavailable", reason)
 	})
 }
+
+func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
+	for _, failure := range []error{
+		fmt.Errorf("synthetic provider diagnostic: %w", codex.ErrQuota),
+		fmt.Errorf("synthetic canceled request: %w", context.Canceled),
+		conversation.ErrShutdown,
+	} {
+		t.Run(failure.Error(), func(t *testing.T) {
+			core, logs := observer.New(zap.InfoLevel)
+			outputs := make(chan contextTestOutput, 4)
+			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+				contextTestReply(t, w, r, method, outputs)
+			})...)
+			require.NoError(t, err)
+			key := tickerTestKey
+			store := openContextTestStore(t)
+			ctx := withTopicTickers(WithBuildVersion(t.Context(), "fixture-version"), store, key, time.Now)
+			session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {
+				return "", failure
+			}), store, key)
+			item := incoming{ticker: &tickerNotice{event: conversation.TickerEvent{Name: "reminder"}}}
+			serveTurn(ctx, b, key, session, newTopicInbox(), item, zap.New(core), nil, nil)
+			require.NotEmpty(t, outputs)
+			first := <-outputs
+			checkTickerProgress(t, first, "sendMessage", "⏱️ 定时器 reminder 触发", "")
+			entries := logs.FilterMessage("turn failed").All()
+			if errors.Is(failure, conversation.ErrShutdown) {
+				assert.Empty(t, entries)
+				assert.Empty(t, outputs)
+				return
+			}
+			require.Len(t, entries, 1)
+			fields := entries[0].ContextMap()
+			turnID, _ := fields["turn_id"].(string)
+			assert.Regexp(t, turnIDPattern, turnID)
+			assert.Equal(t, failure.Error(), fields["error"])
+			assert.Equal(t, fmt.Sprintf("%T", failure), fields["error_type"])
+			reason := "model_error"
+			if errors.Is(failure, codex.ErrQuota) {
+				reason = "codex_quota"
+			}
+			assert.Equal(t, reason, fields["reason"])
+			require.Len(t, outputs, 1)
+			out := <-outputs
+			text := out.form.Get("text")
+			assert.Equal(t, "sendMessage", out.method)
+			assert.Contains(t, text, "原始错误：\n"+failure.Error())
+			assert.Contains(t, text, "排障编号："+turnID+" · "+reason)
+			assert.Contains(t, text, "FlashClaw：fixture-version")
+			assertFullNoticePre(t, out.form.Get("entities"), text)
+			assert.Empty(t, outputs)
+		})
+	}
+}

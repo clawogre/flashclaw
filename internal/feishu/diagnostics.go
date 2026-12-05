@@ -6,11 +6,15 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
-const timeoutNoticeLimit = 3 * time.Second
+const (
+	timeoutNoticeLimit     = 3 * time.Second
+	modelFailureDiagnostic = "模型处理失败。"
+)
 
 var (
 	errTurnFailed      = errors.New("feishu turn did not complete")
@@ -37,8 +41,7 @@ func (b bot) reportModelFailure(ctx context.Context, queueTurn queuedTurnContext
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		reason = "deadline_exceeded"
 	}
-	const diagnostic = "模型处理失败。"
-	timestamp := turnprogress.LogTurnError(b.logger, "Feishu turn failed", err, diagnostic, reason, time.Now())
+	timestamp := turnprogress.LogTurnError(b.logger, "Feishu turn failed", err, modelFailureDiagnostic, reason, time.Now())
 	if canceled {
 		return
 	}
@@ -49,7 +52,7 @@ func (b bot) reportModelFailure(ctx context.Context, queueTurn queuedTurnContext
 		defer cancel()
 		ctx = turnContext{noticeCtx}
 	}
-	b.sendTurnNotice(ctx, in, detail, diagnostic, timestamp, turnID, reason)
+	b.sendTurnNotice(ctx, in, detail, modelFailureDiagnostic, timestamp, turnID, reason)
 }
 
 func (b bot) reportFinalFailure(err error) {
@@ -63,5 +66,39 @@ func (b bot) sendTurnNotice(ctx context.Context, in incoming, detail, diagnostic
 	text := turnprogress.FormatTurnError(detail, diagnostic, timestamp, turnID, reason, b.telemetry.BuildVersion, turnprogress.MaxUTF16)
 	if err := b.notice(ctx, in, encodeSingleNodePost("text", text)); err != nil {
 		turnprogress.LogTurnError(b.logger, "Feishu turn notice failed", err, "无法确认排障提示已送达。", "notice_send_failed", time.Now())
+	}
+}
+
+func (b bot) reportTimerFailure(ctx context.Context, queueTurn queuedTurnContext, mapping sqlite.FeishuMapping, id int64, err error, turnID string) {
+	reason, detail := turnprogress.VisualTurnErrorDetails(err)
+	if reason == "" {
+		reason, detail = turnprogress.ModelTurnErrorDetails(err)
+	}
+	if reason == "" {
+		reason, detail = "model_error", "模型暂时没能给出答复。"
+	}
+	timestamp := turnprogress.LogTurnError(b.logger, "timer turn failed", err, modelFailureDiagnostic, reason, time.Now())
+	if errors.Is(err, context.Canceled) {
+		return
+	}
+	if queueTurn.parent != nil && context.Cause(queueTurn) == errTurnTimeout {
+		// Replace only the queue-owned deadline. The live service parent still
+		// controls whether the notice can be sent.
+		ctx = queueTurn.parent
+	}
+	if b.timerPost == nil || !turnprogress.CanDeliverTurn(ctx, err) {
+		return
+	}
+	text := turnprogress.FormatTurnError(detail, modelFailureDiagnostic, timestamp, turnID, reason, b.telemetry.BuildVersion, turnprogress.MaxUTF16)
+	// Bound the single notice attempt and recheck ownership at delivery.
+	ctx, cancel := context.WithTimeout(ctx, timeoutNoticeLimit)
+	defer cancel()
+	scope := mapping.Scope
+	if _, err := b.history.writer.BindFeishuTickers(ctx, mapping.Key, scope, b.history.authorize); err != nil {
+		return
+	}
+	key := tickerPostKey(mapping, id) + "\x00turn_error"
+	if err := b.timerPost(ctx, scope.ChatID, key, encodeSingleNodePost("text", text)); err != nil {
+		turnprogress.LogTurnError(b.logger, "Feishu timer notice failed", err, "无法确认排障提示已送达。", "notice_send_failed", time.Now())
 	}
 }

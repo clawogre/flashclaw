@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"sync"
+	"time"
 
 	"github.com/go-telegram/bot/models"
 
@@ -13,6 +14,7 @@ import (
 type progressLine struct {
 	text               string
 	ticker             *tickerNotice
+	at                 time.Time
 	resume             bool
 	compactionComplete bool
 }

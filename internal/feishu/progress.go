@@ -14,6 +14,7 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -23,15 +24,17 @@ const (
 )
 
 type progressCards struct {
-	create func(context.Context, string, string) (string, error)
-	update func(context.Context, string, string) error
+	create      func(context.Context, string, string) (string, error)
+	update      func(context.Context, string, string) error
+	createTimer func(context.Context, string, string, string) (string, error)
 }
 
 type progressHistory struct {
-	mu        sync.Mutex
-	lines     []string
-	units     int
-	summaries int
+	mu              sync.Mutex
+	lines           []string
+	units           int
+	summaries       int
+	waitingForClaim bool
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -40,6 +43,9 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if h.waitingForClaim {
+		return
+	}
 	if summary {
 		if h.summaries == turnprogress.MaxSummaryLines {
 			return
@@ -49,23 +55,32 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
 }
 
+func (h *progressHistory) appendTickers(at time.Time, events []conversation.TickerEvent) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, event := range events {
+		h.waitingForClaim = false
+		h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.TickerEntry(at, event, event.Announced, true))
+	}
+}
+
 func (h *progressHistory) snapshot() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return strings.Join(h.lines, "\n")
 }
 
-func (b bot) startProgress(ctx context.Context, sourceID string) (context.Context, func(string), func()) {
+func (b bot) startProgressHistory(ctx context.Context, sourceID string, history *progressHistory, timer bool) (context.Context, func(string), func()) {
 	if b.cards == nil {
 		return ctx, func(string) {}, func() {}
 	}
 
-	history := new(progressHistory)
+	workerCtx, cancel := context.WithCancel(ctx)
 	finished := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.runProgress(ctx, sourceID, history, finished)
+		b.runProgress(workerCtx, sourceID, history, finished, timer)
 	}()
 
 	observed := turnprogress.Observe(ctx,
@@ -88,11 +103,27 @@ func (b bot) startProgress(ctx context.Context, sourceID string) (context.Contex
 			}
 		}, func() {
 			close(finished)
-			<-done
+			defer cancel()
+			if !timer {
+				<-done
+				return
+			}
+			budget := turnprogress.FinishTimeout
+			if deadline, ok := ctx.Deadline(); ok {
+				// Leave time for the final send even if the card request stalls.
+				budget = min(budget, time.Until(deadline)/2)
+			}
+			wait := time.NewTimer(budget)
+			defer wait.Stop()
+			select {
+			case <-done:
+			case <-ctx.Done():
+			case <-wait.C:
+			}
 		}
 }
 
-func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan struct{}) {
+func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan struct{}, timer bool) {
 	// Use one worker per turn. Reports only update the bounded history in memory.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
@@ -125,10 +156,14 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 		canceled := ctx.Err() != nil
 		content := history.snapshot()
 		if finishing || canceled {
-			if content == "" || content == shown || (id == "" && canceled) {
+			if content == "" || content == shown || canceled && (timer || id == "") {
 				return
 			}
-			if err := publish(context.WithoutCancel(ctx), content); err != nil {
+			flushCtx := ctx
+			if !timer {
+				flushCtx = context.WithoutCancel(ctx)
+			}
+			if err := publish(flushCtx, content); err != nil {
 				b.logger.Warn("Feishu progress card flush failed")
 			}
 			return
@@ -163,6 +198,13 @@ func progressContent(text string) string {
 
 func newProgressCards(api *lark.Client) *progressCards {
 	return &progressCards{
+		createTimer: func(ctx context.Context, chat, key, text string) (string, error) {
+			id, deliveredChat, err := createMessage(ctx, api, chat, key, "interactive", progressContent(text))
+			if err != nil || !messageID.MatchString(id) || deliveredChat != chat {
+				return "", errors.New("the Feishu timer card create failed")
+			}
+			return id, nil
+		},
 		create: func(ctx context.Context, sourceID, text string) (string, error) {
 			return sendCard(ctx, api, sourceID, "", "progress:"+sourceID, progressContent(text))
 		},
@@ -235,4 +277,25 @@ func updateCard(ctx context.Context, api *lark.Client, id, content string) error
 		}
 	}
 	return errors.New("the Feishu card update failed")
+}
+
+func (b bot) timerProgressCards(mapping sqlite.FeishuMapping, turnID string) *progressCards {
+	if b.cards == nil || b.cards.createTimer == nil {
+		return nil
+	}
+	scope := mapping.Scope
+	return &progressCards{
+		create: func(ctx context.Context, _, content string) (string, error) {
+			if _, err := b.history.writer.BindFeishuTickers(ctx, mapping.Key, scope, b.history.authorize); err != nil {
+				return "", err
+			}
+			return b.cards.createTimer(ctx, scope.ChatID, "timer-progress:"+turnID, content)
+		},
+		update: func(ctx context.Context, id, content string) error {
+			if ctx.Err() != nil || !b.history.authorize(ctx, scope) {
+				return errors.New("Feishu timer progress can no longer be delivered")
+			}
+			return b.cards.update(ctx, id, content)
+		},
+	}
 }

@@ -26,6 +26,7 @@ import (
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
@@ -121,7 +122,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		// Keep the request within the lifetime of this chat worker.
 		defer func() { <-done }()
 	}
-	modelCtx, reportSilentCompletion, finishProgress := b.startProgress(ctx, in.id)
+	progress := new(progressHistory)
+	modelCtx, reportSilentCompletion, finishProgress := b.startProgressHistory(ctx, in.id, progress, false)
 	defer finishProgress()
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
@@ -147,6 +149,11 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	if canManage && bound != nil {
 		modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
+	}
+	if bound != nil {
+		bound = bound.WithClaimObserver(func(events []conversation.TickerEvent) {
+			progress.appendTickers(time.Now(), events)
+		})
 	}
 	modelCtx = queueTurn.withTimerWait(modelCtx, scope, bound, &canManage)
 	var reply string
@@ -244,21 +251,34 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	images, _, _, _ := b.turnImages(ctx, key, scope, nil)
 	var silentReason string
 	canManage := true
-	modelCtx := b.turnTools(tools.WithSkillLoading(ctx, b.registry), images, &silentReason)
+	progress := &progressHistory{waitingForClaim: true}
+	progressBot := b
+	progressBot.cards = b.timerProgressCards(wake.mapping, turnID)
+	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, "", progress, true)
+	bound = bound.WithClaimObserver(func(events []conversation.TickerEvent) {
+		progress.appendTickers(time.Now(), events)
+	})
+	modelCtx = b.turnTools(tools.WithSkillLoading(modelCtx, b.registry), images, &silentReason)
 	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
 	modelCtx = queueTurn.withTimerWait(modelCtx, scope, nil, &canManage)
 	session := conversation.New(b.model, b.history.writer, key)
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
+	if err == nil && silentReason != "" {
+		reportSilentCompletion(silentReason)
+	}
+	finishProgress()
 	if err != nil {
 		outcome = err
-		if id != 0 {
+		if conversation.IsTickerModelFailure(err) {
+			b.reportTimerFailure(ctx, queueTurn, wake.mapping, id, err, turnID)
+		} else if id != 0 {
 			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")
 		} else if ctx.Err() == nil && !errors.Is(err, conversation.ErrTickerNoEvents) {
 			b.logger.Warn("Feishu timer turn failed before dispatch")
 		}
 		return
 	}
-	if silentReason != "" || ctx.Err() != nil {
+	if silentReason != "" || ctx.Err() != nil || b.timerPost == nil {
 		return
 	}
 	// The persisted turn ID and exact owner identify this post independently of
@@ -373,8 +393,13 @@ func sendNoticePost(ctx context.Context, api *lark.Client, in incoming, content 
 }
 
 func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content string) error {
+	_, _, err := createMessage(ctx, api, chat, uuidKey, "post", content)
+	return err
+}
+
+func createMessage(ctx context.Context, api *lark.Client, chat, uuidKey, msgType, content string) (string, string, error) {
 	digest := sha256.Sum256([]byte(uuidKey))
-	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chat).MsgType("post").Content(content).
+	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chat).MsgType(msgType).Content(content).
 		Uuid(hex.EncodeToString(digest[:16])).Build()
 	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").Body(body).Build()
 	resp, err := api.Im.Message.Create(ctx, req)
@@ -382,9 +407,9 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 	// the answer was never delivered.
 	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 ||
 		!resp.Success() || resp.Data == nil || value(resp.Data.MessageId) == "" {
-		return errPostUnconfirmed
+		return "", "", errPostUnconfirmed
 	}
-	return nil
+	return value(resp.Data.MessageId), value(resp.Data.ChatId), nil
 }
 
 func sendReply(ctx context.Context, api *lark.Client, sourceID, msgType, uuidKey, content string) (*larkim.ReplyMessageResp, error) {
