@@ -128,7 +128,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				input[newBoundary] = userInput(conversation.TelegramImageGroupReference(current))
 			} else {
 				parts := messageImages[boundary]
-				input[newBoundary] = userInputWithImages(current.Content, parts, conversation.TelegramImageLabel(current))
+				input[newBoundary] = userInputWithImages(current.Content, parts, conversation.ImageReferenceLabel(current))
 				imageParts[newBoundary] = parts
 			}
 		}
@@ -592,7 +592,7 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 				}
 				wireImages[len(out)] = urls
 			}
-			out = append(out, userInputWithImages(msg.Content, urls, conversation.TelegramImageLabel(msg)))
+			out = append(out, userInputWithImages(msg.Content, urls, conversation.ImageReferenceLabel(msg)))
 		case "system":
 			if !restartTurn || index != boundary || index != len(messages)-1 ||
 				msg.Content != conversation.RestartEvent || msg.ToolRound != nil {

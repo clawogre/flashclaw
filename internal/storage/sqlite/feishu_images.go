@@ -11,15 +11,15 @@ import (
 	"flashclaw/internal/vision"
 )
 
-// FeishuImageCatalog binds private image metadata to an existing conversation.
+// FeishuImageCatalog binds scoped image metadata to an existing conversation.
 // The transport must authorize the source before asking for this catalog.
 func (s *Store) FeishuImageCatalog(ctx context.Context, key conversation.Key, scope FeishuScope) (vision.Catalog, string, error) {
 	mapped, err := s.LoadFeishuScope(ctx, key)
 	if err != nil {
 		return nil, "", err
 	}
-	if mapped != scope || mapped.ChatKind != "p2p" {
-		return nil, "", errors.New("invalid private Feishu image scope")
+	if mapped != scope {
+		return nil, "", errors.New("invalid Feishu image scope")
 	}
 	identity, _, err := s.feishuMemoryPosition(ctx, key)
 	if err != nil {
