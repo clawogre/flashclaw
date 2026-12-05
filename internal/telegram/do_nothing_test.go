@@ -130,8 +130,10 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			// been handled. The next message can now start its own turn.
 			require.True(t, queue.enqueue(incoming{messageID: 1, text: "Next request"}))
 			req = waitTicker(t, ctx, requests)
+			historical := expectedHistoricalTickerInput(t, live)
+			require.Equal(t, 2, strings.Count(historical, "Historical FlashClaw timer events (reference data"))
 			require.Equal(t, []tickerTestItem{
-				{kind: "user", text: live},
+				{kind: "user", text: historical},
 				{"call", "done", "do_nothing"},
 				{"result", "done", `{"status":"handled"}`},
 				{kind: "user", text: "Next request"},

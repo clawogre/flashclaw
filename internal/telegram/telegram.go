@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/turnprogress"
@@ -87,8 +88,8 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // Run uses one polling handler to enqueue updates in order. Workers reply in
 // order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir)
+func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
+	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir, opts...)
 }
 
 func run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
@@ -430,10 +431,6 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 	for _, marker := range markers {
 		topic(b, marker.key, true)
 	}
-	var tickerWakes map[int64]chan struct{}
-	if tickerStore != nil {
-		tickerWakes = make(map[int64]chan struct{}, len(chatIDs))
-	}
 	for _, chatID := range chatIDs {
 		setContextCommandMenu(ctx, b, chatID, userID, logger)
 		if completionStore != nil {
@@ -450,26 +447,21 @@ func runWithData(ctx context.Context, token string, chatIDs []int64, userID int6
 				wakeShellTopic(conversation.Key{ChatID: chatID, ThreadID: thread})
 			}
 		}
-		if tickerStore != nil {
-			lookup := func(thread int) *topicTickers {
-				if worker := topic(b, conversation.Key{ChatID: chatID, ThreadID: thread}, true); worker != nil {
-					return worker.tickers
-				}
-				return nil
-			}
-			resumeAt := time.Now()
-			if err := resumeTickers(ctx, tickerStore, chatID, resumeAt, lookup); err == nil {
-				resumeAt = time.Time{}
-			} else if ctx.Err() == nil {
-				logger.Warn("session timer recovery will retry", zap.Error(err))
-			}
-			wake := make(chan struct{}, 1)
-			tickerWakes[chatID] = wake
-			workers.Go(func() { runTickerChat(ctx, tickerStore, chatID, resumeAt, lookup, wake, logger) })
-		}
 	}
 	if tickerStore != nil {
-		workers.Go(func() { runTickerDispatch(ctx, tickerStore, chatIDs, tickerWakes, logger) })
+		source := TickerSource(tickerStore, chatIDs, func(_ context.Context, key conversation.Key) {
+			if worker := topic(b, key, true); worker != nil && worker.tickers != nil {
+				worker.tickers.notify()
+			}
+		})
+		unregister, registered := timers.Register(intake, source)
+		if !registered {
+			// Direct Run callers own a standalone Telegram service.
+			standalone, stop := timers.WithScheduler(intake, time.Now(), logger)
+			defer stop()
+			unregister, _ = timers.Register(standalone, source)
+		}
+		defer unregister()
 	}
 	workers.Go(func() { runAccessNotices(ctx, b, notices, outbox) })
 	logger.Info("FlashClaw polling started")

@@ -16,7 +16,7 @@ type requestRecovery struct {
 // replacement callback for the historical prefix. Providers consume it once
 // per call. Standalone models have no callback.
 func ModelPrefixRecovery(ctx context.Context, messageCount int) (int, func() ([]Message, error)) {
-	if recovery, ok := ctx.Value(requestRecoveryKey{}).(requestRecovery); ok && recovery.boundary >= 0 && recovery.boundary == messageCount-1 {
+	if recovery, ok := ctx.Value(requestRecoveryKey{}).(requestRecovery); ok && recovery.boundary >= 0 && (recovery.boundary == messageCount-1 || recovery.boundary == messageCount) {
 		return recovery.boundary, recovery.compact
 	}
 	return messageCount, nil

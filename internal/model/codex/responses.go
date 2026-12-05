@@ -94,14 +94,17 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if err != nil {
 		return "", err
 	}
-	if len(messages) == 0 {
-		return "", errors.New("expected Codex input")
+	deferredTicker := conversation.HasTickerFirstRequestGate(ctx)
+	if !deferredTicker {
+		if len(messages) == 0 {
+			return "", errors.New("expected Codex input")
+		}
+		current := messages[len(messages)-1]
+		if current.Role != "user" && current.Role != "system" {
+			return "", errors.New("expected Codex input to end with a user message or restart event")
+		}
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	current := messages[len(messages)-1]
-	if current.Role != "user" && current.Role != "system" {
-		return "", errors.New("expected Codex input to end with a user message or restart event")
-	}
 	var ids conversation.ToolCallIDs
 	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary, conversation.IsRestartTurn(ctx))
 	if err != nil {
@@ -196,7 +199,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return maxCodexRequestBytes
 		}, appendFollowUps, func() ([]byte, error) {
 			return model.EncodeWithPrefixRecovery(encode, &recoverPrefix, replacePrefix)
-		})
+		}, encode)
 		if err != nil {
 			return "", err
 		}
@@ -251,7 +254,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if firstRequest {
 			firstRequest = false
-			if _, ok := errors.AsType[*summaryParameterError](err); ok {
+			if _, ok := errors.AsType[*summaryParameterError](err); ok && !deferredTicker {
 				// Fall back only on an explicit pre-stream validation error
 				// on the first request. Poll again before the fallback request.
 				delete(reasoning, "summary")

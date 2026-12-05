@@ -181,7 +181,17 @@ func (s *Store) beginEpochTurn(ctx context.Context, key conversation.Key, params
 		return 0, fmt.Errorf("begin epoch turn transaction: %w", err)
 	}
 	defer tx.Rollback()
-	q := s.q.WithTx(tx)
+	id, err := insertEpochTurn(ctx, s.q.WithTx(tx), key, params, target)
+	if err != nil {
+		return 0, err
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, fmt.Errorf("commit epoch turn: %w", err)
+	}
+	return id, nil
+}
+
+func insertEpochTurn(ctx context.Context, q *db.Queries, key conversation.Key, params db.BeginTurnParams, target string) (int64, error) {
 	active, err := q.ActiveEpoch(ctx, db.ActiveEpochParams{ChatID: key.ChatID, ThreadID: int64(key.ThreadID)})
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return 0, fmt.Errorf("read active epoch: %w", err)
@@ -223,9 +233,6 @@ func (s *Store) beginEpochTurn(ctx context.Context, key conversation.Key, params
 		if err := q.SaveMemoryReplyTarget(ctx, db.SaveMemoryReplyTargetParams{TurnID: id, Body: target}); err != nil {
 			return 0, fmt.Errorf("save memory reply target: %w", err)
 		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, fmt.Errorf("commit epoch turn: %w", err)
 	}
 	return id, nil
 }
