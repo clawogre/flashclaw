@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -28,9 +29,9 @@ import (
 func TestFeishuTickerSetFireAndPost(t *testing.T) {
 	for _, kind := range []string{"p2p", "group"} {
 		t.Run(kind, func(t *testing.T) {
-			store, reader := openTickerFixture(t)
-			imageRoot := t.TempDir()
 			synctest.Test(t, func(t *testing.T) {
+				store, reader := openTickerFixture(t)
+				imageRoot := t.TempDir()
 				ctx, stop := timers.WithScheduler(t.Context(), time.Now(), zap.NewNop())
 				defer stop()
 				evt := fixtureEvent(t)
@@ -48,25 +49,40 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				otherKey, err := store.ResolveFeishuKey(ctx, other)
 				require.NoError(t, err)
 
-				var requests, reactions int
-				var post map[string]string
-				var postAttempts int
+				var mu sync.Mutex
+				type observations struct {
+					requests, reactions, replies, postAttempts int
+					post                                       map[string]string
+				}
+				var observed observations
+				snapshot := func() observations {
+					mu.Lock()
+					defer mu.Unlock()
+					return observed
+				}
 				api := lark.NewClient("cli_tickerfixture", "synthetic",
 					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
 					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
 						if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 							return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 						}
-						postAttempts++
 						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 						assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
+						var post map[string]string
 						assert.NoError(t, json.NewDecoder(req.Body).Decode(&post))
+						mu.Lock()
+						observed.postAttempts++
+						observed.post = post // This request owns the decoded map, which is immutable after publication.
+						mu.Unlock()
 						// The server may have delivered the Post despite a missing receipt.
 						return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 					})))
 				provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "synthetic", "Fixture prompt", &http.Client{
 					Transport: skillTransport(func(req *http.Request) (*http.Response, error) {
-						requests++
+						mu.Lock()
+						observed.requests++
+						request := observed.requests
+						mu.Unlock()
 						var wire struct {
 							Messages []conversation.Message
 							Tools    []struct{ Function tools.Definition }
@@ -83,7 +99,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 							return nil, errors.New("no fixture input")
 						}
 						last := wire.Messages[len(wire.Messages)-1]
-						switch requests {
+						switch request {
 						case 1:
 							assert.Equal(t, in.text, last.Content)
 							return tickerFixtureResponse(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[{"id":"set","type":"function","function":{"name":"manage_ticker","arguments":"{\"action\":\"set\",\"name\":\"reminder\",\"interval\":\"3m\",\"expires_in\":\"3m\",\"description\":\"synthetic timer task\"}"}}]}}]}`), nil
@@ -113,44 +129,85 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				require.NoError(t, err)
 				b := bot{cfg: fixtureConfig, history: NewHistory(store, fixtureConfig, zap.NewNop()), imageRoot: imageRoot,
 					model: provider, logger: zap.NewNop(), loadMemory: func(context.Context) string { return "synthetic memory" },
-					react: func(context.Context, string) { reactions++ },
+					react: func(context.Context, string) {
+						mu.Lock()
+						observed.reactions++
+						mu.Unlock()
+					},
 					reply: func(_ context.Context, target incoming, content string) error {
 						assert.Equal(t, in, target)
 						assert.Equal(t, richText("timer set"), content)
+						mu.Lock()
+						observed.replies++
+						mu.Unlock()
 						return nil
 					},
 					timerPost: func(ctx context.Context, chat, key, content string) error {
-						return createPost(ctx, api, chat, key, content)
+						err := createPost(ctx, api, chat, key, content)
+						assert.ErrorIs(t, err, errPostUnconfirmed)
+						return err
 					},
 				}
-				q, shutdown := b.startInbox(ctx)
-				defer shutdown()
+				messageDone := make(chan struct{})
+				timerDone := make(chan struct{})
+				markTimerDone := sync.OnceFunc(func() { close(timerDone) })
+				q := newInbox(ctx, b.cfg, func(ctx context.Context, in incoming) {
+					b.turn(ctx, in)
+					close(messageDone)
+				})
+				defer q.close()
+				q.handleTimer = func(ctx context.Context, wake tickerWake) {
+					b.timerTurn(ctx, wake)
+					markTimerDone()
+				}
+				unregister, registered := timers.Register(ctx, b.history.tickerSource(q.tryAdmitTimer))
+				require.True(t, registered)
+				unregister = sync.OnceFunc(unregister)
+				defer unregister()
+
 				require.NoError(t, b.receiver(q)(ctx, evt))
-				synctest.Wait()
+				receive(t, messageDone)
 				schedules, err := store.ListTickers(ctx, key, time.Now())
 				require.NoError(t, err)
 				require.Len(t, schedules, 1)
-				assert.Equal(t, 2, requests)
-				assert.Zero(t, postAttempts)
+				initial := snapshot()
+				assert.Equal(t, 2, initial.requests)
+				assert.Equal(t, 1, initial.reactions)
+				assert.Equal(t, 1, initial.replies)
+				assert.Zero(t, initial.postAttempts)
 
-				time.Sleep(time.Until(schedules[0].NextAt) + time.Second)
-				synctest.Wait()
-				assert.Equal(t, 3, requests)
-				assert.Equal(t, 1, reactions)
-				assert.Equal(t, 1, postAttempts)
-				assert.Equal(t, scope.ChatID, post["receive_id"])
-				assert.Equal(t, "post", post["msg_type"])
-				assert.Equal(t, richText("timer fired"), post["content"])
-				assert.NotEmpty(t, post["uuid"])
+				// Let the scheduler reach the persisted deadline and wait for the
+				// timer handler to return after the SDK's failed delivery receipt.
+				deadline := time.NewTimer(time.Until(schedules[0].NextAt) + turnTimeout)
+				defer deadline.Stop()
+				select {
+				case <-timerDone:
+				case <-deadline.C:
+					t.Fatal("timed out waiting for the scheduled timer turn")
+				}
+				// Stop scheduler admissions and join the lane before replaying
+				// the wake, so the replay cannot coalesce with the first turn.
+				unregister()
+				q.workers.Wait()
+				fired := snapshot()
+				assert.Equal(t, 3, fired.requests)
+				assert.Equal(t, 1, fired.reactions)
+				assert.Equal(t, 1, fired.replies)
+				assert.Equal(t, 1, fired.postAttempts)
+				assert.Equal(t, scope.ChatID, fired.post["receive_id"])
+				assert.Equal(t, "post", fired.post["msg_type"])
+				assert.Equal(t, richText("timer fired"), fired.post["content"])
+				assert.NotEmpty(t, fired.post["uuid"])
 				assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
 				turns := handoffFixtureTurns(t, store, mapping)
 				require.Len(t, turns, 2)
 				assert.Contains(t, turns[0].User, "platform-generated")
 				assert.Equal(t, "timer fired", turns[0].Assistant)
 				assert.Empty(t, handoffFixtureTurns(t, store, sqlite.FeishuMapping{Key: otherKey, Scope: other}))
-				time.Sleep(2 * time.Second)
-				synctest.Wait()
-				assert.Equal(t, 1, postAttempts)
+				require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+				q.workers.Wait()
+				assert.Equal(t, fired, snapshot())
+				assert.Equal(t, turns, handoffFixtureTurns(t, store, mapping))
 			})
 		})
 	}
