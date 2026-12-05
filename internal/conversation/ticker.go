@@ -256,14 +256,21 @@ func TakeTickerInput(ctx context.Context, requestRoom int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if requestRoom < tickerEnvelopeWireBytes+maxTickerEventWireBytes {
+	limit := tickerRequestLimit(requestRoom)
+	if limit == 0 {
 		return "", nil
 	}
-	limit := (requestRoom - tickerEnvelopeWireBytes) / maxTickerEventWireBytes
 	if take, _ := ctx.Value(tickerInputKey{}).(func(context.Context, int) (string, error)); take != nil {
 		return take(ctx, limit)
 	}
 	return "", nil
+}
+
+func tickerRequestLimit(requestRoom int) int {
+	if requestRoom < tickerEnvelopeWireBytes+maxTickerEventWireBytes {
+		return 0
+	}
+	return (requestRoom - tickerEnvelopeWireBytes) / maxTickerEventWireBytes
 }
 
 func (s *Session) withPersistedTickerInputs(ctx context.Context, id int64) context.Context {
