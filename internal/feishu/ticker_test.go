@@ -16,6 +16,8 @@ import (
 	"flashclaw/internal/storage/sqlite"
 )
 
+const tickerFixtureIntervalMinutes = 3
+
 func TestTickerDispatcherScopedPolling(t *testing.T) {
 	ctx := t.Context()
 	store, reader := openTickerFixture(t)
@@ -99,7 +101,8 @@ func TestTickerDispatcherRestart(t *testing.T) {
 	ctx := t.Context()
 	store, reader := openTickerFixture(t)
 	start := time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
-	before := start.Add(-time.Minute)
+	interval := tickerFixtureIntervalMinutes * time.Minute
+	before := start.Add(-interval)
 	now := start
 	d := newTickerFixtureDispatcher(store, func() time.Time { return now })
 	mapping := setTickerFixture(t, d, scopeFor(fixtureConfig, incoming{chat: "oc_private"}), before)
@@ -112,7 +115,7 @@ func TestTickerDispatcherRestart(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, announced, 1)
 	require.NoError(t, timers.SetTicker(ctx, mapping.Key, conversation.Ticker{
-		Name: "expired", IntervalMinutes: 1, NextAt: before, ExpiresAt: &before,
+		Name: "expired", IntervalMinutes: tickerFixtureIntervalMinutes, NextAt: before, ExpiresAt: &before,
 	}))
 
 	var wakes []sqlite.FeishuMapping
@@ -122,7 +125,7 @@ func TestTickerDispatcherRestart(t *testing.T) {
 	}
 	// The first page is handled after boot. Recovery still uses the fixed
 	// cutoff, skipping the deadline exactly at startup and firing the next.
-	now = start.Add(time.Minute)
+	now = start.Add(interval)
 	require.Zero(t, d.poll(ctx, start, 0))
 	assert.Equal(t, []sqlite.FeishuMapping{mapping}, wakes)
 	want := []conversation.TickerEvent{
@@ -133,7 +136,7 @@ func TestTickerDispatcherRestart(t *testing.T) {
 	list, err := timers.ListTickers(ctx, mapping.Key, before)
 	require.NoError(t, err)
 	require.Len(t, list, 1)
-	assert.Equal(t, now.Add(time.Minute), list[0].NextAt)
+	assert.Equal(t, now.Add(interval), list[0].NextAt)
 }
 
 func TestTickerDispatcherRechecksAuthorization(t *testing.T) {
@@ -224,7 +227,7 @@ func setTickerFixture(t *testing.T, d tickerDispatcher, scope sqlite.FeishuScope
 	})
 	require.NoError(t, err)
 	require.NoError(t, timers.SetTicker(ctx, key, conversation.Ticker{
-		Name: "reminder", Description: "oc_group", IntervalMinutes: 1, NextAt: due,
+		Name: "reminder", Description: "oc_group", IntervalMinutes: tickerFixtureIntervalMinutes, NextAt: due,
 	}))
 	return sqlite.FeishuMapping{Key: key, Scope: scope}
 }
