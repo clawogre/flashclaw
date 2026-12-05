@@ -131,6 +131,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		return incoming{}, messageKey{}
 	}
 	in.text = strings.TrimSpace(body.Text)
+	if !unlisted {
+		in.text = conversation.QuoteFeishuTickerInput(in.text)
+	}
 	units := 0
 	for _, r := range in.text {
 		units += utf16.RuneLen(r)
