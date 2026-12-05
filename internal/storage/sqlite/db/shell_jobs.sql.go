@@ -53,12 +53,49 @@ func (q *Queries) CreateShellJob(ctx context.Context, arg CreateShellJobParams) 
 	return result.RowsAffected()
 }
 
+const hasPendingShellCompletionsForKey = `-- name: HasPendingShellCompletionsForKey :one
+SELECT EXISTS (
+    SELECT 1 FROM shell_jobs AS job
+    WHERE job.chat_id = ?1 AND job.thread_id = ?2
+      AND job.completion_pending = 1
+      AND job.generation = CAST(COALESCE((SELECT c.shell_generation FROM conversation_contexts AS c
+          WHERE c.chat_id = job.chat_id AND c.thread_id = job.thread_id), 0) AS INTEGER)
+) AS pending
+`
+
+type HasPendingShellCompletionsForKeyParams struct {
+	ChatID   int64
+	ThreadID int64
+}
+
+func (q *Queries) HasPendingShellCompletionsForKey(ctx context.Context, arg HasPendingShellCompletionsForKeyParams) (bool, error) {
+	row := q.db.QueryRowContext(ctx, hasPendingShellCompletionsForKey, arg.ChatID, arg.ThreadID)
+	var pending bool
+	err := row.Scan(&pending)
+	return pending, err
+}
+
 const interruptShellJobs = `-- name: InterruptShellJobs :exec
 UPDATE shell_jobs SET state = 'interrupted_by_restart' WHERE chat_id = ? AND state = 'running'
 `
 
 func (q *Queries) InterruptShellJobs(ctx context.Context, chatID int64) error {
 	_, err := q.db.ExecContext(ctx, interruptShellJobs, chatID)
+	return err
+}
+
+const interruptShellJobsForKey = `-- name: InterruptShellJobsForKey :exec
+UPDATE shell_jobs SET state = 'interrupted_by_restart'
+WHERE chat_id = ?1 AND thread_id = ?2 AND state = 'running'
+`
+
+type InterruptShellJobsForKeyParams struct {
+	ChatID   int64
+	ThreadID int64
+}
+
+func (q *Queries) InterruptShellJobsForKey(ctx context.Context, arg InterruptShellJobsForKeyParams) error {
+	_, err := q.db.ExecContext(ctx, interruptShellJobsForKey, arg.ChatID, arg.ThreadID)
 	return err
 }
 
