@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -12,6 +13,7 @@ import (
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
@@ -55,22 +57,25 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 			logger := zap.New(core)
 			var telemetry Telemetry
 			telemetry.BuildVersion = "fixture-version"
-			checkTrace := func(string) {}
-			if mode == "model failure" {
-				recorder, spans := traceFixture(t, false, false)
-				telemetry.Recorder = recorder
-				checkTrace = func(id string) {
-					for _, span := range spans() {
-						if span.Name == "feishu.timer" {
-							assert.Equal(t, id, spanFields(span)["langfuse.observation.metadata.turn_id"])
-							assert.Equal(t, "request_failed", span.GetStatus().GetMessage())
-							return
-						}
-					}
-					t.Error("missing timer trace")
+			const privateError = "synthetic provider credential"
+			loggedNoticeID := func(t *testing.T) string {
+				t.Helper()
+				entries := logs.FilterMessage("timer turn failed").All()
+				if !assert.Len(t, entries, 1) {
+					return ""
 				}
+				fields := entries[0].ContextMap()
+				id, _ := fields["turn_id"].(string)
+				assert.NotEmpty(t, id)
+				assert.Equal(t, reason, fields["reason"])
+				assert.NotContains(t, fmt.Sprint(fields), privateError)
+				return id
 			}
-			var noticeID string
+			var exportedSpans func() []*tracepb.Span
+			if mode == "model failure" {
+				telemetry.Recorder, exportedSpans = traceFixture(t, true, false)
+				require.NotNil(t, telemetry.Recorder)
+			}
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithCancel(t.Context())
 				defer cancel()
@@ -99,9 +104,19 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					require.Equal(t, 1, fired)
 				}
 
-				const privateError = "synthetic provider credential"
+				var mu sync.Mutex
 				var order []string
 				var cardUUID string
+				record := func(step string) {
+					mu.Lock()
+					order = append(order, step)
+					mu.Unlock()
+				}
+				snapshot := func() []string {
+					mu.Lock()
+					defer mu.Unlock()
+					return append([]string(nil), order...)
+				}
 				api := lark.NewClient("cli_timerfeedback", "synthetic",
 					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
 					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
@@ -113,7 +128,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 							return nil, err
 						}
 						if req.Method == http.MethodPatch {
-							order = append(order, "update")
+							record("update")
 							assert.Equal(t, "/open-apis/im/v1/messages/om_timer", req.URL.Path)
 							assert.JSONEq(t, progressContent(progresstest.TimerLines+"\n08:00 🧠 complete"), body["content"])
 							return tickerFixtureResponse(`{"code":0}`), nil
@@ -124,8 +139,10 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						assert.Equal(t, scope.ChatID, body["receive_id"])
 						assert.NotEmpty(t, body["uuid"])
 						if body["msg_type"] == "interactive" {
+							mu.Lock()
 							order = append(order, "card")
 							cardUUID = body["uuid"]
+							mu.Unlock()
 							assert.JSONEq(t, progressContent(progresstest.TimerLines), body["content"])
 							switch mode {
 							case "slow card":
@@ -140,17 +157,21 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 							}
 						}
 						assert.Equal(t, "post", body["msg_type"])
-						assert.NotEqual(t, cardUUID, body["uuid"])
+						mu.Lock()
+						progressUUID := cardUUID
+						mu.Unlock()
+						assert.NotEmpty(t, progressUUID)
+						assert.NotEqual(t, progressUUID, body["uuid"])
 						if isNotice {
-							order = append(order, "notice")
-							assert.Contains(t, body["content"], "排障编号："+noticeID+" · "+reason)
+							record("notice")
+							assert.Contains(t, body["content"], "排障编号："+loggedNoticeID(t)+" · "+reason)
 							assert.Contains(t, body["content"], "fixture-version")
 							assert.NotContains(t, body["content"], privateError)
 							if mode == "notice failure" {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 							}
 						} else {
-							order = append(order, "final")
+							record("final")
 							assert.Equal(t, richText("answer"), body["content"])
 							if mode == "final failure" {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
@@ -162,12 +183,6 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					cards: newProgressCards(api),
 					timerPost: func(ctx context.Context, chat, wireKey, content string) error {
 						if isNotice {
-							entry := logs.FilterMessage("timer turn failed").All()
-							if assert.Len(t, entry, 1) {
-								noticeID, _ = entry[0].ContextMap()["turn_id"].(string)
-								assert.NotEmpty(t, noticeID)
-								assert.NotContains(t, fmt.Sprint(entry[0].ContextMap()), privateError)
-							}
 							assert.Contains(t, wireKey, "\x00turn_error")
 						}
 						return createPost(ctx, api, chat, wireKey, content)
@@ -181,14 +196,18 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						encode := func() ([]byte, error) { return []byte("{}"), nil }
 						_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
 						require.NoError(t, err)
+						// Committing dispatch makes the batch visible to the card worker.
+						record("model")
 						work, release, err := conversation.DispatchModelRequest(ctx)
 						require.NoError(t, err)
 						defer release()
-						order = append(order, "model")
 						switch mode {
 						case "model failure", "notice failure":
 							return "", fmt.Errorf("%s: %w", privateError, codex.ErrQuota)
 						case "revoked after claim":
+							// The card worker is idle before its first tick. The finish
+							// signal then synchronizes the authorization change.
+							synctest.Wait()
 							history.cfg.GroupChatIDs = nil
 							return "", codex.ErrQuota
 						case "worker timeout":
@@ -214,7 +233,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 				wrong := wake
 				wrong.mapping.Scope.ChatID = "oc_other"
 				b.timerTurn(ctx, wrong)
-				require.Empty(t, order)
+				require.Empty(t, snapshot())
 				require.Len(t, readTickerFixtureEvents(t, reader, mapping), 2)
 				require.True(t, time.Now().Equal(progresstest.TimerDisplayTime))
 				work, stop := context.WithTimeoutCause(ctx, turnTimeout, errTurnTimeout)
@@ -226,13 +245,13 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 				assert.Len(t, handoffFixtureTurns(t, store, mapping), 1)
 				switch mode {
 				case "success":
-					assert.Equal(t, []string{"model", "card", "update", "final"}, order)
+					assert.Equal(t, []string{"model", "card", "update", "final"}, snapshot())
 				case "model failure", "notice failure", "worker timeout":
-					assert.Equal(t, []string{"model", "card", "notice"}, order)
+					assert.Equal(t, []string{"model", "card", "notice"}, snapshot())
 				case "canceled", "revoked after claim":
-					assert.Equal(t, []string{"model"}, order)
+					assert.Equal(t, []string{"model"}, snapshot())
 				default:
-					assert.Equal(t, []string{"model", "card", "final"}, order)
+					assert.Equal(t, []string{"model", "card", "final"}, snapshot())
 				}
 				switch mode {
 				case "final failure":
@@ -243,7 +262,34 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					assert.Zero(t, logs.FilterMessage("Feishu reply failed").Len())
 				}
 			})
-			checkTrace(noticeID)
+			if exportedSpans != nil {
+				var roots []*tracepb.Span
+				for _, span := range exportedSpans() {
+					assert.NotContains(t, span.String(), privateError)
+					if span.GetName() == "feishu.timer" {
+						roots = append(roots, span)
+					}
+				}
+				require.Len(t, roots, 1, "exported timer root spans")
+				root := roots[0]
+				assert.Len(t, root.GetTraceId(), 16)
+				assert.Len(t, root.GetSpanId(), 8)
+				assert.Empty(t, root.GetParentSpanId())
+				assert.NotZero(t, root.GetStartTimeUnixNano())
+				assert.GreaterOrEqual(t, root.GetEndTimeUnixNano(), root.GetStartTimeUnixNano())
+				assert.Equal(t, tracepb.Status_STATUS_CODE_ERROR, root.GetStatus().GetCode())
+				assert.Equal(t, "request_failed", root.GetStatus().GetMessage())
+				assert.Equal(t, loggedNoticeID(t), spanFields(root)["langfuse.observation.metadata.turn_id"])
+				var committed bool
+				for _, event := range root.GetEvents() {
+					if event.GetName() == "history.commit_ticker_dispatch" {
+						for _, field := range event.GetAttributes() {
+							committed = committed || field.GetKey() == "outcome" && field.GetValue().GetStringValue() == "saved"
+						}
+					}
+				}
+				assert.True(t, committed, "trace should include the durable timer dispatch")
+			}
 		})
 	}
 }

@@ -26,7 +26,6 @@ func (e *visualPhotoModelError) Error() string {
 func (e *visualPhotoModelError) Unwrap() error { return e.cause }
 
 func turnErrorDetails(err error) (reason, detail string) {
-	var visualFailure *visualPhotoModelError
 	switch {
 	case errors.Is(err, errMediaGroupUnavailable), errors.Is(err, errMediaGroupDownload):
 		return "telegram_media_group_unavailable", "无法读取这组附件中的全部文件，请重新发送整组附件。"
@@ -44,7 +43,7 @@ func turnErrorDetails(err error) (reason, detail string) {
 	if reason, detail := turnprogress.ModelTurnErrorDetails(err); reason != "" {
 		return reason, detail
 	}
-	if errors.As(err, &visualFailure) {
+	if _, ok := errors.AsType[*visualPhotoModelError](err); ok {
 		return "visual_model_error", "没有收到图片分析结果。本轮未回退到纯文字。"
 	}
 	return "model_error", "模型暂时没能给出答复。"
