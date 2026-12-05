@@ -59,11 +59,15 @@ func (s *Store) beginTurn(ctx context.Context, key conversation.Key, input, targ
 	if s.tracksEpochs(key) {
 		return s.beginEpochTurn(ctx, key, params, target)
 	}
+	return insertUntrackedTurn(ctx, s.q, params, s.excludeUntrackedMemory || isFeishuConversationKey(key))
+}
+
+func insertUntrackedTurn(ctx context.Context, q *db.Queries, params db.BeginTurnParams, excludeMemory bool) (int64, error) {
 	// History written while Feishu collection is off stays outside extraction.
-	if s.excludeUntrackedMemory || isFeishuConversationKey(key) {
+	if excludeMemory {
 		params.MemoryExcluded = 1
 	}
-	id, err := s.q.BeginTurn(ctx, params)
+	id, err := q.BeginTurn(ctx, params)
 	if err != nil {
 		return 0, fmt.Errorf("begin turn: %w", err)
 	}

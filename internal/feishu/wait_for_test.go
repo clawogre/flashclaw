@@ -201,11 +201,11 @@ func TestFeishuWaitQueue(t *testing.T) {
 					wrongApp, wrongUser, wrongKind, wrongChat := scope, scope, scope, scope
 					wrongApp.AppID, wrongUser.UserOpenID = "cli_other", "ou_other"
 					wrongKind.ChatKind, wrongChat.ChatID = "group", "oc_other"
-					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongApp), nil))
-					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongUser), nil))
-					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongKind), nil))
-					assert.Nil(t, tools.ForTurn(queued.withWait(ctx, wrongChat), nil))
-					ctx = queued.withWait(ctx, scope)
+					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongApp, nil, nil), nil))
+					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongUser, nil, nil), nil))
+					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongKind, nil, nil), nil))
+					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongChat, nil, nil), nil))
+					ctx = queued.withTimerWait(ctx, scope, nil, nil)
 					turn := tools.ForTurn(ctx, nil)
 					batch, err := conversation.TakeFollowUps(ctx)
 					assert.NoError(t, err)

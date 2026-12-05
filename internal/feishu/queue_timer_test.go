@@ -45,7 +45,7 @@ func TestInboxTimerFIFO(t *testing.T) {
 				case <-ctx.Done():
 					return
 				}
-				ctx = ctx.(queuedTurnContext).withWait(ctx, wake.mapping.Scope)
+				ctx = ctx.(queuedTurnContext).withTimerWait(ctx, wake.mapping.Scope, nil, nil)
 				got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
 				assert.JSONEq(t, `{"reason":"timeout"}`, got.Output)
 				batch, err := conversation.TakeFollowUps(ctx)
@@ -55,8 +55,10 @@ func TestInboxTimerFIFO(t *testing.T) {
 		})
 		q.handleTimer = func(ctx context.Context, got tickerWake) {
 			assert.Equal(t, wake, got)
-			_, hasUserTurn := ctx.(queuedTurnContext)
-			assert.False(t, hasUserTurn)
+			turn, ok := ctx.(queuedTurnContext)
+			if assert.True(t, ok) {
+				assert.Equal(t, wake.mapping.Scope, turn.scope)
+			}
 			order = append(order, "timer")
 			close(timerStarted)
 			select {
@@ -78,7 +80,7 @@ func TestInboxTimerFIFO(t *testing.T) {
 		synctest.Wait()
 		assert.True(t, otherHandled)
 		assert.Equal(t, []string{"first"}, order)
-		assert.Len(t, q.lanes[wake.mapping.Scope].arrived, 0)
+		assert.Len(t, q.lanes[wake.mapping.Scope].arrived, 1)
 		assert.Equal(t, 3, q.pending)
 
 		close(startWait)

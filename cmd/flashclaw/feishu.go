@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"path/filepath"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -11,6 +12,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/feishu"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
@@ -28,7 +30,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, *feishu.History, func(context.Context) string, *tools.Registry, feishu.Telemetry) error,
 	startTelegram func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Store, string, func(context.Context) string) error,
 ) error {
-	promptForFeishu := prompt + "\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."
+	promptForFeishu := workspace.FeishuPrompt(prompt)
 	if err := cfg.Feishu.Validate(); err != nil {
 		return err
 	}
@@ -68,6 +70,8 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	load, stop, _ := workspaceMemory(ctx, cfg, layout, path, history, providers.summaryModel, logger, recorder, shared)
 	defer stop()
 
+	ctx, stopTimers := timers.WithScheduler(ctx, time.Now(), logger)
+	defer stopTimers()
 	runFeishu := func(runCtx context.Context) error {
 		return startFeishu(runCtx, *cfg.Feishu, absolute+".feishu-images", model, logger, shared, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version})
 	}

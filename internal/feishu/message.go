@@ -22,6 +22,7 @@ type incoming struct {
 	imageKey          string
 	group             bool
 	privateAuthorized bool
+	quotedTimer       bool
 }
 
 var (
@@ -132,7 +133,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	}
 	in.text = strings.TrimSpace(body.Text)
 	if !unlisted {
-		in.text = conversation.QuoteFeishuTickerInput(in.text)
+		quoted := conversation.QuoteFeishuTickerInput(in.text)
+		in.quotedTimer = quoted != in.text
+		in.text = quoted
 	}
 	units := 0
 	for _, r := range in.text {

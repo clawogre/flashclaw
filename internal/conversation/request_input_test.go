@@ -73,7 +73,7 @@ func TestPrepareModelRequest(t *testing.T) {
 			}, func() ([]byte, error) {
 				encodes++
 				return []byte(wire), step(fmt.Sprintf("encode %d", encodes))
-			})
+			}, nil)
 			var wantErr error
 			if tc.failAt != "" {
 				wantErr = failure
@@ -86,6 +86,72 @@ func TestPrepareModelRequest(t *testing.T) {
 			}
 			if timerLimit != tc.wantTimerLimit || shellLimit != tc.wantShellLimit {
 				t.Errorf("timer/shell limits = %d/%d, want %d/%d", timerLimit, shellLimit, tc.wantTimerLimit, tc.wantShellLimit)
+			}
+		})
+	}
+}
+
+func TestPreparedTimerDispatchAdmission(t *testing.T) {
+	failure := errors.New("fixture durable gate rejected")
+	for _, scenario := range []string{"unprepared", "canceled", "rejected", "admitted"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			commits := 0
+			ctx = withTickerFirstRequestGate(ctx, func(context.Context, int) (string, func(context.Context) error, error) {
+				return "fixture batch", func(context.Context) error {
+					commits++
+					if scenario == "rejected" {
+						return failure
+					}
+					return nil
+				}, nil
+			})
+			if scenario != "unprepared" {
+				var wire string
+				encode := func() ([]byte, error) { return []byte(wire), nil }
+				body, err := PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) {
+					wire += strings.Join(batch, "")
+				}, encode, encode)
+				if err != nil || string(body) != "fixture batch" || commits != 0 {
+					t.Fatalf("prepare = %q, %v, commits %d", body, err, commits)
+				}
+			}
+			if scenario == "canceled" {
+				cancel()
+			}
+			dispatch, release, err := DispatchModelRequest(ctx)
+			if release != nil {
+				defer release()
+			}
+			switch scenario {
+			case "unprepared":
+				if dispatch != nil || err == nil || commits != 0 {
+					t.Fatalf("unprepared dispatch = %v, commits %d", err, commits)
+				}
+			case "canceled":
+				if dispatch != nil || !errors.Is(err, context.Canceled) || commits != 0 {
+					t.Fatalf("canceled dispatch = %v, commits %d", err, commits)
+				}
+			case "rejected":
+				if dispatch != nil || !errors.Is(err, failure) || commits != 1 {
+					t.Fatalf("rejected dispatch = %v, commits %d", err, commits)
+				}
+				_, _, err = DispatchModelRequest(ctx)
+				if !errors.Is(err, failure) || commits != 1 {
+					t.Fatalf("repeated rejection = %v, commits %d", err, commits)
+				}
+			case "admitted":
+				if dispatch == nil || err != nil || commits != 1 {
+					t.Fatalf("admitted dispatch = %v, commits %d", err, commits)
+				}
+				_, again, err := DispatchModelRequest(ctx)
+				if again != nil {
+					defer again()
+				}
+				if err != nil || commits != 1 {
+					t.Fatalf("continuation dispatch = %v, commits %d", err, commits)
+				}
 			}
 		})
 	}
