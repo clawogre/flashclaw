@@ -5,16 +5,31 @@ import (
 	"encoding/json"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
 )
 
-var telegramWait = Definition{
-	Name:        "wait_for",
-	Description: "Pause the current Telegram turn for 1 to 60 seconds (default 15). Resume on an eligible follow-up, a queued command or a pending timer event in this topic. Returns a reason of follow_up, command, ticker or timeout.",
-	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"properties":{"seconds":{"type":"integer","minimum":1,"maximum":60,"default":15}}}`),
+const (
+	waitMinSeconds     = 1
+	waitMaxSeconds     = 3600
+	waitDefaultSeconds = 60
+)
+
+var waitParameters = json.RawMessage(fmt.Sprintf(`{"type":"object","additionalProperties":false,"properties":{"seconds":{"type":"integer","minimum":%d,"maximum":%d,"default":%d}}}`,
+	waitMinSeconds, waitMaxSeconds, waitDefaultSeconds))
+
+func waitDefinition(channel, description string) Definition {
+	return Definition{
+		Name: "wait_for",
+		Description: fmt.Sprintf("Pause the current %s turn for %d to %d seconds (default %d). %s",
+			channel, waitMinSeconds, waitMaxSeconds, waitDefaultSeconds, description),
+		Parameters: waitParameters,
+	}
 }
+
+var telegramWait = waitDefinition("Telegram", "Resume on an eligible follow-up, a queued command or a pending timer event in this topic. Returns a reason of follow_up, command, ticker or timeout.")
 
 // WaitReason identifies what interrupted a wait in the current chat or topic.
 type WaitReason string
@@ -33,16 +48,12 @@ func WithTelegramWait(ctx context.Context, wait func(context.Context) WaitReason
 
 // WithFeishuWait binds a same-chat queue observer and a resume callback.
 func WithFeishuWait(ctx context.Context, timerWake bool, wait func(context.Context) WaitReason, resume func(WaitReason)) context.Context {
-	description := "Pause the current Feishu turn for 1 to 60 seconds (default 15). Resume on an eligible text follow-up at the head of this chat's queue. Returns a reason of follow_up or timeout."
+	description := "Resume on an eligible text follow-up at the head of this chat's queue. Returns a reason of follow_up or timeout."
 	if timerWake {
-		description = "Pause the current Feishu turn for 1 to 60 seconds (default 15). Resume on an eligible text follow-up or pending timer at the head of this chat's queue. Returns a reason of follow_up, ticker or timeout."
+		description = "Resume on an eligible text follow-up or pending timer at the head of this chat's queue. Returns a reason of follow_up, ticker or timeout."
 	}
-	definition := Definition{
-		Name:        telegramWait.Name,
-		Description: description + " Eligible text is added at the next checkpoint, up to eight messages per turn.",
-		Parameters:  telegramWait.Parameters,
-	}
-	return withWait(ctx, definition, wait, resume)
+	description += " Eligible text is added at the next checkpoint, up to eight messages per turn. The wait can be cut short by the parent turn's 10-minute deadline."
+	return withWait(ctx, waitDefinition("Feishu", description), wait, resume)
 }
 
 func withWait(ctx context.Context, def Definition, wait func(context.Context) WaitReason, resume func(WaitReason)) context.Context {
@@ -50,13 +61,13 @@ func withWait(ctx context.Context, def Definition, wait func(context.Context) Wa
 		var input struct {
 			Seconds int `json:"seconds"`
 		}
-		input.Seconds = 15
+		input.Seconds = waitDefaultSeconds
 		if len(args) > 1<<20 || !strings.HasPrefix(strings.TrimSpace(args), "{") ||
 			jsonv2.Unmarshal([]byte(args), &input, jsonv2.RejectUnknownMembers(true)) != nil {
 			return TurnResult{Output: resultJSON(nil, errors.New("wait_for arguments must be one JSON object matching the tool schema"))}
 		}
-		if input.Seconds < 1 || input.Seconds > 60 {
-			return TurnResult{Output: resultJSON(nil, errors.New("seconds must be an integer from 1 to 60"))}
+		if input.Seconds < waitMinSeconds || input.Seconds > waitMaxSeconds {
+			return TurnResult{Output: resultJSON(nil, fmt.Errorf("seconds must be an integer from %d to %d", waitMinSeconds, waitMaxSeconds))}
 		}
 		reportActivity(ctx, def.Name, strconv.Itoa(input.Seconds))
 		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(input.Seconds)*time.Second)
