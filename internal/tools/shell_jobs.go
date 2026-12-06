@@ -71,13 +71,14 @@ func (job *activeShellJob) stop() {
 	}
 }
 
-// BackgroundShells owns the live jobs of one Telegram service. The mutex
+// BackgroundShells owns the live jobs of one transport service. The mutex
 // serializes admission, interruption and completion; no wait for a process
 // holds it.
 type BackgroundShells struct {
 	lifetime     context.Context
 	store        conversation.ShellJobStore
 	chatIDs      map[int64]struct{}
+	feishu       bool
 	workspace    string
 	logger       *zap.Logger
 	wake         func(conversation.Key)
@@ -102,21 +103,35 @@ func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, 
 			return nil, fmt.Errorf("recover background shell jobs: %w", err)
 		}
 	}
-	delay := shellHandoffDelay
-	if override, ok := ctx.Value(shellHandoffDelayKey{}).(time.Duration); ok {
-		delay = override
-	}
-	m := &BackgroundShells{
-		handoffDelay: delay,
-		lifetime:     ctx, store: store, chatIDs: make(map[int64]struct{}, len(chatIDs)), workspace: workspace, logger: logger, wake: wake,
-		active: make(map[string]*activeShellJob), foreground: make(map[*activeShellJob]struct{}),
-		resetting: make(map[conversation.Key]bool), resetEpoch: make(map[conversation.Key]uint64),
-	}
+	m := newBackgroundShells(ctx, store, workspace, logger, wake)
+	m.chatIDs = make(map[int64]struct{}, len(chatIDs))
 	for _, chatID := range chatIDs {
 		m.chatIDs[chatID] = struct{}{}
 	}
 	context.AfterFunc(ctx, m.Close)
 	return m, nil
+}
+
+// NewFeishuBackgroundShells leaves recovery to the exact mapping's recovery
+// gate. Recovering by chat ID 0 would affect unrelated Feishu mappings.
+func NewFeishuBackgroundShells(ctx context.Context, store conversation.ShellJobStore, workspace string, logger *zap.Logger) *BackgroundShells {
+	m := newBackgroundShells(ctx, store, workspace, logger, nil)
+	m.feishu = true
+	context.AfterFunc(ctx, m.Close)
+	return m
+}
+
+func newBackgroundShells(ctx context.Context, store conversation.ShellJobStore, workspace string, logger *zap.Logger, wake func(conversation.Key)) *BackgroundShells {
+	delay := shellHandoffDelay
+	if override, ok := ctx.Value(shellHandoffDelayKey{}).(time.Duration); ok {
+		delay = override
+	}
+	return &BackgroundShells{
+		handoffDelay: delay,
+		lifetime:     ctx, store: store, workspace: workspace, logger: logger, wake: wake,
+		active: make(map[string]*activeShellJob), foreground: make(map[*activeShellJob]struct{}),
+		resetting: make(map[conversation.Key]bool), resetEpoch: make(map[conversation.Key]uint64),
+	}
 }
 
 // Scope captures the topic's persisted generation for a new foreground turn.
@@ -152,6 +167,45 @@ func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.She
 			return m.execute(ctx, scope, canHandoff, a)
 		})}
 	}})
+}
+
+// WithFeishuExecution binds execution, not live query, to a verified mapping and
+// generation. authorized only reads in-memory state and is safe under the
+// lifecycle lock. recoverMapping must be the process-owned mapping gate.
+func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conversation.ShellJobScope, authorized func() bool, canBackground func() bool, recoverMapping func(context.Context) error) context.Context {
+	if !m.feishu || scope.ChatID != 0 || scope.ThreadID >= 0 || ctx.Err() != nil || authorized == nil || !authorized() || recoverMapping == nil {
+		return ctx
+	}
+	def := execShellDefinition
+	def.Description = "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if this turn permits handoff and the command is still running after 8 seconds. Report the ID; query_shell can only read finished jobs in this Feishu session."
+	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
+		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
+			if !authorized() {
+				return nil, m.executionUnavailable()
+			}
+			if _, err := a.activityDescription(); err != nil {
+				return nil, err
+			}
+			if err := m.checkGeneration(ctx, scope); err != nil {
+				return nil, err
+			}
+			if err := recoverMapping(ctx); err != nil {
+				return nil, errShellJobsUnavailable
+			}
+			result, err := m.executeMode(ctx, scope, authorized, a, canBackground != nil && canBackground())
+			if !authorized() {
+				return nil, m.executionUnavailable()
+			}
+			return result, err
+		})}
+	}})
+}
+
+func (m *BackgroundShells) executionUnavailable() error {
+	if m.feishu {
+		return errors.New("shell execution is unavailable in this Feishu turn")
+	}
+	return errors.New("shell execution is unavailable in this Telegram turn")
 }
 
 // WithFeishuShellQuery exposes only persisted terminal jobs in the bound turn.
@@ -198,6 +252,10 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 }
 
 func (m *BackgroundShells) execute(ctx context.Context, scope conversation.ShellJobScope, canHandoff func() bool, a ShellArgs) (any, error) {
+	return m.executeMode(ctx, scope, canHandoff, a, true)
+}
+
+func (m *BackgroundShells) executeMode(ctx context.Context, scope conversation.ShellJobScope, allowed func() bool, a ShellArgs, background bool) (any, error) {
 	description, err := a.activityDescription()
 	if err != nil {
 		return nil, err
@@ -205,17 +263,20 @@ func (m *BackgroundShells) execute(ctx context.Context, scope conversation.Shell
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if !canHandoff() {
-		return nil, errors.New("shell execution is unavailable in this Telegram turn")
+	if !allowed() {
+		return nil, m.executionUnavailable()
 	}
 	changed := make(chan struct{}, 1)
-	job, err := m.launch(ctx, scope, canHandoff, a.Command, description, changed)
+	job, err := m.launch(ctx, scope, allowed, a.Command, description, changed)
 	if err != nil {
 		return nil, err
 	}
+	if !background {
+		return m.awaitHandoff(ctx, allowed, job, changed, nil)
+	}
 	timer := time.NewTimer(m.handoffDelay)
 	defer timer.Stop()
-	return m.awaitHandoff(ctx, canHandoff, job, changed, timer.C)
+	return m.awaitHandoff(ctx, allowed, job, changed, timer.C)
 }
 
 func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJobScope, canHandoff func() bool, command, description string, changed chan<- struct{}) (*activeShellJob, error) {
@@ -226,16 +287,18 @@ func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJ
 	if err != nil {
 		return nil, err
 	}
-	generation, err := m.store.ShellGeneration(ctx, scope.Key)
-	if err != nil {
-		return nil, errShellJobsUnavailable
-	}
-	if generation != scope.Generation {
-		return nil, errors.New("shell session has changed")
+	if err := m.checkGeneration(ctx, scope); err != nil {
+		return nil, err
 	}
 	reportActivity(ctx, execShellDefinition.Name, description)
 	if !canHandoff() {
-		return nil, errors.New("shell execution is unavailable in this Telegram turn")
+		return nil, m.executionUnavailable()
+	}
+	// Progress can block. A stale Feishu turn must not start a new session's work.
+	if m.feishu {
+		if err := m.checkGeneration(ctx, scope); err != nil {
+			return nil, err
+		}
 	}
 
 	m.mu.Lock()
@@ -249,12 +312,26 @@ func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJ
 	// The final lifetime checks, spawn and registration share the reset and
 	// shutdown gate. The process starter checks again before each spawn.
 	process, err := startGuardedShell(m.workspace, command, changed, func() error {
+		if m.feishu && !canHandoff() {
+			return m.executionUnavailable()
+		}
 		return m.launchAllowed(ctx, scope.Key)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return m.manage(scope, description, process), nil
+}
+
+func (m *BackgroundShells) checkGeneration(ctx context.Context, scope conversation.ShellJobScope) error {
+	generation, err := m.store.ShellGeneration(ctx, scope.Key)
+	if err != nil {
+		return errShellJobsUnavailable
+	}
+	if generation != scope.Generation {
+		return errors.New("shell session has changed")
+	}
+	return nil
 }
 
 // launchAllowed is called with m.mu held.
@@ -371,6 +448,9 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	}
 	if !eligible {
 		m.mu.Unlock()
+		if m.feishu {
+			return "", m.executionUnavailable()
+		}
 		return "", nil
 	}
 	if len(m.active)+m.reservations >= maxBackgroundShells {
@@ -390,6 +470,9 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	eligible = canHandoff()
 	m.mu.Lock()
 	m.reservations--
+	if m.feishu {
+		eligible = eligible && canHandoff()
+	}
 	launchErr := m.launchAllowed(ctx, job.scope.Key)
 	interrupted := job.interrupted
 	if created && err == nil && launchErr == nil && interrupted == "" && eligible {
