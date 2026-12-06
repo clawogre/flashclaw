@@ -469,7 +469,7 @@ FlashClaw background shell completions (live platform events`
 			// Fill the same-chat lane while the originating turn is blocked.
 			var queued []string
 			if tc.group {
-				for i := 0; i < maxPerChat-3; i++ {
+				for i := range maxPerChat - 3 {
 					id := "om_wait" + strconv.Itoa(i)
 					submit(event(id, "", "queued "+strconv.Itoa(i)))
 					queued = append(queued, id)
