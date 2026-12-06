@@ -2,7 +2,6 @@ package feishu
 
 import (
 	"context"
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -23,6 +22,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
@@ -85,7 +85,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if b.history == nil || b.history.writer == nil || !b.history.authorize(ctx, scope) || (!in.group && !in.privateAuthorized) {
 		return
 	}
-	turnID := rand.Text()
+	turnID := generatedid.New(generatedid.Turn)
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.turn", turnID)
 	outcome := errTurnFailed
@@ -239,7 +239,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		return
 	}
 	defer b.history.enter(key)()
-	turnID := rand.Text()
+	turnID := generatedid.New(generatedid.Turn)
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.timer", turnID)
 	var outcome error

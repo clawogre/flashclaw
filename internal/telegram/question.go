@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"slices"
@@ -17,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 )
 
@@ -47,7 +47,7 @@ func newPendingQuestion(k conversation.Key, spec tools.TelegramQuestion) *pendin
 		fmt.Fprintf(&text, "\n%d. %s", i+1, option.Text)
 	}
 	return &pendingQuestion{
-		key: k, id: rand.Text(), spec: spec, history: text.String(),
+		key: k, id: generatedid.New(generatedid.Question), spec: spec, history: text.String(),
 		multi: spec.Mode == tools.QuestionMulti,
 	}
 }

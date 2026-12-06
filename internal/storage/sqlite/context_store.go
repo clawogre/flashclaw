@@ -2,7 +2,6 @@ package sqlite
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -10,6 +9,7 @@ import (
 	"strings"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite/db"
 	"flashclaw/internal/vision"
 )
@@ -240,7 +240,7 @@ func (s *Store) RoutingSessionID(ctx context.Context, key conversation.Key) (str
 		return "", fmt.Errorf("load routing session ID: %w", err)
 	}
 	id, err = s.q.InitRoutingSessionID(ctx, db.InitRoutingSessionIDParams{
-		ChatID: key.ChatID, ThreadID: threadID, RoutingSessionID: rand.Text(),
+		ChatID: key.ChatID, ThreadID: threadID, RoutingSessionID: generatedid.New(generatedid.Route),
 	})
 	if err != nil {
 		return "", fmt.Errorf("initialize routing session ID: %w", err)

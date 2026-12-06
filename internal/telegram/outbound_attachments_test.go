@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -26,6 +27,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 )
 
@@ -157,7 +159,11 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 						t.Fatalf("bad rich attachment request: %q, %v", r.FormValue("rich_message"), err)
 					}
 					wantMarkdown := prose
+					batch := strings.TrimSuffix(strings.TrimPrefix(rich.Media[0].ID, "attachment-"), "-1")
 					for i, entry := range rich.Media {
+						if !generatedid.Valid(generatedid.AttachmentBatch, batch) || entry.ID != fmt.Sprintf("attachment-%s-%d", batch, i+1) || len(entry.ID) > 64 {
+							t.Errorf("invalid attachment ID %q", entry.ID)
+						}
 						wantMarkdown += "\n\n![Photo](tg://photo?id=" + entry.ID + ")"
 						part, ok := strings.CutPrefix(entry.Media.Media, "attach://")
 						if !ok || entry.ID == "" || part != entry.ID+[]string{".jpg", ".png"}[i] ||

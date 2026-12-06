@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 )
 
@@ -64,7 +65,7 @@ func TestCodexTurnRouting(t *testing.T) {
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		if i == 0 {
 			sessionID = r.Header.Get("session-id")
-			assert.NotEmpty(t, sessionID)
+			assert.True(t, generatedid.Valid(generatedid.Route, sessionID))
 		}
 		assert.Equal(t, sessionID, r.Header.Get("session-id"))
 		assert.Equal(t, sessionID, req.CacheKey)
@@ -155,6 +156,14 @@ func (unavailableRoutingStore) RoutingSessionID(context.Context, conversation.Ke
 	return "", errors.New("synthetic routing storage failure")
 }
 
+type legacyRoutingStore struct{ *sqlite.Store }
+
+const legacyRoute = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+
+func (legacyRoutingStore) RoutingSessionID(context.Context, conversation.Key) (string, error) {
+	return legacyRoute, nil
+}
+
 func TestCodexRoutingAcrossConversations(t *testing.T) {
 	type request struct {
 		sessionID, cacheKey string
@@ -191,6 +200,7 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 		return got.sessionID
 	}
 	id := turn(first)
+	assert.True(t, generatedid.Valid(generatedid.Route, id))
 	assert.NotEqual(t, id, turn(second))
 	assert.Equal(t, id, turn(first))
 	require.NoError(t, first.Reset(t.Context()))
@@ -214,4 +224,6 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 		return got.sessionID
 	}
 	assert.NotEqual(t, bareTurn(), bareTurn())
+	legacy := conversation.New(m, legacyRoutingStore{store}, conversation.Key{ChatID: -4})
+	assert.Equal(t, legacyRoute, turn(legacy))
 }

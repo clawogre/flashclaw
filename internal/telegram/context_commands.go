@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"slices"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -75,7 +75,7 @@ func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64
 
 // serveContextCommand reports whether the current conversation was reset.
 func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, command contextCommand, logger *zap.Logger) bool {
-	turnID := rand.Text()
+	turnID := generatedid.New(generatedid.Turn)
 	queue := debugInbox(ctx)
 	var messageID int
 	if queue != nil {

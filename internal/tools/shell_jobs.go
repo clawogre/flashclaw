@@ -2,7 +2,6 @@ package tools
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -12,6 +11,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 )
 
 const (
@@ -25,7 +25,7 @@ var errShellJobsUnavailable = errors.New("shell job state is unavailable")
 var queryShell = Definition{
 	Name:        "query_shell",
 	Description: "Get the state, exit code when available, and bounded stdout and stderr of an existing background shell job in this Telegram session. If it is running, wait up to 8 seconds for completion before returning the latest state and output. Use the ID from exec_shell or a shell completion event.",
-	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^[A-Z2-7]{26,}$"}}}`),
+	Parameters:  json.RawMessage(`{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"` + generatedid.JobPattern + `"}}}`),
 }
 
 type shellQueryWaitKey struct{}
@@ -236,7 +236,7 @@ func WithFeishuShellQuery(ctx context.Context, read func(context.Context, string
 	def := queryShell
 	def.Description = "Get the persisted state, exit code when available, and bounded stdout and stderr of a finished background shell job in this Feishu session. Provide its ID."
 	return withShellQuery(ctx, def, func(ctx context.Context, id string) (conversation.ShellJob, error) {
-		if len(id) < 26 {
+		if !generatedid.ValidJob(id) {
 			return conversation.ShellJob{}, conversation.ErrShellJobNotFound
 		}
 		job, err := read(ctx, id)
@@ -484,7 +484,7 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	m.reservations++
 	m.mu.Unlock()
 
-	id := rand.Text()
+	id := generatedid.New(generatedid.Job)
 	// Give a committed reservation a terminal state even when the tool or
 	// service is canceled during the write.
 	reservation, cancel := context.WithTimeout(context.WithoutCancel(ctx), shellJobWriteTimeout)
@@ -574,7 +574,7 @@ func (m *BackgroundShells) status(ctx context.Context, scope conversation.ShellJ
 
 func (m *BackgroundShells) statusWithRead(ctx context.Context, scope conversation.ShellJobScope, id string,
 	read func(context.Context, string) (conversation.ShellJob, error)) (conversation.ShellJob, <-chan struct{}, error) {
-	if len(id) < 26 {
+	if !generatedid.ValidJob(id) {
 		return conversation.ShellJob{}, nil, conversation.ErrShellJobNotFound
 	}
 	m.mu.Lock()

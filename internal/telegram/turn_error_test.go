@@ -29,7 +29,7 @@ import (
 
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
 
-var turnIDPattern = regexp.MustCompile(`^[A-Z2-7]{26,}$`)
+var turnIDPattern = regexp.MustCompile(`^trn_[A-Za-z0-9_-]{16}$`)
 
 func loggedTurnErrorNotice(t *testing.T, logs *observer.ObservedLogs, detail, reason string) string {
 	t.Helper()

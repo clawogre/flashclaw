@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"strings"
@@ -13,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 )
 
 func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, tickers *topicTickers, logger *zap.Logger) {
@@ -26,7 +26,7 @@ func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, t
 	var reply finalReply
 	switch {
 	case errors.Is(err, conversation.ErrHistory):
-		turnID := rand.Text()
+		turnID := generatedid.New(generatedid.Turn)
 		deliverTurn(ctx, b, key, "context_command", finalReply{}, err, turnID, logger.With(zap.String("turn_id", turnID)))
 		return
 	case err != nil:

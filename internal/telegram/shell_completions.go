@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"time"
 
@@ -10,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 )
 
@@ -114,7 +114,7 @@ func reportShellCompletion(report func(progressLine), event conversation.ShellCo
 }
 
 func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, logger *zap.Logger) {
-	turnID := rand.Text()
+	turnID := generatedid.New(generatedid.Turn)
 	ctx = queue.beginDebugTurn(ctx, 0, turnID)
 	defer queue.finishDebugTurn()
 	logger = logger.With(zap.String("turn_id", turnID))

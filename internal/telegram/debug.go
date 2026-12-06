@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"slices"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 )
@@ -225,7 +225,7 @@ func (q *topicInbox) debugToolStarted(name, args string) func() {
 }
 
 func (q *topicInbox) takeDebugSnapshot(key conversation.Key, commandMessage int) debugSnapshot {
-	s := debugSnapshot{key: key, id: "DBG-" + rand.Text(), commandMessage: commandMessage, phase: debugIdle}
+	s := debugSnapshot{key: key, id: generatedid.New(generatedid.Debug), commandMessage: commandMessage, phase: debugIdle}
 	if q == nil {
 		s.at = time.Now()
 		return s

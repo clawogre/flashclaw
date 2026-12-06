@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"fmt"
 	"strconv"
 	"strings"
@@ -14,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
 )
 
@@ -194,7 +194,7 @@ func (m *topicModelMenu) render(ctx context.Context, b *bot.Bot, page int, logge
 	if last < len(m.choices) {
 		actions = append(actions, modelMenuAction{label: "下一页", kind: "page", page: page + 1})
 	}
-	id := rand.Text()
+	id := generatedid.New(generatedid.Menu)
 	rows := make([][]models.InlineKeyboardButton, 0, len(actions))
 	for i, action := range actions {
 		rows = append(rows, []models.InlineKeyboardButton{{

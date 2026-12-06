@@ -2,7 +2,6 @@ package feishu
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"slices"
 	"strconv"
@@ -14,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/config"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
@@ -142,7 +142,7 @@ func (qs *questions) askCard(ctx context.Context, scope sqlite.FeishuScope, spec
 	send func(context.Context, string) (string, error)) (tools.FeishuQuestionAnswer, error) {
 	// A text answer can follow one multi-select toggle while its patch is in
 	// flight. Final admission closes both paths before any subsequent patch.
-	q := &question{admissionErr: admissionErr, id: rand.Text(), spec: spec, scope: scope, actions: make(chan questionAction, 2)}
+	q := &question{admissionErr: admissionErr, id: generatedid.New(generatedid.Question), spec: spec, scope: scope, actions: make(chan questionAction, 2)}
 	q.requireMention = scope.ChatKind == "group" && !slices.Contains(qs.cfg.GroupNoMentionChatIDs, scope.ChatID)
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
 	if check != nil {

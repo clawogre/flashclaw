@@ -11,7 +11,7 @@ import (
 const (
 	shellCompletionMarker        = "FlashClaw background shell completions (live platform events"
 	shellCompletionEnvelopeBytes = 512
-	// Job IDs are generated in base32. Include space for JSON escaping on the wire.
+	// Budget for both short generated IDs and the longer originally issued Base32 IDs.
 	shellCompletionEventBytes = 128
 	maxShellCompletionBatch   = 8
 )
