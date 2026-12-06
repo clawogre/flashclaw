@@ -107,20 +107,20 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}
 	reportToolRoundText := func(text string) {
 		at := time.Now()
-		if line := toolRoundTextLine(text); line != "" {
+		if line := turnprogress.ToolRoundTextLine(text); line != "" {
 			queueAt(at, progressLine{text: line})
 		}
 	}
 	reportActivity := func(name, detail string) {
 		at := time.Now()
-		if line := toolActivityLine(name, detail); line != "" {
+		if line := turnprogress.ToolActivityLine(name, detail); line != "" {
 			telemetry.receive(true)
 			queueAt(at, progressLine{text: line})
 		}
 	}
 	reportCompaction := func(event conversation.CompactionProgress) {
 		at := time.Now()
-		if line := compactionProgressLine(event); line != "" {
+		if line := turnprogress.CompactionLine(event); line != "" {
 			queueAt(at, progressLine{text: line, compactionComplete: event.Phase == conversation.CompactionCompleted})
 		}
 	}

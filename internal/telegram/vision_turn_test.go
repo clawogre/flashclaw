@@ -28,6 +28,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
@@ -521,7 +522,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				ctx = conversation.WithImageStore(ctx, images)
 				var activity []string
 				ctx = tools.WithActivitySink(ctx, func(name, detail string) {
-					activity = append(activity, toolActivityLine(name, detail))
+					activity = append(activity, turnprogress.ToolActivityLine(name, detail))
 				})
 
 				const callID = "retrieve-fixture"

@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 const contextTestToken = "100:context-test"
@@ -243,10 +244,10 @@ func TestContextCommandAndMediaAreFollowUpBarriers(t *testing.T) {
 
 func TestCompactionProgressLine(t *testing.T) {
 	result := conversation.CompactionResult{BeforeTokens: 233_800, AfterTokens: 695}
-	require.Equal(t, "📂 正在压缩上下文 233.8k …", compactionProgressLine(conversation.CompactionProgress{
+	require.Equal(t, "📂 正在压缩上下文 233.8k …", turnprogress.CompactionLine(conversation.CompactionProgress{
 		Phase: conversation.CompactionStarted, Result: conversation.CompactionResult{BeforeTokens: result.BeforeTokens},
 	}))
-	require.Equal(t, "📁 上下文压缩完成 0.695k", compactionProgressLine(conversation.CompactionProgress{
+	require.Equal(t, "📁 上下文压缩完成 0.695k", turnprogress.CompactionLine(conversation.CompactionProgress{
 		Phase: conversation.CompactionCompleted, Result: result,
 	}))
 }

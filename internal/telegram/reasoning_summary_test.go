@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 const reasoningSummaryTestOK = "{\"ok\":true,\"result\":{\"message_id\":815}}"
@@ -570,10 +571,10 @@ func TestShellProgressShortNames(t *testing.T) {
 		{"定位已有开发记录并更新", "定位已有开发记录并更…"},
 	} {
 		t.Run(tc.description, func(t *testing.T) {
-			require.Equal(t, "🛠️ "+tc.description, toolActivityLine("exec_shell", tc.description))
+			require.Equal(t, "🛠️ "+tc.description, turnprogress.ToolActivityLine("exec_shell", tc.description))
 			short := conversation.ShellJobDisplayName(tc.description)
-			require.Equal(t, "🚀 启动任务：「"+tc.short+"」", toolActivityLine("shell_handoff", short))
-			require.Equal(t, "🔎 查询任务：「"+tc.short+"」", toolActivityLine("query_shell", short))
+			require.Equal(t, "🚀 启动任务：「"+tc.short+"」", turnprogress.ToolActivityLine("shell_handoff", short))
+			require.Equal(t, "🔎 查询任务：「"+tc.short+"」", turnprogress.ToolActivityLine("query_shell", short))
 			reportShellCompletion(func(line progressLine) {
 				require.Equal(t, "🏁 任务结束：「"+tc.short+"」", line.text)
 			}, conversation.ShellCompletion{ID: "synthetic-job-id", State: conversation.ShellExited, Name: tc.description})

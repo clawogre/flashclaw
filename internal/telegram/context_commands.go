@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 type contextCommand string
@@ -121,7 +122,7 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 					(delivery.send.outcome != "queue_full" && delivery.edit.outcome != "queue_full") {
 					return false
 				}
-				notice = compactionProgressLine(conversation.CompactionProgress{Phase: conversation.CompactionCompleted, Result: result})
+				notice = turnprogress.CompactionLine(conversation.CompactionProgress{Phase: conversation.CompactionCompleted, Result: result})
 			}
 		}
 	default:

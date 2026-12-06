@@ -20,6 +20,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 func TestToolRoundTextLine(t *testing.T) {
@@ -34,9 +35,9 @@ func TestToolRoundTextLine(t *testing.T) {
 		{"emoji straddles the limit", emoji + "🙂", "💬 " + emoji + "…"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got := toolRoundTextLine(tc.input)
+			got := turnprogress.ToolRoundTextLine(tc.input)
 			if got != tc.want {
-				t.Errorf("toolRoundTextLine() = %q, want %q", got, tc.want)
+				t.Errorf("turnprogress.ToolRoundTextLine() = %q, want %q", got, tc.want)
 			}
 			if units := len(utf16.Encode([]rune(got))); units > maxUnits {
 				t.Errorf("progress line uses %d UTF-16 code units, want at most %d", units, maxUnits)
