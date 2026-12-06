@@ -133,7 +133,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	if b.questions != nil {
 		var number int
-		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) ([]int, error) {
+		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {
 			number++
 			return b.questions.ask(ctx, in, number, spec)
 		})
@@ -366,6 +366,7 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 
 func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
 	q := newInbox(ctx, b.cfg, b.turn)
+	q.questions = b.questions
 	q.handleTimer = b.timerTurn
 	source := b.history.tickerSource(q.tryAdmitTimer)
 	unregister, registered := timers.Register(ctx, source)

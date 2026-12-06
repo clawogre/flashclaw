@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"slices"
 	"strconv"
 	"sync"
 	"unicode/utf8"
@@ -12,8 +13,11 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/config"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
+
+const recentQuestionCards = 256
 
 type questions struct {
 	cfg    config.Feishu
@@ -21,9 +25,11 @@ type questions struct {
 	update func(context.Context, string, string) error
 	logger *zap.Logger
 
-	mu      sync.Mutex
-	active  map[string]*question
-	cleanup chan struct{}
+	mu         sync.Mutex
+	active     map[string]*question
+	cleanup    chan struct{}
+	recent     [recentQuestionCards]admissionKey
+	nextRecent int
 }
 
 type question struct {
@@ -31,12 +37,19 @@ type question struct {
 	id      string
 	message string
 	spec    tools.TelegramQuestion
-	click   chan int
+	scope   sqlite.FeishuScope
+	actions chan questionAction
 
-	// Revision, selection and readiness are guarded by questions.mu.
+	// Button revision, selection, readiness and final admission are guarded by questions.mu.
 	revision int
 	selected uint8
 	ready    bool
+	final    bool
+}
+
+type questionAction struct {
+	choice int
+	text   string
 }
 
 func newQuestions(cfg config.Feishu, send func(context.Context, incoming, int, string) (string, error),
@@ -92,17 +105,36 @@ func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
 		choice = int(action[0] - '0')
 	}
 	q.ready = false
-	q.click <- choice // Capacity one and readiness allow at most one outstanding action.
+	q.final = choice == 0 || q.spec.Mode == tools.QuestionSingle
+	q.actions <- questionAction{choice: choice}
 	return true
 }
 
-func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) ([]int, error) {
-	q := &question{ctx: ctx, id: rand.Text(), spec: spec, click: make(chan int, 1)}
+// routeText runs after inbox deduplication. It also claims replies to closed
+// cards in this scope so an expired answer cannot enter the ordinary queue.
+func (qs *questions) routeText(scope sqlite.FeishuScope, parent, body string) bool {
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	q := qs.active[scope.ChatID]
+	if q == nil || q.scope != scope || q.message != parent {
+		return slices.Contains(qs.recent[:], admissionKey{scope: scope, id: parent})
+	}
+	if !q.final && q.ctx.Err() == nil {
+		q.ready, q.final = false, true
+		q.actions <- questionAction{text: body}
+	}
+	return true
+}
+
+func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {
+	// A text answer can follow one multi-select toggle while its patch is in
+	// flight. Final admission closes both paths before any subsequent patch.
+	q := &question{ctx: ctx, id: rand.Text(), spec: spec, scope: scopeFor(qs.cfg, in), actions: make(chan questionAction, 2)}
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
 	id, err := qs.send(request, in, number, questionContent(q, 0, 0, ""))
 	cancel()
 	if err != nil {
-		return nil, err
+		return tools.FeishuQuestionAnswer{}, err
 	}
 	q.message = id
 	qs.mu.Lock()
@@ -110,52 +142,68 @@ func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tool
 	q.ready = true
 	qs.mu.Unlock()
 
-	remove := func() {
-		qs.mu.Lock()
-		delete(qs.active, in.chat)
-		qs.mu.Unlock()
-	}
-
 	var selected uint8
 	for revision := 1; ; revision++ {
-		var choice int
+		var action questionAction
 		select {
 		case <-ctx.Done():
-		case choice = <-q.click:
+		case action = <-q.actions:
 		}
-		if ctx.Err() != nil {
-			remove()
-			qs.closeAsync(ctx, q, "提问已取消")
-			return nil, ctx.Err()
-		}
-		if choice != 0 {
-			selected ^= 1 << (choice - 1)
-		}
-		if choice == 0 || spec.Mode == tools.QuestionSingle {
-			remove()
-			if err := qs.edit(ctx, q, questionContent(q, revision, selected, "已提交")); err != nil {
-				qs.logger.Warn("Feishu question result update failed")
-				if ctx.Err() != nil {
-					qs.closeAsync(ctx, q, "提问已取消")
-					return nil, ctx.Err()
+		var toggleErr error
+		if ctx.Err() == nil && action.choice != 0 {
+			selected ^= 1 << (action.choice - 1)
+			if spec.Mode == tools.QuestionMulti {
+				toggleErr = qs.edit(ctx, q, questionContent(q, revision, selected, ""))
+				if toggleErr == nil {
+					qs.mu.Lock()
+					q.revision, q.selected, q.ready = revision, selected, !q.final
+					qs.mu.Unlock()
+					continue
 				}
 			}
-			var answer []int
+		}
+
+		qs.mu.Lock()
+		if toggleErr != nil && ctx.Err() == nil && q.final {
+			// Buttons are disabled during the toggle patch, so final admission
+			// guarantees a text action is already buffered.
+			action = <-q.actions
+			toggleErr = nil
+		}
+		delete(qs.active, in.chat)
+		qs.recent[qs.nextRecent] = admissionKey{scope: q.scope, id: q.message}
+		qs.nextRecent = (qs.nextRecent + 1) % len(qs.recent)
+		qs.mu.Unlock()
+
+		if ctx.Err() != nil {
+			qs.closeAsync(ctx, q, "提问已取消")
+			return tools.FeishuQuestionAnswer{}, ctx.Err()
+		}
+		if toggleErr != nil {
+			qs.closeAsync(ctx, q, "提问已关闭")
+			return tools.FeishuQuestionAnswer{}, toggleErr
+		}
+
+		status := "已提交"
+		answer := tools.FeishuQuestionAnswer{Text: action.text}
+		if action.text != "" {
+			status = "已用文字作答"
+			selected = 0
+		} else {
 			for i := range spec.Options {
 				if selected&(1<<i) != 0 {
-					answer = append(answer, i+1)
+					answer.Selected = append(answer.Selected, i+1)
 				}
 			}
-			return answer, nil
 		}
-		if err := qs.edit(ctx, q, questionContent(q, revision, selected, "")); err != nil {
-			remove()
-			qs.closeAsync(ctx, q, "提问已关闭")
-			return nil, err
+		if err := qs.edit(ctx, q, questionContent(q, revision, selected, status)); err != nil {
+			qs.logger.Warn("Feishu question result update failed")
 		}
-		qs.mu.Lock()
-		q.revision, q.selected, q.ready = revision, selected, true
-		qs.mu.Unlock()
+		if ctx.Err() != nil {
+			qs.closeAsync(ctx, q, "提问已取消")
+			return tools.FeishuQuestionAnswer{}, ctx.Err()
+		}
+		return answer, nil
 	}
 }
 
@@ -200,6 +248,11 @@ func questionContent(q *question, revision int, selected uint8, status string) s
 		addText(q.spec.ClosedText(selected) + "\n\n" + status)
 	} else {
 		addText(q.spec.Text)
+		hint := "也可以直接引用此卡片，用文字作答。"
+		if q.scope.ChatKind == "group" {
+			hint += "群聊中仍需 @ 机器人。"
+		}
+		addText(hint)
 		for i, option := range q.spec.Options {
 			label := option.Label()
 			if selected&(1<<i) != 0 {
