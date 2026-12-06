@@ -274,15 +274,15 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 }
 
 func TestFeishuQuestionCancellationAndSendFailure(t *testing.T) {
-	in := incoming{chat: "oc_group", id: "om_question"}
 	spec := tools.TelegramQuestion{Text: "Choose", Mode: tools.QuestionSingle,
 		Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}
 	t.Run("cancellation while waiting", func(t *testing.T) {
+		in := incoming{chat: "oc_private", id: "om_question", privateAuthorized: true}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		sent := make(chan testQuestionCard, 1)
 		editing := make(chan string, 1)
-		qs := newQuestions(fixtureConfig, func(_ context.Context, _ incoming, _ int, content string) (string, error) {
+		qs := newQuestions(fixtureConfig, func(_ context.Context, in incoming, _ int, content string) (string, error) {
 			sent <- testQuestionCard{in.chat, "om_card", content}
 			return "om_card", nil
 		}, func(ctx context.Context, _ string, content string) error {
@@ -307,11 +307,21 @@ func TestFeishuQuestionCancellationAndSendFailure(t *testing.T) {
 		inbox := newInbox(t.Context(), b.cfg, func(_ context.Context, in incoming) { queued <- in })
 		inbox.questions = qs
 		defer inbox.close()
-		require.NoError(t, b.receiver(inbox)(t.Context(), questionTextEvent(t, false, card.chat, "om_canceled", card.id, "late")))
-		require.NoError(t, b.receiver(inbox)(t.Context(), questionTextEvent(t, false, card.chat, "om_probe", "", "ordinary")))
+		receiveEvent := b.receiver(inbox)
+		submit := func(id, parent, body string) {
+			t.Helper()
+			evt := questionTextEvent(t, false, card.chat, id, parent, body)
+			classified, _ := classifyMessage(b.cfg, evt)
+			require.Equal(t, id, classified.id)
+			require.Equal(t, scopeFor(b.cfg, in), scopeFor(b.cfg, classified))
+			require.NoError(t, receiveEvent(t.Context(), evt))
+		}
+		submit("om_canceled", card.id, "late")
+		submit("om_probe", "", "ordinary")
 		assert.Equal(t, "om_probe", receive(t, queued).id)
 	})
 	t.Run("send failure", func(t *testing.T) {
+		in := incoming{chat: "oc_group", id: "om_question"}
 		failed := errors.New("synthetic send failure")
 		qs := newQuestions(fixtureConfig, func(context.Context, incoming, int, string) (string, error) {
 			return "", failed
