@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
@@ -20,10 +21,11 @@ import (
 const recentQuestionCards = 256
 
 type questions struct {
-	cfg    config.Feishu
-	send   func(context.Context, incoming, int, string) (string, error)
-	update func(context.Context, string, string) error
-	logger *zap.Logger
+	cfg       config.Feishu
+	send      func(context.Context, incoming, int, string) (string, error)
+	sendTimer func(context.Context, string, string, string) (string, error)
+	update    func(context.Context, string, string) error
+	logger    *zap.Logger
 
 	mu         sync.Mutex
 	active     map[string]*question
@@ -127,57 +129,100 @@ func (qs *questions) routeText(scope sqlite.FeishuScope, parent, body string) bo
 }
 
 func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {
+	return qs.askCard(ctx, scopeFor(qs.cfg, in), spec, nil, func(ctx context.Context, content string) (string, error) {
+		return qs.send(ctx, in, number, content)
+	})
+}
+
+func (qs *questions) askCard(ctx context.Context, scope sqlite.FeishuScope, spec tools.TelegramQuestion,
+	check func(context.Context) error, send func(context.Context, string) (string, error)) (tools.FeishuQuestionAnswer, error) {
 	// A text answer can follow one multi-select toggle while its patch is in
 	// flight. Final admission closes both paths before any subsequent patch.
-	q := &question{ctx: ctx, id: rand.Text(), spec: spec, scope: scopeFor(qs.cfg, in), actions: make(chan questionAction, 2)}
+	q := &question{ctx: ctx, id: rand.Text(), spec: spec, scope: scope, actions: make(chan questionAction, 2)}
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
-	id, err := qs.send(request, in, number, questionContent(q, 0, 0, ""))
+	if check != nil {
+		if err := check(request); err != nil {
+			cancel()
+			return tools.FeishuQuestionAnswer{}, err
+		}
+	}
+	id, err := send(request, questionContent(q, 0, 0, ""))
 	cancel()
 	if err != nil {
 		return tools.FeishuQuestionAnswer{}, err
 	}
 	q.message = id
+	var recheck <-chan time.Time
+	valid := ctx.Err
+	if check != nil {
+		valid = func() error { return check(ctx) }
+		if err := valid(); err != nil {
+			qs.mu.Lock()
+			qs.retire(q)
+			qs.mu.Unlock()
+			qs.closeAsync(ctx, q, "提问已取消")
+			return tools.FeishuQuestionAnswer{}, err
+		}
+		// Recheck while idle as well as at handoff. Callbacks and inbox
+		// routing remain in-memory and never take a database dependency.
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		recheck = ticker.C
+	}
 	qs.mu.Lock()
-	qs.active[in.chat] = q
+	qs.active[scope.ChatID] = q
 	q.ready = true
 	qs.mu.Unlock()
 
 	var selected uint8
-	for revision := 1; ; revision++ {
+	revision := 1
+	for {
 		var action questionAction
+		var invalid error
 		select {
 		case <-ctx.Done():
+			invalid = valid()
+		case <-recheck:
+			if invalid = valid(); invalid == nil {
+				continue
+			}
 		case action = <-q.actions:
+			invalid = valid()
 		}
 		var toggleErr error
-		if ctx.Err() == nil && action.choice != 0 {
+		if invalid == nil && action.choice != 0 {
 			selected ^= 1 << (action.choice - 1)
 			if spec.Mode == tools.QuestionMulti {
 				toggleErr = qs.edit(ctx, q, questionContent(q, revision, selected, ""))
-				if toggleErr == nil {
+				if check != nil {
+					invalid = valid()
+				}
+				if toggleErr == nil && invalid == nil {
 					qs.mu.Lock()
 					q.revision, q.selected, q.ready = revision, selected, !q.final
 					qs.mu.Unlock()
+					revision++
 					continue
 				}
 			}
 		}
 
 		qs.mu.Lock()
-		if toggleErr != nil && ctx.Err() == nil && q.final {
+		if toggleErr != nil && invalid == nil && ctx.Err() == nil && q.final {
 			// Buttons are disabled during the toggle patch, so final admission
 			// guarantees a text action is already buffered.
 			action = <-q.actions
 			toggleErr = nil
 		}
-		delete(qs.active, in.chat)
-		qs.recent[qs.nextRecent] = admissionKey{scope: q.scope, id: q.message}
-		qs.nextRecent = (qs.nextRecent + 1) % len(qs.recent)
+		qs.retire(q)
 		qs.mu.Unlock()
 
-		if ctx.Err() != nil {
+		if invalid == nil {
+			invalid = valid()
+		}
+		if invalid != nil {
 			qs.closeAsync(ctx, q, "提问已取消")
-			return tools.FeishuQuestionAnswer{}, ctx.Err()
+			return tools.FeishuQuestionAnswer{}, invalid
 		}
 		if toggleErr != nil {
 			qs.closeAsync(ctx, q, "提问已关闭")
@@ -199,12 +244,22 @@ func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tool
 		if err := qs.edit(ctx, q, questionContent(q, revision, selected, status)); err != nil {
 			qs.logger.Warn("Feishu question result update failed")
 		}
-		if ctx.Err() != nil {
+		if err := valid(); err != nil {
 			qs.closeAsync(ctx, q, "提问已取消")
-			return tools.FeishuQuestionAnswer{}, ctx.Err()
+			return tools.FeishuQuestionAnswer{}, err
 		}
 		return answer, nil
 	}
+}
+
+// retire is called with qs.mu held, including for a confirmed card that
+// lost authorization before it could become active.
+func (qs *questions) retire(q *question) {
+	if qs.active[q.scope.ChatID] == q {
+		delete(qs.active, q.scope.ChatID)
+	}
+	qs.recent[qs.nextRecent] = admissionKey{scope: q.scope, id: q.message}
+	qs.nextRecent = (qs.nextRecent + 1) % len(qs.recent)
 }
 
 func (qs *questions) edit(ctx context.Context, q *question, content string) error {
