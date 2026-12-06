@@ -1088,7 +1088,7 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	require.NoError(t, fixture.Start())
 	defer func() { _ = fixture.Process.Kill(); _ = fixture.Wait() }()
 	r := bufio.NewScanner(pipe)
-	if !r.Scan() || len(r.Text()) < 26 {
+	if !r.Scan() || !generatedid.Valid(generatedid.Job, r.Text()) {
 		t.Fatalf("crash fixture job ID = %q, %v", r.Text(), r.Err())
 	}
 	jobID := r.Text()
