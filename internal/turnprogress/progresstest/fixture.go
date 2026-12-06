@@ -63,7 +63,7 @@ func Finish(ctx context.Context) string {
 	return Answer
 }
 
-// Live is the common wire expectation, in event order. The full transcript adds Last.
+// Live is the common wire expectation, in event order. The full transcript adds the final summary.
 func Live(t *testing.T) string {
 	t.Helper()
 	// These fixture models use the default tokenizer. Compaction counts the
@@ -74,17 +74,17 @@ func Live(t *testing.T) string {
 	require.True(t, ok, "default tokenizer must count the compacted fixture")
 	after := fmt.Sprintf("%.3fk", float64(tokens+framingTokens)/1_000)
 	return strings.Join([]string{
-		"08:00 📂 正在压缩上下文 201k …",
-		"08:00 📁 上下文压缩完成 " + after,
-		"08:00 🧠 检查记录 <at id=all>",
-		strings.TrimSuffix(strings.Repeat("08:00 🧠 重复展示\n", 8), "\n"),
-		"08:00 🧠 " + strings.Repeat("雪", 100) + "…",
-		"08:00 💬 正在检查 文件",
-		"08:00 🔍 查看 fixture-file",
+		"08:00:59 📂 正在压缩上下文 201k …",
+		"08:00:59 📁 上下文压缩完成 " + after,
+		"08:00:59 🧠 检查记录 <at id=all>",
+		strings.TrimSuffix(strings.Repeat("08:00:59 🧠 重复展示\n", 8), "\n"),
+		"08:00:59 🧠 " + strings.Repeat("雪", 100) + "…",
+		"08:00:59 💬 正在检查 文件",
+		"08:00:59 🔍 查看 fixture-file",
 	}, "\n")
 }
 
-const Last = "08:01 🧠 收尾检查"
+const Last = "🧠 收尾检查"
 
 // TimerDisplayTime is the fixed time at the start of each channel's synctest.
 var TimerDisplayTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -98,4 +98,4 @@ func TimerBatch() []conversation.TickerEvent {
 	}
 }
 
-const TimerLines = "08:00 ⏱️ 定时器 first 触发\n08:00 ⏱️ 定时器 second 触发\n08:00 ⏹️ 终止定时器 second"
+const TimerLines = "08:00:00 ⏱️ 定时器 first 触发\n08:00:00 ⏱️ 定时器 second 触发\n08:00:00 ⏹️ 终止定时器 second"

@@ -251,14 +251,15 @@ func TestFeishuDoNothing(t *testing.T) {
 					require.NoError(t, err)
 					assert.JSONEq(t, `{"config":{"update_multi":true},"elements":[{"tag":"div","text":{"tag":"plain_text","content":`+string(encoded)+`}}]}`, card)
 				}
-				const terminal = "08:00 💤 **Already done** <ready> No action"
+				terminal := "08:00:00 💤 **Already done** <ready> No action"
 				require.Len(t, creates, 1)
 				if scenario.earlier {
-					checkCard(creates[0], "08:00 🧠 working")
+					terminal = "08:00:01 💤 **Already done** <ready> No action"
+					checkCard(creates[0], "08:00:00 🧠 working")
 					require.Len(t, patches, 1)
-					want := "08:00 🧠 working\n"
+					want := "08:00:00 🧠 working\n"
 					if scenario.waitForFollowUp {
-						want += "08:00 ⏳ 等待 15 秒\n"
+						want += "08:00:01 ⏳ 等待 15 秒\n"
 					}
 					checkCard(patches[0], want+terminal)
 				} else {
@@ -271,7 +272,7 @@ func TestFeishuDoNothing(t *testing.T) {
 }
 
 func TestSilentCompletionProgressUTF16Budget(t *testing.T) {
-	const timestamp = "08:00 "
+	const timestamp = "08:00:00 "
 	prefix := timestamp + "💤 "
 	at := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	reason := strings.Repeat("a", turnprogress.MaxUTF16-turnprogress.UTF16Units(prefix)-1)

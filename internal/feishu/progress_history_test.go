@@ -53,10 +53,29 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
-				assert.Equal(t, []string{"08:00 🧠 " + tc.summary}, creates)
+				assert.Equal(t, []string{"08:00:00 🧠 " + tc.summary}, creates)
 			}
 		})
 	}
+}
+
+func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
+	var history progressHistory
+	first := time.Date(2026, time.December, 6, 13, 43, 7, 0, time.UTC)
+	history.append(first, "🧠 first step", true)
+	history.append(first.Add(5*time.Second), "🧠 second step", true)
+
+	finished := make(chan struct{})
+	close(finished)
+	var creates []string
+	b := bot{logger: zap.NewNop(), cards: &progressCards{
+		create: func(_ context.Context, _, content string) (string, error) {
+			creates = append(creates, content)
+			return "om_card", nil
+		},
+	}}
+	b.runProgress(t.Context(), "om_source", &history, finished, false)
+	assert.Equal(t, []string{"21:43:07 🧠 first step\n21:43:12 🧠 second step"}, creates)
 }
 
 func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
@@ -186,7 +205,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	liveA := progresstest.Live(t)
 	wantLive := map[string]string{
 		"om_Acard": liveA,
-		"om_Bcard": "08:00 🧠 B 的过程",
+		"om_Bcard": "08:00:59 🧠 B 的过程",
 	}
 	created := map[string]int{}
 	checkCall := func(call cardCall) {
@@ -233,8 +252,8 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		final[call.id] = call.content
 	}
 	assert.Equal(t, map[string]string{
-		"om_Acard": liveA + "\n" + progresstest.Last,
-		"om_Bcard": "08:00 🧠 B 的过程\n" + progresstest.Last,
+		"om_Acard": liveA + "\n08:01:00 " + progresstest.Last,
+		"om_Bcard": "08:00:59 🧠 B 的过程\n08:01:00 " + progresstest.Last,
 	}, final)
 	assert.Equal(t, map[string]int{"om_Acard": 1, "om_Bcard": 1}, created)
 }
@@ -249,9 +268,9 @@ func TestProgressHistoryUsesSharedVisibleBudget(t *testing.T) {
 	history.append(at, newer, false)
 	content := history.snapshot()
 	// Two maximal lines would exceed the shared visible budget.
-	assert.Equal(t, "08:00 "+newer, content)
+	assert.Equal(t, "08:00:00 "+newer, content)
 	history.append(at, "💬 保留重复条目", false)
 	history.append(at, "💬 保留重复条目", false)
 	content = history.snapshot()
-	assert.Equal(t, "08:00 "+newer+"\n08:00 💬 保留重复条目\n08:00 💬 保留重复条目", content)
+	assert.Equal(t, "08:00:00 "+newer+"\n08:00:00 💬 保留重复条目\n08:00:00 💬 保留重复条目", content)
 }

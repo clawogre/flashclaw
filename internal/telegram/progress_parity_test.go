@@ -49,7 +49,7 @@ func TestPublicProgressFixtureOnTelegramWire(t *testing.T) {
 		for len(calls) != 0 {
 			last = nextReasoningSummaryCall(t, calls, "editMessageText").Get("text")
 		}
-		require.Equal(t, progresstest.Live(t)+"\n"+progresstest.Last, last)
+		require.Equal(t, progresstest.Live(t)+"\n08:01:01 "+progresstest.Last, last)
 	})
 }
 
