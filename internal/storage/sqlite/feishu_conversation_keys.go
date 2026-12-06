@@ -2,12 +2,10 @@ package sqlite
 
 import (
 	"context"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	"regexp"
-	"strings"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/db"
@@ -107,18 +105,4 @@ func (s *Store) ListFeishuMappings(ctx context.Context, app, account string, aft
 		})
 	}
 	return mappings, nil
-}
-
-func (s *Store) feishuMemoryPosition(ctx context.Context, key conversation.Key) (string, int64, error) {
-	row, err := s.q.LoadFeishuMemoryPosition(ctx, -int64(key.ThreadID))
-	if err != nil {
-		return "", 0, fmt.Errorf("load Feishu source position: %w", err)
-	}
-	if len(row.MemoryIdentity) != 64 {
-		return "", 0, errors.New("invalid Feishu source identity")
-	}
-	if _, err := hex.DecodeString(row.MemoryIdentity); err != nil || strings.ToLower(row.MemoryIdentity) != row.MemoryIdentity {
-		return "", 0, errors.New("invalid Feishu source identity")
-	}
-	return row.MemoryIdentity, row.MemoryCursor, nil
 }

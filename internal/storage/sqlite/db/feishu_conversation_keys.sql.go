@@ -34,8 +34,8 @@ func (q *Queries) FindFeishuConversationKey(ctx context.Context, arg FindFeishuC
 }
 
 const insertFeishuConversationKey = `-- name: InsertFeishuConversationKey :exec
-INSERT INTO feishu_conversation_keys (app_id, user_open_id, chat_id, chat_kind, memory_identity)
-SELECT ?1, ?2, ?3, ?4, lower(hex(randomblob(32)))
+INSERT INTO feishu_conversation_keys (app_id, user_open_id, chat_id, chat_kind)
+SELECT ?1, ?2, ?3, ?4
 WHERE NOT EXISTS (
     SELECT 1 FROM feishu_conversation_keys
     WHERE app_id = ?1 AND user_open_id = ?2
@@ -140,20 +140,15 @@ func (q *Queries) LoadFeishuConversationKey(ctx context.Context, id int64) (Load
 	return i, err
 }
 
-const loadFeishuMemoryPosition = `-- name: LoadFeishuMemoryPosition :one
-SELECT memory_identity, memory_cursor FROM feishu_conversation_keys WHERE id = ?
+const loadFeishuMemoryCursor = `-- name: LoadFeishuMemoryCursor :one
+SELECT memory_cursor FROM feishu_conversation_keys WHERE id = ?
 `
 
-type LoadFeishuMemoryPositionRow struct {
-	MemoryIdentity string
-	MemoryCursor   int64
-}
-
-func (q *Queries) LoadFeishuMemoryPosition(ctx context.Context, id int64) (LoadFeishuMemoryPositionRow, error) {
-	row := q.db.QueryRowContext(ctx, loadFeishuMemoryPosition, id)
-	var i LoadFeishuMemoryPositionRow
-	err := row.Scan(&i.MemoryIdentity, &i.MemoryCursor)
-	return i, err
+func (q *Queries) LoadFeishuMemoryCursor(ctx context.Context, id int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, loadFeishuMemoryCursor, id)
+	var memory_cursor int64
+	err := row.Scan(&memory_cursor)
+	return memory_cursor, err
 }
 
 const nextScopedFeishuEpoch = `-- name: NextScopedFeishuEpoch :one

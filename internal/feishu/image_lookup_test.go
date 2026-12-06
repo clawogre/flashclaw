@@ -62,9 +62,9 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 			scope := scopeFor(fixtureConfig, incoming{chat: value(evt.Event.Message.ChatId), group: tc.group})
 			key, err := writer.ResolveFeishuKey(ctx, scope)
 			require.NoError(t, err)
-			catalog, identity, err := writer.FeishuImageCatalog(ctx, key, scope)
+			catalog, dirName, err := writer.FeishuImageCatalog(ctx, key, scope)
 			require.NoError(t, err)
-			scopedRoot := filepath.Join(root, identity)
+			scopedRoot := filepath.Join(root, dirName)
 			seed := func(dir string, catalog vision.Catalog) string {
 				t.Helper()
 				require.NoError(t, os.MkdirAll(dir, 0700))
@@ -90,9 +90,9 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 				require.Error(t, err)
 				otherKey, err := writer.ResolveFeishuKey(ctx, other)
 				require.NoError(t, err)
-				otherCatalog, otherIdentity, err := writer.FeishuImageCatalog(ctx, otherKey, other)
+				otherCatalog, otherDirName, err := writer.FeishuImageCatalog(ctx, otherKey, other)
 				require.NoError(t, err)
-				requested = seed(filepath.Join(root, otherIdentity), otherCatalog)
+				requested = seed(filepath.Join(root, otherDirName), otherCatalog)
 			case "path":
 				id := seed(scopedRoot, catalog)
 				requested = filepath.Join(scopedRoot, "image", id[:2], id)

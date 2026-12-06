@@ -103,7 +103,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			scope := scopeFor(fixtureConfig, incoming{chat: chat, group: tc.group})
 			key, err := history.writer.ResolveFeishuKey(ctx, scope)
 			require.NoError(t, err)
-			catalog, identity, err := history.writer.FeishuImageCatalog(ctx, key, scope)
+			catalog, dirName, err := history.writer.FeishuImageCatalog(ctx, key, scope)
 			require.NoError(t, err)
 
 			var calls int
@@ -239,7 +239,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			entries, err := os.ReadDir(root)
 			require.NoError(t, err)
 			require.Len(t, entries, 1)
-			assert.Equal(t, identity, entries[0].Name())
+			assert.Equal(t, dirName, entries[0].Name())
 		})
 	}
 }

@@ -363,7 +363,7 @@ func TestSharedWorkerKeepsTelegramBacklogAcrossFeishuOnlyRun(t *testing.T) {
 		rows: []conversation.StoredTurn{{ID: 1, User: "telegram-only source fixture"}},
 	}
 	feishu := &fakeEpochSource{
-		e:    conversation.Epoch{ID: 1, CurrentVersion: 1},
+		e:    conversation.Epoch{ID: 2, CurrentVersion: 1},
 		rows: []conversation.StoredTurn{{ID: 1, User: "feishu-only source fixture"}},
 	}
 	var collected []string
@@ -384,7 +384,7 @@ func TestSharedWorkerKeepsTelegramBacklogAcrossFeishuOnlyRun(t *testing.T) {
 	pending := WithAdditionalEpochs(func(_ context.Context, _ int) iter.Seq[EpochJob] {
 		return func(yield func(EpochJob) bool) {
 			if feishu.e.MemoryVersion < feishu.e.CurrentVersion {
-				yield(EpochJob{SourceID: strings.Repeat("a", 64), ID: 1, Source: feishu, Advance: advance(feishu)})
+				yield(EpochJob{Feishu: true, ID: feishu.e.ID, Source: feishu, Advance: advance(feishu)})
 			}
 		}
 	})

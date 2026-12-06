@@ -53,11 +53,11 @@ type imageIngress struct {
 
 // scopedImages opens the chat catalog without creating any directories.
 func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, allowMissing bool) (*vision.Store, string, error) {
-	catalog, identity, err := b.history.writer.FeishuImageCatalog(ctx, key, scope)
+	catalog, dirName, err := b.history.writer.FeishuImageCatalog(ctx, key, scope)
 	if err != nil {
 		return nil, "", err
 	}
-	root := filepath.Join(b.imageRoot, identity)
+	root := filepath.Join(b.imageRoot, dirName)
 	err = checkImageDirectories(root)
 	if err != nil && (!allowMissing || !errors.Is(err, os.ErrNotExist)) {
 		return nil, "", err

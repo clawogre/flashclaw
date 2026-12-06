@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -39,11 +40,12 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	cfg.GroupChatIDs = []string{"oc_group", "oc_observer"}
 
 	const (
-		privateRaw  = "fixture_private_raw"
-		groupRaw    = "fixture_group_raw"
-		telegramRaw = "fixture_telegram_raw"
-		privateNote = "fixture private preference"
-		groupNote   = "fixture group decision"
+		privateRaw   = "fixture_private_raw"
+		groupRaw     = "fixture_group_raw"
+		telegramRaw  = "fixture_telegram_raw"
+		privateNote  = "fixture private preference"
+		groupNote    = "fixture group decision"
+		telegramNote = "fixture Telegram note"
 	)
 	var extracted []string
 	summary := func(_ context.Context, kind, input string) (string, error) {
@@ -70,7 +72,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		case groupRaw:
 			return "- " + groupNote, nil
 		case telegramRaw:
-			return "NO_CHANGE", nil
+			return "- " + telegramNote, nil
 		default:
 			return "", errors.New("unexpected synthetic source turn")
 		}
@@ -144,14 +146,37 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 			return "telegram fixture reply", nil
 		}), telegram, conversation.Key{ChatID: 123})
 	}
+	var telegramEpoch int64
 	if coexist {
-		require.NoError(t, telegram.EnableEpochs(ctx, worker.Notify))
+		require.NoError(t, telegram.EnableEpochs(ctx, func(id int64) {
+			telegramEpoch = id
+			worker.Notify(id)
+		}))
 		_, err := telegramSession().Reply(conversation.WithWorkspaceMemory(ctx, worker.Context), telegramRaw)
 		require.NoError(t, err)
 	}
 	send("oc_private", "om_private", privateRaw, false)
 	send("oc_group", "om_group", groupRaw, true)
 	require.Equal(t, 2, replies)
+
+	var epochs []conversation.Epoch
+	if coexist {
+		epoch, err := r.Epoch(ctx, telegramEpoch)
+		require.NoError(t, err)
+		epochs = append(epochs, epoch)
+	}
+	for _, in := range []incoming{{chat: "oc_private"}, {chat: "oc_group", group: true}} {
+		scope := scopeFor(cfg, in)
+		key, err := telegram.ResolveFeishuKey(ctx, scope)
+		require.NoError(t, err)
+		source, err := r.BindFeishuEpochs(ctx, key, scope, history.authorize)
+		require.NoError(t, err)
+		id, err := source.NextPendingEpoch(ctx, 0)
+		require.NoError(t, err)
+		epoch, err := source.Epoch(ctx, id)
+		require.NoError(t, err)
+		epochs = append(epochs, epoch)
+	}
 
 	synctest.Wait()
 	time.Sleep(time.Hour)
@@ -166,6 +191,16 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	require.NoError(t, err)
 	assert.Contains(t, string(daily), privateNote)
 	assert.Contains(t, string(daily), groupNote)
+	if coexist {
+		assert.Contains(t, string(daily), telegramNote)
+	}
+	seen := make(map[int64]bool, len(epochs))
+	for _, e := range epochs {
+		assert.False(t, seen[e.ID], "epoch %d must be unique across chats and channels", e.ID)
+		seen[e.ID] = true
+		assert.Contains(t, string(daily), fmt.Sprintf("<!-- flashclaw-memory: epoch %d %d -->", e.ID, e.CurrentVersion))
+	}
+	assert.NotContains(t, string(daily), "feishu-epoch-v1")
 	assert.NotContains(t, string(daily), privateRaw)
 	assert.NotContains(t, string(daily), groupRaw)
 	assert.NotContains(t, string(daily), telegramRaw)

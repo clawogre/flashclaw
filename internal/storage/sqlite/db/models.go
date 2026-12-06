@@ -30,13 +30,12 @@ type ConversationContext struct {
 }
 
 type FeishuConversationKey struct {
-	ID             int64
-	AppID          string
-	UserOpenID     string
-	ChatID         string
-	ChatKind       string
-	MemoryIdentity string
-	MemoryCursor   int64
+	ID           int64
+	AppID        string
+	UserOpenID   string
+	ChatID       string
+	ChatKind     string
+	MemoryCursor int64
 }
 
 type FeishuDailyCommit struct {

@@ -121,12 +121,12 @@ func (s *ScopedFeishuEpochs) Advance(ctx context.Context, id, version int64) err
 	return s.store.advanceFeishuEpochMemory(ctx, id, version)
 }
 
-// MemoryPosition returns the stable source identity and persisted scheduling cursor.
-func (s *ScopedFeishuEpochs) MemoryPosition(ctx context.Context) (identity string, after int64, err error) {
-	if err = s.checkAuthorization(ctx); err != nil {
-		return "", 0, err
+// PendingCursor returns the persisted scheduling cursor for this scope.
+func (s *ScopedFeishuEpochs) PendingCursor(ctx context.Context) (int64, error) {
+	if err := s.checkAuthorization(ctx); err != nil {
+		return 0, err
 	}
-	return s.store.feishuMemoryPosition(ctx, s.key)
+	return s.store.q.LoadFeishuMemoryCursor(ctx, -int64(s.key.ThreadID))
 }
 
 func (s *ScopedFeishuEpochs) SetPendingCursor(ctx context.Context, id int64) error {
