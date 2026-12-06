@@ -59,7 +59,7 @@ func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope sqlit
 	}
 	root := filepath.Join(b.imageRoot, identity)
 	err = checkImageDirectories(root)
-	if err != nil && !(allowMissing && errors.Is(err, os.ErrNotExist)) {
+	if err != nil && (!allowMissing || !errors.Is(err, os.ErrNotExist)) {
 		return nil, "", err
 	}
 	return vision.NewStore(root, catalog), root, err
