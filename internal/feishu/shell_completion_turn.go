@@ -36,7 +36,8 @@ func (b bot) replyToShellCompletion(ctx context.Context, mapping sqlite.FeishuMa
 	var silent bool
 	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
 	// Preserve typed history replay without exposing image or file tools.
-	images, _, _, _ := b.turnImages(ctx, mapping.Key, mapping.Scope, nil)
+	images, _, err := b.scopedImages(ctx, mapping.Key, mapping.Scope, false)
+	b.warnImageReplay(err)
 	modelCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(modelCtx, images))
 	session := conversation.New(b.model, b.history.writer, mapping.Key)
 	reply, err := session.ReplyToShellCompletion(modelCtx, event)

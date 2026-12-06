@@ -51,16 +51,42 @@ type imageIngress struct {
 	slots chan struct{}
 }
 
-func (b bot) bindImageImport(ctx context.Context, in incoming, scope sqlite.FeishuScope, key conversation.Key, images *vision.Store, workspace, root string) context.Context {
-	authorize := func(ctx context.Context) error {
+// scopedImages opens the chat catalog without creating any directories.
+func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, allowMissing bool) (*vision.Store, string, error) {
+	catalog, identity, err := b.history.writer.FeishuImageCatalog(ctx, key, scope)
+	if err != nil {
+		return nil, "", err
+	}
+	root := filepath.Join(b.imageRoot, identity)
+	err = checkImageDirectories(root)
+	if err != nil && !(allowMissing && errors.Is(err, os.ErrNotExist)) {
+		return nil, "", err
+	}
+	return vision.NewStore(root, catalog), root, err
+}
+
+func (b bot) warnImageReplay(err error) {
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		b.logger.Warn("Feishu image replay unavailable")
+	}
+}
+
+func (b bot) imageImportWorkspace(ctx context.Context, scope sqlite.FeishuScope) string {
+	if b.registry != nil && filepath.IsAbs(b.imageRoot) && allowsScope(b.cfg, scope) && b.history.authorize(ctx, scope) {
+		return b.registry.Workspace()
+	}
+	return ""
+}
+
+func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key conversation.Key, images *vision.Store, workspace, root string, claimed func() bool) context.Context {
+	if images == nil || workspace == "" {
+		return ctx
+	}
+	checkScope := func(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if !allowsScope(b.cfg, scope) || !b.history.authorize(ctx, scope) || (!in.group && !in.privateAuthorized) {
-			return errImageUnavailable
-		}
-		current, err := b.history.writer.LoadFeishuScope(ctx, key)
-		if err != nil || current != scope {
+		if !allowsScope(b.cfg, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
 			return errImageUnavailable
 		}
 		if err := checkImageDirectories(root); err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -68,8 +94,14 @@ func (b bot) bindImageImport(ctx context.Context, in incoming, scope sqlite.Feis
 		}
 		return nil
 	}
-	if authorize(ctx) != nil {
+	if checkScope(ctx) != nil {
 		return ctx
+	}
+	authorize := func(ctx context.Context) error {
+		if claimed != nil && !claimed() {
+			return errImageUnavailable
+		}
+		return checkScope(ctx)
 	}
 	return tools.WithScopedImageImport(ctx, images, workspace, authorize, func(ctx context.Context) error {
 		if err := authorize(ctx); err != nil {

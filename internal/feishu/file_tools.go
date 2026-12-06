@@ -10,10 +10,14 @@ import (
 
 func (b bot) withFileTools(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope) context.Context {
 	return tools.WithFeishuFileTools(ctx, b.registry, func(ctx context.Context) bool {
-		if !b.history.authorize(ctx, scope) {
-			return false
-		}
-		current, err := b.history.writer.LoadFeishuScope(ctx, key)
-		return err == nil && current == scope
+		return b.matchesAuthorizedScope(ctx, key, scope)
 	})
+}
+
+func (b bot) matchesAuthorizedScope(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope) bool {
+	if !b.history.authorize(ctx, scope) {
+		return false
+	}
+	current, err := b.history.writer.LoadFeishuScope(ctx, key)
+	return err == nil && current == scope
 }
