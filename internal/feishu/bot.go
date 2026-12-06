@@ -97,7 +97,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 	defer b.history.enter(key)()
-	readShellJob := b.history.bindShellQuery(ctx, key, scope)
+	bindShellQuery := b.prepareShellQuery(ctx, key, scope)
 
 	workspace := b.imageImportWorkspace(ctx, scope)
 	images, imageDir, imageErr := b.scopedImages(ctx, key, scope, in.image || workspace != "")
@@ -141,9 +141,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if canBackground {
 		modelCtx = b.shells.bind(modelCtx, key, scope, func() bool { return canBackground })
 	}
-	if readShellJob != nil {
-		modelCtx = tools.WithFeishuShellQuery(modelCtx, readShellJob)
-	}
+	modelCtx = bindShellQuery(modelCtx)
 	if b.questions != nil {
 		var number int
 		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {

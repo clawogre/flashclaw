@@ -5,7 +5,6 @@ import (
 
 	"go.uber.org/zap"
 
-	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
@@ -27,22 +26,15 @@ func newShellExecution(ctx context.Context, history *History, workspace string, 
 }
 
 func (s *shellExecution) bind(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, canBackground func() bool) context.Context {
-	if s == nil || ctx.Err() != nil || !s.history.authorizeShellScope(ctx, scope) {
+	if s == nil {
+		return ctx
+	}
+	jobScope, ok := s.history.shellJobScope(ctx, key, scope)
+	if !ok {
 		return ctx
 	}
 	mapping := sqlite.FeishuMapping{Key: key, Scope: scope}
-	if !mapping.Valid() {
-		return ctx
-	}
-	current, err := s.history.writer.LoadFeishuScope(ctx, key)
-	if err != nil || current != scope {
-		return ctx
-	}
-	generation, err := s.history.writer.ShellGeneration(ctx, key)
-	if err != nil {
-		return ctx
-	}
-	return s.executor.WithFeishuExecution(ctx, conversation.ShellJobScope{Key: key, Generation: generation}, func() bool {
+	return s.executor.WithFeishuExecution(ctx, jobScope, func() bool {
 		return s.history.authorizeShellScope(ctx, scope)
 	}, canBackground, func(ctx context.Context) error {
 		// Commits before any process starts. Only the first call recovers;

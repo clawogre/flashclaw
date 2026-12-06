@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -291,107 +292,136 @@ func (s *queryShellReadFailureStore) ReadShellJob(ctx context.Context, scope con
 }
 
 func TestQueryShellWait(t *testing.T) {
-	for _, scenario := range []string{"completion", "timeout", "cancellation", "refresh failure"} {
-		t.Run(scenario, func(t *testing.T) {
-			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-			defer cancel()
-			store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
-			lifetime := t.Context()
-			if scenario == "timeout" || scenario == "refresh failure" {
-				lifetime = WithShellQueryWaitForTest(lifetime, 10*time.Millisecond)
+	for _, transport := range []string{"Telegram", "Feishu"} {
+		for _, scenario := range []string{"completion", "timeout", "cancellation", "refresh failure", "revocation"} {
+			if transport == "Telegram" && scenario == "revocation" {
+				continue
 			}
-			var jobStore conversation.ShellJobStore = store
-			if scenario == "refresh failure" {
-				jobStore = &queryShellReadFailureStore{Store: store}
-			}
-			shells := newTestBackgroundShells(t, lifetime, jobStore, t.TempDir())
-			snapshot := make(chan struct{})
-			process := newHandoffFixtureProcess()
-			process.onOutput = sync.OnceFunc(func() { close(snapshot) })
-			job := manageTestShell(shells, "fixture", process)
-			threshold := make(chan time.Time)
-			close(threshold)
-			value, err := shells.awaitHandoff(ctx, func() bool { return true }, job, nil, threshold)
-			require.NoError(t, err)
-			started, ok := value.(shellStartResult)
-			require.True(t, ok)
-			args := fmt.Sprintf(`{"id":%q}`, started.ID)
-
-			var activity []string
-			turn, cancelTurn := context.WithCancel(ctx)
-			defer cancelTurn()
-			turn = WithActivitySink(WithTelegramTurn(turn), func(name, detail string) {
-				activity = append(activity, name+" "+detail)
-			})
-			bind := func(scope conversation.ShellJobScope) *TurnTools {
-				return ForTurn(shells.WithTools(turn, scope, nil), nil)
-			}
-			set := bind(shellTestScope)
-			if scenario == "completion" {
-				other := shellTestScope
-				other.ThreadID++
-				require.Contains(t, bind(other).Execute(ctx, "query_shell", args).Output, "not found in this session")
-				fresh := shellTestScope
-				fresh.Generation++
-				require.Contains(t, bind(fresh).Execute(ctx, "query_shell", args).Output, "not found in this session")
-				require.Contains(t, set.Execute(ctx, "query_shell", `{"id":42}`).Output, "invalid tool arguments")
-				require.Contains(t, set.Execute(ctx, "query_shell", `{"id":"short"}`).Output, "not found in this session")
-				require.Contains(t, set.Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, rand.Text())).Output, "not found in this session")
-				require.Empty(t, activity)
-			}
-
-			result := make(chan string, 1)
-			go func() { result <- set.Execute(ctx, "query_shell", args).Output }()
-			waitShellTest(t, ctx, snapshot)
-			switch scenario {
-			case "completion":
-				require.Empty(t, result)
-			case "timeout":
-				var running conversation.ShellJob
-				require.NoError(t, json.Unmarshal([]byte(waitShellTest(t, ctx, result)), &running))
-				require.Equal(t, started.ID, running.ID)
-				require.Equal(t, conversation.ShellRunning, running.State)
-				require.Nil(t, running.ExitCode)
-				require.Equal(t, "fixture", running.Stdout)
-				require.Equal(t, []string{"query_shell fixture"}, activity)
-			case "refresh failure":
-				require.JSONEq(t, `{"error":"shell job state is unavailable"}`, waitShellTest(t, ctx, result))
-				require.Empty(t, activity)
-			case "cancellation":
-				cancelTurn()
-				require.JSONEq(t, `{"error":"tool call canceled"}`, waitShellTest(t, ctx, result))
-				require.Empty(t, activity)
-			}
-			select {
-			case <-process.stopped:
-				t.Fatal("query stopped the background process")
-			default:
-			}
-			close(process.exit)
-			close(process.drain)
-			if scenario == "completion" {
-				var completed conversation.ShellJob
-				require.NoError(t, json.Unmarshal([]byte(waitShellTest(t, ctx, result)), &completed))
-				require.Equal(t, started.ID, completed.ID)
-				require.Equal(t, conversation.ShellExited, completed.State)
-				require.Equal(t, "fixture", completed.Stdout)
-				require.NotNil(t, completed.ExitCode)
-				require.Equal(t, 7, *completed.ExitCode)
-				require.Equal(t, []string{"query_shell fixture"}, activity)
-			}
-			waitShellTest(t, ctx, job.done)
-
-			fresh := ForTurn(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, nil), nil)
-			completed := shellToolCall[conversation.ShellJob](t, ctx, fresh, "query_shell", map[string]string{"id": started.ID})
-			require.Equal(t, conversation.ShellExited, completed.State)
-			require.Equal(t, "fixture", completed.Stdout)
-			require.NotNil(t, completed.ExitCode)
-			require.Equal(t, 7, *completed.ExitCode)
-			events, err := store.TakeShellCompletions(ctx, shellTestScope, 2)
-			require.NoError(t, err)
-			require.Equal(t, []conversation.ShellCompletion{{ID: started.ID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
-		})
+			t.Run(transport+"/"+scenario, func(t *testing.T) { checkQueryShellWait(t, transport == "Feishu", scenario) })
+		}
 	}
+}
+
+func checkQueryShellWait(t *testing.T, feishu bool, scenario string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	lifetime := t.Context()
+	if scenario == "timeout" || scenario == "refresh failure" {
+		lifetime = WithShellQueryWaitForTest(lifetime, 10*time.Millisecond)
+	}
+	var jobStore conversation.ShellJobStore = store
+	if scenario == "refresh failure" {
+		jobStore = &queryShellReadFailureStore{Store: store}
+	}
+	var shells *BackgroundShells
+	scope := shellTestScope
+	if feishu {
+		scope = conversation.ShellJobScope{ThreadID: -42}
+		shells = NewFeishuBackgroundShells(lifetime, jobStore, t.TempDir(), zap.NewNop())
+		t.Cleanup(shells.Close)
+	} else {
+		shells = newTestBackgroundShells(t, lifetime, jobStore, t.TempDir())
+	}
+	snapshot := make(chan struct{})
+	process := newHandoffFixtureProcess()
+	process.onOutput = sync.OnceFunc(func() { close(snapshot) })
+	shells.mu.Lock()
+	job := shells.manage(scope, "fixture", process)
+	shells.mu.Unlock()
+	threshold := make(chan time.Time)
+	close(threshold)
+	value, err := shells.awaitHandoff(ctx, func() bool { return true }, job, nil, threshold)
+	require.NoError(t, err)
+	started, ok := value.(shellStartResult)
+	require.True(t, ok)
+	args := fmt.Sprintf(`{"id":%q}`, started.ID)
+
+	var activity []string
+	turn, cancelTurn := context.WithCancel(ctx)
+	defer cancelTurn()
+	turn = WithActivitySink(turn, func(name, detail string) {
+		activity = append(activity, name+" "+detail)
+	})
+	var revoked atomic.Bool
+	bind := func(turn context.Context, scope conversation.ShellJobScope) *TurnTools {
+		if feishu {
+			return ForTurn(shells.WithFeishuLiveShellQuery(turn, scope, func() bool { return !revoked.Load() }), nil)
+		}
+		return ForTurn(shells.WithTools(WithTelegramTurn(turn), scope, nil), nil)
+	}
+	set := bind(turn, scope)
+	if scenario == "completion" {
+		other := scope
+		other.ThreadID++
+		require.Contains(t, bind(turn, other).Execute(ctx, "query_shell", args).Output, "not found in this session")
+		fresh := scope
+		fresh.Generation++
+		require.Contains(t, bind(turn, fresh).Execute(ctx, "query_shell", args).Output, "not found in this session")
+		require.Contains(t, set.Execute(ctx, "query_shell", `{"id":42}`).Output, "invalid tool arguments")
+		require.Contains(t, set.Execute(ctx, "query_shell", `{"id":"short"}`).Output, "not found in this session")
+		require.Contains(t, set.Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, rand.Text())).Output, "not found in this session")
+		require.Empty(t, activity)
+	}
+
+	result := make(chan string, 1)
+	go func() { result <- set.Execute(ctx, "query_shell", args).Output }()
+	waitShellTest(t, ctx, snapshot)
+	switch scenario {
+	case "completion":
+		require.Empty(t, result)
+	case "timeout":
+		var running conversation.ShellJob
+		require.NoError(t, json.Unmarshal([]byte(waitShellTest(t, ctx, result)), &running))
+		require.Equal(t, started.ID, running.ID)
+		require.Equal(t, conversation.ShellRunning, running.State)
+		require.Nil(t, running.ExitCode)
+		require.Equal(t, "fixture", running.Stdout)
+		require.Equal(t, []string{"query_shell fixture"}, activity)
+	case "refresh failure":
+		require.JSONEq(t, `{"error":"shell job state is unavailable"}`, waitShellTest(t, ctx, result))
+		require.Empty(t, activity)
+	case "revocation":
+		revoked.Store(true)
+	case "cancellation":
+		cancelTurn()
+		require.JSONEq(t, `{"error":"tool call canceled"}`, waitShellTest(t, ctx, result))
+		require.Empty(t, activity)
+	}
+	select {
+	case <-process.stopped:
+		t.Fatal("query stopped the background process")
+	default:
+	}
+	close(process.exit)
+	close(process.drain)
+	if scenario == "completion" {
+		var completed conversation.ShellJob
+		require.NoError(t, json.Unmarshal([]byte(waitShellTest(t, ctx, result)), &completed))
+		require.Equal(t, started.ID, completed.ID)
+		require.Equal(t, conversation.ShellExited, completed.State)
+		require.Equal(t, "fixture", completed.Stdout)
+		require.NotNil(t, completed.ExitCode)
+		require.Equal(t, 7, *completed.ExitCode)
+		require.Equal(t, []string{"query_shell fixture"}, activity)
+	}
+	if scenario == "revocation" {
+		require.JSONEq(t, `{"error":"shell job not found in this session"}`, waitShellTest(t, ctx, result))
+		require.Empty(t, activity)
+		revoked.Store(false)
+	}
+	waitShellTest(t, ctx, job.done)
+
+	fresh := bind(ctx, scope)
+	completed := shellToolCall[conversation.ShellJob](t, ctx, fresh, "query_shell", map[string]string{"id": started.ID})
+	require.Equal(t, conversation.ShellExited, completed.State)
+	require.Equal(t, "fixture", completed.Stdout)
+	require.NotNil(t, completed.ExitCode)
+	require.Equal(t, 7, *completed.ExitCode)
+	events, err := store.TakeShellCompletions(ctx, scope, 2)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.ShellCompletion{{ID: started.ID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
 }
 
 func TestManagedShellGuardReleaseAtServiceCancellation(t *testing.T) {

@@ -177,7 +177,7 @@ func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conver
 		return ctx
 	}
 	def := execShellDefinition
-	def.Description = "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if this turn permits handoff and the command is still running after 8 seconds. Report the ID; query_shell can only read finished jobs in this Feishu session."
+	def.Description = "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if this turn permits handoff and the command is still running after 8 seconds. Report the ID and use query_shell to check the job in this Feishu session."
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
 		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
 			if !authorized() {
@@ -206,6 +206,28 @@ func (m *BackgroundShells) executionUnavailable() error {
 		return errors.New("shell execution is unavailable in this Feishu turn")
 	}
 	return errors.New("shell execution is unavailable in this Telegram turn")
+}
+
+// WithFeishuLiveShellQuery binds a read-only view of jobs in a verified Feishu
+// mapping and generation. The live status and wait rules are shared with Telegram.
+func (m *BackgroundShells) WithFeishuLiveShellQuery(ctx context.Context, scope conversation.ShellJobScope, authorized func() bool) context.Context {
+	if !m.feishu || scope.ChatID != 0 || scope.ThreadID >= 0 || ctx.Err() != nil || authorized == nil || !authorized() {
+		return ctx
+	}
+	def := queryShell
+	def.Description = "Get the state, exit code when available, and bounded stdout and stderr of a background shell job in this Feishu session. If it is running, wait up to 8 seconds for completion before returning the latest state and output. Use the ID from exec_shell or a shell completion event."
+	return withShellQuery(ctx, def, func(ctx context.Context, id string) (conversation.ShellJob, error) {
+		return m.queryWithStatus(ctx, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+			if !authorized() {
+				return conversation.ShellJob{}, nil, conversation.ErrShellJobNotFound
+			}
+			job, done, err := m.status(ctx, scope, id)
+			if !authorized() {
+				return conversation.ShellJob{}, nil, conversation.ErrShellJobNotFound
+			}
+			return job, done, err
+		})
+	})
 }
 
 // WithFeishuShellQuery exposes only persisted terminal jobs in the bound turn.
@@ -506,7 +528,13 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 }
 
 func (m *BackgroundShells) query(ctx context.Context, scope conversation.ShellJobScope, id string) (conversation.ShellJob, error) {
-	job, done, err := m.status(ctx, scope, id)
+	return m.queryWithStatus(ctx, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+		return m.status(ctx, scope, id)
+	})
+}
+
+func (m *BackgroundShells) queryWithStatus(ctx context.Context, status func(context.Context) (conversation.ShellJob, <-chan struct{}, error)) (conversation.ShellJob, error) {
+	job, done, err := status(ctx)
 	if ctx.Err() != nil {
 		return conversation.ShellJob{}, errors.New("tool call canceled")
 	}
@@ -529,7 +557,7 @@ func (m *BackgroundShells) query(ctx context.Context, scope conversation.ShellJo
 	case <-ctx.Done():
 	}
 	if ctx.Err() == nil {
-		job, _, err = m.status(ctx, scope, id)
+		job, _, err = status(ctx)
 		if ctx.Err() == nil {
 			return job, err
 		}
