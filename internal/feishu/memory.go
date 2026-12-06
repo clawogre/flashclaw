@@ -54,6 +54,7 @@ func (h *History) enter(key conversation.Key) func() {
 	}
 }
 
+// Pending discovers jobs through a read-only connection to the same database as h.writer.
 func (h *History) Pending(reader *sqlite.Store) func(context.Context, int) iter.Seq[memory.EpochJob] {
 	return func(ctx context.Context, limit int) iter.Seq[memory.EpochJob] {
 		return func(yield func(memory.EpochJob) bool) {
@@ -104,14 +105,9 @@ func (h *History) visit(ctx context.Context, reader *sqlite.Store, mapping sqlit
 		h.logger.Warn("Feishu memory reader scope unavailable")
 		return true
 	}
-	identity, after, err := source.MemoryPosition(read)
+	after, err := source.PendingCursor(read)
 	if err != nil {
-		h.logger.Warn("Feishu memory source position unavailable")
-		return true
-	}
-	writerIdentity, _, err := writer.MemoryPosition(read)
-	if err != nil || writerIdentity != identity {
-		h.logger.Warn("Feishu memory source identity unavailable")
+		h.logger.Warn("Feishu memory cursor unavailable")
 		return true
 	}
 	if err := writer.RecoverInterruptedTurns(read, func(recover func() error) error {
@@ -138,7 +134,7 @@ func (h *History) visit(ctx context.Context, reader *sqlite.Store, mapping sqlit
 	}
 	cancel()
 	return yield(memory.EpochJob{
-		SourceID: "main-" + identity, ID: id, Source: source, Advance: writer.Advance,
+		Feishu: true, ID: id, Source: source, Advance: writer.Advance,
 		DailyCommit: source.DailyCommit, RecordDailyCommit: writer.RecordDailyCommit,
 	})
 }

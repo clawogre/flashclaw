@@ -76,7 +76,8 @@ func TestMappedMemoryRecoveryPauseAndRestart(t *testing.T) {
 	require.Empty(t, day)
 
 	next := nextJob(t, history, reader)
-	require.Equal(t, job.SourceID, next.SourceID)
+	require.True(t, job.Feishu)
+	require.True(t, next.Feishu)
 	require.NotEqual(t, job.ID, next.ID)
 	epoch, err := next.Source.Epoch(ctx, next.ID)
 	require.NoError(t, err)
@@ -134,19 +135,20 @@ func TestMappedMemoryDiscoveryRotatesAndChecksAuthorization(t *testing.T) {
 	// One mapping per poll reaches the next authorized source even when an
 	// earlier source remains pending, and an unlisted mapping yields no job.
 	var keys []conversation.Key
-	var identities []string
+	var epochs []int64
 	for range 5 {
 		for job := range history.Pending(reader)(ctx, 1) {
 			e, err := job.Source.Epoch(ctx, job.ID)
 			require.NoError(t, err)
 			keys = append(keys, e.Key)
-			identities = append(identities, job.SourceID)
+			epochs = append(epochs, job.ID)
 		}
 	}
 	require.Equal(t, []conversation.Key{group, private, group}, keys)
-	require.NotEqual(t, identities[0], identities[1])
+	require.NotEqual(t, epochs[0], epochs[1])
+	require.Equal(t, epochs[0], epochs[2])
 	reopened := NewHistory(writer, cfg, zap.NewNop())
-	require.Equal(t, identities[0], nextJob(t, reopened, reader).SourceID)
+	require.Equal(t, epochs[0], nextJob(t, reopened, reader).ID)
 }
 
 // The workspace loader remains independent of automatic extraction.

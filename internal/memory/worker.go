@@ -42,7 +42,7 @@ type Source interface {
 
 // EpochJob binds a local epoch and its progress writer to one database.
 type EpochJob struct {
-	SourceID          string
+	Feishu            bool
 	ID                int64
 	Source            Source
 	Advance           func(context.Context, int64, int64) error
@@ -282,7 +282,7 @@ func (w *Worker) telegramJob(id int64) EpochJob {
 func (w *Worker) process(ctx context.Context, job EpochJob) {
 	if err := w.extractJob(ctx, job, civilDay(time.Now().In(w.loc))); err != nil {
 		fields := []zap.Field{zap.Int64("epoch_id", job.ID)}
-		if job.SourceID != "" {
+		if job.Feishu {
 			fields = append(fields, zap.String("source", "feishu"))
 		}
 		w.log.Error("Memory extraction failed", memoryFailureFields(err, fields...)...)
@@ -369,7 +369,7 @@ func (w *Worker) extractJob(ctx context.Context, job EpochJob, day time.Time) er
 	if err != nil {
 		return stage("read_daily", err)
 	}
-	marker := job.marker(e.CurrentVersion)
+	marker := dailyMarker(job.ID, e.CurrentVersion)
 	input := dailyInput{PreviousSummary: e.Summary, ExistingDaily: daily}
 	var imageIDs []string
 	for pos := e.BaseThroughID; pos < e.CurrentVersion; {
@@ -394,7 +394,7 @@ func (w *Worker) extractJob(ctx context.Context, job EpochJob, day time.Time) er
 		}
 	}
 	cancel()
-	if job.SourceID != "" && len(imageIDs) != 0 {
+	if job.Feishu && len(imageIDs) != 0 {
 		return errors.New("unexpected_source_images")
 	}
 	addition, err := w.request(ctx, "day", input, imageIDs...)

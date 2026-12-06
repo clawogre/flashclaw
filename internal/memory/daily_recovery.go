@@ -13,20 +13,10 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-func dailyMarker(id, version int64) string { return fmt.Sprintf("epoch %d %d", id, version) }
+func dailyMarkerPrefix(id int64) string { return fmt.Sprintf("epoch %d ", id) }
 
-func (job EpochJob) markerPrefix() string {
-	if job.SourceID == "" {
-		return fmt.Sprintf("epoch %d ", job.ID)
-	}
-	return fmt.Sprintf("feishu-epoch-v1 %s %d ", job.SourceID, job.ID)
-}
-
-func (job EpochJob) marker(version int64) string {
-	if job.SourceID == "" {
-		return dailyMarker(job.ID, version)
-	}
-	return job.markerPrefix() + strconv.FormatInt(version, 10)
+func dailyMarker(id, version int64) string {
+	return dailyMarkerPrefix(id) + strconv.FormatInt(version, 10)
 }
 
 func (w *Worker) recoverPendingDaily(ctx context.Context, job EpochJob, e *conversation.Epoch) error {
@@ -44,7 +34,7 @@ func (w *Worker) recoverPendingDaily(ctx context.Context, job EpochJob, e *conve
 	}
 	defer f.Close()
 	version := e.MemoryVersion
-	prefix := []byte(blockPrefix + " " + job.markerPrefix())
+	prefix := []byte(blockPrefix + " " + dailyMarkerPrefix(job.ID))
 	err = scanMemoryLines(f, func(line []byte) bool {
 		line = bytes.TrimSuffix(line, []byte("\n"))
 		raw, ok := bytes.CutPrefix(line, prefix)

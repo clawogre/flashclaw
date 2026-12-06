@@ -319,6 +319,39 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	assert.Equal(t, 1, downloads)
 }
 
+func TestScopedImagesDoNotReadLegacyDirectory(t *testing.T) {
+	ctx := t.Context()
+	history := testHistory(t, fixtureConfig)
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	key, err := history.writer.ResolveFeishuKey(ctx, scope)
+	require.NoError(t, err)
+	b := bot{history: history, imageRoot: filepath.Join(t.TempDir(), "images")}
+	catalog, dirName, err := history.writer.FeishuImageCatalog(ctx, key, scope)
+	require.NoError(t, err)
+	require.Equal(t, fmt.Sprintf("scope-%d", -key.ThreadID), dirName)
+
+	oldDir := filepath.Join(b.imageRoot, strings.Repeat("a", 64))
+	require.NoError(t, prepareImageDirectory(ctx, oldDir))
+	old := vision.NewStore(oldDir, catalog)
+	var encoded bytes.Buffer
+	require.NoError(t, png.Encode(&encoded, image.NewNRGBA(image.Rect(0, 0, 4, 4))))
+	id, err := old.Put(ctx, bytes.NewReader(encoded.Bytes()))
+	require.NoError(t, err)
+
+	current, currentDir, err := b.scopedImages(ctx, key, scope, true)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Equal(t, filepath.Join(b.imageRoot, dirName), currentDir)
+	require.NoDirExists(t, currentDir)
+	require.NoError(t, prepareImageDirectory(ctx, currentDir))
+	require.Error(t, current.CheckStored(ctx, id))
+	require.NoError(t, old.CheckStored(ctx, id))
+	newID, err := current.Put(ctx, bytes.NewReader(encoded.Bytes()))
+	require.NoError(t, err)
+	require.Equal(t, id, newID)
+	require.NoError(t, current.CheckStored(ctx, newID))
+	require.NoError(t, old.CheckStored(ctx, id))
+}
+
 func TestPrivateTurnsWithUnsafeImageDirectory(t *testing.T) {
 	for _, unsafe := range []string{"root symlink", "scope symlink", "scope permissions"} {
 		t.Run(unsafe, func(t *testing.T) {
@@ -329,7 +362,7 @@ func TestPrivateTurnsWithUnsafeImageDirectory(t *testing.T) {
 			scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
 			key, err := history.writer.ResolveFeishuKey(ctx, scope)
 			require.NoError(t, err)
-			_, identity, err := history.writer.FeishuImageCatalog(ctx, key, scope)
+			_, dirName, err := history.writer.FeishuImageCatalog(ctx, key, scope)
 			require.NoError(t, err)
 			other := filepath.Join(dir, "other")
 			require.NoError(t, os.Mkdir(other, 0700))
@@ -338,10 +371,10 @@ func TestPrivateTurnsWithUnsafeImageDirectory(t *testing.T) {
 				require.NoError(t, os.Symlink(other, root))
 			case "scope symlink":
 				require.NoError(t, os.Mkdir(root, 0700))
-				require.NoError(t, os.Symlink(other, filepath.Join(root, identity)))
+				require.NoError(t, os.Symlink(other, filepath.Join(root, dirName)))
 			case "scope permissions":
-				require.NoError(t, os.MkdirAll(filepath.Join(root, identity), 0700))
-				require.NoError(t, os.Chmod(filepath.Join(root, identity), 0755))
+				require.NoError(t, os.MkdirAll(filepath.Join(root, dirName), 0700))
+				require.NoError(t, os.Chmod(filepath.Join(root, dirName), 0755))
 			}
 
 			var modelCalls, requests int

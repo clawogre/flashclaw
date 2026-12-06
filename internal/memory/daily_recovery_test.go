@@ -222,7 +222,7 @@ func TestExtractIgnoresMarkerInOlderDaily(t *testing.T) {
 	require.Equal(t, 2, strings.Count(string(b), markerLine("epoch 17 1")))
 }
 
-func TestDailyRecoverySeparatesSourcesWithSameEpoch(t *testing.T) {
+func TestDailyRecoveryIgnoresOldFeishuReceiptAndOtherEpochs(t *testing.T) {
 	dir := t.TempDir()
 	day := time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC)
 	name := day.Format(time.DateOnly) + ".md"
@@ -234,33 +234,31 @@ func TestDailyRecoverySeparatesSourcesWithSameEpoch(t *testing.T) {
 	require.NoError(t, err)
 	defer w.Close()
 
-	sourceA := strings.Repeat("a", 64)
-	sourceB := strings.Repeat("b", 64)
-	require.NoError(t, appendBlock(w.files, name, "epoch 1 1", "- telegram addition"))
-	require.NoError(t, appendBlock(w.files, name, "feishu-epoch-v1 "+sourceA+" 1 1", "- fixture A addition"))
-
-	for _, test := range []struct {
-		source string
-		reads  int
-	}{{"", 0}, {sourceA, 0}, {sourceB, 1}} {
-		src := &fakeEpochSource{
-			e:    conversation.Epoch{ID: 1, CurrentVersion: 1},
-			rows: []conversation.StoredTurn{{ID: 1, User: "synthetic raw turn"}},
-		}
-		job := EpochJob{SourceID: test.source, ID: 1, Source: src,
-			Advance: func(_ context.Context, id, v int64) error {
-				require.EqualValues(t, 1, id)
-				src.e.MemoryVersion = v
-				return nil
-			},
-		}
-		require.NoError(t, w.extractJob(t.Context(), job, day))
-		require.EqualValues(t, 1, src.e.MemoryVersion)
-		require.Equal(t, test.reads, src.reads)
+	legacy := "feishu-epoch-v1 main-" + strings.Repeat("a", 64) + " 1 1"
+	require.NoError(t, appendBlock(w.files, name, legacy, "- old Feishu addition"))
+	require.NoError(t, appendBlock(w.files, name, "epoch 10 1", "- another epoch"))
+	src := &fakeEpochSource{
+		e:    conversation.Epoch{ID: 1, CurrentVersion: 1},
+		rows: []conversation.StoredTurn{{ID: 1, User: "synthetic raw turn"}},
 	}
+	job := EpochJob{Feishu: true, ID: 1, Source: src,
+		DailyCommit: func(context.Context, int64) (string, error) { return day.Format(time.DateOnly), nil },
+		Advance: func(_ context.Context, id, v int64) error {
+			require.EqualValues(t, 1, id)
+			src.e.MemoryVersion = v
+			return nil
+		},
+	}
+	require.NoError(t, w.extractJob(t.Context(), job, day))
+	require.EqualValues(t, 1, src.e.MemoryVersion)
 	require.Len(t, inputs, 1)
 	require.Contains(t, inputs[0], "synthetic raw turn")
-	require.NoDirExists(t, filepath.Join(dir, "data", "queue"))
+	daily, err := os.ReadFile(filepath.Join(dir, "memory", name))
+	require.NoError(t, err)
+	require.True(t, hasBlock(string(daily), legacy))
+	require.True(t, hasBlock(string(daily), "epoch 1 1"))
+	require.NoError(t, w.extractJob(t.Context(), job, day))
+	require.Len(t, inputs, 1)
 }
 
 func TestFeishuDailyCommitRecoversAfterNewerDailyAndRestart(t *testing.T) {
@@ -275,7 +273,7 @@ func TestFeishuDailyCommitRecoversAfterNewerDailyAndRestart(t *testing.T) {
 	var requests int
 	advanceFails := true
 	job := EpochJob{
-		SourceID: strings.Repeat("a", 64), ID: 1, Source: src,
+		Feishu: true, ID: 1, Source: src,
 		DailyCommit: func(context.Context, int64) (string, error) { return commitDay, nil },
 		RecordDailyCommit: func(_ context.Context, _ int64, date string) error {
 			commitDay = date
@@ -309,6 +307,9 @@ func TestFeishuDailyCommitRecoversAfterNewerDailyAndRestart(t *testing.T) {
 	first := open()
 	require.EqualError(t, first.extractJob(ctx, job, day), "advance_version")
 	require.Equal(t, day.Format(time.DateOnly), commitDay)
+	old, err := os.ReadFile(filepath.Join(dir, "memory", commitDay+".md"))
+	require.NoError(t, err)
+	require.True(t, hasBlock(string(old), "epoch 1 1"))
 	require.NoError(t, first.Close())
 
 	// Another source has written a more recent day's journal before the retry.
@@ -323,6 +324,9 @@ func TestFeishuDailyCommitRecoversAfterNewerDailyAndRestart(t *testing.T) {
 	require.Equal(t, 2, requests)
 	require.EqualValues(t, 2, src.e.MemoryVersion)
 	require.Empty(t, commitDay)
+	stillOld, err := os.ReadFile(filepath.Join(dir, "memory", day.Format(time.DateOnly)+".md"))
+	require.NoError(t, err)
+	require.Equal(t, old, stillOld)
 	require.NoError(t, reopened.extractJob(ctx, job, newDay))
 	require.Equal(t, 2, requests)
 }

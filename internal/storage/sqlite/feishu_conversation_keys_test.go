@@ -1,6 +1,7 @@
 package sqlite
 
 import (
+	"context"
 	"database/sql"
 	"io/fs"
 	"path/filepath"
@@ -17,10 +18,10 @@ import (
 
 func TestFeishuKeyMigrationPreservesTelegramContext(t *testing.T) {
 	t.Run("v26.12.22 schema 19", func(t *testing.T) {
-		testFeishuKeyMigrationPreservesTelegramContext(t, 19, []int64{20, 21, 22, 23})
+		testFeishuKeyMigrationPreservesTelegramContext(t, 19, []int64{20, 21, 22, 23, 24})
 	})
 	t.Run("schema 21", func(t *testing.T) {
-		testFeishuKeyMigrationPreservesTelegramContext(t, 21, []int64{22, 23})
+		testFeishuKeyMigrationPreservesTelegramContext(t, 21, []int64{22, 23, 24})
 	})
 }
 
@@ -138,7 +139,7 @@ func testFeishuKeyMigrationPreservesTelegramContext(t *testing.T, version int64,
 	require.NoError(t, err)
 	actualVersion, err = upgraded.GetDBVersion(ctx)
 	require.NoError(t, err)
-	require.EqualValues(t, 23, actualVersion)
+	require.EqualValues(t, 24, actualVersion)
 	statuses, err := upgraded.Status(ctx)
 	require.NoError(t, err)
 	var applied []int64
@@ -174,6 +175,59 @@ func testFeishuKeyMigrationPreservesTelegramContext(t *testing.T, version int64,
 	require.NoError(t, err)
 	assert.Equal(t, scope, resolved)
 	assertBackground(store)
+}
+
+func TestDropFeishuMemoryIdentityPreservesProgress(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "history.sqlite3")
+	require.NoError(t, privateFiles(path))
+	conn, err := openWriter(path)
+	require.NoError(t, err)
+	defer conn.Close()
+	migrations, err := fs.Sub(migrationFiles, "migrations")
+	require.NoError(t, err)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, conn, migrations)
+	require.NoError(t, err)
+	_, err = provider.UpTo(ctx, 23)
+	require.NoError(t, err)
+	seed := func(query string, args ...any) {
+		t.Helper()
+		_, err := conn.ExecContext(ctx, query, args...)
+		require.NoError(t, err)
+	}
+	seed(`INSERT INTO feishu_conversation_keys (id, app_id, user_open_id, chat_id, chat_kind, memory_identity, memory_cursor)
+		VALUES (7, 'cli_fixture', 'ou_fixture', 'oc_fixture', 'p2p', lower(hex(randomblob(32))), 5)`)
+	seed(`INSERT INTO context_epochs (id, chat_id, thread_id, base_through_id, owned_after_id, current_version, memory_version, summary, active)
+		VALUES (5, 0, -7, 0, 0, 2, 1, '', 1)`)
+	seed(`INSERT INTO feishu_daily_commits (epoch_id, day) VALUES (5, '2026-12-05')`)
+
+	_, err = provider.Up(ctx)
+	require.NoError(t, err)
+	store := &Store{conn: conn, q: db.New(conn)}
+	scope := FeishuScope{AppID: "cli_fixture", UserOpenID: "ou_fixture", ChatID: "oc_fixture", ChatKind: "p2p"}
+	key, err := store.ResolveFeishuKey(ctx, scope)
+	require.NoError(t, err)
+	require.Equal(t, conversation.Key{ThreadID: -7}, key)
+	bound, err := store.BindFeishuEpochs(ctx, key, scope, func(_ context.Context, got FeishuScope) bool { return got == scope })
+	require.NoError(t, err)
+	cursor, err := bound.PendingCursor(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 5, cursor)
+	epoch, err := bound.Epoch(ctx, 5)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, epoch.MemoryVersion)
+	assert.EqualValues(t, 2, epoch.CurrentVersion)
+	day, err := bound.DailyCommit(ctx, 5)
+	require.NoError(t, err)
+	assert.Equal(t, "2026-12-05", day)
+	var legacyColumns int
+	require.NoError(t, conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('feishu_conversation_keys') WHERE name = 'memory_identity'`).Scan(&legacyColumns))
+	assert.Zero(t, legacyColumns)
+	_, err = provider.DownTo(ctx, 23)
+	require.ErrorContains(t, err, "feishu_identity_downgrade_requires_backup")
+	actualVersion, err := provider.GetDBVersion(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 24, actualVersion)
 }
 
 func TestFeishuKeyMigrationRejectsOccupiedBackgroundNamespace(t *testing.T) {

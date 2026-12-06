@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"flashclaw/internal/conversation"
@@ -11,7 +12,8 @@ import (
 	"flashclaw/internal/vision"
 )
 
-// FeishuImageCatalog binds scoped image metadata to an existing conversation.
+// FeishuImageCatalog returns the scoped catalog and its directory name,
+// derived from the existing conversation mapping.
 // The transport must authorize the source before asking for this catalog.
 func (s *Store) FeishuImageCatalog(ctx context.Context, key conversation.Key, scope FeishuScope) (vision.Catalog, string, error) {
 	mapped, err := s.LoadFeishuScope(ctx, key)
@@ -21,11 +23,8 @@ func (s *Store) FeishuImageCatalog(ctx context.Context, key conversation.Key, sc
 	if mapped != scope {
 		return nil, "", errors.New("invalid Feishu image scope")
 	}
-	identity, _, err := s.feishuMemoryPosition(ctx, key)
-	if err != nil {
-		return nil, "", err
-	}
-	return feishuImageCatalog{s.q, -int64(key.ThreadID)}, identity, nil
+	id := -int64(key.ThreadID)
+	return feishuImageCatalog{s.q, id}, "scope-" + strconv.FormatInt(id, 10), nil
 }
 
 type feishuImageCatalog struct {
