@@ -35,12 +35,14 @@ type questions struct {
 }
 
 type question struct {
-	ctx     context.Context
 	id      string
 	message string
 	spec    tools.TelegramQuestion
 	scope   sqlite.FeishuScope
 	actions chan questionAction
+
+	// Callback and inbox routing check lifetimes under questions.mu without I/O.
+	admissionErr func() error
 
 	// Button revision, selection, readiness and final admission are guarded by questions.mu.
 	revision int
@@ -91,7 +93,7 @@ func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
 	q := qs.active[e.Context.OpenChatID]
-	if q == nil || !q.ready || q.ctx.Err() != nil || q.message != e.Context.OpenMessageID ||
+	if q == nil || !q.ready || q.admissionErr() != nil || q.message != e.Context.OpenMessageID ||
 		q.id != id || strconv.Itoa(q.revision) != revision {
 		return false
 	}
@@ -121,7 +123,7 @@ func (qs *questions) routeText(scope sqlite.FeishuScope, parent, body string) bo
 	if q == nil || q.scope != scope || q.message != parent {
 		return slices.Contains(qs.recent[:], admissionKey{scope: scope, id: parent})
 	}
-	if !q.final && q.ctx.Err() == nil {
+	if !q.final && q.admissionErr() == nil {
 		q.ready, q.final = false, true
 		q.actions <- questionAction{text: body}
 	}
@@ -129,16 +131,17 @@ func (qs *questions) routeText(scope sqlite.FeishuScope, parent, body string) bo
 }
 
 func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {
-	return qs.askCard(ctx, scopeFor(qs.cfg, in), spec, nil, func(ctx context.Context, content string) (string, error) {
+	return qs.askCard(ctx, scopeFor(qs.cfg, in), spec, ctx.Err, nil, func(ctx context.Context, content string) (string, error) {
 		return qs.send(ctx, in, number, content)
 	})
 }
 
 func (qs *questions) askCard(ctx context.Context, scope sqlite.FeishuScope, spec tools.TelegramQuestion,
-	check func(context.Context) error, send func(context.Context, string) (string, error)) (tools.FeishuQuestionAnswer, error) {
+	admissionErr func() error, check func(context.Context) error,
+	send func(context.Context, string) (string, error)) (tools.FeishuQuestionAnswer, error) {
 	// A text answer can follow one multi-select toggle while its patch is in
 	// flight. Final admission closes both paths before any subsequent patch.
-	q := &question{ctx: ctx, id: rand.Text(), spec: spec, scope: scope, actions: make(chan questionAction, 2)}
+	q := &question{admissionErr: admissionErr, id: rand.Text(), spec: spec, scope: scope, actions: make(chan questionAction, 2)}
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
 	if check != nil {
 		if err := check(request); err != nil {
@@ -153,7 +156,7 @@ func (qs *questions) askCard(ctx context.Context, scope sqlite.FeishuScope, spec
 	}
 	q.message = id
 	var recheck <-chan time.Time
-	valid := ctx.Err
+	valid := admissionErr
 	if check != nil {
 		valid = func() error { return check(ctx) }
 		if err := valid(); err != nil {
@@ -208,7 +211,7 @@ func (qs *questions) askCard(ctx context.Context, scope sqlite.FeishuScope, spec
 		}
 
 		qs.mu.Lock()
-		if toggleErr != nil && invalid == nil && ctx.Err() == nil && q.final {
+		if toggleErr != nil && invalid == nil && q.admissionErr() == nil && q.final {
 			// Buttons are disabled during the toggle patch, so final admission
 			// guarantees a text action is already buffered.
 			action = <-q.actions
