@@ -176,6 +176,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	t.Helper()
 	ctx, logger := t.Context(), zap.NewNop()
 	ctx = tools.WithShellHandoffDelayForTest(ctx, 100*time.Millisecond)
+	ctx = tools.WithShellQueryWaitForTest(ctx, 10*time.Millisecond)
 	store, _ := openTickerFixture(t)
 	history := NewHistory(store, fixtureConfig, logger)
 	workspace := t.TempDir()
@@ -219,11 +220,26 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 		assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)
 	}
 	b := bot{history: history, shells: executor}
-	queryCtx := tools.WithFeishuShellQuery(boundCtx, b.bindShellQuery(ctx, key, scope))
+	queryCtx := b.prepareShellQuery(ctx, key, scope)(ctx)
 	query := tools.ForTurn(queryCtx, nil)
+	require.NotNil(t, query)
+	assert.False(t, offeredShell(queryCtx))
 	args, err := json.Marshal(map[string]string{"id": started.ID})
 	require.NoError(t, err)
-	assert.JSONEq(t, `{"error":"shell job state is unavailable"}`, query.Execute(queryCtx, "query_shell", string(args)).Output)
+	read := func() conversation.ShellJob {
+		t.Helper()
+		var job conversation.ShellJob
+		output := query.Execute(queryCtx, "query_shell", string(args)).Output
+		require.NoError(t, json.Unmarshal([]byte(output), &job))
+		require.Equal(t, started.ID, job.ID, output)
+		return job
+	}
+	assert.Equal(t, conversation.ShellRunning, read().State)
+	otherCtx := b.prepareShellQuery(ctx, otherKey, other)(ctx)
+	otherQuery := tools.ForTurn(otherCtx, nil)
+	require.NotNil(t, otherQuery)
+	const notFound = `{"error":"shell job not found in this session"}`
+	assert.JSONEq(t, notFound, otherQuery.Execute(otherCtx, "query_shell", string(args)).Output)
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release-marker"), []byte{}, 0o600))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
 		job, err := store.ReadShellJob(ctx, owned, started.ID)
@@ -231,6 +247,13 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 		assert.Equal(c, conversation.ShellExited, job.State)
 		assert.Equal(c, "fixture done", job.Stdout)
 	}, 5*time.Second, 20*time.Millisecond)
+	finished := read()
+	assert.Equal(t, conversation.ShellExited, finished.State)
+	assert.Equal(t, "fixture done", finished.Stdout)
+	require.NotNil(t, finished.ExitCode)
+	assert.Zero(t, *finished.ExitCode)
+	require.NoError(t, store.ResetContext(ctx, key))
+	assert.JSONEq(t, notFound, query.Execute(queryCtx, "query_shell", string(args)).Output)
 	starts, err := os.ReadFile(filepath.Join(workspace, "start-marker"))
 	require.NoError(t, err)
 	assert.Equal(t, "start\n", string(starts))
