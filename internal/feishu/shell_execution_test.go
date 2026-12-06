@@ -132,7 +132,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	require.NoError(t, err)
 	assert.Equal(t, conversation.ShellRunning, got.State)
 	for _, foreign := range []conversation.ShellJobScope{
-		{Key: otherKey}, {Key: key, Generation: 1}, {Key: conversation.Key{ChatID: 44}},
+		{Key: otherKey}, {Key: key, Generation: 1}, {ChatID: 44},
 	} {
 		_, err := store.ReadShellJob(ctx, foreign, started.ID)
 		assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)
