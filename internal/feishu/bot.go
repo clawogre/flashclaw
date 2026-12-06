@@ -167,7 +167,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	modelCtx = queueTurn.withTimerWait(modelCtx, scope, bound, &canManage)
 	var reply string
 	if imageID != "" {
-		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)
+		reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
 	} else {
 		reply, err = session.Reply(modelCtx, in.text)
 	}
