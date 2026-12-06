@@ -16,6 +16,7 @@ const (
 	MaxSummaryLines = 24
 	FinishTimeout   = 4 * time.Second
 	summaryMaxRunes = 100
+	timestampLayout = "15:04:05 "
 )
 
 // Observe connects the shared public events to the current turn's progress.
@@ -36,7 +37,7 @@ var BeijingLocation = func() *time.Location {
 }()
 
 func Timestamp(at time.Time, text string) string {
-	return at.In(BeijingLocation).Format("15:04") + " " + text
+	return at.In(BeijingLocation).Format(timestampLayout) + text
 }
 
 func SingleLine(text string) string {
@@ -97,7 +98,7 @@ func ToolRoundTextLine(text string) string {
 
 // SilentCompletionLine formats the terminal reason within the timestamped progress budget.
 func SilentCompletionLine(reason string) string {
-	return LimitLine("💤 ", SingleLine(reason), MaxUTF16-len("15:04 "))
+	return LimitLine("💤 ", SingleLine(reason), MaxUTF16-len(timestampLayout))
 }
 
 func LimitLine(prefix, line string, maxUnits int) string {

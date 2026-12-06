@@ -130,7 +130,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						if req.Method == http.MethodPatch {
 							record("update")
 							assert.Equal(t, "/open-apis/im/v1/messages/om_timer", req.URL.Path)
-							assert.JSONEq(t, progressContent(progresstest.TimerLines+"\n08:00 🧠 complete"), body["content"])
+							assert.JSONEq(t, progressContent(progresstest.TimerLines+"\n08:00:01 🧠 complete"), body["content"])
 							return tickerFixtureResponse(`{"code":0}`), nil
 						}
 						assert.Equal(t, http.MethodPost, req.Method)

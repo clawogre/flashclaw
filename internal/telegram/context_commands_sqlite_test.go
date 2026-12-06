@@ -274,12 +274,12 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 				// This notice is independent of the context command order.
 			case output.method == "sendRichMessage":
 				topicOrder = append(topicOrder, testRichMarkdown(t, output.form.Get("rich_message")))
-			case strings.Contains(text, "08:00 📂 正在压缩上下文 "):
+			case strings.Contains(text, "08:00:00 📂 正在压缩上下文 "):
 				if !start {
 					topicOrder = append(topicOrder, "start")
 					start = true
 				}
-				if !completed && strings.Contains(text, "08:00 📁 上下文压缩完成 ") {
+				if !completed && strings.Contains(text, "08:00:00 📁 上下文压缩完成 ") {
 					topicOrder = append(topicOrder, "complete")
 					completed = true
 				}
@@ -287,7 +287,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 				topicOrder = append(topicOrder, text)
 			}
 		}
-		wantOrder := []string{"08:00 ↪️ 已接入补充", "answer for before command", "start", "complete", "answer for after compact",
+		wantOrder := []string{"08:00:00 ↪️ 已接入补充", "answer for before command", "start", "complete", "answer for after compact",
 			loggedTurnErrorNotice(t, logs, "模型暂时没能给出答复。", "model_error"), "已开启新对话。", "没有待压缩的原始对话。", "answer for after reset"}
 		if !slices.Equal(topicOrder, wantOrder) {
 			t.Fatalf("topic output order = %v, want %v", topicOrder, wantOrder)
@@ -380,8 +380,8 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 		credential = "sk-fixture-compaction"
 		diagnostic = "synthetic compaction diagnostic"
 		private    = diagnostic + " " + credential
-		startLine  = "08:00 📂 正在压缩上下文 "
-		finishLine = "08:00 📁 上下文压缩完成 "
+		startLine  = "08:00:00 📂 正在压缩上下文 "
+		finishLine = "08:00:00 📁 上下文压缩完成 "
 		tooLarge   = "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。"
 		preCommit  = "上下文压缩失败，本次压缩未生效。"
 		rebuild    = "上下文压缩已保存，本轮暂时无法使用更新后的上下文回复。"

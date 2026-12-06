@@ -103,7 +103,7 @@ func progressTextWithoutTimestamps(t *testing.T, text string) string {
 	lines := strings.Split(text, "\n")
 	for i, line := range lines {
 		stamp, body, ok := strings.Cut(line, " ")
-		if parsed, err := time.Parse("15:04", stamp); !ok || err != nil || parsed.Format("15:04") != stamp {
+		if parsed, err := time.Parse("15:04:05", stamp); !ok || err != nil || parsed.Format("15:04:05") != stamp {
 			t.Errorf("missing or invalid progress timestamp in %q", line)
 		}
 		lines[i] = body
@@ -169,7 +169,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 				t.Errorf("wrong chat_id in %v", form)
 			}
 		}
-		checkText(sent, "08:00 🧠 "+first)
+		checkText(sent, "08:00:00 🧠 "+first)
 
 		// Start the edit window just before midnight in Beijing.
 		time.Sleep(16*time.Hour - reasoningSummaryEditInterval/2)
@@ -186,7 +186,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 				t.Errorf("edit routing = %v", form)
 			}
 		}
-		want := "08:00 🧠 " + first + "\n23:59 🧠 " + second + "\n00:00 🧠 检查边界"
+		want := "08:00:00 🧠 " + first + "\n23:59:59 🧠 " + second + "\n00:00:00 🧠 检查边界"
 		checkEdit(edit, want)
 
 		report("末行\u2028不显示")
@@ -195,7 +195,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		if time.Since(began) != 0 {
 			t.Error("finish waited for the edit coalescing window")
 		}
-		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"\n00:00 🧠 末行")
+		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"\n00:00:00 🧠 末行")
 		report("after finish")
 		noReasoningSummaryCall(t, calls)
 	})
@@ -210,9 +210,33 @@ func TestProgressSegmentTimestampsHeaderBeforePriorSegmentFinishes(t *testing.T)
 		time.Sleep(time.Minute)
 		close(previous)
 		defer finish()
-		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "08:00 ↪️ 已接入补充" {
+		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "08:00:00 ↪️ 已接入补充" {
 			t.Errorf("follow-up progress header = %q", text)
 		}
+	})
+}
+
+func TestTelegramBufferedProgressKeepsBeijingSeconds(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		previous := make(chan struct{})
+		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "", false)
+
+		time.Sleep(13*time.Hour + 43*time.Minute + 7*time.Second)
+		progress.reportSummary("first step")
+		time.Sleep(5 * time.Second)
+		progress.reportSummary("second step")
+		time.Sleep(8 * time.Second)
+		noReasoningSummaryCall(t, calls)
+
+		close(previous)
+		progress.finish()
+		text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text")
+		if len(calls) != 0 {
+			text = nextReasoningSummaryCall(t, calls, "editMessageText").Get("text")
+		}
+		require.Equal(t, "21:43:07 🧠 first step\n21:43:12 🧠 second step", text)
+		noReasoningSummaryCall(t, calls)
 	})
 }
 
@@ -242,7 +266,7 @@ func TestReasoningSummaryEmptyAndLineCap(t *testing.T) {
 			t.Fatalf("got %d lines, want %d", len(got), reasoningSummaryMaxLines)
 		}
 		for i, line := range got {
-			if line != "08:00 🧠 "+strconv.Itoa(i+1) {
+			if line != "08:00:00 🧠 "+strconv.Itoa(i+1) {
 				t.Errorf("line %d = %q", i+1, line)
 			}
 		}
@@ -349,7 +373,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report, finish := progress.reportSummary, progress.finish
 		report("**Calculating replay lag**")
-		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "08:00 🧠 Calculating replay lag" {
+		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "08:00:00 🧠 Calculating replay lag" {
 			t.Errorf("unexpected progress text %q", text)
 		}
 		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
@@ -376,7 +400,7 @@ func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
 		result := finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 		lines := strings.Split(edit.Get("text"), "\n")
-		if result.segments != reasoningSummaryMaxLines+5 || result.activities != toolEvents || len(lines) != reasoningSummaryMaxLines+toolEvents || lines[len(lines)-1] != "08:00 📖 加载技能 fixture" {
+		if result.segments != reasoningSummaryMaxLines+5 || result.activities != toolEvents || len(lines) != reasoningSummaryMaxLines+toolEvents || lines[len(lines)-1] != "08:00:00 📖 加载技能 fixture" {
 			t.Fatalf("unexpected capped progress: %+v, %v", result, lines)
 		}
 		noReasoningSummaryCall(t, calls)
@@ -395,7 +419,7 @@ func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
 		for i := 1; i <= 10; i++ {
 			detail := fmt.Sprintf("step %d", i)
 			activity("exec_shell", detail)
-			want += "\n08:00 🛠️ " + detail
+			want += "\n" + time.Now().In(beijingLocation).Format("15:04:05") + " 🛠️ " + detail
 			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 			if edit.Get("message_id") != "815" || edit.Get("text") != want {
 				t.Fatalf("edit %d changed target or dropped text: %v", i, edit)
@@ -413,19 +437,19 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		activity, finish := progress.reportActivity, progress.finish
 		defer finish()
 		// 26 lines of 156 UTF-16 units plus 25 newlines = 4081.
-		detail := strings.Repeat("🙂", 73)
-		line := "08:01 🛠️ " + detail
+		detail := strings.Repeat("🙂", 71) + "x"
+		line := "08:01:00 🛠️ " + detail
 		activity("exec_shell", detail)
 		nextReasoningSummaryCall(t, calls, "sendMessage")
 		time.Sleep(time.Minute)
 		for range 25 {
 			activity("exec_shell", detail)
 		}
-		boundaryDetail := "xxxx"
-		boundaryLine := "08:01 🛠️ " + boundaryDetail
+		boundaryDetail := "x"
+		boundaryLine := "08:01:00 🛠️ " + boundaryDetail
 		activity("exec_shell", boundaryDetail) // Exactly 4096 including separator.
 		full := nextReasoningSummaryCall(t, calls, "editMessageText")
-		want := "08:00 🛠️ " + detail + "\n" + strings.Repeat(line+"\n", 25) + boundaryLine
+		want := "08:00:00 🛠️ " + detail + "\n" + strings.Repeat(line+"\n", 25) + boundaryLine
 		if got := full.Get("text"); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
 			t.Fatalf("first message should fit exactly: target=%q units=%d", full.Get("message_id"), len(utf16.Encode([]rune(got))))
 		}
@@ -434,7 +458,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		activity("exec_shell", "next step")
 		finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
-		want = strings.Repeat(line+"\n", 25) + boundaryLine + "\n08:02 🛠️ next step"
+		want = strings.Repeat(line+"\n", 25) + boundaryLine + "\n08:02:01 🛠️ next step"
 		if edit.Get("message_id") != "815" || edit.Get("text") != want || edit.Has("reply_parameters") {
 			t.Fatalf("overflow should trim the oldest line and edit in place: %v", edit)
 		}
@@ -457,7 +481,7 @@ func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
 		for i := range turnProgressQueueLines {
 			progress.reportToolRoundText(fmt.Sprintf("step %d", i))
 		}
-		stamp := time.Now().In(beijingLocation).Format("15:04")
+		stamp := time.Now().In(beijingLocation).Format("15:04:05")
 		progress.reportSilentCompletion("**Done**\r\n<ready>")
 		noReasoningSummaryCall(t, calls)
 
