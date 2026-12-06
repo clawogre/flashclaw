@@ -24,8 +24,7 @@ func (e *inferenceRequestError) Unwrap() error { return e.cause }
 // RequestFailureReason returns a fixed label for an inference request failure
 // without a response. The label describes the observed error.
 func RequestFailureReason(err error) string {
-	var request *inferenceRequestError
-	if errors.As(err, &request) {
+	if request, ok := errors.AsType[*inferenceRequestError](err); ok {
 		return request.reason
 	}
 	return ""
@@ -38,8 +37,7 @@ func classifyRequestFailure(err error) string {
 	}
 	// Client.Do wraps request failures in url.Error, whose Timeout method
 	// only checks its immediate cause.
-	var requestURL *url.Error
-	if errors.As(err, &requestURL) {
+	if requestURL, ok := errors.AsType[*url.Error](err); ok {
 		err = requestURL.Err
 	}
 	var network net.Error
