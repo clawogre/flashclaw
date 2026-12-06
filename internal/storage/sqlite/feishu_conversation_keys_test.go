@@ -223,6 +223,11 @@ func TestDropFeishuMemoryIdentityPreservesProgress(t *testing.T) {
 	var legacyColumns int
 	require.NoError(t, conn.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info('feishu_conversation_keys') WHERE name = 'memory_identity'`).Scan(&legacyColumns))
 	assert.Zero(t, legacyColumns)
+	_, err = provider.DownTo(ctx, 23)
+	require.ErrorContains(t, err, "feishu_identity_downgrade_requires_backup")
+	actualVersion, err := provider.GetDBVersion(ctx)
+	require.NoError(t, err)
+	assert.EqualValues(t, 24, actualVersion)
 }
 
 func TestFeishuKeyMigrationRejectsOccupiedBackgroundNamespace(t *testing.T) {
