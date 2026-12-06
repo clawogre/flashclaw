@@ -1,0 +1,22 @@
+package turnprogress
+
+import (
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+)
+
+func TestWaitForActivityLine(t *testing.T) {
+	for _, tc := range []struct{ seconds, want string }{
+		{"1", "⏳ 等待 1秒"},
+		{"15", "⏳ 等待 15秒"},
+		{"59", "⏳ 等待 59秒"},
+		{"60", "⏳ 等待 1分"},
+		{"90", "⏳ 等待 1分30秒"},
+		{"3600", "⏳ 等待 60分"},
+	} {
+		t.Run(tc.seconds, func(t *testing.T) {
+			assert.Equal(t, tc.want, ToolActivityLine("wait_for", tc.seconds))
+		})
+	}
+}
