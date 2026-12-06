@@ -27,6 +27,8 @@ type incoming struct {
 	questionText      string // Validated literal text before conversation-history quoting.
 }
 
+const maxMessageBody = 32 << 10
+
 var (
 	chatID             = regexp.MustCompile(`^oc_[A-Za-z0-9]{1,64}$`)
 	messageID          = regexp.MustCompile(`^om_[A-Za-z0-9]{1,128}$`)
@@ -69,6 +71,8 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		in.image = true
 		in.imageKey = parseImageKey(value(msg.Content))
 		return in, messageKey{}
+	case "post":
+		return classifyGroupImagePost(cfg, msg, in), messageKey{}
 	case "text":
 	default:
 		return incoming{}, messageKey{}
@@ -77,7 +81,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	var body struct {
 		Text string `json:"text"`
 	}
-	if len(raw) > 32<<10 || json.Unmarshal([]byte(raw), &body) != nil {
+	if len(raw) > maxMessageBody || json.Unmarshal([]byte(raw), &body) != nil {
 		return incoming{}, messageKey{}
 	}
 	unlisted := false
@@ -85,27 +89,15 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	case "p2p":
 	case "group":
 		in.group = true
-		type identity struct{ openID, kind string }
-		mentions := make(map[string]identity, len(msg.Mentions))
-		for _, m := range msg.Mentions {
-			if m == nil || value(m.Key) == "" {
-				continue
-			}
-			key := value(m.Key)
-			who := identity{kind: value(m.MentionedType)}
-			if m.Id != nil {
-				who.openID = value(m.Id.OpenId)
-			}
-			if previous, exists := mentions[key]; exists && previous != who {
-				return incoming{}, messageKey{}
-			}
-			mentions[key] = who
+		mentions, ok := messageMentions(msg.Mentions)
+		if !ok {
+			return incoming{}, messageKey{}
 		}
 		originalText := body.Text
 		mentioned := false
 		body.Text = mentionToken.ReplaceAllStringFunc(body.Text, func(key string) string {
 			who := mentions[key]
-			if who.openID == cfg.BotOpenID && (who.kind == "" || who.kind == "bot") {
+			if who.isBot(cfg.BotOpenID) {
 				mentioned = true
 				return ""
 			}
@@ -136,18 +128,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	literal := strings.TrimSpace(body.Text)
 	in.text = literal
 	if !unlisted {
-		quoted := conversation.QuoteFeishuTickerInput(in.text)
-		in.quotedTimer = quoted != in.text
-		in.text = conversation.QuoteFeishuShellCompletionInput(quoted)
+		in.quoteText()
 	}
-	units := 0
-	for _, r := range in.text {
-		units += utf16.RuneLen(r)
-		if units > conversation.MaxTextUnits {
-			return incoming{}, messageKey{}
-		}
-	}
-	if in.text == "" {
+	if in.text == "" || !withinTextLimit(in.text) {
 		return incoming{}, messageKey{}
 	}
 	if unlisted {
@@ -157,4 +140,46 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		in.questionParent, in.questionText = parent, literal
 	}
 	return in, messageKey{}
+}
+
+type mentionIdentity struct{ openID, kind string }
+
+func (who mentionIdentity) isBot(openID string) bool {
+	return who.openID == openID && (who.kind == "" || who.kind == "bot")
+}
+
+func messageMentions(entries []*larkim.MentionEvent) (map[string]mentionIdentity, bool) {
+	mentions := make(map[string]mentionIdentity, len(entries))
+	for _, m := range entries {
+		if m == nil || value(m.Key) == "" {
+			continue
+		}
+		key := value(m.Key)
+		who := mentionIdentity{kind: value(m.MentionedType)}
+		if m.Id != nil {
+			who.openID = value(m.Id.OpenId)
+		}
+		if previous, exists := mentions[key]; exists && previous != who {
+			return nil, false
+		}
+		mentions[key] = who
+	}
+	return mentions, true
+}
+
+func (in *incoming) quoteText() {
+	quoted := conversation.QuoteFeishuTickerInput(in.text)
+	in.quotedTimer = quoted != in.text
+	in.text = conversation.QuoteFeishuShellCompletionInput(quoted)
+}
+
+func withinTextLimit(text string) bool {
+	units := 0
+	for _, r := range text {
+		units += utf16.RuneLen(r)
+		if units > conversation.MaxTextUnits {
+			return false
+		}
+	}
+	return true
 }

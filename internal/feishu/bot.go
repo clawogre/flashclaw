@@ -165,14 +165,14 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
 	}
 	if bound != nil {
-		bound = bound.WithClaimObserver(func(events []conversation.TickerEvent) {
+		bound = bound.WithClaimObserver(func(_ int64, events []conversation.TickerEvent) {
 			progress.appendTickers(time.Now(), events)
 		})
 	}
 	modelCtx = queueTurn.withTimerWaitAndShell(modelCtx, scope, bound, &canManage, &canBackground)
 	var reply string
 	if imageID != "" {
-		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)
+		reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
 	} else {
 		reply, err = session.Reply(modelCtx, in.text)
 	}
@@ -239,18 +239,19 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	progressBot := b
 	progressBot.cards = b.timerProgressCards(wake.mapping, turnID)
 	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, "", progress, true)
-	// The model needs tool definitions before dispatch, but workspace calls require a durable claim.
-	var claimed atomic.Bool
-	bound = bound.WithClaimObserver(func(events []conversation.TickerEvent) {
-		claimed.Store(true)
+	// Tool definitions are prepared before dispatch. Side effects require a durable claim.
+	var claimedID atomic.Int64
+	bound = bound.WithClaimObserver(func(id int64, events []conversation.TickerEvent) {
+		claimedID.Store(id)
 		progress.appendTickers(time.Now(), events)
 	})
+	modelCtx = b.withTimerQuestion(modelCtx, wake.mapping, claimedID.Load)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = tools.WithFeishuFileTools(modelCtx, b.registry, func(ctx context.Context) bool {
-		return claimed.Load() && b.matchesAuthorizedScope(ctx, key, scope)
+		return claimedID.Load() > 0 && b.matchesAuthorizedScope(ctx, key, scope)
 	})
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
-	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, imageDir, claimed.Load)
+	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, imageDir, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
 	modelCtx = queueTurn.withTimerWait(modelCtx, scope, nil, &canManage)
 	session := conversation.New(b.model, b.history.writer, key)
@@ -320,11 +321,13 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 	post := func(ctx context.Context, chat, id, content string) error {
 		return createPost(ctx, api, chat, id, content)
 	}
+	questions := newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
+		return updateCard(ctx, api, id, content)
+	}, logger)
+	questions.sendTimer = timerQuestionSender(api)
 	b := bot{cfg: cfg, notices: notices, imageRoot: imageRoot, history: history, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
-		questions: newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
-			return updateCard(ctx, api, id, content)
-		}, logger),
+		questions: questions,
 		react: func(ctx context.Context, sourceID string) {
 			sendStartReaction(ctx, api, sourceID)
 		},

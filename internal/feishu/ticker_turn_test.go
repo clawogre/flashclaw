@@ -123,7 +123,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 									assert.NotContains(t, tool.Function.Description, "ticker")
 								}
 							}
-							assert.NotContains(t, names, "ask_question")
+							assert.Contains(t, names, "ask_question")
 							return tickerFixtureResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"timer fired"}}]}`), nil
 						default:
 							return nil, errors.New("unexpected fixture model request")
@@ -133,6 +133,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				require.NoError(t, err)
 				b := bot{cfg: fixtureConfig, history: NewHistory(store, fixtureConfig, zap.NewNop()), imageRoot: imageRoot,
 					model: provider, logger: zap.NewNop(), loadMemory: func(context.Context) string { return "synthetic memory" },
+					questions: &questions{sendTimer: timerQuestionSender(api)},
 					react: func(context.Context, string) {
 						mu.Lock()
 						observed.reactions++
