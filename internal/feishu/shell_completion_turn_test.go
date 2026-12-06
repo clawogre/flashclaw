@@ -189,6 +189,8 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	ordinaryEntered := make(chan struct{})
 	markOrdinaryEntered := sync.OnceFunc(func() { close(ordinaryEntered) })
 	completionEntered := make(chan struct{})
+	releaseCompletion := make(chan struct{})
+	finishCompletion := sync.OnceFunc(func() { close(releaseCompletion) })
 	markCompletionEntered := sync.OnceFunc(func() { close(completionEntered) })
 	sent := make(chan struct{})
 	markSent := sync.OnceFunc(func() { close(sent) })
@@ -201,6 +203,14 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 				completed.Add(1)
 				assert.Equal(t, liveShellHeading+"\n"+fixtureShellData, input)
 				markCompletionEntered()
+				select {
+				case <-releaseCompletion:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				batch, err := conversation.TakeFollowUps(ctx)
+				assert.NoError(t, err)
+				assert.Empty(t, batch)
 				return "fixture final", nil
 			}
 			if input == "after completion" {
@@ -281,18 +291,18 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	defer stopSecond()
 	q, shutdownSecond := b.startInbox(context.WithoutCancel(secondClock))
 	defer shutdownSecond()
+	defer finishCompletion()
 	receive(t, completionEntered)
+	evt.Event.Message.MessageId = new("om_after")
+	evt.Event.Message.Content = new(`{"text":"after completion"}`)
+	require.NoError(t, b.receiver(q)(ctx, evt))
+	finishCompletion()
 	receive(t, sent)
+	receive(t, replied)
 	stopSecond()
 	q.workers.Wait()
 	assert.EqualValues(t, 1, completed.Load())
 	assert.EqualValues(t, 1, posts.Load())
-
-	evt.Event.Message.MessageId = new("om_after")
-	evt.Event.Message.Content = new(`{"text":"after completion"}`)
-	require.NoError(t, b.receiver(q)(ctx, evt))
-	receive(t, replied)
-	q.workers.Wait()
 
 	// An allowed lane cannot consume an event from a different mapping.
 	seedPendingFeishuShell(t, h.writer, mapping.Key, "mismatched")

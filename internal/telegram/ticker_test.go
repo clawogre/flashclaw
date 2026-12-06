@@ -361,20 +361,19 @@ func TestTickerIdleReusesMostRecentProgress(t *testing.T) {
 		ctx, requests, provider := tickerTestModel(t, "openai")
 		_, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 		method, id, prefix := "sendMessage", "", ""
-		for _, step := range []struct {
-			minute int
-			stamp  string
-		}{{5, "18:11"}, {10, "18:12"}} {
-			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(time.Duration(step.minute)*time.Minute))
+		for _, minute := range []int{5, 10} {
+			triggerStamp := time.Now().In(beijingLocation).Format("15:04:05")
+			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(time.Duration(minute)*time.Minute))
 			req := waitTicker(t, ctx, requests)
-			checkTickerEvents(t, req.items[len(req.items)-1].text, step.minute)
-			trigger := prefix + step.stamp + " " + tickerTestTrigger
+			checkTickerEvents(t, req.items[len(req.items)-1].text, minute)
+			trigger := prefix + triggerStamp + " " + tickerTestTrigger
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), method, trigger, id)
-			if step.minute == 5 {
+			if minute == 5 {
 				time.Sleep(time.Second)
 			}
+			completionStamp := time.Now().In(beijingLocation).Format("15:04:05")
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
-			completed := trigger + "\n18:12 " + tickerTestCompletion
+			completed := trigger + "\n" + completionStamp + " " + tickerTestCompletion
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", completed, "101")
 			method, id, prefix = "editMessageText", "101", completed+"\n"
 		}

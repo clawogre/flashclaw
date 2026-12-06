@@ -45,7 +45,7 @@ func TestInboxTimerFIFO(t *testing.T) {
 				case <-ctx.Done():
 					return
 				}
-				ctx = ctx.(queuedTurnContext).withTimerWait(ctx, wake.mapping.Scope, nil, nil)
+				ctx = ctx.(queuedTurnContext).withTurnInput(ctx, wake.mapping.Scope, turnInputOptions{})
 				got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
 				assert.JSONEq(t, `{"reason":"timeout"}`, got.Output)
 				batch, err := conversation.TakeFollowUps(ctx)

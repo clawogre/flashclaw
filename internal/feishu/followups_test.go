@@ -1,0 +1,468 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
+	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
+)
+
+const followUpProgressLine = "↪️ 已接入补充"
+
+func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
+	for _, backend := range []string{"openai", "codex"} {
+		for _, tc := range []struct {
+			name               string
+			group, timer, wait bool
+		}{
+			{name: "private message"},
+			{name: "group message", group: true},
+			{name: "standalone timer", group: true, timer: true},
+			{name: "standalone timer wait", timer: true, wait: true},
+		} {
+			t.Run(backend+"/"+tc.name, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					const supplement = "Use violet instead"
+					const answer = "The answer is violet"
+					ctx := t.Context()
+					history := testHistory(t, fixtureConfig)
+					initial, next := fixtureEvent(t), fixtureEvent(t)
+					body := supplement
+					if tc.group {
+						fixtureGroup(initial.Event.Message)
+						fixtureGroup(next.Event.Message)
+						body = "@_user_1 " + body
+					}
+					next.Event.Message.MessageId = new("om_follow")
+					content, err := json.Marshal(map[string]string{"text": body})
+					require.NoError(t, err)
+					next.Event.Message.Content = new(string(content))
+					in, ok := accept(fixtureConfig, initial)
+					require.True(t, ok)
+					scope := scopeFor(fixtureConfig, in)
+					key, err := history.writer.ResolveFeishuKey(ctx, scope)
+					require.NoError(t, err)
+					mapping := sqlite.FeishuMapping{Key: key, Scope: scope}
+					if tc.timer {
+						mapping = setTickerFixture(t, history.writer, scope, tickerHandoffDue)
+						fireHandoffFixture(t, history.writer, mapping)
+					}
+
+					var requests int
+					transport := skillTransport(func(r *http.Request) (*http.Response, error) {
+						defer r.Body.Close()
+						data, err := io.ReadAll(r.Body)
+						if err != nil {
+							return nil, err
+						}
+						requests++
+						switch requests {
+						case 1:
+							assert.NotContains(t, string(data), supplement)
+							if tc.timer {
+								assert.Contains(t, string(data), "platform-generated")
+							}
+							if tc.wait {
+								return followUpToolResponse(backend, "wait_for", `{"seconds":60}`, false), nil
+							}
+							return followUpToolResponse(backend, "manage_ticker", `{"action":"list"}`, true), nil
+						case 2:
+							var request struct {
+								Messages []struct {
+									Role    string
+									Content json.RawMessage
+								}
+								Input []struct {
+									Role    string
+									Content json.RawMessage
+								}
+							}
+							if assert.NoError(t, json.Unmarshal(data, &request)) {
+								items := append(request.Messages, request.Input...)
+								if assert.NotEmpty(t, items) {
+									last := items[len(items)-1]
+									assert.Equal(t, "user", last.Role)
+									assert.Contains(t, string(last.Content), supplement)
+								}
+							}
+							if tc.wait {
+								assert.Contains(t, string(data), "follow_up")
+							} else {
+								assert.Contains(t, string(data), "tickers")
+								assert.Contains(t, string(data), "newer user")
+							}
+							if backend == "codex" {
+								return followUpCodexResponse([]map[string]any{{
+									"type": "message", "role": "assistant", "content": []map[string]string{{"type": "output_text", "text": answer}},
+								}}), nil
+							}
+							return fixtureResponse(http.StatusOK, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"`+answer+`"}}]}`), nil
+						default:
+							return nil, errors.New("unexpected extra model request")
+						}
+					})
+					provider := followUpFixtureProvider(t, backend, transport)
+					toolEntered, releaseTool := make(chan struct{}), make(chan struct{})
+					release := sync.OnceFunc(func() { close(releaseTool) })
+					posts := make(chan string, 4)
+					reactions := make(chan string, 4)
+					var creates, updates []string
+					recordCard := func(content string) (string, error) {
+						creates = append(creates, content)
+						return "om_card", nil
+					}
+					b := bot{cfg: fixtureConfig, history: history, logger: zap.NewNop(), imageRoot: t.TempDir(),
+						model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+							conversation.ReportReasoningSummary(ctx, "existing progress")
+							return provider.Complete(tools.WithExecutionObserver(ctx, func(_ string, args string) func() {
+								if !strings.Contains(args, "remove") {
+									close(toolEntered)
+									if !tc.wait {
+										<-releaseTool
+									}
+								} else {
+									t.Error("superseded timer removal executed")
+								}
+								return func() {}
+							}), messages)
+						}),
+						reply: func(_ context.Context, in incoming, content string) error {
+							assert.Equal(t, "om_first", in.id)
+							posts <- content
+							return nil
+						},
+						timerPost: func(_ context.Context, chat, _, content string) error {
+							assert.True(t, tc.timer)
+							assert.Equal(t, scope.ChatID, chat)
+							posts <- content
+							return nil
+						},
+						react: func(ctx context.Context, id string) {
+							if id == "om_follow" {
+								turns, err := history.writer.NewestTurns(ctx, key, 0, 1<<63-1, 2)
+								if assert.NoError(t, err) && assert.Len(t, turns, 1) {
+									assert.Contains(t, turns[0].User, "\n\n"+supplement)
+								}
+							}
+							reactions <- id
+						},
+						cards: &progressCards{
+							create: func(_ context.Context, source, content string) (string, error) {
+								assert.Equal(t, "om_first", source)
+								return recordCard(content)
+							},
+							createTimer: func(_ context.Context, chat, _, content string) (string, error) {
+								assert.Equal(t, scope.ChatID, chat)
+								return recordCard(content)
+							},
+							update: func(_ context.Context, id, content string) error {
+								assert.Equal(t, "om_card", id)
+								updates = append(updates, content)
+								return nil
+							},
+						},
+					}
+					q := newInbox(ctx, b.cfg, b.turn)
+					q.handleTimer = b.timerTurn
+					defer q.close()
+					defer release()
+					submit := b.receiver(q)
+					if tc.timer {
+						require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+					} else {
+						require.NoError(t, submit(ctx, initial))
+					}
+					select {
+					case <-toolEntered:
+					case <-time.After(5 * time.Second):
+						t.Fatal("model did not start the fixture tool")
+					}
+					time.Sleep(progressInterval)
+					synctest.Wait()
+					require.Len(t, creates, 1)
+					assert.NotContains(t, creates[0], followUpProgressLine)
+					before := time.Now()
+					require.NoError(t, submit(ctx, next))
+					require.NoError(t, submit(ctx, next))
+					if !tc.wait {
+						synctest.Wait()
+						assert.Equal(t, 1, requests)
+						assert.Empty(t, updates)
+						assert.Empty(t, posts)
+						if tc.timer {
+							assert.Empty(t, reactions)
+						} else {
+							assert.Len(t, reactions, 1)
+						}
+					}
+					release()
+					q.workers.Wait()
+					if tc.wait {
+						assert.Equal(t, before, time.Now())
+					}
+					require.NoError(t, submit(ctx, next))
+					q.workers.Wait()
+					assert.Equal(t, 2, requests)
+					require.Len(t, posts, 1)
+					assert.Equal(t, richText(answer), <-posts)
+					require.Len(t, creates, 1)
+					require.Len(t, updates, 1)
+					assert.Equal(t, 1, strings.Count(updates[0], followUpProgressLine))
+					assert.Contains(t, updates[0], creates[0])
+					assert.NotContains(t, updates[0], supplement)
+					if !tc.timer {
+						require.Len(t, reactions, 2)
+						assert.Equal(t, "om_first", <-reactions)
+					}
+					require.Len(t, reactions, 1)
+					assert.Equal(t, "om_follow", <-reactions)
+
+					turns := handoffFixtureTurns(t, history.writer, mapping)
+					require.Len(t, turns, 1)
+					assert.True(t, strings.HasSuffix(turns[0].User, "\n\n"+supplement))
+					assert.Equal(t, answer, turns[0].Assistant)
+					require.Len(t, turns[0].ToolRounds, 1)
+					calls := turns[0].ToolRounds[0].Calls
+					if tc.wait {
+						require.Len(t, calls, 1)
+						assert.JSONEq(t, `{"reason":"follow_up"}`, calls[0].HistoryResult())
+					} else {
+						require.Len(t, calls, 2)
+						assert.Contains(t, calls[0].HistoryResult(), "tickers")
+						assert.Contains(t, calls[1].HistoryResult(), "newer user")
+					}
+				})
+			})
+		}
+	}
+}
+
+func followUpFixtureProvider(t *testing.T, backend string, transport http.RoundTripper) conversation.Model {
+	t.Helper()
+	if backend == "openai" {
+		provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Fixture prompt", &http.Client{Transport: transport})
+		require.NoError(t, err)
+		return provider
+	}
+	previous := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = previous })
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0700))
+	tokens, err := json.Marshal(map[string]any{
+		"access_token": "fixture-access", "refresh_token": "fixture-refresh", "account_id": "fixture-account", "expires_at": time.Now().Add(time.Hour),
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "tokens.json"), tokens, 0600))
+	session, err := codex.NewSession(dir)
+	require.NoError(t, err)
+	provider, err := codex.NewModel(session, "gpt-6.2-astra", "Fixture prompt", "")
+	require.NoError(t, err)
+	return provider
+}
+
+func followUpToolResponse(backend, name, args string, withRemoval bool) *http.Response {
+	type call struct{ id, name, args string }
+	calls := []call{{"fixture_first", name, args}}
+	if withRemoval {
+		calls = append(calls, call{"fixture_remove", "manage_ticker", `{"action":"remove","name":"reminder"}`})
+	}
+	wire := make([]map[string]any, 0, len(calls))
+	for _, c := range calls {
+		if backend == "codex" {
+			wire = append(wire, map[string]any{
+				"type": "function_call", "call_id": c.id, "name": c.name, "arguments": c.args, "status": "completed",
+			})
+		} else {
+			wire = append(wire, map[string]any{
+				"id": c.id, "type": "function", "function": map[string]string{"name": c.name, "arguments": c.args},
+			})
+		}
+	}
+	if backend == "codex" {
+		return followUpCodexResponse(wire)
+	}
+	body, _ := json.Marshal(map[string]any{"choices": []map[string]any{{
+		"finish_reason": "tool_calls", "message": map[string]any{"role": "assistant", "tool_calls": wire},
+	}}})
+	return fixtureResponse(http.StatusOK, string(body))
+}
+
+func followUpCodexResponse(output []map[string]any) *http.Response {
+	body, _ := json.Marshal(map[string]any{
+		"type": "response.completed", "response": map[string]any{"status": "completed", "output": output},
+	})
+	return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}},
+		Body: io.NopCloser(strings.NewReader("data: " + string(body) + "\n\n"))}
+}
+
+type failingFollowUpStore struct{ conversation.ContextStore }
+
+func (failingFollowUpStore) AddTurnInputs(context.Context, conversation.Key, int64, string) error {
+	return errors.New("fixture write failure")
+}
+
+func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
+	ctx := t.Context()
+	history := testHistory(t, fixtureConfig)
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	key, err := history.writer.ResolveFeishuKey(ctx, scope)
+	require.NoError(t, err)
+	l := &lane{waiting: []laneWork{{message: incoming{id: "om_next", text: "supplement", privateAuthorized: true}}}}
+	turn := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1}, lane: l, scope: scope}
+	progress := new(progressHistory)
+	var reactions sync.WaitGroup
+	b := bot{react: func(context.Context, string) { t.Error("reacted to unsaved input") }}
+	session := conversation.New(modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+		batch, err := conversation.TakeFollowUps(ctx)
+		assert.Empty(t, batch)
+		return "", err
+	}), failingFollowUpStore{history.writer}, key)
+	_, err = session.Reply(turn.withTurnInput(ctx, scope, turnInputOptions{
+		report: b.followUpReporter(ctx, progress, &reactions),
+	}), "initial")
+	reactions.Wait()
+	require.ErrorIs(t, err, conversation.ErrHistory)
+	assert.Empty(t, progress.snapshot())
+	turns := handoffFixtureTurns(t, history.writer, sqlite.FeishuMapping{Key: key, Scope: scope})
+	require.Len(t, turns, 1)
+	assert.Equal(t, "initial", turns[0].User)
+}
+
+func TestFeishuFollowUpClaimAndCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	next := laneWork{message: incoming{id: "om_next", text: "first", privateAuthorized: true}}
+	last := laneWork{message: incoming{id: "om_last", text: "second", privateAuthorized: true}}
+	l := &lane{waiting: []laneWork{next}}
+	q := &inbox{pending: 1}
+	turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope}
+	var claimed bool
+	checkpoint := turn.withTurnInput(t.Context(), scope, turnInputOptions{claimed: func() bool { return claimed }})
+	batch, err := conversation.TakeFollowUps(checkpoint)
+	require.NoError(t, err)
+	assert.Empty(t, batch)
+	assert.Equal(t, []laneWork{next}, l.waiting)
+	assert.Equal(t, 1, q.pending)
+	assert.Empty(t, l.consumed)
+
+	claimed = true
+	batch, err = conversation.TakeFollowUps(checkpoint)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"first"}, batch)
+	assert.Equal(t, []string{"om_next"}, l.consumed)
+	assert.Zero(t, q.pending)
+
+	l.waiting = append(l.waiting, last)
+	q.pending++
+	cancel()
+	batch, err = conversation.TakeFollowUps(checkpoint)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, batch)
+	assert.Equal(t, []laneWork{last}, l.waiting)
+	assert.Equal(t, 1, q.pending)
+}
+
+func TestFeishuFollowUpAfterFinalCheckpointStartsNextTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		history := testHistory(t, fixtureConfig)
+		first, late := fixtureEvent(t), fixtureEvent(t)
+		late.Event.Message.MessageId = new("om_late")
+		late.Event.Message.Content = new(`{"text":"arrived after final checkpoint"}`)
+		publishing, release := make(chan struct{}), make(chan struct{})
+		finish := sync.OnceFunc(func() { close(release) })
+		var posted []string
+		b := bot{cfg: fixtureConfig, history: history, logger: zap.NewNop(), imageRoot: t.TempDir(),
+			model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+				batch, err := conversation.TakeFollowUps(ctx)
+				assert.Empty(t, batch)
+				return messages[len(messages)-1].Content, err
+			}),
+			reply: func(ctx context.Context, in incoming, content string) error {
+				assert.Equal(t, richText(in.text), content)
+				if in.id == "om_first" {
+					close(publishing)
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return ctx.Err()
+					}
+				}
+				posted = append(posted, in.id)
+				return nil
+			},
+			cards: &progressCards{
+				create: func(context.Context, string, string) (string, error) {
+					t.Error("late message produced a follow-up card")
+					return "", nil
+				},
+			},
+		}
+		q := newInbox(ctx, b.cfg, b.turn)
+		defer q.close()
+		defer finish()
+		submit := b.receiver(q)
+		require.NoError(t, submit(ctx, first))
+		select {
+		case <-publishing:
+		case <-time.After(5 * time.Second):
+			t.Fatal("first turn did not reach reply publication")
+		}
+		require.NoError(t, submit(ctx, late))
+		finish()
+		q.workers.Wait()
+		assert.Equal(t, []string{"om_first", "om_late"}, posted)
+	})
+}
+
+func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
+	ctx := t.Context()
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	mapping := sqlite.FeishuMapping{Scope: scope}
+	work := func(text string) laneWork {
+		return laneWork{message: incoming{id: text, text: text, privateAuthorized: true}}
+	}
+	for _, tc := range []struct {
+		name    string
+		barrier laneWork
+	}{
+		{"image", laneWork{message: incoming{image: true, privateAuthorized: true}}},
+		{"timer", laneWork{timer: &tickerWake{mapping: mapping}}},
+		{"shell completion", laneWork{shell: &mapping}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := &lane{waiting: []laneWork{work("first"), work("second"), tc.barrier, work("later")}}
+			q := &inbox{pending: len(l.waiting)}
+			turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope}
+			checkpoint := turn.withTurnInput(ctx, scope, turnInputOptions{})
+			batch, err := conversation.TakeFollowUps(checkpoint)
+			require.NoError(t, err)
+			assert.Equal(t, []string{"first", "second"}, batch)
+			batch, err = conversation.TakeFollowUps(checkpoint)
+			require.NoError(t, err)
+			assert.Empty(t, batch)
+			assert.Equal(t, []laneWork{tc.barrier, work("later")}, l.waiting)
+			assert.Equal(t, 2, q.pending)
+		})
+	}
+}

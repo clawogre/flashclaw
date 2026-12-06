@@ -445,7 +445,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		for range 25 {
 			activity("exec_shell", detail)
 		}
-		boundaryDetail := "xxxx"
+		boundaryDetail := "x"
 		boundaryLine := "08:01:00 🛠️ " + boundaryDetail
 		activity("exec_shell", boundaryDetail) // Exactly 4096 including separator.
 		full := nextReasoningSummaryCall(t, calls, "editMessageText")
