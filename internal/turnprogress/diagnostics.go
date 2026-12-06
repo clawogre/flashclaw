@@ -124,7 +124,7 @@ func FormatTurnError(detail, diagnostic, timestamp, turnID, reason, version stri
 }
 
 // LogTurnError writes the common fields and returns the RFC3339 occurrence
-// time. It uses the error only for its type and fixed protocol label. The caller
+// time. It uses the error only for its type and fixed Codex labels. The caller
 // must select diagnostic text appropriate for its sinks.
 func LogTurnError(logger *zap.Logger, message string, err error, diagnostic, reason string, now time.Time) string {
 	timestamp := now.Format(time.RFC3339)
@@ -132,6 +132,9 @@ func LogTurnError(logger *zap.Logger, message string, err error, diagnostic, rea
 		zap.String("error", diagnostic), zap.String("occurred_at", timestamp)}
 	if protocol := codex.ProtocolReason(err); protocol != "" {
 		fields = append(fields, zap.String("protocol_reason", protocol))
+	}
+	if request := codex.RequestFailureReason(err); request != "" {
+		fields = append(fields, zap.String("codex_request_reason", request))
 	}
 	logger.Warn(message, fields...)
 	return timestamp

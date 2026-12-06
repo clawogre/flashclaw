@@ -485,6 +485,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	generation := tracing.StartGeneration(ctx, "codex-oauth", operation, m.name, b)
 	options.generation = generation
 	phase := "request"
+	var requestReason string
 	defer func() {
 		if generation == nil {
 			return
@@ -498,6 +499,8 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		reason := ProtocolReason(err)
 		var summary *summaryParameterError
 		switch {
+		case requestReason != "":
+			reason = requestReason
 		case errors.As(err, &summary):
 			reason = "reasoning_summary_rejected"
 		case errors.Is(err, ErrRateLimited):
@@ -534,8 +537,14 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	defer release()
 	resp, err := c.post(dispatch, c.endpoints.responses, "application/json", bytes.NewReader(b), headers)
 	if err != nil {
+		if resp == nil {
+			requestReason = classifyRequestFailure(err)
+		}
 		if ctx.Err() != nil {
 			return completion{}, ctx.Err()
+		}
+		if requestReason != "" {
+			return completion{}, &inferenceRequestError{cause: err, reason: requestReason}
 		}
 		return completion{}, fmt.Errorf("send Codex inference request: %w", err)
 	}
@@ -1099,7 +1108,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		case err == context.Canceled || err == context.DeadlineExceeded:
 			return completion{}, err
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-			return completion{}, &transportError{err}
+			return completion{}, &transportError{cause: err}
 		}
 		if errors.Is(err, bufio.ErrTooLong) {
 			return completion{}, sseEventSizeLimit

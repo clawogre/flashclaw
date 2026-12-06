@@ -3,6 +3,10 @@ package turnprogress
 import (
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -58,6 +62,47 @@ func TestLogTurnErrorUsesSelectedDiagnostic(t *testing.T) {
 		"occurred_at":     timestamp,
 		"protocol_reason": "unspecified",
 	}, entries[0].ContextMap())
+}
+
+type requestFailureTransport struct{ cause error }
+
+func (tr requestFailureTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	defer req.Body.Close()
+	return nil, tr.cause
+}
+
+func TestLogTurnErrorIncludesCodexInferenceRequestReason(t *testing.T) {
+	const private = "fixture private proxy password"
+	defaultTransport := http.DefaultTransport
+	http.DefaultTransport = requestFailureTransport{cause: fmt.Errorf("%s: %w", private, io.EOF)}
+	t.Cleanup(func() { http.DefaultTransport = defaultTransport })
+
+	state := t.TempDir()
+	require.NoError(t, os.Chmod(state, 0700))
+	tokens := fmt.Sprintf(`{"access_token":"fixture-access","refresh_token":"fixture-refresh","account_id":"fixture-account","expires_at":%q}`,
+		time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+	require.NoError(t, os.WriteFile(filepath.Join(state, "tokens.json"), []byte(tokens), 0600))
+	session, err := codex.NewSession(state)
+	require.NoError(t, err)
+	p, err := codex.NewModel(session, "fixture-model", "", "")
+	require.NoError(t, err)
+	_, err = p.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture"}})
+	require.ErrorIs(t, err, io.EOF)
+	err = fmt.Errorf("turn: %w", err)
+
+	core, logs := observer.New(zap.WarnLevel)
+	logger := zap.New(core)
+	reason, detail := ModelTurnErrorDetails(err)
+	assert.Empty(t, reason)
+	assert.Empty(t, detail)
+	LogTurnError(logger, "turn failed", err, err.Error(), "model_error", time.Now())
+	entries := logs.All()
+	require.Len(t, entries, 1)
+	fields := entries[0].ContextMap()
+	assert.Equal(t, "eof", fields["codex_request_reason"])
+	assert.Equal(t, "model_error", fields["reason"])
+	assert.Equal(t, "turn: send Codex inference request: Codex HTTP request failed", fields["error"])
+	assert.NotContains(t, fmt.Sprint(fields), private)
 }
 
 func TestSharedTurnErrorDetails(t *testing.T) {

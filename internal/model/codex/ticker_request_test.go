@@ -105,6 +105,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			} else {
 				require.ErrorContains(t, err, "unauthorized Feishu timer scope")
 			}
+			assert.Empty(t, RequestFailureReason(err))
 			assert.Zero(t, id)
 			assert.Zero(t, requests.Load())
 			pending, err := bound.HasPendingTickerEvents(ctx, key)
