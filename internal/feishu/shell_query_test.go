@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
@@ -67,6 +68,12 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			require.Positive(t, generation)
 			jobScope := conversation.ShellJobScope{Key: key, Generation: generation}
 			finished := seed(jobScope, false)
+			legacy := finished
+			finished.ID = generatedid.New(generatedid.Job)
+			created, err := store.CreateShellJob(ctx, jobScope, finished.ID, finished.Name)
+			require.NoError(t, err)
+			require.True(t, created)
+			require.NoError(t, store.SaveShellJob(ctx, jobScope, finished))
 			running := seed(jobScope, true)
 			telegramScope := conversation.ShellJobScope{ChatID: 123}
 			foreign := []string{old.ID, seed(telegramScope, false).ID}
@@ -104,7 +111,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					queryIndex := slices.IndexFunc(defs, func(def tools.Definition) bool { return def.Name == "query_shell" })
 					require.NotEqual(t, -1, queryIndex)
 					assert.NotContains(t, defs[queryIndex].Description, "wait")
-					assert.JSONEq(t, `{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^[A-Z2-7]{26,}$"}}}`, string(defs[queryIndex].Parameters))
+					assert.JSONEq(t, `{"type":"object","additionalProperties":false,"required":["id"],"properties":{"id":{"type":"string","pattern":"^(job_[A-Za-z0-9_-]{16}|[A-Z2-7]{26,})$"}}}`, string(defs[queryIndex].Parameters))
 					assert.False(t, slices.ContainsFunc(defs, func(def tools.Definition) bool { return def.Name == "exec_shell" }))
 					assert.JSONEq(t, `{"error":"unknown tool"}`, bound.Execute(modelCtx, "exec_shell", `{}`).Output)
 
@@ -114,6 +121,10 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					want, err := json.Marshal(finished)
 					require.NoError(t, err)
 					assert.JSONEq(t, string(want), query(modelCtx, finished.ID))
+					legacyJSON, err := json.Marshal(legacy)
+					require.NoError(t, err)
+					assert.JSONEq(t, string(legacyJSON), query(modelCtx, legacy.ID))
+					assert.JSONEq(t, missing, query(modelCtx, generatedid.New(generatedid.Turn)))
 					assert.JSONEq(t, `{"error":"shell job state is unavailable"}`, query(modelCtx, running.ID))
 					for _, id := range foreign {
 						assert.JSONEq(t, missing, query(modelCtx, id))
@@ -169,7 +180,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 				key.ChatID, key.ThreadID, generation).Scan(&pendingCount, &pendingID)
 			require.NoError(t, err)
 			assert.Equal(t, 1, pendingCount)
-			assert.Equal(t, finished.ID, pendingID)
+			assert.Equal(t, legacy.ID, pendingID)
 
 			read := history.bindShellQuery(ctx, key, scope)
 			require.NotNil(t, read)

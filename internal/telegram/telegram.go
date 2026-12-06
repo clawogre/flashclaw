@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"net/http"
@@ -17,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -707,7 +707,7 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 }
 
 func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue *topicInbox, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) (sent, remaining *pendingQuestion) {
-	turnID := rand.Text()
+	turnID := generatedid.New(generatedid.Turn)
 	ctx = queue.beginDebugTurn(ctx, item.messageID, turnID)
 	defer queue.finishDebugTurn()
 	allowTyping := item.messageID == 0 || markReceived(ctx, b, k, item.messageID)

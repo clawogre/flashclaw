@@ -22,6 +22,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 )
 
@@ -151,7 +152,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	parseStarted := func(r response) string {
 		t.Helper()
 		var res conversation.ShellJob
-		if err := json.Unmarshal([]byte(r.output), &res); err != nil || len(res.ID) < 26 || res.State != conversation.ShellRunning {
+		if err := json.Unmarshal([]byte(r.output), &res); err != nil || !generatedid.Valid(generatedid.Job, res.ID) || res.State != conversation.ShellRunning {
 			t.Fatalf("%s returned %s, %v", r.request, r.output, err)
 		}
 		return res.ID

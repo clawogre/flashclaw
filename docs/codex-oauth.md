@@ -8,7 +8,7 @@ Codex OAuth 供应商使用内置端点及 `codex.state_dir` 的登录状态；�
 
 ## 聊天请求路由
 
-普通 Codex 推理请求在 HTTP 头 `session-id` 和 JSON 字段 `prompt_cache_key` 中使用同一个随机 ID。第一次使用时按聊天和话题存入 SQLite，压缩和重启后沿用，`/new` 清除旧 ID 并在下一次 Codex 推理时生成新 ID。没有会话范围或无法读取或保存 ID 时，该次推理及其续轮共用一个临时 ID。
+普通 Codex 推理请求在 HTTP 头 `session-id` 和 JSON 字段 `prompt_cache_key` 中使用同一个路由 ID。新分配使用 `rte_…`，已有 ID 原样沿用。第一次使用时按聊天和话题存入 SQLite，压缩和重启后沿用，`/new` 清除旧 ID 并在下一次 Codex 推理时生成新 ID。没有会话范围或无法读取或保存 ID 时，该次推理及其续轮共用一个临时 ID。
 
 每个逻辑回合的首个请求省略 `x-codex-turn-state`。收到 HTTP 200 响应并确认其为 SSE 流时，若响应头首次提供非空值，本回合的工具续轮、追加输入和现有重试原样回传该值。检测到外部替换 OAuth 凭据时，即使工作区相同，也会丢弃旧值。当前进程从已知凭据执行刷新时保留该值。压缩和后台摘要独立运行。路由头不进入日志或追踪元数据，开启内容采集时可在原始请求 JSON 中看到 `prompt_cache_key`。
 

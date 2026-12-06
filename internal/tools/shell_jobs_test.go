@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 )
 
@@ -107,7 +108,7 @@ while [[ ! -e release ]]; do sleep .02; done
 printf '%%0*d' %d 0; printf '%%0*d' %d 0 >&2
 exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	started := shellToolCall[shellStartResult](t, turn, set, "exec_shell", ShellArgs{Command: command, Description: "构建 RPM"})
-	require.GreaterOrEqual(t, len(started.ID), 26)
+	require.True(t, generatedid.Valid(generatedid.Job, started.ID))
 	require.Equal(t, conversation.ShellRunning, started.State)
 	require.Equal(t, []string{"exec_shell 构建 RPM", "shell_handoff 构建 RPM"}, progress)
 	cancel()
@@ -1087,7 +1088,7 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	require.NoError(t, fixture.Start())
 	defer func() { _ = fixture.Process.Kill(); _ = fixture.Wait() }()
 	r := bufio.NewScanner(pipe)
-	if !r.Scan() || len(r.Text()) < 26 {
+	if !r.Scan() || !generatedid.Valid(generatedid.Job, r.Text()) {
 		t.Fatalf("crash fixture job ID = %q, %v", r.Text(), r.Err())
 	}
 	jobID := r.Text()

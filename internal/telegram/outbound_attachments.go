@@ -3,7 +3,6 @@ package telegram
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"image/jpeg"
@@ -20,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 )
 
@@ -52,7 +52,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 	var msg *models.Message
 	if !slices.ContainsFunc(files, func(file preparedAttachment) bool { return file.kind != "photo" }) {
 		uploadCtx := context.WithValue(ctx, richPhotoUploadKey{}, true)
-		batch := rand.Text()
+		batch := generatedid.New(generatedid.AttachmentBatch)
 		msg, err = sendRichReply(uploadCtx, b, k, func() models.InputRichMessage { return richPhotoReply(reply, files, batch) })
 		if reason := finalReplyFallbackReason(err); reason != "" && ctx.Err() == nil {
 			logger.Warn("Telegram rejected the rich photo reply", zap.String("reason", reason))

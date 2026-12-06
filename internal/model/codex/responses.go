@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"encoding/json/jsontext"
 	"errors"
@@ -18,6 +17,7 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tools"
@@ -144,7 +144,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	sessionID := conversation.RoutingSessionID(ctx)
 	if sessionID == "" {
-		sessionID = rand.Text()
+		sessionID = generatedid.New(generatedid.Route)
 	}
 	routing := turnRouting{sessionID: sessionID}
 	req := map[string]any{

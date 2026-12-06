@@ -24,6 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
@@ -146,7 +147,7 @@ func shellFixtureJob(t *testing.T, req tickerTestRequest, id string, state conve
 	t.Helper()
 	var job conversation.ShellJob
 	result := shellFixtureToolResult(t, req, id)
-	if err := json.Unmarshal([]byte(result), &job); err != nil || len(job.ID) < 26 || job.State != state {
+	if err := json.Unmarshal([]byte(result), &job); err != nil || !generatedid.ValidJob(job.ID) || job.State != state {
 		t.Fatalf("job %q = %s, %v", id, result, err)
 	}
 	return job
@@ -369,6 +370,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			req = waitTicker(t, ctx, requests)
 			checkLiveShellEvents(t, req)
 			id := shellFixtureJob(t, req, "release", conversation.ShellRunning).ID
+			require.True(t, generatedid.Valid(generatedid.Job, id))
 			req.reply <- tickerTestResponse{text: "Fixture started"}
 			waitShellFixtureAnswer(t, ctx, outputs, thread, "Fixture started")
 
