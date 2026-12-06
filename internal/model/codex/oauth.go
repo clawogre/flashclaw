@@ -123,7 +123,10 @@ type exchangeCode struct {
 
 // Transport errors can include URLs, proxy credentials, and implementation
 // diagnostics. Keep the cause available without including them in Error().
-type transportError struct{ cause error }
+type transportError struct {
+	cause        error
+	construction bool
+}
 
 func (*transportError) Error() string   { return "Codex HTTP request failed" }
 func (e *transportError) Unwrap() error { return e.cause }
@@ -131,7 +134,7 @@ func (e *transportError) Unwrap() error { return e.cause }
 func (c client) post(ctx context.Context, uri, contentType string, body io.Reader, headers map[string]string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uri, body)
 	if err != nil {
-		return nil, &transportError{err}
+		return nil, &transportError{cause: err, construction: true}
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("User-Agent", userAgent)
@@ -141,7 +144,7 @@ func (c client) post(ctx context.Context, uri, contentType string, body io.Reade
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return nil, &transportError{err}
+		return resp, &transportError{cause: err}
 	}
 	return resp, nil
 }
