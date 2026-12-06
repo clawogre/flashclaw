@@ -2,7 +2,9 @@ package turnprogress
 
 import (
 	"context"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf16"
@@ -134,7 +136,19 @@ func ToolActivityLine(name, detail string) string {
 	case "query_shell":
 		return "🔎 查询任务：「" + detail + "」"
 	case "wait_for":
-		return "⏳ 等待 " + detail + " 秒"
+		seconds, err := strconv.Atoi(detail)
+		if err != nil || seconds <= 0 {
+			return ""
+		}
+		minutes, remainder := seconds/60, seconds%60
+		switch {
+		case minutes == 0:
+			return fmt.Sprintf("⏳ 等待 %d秒", remainder)
+		case remainder == 0:
+			return fmt.Sprintf("⏳ 等待 %d分", minutes)
+		default:
+			return fmt.Sprintf("⏳ 等待 %d分%d秒", minutes, remainder)
+		}
 	case "manage_ticker":
 		action, timer, _ := strings.Cut(detail, " ")
 		switch action {

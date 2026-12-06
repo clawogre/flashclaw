@@ -82,7 +82,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				first := waitTicker(t, ctx, requests)
 				checkReactions(1)
 				startWaitFor(t, first, "follow", `{}`)
-				checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "⏳ 等待 60 秒", "")
+				checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "⏳ 等待 1分", "")
 
 				batches <- []models.Update{
 					update(2, 2, key.ThreadID, key.ChatID, userID+1, "wrong user"),
