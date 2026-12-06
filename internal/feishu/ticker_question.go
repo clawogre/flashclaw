@@ -27,23 +27,28 @@ func (b bot) withTimerQuestion(turnCtx context.Context, mapping sqlite.FeishuMap
 		if id <= 0 || generationErr != nil {
 			return tools.FeishuQuestionAnswer{}, errTimerQuestionUnavailable
 		}
-		check := func(ctx context.Context) error {
+		contextErr := func(ctx context.Context) error {
 			if err := turnCtx.Err(); err != nil {
 				return err
 			}
-			if err := ctx.Err(); err != nil {
+			return ctx.Err()
+		}
+		check := func(ctx context.Context) error {
+			if err := contextErr(ctx); err != nil {
 				return err
 			}
 			// Apply the same private-chat and group rules as inbound routing.
-			if !b.history.authorizeShellScope(ctx, scope) || !allowsScope(qs.cfg, scope) ||
-				!b.matchesAuthorizedScope(ctx, key, scope) {
+			allowed := b.history.authorizeShellScope(ctx, scope) && allowsScope(qs.cfg, scope) &&
+				b.matchesAuthorizedScope(ctx, key, scope)
+			// The mapping read can fail because this turn expired while reading it.
+			if err := contextErr(ctx); err != nil {
+				return err
+			}
+			if !allowed {
 				return errTimerQuestionUnavailable
 			}
 			current, err := b.history.writer.ShellGeneration(ctx, key)
-			if canceled := turnCtx.Err(); canceled != nil {
-				return canceled
-			}
-			if canceled := ctx.Err(); canceled != nil {
+			if canceled := contextErr(ctx); canceled != nil {
 				return canceled
 			}
 			if err != nil || current != generation || !b.history.authorizeShellScope(ctx, scope) {
@@ -58,7 +63,10 @@ func (b bot) withTimerQuestion(turnCtx context.Context, mapping sqlite.FeishuMap
 		stop := context.AfterFunc(turnCtx, cancel)
 		defer stop()
 		sendKey := "question\x00" + tickerPostKey(mapping, id) + "\x00" + strconv.FormatInt(number.Add(1), 10)
-		return qs.askCard(questionCtx, scope, spec, check, func(ctx context.Context, content string) (string, error) {
+		// Do not wait for AfterFunc to run before rejecting a reply to an
+		// expired timer turn. Admission reads both lifetimes synchronously.
+		admissionErr := func() error { return contextErr(questionCtx) }
+		return qs.askCard(questionCtx, scope, spec, admissionErr, check, func(ctx context.Context, content string) (string, error) {
 			return qs.sendTimer(ctx, scope.ChatID, sendKey, content)
 		})
 	})
