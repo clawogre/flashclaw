@@ -63,7 +63,10 @@ func (b bot) withTimerQuestion(turnCtx context.Context, mapping sqlite.FeishuMap
 		stop := context.AfterFunc(turnCtx, cancel)
 		defer stop()
 		sendKey := "question\x00" + tickerPostKey(mapping, id) + "\x00" + strconv.FormatInt(number.Add(1), 10)
-		return qs.askCard(questionCtx, scope, spec, check, func(ctx context.Context, content string) (string, error) {
+		// Do not wait for AfterFunc to run before rejecting a reply to an
+		// expired timer turn. Admission reads both lifetimes synchronously.
+		admissionErr := func() error { return contextErr(questionCtx) }
+		return qs.askCard(questionCtx, scope, spec, admissionErr, check, func(ctx context.Context, content string) (string, error) {
 			return qs.sendTimer(ctx, scope.ChatID, sendKey, content)
 		})
 	})
