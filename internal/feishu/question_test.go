@@ -352,10 +352,12 @@ func TestFeishuQuestionTextReply(t *testing.T) {
 		name, chat      string
 		group           bool
 		failTogglePatch bool
+		noMention       bool
 	}{
 		{name: "private", chat: "oc_private"},
 		{name: "group during toggle patch", chat: "oc_group", group: true},
 		{name: "group answer accepted before toggle patch fails", chat: "oc_group", group: true, failTogglePatch: true},
+		{name: "group without required mention", chat: "oc_group", group: true, noMention: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
@@ -398,14 +400,19 @@ FlashClaw background shell completions (live platform events`
 						Header: http.Header{"Content-Type": {"application/json"}}}, nil
 				})))
 			logger := zap.NewNop()
-			qs := newQuestions(fixtureConfig, func(_ context.Context, in incoming, _ int, content string) (string, error) {
+			cfg := fixtureConfig
+			if tc.noMention {
+				cfg.GroupChatIDs = []string{tc.chat, "oc_required"}
+				cfg.GroupNoMentionChatIDs = []string{tc.chat}
+			}
+			qs := newQuestions(cfg, func(_ context.Context, in incoming, _ int, content string) (string, error) {
 				card := testQuestionCard{in.chat, "om_card", content}
 				sent <- card
 				return card.id, nil
 			}, func(ctx context.Context, id, content string) error {
 				return updateCard(ctx, api, id, content)
 			}, logger)
-			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), logger: logger, questions: qs,
+			b := bot{cfg: cfg, history: testHistory(t, cfg), logger: logger, questions: qs,
 				imageRoot: filepath.Join(t.TempDir(), "images"),
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					body := messages[len(messages)-1].Content
@@ -429,7 +436,11 @@ FlashClaw background shell completions (live platform events`
 			defer stop()
 			receiveEvent := b.receiver(inbox)
 			event := func(id, parent, body string) *larkim.P2MessageReceiveV1 {
-				return questionTextEvent(t, tc.group, tc.chat, id, parent, body)
+				e := questionTextEvent(t, tc.group && !tc.noMention, tc.chat, id, parent, body)
+				if tc.noMention {
+					e.Event.Message.ChatType = new("group")
+				}
+				return e
 			}
 			submit := func(e *larkim.P2MessageReceiveV1) {
 				t.Helper()
@@ -439,11 +450,13 @@ FlashClaw background shell completions (live platform events`
 			card := receive(t, sent)
 			waitQuestion(t, qs, card, 0)
 			assert.Contains(t, card.content, "引用此卡片")
-			if tc.group {
+			if tc.group && !tc.noMention {
 				assert.Contains(t, card.content, "@ 机器人")
+			} else {
+				assert.NotContains(t, card.content, "@ 机器人")
 			}
 
-			for _, tc := range []struct {
+			for _, denied := range []struct {
 				id     string
 				change func(*larkim.P2MessageReceiveV1)
 			}{
@@ -456,11 +469,14 @@ FlashClaw background shell completions (live platform events`
 				{"om_unmentioned", func(e *larkim.P2MessageReceiveV1) {
 					fixtureGroup(e.Event.Message)
 					e.Event.Message.Mentions = nil
+					if tc.noMention {
+						e.Event.Message.ChatId = new("oc_required")
+					}
 				}},
 				{"om_thread", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = new("omt_fixture") }},
 			} {
-				e := event(tc.id, card.id, "unauthorized")
-				tc.change(e)
+				e := event(denied.id, card.id, "unauthorized")
+				denied.change(e)
 				submit(e)
 			}
 			otherChat := "oc_group"

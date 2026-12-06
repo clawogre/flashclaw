@@ -176,6 +176,11 @@ func TestAcceptMessage(t *testing.T) {
 	}{
 		{"private", func(*larkim.P2MessageReceiveV1) {}, "oc_private"},
 		{"allowed structured group mention", func(e *larkim.P2MessageReceiveV1) { fixtureGroup(e.Event.Message) }, "oc_group"},
+		{"allowed group without a mention by default", func(e *larkim.P2MessageReceiveV1) {
+			fixtureGroup(e.Event.Message)
+			e.Event.Message.Content = new(`{"text":"hello"}`)
+			e.Event.Message.Mentions = nil
+		}, ""},
 		{"wrong app", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.AppID = "cli_other" }, ""},
 		{"missing event ID", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.EventID = "" }, ""},
 		{"wrong event type", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.EventType = "im.other" }, ""},

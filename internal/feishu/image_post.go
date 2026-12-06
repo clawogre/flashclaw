@@ -63,7 +63,7 @@ func classifyGroupImagePost(cfg config.Feishu, msg *larkim.EventMessage, in inco
 		}
 		lines = append(lines, line.String())
 	}
-	if !mentioned || !in.image {
+	if !in.image || (!mentioned && !slices.Contains(cfg.GroupNoMentionChatIDs, in.chat)) {
 		return incoming{}
 	}
 	in.group = true

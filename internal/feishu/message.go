@@ -103,10 +103,10 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 			}
 			return key
 		})
-		if !mentioned {
+		unlisted = !slices.Contains(cfg.GroupChatIDs, in.chat)
+		if !mentioned && (unlisted || !slices.Contains(cfg.GroupNoMentionChatIDs, in.chat)) {
 			return incoming{}, messageKey{}
 		}
-		unlisted = !slices.Contains(cfg.GroupChatIDs, in.chat)
 		if unlisted {
 			// Match against the original body so removing one mention cannot
 			// create another placeholder. Raw spellings count as text here.

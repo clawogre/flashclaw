@@ -7,11 +7,12 @@ import (
 )
 
 type Feishu struct {
-	AppID        string   `yaml:"app_id"`
-	AppSecret    string   `yaml:"app_secret"`
-	UserOpenID   string   `yaml:"user_open_id"`
-	BotOpenID    string   `yaml:"bot_open_id"`
-	GroupChatIDs []string `yaml:"group_chat_ids"`
+	AppID                 string   `yaml:"app_id"`
+	AppSecret             string   `yaml:"app_secret"`
+	UserOpenID            string   `yaml:"user_open_id"`
+	BotOpenID             string   `yaml:"bot_open_id"`
+	GroupChatIDs          []string `yaml:"group_chat_ids"`
+	GroupNoMentionChatIDs []string `yaml:"group_no_mention_chat_ids"`
 }
 
 var (
@@ -42,6 +43,12 @@ func (f Feishu) Validate() error {
 			return errors.New("feishu.group_chat_ids must contain distinct oc_ IDs")
 		}
 		seen[chat] = true
+	}
+	for _, chat := range f.GroupNoMentionChatIDs {
+		if !seen[chat] {
+			return errors.New("feishu.group_no_mention_chat_ids must contain distinct IDs from feishu.group_chat_ids")
+		}
+		delete(seen, chat)
 	}
 	return nil
 }
