@@ -2,13 +2,11 @@
 package generatedid
 
 import (
-	"crypto/rand"
 	"encoding/base64"
-	"encoding/binary"
 	"regexp"
 	"strings"
-	"sync/atomic"
-	"time"
+
+	"go.mongodb.org/mongo-driver/v2/bson"
 )
 
 type Kind string
@@ -28,30 +26,15 @@ const (
 )
 
 var (
-	process [5]byte
-	counter atomic.Uint32
-	bodyRE  = regexp.MustCompile(`^` + bodyPattern + `$`)
-	jobRE   = regexp.MustCompile(JobPattern)
+	bodyRE = regexp.MustCompile(`^` + bodyPattern + `$`)
+	jobRE  = regexp.MustCompile(JobPattern)
 )
 
-func init() {
-	rand.Read(process[:])
-	var seed [4]byte
-	rand.Read(seed[1:])
-	counter.Store(binary.BigEndian.Uint32(seed[:]))
-}
+// New encodes the official driver's 12 raw ObjectID bytes as unpadded Base64URL.
+func New(kind Kind) string { return encode(kind, bson.NewObjectID()) }
 
-// New encodes the 12 raw ObjectId bytes as unpadded Base64URL.
-func New(kind Kind) string {
-	return encode(kind, uint32(time.Now().Unix()), process, counter.Add(1))
-}
-
-func encode(kind Kind, seconds uint32, process [5]byte, seq uint32) string {
-	var raw [12]byte
-	binary.BigEndian.PutUint32(raw[:4], seconds)
-	copy(raw[4:9], process[:])
-	raw[9], raw[10], raw[11] = byte(seq>>16), byte(seq>>8), byte(seq)
-	return string(kind) + "_" + base64.RawURLEncoding.EncodeToString(raw[:])
+func encode(kind Kind, id bson.ObjectID) string {
+	return string(kind) + "_" + base64.RawURLEncoding.EncodeToString(id[:])
 }
 
 // Valid reports whether id is a new-format ID for kind.
