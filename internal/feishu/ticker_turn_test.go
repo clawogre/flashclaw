@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -108,7 +109,9 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 							assert.Contains(t, last.Content, "synthetic timer task")
 							return tickerFixtureResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"timer set"}}]}`), nil
 						case 3:
-							assert.NotContains(t, names, "query_shell")
+							for _, name := range []string{"query_shell", "read_file", "write_file", "import_image"} {
+								assert.NotContains(t, names, name)
+							}
 							assert.Equal(t, "user", last.Role)
 							assert.Contains(t, last.Content, "platform-generated")
 							assert.Contains(t, last.Content, "synthetic timer task")
@@ -215,7 +218,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 }
 
 func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
-	for _, failure := range []string{"empty", "request budget", "canceled preparation", "wrong scope", "revoked group"} {
+	for _, failure := range []string{"empty", "request budget", "canceled preparation", "wrong scope", "unauthorized operator", "revoked group"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx := t.Context()
 			store, reader := openTickerFixture(t)
@@ -233,6 +236,8 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 			case "wrong scope":
 				wake.mapping.Scope.ChatID = "oc_private"
 				wake.mapping.Scope.ChatKind = "p2p"
+			case "unauthorized operator":
+				wake.mapping.Scope.UserOpenID = "ou_other"
 			case "revoked group":
 				cfg := fixtureConfig
 				cfg.GroupChatIDs = nil
@@ -260,7 +265,10 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Zero(t, id)
 			} else {
-				b := bot{cfg: fixtureConfig, history: history, imageRoot: t.TempDir(), model: provider, logger: zap.NewNop(),
+				root := filepath.Join(t.TempDir(), "images")
+				workspace := t.TempDir()
+				b := bot{cfg: fixtureConfig, history: history, imageRoot: root, model: provider, logger: zap.NewNop(),
+					registry: tools.New(workspace),
 					cards: &progressCards{createTimer: func(context.Context, string, string, string) (string, error) {
 						t.Error("unclaimed wake created progress")
 						return "", nil
@@ -271,6 +279,11 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 					},
 				}
 				b.timerTurn(ctx, wake)
+				_, err := os.Lstat(root)
+				assert.ErrorIs(t, err, os.ErrNotExist)
+				entries, err := os.ReadDir(workspace)
+				require.NoError(t, err)
+				assert.Empty(t, entries)
 			}
 			assert.Empty(t, handoffFixtureTurns(t, store, mapping))
 			assert.Equal(t, pending, readTickerFixtureEvents(t, reader, mapping))
