@@ -45,8 +45,8 @@ func (s *shellExecution) bind(ctx context.Context, key conversation.Key, scope s
 	return s.executor.WithFeishuExecution(ctx, conversation.ShellJobScope{Key: key, Generation: generation}, func() bool {
 		return s.history.authorizeShellScope(ctx, scope)
 	}, canBackground, func(ctx context.Context) error {
-		// Commits before any process starts. Only the first call recovers;
-		// later calls cannot interrupt a job from this process as stale.
+		// Recovery is shared with queries and commits before any process starts.
+		// Later admissions cannot interrupt a job from this process as stale.
 		return s.recovery.admit(ctx, mapping, nil)
 	})
 }

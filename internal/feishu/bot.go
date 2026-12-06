@@ -97,7 +97,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 	defer b.history.enter(key)()
-	readShellJob := b.history.bindShellQuery(ctx, key, scope)
+	readShellJob := b.bindShellQuery(ctx, key, scope)
 
 	workspace := b.imageImportWorkspace(ctx, scope)
 	images, imageDir, imageErr := b.scopedImages(ctx, key, scope, in.image || workspace != "")

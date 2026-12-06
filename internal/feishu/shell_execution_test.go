@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -85,6 +86,86 @@ func TestFeishuTextShellExecution(t *testing.T) {
 	}
 }
 
+func TestFeishuShellQueryRecoversAfterRestartWithoutExecution(t *testing.T) {
+	for _, kind := range []string{"p2p", "group"} {
+		t.Run(kind, func(t *testing.T) {
+			const (
+				oldID      = "AAAAAAAAAAAAAAAAAAAAAAAAAA"
+				leftoverID = "BBBBBBBBBBBBBBBBBBBBBBBBBB"
+				otherID    = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+				telegramID = "DDDDDDDDDDDDDDDDDDDDDDDDDD"
+				missing    = `{"error":"shell job not found in this session"}`
+			)
+			ctx, logger := t.Context(), zap.NewNop()
+			evt := fixtureEvent(t)
+			if kind == "group" {
+				fixtureGroup(evt.Event.Message)
+			}
+			in, ok := accept(fixtureConfig, evt)
+			require.True(t, ok)
+			scope := scopeFor(fixtureConfig, in)
+			path := filepath.Join(t.TempDir(), "history.sqlite3")
+			telegram := conversation.ShellJobScope{ChatID: 44}
+			owned, other := func() (conversation.ShellJobScope, conversation.ShellJobScope) {
+				previous, err := sqlite.Open(ctx, path)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, previous.Close()) }()
+				key, err := previous.ResolveFeishuKey(ctx, scope)
+				require.NoError(t, err)
+				seedShellRecoveryJob(t, previous, conversation.ShellJobScope{Key: key}, oldID)
+				require.NoError(t, previous.ResetContext(ctx, key))
+				generation, err := previous.ShellGeneration(ctx, key)
+				require.NoError(t, err)
+				require.Positive(t, generation)
+				owned := conversation.ShellJobScope{Key: key, Generation: generation}
+				other := conversation.ShellJobScope{Key: seedShellRecoveryMapping(t, previous, "oc_other", false).Key}
+				// Persist running rows without creating any process or recording an exit.
+				seedShellRecoveryJob(t, previous, owned, leftoverID)
+				seedShellRecoveryJob(t, previous, other, otherID)
+				seedShellRecoveryJob(t, previous, telegram, telegramID)
+				return owned, other
+			}()
+
+			store, err := sqlite.Open(ctx, path)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, store.Close()) })
+			history := NewHistory(store, fixtureConfig, logger)
+			workspace := t.TempDir()
+			executor := newShellExecution(ctx, history, workspace, logger)
+			t.Cleanup(executor.executor.Close)
+			var replies int
+			b := bot{cfg: fixtureConfig, history: history, logger: logger, shells: executor,
+				model: modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
+					bound := tools.ForTurn(modelCtx, nil)
+					require.NotNil(t, bound)
+					query := func(id string) string {
+						return bound.Execute(modelCtx, "query_shell", `{"id":"`+id+`"}`).Output
+					}
+					for _, id := range []string{oldID, otherID, telegramID} {
+						assert.JSONEq(t, missing, query(id))
+					}
+					assertShellRecoveryState(t, store, owned, leftoverID, conversation.ShellRunning)
+					var job conversation.ShellJob
+					require.NoError(t, json.Unmarshal([]byte(query(leftoverID)), &job))
+					assert.Equal(t, leftoverID, job.ID)
+					assert.Equal(t, conversation.ShellInterruptedRestart, job.State)
+					return "checked", nil
+				}),
+				reply: func(_ context.Context, target incoming, _ string) error {
+					replies++
+					assert.Equal(t, in, target)
+					return nil
+				},
+			}
+			b.turn(ctx, in)
+			require.Equal(t, 1, replies)
+			assertShellRecoveryState(t, store, owned, leftoverID, conversation.ShellInterruptedRestart)
+			assertShellRecoveryState(t, store, other, otherID, conversation.ShellRunning)
+			assertShellRecoveryState(t, store, telegram, telegramID, conversation.ShellRunning)
+		})
+	}
+}
+
 func TestFeishuShellHandoffRetainsOriginalProcessAndScope(t *testing.T) {
 	for _, kind := range []string{"p2p", "group"} {
 		t.Run(kind, func(t *testing.T) { checkFeishuShellHandoff(t, kind) })
@@ -137,7 +218,8 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 		_, err := store.ReadShellJob(ctx, foreign, started.ID)
 		assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)
 	}
-	queryCtx := tools.WithFeishuShellQuery(boundCtx, history.bindShellQuery(ctx, key, scope))
+	b := bot{history: history, shells: executor}
+	queryCtx := tools.WithFeishuShellQuery(boundCtx, b.bindShellQuery(ctx, key, scope))
 	query := tools.ForTurn(queryCtx, nil)
 	args, err := json.Marshal(map[string]string{"id": started.ID})
 	require.NoError(t, err)
