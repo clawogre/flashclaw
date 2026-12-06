@@ -35,11 +35,12 @@ type questions struct {
 }
 
 type question struct {
-	id      string
-	message string
-	spec    tools.TelegramQuestion
-	scope   sqlite.FeishuScope
-	actions chan questionAction
+	id             string
+	message        string
+	spec           tools.TelegramQuestion
+	scope          sqlite.FeishuScope
+	actions        chan questionAction
+	requireMention bool
 
 	// Callback and inbox routing check lifetimes under questions.mu without I/O.
 	admissionErr func() error
@@ -142,6 +143,7 @@ func (qs *questions) askCard(ctx context.Context, scope sqlite.FeishuScope, spec
 	// A text answer can follow one multi-select toggle while its patch is in
 	// flight. Final admission closes both paths before any subsequent patch.
 	q := &question{admissionErr: admissionErr, id: rand.Text(), spec: spec, scope: scope, actions: make(chan questionAction, 2)}
+	q.requireMention = scope.ChatKind == "group" && !slices.Contains(qs.cfg.GroupNoMentionChatIDs, scope.ChatID)
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
 	if check != nil {
 		if err := check(request); err != nil {
@@ -307,7 +309,7 @@ func questionContent(q *question, revision int, selected uint8, status string) s
 	} else {
 		addText(q.spec.Text)
 		hint := "也可以直接引用此卡片，用文字作答。"
-		if q.scope.ChatKind == "group" {
+		if q.requireMention {
 			hint += "群聊中仍需 @ 机器人。"
 		}
 		addText(hint)

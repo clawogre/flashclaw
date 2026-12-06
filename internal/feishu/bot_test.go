@@ -293,3 +293,144 @@ func TestInboxCompletedWindowDoesNotBlockAdmission(t *testing.T) {
 		require.Len(t, calls, before+1)
 	})
 }
+
+func TestFeishuGroupMentionOptionalRouting(t *testing.T) {
+	ctx := t.Context()
+	cfg := fixtureConfig
+	cfg.GroupChatIDs = []string{"oc_group", "oc_required"}
+	cfg.GroupNoMentionChatIDs = []string{"oc_group"}
+
+	history := testHistory(t, cfg)
+	telegram := conversation.Key{ChatID: -123, ThreadID: 42}
+	telegramTurn, err := history.writer.BeginTurn(ctx, telegram, "Telegram input")
+	require.NoError(t, err)
+	require.NoError(t, history.writer.FinishTurn(ctx, telegram, telegramTurn, "Telegram answer"))
+
+	recorder, finishTraces := traceFixture(t, true, false)
+	var calls []string
+	var messageCounts []int
+	var replies []messageKey
+	var reactions []string
+	notices := &accessNotices{ctx: ctx, pending: make(chan messageKey, 8), seen: make(map[messageKey]time.Time)}
+	b := bot{
+		cfg: cfg, history: history, logger: zap.NewNop(), notices: notices,
+		telemetry: Telemetry{Recorder: recorder},
+		model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
+			calls = append(calls, messages[len(messages)-1].Content)
+			messageCounts = append(messageCounts, len(messages))
+			return "<at user_id=all>everyone</at>", nil
+		}),
+		reply: func(_ context.Context, in incoming, content string) error {
+			replies = append(replies, messageKey{chat: in.chat, id: in.id})
+			assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"text","text":"<at user_id=all>everyone</at>"}]]}}`, content)
+			return nil
+		},
+		react: func(_ context.Context, id string) { reactions = append(reactions, id) },
+	}
+	q := newInbox(ctx, cfg, b.turn)
+	defer q.close()
+	handle := b.receiver(q)
+
+	for i, tc := range []struct {
+		name, chat, sender, kind string
+		mention                  bool
+	}{
+		{name: "required group", chat: "oc_required"},
+		{name: "unlisted group", chat: "oc_unlisted"},
+		{name: "other user", chat: "oc_group", sender: "ou_other"},
+		{name: "other user mentioning bot", chat: "oc_group", sender: "ou_other", mention: true},
+		{name: "other user mentioning bot in unlisted group", chat: "oc_unlisted", sender: "ou_other", mention: true},
+		{name: "bot with matching ID", chat: "oc_group", kind: "bot", mention: true},
+		{name: "app with matching ID", chat: "oc_group", kind: "app", mention: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fixtureEvent(t)
+			m := e.Event.Message
+			fixtureGroup(m)
+			m.ChatId, m.MessageId = new(tc.chat), new(fmt.Sprintf("om_denied%d", i))
+			if !tc.mention {
+				m.Mentions = nil
+				m.Content = new(`{"text":"denied text"}`)
+			}
+			if tc.sender != "" {
+				e.Event.Sender.SenderId.OpenId = new(tc.sender)
+			}
+			if tc.kind != "" {
+				e.Event.Sender.SenderType = new(tc.kind)
+			}
+			require.NoError(t, handle(ctx, e))
+			q.workers.Wait()
+			assert.Empty(t, q.seen)
+			assert.Empty(t, notices.pending)
+			assert.Empty(t, reactions)
+			assert.Empty(t, calls)
+			assert.Empty(t, replies)
+			mappings, err := history.writer.ListFeishuMappings(ctx, cfg.AppID, cfg.UserOpenID, 0, 10)
+			require.NoError(t, err)
+			assert.Empty(t, mappings)
+		})
+	}
+
+	for i, tc := range []struct {
+		name, chat, body, want string
+		mention, quoted        bool
+	}{
+		{name: "plain text", chat: "oc_group", body: "plain", want: "plain"},
+		{name: "mention another user", chat: "oc_group", body: "@_user_1 other", want: "@_user_1 other", mention: true},
+		{name: "quote an ordinary message", chat: "oc_group", body: "quoted", want: "quoted", quoted: true},
+		{name: "explicit bot mention", chat: "oc_group", body: "@_user_1 explicit", want: "explicit", mention: true},
+		{name: "explicit bot mention in required group", chat: "oc_required", body: "@_user_1 required", want: "required", mention: true},
+		{name: "private text", chat: "oc_private", body: "private", want: "private"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := fixtureEvent(t)
+			m := e.Event.Message
+			if tc.chat != "oc_private" {
+				fixtureGroup(m)
+			}
+			id := fmt.Sprintf("om_allowed%d", i)
+			m.ChatId, m.MessageId = new(tc.chat), new(id)
+			m.Content = new(fmt.Sprintf(`{"text":%q}`, tc.body))
+			if !tc.mention {
+				m.Mentions = nil
+			}
+			if tc.name == "mention another user" {
+				m.Mentions[0].Id.OpenId = new("ou_other")
+				m.Mentions[0].MentionedType = new("user")
+			}
+			if tc.quoted {
+				m.ParentId = new("om_original")
+			}
+			require.NoError(t, handle(ctx, e))
+			q.workers.Wait()
+			require.Len(t, calls, i+1)
+			require.Len(t, reactions, i+1)
+			require.Len(t, replies, i+1)
+			assert.Equal(t, tc.want, calls[i])
+			assert.Equal(t, id, reactions[i])
+			assert.Equal(t, messageKey{chat: tc.chat, id: id}, replies[i])
+			assert.Empty(t, notices.pending)
+		})
+	}
+
+	notice := noticeEvent(t)
+	require.NoError(t, handle(ctx, notice))
+	require.Len(t, notices.pending, 1)
+	assert.Equal(t, messageKey{chat: "oc_unlisted", id: "om_first"}, <-notices.pending)
+	assert.Len(t, q.seen, 6)
+	assert.Len(t, calls, 6)
+	assert.Equal(t, []int{1, 3, 5, 7, 1, 1}, messageCounts)
+	assert.Len(t, reactions, 6)
+	assert.Len(t, replies, 6)
+	var turns int
+	for _, span := range finishTraces() {
+		if span.Name == "feishu.turn" {
+			turns++
+		}
+	}
+	assert.Equal(t, 6, turns)
+	telegramTurns, err := history.writer.OldestTurns(ctx, telegram, 0, telegramTurn, 10)
+	require.NoError(t, err)
+	require.Len(t, telegramTurns, 1)
+	assert.Equal(t, "Telegram answer", telegramTurns[0].Assistant)
+}

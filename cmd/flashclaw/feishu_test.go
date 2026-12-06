@@ -86,6 +86,10 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				},
 				Model: config.Model{Ref: "chat/fixture"},
 			}
+			if tc.telegram.Token != "" {
+				cfg.Feishu.GroupChatIDs = []string{"oc_group", "oc_required"}
+				cfg.Feishu.GroupNoMentionChatIDs = []string{"oc_group"}
+			}
 			registry := tools.New(dir)
 			recorder := new(tracing.Recorder)
 			var feishuCalls, telegramCalls int
@@ -135,7 +139,8 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				}
 				return nil
 			}
-			startFeishu := func(ctx context.Context, _ config.Feishu, root string, chat conversation.Model, _ *zap.Logger, history *feishu.History, load func(context.Context) string, skills *tools.Registry, telemetry feishu.Telemetry) error {
+			startFeishu := func(ctx context.Context, received config.Feishu, root string, chat conversation.Model, _ *zap.Logger, history *feishu.History, load func(context.Context) string, skills *tools.Registry, telemetry feishu.Telemetry) error {
+				assert.Equal(t, cfg.Feishu.GroupNoMentionChatIDs, received.GroupNoMentionChatIDs)
 				assert.Equal(t, version, telemetry.BuildVersion)
 				assert.Same(t, recorder, telemetry.Recorder)
 				feishuCalls++
@@ -154,7 +159,8 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				}
 				return observeScheduler(ctx, feishuReady, peer, &feishuCutoff)
 			}
-			startTelegram := func(ctx context.Context, _ *zap.Logger, _ config.Config, _ workspace.Layout, models turnModels, history *sqlite.Store, path string, _ func(context.Context) string) error {
+			startTelegram := func(ctx context.Context, _ *zap.Logger, received config.Config, _ workspace.Layout, models turnModels, history *sqlite.Store, path string, _ func(context.Context) string) error {
+				assert.Equal(t, tc.telegram, received.Telegram)
 				telegramCalls++
 				telegramProvider, telegramHistory, telegramPath = models, history, path
 				return observeScheduler(ctx, telegramReady, feishuReady, &telegramCutoff)

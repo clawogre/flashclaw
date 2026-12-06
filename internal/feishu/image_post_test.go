@@ -53,18 +53,33 @@ func TestFeishuGroupImagePost(t *testing.T) {
 	var encoded bytes.Buffer
 	require.NoError(t, png.Encode(&encoded, img))
 
+	clearMentions := func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+		e.Event.Message.Mentions = nil
+	}
 	for _, tc := range []struct {
-		name     string
-		nodes    []string
-		change   func(*config.Feishu, *larkim.P2MessageReceiveV1)
-		body     string
-		status   int
-		fetch    int
-		calls    int
-		failure  bool
-		canceled bool
+		name      string
+		nodes     []string
+		change    func(*config.Feishu, *larkim.P2MessageReceiveV1)
+		body      string
+		status    int
+		fetch     int
+		calls     int
+		failure   bool
+		canceled  bool
+		noMention bool
 	}{
 		{name: "image and caption with display metadata", fetch: 1, calls: 1},
+		{name: "image and caption without bot mention by default", nodes: []string{postCaption, postImg}, change: clearMentions},
+		{name: "image and caption without bot mention when enabled", nodes: []string{postCaption, postImg}, change: clearMentions, noMention: true, fetch: 1, calls: 1},
+		{name: "another sender without bot mention when enabled", nodes: []string{postCaption, postImg}, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			e.Event.Sender.SenderId.OpenId = new("ou_other")
+		}},
+		{name: "unlisted group without bot mention", nodes: []string{postCaption, postImg}, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.ChatId = new("oc_unlisted")
+		}},
+		{name: "post without image when enabled", nodes: []string{postCaption}, noMention: true},
+		{name: "two images without bot mention when enabled", nodes: []string{postCaption, postImg, postImg}, noMention: true},
+		{name: "invalid key without bot mention when enabled", nodes: []string{postCaption, `{"tag":"img","image_key":"invalid/path"}`}, noMention: true, failure: true},
 		{name: "missing mention", change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.Mentions = nil
 		}},
@@ -75,6 +90,10 @@ func TestFeishuGroupImagePost(t *testing.T) {
 			e.Event.Message.Mentions[0].MentionedType = new("user")
 		}},
 		{name: "colliding structured mentions", change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			m := e.Event.Message
+			m.Mentions = append(m.Mentions, &larkim.MentionEvent{Key: new("@_user_1"), Id: &larkim.UserId{OpenId: new("ou_other")}})
+		}},
+		{name: "colliding structured mentions when enabled", nodes: []string{postCaption, postImg}, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 			m := e.Event.Message
 			m.Mentions = append(m.Mentions, &larkim.MentionEvent{Key: new("@_user_1"), Id: &larkim.UserId{OpenId: new("ou_other")}})
 		}},
@@ -132,6 +151,9 @@ func TestFeishuGroupImagePost(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			cfg := fixtureConfig
+			if tc.noMention {
+				cfg.GroupNoMentionChatIDs = []string{"oc_group"}
+			}
 			nodes := tc.nodes
 			if nodes == nil {
 				nodes = []string{postAt, postCaption, postImg}
