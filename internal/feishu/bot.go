@@ -49,6 +49,7 @@ type bot struct {
 	loadMemory func(context.Context) string
 	registry   *tools.Registry
 	images     *imageIngress
+	shells     *shellExecution
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
@@ -135,6 +136,11 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	defer finishProgress()
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
+	canManage := !in.image && !in.quotedTimer
+	canBackground := canManage
+	if canBackground {
+		modelCtx = b.shells.bind(modelCtx, key, scope, func() bool { return canBackground })
+	}
 	if readShellJob != nil {
 		modelCtx = tools.WithFeishuShellQuery(modelCtx, readShellJob)
 	}
@@ -148,7 +154,6 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	var silentReason string
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, imageDir, nil)
-	canManage := !in.image && !in.quotedTimer
 	var bound *sqlite.ScopedFeishuTickers
 	if b.timerPost != nil {
 		bound, err = history.BindFeishuTickers(ctx, key, scope, b.history.authorize)
@@ -164,7 +169,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 			progress.appendTickers(time.Now(), events)
 		})
 	}
-	modelCtx = queueTurn.withTimerWait(modelCtx, scope, bound, &canManage)
+	modelCtx = queueTurn.withTimerWaitAndShell(modelCtx, scope, bound, &canManage, &canBackground)
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, "", imageID, images)
@@ -331,6 +336,10 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		notice: func(ctx context.Context, in incoming, content string) error {
 			return sendNoticePost(ctx, api, in, content)
 		}}
+	if registry != nil && registry.Workspace() != "" && history.writer != nil {
+		b.shells = newShellExecution(ctx, history, registry.Workspace(), logger)
+		defer b.shells.executor.Close()
+	}
 	q, closeInbox := b.startInbox(ctx)
 	defer closeInbox()
 	handler := dispatcher.NewEventDispatcher("", "")

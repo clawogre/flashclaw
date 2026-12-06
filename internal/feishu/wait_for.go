@@ -17,6 +17,10 @@ func (in incoming) followUpText() bool {
 // The worker owns the head throughout the turn. Admission can only append,
 // so the source can take the observed head at the next provider checkpoint.
 func (turn queuedTurnContext) withTimerWait(ctx context.Context, scope sqlite.FeishuScope, bound *sqlite.ScopedFeishuTickers, canManage *bool) context.Context {
+	return turn.withTimerWaitAndShell(ctx, scope, bound, canManage, nil)
+}
+
+func (turn queuedTurnContext) withTimerWaitAndShell(ctx context.Context, scope sqlite.FeishuScope, bound *sqlite.ScopedFeishuTickers, canManage, canBackground *bool) context.Context {
 	if turn.inbox == nil || turn.scope != scope {
 		return ctx
 	}
@@ -36,6 +40,9 @@ func (turn queuedTurnContext) withTimerWait(ctx context.Context, scope sqlite.Fe
 			input, err := bound.ClaimTurnInputs(ctx, key, id, limit)
 			if err == nil {
 				timerReady = false
+				if input != "" && canBackground != nil {
+					*canBackground = false
+				}
 			}
 			// Keep the wake at the head. It can retry an unclaimed batch after the
 			// current turn, and text behind it cannot overtake it.
@@ -56,8 +63,13 @@ func (turn queuedTurnContext) withTimerWait(ctx context.Context, scope sqlite.Fe
 		in := l.pop().message
 		q.pending--
 		l.consumed = append(l.consumed, in.id)
-		if canManage != nil && in.quotedTimer {
-			*canManage = false
+		if in.quotedTimer {
+			if canManage != nil {
+				*canManage = false
+			}
+			if canBackground != nil {
+				*canBackground = false
+			}
 		}
 		return []string{in.text}, nil
 	})
