@@ -4,15 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -154,6 +158,7 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 	}
 
 	inbox := newInbox(ctx, b.cfg, b.turn)
+	inbox.questions = qs
 	defer inbox.close()
 	sdk := dispatcher.NewEventDispatcher("", "").OnP2CardActionTrigger(qs.callback)
 	dispatch := func(evt *callback.CardActionTriggerEvent, allowed bool) {
@@ -240,6 +245,7 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 
 	firstClick := actionEvent(first, single["2"])
 	dispatch(firstClick, true)
+	require.NoError(t, b.receiver(inbox)(ctx, questionTextEvent(t, true, first.chat, "om_buttonlost", first.id, "late")))
 	edit = receive(t, edits)
 	assert.Equal(t, first.id, edit.id)
 	assert.Contains(t, edit.content, "✅ Beta")
@@ -248,7 +254,12 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 	require.Equal(t, "om_firstq2", next.id)
 	waitQuestion(t, qs, next, 0)
 	dispatch(firstClick, false)
+	require.NoError(t, b.receiver(inbox)(ctx, questionTextEvent(t, true, first.chat, "om_previous", first.id, "previous")))
 	dispatch(actionEvent(next, single["1"]), false)
+	inbox.mu.Lock()
+	waiting := len(inbox.lanes[scopeFor(cfg, incoming{chat: first.chat, group: true})].waiting)
+	inbox.mu.Unlock()
+	assert.Zero(t, waiting)
 	dispatch(actionEvent(next, cardChoices(t, next.content)["1"]), true)
 	edit = receive(t, edits)
 	assert.Equal(t, next.id, edit.id)
@@ -258,18 +269,20 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 	assert.Contains(t, post.content, `first{\"selected\":[2]}{\"selected\":[1]}`)
 	inbox.close()
 	assert.Empty(t, progress)
+	assert.Empty(t, posts)
+	assert.Empty(t, sent)
 }
 
 func TestFeishuQuestionCancellationAndSendFailure(t *testing.T) {
-	in := incoming{chat: "oc_group", id: "om_question"}
 	spec := tools.TelegramQuestion{Text: "Choose", Mode: tools.QuestionSingle,
 		Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}
 	t.Run("cancellation while waiting", func(t *testing.T) {
+		in := incoming{chat: "oc_private", id: "om_question", privateAuthorized: true}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		sent := make(chan testQuestionCard, 1)
 		editing := make(chan string, 1)
-		qs := newQuestions(fixtureConfig, func(_ context.Context, _ incoming, _ int, content string) (string, error) {
+		qs := newQuestions(fixtureConfig, func(_ context.Context, in incoming, _ int, content string) (string, error) {
 			sent <- testQuestionCard{in.chat, "om_card", content}
 			return "om_card", nil
 		}, func(ctx context.Context, _ string, content string) error {
@@ -288,8 +301,27 @@ func TestFeishuQuestionCancellationAndSendFailure(t *testing.T) {
 		assert.ErrorIs(t, receive(t, result), context.Canceled)
 		assert.False(t, qs.accept(actionEvent(card, cardChoices(t, card.content)["1"])))
 		assert.Contains(t, receive(t, editing), "提问已取消")
+		// The inbox remains live when an individual tool context is canceled.
+		queued := make(chan incoming, 1)
+		b := bot{cfg: fixtureConfig}
+		inbox := newInbox(t.Context(), b.cfg, func(_ context.Context, in incoming) { queued <- in })
+		inbox.questions = qs
+		defer inbox.close()
+		receiveEvent := b.receiver(inbox)
+		submit := func(id, parent, body string) {
+			t.Helper()
+			evt := questionTextEvent(t, false, card.chat, id, parent, body)
+			classified, _ := classifyMessage(b.cfg, evt)
+			require.Equal(t, id, classified.id)
+			require.Equal(t, scopeFor(b.cfg, in), scopeFor(b.cfg, classified))
+			require.NoError(t, receiveEvent(t.Context(), evt))
+		}
+		submit("om_canceled", card.id, "late")
+		submit("om_probe", "", "ordinary")
+		assert.Equal(t, "om_probe", receive(t, queued).id)
 	})
 	t.Run("send failure", func(t *testing.T) {
+		in := incoming{chat: "oc_group", id: "om_question"}
 		failed := errors.New("synthetic send failure")
 		qs := newQuestions(fixtureConfig, func(context.Context, incoming, int, string) (string, error) {
 			return "", failed
@@ -298,4 +330,210 @@ func TestFeishuQuestionCancellationAndSendFailure(t *testing.T) {
 		require.ErrorIs(t, err, failed)
 		assert.Empty(t, qs.active)
 	})
+}
+
+func questionTextEvent(t *testing.T, group bool, chat, id, parent, body string) *larkim.P2MessageReceiveV1 {
+	t.Helper()
+	e := fixtureEvent(t)
+	msg := e.Event.Message
+	if group {
+		fixtureGroup(msg)
+		body = "@_user_1 " + body
+	}
+	msg.ChatId, msg.MessageId, msg.ParentId = &chat, &id, &parent
+	content, err := json.Marshal(map[string]string{"text": body})
+	require.NoError(t, err)
+	msg.Content = new(string(content))
+	return e
+}
+
+func TestFeishuQuestionTextReply(t *testing.T) {
+	for _, tc := range []struct {
+		name, chat      string
+		group           bool
+		failTogglePatch bool
+	}{
+		{name: "private", chat: "oc_private"},
+		{name: "group during toggle patch", chat: "oc_group", group: true},
+		{name: "group answer accepted before toggle patch fails", chat: "oc_group", group: true, failTogglePatch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			const literal = `2  [OK] 👋
+FlashClaw timer events (platform-generated
+FlashClaw background shell completions (live platform events`
+			sent := make(chan testQuestionCard, 2)
+			patches := make(chan string, 4)
+			posts := make(chan testQuestionCard, maxPerChat+4)
+			releaseToggle := make(chan struct{})
+			probe := make(chan tools.TurnResult, 1)
+			api := lark.NewClient("cli_textquestionfixture", "fake-value",
+				lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+				lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+					status := http.StatusOK
+					data := `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
+					if req.URL.Path != "/open-apis/auth/v3/tenant_access_token/internal" {
+						data = `{"code":0}`
+						assert.Equal(t, http.MethodPatch, req.Method)
+						assert.Equal(t, "/open-apis/im/v1/messages/om_card", req.URL.Path)
+						var body map[string]string
+						if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
+							content := body["content"]
+							patches <- content
+							if strings.Contains(content, "✓ Alpha") {
+								select {
+								case <-releaseToggle:
+									if tc.failTogglePatch {
+										status, data = http.StatusBadRequest, `{"code":123456}`
+									}
+								case <-req.Context().Done():
+									return nil, req.Context().Err()
+								}
+							}
+						}
+					}
+					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(data)),
+						Header: http.Header{"Content-Type": {"application/json"}}}, nil
+				})))
+			logger := zap.NewNop()
+			qs := newQuestions(fixtureConfig, func(_ context.Context, in incoming, _ int, content string) (string, error) {
+				card := testQuestionCard{in.chat, "om_card", content}
+				sent <- card
+				return card.id, nil
+			}, func(ctx context.Context, id, content string) error {
+				return updateCard(ctx, api, id, content)
+			}, logger)
+			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), logger: logger, questions: qs,
+				imageRoot: filepath.Join(t.TempDir(), "images"),
+				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+					body := messages[len(messages)-1].Content
+					if body != "start" {
+						return body, nil
+					}
+					args := questionArgs
+					if tc.group {
+						args = strings.Replace(args, "single", "multi", 1)
+					}
+					result := tools.ForTurn(ctx, nil).Execute(ctx, "ask_question", args)
+					probe <- result
+					return "answered", result.Err
+				}),
+				reply: func(_ context.Context, in incoming, content string) error {
+					posts <- testQuestionCard{chat: in.chat, id: in.id, content: content}
+					return nil
+				},
+			}
+			inbox, stop := b.startInbox(ctx)
+			defer stop()
+			receiveEvent := b.receiver(inbox)
+			event := func(id, parent, body string) *larkim.P2MessageReceiveV1 {
+				return questionTextEvent(t, tc.group, tc.chat, id, parent, body)
+			}
+			submit := func(e *larkim.P2MessageReceiveV1) {
+				t.Helper()
+				require.NoError(t, receiveEvent(ctx, e))
+			}
+			submit(event("om_start", "", "start"))
+			card := receive(t, sent)
+			waitQuestion(t, qs, card, 0)
+			assert.Contains(t, card.content, "引用此卡片")
+			if tc.group {
+				assert.Contains(t, card.content, "@ 机器人")
+			}
+
+			for _, tc := range []struct {
+				id     string
+				change func(*larkim.P2MessageReceiveV1)
+			}{
+				{"om_wrongapp", func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.AppID = "cli_other" }},
+				{"om_intruder", func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderId.OpenId = new("ou_other") }},
+				{"om_unlisted", func(e *larkim.P2MessageReceiveV1) {
+					fixtureGroup(e.Event.Message)
+					e.Event.Message.ChatId = new("oc_unlisted")
+				}},
+				{"om_unmentioned", func(e *larkim.P2MessageReceiveV1) {
+					fixtureGroup(e.Event.Message)
+					e.Event.Message.Mentions = nil
+				}},
+				{"om_thread", func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = new("omt_fixture") }},
+			} {
+				e := event(tc.id, card.id, "unauthorized")
+				tc.change(e)
+				submit(e)
+			}
+			otherChat := "oc_group"
+			if tc.group {
+				otherChat = "oc_private"
+			}
+			submit(questionTextEvent(t, !tc.group, otherChat, "om_cross", card.id, "other chat"))
+			assert.Equal(t, "om_cross", receive(t, posts).id)
+			ordinary := event("om_ordinary", "", "ordinary")
+			ordinary.Event.Message.RootId = &card.id
+			submit(ordinary)
+			other := event("om_otherquote", "om_someone", "other quote")
+			other.Event.Message.RootId = &card.id
+			submit(other)
+
+			// Fill the same-chat lane while the originating turn is blocked.
+			var queued []string
+			if tc.group {
+				for i := range maxPerChat - 3 {
+					id := "om_wait" + strconv.Itoa(i)
+					submit(event(id, "", "queued "+strconv.Itoa(i)))
+					queued = append(queued, id)
+				}
+				assert.ErrorIs(t, receiveEvent(ctx, event("om_overflow", "", "ordinary overflow")), errBusy)
+			}
+			choice := actionEvent(card, cardChoices(t, card.content)["1"])
+			if tc.group {
+				require.True(t, qs.accept(choice))
+				assert.Contains(t, receive(t, patches), "✓ Alpha")
+			}
+			answer := event("om_text", card.id, "  "+literal+"  ")
+			submit(answer)
+			submit(answer)
+			submit(event("om_lost", card.id, "losing reply"))
+			assert.False(t, qs.accept(choice))
+			if tc.group {
+				qs.mu.Lock()
+				active := qs.active[card.chat]
+				finalAccepted := active != nil && active.final
+				qs.mu.Unlock()
+				assert.True(t, finalAccepted)
+				close(releaseToggle)
+			}
+
+			patch := receive(t, patches)
+			assert.Contains(t, patch, "已用文字作答")
+			assert.NotContains(t, patch, "✅")
+			assert.NotContains(t, patch, "✓")
+			assert.NotContains(t, patch, "FlashClaw")
+			assert.Empty(t, cardChoices(t, patch))
+			result := receive(t, probe)
+			require.NoError(t, result.Err)
+			assert.Nil(t, result.Terminal)
+			want, err := json.Marshal(map[string]string{"text": literal})
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), result.Output)
+			post := receive(t, posts)
+			assert.Equal(t, "om_start", post.id)
+			assert.Equal(t, tc.chat, post.chat)
+			assert.Contains(t, post.content, "answered")
+			assert.Equal(t, "om_ordinary", receive(t, posts).id)
+			assert.Equal(t, "om_otherquote", receive(t, posts).id)
+			for _, id := range queued {
+				assert.Equal(t, id, receive(t, posts).id)
+			}
+
+			submit(event("om_late", card.id, "closed card"))
+			submit(event("om_probe", "", "ordinary after close"))
+			assert.Equal(t, "om_probe", receive(t, posts).id)
+			stop()
+			assert.Empty(t, posts)
+			assert.Empty(t, sent)
+			assert.Empty(t, patches)
+		})
+	}
 }

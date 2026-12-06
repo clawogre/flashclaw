@@ -179,11 +179,16 @@ func parseQuestion(args string) (TelegramQuestion, error) {
 	return q, nil
 }
 
+type FeishuQuestionAnswer struct {
+	Selected []int  `json:"selected,omitempty"`
+	Text     string `json:"text,omitempty"`
+}
+
 // WithFeishuQuestion binds the shared question schema to a tool result in the
 // running model turn. Only the Feishu transport supplies the answer.
-func WithFeishuQuestion(ctx context.Context, ask func(context.Context, TelegramQuestion) ([]int, error)) context.Context {
+func WithFeishuQuestion(ctx context.Context, ask func(context.Context, TelegramQuestion) (FeishuQuestionAnswer, error)) context.Context {
 	def := telegramQuestion
-	def.Description = "Ask the user to choose on a Feishu card. Use single for one choice or multi for several choices. Call this tool on its own and continue using the returned one-based option indices."
+	def.Description = "Ask the user a question on a Feishu card. Use single for one choice or multi for several choices. The user can also reply directly in text. Call this tool on its own and continue using the returned one-based selected indices or the literal text answer."
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
 		q, err := parseQuestion(args)
 		if err != nil {
@@ -192,7 +197,7 @@ func WithFeishuQuestion(ctx context.Context, ask func(context.Context, TelegramQ
 		if err := ctx.Err(); err != nil {
 			return TurnResult{Err: err, Output: resultJSON(nil, err)}
 		}
-		selected, err := ask(ctx, q)
-		return TurnResult{Err: err, Output: resultJSON(map[string][]int{"selected": selected}, err)}
+		answer, err := ask(ctx, q)
+		return TurnResult{Err: err, Output: resultJSON(answer, err)}
 	}})
 }

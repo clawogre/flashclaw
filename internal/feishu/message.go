@@ -23,6 +23,8 @@ type incoming struct {
 	group             bool
 	privateAuthorized bool
 	quotedTimer       bool
+	questionParent    string
+	questionText      string // Validated literal text before conversation-history quoting.
 }
 
 var (
@@ -131,7 +133,8 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	default:
 		return incoming{}, messageKey{}
 	}
-	in.text = strings.TrimSpace(body.Text)
+	literal := strings.TrimSpace(body.Text)
+	in.text = literal
 	if !unlisted {
 		quoted := conversation.QuoteFeishuTickerInput(in.text)
 		in.quotedTimer = quoted != in.text
@@ -149,6 +152,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	}
 	if unlisted {
 		return incoming{}, messageKey{chat: in.chat, id: in.id}
+	}
+	if parent := value(msg.ParentId); messageID.MatchString(parent) {
+		in.questionParent, in.questionText = parent, literal
 	}
 	return in, messageKey{}
 }

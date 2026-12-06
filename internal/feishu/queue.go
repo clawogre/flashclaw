@@ -61,10 +61,11 @@ type lane struct {
 }
 
 type inbox struct {
-	cfg    config.Feishu
-	ctx    context.Context
-	cancel context.CancelFunc
-	handle func(context.Context, incoming)
+	cfg       config.Feishu
+	ctx       context.Context
+	cancel    context.CancelFunc
+	handle    func(context.Context, incoming)
+	questions *questions
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
 	handleShell func(context.Context, sqlite.FeishuMapping)
@@ -95,6 +96,12 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	scope := scopeFor(q.cfg, in)
 	key := admissionKey{scope: scope, id: in.id}
 	if _, duplicate := q.seen[key]; duplicate {
+		return nil
+	}
+	// Question routing takes only the question state lock and does no I/O.
+	if q.questions != nil && in.questionParent != "" && q.questions.routeText(scope, in.questionParent, in.questionText) {
+		q.seen[key] = struct{}{}
+		q.complete(key)
 		return nil
 	}
 	if q.full(q.lanes[scope]) {
