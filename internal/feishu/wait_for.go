@@ -8,25 +8,31 @@ import (
 	"flashclaw/internal/tools"
 )
 
-const maxWaitFollowUps = 8
+const maxFollowUps = 8
 
 func (in incoming) followUpText() bool {
 	return !in.image && in.text != "" && (in.group || in.privateAuthorized)
 }
 
-// The worker owns the head throughout the turn. Admission can only append,
-// so the source can take the observed head at the next provider checkpoint.
-func (turn queuedTurnContext) withTimerWait(ctx context.Context, scope sqlite.FeishuScope, bound *sqlite.ScopedFeishuTickers, canManage *bool) context.Context {
-	return turn.withTimerWaitAndShell(ctx, scope, bound, canManage, nil)
+type turnInputOptions struct {
+	bound                    *sqlite.ScopedFeishuTickers
+	canManage, canBackground *bool
+	claimed                  func() bool
+	report                   func([]string)
 }
 
-func (turn queuedTurnContext) withTimerWaitAndShell(ctx context.Context, scope sqlite.FeishuScope, bound *sqlite.ScopedFeishuTickers, canManage, canBackground *bool) context.Context {
+func (work laneWork) followUpText() bool {
+	return work.timer == nil && work.shell == nil && work.message.followUpText()
+}
+
+// The worker owns the head throughout the turn. Admission can only append.
+func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope sqlite.FeishuScope, opts turnInputOptions) context.Context {
 	if turn.inbox == nil || turn.scope != scope {
 		return ctx
 	}
 	q, l := turn.inbox, turn.lane
-	textReady, timerReady, timerObserved := false, false, false
-	if bound != nil {
+	timerReady, timerObserved := false, false
+	if bound := opts.bound; bound != nil {
 		ctx = conversation.WithRecordedFeishuTickerSource(ctx, func(ctx context.Context, key conversation.Key, id int64, limit int) (string, error) {
 			if !timerReady {
 				return "", nil
@@ -40,8 +46,8 @@ func (turn queuedTurnContext) withTimerWaitAndShell(ctx context.Context, scope s
 			input, err := bound.ClaimTurnInputs(ctx, key, id, limit)
 			if err == nil {
 				timerReady = false
-				if input != "" && canBackground != nil {
-					*canBackground = false
+				if input != "" && opts.canBackground != nil {
+					*opts.canBackground = false
 				}
 			}
 			// Keep the wake at the head. It can retry an unclaimed batch after the
@@ -50,41 +56,49 @@ func (turn queuedTurnContext) withTimerWaitAndShell(ctx context.Context, scope s
 		})
 	}
 	// Provider tool dispatch and source calls are serial within a reply.
+	eligible := func() bool {
+		return (opts.claimed == nil || opts.claimed()) &&
+			len(l.consumed) < maxFollowUps && len(l.waiting) != 0 && l.waiting[0].followUpText()
+	}
+	var batchIDs []string
 	ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
-		if !textReady {
-			return nil, nil
-		}
-		textReady = false
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		if err := turn.Err(); err != nil {
 			return nil, err
 		}
-		in := l.pop().message
-		q.pending--
-		l.consumed = append(l.consumed, in.id)
-		if in.quotedTimer {
-			if canManage != nil {
-				*canManage = false
-			}
-			if canBackground != nil {
-				*canBackground = false
+		batchIDs = batchIDs[:0]
+		var batch []string
+		for eligible() {
+			in := l.pop().message
+			q.pending--
+			l.consumed = append(l.consumed, in.id)
+			batchIDs = append(batchIDs, in.id)
+			batch = append(batch, in.text)
+			if in.quotedTimer {
+				if opts.canManage != nil {
+					*opts.canManage = false
+				}
+				if opts.canBackground != nil {
+					*opts.canBackground = false
+				}
 			}
 		}
-		return []string{in.text}, nil
+		return batch, nil
 	})
-	return tools.WithFeishuWait(ctx, bound != nil, func(waitCtx context.Context) tools.WaitReason {
+	if opts.report != nil {
+		ctx = conversation.WithFollowUpObserver(ctx, func() { opts.report(batchIDs) })
+	}
+	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
 		for waitCtx.Err() == nil {
 			q.mu.Lock()
-			var head laneWork
-			if len(l.waiting) > 0 {
-				head = l.waiting[0]
-			}
+			text := eligible()
+			timer := opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil
 			q.mu.Unlock()
-			if bound != nil && head.timer != nil && !timerObserved {
+			if timer {
 				return tools.WaitTicker
 			}
-			if !textReady && len(l.consumed) < maxWaitFollowUps && head.timer == nil && head.message.followUpText() {
+			if text {
 				return tools.WaitFollowUp
 			}
 			select {
@@ -94,10 +108,7 @@ func (turn queuedTurnContext) withTimerWaitAndShell(ctx context.Context, scope s
 		}
 		return ""
 	}, func(reason tools.WaitReason) {
-		switch reason {
-		case tools.WaitFollowUp:
-			textReady = true
-		case tools.WaitTicker:
+		if reason == tools.WaitTicker {
 			timerReady, timerObserved = true, true
 		}
 	})

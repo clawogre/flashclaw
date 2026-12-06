@@ -425,6 +425,14 @@ FlashClaw background shell completions (live platform events`
 					}
 					result := tools.ForTurn(ctx, nil).Execute(ctx, "ask_question", args)
 					probe <- result
+					batch, err := conversation.TakeFollowUps(ctx)
+					if assert.NoError(t, err) && assert.GreaterOrEqual(t, len(batch), 2) {
+						assert.Equal(t, []string{"ordinary", "other quote"}, batch[:2])
+					}
+					for _, text := range batch {
+						assert.NotContains(t, text, literal)
+						assert.NotContains(t, text, "losing reply")
+					}
 					return "answered", result.Err
 				}),
 				reply: func(_ context.Context, in incoming, content string) error {
@@ -537,10 +545,10 @@ FlashClaw background shell completions (live platform events`
 			assert.Equal(t, "om_start", post.id)
 			assert.Equal(t, tc.chat, post.chat)
 			assert.Contains(t, post.content, "answered")
-			assert.Equal(t, "om_ordinary", receive(t, posts).id)
-			assert.Equal(t, "om_otherquote", receive(t, posts).id)
-			for _, id := range queued {
-				assert.Equal(t, id, receive(t, posts).id)
+			if tc.group {
+				for _, id := range queued[maxFollowUps-2:] {
+					assert.Equal(t, id, receive(t, posts).id)
+				}
 			}
 
 			submit(event("om_late", card.id, "closed card"))

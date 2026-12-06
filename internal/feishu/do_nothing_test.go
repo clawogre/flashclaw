@@ -258,7 +258,7 @@ func TestFeishuDoNothing(t *testing.T) {
 					require.Len(t, patches, 1)
 					want := "08:00 🧠 working\n"
 					if scenario.waitForFollowUp {
-						want += "08:00 ⏳ 等待 15 秒\n"
+						want += "08:00 ⏳ 等待 15 秒\n08:00 ↪️ 已接入补充\n"
 					}
 					checkCard(patches[0], want+terminal)
 				} else {

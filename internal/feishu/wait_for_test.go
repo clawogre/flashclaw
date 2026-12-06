@@ -182,7 +182,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 		{name: "invalid", args: `{"seconds":61}`, result: `"error":`, items: []incoming{{text: "queued"}}},
 		{name: "canceled", args: `{}`, result: `{"error":"tool call canceled"}`, items: []incoming{{image: true}, {text: "queued"}}, cancel: true},
 		{name: "attachment at head", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, items: []incoming{{image: true}, {text: "queued"}}, elapsed: time.Second},
-		{name: "cap", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, consume: maxWaitFollowUps, elapsed: time.Second,
+		{name: "cap", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, consume: maxFollowUps, elapsed: time.Second,
 			items: []incoming{{text: "1"}, {text: "2"}, {text: "3"}, {text: "4"}, {text: "5"}, {text: "6"}, {text: "7"}, {text: "8"}, {text: "9"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -191,6 +191,8 @@ func TestFeishuWaitQueue(t *testing.T) {
 				scope := scopeFor(fixtureConfig, first)
 				start := make(chan struct{})
 				cancelWait := make(chan context.CancelFunc, 1)
+				firstBatch := make(chan struct{})
+				remaining := make(chan struct{})
 				var handled []incoming
 				q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
 					handled = append(handled, in)
@@ -202,23 +204,29 @@ func TestFeishuWaitQueue(t *testing.T) {
 					wrongApp, wrongUser, wrongKind, wrongChat := scope, scope, scope, scope
 					wrongApp.AppID, wrongUser.UserOpenID = "cli_other", "ou_other"
 					wrongKind.ChatKind, wrongChat.ChatID = "group", "oc_other"
-					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongApp, nil, nil), nil))
-					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongUser, nil, nil), nil))
-					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongKind, nil, nil), nil))
-					assert.Nil(t, tools.ForTurn(queued.withTimerWait(ctx, wrongChat, nil, nil), nil))
-					ctx = queued.withTimerWait(ctx, scope, nil, nil)
+					assert.Nil(t, tools.ForTurn(queued.withTurnInput(ctx, wrongApp, turnInputOptions{}), nil))
+					assert.Nil(t, tools.ForTurn(queued.withTurnInput(ctx, wrongUser, turnInputOptions{}), nil))
+					assert.Nil(t, tools.ForTurn(queued.withTurnInput(ctx, wrongKind, turnInputOptions{}), nil))
+					assert.Nil(t, tools.ForTurn(queued.withTurnInput(ctx, wrongChat, turnInputOptions{}), nil))
+					ctx = queued.withTurnInput(ctx, scope, turnInputOptions{})
 					turn := tools.ForTurn(ctx, nil)
-					batch, err := conversation.TakeFollowUps(ctx)
-					assert.NoError(t, err)
-					assert.Empty(t, batch)
-					for i := range tc.consume {
+					if tc.consume > 0 {
 						before := time.Now()
 						got := turn.Execute(ctx, "wait_for", tc.args)
 						assert.JSONEq(t, `{"reason":"follow_up"}`, got.Output)
 						assert.Equal(t, before, time.Now())
 						batch, err := conversation.TakeFollowUps(ctx)
 						assert.NoError(t, err)
-						assert.Equal(t, []string{tc.items[i].text}, batch)
+						assert.Equal(t, []string{"1"}, batch)
+						close(firstBatch)
+						select {
+						case <-remaining:
+						case <-ctx.Done():
+							return
+						}
+						nextBatch, err := conversation.TakeFollowUps(ctx)
+						assert.NoError(t, err)
+						assert.Equal(t, []string{"2", "3", "4", "5", "6", "7", "8"}, nextBatch)
 					}
 					callCtx, cancel := context.WithCancel(ctx)
 					defer cancel()
@@ -229,26 +237,43 @@ func TestFeishuWaitQueue(t *testing.T) {
 					got := turn.Execute(callCtx, "wait_for", tc.args)
 					assert.Contains(t, got.Output, tc.result)
 					assert.Equal(t, tc.elapsed, time.Since(before))
-					batch, err = conversation.TakeFollowUps(ctx)
+					batch, err := conversation.TakeFollowUps(ctx)
 					assert.NoError(t, err)
-					assert.Empty(t, batch)
+					if tc.name == "invalid" {
+						assert.Equal(t, []string{"queued"}, batch)
+					} else {
+						assert.Empty(t, batch)
+					}
 				})
 				defer q.close()
 				require.NoError(t, q.submit(t.Context(), first))
 				var queued []incoming
 				for i, item := range tc.items {
 					item.chat, item.id, item.privateAuthorized = first.chat, fmt.Sprintf("om_item%d", i), true
-					require.NoError(t, q.submit(t.Context(), item))
+					if tc.consume == 0 || i == 0 {
+						require.NoError(t, q.submit(t.Context(), item))
+					}
 					queued = append(queued, item)
 				}
 				close(start)
+				if tc.consume > 0 {
+					<-firstBatch
+					for _, item := range queued[1:] {
+						require.NoError(t, q.submit(t.Context(), item))
+					}
+					close(remaining)
+				}
 				if tc.cancel {
 					cancel := <-cancelWait
 					synctest.Wait()
 					cancel()
 				}
 				q.workers.Wait()
-				assert.Equal(t, append([]incoming{first}, queued[tc.consume:]...), handled)
+				consumed := tc.consume
+				if tc.name == "invalid" {
+					consumed = 1
+				}
+				assert.Equal(t, append([]incoming{first}, queued[consumed:]...), handled)
 				assert.Zero(t, q.pending)
 				assert.Empty(t, q.lanes)
 			})

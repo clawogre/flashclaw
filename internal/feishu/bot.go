@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -120,18 +121,10 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	b.warnImageReplay(imageErr)
 
 	session := conversation.New(b.model, history, key)
-	if b.react != nil && ctx.Err() == nil {
-		request, cancel := context.WithTimeout(ctx, time.Second)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			defer cancel()
-			b.react(request, in.id)
-		}()
-		// Keep the request within the lifetime of this chat worker.
-		defer func() { <-done }()
-	}
 	progress := new(progressHistory)
+	var reactions sync.WaitGroup
+	defer reactions.Wait()
+	b.reactToMessage(ctx, &reactions, in.id)
 	modelCtx, reportSilentCompletion, finishProgress := b.startProgressHistory(ctx, in.id, progress, false)
 	defer finishProgress()
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
@@ -167,7 +160,10 @@ func (b bot) turn(ctx context.Context, in incoming) {
 			progress.appendTickers(time.Now(), events)
 		})
 	}
-	modelCtx = queueTurn.withTimerWaitAndShell(modelCtx, scope, bound, &canManage, &canBackground)
+	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+		bound: bound, canManage: &canManage, canBackground: &canBackground,
+		report: b.followUpReporter(ctx, progress, &reactions),
+	})
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
@@ -189,6 +185,26 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	outcome = nil
 	b.logger.Info("Feishu reply acknowledged")
+}
+
+func (b bot) reactToMessage(ctx context.Context, reactions *sync.WaitGroup, id string) {
+	if b.react == nil || ctx.Err() != nil {
+		return
+	}
+	request, cancel := context.WithTimeout(ctx, time.Second)
+	reactions.Go(func() {
+		defer cancel()
+		b.react(request, id)
+	})
+}
+
+func (b bot) followUpReporter(ctx context.Context, progress *progressHistory, reactions *sync.WaitGroup) func([]string) {
+	return func(ids []string) {
+		progress.append(time.Now(), "↪️ 已接入补充", false)
+		for _, id := range ids {
+			b.reactToMessage(ctx, reactions, id)
+		}
+	}
 }
 
 func (b bot) turnTools(ctx context.Context, images *vision.Store, silentReason *string) context.Context {
@@ -251,7 +267,12 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, imageDir, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
-	modelCtx = queueTurn.withTimerWait(modelCtx, scope, nil, &canManage)
+	var reactions sync.WaitGroup
+	defer reactions.Wait()
+	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+		canManage: &canManage, claimed: func() bool { return claimedID.Load() > 0 },
+		report: b.followUpReporter(ctx, progress, &reactions),
+	})
 	session := conversation.New(b.model, b.history.writer, key)
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {

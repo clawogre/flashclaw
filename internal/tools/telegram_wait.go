@@ -31,8 +31,7 @@ func WithTelegramWait(ctx context.Context, wait func(context.Context) WaitReason
 	return withWait(ctx, telegramWait, wait, nil)
 }
 
-// WithFeishuWait binds a same-chat queue observer. Resume exposes input
-// to the provider only after a successful wait.
+// WithFeishuWait binds a same-chat queue observer and a resume callback.
 func WithFeishuWait(ctx context.Context, timerWake bool, wait func(context.Context) WaitReason, resume func(WaitReason)) context.Context {
 	description := "Pause the current Feishu turn for 1 to 60 seconds (default 15). Resume on an eligible text follow-up at the head of this chat's queue. Returns a reason of follow_up or timeout."
 	if timerWake {
@@ -40,7 +39,7 @@ func WithFeishuWait(ctx context.Context, timerWake bool, wait func(context.Conte
 	}
 	definition := Definition{
 		Name:        telegramWait.Name,
-		Description: description + " A follow_up adds one user message to this turn, up to eight per turn.",
+		Description: description + " Eligible text is added at the next checkpoint, up to eight messages per turn.",
 		Parameters:  telegramWait.Parameters,
 	}
 	return withWait(ctx, definition, wait, resume)

@@ -279,7 +279,28 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 						return nil
 					},
 				}
-				b.timerTurn(ctx, wake)
+				if failure == "request budget" || failure == "empty" {
+					next := incoming{id: "om_follow", chat: mapping.Scope.ChatID, group: true, text: "queued text"}
+					start := make(chan struct{})
+					handled := make(chan incoming, 1)
+					q := newInbox(ctx, b.cfg, func(_ context.Context, in incoming) { handled <- in })
+					q.handleTimer = func(ctx context.Context, wake tickerWake) {
+						select {
+						case <-start:
+							b.timerTurn(ctx, wake)
+						case <-ctx.Done():
+						}
+					}
+					defer q.close()
+					require.True(t, q.tryAdmitTimer(ctx, wake))
+					require.NoError(t, q.submit(ctx, next))
+					close(start)
+					q.workers.Wait()
+					require.Len(t, handled, 1)
+					assert.Equal(t, next, <-handled)
+				} else {
+					b.timerTurn(ctx, wake)
+				}
 				_, err := os.Lstat(root)
 				assert.ErrorIs(t, err, os.ErrNotExist)
 				entries, err := os.ReadDir(workspace)
