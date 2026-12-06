@@ -176,7 +176,7 @@ func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
 		if work.shell != nil {
 			l.shell = work.shell
 		}
-		if len(l.waiting) == 1 && (work.timer != nil || work.message.followUpText()) {
+		if len(l.waiting) == 1 && (work.timer != nil || work.followUpText()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
