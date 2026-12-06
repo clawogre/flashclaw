@@ -82,7 +82,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				first := waitTicker(t, ctx, requests)
 				checkReactions(1)
 				startWaitFor(t, first, "follow", `{}`)
-				checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "⏳ 等待 15 秒", "")
+				checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "⏳ 等待 60 秒", "")
 
 				batches <- []models.Update{
 					update(2, 2, key.ThreadID, key.ChatID, userID+1, "wrong user"),
@@ -120,7 +120,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				}
 				_, rows := loadContextTestTurns(t, store, key)
 				checkContextTestArchive(t, rows, []conversation.Turn{{User: original + "\n\n" + supplement}})
-				startWaitFor(t, second, "reset", `{"seconds":60}`)
+				startWaitFor(t, second, "reset", `{"seconds":3600}`)
 
 				batches <- []models.Update{
 					commandUpdate(7, key.ThreadID, key.ChatID, userID, "/new"),
@@ -341,6 +341,43 @@ func TestTelegramWaitForPrequeuedInput(t *testing.T) {
 				}
 			}
 		})
+	})
+}
+
+func TestTelegramWaitForLongDuration(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, want string
+		elapsed          time.Duration
+	}{
+		{"default timeout", `{}`, `{"reason":"timeout"}`, time.Minute},
+		{"maximum timeout", `{"seconds":3600}`, `{"reason":"timeout"}`, time.Hour},
+		{"above maximum", `{"seconds":3601}`, `{"error":"seconds must be an integer from 1 to 3600"}`, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := bindWaitForTest(t.Context(), newTopicInbox())
+				start := time.Now()
+				got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", tc.args)
+				assert.JSONEq(t, tc.want, got.Output)
+				assert.Equal(t, tc.elapsed, time.Since(start))
+			})
+		})
+	}
+}
+
+func TestTelegramWaitForLongFollowUp(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		queue := newTopicInbox()
+		ctx := bindWaitForTest(t.Context(), queue)
+		turn := tools.ForTurn(ctx, nil)
+		result := make(chan tools.TurnResult, 1)
+		go func() { result <- turn.Execute(ctx, "wait_for", `{"seconds":3600}`) }()
+		synctest.Wait()
+		start := time.Now()
+		time.Sleep(2 * time.Minute)
+		queue.enqueue(incoming{text: "follow-up after two minutes"})
+		assert.JSONEq(t, `{"reason":"follow_up"}`, (<-result).Output)
+		assert.Equal(t, 2*time.Minute, time.Since(start))
 	})
 }
 

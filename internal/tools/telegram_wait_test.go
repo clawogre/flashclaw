@@ -2,21 +2,34 @@ package tools
 
 import (
 	"context"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
+
+func TestTelegramWaitDefinition(t *testing.T) {
+	ctx := WithTelegramWait(t.Context(), func(context.Context) WaitReason { return WaitFollowUp })
+	defs := ForTurn(ctx, nil).Definitions()
+	index := slices.IndexFunc(defs, func(def Definition) bool { return def.Name == "wait_for" })
+	require.NotEqual(t, -1, index)
+	assert.Contains(t, defs[index].Description, "1 to 3600 seconds (default 60)")
+	assert.JSONEq(t, `{"type":"object","additionalProperties":false,"properties":{"seconds":{"type":"integer","minimum":1,"maximum":3600,"default":60}}}`, string(defs[index].Parameters))
+}
 
 func TestTelegramWaitBounds(t *testing.T) {
 	for _, tc := range []struct {
 		name, args string
 		duration   time.Duration
 	}{
-		{"default", `{}`, 15 * time.Second},
+		{"default", `{}`, time.Minute},
 		{"minimum", `{"seconds":1}`, time.Second},
-		{"maximum", `{"seconds":60}`, time.Minute},
+		{"maximum", `{"seconds":3600}`, time.Hour},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -60,7 +73,7 @@ func TestTelegramWaitRejectsInvalidArguments(t *testing.T) {
 	for _, tc := range []struct{ name, args string }{
 		{"zero", `{"seconds":0}`},
 		{"negative", `{"seconds":-1}`},
-		{"above maximum", `{"seconds":61}`},
+		{"above maximum", `{"seconds":3601}`},
 		{"overflow", `{"seconds":9999999999999999999999999999}`},
 		{"null seconds", `{"seconds":null}`},
 		{"fraction", `{"seconds":1.5}`},

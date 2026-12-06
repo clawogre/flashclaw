@@ -104,6 +104,8 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				assert.Equal(t, "do_nothing", waitingRequests[0].Tools[1].Function.Name)
 				def := waitingRequests[0].Tools[2].Function
 				assert.Equal(t, "wait_for", def.Name)
+				assert.Contains(t, def.Description, "1 to 3600 seconds (default 60)")
+				assert.JSONEq(t, `{"type":"object","additionalProperties":false,"properties":{"seconds":{"type":"integer","minimum":1,"maximum":3600,"default":60}}}`, string(def.Parameters))
 				assert.Contains(t, def.Description, "follow_up or timeout")
 				assert.NotContains(t, def.Description, "command")
 				assert.NotContains(t, def.Description, "ticker")
@@ -175,11 +177,15 @@ func TestFeishuWaitQueue(t *testing.T) {
 		name, args, result string
 		items              []incoming
 		consume            int
-		elapsed            time.Duration
+		elapsed, wakeAfter time.Duration
 		cancel             bool
 	}{
-		{name: "timeout", args: `{}`, result: `{"reason":"timeout"}`, elapsed: 15 * time.Second},
-		{name: "invalid", args: `{"seconds":61}`, result: `"error":`, items: []incoming{{text: "queued"}}},
+		{name: "default timeout", args: `{}`, result: `{"reason":"timeout"}`, elapsed: time.Minute},
+		{name: "long timeout", args: `{"seconds":300}`, result: `{"reason":"timeout"}`, elapsed: 5 * time.Minute},
+		{name: "parent deadline", args: `{"seconds":3600}`, result: `{"error":"tool call canceled"}`, elapsed: 10 * time.Minute},
+		{name: "long wait follow-up", args: `{"seconds":3600}`, result: `{"reason":"follow_up"}`,
+			items: []incoming{{text: "queued"}}, elapsed: 2 * time.Minute, wakeAfter: 2 * time.Minute},
+		{name: "invalid", args: `{"seconds":3601}`, result: `{"error":"seconds must be an integer from 1 to 3600"}`, items: []incoming{{text: "queued"}}},
 		{name: "canceled", args: `{}`, result: `{"error":"tool call canceled"}`, items: []incoming{{image: true}, {text: "queued"}}, cancel: true},
 		{name: "attachment at head", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, items: []incoming{{image: true}, {text: "queued"}}, elapsed: time.Second},
 		{name: "cap", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, consume: maxFollowUps, elapsed: time.Second,
@@ -238,8 +244,13 @@ func TestFeishuWaitQueue(t *testing.T) {
 					assert.Contains(t, got.Output, tc.result)
 					assert.Equal(t, tc.elapsed, time.Since(before))
 					batch, err := conversation.TakeFollowUps(ctx)
+					if tc.name == "parent deadline" {
+						assert.ErrorIs(t, context.Cause(ctx), errTurnTimeout)
+						assert.ErrorIs(t, err, context.DeadlineExceeded)
+						return
+					}
 					assert.NoError(t, err)
-					if tc.name == "invalid" {
+					if tc.name == "invalid" || tc.wakeAfter > 0 {
 						assert.Equal(t, []string{"queued"}, batch)
 					} else {
 						assert.Empty(t, batch)
@@ -250,12 +261,17 @@ func TestFeishuWaitQueue(t *testing.T) {
 				var queued []incoming
 				for i, item := range tc.items {
 					item.chat, item.id, item.privateAuthorized = first.chat, fmt.Sprintf("om_item%d", i), true
-					if tc.consume == 0 || i == 0 {
+					if tc.wakeAfter == 0 && (tc.consume == 0 || i == 0) {
 						require.NoError(t, q.submit(t.Context(), item))
 					}
 					queued = append(queued, item)
 				}
 				close(start)
+				if tc.wakeAfter > 0 {
+					synctest.Wait()
+					time.Sleep(tc.wakeAfter)
+					require.NoError(t, q.submit(t.Context(), queued[0]))
+				}
 				if tc.consume > 0 {
 					<-firstBatch
 					for _, item := range queued[1:] {
@@ -270,7 +286,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 				}
 				q.workers.Wait()
 				consumed := tc.consume
-				if tc.name == "invalid" {
+				if tc.name == "invalid" || tc.wakeAfter > 0 {
 					consumed = 1
 				}
 				assert.Equal(t, append([]incoming{first}, queued[consumed:]...), handled)
