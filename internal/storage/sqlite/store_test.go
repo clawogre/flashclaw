@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -98,12 +99,12 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	require.NoError(t, err)
 	defer imageRoot.Close()
 	roots := MediaRoots{Images: imageRoot, Attachments: root}
+	require.NoError(t, root.Mkdir(strconv.FormatInt(a.ID(), 10), 0700))
 	aRoot, aMedia, err := store.OpenMedia(roots, a)
 	require.NoError(t, err)
 	defer aRoot.Close()
-	bRoot, bMedia, err := store.OpenMedia(roots, b)
+	_, bMedia, err := store.OpenMedia(roots, b)
 	require.NoError(t, err)
-	defer bRoot.Close()
 	first, err := aMedia.Put(ctx, bytes.NewReader(data[0].Bytes()))
 	require.NoError(t, err)
 	second, err := aMedia.Put(ctx, bytes.NewReader(data[1].Bytes()))

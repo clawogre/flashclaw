@@ -21,9 +21,9 @@ import (
 )
 
 const (
-	maxFileDownload   = 16 << 20
+	maxFileDownload   = 1_000_000_000 // 1 GB
 	fileRequestLimit  = 15 * time.Second
-	fileFailureNotice = "无法读取或保存这份文件。请检查引用并重新发送文件（最大 16 MiB）。"
+	fileFailureNotice = "无法读取或保存这份文件。请检查引用并重新发送文件（最大 1 GB）。"
 )
 
 var (
@@ -147,6 +147,7 @@ func (in *incoming) discardUnverifiedFileQuote() bool {
 type stagedFeishuFile struct {
 	root      *os.Root
 	ref, text string
+	release   func()
 }
 
 func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (stagedFeishuFile, error) {
@@ -197,10 +198,17 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	}
 	var staged stagedFeishuFile
 	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.File, maxFileDownload, func(ref string) error {
+		var err error
+		staged.release, err = b.scoped.ClaimInbound(request, ref)
+		return err
+	}, func(ref string) error {
 		staged.root, staged.ref = root, ref
 		return request.Err()
 	})
 	if err != nil {
+		if staged.release != nil {
+			staged.release()
+		}
 		return stagedFeishuFile{}, err
 	}
 	staged.text = fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path)

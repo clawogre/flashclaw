@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 type WriteArgs struct {
@@ -27,7 +28,7 @@ type writeResult struct {
 	Created bool   `json:"created"`
 }
 
-func writeFile(workspace string, a WriteArgs) (any, error) {
+func writeFile(workspace, dataDir string, a WriteArgs) (any, error) {
 	path, err := workspaceFilePath(workspace, a.Path)
 	if err != nil {
 		return nil, fmt.Errorf("resolve write path: %w", err)
@@ -60,7 +61,7 @@ func writeFile(workspace string, a WriteArgs) (any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve write target: %w", err)
 	}
-	parent, err := os.OpenRoot(target.dir)
+	parent, err := openWriteParent(target.dir, dataDir, a.Create)
 	if err != nil {
 		return nil, fmt.Errorf("open write directory: %w", err)
 	}
@@ -148,6 +149,48 @@ func writeFile(workspace string, a WriteArgs) (any, error) {
 		return nil, fmt.Errorf("replace file: %w", err)
 	}
 	return writeResult{Version: versionToken(sha256.Sum256([]byte(next))), Created: a.Create}, nil
+}
+
+// Only creates beneath the initialized data root may fill in missing parents.
+func openWriteParent(dir, dataDir string, create bool) (*os.Root, error) {
+	if !create || dataDir == "" {
+		return os.OpenRoot(dir)
+	}
+	base, err := filepath.Abs(dataDir)
+	if err != nil {
+		return nil, err
+	}
+	absolute, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, err
+	}
+	rel, err := filepath.Rel(base, absolute)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return os.OpenRoot(dir)
+	}
+	// Do not normalize away components whose on-disk meaning may differ.
+	for component := range strings.SplitSeq(filepath.ToSlash(dir), "/") {
+		if component == ".." {
+			return nil, errors.New("data directory create path must not contain parent traversal")
+		}
+	}
+	root, err := os.OpenRoot(base)
+	if err != nil || rel == "." {
+		return root, err
+	}
+	for name := range strings.SplitSeq(filepath.ToSlash(rel), "/") {
+		if err := root.Mkdir(name, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
+			_ = root.Close()
+			return nil, err
+		}
+		child, _, err := openChildDir(root, name)
+		_ = root.Close()
+		if err != nil {
+			return nil, err
+		}
+		root = child
+	}
+	return root, nil
 }
 
 type writeTarget struct {

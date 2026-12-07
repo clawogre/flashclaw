@@ -157,6 +157,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			b.reportFileFailure(ctx, in)
 			return
 		}
+		defer attachment.release()
 		defer func() {
 			if !fileCommitted && attachment.root.Remove(attachment.ref) != nil {
 				b.logger.Warn("Feishu uncommitted file cleanup failed")

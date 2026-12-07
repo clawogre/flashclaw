@@ -35,8 +35,11 @@ func TestFeishuFileIngress(t *testing.T) {
 		onlyMention, downloadFail, oversized, badDisk    bool
 		wantLookup, wantDownload, wantFile, wantText     bool
 		wantNotice, deleted, stopBeforeInput             bool
+		removeParent                                     string
 	}{
 		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
+		{name: "recreate media", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media"},
+		{name: "recreate inbound", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media/inbound"},
 		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true},
 		{name: "private malformed file", chat: "oc_private", body: `{"file_name":"hello.pdf"}`, wantNotice: true},
 		{name: "private traversal", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"../hello.pdf"}`, wantNotice: true},
@@ -61,7 +64,7 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "parent denied by API with no text", chat: "oc_group", group: true, parent: "om_denied", onlyMention: true, wantLookup: true, wantNotice: true},
 		{name: "ordinary quoted text", chat: "oc_group", group: true, parent: "om_parent", parentType: "text", wantLookup: true, wantText: true},
 		{name: "download failure", chat: "oc_group", group: true, parent: "om_parent", downloadFail: true, wantLookup: true, wantDownload: true, wantNotice: true},
-		{name: "oversize unknown length", chat: "oc_private", oversized: true, wantDownload: true, wantNotice: true},
+		{name: "oversize declared length", chat: "oc_private", oversized: true, wantDownload: true, wantNotice: true},
 		{name: "unsafe disk location", chat: "oc_private", badDisk: true, wantDownload: true, wantNotice: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -78,6 +81,10 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			const apiPrefix = "/open-apis/im/v1/messages/"
 			var lookups, downloads int
+			wantSource := "om_first"
+			if tc.group {
+				wantSource = tc.parent
+			}
 			var replies, replyUUIDs []string
 			api := lark.NewClient(fixtureConfig.AppID, fixtureConfig.AppSecret,
 				lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
@@ -118,17 +125,13 @@ func TestFeishuFileIngress(t *testing.T) {
 						_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":%q,"deleted":%t,"body":{"content":%q}}]}}`, chat, kind, tc.deleted, fileBody)
 					case strings.HasSuffix(r.URL.Path, "/resources/file_v3_fixture"):
 						downloads++
-						wantSource := "om_first"
-						if tc.group {
-							wantSource = tc.parent
-						}
 						assert.Equal(t, apiPrefix+wantSource+"/resources/file_v3_fixture", r.URL.Path)
 						assert.Equal(t, "file", r.URL.Query().Get("type"))
 						assert.Equal(t, http.MethodGet, r.Method)
 						assert.NotEmpty(t, r.Header.Get("Authorization"))
 						if tc.oversized {
-							return &http.Response{StatusCode: http.StatusOK, ContentLength: -1, Header: make(http.Header),
-								Body: io.NopCloser(io.LimitReader(fixtureFileBytes{}, maxFileDownload+1))}, nil
+							return &http.Response{StatusCode: http.StatusOK, ContentLength: maxFileDownload + 1, Header: make(http.Header),
+								Body: io.NopCloser(strings.NewReader(payload))}, nil
 						}
 						if tc.downloadFail {
 							w.Header().Set("Content-Type", "application/json")
@@ -147,7 +150,7 @@ func TestFeishuFileIngress(t *testing.T) {
 				}))))
 			var inputs []string
 			b := bot{cfg: fixtureConfig, logger: zap.NewNop(),
-				storage: sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}),
+				storage: sqlite.NewChannels(store, sqlite.MediaRoots{Images: root}),
 				files:   &fileIngress{api: api, slots: make(chan struct{}, 1)},
 				reply: func(ctx context.Context, in incoming, reply string) error {
 					return sendPost(ctx, api, in, reply)
@@ -277,11 +280,9 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			if !tc.wantFile && !tc.wantText {
 				assert.Empty(t, inputs)
-				entries, err := os.ReadDir(filepath.Join(dir, "media", "inbound"))
-				if !os.IsNotExist(err) {
-					require.NoError(t, err)
-					assert.Empty(t, entries)
-				}
+				entries, err := filepath.Glob(filepath.Join(dir, "media", "inbound", "*", "*"))
+				require.NoError(t, err)
+				assert.Empty(t, entries)
 				return
 			}
 			require.Len(t, inputs, 1)
@@ -333,6 +334,37 @@ func TestFeishuFileIngress(t *testing.T) {
 			require.NoError(t, err)
 			assert.Empty(t, foreign)
 			assert.ErrorIs(t, bound.CheckAttachment(ctx, "om_first", 0), sqlite.ErrNotFound)
+			legacyDir := filepath.Join(dir, sqlite.Filename+".media")
+			require.NoDirExists(t, legacyDir)
+			if tc.removeParent != "" {
+				require.NoError(t, os.RemoveAll(filepath.Join(dir, tc.removeParent)))
+				require.Error(t, current.CheckAttachment(ctx, "om_first", 0))
+				require.NoDirExists(t, filepath.Join(dir, tc.removeParent))
+
+				wantSource = "om_second"
+				m.MessageId = new(wantSource)
+				m.Content = new(`{"file_key":"file_v3_fixture","file_name":"next.pdf"}`)
+				evt.EventV2Base.Header.EventID = "second_delivery"
+				require.NoError(t, deliver(ctx, evt))
+				q.workers.Wait()
+				require.Len(t, inputs, 2)
+				assert.Equal(t, wantDownloads+1, downloads)
+				require.NoError(t, current.CheckAttachment(ctx, wantSource, 0))
+				assert.ErrorIs(t, bound.CheckAttachment(ctx, wantSource, 0), sqlite.ErrNotFound)
+				assert.Error(t, current.CheckAttachment(ctx, "om_first", 0))
+				_, err := bound.ClaimInbound(ctx, filepath.ToSlash(ref))
+				require.ErrorIs(t, err, os.ErrExist)
+				second := pathLine.FindStringSubmatch(inputs[1])
+				require.Len(t, second, 2)
+				require.NoError(t, json.Unmarshal([]byte(second[1]), &path))
+				nextRef, err := filepath.Rel(dir, path)
+				require.NoError(t, err)
+				assert.Regexp(t, `^media/inbound/[0-9]{6}_[0-9]{6}/next\.pdf$`, filepath.ToSlash(nextRef))
+				content, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, payload, string(content))
+				assert.NoDirExists(t, legacyDir)
+			}
 		})
 	}
 }
@@ -346,11 +378,44 @@ func (m fileFixtureResolver) ResolveTopicModel(ref string) (conversation.Model, 
 	return m.resolve(ref)
 }
 
-type fixtureFileBytes struct{}
-
-func (fixtureFileBytes) Read(p []byte) (int, error) {
-	clear(p)
-	return len(p), nil
+func TestFeishuFileHTTPSizeBounds(t *testing.T) {
+	const limit int64 = 1_000_000_000
+	const url = "https://feishu.example.invalid/open-apis/im/v1/messages/om_parent/resources/file_v3_fixture?type=file"
+	for _, tc := range []struct {
+		name   string
+		length int64
+	}{
+		{name: "at the declared limit", length: limit},
+		{name: "over the declared limit", length: limit + 1},
+		{name: "unknown length", length: -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newImageBoundHTTPClient(imageTestTransport(func(_ *http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, ContentLength: tc.length,
+					Header: make(http.Header), Body: io.NopCloser(strings.NewReader("ab"))}, nil
+			}))
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, url, nil)
+			require.NoError(t, err)
+			resp, err := client.Do(req)
+			if tc.length > limit {
+				require.ErrorIs(t, err, errFileDownloadLimit)
+				require.Nil(t, resp)
+				return
+			}
+			require.NoError(t, err)
+			defer resp.Body.Close()
+			body, ok := resp.Body.(*imageDownloadBody)
+			require.True(t, ok)
+			require.Equal(t, limit, body.remaining)
+			if tc.length < 0 {
+				// Exercise the last byte and the over-limit probe without reading 1 GB.
+				body.remaining = 1
+				data, err := io.ReadAll(body)
+				assert.Equal(t, "a", string(data))
+				require.ErrorIs(t, err, errFileDownloadLimit)
+			}
+		})
+	}
 }
 
 func TestFeishuFileHTTPBounds(t *testing.T) {

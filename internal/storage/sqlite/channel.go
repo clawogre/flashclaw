@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -32,18 +35,17 @@ func NewChannels(store *Store, roots MediaRoots) *Channels {
 }
 
 type ChannelSession struct {
-	History   *TextHistory
-	Key       conversation.Key
-	Session   *conversation.Session
-	Images    vision.Storage
-	Media     *os.Root
-	mediaRoot *os.Root
-	dataRoot  *os.Root
+	History  *TextHistory
+	Key      conversation.Key
+	Session  *conversation.Session
+	Images   vision.Storage
+	legacy   *os.Root
+	dataRoot *os.Root
 }
 
 // Bind must run in the worker that serializes turns for this native identity.
 func (c *Channels) Bind(ctx context.Context, identity Identity, displayName *string, key conversation.Key, model conversation.Model, authorize Authorize, memoryExcluded bool) (*ChannelSession, error) {
-	if c == nil || c.store == nil || c.roots.Attachments == nil || c.roots.Images == nil {
+	if c == nil || c.store == nil || c.roots.Images == nil {
 		return nil, errors.New("shared conversation storage unavailable")
 	}
 	history, err := c.store.BindTextHistory(ctx, identity, displayName, key, authorize, memoryExcluded || c.excludeMemory)
@@ -55,7 +57,7 @@ func (c *Channels) Bind(ctx context.Context, identity Identity, displayName *str
 
 // BindExisting opens a worker wake from its authorized native identity.
 func (c *Channels) BindExisting(ctx context.Context, identity Identity, key conversation.Key, model conversation.Model, authorize Authorize) (*ChannelSession, error) {
-	if c == nil || c.store == nil || c.roots.Attachments == nil || c.roots.Images == nil {
+	if c == nil || c.store == nil || c.roots.Images == nil {
 		return nil, errors.New("shared conversation storage unavailable")
 	}
 	scope, err := c.store.Lookup(ctx, identity, authorize)
@@ -85,7 +87,7 @@ func (c *Channels) openSession(ctx context.Context, history *TextHistory, key co
 	}
 	return &ChannelSession{
 		History: history, Key: key, Session: conversation.New(model, history, key),
-		Images: channelImages{history: history, storage: images}, Media: root, mediaRoot: c.roots.Attachments, dataRoot: c.roots.Images,
+		Images: channelImages{history: history, storage: images}, legacy: root, dataRoot: c.roots.Images,
 	}, nil
 }
 
@@ -143,11 +145,119 @@ func (s channelImages) CheckStored(ctx context.Context, id string) error {
 	return err
 }
 
+// Close releases the optional legacy conversation directory.
+func (s *ChannelSession) Close() error {
+	if s.legacy == nil {
+		return nil
+	}
+	return s.legacy.Close()
+}
+
+// DataDirectory is the configured shared data root for this session.
+func (s *ChannelSession) DataDirectory() string { return s.dataRoot.Name() }
+
+// TelegramInboundRef encodes a shared file reference without overlapping any
+// legacy scoped file path. The adapter supplies the file it just staged.
+func (s *ChannelSession) TelegramInboundRef(filename string) (string, error) {
+	if s.History.identity.Channel != "telegram" {
+		return "", ErrNotFound
+	}
+	ref, err := filepath.Rel(s.DataDirectory(), filename)
+	if err != nil {
+		return "", err
+	}
+	ref = filepath.ToSlash(ref)
+	if !validSharedInboundRef(ref) {
+		return "", errors.New("invalid Telegram inbound file reference")
+	}
+	return sharedFilePrefix + ref, nil
+}
+
+const sharedFilePrefix = "data:"
+
+func validSharedInboundRef(ref string) bool {
+	return fs.ValidPath(ref) && sharedInboundRef.MatchString(ref) && !strings.ContainsAny(ref, ":\\\x00")
+}
+
+// ClaimInbound reserves a path until publication and registration finish.
+func (s *ChannelSession) ClaimInbound(ctx context.Context, ref string) (func(), error) {
+	if err := s.History.check(ctx, s.Key); err != nil {
+		return nil, err
+	}
+	if !validSharedInboundRef(ref) {
+		return nil, errors.New("invalid shared inbound file reference")
+	}
+	store := s.History.store
+	if _, busy := store.inboundClaims.LoadOrStore(ref, struct{}{}); busy {
+		return nil, fs.ErrExist
+	}
+	release := func() { store.inboundClaims.Delete(ref) }
+	if err := checkSharedInboundRef(ctx, store.queries, ref); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
+}
+
+func (s *ChannelSession) attachmentLocation(ref string) (*os.Root, string, error) {
+	if shared, ok := strings.CutPrefix(ref, sharedFilePrefix); ok {
+		if s.History.identity.Channel != "telegram" || !validSharedInboundRef(shared) {
+			return nil, "", ErrNotFound
+		}
+		return s.dataRoot, shared, nil
+	}
+	if s.legacy == nil {
+		return nil, "", ErrNotFound
+	}
+	return s.legacy, ref, nil
+}
+
+// TelegramAttachmentPath resolves a registered attachment in this conversation.
+func (s *ChannelSession) TelegramAttachmentPath(ctx context.Context, message string, part int) (string, error) {
+	if s.History.identity.Channel != "telegram" {
+		return "", ErrNotFound
+	}
+	if err := s.History.check(ctx, s.Key); err != nil {
+		return "", err
+	}
+	ref, err := s.History.store.attachmentRef(ctx, s.History.scope, message, part)
+	if err != nil {
+		return "", err
+	}
+	root, path, err := s.attachmentLocation(ref)
+	if err != nil {
+		return "", err
+	}
+	file, err := openInboundFile(root, path)
+	if err != nil {
+		return "", err
+	}
+	if err := file.Close(); err != nil {
+		return "", err
+	}
+	return filepath.Join(root.Name(), filepath.FromSlash(path)), nil
+}
+
 func (s *ChannelSession) SaveMedia(ctx context.Context, group *string, parts []MediaPart) error {
 	if err := s.History.check(ctx, s.Key); err != nil {
 		return err
 	}
-	return s.History.store.SaveMedia(ctx, s.History.scope, s.mediaRoot, group, parts)
+	if len(parts) == 0 || len(parts) > 10 {
+		return errors.New("invalid media bundle size")
+	}
+	for _, part := range parts {
+		if part.FileRef == nil {
+			continue
+		}
+		root, ref, err := s.attachmentLocation(*part.FileRef)
+		if err != nil {
+			return err
+		}
+		if err := syncMediaFile(root, ref, strings.HasPrefix(*part.FileRef, sharedFilePrefix)); err != nil {
+			return err
+		}
+	}
+	return s.History.store.saveMedia(ctx, s.History.scope, group, parts)
 }
 
 func (s *ChannelSession) MediaBundle(ctx context.Context, message, group string) (string, []MediaPart, error) {
@@ -174,15 +284,12 @@ func (s *ChannelSession) HasImages(ctx context.Context) (bool, error) {
 }
 
 func (s *ChannelSession) CheckAttachment(ctx context.Context, message string, part int) error {
-	if err := s.History.check(ctx, s.Key); err != nil {
-		return err
-	}
 	if s.History.identity.Channel == "feishu" {
+		if err := s.History.check(ctx, s.Key); err != nil {
+			return err
+		}
 		return s.checkFeishuFile(ctx, message, part)
 	}
-	file, err := s.History.store.OpenAttachment(ctx, s.History.scope, s.mediaRoot, message, part)
-	if err != nil {
-		return err
-	}
-	return file.Close()
+	_, err := s.TelegramAttachmentPath(ctx, message, part)
+	return err
 }

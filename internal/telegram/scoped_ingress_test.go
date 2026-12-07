@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -25,7 +26,6 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
 
@@ -151,7 +151,7 @@ func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 	allowed := map[int64]bool{key.ChatID: true}
 	scoped, err := bindTopic(ctx, bridge, 101, owner, allowed, key, nil, nil)
 	require.NoError(t, err)
-	defer scoped.Media.Close()
+	defer scoped.Close()
 
 	var members []conversation.MediaGroupMember
 	for i, red := range []uint8{40, 100} {
@@ -177,7 +177,7 @@ func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 	other.ThreadID++
 	foreign, err := bindTopic(ctx, bridge, 101, owner, allowed, other, nil, nil)
 	require.NoError(t, err)
-	defer foreign.Media.Close()
+	defer foreign.Close()
 	media = &mediaTransport{images: foreign.Images, groups: scopedMediaGroups{session: foreign, userID: owner}}
 	_, err = media.restoreGroup(ctx, other, mediaGroupReply{group.ID, "photo", members[0].MessageID, owner})
 	assert.ErrorIs(t, err, errMediaGroupUnavailable)
@@ -194,21 +194,30 @@ func TestScopedVoiceRegistersOnlyInOriginalTopic(t *testing.T) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root})
+	side := filepath.Join(dir, sqlite.Filename+".media")
+	require.NoError(t, os.Mkdir(side, 0700))
+	legacyRoot, err := os.OpenRoot(side)
+	require.NoError(t, err)
+	defer legacyRoot.Close()
+	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: legacyRoot})
 	key := conversation.Key{ChatID: -123, ThreadID: 7}
 	allowed := map[int64]bool{key.ChatID: true}
+	identity := topicIdentity(101, 42, key)
+	scope, err := store.Resolve(ctx, identity, nil, authorizeTopics(101, 42, allowed))
+	require.NoError(t, err)
+	legacyDir := strconv.FormatInt(scope.ID(), 10)
+	const ref = "media/inbound/LEGACY_RANDOM_DIRECTORY/voice.ogg"
+	path := filepath.Join(side, legacyDir, filepath.FromSlash(ref))
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	require.NoError(t, os.WriteFile(path, []byte("synthetic voice bytes"), 0600))
+	require.NoError(t, store.SaveMedia(ctx, scope, legacyRoot, nil, []sqlite.MediaPart{
+		{MessageKey: "10", Kind: "voice", FileRef: new(ref)},
+	}))
 	session, err := bindTopic(ctx, channels, 101, 42, allowed, key, nil, nil)
 	require.NoError(t, err)
-	defer session.Media.Close()
-	ref, err := tools.SaveTelegramInbound(session.Media.Name(), "voice", "fixture.ogg", strings.NewReader("synthetic voice bytes"), 1024, 21)
-	require.NoError(t, err)
-	path := filepath.Join(session.Media.Name(), filepath.FromSlash(ref))
+	defer session.Close()
 	groups := scopedMediaGroups{session: session, userID: 42}
-	require.NoError(t, groups.SaveTelegramMediaGroup(ctx, key, conversation.MediaGroup{
-		ID: standaloneVideoPrefix + "10", Kind: "voice", UserID: 42,
-		Members: []conversation.MediaGroupMember{{MessageID: 10, Kind: "voice", Reference: path}},
-	}))
-	got, err := groups.receiveAttachment(ctx, nil, &mediaTransport{inboundDir: session.Media.Name()}, key,
+	got, err := groups.receiveAttachment(ctx, nil, &mediaTransport{dataDir: session.DataDirectory()}, key,
 		incoming{messageID: 10, mediaSenderID: 42, attachment: &attachment{kind: "voice"}})
 	require.NoError(t, err)
 	assert.Contains(t, got, `"type":"voice"`)
@@ -217,10 +226,14 @@ func TestScopedVoiceRegistersOnlyInOriginalTopic(t *testing.T) {
 	key.ThreadID++
 	other, err := bindTopic(ctx, channels, 101, 42, allowed, key, nil, nil)
 	require.NoError(t, err)
-	defer other.Media.Close()
+	defer other.Close()
 	_, parts, err := other.MediaBundle(ctx, "10", "")
 	require.NoError(t, err)
 	assert.Empty(t, parts)
+	assert.ErrorIs(t, other.CheckAttachment(ctx, "10", 0), sqlite.ErrNotFound)
+	entries, err := os.ReadDir(side)
+	require.NoError(t, err)
+	assert.Len(t, entries, 1)
 }
 
 func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
@@ -256,7 +269,7 @@ func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 		id, err := session.History.BeginTurn(ctx, tc.key, tc.text)
 		require.NoError(t, err)
 		require.NoError(t, session.History.FinishTurn(ctx, tc.key, id, "saved answer"))
-		require.NoError(t, session.Media.Close())
+		require.NoError(t, session.Close())
 	}
 
 	identity := topicIdentity(botID, actor, key)

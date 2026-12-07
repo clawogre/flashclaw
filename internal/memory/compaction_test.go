@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -37,8 +38,10 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 		name       string
 		interleave bool
 		unfinished bool
+		removeDir  bool
 	}{
 		{name: "contiguous"},
+		{name: "recreate memory directory", removeDir: true},
 		{name: "interleaved", interleave: true},
 		{name: "interleaved with unfinished tail", interleave: true, unfinished: true},
 	} {
@@ -97,7 +100,11 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			require.Equal(t, first, state.ThroughID)
 			require.NotEqual(t, old.ID, state.EpochID)
 			var extracted []dailyInput
-			w, err := Open(dir, "", func(_ context.Context, kind, input string) (string, error) {
+			dataDir := ""
+			if tc.removeDir {
+				dataDir = t.TempDir()
+			}
+			w, err := Open(dir, dataDir, func(_ context.Context, kind, input string) (string, error) {
 				require.Equal(t, "day", kind)
 				var got dailyInput
 				require.NoError(t, json.Unmarshal([]byte(input), &got))
@@ -107,8 +114,19 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			require.NoError(t, err)
 			defer w.Close()
 			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
+			if tc.removeDir {
+				sealed, err := store.Epoch(ctx, scope, old.ID)
+				require.NoError(t, err)
+				require.NoError(t, store.PrepareDaily(ctx, scope, sealed.ID, sealed.MemorizedThrough, sealed.StableThrough, day.Format(time.DateOnly)))
+				require.NoError(t, w.files.WriteFile("old.md", []byte("synthetic old note"), 0600))
+				require.NoError(t, os.RemoveAll(filepath.Join(dataDir, "memory")))
+			}
 			for _, id := range []int64{old.ID, state.EpochID} {
 				require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, id, day, nil))
+			}
+			if tc.removeDir {
+				require.FileExists(t, filepath.Join(dataDir, "memory", "2026-12-02.md"))
+				require.NoFileExists(t, filepath.Join(dataDir, "memory", "old.md"))
 			}
 			sealed, err := store.Epoch(ctx, scope, old.ID)
 			require.NoError(t, err)
@@ -152,9 +170,8 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			root, err := os.OpenRoot(dir)
 			require.NoError(t, err)
 			defer root.Close()
-			media, images, err := store.OpenMedia(sqlite.MediaRoots{Images: root, Attachments: root}, scope)
+			_, images, err := store.OpenMedia(sqlite.MediaRoots{Images: root, Attachments: root}, scope)
 			require.NoError(t, err)
-			defer media.Close()
 			put := func(width int) string {
 				t.Helper()
 				var b bytes.Buffer

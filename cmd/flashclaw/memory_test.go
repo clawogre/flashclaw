@@ -151,7 +151,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}
 	bound, err := channels.Bind(ctx, identity, nil, key, nil, authorize, false)
 	require.NoError(t, err)
-	defer bound.Media.Close()
+	defer bound.Close()
 	var pngData bytes.Buffer
 	require.NoError(t, png.Encode(&pngData, image.NewNRGBA(image.Rect(0, 0, 3, 3))))
 	imageID, err := bound.Images.Put(ctx, &pngData)

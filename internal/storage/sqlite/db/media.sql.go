@@ -132,6 +132,28 @@ func (q *Queries) HasMediaBundle(ctx context.Context, arg HasMediaBundleParams) 
 	return column_1, err
 }
 
+const hasSharedInboundRef = `-- name: HasSharedInboundRef :one
+SELECT CAST(EXISTS(
+    SELECT 1 FROM inbound_media m
+    JOIN conversations c ON c.id = m.conversation_id
+    JOIN channel_chats chat ON chat.id = c.chat_id
+    WHERE m.file_ref = CAST(?1 AS TEXT)
+       OR (chat.channel = 'feishu' AND m.file_ref = CAST(?2 AS TEXT))
+) AS INTEGER)
+`
+
+type HasSharedInboundRefParams struct {
+	TaggedRef string
+	PlainRef  string
+}
+
+func (q *Queries) HasSharedInboundRef(ctx context.Context, arg HasSharedInboundRefParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasSharedInboundRef, arg.TaggedRef, arg.PlainRef)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertMediaPart = `-- name: InsertMediaPart :exec
 INSERT INTO inbound_media (conversation_id,external_message_key,part_no,bundle_key,bundle_order,media_kind,image_id,file_ref,caption)
 VALUES (?1,?2,?3,?4,

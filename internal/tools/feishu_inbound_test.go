@@ -28,7 +28,7 @@ func TestSaveFeishuInbound(t *testing.T) {
 		for _, payload := range []string{"first", "second"} {
 			go func() {
 				<-start
-				path, err := SaveFeishuInbound(root, at, "report.pdf", strings.NewReader(payload), 32, func(got string) error {
+				path, err := SaveFeishuInbound(root, at, "report.pdf", strings.NewReader(payload), 32, nil, func(got string) error {
 					assert.Equal(t, ref, got)
 					return nil
 				})
@@ -57,7 +57,7 @@ func TestSaveFeishuInbound(t *testing.T) {
 		require.NoError(t, err)
 		defer root.Close()
 		failure := errors.New("synthetic catalog failure")
-		path, err := SaveFeishuInbound(root, at, "report.pdf", strings.NewReader("fixture"), 32, func(string) error {
+		path, err := SaveFeishuInbound(root, at, "report.pdf", strings.NewReader("fixture"), 32, nil, func(string) error {
 			return failure
 		})
 		require.ErrorIs(t, err, failure)

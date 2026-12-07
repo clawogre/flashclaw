@@ -70,19 +70,10 @@ func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 		return nil, nil, "", fmt.Errorf("open workspace database: %w (see docs/sqlite-cutover.md)", err)
 	}
 	mediaPath := path + ".media"
-	if _, err := os.Lstat(mediaPath); errors.Is(err, os.ErrNotExist) {
-		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
-		hasAttachments, err := store.HasAttachments(probe)
-		cancel()
-		if err != nil || hasAttachments {
-			_ = store.Close()
-			if err != nil {
-				return nil, nil, "", fmt.Errorf("check workspace attachment references: %w", err)
-			}
-			return nil, nil, "", errors.New("workspace database references attachments but its media directory is missing")
-		}
-	}
 	root, err := openPrivateDirectory(mediaPath)
+	if errors.Is(err, os.ErrNotExist) {
+		return store, nil, path, nil
+	}
 	if err != nil {
 		_ = store.Close()
 		return nil, nil, "", fmt.Errorf("open workspace media root: %w", err)
@@ -91,9 +82,6 @@ func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 }
 
 func openPrivateDirectory(path string) (*os.Root, error) {
-	if err := os.Mkdir(path, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-		return nil, err
-	}
 	info, err := os.Lstat(path)
 	if err != nil {
 		return nil, err

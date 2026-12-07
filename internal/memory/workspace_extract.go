@@ -19,7 +19,14 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 		return errors.New("read_workspace_epoch")
 	}
 	if epoch.PendingDay != nil {
-		if err := RecoverWorkspaceDaily(ctx, w.files, store, scope, epoch); err != nil {
+		files, err := w.openPeriods(false)
+		if err != nil {
+			return stage("open_workspace_memory", err)
+		}
+		if files != nil {
+			defer files.Close()
+		}
+		if err := RecoverWorkspaceDaily(ctx, files, store, scope, epoch); err != nil {
 			return stage("recover_workspace_daily", err)
 		}
 		epoch, err = store.Epoch(ctx, scope, id)
@@ -58,18 +65,34 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	cancel()
 	dayKey := day.In(w.loc).Format(time.DateOnly)
 	if !newContent {
-		return PublishWorkspaceDaily(ctx, w.files, store, scope, epoch, dayKey, "", "")
+		return store.MemorizeNoChange(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough)
 	}
-	daily, err := readText(w.files, dayKey+".md", unlimitedMemoryRead)
+	files, err := w.openPeriods(false)
 	if err != nil {
-		return stage("read_workspace_daily", err)
+		return stage("open_workspace_memory", err)
+	}
+	var daily string
+	if files != nil {
+		defer files.Close()
+		daily, err = readText(files, dayKey+".md", unlimitedMemoryRead)
+		if err != nil {
+			return stage("read_workspace_daily", err)
+		}
 	}
 	input.ExistingDaily = daily
 	addition, err := w.requestWithImages(ctx, "day", input, summarizeImages, images...)
 	if err != nil {
 		return err
 	}
-	return PublishWorkspaceDaily(ctx, w.files, store, scope, epoch, dayKey, daily, addition)
+	if addition == "" {
+		return store.MemorizeNoChange(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough)
+	}
+	target, err := w.openPeriods(true)
+	if err != nil {
+		return stage("open_workspace_memory_for_write", err)
+	}
+	defer target.Close()
+	return PublishWorkspaceDaily(ctx, target, store, scope, epoch, dayKey, daily, addition)
 }
 
 func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) memoryTurn {

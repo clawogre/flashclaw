@@ -49,7 +49,7 @@ func (r *Registry) executeFile(ctx context.Context, name, args string, telegramI
 			if err := ctx.Err(); err != nil {
 				return nil, errors.New("tool call canceled")
 			}
-			return writeFile(r.workspace, a)
+			return writeFile(r.workspace, r.dataDir, a)
 		})
 	default:
 		return resultJSON(nil, errors.New("unknown file tool"))

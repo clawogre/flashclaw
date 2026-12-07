@@ -196,7 +196,7 @@ func TestFeishuFileCallRequiresCurrentScope(t *testing.T) {
 			authorize := func(ctx context.Context, identity sqlite.Identity) error { return b.authorizeIdentity(ctx, identity) }
 			session, err := channels.Bind(ctx, feishuIdentity(scope), nil, conversation.Key{}, nil, authorize, false)
 			require.NoError(t, err)
-			defer session.Media.Close()
+			defer session.Close()
 			b.scoped = session
 			key := session.Key
 			switch scenario {

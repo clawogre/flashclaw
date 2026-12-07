@@ -209,7 +209,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 				topicsMu.Unlock()
 				return
 			}
-			defer scoped.Media.Close()
+			defer scoped.Close()
 			scopedJobs.Bind(scoped)
 			// Only the topic goroutine uses the repositories. Notification
 			// producers use the wake channels and the synchronized display.
@@ -217,7 +217,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			worker.completions.store = scoped.History
 			localMedia := *media
 			localMedia.images = scoped.Images
-			localMedia.inboundDir = scoped.Media.Name()
+			localMedia.dataDir = scoped.DataDirectory()
 			localMedia.groups = scopedMediaGroups{session: scoped, userID: userID}
 			serveSession(topicCtx, b, k, worker.queue, model, scoped.History, scoped.Session, logger, &localMedia, issued)
 		})

@@ -90,7 +90,7 @@ func (b *bot) bindSession(ctx context.Context, scope feishuScope, existing bool)
 	if b.scopedJobs != nil {
 		b.scopedJobs.Bind(scoped)
 	}
-	return b.withModelResolver(scoped.Session), scoped.Key, func() { _ = scoped.Media.Close() }, nil
+	return b.withModelResolver(scoped.Session), scoped.Key, func() { _ = scoped.Close() }, nil
 }
 
 type scopedTurnTickers struct {

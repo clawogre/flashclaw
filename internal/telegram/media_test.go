@@ -25,6 +25,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
@@ -109,13 +110,16 @@ func TestReceiveTelegramInboundFilename(t *testing.T) {
 			inbound := filepath.Join(media.mediaRoot(), "media", "inbound")
 			dirs, readErr := os.ReadDir(inbound)
 			if tc.incomplete {
-				if err != errReceiveMedia || metadata != "" || readErr != nil || len(dirs) != 0 {
+				if err != errReceiveMedia || metadata != "" || readErr != nil || len(dirs) != 1 {
 					t.Fatalf("incomplete download returned %q, %v and left directories %v, %v", metadata, err, dirs, readErr)
 				}
+				entries, err := os.ReadDir(filepath.Join(inbound, dirs[0].Name()))
+				require.NoError(t, err)
+				require.Empty(t, entries)
 				return
 			}
 			require.NoError(t, err)
-			if readErr != nil || len(dirs) != 1 || !dirs[0].IsDir() || len(dirs[0].Name()) < 20 {
+			if readErr != nil || len(dirs) != 1 || !dirs[0].IsDir() || len(dirs[0].Name()) != len("060102_150405") {
 				t.Fatalf("expected a private attachment directory, got %v, %v", dirs, readErr)
 			}
 			dir := filepath.Join(inbound, dirs[0].Name())
@@ -304,7 +308,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			return "received", nil
 		}
 		pathParts := strings.Split(filepath.ToSlash(data.Path), "/")
-		if !filepath.IsAbs(data.Path) || !strings.HasPrefix(data.Path, ws+string(filepath.Separator)) || len(pathParts) < 4 || !slices.Equal(pathParts[len(pathParts)-4:len(pathParts)-2], []string{"media", "inbound"}) || len(pathParts[len(pathParts)-2]) < 20 || pathParts[len(pathParts)-1] != file {
+		if !filepath.IsAbs(data.Path) || !strings.HasPrefix(data.Path, ws+string(filepath.Separator)) || len(pathParts) < 4 || !slices.Equal(pathParts[len(pathParts)-4:len(pathParts)-2], []string{"media", "inbound"}) || len(pathParts[len(pathParts)-2]) != len("060102_150405") || pathParts[len(pathParts)-1] != file {
 			t.Errorf("bad scoped inbound path %q", data.Path)
 			return "received", nil
 		}
@@ -369,9 +373,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			continue
 		}
 		assert.Empty(t, turns[0].ImageIDs)
-		entries, err := os.ReadDir(filepath.Join(scoped.Media.Name(), "media", "inbound"))
-		require.NoError(t, err)
-		assert.Len(t, entries, 1)
+		assert.Contains(t, turns[0].User, filepath.Join(ws, "media", "inbound")+string(filepath.Separator))
 	}
 }
 
@@ -444,7 +446,7 @@ func TestServeVoiceReceiveFailure(t *testing.T) {
 			if getFile != tc.wantGetFile || downloads != wantDownloads || notices != 1 {
 				t.Fatalf("getFile calls = %d, downloads = %d, notices = %d; want %d, %d, and 1", getFile, downloads, notices, tc.wantGetFile, wantDownloads)
 			}
-			entries, err := os.ReadDir(filepath.Join(ws, "media", "inbound"))
+			entries, err := filepath.Glob(filepath.Join(ws, "media", "inbound", "*", "*"))
 			if len(entries) != 0 || (tc.shortBody && err != nil) || (err != nil && !os.IsNotExist(err)) {
 				t.Fatalf("failed voice left staged data: %v, %v", entries, err)
 			}
@@ -552,7 +554,7 @@ func TestReceiveRejectsUnsafeOrIncompleteDownloads(t *testing.T) {
 			if gotMetadata.Load() != expectedGet || gotDownload.Load() != expectedDownload || redirectHits.Load() != 0 {
 				t.Fatalf("unexpected request counts: %d %d %d", gotMetadata.Load(), gotDownload.Load(), redirectHits.Load())
 			}
-			entries, err := os.ReadDir(filepath.Join(ws, "media", "inbound"))
+			entries, err := filepath.Glob(filepath.Join(ws, "media", "inbound", "*", "*"))
 			if (!os.IsNotExist(err) && err != nil) || len(entries) != 0 {
 				t.Fatalf("left behind partial download: %v %v", entries, err)
 			}
@@ -616,6 +618,105 @@ func TestTelegramAPITransportErrorBoundary(t *testing.T) {
 				require.ErrorIs(t, err, bot.ErrorBadRequest)
 				assert.ErrorContains(t, err, description)
 			}
+		})
+	}
+}
+
+func TestScopedTelegramInboundRecreatesParents(t *testing.T) {
+	for _, parent := range []string{"media", "media/inbound"} {
+		t.Run(parent, func(t *testing.T) {
+			ctx := t.Context()
+			data := t.TempDir()
+			_, channels := storetest.Open(t, data)
+			key := conversation.Key{ChatID: -123, ThreadID: 7}
+			session := bindTestTopic(t, channels, 42, key)
+			foreignKey := conversation.Key{ChatID: key.ChatID, ThreadID: 8}
+			foreign := bindTestTopic(t, channels, 42, foreignKey)
+			legacyDir := filepath.Join(data, sqlite.Filename+".media")
+			require.NoDirExists(t, legacyDir)
+
+			b := attachmentTestBot(t, func(method string, _ *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				if method != "getFile" {
+					return nil, fmt.Errorf("unexpected method %s", method)
+				}
+				telegramOK(w, models.File{FilePath: "files/fixture", FileSize: 7})
+				return w.Result(), nil
+			})
+			var duringDownload func()
+			client := &http.Client{Transport: finalReplyTransport(func(*http.Request) (*http.Response, error) {
+				if duringDownload != nil {
+					duringDownload()
+				}
+				w := httptest.NewRecorder()
+				_, _ = w.WriteString("fixture")
+				return w.Result(), nil
+			})}
+			media := newMediaTransport(t.TempDir(), client)
+			media.dataDir = data
+			groups := scopedMediaGroups{session: session, userID: 42}
+			media.groups = groups
+			check := func(id int, name string) {
+				t.Helper()
+				metadata, err := groups.receiveAttachment(ctx, b, media, key, incoming{
+					messageID: id, mediaSenderID: 42,
+					attachment: &attachment{kind: "document", id: "fixture", fileName: name},
+				})
+				require.NoError(t, err)
+				message := strconv.Itoa(id)
+				path, err := session.TelegramAttachmentPath(ctx, message, 0)
+				require.NoError(t, err)
+				ref, err := filepath.Rel(data, path)
+				require.NoError(t, err)
+				assert.Regexp(t, `^media/inbound/[0-9]{6}_[0-9]{6}/`+name+`$`, filepath.ToSlash(ref))
+				assert.Contains(t, metadata, name)
+				body, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.Equal(t, "fixture", string(body))
+				assert.ErrorIs(t, foreign.CheckAttachment(ctx, message, 0), sqlite.ErrNotFound)
+				assert.NoDirExists(t, legacyDir)
+			}
+			check(10, "first.txt")
+			firstPath, err := session.TelegramAttachmentPath(ctx, "10", 0)
+			require.NoError(t, err)
+			require.NoError(t, os.RemoveAll(filepath.Join(data, parent)))
+			require.Error(t, session.CheckAttachment(ctx, "10", 0))
+			require.NoDirExists(t, filepath.Join(data, parent))
+			check(11, "second.txt")
+
+			at, err := time.ParseInLocation("060102_150405", filepath.Base(filepath.Dir(firstPath)), time.Local)
+			require.NoError(t, err)
+			admit, release := (scopedMediaGroups{session: foreign, userID: 42}).claimInbound(ctx)
+			_, err = tools.SaveTelegramInbound(data, at, "document", "first.txt", strings.NewReader("other bytes"), 100, 11, admit, nil)
+			release()
+			require.ErrorIs(t, err, os.ErrExist)
+			assert.Error(t, session.CheckAttachment(ctx, "10", 0))
+
+			media.now = func() time.Time { return at }
+			committed, err := tools.SaveTelegramInbound(data, at, "document", "committed.txt", strings.NewReader("retained"), 100, 8, nil, nil)
+			require.NoError(t, err)
+			committedPath := filepath.Join(data, filepath.FromSlash(committed))
+			// Register a competing receipt after the initial message lookup.
+			var competingReceiptErr error
+			duringDownload = func() {
+				competingReceiptErr = groups.SaveTelegramMediaGroup(ctx, key, conversation.MediaGroup{
+					ID: standaloneVideoPrefix + "12", Kind: "document", UserID: 42,
+					Members: []conversation.MediaGroupMember{{MessageID: 12, Reference: committedPath}},
+				})
+			}
+			metadata, err := groups.receiveAttachment(ctx, b, media, key, incoming{
+				messageID: 12, mediaSenderID: 42,
+				attachment: &attachment{kind: "document", id: "fixture", fileName: "retry.txt"},
+			})
+			duringDownload = nil
+			require.NoError(t, competingReceiptErr)
+			require.ErrorIs(t, err, errReceiveMedia)
+			require.Empty(t, metadata)
+			require.NoFileExists(t, filepath.Join(filepath.Dir(committedPath), "retry.txt"))
+			body, err := os.ReadFile(committedPath)
+			require.NoError(t, err)
+			require.Equal(t, "retained", string(body))
+			check(13, "retry.txt")
 		})
 	}
 }
