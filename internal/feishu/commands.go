@@ -8,7 +8,6 @@ import (
 
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/turnprogress"
 )
 

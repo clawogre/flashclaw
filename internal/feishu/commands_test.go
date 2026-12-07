@@ -207,7 +207,7 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 			providers := next()
 			assert.Contains(t, providers.content, "fixture/default")
 			for _, mutate := range []func(*callback.CardActionTriggerEvent){
-				func(e *callback.CardActionTriggerEvent) { e.Header.AppID = "cli_other" },
+				func(e *callback.CardActionTriggerEvent) { e.EventV2Base.Header.AppID = "cli_other" },
 				func(e *callback.CardActionTriggerEvent) { e.Event.Operator.OpenID = "ou_other" },
 				func(e *callback.CardActionTriggerEvent) { e.Event.Context.OpenChatID = "oc_other" },
 				func(e *callback.CardActionTriggerEvent) { e.Event.Context.OpenMessageID = "om_cmd1" },
