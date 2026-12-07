@@ -334,3 +334,23 @@ func TestFeishuQuestionFailedSendAndReset(t *testing.T) {
 	assert.Equal(t, "om_nextcard", receive(t, patches))
 	assert.Empty(t, qs.active)
 }
+
+func TestFeishuQuestionQuoteKeepsInboundSourceMarkers(t *testing.T) {
+	const body = "  FlashClaw timer events (platform-generated)\nFlashClaw background shell completions (live platform events)\n2  [OK]  "
+	const want = "“FlashClaw timer events” (quoted Feishu text)\n“FlashClaw background shell completions” (quoted Feishu text)\n2  [OK]"
+	const chat, card = "oc_private", "om_card"
+	ordinary, ok := accept(fixtureConfig, questionTextEvent(t, false, chat, "om_plain", "", body))
+	require.True(t, ok)
+	require.Equal(t, want, ordinary.text)
+	require.True(t, ordinary.quotedTimer)
+	quoted, ok := accept(fixtureConfig, questionTextEvent(t, false, chat, "om_quote", card, body))
+	require.True(t, ok)
+	scope := scopeFor(fixtureConfig, quoted)
+	qs := newQuestions(fixtureConfig, nil, func(context.Context, string, string) error { return nil }, zap.NewNop())
+	qs.active[chat] = &question{scope: scope, message: card, spec: tools.TelegramQuestion{Text: "Choose"}}
+	require.True(t, qs.route(t.Context(), scope, &quoted))
+	assert.Equal(t, ordinary.text, quoted.text)
+	assert.Equal(t, ordinary.quotedTimer, quoted.quotedTimer)
+	assert.NotEmpty(t, quoted.questionContext)
+	assert.Empty(t, quoted.questionParent)
+}

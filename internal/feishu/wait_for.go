@@ -61,8 +61,8 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			return false
 		}
 		head := l.waiting[0]
-		return (head.followUpText() || head.message.questionClick != nil) &&
-			q.questions.separateInput(scope, head.message)
+		return head.message.questionClick.submits() ||
+			(head.followUpText() && q.questions.separateText(scope, head.message))
 	}
 	eligible := func() bool {
 		return (opts.claimed == nil || opts.claimed()) &&

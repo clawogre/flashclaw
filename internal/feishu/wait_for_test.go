@@ -300,3 +300,79 @@ func TestFeishuWaitQueue(t *testing.T) {
 		})
 	}
 }
+
+func TestFeishuWaitQuestionCallbacks(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, want string
+		mode               tools.QuestionMode
+		selected           uint8
+		submit             bool
+	}{
+		{name: "multi toggle on", mode: tools.QuestionMulti, action: "2", want: "✓ Beta"},
+		{name: "multi toggle off", mode: tools.QuestionMulti, action: "2", selected: 2, want: "Beta"},
+		{name: "single submits", mode: tools.QuestionSingle, action: "2", want: "✅ Beta", submit: true},
+		{name: "multi submits", mode: tools.QuestionMulti, action: "submit", selected: 2, want: "✅ Beta", submit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				first := incoming{chat: "oc_private", id: "om_wait", text: "start", privateAuthorized: true}
+				scope := scopeFor(fixtureConfig, first)
+				card := &question{id: "ask_test", message: "om_card", scope: scope, selected: tc.selected,
+					spec: tools.TelegramQuestion{Text: "Choose", Mode: tc.mode,
+						Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}}
+				edits := make(chan string, 1)
+				qs := newQuestions(fixtureConfig, nil, func(_ context.Context, id, content string) error {
+					assert.Equal(t, card.message, id)
+					edits <- content
+					return nil
+				}, zap.NewNop())
+				qs.active[scope.ChatID] = card
+				waited := make(chan string, 1)
+				answers := make(chan string, 1)
+				q := newInbox(ctx, fixtureConfig, func(ctx context.Context, in incoming) {
+					if in.id != first.id {
+						answers <- in.text
+						return
+					}
+					turn := ctx.(queuedTurnContext)
+					ctx = turn.withTurnInput(ctx, scope, turnInputOptions{})
+					got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
+					batch, err := conversation.TakeFollowUps(ctx)
+					assert.NoError(t, err)
+					assert.Empty(t, batch)
+					waited <- got.Output
+				})
+				defer q.close()
+				q.questions = qs
+				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, tc.selected, "")}
+				choices := cardChoices(t, displayed.content)
+				require.NoError(t, q.submit(ctx, first))
+				synctest.Wait()
+				require.True(t, qs.accept(ctx, q, actionEvent(displayed, choices[tc.action])))
+				synctest.Wait()
+				if tc.submit {
+					require.Len(t, waited, 1)
+					assert.JSONEq(t, `{"reason":"queued_turn"}`, <-waited)
+					q.workers.Wait()
+					require.Len(t, answers, 1)
+					assert.Equal(t, "通过 Feishu 按钮选择了第 2 项。", <-answers)
+				} else {
+					require.Empty(t, waited, "changing a selection must not end the wait early")
+					assert.Empty(t, edits, "the card update stays in queue order")
+					time.Sleep(5 * time.Second)
+					q.workers.Wait()
+					require.Len(t, waited, 1)
+					assert.JSONEq(t, `{"reason":"timeout"}`, <-waited)
+					assert.Empty(t, answers)
+				}
+				require.Len(t, edits, 1)
+				updated := <-edits
+				assert.Contains(t, updated, tc.want)
+				if tc.name == "multi toggle off" {
+					assert.NotContains(t, updated, "✓ Beta")
+				}
+			})
+		})
+	}
+}

@@ -49,6 +49,10 @@ type questionClick struct {
 	choice   uint8 // Zero means submit.
 }
 
+func (click *questionClick) submits() bool {
+	return click != nil && (click.choice == 0 || click.question.spec.Mode == tools.QuestionSingle)
+}
+
 func newQuestions(cfg config.Feishu, send func(context.Context, incoming, int, string) (string, error),
 	update func(context.Context, string, string) error, logger *zap.Logger) *questions {
 	return &questions{cfg: cfg, send: send, update: update, logger: logger, active: make(map[string]*question)}
@@ -128,7 +132,7 @@ func (qs *questions) route(ctx context.Context, scope feishuScope, in *incoming)
 			return false
 		}
 		selected = click.choice
-		if q.spec.Mode == tools.QuestionMulti && selected != 0 {
+		if !click.submits() {
 			revision, next := q.revision+1, q.selected^selected
 			qs.mu.Unlock()
 			err := qs.edit(ctx, q, questionContent(q, revision, next, ""))
@@ -154,7 +158,6 @@ func (qs *questions) route(ctx context.Context, scope feishuScope, in *incoming)
 			qs.mu.Unlock()
 			return !known
 		}
-		in.text = in.questionText
 	}
 	qs.retire(q)
 	qs.mu.Unlock()
@@ -181,12 +184,11 @@ func (qs *questions) knowsCard(id string) bool {
 	return false
 }
 
-// separateInput keeps question interactions and ordinary bypasses in their
-// own turns, even when a running timer asks for follow-up input.
-func (qs *questions) separateInput(scope feishuScope, in incoming) bool {
+// separateText keeps question replies and ordinary bypasses out of follow-ups.
+func (qs *questions) separateText(scope feishuScope, in incoming) bool {
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
-	return in.questionClick != nil || qs.active[scope.ChatID] != nil || qs.knowsCard(in.questionParent)
+	return qs.active[scope.ChatID] != nil || qs.knowsCard(in.questionParent)
 }
 
 func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) error {
