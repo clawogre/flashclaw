@@ -34,7 +34,7 @@ type progressHistory struct {
 	units           int
 	summaries       int
 	waitingForClaim bool
-	shown           string // Read by a command after joining the progress worker.
+	receipt         conversation.RecoveryProgress // Read only after joining the worker.
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -70,9 +70,9 @@ func (h *progressHistory) snapshot() string {
 	return strings.Join(h.lines, "\n")
 }
 
-func (b bot) startProgressHistory(ctx context.Context, sourceID string, history *progressHistory, timer bool) (context.Context, func(string), func()) {
+func (b bot) startProgressHistory(ctx context.Context, sourceID string, history *progressHistory, timer bool) (context.Context, func(string), func() conversation.RecoveryProgress) {
 	if b.cards == nil {
-		return ctx, func(string) {}, func() {}
+		return ctx, func(string) {}, func() conversation.RecoveryProgress { return conversation.RecoveryProgress{} }
 	}
 
 	workerCtx, cancel := context.WithCancel(ctx)
@@ -101,12 +101,12 @@ func (b bot) startProgressHistory(ctx context.Context, sourceID string, history 
 			if ctx.Err() == nil {
 				history.append(time.Now(), turnprogress.SilentCompletionLine(reason), false)
 			}
-		}, func() {
+		}, func() conversation.RecoveryProgress {
 			close(finished)
 			defer cancel()
 			if !timer {
 				<-done
-				return
+				return history.receipt
 			}
 			budget := turnprogress.FinishTimeout
 			if deadline, ok := ctx.Deadline(); ok {
@@ -117,9 +117,11 @@ func (b bot) startProgressHistory(ctx context.Context, sourceID string, history 
 			defer wait.Stop()
 			select {
 			case <-done:
+				return history.receipt
 			case <-ctx.Done():
 			case <-wait.C:
 			}
+			return conversation.RecoveryProgress{}
 		}
 }
 
@@ -128,13 +130,15 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
-	defer func() { history.shown = shown }()
+	defer func() { history.receipt = conversation.RecoveryProgress{MessageID: id, Text: shown} }()
 	publish := func(parent context.Context, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
 		if id == "" {
-			var err error
-			id, err = b.cards.create(request, sourceID, content)
+			created, err := b.cards.create(request, sourceID, content)
+			if err == nil {
+				id = created
+			}
 			return err
 		}
 		return b.cards.update(request, id, content)

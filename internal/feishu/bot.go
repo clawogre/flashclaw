@@ -168,7 +168,12 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		sourceID = ""
 	}
 	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, sourceID, progress, false)
-	defer finishProgress()
+	defer func() {
+		receipt := finishProgress()
+		if queueTurn.recovery != nil && receipt.MessageID != "" {
+			queueTurn.recovery.progress = receipt
+		}
+	}()
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
@@ -313,8 +318,6 @@ func bindTickerManager(ctx context.Context, key conversation.Key, bound conversa
 func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
-	completed := true
-	defer queueTurn.observeShutdown(ctx, &completed)
 	scope := wake.mapping.Scope
 	session, key, release, err := b.bindSession(ctx, scope, true)
 	if err != nil {
@@ -342,7 +345,13 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		return
 	}
 
-	completed = false
+	completed := false
+	var claimedID atomic.Int64
+	defer func() {
+		if claimedID.Load() > 0 {
+			queueTurn.observeShutdown(ctx, &completed)
+		}
+	}()
 	turnID := generatedid.New(generatedid.Turn)
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.timer", turnID)
@@ -358,7 +367,6 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	progressBot.cards = b.timerProgressCards(wake.mapping, turnID)
 	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, "", progress, true)
 	// Tool definitions are prepared before dispatch. Side effects require a durable claim.
-	var claimedID atomic.Int64
 	bound.claimed = func(id int64, events []conversation.TickerEvent) {
 		claimedID.Store(id)
 		progress.appendTickers(time.Now(), events)

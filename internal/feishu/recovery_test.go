@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -19,6 +20,160 @@ import (
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
+
+func TestFeishuTimerShutdownRequiresDurableClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		claim bool
+	}{
+		{name: "prepared but unclaimed"},
+		{name: "durably claimed", claim: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, channels := storetest.Open(t, t.TempDir())
+			scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+			mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
+			fireHandoffFixture(t, store, mapping)
+			durableScope := resolveFixtureScope(t, store, scope)
+			before, err := store.TickerEvents(ctx, durableScope, 1, false)
+			require.NoError(t, err)
+			require.Len(t, before, 1)
+
+			intake, stop := context.WithCancel(ctx)
+			defer stop()
+			work, _, observe, closeService := conversation.ServiceShutdown(intake)
+			defer closeService()
+			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop()}
+			b.model = modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+				encode := func() ([]byte, error) { return []byte("{}"), nil }
+				_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
+				if !assert.NoError(t, err) {
+					return "", err
+				}
+				if tc.claim {
+					_, release, err := conversation.DispatchModelRequest(ctx)
+					if !assert.NoError(t, err) {
+						return "", err
+					}
+					defer release()
+				}
+				stop()
+				observe()
+				if !tc.claim {
+					_, release, err := conversation.DispatchModelRequest(ctx)
+					assert.ErrorIs(t, err, conversation.ErrShutdown)
+					if release != nil {
+						release()
+					}
+				}
+				return "", conversation.ErrShutdown
+			})
+			q := newInbox(work, b.cfg, b.turn)
+			q.intake, q.observeStop, q.restartBot, q.handleTimer = intake, observe, &b, b.timerTurn
+			defer q.close()
+			require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+			q.workers.Wait()
+			require.True(t, conversation.IsShutdown(work))
+
+			after, err := store.TickerEvents(ctx, durableScope, 1, false)
+			require.NoError(t, err)
+			identity := feishuIdentity(scope)
+			candidates, err := channels.RestartCandidates(ctx, identity, b.authorizeIdentity)
+			require.NoError(t, err)
+			if tc.claim {
+				assert.Empty(t, after)
+				assert.Equal(t, []sqlite.Identity{identity}, candidates)
+			} else {
+				assert.Equal(t, before, after)
+				assert.Empty(t, candidates)
+				assert.Empty(t, handoffFixtureTurns(t, store, mapping))
+			}
+		})
+	}
+}
+
+func TestFeishuShutdownUsesAcknowledgedOrdinaryProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		rejectCreate bool
+	}{
+		{name: "edits acknowledged card after failed refresh"},
+		{name: "creates a notice after failed card creation", rejectCreate: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, channels := storetest.Open(t, t.TempDir())
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				intake, stop := context.WithCancel(ctx)
+				defer stop()
+				work, _, observe, closeService := conversation.ServiceShutdown(intake)
+				defer closeService()
+
+				const cardID = "om_progress"
+				const unconfirmed = "unconfirmed refresh"
+				var shown, shutdownEdit, shutdownCreate string
+				var refreshAttempts int
+				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop()}
+				b.cards = &progressCards{
+					create: func(_ context.Context, source, text string) (string, error) {
+						assert.Equal(t, "om_source", source)
+						assert.Contains(t, text, "first update")
+						if tc.rejectCreate {
+							return cardID, io.ErrUnexpectedEOF
+						}
+						shown = text
+						return cardID, nil
+					},
+					update: func(_ context.Context, id, text string) error {
+						assert.Equal(t, cardID, id)
+						if tc.rejectCreate {
+							t.Error("attempted to edit an unacknowledged card")
+						}
+						if intake.Err() == nil {
+							refreshAttempts++
+							assert.Contains(t, text, unconfirmed)
+							return io.ErrUnexpectedEOF
+						}
+						shutdownEdit = text
+						return nil
+					},
+					createTimer: func(_ context.Context, chat, _, text string) (string, error) {
+						assert.Equal(t, "oc_private", chat)
+						shutdownCreate = text
+						return "om_shutdown", nil
+					},
+				}
+				b.model = modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+					conversation.ReportReasoningSummary(ctx, "first update")
+					time.Sleep(progressInterval + time.Millisecond)
+					synctest.Wait()
+					conversation.ReportReasoningSummary(ctx, unconfirmed)
+					time.Sleep(progressInterval + time.Millisecond)
+					synctest.Wait()
+					stop()
+					observe()
+					return "", conversation.ErrShutdown
+				})
+				q := newInbox(work, b.cfg, b.turn)
+				q.intake, q.observeStop, q.restartBot = intake, observe, &b
+				defer q.close()
+				require.NoError(t, q.submit(ctx, incoming{id: "om_source", chat: "oc_private", text: "synthetic request", privateAuthorized: true}))
+				q.workers.Wait()
+				if tc.rejectCreate {
+					assert.Zero(t, refreshAttempts)
+					assert.Empty(t, shutdownEdit)
+					assert.Equal(t, conversation.ShutdownProgressLine, shutdownCreate)
+				} else {
+					assert.Equal(t, 1, refreshAttempts)
+					require.NotEmpty(t, shown)
+					assert.Equal(t, shown+"\n"+conversation.ShutdownProgressLine, shutdownEdit)
+					assert.Empty(t, shutdownCreate)
+				}
+			})
+		})
+	}
+}
 
 func TestFeishuShutdownAndRestart(t *testing.T) {
 	for _, tc := range []struct {
