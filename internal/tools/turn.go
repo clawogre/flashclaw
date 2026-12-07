@@ -173,7 +173,7 @@ func (t *TurnTools) definitions() []Definition {
 
 // HasBaseTool reports whether a workspace capability is executable in this turn.
 func (t *TurnTools) HasBaseTool(name string) bool {
-	return t != nil && !(t.shellDisabled && name == ExecShellName) &&
+	return t != nil && (!t.shellDisabled || name != ExecShellName) &&
 		t.base != nil && hasDefinition(t.base.Definitions(), name)
 }
 
