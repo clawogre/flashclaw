@@ -31,15 +31,12 @@ func TestRestartRecoveryStorage(t *testing.T) {
 				}
 				writer, _, err := openWriter(path, true)
 				require.NoError(t, err)
-				require.NoError(t, prepareSchema(ctx, writer, prior, true, false))
+				require.NoError(t, prepareSchema(ctx, writer, prior, true))
 				_, err = writer.ExecContext(ctx, `INSERT INTO channel_chats
 					(channel,connector_key,principal_key,external_chat_key,chat_kind,display_name)
 					VALUES ('telegram','bot:1','2','-3','group','preserved group')`)
 				require.NoError(t, err)
 				require.NoError(t, writer.Close())
-				_, err = OpenExisting(ctx, path)
-				require.ErrorContains(t, err, "run migrate-storage")
-				require.NoError(t, MigrateExisting(ctx, path))
 			} else {
 				require.NoError(t, CreateFresh(ctx, path))
 			}
