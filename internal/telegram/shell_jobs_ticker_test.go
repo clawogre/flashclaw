@@ -36,7 +36,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	t.Helper()
 	const existingID = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 	const pollArgs = `{"id":"` + existingID + `"}`
-	const syncArgs = `{"command":"printf synchronous","description":"Run a synchronous fixture"}`
+	const launchArgs = `{"command":"exec sleep 30","description":"Run a background fixture"}`
 	const userInput = "Run the fixture in the background"
 	workspace := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
@@ -87,7 +87,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	}
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{
 		{"poll", "query_shell", pollArgs},
-		{"sync", "exec_shell", syncArgs},
+		{"launch", "exec_shell", launchArgs},
 	}}
 	result := func(req tickerTestRequest, id string) string {
 		t.Helper()
@@ -105,15 +105,21 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 		polled.State != conversation.ShellExited || polled.ExitCode == nil || *polled.ExitCode != exit || polled.Stdout != "existing output" {
 		t.Fatalf("mixed turn poll = %s", output)
 	}
-	if output := result(req, "sync"); output != `{"exit_code":0,"stdout":"synchronous","stderr":"","truncated":false}` {
-		t.Fatalf("mixed turn synchronous shell = %s", output)
+	checkStarted := func(req tickerTestRequest, id string) {
+		t.Helper()
+		output := result(req, id)
+		var started conversation.ShellJob
+		require.NoError(t, json.Unmarshal([]byte(output), &started))
+		require.NotEmpty(t, started.ID, output)
+		require.Equal(t, conversation.ShellRunning, started.State)
 	}
+	checkStarted(req, "launch")
 	if pending, err := store.HasPendingTickerEvents(ctx, tickerTestKey); err != nil || pending {
 		t.Fatalf("timer checkpoint pending = %v, %v", pending, err)
 	}
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"still-sync", "exec_shell", syncArgs}}}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"still-launch", "exec_shell", launchArgs}}}
 	req = waitTicker(t, ctx, requests)
-	require.JSONEq(t, `{"exit_code":0,"stdout":"synchronous","stderr":"","truncated":false}`, result(req, "still-sync"))
+	checkStarted(req, "still-launch")
 	pending, err := lane.database.PendingJobExits(ctx, lane.scope, scope.Generation, 8)
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
@@ -128,7 +134,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM shell_jobs").Scan(&count))
 		require.Equal(t, want, count)
 	}
-	checkJobCount(1)
+	checkJobCount(3)
 
 	req.reply <- tickerTestResponse{text: "Mixed turn complete"}
 	progress := tickerProgressBeforeReply(t, ctx, outputs, "Mixed turn complete")
@@ -151,6 +157,6 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	persisted, err := jobs.ReadShellJob(ctx, scope, started.ID)
 	require.NoError(t, err)
 	require.Equal(t, conversation.ShellRunning, persisted.State)
-	checkJobCount(2)
+	checkJobCount(4)
 	req.reply <- tickerTestResponse{text: "Launched"}
 }

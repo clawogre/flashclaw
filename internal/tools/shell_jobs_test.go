@@ -155,7 +155,13 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	}
 	_, err := os.Stat(filepath.Join(workspace, "canceled"))
 	require.ErrorIs(t, err, os.ErrNotExist)
-	readOnly := ForTurn(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, nil), registry)
+	queryCtx := shells.WithTools(WithTelegramTurn(ctx), shellTestScope, nil)
+	withoutBase := ForTurn(queryCtx, nil)
+	withNoPermission := withoutBase.Execute(ctx, "exec_shell", `{"command":"touch denied","description":"Unbound shell fixture"}`)
+	require.Contains(t, withNoPermission.Output, "unavailable in this Telegram turn")
+	_, err = os.Stat(filepath.Join(workspace, "denied"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+	readOnly := ForTurn(queryCtx, registry)
 	workspacePath, err := filepath.EvalSymlinks(workspace)
 	require.NoError(t, err)
 	prefix := workspacePath + "|loaded|inherited\n"
@@ -166,10 +172,6 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 		}
 		return live.Stdout == prefix && live.Stderr == "early"
 	})
-	sync := shellToolCall[shellResult](t, ctx, readOnly, "exec_shell", ShellArgs{Command: "printf sync; exit 3", Description: "Check synchronous shell"})
-	if sync != (shellResult{ExitCode: 3, Stdout: "sync"}) {
-		t.Fatalf("synchronous shell = %+v", sync)
-	}
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
 	shellFixtureWait(t, func() bool {
 		job := shellToolCall[conversation.ShellJob](t, ctx, readOnly, "query_shell", id)
@@ -255,6 +257,65 @@ func TestExecShellShortCommands(t *testing.T) {
 			require.Empty(t, events)
 		})
 	}
+}
+
+func TestShellCapacityBeforeSpawn(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	workspace := shellTestWorkspace(t)
+	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	shells := newTestBackgroundShells(t, ctx, store, workspace)
+	allowed := func() bool { return true }
+	type attempt struct {
+		index int
+		job   *activeShellJob
+		err   error
+	}
+	start := make(chan struct{})
+	attempts := make(chan attempt, maxBackgroundShells+1)
+	for i := range maxBackgroundShells + 1 {
+		go func() {
+			<-start
+			command := fmt.Sprintf("printf started > started-%d; while [[ ! -e release-%d ]]; do sleep .02; done", i, i)
+			job, err := shells.launch(ctx, shellTestScope, allowed, command, "Capacity fixture", nil)
+			attempts <- attempt{index: i, job: job, err: err}
+			if job != nil {
+				_, _ = shells.awaitHandoff(ctx, allowed, job, nil, nil)
+			}
+		}()
+	}
+	close(start)
+	var admitted []attempt
+	var rejected []attempt
+	for range maxBackgroundShells + 1 {
+		a := waitShellTest(t, ctx, attempts)
+		if a.err == nil {
+			admitted = append(admitted, a)
+		} else {
+			rejected = append(rejected, a)
+		}
+	}
+	require.Len(t, admitted, maxBackgroundShells)
+	require.Len(t, rejected, 1)
+	require.ErrorContains(t, rejected[0].err, "command was not started")
+	_, err := os.Stat(filepath.Join(workspace, fmt.Sprintf("started-%d", rejected[0].index)))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	// A foreground process already owns a slot, so even a short command is
+	// rejected until capacity is released.
+	_, err = shells.execute(ctx, shellTestScope, allowed, ShellArgs{Command: "touch short-command", Description: "Short fixture"})
+	require.ErrorContains(t, err, "command was not started")
+	_, err = os.Stat(filepath.Join(workspace, "short-command"))
+	require.ErrorIs(t, err, os.ErrNotExist)
+
+	first := admitted[0]
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, fmt.Sprintf("release-%d", first.index)), nil, 0600))
+	waitShellTest(t, ctx, first.job.done)
+	job, err := shells.launch(ctx, shellTestScope, allowed, "printf released", "Short fixture", nil)
+	require.NoError(t, err)
+	result, err := shells.awaitHandoff(ctx, allowed, job, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, shellResult{Stdout: "released"}, result)
 }
 
 func manageTestShell(shells *BackgroundShells, name string, process backgroundProcess) *activeShellJob {
@@ -705,16 +766,14 @@ func TestShellHandoffBoundary(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		exited   bool
-		syncOnly bool
+		revoked  bool
 		canceled bool
-		full     bool
 		stale    bool
 		wantErr  string
 	}{
 		{name: "exit already observed while output drains", exited: true},
-		{name: "eligibility revoked while waiting", syncOnly: true},
+		{name: "authorization revoked while waiting", revoked: true, wantErr: "execution is unavailable"},
 		{name: "canceled before threshold", canceled: true, wantErr: "context canceled"},
-		{name: "capacity exhausted at handoff", full: true, wantErr: "limit reached"},
 		{name: "generation changed at handoff", stale: true, wantErr: "session has changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -725,12 +784,6 @@ func TestShellHandoffBoundary(t *testing.T) {
 			process := newHandoffFixtureProcess()
 			if tc.exited {
 				close(process.exit)
-			}
-			if tc.full {
-				for i := range maxBackgroundShells {
-					shells.active[strconv.Itoa(i)] = &activeShellJob{}
-				}
-				defer clear(shells.active)
 			}
 			if tc.stale {
 				require.NoError(t, store.ResetContext(ctx, shellTestScope.Key))
@@ -743,7 +796,7 @@ func TestShellHandoffBoundary(t *testing.T) {
 			}
 			outcome := make(chan result, 1)
 			go func() {
-				value, err := shells.awaitHandoff(ctx, func() bool { return !tc.syncOnly }, job, nil, threshold)
+				value, err := shells.awaitHandoff(ctx, func() bool { return !tc.revoked }, job, nil, threshold)
 				outcome <- result{value, err}
 			}()
 			waitShellTest(t, ctx, process.waiting)

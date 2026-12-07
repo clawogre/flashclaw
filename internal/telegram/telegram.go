@@ -778,23 +778,24 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	followUpQuestion := active
 	canAttach, canManage := false, false
 	var retired sync.WaitGroup
-	var allowShellHandoff atomic.Bool
+	// Preserve the existing Shell capability when the provider has no workspace registry.
+	var standaloneShell atomic.Bool
 	platformTurn := item.ticker != nil || item.restart
 	onLiveEvent := func() {
 		if !platformTurn {
-			allowShellHandoff.Store(false)
+			standaloneShell.Store(false)
 		}
 		canAttach = false
 	}
 	if platformTurn {
 		canManage = true
-		allowShellHandoff.Store(true)
+		standaloneShell.Store(true)
 	} else {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
 		canManage = !quoted && !item.indirect && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
-		allowShellHandoff.Store(canManage && item.callback == nil)
+		standaloneShell.Store(canManage && item.callback == nil)
 	}
 	if tickers != nil && canManage && tickers.key == k {
 		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
@@ -819,7 +820,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			canManage = canManage && !quoted && !followUp.indirect
 			canAttach = canAttach && followUp.directText && !quoted
 			if !canManage {
-				allowShellHandoff.Store(false)
+				standaloneShell.Store(false)
 			}
 		}
 		return batch, nil
@@ -951,13 +952,15 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		if shells := backgroundShellsIn(ctx); shells != nil {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
-				modelCtx = shells.WithTools(modelCtx, scope, allowShellHandoff.Load)
+				modelCtx = shells.WithTools(modelCtx, scope, standaloneShell.Load)
 				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func(events []conversation.ShellCompletion) {
 					onLiveEvent()
 					for _, event := range events {
 						reportShellCompletion(progress.reportLine, event)
 					}
 				})
+			} else {
+				modelCtx = tools.WithUnavailableShellScope(modelCtx)
 			}
 		}
 		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {

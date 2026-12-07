@@ -84,13 +84,12 @@ type BackgroundShells struct {
 	wake         func(conversation.Key)
 	handoffDelay time.Duration
 
-	mu           sync.Mutex
-	active       map[string]*activeShellJob
-	foreground   map[*activeShellJob]struct{}
-	reservations int
-	resetEpoch   map[conversation.Key]uint64
-	resetting    map[conversation.Key]bool
-	closed       bool
+	mu         sync.Mutex
+	active     map[string]*activeShellJob
+	foreground map[*activeShellJob]struct{}
+	resetEpoch map[conversation.Key]uint64
+	resetting  map[conversation.Key]bool
+	closed     bool
 }
 
 type shellJobs interface {
@@ -108,34 +107,6 @@ func NewScopedBackgroundShells(ctx context.Context, store shellJobs, chatIDs []i
 	for _, chatID := range chatIDs {
 		m.chatIDs[chatID] = struct{}{}
 	}
-	context.AfterFunc(ctx, m.Close)
-	return m
-}
-
-func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatIDs []int64, workspace string, logger *zap.Logger, wake func(conversation.Key)) (*BackgroundShells, error) {
-	recovery, cancel := context.WithTimeout(ctx, shellJobWriteTimeout)
-	defer cancel()
-	// Closing the previous instance's pipes tells its guards to stop their groups.
-	// Recovery only changes persisted state, with no saved command or PID.
-	for _, chatID := range chatIDs {
-		if err := store.InterruptShellJobs(recovery, chatID); err != nil {
-			return nil, fmt.Errorf("recover background shell jobs: %w", err)
-		}
-	}
-	m := newBackgroundShells(ctx, store, workspace, logger, wake)
-	m.chatIDs = make(map[int64]struct{}, len(chatIDs))
-	for _, chatID := range chatIDs {
-		m.chatIDs[chatID] = struct{}{}
-	}
-	context.AfterFunc(ctx, m.Close)
-	return m, nil
-}
-
-// NewFeishuBackgroundShells leaves recovery to the exact mapping's recovery
-// gate. Recovering by chat ID 0 would affect unrelated Feishu mappings.
-func NewFeishuBackgroundShells(ctx context.Context, store conversation.ShellJobStore, workspace string, logger *zap.Logger) *BackgroundShells {
-	m := newBackgroundShells(ctx, store, workspace, logger, nil)
-	m.feishu = true
 	context.AfterFunc(ctx, m.Close)
 	return m
 }
@@ -168,35 +139,44 @@ func (m *BackgroundShells) Scope(ctx context.Context, key conversation.Key) (con
 	return conversation.ShellJobScope{Key: key, Generation: generation}, true
 }
 
-// WithTools binds job access to the turn's original persisted generation.
-func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.ShellJobScope, canHandoff func() bool) context.Context {
+// WithTools binds job access to the turn's original persisted generation. The
+// managed executor replaces base Shell execution without granting it to a turn
+// that has neither the base tool nor the standalone Telegram capability.
+func (m *BackgroundShells) WithTools(ctx context.Context, scope conversation.ShellJobScope, standalone func() bool) context.Context {
 	if _, allowed := m.chatIDs[scope.ChatID]; !allowed {
 		return ctx
 	}
 	ctx = withShellQuery(ctx, queryShell, func(ctx context.Context, id string) (conversation.ShellJob, error) {
 		return m.query(ctx, scope, id)
 	})
-	// A bound event-only turn has no workspace fallback. In a regular turn
-	// with no background capability, leave the synchronous registry in charge.
-	if canHandoff == nil || !canHandoff() {
-		return ctx
-	}
-	return withTurnTool(ctx, turnTool{def: execShellDefinition, available: canHandoff, execute: func(ctx context.Context, args string) TurnResult {
+	return withTurnTool(ctx, turnTool{def: execShellDefinition, available: func(hasBase bool) bool {
+		return hasBase || (standalone != nil && standalone())
+	}, execute: func(ctx context.Context, args string) TurnResult {
 		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
-			return m.execute(ctx, scope, canHandoff, a)
+			return m.execute(ctx, scope, func() bool { return true }, a)
 		})}
 	}})
+}
+
+// WithUnavailableShellScope prevents a managed turn from bypassing job
+// admission through the workspace registry when its scope could not be loaded.
+func WithUnavailableShellScope(ctx context.Context) context.Context {
+	return withTurnTool(ctx, turnTool{def: execShellDefinition, available: func(hasBase bool) bool { return hasBase },
+		execute: func(context.Context, string) TurnResult {
+			return TurnResult{Output: resultJSON(nil, errShellJobsUnavailable)}
+		},
+	})
 }
 
 // WithFeishuExecution binds execution, not live query, to a verified mapping and
 // generation. authorized only reads in-memory state and is safe under the
 // lifecycle lock. recoverMapping must be the process-owned mapping gate.
-func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conversation.ShellJobScope, authorized func() bool, canBackground func() bool, recoverMapping func(context.Context) error) context.Context {
+func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conversation.ShellJobScope, authorized func() bool, recoverMapping func(context.Context) error) context.Context {
 	if !m.feishu || scope.ChatID != 0 || scope.ThreadID >= 0 || ctx.Err() != nil || authorized == nil || !authorized() || recoverMapping == nil {
 		return ctx
 	}
 	def := execShellDefinition
-	def.Description = "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if this turn permits handoff and the command is still running after 8 seconds. Report the ID and use query_shell to check the job in this Feishu session."
+	def.Description = "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if the command is still running after 8 seconds. If capacity is full, the command is not started. Report the ID and use query_shell to check the job in this Feishu session."
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
 		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
 			if !authorized() {
@@ -211,7 +191,7 @@ func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conver
 			if err := recoverMapping(ctx); err != nil {
 				return nil, errShellJobsUnavailable
 			}
-			result, err := m.executeMode(ctx, scope, authorized, a, canBackground != nil && canBackground())
+			result, err := m.execute(ctx, scope, authorized, a)
 			if !authorized() {
 				return nil, m.executionUnavailable()
 			}
@@ -293,11 +273,7 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 	}})
 }
 
-func (m *BackgroundShells) execute(ctx context.Context, scope conversation.ShellJobScope, canHandoff func() bool, a ShellArgs) (any, error) {
-	return m.executeMode(ctx, scope, canHandoff, a, true)
-}
-
-func (m *BackgroundShells) executeMode(ctx context.Context, scope conversation.ShellJobScope, allowed func() bool, a ShellArgs, background bool) (any, error) {
+func (m *BackgroundShells) execute(ctx context.Context, scope conversation.ShellJobScope, allowed func() bool, a ShellArgs) (any, error) {
 	description, err := a.activityDescription()
 	if err != nil {
 		return nil, err
@@ -312,9 +288,6 @@ func (m *BackgroundShells) executeMode(ctx context.Context, scope conversation.S
 	job, err := m.launch(ctx, scope, allowed, a.Command, description, changed)
 	if err != nil {
 		return nil, err
-	}
-	if !background {
-		return m.awaitHandoff(ctx, allowed, job, changed, nil)
 	}
 	timer := time.NewTimer(m.handoffDelay)
 	defer timer.Stop()
@@ -350,6 +323,10 @@ func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJ
 	}
 	if err := m.launchAllowed(ctx, scope.Key); err != nil {
 		return nil, err
+	}
+	// Foreground processes reserve their slot until they finish or move to active.
+	if len(m.foreground)+len(m.active) >= maxBackgroundShells {
+		return nil, fmt.Errorf("background shell limit reached (%d slots); command was not started", maxBackgroundShells)
 	}
 	// The final lifetime checks, spawn and registration share the reset and
 	// shutdown gate. The process starter checks again before each spawn.
@@ -439,7 +416,7 @@ func (m *BackgroundShells) awaitHandoff(ctx context.Context, canHandoff func() b
 			<-job.cleaned
 			return nil, err
 		}
-		// An observed exit or lost background eligibility stays synchronous.
+		// If the command already exited, wait for its result.
 	case <-job.cleaned:
 		return m.syncResult(ctx, job)
 	}
@@ -471,10 +448,9 @@ func (m *BackgroundShells) syncResult(ctx context.Context, job *activeShellJob) 
 	return job.result.syncResult()
 }
 
-// admit reserves background capacity before writing the job. The process stays
-// registered as foreground until the reservation is confirmed under the
-// lifecycle gate. From this point the waiter uses background cleanup even
-// if the reservation loses a race to interruption.
+// admit persists the job before moving its slot from foreground to active.
+// From this point the waiter uses background cleanup even if the handoff loses
+// a race to interruption.
 func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, job *activeShellJob) (string, error) {
 	eligible := canHandoff()
 	m.mu.Lock()
@@ -490,17 +466,9 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	}
 	if !eligible {
 		m.mu.Unlock()
-		if m.feishu {
-			return "", m.executionUnavailable()
-		}
-		return "", nil
-	}
-	if len(m.active)+m.reservations >= maxBackgroundShells {
-		m.mu.Unlock()
-		return "", fmt.Errorf("background shell limit reached (%d active jobs)", maxBackgroundShells)
+		return "", m.executionUnavailable()
 	}
 	job.handoff = true
-	m.reservations++
 	m.mu.Unlock()
 
 	id := generatedid.New(generatedid.Job)
@@ -511,7 +479,6 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	cancel()
 	eligible = canHandoff()
 	m.mu.Lock()
-	m.reservations--
 	if m.feishu {
 		eligible = eligible && canHandoff()
 	}

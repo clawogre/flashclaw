@@ -95,9 +95,9 @@ func EstimateTokens(model, detail string, width, height int) (int, error) {
 		return 0, ErrUnsupportedDetail
 	}
 	width, height = fitLongSide(width, height, side)
-	patches := blockCount(width, height, 32)
+	const patch = 32
+	patches := blockCount(width, height, patch)
 	if patchBudget != 0 && patches > patchBudget {
-		const patch = 32
 		initial := math.Sqrt(float64(patch*patch*patchBudget) / (float64(width) * float64(height)))
 		wide, tall := float64(width)*initial/patch, float64(height)*initial/patch
 		adjusted := initial * min(max(1, math.Floor(wide))/wide, max(1, math.Floor(tall))/tall)

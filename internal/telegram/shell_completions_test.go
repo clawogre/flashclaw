@@ -448,11 +448,12 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			default:
 			}
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{
-				{"copied-sync", "exec_shell", `{"command":"printf fixture","description":"Check synchronous fixture"}`},
+				startShellFixtureCall("copied-launch", 0),
 				{"copied-timer", "manage_ticker", `{"action":"list"}`},
 			}}
 			req = waitTicker(t, ctx, requests)
-			require.JSONEq(t, `{"exit_code":0,"stdout":"fixture","stderr":"","truncated":false}`, shellFixtureToolResult(t, req, "copied-sync"))
+			copied := shellFixtureJob(t, req, "copied-launch", conversation.ShellRunning).ID
+			require.NotEqual(t, id, copied)
 			require.Contains(t, shellFixtureToolResult(t, req, "copied-timer"), "manage_ticker is unavailable")
 			req.reply <- tickerTestResponse{text: "Copied input acknowledged"}
 			waitShellFixtureAnswer(t, ctx, outputs, thread, "Copied input acknowledged")
@@ -534,20 +535,24 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	if !req.tools["do_nothing"] || shellFixtureToolResult(t, req, "list") != `{"tickers":[]}` {
 		t.Fatalf("pending tool did not finish in original turn: %+v", req.items)
 	}
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"mixed-sync", "exec_shell", `{"command":"printf fixture","description":"Check synchronous fixture"}`}, shellStatusCall("verify", first)}}
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{startShellFixtureCall("mixed-launch", 0), shellStatusCall("verify", first)}}
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req, shellEvent(first, 7), shellEvent(second, 0))
-	require.JSONEq(t, `{"exit_code":0,"stdout":"fixture","stderr":"","truncated":false}`, shellFixtureToolResult(t, req, "mixed-sync"))
+	third := shellFixtureJob(t, req, "mixed-launch", conversation.ShellRunning).ID
+	require.NotEqual(t, first, third)
+	require.NotEqual(t, second, third)
 	shellFixtureJob(t, req, "verify", conversation.ShellExited)
 	req.reply <- tickerTestResponse{text: "Mixed answer"}
 	progress := tickerProgressBeforeReply(t, ctx, outputs, "Mixed answer")
 	require.Equal(t, 2, strings.Count(progress, "🏁 任务结束：「构建 RPM」"))
-	startup := strings.LastIndex(progress, "🚀 启动任务：「构建 RPM」")
+	const startup = "🚀 启动任务：「构建 RPM」"
 	completion := strings.Index(progress, "🏁 任务结束：「构建 RPM」")
-	require.GreaterOrEqual(t, startup, 0)
-	require.Less(t, startup, completion)
+	require.GreaterOrEqual(t, completion, 0)
+	require.Equal(t, 2, strings.Count(progress[:completion], startup))
+	require.Equal(t, 1, strings.Count(progress[completion:], startup))
 	require.NotContains(t, progress, first)
 	require.NotContains(t, progress, second)
+	require.NotContains(t, progress, third)
 	require.Contains(t, progress, "🔎 查询任务：「构建 RPM」")
 	require.NotContains(t, progress, "fixture stdout")
 	if threads, err := lane.database.PendingJobExits(ctx, lane.scope, 0, 2); err != nil || len(threads) != 0 {
