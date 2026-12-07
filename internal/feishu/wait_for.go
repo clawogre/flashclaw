@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"flashclaw/internal/conversation"
@@ -82,7 +83,8 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			// The reporter schedules delivery without performing I/O here.
 			opts.reportFileFailure(in)
 		}
-		if !in.hasFileCandidate() && in.fileErr == nil && in.text == "" {
+		// A committed file receipt covers its caption as well as its attachment.
+		if errors.Is(in.fileErr, errFileAlreadyReceived) || (!in.hasFileCandidate() && in.fileErr == nil && in.text == "") {
 			l.pop()
 			q.pending--
 			q.complete(admissionKey{scope: scope, id: in.id})

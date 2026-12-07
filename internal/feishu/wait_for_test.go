@@ -669,3 +669,65 @@ func TestFeishuSlowQuoteDoesNotBlockTurn(t *testing.T) {
 		})
 	}
 }
+
+func TestFeishuWaitSkipsCommittedFileRedelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		_, channels, _ := openTestStore(t, t.TempDir())
+		first := incoming{chat: "oc_group", id: "om_initial", text: "start", group: true}
+		duplicate := incoming{chat: first.chat, id: "om_received", text: "old caption", fileParent: "om_file", group: true}
+		followUp := incoming{chat: first.chat, id: "om_next", text: "new follow-up", group: true}
+		scope := scopeFor(fixtureConfig, first)
+		bound := bindFeishuFixture(t, channels, scope)
+		root, err := bound.FeishuDataRoot(ctx)
+		require.NoError(t, err)
+		const dir = "media/inbound/261207_203000"
+		const ref = dir + "/report.pdf"
+		require.NoError(t, root.MkdirAll(dir, 0o700))
+		require.NoError(t, root.WriteFile(ref, []byte("fixture"), 0o600))
+		id, err := bound.BeginFeishuFileTurn(ctx, bound.Key, conversation.UserInput{Text: duplicate.text}, "", duplicate.id, ref)
+		require.NoError(t, err)
+		require.NoError(t, bound.History.FinishTurn(ctx, bound.Key, id, "received"))
+
+		api := lark.NewClient("cli_waitfixture", "fake-value",
+			lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+			lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+				t.Errorf("committed file redelivery made a Feishu API request: %s", req.URL.Path)
+				return nil, fmt.Errorf("unexpected Feishu API request")
+			})))
+		b := bot{cfg: fixtureConfig, scoped: bound, files: &fileIngress{api: api, slots: make(chan struct{}, 1)}}
+		result := make(chan string, 1)
+		var handled []incoming
+		q := newInbox(ctx, b.cfg, func(ctx context.Context, in incoming) {
+			handled = append(handled, in)
+			if in != first {
+				return
+			}
+			turn := ctx.(queuedTurnContext)
+			ctx = turn.withTurnInput(ctx, scope, turnInputOptions{
+				resolveQuote: func(ctx context.Context, in incoming) incoming {
+					return b.resolveFileQuote(ctx, in, bound.Key, scope)
+				},
+				reportFileFailure: func(in incoming) { t.Errorf("unexpected file failure notice for %s", in.id) },
+			})
+			got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
+			batch, err := conversation.TakeFollowUps(ctx)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{followUp.text}, batch)
+			result <- got.Output
+		})
+		defer q.close()
+		require.NoError(t, q.submit(ctx, first))
+		synctest.Wait()
+		require.NoError(t, q.submit(ctx, duplicate))
+		require.NoError(t, q.submit(ctx, followUp))
+		synctest.Wait()
+		require.Len(t, result, 1, "the later text should wake this wait without advancing the clock")
+		assert.JSONEq(t, `{"reason":"follow_up"}`, <-result)
+		// A further redelivery is suppressed by the fresh inbox's completed set.
+		require.NoError(t, q.submit(ctx, duplicate))
+		q.workers.Wait()
+		assert.Equal(t, []incoming{first}, handled)
+		assert.Zero(t, q.pending)
+	})
+}
