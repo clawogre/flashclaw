@@ -10,8 +10,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 )
 
@@ -29,14 +29,14 @@ func pollFeishuShellSource(t *testing.T, ctx context.Context, source timers.Sour
 	}
 }
 
-func seedShellRecoveryMapping(t *testing.T, store *single.Store, chat string, group bool) feishuMapping {
+func seedShellRecoveryMapping(t *testing.T, store *sqlite.Store, chat string, group bool) feishuMapping {
 	t.Helper()
 	scope := scopeFor(fixtureConfig, incoming{chat: chat, group: group})
 	native := resolveFixtureScope(t, store, scope)
 	return feishuMapping{Scope: scope, Key: conversation.Key{ThreadID: -int(native.ID())}}
 }
 
-func seedPendingFeishuShell(t *testing.T, store *single.Store, mapping feishuMapping, id string) {
+func seedPendingFeishuShell(t *testing.T, store *sqlite.Store, mapping feishuMapping, id string) {
 	t.Helper()
 	ctx := t.Context()
 	scope := resolveFixtureScope(t, store, mapping.Scope)

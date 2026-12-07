@@ -11,7 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 func workspaceDailyMarker(epoch, version int64) string {
@@ -19,7 +19,7 @@ func workspaceDailyMarker(epoch, version int64) string {
 }
 
 // RecoverWorkspaceDaily reconciles the exact prepared commit for an authorized epoch.
-func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *single.Store, scope single.Scope, epoch single.Epoch) error {
+func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch) error {
 	if epoch.PendingDay == nil && epoch.PendingThrough == nil {
 		return nil
 	}
@@ -52,7 +52,7 @@ func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *single.St
 
 // PublishWorkspaceDaily completes computation against expected Markdown. The caller
 // serializes note publication and supplies the same snapshot given to the model.
-func PublishWorkspaceDaily(ctx context.Context, files *os.Root, store *single.Store, scope single.Scope, epoch single.Epoch, day, expected, addition string) error {
+func PublishWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch, day, expected, addition string) error {
 	if addition == "" {
 		return store.MemorizeNoChange(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough)
 	}

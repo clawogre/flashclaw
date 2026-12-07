@@ -13,8 +13,8 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
@@ -116,7 +116,7 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	require.NoError(t, telegramHistory.FinishTurn(ctx, topic, id, "Telegram answer"))
 	var calls [][]conversation.Message
 	var replies []incoming
-	newBot := func(cfg config.Feishu, channels *single.Channels) bot {
+	newBot := func(cfg config.Feishu, channels *sqlite.Channels) bot {
 		return bot{cfg: cfg, storage: channels, logger: zap.NewNop(),
 			model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 				calls = append(calls, messages)

@@ -25,7 +25,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )

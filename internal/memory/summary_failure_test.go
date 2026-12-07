@@ -20,7 +20,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 const summaryPrivateDetail = "synthetic private prompt and credential at https://backend.invalid/private"
@@ -40,7 +40,7 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 			ctx := t.Context()
 			dir, store, identity, scope := openTestWorkspace(t, "telegram")
 			day := time.Now()
-			finishTestTurn(t, store, scope, single.Input{Body: summaryPrivateDetail}, "silent", day)
+			finishTestTurn(t, store, scope, sqlite.Input{Body: summaryPrivateDetail}, "silent", day)
 			epoch, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
 			core, logs := observer.New(zap.ErrorLevel)
@@ -55,7 +55,7 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 			require.NoError(t, err)
 			defer w.Close()
 			require.NoError(t, w.ActivateWorkspaceMemory(ctx, store, "UTC", day,
-				func(ctx context.Context, after int64, limit int) ([]single.ScopedIdentity, int64, error) {
+				func(ctx context.Context, after int64, limit int) ([]sqlite.ScopedIdentity, int64, error) {
 					return store.AuthorizedPage(ctx, identity.Channel, identity.Connector, identity.Principal, after, limit, allowTestScope)
 				}, nil))
 			w.drainWorkspace(ctx)
@@ -89,8 +89,8 @@ func TestDailySummaryValidation(t *testing.T) {
 			ctx := t.Context()
 			dir, store, identity, scope := openTestWorkspace(t, "telegram")
 			day := time.Now()
-			first := finishTestTurn(t, store, scope, single.Input{}, "silent", day)
-			last := finishTestTurn(t, store, scope, single.Input{Body: summaryPrivateDetail}, "silent", day)
+			first := finishTestTurn(t, store, scope, sqlite.Input{}, "silent", day)
+			last := finishTestTurn(t, store, scope, sqlite.Input{Body: summaryPrivateDetail}, "silent", day)
 			epoch, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
 			require.NoError(t, store.MemorizeNoChange(ctx, scope, epoch.ID, 0, first))
@@ -105,7 +105,7 @@ func TestDailySummaryValidation(t *testing.T) {
 			require.NoError(t, err)
 			defer w.Close()
 			require.NoError(t, w.ActivateWorkspaceMemory(ctx, store, "UTC", day,
-				func(ctx context.Context, after int64, limit int) ([]single.ScopedIdentity, int64, error) {
+				func(ctx context.Context, after int64, limit int) ([]sqlite.ScopedIdentity, int64, error) {
 					return store.AuthorizedPage(ctx, identity.Channel, identity.Connector, identity.Principal, after, limit, allowTestScope)
 				}, nil))
 			w.drainWorkspace(ctx)
@@ -257,8 +257,8 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 			ctx := t.Context()
 			dir, store, _, scope := openTestWorkspace(t, "telegram")
 			day := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
-			first := finishTestTurn(t, store, scope, single.Input{Body: large}, "silent", day)
-			finishTestTurn(t, store, scope, single.Input{Body: "last selected turn"}, "silent", day)
+			first := finishTestTurn(t, store, scope, sqlite.Input{Body: large}, "silent", day)
+			finishTestTurn(t, store, scope, sqlite.Input{Body: "last selected turn"}, "silent", day)
 			epoch, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
 			require.NoError(t, store.MemorizeNoChange(ctx, scope, epoch.ID, 0, first))

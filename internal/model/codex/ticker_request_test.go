@@ -13,19 +13,19 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
 func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	ctx := t.Context()
 	store, channels := storetest.Open(t, t.TempDir())
-	identity := single.Identity{Channel: "feishu", Connector: "cli_fixture", Principal: "ou_actor", ChatKind: "group", Chat: "oc_group", Thread: "root"}
+	identity := sqlite.Identity{Channel: "feishu", Connector: "cli_fixture", Principal: "ou_actor", ChatKind: "group", Chat: "oc_group", Thread: "root"}
 	authorized := true
-	authorize := func(_ context.Context, got single.Identity) error {
+	authorize := func(_ context.Context, got sqlite.Identity) error {
 		if !authorized || got != identity {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	}
@@ -108,7 +108,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			if failure == "encoded batch too large" {
 				require.ErrorIs(t, err, errCodexRequestTooLarge)
 			} else {
-				require.ErrorIs(t, err, single.ErrNotFound)
+				require.ErrorIs(t, err, sqlite.ErrNotFound)
 			}
 			assert.Empty(t, RequestFailureReason(err))
 			assert.Zero(t, id)

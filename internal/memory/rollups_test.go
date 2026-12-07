@@ -11,13 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {
 	ctx := t.Context()
 	work := t.TempDir()
-	path := filepath.Join(work, single.Filename)
+	path := filepath.Join(work, sqlite.Filename)
 	const zone = "Asia/Shanghai"
 	loc, err := time.LoadLocation(zone)
 	require.NoError(t, err)
@@ -28,9 +28,9 @@ func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {
 		return d
 	}
 	var calls []rollupInput
-	open := func() (*Worker, *single.Store) {
+	open := func() (*Worker, *sqlite.Store) {
 		t.Helper()
-		store, err := single.Open(ctx, path)
+		store, err := sqlite.Open(ctx, path)
 		require.NoError(t, err)
 		w, err := Open(work, "", func(_ context.Context, _ string, input string) (string, error) {
 			var got rollupInput

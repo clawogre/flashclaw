@@ -25,23 +25,23 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}
 
 type shellTestStore struct {
-	single.ChannelJobs
-	database  *single.Store
-	channels  *single.Channels
-	histories map[conversation.Key]*single.TextHistory
+	sqlite.ChannelJobs
+	database  *sqlite.Store
+	channels  *sqlite.Channels
+	histories map[conversation.Key]*sqlite.TextHistory
 }
 
 func openShellTestStore(t *testing.T, dir string) *shellTestStore {
 	t.Helper()
 	database, channels := storetest.Open(t, dir)
-	fixture := &shellTestStore{database: database, channels: channels, histories: make(map[conversation.Key]*single.TextHistory)}
+	fixture := &shellTestStore{database: database, channels: channels, histories: make(map[conversation.Key]*sqlite.TextHistory)}
 	fixture.bind(t, shellTestScope.Key)
 	return fixture
 }
@@ -50,7 +50,7 @@ func (s *shellTestStore) bind(t *testing.T, key conversation.Key) {
 	t.Helper()
 	identity := storetest.TelegramIdentity(key)
 	if key.ChatID == 0 {
-		identity = single.Identity{Channel: "feishu", Connector: "fixture", Principal: "fixture",
+		identity = sqlite.Identity{Channel: "feishu", Connector: "fixture", Principal: "fixture",
 			ChatKind: "private", Chat: "synthetic-chat", Thread: "root"}
 	}
 	session := storetest.Bind(t, s.channels, identity, key)
@@ -1179,9 +1179,9 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	jobID := r.Text()
 	database, _ := storetest.Open(t, path)
 	identity := storetest.TelegramIdentity(shellTestScope.Key)
-	scope, err := database.Lookup(ctx, identity, func(_ context.Context, candidate single.Identity) error {
+	scope, err := database.Lookup(ctx, identity, func(_ context.Context, candidate sqlite.Identity) error {
 		if candidate != identity {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	})

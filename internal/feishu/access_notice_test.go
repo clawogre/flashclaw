@@ -19,7 +19,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func noticeEvent(t *testing.T) *larkim.P2MessageReceiveV1 {

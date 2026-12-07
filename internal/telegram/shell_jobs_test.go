@@ -23,7 +23,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 

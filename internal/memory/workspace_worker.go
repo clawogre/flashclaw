@@ -7,32 +7,32 @@ import (
 
 	"go.uber.org/zap"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 // WorkspaceScopes pages over the currently authorized conversation scopes,
 // ordered by internal ID. It may return an empty page with an advanced cursor
 // when some candidates were denied. Returning the input cursor ends the scan.
-type WorkspaceScopes func(context.Context, int64, int) ([]single.ScopedIdentity, int64, error)
+type WorkspaceScopes func(context.Context, int64, int) ([]sqlite.ScopedIdentity, int64, error)
 
 type ScopedImageSummary func(context.Context, string, []string) (string, error)
 
 type workspaceExtraction struct {
-	store        *single.Store
+	store        *sqlite.Store
 	scopes       WorkspaceScopes
-	images       func(single.ScopedIdentity) ScopedImageSummary
+	images       func(sqlite.ScopedIdentity) ScopedImageSummary
 	cursor       int64
-	epochCursors map[single.Scope]int64
+	epochCursors map[sqlite.Scope]int64
 }
 
 // ActivateWorkspaceMemory configures shared extraction and rollups before Run.
 // The scope provider checks current grants for both extraction and file recovery.
-func (w *Worker) ActivateWorkspaceMemory(ctx context.Context, store *single.Store, zone string, now time.Time,
-	scopes WorkspaceScopes, images func(single.ScopedIdentity) ScopedImageSummary) error {
+func (w *Worker) ActivateWorkspaceMemory(ctx context.Context, store *sqlite.Store, zone string, now time.Time,
+	scopes WorkspaceScopes, images func(sqlite.ScopedIdentity) ScopedImageSummary) error {
 	if scopes == nil {
 		return errors.New("workspace memory requires authorized scope discovery")
 	}
-	extraction := &workspaceExtraction{store: store, scopes: scopes, images: images, epochCursors: make(map[single.Scope]int64)}
+	extraction := &workspaceExtraction{store: store, scopes: scopes, images: images, epochCursors: make(map[sqlite.Scope]int64)}
 	if err := w.activateWorkspaceRollups(ctx, store, zone, now, func(ctx context.Context) ([]string, error) {
 		return w.recoverWorkspaceDates(ctx, extraction)
 	}); err != nil {

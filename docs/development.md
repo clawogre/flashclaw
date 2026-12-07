@@ -22,7 +22,7 @@
 
 当前私有仓库使用的 GitHub 方案未启用 `main` 的分支保护。工作流本身无法阻止合并。合并前，仓库维护者必须在 GitHub 上确认 `CI checks` 已针对 PR 当前的最新提交通过。
 
-Telegram 和飞书共用的 SQLite 存储有 13 张业务表，直接用 `internal/storage/sqlite/single/schema.sql` 生成 `internal/storage/sqlite/single/db/`。业务读取、写入、条件更新和清理都在 `internal/storage/sqlite/single/queries/` 中定义为命名查询，运行时必须调用相应的生成方法。需要判断受影响行数时使用 `:execrows`，事务内使用 `WithTx` 绑定生成查询。数据库初始化、PRAGMA、schema 自省、授权、类型转换和事务编排保留在 Go 中。业务 SQL 如需例外，须记录具体的 sqlc 错误或生成限制、尝试过的等价改写以及保留手写 SQL 的理由。
+Telegram 和飞书共用的 SQLite 存储有 13 张业务表，直接用 `internal/storage/sqlite/schema.sql` 生成 `internal/storage/sqlite/db/`。业务读取、写入、条件更新和清理都在 `internal/storage/sqlite/queries/` 中定义为命名查询，运行时必须调用相应的生成方法。需要判断受影响行数时使用 `:execrows`，事务内使用 `WithTx` 绑定生成查询。数据库初始化、PRAGMA、schema 自省、授权、类型转换和事务编排保留在 Go 中。业务 SQL 如需例外，须记录具体的 sqlc 错误或生成限制、尝试过的等价改写以及保留手写 SQL 的理由。
 
 `sqlc.yaml` 只有一个 SQLite 生成配置，使用上述 schema 和命名查询。部署和回滚时保留旧文件，步骤见 [SQLite 切换指南](sqlite-cutover.md)。修改 schema、迁移或查询 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交对应的生成代码。
 

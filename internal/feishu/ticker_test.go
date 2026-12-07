@@ -13,8 +13,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 )
 
@@ -187,7 +187,7 @@ func TestTickerSchedulerSharesClockAcrossTelegramAndFeishu(t *testing.T) {
 		slow := conversation.Key{ChatID: -12, ThreadID: 1}
 		fast := conversation.Key{ChatID: -13, ThreadID: 2}
 		nativeKeys := make(map[int64]conversation.Key)
-		nativeScopes := make(map[conversation.Key]single.Scope)
+		nativeScopes := make(map[conversation.Key]sqlite.Scope)
 		for _, key := range []conversation.Key{slow, fast} {
 			scope, err := store.Resolve(ctx, storetest.TelegramIdentity(key), nil, allowFixtureIdentity)
 			require.NoError(t, err)
@@ -199,7 +199,7 @@ func TestTickerSchedulerSharesClockAcrossTelegramAndFeishu(t *testing.T) {
 		entered, release := make(chan struct{}), make(chan struct{})
 		telegramLane := make(chan conversation.Key, 2)
 		telegramSource := channels.WorkSource("telegram", "bot:101", "42", allowFixtureIdentity,
-			func(_ context.Context, identity single.ScopedIdentity, _ bool) {
+			func(_ context.Context, identity sqlite.ScopedIdentity, _ bool) {
 				select {
 				case telegramLane <- nativeKeys[identity.Scope.ID()]:
 				default:
@@ -315,7 +315,7 @@ func startTickerScheduler(t *testing.T, cutoff time.Time, sources ...timers.Sour
 	return stop
 }
 
-func setTickerFixture(t *testing.T, store *single.Store, scope feishuScope, due time.Time) feishuMapping {
+func setTickerFixture(t *testing.T, store *sqlite.Store, scope feishuScope, due time.Time) feishuMapping {
 	t.Helper()
 	native := resolveFixtureScope(t, store, scope)
 	require.NoError(t, store.SetTicker(t.Context(), native, conversation.Ticker{
@@ -324,7 +324,7 @@ func setTickerFixture(t *testing.T, store *single.Store, scope feishuScope, due 
 	return feishuMapping{Key: conversation.Key{ThreadID: -int(native.ID())}, Scope: scope}
 }
 
-func readTickerFixtureEvents(t *testing.T, store *single.Store, mapping feishuMapping) []conversation.TickerEvent {
+func readTickerFixtureEvents(t *testing.T, store *sqlite.Store, mapping feishuMapping) []conversation.TickerEvent {
 	t.Helper()
 	events, err := store.TickerEvents(t.Context(), resolveFixtureScope(t, store, mapping.Scope), 32, false)
 	require.NoError(t, err)

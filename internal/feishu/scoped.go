@@ -9,7 +9,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
 )
 
@@ -39,16 +39,16 @@ func allowsScope(cfg config.Feishu, scope feishuScope) bool {
 		(scope.ChatKind == "p2p" || scope.ChatKind == "group" && slices.Contains(cfg.GroupChatIDs, scope.ChatID))
 }
 
-func feishuIdentity(scope feishuScope) single.Identity {
+func feishuIdentity(scope feishuScope) sqlite.Identity {
 	kind := scope.ChatKind
 	if kind == "p2p" {
 		kind = "private"
 	}
-	return single.Identity{Channel: "feishu", Connector: scope.AppID, Principal: scope.UserOpenID,
+	return sqlite.Identity{Channel: "feishu", Connector: scope.AppID, Principal: scope.UserOpenID,
 		ChatKind: kind, Chat: scope.ChatID, Thread: "root"}
 }
 
-func scopeFromIdentity(identity single.Identity) feishuScope {
+func scopeFromIdentity(identity sqlite.Identity) feishuScope {
 	kind := identity.ChatKind
 	if kind == "private" {
 		kind = "p2p"
@@ -61,22 +61,22 @@ func (b bot) authorizes(scope feishuScope) bool {
 		(scope.ChatKind != "p2p" || !slices.Contains(b.cfg.GroupChatIDs, scope.ChatID))
 }
 
-func (b bot) authorizeIdentity(ctx context.Context, identity single.Identity) error {
+func (b bot) authorizeIdentity(ctx context.Context, identity sqlite.Identity) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
 	scope := scopeFromIdentity(identity)
 	if identity != feishuIdentity(scope) || !b.authorizes(scope) {
-		return single.ErrNotFound
+		return sqlite.ErrNotFound
 	}
 	return nil
 }
 
 func (b *bot) bindSession(ctx context.Context, scope feishuScope, existing bool) (*conversation.Session, conversation.Key, func(), error) {
 	if !b.authorizes(scope) {
-		return nil, conversation.Key{}, nil, single.ErrNotFound
+		return nil, conversation.Key{}, nil, sqlite.ErrNotFound
 	}
-	var scoped *single.ChannelSession
+	var scoped *sqlite.ChannelSession
 	var err error
 	if existing {
 		scoped, err = b.storage.BindExisting(ctx, feishuIdentity(scope), conversation.Key{}, b.model, b.authorizeIdentity)
@@ -94,7 +94,7 @@ func (b *bot) bindSession(ctx context.Context, scope feishuScope, existing bool)
 }
 
 type scopedTurnTickers struct {
-	*single.TextHistory
+	*sqlite.TextHistory
 	claimed func(int64, []conversation.TickerEvent)
 }
 
@@ -115,7 +115,7 @@ func (b bot) bindTickers(ctx context.Context, key conversation.Key, scope feishu
 
 func (b bot) scopedTickerSource(tryWake tryTickerWake, tryShell func(context.Context, feishuMapping) bool) timers.Source {
 	source := b.storage.WorkSource("feishu", b.cfg.AppID, b.cfg.UserOpenID, b.authorizeIdentity,
-		func(ctx context.Context, candidate single.ScopedIdentity, shell bool) {
+		func(ctx context.Context, candidate sqlite.ScopedIdentity, shell bool) {
 			id := candidate.Scope.ID()
 			if id > math.MaxInt32 {
 				return

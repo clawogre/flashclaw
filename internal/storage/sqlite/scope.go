@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"strings"
 	"unicode"
 
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 // Identity contains normalized native keys from the channel boundary.

@@ -20,8 +20,8 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -299,7 +299,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 		require.Len(t, rows, 1)
 		for _, key := range []conversation.Key{{ChatID: group, ThreadID: thread + 1}, {ChatID: private}, {ChatID: group - 1, ThreadID: thread}} {
 			_, err := lookupTestTopic(ctx, database, user, key)
-			assert.ErrorIs(t, err, single.ErrNotFound)
+			assert.ErrorIs(t, err, sqlite.ErrNotFound)
 		}
 		snapshots := logs.FilterMessage("Telegram debug snapshot")
 		assert.Len(t, snapshots.All(), 4)

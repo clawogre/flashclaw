@@ -18,7 +18,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -91,7 +91,7 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 
 // RunScoped serves Telegram using the caller-owned shared conversation store.
 // Polling enqueues updates in order. Independent workers serialize each topic.
-func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, storage *single.Channels, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
+func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, storage *sqlite.Channels, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
 	if storage == nil {
 		return errors.New("missing Telegram conversation storage")
 	}
@@ -122,7 +122,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	media.dataDir = dataDir
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
-	var scopedJobs single.ChannelJobs
+	var scopedJobs sqlite.ChannelJobs
 	var workers sync.WaitGroup
 	var topicsMu sync.Mutex
 	acceptTopics := true
@@ -624,7 +624,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 		}
 	}
 	preferUser, preferShell := false, false
-	scopedHistory, _ := history.(*single.TextHistory)
+	scopedHistory, _ := history.(*sqlite.TextHistory)
 	var lastTitle string
 	for ctx.Err() == nil {
 		queue.finishDebugTurn()

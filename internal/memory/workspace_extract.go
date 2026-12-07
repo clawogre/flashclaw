@@ -7,12 +7,12 @@ import (
 	"strings"
 	"time"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 // ExtractWorkspaceEpoch processes one authorized memory job. A channel that
 // includes native images supplies an image summarizer bound to this scope.
-func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *single.Store, scope single.Scope, id int64, day time.Time,
+func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store, scope sqlite.Scope, id int64, day time.Time,
 	summarizeImages func(context.Context, string, []string) (string, error)) error {
 	epoch, err := store.Epoch(ctx, scope, id)
 	if err != nil {
@@ -72,7 +72,7 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *single.Store,
 	return PublishWorkspaceDaily(ctx, w.files, store, scope, epoch, dayKey, daily, addition)
 }
 
-func workspaceMemoryTurn(row single.Turn, epoch single.Epoch, withImages bool) memoryTurn {
+func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) memoryTurn {
 	turn := memoryTurn{
 		ID: row.ID, Unfinished: row.State == "unfinished",
 		New: row.ID > epoch.MemorizedThrough,

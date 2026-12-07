@@ -1,5 +1,5 @@
-// Package single implements the workspace-wide SQLite storage contract.
-package single
+// Package sqlite implements the workspace-wide SQLite storage contract.
+package sqlite
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 const Filename = "flashclaw.sqlite3"

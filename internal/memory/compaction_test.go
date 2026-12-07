@@ -17,7 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/vision"
 )
 
@@ -77,7 +77,7 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 				other.Chat = "other-chat"
 				otherScope, err := store.Resolve(ctx, other, nil, allowTestScope)
 				require.NoError(t, err)
-				finishTestTurn(t, store, otherScope, single.Input{Body: "other conversation"}, "silent", time.Now())
+				finishTestTurn(t, store, otherScope, sqlite.Input{Body: "other conversation"}, "silent", time.Now())
 			}
 			last := begin("retained tail")
 			var tailReply string
@@ -180,33 +180,33 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			initial := put(3)
 			literal := "image://" + strings.Repeat("0", 40) + ".png"
 			oldBody := strings.Repeat("雪", requestBudget/3+1)
-			first := finishTestTurn(t, store, scope, single.Input{Body: oldBody, ImageIDs: []string{initial}}, "silent", day)
+			first := finishTestTurn(t, store, scope, sqlite.Input{Body: oldBody, ImageIDs: []string{initial}}, "silent", day)
 			epoch, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
 			require.NoError(t, store.MemorizeNoChange(ctx, scope, epoch.ID, 0, first))
 			for range pageSize - 1 {
-				finishTestTurn(t, store, scope, single.Input{Body: literal}, "silent", day)
+				finishTestTurn(t, store, scope, sqlite.Input{Body: literal}, "silent", day)
 			}
 			other := identity
 			other.Chat = "other-chat"
 			otherScope, err := store.Resolve(ctx, other, nil, allowTestScope)
 			require.NoError(t, err)
-			finishTestTurn(t, store, otherScope, single.Input{Body: "other conversation"}, "silent", day)
+			finishTestTurn(t, store, otherScope, sqlite.Input{Body: "other conversation"}, "silent", day)
 
 			// Malformed typed attachments are rejected at the shared store's
 			// write boundary, before they can become pending memory work.
 			before, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
-			_, err = store.StartTurn(ctx, scope, single.Input{ImageIDs: []string{"invalid"}}, false, day)
+			_, err = store.StartTurn(ctx, scope, sqlite.Input{ImageIDs: []string{"invalid"}}, false, day)
 			require.ErrorIs(t, err, vision.ErrInvalidID)
 			after, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
 			require.Equal(t, before, after)
 
 			caption := literal + "\n\nOriginal caption"
-			last, err := store.StartTurn(ctx, scope, single.Input{Body: caption, ImageIDs: []string{initial}}, false, day)
+			last, err := store.StartTurn(ctx, scope, sqlite.Input{Body: caption, ImageIDs: []string{initial}}, false, day)
 			require.NoError(t, err)
-			round, err := store.AppendToolRound(ctx, scope, last, "", []single.Call{
+			round, err := store.AppendToolRound(ctx, scope, last, "", []sqlite.Call{
 				{ProviderID: "a", Name: "get_image", Arguments: "{}"},
 				{ProviderID: "b", Name: "read_file", Arguments: "{}"},
 				{ProviderID: "c", Name: "get_image", Arguments: "{}"},

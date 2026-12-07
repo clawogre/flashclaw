@@ -17,7 +17,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/memory"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestSharedWorkspaceMemoryFromFeishuTurns(t *testing.T) {

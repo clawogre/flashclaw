@@ -27,7 +27,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
@@ -250,7 +250,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			key := tickerTestKey
 			lane := openTestLane(t, key)
 			store := lane.History
-			var jobs single.ChannelJobs
+			var jobs sqlite.ChannelJobs
 			jobs.Bind(lane.ChannelSession)
 			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "synthetic report"})
 			images := countTestImages(lane.Images)

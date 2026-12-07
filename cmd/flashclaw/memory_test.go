@@ -26,7 +26,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
 )
@@ -130,7 +130,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	defer closeRecorder()
 
 	ctx := t.Context()
-	history, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	history, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer history.Close()
 	root, err := os.OpenRoot(dir)
@@ -139,13 +139,13 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	firstDay := now.AddDate(0, 0, -oldestDaysAgo)
 	_, err = history.ActivateRollups(ctx, firstDay.Format(time.DateOnly), "UTC")
 	require.NoError(t, err)
-	channels := single.NewChannels(history, root)
+	channels := sqlite.NewChannels(history, root)
 	channels.SetWorkspaceMemory(2)
 	key := conversation.Key{ChatID: 1}
-	identity := single.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42", ChatKind: "private", Chat: "1", Thread: "root"}
-	authorize := func(_ context.Context, candidate single.Identity) error {
+	identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42", ChatKind: "private", Chat: "1", Thread: "root"}
+	authorize := func(_ context.Context, candidate sqlite.Identity) error {
 		if candidate != identity {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	}
@@ -172,8 +172,8 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	id, err := bound.History.BeginImageTurn(ctx, key, "daily source "+secret, "", []string{imageID})
 	require.NoError(t, err)
 	require.NoError(t, bound.History.FinishTurn(ctx, key, id, "daily assistant fixture"))
-	channels.RegisterConnection("feishu", "cli_fixture", "ou_actor", func(context.Context, single.Identity) error {
-		return single.ErrNotFound
+	channels.RegisterConnection("feishu", "cli_fixture", "ou_actor", func(context.Context, sqlite.Identity) error {
+		return sqlite.ErrNotFound
 	})
 	synctest.Wait()
 	time.Sleep(time.Hour)
@@ -252,12 +252,12 @@ func TestMemoryStartupFailureKeepsReadOnlyMarkdown(t *testing.T) {
 	dir, data := t.TempDir(), t.TempDir()
 	layout := workspace.Layout{WorkDir: dir, DataDir: data}
 	cfg := config.Config{
-		Storage: config.Storage{DBPath: filepath.Join(data, single.Filename)},
+		Storage: config.Storage{DBPath: filepath.Join(data, sqlite.Filename)},
 		Memory:  config.Memory{Enabled: true},
 	}
 	ctx := t.Context()
 	require.NoError(t, initStorage(ctx, cfg.Storage, layout))
-	store, err := single.OpenExisting(ctx, cfg.Storage.DBPath)
+	store, err := sqlite.OpenExisting(ctx, cfg.Storage.DBPath)
 	require.NoError(t, err)
 	_, err = store.ActivateRollups(ctx, "2026-12-01", "UTC")
 	require.NoError(t, err)
@@ -271,7 +271,7 @@ func TestMemoryStartupFailureKeepsReadOnlyMarkdown(t *testing.T) {
 	require.NoError(t, os.WriteFile(badPeriods, []byte("fixture obstruction"), 0600))
 	served := false
 	err = withStorage(ctx, zap.NewNop(), cfg, layout, nil, fallbackMemorySummary{}, 1,
-		func(ctx context.Context, _ *single.Channels, _ string, load func(context.Context) string) error {
+		func(ctx context.Context, _ *sqlite.Channels, _ string, load func(context.Context) string) error {
 			served = true
 			require.NotNil(t, load)
 			require.JSONEq(t, `[{"file":"MEMORY.md","text":"fixture preference"}]`, load(ctx))

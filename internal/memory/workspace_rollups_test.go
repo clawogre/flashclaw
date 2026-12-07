@@ -11,13 +11,13 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 func TestWorkspaceRollupsResumeHoles(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(root, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(root, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	var sources []string

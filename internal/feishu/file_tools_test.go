@@ -17,7 +17,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
 )
@@ -193,7 +193,7 @@ func TestFeishuFileCallRequiresCurrentScope(t *testing.T) {
 			channels := testChannels(t)
 			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(dir)}
 			scope := scopeFor(fixtureConfig, incoming{chat: "oc_group", group: true})
-			authorize := func(ctx context.Context, identity single.Identity) error { return b.authorizeIdentity(ctx, identity) }
+			authorize := func(ctx context.Context, identity sqlite.Identity) error { return b.authorizeIdentity(ctx, identity) }
 			session, err := channels.Bind(ctx, feishuIdentity(scope), nil, conversation.Key{}, nil, authorize, false)
 			require.NoError(t, err)
 			defer session.Media.Close()

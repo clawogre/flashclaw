@@ -17,8 +17,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -37,12 +37,12 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			dir := media.mediaRoot()
 			key := conversation.Key{ChatID: -34, ThreadID: 56}
 			group := conversation.MediaGroup{ID: "documents", Kind: "document", UserID: 11}
-			database, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+			database, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 			require.NoError(t, err)
 			root, err := os.OpenRoot(dir)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, root.Close()) })
-			previous := bindTestTopic(t, single.NewChannels(database, root), group.UserID, key)
+			previous := bindTestTopic(t, sqlite.NewChannels(database, root), group.UserID, key)
 			for i, name := range []string{"a.pdf", "b.png"} {
 				ref, err := tools.SaveTelegramInbound(previous.Media.Name(), "document", name, strings.NewReader("fixture"), 100, 7)
 				require.NoError(t, err)

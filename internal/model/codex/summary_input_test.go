@@ -19,7 +19,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestSummaryOperationsSendFullInput(t *testing.T) {

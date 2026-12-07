@@ -15,7 +15,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 const restartWireText = "FlashClaw 发生重启，请继续未完成的任务"

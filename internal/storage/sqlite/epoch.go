@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"time"
 
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 type Epoch struct {

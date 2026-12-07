@@ -1,12 +1,12 @@
 version: "2"
 sql:
   - engine: sqlite
-    schema: internal/storage/sqlite/single/schema.sql
-    queries: internal/storage/sqlite/single/queries
+    schema: internal/storage/sqlite/schema.sql
+    queries: internal/storage/sqlite/queries
     gen:
       go:
         package: db
-        out: internal/storage/sqlite/single/db
+        out: internal/storage/sqlite/db
         overrides:
           - column: inbound_media.part_no
             go_type: int

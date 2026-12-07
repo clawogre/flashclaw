@@ -20,7 +20,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/memory"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/telegram"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
@@ -190,24 +190,24 @@ func telegramModels(cfg config.Config, prompt string, registry *tools.Registry, 
 	return modelsFromConfig(cfg, prompt, registry, logger, layout)
 }
 
-type telegramStartup func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *single.Channels, string, func(context.Context) string) error
+type telegramStartup func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Channels, string, func(context.Context) string) error
 
 func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder, provider turnModels, start telegramStartup) error {
 	return withStorage(ctx, logger, cfg, layout, recorder, provider.summaryModel, 1,
-		func(ctx context.Context, channels *single.Channels, path string, load func(context.Context) string) error {
+		func(ctx context.Context, channels *sqlite.Channels, path string, load func(context.Context) string) error {
 			return start(ctx, logger, cfg, layout, provider, channels, path, load)
 		})
 }
 
 func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder,
-	summary summaryModel, platforms int, serve func(context.Context, *single.Channels, string, func(context.Context) string) error) error {
+	summary summaryModel, platforms int, serve func(context.Context, *sqlite.Channels, string, func(context.Context) string) error) error {
 	store, root, path, err := openStorage(ctx, cfg.Storage, layout)
 	if err != nil {
 		return err
 	}
 	defer store.Close()
 	defer root.Close()
-	channels := single.NewChannels(store, root)
+	channels := sqlite.NewChannels(store, root)
 	var load func(context.Context) string
 	if cfg.Memory.Enabled {
 		channels.SetWorkspaceMemory(platforms)
@@ -231,7 +231,7 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 }
 
 func serveTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, provider turnModels,
-	storage *single.Channels, path string, load func(context.Context) string) error {
+	storage *sqlite.Channels, path string, load func(context.Context) string) error {
 	if load != nil {
 		ctx = conversation.WithWorkspaceMemory(ctx, load)
 	}

@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"flashclaw/internal/config"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/workspace"
 )
 
@@ -19,7 +19,7 @@ func historyPath(cfg config.Storage, dataDir string) (string, error) {
 		return configured, nil
 	}
 	if dataDir != "" {
-		return filepath.Join(dataDir, "database", single.Filename), nil
+		return filepath.Join(dataDir, "database", sqlite.Filename), nil
 	}
 	state := os.Getenv("XDG_STATE_HOME")
 	if !filepath.IsAbs(state) {
@@ -29,7 +29,7 @@ func historyPath(cfg config.Storage, dataDir string) (string, error) {
 		}
 		state = filepath.Join(home, ".local", "state")
 	}
-	return filepath.Join(state, "flashclaw", single.Filename), nil
+	return filepath.Join(state, "flashclaw", sqlite.Filename), nil
 }
 
 func serviceDatabasePath(cfg config.Storage, layout workspace.Layout) (string, error) {
@@ -37,8 +37,8 @@ func serviceDatabasePath(cfg config.Storage, layout workspace.Layout) (string, e
 	if err != nil {
 		return "", err
 	}
-	if filepath.Base(path) != single.Filename {
-		return "", fmt.Errorf("storage.db_path must point to %s; see docs/sqlite-cutover.md for fresh initialization", single.Filename)
+	if filepath.Base(path) != sqlite.Filename {
+		return "", fmt.Errorf("storage.db_path must point to %s; see docs/sqlite-cutover.md for fresh initialization", sqlite.Filename)
 	}
 	return filepath.Abs(path)
 }
@@ -53,17 +53,17 @@ func initStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 	}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return single.CreateFresh(startup, path)
+	return sqlite.CreateFresh(startup, path)
 }
 
-func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) (*single.Store, *os.Root, string, error) {
+func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) (*sqlite.Store, *os.Root, string, error) {
 	path, err := serviceDatabasePath(cfg, layout)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	store, err := single.OpenExisting(startup, path)
+	store, err := sqlite.OpenExisting(startup, path)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("open prepared workspace database: %w (see docs/sqlite-cutover.md; use init-storage to prepare a new empty database)", err)
 	}

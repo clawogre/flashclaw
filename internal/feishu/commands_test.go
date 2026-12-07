@@ -16,8 +16,8 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -285,8 +285,8 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 	store, channels := storetest.Open(t, t.TempDir())
 	type seededScope struct {
 		mapping feishuMapping
-		session *single.ChannelSession
-		scope   single.Scope
+		session *sqlite.ChannelSession
+		scope   sqlite.Scope
 	}
 	now := time.Now().Truncate(time.Second)
 	seed := func(chat string, group bool, jobName string) seededScope {
@@ -294,7 +294,7 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 		feishu := scopeFor(fixtureConfig, incoming{chat: chat, group: group})
 		identity := feishuIdentity(feishu)
 		session := storetest.Bind(t, channels, identity, conversation.Key{})
-		scope, err := store.Lookup(ctx, identity, func(context.Context, single.Identity) error { return nil })
+		scope, err := store.Lookup(ctx, identity, func(context.Context, sqlite.Identity) error { return nil })
 		require.NoError(t, err)
 		jobID := generatedid.New(generatedid.Job)
 		require.NoError(t, store.StartJob(ctx, scope, 0, jobID, jobName))
@@ -326,7 +326,7 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 			return "", ctx.Err()
 		}
 	}), reply: func(_ context.Context, _ incoming, post string) error { posts <- post; return nil }}
-	b.scopedJobs = new(single.ChannelJobs)
+	b.scopedJobs = new(sqlite.ChannelJobs)
 	b.scopedShells = tools.NewScopedBackgroundShells(ctx, b.scopedJobs, nil, true, t.TempDir(), b.logger, nil)
 	defer b.scopedShells.Close()
 	q := newInbox(ctx, fixtureConfig, b.turn)

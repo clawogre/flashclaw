@@ -22,11 +22,11 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
-func appendContextTestTurns(t *testing.T, store *single.TextHistory, key conversation.Key, turns ...conversation.Turn) {
+func appendContextTestTurns(t *testing.T, store *sqlite.TextHistory, key conversation.Key, turns ...conversation.Turn) {
 	t.Helper()
 	for _, turn := range turns {
 		id, err := store.BeginTurn(t.Context(), key, turn.User)
@@ -303,7 +303,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 }
 
 type compactionErrorStore struct {
-	*single.TextHistory
+	*sqlite.TextHistory
 	saveErr, reloadErr error
 	saved              bool
 }

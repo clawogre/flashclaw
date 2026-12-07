@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 func TestWorkspaceDailyRecoveryUsesExactDayAndVersion(t *testing.T) {
@@ -30,14 +30,14 @@ func TestWorkspaceDailyRecoveryUsesExactDayAndVersion(t *testing.T) {
 			defer worker.Close()
 			worker.loc = time.UTC
 			files := worker.files
-			path := filepath.Join(dir, single.Filename)
-			store, err := single.Open(ctx, path)
+			path := filepath.Join(dir, sqlite.Filename)
+			store, err := sqlite.Open(ctx, path)
 			require.NoError(t, err)
-			key := single.Identity{Channel: "feishu", Connector: "app", Principal: "owner", ChatKind: "private", Chat: "chat", Thread: "root"}
-			scope, err := store.Resolve(ctx, key, nil, func(_ context.Context, _ single.Identity) error { return nil })
+			key := sqlite.Identity{Channel: "feishu", Connector: "app", Principal: "owner", ChatKind: "private", Chat: "chat", Thread: "root"}
+			scope, err := store.Resolve(ctx, key, nil, func(_ context.Context, _ sqlite.Identity) error { return nil })
 			require.NoError(t, err)
 			before := time.Date(2026, 12, 7, 23, 59, 0, 0, time.UTC)
-			first, err := store.StartTurn(ctx, scope, single.Input{Body: "first turn"}, false, before)
+			first, err := store.StartTurn(ctx, scope, sqlite.Input{Body: "first turn"}, false, before)
 			require.NoError(t, err)
 			require.NoError(t, store.FinishTurn(ctx, scope, first, "silent", nil, before))
 			epoch, err := store.ActiveEpoch(ctx, scope)
@@ -66,15 +66,15 @@ func TestWorkspaceDailyRecoveryUsesExactDayAndVersion(t *testing.T) {
 			otherDay := "other text\n" + markerLine(marker) + "\n"
 			require.NoError(t, files.WriteFile("2026-12-08.md", []byte(otherDay), 0600))
 			after := before.Add(2 * time.Minute)
-			next, err := store.StartTurn(ctx, scope, single.Input{Body: "next turn"}, false, after)
+			next, err := store.StartTurn(ctx, scope, sqlite.Input{Body: "next turn"}, false, after)
 			require.NoError(t, err)
 			require.NoError(t, store.FinishTurn(ctx, scope, next, "silent", nil, after))
 			require.NoError(t, store.Close())
 
-			store, err = single.Open(ctx, path)
+			store, err = sqlite.Open(ctx, path)
 			require.NoError(t, err)
 			defer store.Close()
-			scope, err = store.Lookup(ctx, key, func(_ context.Context, _ single.Identity) error { return nil })
+			scope, err = store.Lookup(ctx, key, func(_ context.Context, _ sqlite.Identity) error { return nil })
 			require.NoError(t, err)
 			epoch, err = store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)

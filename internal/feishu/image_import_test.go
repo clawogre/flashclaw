@@ -22,7 +22,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )

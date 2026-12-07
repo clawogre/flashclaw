@@ -17,7 +17,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/feishu"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -74,7 +74,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			layout := workspace.Layout{WorkDir: dir}
-			historyPath := filepath.Join(dir, "database", single.Filename)
+			historyPath := filepath.Join(dir, "database", sqlite.Filename)
 			cfg := config.Config{
 				Feishu:   &config.Feishu{AppID: "cli_fixture", AppSecret: "fixture", UserOpenID: "ou_actor", BotOpenID: "ou_bot"},
 				Telegram: tc.telegram,
@@ -93,9 +93,9 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			var feishuCalls, telegramCalls int
 			var feishuModel conversation.Model
 			var feishuRegistry *tools.Registry
-			var feishuStorage *single.Channels
+			var feishuStorage *sqlite.Channels
 			var telegramProvider turnModels
-			var telegramStorage *single.Channels
+			var telegramStorage *sqlite.Channels
 			var telegramPath string
 			feishuReady, telegramReady := make(chan struct{}), make(chan struct{})
 			var feishuCutoff, telegramCutoff time.Time
@@ -136,7 +136,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				}
 				return nil
 			}
-			startFeishu := func(ctx context.Context, received config.Feishu, storage *single.Channels, chat conversation.Model, _ *zap.Logger, load func(context.Context) string, skills *tools.Registry, telemetry feishu.Telemetry) error {
+			startFeishu := func(ctx context.Context, received config.Feishu, storage *sqlite.Channels, chat conversation.Model, _ *zap.Logger, load func(context.Context) string, skills *tools.Registry, telemetry feishu.Telemetry) error {
 				assert.Equal(t, cfg.Feishu.GroupNoMentionChatIDs, received.GroupNoMentionChatIDs)
 				assert.Equal(t, version, telemetry.BuildVersion)
 				assert.Same(t, recorder, telemetry.Recorder)
@@ -149,7 +149,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				}
 				return observeScheduler(ctx, feishuReady, peer, &feishuCutoff)
 			}
-			startTelegram := func(ctx context.Context, _ *zap.Logger, received config.Config, _ workspace.Layout, models turnModels, storage *single.Channels, path string, _ func(context.Context) string) error {
+			startTelegram := func(ctx context.Context, _ *zap.Logger, received config.Config, _ workspace.Layout, models turnModels, storage *sqlite.Channels, path string, _ func(context.Context) string) error {
 				assert.Equal(t, tc.telegram, received.Telegram)
 				telegramCalls++
 				telegramProvider, telegramStorage, telegramPath = models, storage, path

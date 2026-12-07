@@ -26,8 +26,8 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 )
@@ -491,7 +491,7 @@ func TestTickerRecoveryLooksUpOnlyPendingTopics(t *testing.T) {
 	}
 	discover(boot, timers.Recover)
 	require.Equal(t, []conversation.Key{pending}, lookups)
-	id, events, err := database.ClaimTickerEvents(ctx, old.scope, single.EventTarget{Now: boot}, 1)
+	id, events, err := database.ClaimTickerEvents(ctx, old.scope, sqlite.EventTarget{Now: boot}, 1)
 	require.NoError(t, err)
 	require.Len(t, events, 1)
 	require.Equal(t, boot.UnixNano(), events[0].ScheduledAt)
@@ -671,7 +671,7 @@ func liveTickerHistory(t *testing.T, body string) string {
 		if !ok {
 			continue
 		}
-		var snapshot struct{ Events []single.TimerEvent }
+		var snapshot struct{ Events []sqlite.TimerEvent }
 		require.NoError(t, json.Unmarshal([]byte(payload), &snapshot))
 		require.NotEmpty(t, snapshot.Events)
 		events := make([]conversation.TickerEvent, 0, len(snapshot.Events))

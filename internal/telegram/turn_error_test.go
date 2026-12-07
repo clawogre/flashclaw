@@ -25,7 +25,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
@@ -253,12 +253,12 @@ func assertFullNoticePre(t *testing.T, raw, text string) {
 func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	key := conversation.Key{ChatID: 40}
 	dir := t.TempDir()
-	database, err := single.Open(t.Context(), filepath.Join(dir, single.Filename))
+	database, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
-	store := bindTestTopic(t, single.NewChannels(database, root), 42, key).History
+	store := bindTestTopic(t, sqlite.NewChannels(database, root), 42, key).History
 	require.NoError(t, database.Close())
 	session := conversation.New(nil, store, key)
 	_, err = session.Reply(t.Context(), "synthetic turn")
@@ -287,7 +287,7 @@ func TestShellCompletionFailureShowsExitProgress(t *testing.T) {
 		return "", errors.New("shell model failed: " + keyValue)
 	}), store.History, key)
 	notice := &shellCompletionNotice{scope: conversation.ShellJobScope{Key: key}, event: conversation.ShellCompletion{ID: id, State: conversation.ShellExited, ExitCode: 7}}
-	var jobs single.ChannelJobs
+	var jobs sqlite.ChannelJobs
 	jobs.Bind(store)
 	created, err := jobs.CreateShellJob(t.Context(), notice.scope, id, "")
 	require.NoError(t, err)

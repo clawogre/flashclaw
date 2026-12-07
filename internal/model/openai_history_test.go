@@ -21,26 +21,26 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 type modelHistoryFixture struct {
-	*single.TextHistory
+	*sqlite.TextHistory
 	Close func() error
 }
 
 func openModelHistory(t *testing.T, path string, key conversation.Key) *modelHistoryFixture {
 	t.Helper()
 	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
-	db, err := single.Open(t.Context(), path)
+	db, err := sqlite.Open(t.Context(), path)
 	require.NoError(t, err)
 	closeDB := sync.OnceValue(db.Close)
 	t.Cleanup(func() { require.NoError(t, closeDB()) })
 	identity := storetest.TelegramIdentity(key)
-	history, err := db.BindTextHistory(t.Context(), identity, nil, key, func(_ context.Context, candidate single.Identity) error {
+	history, err := db.BindTextHistory(t.Context(), identity, nil, key, func(_ context.Context, candidate sqlite.Identity) error {
 		if candidate != identity {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	}, false)
@@ -75,15 +75,15 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 	for _, failure := range []string{"provider error", "timeout"} {
 		t.Run(failure, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), single.Filename)
+				path := filepath.Join(t.TempDir(), sqlite.Filename)
 				key := conversation.Key{ChatID: 40, ThreadID: 5}
-				var db *single.Store
-				open := func() *single.TextHistory {
+				var db *sqlite.Store
+				open := func() *sqlite.TextHistory {
 					var err error
-					db, err = single.Open(t.Context(), path)
+					db, err = sqlite.Open(t.Context(), path)
 					require.NoError(t, err)
 					history, err := db.BindTextHistory(t.Context(), storetest.TelegramIdentity(key), nil, key,
-						func(context.Context, single.Identity) error { return nil }, false)
+						func(context.Context, sqlite.Identity) error { return nil }, false)
 					require.NoError(t, err)
 					require.NoError(t, history.Recover(t.Context(), key))
 					return history

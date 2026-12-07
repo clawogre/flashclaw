@@ -14,13 +14,13 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/memory"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
 )
 
-func startMemory(ctx context.Context, layout workspace.Layout, store *single.Store, root *os.Root, channels *single.Channels, summary summaryModel,
+func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Store, root *os.Root, channels *sqlite.Channels, summary summaryModel,
 	logger *zap.Logger, recorder *tracing.Recorder) (_ *memory.Worker, _ func(), err error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -38,7 +38,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *single.Sto
 			_ = worker.Close()
 		}
 	}()
-	summarize := func(scope single.ScopedIdentity) memory.ScopedImageSummary {
+	summarize := func(scope sqlite.ScopedIdentity) memory.ScopedImageSummary {
 		return func(ctx context.Context, input string, ids []string) (string, error) {
 			media, images, err := store.OpenMedia(root, scope.Scope)
 			if err != nil {
@@ -68,7 +68,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *single.Sto
 	}, nil
 }
 
-func workspaceCalendar(ctx context.Context, store *single.Store) (string, error) {
+func workspaceCalendar(ctx context.Context, store *sqlite.Store) (string, error) {
 	settings, err := store.RollupSettings(ctx)
 	if !errors.Is(err, sql.ErrNoRows) {
 		return settings.Zone, err

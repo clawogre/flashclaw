@@ -2,15 +2,15 @@
 
 ## 项目结构
 
-FlashClaw 是用 Go 编写的 Telegram 和飞书个人助理。`cmd/flashclaw/` 装配服务，`internal/telegram/` 和 `internal/feishu/` 处理消息，`internal/conversation/` 管理对话，`internal/model/` 接入 OpenAI 兼容与 Codex OAuth 后端。工作区工具和运行时共用的 SQLite 存储分别位于 `internal/tools/` 和 `internal/storage/sqlite/single/`。`docs/` 存放文档，`examples/workspace/` 提供配置和提示词模板。
+FlashClaw 是用 Go 编写的 Telegram 和飞书个人助理。`cmd/flashclaw/` 装配服务，`internal/telegram/` 和 `internal/feishu/` 处理消息，`internal/conversation/` 管理对话，`internal/model/` 接入 OpenAI 兼容与 Codex OAuth 后端。工作区工具和运行时共用的 SQLite 存储分别位于 `internal/tools/` 和 `internal/storage/sqlite/`。`docs/` 存放文档，`examples/workspace/` 提供配置和提示词模板。
 
 ## 构建与本地运行
 
 - 使用 Go 1.27 或更高版本。`go build ./cmd/flashclaw` 构建开发版。在干净的发布标签上用 `./scripts/build.sh` 构建发布版，运行 `./flashclaw --version` 查看版本和提交。[开发指南](docs/development.md)
 - 将 `examples/workspace/` 复制到 `~/flashclaw-workspace`，填写 `flashclaw.yaml`，保留非空的 `prompts/DEFAULT.md`。含凭据的 YAML 权限设为 `0600`，真实配置和数据放在仓库外。[配置指南](docs/configuration.md)
 - 运行 `go run ./cmd/flashclaw --workspace ~/flashclaw-workspace` 启动测试 Bot。使用 Codex OAuth 时，先在同一命令末尾加 `login` 完成授权。
-- 共用 SQLite 存储的业务读写必须定义在 `internal/storage/sqlite/single/queries/` 的 sqlc 查询中，并由运行时代码实际调用生成的方法。sqlc 直接使用 `internal/storage/sqlite/single/schema.sql`。数据库初始化、PRAGMA、schema 自省、授权和事务编排可保留在 Go 中。业务 SQL 如需例外，须说明具体的生成限制和尝试过的等价改写。
-- 修改 SQLite 的 schema、迁移或查询后，用 sqlc v1.31.1 执行 `sqlc generate`，将对应生成代码一并纳入变更。`sqlc.yaml` 只配置共用存储，生成包位于 `internal/storage/sqlite/single/db/`。
+- 共用 SQLite 存储的业务读写必须定义在 `internal/storage/sqlite/queries/` 的 sqlc 查询中，并由运行时代码实际调用生成的方法。sqlc 直接使用 `internal/storage/sqlite/schema.sql`。数据库初始化、PRAGMA、schema 自省、授权和事务编排可保留在 Go 中。业务 SQL 如需例外，须说明具体的生成限制和尝试过的等价改写。
+- 修改 SQLite 的 schema、迁移或查询后，用 sqlc v1.31.1 执行 `sqlc generate`，将对应生成代码一并纳入变更。`sqlc.yaml` 只配置共用存储，生成包位于 `internal/storage/sqlite/db/`。
 
 ## 编码风格
 

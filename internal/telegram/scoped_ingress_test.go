@@ -24,7 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -34,7 +34,7 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -86,7 +86,7 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 	defer server.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, "101:test", []int64{chat}, actor, model, single.NewChannels(store, root), zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
+		done <- RunScoped(ctx, "101:test", []int64{chat}, actor, model, sqlite.NewChannels(store, root), zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
 	}()
 	defer func() {
 		cancel()
@@ -133,13 +133,13 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 	assert.JSONEq(t, `{"native_reply_id":"10","telegram_reply":{"Text":"first"}}`, string(history[1].Steps[0].Metadata))
 	key.ThreadID = 8
 	_, err = store.Lookup(ctx, topicIdentity(botID, actor, key), authorize)
-	assert.ErrorIs(t, err, single.ErrNotFound)
+	assert.ErrorIs(t, err, sqlite.ErrNotFound)
 }
 
 func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -147,7 +147,7 @@ func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 	defer root.Close()
 	const owner int64 = 42
 	key := conversation.Key{ChatID: -123, ThreadID: 7}
-	bridge := single.NewChannels(store, root)
+	bridge := sqlite.NewChannels(store, root)
 	allowed := map[int64]bool{key.ChatID: true}
 	scoped, err := bindTopic(ctx, bridge, 101, owner, allowed, key, nil, nil)
 	require.NoError(t, err)
@@ -188,13 +188,13 @@ func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 func TestScopedVoiceRegistersOnlyInOriginalTopic(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	channels := single.NewChannels(store, root)
+	channels := sqlite.NewChannels(store, root)
 	key := conversation.Key{ChatID: -123, ThreadID: 7}
 	allowed := map[int64]bool{key.ChatID: true}
 	session, err := bindTopic(ctx, channels, 101, 42, allowed, key, nil, nil)
@@ -228,14 +228,14 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
-	path := filepath.Join(dir, single.Filename)
-	store, err := single.Open(ctx, path)
+	path := filepath.Join(dir, sqlite.Filename)
+	store, err := sqlite.Open(ctx, path)
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	channels := single.NewChannels(store, root)
+	channels := sqlite.NewChannels(store, root)
 	key := conversation.Key{ChatID: -123, ThreadID: 7}
 	other := conversation.Key{ChatID: key.ChatID, ThreadID: 8}
 	allowed := map[int64]bool{key.ChatID: true}

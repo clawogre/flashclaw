@@ -23,7 +23,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -35,9 +35,9 @@ type replyFunc func(ctx context.Context, in incoming, content string) error
 type bot struct {
 	cfg          config.Feishu
 	notices      *accessNotices
-	storage      *single.Channels
-	scoped       *single.ChannelSession
-	scopedJobs   *single.ChannelJobs
+	storage      *sqlite.Channels
+	scoped       *sqlite.ChannelSession
+	scopedJobs   *sqlite.ChannelJobs
 	scopedShells *tools.BackgroundShells
 	model        conversation.Model
 	reply        replyFunc
@@ -358,7 +358,7 @@ type Telemetry struct {
 }
 
 // RunScoped serves Feishu using the caller-owned shared conversation store.
-func RunScoped(ctx context.Context, cfg config.Feishu, storage *single.Channels, model conversation.Model, logger *zap.Logger, load func(context.Context) string, registry *tools.Registry, telemetry Telemetry) error {
+func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels, model conversation.Model, logger *zap.Logger, load func(context.Context) string, registry *tools.Registry, telemetry Telemetry) error {
 	if storage == nil {
 		return errors.New("missing Feishu conversation storage")
 	}
@@ -392,7 +392,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *single.Channels,
 			return sendNoticePost(ctx, api, in, content)
 		}}
 	if registry != nil && registry.Workspace() != "" {
-		b.scopedJobs = new(single.ChannelJobs)
+		b.scopedJobs = new(sqlite.ChannelJobs)
 		b.scopedShells = tools.NewScopedBackgroundShells(ctx, b.scopedJobs, nil, true, registry.Workspace(), logger, nil)
 		defer b.scopedShells.Close()
 	}

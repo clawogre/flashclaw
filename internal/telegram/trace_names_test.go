@@ -20,8 +20,8 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tracing"
 )
 
@@ -37,7 +37,7 @@ func traceNameTestContext(t *testing.T) context.Context {
 	return r.Context(t.Context())
 }
 
-func bindTraceNameTestStore(t *testing.T, channels *single.Channels, chat int64) scopedTraceNames {
+func bindTraceNameTestStore(t *testing.T, channels *sqlite.Channels, chat int64) scopedTraceNames {
 	t.Helper()
 	bindTestTopic(t, channels, 42, conversation.Key{ChatID: chat})
 	return scopedTraceNames{storage: channels, botID: contextTestBotID, userID: 42,
@@ -74,10 +74,10 @@ func TestChatTraceNamePersistsOnlyGroupNames(t *testing.T) {
 	if got := (&chatTraceName{chatID: -123, store: store}).resolve(ctx, nil); got != "项目 讨论 fixture-secret" {
 		t.Fatalf("restarted group display name = %q", got)
 	}
-	if got, err := store.TelegramGroupTraceName(ctx, 21); !errors.Is(err, single.ErrNotFound) || got != "" {
+	if got, err := store.TelegramGroupTraceName(ctx, 21); !errors.Is(err, sqlite.ErrNotFound) || got != "" {
 		t.Fatalf("private name persisted: %q, %v", got, err)
 	}
-	if got, err := store.TelegramGroupTraceName(ctx, -124); !errors.Is(err, single.ErrNotFound) || got != "" {
+	if got, err := store.TelegramGroupTraceName(ctx, -124); !errors.Is(err, sqlite.ErrNotFound) || got != "" {
 		t.Fatalf("another chat got the name: %q, %v", got, err)
 	}
 }

@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"fmt"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 func (s *Store) StartJob(ctx context.Context, scope Scope, generation int64, id, name string) error {

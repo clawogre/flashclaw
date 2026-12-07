@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -10,7 +10,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 // TextHistory binds the conversation engine's history to one authorized

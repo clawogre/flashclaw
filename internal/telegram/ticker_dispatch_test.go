@@ -14,8 +14,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 )
 
@@ -150,7 +150,7 @@ func TestTickerDispatchRetriesAndDoesNotWaitForAnotherChat(t *testing.T) {
 		require.ElementsMatch(t, []conversation.Key{due, pending}, []conversation.Key{<-seen, <-seen})
 		for _, key := range []conversation.Key{due, pending} {
 			lane := lanes[key]
-			id, events, err := database.ClaimTickerEvents(ctx, lane.scope, single.EventTarget{Now: now}, 8)
+			id, events, err := database.ClaimTickerEvents(ctx, lane.scope, sqlite.EventTarget{Now: now}, 8)
 			require.NoError(t, err)
 			require.Len(t, events, 1)
 			require.Equal(t, now.UnixNano(), events[0].ScheduledAt)

@@ -23,7 +23,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -31,14 +31,14 @@ import (
 func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
 	b := bot{
-		cfg: fixtureConfig, storage: single.NewChannels(store, root), logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: sqlite.NewChannels(store, root), logger: zap.NewNop(),
 		reply: func(context.Context, incoming, string) error { return nil },
 	}
 	var q *inbox
@@ -69,7 +69,7 @@ func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 	in := incoming{chat: "oc_private", privateAuthorized: true}
 	identity := feishuIdentity(scopeFor(b.cfg, in))
 	_, err = store.Lookup(ctx, identity, b.authorizeIdentity)
-	require.ErrorIs(t, err, single.ErrNotFound)
+	require.ErrorIs(t, err, sqlite.ErrNotFound)
 
 	first := fixtureEvent(t)
 	require.NoError(t, b.receiver(q)(ctx, first))
@@ -101,7 +101,7 @@ func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -133,7 +133,7 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 	var imageID string
 	var calls int
 	b := bot{
-		cfg: cfg, storage: single.NewChannels(store, root), logger: zap.NewNop(),
+		cfg: cfg, storage: sqlite.NewChannels(store, root), logger: zap.NewNop(),
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
 		reply:  func(context.Context, incoming, string) error { return nil },
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
@@ -184,7 +184,7 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 func TestScopedFeishuWorkerClaimsTimerAndShellInputs(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
@@ -194,7 +194,7 @@ func TestScopedFeishuWorkerClaimsTimerAndShellInputs(t *testing.T) {
 	var timerPost, shellPost bool
 	jobID := generatedid.New(generatedid.Job)
 	b := bot{
-		cfg: fixtureConfig, storage: single.NewChannels(store, root), logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: sqlite.NewChannels(store, root), logger: zap.NewNop(),
 		reply: func(context.Context, incoming, string) error { return nil },
 		timerPost: func(_ context.Context, chat, _, _ string) error {
 			assert.Equal(t, "oc_private", chat)

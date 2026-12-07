@@ -12,13 +12,13 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 var errFixtureClaim = errors.New("synthetic transient storage failure")
 
 type completionClaimFault struct {
-	*single.TextHistory
+	*sqlite.TextHistory
 	failFirstGeneration bool
 	claimFailures       int
 	generationReads     []int64
@@ -48,7 +48,7 @@ func (s *completionClaimFault) ClaimShellExits(ctx context.Context, scope conver
 func seedCompletionForRetry(t *testing.T, ctx context.Context, lane testLane, id string) conversation.ShellJobScope {
 	t.Helper()
 	key := lane.Key
-	var jobs single.ChannelJobs
+	var jobs sqlite.ChannelJobs
 	jobs.Bind(lane.ChannelSession)
 	g, err := jobs.ShellGeneration(ctx, key)
 	require.NoError(t, err)

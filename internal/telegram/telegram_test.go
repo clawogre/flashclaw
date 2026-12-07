@@ -24,7 +24,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)

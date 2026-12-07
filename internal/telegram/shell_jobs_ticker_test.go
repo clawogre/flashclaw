@@ -15,7 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -43,7 +43,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	t.Setenv("BASH_ENV", "")
 	lane := openTestLane(t, tickerTestKey)
 	store := lane.History
-	var jobs single.ChannelJobs
+	var jobs sqlite.ChannelJobs
 	jobs.Bind(lane.ChannelSession)
 	ctx, requests, provider := tickerTestModel(t, backend)
 	shells := tools.NewScopedBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 0), &jobs, []int64{tickerTestKey.ChatID}, false, workspace, zap.NewNop(), nil)
@@ -124,7 +124,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	require.Equal(t, existingID, pending[0].ID)
-	dbURL := url.URL{Scheme: "file", Path: filepath.Join(filepath.Dir(lane.Media.Name()), single.Filename), RawQuery: "mode=ro"}
+	dbURL := url.URL{Scheme: "file", Path: filepath.Join(filepath.Dir(lane.Media.Name()), sqlite.Filename), RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", dbURL.String())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })

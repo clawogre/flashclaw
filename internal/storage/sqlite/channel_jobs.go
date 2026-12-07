@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 // ChannelJobs retains the verified bindings needed by live process callbacks.

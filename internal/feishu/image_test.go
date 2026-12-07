@@ -31,8 +31,8 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/vision"
 )
 
@@ -208,7 +208,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 			return w.Result(), nil
 		})})
 	require.NoError(t, err)
-	newBot := func(channels *single.Channels) bot {
+	newBot := func(channels *sqlite.Channels) bot {
 		return bot{cfg: cfg, storage: channels, model: main, logger: zap.NewNop(),
 			images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
 			reply: func(ctx context.Context, in incoming, content string) error {

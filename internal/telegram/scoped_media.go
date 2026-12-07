@@ -10,12 +10,12 @@ import (
 	"github.com/go-telegram/bot"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
 type scopedMediaGroups struct {
-	session *single.ChannelSession
+	session *sqlite.ChannelSession
 	userID  int64
 }
 
@@ -29,16 +29,16 @@ func (m *mediaTransport) scopedGroups() (scopedMediaGroups, bool) {
 
 func (s scopedMediaGroups) SaveTelegramMediaGroup(ctx context.Context, key conversation.Key, group conversation.MediaGroup) error {
 	if key != s.session.Key || group.UserID != s.userID {
-		return single.ErrNotFound
+		return sqlite.ErrNotFound
 	}
 	nativeGroup := &group.ID
 	if strings.HasPrefix(group.ID, standaloneVideoPrefix) {
 		nativeGroup = nil
 	}
-	var parts []single.MediaPart
+	var parts []sqlite.MediaPart
 	for _, member := range group.Members {
 		kind := mediaGroupMemberKind(group, member)
-		part := single.MediaPart{MessageKey: strconv.Itoa(member.MessageID), Kind: kind, Caption: &member.Caption}
+		part := sqlite.MediaPart{MessageKey: strconv.Itoa(member.MessageID), Kind: kind, Caption: &member.Caption}
 		if kind == "photo" {
 			part.Kind, part.ImageID = "image", &member.Reference
 		} else {
@@ -52,7 +52,7 @@ func (s scopedMediaGroups) SaveTelegramMediaGroup(ctx context.Context, key conve
 		parts = append(parts, part)
 	}
 	err := s.session.SaveMedia(ctx, nativeGroup, parts)
-	if errors.Is(err, single.ErrConflict) && nativeGroup == nil && len(parts) == 1 && parts[0].ImageID != nil {
+	if errors.Is(err, sqlite.ErrConflict) && nativeGroup == nil && len(parts) == 1 && parts[0].ImageID != nil {
 		_, saved, readErr := s.session.MediaBundle(ctx, parts[0].MessageKey, "")
 		if readErr != nil {
 			return readErr
@@ -66,7 +66,7 @@ func (s scopedMediaGroups) SaveTelegramMediaGroup(ctx context.Context, key conve
 
 func (s scopedMediaGroups) LoadTelegramMediaGroup(ctx context.Context, key conversation.Key, userID int64, group string, message int) (conversation.MediaGroup, error) {
 	if key != s.session.Key || userID != s.userID {
-		return conversation.MediaGroup{}, single.ErrNotFound
+		return conversation.MediaGroup{}, sqlite.ErrNotFound
 	}
 	var messageKey string
 	if message > 0 {
@@ -87,7 +87,7 @@ func (s scopedMediaGroups) LoadTelegramMediaGroup(ctx context.Context, key conve
 		nativeGroup = standaloneVideoPrefix + strings.TrimPrefix(bundle, "message:")
 	}
 	if group != "" && nativeGroup != group {
-		return conversation.MediaGroup{}, single.ErrNotFound
+		return conversation.MediaGroup{}, sqlite.ErrNotFound
 	}
 	result := conversation.MediaGroup{ID: nativeGroup, Kind: "photo", UserID: userID}
 	if parts[0].Kind == "document" || parts[0].Kind == "voice" {

@@ -25,8 +25,8 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -43,14 +43,14 @@ type shellExitObservation struct {
 }
 
 type shellCompletionProbe struct {
-	*single.TextHistory
-	jobs       single.ChannelJobs
+	*sqlite.TextHistory
+	jobs       sqlite.ChannelJobs
 	exits      chan shellExitObservation
 	beforeExit func(context.Context, conversation.ShellJob)
 	afterReset func()
 }
 
-func newShellCompletionProbe(lane *single.ChannelSession) *shellCompletionProbe {
+func newShellCompletionProbe(lane *sqlite.ChannelSession) *shellCompletionProbe {
 	probe := &shellCompletionProbe{TextHistory: lane.History, exits: make(chan shellExitObservation, 8)}
 	probe.jobs.Bind(lane)
 	return probe
@@ -88,7 +88,7 @@ func shellCompletionWorkspace(t *testing.T) string {
 	return t.TempDir()
 }
 
-func startShellBotFixture(t *testing.T, ctx context.Context, provider conversation.Model, channels *single.Channels, key conversation.Key, workspace string) (chan<- []models.Update, <-chan contextTestOutput, func()) {
+func startShellBotFixture(t *testing.T, ctx context.Context, provider conversation.Model, channels *sqlite.Channels, key conversation.Key, workspace string) (chan<- []models.Update, <-chan contextTestOutput, func()) {
 	t.Helper()
 	batches := make(chan []models.Update, 4)
 	outputs := make(chan contextTestOutput, 32)
@@ -400,7 +400,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			joined := rand.Text()
 			scope := conversation.ShellJobScope{Key: key}
 			lane := bindTestTopic(t, channels, 710, key)
-			var jobs single.ChannelJobs
+			var jobs sqlite.ChannelJobs
 			jobs.Bind(lane)
 			generation, err := jobs.ShellGeneration(ctx, scope.Key)
 			require.NoError(t, err)
@@ -764,7 +764,7 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 					prompt := strings.Repeat("x", backend.limit-base.bytes-tc.room)
 					ctx, requests, provider := tickerTestModelWithPrompt(t, backend.name, prompt)
 					lane := openTestLane(t, tickerTestKey)
-					var jobs single.ChannelJobs
+					var jobs sqlite.ChannelJobs
 					jobs.Bind(lane.ChannelSession)
 					scope := conversation.ShellJobScope{Key: tickerTestKey}
 					want := []conversation.ShellCompletion{shellEvent(strings.Repeat("A", 26), 0), shellEvent(strings.Repeat("B", 26), 7)}

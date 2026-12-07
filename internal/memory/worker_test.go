@@ -13,12 +13,12 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
-func activateTestRollups(t *testing.T, w *Worker, firstDay string) *single.Store {
+func activateTestRollups(t *testing.T, w *Worker, firstDay string) *sqlite.Store {
 	t.Helper()
-	store, err := single.Open(t.Context(), filepath.Join(t.TempDir(), single.Filename))
+	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), sqlite.Filename))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	day, err := time.Parse(time.DateOnly, firstDay)
@@ -29,7 +29,7 @@ func activateTestRollups(t *testing.T, w *Worker, firstDay string) *single.Store
 
 func noPendingDaily(context.Context) ([]string, error) { return nil, nil }
 
-func rollupResult(t *testing.T, store *single.Store, kind, source string) string {
+func rollupResult(t *testing.T, store *sqlite.Store, kind, source string) string {
 	t.Helper()
 	ledgerKind := "day_to_week"
 	day, valid := dayFromName(source, time.UTC)

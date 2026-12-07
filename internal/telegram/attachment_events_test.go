@@ -14,7 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -46,7 +46,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				key := scope.Key
 				lane := openTestLane(t, key)
 				store := lane.History
-				var jobs single.ChannelJobs
+				var jobs sqlite.ChannelJobs
 				jobs.Bind(lane.ChannelSession)
 				media := attachmentTestWorkspace(t, map[string]string{"report.txt": "local report"})
 				logger := zap.NewNop()

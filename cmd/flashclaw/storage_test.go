@@ -13,7 +13,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/workspace"
 )
 
@@ -22,7 +22,7 @@ func TestTelegramStartupRequiresPreparedStorage(t *testing.T) {
 	dir := t.TempDir()
 	layout := workspace.Layout{WorkDir: dir, DataDir: dir}
 	cfg := config.Config{Telegram: config.Telegram{Token: "fixture", ChatID: 1, UserID: 2}}
-	path := filepath.Join(dir, "database", single.Filename)
+	path := filepath.Join(dir, "database", sqlite.Filename)
 	legacy := map[string]string{
 		filepath.Join(dir, "database", "history.sqlite3"):     "archived history fixture",
 		filepath.Join(dir, "memory-state", "rollups.sqlite3"): "archived rollup fixture",
@@ -32,13 +32,13 @@ func TestTelegramStartupRequiresPreparedStorage(t *testing.T) {
 		require.NoError(t, os.WriteFile(file, []byte(content), 0600))
 	}
 	calls := 0
-	start := func(ctx context.Context, _ *zap.Logger, _ config.Config, _ workspace.Layout, _ turnModels, storage *single.Channels, receivedPath string, load func(context.Context) string) error {
+	start := func(ctx context.Context, _ *zap.Logger, _ config.Config, _ workspace.Layout, _ turnModels, storage *sqlite.Channels, receivedPath string, load func(context.Context) string) error {
 		calls++
 		assert.Equal(t, path, receivedPath)
 		assert.Nil(t, load)
 		key := conversation.Key{ChatID: 1}
-		identity := single.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}
-		bound, err := storage.Bind(ctx, identity, nil, key, nil, func(context.Context, single.Identity) error { return nil }, false)
+		identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}
+		bound, err := storage.Bind(ctx, identity, nil, key, nil, func(context.Context, sqlite.Identity) error { return nil }, false)
 		if err != nil {
 			return err
 		}
@@ -73,10 +73,10 @@ func TestTelegramStartupRequiresPreparedStorage(t *testing.T) {
 		require.Equal(t, content, string(data))
 	}
 
-	store, err := single.OpenExisting(ctx, path)
+	store, err := sqlite.OpenExisting(ctx, path)
 	require.NoError(t, err)
 	defer store.Close()
-	scopes, _, err := store.AuthorizedPage(ctx, "telegram", "bot:101", "2", 0, 10, func(context.Context, single.Identity) error { return nil })
+	scopes, _, err := store.AuthorizedPage(ctx, "telegram", "bot:101", "2", 0, 10, func(context.Context, sqlite.Identity) error { return nil })
 	require.NoError(t, err)
 	require.Len(t, scopes, 1)
 	rows, err := store.History(ctx, scopes[0].Scope, 0, 1<<63-1, 10)
@@ -105,11 +105,11 @@ func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
 	require.NoError(t, initStorage(ctx, cfg.Storage, layout))
 
 	key := conversation.Key{ChatID: 1}
-	identity := single.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}
-	authorize := func(context.Context, single.Identity) error { return nil }
+	identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}
+	authorize := func(context.Context, sqlite.Identity) error { return nil }
 	started := false
 	err = withStorage(ctx, logger, cfg, layout, nil, provider.summaryModel, 1,
-		func(ctx context.Context, storage *single.Channels, _ string, load func(context.Context) string) error {
+		func(ctx context.Context, storage *sqlite.Channels, _ string, load func(context.Context) string) error {
 			started = true
 			require.NotNil(t, load)
 			assert.Contains(t, load(ctx), note)
@@ -122,7 +122,7 @@ func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
 		})
 	require.NoError(t, err)
 	require.True(t, started)
-	store, err := single.OpenExisting(ctx, filepath.Join(dataDir, "database", single.Filename))
+	store, err := sqlite.OpenExisting(ctx, filepath.Join(dataDir, "database", sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	scope, err := store.Lookup(ctx, identity, authorize)
@@ -136,44 +136,44 @@ func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
 func TestWorkspaceDiscoveryUsesBothCurrentConnections(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := single.Open(ctx, filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	defer store.Close()
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	channels := single.NewChannels(store, root)
+	channels := sqlite.NewChannels(store, root)
 	channels.SetWorkspaceMemory(2)
 
-	telegram := single.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42", ChatKind: "group", Chat: "-123", Thread: "topic:7"}
-	feishu := single.Identity{Channel: "feishu", Connector: "cli_fixture", Principal: "ou_actor", ChatKind: "private", Chat: "oc_fixture", Thread: "root"}
+	telegram := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42", ChatKind: "group", Chat: "-123", Thread: "topic:7"}
+	feishu := sqlite.Identity{Channel: "feishu", Connector: "cli_fixture", Principal: "ou_actor", ChatKind: "private", Chat: "oc_fixture", Thread: "root"}
 	revoked := telegram
 	revoked.Chat = "-456"
 	otherBot := telegram
 	otherBot.Connector = "bot:102"
 	later := telegram
 	later.Thread = "topic:9"
-	ids := []single.Identity{revoked, feishu, otherBot, telegram, later}
+	ids := []sqlite.Identity{revoked, feishu, otherBot, telegram, later}
 	for _, identity := range ids {
-		scope, err := store.Resolve(ctx, identity, nil, func(context.Context, single.Identity) error { return nil })
+		scope, err := store.Resolve(ctx, identity, nil, func(context.Context, sqlite.Identity) error { return nil })
 		require.NoError(t, err)
-		_, err = store.StartTurn(ctx, scope, single.Input{Body: "synthetic interrupted turn"}, false, time.Now())
+		_, err = store.StartTurn(ctx, scope, sqlite.Input{Body: "synthetic interrupted turn"}, false, time.Now())
 		require.NoError(t, err)
 	}
-	channels.RegisterConnection("telegram", telegram.Connector, telegram.Principal, func(_ context.Context, id single.Identity) error {
+	channels.RegisterConnection("telegram", telegram.Connector, telegram.Principal, func(_ context.Context, id sqlite.Identity) error {
 		if id != telegram && id != later {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	})
-	channels.RegisterConnection("feishu", feishu.Connector, feishu.Principal, func(_ context.Context, id single.Identity) error {
+	channels.RegisterConnection("feishu", feishu.Connector, feishu.Principal, func(_ context.Context, id sqlite.Identity) error {
 		if id != feishu {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	})
 	require.NoError(t, channels.WaitForConnections(ctx))
-	var got []single.Identity
+	var got []sqlite.Identity
 	cursor := int64(0)
 	for range len(ids) {
 		page, next, err := channels.WorkspaceScopes(ctx, cursor, 1)
@@ -192,9 +192,9 @@ func TestWorkspaceDiscoveryUsesBothCurrentConnections(t *testing.T) {
 		}
 		cursor = next
 	}
-	assert.Equal(t, []single.Identity{feishu, telegram, later}, got)
-	for _, identity := range []single.Identity{revoked, otherBot} {
-		scope, err := store.Lookup(ctx, identity, func(context.Context, single.Identity) error { return nil })
+	assert.Equal(t, []sqlite.Identity{feishu, telegram, later}, got)
+	for _, identity := range []sqlite.Identity{revoked, otherBot} {
+		scope, err := store.Lookup(ctx, identity, func(context.Context, sqlite.Identity) error { return nil })
 		require.NoError(t, err)
 		turns, err := store.History(ctx, scope, 0, 1<<63-1, 1)
 		require.NoError(t, err)

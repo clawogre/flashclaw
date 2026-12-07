@@ -16,8 +16,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestPollingGroupAllowlistAndAccessNotices(t *testing.T) {
@@ -145,7 +145,7 @@ func TestPollingGroupAllowlistAndAccessNotices(t *testing.T) {
 		}
 		for _, k := range []conversation.Key{key(deniedGroup, 20), key(guest, 0)} {
 			_, err := lookupTestTopic(ctx, database, owner, k)
-			require.ErrorIs(t, err, single.ErrNotFound)
+			require.ErrorIs(t, err, sqlite.ErrNotFound)
 		}
 	})
 }
@@ -158,7 +158,7 @@ func TestRevokedGroupTimersDoNotReturnAfterReauthorization(t *testing.T) {
 	retained := []conversation.Key{{ChatID: owner}, {ChatID: kept, ThreadID: 20}}
 	cmd := conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check fixture", Interval: "5m", ExpiresIn: "forever"}
 	setAt := time.Now().Truncate(time.Second)
-	histories := make(map[conversation.Key]*single.TextHistory)
+	histories := make(map[conversation.Key]*sqlite.TextHistory)
 	for _, k := range removed {
 		store := bindTestTopic(t, channels, owner, k).History
 		histories[k] = store

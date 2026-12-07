@@ -13,15 +13,15 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/vision"
 )
 
 // contextTestOptions supplies bot ID 100 in the synthetic getMe response.
 const contextTestBotID = 100
 
-func bindTestTopic(t testing.TB, channels *single.Channels, userID int64, key conversation.Key) *single.ChannelSession {
+func bindTestTopic(t testing.TB, channels *sqlite.Channels, userID int64, key conversation.Key) *sqlite.ChannelSession {
 	t.Helper()
 	session, err := bindTopic(t.Context(), channels, contextTestBotID, userID, map[int64]bool{key.ChatID: true}, key, nil, nil)
 	require.NoError(t, err)
@@ -29,13 +29,13 @@ func bindTestTopic(t testing.TB, channels *single.Channels, userID int64, key co
 	return session
 }
 
-func openTestTopic(t testing.TB, key conversation.Key) *single.ChannelSession {
+func openTestTopic(t testing.TB, key conversation.Key) *sqlite.ChannelSession {
 	t.Helper()
 	_, channels := storetest.Open(t, t.TempDir())
 	return storetest.Bind(t, channels, topicIdentity(contextTestBotID, 42, key), key)
 }
 
-func lookupTestTopic(ctx context.Context, database *single.Store, userID int64, key conversation.Key) (single.Scope, error) {
+func lookupTestTopic(ctx context.Context, database *sqlite.Store, userID int64, key conversation.Key) (sqlite.Scope, error) {
 	return database.Lookup(ctx, topicIdentity(contextTestBotID, userID, key), authorizeTopics(contextTestBotID, userID, map[int64]bool{key.ChatID: true}))
 }
 
@@ -44,9 +44,9 @@ func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbo
 }
 
 type testLane struct {
-	*single.ChannelSession
-	database *single.Store
-	scope    single.Scope
+	*sqlite.ChannelSession
+	database *sqlite.Store
+	scope    sqlite.Scope
 }
 
 func openTestLane(t testing.TB, key conversation.Key) testLane {
@@ -55,13 +55,13 @@ func openTestLane(t testing.TB, key conversation.Key) testLane {
 	return bindTestLane(t, database, channels, key)
 }
 
-func bindTestLane(t testing.TB, database *single.Store, channels *single.Channels, key conversation.Key) testLane {
+func bindTestLane(t testing.TB, database *sqlite.Store, channels *sqlite.Channels, key conversation.Key) testLane {
 	t.Helper()
 	identity := topicIdentity(contextTestBotID, 42, key)
 	lane := storetest.Bind(t, channels, identity, key)
-	scope, err := database.Lookup(t.Context(), identity, func(_ context.Context, candidate single.Identity) error {
+	scope, err := database.Lookup(t.Context(), identity, func(_ context.Context, candidate sqlite.Identity) error {
 		if candidate != identity {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	})

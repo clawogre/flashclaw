@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 // GroupDisplayName is used by the existing Telegram trace label cache.

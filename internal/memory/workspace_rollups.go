@@ -6,18 +6,18 @@ import (
 	"strings"
 	"time"
 
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
 type workspaceRollups struct {
-	store        *single.Store
+	store        *sqlite.Store
 	recoverDaily func(context.Context) ([]string, error)
 }
 
 // activateWorkspaceRollups configures the worker to use the workspace calendar
 // and ledger. recoverDaily attempts authorized daily recovery and lists remaining
 // pending days. The worker serializes publication of daily, weekly and monthly notes.
-func (w *Worker) activateWorkspaceRollups(ctx context.Context, store *single.Store, zone string, now time.Time, recoverDaily func(context.Context) ([]string, error)) error {
+func (w *Worker) activateWorkspaceRollups(ctx context.Context, store *sqlite.Store, zone string, now time.Time, recoverDaily func(context.Context) ([]string, error)) error {
 	if recoverDaily == nil {
 		return errors.New("workspace rollups require daily recovery")
 	}

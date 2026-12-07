@@ -13,8 +13,8 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -31,7 +31,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			require.True(t, ok)
 			scope := scopeFor(fixtureConfig, in)
 			session := bindFeishuFixture(t, channels, scope)
-			jobs := new(single.ChannelJobs)
+			jobs := new(sqlite.ChannelJobs)
 			jobs.Bind(session)
 			key := session.Key
 

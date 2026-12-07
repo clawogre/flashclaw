@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"unicode/utf8"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 const maxPendingEvents = 256

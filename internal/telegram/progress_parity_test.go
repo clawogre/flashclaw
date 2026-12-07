@@ -9,8 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress/progresstest"
 )
 
@@ -60,9 +60,9 @@ func TestTelegramClaimedTimerProgressParity(t *testing.T) {
 		store, channels := storetest.Open(t, t.TempDir())
 		identity := storetest.TelegramIdentity(key)
 		bound := storetest.Bind(t, channels, identity, key).History
-		scope, err := store.Lookup(t.Context(), identity, func(_ context.Context, candidate single.Identity) error {
+		scope, err := store.Lookup(t.Context(), identity, func(_ context.Context, candidate sqlite.Identity) error {
 			if candidate != identity {
-				return single.ErrNotFound
+				return sqlite.ErrNotFound
 			}
 			return nil
 		})

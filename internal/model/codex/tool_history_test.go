@@ -13,21 +13,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
 func TestCodexToolHistoryAfterReopen(t *testing.T) {
 	dir := t.TempDir()
 	key := conversation.Key{ChatID: -21, ThreadID: 2}
-	var database *single.Store
-	open := func() *single.TextHistory {
+	var database *sqlite.Store
+	open := func() *sqlite.TextHistory {
 		var err error
-		database, err = single.Open(t.Context(), filepath.Join(dir, single.Filename))
+		database, err = sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
 		require.NoError(t, err)
 		history, err := database.BindTextHistory(t.Context(), storetest.TelegramIdentity(key), nil, key,
-			func(context.Context, single.Identity) error { return nil }, false)
+			func(context.Context, sqlite.Identity) error { return nil }, false)
 		require.NoError(t, err)
 		require.NoError(t, history.Recover(t.Context(), key))
 		return history

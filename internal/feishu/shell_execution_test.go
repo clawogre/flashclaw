@@ -16,8 +16,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -46,7 +46,7 @@ func TestFeishuTextShellExecution(t *testing.T) {
 			in, ok := accept(fixtureConfig, evt)
 			require.True(t, ok)
 			workspace := t.TempDir()
-			jobs := new(single.ChannelJobs)
+			jobs := new(sqlite.ChannelJobs)
 			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
 			t.Cleanup(executor.Close)
 			var requests int
@@ -94,7 +94,7 @@ func TestFeishuShellHandoffAfterQuotedTimerFollowUp(t *testing.T) {
 	logger := zap.NewNop()
 	ctx = tools.WithShellHandoffDelayForTest(ctx, 0)
 	_, channels := storetest.Open(t, t.TempDir())
-	jobs := new(single.ChannelJobs)
+	jobs := new(sqlite.ChannelJobs)
 	executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, t.TempDir(), logger, nil)
 	t.Cleanup(executor.Close)
 	in, ok := accept(fixtureConfig, fixtureEvent(t))
@@ -171,7 +171,7 @@ func TestFeishuShellQueryRecoversAfterRestartWithoutExecution(t *testing.T) {
 			telegram, err = store.Lookup(ctx, telegramIdentity, allowFixtureIdentity)
 			require.NoError(t, err)
 			workspace := t.TempDir()
-			jobs := new(single.ChannelJobs)
+			jobs := new(sqlite.ChannelJobs)
 			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
 			t.Cleanup(executor.Close)
 			var replies int
@@ -220,7 +220,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	_, channels := storetest.Open(t, t.TempDir())
 
 	workspace := t.TempDir()
-	jobs := new(single.ChannelJobs)
+	jobs := new(sqlite.ChannelJobs)
 	executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
 	t.Cleanup(executor.Close)
 	evt := fixtureEvent(t)
@@ -317,14 +317,14 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 			scope := scopeFor(fixtureConfig, in)
 			cfg := fixtureConfig
 			b := bot{cfg: cfg, logger: logger}
-			authorize := func(ctx context.Context, identity single.Identity) error { return b.authorizeIdentity(ctx, identity) }
+			authorize := func(ctx context.Context, identity sqlite.Identity) error { return b.authorizeIdentity(ctx, identity) }
 			session, err := channels.Bind(ctx, feishuIdentity(scope), nil, conversation.Key{}, nil, authorize, false)
 			require.NoError(t, err)
 			defer session.Media.Close()
 			b.scoped = session
 			key := session.Key
 			workspace := t.TempDir()
-			jobs := new(single.ChannelJobs)
+			jobs := new(sqlite.ChannelJobs)
 			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
 			t.Cleanup(executor.Close)
 			jobs.Bind(session)
@@ -350,7 +350,7 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 	}
 }
 
-func assertFixtureJobState(t *testing.T, store *single.Store, scope single.Scope, id string, want conversation.ShellJobState) {
+func assertFixtureJobState(t *testing.T, store *sqlite.Store, scope sqlite.Scope, id string, want conversation.ShellJobState) {
 	t.Helper()
 	job, err := store.ReadJob(t.Context(), scope, id)
 	require.NoError(t, err)

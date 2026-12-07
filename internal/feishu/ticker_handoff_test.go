@@ -11,8 +11,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 var tickerHandoffDue = time.Date(2026, 12, 5, 10, 0, 0, 0, time.UTC)
@@ -150,14 +150,14 @@ func TestPrepareTickerWakeRejectsInvalidScopes(t *testing.T) {
 	}
 }
 
-func fireHandoffFixture(t *testing.T, store *single.Store, mapping feishuMapping) {
+func fireHandoffFixture(t *testing.T, store *sqlite.Store, mapping feishuMapping) {
 	t.Helper()
 	fired, err := store.FireTickers(t.Context(), resolveFixtureScope(t, store, mapping.Scope), tickerHandoffDue, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, fired)
 }
 
-func handoffFixtureTurns(t *testing.T, store *single.Store, mapping feishuMapping) []conversation.StoredTurn {
+func handoffFixtureTurns(t *testing.T, store *sqlite.Store, mapping feishuMapping) []conversation.StoredTurn {
 	t.Helper()
 	turns, err := fixtureText(t, store, mapping).NewestTurns(t.Context(), mapping.Key, 0, math.MaxInt64, 2)
 	require.NoError(t, err)
@@ -169,7 +169,7 @@ func openFixtureTickerWake(ctx context.Context, b bot, wake tickerWake) (*scoped
 		return nil, err
 	}
 	if !wake.mapping.Valid() {
-		return nil, single.ErrNotFound
+		return nil, sqlite.ErrNotFound
 	}
 	_, key, release, err := b.bindSession(ctx, wake.mapping.Scope, true)
 	if err != nil {
@@ -177,7 +177,7 @@ func openFixtureTickerWake(ctx context.Context, b bot, wake tickerWake) (*scoped
 	}
 	defer release()
 	if key != wake.mapping.Key {
-		return nil, single.ErrNotFound
+		return nil, sqlite.ErrNotFound
 	}
 	bound, err := b.bindTickers(ctx, key, wake.mapping.Scope)
 	if err != nil {

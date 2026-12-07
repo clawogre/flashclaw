@@ -23,8 +23,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
-	"flashclaw/internal/storage/sqlite/single/storetest"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -57,16 +57,16 @@ type questionBotTest struct {
 
 var questionTestKey = conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
 
-func startQuestionBotTest(t *testing.T, channels *single.Channels) *questionBotTest {
+func startQuestionBotTest(t *testing.T, channels *sqlite.Channels) *questionBotTest {
 	return startQuestionBotTestWithModel(t, channels, nil)
 }
 
-func startQuestionBotTestWithModel(t *testing.T, channels *single.Channels, override conversation.Model) *questionBotTest {
+func startQuestionBotTestWithModel(t *testing.T, channels *sqlite.Channels, override conversation.Model) *questionBotTest {
 	t.Helper()
 	return startQuestionBotTestForKey(t, channels, override, questionTestKey)
 }
 
-func startQuestionBotTestForKey(t *testing.T, channels *single.Channels, override conversation.Model, key conversation.Key) *questionBotTest {
+func startQuestionBotTestForKey(t *testing.T, channels *sqlite.Channels, override conversation.Model, key conversation.Key) *questionBotTest {
 	t.Helper()
 	workspace := t.TempDir()
 	return startQuestionFixture(t, key, override, func(ctx context.Context, backend conversation.Model, opts []bot.Option, _ <-chan []models.Update) error {
@@ -704,7 +704,7 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 }
 
 type questionResetFailStore struct {
-	*single.TextHistory
+	*sqlite.TextHistory
 }
 
 func (s questionResetFailStore) ResetContext(context.Context, conversation.Key) error {
@@ -723,7 +723,7 @@ func TestPollingAskQuestionFailedResetAndEdit(t *testing.T) {
 				return err
 			}
 			queue, issued := newTopicInbox(), new(questionMessages)
-			var jobs single.ChannelJobs
+			var jobs sqlite.ChannelJobs
 			jobs.Bind(lane)
 			logger := zap.NewNop()
 			media := newMediaTransport(workspace, nil)

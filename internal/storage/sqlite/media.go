@@ -1,4 +1,4 @@
-package single
+package sqlite
 
 import (
 	"context"
@@ -13,7 +13,7 @@ import (
 	"strings"
 	"syscall"
 
-	"flashclaw/internal/storage/sqlite/single/db"
+	"flashclaw/internal/storage/sqlite/db"
 	"flashclaw/internal/vision"
 )
 

@@ -14,7 +14,7 @@ import (
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -186,8 +186,8 @@ func (b *imageDownloadBody) Read(p []byte) (int, error) {
 }
 
 func (b bot) saveInboundImage(ctx context.Context, message, id string) error {
-	err := b.scoped.SaveMedia(ctx, nil, []single.MediaPart{{MessageKey: message, Kind: "image", ImageID: &id}})
-	if !errors.Is(err, single.ErrConflict) {
+	err := b.scoped.SaveMedia(ctx, nil, []sqlite.MediaPart{{MessageKey: message, Kind: "image", ImageID: &id}})
+	if !errors.Is(err, sqlite.ErrConflict) {
 		return err
 	}
 	_, parts, lookupErr := b.scoped.MediaBundle(ctx, message, "")

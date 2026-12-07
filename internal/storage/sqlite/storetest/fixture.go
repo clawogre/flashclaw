@@ -11,21 +11,21 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite"
 )
 
-func Open(t testing.TB, dir string) (*single.Store, *single.Channels) {
+func Open(t testing.TB, dir string) (*sqlite.Store, *sqlite.Channels) {
 	t.Helper()
-	store, err := single.Open(t.Context(), filepath.Join(dir, single.Filename))
+	store, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, store.Close()) })
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
-	return store, single.NewChannels(store, root)
+	return store, sqlite.NewChannels(store, root)
 }
 
-func TelegramIdentity(key conversation.Key) single.Identity {
+func TelegramIdentity(key conversation.Key) sqlite.Identity {
 	kind, thread := "private", "root"
 	if key.ChatID < 0 {
 		kind = "group"
@@ -33,15 +33,15 @@ func TelegramIdentity(key conversation.Key) single.Identity {
 	if key.ThreadID != 0 {
 		thread = "topic:" + strconv.Itoa(key.ThreadID)
 	}
-	return single.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42",
+	return sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42",
 		ChatKind: kind, Chat: strconv.FormatInt(key.ChatID, 10), Thread: thread}
 }
 
-func Bind(t testing.TB, channels *single.Channels, identity single.Identity, key conversation.Key) *single.ChannelSession {
+func Bind(t testing.TB, channels *sqlite.Channels, identity sqlite.Identity, key conversation.Key) *sqlite.ChannelSession {
 	t.Helper()
-	session, err := channels.Bind(t.Context(), identity, nil, key, nil, func(_ context.Context, candidate single.Identity) error {
+	session, err := channels.Bind(t.Context(), identity, nil, key, nil, func(_ context.Context, candidate sqlite.Identity) error {
 		if candidate != identity {
-			return single.ErrNotFound
+			return sqlite.ErrNotFound
 		}
 		return nil
 	}, false)
