@@ -27,9 +27,9 @@ const (
 var (
 	fileParentPath       = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}$`)
 	fileKeyPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-	errFileUnavailable   = errors.New("Feishu inbound file unavailable")
-	errFileParentLookup  = errors.New("Feishu quoted message could not be fetched")
-	errFileDownloadLimit = errors.New("Feishu response exceeds byte limit")
+	errFileUnavailable   = errors.New("inbound file unavailable")
+	errFileParentLookup  = errors.New("quoted message could not be fetched")
+	errFileDownloadLimit = errors.New("file API response exceeds byte limit")
 )
 
 type fileIngress struct {
