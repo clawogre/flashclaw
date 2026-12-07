@@ -114,9 +114,9 @@ func (b bot) resolveFileQuote(ctx context.Context, in incoming, key conversation
 	return in
 }
 
-// keepQuoteText clears the attachment candidate while preserving the native reply ID.
-func (in *incoming) keepQuoteText() bool {
-	if in.text == "" || !errors.Is(in.fileErr, errFileParentUnverified) {
+// discardUnverifiedFileQuote drops the attachment candidate, not the native reply ID.
+func (in *incoming) discardUnverifiedFileQuote() bool {
+	if !errors.Is(in.fileErr, errFileParentUnverified) {
 		return false
 	}
 	in.fileParent = ""

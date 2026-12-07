@@ -30,6 +30,7 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 		{name: "allowlisted group", chat: "oc_group", group: true},
 		{name: "mention-only non-file quote before follow-ups", chat: "oc_group", group: true, emptyQuote: true},
 		{name: "failed quote lookup before plain follow-up", chat: "oc_group", group: true, lookupError: true},
+		{name: "failed mention-only quote lookup before follow-ups", chat: "oc_group", group: true, emptyQuote: true, lookupError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -216,7 +217,7 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				}
 				if tc.lookupError {
 					require.Len(t, notices, 1)
-					assert.Equal(t, "om_next", (<-notices).id)
+					assert.Equal(t, *quoted.Event.Message.MessageId, (<-notices).id)
 				} else {
 					assert.Empty(t, notices)
 				}

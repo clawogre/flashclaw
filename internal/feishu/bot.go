@@ -116,7 +116,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	if in.unresolvedFileQuote() {
 		in = resolveQuote(ctx, in)
-		if in.keepQuoteText() {
+		if in.discardUnverifiedFileQuote() {
 			b.reportFileFailure(ctx, in)
 		}
 		if ctx.Err() != nil {

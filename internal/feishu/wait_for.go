@@ -71,7 +71,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	}
 	// Only the worker can remove the head; admission can append during lookup.
 	// Called with q.mu held and returns with it held. A true return means
-	// an empty non-file quote was discarded and the next head needs checking.
+	// a quote without text or a verified file was discarded; check the next head.
 	resolveHead := func(ctx context.Context) bool {
 		if opts.resolveQuote == nil || !canTake() || ctx.Err() != nil {
 			return false
@@ -87,7 +87,10 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		if ctx.Err() != nil || turn.Err() != nil {
 			return false
 		}
-		fallback := in.keepQuoteText()
+		if in.discardUnverifiedFileQuote() && opts.reportFileFailure != nil {
+			// The reporter schedules delivery without performing I/O here.
+			opts.reportFileFailure(in)
+		}
 		if !in.hasFileCandidate() && in.fileErr == nil && in.text == "" {
 			l.pop()
 			q.pending--
@@ -95,10 +98,6 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			return true
 		}
 		l.waiting[0].message = in
-		if fallback && opts.reportFileFailure != nil {
-			// The reporter schedules delivery without performing I/O here.
-			opts.reportFileFailure(in)
-		}
 		return false
 	}
 	eligible := func() bool {
