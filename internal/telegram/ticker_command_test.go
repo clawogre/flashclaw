@@ -20,6 +20,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 func TestTickerCommandRoutingAndValidation(t *testing.T) {
@@ -96,7 +97,7 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 		assert.Empty(t, got.form.Get("reply_markup"))
 		const prefix = "🗓️ 当前话题的定时器（2 个）\n\nreport\n间隔：每 5 分钟\n下次：今天 18:05\n到期：今天 19:00\n\n"
 		weekly := prefix + tickerTestDescription + "\n\nweekly\n间隔：每 10080 分钟\n下次：" +
-			tickerTestStart.Add(7*24*time.Hour).In(beijingLocation).Format("2006-01-02 15:04") + "\n到期时间：永久\n\n"
+			tickerTestStart.Add(7*24*time.Hour).In(turnprogress.BeijingLocation).Format("2006-01-02 15:04") + "\n到期时间：永久\n\n"
 		assert.Equal(t, weekly+permanent.Description, got.form.Get("text"))
 		var entities []models.MessageEntity
 		require.NoError(t, json.Unmarshal([]byte(got.form.Get("entities")), &entities))
