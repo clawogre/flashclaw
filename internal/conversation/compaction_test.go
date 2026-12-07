@@ -149,8 +149,8 @@ func testReplyAutoCompactsOnceAndRebuilds(t *testing.T, firstPageTokens int64) {
 		InputBytes: len(initial),
 		Text:       "tool call text",
 		Calls: []RecordedToolCall{{
-			ToolCall: ToolCall{ID: "fixture", Name: "fixture_tool", Arguments: "{}"},
-			Result:   &result,
+			ID: "fixture", Name: "fixture_tool", Arguments: "{}",
+			Result: &result,
 		}},
 	}
 	crossing.Assistant += strings.Repeat("答", int(8_000-estimate.turn(StoredTurn{Turn: crossing, ToolRounds: []StoredToolRound{round}})))

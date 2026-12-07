@@ -39,8 +39,6 @@ func fixtureStore(t *testing.T) (*Store, string) {
 	return store, path
 }
 
-func pointer[T any](v T) *T { return &v }
-
 func TestWorkspaceSchemaAndAuthorization(t *testing.T) {
 	for _, channels := range [][]string{{"telegram"}, {"feishu"}, {"telegram", "feishu"}} {
 		t.Run(channels[0]+"/"+channels[len(channels)-1], func(t *testing.T) {
@@ -129,17 +127,17 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	_, err = store.AppendToolRound(ctx, a, id, "again", calls)
 	require.NoError(t, err)
 	parts := []MediaPart{{MessageKey: "11", Kind: "image", ImageID: &first}, {MessageKey: "12", Kind: "image", ImageID: &second}}
-	require.Error(t, store.SaveMedia(ctx, b, root, pointer("album"), parts))
+	require.Error(t, store.SaveMedia(ctx, b, root, new("album"), parts))
 	none, err := store.MediaByMessage(ctx, b, "11")
 	require.NoError(t, err)
 	require.Empty(t, none)
-	require.NoError(t, store.SaveMedia(ctx, a, root, pointer("album"), parts))
+	require.NoError(t, store.SaveMedia(ctx, a, root, new("album"), parts))
 	for _, part := range parts {
 		group, err := store.MediaByMessage(ctx, a, part.MessageKey)
 		require.NoError(t, err)
 		assert.Equal(t, parts, group)
 	}
-	doc := []MediaPart{{MessageKey: "13", Kind: "document", FileRef: pointer("test.txt")}}
+	doc := []MediaPart{{MessageKey: "13", Kind: "document", FileRef: new("test.txt")}}
 	require.NoError(t, aRoot.WriteFile("test.txt", []byte("text"), 0600))
 	require.NoError(t, store.SaveMedia(ctx, a, root, nil, doc))
 	f, err := store.OpenAttachment(ctx, a, root, "13", 0)
@@ -189,11 +187,11 @@ func TestCompactionResetAndDailyCheckpoint(t *testing.T) {
 	ctx := t.Context()
 	scope := fixtureScope(t, store, "feishu", "root")
 	other := fixtureScope(t, store, "telegram", "root")
-	require.NoError(t, store.SetModel(ctx, scope, pointer("model")))
-	require.NoError(t, store.SetRoute(ctx, scope, 0, pointer("route")))
+	require.NoError(t, store.SetModel(ctx, scope, new("model")))
+	require.NoError(t, store.SetRoute(ctx, scope, 0, new("route")))
 	first, err := store.StartTurn(ctx, scope, Input{Body: "covered"}, false, fixtureTime)
 	require.NoError(t, err)
-	require.NoError(t, store.FinishTurn(ctx, scope, first, "answered", pointer("answer"), fixtureTime))
+	require.NoError(t, store.FinishTurn(ctx, scope, first, "answered", new("answer"), fixtureTime))
 	foreign, err := store.StartTurn(ctx, other, Input{}, false, fixtureTime)
 	require.NoError(t, err)
 	require.NoError(t, store.FinishTurn(ctx, other, foreign, "silent", nil, fixtureTime))
@@ -262,7 +260,7 @@ func TestTickerAndJobClaims(t *testing.T) {
 	require.NoError(t, store.StartJob(ctx, scope, 0, "exited", "job"))
 	require.NoError(t, store.StartJob(ctx, scope, 0, "running", "job"))
 	require.NoError(t, store.FinishJob(ctx, scope, 0, conversation.ShellJob{
-		ID: "exited", State: conversation.ShellExited, ExitCode: pointer(0),
+		ID: "exited", State: conversation.ShellExited, ExitCode: new(0),
 	}))
 	_, err = store.ReadJob(ctx, other, "exited")
 	require.ErrorIs(t, err, conversation.ErrShellJobNotFound)
@@ -305,7 +303,7 @@ func TestTickerAndJobClaims(t *testing.T) {
 	require.NoError(t, reopened.StartJob(ctx, scope, 0, "reset", "job"))
 	require.NoError(t, reopened.Reset(ctx, scope, fixtureTime))
 	require.ErrorIs(t, reopened.FinishJob(ctx, scope, 0, conversation.ShellJob{
-		ID: "reset", State: conversation.ShellExited, ExitCode: pointer(0),
+		ID: "reset", State: conversation.ShellExited, ExitCode: new(0),
 	}), ErrConflict)
 	_, err = reopened.ReadJob(ctx, scope, "reset")
 	assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)

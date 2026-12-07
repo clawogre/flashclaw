@@ -37,7 +37,7 @@ func (s *Store) readJob(ctx context.Context, scope Scope, generation *int64, id 
 	}
 	return conversation.ShellJob{
 		ID: row.JobID, Name: row.Name, State: conversation.ShellJobState(row.State), ExitCode: row.ExitCode,
-		ShellJobOutput: conversation.ShellJobOutput{Stdout: string(row.Stdout), Stderr: string(row.Stderr), Truncated: row.Truncated != 0},
+		Stdout: string(row.Stdout), Stderr: string(row.Stderr), Truncated: row.Truncated != 0,
 	}, nil
 }
 

@@ -83,8 +83,8 @@ func (c imageCatalog) LookupContent(ctx context.Context, id string) (vision.Cont
 	}
 	sha1, _, _ := strings.Cut(id, ".")
 	return vision.ContentRecord{
-		Digest:   row.Digest,
-		Metadata: vision.Metadata{SHA1: sha1, Suffix: "." + row.Format, Size: row.SizeBytes, Width: int(row.Width), Height: int(row.Height)},
+		Digest: row.Digest,
+		SHA1:   sha1, Suffix: "." + row.Format, Size: row.SizeBytes, Width: int(row.Width), Height: int(row.Height),
 	}, nil
 }
 

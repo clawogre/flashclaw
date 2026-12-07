@@ -3,6 +3,7 @@ package single
 import (
 	"cmp"
 	"context"
+	"maps"
 	"slices"
 )
 
@@ -56,9 +57,7 @@ func (c *Channels) WaitForConnections(ctx context.Context) error {
 func (c *Channels) WorkspaceScopes(ctx context.Context, after int64, limit int) ([]ScopedIdentity, int64, error) {
 	c.mu.Lock()
 	connections := make(map[string]connectionGrant, len(c.connections))
-	for channel, grant := range c.connections {
-		connections[channel] = grant
-	}
+	maps.Copy(connections, c.connections)
 	c.mu.Unlock()
 
 	cursor := after
