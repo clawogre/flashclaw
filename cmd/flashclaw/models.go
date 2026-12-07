@@ -189,6 +189,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 				return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
 			}
 			provider.xProxy = proxy
+			provider.usage = proxy.Usage
 			provider.catalog = model.NewCatalog(connection.Models, proxy.DiscoverModels)
 		case "codex-oauth":
 			if connection.BaseURL != "" || connection.APIKey != "" {
