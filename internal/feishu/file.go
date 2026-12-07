@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"regexp"
+	"sync"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -25,11 +26,11 @@ const (
 )
 
 var (
-	fileParentPath       = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}$`)
-	fileKeyPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-	errFileUnavailable   = errors.New("inbound file unavailable")
-	errFileParentLookup  = errors.New("quoted message could not be fetched")
-	errFileDownloadLimit = errors.New("file API response exceeds byte limit")
+	fileParentPath          = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}$`)
+	fileKeyPattern          = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	errFileUnavailable      = errors.New("inbound file unavailable")
+	errFileParentUnverified = errors.New("quoted message could not be verified")
+	errFileDownloadLimit    = errors.New("file API response exceeds byte limit")
 )
 
 type fileIngress struct {
@@ -47,22 +48,22 @@ func (in incoming) unresolvedFileQuote() bool {
 
 func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, error) {
 	if !in.group || !messageID.MatchString(in.fileParent) || in.fileParent == in.id {
-		return nil, errFileUnavailable
+		return nil, errFileParentUnverified
 	}
 	req := larkim.NewGetMessageReqBuilder().MessageId(in.fileParent).Build()
 	resp, err := f.api.Im.Message.Get(ctx, req)
 	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK ||
 		!resp.Success() {
-		return nil, errFileParentLookup
+		return nil, errFileParentUnverified
 	}
 	if resp.Data == nil || len(resp.Data.Items) != 1 {
-		return nil, errFileUnavailable
+		return nil, errFileParentUnverified
 	}
 	parent := resp.Data.Items[0]
 	if parent == nil || value(parent.MessageId) != in.fileParent || value(parent.ChatId) != in.chat ||
 		value(parent.ThreadId) != "" || value(parent.UpperMessageId) != "" ||
 		(parent.Deleted != nil && *parent.Deleted) || value(parent.MsgType) == "" {
-		return nil, errFileUnavailable
+		return nil, errFileParentUnverified
 	}
 	if value(parent.MsgType) != "file" {
 		return nil, nil
@@ -88,18 +89,22 @@ func (b bot) checkFileReplay(ctx context.Context, id string) error {
 func (b bot) resolveFileQuote(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) incoming {
 	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
 	defer cancel()
-	if b.files == nil || scopeFor(b.cfg, in) != scope || !b.matchesAuthorizedScope(request, key, scope) {
+	if scopeFor(b.cfg, in) != scope || !b.matchesAuthorizedScope(request, key, scope) {
 		in.fileErr = errFileUnavailable
 		return in
 	}
 	if in.fileErr = b.checkFileReplay(request, in.id); in.fileErr != nil {
 		return in
 	}
+	if b.files == nil {
+		in.fileErr = errFileParentUnverified
+		return in
+	}
 	select {
 	case b.files.slots <- struct{}{}:
 		defer func() { <-b.files.slots }()
 	case <-request.Done():
-		in.fileErr = errFileParentLookup
+		in.fileErr = errFileParentUnverified
 		return in
 	}
 	in.fileBody, in.fileErr = b.files.parentFile(request, in)
@@ -107,6 +112,16 @@ func (b bot) resolveFileQuote(ctx context.Context, in incoming, key conversation
 		in.fileParent = ""
 	}
 	return in
+}
+
+// keepQuoteText clears the attachment candidate while preserving the native reply ID.
+func (in *incoming) keepQuoteText() bool {
+	if in.text == "" || !errors.Is(in.fileErr, errFileParentUnverified) {
+		return false
+	}
+	in.fileParent = ""
+	in.fileErr = nil
+	return true
 }
 
 func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (string, error) {
@@ -165,6 +180,13 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 }
 
 var errFileAlreadyReceived = errors.New("inbound file already registered")
+
+// Do not let a failure notice delay a wait result or a later follow-up.
+func (b bot) followUpFileFailureReporter(ctx context.Context, pending *sync.WaitGroup) func(incoming) {
+	return func(in incoming) {
+		pending.Go(func() { b.reportFileFailure(ctx, in) })
+	}
+}
 
 func (b bot) reportFileFailure(ctx context.Context, in incoming) {
 	if ctx.Err() != nil {

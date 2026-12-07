@@ -34,7 +34,7 @@ func TestFeishuFileIngress(t *testing.T) {
 		group, bareFile, unstructured, noMention, deny   bool
 		onlyMention, downloadFail, oversized, badDisk    bool
 		wantLookup, wantDownload, wantFile, wantText     bool
-		wantNotice                                       bool
+		wantNotice, deleted                              bool
 	}{
 		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
 		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true},
@@ -51,9 +51,10 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "no mention permission does not admit files", chat: "oc_group", group: true, parent: "om_parent", noMention: true, unstructured: true, wantText: true},
 		{name: "unlisted group", chat: "oc_unlisted", group: true, parent: "om_parent"},
 		{name: "unauthorized group sender", chat: "oc_group", group: true, parent: "om_parent", deny: true},
-		{name: "cross chat", chat: "oc_group", group: true, parent: "om_parent", parentChat: "oc_other", wantLookup: true, wantNotice: true},
-		{name: "wrong returned ID", chat: "oc_group", group: true, parent: "om_wrong", wantLookup: true, wantNotice: true},
-		{name: "invalid parent syntax", chat: "oc_group", group: true, parent: "../om_parent", wantNotice: true},
+		{name: "cross chat", chat: "oc_group", group: true, parent: "om_parent", parentChat: "oc_other", wantLookup: true, wantNotice: true, wantText: true},
+		{name: "wrong returned ID", chat: "oc_group", group: true, parent: "om_wrong", wantLookup: true, wantNotice: true, wantText: true},
+		{name: "invalid parent syntax", chat: "oc_group", group: true, parent: "../om_parent", wantNotice: true, wantText: true},
+		{name: "deleted parent preserves text", chat: "oc_group", group: true, parent: "om_parent", deleted: true, wantLookup: true, wantNotice: true, wantText: true},
 		{name: "parent denied by API preserves text", chat: "oc_group", group: true, parent: "om_denied", wantLookup: true, wantNotice: true, wantText: true},
 		{name: "parent denied by API with no text", chat: "oc_group", group: true, parent: "om_denied", onlyMention: true, wantLookup: true, wantNotice: true},
 		{name: "ordinary quoted text", chat: "oc_group", group: true, parent: "om_parent", parentType: "text", wantLookup: true, wantText: true},
@@ -112,7 +113,7 @@ func TestFeishuFileIngress(t *testing.T) {
 						if kind == "" {
 							kind = "file"
 						}
-						_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":%q,"deleted":false,"body":{"content":%q}}]}}`, chat, kind, fileBody)
+						_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":%q,"deleted":%t,"body":{"content":%q}}]}}`, chat, kind, tc.deleted, fileBody)
 					case strings.HasSuffix(r.URL.Path, "/resources/file_v3_fixture"):
 						downloads++
 						wantSource := "om_first"

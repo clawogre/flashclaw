@@ -23,12 +23,13 @@ import (
 
 func TestFeishuWaitProviderFollowUp(t *testing.T) {
 	for _, tc := range []struct {
-		name, chat        string
-		group, emptyQuote bool
+		name, chat                     string
+		group, emptyQuote, lookupError bool
 	}{
 		{name: "private", chat: "oc_private"},
 		{name: "allowlisted group", chat: "oc_group", group: true},
 		{name: "mention-only non-file quote before follow-ups", chat: "oc_group", group: true, emptyQuote: true},
+		{name: "failed quote lookup before plain follow-up", chat: "oc_group", group: true, lookupError: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -73,8 +74,15 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Feishu wait fixture", client)
 				require.NoError(t, err)
 				posts := make(chan incoming, 8)
+				notices := make(chan incoming, 8)
 				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: provider,
 					reply: func(_ context.Context, in incoming, content string) error {
+						if in.replyUUIDSuffix == "\x00file_failure" {
+							assert.JSONEq(t, encodeSingleNodePost("text", fileFailureNotice), content)
+							notices <- in
+							return nil
+						}
+						assert.Empty(t, in.replyUUIDSuffix)
 						assert.JSONEq(t, richText("fixture answer"), content)
 						posts <- in
 						return nil
@@ -88,12 +96,17 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 								return fixtureResponse(http.StatusOK, syntheticImageToken), nil
 							}
 							assert.Equal(t, http.MethodGet, req.Method)
-							assert.Equal(t, "/open-apis/im/v1/messages/om_parent", req.URL.Path)
+							if !assert.Equal(t, "/open-apis/im/v1/messages/om_parent", req.URL.Path) {
+								return nil, fmt.Errorf("unexpected Feishu request %s", req.URL.Path)
+							}
 							lookups++
 							select {
 							case <-resumeLookup:
 							case <-req.Context().Done():
 								return nil, req.Context().Err()
+							}
+							if tc.lookupError {
+								return fixtureResponse(http.StatusForbidden, `{"code":230001,"msg":"fixture denied"}`), nil
 							}
 							return fixtureResponse(http.StatusOK, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":"oc_group","msg_type":"text"}]}}`), nil
 						})))
@@ -200,6 +213,12 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 					assert.NotContains(t, msg.Content, otherText)
 					assert.NotContains(t, msg.Content, "Denied sender")
 					assert.NotContains(t, msg.Content, "Missing mention")
+				}
+				if tc.lookupError {
+					require.Len(t, notices, 1)
+					assert.Equal(t, "om_next", (<-notices).id)
+				} else {
+					assert.Empty(t, notices)
 				}
 				require.Len(t, posts, 1)
 				post := <-posts

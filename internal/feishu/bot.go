@@ -116,6 +116,12 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	if in.unresolvedFileQuote() {
 		in = resolveQuote(ctx, in)
+		if in.keepQuoteText() {
+			b.reportFileFailure(ctx, in)
+		}
+		if ctx.Err() != nil {
+			return
+		}
 	}
 	var attachment string
 	if in.hasFileCandidate() {
@@ -127,11 +133,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		}
 		if fileErr != nil {
 			b.reportFileFailure(ctx, in)
-			// A lookup failure must not swallow otherwise admissible text. Only a
-			// verified file can enter the attachment path.
-			if !errors.Is(fileErr, errFileParentLookup) || in.text == "" || ctx.Err() != nil {
-				return
-			}
+			return
 		}
 	}
 	if in.text == "" && attachment == "" && !in.image {
@@ -210,7 +212,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		bound: bound, canManage: &canManage, resolveQuote: resolveQuote,
-		report: b.followUpReporter(ctx, progress, &reactions),
+		report:            b.followUpReporter(ctx, progress, &reactions),
+		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 	})
 	var claimedShell bool
 	modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell)
@@ -356,7 +359,8 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		resolveQuote: func(ctx context.Context, in incoming) incoming {
 			return b.resolveFileQuote(ctx, in, key, scope)
 		},
-		report: b.followUpReporter(ctx, progress, &reactions),
+		report:            b.followUpReporter(ctx, progress, &reactions),
+		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 	})
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {

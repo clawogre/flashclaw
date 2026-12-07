@@ -15,11 +15,12 @@ func (in incoming) followUpText() bool {
 }
 
 type turnInputOptions struct {
-	bound        *scopedTurnTickers
-	canManage    *bool
-	claimed      func() bool
-	report       func([]string)
-	resolveQuote func(context.Context, incoming) incoming
+	bound             *scopedTurnTickers
+	canManage         *bool
+	claimed           func() bool
+	report            func([]string)
+	resolveQuote      func(context.Context, incoming) incoming
+	reportFileFailure func(incoming)
 }
 
 func (work laneWork) followUpText() bool {
@@ -83,9 +84,10 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		in = opts.resolveQuote(ctx, in)
 		q.mu.Lock()
 		// Leave an unresolved quote queued when this wait's deadline expires.
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || turn.Err() != nil {
 			return false
 		}
+		fallback := in.keepQuoteText()
 		if !in.hasFileCandidate() && in.fileErr == nil && in.text == "" {
 			l.pop()
 			q.pending--
@@ -93,6 +95,10 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			return true
 		}
 		l.waiting[0].message = in
+		if fallback && opts.reportFileFailure != nil {
+			// The reporter schedules delivery without performing I/O here.
+			opts.reportFileFailure(in)
+		}
 		return false
 	}
 	eligible := func() bool {
@@ -146,6 +152,10 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			if resolveHead(waitCtx) {
 				q.mu.Unlock()
 				continue
+			}
+			if waitCtx.Err() != nil || turn.Err() != nil {
+				q.mu.Unlock()
+				return ""
 			}
 			text := eligible()
 			queuedTurn := separate()
