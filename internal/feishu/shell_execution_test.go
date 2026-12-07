@@ -86,6 +86,46 @@ func TestFeishuTextShellExecution(t *testing.T) {
 	}
 }
 
+func TestFeishuShellHandoffAfterQuotedTimerFollowUp(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	logger := zap.NewNop()
+	ctx = tools.WithShellHandoffDelayForTest(ctx, 0)
+	store, _ := openTickerFixture(t)
+	history := NewHistory(store, fixtureConfig, logger)
+	executor := newShellExecution(ctx, history, t.TempDir(), logger)
+	t.Cleanup(executor.executor.Close)
+	in, ok := accept(fixtureConfig, fixtureEvent(t))
+	require.True(t, ok)
+	scope := scopeFor(fixtureConfig, in)
+	followUp := in
+	followUp.id, followUp.text, followUp.quotedTimer = "om_next", "quoted timer fixture", true
+	l := &lane{waiting: []laneWork{{message: followUp}}}
+	queued := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1}, lane: l, scope: scope}
+	var started conversation.ShellJob
+	b := bot{cfg: fixtureConfig, history: history, logger: logger, shells: executor,
+		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			batch, err := conversation.TakeFollowUps(ctx)
+			require.NoError(t, err)
+			require.Equal(t, []string{followUp.text}, batch)
+			set := tools.ForTurn(ctx, nil)
+			output := set.Execute(ctx, "exec_shell", shellFixtureArgs(t, "exec sleep 30")).Output
+			require.NoError(t, json.Unmarshal([]byte(output), &started))
+			require.NotEmpty(t, started.ID, output)
+			require.Equal(t, conversation.ShellRunning, started.State)
+			return "handed off", nil
+		}),
+		reply: func(context.Context, incoming, string) error { return nil },
+	}
+	b.turn(queued, in)
+	require.NotEmpty(t, started.ID)
+	key, err := store.ResolveFeishuKey(ctx, scope)
+	require.NoError(t, err)
+	job, err := store.ReadShellJob(ctx, conversation.ShellJobScope{Key: key}, started.ID)
+	require.NoError(t, err)
+	require.Equal(t, conversation.ShellRunning, job.State)
+}
+
 func TestFeishuShellQueryRecoversAfterRestartWithoutExecution(t *testing.T) {
 	for _, kind := range []string{"p2p", "group"} {
 		t.Run(kind, func(t *testing.T) {
@@ -195,13 +235,13 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	other.ChatID, other.ChatKind = "oc_other", "p2p"
 	otherKey, err := store.ResolveFeishuKey(ctx, other)
 	require.NoError(t, err)
-	assert.False(t, offeredShell(executor.bind(ctx, key, other, nil)))
-	assert.False(t, offeredShell(executor.bind(ctx, conversation.Key{ChatID: 44}, scope, nil)))
+	assert.False(t, offeredShell(executor.bind(ctx, key, other)))
+	assert.False(t, offeredShell(executor.bind(ctx, conversation.Key{ChatID: 44}, scope)))
 
 	// Keep the original command alive through handoff without depending on its
 	// exact startup time. If restarted, the end-to-end marker contains two lines.
 	const command = `printf 'start\n' >> start-marker; while [[ ! -f release-marker ]]; do sleep 0.05; done; printf 'fixture done'`
-	boundCtx := executor.bind(ctx, key, scope, func() bool { return true })
+	boundCtx := executor.bind(ctx, key, scope)
 	require.True(t, offeredShell(boundCtx))
 	bound := tools.ForTurn(boundCtx, nil)
 	launch := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, command)).Output
@@ -286,7 +326,7 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 					cancel()
 				}
 			})
-			boundCtx := executor.bind(observed, key, scope, nil)
+			boundCtx := executor.bind(observed, key, scope)
 			require.True(t, offeredShell(boundCtx))
 			bound := tools.ForTurn(boundCtx, nil)
 			result := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, `printf 'should not run' > marker`))

@@ -140,9 +140,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
 	canManage := !in.image && !in.quotedTimer
-	canBackground := canManage
-	if canBackground {
-		modelCtx = b.shells.bind(modelCtx, key, scope, func() bool { return canBackground })
+	if canManage {
+		modelCtx = b.shells.bind(modelCtx, key, scope)
 	}
 	modelCtx = bindShellQuery(modelCtx)
 	if b.questions != nil {
@@ -171,7 +170,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		})
 	}
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
-		bound: bound, canManage: &canManage, canBackground: &canBackground,
+		bound: bound, canManage: &canManage,
 		report: b.followUpReporter(ctx, progress, &reactions),
 	})
 	var reply string

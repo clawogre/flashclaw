@@ -107,10 +107,10 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			}
 			result = start("exec sleep 30")
 		case strings.HasPrefix(current, "“FlashClaw timer events”") || current == "forwarded command":
-			if !hasStart || start("printf fixture") != `{"exit_code":0,"stdout":"fixture","stderr":"","truncated":false}` {
-				t.Errorf("untrusted input turn did not remain synchronous: %q", current)
+			if !hasStart {
+				t.Errorf("workspace shell was not offered: %q", current)
 			}
-			result = "blocked"
+			result = start("exec sleep 30")
 		default:
 			t.Errorf("unexpected input in inference: %q", current)
 		}
@@ -203,9 +203,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	}
 	batches <- []models.Update{forwarded, update(9, 9, otherTopic, chatID, userID, conversation.TickerInput(nil))}
 	for range 2 {
-		if r := waitTicker(t, ctx, responses); r.output != "blocked" {
-			t.Fatalf("untrusted input result = %+v", r)
-		}
+		require.NotEmpty(t, parseStarted(waitTicker(t, ctx, responses)))
 	}
 	cancel()
 	require.NoError(t, <-done)

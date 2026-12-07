@@ -16,10 +16,10 @@ func (in incoming) followUpText() bool {
 }
 
 type turnInputOptions struct {
-	bound                    *sqlite.ScopedFeishuTickers
-	canManage, canBackground *bool
-	claimed                  func() bool
-	report                   func([]string)
+	bound     *sqlite.ScopedFeishuTickers
+	canManage *bool
+	claimed   func() bool
+	report    func([]string)
 }
 
 func (work laneWork) followUpText() bool {
@@ -50,9 +50,6 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope sqlite.Fe
 			input, err := bound.ClaimTurnInputs(ctx, key, id, limit)
 			if err == nil {
 				timerReady = false
-				if input != "" && opts.canBackground != nil {
-					*opts.canBackground = false
-				}
 			}
 			// Keep the wake at the head. It can retry an unclaimed batch after the
 			// current turn, and text behind it cannot overtake it.
@@ -79,13 +76,8 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope sqlite.Fe
 			l.consumed = append(l.consumed, in.id)
 			batchIDs = append(batchIDs, in.id)
 			batch = append(batch, in.text)
-			if in.quotedTimer {
-				if opts.canManage != nil {
-					*opts.canManage = false
-				}
-				if opts.canBackground != nil {
-					*opts.canBackground = false
-				}
+			if in.quotedTimer && opts.canManage != nil {
+				*opts.canManage = false
 			}
 		}
 		return batch, nil

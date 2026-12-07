@@ -26,7 +26,7 @@ func newShellExecution(ctx context.Context, history *History, workspace string, 
 	}
 }
 
-func (s *shellExecution) bind(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, canBackground func() bool) context.Context {
+func (s *shellExecution) bind(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope) context.Context {
 	if s == nil {
 		return ctx
 	}
@@ -37,7 +37,7 @@ func (s *shellExecution) bind(ctx context.Context, key conversation.Key, scope s
 	mapping := sqlite.FeishuMapping{Key: key, Scope: scope}
 	return s.executor.WithFeishuExecution(ctx, jobScope, func() bool {
 		return s.history.authorizeShellScope(ctx, scope)
-	}, canBackground, func(ctx context.Context) error {
+	}, func(ctx context.Context) error {
 		// Recovery is shared with queries and commits before any process starts.
 		// Later admissions cannot interrupt a job from this process as stale.
 		return s.recovery.admit(ctx, mapping, nil)
