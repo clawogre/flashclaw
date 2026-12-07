@@ -70,7 +70,7 @@ func (c *Channels) openSession(ctx context.Context, history *TextHistory, key co
 		// Feishu needs a local engine key only. Authorization uses native IDs.
 		id := history.scope.ID()
 		if int64(int(id)) != id || id > 1<<31-1 {
-			return nil, fmt.Errorf("Feishu conversation key out of range")
+			return nil, fmt.Errorf("feishu conversation key out of range")
 		}
 		key.ThreadID = -int(id)
 		history.key = key
