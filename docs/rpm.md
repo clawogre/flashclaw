@@ -2,7 +2,7 @@
 
 ## 下载 RPM
 
-GitHub Release 提供 Fedora x86_64 的 RPM。私有仓库需要有仓库访问权限的 GitHub 账号。使用 GitHub CLI 登录，指定要安装的发布 tag，在下载目录执行：
+GitHub Release 提供 Fedora x86_64 的 RPM；Debian／Ubuntu 请使用 [DEB](deb.md)。私有仓库需要有仓库访问权限的 GitHub 账号。使用 GitHub CLI 登录，指定要安装的发布 tag，在下载目录执行：
 
 ~~~bash
 gh auth login --hostname github.com
@@ -54,7 +54,7 @@ sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/f
 sudo dnf install "./$file"
 ~~~
 
-包升级只替换 RPM 自带的程序、服务单元和模板源，不覆盖 `/root/flashclaw/` 中的内容。升级事务重载 systemd 后只重启**正在运行**的服务；停着的不启动，两种情况下都不改自启。删除 RPM 时停止并移除服务，保留 `/root/flashclaw/`。如果升级重启失败，DNF 不会自动回滚程序或 SQLite；检查 `systemctl status flashclaw.service` 与 `journalctl -u flashclaw.service`，有数据库迁移时先做一致备份。
+包升级替换 RPM 自带的程序、服务单元、模板源和[源码快照](deb.md#查看运行版本的源码)，不覆盖 `/root/flashclaw/` 中的内容。升级事务重载 systemd 后只重启**正在运行**的服务；停着的不启动，两种情况下都不改自启。删除 RPM 时停止并移除服务，保留 `/root/flashclaw/`。如果升级重启失败，DNF 不会自动回滚程序或 SQLite；检查 `systemctl status flashclaw.service` 与 `journalctl -u flashclaw.service`，有数据库迁移时先做一致备份。
 
 用两版 RPM 和一个独立的测试 Bot 在干净的 amd64 Fedora 验收：
 
@@ -65,7 +65,7 @@ sudo dnf install "./$file"
 
 ## 发布
 
-按[开发指南](development.md#创建发布-tag)推送一个新版本 tag 后，GitHub Actions 在 Fedora 45 容器中验证该 tag 对应的提交可从 `origin/main` 到达，运行 `scripts/test-rpm-init.sh`，并用 `scripts/build-rpm.sh` 构建和验证 RPM。发布作业创建同名 GitHub Release，并附上 `flashclaw-<版本>-1.x86_64.rpm`。已有同名 Release 不会被覆盖。发布流程不部署服务。
+按[开发指南](development.md#创建发布-tag)推送一个新版本 tag 后，GitHub Actions 在 Fedora 45 容器中验证该 tag 对应的提交可从 `origin/main` 到达，运行 `scripts/test-rpm-init.sh`，并构建和验证同一提交的 RPM 和 DEB。发布作业创建同名 GitHub Release，并附上 `flashclaw-<版本>-1.x86_64.rpm` 和 `flashclaw_<版本>-1_amd64.deb`。已有同名 Release 不会被覆盖。发布流程不部署服务。
 
 RPM 版本去掉发布 tag 的 `v` 前缀。二进制的 `flashclaw --version` 仍显示带 `v` 的版本及提交。
 

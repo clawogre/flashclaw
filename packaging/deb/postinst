@@ -1,0 +1,15 @@
+#!/bin/sh
+set -eu
+
+[ "$1" = configure ] || exit 0
+previous=${2:-}
+# Match the RPM: initialize on first install, or if upgrading a binary-only setup.
+if [ -z "$previous" ] || { [ ! -e /root/flashclaw ] && [ ! -L /root/flashclaw ]; }; then
+    /usr/libexec/flashclaw/init-workspace /root/flashclaw /usr/share/flashclaw/templates
+fi
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    if [ -n "$previous" ]; then
+        systemctl try-restart flashclaw.service
+    fi
+fi

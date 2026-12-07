@@ -6,7 +6,7 @@ FlashClaw 是一个用 Go 编写的轻量个人助理。它通过 Telegram 接�
 
 ## 快速开始
 
-Fedora 系统服务的 RPM 安装、初始化和升级见 [RPM 指南](docs/rpm.md)。下方是从源码运行的方式。
+系统包安装、初始化和升级见 [Fedora RPM 指南](docs/rpm.md) 或 [Debian／Ubuntu DEB 指南](docs/deb.md)。两种包均附带运行版本的源码。下方是从源码运行的方式。
 
 需要 Go 1.27 或更新版本，以及一个独立 Telegram Bot。
 
@@ -40,4 +40,4 @@ Fedora 系统服务的 RPM 安装、初始化和升级见 [RPM 指南](docs/rpm.
 - [Telegram 照片、文档与语音](docs/telegram-media.md)
 - [飞书机器人](docs/feishu.md)
 - [Telegram 会话定时器](docs/tickers.md)
-- [Fedora RPM 安装与 GitHub Release](docs/rpm.md)
+- [Fedora RPM 安装](docs/rpm.md) · [Debian／Ubuntu DEB 安装](docs/deb.md)

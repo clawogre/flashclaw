@@ -6,8 +6,8 @@ if [[ $# -gt 1 ]]; then
     exit 2
 fi
 output=$(cd -- "${1:-.}" && pwd -P)
-# shellcheck source=scripts/release-tag.sh
-source "$(dirname -- "${BASH_SOURCE[0]}")/release-tag.sh"
+# shellcheck source=scripts/package-release.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/package-release.sh"
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 
 if ! command -v rpm >/dev/null || ! command -v rpmbuild >/dev/null; then
@@ -30,21 +30,16 @@ install -m 0644 -- packaging/rpm/init-workspace.sh "$stage/SOURCES/init-workspac
 install -m 0644 -- examples/workspace/flashclaw.yaml "$stage/SOURCES/flashclaw.yaml.example"
 install -m 0644 -- examples/workspace/prompts/DEFAULT.md "$stage/SOURCES/DEFAULT.md"
 install -m 0644 -- THIRD_PARTY_NOTICES.txt "$stage/SOURCES/THIRD_PARTY_NOTICES.txt"
-CGO_ENABLED=0 GOOS=linux GOARCH=$go_arch ./scripts/build.sh "$binary"
-version_line=$("$binary" --version)
-pattern="^flashclaw v($(release_version_pattern)) \(commit [0-9a-f]{40}\)$"
-if [[ ! $version_line =~ $pattern ]]; then
-    printf 'RPM builds require a clean checkout at exactly one release tag.\n' >&2
-    exit 1
-fi
-version=${BASH_REMATCH[1]}
+build_release_binary "$binary" "$go_arch"
+archive_release_source "$release_commit" "$stage/SOURCES/source.tar"
+printf '%s\n' "$release_commit" > "$stage/SOURCES/source.commit"
 
-rpmbuild -bb --define "_topdir $stage" --define "flashclaw_version $version" \
+rpmbuild -bb --define "_topdir $stage" --define "flashclaw_version $release_version" \
     "$(pwd -P)/packaging/rpm/flashclaw.spec"
-rpm_file=flashclaw-$version-1.$rpm_arch.rpm
+rpm_file=flashclaw-$release_version-1.$rpm_arch.rpm
 package=$stage/RPMS/$rpm_arch/$rpm_file
 label=$(rpm -qp --queryformat '%{NAME} %{VERSION} %{RELEASE} %{ARCH}' "$package")
-if [[ $label != "flashclaw $version 1 $rpm_arch" ]]; then
+if [[ $label != "flashclaw $release_version 1 $rpm_arch" ]]; then
     printf 'Unexpected RPM metadata: %s\n' "$label" >&2
     exit 1
 fi

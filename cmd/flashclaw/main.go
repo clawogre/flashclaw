@@ -126,8 +126,9 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 		ctx = recorder.Context(ctx)
 	}
 	registry := tools.NewWithData(layout.WorkDir, layout.DataDir)
-	prompt += layout.DataInstructions()
-	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", buildCommit()))
+	commit := buildCommit()
+	prompt += layout.DataInstructions() + installedSourceInstructions("/usr/share/flashclaw", commit)
+	logger.Info("Starting FlashClaw", zap.String("version", version), zap.String("commit", commit))
 	return run(ctx, logger, cfg, prompt, registry, layout, recorder)
 }
 
