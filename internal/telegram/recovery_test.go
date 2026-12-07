@@ -153,6 +153,11 @@ func TestRecoveryWorkerPreservesMarkerAcrossStopBeforeDispatch(t *testing.T) {
 					green++
 					assert.Equal(t, "original progress\n"+restartProgressLine, r.FormValue("text"))
 					stop(conversation.ErrShutdown)
+					// Simulate an edit without a platform acknowledgement. A
+					// successful response can race with request cancellation.
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"message to edit not found"}`))
+					return
 				case "sendMessage":
 					orange++
 					assert.Equal(t, "🟠 已丢弃消息「queued」", r.FormValue("text"))
