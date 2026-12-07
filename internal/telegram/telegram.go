@@ -766,6 +766,15 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	followUpQuestion := active
 	canAttach, canManage := false, false
 	var retired sync.WaitGroup
+	finishWork := func() {
+		cancel()
+		if typingDone != nil {
+			<-typingDone
+		}
+		progress.finish().log(turnLogger)
+		stopProgress()
+		retired.Wait()
+	}
 	// Preserve the existing Shell capability when the provider has no workspace registry.
 	var standaloneShell atomic.Bool
 	platformTurn := item.ticker != nil || item.restart
@@ -856,13 +865,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		var group conversation.MediaGroup
 		group, err = album.stage(turnCtx, b, media, k)
 		if errors.Is(err, errAlreadyStagedMediaGroup) {
-			cancel()
-			if typingDone != nil {
-				<-typingDone
-			}
-			progress.finish().log(turnLogger)
-			stopProgress()
-			retired.Wait()
+			finishWork()
 			completed = true
 			return nil, active
 		}
@@ -937,6 +940,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if item.restart {
 		recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
 		if recovery.authorized == nil || !recovery.authorized(ctx) {
+			finishWork()
 			return nil, active
 		}
 	}
@@ -1005,13 +1009,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		progress.reportSilentCompletion(silentReason)
 	}
 	queue.debugPhase(debugSend)
-	cancel()
-	if typingDone != nil {
-		<-typingDone
-	}
-	progress.finish().log(turnLogger)
-	stopProgress()
-	retired.Wait()
+	finishWork()
 	if silentReason != "" && err == nil {
 		completed = true
 		return nil, active
