@@ -16,6 +16,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite/storetest"
+	"flashclaw/internal/tools"
 )
 
 const restartWireText = "FlashClaw 发生重启，请继续未完成的任务"
@@ -134,11 +135,14 @@ func TestCodexRestartRequests(t *testing.T) {
 			}
 
 			var chatRequests, summaries int
+			restartCall := functionCall("pause", "wait_for", "{}")
+			restartResult := codexHistoryResult("pause", `{"reason":"command"}`)
 			restartInput := append(prefix, codexHistoryText("developer", restartWireText))
 			m := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
 				var req struct {
 					Instructions string
 					Input        json.RawMessage
+					Tools        []struct{ Name string }
 				}
 				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
 					w.WriteHeader(http.StatusBadRequest)
@@ -154,17 +158,27 @@ func TestCodexRestartRequests(t *testing.T) {
 				}
 				assert.Equal(t, instructions, req.Instructions)
 				chatRequests++
+				var toolsOffered []string
+				for _, tool := range req.Tools {
+					toolsOffered = append(toolsOffered, tool.Name)
+				}
+				if chatRequests <= 2 {
+					assert.Equal(t, []string{"wait_for"}, toolsOffered)
+				} else {
+					assert.Contains(t, toolsOffered, "read_file")
+					assert.NotContains(t, toolsOffered, "wait_for")
+				}
 				var want []map[string]any
 				switch chatRequests {
 				case 1:
 					want = restartInput
 				case 2:
-					want = append(restartInput, functionCall("lookup", "read_file", "{}"), codexHistoryResult("lookup", "tool result"))
+					want = append(restartInput, restartCall, restartResult)
 				case 3:
 					want = append(prefix,
 						codexHistoryText("user", archive),
-						codexHistoryCall("lookup", "read_file", "{}"),
-						codexHistoryResult("lookup", "tool result"),
+						codexHistoryCall("pause", "wait_for", "{}"),
+						restartResult,
 						codexHistoryText("assistant", "done"),
 						codexHistoryText("user", restartWireText))
 				default:
@@ -179,7 +193,7 @@ func TestCodexRestartRequests(t *testing.T) {
 					}
 				}
 				if chatRequests == 1 {
-					emitCompletion(w, functionCall("lookup", "read_file", "{}"))
+					emitCompletion(w, restartCall)
 					return
 				}
 				emitCompletion(w, followUpTestAnswer("done"))
@@ -192,14 +206,20 @@ func TestCodexRestartRequests(t *testing.T) {
 				return "tool result"
 			})
 			session := conversation.New(m, store, key)
-			reply, err := session.ReplyAfterRestart(ctx)
+			waits := 0
+			restartCtx := tools.WithTelegramWait(ctx, func(context.Context) tools.WaitReason {
+				waits++
+				return tools.WaitCommand
+			})
+			reply, err := session.ReplyAfterRestart(restartCtx)
 			require.NoError(t, err)
 			require.Equal(t, "done", reply)
 			reply, err = session.Reply(ctx, restartWireText)
 			require.NoError(t, err)
 			require.Equal(t, "done", reply)
 			require.Equal(t, 3, chatRequests)
-			require.Equal(t, 1, executions)
+			require.Equal(t, 1, waits)
+			require.Zero(t, executions)
 			if tc.compact {
 				require.Equal(t, 1, summaries)
 			} else {

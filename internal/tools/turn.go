@@ -54,6 +54,14 @@ func withTurnTool(ctx context.Context, tool turnTool) context.Context {
 }
 
 func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
+	if conversation.IsRestartTurn(ctx) {
+		// A restart marker does not confer the original request's tool grants.
+		bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
+		active := slices.DeleteFunc(slices.Clone(bound), func(tool turnTool) bool {
+			return tool.ctx.Err() != nil || tool.def.Name != "wait_for" && tool.def.Name != doNothing.Name
+		})
+		return &TurnTools{ctx: ctx, bound: active}
+	}
 	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
 	if completionOnly {
 		base = nil

@@ -43,10 +43,10 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 		b.warnImageReplay(imageErr)
 		progressCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(progressCtx, images))
 		result, err = session.Compact(progressCtx)
-		finish()
+		receipt := finish()
 		if err == nil {
 			notice = chatcommands.CompactionReceipt(result)
-			if result.Outcome == conversation.CompactionApplied && strings.Contains(progress.shown, notice) {
+			if result.Outcome == conversation.CompactionApplied && strings.Contains(receipt.Text, notice) {
 				return nil
 			}
 		}
@@ -113,6 +113,8 @@ func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key)
 
 func (work laneWork) kind() string {
 	switch {
+	case work.restart:
+		return "重启恢复"
 	case work.timer != nil:
 		return "定时器"
 	case work.shell != nil:

@@ -183,7 +183,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。
 
-正常启动会在新库及其配套文件均不存在时自动创建 `flashclaw.sqlite3` 和所需目录。旧双库部署先按[空库切换说明](sqlite-cutover.md)停服并备份；新版不读取或导入旧数据库。已启用的单库后续如需改表，按[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)执行 `migrate-storage`，不重建。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。图片文件保存到 `<data-dir>/image/<前两位>/<图片ID>`；没设置 `--data-dir` 时用工作区的 `image/`。SQLite 按会话检查图片访问权限。数据库同级的 `flashclaw.sqlite3.media/` 保存按会话隔离的普通附件，也保留首次单库版本已保存的图片供回读；`flashclaw.sqlite3.telegram-recovery.<bot-id>/` 保存 Telegram 重启标记。
+正常启动会在新库及其配套文件均不存在时自动创建 `flashclaw.sqlite3` 和所需目录。旧双库部署先按[空库切换说明](sqlite-cutover.md)停服并备份；新版不读取或导入旧数据库。已启用的单库后续如需改表，按[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)执行 `migrate-storage`，不重建。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。图片文件保存到 `<data-dir>/image/<前两位>/<图片ID>`；没设置 `--data-dir` 时用工作区的 `image/`。SQLite 按会话检查图片访问权限。数据库同级的 `flashclaw.sqlite3.media/` 保存按会话隔离的普通附件，也保留首次单库版本已保存的图片供回读。Telegram 和飞书的正常停服续跑标记保存在同一 SQLite 库中。升级已有单库时先执行 `migrate-storage`。旧 Telegram 重启标记目录可人工清理，服务会保留目录原样。
 
 ## 从 `--config` 升级（systemd）
 

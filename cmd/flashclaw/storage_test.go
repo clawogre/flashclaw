@@ -96,7 +96,6 @@ func TestOpenStorageRejectsUnpreparedOrOrphanedState(t *testing.T) {
 		{"existing empty file", "", "was not initialized"},
 		{"orphaned WAL", "-wal", "must be absent"},
 		{"orphaned media", ".media", "must be absent"},
-		{"orphaned restart marker", ".telegram-recovery.101", "must be absent"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()

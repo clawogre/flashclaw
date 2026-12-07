@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
 )
 
 // The polling handler enqueues updates. Only the topic worker removes them.
@@ -341,7 +343,7 @@ func (q *topicInbox) discardStopped(selected incoming) []string {
 	slices.SortStableFunc(previews, func(a, b dropped) int { return cmp.Compare(a.arrival, b.arrival) })
 	lines := make([]string, 0, len(previews))
 	for _, item := range previews {
-		lines = append(lines, "🟠 已丢弃消息「"+item.preview+"」")
+		lines = append(lines, conversation.DroppedInputLine(item.preview))
 	}
 	return lines
 }

@@ -85,5 +85,5 @@ summary_model:
 ## 运维与恢复
 
 - 默认布局在工作区的 `memory/` 保存全部 Markdown。使用 `--data-dir` 时，工作区保留 `memory/MEMORY.md`，自动 Markdown 写到 `<data-dir>/memory/`。旧记忆队列和独立汇总库随切换检查点归档。
-- 停止写入后一起备份主库、媒体和 Markdown。使用一致的检查点恢复，包括 Telegram 重启标记目录。见[单库切换说明](sqlite-cutover.md)。
+- 停止写入后一起备份主库、媒体和 Markdown。使用一致的检查点恢复。两端重启标记随主库备份。见[单库切换说明](sqlite-cutover.md)。
 - 删除或修改记忆不等于删除原始聊天历史、追踪或备份。不要提交真实记忆、队列或带凭据的配置。
