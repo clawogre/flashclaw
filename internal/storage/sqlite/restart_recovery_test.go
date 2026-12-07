@@ -17,18 +17,21 @@ func TestRestartRecoveryStorage(t *testing.T) {
 	for _, upgrade := range []bool{false, true} {
 		name := "fresh"
 		if upgrade {
-			name = "baseline upgrade"
+			name = "upgrade from version 2"
 		}
 		t.Run(name, func(t *testing.T) {
 			ctx := t.Context()
 			path := filepath.Join(t.TempDir(), Filename)
 			if upgrade {
-				const baseline = "migrations/00001_workspace.sql"
-				migration, err := workspaceMigrations.ReadFile(baseline)
-				require.NoError(t, err)
+				prior := fstest.MapFS{}
+				for _, name := range []string{"migrations/00001_workspace.sql", "migrations/00002_session_id.sql"} {
+					migration, err := workspaceMigrations.ReadFile(name)
+					require.NoError(t, err)
+					prior[name] = &fstest.MapFile{Data: migration}
+				}
 				writer, _, err := openWriter(path, true)
 				require.NoError(t, err)
-				require.NoError(t, prepareSchema(ctx, writer, fstest.MapFS{baseline: {Data: migration}}, true, false))
+				require.NoError(t, prepareSchema(ctx, writer, prior, true, false))
 				_, err = writer.ExecContext(ctx, `INSERT INTO channel_chats
 					(channel,connector_key,principal_key,external_chat_key,chat_kind,display_name)
 					VALUES ('telegram','bot:1','2','-3','group','preserved group')`)
