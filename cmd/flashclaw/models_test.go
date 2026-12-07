@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"image"
 	"image/png"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -620,4 +622,102 @@ func TestArkPlanProvider(t *testing.T) {
 	_, err = selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture prompt"}})
 	require.ErrorContains(t, err, "307")
 	assert.Equal(t, []string{"inference", "inference"}, calls[len(calls)-2:])
+}
+
+func TestXProxyProviderAssembly(t *testing.T) {
+	const discovered = "Served[Chat]"
+	var discoveryCalls, inferenceCalls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Empty(t, r.Header.Get("Authorization"))
+		switch r.URL.Path {
+		case "/v1/models":
+			assert.Equal(t, http.MethodGet, r.Method)
+			if discoveryCalls.Add(1) != 2 {
+				http.Error(w, "private fixture", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			fmt.Fprint(w, `{"object":"list","data":[{"id":"Served[Chat]"},{"id":"Served[Chat]"}]}`)
+		case "/v1/responses":
+			assert.Equal(t, http.MethodPost, r.Method)
+			var req struct {
+				Model     string
+				Stream    bool
+				Reasoning map[string]string
+			}
+			if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+				return
+			}
+			if inferenceCalls.Add(1) == 1 {
+				assert.Equal(t, discovered, req.Model)
+				assert.Equal(t, map[string]string{"effort": "low"}, req.Reasoning)
+			} else {
+				assert.Equal(t, "Local[Summary]", req.Model)
+				assert.Equal(t, map[string]string{"effort": "medium"}, req.Reasoning)
+			}
+			assert.True(t, req.Stream)
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprint(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture reply"}]}]}}`+"\n\n")
+		default:
+			t.Errorf("unexpected request path %s", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	cfg := config.Config{
+		Providers:    map[string]config.Provider{"local": {Backend: "x-proxy", BaseURL: server.URL + "/v1", Models: []string{"Manual[Chat]"}}},
+		Model:        config.Model{Ref: "local/Manual[Chat]", ReasoningEffort: "low"},
+		SummaryModel: &config.Model{Ref: "local/Local[Summary]", ReasoningEffort: "medium"},
+	}
+	router, err := modelsFromConfig(cfg, "Fixture prompt", nil, nil)
+	require.NoError(t, err)
+	assert.Zero(t, discoveryCalls.Load())
+	assert.Zero(t, inferenceCalls.Load())
+	assert.Equal(t, cfg.Model.Ref, router.DefaultModelRef())
+	assert.Equal(t, []string{"local"}, router.ModelProviders())
+	assert.Nil(t, router.providers["local"].oauth)
+
+	ctx := t.Context()
+	entries, cached, err := router.ModelCatalog(ctx, "local")
+	require.ErrorContains(t, err, "HTTP 503")
+	assert.NotContains(t, err.Error(), "private fixture")
+	assert.False(t, cached)
+	assert.Equal(t, []model.CatalogEntry{{ID: "Manual[Chat]"}}, entries)
+
+	entries, cached, err = router.ModelCatalog(ctx, "local")
+	require.NoError(t, err)
+	assert.False(t, cached)
+	assert.Equal(t, []model.CatalogEntry{{ID: "Manual[Chat]"}, {ID: discovered}}, entries)
+
+	entries, cached, err = router.ModelCatalog(ctx, "local")
+	require.Error(t, err)
+	assert.True(t, cached)
+	assert.Equal(t, []model.CatalogEntry{{ID: "Manual[Chat]"}, {ID: discovered, Stale: true}}, entries)
+	assert.EqualValues(t, 3, discoveryCalls.Load())
+
+	selected, err := router.ResolveTopicModel("local/" + discovered)
+	require.NoError(t, err)
+	reply, err := selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+	require.NoError(t, err)
+	assert.Equal(t, "Fixture reply", reply)
+	summary, err := router.Summarize(ctx, "fixture transcript")
+	require.NoError(t, err)
+	assert.Equal(t, "Fixture reply", summary)
+	assert.EqualValues(t, 2, inferenceCalls.Load())
+}
+
+func TestXProxyProviderRejectsCredentials(t *testing.T) {
+	for _, provider := range []config.Provider{
+		{Backend: "x-proxy", APIKey: "fixture-key"},
+		{Backend: "x-proxy", AccessKeyID: "fixture-key"},
+		{Backend: "x-proxy", SecretAccessKey: "fixture-key"},
+	} {
+		cfg := config.Config{
+			Providers: map[string]config.Provider{"local": provider},
+			Model:     config.Model{Ref: "local/Fixture[Chat]"},
+		}
+		_, err := modelsFromConfig(cfg, "", nil, nil)
+		require.ErrorContains(t, err, "does not accept credentials")
+		assert.NotContains(t, err.Error(), "fixture-key")
+	}
 }

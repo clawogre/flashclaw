@@ -58,9 +58,24 @@ Gemini 目录分页读取支持 `generateContent` 的候选对话模型，隐藏
 
 Gemini 使用流式推理、原生图片和现有工具权限。同一轮工具续接按原顺序重放服务返回的签名部件。新轮次沿用可见对话与工具结果记录，已保存的工具轮以历史文本提供给 Gemini。签名仅在当前轮的 Gemini 推理过程中保留。Gemini 原生图片请求同时受配置的字节限制与后端 20,000,000 字节上限约束。
 
+### X Proxy
+
+`x-proxy` 通过本机 HTTP API 提供流式对话、函数工具、图片输入和摘要。省略 `base_url` 时使用 `http://127.0.0.1:8321/v1`。自定义地址必须使用数字环回 IP（例如 `127.0.0.1` 或 `[::1]`），可指定端口，路径须为 `/v1` 或 `/v1/`。连接无需凭据，不使用环境代理或跟随重定向。
+
+```yaml
+providers:
+  local:
+    backend: x-proxy
+    models: ["Example-Model[Chat]"]
+model:
+  ref: "local/Example-Model[Chat]"
+```
+
+将示例模型 ID 换成服务提供的原始 ID，保留其大小写和括号。启动时不访问服务。Telegram 与飞书的 `/models` 菜单按需读取 `GET /v1/models`，并沿用手填目录和上次成功发现结果的回退规则。推理使用 `POST /v1/responses` 并要求流以 `response.completed` 确认完成。也可用同一供应商配置独立的 `summary_model`。
+
 ## 模型思考等级
 
-`model.reasoning_effort` 仅适用于 `codex-oauth` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
+`model.reasoning_effort` 适用于 `codex-oauth` 和 `x-proxy` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
 
 ```yaml
 model:

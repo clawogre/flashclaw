@@ -40,6 +40,7 @@ type turnModels struct {
 type configuredProvider struct {
 	connection config.Provider
 	oauth      *codex.Session
+	xProxy     *codex.LocalProxy
 	copilot    *model.CopilotSession
 	catalog    *model.Catalog
 	gemini     *model.Gemini
@@ -136,7 +137,7 @@ func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 		return fixedTurnModel{m}, nil
 	}
 	params := m.chat
-	if p.oauth == nil {
+	if p.oauth == nil && p.xProxy == nil {
 		params.ReasoningEffort = ""
 	}
 	chat, err := p.newModel(name, params, m.prompt, m.registry, m.logger)
@@ -179,6 +180,16 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 				return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
 			}
 			provider.catalog = model.NewCatalog(connection.Models, nil)
+		case "x-proxy":
+			if connection.APIKey != "" || connection.AccessKeyID != "" || connection.SecretAccessKey != "" {
+				return turnModels{}, fmt.Errorf("providers.%s: x-proxy does not accept credentials", id)
+			}
+			proxy, err := codex.NewLocalProxy(connection.BaseURL)
+			if err != nil {
+				return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
+			}
+			provider.xProxy = proxy
+			provider.catalog = model.NewCatalog(connection.Models, proxy.DiscoverModels)
 		case "codex-oauth":
 			if connection.BaseURL != "" || connection.APIKey != "" {
 				return turnModels{}, fmt.Errorf("providers.%s: codex-oauth uses the built-in endpoint and login state", id)
@@ -235,7 +246,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			provider.catalog = model.NewCatalog(connection.Models, management.DiscoverModels)
 			provider.usage = management.Usage
 		default:
-			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth, github-copilot, google-gemini or ark-agent-plan", id)
+			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth, github-copilot, google-gemini, ark-agent-plan or x-proxy", id)
 		}
 		result.providers[id] = provider
 	}
@@ -272,8 +283,15 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 		}
 		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 	}
+	if p.xProxy != nil {
+		backend, err := p.xProxy.NewModel(name, prompt, params.ReasoningEffort)
+		if err != nil {
+			return nil, err
+		}
+		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
+	}
 	if strings.TrimSpace(params.ReasoningEffort) != "" {
-		return nil, errors.New("reasoning_effort requires the codex-oauth backend")
+		return nil, errors.New("reasoning_effort requires the codex-oauth or x-proxy backend")
 	}
 	if p.copilot != nil {
 		return p.copilot.NewModel(name, prompt).WithTools(registry).WithImageRequestBudget(budget), nil

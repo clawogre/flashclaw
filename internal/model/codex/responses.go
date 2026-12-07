@@ -33,10 +33,10 @@ var (
 
 const maxCodexRequestBytes = 2 << 20
 
-// Model implements the Codex Responses transport without creating server-side
-// conversation state. Provider reasoning items are retained for one turn only.
+// Model implements Responses inference with explicit conversation input.
 type Model struct {
 	session          *Session
+	local            *LocalProxy
 	inference        client
 	name             string
 	prompt           string
@@ -50,6 +50,20 @@ func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, e
 	if session == nil {
 		return nil, errors.New("missing Codex OAuth session")
 	}
+	m, err := newResponsesModel(name, prompt, reasoningEffort)
+	if err != nil {
+		return nil, err
+	}
+	// Reuse the transport and redirect policy without extending the OAuth timeout.
+	m.session = session
+	m.inference = session.client
+	httpClient := *m.inference.http
+	httpClient.Timeout = 10 * time.Minute
+	m.inference.http = &httpClient
+	return m, nil
+}
+
+func newResponsesModel(name, prompt, reasoningEffort string) (*Model, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("model ID is required")
 	}
@@ -59,12 +73,21 @@ func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, e
 	default:
 		return nil, errors.New("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, or unset")
 	}
-	// Reuse the transport and redirect policy without extending the OAuth timeout.
-	inference := session.client
-	httpClient := *inference.http
-	httpClient.Timeout = 10 * time.Minute
-	inference.http = &httpClient
-	return &Model{session: session, inference: inference, name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
+	return &Model{name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
+}
+
+func (m *Model) provider() string {
+	if m.local != nil {
+		return "x-proxy"
+	}
+	return "codex-oauth"
+}
+
+func (m *Model) traceTurn(operation string) string {
+	if m.local != nil {
+		return "x-proxy." + operation
+	}
+	return "codex." + operation
 }
 
 // TextCounter returns the default encoding for Codex OAuth requests.
@@ -88,7 +111,7 @@ func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
 
 func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (reply string, err error) {
 	defer func() { err = conversation.WorkInterruption(ctx, err) }()
-	ctx, turn := tracing.StartTurn(ctx, "codex.complete", "")
+	ctx, turn := tracing.StartTurn(ctx, m.traceTurn("complete"), "")
 	defer func() { turn.End(err) }()
 	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
 	if err != nil {
@@ -142,15 +165,18 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			input = append(input, userInput(text))
 		}
 	}
-	sessionID := conversation.RoutingSessionID(ctx)
-	if sessionID == "" {
-		sessionID = generatedid.New(generatedid.Route)
-	}
-	routing := turnRouting{sessionID: sessionID}
-	req := map[string]any{
-		"prompt_cache_key": sessionID,
-		"model":            m.name, "store": false, "stream": true, "instructions": m.prompt,
-		"text": map[string]string{"verbosity": "low"}, "include": []string{"reasoning.encrypted_content"},
+	var routing *turnRouting
+	req := map[string]any{"model": m.name, "stream": true, "instructions": m.prompt}
+	if m.local == nil {
+		sessionID := conversation.RoutingSessionID(ctx)
+		if sessionID == "" {
+			sessionID = generatedid.New(generatedid.Route)
+		}
+		routing = &turnRouting{sessionID: sessionID}
+		req["prompt_cache_key"] = sessionID
+		req["store"] = false
+		req["text"] = map[string]string{"verbosity": "low"}
+		req["include"] = []string{"reasoning.encrypted_content"}
 	}
 	reasoning := map[string]string{}
 	if m.reasoningEffort != "" {
@@ -158,7 +184,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	// Do not stream partial reasoning from a visual request to Telegram before
 	// the completed response has been validated.
-	if len(imageParts) == 0 && conversation.HasReasoningSummarySink(ctx) {
+	if m.local == nil && len(imageParts) == 0 && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -178,6 +204,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		if len(functions) != 0 {
 			req["tools"] = functions
+			if m.local != nil {
+				req["tool_choice"] = "auto"
+			}
 		}
 	}
 	seen := map[string]bool{}
@@ -204,7 +233,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		var followUps []string
-		options := responseOptions{routing: &routing, imageCount: model.ImagePartCount(imageParts), rejectEcho: func(body string) error {
+		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts), rejectEcho: func(body string) error {
 			if err := vision.RejectModelImageEcho(imageParts, true, body); err != nil {
 				return err
 			}
@@ -290,9 +319,19 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			switch item.Type {
 			case "function_call":
 				item.CallID = ids.Add(item.CallID)
+				if m.local != nil {
+					item = responseItem{Type: item.Type, CallID: item.CallID, Name: item.Name, Arguments: item.Arguments, Status: item.Status}
+				}
 				wireIDs = append(wireIDs, item.CallID)
 				input = append(input, item)
-			case "reasoning", "message":
+			case "reasoning":
+				if m.local == nil {
+					input = append(input, item)
+				}
+			case "message":
+				if m.local != nil {
+					item = responseItem{Type: item.Type, Role: item.Role, Content: item.Content, Status: item.Status}
+				}
 				input = append(input, item)
 			}
 		}
@@ -468,9 +507,13 @@ func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error
 }
 
 func (m *Model) completeRound(ctx context.Context, b []byte, options responseOptions, validate func(completion) error) (result completion, err error) {
-	cred, err := m.session.credentials(ctx)
-	if err != nil {
-		return completion{}, err
+	var cred credentials
+	options.local = m.local != nil
+	if !options.local {
+		cred, err = m.session.credentials(ctx)
+		if err != nil {
+			return completion{}, err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return completion{}, err
@@ -482,10 +525,17 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if options.operation != "" {
 		operation = options.operation
 	}
-	generation := tracing.StartGeneration(ctx, "codex-oauth", operation, m.name, b)
+	generation := tracing.StartGeneration(ctx, m.provider(), operation, m.name, b)
 	options.generation = generation
 	phase := "request"
 	var requestReason string
+	if options.local {
+		defer func() {
+			if reason := ProtocolReason(err); reason != "" {
+				err = fmt.Errorf("%w: %s", ErrLocalProxyProtocol, reason)
+			}
+		}()
+	}
 	defer func() {
 		if generation == nil {
 			return
@@ -512,41 +562,38 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		}
 		generation.End(phase, reason)
 	}()
-	c := m.inference
+
 	if err := ctx.Err(); err != nil {
 		return completion{}, err
 	}
 	m.imageBudget.WarnOutbound(operation, len(b), options.imageCount)
-	headers := map[string]string{
-		"Authorization": "Bearer " + cred.Access, "ChatGPT-Account-Id": cred.Account, "OpenAI-Beta": "responses=experimental", "Accept": "text/event-stream",
-	}
-	if routing := options.routing; routing != nil {
-		headers["session-id"] = routing.sessionID
-		if routing.authorizationGeneration != cred.authorizationGeneration {
-			routing.authorizationGeneration = cred.authorizationGeneration
-			routing.state = ""
-		}
-		if routing.state != "" {
-			headers[turnStateHeader] = routing.state
-		}
-	}
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
 	if err != nil {
 		return completion{}, err
 	}
 	defer release()
-	resp, err := c.post(dispatch, c.endpoints.responses, "application/json", bytes.NewReader(b), headers)
-	if err != nil {
-		if resp == nil {
-			requestReason = classifyRequestFailure(err)
+	var resp *http.Response
+	if options.local {
+		requestCtx, cancel := context.WithTimeout(dispatch, 10*time.Minute)
+		defer cancel()
+		resp, err = m.local.request(requestCtx, http.MethodPost, "/responses", "text/event-stream", bytes.NewReader(b))
+		if err != nil {
+			return completion{}, err
 		}
-		if ctx.Err() != nil {
-			return completion{}, ctx.Err()
+	} else {
+		resp, err = m.postOAuth(dispatch, b, options.routing, cred)
+		if err != nil {
+			if resp == nil {
+				requestReason = classifyRequestFailure(err)
+			}
+			if ctx.Err() != nil {
+				return completion{}, ctx.Err()
+			}
+			if requestReason != "" {
+				return completion{}, &inferenceRequestError{cause: err, reason: requestReason}
+			}
+			return completion{}, fmt.Errorf("send Codex inference request: %w", err)
 		}
-		if requestReason != "" {
-			return completion{}, &inferenceRequestError{cause: err, reason: requestReason}
-		}
-		return completion{}, fmt.Errorf("send Codex inference request: %w", err)
 	}
 	defer resp.Body.Close()
 	generation.HTTPStatus(resp.StatusCode)
@@ -564,6 +611,23 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		return completion{}, err
 	}
 	return result, validate(result)
+}
+
+func (m *Model) postOAuth(ctx context.Context, body []byte, routing *turnRouting, cred credentials) (*http.Response, error) {
+	headers := map[string]string{
+		"Authorization": "Bearer " + cred.Access, "ChatGPT-Account-Id": cred.Account, "OpenAI-Beta": "responses=experimental", "Accept": "text/event-stream",
+	}
+	if routing != nil {
+		headers["session-id"] = routing.sessionID
+		if routing.authorizationGeneration != cred.authorizationGeneration {
+			routing.authorizationGeneration = cred.authorizationGeneration
+			routing.state = ""
+		}
+		if routing.state != "" {
+			headers[turnStateHeader] = routing.state
+		}
+	}
+	return m.inference.post(ctx, m.inference.endpoints.responses, "application/json", bytes.NewReader(body), headers)
 }
 
 type inputItem struct {
@@ -795,6 +859,7 @@ type turnRouting struct {
 }
 
 type responseOptions struct {
+	local         bool
 	routing       *turnRouting
 	imageCount    int
 	operation     string
@@ -805,7 +870,20 @@ type responseOptions struct {
 }
 
 func (o responseOptions) diagnostic(cause error, data string, readErr error, limit int) error {
+	if o.local {
+		return cause
+	}
 	return model.WithProviderDiagnostic(cause, data, readErr, limit, o.rejectEcho)
+}
+
+func (o responseOptions) classifyError(status int, codes ...string) error {
+	if !o.local {
+		return classifyError(status, codes...)
+	}
+	if slices.Contains(codes, "model_not_found") {
+		return model.ErrModelNotFound
+	}
+	return nil
 }
 
 func (o responseOptions) streamFailure(cause error, data string) error {
@@ -832,7 +910,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		if tooLarge || (options.compaction && decodeErr == nil && model.IsContextOverflow(payload.Error.Code, payload.Error.Type)) {
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode))
 		}
-		if e := classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
+		if e := options.classifyError(resp.StatusCode, payload.Error.Code, payload.Error.Type); e != nil {
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", e, resp.StatusCode))
 		}
 		if options.imageCount != 0 && model.IsImageRefusalStatus(resp.StatusCode) && decodeErr == nil && jsontext.Value(raw).IsValid() && payload.Error.RefusesImageInput() {
@@ -842,6 +920,9 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 		if options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
+		}
+		if options.local {
+			return completion{}, fmt.Errorf("x-proxy inference HTTP %d", resp.StatusCode)
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
@@ -1028,11 +1109,14 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed", "response.done":
-			if ev.Response.Status != "completed" && (options.compaction || ev.Response.Status != "") {
+			if options.local && ev.Type != "response.completed" {
+				continue
+			}
+			if ev.Response.Status != "completed" && (options.local || options.compaction || ev.Response.Status != "") {
 				if options.compaction && ev.contextOverflow() {
 					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data)
 				}
-				if e := classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
+				if e := options.classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 					return completion{}, options.streamFailure(e, data)
 				}
 				if options.imageCount != 0 && ev.Response.Status == "failed" && jsontext.Value(data).IsValid() && ev.Response.Error.RefusesImageInput() {
@@ -1044,7 +1128,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				output:    ev.Response.Output,
 				completed: ev.Response.Status == "completed" && !refused && jsontext.Value(data).IsValid(),
 			}
-			if options.operation == "model.compaction" && !result.completed {
+			if (options.local || options.operation == "model.compaction") && !result.completed {
 				return completion{}, sseInvalidEvent
 			}
 			text, err := completedText(result.output, options.compaction)
@@ -1064,7 +1148,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			if options.compaction && ev.contextOverflow() {
 				return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data)
 			}
-			if e := classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
+			if e := options.classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
 				return completion{}, options.streamFailure(e, data)
 			}
 			if options.imageCount != 0 && jsontext.Value(data).IsValid() {
