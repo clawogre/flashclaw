@@ -19,6 +19,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite"
 )
 
 func TestModelReasoningEffortConfig(t *testing.T) {
@@ -86,7 +87,7 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	}
 }
 
-func TestDispatchStorageCommands(t *testing.T) {
+func TestDispatchMigrateStorage(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
 	require.NoError(t, os.Chmod(data, 0700))
 	writeConfig(t, filepath.Join(data, config.DefaultPath), "{}\n")
@@ -96,7 +97,8 @@ func TestDispatchStorageCommands(t *testing.T) {
 	path := filepath.Join(data, "database", "flashclaw.sqlite3")
 	require.Error(t, run("migrate-storage"))
 	require.NoFileExists(t, path)
-	require.NoError(t, run("init-storage"))
+	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
+	require.NoError(t, sqlite.CreateFresh(t.Context(), path))
 	require.NoError(t, run("migrate-storage"))
 	require.FileExists(t, path)
 	require.NoDirExists(t, path+".media")

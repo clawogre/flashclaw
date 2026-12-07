@@ -53,7 +53,7 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, create, up
 			return errors.New("not a FlashClaw single database; old databases are not migrated")
 		}
 		if !create {
-			return errors.New("workspace database was not initialized; use init-storage for a new workspace")
+			return errors.New("workspace database was not initialized")
 		}
 		fresh = true
 	default:

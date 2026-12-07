@@ -127,7 +127,6 @@ func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(workspaceDir, "memory", "MEMORY.md"), []byte(note), 0600))
 	// A regular file where the generated memory directory should be makes the worker unavailable.
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "memory"), nil, 0600))
-	require.NoError(t, initStorage(ctx, cfg.Storage, layout))
 
 	key := conversation.Key{ChatID: 1}
 	identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}

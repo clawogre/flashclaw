@@ -43,16 +43,6 @@ func serviceDatabasePath(cfg config.Storage, layout workspace.Layout) (string, e
 	return filepath.Abs(path)
 }
 
-func initStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) error {
-	path, err := serviceDatabasePath(cfg, layout)
-	if err != nil {
-		return err
-	}
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	return createStorage(startup, path)
-}
-
 func createStorage(ctx context.Context, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create workspace database directory: %w", err)
