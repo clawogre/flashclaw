@@ -167,13 +167,22 @@ type ScopedIdentity struct {
 	Identity Identity
 }
 
-// sessionID serializes validation and replacement in an immediate write transaction.
+// sessionID reads valid IDs directly. Missing or invalid IDs are rechecked and
+// replaced in an immediate write transaction.
 func (s *Store) sessionID(ctx context.Context, scope Scope) (string, error) {
 	if err := s.check(scope); err != nil {
 		return "", err
 	}
+	current, err := s.readQueries.GetSessionID(ctx, scope.id)
+	if err != nil {
+		return "", fmt.Errorf("read conversation session ID: %w", err)
+	}
+	if current.Valid && generatedid.Valid(generatedid.Session, current.String) {
+		return current.String, nil
+	}
+
 	var id string
-	err := s.write(ctx, func(q *db.Queries) error {
+	err = s.write(ctx, func(q *db.Queries) error {
 		current, err := q.GetSessionID(ctx, scope.id)
 		if err != nil {
 			return err

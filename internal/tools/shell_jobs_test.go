@@ -337,9 +337,9 @@ func TestShellCapacityBeforeSpawn(t *testing.T) {
 	_, err := os.Stat(filepath.Join(workspace, fmt.Sprintf("started-%d", rejected[0].index)))
 	require.ErrorIs(t, err, os.ErrNotExist)
 
-	// A foreground process already owns a slot, so even a short command is
-	// rejected until capacity is released.
-	_, err = shells.execute(store.sessionContext(ctx, shellTestScope.Key), shellTestScope, allowed, ShellArgs{Command: "touch short-command", Description: "Short fixture"})
+	// A full manager rejects even a short command before trying to resolve
+	// its session ID. This context deliberately has no session binding.
+	_, err = shells.execute(ctx, shellTestScope, allowed, ShellArgs{Command: "touch short-command", Description: "Short fixture"})
 	require.ErrorContains(t, err, "command was not started")
 	_, err = os.Stat(filepath.Join(workspace, "short-command"))
 	require.ErrorIs(t, err, os.ErrNotExist)
@@ -711,6 +711,88 @@ func (s shellLaunchValidationStore) ShellGeneration(ctx context.Context, key con
 	generation, err := s.shellTestStore.ShellGeneration(ctx, key)
 	s.afterGeneration()
 	return generation, err
+}
+
+type blockedShellSessionLookup struct {
+	*sqlite.TextHistory
+	resolved chan struct{}
+	release  <-chan struct{}
+}
+
+func (s blockedShellSessionLookup) SessionID(ctx context.Context, key conversation.Key) (string, error) {
+	id, err := s.TextHistory.SessionID(ctx, key)
+	close(s.resolved)
+	select {
+	case <-s.release:
+		return id, err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestManagedShellLifecycleDuringSessionLookup(t *testing.T) {
+	for _, tc := range []struct{ name, launchError string }{
+		{"committed reset", "shell session has changed"},
+		{"failed reset", "shell session has changed"},
+		{"shutdown", "background shell service is stopping"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			store := openShellTestStore(t, t.TempDir())
+			other := shellTestScope
+			other.ThreadID++
+			store.bind(t, other.Key)
+			workspace := shellTestWorkspace(t)
+			shells := newTestBackgroundShells(t, ctx, store, workspace)
+
+			resolved, release := make(chan struct{}), make(chan struct{})
+			lookup := blockedShellSessionLookup{TextHistory: store.histories[shellTestScope.Key], resolved: resolved, release: release}
+			turn := conversation.New(nil, lookup, shellTestScope.Key).WithSessionID(ctx)
+			stale := make(chan error, 1)
+			go func() {
+				_, err := shells.execute(turn, shellTestScope, func() bool { return true }, ShellArgs{
+					Command: "printf stale > stale-marker", Description: "fixture",
+				})
+				stale <- err
+			}()
+			waitShellTest(t, ctx, resolved)
+
+			// Another conversation must be able to launch while the lookup is blocked.
+			otherLaunch := make(chan error, 1)
+			go func() {
+				_, err := startTestShell(store, shells, ctx, other, "exec sleep 30", "fixture")
+				otherLaunch <- err
+			}()
+			require.NoError(t, waitShellTest(t, ctx, otherLaunch))
+
+			resetFailure := errors.New("fixture reset error")
+			lifecycleDone := make(chan error, 1)
+			go func() {
+				if tc.name == "shutdown" {
+					shells.Close()
+					lifecycleDone <- nil
+					return
+				}
+				lifecycleDone <- shells.ResetTopic(ctx, shellTestScope.Key, func(ctx context.Context) error {
+					if tc.name == "failed reset" {
+						return resetFailure
+					}
+					return store.ResetContext(ctx, shellTestScope.Key)
+				})
+			}()
+			lifecycleErr := waitShellTest(t, ctx, lifecycleDone)
+			if tc.name == "failed reset" {
+				require.ErrorIs(t, lifecycleErr, resetFailure)
+			} else {
+				require.NoError(t, lifecycleErr)
+			}
+			close(release)
+			require.ErrorContains(t, waitShellTest(t, ctx, stale), tc.launchError)
+			_, err := os.Stat(filepath.Join(workspace, "stale-marker"))
+			require.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
 }
 
 func TestManagedShellServiceCancellationBeforeSpawn(t *testing.T) {

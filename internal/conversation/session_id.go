@@ -10,6 +10,9 @@ import (
 
 type sessionIDKey struct{}
 
+// ErrNoSessionIDScope indicates that no persistent session ID resolver is bound.
+var ErrNoSessionIDScope = errors.New("session ID scope is unavailable")
+
 type sessionIDBinding struct {
 	key  Key
 	load func(context.Context) (string, error)
@@ -51,7 +54,7 @@ func SessionIDFor(ctx context.Context, key Key) (string, error) {
 
 func (b sessionIDBinding) resolve(ctx context.Context) (string, error) {
 	if b.load == nil {
-		return "", errors.New("session ID scope is unavailable")
+		return "", ErrNoSessionIDScope
 	}
 	id, err := b.load(ctx)
 	if err != nil {
