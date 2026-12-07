@@ -30,8 +30,9 @@ type incoming struct {
 	group             bool
 	privateAuthorized bool
 	quotedTimer       bool
+	questionClick     *questionClick
+	questionContext   string
 	questionParent    string
-	questionText      string // Validated literal text before conversation-history quoting.
 }
 
 const maxMessageBody = 32 << 10
@@ -152,8 +153,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	default:
 		return incoming{}, messageKey{}
 	}
-	literal := strings.TrimSpace(body.Text)
-	in.text = literal
+	in.text = strings.TrimSpace(body.Text)
 	if !unlisted {
 		in.quoteText()
 	}
@@ -177,8 +177,8 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if in.command != "" {
 		in.fileParent = ""
 	}
-	if parent := value(msg.ParentId); literal != "" && messageID.MatchString(parent) {
-		in.questionParent, in.questionText = parent, literal
+	if parent := value(msg.ParentId); messageID.MatchString(parent) {
+		in.questionParent = parent
 	}
 	return in, messageKey{}
 }

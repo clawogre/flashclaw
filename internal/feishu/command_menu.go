@@ -61,7 +61,7 @@ func (m *commandMenus) clear(chat string) {
 func (m *commandMenus) callback(q *inbox, questions *questions) func(context.Context, *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 	return func(ctx context.Context, evt *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
 		if !validCardAction(m.cfg, evt) || evt.Event.Action.Value["menu"] == nil {
-			return questions.callback(ctx, evt)
+			return questions.callback(ctx, q, evt)
 		}
 		if m.accept(ctx, q, evt) {
 			return &callback.CardActionTriggerResponse{}, nil

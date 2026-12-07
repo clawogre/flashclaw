@@ -99,18 +99,16 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	}
 	q.pruneCompleted(time.Now())
 	scope := scopeFor(q.cfg, in)
+	if in.text == "" && in.unresolvedFileQuote() && q.questions != nil && q.questions.separateText(scope, in) {
+		// A mention-only reply to a known card is neither an answer nor a file.
+		return nil
+	}
 	key := admissionKey{scope: scope, id: in.id}
 	if _, duplicate := q.seen[key]; duplicate {
 		return nil
 	}
 	if in.command == chatcommands.Debug && q.debug != nil {
 		return q.submitDebug(in, key)
-	}
-	// Question routing takes only the question state lock and does no I/O.
-	if in.command == "" && q.questions != nil && in.questionParent != "" && q.questions.routeText(scope, in.questionParent, in.questionText) {
-		q.seen[key] = struct{}{}
-		q.complete(key)
-		return nil
 	}
 	if q.full(q.lanes[scope]) {
 		return errBusy
@@ -186,7 +184,8 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		if work.timer != nil {
 			l.timer = work.timer
 		}
-		if work.message.command != "" || len(l.waiting) == 1 && (work.timer != nil || work.followUpText() || work.message.unresolvedFileQuote()) {
+		if work.message.command != "" || len(l.waiting) == 1 &&
+			(work.timer != nil || work.message.questionClick != nil || work.followUpText() || work.message.unresolvedFileQuote()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
@@ -216,7 +215,11 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			} else if work.shell != nil {
 				q.handleShell(turn, *work.shell)
 			} else {
-				q.handle(turn, work.message)
+				in := work.message
+				if q.questions == nil || in.command != "" ||
+					q.questions.route(turn, scope, &in) {
+					q.handle(turn, in)
+				}
 			}
 			cancel()
 		}
@@ -226,7 +229,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			l.timer = nil
 		} else if work.shell != nil {
 			l.shell = nil
-		} else {
+		} else if work.message.questionClick == nil {
 			q.complete(admissionKey{scope: scope, id: work.message.id})
 		}
 		for _, id := range l.consumed {

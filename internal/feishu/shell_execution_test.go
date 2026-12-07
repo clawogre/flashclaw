@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -34,6 +35,7 @@ func offeredShell(ctx context.Context) bool {
 }
 
 func TestFeishuTextShellExecution(t *testing.T) {
+	t.Setenv("FLASHCLAW_SESSION_ID", "inherited-spoof")
 	for _, kind := range []string{"p2p", "group"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, logger := t.Context(), zap.NewNop()
@@ -50,6 +52,7 @@ func TestFeishuTextShellExecution(t *testing.T) {
 			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
 			t.Cleanup(executor.Close)
 			var requests int
+			var shellSessionID string
 			var replies []incoming
 			b := bot{cfg: fixtureConfig, storage: channels, scopedJobs: jobs, logger: logger, scopedShells: executor,
 				model: modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
@@ -58,8 +61,14 @@ func TestFeishuTextShellExecution(t *testing.T) {
 					bound := tools.ForTurn(modelCtx, nil)
 					args := shellFixtureArgs(t, `printf 'fixture stdout'; printf 'fixture stderr' >&2; exit 7`)
 					assert.JSONEq(t, `{"exit_code":7,"stdout":"fixture stdout","stderr":"fixture stderr","truncated":false}`, bound.Execute(modelCtx, "exec_shell", args).Output)
-					args = shellFixtureArgs(t, `printf 'ok'`)
-					assert.JSONEq(t, `{"exit_code":0,"stdout":"ok","stderr":"","truncated":false}`, bound.Execute(modelCtx, "exec_shell", args).Output)
+					args = shellFixtureArgs(t, `printf '%s' "$FLASHCLAW_SESSION_ID"`)
+					var got struct {
+						Stdout string `json:"stdout"`
+					}
+					output := bound.Execute(modelCtx, "exec_shell", args).Output
+					require.NoError(t, json.Unmarshal([]byte(output), &got))
+					require.True(t, generatedid.Valid(generatedid.Session, got.Stdout), output)
+					shellSessionID = got.Stdout
 					return "verified", nil
 				}),
 				reply: func(_ context.Context, target incoming, _ string) error {
@@ -84,6 +93,11 @@ func TestFeishuTextShellExecution(t *testing.T) {
 			b.turn(ctx, in)
 			assert.Equal(t, 1, requests)
 			assert.Equal(t, []incoming{in}, replies)
+			lane := bindFeishuFixture(t, channels, scopeFor(fixtureConfig, in))
+			persisted, err := lane.History.SessionID(ctx, lane.Key)
+			require.NoError(t, err)
+			assert.Equal(t, persisted, shellSessionID)
+			assert.Equal(t, "inherited-spoof", os.Getenv("FLASHCLAW_SESSION_ID"))
 		})
 	}
 }
@@ -247,7 +261,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	const command = `printf 'start\n' >> start-marker; while [[ ! -f release-marker ]]; do sleep 0.05; done; printf 'fixture done'`
 	boundCtx := b.bindScopedShellExecution(ctx, key, scope)
 	require.True(t, offeredShell(boundCtx))
-	bound := tools.ForTurn(boundCtx, nil)
+	bound := tools.ForTurn(session.Session.WithSessionID(boundCtx), nil)
 	launch := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, command)).Output
 	var started conversation.ShellJob
 	require.NoError(t, json.Unmarshal([]byte(launch), &started))
@@ -342,7 +356,7 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 			})
 			boundCtx := b.bindScopedShellExecution(observed, key, scope)
 			require.True(t, offeredShell(boundCtx))
-			bound := tools.ForTurn(boundCtx, nil)
+			bound := tools.ForTurn(session.Session.WithSessionID(boundCtx), nil)
 			result := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, `printf 'should not run' > marker`))
 			assert.Contains(t, result.Output, `"error":`)
 			assert.NoFileExists(t, filepath.Join(workspace, "marker"))

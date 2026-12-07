@@ -332,7 +332,7 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 				{"unsupported-write", "write_file", fmt.Sprintf(`{"path":%q,"content":"fixture","create":true}`, writePath)},
 				shellStatusCall("supported-status", timerJob.ID),
 				{"completion-list", "manage_ticker", `{"action":"list"}`},
-				startShellFixtureCall("completion-launch", 0),
+				{"completion-launch", "exec_shell", `{"command":"while [[ ! -e completion-launch ]]; do sleep .01; done; printf '%s' \"$FLASHCLAW_SESSION_ID\"","description":"构建 RPM"}`},
 			}}
 			req = waitTicker(t, ctx, requests)
 			checkWire(req)
@@ -359,9 +359,21 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			chainedExit := waitTicker(t, ctx, probe.exits)
 			checkObservedShellExit(t, chainedExit, tickerTestKey, chained.ID, 0, true)
 			require.Equal(t, timerExit.scope, chainedExit.scope)
+			sessionID, err := probe.SessionID(ctx, key)
+			require.NoError(t, err)
+			require.Equal(t, sessionID, chainedExit.job.Stdout)
 			req = waitTicker(t, ctx, requests)
 			checkWire(req)
 			checkLiveShellEvents(t, req, shellEvent(chained.ID, 0))
+			if backend == "codex" {
+				assertSessionID := func(request tickerTestRequest) {
+					t.Helper()
+					require.Equal(t, sessionID, request.sessionID)
+					require.Equal(t, sessionID, request.cacheKey)
+				}
+				assertSessionID(ordinary)
+				assertSessionID(req)
+			}
 			req.reply <- tickerTestResponse{text: "Chained fixture complete"}
 			waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "Chained fixture complete")
 		})
@@ -673,7 +685,8 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	shells := tools.NewScopedBackgroundShells(tools.WithShellHandoffDelayForTest(lifetime, 0), probe, []int64{key.ChatID}, false, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
 	t.Cleanup(shells.Close)
 	t.Cleanup(unblock)
-	set := tools.ForTurn(shells.WithTools(ctx, scope, func() bool { return true }), nil)
+	bound := shells.WithTools(ctx, scope, func() bool { return true })
+	set := tools.ForTurn(lane.Session.WithSessionID(bound), nil)
 	start := func(command string) string {
 		t.Helper()
 		gate := rand.Text()

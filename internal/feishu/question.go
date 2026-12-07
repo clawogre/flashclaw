@@ -3,10 +3,10 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
 	"strconv"
 	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
@@ -20,56 +20,50 @@ import (
 const recentQuestionCards = 256
 
 type questions struct {
-	cfg       config.Feishu
-	send      func(context.Context, incoming, int, string) (string, error)
-	sendTimer func(context.Context, string, string, string) (string, error)
-	update    func(context.Context, string, string) error
-	logger    *zap.Logger
+	cfg        config.Feishu
+	send       func(context.Context, incoming, int, string) (string, error)
+	sendDirect func(context.Context, string, string, string) (string, error)
+	update     func(context.Context, string, string) error
+	logger     *zap.Logger
 
 	mu         sync.Mutex
 	active     map[string]*question
-	cleanup    chan struct{}
-	recent     [recentQuestionCards]admissionKey
+	recent     [recentQuestionCards]string
 	nextRecent int
 }
 
 type question struct {
-	id             string
-	message        string
+	id, message    string
 	spec           tools.TelegramQuestion
 	scope          feishuScope
-	actions        chan questionAction
 	requireMention bool
 
-	// Callback and inbox routing check lifetimes under questions.mu without I/O.
-	admissionErr func() error
-
-	// Button revision, selection, readiness and final admission are guarded by questions.mu.
+	// Guarded by questions.mu. Card edits run in the chat lane.
 	revision int
 	selected uint8
-	ready    bool
-	final    bool
+	pending  bool
 }
 
-type questionAction struct {
-	choice int
-	text   string
+type questionClick struct {
+	question *question
+	choice   uint8 // Zero means submit.
+}
+
+func (click *questionClick) submits() bool {
+	return click != nil && (click.choice == 0 || click.question.spec.Mode == tools.QuestionSingle)
 }
 
 func newQuestions(cfg config.Feishu, send func(context.Context, incoming, int, string) (string, error),
 	update func(context.Context, string, string) error, logger *zap.Logger) *questions {
-	return &questions{cfg: cfg, send: send, update: update, logger: logger,
-		active: make(map[string]*question), cleanup: make(chan struct{}, maxActiveChats)}
+	return &questions{cfg: cfg, send: send, update: update, logger: logger, active: make(map[string]*question)}
 }
 
 func questionReplyKey(source string, number int) string {
 	return "question:" + source + ":" + strconv.Itoa(number)
 }
 
-// callback acknowledges in memory. Each displayed revision permits one action,
-// so redelivery and queued clicks from an old card cannot change the selection.
-func (qs *questions) callback(_ context.Context, evt *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
-	if qs.accept(evt) {
+func (qs *questions) callback(ctx context.Context, inbox *inbox, evt *callback.CardActionTriggerEvent) (*callback.CardActionTriggerResponse, error) {
+	if qs != nil && qs.accept(ctx, inbox, evt) {
 		return &callback.CardActionTriggerResponse{}, nil
 	}
 	return &callback.CardActionTriggerResponse{Toast: &callback.Toast{
@@ -90,7 +84,8 @@ func validCardAction(cfg config.Feishu, evt *callback.CardActionTriggerEvent) bo
 	return true
 }
 
-func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
+// accept reserves one action per displayed revision and queues it without I/O.
+func (qs *questions) accept(ctx context.Context, inbox *inbox, evt *callback.CardActionTriggerEvent) bool {
 	if !validCardAction(qs.cfg, evt) {
 		return false
 	}
@@ -98,179 +93,159 @@ func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
 	id, _ := e.Action.Value["question"].(string)
 	revision, _ := e.Action.Value["revision"].(string)
 	action, _ := e.Action.Value["choice"].(string)
+	inbox.mu.Lock()
+	defer inbox.mu.Unlock()
+	if ctx.Err() != nil || inbox.ctx.Err() != nil {
+		return false
+	}
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
 	q := qs.active[e.Context.OpenChatID]
-	if q == nil || !q.ready || q.admissionErr() != nil || q.message != e.Context.OpenMessageID ||
-		q.id != id || strconv.Itoa(q.revision) != revision {
+	if q == nil || q.pending || q.message != e.Context.OpenMessageID ||
+		q.id != id || strconv.Itoa(q.revision) != revision ||
+		!allowsScope(inbox.cfg, q.scope) || inbox.full(inbox.lanes[q.scope]) {
 		return false
 	}
-	var choice int
-	if action == "submit" {
-		if q.spec.Mode != tools.QuestionMulti || q.selected == 0 {
-			return false
-		}
-	} else {
-		if len(action) != 1 || action[0] < '1' || int(action[0]-'0') > len(q.spec.Options) {
-			return false
-		}
-		choice = int(action[0] - '0')
+	choice := tools.QuestionChoice(action, len(q.spec.Options))
+	if choice == 0 && (action != "submit" || q.spec.Mode != tools.QuestionMulti || q.selected == 0) {
+		return false
 	}
-	q.ready = false
-	q.final = choice == 0 || q.spec.Mode == tools.QuestionSingle
-	q.actions <- questionAction{choice: choice}
+	// The operator and receipt above authorize an input in the card's own scope.
+	in := incoming{chat: q.scope.ChatID, id: q.message, group: q.scope.ChatKind == "group",
+		privateAuthorized: q.scope.ChatKind == "p2p", questionClick: &questionClick{question: q, choice: choice}}
+	q.pending = true
+	inbox.enqueue(q.scope, laneWork{message: in})
 	return true
 }
 
-// routeText runs after inbox deduplication. It also claims replies to closed
-// cards in this scope so an expired answer cannot enter the ordinary queue.
-func (qs *questions) routeText(scope feishuScope, parent, body string) bool {
+// route runs on the chat lane so earlier input, reset, and delivery take effect
+// before resolving a quote or queued callback.
+func (qs *questions) route(ctx context.Context, scope feishuScope, in *incoming) bool {
+	qs.mu.Lock()
+	q := qs.active[scope.ChatID]
+	click := in.questionClick
+	var selected uint8
+	status := "已用文字作答"
+	if click != nil {
+		if q != click.question || q.scope != scope {
+			qs.mu.Unlock()
+			return false
+		}
+		selected = click.choice
+		if !click.submits() {
+			revision, next := q.revision+1, q.selected^selected
+			qs.mu.Unlock()
+			err := qs.edit(ctx, q, questionContent(q, revision, next, ""))
+			qs.mu.Lock()
+			if err == nil {
+				q.revision, q.selected = revision, next
+			}
+			q.pending = false
+			qs.mu.Unlock()
+			if err != nil {
+				qs.logger.Warn("Feishu question selection update failed")
+			}
+			return false
+		}
+		if selected == 0 {
+			selected = q.selected
+		}
+		in.text = tools.QuestionSelection("Feishu", selected, len(q.spec.Options))
+		status = "已提交"
+	} else {
+		if in.text == "" || q == nil || q.scope != scope || q.message != in.questionParent {
+			known := qs.knowsCard(in.questionParent)
+			qs.mu.Unlock()
+			return !known
+		}
+	}
+	qs.retire(q)
+	qs.mu.Unlock()
+	in.questionContext = q.spec.HistoryText()
+	in.questionParent = ""
+	in.fileParent = ""
+	qs.renderClosed(ctx, q, selected, status)
+	return true
+}
+
+// knowsCard runs with qs.mu held. A known card from another chat cannot be
+// answered here. The recent index only needs IDs because Feishu IDs are global.
+func (qs *questions) knowsCard(id string) bool {
+	if id == "" {
+		return false
+	}
+	if slices.Contains(qs.recent[:], id) {
+		return true
+	}
+	for _, q := range qs.active {
+		if q.message == id {
+			return true
+		}
+	}
+	return false
+}
+
+// separateText keeps known card quotes ahead of file lookup and keeps ordinary
+// text that would close an active question out of follow-ups.
+func (qs *questions) separateText(scope feishuScope, in incoming) bool {
+	if in.command != "" {
+		return false
+	}
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
-	q := qs.active[scope.ChatID]
-	if q == nil || q.scope != scope || q.message != parent {
-		return slices.Contains(qs.recent[:], admissionKey{scope: scope, id: parent})
-	}
-	if !q.final && q.admissionErr() == nil {
-		q.ready, q.final = false, true
-		q.actions <- questionAction{text: body}
-	}
-	return true
+	return qs.knowsCard(in.questionParent) || (in.followUpText() && qs.active[scope.ChatID] != nil)
 }
 
-func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {
-	return qs.askCard(ctx, scopeFor(qs.cfg, in), spec, ctx.Err, nil, func(ctx context.Context, content string) (string, error) {
+func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) error {
+	return qs.askCard(ctx, scopeFor(qs.cfg, in), spec, func(ctx context.Context, content string) (string, error) {
+		if in.questionClick != nil {
+			return qs.sendDirect(ctx, in.chat, questionReplyKey(in.id, number), content)
+		}
 		return qs.send(ctx, in, number, content)
 	})
 }
 
 func (qs *questions) askCard(ctx context.Context, scope feishuScope, spec tools.TelegramQuestion,
-	admissionErr func() error, check func(context.Context) error,
-	send func(context.Context, string) (string, error)) (tools.FeishuQuestionAnswer, error) {
-	// A text answer can follow one multi-select toggle while its patch is in
-	// flight. Final admission closes both paths before any subsequent patch.
-	q := &question{admissionErr: admissionErr, id: generatedid.New(generatedid.Question), spec: spec, scope: scope, actions: make(chan questionAction, 2)}
+	send func(context.Context, string) (string, error)) error {
+	q := &question{id: generatedid.New(generatedid.Question), spec: spec, scope: scope}
 	q.requireMention = scope.ChatKind == "group" && !slices.Contains(qs.cfg.GroupNoMentionChatIDs, scope.ChatID)
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
-	if check != nil {
-		if err := check(request); err != nil {
-			cancel()
-			return tools.FeishuQuestionAnswer{}, err
-		}
-	}
 	id, err := send(request, questionContent(q, 0, 0, ""))
 	cancel()
 	if err != nil {
-		return tools.FeishuQuestionAnswer{}, err
+		return err
+	}
+	if !messageID.MatchString(id) {
+		return errors.New("the Feishu question card has no confirmed message ID")
 	}
 	q.message = id
-	var recheck <-chan time.Time
-	valid := admissionErr
-	if check != nil {
-		valid = func() error { return check(ctx) }
-		if err := valid(); err != nil {
-			qs.mu.Lock()
-			qs.retire(q)
-			qs.mu.Unlock()
-			qs.closeAsync(ctx, q, "提问已取消")
-			return tools.FeishuQuestionAnswer{}, err
-		}
-		// Recheck while idle as well as at handoff. Callbacks and inbox
-		// routing remain in-memory and never take a database dependency.
-		ticker := time.NewTicker(time.Second)
-		defer ticker.Stop()
-		recheck = ticker.C
-	}
 	qs.mu.Lock()
-	qs.active[scope.ChatID] = q
-	q.ready = true
-	qs.mu.Unlock()
-
-	var selected uint8
-	revision := 1
-	for {
-		var action questionAction
-		var invalid error
-		select {
-		case <-ctx.Done():
-			invalid = valid()
-		case <-recheck:
-			if invalid = valid(); invalid == nil {
-				continue
-			}
-		case action = <-q.actions:
-			invalid = valid()
-		}
-		var toggleErr error
-		if invalid == nil && action.choice != 0 {
-			selected ^= 1 << (action.choice - 1)
-			if spec.Mode == tools.QuestionMulti {
-				toggleErr = qs.edit(ctx, q, questionContent(q, revision, selected, ""))
-				if check != nil {
-					invalid = valid()
-				}
-				if toggleErr == nil && invalid == nil {
-					qs.mu.Lock()
-					q.revision, q.selected, q.ready = revision, selected, !q.final
-					qs.mu.Unlock()
-					revision++
-					continue
-				}
-			}
-		}
-
-		qs.mu.Lock()
-		if toggleErr != nil && invalid == nil && q.admissionErr() == nil && q.final {
-			// Buttons are disabled during the toggle patch, so final admission
-			// guarantees a text action is already buffered.
-			action = <-q.actions
-			toggleErr = nil
-		}
-		qs.retire(q)
-		qs.mu.Unlock()
-
-		if invalid == nil {
-			invalid = valid()
-		}
-		if invalid != nil {
-			qs.closeAsync(ctx, q, "提问已取消")
-			return tools.FeishuQuestionAnswer{}, invalid
-		}
-		if toggleErr != nil {
-			qs.closeAsync(ctx, q, "提问已关闭")
-			return tools.FeishuQuestionAnswer{}, toggleErr
-		}
-
-		status := "已提交"
-		answer := tools.FeishuQuestionAnswer{Text: action.text}
-		if action.text != "" {
-			status = "已用文字作答"
-			selected = 0
-		} else {
-			for i := range spec.Options {
-				if selected&(1<<i) != 0 {
-					answer.Selected = append(answer.Selected, i+1)
-				}
-			}
-		}
-		if err := qs.edit(ctx, q, questionContent(q, revision, selected, status)); err != nil {
-			qs.logger.Warn("Feishu question result update failed")
-		}
-		if err := valid(); err != nil {
-			qs.closeAsync(ctx, q, "提问已取消")
-			return tools.FeishuQuestionAnswer{}, err
-		}
-		return answer, nil
+	old := qs.active[scope.ChatID]
+	if old != nil {
+		qs.retire(old)
 	}
+	qs.active[scope.ChatID] = q
+	qs.mu.Unlock()
+	qs.renderClosed(ctx, old, 0, "提问已关闭")
+	return nil
 }
 
-// retire is called with qs.mu held, including for a confirmed card that
-// lost authorization before it could become active.
-func (qs *questions) retire(q *question) {
-	if qs.active[q.scope.ChatID] == q {
-		delete(qs.active, q.scope.ChatID)
+func (qs *questions) close(ctx context.Context, scope feishuScope) {
+	qs.mu.Lock()
+	q := qs.active[scope.ChatID]
+	if q != nil && q.scope == scope {
+		qs.retire(q)
+	} else {
+		q = nil
 	}
-	qs.recent[qs.nextRecent] = admissionKey{scope: q.scope, id: q.message}
+	qs.mu.Unlock()
+	qs.renderClosed(ctx, q, 0, "提问已关闭")
+}
+
+// retire is called with qs.mu held.
+func (qs *questions) retire(q *question) {
+	delete(qs.active, q.scope.ChatID)
+	qs.recent[qs.nextRecent] = q.message
 	qs.nextRecent = (qs.nextRecent + 1) % len(qs.recent)
 }
 
@@ -280,17 +255,9 @@ func (qs *questions) edit(ctx context.Context, q *question, content string) erro
 	return qs.update(request, q.message, content)
 }
 
-func (qs *questions) closeAsync(ctx context.Context, q *question, status string) {
-	select {
-	case qs.cleanup <- struct{}{}:
-		go func() {
-			defer func() { <-qs.cleanup }()
-			if qs.edit(context.WithoutCancel(ctx), q, questionContent(q, 0, 0, status)) != nil {
-				qs.logger.Warn("Feishu question close failed")
-			}
-		}()
-	default:
-		qs.logger.Warn("Feishu question close skipped")
+func (qs *questions) renderClosed(ctx context.Context, q *question, selected uint8, status string) {
+	if q != nil && qs.edit(context.WithoutCancel(ctx), q, questionContent(q, 0, selected, status)) != nil {
+		qs.logger.Warn("Feishu question close failed")
 	}
 }
 
@@ -315,7 +282,7 @@ func questionContent(q *question, revision int, selected uint8, status string) s
 		addText(q.spec.ClosedText(selected) + "\n\n" + status)
 	} else {
 		addText(q.spec.Text)
-		hint := "也可以直接引用此卡片，用文字作答。"
+		hint := "也可以直接引用此卡片，用文字作答。直接发送新消息将开启新一轮并关闭此卡。"
 		if q.requireMention {
 			hint += "群聊中仍需 @ 机器人。"
 		}

@@ -309,28 +309,35 @@ func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJ
 	if !canHandoff() {
 		return nil, m.executionUnavailable()
 	}
-	// Progress can block. A stale Feishu turn must not start a new session's work.
-	if m.feishu {
-		if err := m.checkGeneration(ctx, scope); err != nil {
-			return nil, err
-		}
+
+	m.mu.Lock()
+	err = m.checkLaunch(ctx, scope.Key, epoch)
+	m.mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	// Check persisted generation around resolution. ResetTopic advances the
+	// epoch under mu before changing the generation, so the final gate also
+	// catches resets between the last read and spawn, including failed resets.
+	if err := m.checkGeneration(ctx, scope); err != nil {
+		return nil, err
+	}
+	sessionID, err := conversation.SessionIDFor(ctx, scope.Key)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.checkGeneration(ctx, scope); err != nil {
+		return nil, err
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.resetEpoch[scope.Key] != epoch {
-		return nil, errors.New("shell session has changed")
-	}
-	if err := m.launchAllowed(ctx, scope.Key); err != nil {
+	if err := m.checkLaunch(ctx, scope.Key, epoch); err != nil {
 		return nil, err
-	}
-	// Foreground processes reserve their slot until they finish or move to active.
-	if len(m.foreground)+len(m.active) >= maxBackgroundShells {
-		return nil, fmt.Errorf("background shell limit reached (%d slots); command was not started", maxBackgroundShells)
 	}
 	// The final lifetime checks, spawn and registration share the reset and
 	// shutdown gate. The process starter checks again before each spawn.
-	process, err := startGuardedShell(m.workspace, command, changed, func() error {
+	process, err := startGuardedShell(m.workspace, command, sessionID, changed, func() error {
 		if m.feishu && !canHandoff() {
 			return m.executionUnavailable()
 		}
@@ -340,6 +347,21 @@ func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJ
 		return nil, err
 	}
 	return m.manage(scope, description, process), nil
+}
+
+// checkLaunch is called with m.mu held.
+func (m *BackgroundShells) checkLaunch(ctx context.Context, key conversation.Key, epoch uint64) error {
+	if m.resetEpoch[key] != epoch {
+		return errors.New("shell session has changed")
+	}
+	if err := m.launchAllowed(ctx, key); err != nil {
+		return err
+	}
+	// Foreground processes reserve their slot until they finish or move to active.
+	if len(m.foreground)+len(m.active) >= maxBackgroundShells {
+		return fmt.Errorf("background shell limit reached (%d slots); command was not started", maxBackgroundShells)
+	}
+	return nil
 }
 
 func (m *BackgroundShells) checkGeneration(ctx context.Context, scope conversation.ShellJobScope) error {

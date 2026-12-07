@@ -7,18 +7,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
+	"flashclaw/internal/tools"
 )
 
 func TestCodexTurnRouting(t *testing.T) {
@@ -65,7 +70,7 @@ func TestCodexTurnRouting(t *testing.T) {
 		assert.NoError(t, json.NewDecoder(r.Body).Decode(&req))
 		if i == 0 {
 			sessionID = r.Header.Get("session-id")
-			assert.True(t, generatedid.Valid(generatedid.Route, sessionID))
+			assert.True(t, generatedid.Valid(generatedid.Session, sessionID))
 		}
 		assert.Equal(t, sessionID, r.Header.Get("session-id"))
 		assert.Equal(t, sessionID, req.CacheKey)
@@ -150,21 +155,122 @@ func TestCodexCapturesTurnStateAtSSEDispatch(t *testing.T) {
 	}
 }
 
-type unavailableRoutingStore struct{ conversation.ContextStore }
+type unavailableSessionStore struct{ conversation.ContextStore }
 
-func (unavailableRoutingStore) RoutingSessionID(context.Context, conversation.Key) (string, error) {
-	return "", errors.New("synthetic routing storage failure")
+func (unavailableSessionStore) SessionID(context.Context, conversation.Key) (string, error) {
+	return "", errors.New("synthetic session storage failure")
 }
 
-type fixedRoutingStore struct{ conversation.ContextStore }
-
-const fixedRoute = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-
-func (fixedRoutingStore) RoutingSessionID(context.Context, conversation.Key) (string, error) {
-	return fixedRoute, nil
+type fixedSessionStore struct {
+	conversation.ContextStore
+	id string
 }
 
-func TestCodexRoutingAcrossConversations(t *testing.T) {
+const fixedSessionID = "ses_ABCDEFGHIJKLMNOP"
+
+func (s fixedSessionStore) SessionID(context.Context, conversation.Key) (string, error) {
+	return s.id, nil
+}
+
+type recoveringSessionStore struct {
+	*sqlite.TextHistory
+	recovered atomic.Bool
+	initialID string
+}
+
+func (s *recoveringSessionStore) SessionID(ctx context.Context, key conversation.Key) (string, error) {
+	if !s.recovered.Load() {
+		if s.initialID != "" {
+			return s.initialID, nil
+		}
+		return "", errors.New("synthetic session storage failure")
+	}
+	return s.TextHistory.SessionID(ctx, key)
+}
+
+func TestCodexSessionFallbackDisablesShellForTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name, initialID string
+		bound           bool
+	}{
+		{name: "bound shell after lookup error", bound: true},
+		{name: "base shell after lookup error"},
+		{name: "bound shell after invalid ID", initialID: "ses_invalid", bound: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			workspace := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(workspace, "note"), []byte("synthetic note"), 0600))
+			key := conversation.Key{ChatID: -1}
+			_, channels := storetest.Open(t, t.TempDir())
+			bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+			store := &recoveringSessionStore{TextHistory: bound.History, initialID: tc.initialID}
+			persisted, err := bound.History.SessionID(ctx, key)
+			require.NoError(t, err)
+			if tc.bound {
+				var jobs sqlite.ChannelJobs
+				jobs.Bind(bound)
+				shells := tools.NewScopedBackgroundShells(ctx, &jobs, []int64{key.ChatID}, false, workspace, zap.NewNop(), nil)
+				t.Cleanup(shells.Close)
+				scope, ok := shells.Scope(ctx, key)
+				require.True(t, ok)
+				ctx = shells.WithTools(ctx, scope, nil)
+			}
+
+			ids := make(chan string, 2)
+			var requests atomic.Int32
+			m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
+				var body struct {
+					CacheKey string `json:"prompt_cache_key"`
+					Tools    []tools.Definition
+					Input    []followUpTestItem
+				}
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+					return
+				}
+				id := r.Header.Get("session-id")
+				assert.True(t, generatedid.Valid(generatedid.Session, id))
+				assert.Equal(t, id, body.CacheKey)
+				assert.NotEqual(t, persisted, id)
+				for _, def := range body.Tools {
+					assert.NotEqual(t, tools.ExecShellName, def.Name)
+				}
+				switch requests.Add(1) {
+				case 1:
+					ids <- id
+					store.recovered.Store(true)
+					emitCompletion(w,
+						functionCall("shell", tools.ExecShellName, `{"command":"printf ran > ran","description":"test marker"}`),
+						functionCall("read", "read_file", `{"path":"note"}`))
+				case 2:
+					ids <- id
+					outputs := make(map[string]string)
+					for _, item := range body.Input {
+						if item.Type == "function_call_output" {
+							outputs[item.CallID] = item.Output
+						}
+					}
+					assert.Contains(t, outputs["shell"], "persistent session ID could not be resolved")
+					assert.Contains(t, outputs["read"], "synthetic note")
+					emitCompletion(w, followUpTestAnswer("finished"))
+				default:
+					t.Error("unexpected Codex request")
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+			m.tools = tools.New(workspace)
+			reply, err := conversation.New(m, store, key).Reply(ctx, "synthetic message")
+			require.NoError(t, err)
+			assert.Equal(t, "finished", reply)
+			require.Len(t, ids, 2)
+			assert.Equal(t, <-ids, <-ids)
+			_, err = os.Stat(filepath.Join(workspace, "ran"))
+			assert.ErrorIs(t, err, os.ErrNotExist)
+		})
+	}
+}
+
+func TestCodexSessionIDAcrossConversations(t *testing.T) {
 	type request struct {
 		sessionID, cacheKey string
 		turnState           []string
@@ -185,7 +291,8 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 	}
 	firstKey := conversation.Key{ChatID: -1, ThreadID: 10}
 	secondKey := conversation.Key{ChatID: -2, ThreadID: 10}
-	first := conversation.New(m, bind(firstKey), firstKey)
+	firstStore := storetest.Bind(t, channels, storetest.TelegramIdentity(firstKey), firstKey).History
+	first := conversation.New(m, firstStore, firstKey)
 	second := conversation.New(m, bind(secondKey), secondKey)
 	readRequest := func() request {
 		t.Helper()
@@ -198,23 +305,24 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 		require.NoError(t, err)
 		got := readRequest()
 		assert.Empty(t, got.turnState)
-		require.NotEmpty(t, got.sessionID)
+		require.True(t, generatedid.Valid(generatedid.Session, got.sessionID))
 		assert.Equal(t, got.sessionID, got.cacheKey)
 		return got.sessionID
 	}
-	id := turn(first)
-	assert.True(t, generatedid.Valid(generatedid.Route, id))
+	id, err := firstStore.SessionID(t.Context(), firstKey)
+	require.NoError(t, err)
+	assert.Equal(t, id, turn(first))
 	assert.NotEqual(t, id, turn(second))
 	assert.Equal(t, id, turn(first))
 	require.NoError(t, first.Reset(t.Context()))
 	assert.NotEqual(t, id, turn(first))
 
-	_, err := m.SummarizeMemory(t.Context(), "day", "synthetic transcript")
+	_, err = m.SummarizeMemory(t.Context(), "day", "synthetic transcript")
 	require.NoError(t, err)
 	assert.Equal(t, request{}, readRequest())
 
 	fallbackKey := conversation.Key{ChatID: -3}
-	fallback := conversation.New(m, unavailableRoutingStore{bind(fallbackKey)}, fallbackKey)
+	fallback := conversation.New(m, unavailableSessionStore{bind(fallbackKey)}, fallbackKey)
 	assert.NotEqual(t, turn(fallback), turn(fallback))
 
 	bareTurn := func() string {
@@ -229,6 +337,8 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 	}
 	assert.NotEqual(t, bareTurn(), bareTurn())
 	fixedKey := conversation.Key{ChatID: -4}
-	fixed := conversation.New(m, fixedRoutingStore{bind(fixedKey)}, fixedKey)
-	assert.Equal(t, fixedRoute, turn(fixed))
+	fixed := conversation.New(m, fixedSessionStore{bind(fixedKey), fixedSessionID}, fixedKey)
+	assert.Equal(t, fixedSessionID, turn(fixed))
+	malformed := conversation.New(m, fixedSessionStore{bind(fixedKey), "ses_invalid"}, fixedKey)
+	assert.NotEqual(t, turn(malformed), turn(malformed))
 }

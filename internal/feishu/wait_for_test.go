@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -229,15 +230,17 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 
 func TestFeishuWaitQueue(t *testing.T) {
 	for _, tc := range []struct {
-		name, args, result string
-		items              []incoming
-		consume            int
-		elapsed, wakeAfter time.Duration
-		cancel, quotedFile bool
+		name, args, result           string
+		items                        []incoming
+		consume                      int
+		elapsed, wakeAfter           time.Duration
+		cancel, question, quotedFile bool
 	}{
 		{name: "default timeout", args: `{}`, result: `{"reason":"timeout"}`, elapsed: time.Minute},
 		{name: "long timeout", args: `{"seconds":300}`, result: `{"reason":"timeout"}`, elapsed: 5 * time.Minute},
 		{name: "parent deadline", args: `{"seconds":3600}`, result: `{"error":"tool call canceled"}`, elapsed: 10 * time.Minute},
+		{name: "ordinary text bypasses active question", args: `{}`, result: `{"reason":"queued_turn"}`, question: true,
+			items: []incoming{{text: "queued"}}},
 		{name: "long wait follow-up", args: `{"seconds":3600}`, result: `{"reason":"follow_up"}`,
 			items: []incoming{{text: "queued"}}, elapsed: 2 * time.Minute, wakeAfter: 2 * time.Minute},
 		{name: "invalid", args: `{"seconds":3601}`, result: `{"error":"seconds must be an integer from 1 to 3600"}`, items: []incoming{{text: "queued"}}},
@@ -323,6 +326,10 @@ func TestFeishuWaitQueue(t *testing.T) {
 					}
 				})
 				defer q.close()
+				if tc.question {
+					q.questions = newQuestions(fixtureConfig, nil, nil, zap.NewNop())
+					q.questions.active[first.chat] = &question{scope: scope, message: "om_question"}
+				}
 				require.NoError(t, q.submit(t.Context(), first))
 				var queued []incoming
 				for i, item := range tc.items {
@@ -367,4 +374,184 @@ func TestFeishuWaitQueue(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestFeishuWaitQuestionCallbacks(t *testing.T) {
+	for _, tc := range []struct {
+		name, action, want             string
+		mode                           tools.QuestionMode
+		selected                       uint8
+		submit, sendText, quote, group bool
+	}{
+		{name: "multi toggle on", mode: tools.QuestionMulti, action: "2", want: "✓ Beta"},
+		{name: "multi toggle off", mode: tools.QuestionMulti, action: "2", selected: 2, want: "Beta"},
+		{name: "toggle then ordinary text", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true},
+		{name: "toggle then quoted answer", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true, quote: true},
+		{name: "toggle then group question quote", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true, quote: true, group: true},
+		{name: "single submits", mode: tools.QuestionSingle, action: "2", want: "✅ Beta", submit: true},
+		{name: "multi submits", mode: tools.QuestionMulti, action: "submit", selected: 2, want: "✅ Beta", submit: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				first := incoming{chat: "oc_private", id: "om_wait", text: "start", privateAuthorized: true}
+				if tc.group {
+					first = incoming{chat: "oc_group", id: "om_wait", text: "start", group: true}
+				}
+				scope := scopeFor(fixtureConfig, first)
+				card := &question{id: "ask_test", message: "om_card", scope: scope, selected: tc.selected,
+					spec: tools.TelegramQuestion{Text: "Choose", Mode: tc.mode,
+						Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}}
+				edits := make(chan string, 2)
+				qs := newQuestions(fixtureConfig, nil, func(_ context.Context, id, content string) error {
+					assert.Equal(t, card.message, id)
+					edits <- content
+					return nil
+				}, zap.NewNop())
+				qs.active[scope.ChatID] = card
+				waited := make(chan string, 1)
+				answers := make(chan incoming, 1)
+				q := newInbox(ctx, fixtureConfig, func(_ context.Context, in incoming) {
+					answers <- in
+				})
+				defer q.close()
+				q.questions = qs
+				wake := inboxTimer(first, -1)
+				q.handleTimer = func(ctx context.Context, _ tickerWake) {
+					turn := ctx.(queuedTurnContext)
+					ctx = turn.withTurnInput(ctx, scope, turnInputOptions{
+						claimed: func() bool { return true },
+						resolveQuote: func(_ context.Context, in incoming) incoming {
+							assert.Fail(t, "known question card reached file quote lookup")
+							return in
+						},
+					})
+					got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
+					batch, err := conversation.TakeFollowUps(ctx)
+					assert.NoError(t, err)
+					assert.Empty(t, batch)
+					waited <- got.Output
+				}
+				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, tc.selected, "")}
+				choices := cardChoices(t, displayed.content)
+				require.True(t, q.tryAdmitTimer(ctx, wake))
+				synctest.Wait()
+				require.True(t, qs.accept(ctx, q, actionEvent(displayed, choices[tc.action])))
+				synctest.Wait()
+				if tc.submit {
+					require.Len(t, waited, 1)
+					assert.JSONEq(t, `{"reason":"queued_turn"}`, <-waited)
+					q.workers.Wait()
+					require.Len(t, answers, 1)
+					assert.Equal(t, "通过 Feishu 按钮选择了第 2 项。", (<-answers).text)
+				}
+				require.Len(t, edits, 1, "the selected state is reflected before later input")
+				updated := <-edits
+				assert.Contains(t, updated, tc.want)
+				if tc.name == "multi toggle off" {
+					assert.NotContains(t, updated, "✓ Beta")
+				}
+				if !tc.submit {
+					require.Empty(t, waited, "changing a selection must not end the wait early")
+					assert.Empty(t, answers, "changing a selection must not start a turn")
+					if !tc.sendText {
+						time.Sleep(5 * time.Second)
+						q.workers.Wait()
+						require.Len(t, waited, 1)
+						assert.JSONEq(t, `{"reason":"timeout"}`, <-waited)
+						assert.Empty(t, answers)
+					} else {
+						const answer = "Later message"
+						var parent, questionContext string
+						if tc.quote {
+							parent, questionContext = card.message, questionHistory
+						}
+						in, ok := accept(fixtureConfig, questionTextEvent(t, tc.group, first.chat, "om_answer", parent, answer))
+						require.True(t, ok)
+						if tc.group {
+							assert.True(t, in.unresolvedFileQuote())
+							empty, accepted := accept(fixtureConfig, questionTextEvent(t, true, first.chat, "om_empty", parent, ""))
+							require.True(t, accepted)
+							require.NoError(t, q.submit(ctx, empty))
+							synctest.Wait()
+							assert.Empty(t, waited, "a mention without an answer must not wake the wait")
+						}
+						require.NoError(t, q.submit(ctx, in))
+						synctest.Wait()
+						require.Len(t, waited, 1, "later text must resume the wait without a timeout")
+						assert.JSONEq(t, `{"reason":"queued_turn"}`, <-waited)
+						q.workers.Wait()
+						require.Len(t, answers, 1)
+						got := <-answers
+						assert.Equal(t, answer, got.text)
+						assert.Equal(t, questionContext, got.questionContext)
+						assert.False(t, got.hasFileCandidate())
+						require.NoError(t, q.submit(ctx, in))
+						q.workers.Wait()
+						assert.Empty(t, answers)
+					}
+				}
+				assert.Zero(t, q.pending)
+				assert.Empty(t, q.lanes)
+			})
+		})
+	}
+}
+
+func TestFeishuWaitAcceptsToggleAcrossWaitDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		first := incoming{chat: "oc_private", privateAuthorized: true}
+		wake := inboxTimer(first, -1)
+		scope := wake.mapping.Scope
+		card := &question{id: "ask_test", message: "om_card", scope: scope,
+			spec: tools.TelegramQuestion{Text: "Choose", Mode: tools.QuestionMulti,
+				Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}}
+		patchStarted, releasePatch := make(chan struct{}), make(chan struct{})
+		var events []string
+		qs := newQuestions(fixtureConfig, nil, func(ctx context.Context, id, content string) error {
+			assert.Equal(t, card.message, id)
+			if !strings.Contains(content, "✓ Beta") {
+				return nil
+			}
+			close(patchStarted)
+			select {
+			case <-releasePatch:
+				events = append(events, "patched")
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}, zap.NewNop())
+		qs.active[scope.ChatID] = card
+		q := newInbox(ctx, fixtureConfig, func(_ context.Context, in incoming) {
+			events = append(events, in.text)
+		})
+		defer q.close()
+		q.questions = qs
+		q.handleTimer = func(ctx context.Context, _ tickerWake) {
+			turn := ctx.(queuedTurnContext)
+			ctx = turn.withTurnInput(ctx, scope, turnInputOptions{})
+			got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
+			assert.JSONEq(t, `{"reason":"timeout"}`, got.Output)
+			events = append(events, "timeout")
+		}
+		displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, "")}
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		synctest.Wait()
+		require.True(t, qs.accept(ctx, q, actionEvent(displayed, cardChoices(t, displayed.content)["2"])))
+		<-patchStarted
+		for _, text := range []string{"one", "two"} {
+			in, ok := accept(fixtureConfig, questionTextEvent(t, false, first.chat, "om_"+text, "", text))
+			require.True(t, ok)
+			require.NoError(t, q.submit(ctx, in))
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Empty(t, events, "later messages cannot overtake the admitted click")
+		close(releasePatch)
+		q.workers.Wait()
+		assert.Equal(t, []string{"patched", "timeout", "one", "two"}, events)
+		assert.EqualValues(t, 2, card.selected)
+	})
 }

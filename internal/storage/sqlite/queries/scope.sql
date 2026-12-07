@@ -23,14 +23,10 @@ INSERT INTO context_epochs (conversation_id) VALUES (sqlc.arg(conversation_id))
 ON CONFLICT(conversation_id) WHERE closed_at IS NULL DO NOTHING;
 
 -- name: GetSettings :one
-SELECT model_ref, routing_session_id, generation FROM conversations WHERE id=sqlc.arg(conversation_id);
+SELECT model_ref, generation FROM conversations WHERE id=sqlc.arg(conversation_id);
 
 -- name: SetModel :exec
 UPDATE conversations SET model_ref=sqlc.narg(model_ref) WHERE id=sqlc.arg(conversation_id);
-
--- name: SetRoute :execrows
-UPDATE conversations SET routing_session_id=sqlc.narg(routing_session_id)
-WHERE id=sqlc.arg(conversation_id) AND generation=sqlc.arg(generation);
 
 -- name: ListCandidateConversations :many
 SELECT c.id, h.chat_kind, h.external_chat_key, c.external_thread_key
@@ -39,12 +35,14 @@ WHERE h.channel=sqlc.arg(channel) AND h.connector_key=sqlc.arg(connector_key)
   AND h.principal_key=sqlc.arg(principal_key) AND c.id>sqlc.arg(after_id)
 ORDER BY c.id LIMIT sqlc.arg(page_size);
 
--- name: EnsureRoute :one
-UPDATE conversations SET routing_session_id=coalesce(routing_session_id, sqlc.arg(candidate))
-WHERE id=sqlc.arg(conversation_id) RETURNING CAST(routing_session_id AS TEXT);
+-- name: GetSessionID :one
+SELECT session_id FROM conversations WHERE id=sqlc.arg(conversation_id);
+
+-- name: SetSessionID :exec
+UPDATE conversations SET session_id=sqlc.narg(session_id) WHERE id=sqlc.arg(conversation_id);
 
 -- name: ResetConversation :exec
-UPDATE conversations SET generation=generation+1, routing_session_id=NULL WHERE id=sqlc.arg(conversation_id);
+UPDATE conversations SET generation=generation+1, session_id=NULL WHERE id=sqlc.arg(conversation_id);
 
 -- name: GetGeneration :one
 SELECT generation FROM conversations WHERE id=sqlc.arg(conversation_id);

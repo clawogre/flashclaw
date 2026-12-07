@@ -26,7 +26,7 @@ type guardedShell struct {
 	stderr     shellOutput
 }
 
-func startGuardedShell(workspace, command string, changed chan<- struct{}, check func() error) (backgroundProcess, error) {
+func startGuardedShell(workspace, command, sessionID string, changed chan<- struct{}, check func() error) (backgroundProcess, error) {
 	var readers, writers [2]*os.File
 	started := false
 	defer func() {
@@ -70,7 +70,7 @@ func startGuardedShell(workspace, command string, changed chan<- struct{}, check
 		return nil, fmt.Errorf("start shell guard: %w", err)
 	}
 
-	cmd := newShellCommand(workspace, command)
+	cmd := newShellCommand(workspace, command, sessionID)
 	cmd.SysProcAttr.Pgid = guard.Process.Pid
 	p := &guardedShell{
 		cmd: cmd, guard: guard, liveness: writer, exit: make(chan struct{}),

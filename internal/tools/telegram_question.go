@@ -6,6 +6,8 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf16"
@@ -83,6 +85,36 @@ func (q TelegramQuestion) ClosedText(selected uint8) string {
 		text.WriteString(option.Label())
 	}
 	return text.String()
+}
+
+// HistoryText renders the question and its ordered options for the model.
+func (q TelegramQuestion) HistoryText() string {
+	var text strings.Builder
+	text.WriteString(q.Text)
+	text.WriteByte('\n')
+	for i, option := range q.Options {
+		fmt.Fprintf(&text, "\n%d. %s", i+1, option.Text)
+	}
+	return text.String()
+}
+
+// QuestionChoice validates a one-based button action and returns its selection bit.
+func QuestionChoice(action string, count int) uint8 {
+	if len(action) != 1 || action[0] < '1' || int(action[0]-'1') >= count {
+		return 0
+	}
+	return 1 << (action[0] - '1')
+}
+
+// QuestionSelection describes the selected option numbers in a new user turn.
+func QuestionSelection(channel string, mask uint8, count int) string {
+	var picks []string
+	for i := range count {
+		if mask&(1<<i) != 0 {
+			picks = append(picks, strconv.Itoa(i+1))
+		}
+	}
+	return "通过 " + channel + " 按钮选择了第 " + strings.Join(picks, "、") + " 项。"
 }
 
 func (o *QuestionOption) UnmarshalJSON(data []byte) error {
@@ -179,17 +211,11 @@ func parseQuestion(args string) (TelegramQuestion, error) {
 	return q, nil
 }
 
-type FeishuQuestionAnswer struct {
-	Selected []int  `json:"selected,omitempty"`
-	Text     string `json:"text,omitempty"`
-}
-
-// WithFeishuQuestion binds the shared question schema to a tool result in the
-// running model turn. Only the Feishu transport supplies the answer.
-func WithFeishuQuestion(ctx context.Context, ask func(context.Context, TelegramQuestion) (FeishuQuestionAnswer, error)) context.Context {
+// WithFeishuQuestion ends the turn only after Feishu confirms the card.
+func WithFeishuQuestion(ctx context.Context, send func(context.Context, TelegramQuestion) error) context.Context {
 	def := telegramQuestion
-	def.Description = "Ask the user a question on a Feishu card. Use single for one choice or multi for several choices. The user can also reply directly in text. Call this tool on its own and continue using the returned one-based selected indices or the literal text answer."
-	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
+	def.Description = "Ask one question on a Feishu card as the final reply in this turn. Use single for one choice or multi for several choices. The user can also quote the card to answer in text. Call this tool on its own. Any answer starts a new turn."
+	return withTurnTool(ctx, turnTool{def: def, terminal: true, execute: func(ctx context.Context, args string) TurnResult {
 		q, err := parseQuestion(args)
 		if err != nil {
 			return TurnResult{Output: resultJSON(nil, err)}
@@ -197,7 +223,9 @@ func WithFeishuQuestion(ctx context.Context, ask func(context.Context, TelegramQ
 		if err := ctx.Err(); err != nil {
 			return TurnResult{Err: err, Output: resultJSON(nil, err)}
 		}
-		answer, err := ask(ctx, q)
-		return TurnResult{Err: err, Output: resultJSON(answer, err)}
+		if err := send(ctx, q); err != nil {
+			return TurnResult{Err: err, Output: resultJSON(nil, err)}
+		}
+		return TurnResult{Output: `{"status":"sent"}`, Terminal: &TerminalReply{Text: q.HistoryText()}}
 	}})
 }

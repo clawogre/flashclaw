@@ -13,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 )
 
 type sessionHistoryModel struct {
@@ -66,10 +67,12 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEqual(t, tg.scope.ID(), fs.scope.ID())
 
-	var route string
+	var sessionID string
 	calls := []conversation.ToolCall{{ID: "same-id", Name: "read_file", Arguments: "{}"}}
 	model := sessionHistoryModel{complete: func(ctx context.Context, _ []conversation.Message) (string, error) {
-		route = conversation.RoutingSessionID(ctx)
+		var err error
+		sessionID, err = conversation.SessionID(ctx)
+		require.NoError(t, err)
 		record, err := conversation.RecordToolRound(ctx, "first batch", calls)
 		require.NoError(t, err)
 		require.NoError(t, record(0, "saved output"))
@@ -93,7 +96,7 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	reply, err := tgSession.Reply(conversation.WithReplyTarget(turnCtx, "prior reference"), strings.Repeat("initial ", 50))
 	require.NoError(t, err)
 	assert.Equal(t, "saved answer", reply)
-	require.NotEmpty(t, route)
+	require.True(t, generatedid.Valid(generatedid.Session, sessionID))
 
 	silent := conversation.New(sessionHistoryModel{complete: func(ctx context.Context, messages []conversation.Message) (string, error) {
 		require.Len(t, messages, 1)
@@ -102,6 +105,10 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	}}, fs, key)
 	_, err = silent.Reply(conversation.WithSilentCompletion(ctx, func() bool { return true }), "Feishu input")
 	require.NoError(t, err)
+	fsID, err := fs.SessionID(ctx, key)
+	require.NoError(t, err)
+	assert.True(t, generatedid.Valid(generatedid.Session, fsID))
+	assert.NotEqual(t, sessionID, fsID)
 	fsState, err := fs.LoadContext(ctx, key)
 	require.NoError(t, err)
 	fsRows, err := store.History(ctx, fs.scope, 0, fsState.LastID, 1)
@@ -138,7 +145,9 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, interrupted, recovered.StableID)
 	selectedModel := sessionHistoryModel{complete: func(ctx context.Context, messages []conversation.Message) (string, error) {
-		assert.Equal(t, route, conversation.RoutingSessionID(ctx))
+		currentID, err := conversation.SessionID(ctx)
+		require.NoError(t, err)
+		assert.Equal(t, sessionID, currentID)
 		require.Len(t, messages, 8)
 		assert.Equal(t, "first batch", messages[1].Content)
 		assert.Equal(t, "saved output", messages[1].ToolRound.Calls[0].HistoryResult())
@@ -174,9 +183,9 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	result, err := tgSession.Compact(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, conversation.CompactionApplied, result.Outcome)
-	compactedRoute, err := tg.RoutingSessionID(ctx, key)
+	compactedID, err := tg.SessionID(ctx, key)
 	require.NoError(t, err)
-	assert.Equal(t, route, compactedRoute)
+	assert.Equal(t, sessionID, compactedID)
 
 	require.NoError(t, tgSession.Reset(ctx))
 	reset, err := tg.LoadContext(ctx, key)
@@ -186,9 +195,9 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	ref, err := tg.TopicModel(ctx, key)
 	require.NoError(t, err)
 	assert.Equal(t, "provider/model", ref)
-	newRoute, err := tg.RoutingSessionID(ctx, key)
+	newID, err := tg.SessionID(ctx, key)
 	require.NoError(t, err)
-	assert.NotEqual(t, route, newRoute)
+	assert.NotEqual(t, sessionID, newID)
 	archive, err := tg.NewestTurns(ctx, key, 0, reset.LastID, 3)
 	require.NoError(t, err)
 	require.Len(t, archive, 3)
@@ -200,9 +209,11 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	assert.ErrorIs(t, err, ErrNotFound)
 	_, err = tg.BeginTurn(ctx, key, "revoked")
 	assert.ErrorIs(t, err, ErrNotFound)
+	_, err = tg.SessionID(ctx, key)
+	assert.ErrorIs(t, err, ErrNotFound)
 }
 
-func TestRoutingSessionIDConcurrentInitialization(t *testing.T) {
+func TestSessionIDConcurrentInitialization(t *testing.T) {
 	ctx := t.Context()
 	store, path := fixtureStore(t)
 	writer, err := OpenExisting(ctx, path)
@@ -217,42 +228,76 @@ func TestRoutingSessionIDConcurrentInitialization(t *testing.T) {
 	second, err := writer.BindTextHistory(ctx, identity, nil, key, allowFixture, false)
 	require.NoError(t, err)
 
-	type result struct {
-		route string
-		err   error
+	var sharedID string
+	for _, previous := range []struct {
+		name  string
+		value any
+	}{
+		{"uninitialized", nil},
+		{"legacy", "rte_ABCDEFGHIJKLMNOP"},
+		{"wrong length", "ses_short"},
+		{"wrong alphabet", "ses_ABCDEFGHIJKLMNO+"},
+		{"extra bytes", "ses_ABCDEFGHIJKLMNOP\x00"},
+		{"valid", "ses_ABCDEFGHIJKLMNOP"},
+	} {
+		t.Run(previous.name, func(t *testing.T) {
+			_, err := store.db.ExecContext(ctx, "UPDATE conversations SET session_id=? WHERE id=?", previous.value, first.scope.id)
+			require.NoError(t, err)
+			type result struct {
+				id  string
+				err error
+			}
+			start := make(chan struct{})
+			results := make(chan result, 2)
+			for _, history := range []*TextHistory{first, second} {
+				go func() {
+					<-start
+					id, err := history.SessionID(ctx, key)
+					results <- result{id, err}
+				}()
+			}
+			close(start)
+			a, b := <-results, <-results
+			require.NoError(t, a.err)
+			require.NoError(t, b.err)
+			require.True(t, generatedid.Valid(generatedid.Session, a.id))
+			assert.Equal(t, a.id, b.id)
+			if previous.name == "valid" {
+				assert.Equal(t, previous.value, a.id)
+			} else {
+				assert.NotEqual(t, previous.value, a.id)
+			}
+			sharedID = a.id
+		})
 	}
-	start := make(chan struct{})
-	results := make(chan result, 2)
-	for _, history := range []*TextHistory{first, second} {
-		go func() {
-			<-start
-			route, err := history.RoutingSessionID(ctx, key)
-			results <- result{route, err}
-		}()
-	}
-	close(start)
-	a, b := <-results, <-results
-	require.NoError(t, a.err)
-	require.NoError(t, b.err)
-	require.NotEmpty(t, a.route)
-	assert.Equal(t, a.route, b.route)
 
 	otherKey := conversation.Key{ChatID: 23, ThreadID: 5}
 	identity.Thread = "topic:5"
 	other, err := store.BindTextHistory(ctx, identity, nil, otherKey, allowFixture, false)
 	require.NoError(t, err)
-	otherRoute, err := other.RoutingSessionID(ctx, otherKey)
+	otherID, err := other.SessionID(ctx, otherKey)
 	require.NoError(t, err)
-	assert.NotEqual(t, a.route, otherRoute)
+	assert.NotEqual(t, sharedID, otherID)
+
+	otherChatKey := conversation.Key{ChatID: 24, ThreadID: 4}
+	identity.Chat, identity.Thread = "-24", "topic:4"
+	otherChat, err := store.BindTextHistory(ctx, identity, nil, otherChatKey, allowFixture, false)
+	require.NoError(t, err)
+	otherChatID, err := otherChat.SessionID(ctx, otherChatKey)
+	require.NoError(t, err)
+	assert.NotEqual(t, sharedID, otherChatID)
 
 	require.NoError(t, first.ResetContext(ctx, key))
-	resetRoute, err := second.RoutingSessionID(ctx, key)
+	cleared, err := writer.queries.GetSessionID(ctx, second.scope.id)
 	require.NoError(t, err)
-	require.NotEmpty(t, resetRoute)
-	assert.NotEqual(t, a.route, resetRoute)
-	unchanged, err := other.RoutingSessionID(ctx, otherKey)
+	assert.False(t, cleared.Valid)
+	resetID, err := second.SessionID(ctx, key)
 	require.NoError(t, err)
-	assert.Equal(t, otherRoute, unchanged)
+	require.NotEmpty(t, resetID)
+	assert.NotEqual(t, sharedID, resetID)
+	unchanged, err := other.SessionID(ctx, otherKey)
+	require.NoError(t, err)
+	assert.Equal(t, otherID, unchanged)
 }
 
 type historyCompactionModel func(context.Context, string) (string, error)
