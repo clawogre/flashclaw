@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -19,6 +18,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/memory"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestSharedWorkspaceMemoryFromFeishuTurns(t *testing.T) {
@@ -78,25 +78,29 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		}
 	}
 
-	pathDB := filepath.Join(dir, "database", "history.sqlite3")
-	telegram, err := sqlite.Open(ctx, pathDB)
+	store, channels := storetest.Open(t, dir)
+	worker, err := memory.Open(dir, "", summary, logger)
 	require.NoError(t, err)
-	defer telegram.Close()
-	telegram.EnableFeishuEpochs()
-	history := NewHistory(telegram, cfg, logger)
-	r, err := sqlite.OpenEpochReader(ctx, pathDB)
-	require.NoError(t, err)
-	defer r.Close()
-	var reader memory.Source
-	var advance func(context.Context, int64, int64) error
-	options := []memory.Option{memory.WithAdditionalEpochs(history.Pending(r))}
+	telegramKey := conversation.Key{ChatID: 123}
+	telegramIdentity := storetest.TelegramIdentity(telegramKey)
+	platforms := 1
 	if coexist {
-		reader, advance = r, telegram.AdvanceEpochMemory
-	} else {
-		options = append(options, memory.WithoutTelegramQueue())
+		platforms++
 	}
-	worker, err := memory.Open(dir, "", reader, advance, summary, logger, options...)
-	require.NoError(t, err)
+	channels.SetWorkspaceMemory(platforms)
+	authorize := bot{cfg: cfg}
+	channels.RegisterConnection("feishu", cfg.AppID, cfg.UserOpenID, authorize.authorizeIdentity)
+	if coexist {
+		channels.RegisterConnection(telegramIdentity.Channel, telegramIdentity.Connector, telegramIdentity.Principal,
+			func(_ context.Context, identity sqlite.Identity) error {
+				if identity != telegramIdentity {
+					return sqlite.ErrNotFound
+				}
+				return nil
+			})
+	}
+	require.NoError(t, channels.WaitForConnections(ctx))
+	require.NoError(t, worker.ActivateWorkspaceMemory(ctx, store, "UTC", time.Now(), channels.WorkspaceScopes, nil))
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -112,7 +116,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 
 	var feishuRequest []conversation.Message
 	replies := 0
-	b := bot{cfg: cfg, history: history, imageRoot: filepath.Join(t.TempDir(), "images"), logger: logger, loadMemory: worker.Context,
+	b := bot{cfg: cfg, storage: channels, logger: logger, loadMemory: worker.Context,
 		model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 			feishuRequest = messages
 			return "feishu fixture reply", nil
@@ -140,43 +144,20 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	}
 
 	var telegramRequest []conversation.Message
+	telegram := storetest.Bind(t, channels, telegramIdentity, telegramKey)
 	telegramSession := func() *conversation.Session {
 		return conversation.New(modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 			telegramRequest = messages
 			return "telegram fixture reply", nil
-		}), telegram, conversation.Key{ChatID: 123})
+		}), telegram.History, telegramKey)
 	}
-	var telegramEpoch int64
 	if coexist {
-		require.NoError(t, telegram.EnableEpochs(ctx, func(id int64) {
-			telegramEpoch = id
-			worker.Notify(id)
-		}))
 		_, err := telegramSession().Reply(conversation.WithWorkspaceMemory(ctx, worker.Context), telegramRaw)
 		require.NoError(t, err)
 	}
 	send("oc_private", "om_private", privateRaw, false)
 	send("oc_group", "om_group", groupRaw, true)
 	require.Equal(t, 2, replies)
-
-	var epochs []conversation.Epoch
-	if coexist {
-		epoch, err := r.Epoch(ctx, telegramEpoch)
-		require.NoError(t, err)
-		epochs = append(epochs, epoch)
-	}
-	for _, in := range []incoming{{chat: "oc_private"}, {chat: "oc_group", group: true}} {
-		scope := scopeFor(cfg, in)
-		key, err := telegram.ResolveFeishuKey(ctx, scope)
-		require.NoError(t, err)
-		source, err := r.BindFeishuEpochs(ctx, key, scope, history.authorize)
-		require.NoError(t, err)
-		id, err := source.NextPendingEpoch(ctx, 0)
-		require.NoError(t, err)
-		epoch, err := source.Epoch(ctx, id)
-		require.NoError(t, err)
-		epochs = append(epochs, epoch)
-	}
 
 	synctest.Wait()
 	time.Sleep(time.Hour)
@@ -194,13 +175,6 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	if coexist {
 		assert.Contains(t, string(daily), telegramNote)
 	}
-	seen := make(map[int64]bool, len(epochs))
-	for _, e := range epochs {
-		assert.False(t, seen[e.ID], "epoch %d must be unique across chats and channels", e.ID)
-		seen[e.ID] = true
-		assert.Contains(t, string(daily), fmt.Sprintf("<!-- flashclaw-memory: epoch %d %d -->", e.ID, e.CurrentVersion))
-	}
-	assert.NotContains(t, string(daily), "feishu-epoch-v1")
 	assert.NotContains(t, string(daily), privateRaw)
 	assert.NotContains(t, string(daily), groupRaw)
 	assert.NotContains(t, string(daily), telegramRaw)
@@ -219,8 +193,6 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	load := worker.Context
 	if !coexist {
 		stop()
-		require.NoDirExists(t, filepath.Join(dir, "data", "queue"))
-		require.FileExists(t, pathDB)
 		_, err := telegramSession().Reply(ctx, telegramRaw)
 		require.NoError(t, err)
 		load = func(ctx context.Context) string { return memory.ReadContext(ctx, dir, "", logger) }

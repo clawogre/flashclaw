@@ -17,7 +17,7 @@ func (w *Worker) Context(ctx context.Context) string {
 	return readContext(ctx, w.longTerm, w.files, time.Now().In(w.loc), w.log)
 }
 
-// ReadContext reads memory without starting the worker or opening its queues.
+// ReadContext reads memory without starting the worker or creating directories.
 // An absent optional memory directory is ordinary.
 func ReadContext(ctx context.Context, workspace, dataDir string, log *zap.Logger) string {
 	longTerm := openOptionalMemory(workspace, log)

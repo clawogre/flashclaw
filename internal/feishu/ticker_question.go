@@ -8,19 +8,18 @@ import (
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
 var errTimerQuestionUnavailable = errors.New("the Feishu timer question is unavailable")
 
-func (b bot) withTimerQuestion(turnCtx context.Context, mapping sqlite.FeishuMapping, claimedID func() int64) context.Context {
+func (b bot) withTimerQuestion(turnCtx context.Context, mapping feishuMapping, claimedID func() int64) context.Context {
 	qs := b.questions
 	if qs == nil || qs.sendTimer == nil {
 		return turnCtx
 	}
 	scope, key := mapping.Scope, mapping.Key
-	generation, generationErr := b.history.writer.ShellGeneration(turnCtx, key)
+	generation, generationErr := b.scoped.History.ShellGeneration(turnCtx, key)
 	var number atomic.Int64
 	return tools.WithFeishuQuestion(turnCtx, func(toolCtx context.Context, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {
 		id := claimedID()
@@ -38,7 +37,7 @@ func (b bot) withTimerQuestion(turnCtx context.Context, mapping sqlite.FeishuMap
 				return err
 			}
 			// Apply the same private-chat and group rules as inbound routing.
-			allowed := b.history.authorizeShellScope(ctx, scope) && allowsScope(qs.cfg, scope) &&
+			allowed := allowsScope(qs.cfg, scope) &&
 				b.matchesAuthorizedScope(ctx, key, scope)
 			// The mapping read can fail because this turn expired while reading it.
 			if err := contextErr(ctx); err != nil {
@@ -47,11 +46,11 @@ func (b bot) withTimerQuestion(turnCtx context.Context, mapping sqlite.FeishuMap
 			if !allowed {
 				return errTimerQuestionUnavailable
 			}
-			current, err := b.history.writer.ShellGeneration(ctx, key)
+			current, err := b.scoped.History.ShellGeneration(ctx, key)
 			if canceled := contextErr(ctx); canceled != nil {
 				return canceled
 			}
-			if err != nil || current != generation || !b.history.authorizeShellScope(ctx, scope) {
+			if err != nil || current != generation || !b.matchesAuthorizedScope(ctx, key, scope) {
 				return errTimerQuestionUnavailable
 			}
 			return nil

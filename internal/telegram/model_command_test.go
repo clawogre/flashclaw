@@ -14,6 +14,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 type menuTestModel struct {
@@ -41,14 +42,15 @@ func (m *menuTestModel) ModelCatalog(_ context.Context, provider string) ([]mode
 }
 
 func TestTelegramTopicModelMenu(t *testing.T) {
-	store := openContextTestStore(t)
+	_, channels := storetest.Open(t, t.TempDir())
+	store := bindTestTopic(t, channels, questionTestUser, questionTestKey).History
 	synctest.Test(t, func(t *testing.T) {
 		inference := 0
 		backend := &menuTestModel{modelFunc: func(context.Context, []conversation.Message) (string, error) {
 			inference++
 			return "", errors.New("unexpected inference")
 		}}
-		f := startQuestionBotTestWithModel(t, store, backend)
+		f := startQuestionBotTestWithModel(t, channels, backend)
 		defer f.stop()
 		key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
 		selection := func(want string) {
@@ -139,7 +141,8 @@ func (m *usageMenuTestModel) ProviderUsage(_ context.Context, id string) (model.
 }
 
 func TestTelegramProviderUsageMenu(t *testing.T) {
-	store := openContextTestStore(t)
+	_, channels := storetest.Open(t, t.TempDir())
+	store := bindTestTopic(t, channels, questionTestUser, questionTestKey).History
 	key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
 	require.NoError(t, store.SetTopicModel(t.Context(), key, "chat/shared"))
 	synctest.Test(t, func(t *testing.T) {
@@ -148,7 +151,7 @@ func TestTelegramProviderUsageMenu(t *testing.T) {
 			t.Error("unexpected inference")
 			return "", errors.New("unexpected inference")
 		}
-		f := startQuestionBotTestWithModel(t, store, backend)
+		f := startQuestionBotTestWithModel(t, channels, backend)
 		defer f.stop()
 		open := func() models.Message {
 			f.updateID++
@@ -230,14 +233,15 @@ func TestTelegramCopilotUsageMenu(t *testing.T) {
 		{"authorized group topic", conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := openContextTestStore(t)
+			_, channels := storetest.Open(t, t.TempDir())
+			store := bindTestTopic(t, channels, questionTestUser, tc.key).History
 			require.NoError(t, store.SetTopicModel(t.Context(), tc.key, "chat/shared"))
 			synctest.Test(t, func(t *testing.T) {
 				backend := &copilotUsageMenuFixture{modelFunc: func(context.Context, []conversation.Message) (string, error) {
 					t.Error("unexpected inference")
 					return "", errors.New("unexpected inference")
 				}}
-				f := startQuestionBotTestForKey(t, store, backend, tc.key)
+				f := startQuestionBotTestForKey(t, channels, backend, tc.key)
 				defer f.stop()
 				f.updateID++
 				command := commandUpdate(f.updateID, tc.key.ThreadID, tc.key.ChatID, questionTestUser, "/providers")
@@ -303,13 +307,14 @@ func (m *geminiMenuFixture) ProviderUsage(context.Context, string) (model.Accoun
 }
 
 func TestTelegramGeminiMenus(t *testing.T) {
-	store := openContextTestStore(t)
+	_, channels := storetest.Open(t, t.TempDir())
+	store := bindTestTopic(t, channels, questionTestUser, questionTestKey).History
 	synctest.Test(t, func(t *testing.T) {
 		backend := &geminiMenuFixture{modelFunc: func(context.Context, []conversation.Message) (string, error) {
 			t.Error("unexpected inference")
 			return "", errors.New("unexpected inference")
 		}}
-		f := startQuestionBotTestWithModel(t, store, backend)
+		f := startQuestionBotTestWithModel(t, channels, backend)
 		defer f.stop()
 		open := func(command string) models.Message {
 			f.updateID++

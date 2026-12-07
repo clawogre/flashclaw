@@ -60,7 +60,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		key := reasoningSummaryTestTopic
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		defer cancel()
-		store := openContextTestStore(t)
+		store := openTestTopic(t, key).History
 		turnID, err := store.BeginTurn(ctx, key, "previous request")
 		if err != nil {
 			t.Fatal(err)

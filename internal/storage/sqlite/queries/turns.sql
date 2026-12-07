@@ -1,26 +1,49 @@
--- name: BeginTurn :one
-INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, image_ids, image_group_id, memory_excluded)
-VALUES (?, ?, ?, '', ?, ?, ?)
-RETURNING id;
+-- name: StartTurn :one
+INSERT INTO turns (conversation_id,state,memory_excluded,started_at)
+VALUES (sqlc.arg(conversation_id),'running',sqlc.arg(memory_excluded),sqlc.arg(started_at)) RETURNING id;
 
--- name: AddTurnInputs :execrows
-UPDATE turns SET user_text = CASE WHEN user_text = '' THEN sqlc.arg(inputs) ELSE user_text || char(10, 10) || sqlc.arg(inputs) END
-WHERE chat_id = sqlc.arg(chat_id) AND thread_id = sqlc.arg(thread_id) AND id = sqlc.arg(id) AND assistant_text = '';
+-- name: AppendInput :exec
+INSERT INTO turn_steps (turn_id,seq,kind,input_source,body,input_metadata,image_ids)
+VALUES (sqlc.arg(turn_id),sqlc.arg(seq),'input',sqlc.narg(input_source),sqlc.arg(body),sqlc.narg(input_metadata),sqlc.arg(image_ids));
+
+-- name: NextStep :one
+SELECT coalesce((SELECT max(seq)+1 FROM turn_steps WHERE turn_id=t.id),0)
+FROM turns t WHERE t.id=sqlc.arg(turn_id) AND t.conversation_id=sqlc.arg(conversation_id) AND t.state='running';
+
+-- name: AppendToolRound :exec
+INSERT INTO turn_steps (turn_id,seq,kind,body) VALUES (sqlc.arg(turn_id),sqlc.arg(seq),'tool_round',sqlc.arg(body));
+
+-- name: InsertToolCall :exec
+INSERT INTO tool_calls (turn_id,step_seq,position,provider_call_id,tool_name,arguments)
+VALUES (sqlc.arg(turn_id),sqlc.arg(step_seq),sqlc.arg(position),sqlc.arg(provider_call_id),sqlc.arg(tool_name),sqlc.arg(arguments));
+
+-- name: RecordToolResult :execrows
+UPDATE tool_calls SET result=sqlc.narg(result), image_ids=sqlc.arg(image_ids)
+WHERE turn_id=sqlc.arg(turn_id) AND step_seq=sqlc.arg(step_seq) AND position=sqlc.arg(position)
+  AND result IS NULL AND EXISTS (SELECT 1 FROM turns
+      WHERE id=sqlc.arg(turn_id) AND conversation_id=sqlc.arg(conversation_id) AND state='running');
 
 -- name: FinishTurn :execrows
-UPDATE turns SET assistant_text = ?
-WHERE chat_id = ? AND thread_id = ? AND id = ? AND assistant_text = '';
+UPDATE turns SET state=sqlc.arg(state), final_text=sqlc.narg(final_text), ended_at=sqlc.narg(ended_at)
+WHERE id=sqlc.arg(turn_id) AND conversation_id=sqlc.arg(conversation_id) AND state='running';
 
--- name: ListNewestTurns :many
-SELECT id, user_text, assistant_text, image_ids, image_group_id
-FROM turns
-WHERE chat_id = ? AND thread_id = ? AND id > sqlc.arg(after_id) AND id <= sqlc.arg(through_id)
-ORDER BY id DESC
-LIMIT sqlc.arg(turn_limit);
+-- name: GetRunningTurnID :one
+SELECT id FROM turns WHERE conversation_id=sqlc.arg(conversation_id) AND state='running';
 
--- name: ListOldestTurns :many
-SELECT id, user_text, assistant_text, image_ids, image_group_id
-FROM turns
-WHERE chat_id = ? AND thread_id = ? AND id > sqlc.arg(after_id) AND id <= sqlc.arg(through_id)
-ORDER BY id ASC
-LIMIT sqlc.arg(turn_limit);
+-- name: ListHistory :many
+SELECT *
+FROM turns WHERE conversation_id=sqlc.arg(conversation_id) AND id>sqlc.arg(after_id) AND id<=sqlc.arg(through_id)
+ORDER BY id ASC LIMIT sqlc.arg(page_size);
+
+-- name: ListRecentHistory :many
+SELECT *
+FROM turns WHERE conversation_id=sqlc.arg(conversation_id) AND id>sqlc.arg(after_id) AND id<=sqlc.arg(through_id)
+ORDER BY id DESC LIMIT sqlc.arg(page_size);
+
+-- name: ListTurnSteps :many
+SELECT seq,kind,CAST(coalesce(input_source,'') AS TEXT) AS input_source,body,input_metadata,image_ids
+FROM turn_steps WHERE turn_id=sqlc.arg(turn_id) ORDER BY seq;
+
+-- name: ListToolCalls :many
+SELECT provider_call_id,tool_name,arguments,result,image_ids
+FROM tool_calls WHERE turn_id=sqlc.arg(turn_id) AND step_seq=sqlc.arg(step_seq) ORDER BY position;

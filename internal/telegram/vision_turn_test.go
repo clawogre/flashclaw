@@ -27,6 +27,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
@@ -146,8 +147,10 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 			})}
 			root := t.TempDir()
 			m := newMediaTransport(root, client)
-			store := openContextTestStore(t)
-			m.images = vision.NewStore(root, store)
+			lane := openTestTopic(t, k)
+			store := lane.History
+			images := countTestImages(lane.Images)
+			m.images = images
 			wantID := fmt.Sprintf("%x.png", sha1.Sum([]byte(pngData)))
 			if tc.reference {
 				appendContextTestTurns(t, store, k, conversation.Turn{User: "before /new", Assistant: "old reply"})
@@ -221,10 +224,8 @@ func TestServeVisualPhotoInputs(t *testing.T) {
 				t.Fatal("ordinary image document was saved as typed visual history")
 			}
 			if !tc.document && calls == 1 {
-				record, err := store.ImageRecord(t.Context(), wantID)
-				if err != nil || record.UseCount != 1 || record.LastUsedAt.IsZero() {
-					t.Fatalf("one successful image read expected even on model rejection: %+v, %v", record, err)
-				}
+				require.NoError(t, lane.Images.CheckStored(t.Context(), wantID))
+				require.Equal(t, 1, images.readCount(wantID))
 			}
 			_, statErr := os.Stat(filepath.Join(root, "media", "inbound"))
 			if !tc.document && !errors.Is(statErr, os.ErrNotExist) || tc.document && statErr != nil {
@@ -247,9 +248,13 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
 			ctx, cancel := context.WithCancel(ctx)
 			key := tickerTestKey
-			store := openContextTestStore(t)
+			lane := openTestLane(t, key)
+			store := lane.History
+			var jobs sqlite.ChannelJobs
+			jobs.Bind(lane.ChannelSession)
 			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "synthetic report"})
-			media.images = vision.NewStore(media.mediaRoot(), store)
+			images := countTestImages(lane.Images)
+			media.images = images
 			media.http = &http.Client{Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
 				if r.Method != http.MethodGet || r.URL.Host != "bot-api.invalid" || !strings.HasSuffix(r.URL.Path, "/photos/fixture.png") {
 					t.Error("unexpected photo download")
@@ -262,26 +267,20 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			logger := zap.NewNop()
 			ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
 			ctx = withTopicShellCompletions(ctx, store, key)
-			shells, err := tools.NewBackgroundShells(ctx, store, []int64{key.ChatID}, media.workspace, logger, nil)
-			if err != nil {
-				cancel()
-				t.Fatal(err)
-			}
+			shells := tools.NewScopedBackgroundShells(ctx, &jobs, []int64{key.ChatID}, false, media.workspace, logger, nil)
 			defer shells.Close()
 			defer cancel()
 			ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 
 			seedTicker(t, store, key)
-			if n, err := store.FireTickers(ctx, key.ChatID, tickerTestStart.Add(5*time.Minute), 1); n != 1 || err != nil {
-				t.Fatalf("seed timer event = %d, %v", n, err)
-			}
+			lane.fire(t, ctx, tickerTestStart.Add(5*time.Minute), 1, 1)
 			// Seed a completed job without launching a command.
 			scope := conversation.ShellJobScope{Key: key}
 			exit := shellEvent(strings.Repeat("A", 26), 0)
-			if ok, err := store.CreateShellJob(ctx, scope, exit.ID, ""); !ok || err != nil {
+			if ok, err := jobs.CreateShellJob(ctx, scope, exit.ID, ""); !ok || err != nil {
 				t.Fatalf("seed shell job = %t, %v", ok, err)
 			}
-			if ok, err := store.RecordShellExit(ctx, scope, conversation.ShellJob{ID: exit.ID, State: exit.State, ExitCode: &exit.ExitCode}); !ok || err != nil {
+			if ok, err := jobs.RecordShellExit(ctx, scope, conversation.ShellJob{ID: exit.ID, State: exit.State, ExitCode: &exit.ExitCode}); !ok || err != nil {
 				t.Fatalf("seed shell completion = %t, %v", ok, err)
 			}
 
@@ -383,7 +382,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			if pending, err := store.HasPendingTickerEvents(ctx, key); pending || err != nil {
 				t.Fatalf("timer should have been claimed: %t, %v", pending, err)
 			}
-			if threads, err := store.PendingShellCompletionTopics(ctx, key.ChatID, 2); len(threads) != 0 || err != nil {
+			if threads, err := lane.database.PendingJobExits(ctx, lane.scope, scope.Generation, 2); len(threads) != 0 || err != nil {
 				t.Fatalf("shell completion should have been claimed: %v, %v", threads, err)
 			}
 			_, turns := loadContextTestTurns(t, store, key)
@@ -391,10 +390,9 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 				t.Fatal("expected reference-only history and a filtered final reply")
 			}
 			id := fmt.Sprintf("%x.png", sha1.Sum([]byte(pngData)))
-			record, err := store.ImageRecord(ctx, id)
-			if err != nil || record.UseCount != 1 || !slices.Equal(turns[0].ImageIDs, []string{id}) {
-				t.Fatalf("one successful read must be reused across model continuations: %+v, %v", record, err)
-			}
+			require.NoError(t, lane.Images.CheckStored(ctx, id))
+			require.Equal(t, []string{id}, turns[0].ImageIDs)
+			require.Equal(t, 1, images.readCount(id))
 		})
 	}
 }
@@ -448,8 +446,8 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
-			history := openContextTestStore(t)
-			images := vision.NewStore(t.TempDir(), history)
+			lane := openTestTopic(t, tickerTestKey)
+			history, images := lane.History, countTestImages(lane.Images)
 			id, err := images.Put(ctx, strings.NewReader(pngData))
 			require.NoError(t, err)
 			sess := conversation.New(referenceHistoryModel{provider}, history, tickerTestKey)
@@ -491,10 +489,7 @@ func TestActiveHistorySendsImagesButNotLiteralImageURLs(t *testing.T) {
 			}
 			req.reply <- tickerTestResponse{text: "third reply"}
 			require.NoError(t, waitTicker(t, ctx, result))
-			record, err := images.Metadata(ctx, id)
-			if err != nil || record.UseCount != 2 {
-				t.Fatalf("successful ID reads: %+v, %v", record, err)
-			}
+			require.Equal(t, 2, images.readCount(id))
 		})
 	}
 }
@@ -505,8 +500,8 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 		for _, mode := range []string{"found", "missing", "invalid"} {
 			t.Run(backend+"/"+mode, func(t *testing.T) {
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "test prompt")
-				history := openContextTestStore(t)
-				images := vision.NewStore(t.TempDir(), history)
+				lane := openTestTopic(t, tickerTestKey)
+				history, images := lane.History, countTestImages(lane.Images)
 				id, err := images.Put(ctx, strings.NewReader(pngData))
 				require.NoError(t, err)
 				requested := id
@@ -540,7 +535,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				first.reply <- tickerTestResponse{calls: []tickerTestCall{{id: callID, name: "get_image", args: fmt.Sprintf(`{"image_id":%q}`, requested)}}}
 
 				wantOutput := fmt.Sprintf(`{"image_id":%q,"image_ref":%q}`, id, "image://"+id)
-				var wantCount int64
+				var wantCount int
 				if wantErr == nil {
 					second := waitTicker(t, ctx, requests)
 					want := []tickerTestItem{
@@ -572,10 +567,8 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				if !slices.Equal(activity, wantActivity) {
 					t.Fatalf("wrong progress: %v", activity)
 				}
-				rec, err := images.Metadata(ctx, id)
-				if err != nil || rec.UseCount != wantCount {
-					t.Fatalf("image read count = %d, want %d: %v", rec.UseCount, wantCount, err)
-				}
+				require.NoError(t, images.CheckStored(ctx, id))
+				require.Equal(t, wantCount, images.readCount(id))
 				_, turns := loadContextTestTurns(t, history, tickerTestKey)
 				if len(turns) != 1 || len(turns[0].ImageIDs) != 0 || len(turns[0].ToolRounds) != 1 ||
 					len(turns[0].ToolRounds[0].Calls) != 1 {
@@ -619,10 +612,8 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				}
 				next.reply <- tickerTestResponse{text: "Synthetic follow-up"}
 				require.NoError(t, waitTicker(t, ctx, done))
-				rec, err = images.Metadata(ctx, id)
-				if err != nil || rec.UseCount != wantCount || !slices.Equal(activity, wantActivity) {
-					t.Fatalf("history replay reran a tool or read the same image twice: %d reads, %v", rec.UseCount, err)
-				}
+				require.Equal(t, wantCount, images.readCount(id))
+				require.Equal(t, wantActivity, activity)
 				if wantErr != nil {
 					return
 				}
@@ -648,10 +639,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				}
 				after.reply <- tickerTestResponse{text: "Done"}
 				require.NoError(t, waitTicker(t, ctx, done))
-				rec, err = images.Metadata(ctx, id)
-				if err != nil || rec.UseCount != wantCount+1 {
-					t.Fatalf("compaction or later reply read an unexpected number of images: %d, %v", rec.UseCount, err)
-				}
+				require.Equal(t, wantCount+1, images.readCount(id))
 			})
 		}
 	}
@@ -682,8 +670,8 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 					summary = strings.Repeat("雪", 32_001)
 				}
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture prompt", limit)
-				history := openContextTestStore(t)
-				images := vision.NewStore(t.TempDir(), history)
+				lane := openTestTopic(t, tickerTestKey)
+				history, images := lane.History, countTestImages(lane.Images)
 				current, err := images.Put(ctx, strings.NewReader(pngData))
 				require.NoError(t, err)
 				var fixture bytes.Buffer
@@ -840,13 +828,11 @@ func TestLocalImageOverflowCompactsOnlyPriorPrefix(t *testing.T) {
 				if state.ThroughID != lastPriorID || state.Summary != summary || memoryLoads != 1 {
 					t.Fatalf("wrong saved prior boundary or memory read count: %+v, %d", state, memoryLoads)
 				}
-				currentRecord, err := images.Metadata(ctx, current)
-				if err != nil || currentRecord.UseCount != 1 {
-					t.Fatalf("current photo was reloaded: %d, %v", currentRecord.UseCount, err)
-				}
-				retrievedRecord, err := images.Metadata(ctx, retrieved)
-				if continuation && (err != nil || retrievedRecord.UseCount != 1 || lookups != 1 || writes != 1) {
-					t.Fatalf("tool was replayed or image reloaded: %d, %d, %d, %v", retrievedRecord.UseCount, lookups, writes, err)
+				require.Equal(t, 1, images.readCount(current), "current photo should be reused")
+				if continuation {
+					require.Equal(t, 1, images.readCount(retrieved))
+					require.Equal(t, 1, lookups)
+					require.Equal(t, 1, writes)
 				}
 			})
 		}

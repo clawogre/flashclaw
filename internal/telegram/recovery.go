@@ -118,10 +118,17 @@ type recoveryMarker struct {
 // listAuthorized builds a bounded startup worklist. The worker must still
 // claim its marker through the store before publishing or starting recovery.
 func (s recoveryFiles) listAuthorized(allowed map[int64]bool) ([]recoveryMarker, error) {
-	entries, err := os.ReadDir(s.directory)
+	info, err := os.Lstat(s.directory)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
+	if err != nil {
+		return nil, err
+	}
+	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("recovery directory must be private")
+	}
+	entries, err := os.ReadDir(s.directory)
 	if err != nil {
 		return nil, err
 	}

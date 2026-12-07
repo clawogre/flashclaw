@@ -18,6 +18,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -33,25 +34,29 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			if separate {
 				media.dataDir = t.TempDir()
 			}
-			path := filepath.Join(t.TempDir(), "db", "history.sqlite3")
-			store, err := sqlite.Open(ctx, path)
-			require.NoError(t, err)
+			dir := media.mediaRoot()
 			key := conversation.Key{ChatID: -34, ThreadID: 56}
 			group := conversation.MediaGroup{ID: "documents", Kind: "document", UserID: 11}
+			database, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+			require.NoError(t, err)
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, root.Close()) })
+			previous := bindTestTopic(t, sqlite.NewChannels(database, root), group.UserID, key)
 			for i, name := range []string{"a.pdf", "b.png"} {
-				ref, err := tools.SaveTelegramInbound(media.mediaRoot(), "document", name, strings.NewReader("fixture"), 100, 7)
+				ref, err := tools.SaveTelegramInbound(previous.Media.Name(), "document", name, strings.NewReader("fixture"), 100, 7)
 				require.NoError(t, err)
-				if separate {
-					ref = filepath.Join(media.dataDir, filepath.FromSlash(ref))
-				}
+				ref = filepath.Join(previous.Media.Name(), filepath.FromSlash(ref))
 				group.Members = append(group.Members, conversation.MediaGroupMember{MessageID: 20 + i, Reference: ref})
 			}
-			require.NoError(t, store.SaveTelegramMediaGroup(ctx, key, group))
-			require.NoError(t, store.Close())
-			store, err = sqlite.Open(ctx, path)
-			require.NoError(t, err)
-			defer store.Close()
-			media.groups = store
+			groups := scopedMediaGroups{session: previous, userID: group.UserID}
+			require.NoError(t, groups.SaveTelegramMediaGroup(ctx, key, group))
+			require.NoError(t, database.Close())
+
+			_, channels := storetest.Open(t, dir)
+			current := bindTestTopic(t, channels, group.UserID, key)
+			media.inboundDir = current.Media.Name()
+			media.groups = scopedMediaGroups{session: current, userID: group.UserID}
 			reply := mediaGroupReply{kind: "document", userID: 11, messageID: 21}
 			got, err := media.restoreGroup(ctx, key, reply)
 			body := documentGroupText(got, nil, "Compare these")
@@ -63,11 +68,7 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			if _, err := media.restoreGroup(ctx, conversation.Key{ChatID: key.ChatID, ThreadID: key.ThreadID + 1}, reply); !errors.Is(err, errMediaGroupUnavailable) {
 				t.Fatalf("cross-topic restoration: %v", err)
 			}
-			missing := group.Members[0].Reference
-			if !separate {
-				missing = filepath.Join(media.workspace, filepath.FromSlash(missing))
-			}
-			require.NoError(t, os.Remove(missing))
+			require.NoError(t, os.Remove(group.Members[0].Reference))
 			if _, err := media.restoreGroup(ctx, key, reply); !errors.Is(err, errMediaGroupUnavailable) {
 				t.Fatalf("missing staged member did not fail the whole group: %v", err)
 			}
@@ -77,7 +78,6 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 
 func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 	ctx := t.Context()
-	history := openContextTestStore(t)
 	downloads, lookups, replies, failures, calls := 0, 0, 0, 0, 0
 	var failureText string
 	b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
@@ -112,12 +112,16 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 		return w.Result(), nil
 	})}
 	media := newMediaTransport(t.TempDir(), client)
-	media.groups = history
 	const user, chat, topic = 11, -34, 56
+	key := conversation.Key{ChatID: chat, ThreadID: topic}
+	_, channels := storetest.Open(t, media.workspace)
+	scoped := bindTestTopic(t, channels, user, key)
+	history := scoped.History
+	media.inboundDir = scoped.Media.Name()
+	media.groups = scopedMediaGroups{session: scoped, userID: user}
 	queue := newTopicInbox()
 	now := time.Now()
 	var target *models.Message
-	var key conversation.Key
 	for _, i := range []int{1, 0} {
 		msg := update(int64(i+1), 20+i, topic, chat, user, "").Message
 		msg.MediaGroupID = "document-fixture"
@@ -128,10 +132,9 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 			target = msg
 		}
 		k, item, ok := route(msg, chat, user, 100, "", nil)
-		if !ok || queue.admit(item, now.Add(-time.Second)) != inboxAccepted {
+		if !ok || k != key || queue.admit(item, now.Add(-time.Second)) != inboxAccepted {
 			t.Fatal("document rejected")
 		}
-		key = k
 	}
 	provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		calls++
@@ -166,7 +169,7 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 	if err != nil || len(group.Members) != 2 {
 		t.Fatalf("could not get staged group: %v", err)
 	}
-	require.NoError(t, os.Remove(filepath.Join(media.workspace, filepath.FromSlash(group.Members[0].Reference))))
+	require.NoError(t, os.Remove(group.Members[0].Reference))
 	serveTurn(ctx, b, key, session, queue, item, zap.NewNop(), media, nil)
 	if calls != 2 || replies != 2 || failures != 1 || downloads != 2 || lookups != 2 {
 		t.Fatalf("unexpected calls=%d replies=%d failures=%d downloads=%d lookups=%d", calls, replies, failures, downloads, lookups)
@@ -182,7 +185,7 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 		}
 	}
 	serveTurn(ctx, b, key, session, queue, queue.pop(), zap.NewNop(), media, nil)
-	saved, err := history.LoadTelegramMediaGroup(ctx, key, user, failedGroup, 0)
+	saved, err := media.groups.LoadTelegramMediaGroup(ctx, key, user, failedGroup, 0)
 	_, rows = loadContextTestTurns(t, history, key)
 	if err != nil || saved.ID != "" || len(rows) != 2 || calls != 2 || replies != 2 ||
 		failures != 2 || downloads != 4 || lookups != 4 ||

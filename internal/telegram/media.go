@@ -66,12 +66,13 @@ func messageAttachment(m *models.Message) *attachment {
 }
 
 type mediaTransport struct {
-	workspace string
-	dataDir   string
-	http      *http.Client
-	slots     chan struct{}
-	images    *vision.Store
-	groups    telegramMediaGroups
+	workspace  string
+	dataDir    string
+	inboundDir string
+	http       *http.Client
+	slots      chan struct{}
+	images     vision.Storage
+	groups     telegramMediaGroups
 }
 
 func newMediaTransport(workspace string, client *http.Client) *mediaTransport {
@@ -91,6 +92,13 @@ func (m *mediaTransport) mediaRoot() string {
 		return m.dataDir
 	}
 	return m.workspace
+}
+
+func (m *mediaTransport) inboundRoot() string {
+	if m.inboundDir != "" {
+		return m.inboundDir
+	}
+	return m.mediaRoot()
 }
 
 func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
@@ -125,13 +133,13 @@ func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment) (
 			fileName = remotePath // The saver uses only a recognized extension.
 		}
 		var err error
-		path, err = tools.SaveTelegramInbound(m.mediaRoot(), a.kind, fileName, body, maxDownloadBytes, size)
+		path, err = tools.SaveTelegramInbound(m.inboundRoot(), a.kind, fileName, body, maxDownloadBytes, size)
 		return err
 	}); err != nil {
 		return "", errReceiveMedia
 	}
-	if m.dataDir != "" {
-		path = filepath.Join(m.dataDir, filepath.FromSlash(path))
+	if m.inboundDir != "" || m.dataDir != "" {
+		path = filepath.Join(m.inboundRoot(), filepath.FromSlash(path))
 	}
 	return path, nil
 }

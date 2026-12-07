@@ -3,7 +3,6 @@ package feishu
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -15,8 +14,10 @@ import (
 
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -154,13 +155,12 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 		}
 		t.Run(chat, func(t *testing.T) {
 			ctx := t.Context()
-			dbPath := filepath.Join(t.TempDir(), "history.sqlite3")
-			writer, err := sqlite.Open(ctx, dbPath)
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, writer.Close()) })
-			h := NewHistory(writer, fixtureConfig, zap.NewNop())
+			dir := t.TempDir()
+			writer, channels := storetest.Open(t, dir)
 			telegramKey := conversation.Key{ChatID: 247}
-			require.NoError(t, writer.SetTopicModel(ctx, telegramKey, "fixture/telegram"))
+			telegramIdentity := storetest.TelegramIdentity(telegramKey)
+			telegram := storetest.Bind(t, channels, telegramIdentity, telegramKey).History
+			require.NoError(t, telegram.SetTopicModel(ctx, telegramKey, "fixture/telegram"))
 			cards := make(chan testQuestionCard, 10)
 			posts := make(chan string, 16)
 			var modelCalls []string
@@ -182,7 +182,7 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 				cards <- testQuestionCard{chat: in.chat, id: id, content: content}
 				return id, nil
 			})
-			b := bot{cfg: fixtureConfig, history: h, logger: zap.NewNop(), model: backend("default"),
+			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: backend("default"),
 				telemetry: Telemetry{ModelMenus: source}, menus: menus,
 				reply: func(_ context.Context, _ incoming, content string) error { posts <- content; return nil },
 			}
@@ -258,10 +258,9 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 			stop()
 			require.NoError(t, writer.Close())
 			// Reopen SQLite and recreate the channel worker with no menu state.
-			reopened, err := sqlite.Open(ctx, dbPath)
-			require.NoError(t, err)
-			writer = reopened
-			b.history = NewHistory(writer, fixtureConfig, zap.NewNop())
+			_, channels = storetest.Open(t, dir)
+			b.storage = channels
+			telegram = storetest.Bind(t, channels, telegramIdentity, telegramKey).History
 			menus = newCommandMenus(fixtureConfig, menus.send)
 			b.menus = menus
 			q, stop = b.startInbox(ctx)
@@ -274,7 +273,7 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 			assert.Contains(t, next().content, "fixture/default")
 			send(chat, "om_default", "default again", group)
 			assert.Equal(t, []string{"fixed:before", "fixed:after", "default:other", "default:default again"}, modelCalls)
-			telegramRef, err := writer.TopicModel(ctx, telegramKey)
+			telegramRef, err := telegram.TopicModel(ctx, telegramKey)
 			require.NoError(t, err)
 			assert.Equal(t, "fixture/telegram", telegramRef)
 		})
@@ -283,25 +282,39 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 
 func TestFeishuDebugAndScopedReset(t *testing.T) {
 	ctx := t.Context()
-	h := testHistory(t, fixtureConfig)
-	group := seedShellRecoveryMapping(t, h.writer, "oc_group", true)
-	other := seedShellRecoveryMapping(t, h.writer, "oc_other", false)
-	seedPendingFeishuShell(t, h.writer, group.Key, "old")
-	seedPendingFeishuShell(t, h.writer, other.Key, "other")
+	store, channels := storetest.Open(t, t.TempDir())
+	type seededScope struct {
+		mapping feishuMapping
+		session *sqlite.ChannelSession
+		scope   sqlite.Scope
+	}
 	now := time.Now().Truncate(time.Second)
-	for _, mapping := range []sqlite.FeishuMapping{group, other} {
-		bound, err := h.writer.BindFeishuTickers(ctx, mapping.Key, mapping.Scope, h.authorize)
+	seed := func(chat string, group bool, jobName string) seededScope {
+		t.Helper()
+		feishu := scopeFor(fixtureConfig, incoming{chat: chat, group: group})
+		identity := feishuIdentity(feishu)
+		session := storetest.Bind(t, channels, identity, conversation.Key{})
+		scope, err := store.Lookup(ctx, identity, func(context.Context, sqlite.Identity) error { return nil })
 		require.NoError(t, err)
-		require.NoError(t, bound.SetTicker(ctx, mapping.Key, conversation.Ticker{
-			Name: mapping.Scope.ChatID, Description: "fixture timer", IntervalMinutes: 5, NextAt: now.Add(-time.Minute),
+		jobID := generatedid.New(generatedid.Job)
+		require.NoError(t, store.StartJob(ctx, scope, 0, jobID, jobName))
+		code := 0
+		require.NoError(t, store.FinishJob(ctx, scope, 0, conversation.ShellJob{
+			ID: jobID, Name: jobName, State: conversation.ShellExited, ExitCode: &code,
 		}))
-		count, err := bound.FireTickers(ctx, now, 8)
+		require.NoError(t, session.History.SetTicker(ctx, session.Key, conversation.Ticker{
+			Name: chat, Description: "fixture timer", IntervalMinutes: 5, NextAt: now.Add(-time.Minute),
+		}))
+		count, err := store.FireTickers(ctx, scope, now, 8)
 		require.NoError(t, err)
 		require.Equal(t, 1, count)
+		return seededScope{feishuMapping{Key: session.Key, Scope: feishu}, session, scope}
 	}
+	group := seed("oc_group", true, "old")
+	other := seed("oc_other", false, "other")
 	started, release := make(chan struct{}), make(chan struct{})
 	posts := make(chan string, 8)
-	b := bot{cfg: fixtureConfig, history: h, logger: zap.NewNop(), model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), scopedJobs: new(sqlite.ChannelJobs), model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		if !assert.Equal(t, "sensitive fixture", messages[len(messages)-1].Content) {
 			return "unexpected model input", nil
 		}
@@ -313,8 +326,8 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 			return "", ctx.Err()
 		}
 	}), reply: func(_ context.Context, _ incoming, post string) error { posts <- post; return nil }}
-	b.shells = newShellExecution(ctx, h, t.TempDir(), b.logger)
-	defer b.shells.executor.Close()
+	b.scopedShells = tools.NewScopedBackgroundShells(ctx, b.scopedJobs, nil, true, t.TempDir(), b.logger, nil)
+	defer b.scopedShells.Close()
 	q := newInbox(ctx, fixtureConfig, b.turn)
 	q.debug, q.handleTimer, q.handleShell = b.debugCommand, b.timerTurn, b.shellCompletionTurn
 	defer q.close()
@@ -339,8 +352,8 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 		t.Fatal("turn did not start")
 	}
 	send("om_reset", "/new")
-	require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: group}))
-	require.True(t, q.tryAdmitShellCompletion(ctx, group))
+	require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: group.mapping}))
+	require.True(t, q.tryAdmitShellCompletion(ctx, group.mapping))
 	send("om_debug", "/debug")
 	select {
 	case snapshot := <-posts:
@@ -355,38 +368,35 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 	require.Len(t, posts, 2)
 	assert.Contains(t, <-posts, "fixture answer")
 	assert.Contains(t, <-posts, "已开启新对话")
-	for _, mapping := range []sqlite.FeishuMapping{group, other} {
-		same := mapping == group
-		generation, err := h.writer.ShellGeneration(ctx, mapping.Key)
+	for _, candidate := range []seededScope{group, other} {
+		same := candidate.scope == group.scope
+		key, bound := candidate.session.Key, candidate.session.History
+		generation, err := bound.ShellGeneration(ctx, key)
 		require.NoError(t, err)
 		if same {
 			assert.EqualValues(t, 1, generation)
 		} else {
 			assert.Zero(t, generation)
 		}
-		state, err := h.writer.LoadContext(ctx, mapping.Key)
+		state, err := bound.LoadContext(ctx, key)
 		require.NoError(t, err)
 		if same {
 			require.Positive(t, state.LastID)
 			assert.Equal(t, state.LastID, state.ThroughID)
-			archive, err := h.writer.OldestTurns(ctx, mapping.Key, 0, state.LastID, 8)
+			archive, err := bound.OldestTurns(ctx, key, 0, state.LastID, 8)
 			require.NoError(t, err)
 			require.Len(t, archive, 1)
 			assert.Equal(t, "sensitive fixture", archive[0].User)
 		}
-		bound, err := h.writer.BindFeishuTickers(ctx, mapping.Key, mapping.Scope, h.authorize)
+		tickers, err := bound.ListTickers(ctx, key, now)
 		require.NoError(t, err)
-		tickers, err := bound.ListTickers(ctx, mapping.Key, now)
-		require.NoError(t, err)
-		pending, err := bound.HasPendingTickerEvents(ctx, mapping.Key)
+		pending, err := bound.HasPendingTickerEvents(ctx, key)
 		require.NoError(t, err)
 		assert.Equal(t, !same, len(tickers) != 0)
 		assert.Equal(t, !same, pending)
-		shell, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellScope)
+		events, err := store.PendingJobExits(ctx, candidate.scope, generation, 1)
 		require.NoError(t, err)
-		pending, err = shell.HasPendingShellCompletions(ctx)
-		require.NoError(t, err)
-		assert.Equal(t, !same, pending)
+		assert.Equal(t, !same, len(events) != 0)
 	}
 }
 
@@ -401,18 +411,18 @@ func (m commandSummaryModel) Summarize(ctx context.Context, input string) (strin
 
 func TestFeishuCompactUsesSessionAndProgress(t *testing.T) {
 	ctx := t.Context()
-	h := testHistory(t, fixtureConfig)
-	mapping := seedShellRecoveryMapping(t, h.writer, "oc_private", false)
-	bound, err := h.writer.BindFeishuTickers(ctx, mapping.Key, mapping.Scope, h.authorize)
-	require.NoError(t, err)
+	_, channels := storetest.Open(t, t.TempDir())
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	session := storetest.Bind(t, channels, feishuIdentity(scope), conversation.Key{})
+	bound, key := session.History, session.Key
 	ticker := conversation.Ticker{Name: "keep", Description: "keep the timer", IntervalMinutes: 5, NextAt: time.Now().Add(time.Minute)}
-	require.NoError(t, bound.SetTicker(ctx, mapping.Key, ticker))
+	require.NoError(t, bound.SetTicker(ctx, key, ticker))
 	const archive = "This archived turn contains enough words to make the compact summary shorter."
-	id, err := h.writer.BeginTurn(ctx, mapping.Key, archive)
+	id, err := bound.BeginTurn(ctx, key, archive)
 	require.NoError(t, err)
-	require.NoError(t, h.writer.FinishTurn(ctx, mapping.Key, id, "fixture answer"))
+	require.NoError(t, bound.FinishTurn(ctx, key, id, "fixture answer"))
 	var progress []string
-	b := bot{cfg: fixtureConfig, history: h, logger: zap.NewNop(),
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 		model: commandSummaryModel{
 			modelFunc: func(context.Context, []conversation.Message) (string, error) {
 				assert.Fail(t, "/compact must not dispatch a chat completion")
@@ -444,11 +454,11 @@ func TestFeishuCompactUsesSessionAndProgress(t *testing.T) {
 	q.workers.Wait()
 	require.NotEmpty(t, progress)
 	assert.Contains(t, progress[len(progress)-1], "上下文压缩完成")
-	state, err := h.writer.LoadContext(ctx, mapping.Key)
+	state, err := bound.LoadContext(ctx, key)
 	require.NoError(t, err)
 	assert.Equal(t, id, state.ThroughID)
 	assert.Equal(t, "短摘要", state.Summary)
-	tickers, err := bound.ListTickers(ctx, mapping.Key, time.Now())
+	tickers, err := bound.ListTickers(ctx, key, time.Now())
 	require.NoError(t, err)
 	require.Len(t, tickers, 1)
 	assert.Equal(t, ticker.Name, tickers[0].Name)

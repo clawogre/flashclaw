@@ -4,7 +4,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,7 +12,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestGeminiProviderConfiguration(t *testing.T) {
@@ -45,9 +44,7 @@ func TestGeminiProviderConfiguration(t *testing.T) {
 
 func TestGeminiTopicRoutingKeepsDefaultAndSummary(t *testing.T) {
 	ctx := t.Context()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "history.db"))
-	require.NoError(t, err)
-	defer store.Close()
+	_, channels := storetest.Open(t, t.TempDir())
 
 	const fixtureKey = "fixture-gemini-api-key"
 	var paths []string
@@ -112,6 +109,7 @@ func TestGeminiTopicRoutingKeepsDefaultAndSummary(t *testing.T) {
 	require.Len(t, paths, 1)
 
 	key := conversation.Key{ChatID: -123, ThreadID: 4}
+	store := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
 	session := conversation.New(router, store, key)
 	_, err = session.Reply(ctx, "before selection")
 	require.NoError(t, err)
@@ -120,7 +118,9 @@ func TestGeminiTopicRoutingKeepsDefaultAndSummary(t *testing.T) {
 	reply, err := session.Reply(ctx, "selected topic")
 	require.NoError(t, err)
 	assert.Equal(t, "Gemini answer", reply)
-	otherTopic := conversation.New(router, store, conversation.Key{ChatID: key.ChatID, ThreadID: 5})
+	otherKey := conversation.Key{ChatID: key.ChatID, ThreadID: 5}
+	other := storetest.Bind(t, channels, storetest.TelegramIdentity(otherKey), otherKey).History
+	otherTopic := conversation.New(router, other, otherKey)
 	_, err = otherTopic.Reply(ctx, "default topic")
 	require.NoError(t, err)
 	_, err = router.Summarize(ctx, "compaction fixture")

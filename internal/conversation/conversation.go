@@ -86,8 +86,12 @@ func (s *Session) ReplyAfterRestart(ctx context.Context) (string, error) {
 	return s.reply(ctx, RestartEvent, "Historical FlashClaw restart (platform event).", nil, nil)
 }
 
+type initialUserInputKey struct{}
+
 func (s *Session) ReplyWithInput(ctx context.Context, input UserInput) (string, error) {
-	text := input.formatted()
+	input = input.normalized()
+	text := input.ModelText()
+	ctx = context.WithValue(ctx, initialUserInputKey{}, input)
 	return s.reply(ctx, text, text, nil, nil)
 }
 
@@ -140,13 +144,30 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	if prepare == nil && text == "" && image == nil && len(imageIDs) == 0 {
 		return "", errors.New("empty user message")
 	}
-	s, err = s.forTopicModel(ctx)
+	id, _ := ctx.Value(claimedShellTurnKey{}).(int64)
+	lifecycle, _ := s.store.(interface {
+		FinalizeUnfinishedEpochTurn(context.Context, Key, int64) error
+	})
+	if lifecycle != nil {
+		defer func() {
+			if err == nil || id == 0 {
+				return
+			}
+			cleanup, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), time.Second)
+			defer cancel()
+			defer observeTurnPersistence(ctx)()
+			if lifecycle.FinalizeUnfinishedEpochTurn(cleanup, s.key, id) != nil {
+				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
+			}
+		}()
+	}
+	resolved, err := s.forTopicModel(ctx)
 	if err != nil {
 		return "", err
 	}
-	var id int64
+	s = resolved
 	groupID, _ := ctx.Value(imageGroupKey{}).(string)
-	if prepare == nil {
+	if prepare == nil && id == 0 {
 		endBegin := observeTurnPersistence(ctx)
 		if len(imageIDs) != 0 {
 			store, ok := s.store.(interface {
@@ -165,6 +186,11 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
 			}
 		} else if store, ok := s.store.(interface {
+			BeginUserTurn(context.Context, Key, UserInput, string) (int64, error)
+		}); ok && ctx.Value(initialUserInputKey{}) != nil {
+			target, _ := ctx.Value(replyTargetKey{}).(string)
+			id, err = store.BeginUserTurn(ctx, s.key, ctx.Value(initialUserInputKey{}).(UserInput), limit(target))
+		} else if store, ok := s.store.(interface {
 			BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
 		}); ok {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
@@ -179,22 +205,8 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		}
 		observeTurnRow(ctx, id)
 		tracing.Persistence(ctx, "history.begin", "saved")
-	}
-	lifecycle, _ := s.store.(interface {
-		FinalizeUnfinishedEpochTurn(context.Context, Key, int64) error
-	})
-	if lifecycle != nil {
-		defer func() {
-			if err == nil || id == 0 {
-				return
-			}
-			cleanup, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), time.Second)
-			defer cancel()
-			defer observeTurnPersistence(ctx)()
-			if lifecycle.FinalizeUnfinishedEpochTurn(cleanup, s.key, id) != nil {
-				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
-			}
-		}()
+	} else if id != 0 {
+		observeTurnRow(ctx, id)
 	}
 
 	priorTo := id
@@ -280,7 +292,16 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		return "", err
 	}
 	if completed, _ := ctx.Value(silentCompletionKey{}).(func() bool); completed != nil && completed() {
-		if lifecycle != nil {
+		if silent, ok := s.store.(interface {
+			FinishSilentTurn(context.Context, Key, int64) error
+		}); ok {
+			endFinalize := observeTurnPersistence(ctx)
+			err := silent.FinishSilentTurn(writeCtx, s.key, id)
+			endFinalize()
+			if err != nil {
+				return "", &sessionError{ErrHistory, "finalize silent turn", err}
+			}
+		} else if lifecycle != nil {
 			endFinalize := observeTurnPersistence(ctx)
 			err := lifecycle.FinalizeUnfinishedEpochTurn(ctx, s.key, id)
 			endFinalize()

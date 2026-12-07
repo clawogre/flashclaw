@@ -15,6 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
+
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 type pollingTestTransport func(*http.Request) (*http.Response, error)
@@ -50,6 +52,8 @@ func TestPollingFailureLog(t *testing.T) {
 				defer r.Body.Close()
 				status, body := http.StatusOK, `{"ok":true,"result":true}`
 				switch r.URL.Path {
+				case "/bot" + token + "/getMe":
+					body = `{"ok":true,"result":{"id":100,"is_bot":true,"username":"fixture"}}`
 				case "/bot" + token + "/setMyCommands":
 				case "/bot" + token + "/getUpdates":
 					polls++
@@ -72,8 +76,10 @@ func TestPollingFailureLog(t *testing.T) {
 				return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 			})}
 			core, observed := observer.New(zap.WarnLevel)
-			require.NoError(t, run(ctx, token, []int64{123}, 123, nil, nil, zap.New(core), t.TempDir(),
-				bot.WithSkipGetMe(), bot.WithServerURL(server), bot.WithHTTPClient(2*time.Second, client)))
+			dir := t.TempDir()
+			_, channels := storetest.Open(t, dir)
+			require.NoError(t, RunScoped(ctx, token, []int64{123}, 123, nil, channels, zap.New(core), dir, "",
+				bot.WithServerURL(server), bot.WithHTTPClient(2*time.Second, client)))
 			require.Equal(t, 2, polls, "poll requests = %d, want one failure and a retry before cancellation", polls)
 			logs := observed.All()
 			if len(logs) != 1 || logs[0].Message != "Telegram polling failed" {

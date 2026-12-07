@@ -14,7 +14,6 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -283,20 +282,20 @@ func updateCard(ctx context.Context, api *lark.Client, id, content string) error
 	return errors.New("the Feishu card update failed")
 }
 
-func (b bot) timerProgressCards(mapping sqlite.FeishuMapping, turnID string) *progressCards {
+func (b bot) timerProgressCards(mapping feishuMapping, turnID string) *progressCards {
 	if b.cards == nil || b.cards.createTimer == nil {
 		return nil
 	}
 	scope := mapping.Scope
 	return &progressCards{
 		create: func(ctx context.Context, _, content string) (string, error) {
-			if _, err := b.history.writer.BindFeishuTickers(ctx, mapping.Key, scope, b.history.authorize); err != nil {
+			if _, err := b.bindTickers(ctx, mapping.Key, scope); err != nil {
 				return "", err
 			}
 			return b.cards.createTimer(ctx, scope.ChatID, "timer-progress:"+turnID, content)
 		},
 		update: func(ctx context.Context, id, content string) error {
-			if ctx.Err() != nil || !b.history.authorize(ctx, scope) {
+			if ctx.Err() != nil || !b.matchesAuthorizedScope(ctx, mapping.Key, scope) {
 				return errors.New("timer progress can no longer be delivered")
 			}
 			return b.cards.update(ctx, id, content)

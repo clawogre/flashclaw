@@ -21,6 +21,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -46,7 +47,7 @@ func contextTestOptions(t *testing.T, handle func(http.ResponseWriter, *http.Req
 		rec := httptest.NewRecorder()
 		if method == "getMe" {
 			telegramOK(rec, models.BotFullInfo{
-				ID: 100, IsBot: true, Username: "flashclaw_test_bot", ActiveUsernames: []string{"flashclaw_alias_bot"},
+				ID: contextTestBotID, IsBot: true, Username: "flashclaw_test_bot", ActiveUsernames: []string{"flashclaw_alias_bot"},
 			})
 		} else {
 			handle(rec, r, method)
@@ -195,7 +196,9 @@ func TestTelegramPrivateCommandMenuFailureStillPolls(t *testing.T) {
 			}
 		})
 		core, logs := observer.New(zap.WarnLevel)
-		if err := run(ctx, contextTestToken, []int64{chatID}, userID, nil, nil, zap.New(core), t.TempDir(), opts...); err != nil {
+		dir := t.TempDir()
+		_, channels := storetest.Open(t, dir)
+		if err := RunScoped(ctx, contextTestToken, []int64{chatID}, userID, nil, channels, zap.New(core), dir, "", opts...); err != nil {
 			t.Fatal(err)
 		}
 		warnings := logs.FilterMessage("Telegram command menu setup failed").All()

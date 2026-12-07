@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -88,7 +87,7 @@ func TestFeishuQueueTimeoutNotice(t *testing.T) {
 						}
 						return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_timeout_notice"}}`), nil
 					}))))
-				b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core),
+				b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core),
 					telemetry: Telemetry{Recorder: recorder, BuildVersion: buildVersion},
 					model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 						var ok bool

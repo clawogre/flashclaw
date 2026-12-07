@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -24,6 +25,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -301,11 +303,12 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			t.Errorf("bad attachment type: %q", data.Type)
 			return "received", nil
 		}
-		if parts := strings.Split(data.Path, "/"); len(parts) != 4 || parts[0] != "media" || parts[1] != "inbound" || len(parts[2]) < 20 || parts[3] != file {
-			t.Errorf("bad workspace path %q", data.Path)
+		pathParts := strings.Split(filepath.ToSlash(data.Path), "/")
+		if !filepath.IsAbs(data.Path) || !strings.HasPrefix(data.Path, ws+string(filepath.Separator)) || len(pathParts) < 4 || !slices.Equal(pathParts[len(pathParts)-4:len(pathParts)-2], []string{"media", "inbound"}) || len(pathParts[len(pathParts)-2]) < 20 || pathParts[len(pathParts)-1] != file {
+			t.Errorf("bad scoped inbound path %q", data.Path)
 			return "received", nil
 		}
-		got, readErr := os.ReadFile(filepath.Join(ws, filepath.FromSlash(data.Path)))
+		got, readErr := os.ReadFile(data.Path)
 		if readErr != nil || string(got) != body {
 			t.Errorf("saved download: %q, %v", got, readErr)
 		}
@@ -323,9 +326,9 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	done := make(chan error, 1)
-	hist := openContextTestStore(t)
+	_, channels := storetest.Open(t, ws)
 	go func() {
-		done <- run(ctx, "100:media", []int64{chatID}, userID, provider, hist, zap.NewNop(), ws, bot.WithServerURL("https://bot-api.invalid"))
+		done <- RunScoped(ctx, "100:media", []int64{chatID}, userID, provider, channels, zap.NewNop(), ws, "", bot.WithServerURL("https://bot-api.invalid"))
 	}()
 	defer func() {
 		cancel()
@@ -354,19 +357,21 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 		t.Fatalf("wrong routing/replay: threads=%v warnings=%v model=%d getFile=%d GET=%d upload=%d", seen, warned, calls.Load(), getFiles.Load(), downloads.Load(), uploads.Load())
 	}
 	for _, thread := range []int{0, 42, 43} {
-		_, turns := loadContextTestTurns(t, hist, conversation.Key{ChatID: chatID, ThreadID: thread})
-		if len(turns) != 1 || turns[0].Assistant == "" {
-			t.Fatalf("thread %d did not persist exactly one complete turn", thread)
+		key := conversation.Key{ChatID: chatID, ThreadID: thread}
+		scoped := bindTestTopic(t, channels, userID, key)
+		_, turns := loadContextTestTurns(t, scoped.History, key)
+		require.Len(t, turns, 1)
+		assert.NotEmpty(t, turns[0].Assistant)
+		if thread == 42 {
+			id := fmt.Sprintf("%x.jpg", sha1.Sum([]byte(photoData)))
+			assert.Equal(t, []string{id}, turns[0].ImageIDs)
+			require.NoError(t, scoped.Images.CheckStored(ctx, id))
+			continue
 		}
-	}
-	id := fmt.Sprintf("%x.jpg", sha1.Sum([]byte(photoData)))
-	record, err := hist.ImageRecord(ctx, id)
-	if err != nil || record.UseCount != 1 {
-		t.Fatalf("photo should be admitted and fetched once: %+v, %v", record, err)
-	}
-	entries, err := os.ReadDir(filepath.Join(ws, "media", "inbound"))
-	if err != nil || len(entries) != 2 {
-		t.Fatalf("only the document and voice should have a private directory: %v %v", entries, err)
+		assert.Empty(t, turns[0].ImageIDs)
+		entries, err := os.ReadDir(filepath.Join(scoped.Media.Name(), "media", "inbound"))
+		require.NoError(t, err)
+		assert.Len(t, entries, 1)
 	}
 }
 

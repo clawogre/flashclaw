@@ -65,6 +65,28 @@ func (s *Session) ReplyToShellCompletion(ctx context.Context, event ShellComplet
 	return s.reply(ctx, live, history, nil, nil)
 }
 
+type claimedShellTurnKey struct{}
+
+// ReplyToClaimedShellCompletion continues a turn created by an atomic exit claim.
+func (s *Session) ReplyToClaimedShellCompletion(ctx context.Context, id int64, event ShellCompletion) (string, error) {
+	return s.ReplyToShellCompletion(context.WithValue(ctx, claimedShellTurnKey{}, id), event)
+}
+
+func renderShellCompletions(events []ShellCompletion) string {
+	if len(events) == 0 {
+		return ""
+	}
+	live, _ := shellCompletionInputs(events)
+	return live
+}
+
+type recordedShellCompletionSourceKey struct{}
+
+// WithRecordedShellCompletionSource consumes exits and records their input atomically.
+func WithRecordedShellCompletionSource(ctx context.Context, claim func(context.Context, int64, int) ([]ShellCompletion, error)) context.Context {
+	return context.WithValue(ctx, recordedShellCompletionSourceKey{}, claim)
+}
+
 type shellCompletionSourceKey struct{}
 
 type shellCompletionInputKey struct{}
@@ -88,13 +110,21 @@ func TakeShellCompletionInput(ctx context.Context, requestRoom int) (string, err
 
 func (s *Session) withPersistedShellCompletions(ctx context.Context, id *int64) context.Context {
 	take, _ := ctx.Value(shellCompletionSourceKey{}).(func(int) ([]ShellCompletion, error))
-	if take == nil {
+	claim, _ := ctx.Value(recordedShellCompletionSourceKey{}).(func(context.Context, int64, int) ([]ShellCompletion, error))
+	if take == nil && claim == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, shellCompletionInputKey{}, func(limit int) (string, error) {
 		defer observeTurnPersistence(ctx)()
 		if *id == 0 {
 			return "", nil
+		}
+		if claim != nil {
+			events, err := claim(ctx, *id, limit)
+			if err != nil {
+				return "", &sessionError{ErrHistory, "claim and save shell completions", err}
+			}
+			return renderShellCompletions(events), nil
 		}
 		events, err := take(limit)
 		if err != nil {

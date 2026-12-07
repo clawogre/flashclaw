@@ -23,10 +23,9 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tools"
-	"flashclaw/internal/vision"
 )
 
 func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
@@ -96,10 +95,9 @@ func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	require.NoError(t, err)
-	defer store.Close()
-	images := vision.NewStore(dir, store)
+	_, channels := storetest.Open(t, dir)
+	key := conversation.Key{ChatID: 42}
+	images := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).Images
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 8, 8))))
 	id, err := images.Put(ctx, &fixture)
@@ -238,10 +236,9 @@ func TestPersistentCompactionCountsLongSummaryWithSelectedConsumer(t *testing.T)
 			delete(connections, "codex")
 			provider, err := modelsFromConfig(config.Config{Providers: connections, Model: tc.summary, SummaryModel: &tc.summary}, "", nil, nil)
 			require.NoError(t, err)
-			store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-			require.NoError(t, err)
-			defer store.Close()
+			_, channels := storetest.Open(t, t.TempDir())
 			key := conversation.Key{ChatID: 42}
+			store := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
 			require.NoError(t, store.SetTopicModel(ctx, key, tc.primary.Ref))
 			selected, err := provider.ResolveTopicModel(tc.primary.Ref)
 			require.NoError(t, err)
@@ -415,11 +412,10 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 
 func TestTopicModelSwitchReplaysHistoryAndImagesWithoutFallback(t *testing.T) {
 	ctx := t.Context()
-	dir := t.TempDir()
-	history, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	require.NoError(t, err)
-	defer history.Close()
-	images := vision.NewStore(dir, history)
+	_, channels := storetest.Open(t, t.TempDir())
+	key := conversation.Key{ChatID: -10042, ThreadID: 2}
+	bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+	images, history := bound.Images, bound.History
 	var imageFixture bytes.Buffer
 	require.NoError(t, png.Encode(&imageFixture, image.NewGray(image.Rect(0, 0, 8, 8))))
 	imageID, err := images.Put(ctx, &imageFixture)
@@ -462,7 +458,6 @@ func TestTopicModelSwitchReplaysHistoryAndImagesWithoutFallback(t *testing.T) {
 	models, err := modelsFromConfig(cfg, "", nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"chat", "summary"}, models.ModelProviders())
-	key := conversation.Key{ChatID: -10042, ThreadID: 2}
 	session := conversation.New(models, history, key)
 	_, err = session.ReplyWithImageID(ctx, "earlier caption", imageID, images)
 	require.NoError(t, err)

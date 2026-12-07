@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -47,7 +48,7 @@ func loggedTurnErrorNotice(t *testing.T, logs *observer.ObservedLogs, detail, re
 		"\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw："
 }
 
-type failingTickerListStore struct{ conversation.TickerStore }
+type failingTickerListStore struct{ topicTickerStore }
 
 func (failingTickerListStore) ListTickers(context.Context, conversation.Key, time.Time) ([]conversation.Ticker, error) {
 	return nil, errors.New("private storage diagnostic")
@@ -250,10 +251,15 @@ func assertFullNoticePre(t *testing.T, raw, text string) {
 }
 
 func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-	require.NoError(t, err)
-	require.NoError(t, store.Close())
 	key := conversation.Key{ChatID: 40}
+	dir := t.TempDir()
+	database, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
+	require.NoError(t, err)
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	store := bindTestTopic(t, sqlite.NewChannels(database, root), 42, key).History
+	require.NoError(t, database.Close())
 	session := conversation.New(nil, store, key)
 	_, err = session.Reply(t.Context(), "synthetic turn")
 	require.ErrorIs(t, err, conversation.ErrHistory)
@@ -275,15 +281,23 @@ func TestShellCompletionFailureShowsExitProgress(t *testing.T) {
 		contextTestReply(t, w, r, method, outputs)
 	})...)
 	require.NoError(t, err)
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite3"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
 	key := conversation.Key{ChatID: 40}
+	store := openTestTopic(t, key)
 	session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {
 		return "", errors.New("shell model failed: " + keyValue)
-	}), store, key)
+	}), store.History, key)
 	notice := &shellCompletionNotice{scope: conversation.ShellJobScope{Key: key}, event: conversation.ShellCompletion{ID: id, State: conversation.ShellExited, ExitCode: 7}}
-	serveShellCompletion(t.Context(), b, session, nil, notice, zap.New(core))
+	var jobs sqlite.ChannelJobs
+	jobs.Bind(store)
+	created, err := jobs.CreateShellJob(t.Context(), notice.scope, id, "")
+	require.NoError(t, err)
+	require.True(t, created)
+	exitCode := 7
+	require.NoError(t, jobs.SaveShellJob(t.Context(), notice.scope, conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &exitCode}))
+	notice.turnID, _, err = store.History.ClaimShellExits(t.Context(), notice.scope, 0, 1)
+	require.NoError(t, err)
+	require.Positive(t, notice.turnID)
+	serveShellCompletion(t.Context(), b, session, newTopicInbox(), notice, zap.New(core))
 	require.Len(t, outputs, 1)
 	out := <-outputs
 	assert.Equal(t, "sendMessage", out.method)
@@ -325,12 +339,13 @@ func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
 			})...)
 			require.NoError(t, err)
 			key := tickerTestKey
-			store := openContextTestStore(t)
+			lane := openTestLane(t, key)
+			store := lane.History
 			ctx := withTopicTickers(WithBuildVersion(t.Context(), "fixture-version"), store, key, time.Now)
-			session := conversation.New(modelFunc(func(context.Context, []conversation.Message) (string, error) {
+			session := conversation.New(testTimerModel{func(context.Context, []conversation.Message) (string, error) {
 				return "", failure
-			}), store, key)
-			item := incoming{ticker: &tickerNotice{event: conversation.TickerEvent{Name: "reminder"}}}
+			}}, store, key)
+			item := incoming{ticker: lane.seedTimerTurn(t, "reminder", "synthetic reminder", tickerTestStart)}
 			serveTurn(ctx, b, key, session, newTopicInbox(), item, zap.New(core), nil, nil)
 			require.NotEmpty(t, outputs)
 			first := <-outputs
@@ -346,7 +361,7 @@ func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
 			turnID, _ := fields["turn_id"].(string)
 			assert.Regexp(t, turnIDPattern, turnID)
 			assert.Equal(t, failure.Error(), fields["error"])
-			assert.Equal(t, fmt.Sprintf("%T", failure), fields["error_type"])
+			assert.Equal(t, "*conversation.tickerModelFailure", fields["error_type"])
 			reason := "model_error"
 			if errors.Is(failure, codex.ErrQuota) {
 				reason = "codex_quota"

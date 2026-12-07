@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,7 +110,7 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 		}
 		return nil
 	}, logger)
-	b := bot{cfg: cfg, history: testHistory(t, cfg), imageRoot: filepath.Join(t.TempDir(), "images"), logger: logger, questions: qs,
+	b := bot{cfg: cfg, storage: testChannels(t), logger: logger, questions: qs,
 		cards: &progressCards{
 			create: func(_ context.Context, source, _ string) (string, error) {
 				progress <- source
@@ -124,14 +123,14 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 			if !assert.NotNil(t, turnTools) {
 				return "", errors.New("missing question tool")
 			}
-			defs := turnTools.Definitions()
-			if !assert.Len(t, defs, 4) {
-				return "", errors.New("unexpected tools")
+			var names []string
+			for _, def := range turnTools.Definitions() {
+				names = append(names, def.Name)
 			}
-			assert.Equal(t, "query_shell", defs[0].Name)
-			assert.Equal(t, "ask_question", defs[1].Name)
-			assert.Equal(t, "do_nothing", defs[2].Name)
-			assert.Equal(t, "wait_for", defs[3].Name)
+			assert.ElementsMatch(t, []string{"query_shell", "ask_question", "do_nothing", "wait_for"}, names)
+			if !assert.Contains(t, names, "ask_question") {
+				return "", errors.New("missing question tool")
+			}
 			if !assert.Len(t, messages, 1) {
 				return "", errors.New("unexpected turn history")
 			}
@@ -412,8 +411,8 @@ FlashClaw background shell completions (live platform events`
 			}, func(ctx context.Context, id, content string) error {
 				return updateCard(ctx, api, id, content)
 			}, logger)
-			b := bot{cfg: cfg, history: testHistory(t, cfg), logger: logger, questions: qs,
-				imageRoot: filepath.Join(t.TempDir(), "images"),
+			b := bot{cfg: cfg, storage: testChannels(t), logger: logger, questions: qs,
+
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					body := messages[len(messages)-1].Content
 					if body != "start" {

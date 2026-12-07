@@ -84,6 +84,22 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	}
 }
 
+func TestDispatchStorageCommands(t *testing.T) {
+	work, data := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Chmod(data, 0700))
+	writeConfig(t, filepath.Join(data, config.DefaultPath), "{}\n")
+	run := func(command string) error {
+		return dispatch(t.Context(), quietLogger(), []string{"--workspace", work, "--data-dir", data, command}, io.Discard)
+	}
+	path := filepath.Join(data, "database", "flashclaw.sqlite3")
+	require.Error(t, run("migrate-storage"))
+	require.NoFileExists(t, path)
+	require.NoError(t, run("init-storage"))
+	require.NoError(t, run("migrate-storage"))
+	require.FileExists(t, path)
+	require.NoDirExists(t, path+".media")
+}
+
 func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
 	root := t.TempDir()
 	createPrompt(t, root)
@@ -132,17 +148,17 @@ func TestHistoryPath(t *testing.T) {
 		{
 			name:   "data directory takes priority over XDG",
 			dbPath: " \t", dataDir: data, state: state, home: root,
-			want: filepath.Join(data, "database", "history.sqlite3"),
+			want: filepath.Join(data, "database", "flashclaw.sqlite3"),
 		},
 		{
 			name:  "absolute XDG state directory",
 			state: state, home: root,
-			want: filepath.Join(state, "flashclaw", "history.sqlite3"),
+			want: filepath.Join(state, "flashclaw", "flashclaw.sqlite3"),
 		},
 		{
 			name:  "relative XDG state directory falls back to home",
 			state: "relative-path", home: root,
-			want: filepath.Join(root, ".local", "state", "flashclaw", "history.sqlite3"),
+			want: filepath.Join(root, ".local", "state", "flashclaw", "flashclaw.sqlite3"),
 		},
 		{
 			name:      "home directory unavailable",

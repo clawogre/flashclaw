@@ -3,12 +3,10 @@ package telegram
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf16"
@@ -20,7 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -67,9 +65,12 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 	}
 
 	t.Run("topic commands", func(t *testing.T) {
-		store := openContextTestStore(t)
+		database, channels := storetest.Open(t, t.TempDir())
+		lane := bindTestLane(t, database, channels, tickerTestKey)
+		store := lane.History
 		other := conversation.Key{ChatID: tickerTestKey.ChatID, ThreadID: 43}
-		seedTicker(t, store, other)
+		otherLane := bindTestLane(t, database, channels, other)
+		seedTicker(t, otherLane.History, other)
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		defer cancel()
 		model := modelFunc(func(context.Context, []conversation.Message) (string, error) {
@@ -164,20 +165,27 @@ func TestFormatTickerList(t *testing.T) {
 func TestTickerSessionResetAndCompaction(t *testing.T) {
 	for _, command := range []contextCommand{commandNew, commandCompact} {
 		t.Run(string(command), func(t *testing.T) {
-			store := openContextTestStore(t)
+			database, channels := storetest.Open(t, t.TempDir())
+			lane := bindTestLane(t, database, channels, tickerTestKey)
+			store := lane.History
 			cmd := conversation.TickerCommand{
 				Action: "set", Name: "report", Interval: "5m", ExpiresIn: "forever", Description: tickerTestDescription,
 			}
 			_, err := cmd.Execute(t.Context(), store, tickerTestKey, tickerTestStart)
 			require.NoError(t, err)
 			other := conversation.Key{ChatID: tickerTestKey.ChatID, ThreadID: 43}
-			seedTicker(t, store, other)
+			otherLane := bindTestLane(t, database, channels, other)
+			seedTicker(t, otherLane.History, other)
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
 			requests := make(chan []conversation.Message, 4)
 			release := make(chan struct{})
 			model := contextTestModel{
 				modelFunc: func(ctx context.Context, messages []conversation.Message) (string, error) {
+					messages, err := prepareTestTimerRequest(ctx, messages)
+					if err != nil {
+						return "", err
+					}
 					requests <- messages
 					if messages[len(messages)-1].Content == "foreground request" {
 						select {
@@ -200,7 +208,8 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			waitTicker(t, ctx, requests)
 			at := tickerTestStart.Add(5 * time.Minute)
-			pollTestTicker(t, ctx, tickers, at)
+			pollTestTicker(t, ctx, lane, tickers, at)
+			otherLane.fire(t, ctx, at, 1, 1)
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
 			queue.enqueue(incoming{command: command})
 			close(release)
@@ -224,7 +233,7 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 			if err != nil || (len(timers) != 0) != (command == commandCompact) {
 				t.Fatalf("timers after /%s = %+v, %v", command, timers, err)
 			}
-			if events, err := store.TakeTickerEvents(ctx, other, 8); err != nil || len(events) != 1 || !events[0].ScheduledAt.Equal(at) {
+			if events, err := database.TickerEvents(ctx, otherLane.scope, 8, false); err != nil || len(events) != 1 || events[0].ScheduledAt != at.UnixNano() {
 				t.Fatalf("other topic events = %+v, %v", events, err)
 			}
 		})
@@ -234,16 +243,22 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 	defer cancel()
-	store := openContextTestStore(t)
+	dir := t.TempDir()
+	database, channels := storetest.Open(t, dir)
+	key := conversation.Key{ChatID: -40, ThreadID: 42}
+	const user = 9
+	store := bindTestTopic(t, channels, user, key).History
+	scope, err := lookupTestTopic(ctx, database, user, key)
+	require.NoError(t, err)
 	cmd := conversation.TickerCommand{Action: "set", Name: "report", Interval: "5m", ExpiresIn: "5m", Description: tickerTestDescription}
 	setAt := time.Now().Add(-6 * time.Minute)
-	if _, err := cmd.Execute(ctx, store, tickerTestKey, setAt); err != nil {
+	if _, err := cmd.Execute(ctx, store, key, setAt); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := store.FireTickers(ctx, tickerTestKey.ChatID, setAt.Add(5*time.Minute), 8); n != 1 || err != nil {
+	if n, err := database.FireTickers(ctx, scope, setAt.Add(5*time.Minute), 8); n != 1 || err != nil {
 		t.Fatalf("seed event = %d, %v", n, err)
 	}
-	if events, err := store.AnnounceTickerEvents(ctx, tickerTestKey, 1); len(events) != 1 || err != nil {
+	if events, err := store.AnnounceTickerEvents(ctx, key, 1); len(events) != 1 || err != nil {
 		t.Fatalf("seed attempted alert = %+v, %v", events, err)
 	}
 	outputs := make(chan contextTestOutput, 8)
@@ -258,16 +273,15 @@ func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 			contextTestReply(t, w, r, method, outputs)
 		}
 	})
-	provider := modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
+	provider := testTimerModel{func(_ context.Context, messages []conversation.Message) (string, error) {
 		if len(messages) != 1 || !strings.Contains(messages[0].Content, setAt.Add(5*time.Minute).UTC().Format(time.RFC3339Nano)) {
 			t.Errorf("resumed timer input = %+v", messages)
 		}
 		return "resumed timer answer", nil
-	})
+	}}
 	done := make(chan error, 1)
-	recovery := &tickerStartupFault{Store: store}
 	go func() {
-		done <- Run(ctx, contextTestToken, []int64{tickerTestKey.ChatID}, 9, provider, recovery, zap.NewNop(), t.TempDir(), "", opts...)
+		done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, user, provider, channels, zap.NewNop(), dir, "", opts...)
 	}()
 	t.Cleanup(func() {
 		cancel()
@@ -275,19 +289,10 @@ func TestTickerBootDispatchesAnnouncedEventWithoutTelegramUpdate(t *testing.T) {
 	})
 	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing+"\n⏹️ 终止定时器 report", "")
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "resumed timer answer", "")
-	if recovery.attempts.Load() != 2 {
-		t.Fatalf("startup recovery attempts = %d", recovery.attempts.Load())
-	}
-}
-
-type tickerStartupFault struct {
-	*sqlite.Store
-	attempts atomic.Int32
-}
-
-func (s *tickerStartupFault) ResumeTickers(ctx context.Context, chatID int64, now time.Time, limit int) ([]int, error) {
-	if s.attempts.Add(1) == 1 {
-		return nil, errors.New("temporary startup fixture failure")
-	}
-	return s.Store.ResumeTickers(ctx, chatID, now, limit)
+	rows, err := database.History(ctx, scope, 0, 1<<63-1, 2)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	pending, err := store.HasPendingTickerEvents(ctx, key)
+	require.NoError(t, err)
+	assert.False(t, pending)
 }

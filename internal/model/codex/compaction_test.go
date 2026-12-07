@@ -19,7 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -181,20 +181,32 @@ func TestCodexRollupsKeepLocalRequestSizeLimit(t *testing.T) {
 	}
 }
 
+type countingCompactionImages struct {
+	vision.Storage
+	reads int
+}
+
+func (s *countingCompactionImages) Get(ctx context.Context, id string) (vision.Image, error) {
+	img, err := s.Storage.Get(ctx, id)
+	if err == nil {
+		s.reads++
+	}
+	return img, err
+}
+
 func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, recorder, sink := tracedContext(t, true)
-			dir := t.TempDir()
-			store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-			require.NoError(t, err)
-			defer store.Close()
-			images := vision.NewStore(dir, store)
+			key := conversation.Key{ChatID: 42}
+			_, channels := storetest.Open(t, t.TempDir())
+			bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+			store := bound.History
+			images := &countingCompactionImages{Storage: bound.Images}
 			var fixture bytes.Buffer
 			require.NoError(t, png.Encode(&fixture, image.NewNRGBA(image.Rect(0, 0, 12, 5))))
 			id, err := images.Put(ctx, &fixture)
 			require.NoError(t, err)
-			key := conversation.Key{ChatID: 42}
 			ref := "image://" + id
 			literal := "image://" + strings.Repeat("0", 40) + ".png"
 			for i := range 3 {
@@ -309,10 +321,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 			if err != nil || after.ThroughID != before.LastID || after.Summary != "Summary retains "+ref {
 				t.Fatalf("wrong saved summary checkpoint: %v", err)
 			}
-			rec, err := images.Metadata(ctx, id)
-			if err != nil || rec.UseCount != 2 {
-				t.Fatalf("expected one counted read per pass, got %d: %v", rec.UseCount, err)
-			}
+			require.Equal(t, 2, images.reads, "one attachment read per pass")
 			recorder.Close()
 			var generations int
 			for _, span := range sink.snapshot() {

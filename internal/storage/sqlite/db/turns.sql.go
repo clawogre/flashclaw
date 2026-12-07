@@ -7,26 +7,70 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
-const addTurnInputs = `-- name: AddTurnInputs :execrows
-UPDATE turns SET user_text = CASE WHEN user_text = '' THEN ?1 ELSE user_text || char(10, 10) || ?1 END
-WHERE chat_id = ?2 AND thread_id = ?3 AND id = ?4 AND assistant_text = ''
+const appendInput = `-- name: AppendInput :exec
+INSERT INTO turn_steps (turn_id,seq,kind,input_source,body,input_metadata,image_ids)
+VALUES (?1,?2,'input',?3,?4,?5,?6)
 `
 
-type AddTurnInputsParams struct {
-	Inputs   string
-	ChatID   int64
-	ThreadID int64
-	ID       int64
+type AppendInputParams struct {
+	TurnID        int64
+	Seq           int64
+	InputSource   sql.NullString
+	Body          string
+	InputMetadata sql.NullString
+	ImageIds      string
 }
 
-func (q *Queries) AddTurnInputs(ctx context.Context, arg AddTurnInputsParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, addTurnInputs,
-		arg.Inputs,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.ID,
+func (q *Queries) AppendInput(ctx context.Context, arg AppendInputParams) error {
+	_, err := q.db.ExecContext(ctx, appendInput,
+		arg.TurnID,
+		arg.Seq,
+		arg.InputSource,
+		arg.Body,
+		arg.InputMetadata,
+		arg.ImageIds,
+	)
+	return err
+}
+
+const appendToolRound = `-- name: AppendToolRound :exec
+INSERT INTO turn_steps (turn_id,seq,kind,body) VALUES (?1,?2,'tool_round',?3)
+`
+
+type AppendToolRoundParams struct {
+	TurnID int64
+	Seq    int64
+	Body   string
+}
+
+func (q *Queries) AppendToolRound(ctx context.Context, arg AppendToolRoundParams) error {
+	_, err := q.db.ExecContext(ctx, appendToolRound, arg.TurnID, arg.Seq, arg.Body)
+	return err
+}
+
+const finishTurn = `-- name: FinishTurn :execrows
+UPDATE turns SET state=?1, final_text=?2, ended_at=?3
+WHERE id=?4 AND conversation_id=?5 AND state='running'
+`
+
+type FinishTurnParams struct {
+	State          string
+	FinalText      sql.NullString
+	EndedAt        sql.NullInt64
+	TurnID         int64
+	ConversationID int64
+}
+
+func (q *Queries) FinishTurn(ctx context.Context, arg FinishTurnParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, finishTurn,
+		arg.State,
+		arg.FinalText,
+		arg.EndedAt,
+		arg.TurnID,
+		arg.ConversationID,
 	)
 	if err != nil {
 		return 0, err
@@ -34,53 +78,273 @@ func (q *Queries) AddTurnInputs(ctx context.Context, arg AddTurnInputsParams) (i
 	return result.RowsAffected()
 }
 
-const beginTurn = `-- name: BeginTurn :one
-INSERT INTO turns (chat_id, thread_id, user_text, assistant_text, image_ids, image_group_id, memory_excluded)
-VALUES (?, ?, ?, '', ?, ?, ?)
-RETURNING id
+const getRunningTurnID = `-- name: GetRunningTurnID :one
+SELECT id FROM turns WHERE conversation_id=?1 AND state='running'
 `
 
-type BeginTurnParams struct {
-	ChatID         int64
-	ThreadID       int64
-	UserText       string
-	ImageIds       string
-	ImageGroupID   string
-	MemoryExcluded int64
-}
-
-func (q *Queries) BeginTurn(ctx context.Context, arg BeginTurnParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, beginTurn,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.UserText,
-		arg.ImageIds,
-		arg.ImageGroupID,
-		arg.MemoryExcluded,
-	)
+func (q *Queries) GetRunningTurnID(ctx context.Context, conversationID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getRunningTurnID, conversationID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
 }
 
-const finishTurn = `-- name: FinishTurn :execrows
-UPDATE turns SET assistant_text = ?
-WHERE chat_id = ? AND thread_id = ? AND id = ? AND assistant_text = ''
+const insertToolCall = `-- name: InsertToolCall :exec
+INSERT INTO tool_calls (turn_id,step_seq,position,provider_call_id,tool_name,arguments)
+VALUES (?1,?2,?3,?4,?5,?6)
 `
 
-type FinishTurnParams struct {
-	AssistantText string
-	ChatID        int64
-	ThreadID      int64
-	ID            int64
+type InsertToolCallParams struct {
+	TurnID         int64
+	StepSeq        int64
+	Position       int64
+	ProviderCallID string
+	ToolName       string
+	Arguments      string
 }
 
-func (q *Queries) FinishTurn(ctx context.Context, arg FinishTurnParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, finishTurn,
-		arg.AssistantText,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.ID,
+func (q *Queries) InsertToolCall(ctx context.Context, arg InsertToolCallParams) error {
+	_, err := q.db.ExecContext(ctx, insertToolCall,
+		arg.TurnID,
+		arg.StepSeq,
+		arg.Position,
+		arg.ProviderCallID,
+		arg.ToolName,
+		arg.Arguments,
+	)
+	return err
+}
+
+const listHistory = `-- name: ListHistory :many
+SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at
+FROM turns WHERE conversation_id=?1 AND id>?2 AND id<=?3
+ORDER BY id ASC LIMIT ?4
+`
+
+type ListHistoryParams struct {
+	ConversationID int64
+	AfterID        int64
+	ThroughID      int64
+	PageSize       int64
+}
+
+func (q *Queries) ListHistory(ctx context.Context, arg ListHistoryParams) ([]Turn, error) {
+	rows, err := q.db.QueryContext(ctx, listHistory,
+		arg.ConversationID,
+		arg.AfterID,
+		arg.ThroughID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Turn
+	for rows.Next() {
+		var i Turn
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConversationID,
+			&i.State,
+			&i.FinalText,
+			&i.MemoryExcluded,
+			&i.StartedAt,
+			&i.EndedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRecentHistory = `-- name: ListRecentHistory :many
+SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at
+FROM turns WHERE conversation_id=?1 AND id>?2 AND id<=?3
+ORDER BY id DESC LIMIT ?4
+`
+
+type ListRecentHistoryParams struct {
+	ConversationID int64
+	AfterID        int64
+	ThroughID      int64
+	PageSize       int64
+}
+
+func (q *Queries) ListRecentHistory(ctx context.Context, arg ListRecentHistoryParams) ([]Turn, error) {
+	rows, err := q.db.QueryContext(ctx, listRecentHistory,
+		arg.ConversationID,
+		arg.AfterID,
+		arg.ThroughID,
+		arg.PageSize,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Turn
+	for rows.Next() {
+		var i Turn
+		if err := rows.Scan(
+			&i.ID,
+			&i.ConversationID,
+			&i.State,
+			&i.FinalText,
+			&i.MemoryExcluded,
+			&i.StartedAt,
+			&i.EndedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listToolCalls = `-- name: ListToolCalls :many
+SELECT provider_call_id,tool_name,arguments,result,image_ids
+FROM tool_calls WHERE turn_id=?1 AND step_seq=?2 ORDER BY position
+`
+
+type ListToolCallsParams struct {
+	TurnID  int64
+	StepSeq int64
+}
+
+type ListToolCallsRow struct {
+	ProviderCallID string
+	ToolName       string
+	Arguments      string
+	Result         sql.NullString
+	ImageIds       string
+}
+
+func (q *Queries) ListToolCalls(ctx context.Context, arg ListToolCallsParams) ([]ListToolCallsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listToolCalls, arg.TurnID, arg.StepSeq)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListToolCallsRow
+	for rows.Next() {
+		var i ListToolCallsRow
+		if err := rows.Scan(
+			&i.ProviderCallID,
+			&i.ToolName,
+			&i.Arguments,
+			&i.Result,
+			&i.ImageIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listTurnSteps = `-- name: ListTurnSteps :many
+SELECT seq,kind,CAST(coalesce(input_source,'') AS TEXT) AS input_source,body,input_metadata,image_ids
+FROM turn_steps WHERE turn_id=?1 ORDER BY seq
+`
+
+type ListTurnStepsRow struct {
+	Seq           int64
+	Kind          string
+	InputSource   string
+	Body          string
+	InputMetadata sql.NullString
+	ImageIds      string
+}
+
+func (q *Queries) ListTurnSteps(ctx context.Context, turnID int64) ([]ListTurnStepsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTurnSteps, turnID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListTurnStepsRow
+	for rows.Next() {
+		var i ListTurnStepsRow
+		if err := rows.Scan(
+			&i.Seq,
+			&i.Kind,
+			&i.InputSource,
+			&i.Body,
+			&i.InputMetadata,
+			&i.ImageIds,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const nextStep = `-- name: NextStep :one
+SELECT coalesce((SELECT max(seq)+1 FROM turn_steps WHERE turn_id=t.id),0)
+FROM turns t WHERE t.id=?1 AND t.conversation_id=?2 AND t.state='running'
+`
+
+type NextStepParams struct {
+	TurnID         int64
+	ConversationID int64
+}
+
+func (q *Queries) NextStep(ctx context.Context, arg NextStepParams) (interface{}, error) {
+	row := q.db.QueryRowContext(ctx, nextStep, arg.TurnID, arg.ConversationID)
+	var coalesce interface{}
+	err := row.Scan(&coalesce)
+	return coalesce, err
+}
+
+const recordToolResult = `-- name: RecordToolResult :execrows
+UPDATE tool_calls SET result=?1, image_ids=?2
+WHERE turn_id=?3 AND step_seq=?4 AND position=?5
+  AND result IS NULL AND EXISTS (SELECT 1 FROM turns
+      WHERE id=?3 AND conversation_id=?6 AND state='running')
+`
+
+type RecordToolResultParams struct {
+	Result         sql.NullString
+	ImageIds       string
+	TurnID         int64
+	StepSeq        int64
+	Position       int64
+	ConversationID int64
+}
+
+func (q *Queries) RecordToolResult(ctx context.Context, arg RecordToolResultParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, recordToolResult,
+		arg.Result,
+		arg.ImageIds,
+		arg.TurnID,
+		arg.StepSeq,
+		arg.Position,
+		arg.ConversationID,
 	)
 	if err != nil {
 		return 0, err
@@ -88,120 +352,20 @@ func (q *Queries) FinishTurn(ctx context.Context, arg FinishTurnParams) (int64, 
 	return result.RowsAffected()
 }
 
-const listNewestTurns = `-- name: ListNewestTurns :many
-SELECT id, user_text, assistant_text, image_ids, image_group_id
-FROM turns
-WHERE chat_id = ? AND thread_id = ? AND id > ?3 AND id <= ?4
-ORDER BY id DESC
-LIMIT ?5
+const startTurn = `-- name: StartTurn :one
+INSERT INTO turns (conversation_id,state,memory_excluded,started_at)
+VALUES (?1,'running',?2,?3) RETURNING id
 `
 
-type ListNewestTurnsParams struct {
-	ChatID    int64
-	ThreadID  int64
-	AfterID   int64
-	ThroughID int64
-	TurnLimit int64
+type StartTurnParams struct {
+	ConversationID int64
+	MemoryExcluded int64
+	StartedAt      int64
 }
 
-type ListNewestTurnsRow struct {
-	ID            int64
-	UserText      string
-	AssistantText string
-	ImageIds      string
-	ImageGroupID  string
-}
-
-func (q *Queries) ListNewestTurns(ctx context.Context, arg ListNewestTurnsParams) ([]ListNewestTurnsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listNewestTurns,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.AfterID,
-		arg.ThroughID,
-		arg.TurnLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListNewestTurnsRow
-	for rows.Next() {
-		var i ListNewestTurnsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserText,
-			&i.AssistantText,
-			&i.ImageIds,
-			&i.ImageGroupID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listOldestTurns = `-- name: ListOldestTurns :many
-SELECT id, user_text, assistant_text, image_ids, image_group_id
-FROM turns
-WHERE chat_id = ? AND thread_id = ? AND id > ?3 AND id <= ?4
-ORDER BY id ASC
-LIMIT ?5
-`
-
-type ListOldestTurnsParams struct {
-	ChatID    int64
-	ThreadID  int64
-	AfterID   int64
-	ThroughID int64
-	TurnLimit int64
-}
-
-type ListOldestTurnsRow struct {
-	ID            int64
-	UserText      string
-	AssistantText string
-	ImageIds      string
-	ImageGroupID  string
-}
-
-func (q *Queries) ListOldestTurns(ctx context.Context, arg ListOldestTurnsParams) ([]ListOldestTurnsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listOldestTurns,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.AfterID,
-		arg.ThroughID,
-		arg.TurnLimit,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []ListOldestTurnsRow
-	for rows.Next() {
-		var i ListOldestTurnsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.UserText,
-			&i.AssistantText,
-			&i.ImageIds,
-			&i.ImageGroupID,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, startTurn, arg.ConversationID, arg.MemoryExcluded, arg.StartedAt)
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }

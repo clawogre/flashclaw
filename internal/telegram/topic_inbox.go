@@ -258,13 +258,11 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 			case !shell && tickerReady:
 				tickerReady = false
 				queue.debugPhase(debugStore)
-				notices, err := tickers.take(ctx, 1)
+				notice, err := tickers.next(ctx)
 				if err != nil && ctx.Err() == nil {
 					logger.Warn("session timer claim failed", zap.Error(err))
 				}
-				if len(notices) != 0 {
-					event.ticker = notices[0]
-				}
+				event.ticker = notice
 			}
 			if event != (incoming{}) {
 				queue.handoff(event)

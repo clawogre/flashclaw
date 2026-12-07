@@ -5,52 +5,75 @@ import (
 	"errors"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 )
 
-func (b bot) registerShellCompletions(q *inbox) func() {
-	if b.shellPost == nil {
-		return func() {}
+// Keep the wake pinned so any events beyond the request budget can still be
+// delivered independently. Claiming and recording in the current turn is atomic.
+func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping feishuMapping, b bot, claimed *bool) context.Context {
+	if turn.inbox == nil || turn.scope != mapping.Scope {
+		return ctx
 	}
-	q.handleShell = b.shellCompletionTurn
-	unregister, ok := timers.Register(q.ctx, b.history.shellCompletionSource(q.tryAdmitShellCompletion))
-	if !ok {
-		q.handleShell = nil
-		return func() {}
-	}
-	return unregister
+	return conversation.WithRecordedShellCompletionSource(ctx, func(ctx context.Context, id int64, limit int) ([]conversation.ShellCompletion, error) {
+		turn.inbox.mu.Lock()
+		l := turn.lane
+		ready := l.shell != nil && *l.shell == mapping && l.shellAhead == 0
+		turn.inbox.mu.Unlock()
+		if !ready || !b.matchesAuthorizedScope(ctx, mapping.Key, mapping.Scope) {
+			return nil, nil
+		}
+		generation, err := b.scoped.History.ShellGeneration(ctx, mapping.Key)
+		if err != nil {
+			return nil, err
+		}
+		_, events, err := b.scoped.History.ClaimShellExits(ctx, conversation.ShellJobScope{Key: mapping.Key, Generation: generation}, id, limit)
+		*claimed = *claimed || len(events) > 0
+		return events, err
+	})
 }
 
-func (b bot) shellCompletionTurn(ctx context.Context, mapping sqlite.FeishuMapping) {
+func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
 	ctx = conversation.WithFeishuShellCompletionHistory(turnContext{ctx})
-	err := b.history.deliverShellCompletion(ctx, mapping, b.replyToShellCompletion)
-	if err != nil && ctx.Err() == nil {
+	if err := b.deliverScopedShellCompletion(ctx, mapping); err != nil && ctx.Err() == nil {
 		b.logger.Warn("Feishu shell completion delivery failed")
 	}
 }
 
-func (b bot) replyToShellCompletion(ctx context.Context, mapping sqlite.FeishuMapping, event conversation.ShellCompletion) error {
-	defer b.history.enter(mapping.Key)()
+func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMapping) error {
+	session, key, release, err := b.bindSession(ctx, mapping.Scope, true)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if key != mapping.Key {
+		return errors.New("shell completion mapping changed")
+	}
+	generation, err := b.scoped.History.ShellGeneration(ctx, key)
+	if err != nil {
+		return err
+	}
+	id, events, err := b.scoped.History.ClaimShellExits(ctx, conversation.ShellJobScope{Key: key, Generation: generation}, 0, 1)
+	if err != nil || len(events) == 0 {
+		return err
+	}
+	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0])
+}
+
+func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion) error {
 	var silent bool
 	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
 	// Preserve typed history replay without exposing image or file tools.
-	images, _, err := b.scopedImages(ctx, mapping.Key, mapping.Scope, false)
+	images, err := b.scopedImages(ctx, mapping.Key, mapping.Scope)
 	b.warnImageReplay(err)
 	modelCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(modelCtx, images))
-	session := b.session(mapping.Key)
-	reply, err := session.ReplyToShellCompletion(modelCtx, event)
+	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
 	if err != nil || silent {
 		return err
 	}
 
 	content := richText(reply)
-	if _, err := b.history.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, b.history.authorizeShellScope); err != nil {
+	if err := b.scoped.Authorize(ctx, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
 		return err
-	}
-	if !b.history.authorizeShellScope(ctx, mapping.Scope) {
-		return errors.New("shell completion delivery is no longer authorized")
 	}
 	if err := ctx.Err(); err != nil {
 		return err

@@ -42,8 +42,8 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 	for _, checkpoint := range []string{"before dispatch", "after second tool"} {
 		t.Run(checkpoint, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
-			store := openModelHistory(t, path)
 			key := conversation.Key{ChatID: 40, ThreadID: 5}
+			store := openModelHistory(t, path, key)
 			calls := []openAIToolCall{fakeOpenAICall("first", `{"q":"one"}`), fakeOpenAICall("second", `{"q":"two"}`), fakeOpenAICall("third", `{"q":"three"}`)}
 			const firstResult = "raw first result\n\"雪\""
 			const pending = "Synthetic tool result: result not recorded; execution status unknown."
@@ -122,7 +122,7 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 				t.Errorf("tool round reports = %d, want 1", reports)
 			}
 			require.NoError(t, store.Close())
-			store = openModelHistory(t, path)
+			store = openModelHistory(t, path, key)
 			reply, err = conversation.New(p, store, key).Reply(t.Context(), next)
 			wantEffects := 2
 			if failRound {
@@ -143,8 +143,8 @@ func TestOpenAIToolHistoryWriteFailure(t *testing.T) {
 
 func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
-	store := openModelHistory(t, path)
 	key := conversation.Key{ChatID: 40, ThreadID: 5}
+	store := openModelHistory(t, path, key)
 	before := fakeOpenAICall("before", "{}")
 	ask := fakeOpenAICall("question", `{"question":"Which one?","options":["A","B"],"mode":"single"}`)
 	ask.Function.Name = "ask_question"
@@ -216,7 +216,7 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 		}
 	}
 	require.NoError(t, store.Close())
-	store = openModelHistory(t, path)
+	store = openModelHistory(t, path, key)
 	rows := modelHistoryRows(t, store, key)
 	if len(rows) != len(rejected)+1 {
 		t.Fatal("unfinished turns were lost")
@@ -235,8 +235,8 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 
 func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
-	store := openModelHistory(t, path)
 	key := conversation.Key{ChatID: 40, ThreadID: 5}
+	store := openModelHistory(t, path, key)
 	const oldInput = "read a large file"
 	const keepInput = "保留这一轮"
 	const summary = "A large file was read."
@@ -319,7 +319,7 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 	require.NoError(t, store.SaveToolResult(t.Context(), key, keepID, roundID, 0, "small raw result"))
 	require.NoError(t, store.FinishTurn(t.Context(), key, keepID, "small answer"))
 	require.NoError(t, store.Close())
-	store = openModelHistory(t, path)
+	store = openModelHistory(t, path, key)
 	if reply, err := conversation.New(p, store, key).Reply(t.Context(), "next input"); err != nil || reply != "plain answer" {
 		t.Fatalf("compacted reply = %q, error = %v", reply, err)
 	}
@@ -330,7 +330,7 @@ func TestOpenAIToolHistoryAutomaticCompaction(t *testing.T) {
 		t.Fatal("single compaction request lost raw tool traffic")
 	}
 	require.NoError(t, store.Close())
-	store = openModelHistory(t, path)
+	store = openModelHistory(t, path, key)
 	state, err := store.LoadContext(t.Context(), key)
 	rows := modelHistoryRows(t, store, key)
 	if err != nil || state.ThroughID != oldID || state.Summary != summary || rows[0].ToolRounds[0].Calls[0].HistoryResult() != raw {

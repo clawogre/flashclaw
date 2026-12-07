@@ -5,10 +5,11 @@ import (
 	"strings"
 )
 
-// UserInput carries the new message and any separate Telegram reply reference.
+// UserInput carries the new message and any separate platform reply reference.
 type UserInput struct {
 	Text          string
 	TelegramReply *TelegramReplyReference
+	NativeReplyID string
 }
 
 // TelegramReplyReference contains only text from the receiving Telegram update.
@@ -17,8 +18,14 @@ type TelegramReplyReference struct {
 	Text *string
 }
 
-func (input UserInput) formatted() string {
-	text := limit(strings.TrimSpace(input.Text))
+func (input UserInput) normalized() UserInput {
+	input.Text = limit(strings.TrimSpace(input.Text))
+	return input
+}
+
+// ModelText renders the user input with an explicitly untrusted reply reference.
+func (input UserInput) ModelText() string {
+	text := input.normalized().Text
 	if input.TelegramReply == nil || text == "" {
 		return text
 	}

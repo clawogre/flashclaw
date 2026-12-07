@@ -17,8 +17,10 @@ import (
 func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {
 	ctx := t.Context()
 	work := t.TempDir()
-	path := filepath.Join(work, "db", "history.sqlite3")
-	loc := time.FixedZone("service", 8*60*60)
+	path := filepath.Join(work, sqlite.Filename)
+	const zone = "Asia/Shanghai"
+	loc, err := time.LoadLocation(zone)
+	require.NoError(t, err)
 	day := func(s string) time.Time {
 		t.Helper()
 		d, err := time.ParseInLocation(time.DateOnly, s, loc)
@@ -30,23 +32,22 @@ func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {
 		t.Helper()
 		store, err := sqlite.Open(ctx, path)
 		require.NoError(t, err)
-		w, err := Open(work, "", nil, nil, func(_ context.Context, _ string, input string) (string, error) {
+		w, err := Open(work, "", func(_ context.Context, _ string, input string) (string, error) {
 			var got rollupInput
 			require.NoError(t, json.Unmarshal([]byte(input), &got))
 			calls = append(calls, got)
 			return noChange, nil
 		}, zap.NewNop())
 		require.NoError(t, err)
-		w.loc = loc
 		return w, store
 	}
 
-	// Create and reopen the database before first activation, as with an upgrade.
+	// Reopen the prepared database before first activation.
 	w, store := open()
 	require.NoError(t, w.Close())
 	require.NoError(t, store.Close())
 	w, store = open()
-	require.NoError(t, w.ActivateRollups(ctx, store, time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC)))
+	require.NoError(t, w.activateWorkspaceRollups(ctx, store, zone, time.Date(2026, 12, 1, 17, 0, 0, 0, time.UTC), noPendingDaily))
 	require.Equal(t, day("2026-12-02"), w.firstDay)
 	require.Equal(t, day("2026-11-30"), w.firstWeek)
 	for name, contents := range map[string]string{
@@ -71,17 +72,12 @@ func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {
 	w, store = open()
 	defer w.Close()
 	defer store.Close()
-	require.NoError(t, w.ActivateRollups(ctx, store, day("2026-12-10")))
+	require.NoError(t, w.activateWorkspaceRollups(ctx, store, "UTC", day("2026-12-10"), noPendingDaily))
 	require.Equal(t, day("2026-12-02"), w.firstDay)
 	require.Equal(t, day("2026-11-30"), w.firstWeek)
-	for _, source := range []string{"2026-12-02.md", "2026-12-03.md"} {
-		done, err := store.MemoryRollupDone(ctx, "week", source)
-		require.NoError(t, err)
-		require.True(t, done)
-	}
-	done, err := store.MemoryRollupDone(ctx, "week", "2026-12-01.md")
-	require.NoError(t, err)
-	require.False(t, done)
+	require.Equal(t, "no_change", rollupResult(t, store, "week", "2026-12-02.md"))
+	require.Equal(t, "appended", rollupResult(t, store, "week", "2026-12-03.md"))
+	require.Empty(t, rollupResult(t, store, "week", "2026-12-01.md"))
 	w.rollups(ctx, day("2026-12-06"))
 	require.Len(t, calls, 1)
 	w.rollups(ctx, day("2026-12-07"))
@@ -93,15 +89,13 @@ func TestRollupActivationAndProgressSurviveSQLiteReopen(t *testing.T) {
 	b, err := w.files.ReadFile("2026-11-w49.md")
 	require.NoError(t, err)
 	require.Equal(t, weekly, string(b))
-	done, err = store.MemoryRollupDone(ctx, "month", "2026-11-w49.md")
-	require.NoError(t, err)
-	require.True(t, done)
+	require.Equal(t, "no_change", rollupResult(t, store, "month", "2026-11-w49.md"))
 }
 
 func TestFailedDailyRollupHoldsClosedWeek(t *testing.T) {
 	var calls []string
 	fail := true
-	w, err := Open(t.TempDir(), "", nil, nil, func(_ context.Context, kind, _ string) (string, error) {
+	w, err := Open(t.TempDir(), "", func(_ context.Context, kind, _ string) (string, error) {
 		calls = append(calls, kind)
 		if kind == "week" && fail {
 			return "", context.DeadlineExceeded
@@ -116,29 +110,28 @@ func TestFailedDailyRollupHoldsClosedWeek(t *testing.T) {
 	today := time.Date(2026, 12, 7, 0, 0, 0, 0, w.loc)
 	w.rollups(t.Context(), today)
 	require.Equal(t, []string{"week"}, calls)
-	done, err := store.MemoryRollupDone(t.Context(), "month", "2026-11-w49.md")
-	require.NoError(t, err)
-	require.False(t, done)
+	require.Empty(t, rollupResult(t, store, "month", "2026-11-w49.md"))
 	fail = false
 	w.rollups(t.Context(), today)
 	require.Equal(t, []string{"week", "week", "month"}, calls)
 }
 
-func TestReadRollupTargetRecoversMarkerPastRequestBudget(t *testing.T) {
-	w, err := Open(t.TempDir(), "", nil, nil, nil, zap.NewNop())
+func TestWorkspaceRollupRecoversMarkerPastRequestBudget(t *testing.T) {
+	w, err := Open(t.TempDir(), "", nil, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
-	const target, marker = "2026-11-w49.md", "week 2026-12-03.md"
-	longLine := strings.Repeat("x", requestBudget) + markerLine(marker) + "\n"
-	require.NoError(t, w.files.WriteFile(target, []byte(longLine), 0600))
-	_, committed, err := w.readRollupTarget(target, marker)
-	require.ErrorIs(t, err, errTooLarge)
-	require.False(t, committed)
+	store := activateTestRollups(t, w, "2026-12-02")
+	const source, target = "2026-12-03.md", "2026-11-w49.md"
+	longBody := strings.Repeat("x", requestBudget+1) + "\n"
+	require.NoError(t, w.files.WriteFile(target, []byte(longBody), 0600))
+	require.ErrorIs(t, w.workspaceRollup(t.Context(), "week", source, target), errTooLarge)
+	require.Empty(t, rollupResult(t, store, "week", source))
 
-	body := longLine + markerLine(marker) + "\r\nlater notes\n"
+	body := longBody + markerLine("week "+source) + "\r\nlater notes\n"
 	require.NoError(t, w.files.WriteFile(target, []byte(body), 0600))
-	existing, committed, err := w.readRollupTarget(target, marker)
+	require.NoError(t, w.workspaceRollup(t.Context(), "week", source, target))
+	require.Equal(t, "appended", rollupResult(t, store, "week", source))
+	preserved, err := w.files.ReadFile(target)
 	require.NoError(t, err)
-	require.True(t, committed)
-	require.Empty(t, existing)
+	require.Equal(t, body, string(preserved))
 }

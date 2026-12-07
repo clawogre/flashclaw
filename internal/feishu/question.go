@@ -14,7 +14,6 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -38,7 +37,7 @@ type question struct {
 	id             string
 	message        string
 	spec           tools.TelegramQuestion
-	scope          sqlite.FeishuScope
+	scope          feishuScope
 	actions        chan questionAction
 	requireMention bool
 
@@ -125,7 +124,7 @@ func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
 
 // routeText runs after inbox deduplication. It also claims replies to closed
 // cards in this scope so an expired answer cannot enter the ordinary queue.
-func (qs *questions) routeText(scope sqlite.FeishuScope, parent, body string) bool {
+func (qs *questions) routeText(scope feishuScope, parent, body string) bool {
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
 	q := qs.active[scope.ChatID]
@@ -145,7 +144,7 @@ func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tool
 	})
 }
 
-func (qs *questions) askCard(ctx context.Context, scope sqlite.FeishuScope, spec tools.TelegramQuestion,
+func (qs *questions) askCard(ctx context.Context, scope feishuScope, spec tools.TelegramQuestion,
 	admissionErr func() error, check func(context.Context) error,
 	send func(context.Context, string) (string, error)) (tools.FeishuQuestionAnswer, error) {
 	// A text answer can follow one multi-select toggle while its patch is in

@@ -7,7 +7,6 @@ import (
 	"image"
 	"image/png"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -16,8 +15,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/vision"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 const restartWireText = "FlashClaw 发生重启，请继续未完成的任务"
@@ -111,12 +109,11 @@ func TestCodexRestartRequests(t *testing.T) {
 		{"after prefix recovery", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			dir := t.TempDir()
 			ctx := conversation.WithWorkspaceMemory(t.Context(), func(context.Context) string { return memory })
-			store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, store.Close()) })
 			key := conversation.Key{ChatID: 96}
+			_, channels := storetest.Open(t, t.TempDir())
+			bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+			store := bound.History
 			id, err := store.BeginTurn(ctx, key, archive)
 			require.NoError(t, err)
 			require.NoError(t, store.FinishTurn(ctx, key, id, "old reply"))
@@ -126,7 +123,7 @@ func TestCodexRestartRequests(t *testing.T) {
 				// over its local limit. The compacting request excludes memory.
 				var buf bytes.Buffer
 				require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
-				images := vision.NewStore(dir, store)
+				images := bound.Images
 				imageID, err := images.Put(ctx, &buf)
 				require.NoError(t, err)
 				ctx = conversation.WithImageStore(ctx, images)

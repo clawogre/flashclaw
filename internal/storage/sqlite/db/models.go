@@ -8,186 +8,137 @@ import (
 	"database/sql"
 )
 
+type ChannelChat struct {
+	ID              int64
+	Channel         string
+	ConnectorKey    string
+	PrincipalKey    string
+	ExternalChatKey string
+	ChatKind        string
+	DisplayName     sql.NullString
+}
+
 type ContextEpoch struct {
-	ID             int64
-	ChatID         int64
-	ThreadID       int64
-	BaseThroughID  int64
-	OwnedAfterID   int64
-	CurrentVersion int64
-	MemoryVersion  int64
-	Summary        string
-	Active         int64
+	ID                        int64
+	ConversationID            int64
+	BaseSummary               string
+	BaseSummaryMemorySafe     int64
+	BaseThroughTurnID         int64
+	OwnedAfterTurnID          int64
+	StableThroughTurnID       int64
+	MemorizedThroughTurnID    int64
+	ClosedAt                  sql.NullInt64
+	PendingDailyDay           sql.NullString
+	PendingDailyThroughTurnID sql.NullInt64
 }
 
-type ConversationContext struct {
-	ChatID           int64
-	ThreadID         int64
-	ThroughID        int64
-	Summary          string
-	ShellGeneration  int64
-	RoutingSessionID string
-}
-
-type FeishuConversationKey struct {
-	ID           int64
-	AppID        string
-	UserOpenID   string
-	ChatID       string
-	ChatKind     string
-	MemoryCursor int64
-}
-
-type FeishuDailyCommit struct {
-	EpochID int64
-	Day     string
-}
-
-type FeishuImage struct {
-	ScopeID           int64
-	ID                string
-	Sha1              string
-	Suffix            string
-	SizeBytes         int64
-	Width             int64
-	Height            int64
-	OriginalSha1      string
-	OriginalSuffix    string
-	OriginalSizeBytes int64
-	OriginalWidth     int64
-	OriginalHeight    int64
-	CreatedAtNs       int64
-	UseCount          int64
-	LastUsedAtNs      sql.NullInt64
-}
-
-type FeishuMemorySource struct {
-	ChatDigest string
-	Identity   string
-	IsGroup    int64
-	LastEpoch  int64
+type Conversation struct {
+	ID                int64
+	ChatID            int64
+	ExternalThreadKey string
+	ModelRef          sql.NullString
+	RoutingSessionID  sql.NullString
+	Generation        int64
 }
 
 type Image struct {
-	ID                string
-	Sha1              string
-	Suffix            string
+	ConversationID    int64
+	ImageID           string
+	Digest            string
+	Format            string
 	SizeBytes         int64
 	Width             int64
 	Height            int64
-	OriginalSha1      string
-	OriginalSuffix    string
-	OriginalSizeBytes int64
-	OriginalWidth     int64
-	OriginalHeight    int64
-	CreatedAtNs       int64
-	UseCount          int64
-	LastUsedAtNs      sql.NullInt64
+	OriginalDigest    sql.NullString
+	OriginalFormat    sql.NullString
+	OriginalSizeBytes sql.NullInt64
+	OriginalWidth     sql.NullInt64
+	OriginalHeight    sql.NullInt64
 }
 
-type MemoryReplyTarget struct {
-	TurnID int64
-	Body   string
+type InboundMedium struct {
+	ConversationID     int64
+	ExternalMessageKey string
+	PartNo             int
+	BundleKey          string
+	BundleOrder        int64
+	MediaKind          string
+	ImageID            sql.NullString
+	FileRef            sql.NullString
+	Caption            sql.NullString
 }
 
-type MemoryRollupActivation struct {
-	ID        int64
-	FirstDay  string
-	FirstWeek string
+type MemoryRollupResult struct {
+	Kind      string
+	SourceDay string
+	Outcome   string
 }
 
-type MemoryRollupSource struct {
-	Kind   string
-	Source string
+type MemoryRollupSetting struct {
+	ID         int64
+	FirstDay   string
+	CalendarTz string
 }
 
 type SessionTicker struct {
-	ChatID      int64
-	ThreadID    int64
-	Name        string
-	Description string
-	IntervalNs  int64
-	ExpiresAt   sql.NullInt64
-	NextAt      int64
-}
-
-type SessionTickerEvent struct {
-	ID          int64
-	ChatID      int64
-	ThreadID    int64
-	Name        string
-	Description string
-	ScheduledAt int64
-	Announced   int64
-	LastTrigger int64
+	ConversationID int64
+	Name           string
+	Description    string
+	IntervalNs     int64
+	NextAt         int64
+	ExpiresAt      sql.NullInt64
 }
 
 type ShellJob struct {
-	ID                string
-	ChatID            int64
-	ThreadID          int64
+	JobID             string
+	ConversationID    int64
 	Generation        int64
+	Name              string
 	State             string
-	ExitCode          sql.NullInt64
+	ExitCode          *int
 	Stdout            []byte
 	Stderr            []byte
 	Truncated         int64
 	CompletionPending int64
-	Name              string
 }
 
-type TelegramGroupTraceName struct {
-	ChatID int64
-	Name   string
-}
-
-type TelegramMediaGroup struct {
-	ChatID   int64
-	ThreadID int64
-	GroupID  string
-	UserID   int64
-	Kind     string
-}
-
-type TelegramMediaGroupMember struct {
-	ChatID     int64
-	ThreadID   int64
-	GroupID    string
-	MessageID  int64
-	Reference  string
-	MemberKind string
-	Caption    string
+type TickerEvent struct {
+	ID                int64
+	ConversationID    int64
+	TickerName        string
+	Description       string
+	ScheduledAt       int64
+	IsLastTrigger     int64
+	AnnounceAttempted int64
 }
 
 type ToolCall struct {
-	RoundID   int64
-	Position  int64
-	CallID    string
-	Name      string
-	Arguments string
-	Result    sql.NullString
-}
-
-type ToolRound struct {
-	ID            int64
-	TurnID        int64
-	InputBytes    int64
-	AssistantText string
-}
-
-type TopicModel struct {
-	ChatID   int64
-	ThreadID int64
-	ModelRef string
+	TurnID         int64
+	StepSeq        int64
+	Position       int64
+	ProviderCallID string
+	ToolName       string
+	Arguments      string
+	Result         sql.NullString
+	ImageIds       string
 }
 
 type Turn struct {
 	ID             int64
-	ChatID         int64
-	ThreadID       int64
-	UserText       string
-	AssistantText  string
-	ImageIds       string
-	ImageGroupID   string
+	ConversationID int64
+	State          string
+	FinalText      sql.NullString
 	MemoryExcluded int64
+	StartedAt      int64
+	EndedAt        sql.NullInt64
+}
+
+type TurnStep struct {
+	TurnID        int64
+	Seq           int64
+	Kind          string
+	InputSource   sql.NullString
+	Body          string
+	InputMetadata sql.NullString
+	ImageIds      string
 }

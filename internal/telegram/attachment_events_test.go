@@ -14,6 +14,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -43,13 +44,15 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				defer cancel()
 				scope := conversation.ShellJobScope{Key: tickerTestKey}
 				key := scope.Key
-				store := openContextTestStore(t)
+				lane := openTestLane(t, key)
+				store := lane.History
+				var jobs sqlite.ChannelJobs
+				jobs.Bind(lane.ChannelSession)
 				media := attachmentTestWorkspace(t, map[string]string{"report.txt": "local report"})
 				logger := zap.NewNop()
 				ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
 				ctx = withTopicShellCompletions(ctx, store, key)
-				shells, err := tools.NewBackgroundShells(ctx, store, []int64{key.ChatID}, media.workspace, logger, nil)
-				require.NoError(t, err)
+				shells := tools.NewScopedBackgroundShells(ctx, &jobs, []int64{key.ChatID}, false, media.workspace, logger, nil)
 				defer shells.Close()
 				ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 
@@ -59,17 +62,14 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					switch tc.event {
 					case "timer":
 						seedTicker(t, store, key)
-						n, err := store.FireTickers(ctx, key.ChatID, tickerTestStart.Add(5*time.Minute), 1)
-						if n != 1 || err != nil {
-							t.Fatalf("seed timer event = %d, %v", n, err)
-						}
+						lane.fire(t, ctx, tickerTestStart.Add(5*time.Minute), 1, 1)
 						tickersIn(ctx).signal()
 					case "shell":
-						ok, err := store.CreateShellJob(ctx, scope, exit.ID, "")
+						ok, err := jobs.CreateShellJob(ctx, scope, exit.ID, "")
 						if !ok || err != nil {
 							t.Fatalf("seed shell job = %t, %v", ok, err)
 						}
-						ok, err = store.RecordShellExit(ctx, scope, conversation.ShellJob{ID: exit.ID, State: exit.State, ExitCode: &exit.ExitCode})
+						ok, err = jobs.RecordShellExit(ctx, scope, conversation.ShellJob{ID: exit.ID, State: exit.State, ExitCode: &exit.ExitCode})
 						if !ok || err != nil {
 							t.Fatalf("seed completion = %t, %v", ok, err)
 						}

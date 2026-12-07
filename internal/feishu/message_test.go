@@ -6,11 +6,12 @@ import (
 	"strings"
 	"testing"
 
-	"flashclaw/internal/config"
-	"flashclaw/internal/conversation"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
 )
 
 var fixtureConfig = config.Feishu{
@@ -113,12 +114,11 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 			wantFollowUp := "Follow-up: " + want
 
 			ctx := t.Context()
-			history := testHistory(t, fixtureConfig)
+			channels := testChannels(t)
 			scope := scopeFor(fixtureConfig, in)
-			require.True(t, history.authorize(ctx, scope))
+			require.True(t, allowsScope(fixtureConfig, scope))
 			require.Equal(t, scope, scopeFor(fixtureConfig, followUp))
-			key, err := history.writer.ResolveFeishuKey(ctx, scope)
-			require.NoError(t, err)
+			bound := bindFeishuFixture(t, channels, scope)
 			session := conversation.New(modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				assert.Equal(t, []conversation.Message{{Role: "user", Content: want}}, messages)
 				batch, err := conversation.TakeFollowUps(ctx)
@@ -128,20 +128,24 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 				require.NoError(t, err)
 				assert.Empty(t, event)
 				return "answer", nil
-			}), history.writer, key)
-			_, err = session.Reply(conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+			}), bound.History, bound.Key)
+			_, err := session.Reply(conversation.WithFollowUpSource(ctx, func() ([]string, error) {
 				return []string{followUp.text}, nil
 			}), in.text)
 			require.NoError(t, err)
 
 			replay := conversation.New(modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
+				// Replay can decode a text-only turn's image list as an empty slice.
+				if assert.NotEmpty(t, messages) && assert.Empty(t, messages[0].ImageIDs) {
+					messages[0].ImageIDs = nil
+				}
 				assert.Equal(t, []conversation.Message{
 					{Role: "user", Content: want + "\n\n" + wantFollowUp},
 					{Role: "assistant", Content: "answer"},
 					{Role: "user", Content: "next"},
 				}, messages)
 				return "answer", nil
-			}), history.writer, key)
+			}), bound.History, bound.Key)
 			_, err = replay.Reply(ctx, "next")
 			require.NoError(t, err)
 		})

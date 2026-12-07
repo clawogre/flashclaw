@@ -12,6 +12,8 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -20,6 +22,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -50,7 +53,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 		{name: "invalid image", source: "invalid", failure: "invalid_image"},
 		{name: "unsupported image", source: "unsupported", failure: "unsupported_image"},
 		{name: "canceled call", source: "canceled", failure: "tool call canceled"},
-		{name: "unsafe destination", destination: "unsafe", failure: "unknown tool"},
+		{name: "unsafe destination", destination: "unsafe", failure: "image_store_unavailable"},
 		{name: "destination becomes unavailable", destination: "changed", failure: "image_store_unavailable"},
 		{name: "plain text", plain: true},
 	} {
@@ -83,12 +86,10 @@ func TestFeishuScopedImageImport(t *testing.T) {
 				args = fmt.Sprintf(`{"path":%q,"extra":true}`, path)
 			}
 
-			root := filepath.Join(t.TempDir(), "images")
-			if tc.destination == "unsafe" {
-				require.NoError(t, os.Mkdir(root, 0700))
-				require.NoError(t, os.Chmod(root, 0755))
-			}
-			history := testHistory(t, fixtureConfig)
+			dir := t.TempDir()
+			store, channels := storetest.Open(t, dir)
+			cfg := fixtureConfig
+			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
 			evt := fixtureEvent(t)
 			if tc.group {
 				fixtureGroup(evt.Event.Message)
@@ -101,17 +102,18 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			}
 			chat := value(evt.Event.Message.ChatId)
 			scope := scopeFor(fixtureConfig, incoming{chat: chat, group: tc.group})
-			key, err := history.writer.ResolveFeishuKey(ctx, scope)
-			require.NoError(t, err)
-			catalog, dirName, err := history.writer.FeishuImageCatalog(ctx, key, scope)
-			require.NoError(t, err)
-
+			session := bindFeishuFixture(t, channels, scope)
+			scopedDir := filepath.Join(dir, strconv.FormatInt(resolveFixtureScope(t, store, scope).ID(), 10))
+			obstruction := filepath.Join(scopedDir, "image")
+			if tc.destination == "unsafe" {
+				require.NoError(t, os.WriteFile(obstruction, []byte("synthetic obstruction"), 0600))
+			}
 			var calls int
 			var replies []string
 			var imported, lookup, foreign tools.TurnResult
 			const reply = "Text reply"
 			lookupArgs := fmt.Sprintf(`{"image_id":%q}`, id)
-			b := bot{cfg: fixtureConfig, history: history, imageRoot: root, logger: zap.NewNop(),
+			b := bot{cfg: cfg, storage: channels, logger: zap.NewNop(),
 				// A Telegram-style alias would resolve in the empty data directory.
 				registry: tools.NewWithData(work, t.TempDir()),
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
@@ -124,11 +126,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 							assert.JSONEq(t, `{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string","minLength":1}}}`, string(def.Parameters))
 						}
 					}
-					if tc.destination == "unsafe" {
-						assert.Equal(t, []string{"load_skill", "read_file", "write_file", "query_shell", "do_nothing", "wait_for"}, names)
-					} else {
-						assert.Equal(t, []string{"load_skill", "read_file", "write_file", "query_shell", "do_nothing", "get_image", "import_image", "wait_for"}, names)
-					}
+					assert.Equal(t, []string{"load_skill", "read_file", "write_file", "query_shell", "do_nothing", "get_image", "import_image", "wait_for"}, names)
 					if calls == 2 {
 						foreign = turn.Execute(ctx, "get_image", lookupArgs)
 						return reply, nil
@@ -137,12 +135,12 @@ func TestFeishuScopedImageImport(t *testing.T) {
 						return reply, nil
 					}
 					if tc.revoked {
-						allowed := history.cfg.GroupChatIDs
-						history.cfg.GroupChatIDs = nil
-						defer func() { history.cfg.GroupChatIDs = allowed }()
+						allowed := cfg.GroupChatIDs[0]
+						cfg.GroupChatIDs[0] = "oc_revoked"
+						defer func() { cfg.GroupChatIDs[0] = allowed }()
 					}
 					if tc.destination == "changed" {
-						if err := os.WriteFile(root, []byte("synthetic obstruction"), 0600); err != nil {
+						if err := os.WriteFile(obstruction, []byte("synthetic obstruction"), 0600); err != nil {
 							return "", err
 						}
 					}
@@ -190,18 +188,10 @@ func TestFeishuScopedImageImport(t *testing.T) {
 				assert.Equal(t, []string{richText(reply)}, replies)
 			}
 			if tc.reject != "" || tc.failure != "" || tc.plain {
-				_, err := catalog.ImageRecord(ctx, id)
+				_, err := session.Images.Get(ctx, id)
 				assert.ErrorIs(t, err, vision.ErrImageNotFound)
-				switch tc.destination {
-				case "":
-					_, err := os.Lstat(root)
-					assert.ErrorIs(t, err, os.ErrNotExist)
-				case "unsafe":
-					entries, err := os.ReadDir(root)
-					require.NoError(t, err)
-					assert.Empty(t, entries)
-				default:
-					body, err := os.ReadFile(root)
+				if tc.destination != "" {
+					body, err := os.ReadFile(obstruction)
 					require.NoError(t, err)
 					assert.Equal(t, "synthetic obstruction", string(body))
 				}
@@ -222,12 +212,6 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			decoded, err := png.Decode(bytes.NewReader(raw))
 			require.NoError(t, err)
 			assert.Equal(t, center, color.NRGBAModel.Convert(decoded.At(1, 1)))
-			record, err := catalog.ImageRecord(ctx, id)
-			require.NoError(t, err)
-			assert.EqualValues(t, 1, record.UseCount)
-			_, err = history.writer.ImageRecord(ctx, id)
-			assert.ErrorIs(t, err, vision.ErrImageNotFound)
-
 			other := fixtureEvent(t)
 			other.Event.Message.ChatId = new("oc_other")
 			require.NoError(t, receive(ctx, other))
@@ -236,10 +220,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			assert.Equal(t, []string{richText(reply), richText(reply)}, replies)
 			assert.ErrorIs(t, foreign.Err, vision.ErrImageNotFound)
 			assert.Nil(t, foreign.Image)
-			entries, err := os.ReadDir(root)
-			require.NoError(t, err)
-			require.Len(t, entries, 1)
-			assert.Equal(t, dirName, entries[0].Name())
+
 		})
 	}
 }

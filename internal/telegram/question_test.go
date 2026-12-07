@@ -24,6 +24,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -54,16 +55,26 @@ type questionBotTest struct {
 	updateID int64
 }
 
-func startQuestionBotTest(t *testing.T, store conversation.ContextStore) *questionBotTest {
-	return startQuestionBotTestWithModel(t, store, nil)
+var questionTestKey = conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
+
+func startQuestionBotTest(t *testing.T, channels *sqlite.Channels) *questionBotTest {
+	return startQuestionBotTestWithModel(t, channels, nil)
 }
 
-func startQuestionBotTestWithModel(t *testing.T, store conversation.ContextStore, override conversation.Model) *questionBotTest {
+func startQuestionBotTestWithModel(t *testing.T, channels *sqlite.Channels, override conversation.Model) *questionBotTest {
 	t.Helper()
-	return startQuestionBotTestForKey(t, store, override, conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic})
+	return startQuestionBotTestForKey(t, channels, override, questionTestKey)
 }
 
-func startQuestionBotTestForKey(t *testing.T, store conversation.ContextStore, override conversation.Model, key conversation.Key) *questionBotTest {
+func startQuestionBotTestForKey(t *testing.T, channels *sqlite.Channels, override conversation.Model, key conversation.Key) *questionBotTest {
+	t.Helper()
+	workspace := t.TempDir()
+	return startQuestionFixture(t, key, override, func(ctx context.Context, backend conversation.Model, opts []bot.Option, _ <-chan []models.Update) error {
+		return RunScoped(ctx, contextTestToken, []int64{key.ChatID}, questionTestUser, backend, channels, zap.NewNop(), workspace, "", opts...)
+	})
+}
+
+func startQuestionFixture(t *testing.T, key conversation.Key, override conversation.Model, start func(context.Context, conversation.Model, []bot.Option, <-chan []models.Update) error) *questionBotTest {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
 	f := &questionBotTest{
@@ -168,9 +179,8 @@ func startQuestionBotTestForKey(t *testing.T, store conversation.ContextStore, o
 		backend = override
 	}
 	done := make(chan error, 1)
-	workspace := t.TempDir()
 	go func() {
-		done <- run(ctx, contextTestToken, []int64{key.ChatID}, questionTestUser, backend, store, zap.NewNop(), workspace, opts...)
+		done <- start(ctx, backend, opts, f.updates)
 	}()
 	f.stop = sync.OnceFunc(func() {
 		cancel()
@@ -351,11 +361,12 @@ func (f *questionBotTest) quiet() {
 func TestPollingAskQuestion(t *testing.T) {
 	key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
 	t.Run("single with prompt acknowledgment and text race", func(t *testing.T) {
-		store := openContextTestStore(t)
+		_, channels := storetest.Open(t, t.TempDir())
 		synctest.Test(t, func(t *testing.T) {
-			f := startQuestionBotTest(t, store)
+			f := startQuestionBotTest(t, channels)
 			defer f.stop()
 			q := f.ask("single", "🌧️ **选哪项？**")
+			store := bindTestTopic(t, channels, questionTestUser, key).History
 			_, rows := loadContextTestTurns(t, store, key)
 			checkContextTestArchive(t, rows, []conversation.Turn{{User: "ask:single:🌧️ **选哪项？**", Assistant: questionTestHistory(q)}})
 			f.quiet()
@@ -393,11 +404,12 @@ func TestPollingAskQuestion(t *testing.T) {
 		})
 	})
 	t.Run("multi toggle and submit", func(t *testing.T) {
-		store := openContextTestStore(t)
+		_, channels := storetest.Open(t, t.TempDir())
 		synctest.Test(t, func(t *testing.T) {
-			f := startQuestionBotTest(t, store)
+			f := startQuestionBotTest(t, channels)
 			defer f.stop()
 			q := f.ask("multi", "Which topics?")
+			store := bindTestTopic(t, channels, questionTestUser, key).History
 			empty := f.click(q, 2)
 			f.push(empty)
 			f.ack(empty)
@@ -432,9 +444,9 @@ func TestPollingAskQuestion(t *testing.T) {
 		})
 	})
 	t.Run("direct reply, replacement and reset", func(t *testing.T) {
-		store := openContextTestStore(t)
+		_, channels := storetest.Open(t, t.TempDir())
 		synctest.Test(t, func(t *testing.T) {
-			f := startQuestionBotTest(t, store)
+			f := startQuestionBotTest(t, channels)
 			defer f.stop()
 			old := f.ask("single", "First question")
 			f.push(f.msg("ask:multi:Replacement question", nil))
@@ -490,9 +502,9 @@ func TestPollingAskQuestion(t *testing.T) {
 		})
 	})
 	t.Run("unconfirmed delivery and restart", func(t *testing.T) {
-		store := openContextTestStore(t)
+		_, channels := storetest.Open(t, t.TempDir())
 		synctest.Test(t, func(t *testing.T) {
-			f := startQuestionBotTest(t, store)
+			f := startQuestionBotTest(t, channels)
 			defer f.stop()
 			q := f.ask("single", "Question before restart")
 			f.push(f.msg("ask:single:Unconfirmed question", nil))
@@ -509,7 +521,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			open := f.ask("single", "Open at restart")
 			f.stop()
 
-			restarted := startQuestionBotTest(t, store)
+			restarted := startQuestionBotTest(t, channels)
 			defer restarted.stop()
 			press = restarted.click(open, 1)
 			legacy := q
@@ -537,9 +549,9 @@ func TestPollingAskQuestion(t *testing.T) {
 func TestPollingOrdinaryTextClosesQuestion(t *testing.T) {
 	for _, input := range []string{"1", "What time is it?"} {
 		t.Run(input, func(t *testing.T) {
-			store := openContextTestStore(t)
+			_, channels := storetest.Open(t, t.TempDir())
 			synctest.Test(t, func(t *testing.T) {
-				f := startQuestionBotTest(t, store)
+				f := startQuestionBotTest(t, channels)
 				defer f.stop()
 				q := f.ask("multi", "Which topics?")
 				toggle := f.click(q, 0)
@@ -574,7 +586,7 @@ func TestPollingOrdinaryTextClosesQuestion(t *testing.T) {
 					{Role: "user", Content: "ask:multi:Which topics?"},
 					{Role: "assistant", Content: questionTestHistory(q)},
 					{Role: "user", Content: input},
-				}, f.request(input))
+				}, withoutEmptyImageIDs(f.request(input)))
 				require.Equal(t, "reply: "+input, f.expect("sendRichMessage").Text)
 				f.quiet()
 			})
@@ -627,13 +639,14 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 			require.True(t, queue.enqueue(questionReply))
 			click := questionCallback{messageID: active.messageID, id: active.id, action: active.submitAction()}
 			require.True(t, queue.enqueue(incoming{callback: &click}))
-			db := openContextTestStore(t)
+			lane := openTestLane(t, key)
+			db := lane.History
 			var store conversation.ContextStore = db
 			ctx := t.Context()
 			item := incoming{text: "Already running"}
 			if tc.timer {
 				ctx = withTopicTickers(ctx, db, key, time.Now)
-				item = incoming{ticker: &tickerNotice{event: conversation.TickerEvent{Name: "fixture"}}}
+				item = incoming{ticker: lane.seedTimerTurn(t, "fixture", "synthetic timer", tickerTestStart)}
 			}
 			saveFails := tc.saveFails
 			if saveFails {
@@ -658,7 +671,7 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 			})
 			b, err := bot.New(contextTestToken, opts...)
 			require.NoError(t, err)
-			model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			model := testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
 				assert.Zero(t, edits)
 				inputs, err := conversation.TakeFollowUps(ctx)
 				if saveFails {
@@ -674,7 +687,7 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 				assert.NoError(t, err)
 				assert.Empty(t, next, "reply to the closed question must stay in queue order")
 				return "Synthetic reply", nil
-			})
+			}}
 			// Start inside a synthetic live turn with a question already pending.
 			_, remaining := serveTurn(ctx, b, key, conversation.New(model, store, key), queue, item, zap.NewNop(), nil, active)
 			if saveFails {
@@ -691,7 +704,7 @@ func TestLiveFollowUpClosesQuestionAfterSave(t *testing.T) {
 }
 
 type questionResetFailStore struct {
-	*sqlite.Store
+	*sqlite.TextHistory
 }
 
 func (s questionResetFailStore) ResetContext(context.Context, conversation.Key) error {
@@ -699,9 +712,56 @@ func (s questionResetFailStore) ResetContext(context.Context, conversation.Key) 
 }
 
 func TestPollingAskQuestionFailedResetAndEdit(t *testing.T) {
-	store := questionResetFailStore{openContextTestStore(t)}
 	synctest.Test(t, func(t *testing.T) {
-		f := startQuestionBotTest(t, store)
+		key := questionTestKey
+		lane := openTestTopic(t, key)
+		store := questionResetFailStore{lane.History}
+		workspace := t.TempDir()
+		f := startQuestionFixture(t, key, nil, func(ctx context.Context, backend conversation.Model, opts []bot.Option, batches <-chan []models.Update) error {
+			b, err := bot.New(contextTestToken, opts...)
+			if err != nil {
+				return err
+			}
+			queue, issued := newTopicInbox(), new(questionMessages)
+			var jobs sqlite.ChannelJobs
+			jobs.Bind(lane)
+			logger := zap.NewNop()
+			media := newMediaTransport(workspace, nil)
+			media.images = lane.Images
+			shells := tools.NewScopedBackgroundShells(ctx, &jobs, []int64{key.ChatID}, false, workspace, logger, nil)
+			defer shells.Close()
+			ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
+			ctx = withTopicTickers(ctx, lane.History, key, time.Now)
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				serveSession(ctx, b, key, queue, backend, store, conversation.New(backend, store, key), logger, media, issued)
+			}()
+			defer func() { <-stopped }()
+			for {
+				select {
+				case <-ctx.Done():
+					return nil
+				case batch := <-batches:
+					for _, update := range batch {
+						if callback := update.CallbackQuery; callback != nil {
+							answerQuestionCallback(ctx, b, callback.ID, zap.NewNop())
+							if _, click, ok := routeQuestionCallback(callback, key.ChatID, questionTestUser); ok {
+								queue.enqueue(incoming{callback: &click})
+							}
+							continue
+						}
+						var command contextCommand
+						if update.Message.Text == "/new" {
+							command = commandNew
+						}
+						if _, item, ok := route(update.Message, key.ChatID, questionTestUser, b.ID(), command, issued); ok {
+							queue.enqueue(item)
+						}
+					}
+				}
+			}
+		})
 		defer f.stop()
 		q := f.ask("single", "Rejected edit")
 		f.updateID++

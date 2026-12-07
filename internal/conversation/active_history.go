@@ -219,7 +219,7 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 		messages = append(messages, Message{Role: "assistant", Content: round.Text, ToolRound: &round.ToolRound})
 		if activeHistory {
 			for _, call := range round.Calls {
-				if id := call.retrievedImageID(); id != "" {
+				for _, id := range call.retrievedImageIDs() {
 					messages = append(messages, Message{Role: "user", Content: ImageToolLabel(id), ImageIDs: []string{id}})
 				}
 			}

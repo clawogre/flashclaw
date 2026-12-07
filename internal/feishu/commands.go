@@ -11,8 +11,7 @@ import (
 	"flashclaw/internal/turnprogress"
 )
 
-func (b bot) session(key conversation.Key) *conversation.Session {
-	session := conversation.New(b.model, b.history.writer, key)
+func (b bot) withModelResolver(session *conversation.Session) *conversation.Session {
 	if b.telemetry.ModelMenus != nil {
 		session = session.WithTopicModelResolver(b.telemetry.ModelMenus)
 	}
@@ -24,8 +23,8 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 	var err error
 	switch in.command {
 	case chatcommands.New:
-		if b.shells != nil {
-			err = b.shells.executor.ResetTopic(ctx, key, session.Reset)
+		if b.scopedShells != nil {
+			err = b.scopedShells.ResetTopic(ctx, key, session.Reset)
 		} else {
 			err = session.Reset(ctx)
 		}
@@ -37,7 +36,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 		var result conversation.CompactionResult
 		progress := new(progressHistory)
 		progressCtx, _, finish := b.startProgressHistory(ctx, in.id, progress, false)
-		images, _, imageErr := b.scopedImages(ctx, key, scopeFor(b.cfg, in), false)
+		images, imageErr := b.scopedImages(ctx, key, scopeFor(b.cfg, in))
 		b.warnImageReplay(imageErr)
 		progressCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(progressCtx, images))
 		result, err = session.Compact(progressCtx)
@@ -82,7 +81,7 @@ func (b bot) commandReply(ctx context.Context, in incoming, text string) error {
 }
 
 func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key) (string, error) {
-	store, err := b.history.writer.BindFeishuTickers(ctx, key, scopeFor(b.cfg, in), b.history.authorize)
+	store, err := b.bindTickers(ctx, key, scopeFor(b.cfg, in))
 	if err != nil {
 		return "", err
 	}
@@ -148,7 +147,7 @@ func (q *inbox) submitDebug(in incoming, key admissionKey) error {
 }
 
 func (b bot) debugCommand(ctx context.Context, in incoming, snapshot string) {
-	if b.history == nil || !b.history.authorize(ctx, scopeFor(b.cfg, in)) {
+	if ctx.Err() != nil || !b.authorizes(scopeFor(b.cfg, in)) {
 		return
 	}
 	text := "飞书排障快照\n" + snapshot

@@ -105,11 +105,12 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 			}
 			k, item, ok := route(m, chatID, userID, 100, "", nil)
 			require.True(t, ok, "test message did not route")
-			store := openContextTestStore(t)
+			lane := openTestLane(t, k)
+			store := lane.History
 			ctx := t.Context()
 			if tc.ticker {
 				ctx = withTopicTickers(ctx, store, k, time.Now)
-				item = incoming{ticker: &tickerNotice{event: conversation.TickerEvent{ID: 1, Name: "test", Description: marker}}}
+				item = incoming{ticker: lane.seedTimerTurn(t, "test", marker, tickerTestStart)}
 			} else if tc.callback {
 				item = incoming{text: "The user selected option 1.", callback: &questionCallback{}}
 			}
@@ -174,12 +175,12 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 				telegramOK(w, models.Message{ID: 50})
 				return w.Result(), nil
 			})
-			provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+			provider := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 				if got, err := conversation.TakeFollowUps(ctx); (len(got) != 0) != tc.followUp || err != nil {
 					t.Errorf("follow-ups = %q, %v", got, err)
 				}
 				return conversation.FilterFinalReply(ctx, finalText), nil
-			})
+			}}
 			session := conversation.New(provider, store, k)
 			serveTurn(ctx, b, k, session, queue, item, zap.NewNop(), media, nil)
 			want := []string{"sendRichMessage"}
@@ -224,7 +225,7 @@ func TestServeFinalAttachmentWaitsForFinalReply(t *testing.T) {
 				if !ok {
 					t.Fatal("test message did not route")
 				}
-				store := openContextTestStore(t)
+				store := openTestTopic(t, k).History
 				prior, err := store.BeginTurn(t.Context(), k, "earlier request")
 				if err != nil {
 					t.Fatal(err)
@@ -363,7 +364,7 @@ func TestServeFinalAttachmentAbandonedSave(t *testing.T) {
 	const prose = "Here is the requested file."
 	final := prose + "\n\n" + testAttachmentMarker("document", "media/outbound/report.txt", "")
 	media := attachmentTestWorkspace(t, map[string]string{"report.txt": "test content"})
-	k := conversation.Key{ChatID: 1, ThreadID: 42}
+	k := conversation.Key{ChatID: -1, ThreadID: 42}
 	for _, tc := range []struct {
 		name   string
 		cancel bool
@@ -376,7 +377,7 @@ func TestServeFinalAttachmentAbandonedSave(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			store := openContextTestStore(t)
+			store := openTestTopic(t, k).History
 			calls := 0
 			wrapped := attachmentFinishStore{ContextStore: store, finish: func(ctx context.Context, key conversation.Key, id int64, answer string) error {
 				calls++

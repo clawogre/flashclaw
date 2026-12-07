@@ -20,6 +20,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -137,7 +138,7 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 				Header: http.Header{"Content-Type": {"application/json"}}}, nil
 		})))
 	b := bot{
-		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), model: provider, registry: registry, logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: testChannels(t), model: provider, registry: registry, logger: zap.NewNop(),
 		questions: &questions{},
 		reply: func(ctx context.Context, in incoming, content string) error {
 			return sendPost(ctx, api, in, content)
@@ -189,8 +190,9 @@ func TestFeishuAuthorizedSkillTurns(t *testing.T) {
 
 	telegram, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Telegram text fixture", client)
 	require.NoError(t, err)
-	store := b.history.writer
-	session := conversation.New(telegram.WithTools(registry), store, conversation.Key{ChatID: 123})
+	key := conversation.Key{ChatID: 123}
+	bound := storetest.Bind(t, b.storage, storetest.TelegramIdentity(key), key)
+	session := conversation.New(telegram.WithTools(registry), bound.History, key)
 	telegramTurn := func(text, answer string) request {
 		t.Helper()
 		requests, responses, requestCount = nil, []response{final(answer)}, 0

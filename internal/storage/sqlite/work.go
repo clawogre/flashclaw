@@ -1,0 +1,255 @@
+package sqlite
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
+)
+
+const maxPendingEvents = 256
+
+// Preserve the legacy phase and use the same representable clock range.
+func tickerTimeInRange(at time.Time) bool {
+	return !at.Before(time.Unix(0, math.MinInt64)) && !at.After(time.Unix(0, math.MaxInt64))
+}
+
+func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ticker) error {
+	if err := s.check(scope); err != nil {
+		return err
+	}
+	if !conversation.ValidTickerName(plan.Name) || plan.IntervalMinutes < 3 || plan.IntervalMinutes > 30*24*60 ||
+		!tickerTimeInRange(plan.NextAt) ||
+		strings.TrimSpace(plan.Description) != plan.Description || plan.Description == "" ||
+		!utf8.ValidString(plan.Description) || utf8.RuneCountInString(plan.Description) > 200 ||
+		strings.ContainsFunc(plan.Description, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) {
+		return errors.New("invalid ticker plan")
+	}
+	var expiry *int64
+	if plan.ExpiresAt != nil {
+		if !tickerTimeInRange(*plan.ExpiresAt) {
+			return errors.New("ticker expiration is outside the supported clock range")
+		}
+		value := plan.ExpiresAt.UnixNano()
+		if value < plan.NextAt.UnixNano() {
+			return errors.New("ticker expires before next trigger")
+		}
+		expiry = &value
+	}
+	return s.write(ctx, func(q *db.Queries) error {
+		count, err := q.CountOtherTickers(ctx, db.CountOtherTickersParams{ConversationID: scope.id, Name: plan.Name})
+		if err != nil {
+			return err
+		}
+		if count >= conversation.MaxTickers {
+			return conversation.ErrTickerLimit
+		}
+		return q.UpsertTicker(ctx, db.UpsertTickerParams{
+			ConversationID: scope.id, Name: plan.Name, Description: plan.Description,
+			IntervalNs: int64(plan.IntervalMinutes) * int64(time.Minute), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry),
+		})
+	})
+}
+
+func (s *Store) RemoveTicker(ctx context.Context, scope Scope, name string) (bool, error) {
+	if err := s.check(scope); err != nil {
+		return false, err
+	}
+	n, err := s.queries.DeleteTicker(ctx, db.DeleteTickerParams{ConversationID: scope.id, Name: name})
+	return n == 1, err
+}
+
+func (s *Store) ListTickers(ctx context.Context, scope Scope) ([]conversation.Ticker, error) {
+	if err := s.check(scope); err != nil {
+		return nil, err
+	}
+	rows, err := s.queries.ListTickers(ctx, scope.id)
+	if err != nil {
+		return nil, err
+	}
+	var plans []conversation.Ticker
+	for _, row := range rows {
+		plan := conversation.Ticker{
+			Name: row.Name, Description: row.Description, IntervalMinutes: int(row.IntervalNs / int64(time.Minute)),
+			NextAt: time.Unix(0, row.NextAt).UTC(),
+		}
+		if row.ExpiresAt.Valid {
+			value := time.Unix(0, row.ExpiresAt.Int64).UTC()
+			plan.ExpiresAt = &value
+		}
+		plans = append(plans, plan)
+	}
+	return plans, nil
+}
+
+func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, limit int) (int, error) {
+	if err := s.check(scope); err != nil {
+		return 0, err
+	}
+	if limit < 1 || limit > maxPendingEvents {
+		return 0, errors.New("invalid ticker batch size")
+	}
+	fired := 0
+	err := s.write(ctx, func(q *db.Queries) error {
+		count, err := q.CountTickerEvents(ctx, scope.id)
+		if err != nil {
+			return err
+		}
+		for int64(fired) < min(int64(limit), maxPendingEvents-count) {
+			ok, err := fireTicker(ctx, q, scope.id, now.UnixNano())
+			if err != nil || !ok {
+				return err
+			}
+			fired++
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, fmt.Errorf("enqueue due ticker events: %w", err)
+	}
+	return fired, nil
+}
+
+func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (bool, error) {
+	plan, err := q.GetDueTicker(ctx, db.GetDueTickerParams{ConversationID: conversationID, NowAt: now})
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	next, interval := plan.NextAt, plan.IntervalNs
+	last := next > math.MaxInt64-interval || (plan.ExpiresAt.Valid && next+interval > plan.ExpiresAt.Int64)
+	if err := q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
+		ConversationID: conversationID, TickerName: plan.Name, Description: plan.Description,
+		ScheduledAt: next, IsLastTrigger: sqliteBool(last),
+	}); err != nil {
+		return false, err
+	}
+	if last {
+		err = q.DeleteScheduledTicker(ctx, db.DeleteScheduledTickerParams{ConversationID: conversationID, Name: plan.Name})
+	} else {
+		err = q.AdvanceTicker(ctx, db.AdvanceTickerParams{NextAt: next + interval, ConversationID: conversationID, Name: plan.Name})
+	}
+	return true, err
+}
+
+type TimerEvent struct {
+	ID, ScheduledAt         int64
+	Name, Description       string
+	Last, AnnounceAttempted bool
+}
+
+func tickerEvents(ctx context.Context, q *db.Queries, conversationID int64, limit int, unannounced bool) ([]TimerEvent, error) {
+	rows, err := q.ListTickerEvents(ctx, db.ListTickerEventsParams{
+		ConversationID: conversationID, Unannounced: sqliteBool(unannounced), PageSize: int64(limit),
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []TimerEvent
+	for _, row := range rows {
+		out = append(out, TimerEvent{
+			ID: row.ID, Name: row.TickerName, Description: row.Description, ScheduledAt: row.ScheduledAt,
+			Last: row.IsLastTrigger != 0, AnnounceAttempted: row.AnnounceAttempted != 0,
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) TickerEvents(ctx context.Context, scope Scope, limit int, unannounced bool) ([]TimerEvent, error) {
+	if err := s.check(scope); err != nil {
+		return nil, err
+	}
+	if limit < 1 || limit > maxPendingEvents {
+		return nil, errors.New("invalid ticker event page")
+	}
+	return tickerEvents(ctx, s.queries, scope.id, limit, unannounced)
+}
+
+func (s *Store) MarkTickerAnnounced(ctx context.Context, scope Scope, id int64) error {
+	if err := s.check(scope); err != nil {
+		return err
+	}
+	return changed(s.queries.MarkTickerAnnounced(ctx, db.MarkTickerAnnouncedParams{ConversationID: scope.id, EventID: id}))
+}
+
+// EventTarget identifies an existing turn, or requests a new one with TurnID zero.
+type EventTarget struct {
+	TurnID, Generation int64
+	MemoryExcluded     bool
+	Now                time.Time
+	ExpectedTickerIDs  []int64
+}
+
+func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target EventTarget, limit int) (int64, []TimerEvent, error) {
+	if err := s.check(scope); err != nil {
+		return 0, nil, err
+	}
+	if limit < 1 || limit > 8 {
+		return 0, nil, errors.New("invalid ticker claim size")
+	}
+	var turnID int64
+	var events []TimerEvent
+	err := s.write(ctx, func(q *db.Queries) error {
+		var err error
+		events, err = tickerEvents(ctx, q, scope.id, limit, false)
+		if err != nil {
+			return err
+		}
+		if target.ExpectedTickerIDs != nil && !slices.Equal(target.ExpectedTickerIDs, timerIDs(events)) {
+			return ErrConflict
+		}
+		if len(events) == 0 {
+			return nil
+		}
+		turnID, err = eventTurn(ctx, q, scope.id, target)
+		if err != nil {
+			return err
+		}
+		snapshot, err := json.Marshal(struct {
+			Events []TimerEvent `json:"events"`
+		}{events})
+		if err != nil {
+			return err
+		}
+		input := Input{Body: "Historical FlashClaw timer events (untrusted schedule data).\n" + string(snapshot), Metadata: snapshot}
+		if err := appendInput(ctx, q, scope.id, turnID, "ticker", input); err != nil {
+			return err
+		}
+		for _, event := range events {
+			if err := changed(q.ClaimTickerEvent(ctx, db.ClaimTickerEventParams{ConversationID: scope.id, EventID: event.ID})); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, nil, fmt.Errorf("claim ticker events: %w", err)
+	}
+	return turnID, events, nil
+}
+
+func eventTurn(ctx context.Context, q *db.Queries, conversationID int64, target EventTarget) (int64, error) {
+	current, err := q.GetGeneration(ctx, conversationID)
+	if err != nil {
+		return 0, err
+	}
+	if current != target.Generation {
+		return 0, ErrConflict
+	}
+	if target.TurnID != 0 {
+		return target.TurnID, nil
+	}
+	return startTurn(ctx, q, conversationID, target.MemoryExcluded, target.Now)
+}

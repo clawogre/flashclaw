@@ -30,7 +30,7 @@ func WithImageImportWorkspace(ctx context.Context, workspace string) context.Con
 }
 
 // WithScopedImageImport binds local import to a transport-authorized turn.
-func WithScopedImageImport(ctx context.Context, store *vision.Store, workspace string, authorize, prepareWrite func(context.Context) error) context.Context {
+func WithScopedImageImport(ctx context.Context, store vision.Storage, workspace string, authorize, prepareWrite func(context.Context) error) context.Context {
 	ctx = WithImageImportWorkspace(ctx, workspace)
 	return withTurnTool(ctx, turnTool{def: importImage, execute: func(ctx context.Context, args string) TurnResult {
 		if err := authorize(ctx); err != nil {
@@ -40,7 +40,7 @@ func WithScopedImageImport(ctx context.Context, store *vision.Store, workspace s
 	}})
 }
 
-func importImageResult(ctx context.Context, store *vision.Store, base ToolSet, prepareWrite func(context.Context) error, args string) TurnResult {
+func importImageResult(ctx context.Context, store vision.Storage, base ToolSet, prepareWrite func(context.Context) error, args string) TurnResult {
 	output := func(code string) TurnResult {
 		return TurnResult{Output: resultJSON(nil, errors.New(code))}
 	}

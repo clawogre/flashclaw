@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -23,7 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/vision"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
@@ -93,14 +94,18 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
-			history := openContextTestStore(t)
-			ctx = withTopicTickers(ctx, history, tickerTestKey, func() time.Time { return tickerTestStart })
-			seedTicker(t, history, tickerTestKey)
-			media := newMediaTransport(t.TempDir(), nil)
-			media.images = vision.NewStore(media.workspace, history)
-			media.groups = history
-			key := tickerTestKey
+			key := conversation.Key{ChatID: -40, ThreadID: 42}
 			const user = 710
+			workspace := t.TempDir()
+			_, channels := storetest.Open(t, workspace)
+			lane := bindTestTopic(t, channels, user, key)
+			history := lane.History
+			ctx = withTopicTickers(ctx, history, key, func() time.Time { return tickerTestStart })
+			seedTicker(t, history, key)
+			media := newMediaTransport(workspace, nil)
+			media.images = lane.Images
+			media.inboundDir = lane.Media.Name()
+			media.groups = scopedMediaGroups{session: lane, userID: user}
 			const answer = "One album answer"
 			var bodies []string
 			var urls, ids []string
@@ -299,7 +304,9 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				t.Fatal("/new did not reset the new-photo turn")
 			}
 			quote(6, false)
-			require.NoError(t, os.Remove(filepath.Join(media.workspace, "image", ids[0][:2], ids[0])))
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(bodies[0])))
+			require.NoError(t, lane.Media.Remove(filepath.Join("image", digest[:2], digest+".png")))
+			require.ErrorIs(t, lane.Images.CheckStored(ctx, ids[0]), os.ErrNotExist)
 			go func() {
 				serveTurn(ctx, b, key, sess, q, item, zap.NewNop(), media, nil)
 				result <- nil
@@ -336,8 +343,8 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
-			history := openContextTestStore(t)
-			images := vision.NewStore(t.TempDir(), history)
+			lane := openTestTopic(t, tickerTestKey)
+			history, images := lane.History, countTestImages(lane.Images)
 			id, err := images.Put(ctx, strings.NewReader(pngData))
 			require.NoError(t, err)
 			key := tickerTestKey
@@ -378,10 +385,7 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			}
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			require.NoError(t, waitTicker(t, ctx, done))
-			rec, err := images.Metadata(ctx, id)
-			if err != nil || rec.UseCount != 1 {
-				t.Fatalf("identical parts did not share one image load: %d, %v", rec.UseCount, err)
-			}
+			require.Equal(t, 1, images.readCount(id), "identical parts should share an image load")
 		})
 	}
 }
@@ -396,8 +400,8 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 					limit = 32_000
 				}
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture", limit)
-				store := openContextTestStore(t)
-				images := vision.NewStore(t.TempDir(), store)
+				lane := openTestTopic(t, tickerTestKey)
+				store, images := lane.History, lane.Images
 				id, err := images.Put(ctx, strings.NewReader(pngData))
 				require.NoError(t, err)
 				var otherPNG bytes.Buffer

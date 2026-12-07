@@ -250,14 +250,14 @@ func WithFeishuTickerSource(ctx context.Context, take func(int) ([]TickerEvent, 
 	return context.WithValue(ctx, tickerSourceKey{}, tickerSource{platform: feishuTickerPlatform, take: take})
 }
 
-// WithRecordedFeishuTickerSource binds a trusted, transport-selected callback for
-// an already authorized conversation mapping. The callback atomically claims up
-// to limit events and stores their untrusted Feishu envelope on the supplied turn.
-// It returns the exact envelope it committed, or an empty string if there were
-// no events. This binding grants no authorization and must not accept user text
-// as the envelope.
-func WithRecordedFeishuTickerSource(ctx context.Context, claim func(ctx context.Context, key Key, turnID int64, limit int) (string, error)) context.Context {
+// WithRecordedTickerSource claims events together with their persisted input.
+func WithRecordedTickerSource(ctx context.Context, claim func(context.Context, Key, int64, int) (string, error)) context.Context {
 	return context.WithValue(ctx, tickerSourceKey{}, tickerSource{claim: claim})
+}
+
+// WithRecordedFeishuTickerSource binds a Feishu timer claim callback.
+func WithRecordedFeishuTickerSource(ctx context.Context, claim func(ctx context.Context, key Key, turnID int64, limit int) (string, error)) context.Context {
+	return WithRecordedTickerSource(ctx, claim)
 }
 
 type tickerInputKey struct{}

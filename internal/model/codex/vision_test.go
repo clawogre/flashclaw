@@ -24,7 +24,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -257,11 +257,10 @@ func TestVisionInputRejectsMissingCurrentUserMessage(t *testing.T) {
 func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	var buf bytes.Buffer
 	require.NoError(t, png.Encode(&buf, image.NewNRGBA(image.Rect(0, 0, 16, 16))))
-	dir := t.TempDir()
-	db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
-	require.NoError(t, err)
-	defer db.Close()
-	images := vision.NewStore(dir, db)
+	key := conversation.Key{ChatID: 42}
+	_, channels := storetest.Open(t, t.TempDir())
+	bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+	images := bound.Images
 	id, err := images.Put(t.Context(), &buf)
 	require.NoError(t, err)
 	encoder := png.Encoder{CompressionLevel: png.NoCompression}
@@ -538,14 +537,12 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				var reply string
 				var requestErr error
 				if tc.summary {
-					dir := t.TempDir()
-					db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-					require.NoError(t, err)
-					defer db.Close()
-					images := vision.NewStore(dir, db)
+					key := conversation.Key{ChatID: 42}
+					_, channels := storetest.Open(t, t.TempDir())
+					bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+					db, images := bound.History, bound.Images
 					id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
 					require.NoError(t, err)
-					key := conversation.Key{ChatID: 42}
 					turn, err := db.BeginImageTurn(ctx, key, "Fixture caption", "", []string{id})
 					require.NoError(t, err)
 					require.NoError(t, db.FinishTurn(ctx, key, turn, "fixture reply"))
@@ -624,11 +621,10 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 	} {
 		t.Run(tc.backend+"/"+tc.name, func(t *testing.T) {
 			backend, name := tc.backend, tc.name
-			dir := t.TempDir()
-			db, err := sqlite.Open(t.Context(), filepath.Join(dir, "db", "history.sqlite3"))
-			require.NoError(t, err)
-			defer db.Close()
-			images := vision.NewStore(dir, db)
+			key := conversation.Key{ChatID: 42}
+			_, channels := storetest.Open(t, t.TempDir())
+			bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+			images := bound.Images
 			id, err := images.Put(t.Context(), bytes.NewReader(fixture.Bytes()))
 			require.NoError(t, err)
 			calls, toolAt := 0, 0
@@ -767,11 +763,10 @@ func TestCodexImageEstimateAliasesOnWire(t *testing.T) {
 	var fixture bytes.Buffer
 	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 64, 32))))
 	ctx := t.Context()
-	dir := t.TempDir()
-	db, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	require.NoError(t, err)
-	defer db.Close()
-	images := vision.NewStore(dir, db)
+	key := conversation.Key{ChatID: 42}
+	_, channels := storetest.Open(t, t.TempDir())
+	bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+	images := bound.Images
 	id, err := images.Put(ctx, bytes.NewReader(fixture.Bytes()))
 	require.NoError(t, err)
 	img, err := vision.Read(bytes.NewReader(fixture.Bytes()))

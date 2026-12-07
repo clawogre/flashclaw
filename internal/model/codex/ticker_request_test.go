@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,30 +14,36 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
 func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	ctx := t.Context()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "history.sqlite3"))
-	require.NoError(t, err)
-	defer store.Close()
-	scope := sqlite.FeishuScope{AppID: "cli_fixture", UserOpenID: "ou_actor", ChatID: "oc_group", ChatKind: "group"}
-	key, err := store.ResolveFeishuKey(ctx, scope)
-	require.NoError(t, err)
+	store, channels := storetest.Open(t, t.TempDir())
+	identity := sqlite.Identity{Channel: "feishu", Connector: "cli_fixture", Principal: "ou_actor", ChatKind: "group", Chat: "oc_group", Thread: "root"}
 	authorized := true
-	bound, err := store.BindFeishuTickers(ctx, key, scope, func(_ context.Context, got sqlite.FeishuScope) bool {
-		return authorized && got == scope
-	})
+	authorize := func(_ context.Context, got sqlite.Identity) error {
+		if !authorized || got != identity {
+			return sqlite.ErrNotFound
+		}
+		return nil
+	}
+	sessionStore, err := channels.Bind(ctx, identity, nil, conversation.Key{}, nil, authorize, false)
 	require.NoError(t, err)
+	defer sessionStore.Media.Close()
+	bound, key := sessionStore.History, sessionStore.Key
+	scope, err := store.Lookup(ctx, identity, authorize)
+	require.NoError(t, err)
+	prepare := bound.PrepareTickerTurn(nil)
 	due := time.Now().UTC()
 	require.NoError(t, bound.SetTicker(ctx, key, conversation.Ticker{
 		Name: "report", Description: "synthetic report task", NextAt: due, IntervalMinutes: 3,
 	}))
-	fired, err := bound.FireTickers(ctx, due, 1)
+	fired, err := store.FireTickers(ctx, scope, due, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, fired)
-	route, err := store.RoutingSessionID(ctx, key)
+	route, err := bound.RoutingSessionID(ctx, key)
 	require.NoError(t, err)
 
 	var requests atomic.Int32
@@ -81,12 +86,12 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 		}
 	})
-	session := conversation.New(m, store, key)
+	session := conversation.New(m, bound, key)
 
 	for _, failure := range []string{"encoded batch too large", "revoked before commit"} {
 		t.Run(failure, func(t *testing.T) {
 			_, id, err := session.ReplyToTicker(ctx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
-				input, commit, err := bound.PrepareTickerTurn(ctx, key, limit)
+				input, commit, err := prepare(ctx, key, limit)
 				if err != nil || commit == nil {
 					return input, commit, err
 				}
@@ -103,7 +108,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			if failure == "encoded batch too large" {
 				require.ErrorIs(t, err, errCodexRequestTooLarge)
 			} else {
-				require.ErrorContains(t, err, "unauthorized Feishu timer scope")
+				require.ErrorIs(t, err, sqlite.ErrNotFound)
 			}
 			assert.Empty(t, RequestFailureReason(err))
 			assert.Zero(t, id)
@@ -111,7 +116,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			pending, err := bound.HasPendingTickerEvents(ctx, key)
 			require.NoError(t, err)
 			assert.True(t, pending)
-			state, err := store.LoadContext(ctx, key)
+			state, err := bound.LoadContext(ctx, key)
 			require.NoError(t, err)
 			assert.Zero(t, state.LastID)
 		})
@@ -120,11 +125,11 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	ctx = tools.WithTickerManager(ctx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
 		return cmd.Execute(ctx, bound, key, due)
 	})
-	reply, id, err := session.ReplyToTicker(ctx, bound.PrepareTickerTurn)
+	reply, id, err := session.ReplyToTicker(ctx, prepare)
 	require.NoError(t, err)
 	require.Positive(t, id)
 	assert.Equal(t, "report finished", reply)
-	turns, err := store.NewestTurns(ctx, key, 0, id, 2)
+	turns, err := bound.NewestTurns(ctx, key, 0, id, 2)
 	require.NoError(t, err)
 	require.Len(t, turns, 1)
 	assert.Contains(t, turns[0].User, "synthetic report task")
@@ -133,7 +138,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	require.Len(t, turns[0].ToolRounds[0].Calls, 1)
 	assert.Equal(t, "manage_ticker", turns[0].ToolRounds[0].Calls[0].Name)
 
-	_, id, err = session.ReplyToTicker(ctx, bound.PrepareTickerTurn)
+	_, id, err = session.ReplyToTicker(ctx, prepare)
 	require.ErrorIs(t, err, conversation.ErrTickerNoEvents)
 	assert.Zero(t, id)
 	assert.EqualValues(t, 2, requests.Load())

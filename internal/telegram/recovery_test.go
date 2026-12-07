@@ -47,7 +47,8 @@ func TestRecoveryMarkerProgressNormalization(t *testing.T) {
 				assert.Equal(t, tc.want, stored)
 			})
 			t.Run("list authorized", func(t *testing.T) {
-				store := recoveryFiles{directory: t.TempDir(), userID: 7}
+				store := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 7}
+				require.NoError(t, os.Mkdir(store.directory, 0700))
 				data, err := json.Marshal(tc.progress)
 				require.NoError(t, err)
 				require.NoError(t, os.WriteFile(store.name(key), data, 0600))
@@ -116,7 +117,7 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				key := tickerTestKey
-				store := openContextTestStore(t)
+				store := openTestTopic(t, key).History
 				id, err := store.BeginTurn(t.Context(), key, conversation.RestartEvent)
 				require.NoError(t, err)
 				require.NoError(t, store.FinishTurn(t.Context(), key, id, "prior answer"))

@@ -1,70 +1,57 @@
--- name: ActiveEpoch :one
-SELECT * FROM context_epochs WHERE chat_id = ? AND thread_id = ? AND active = 1;
+-- name: GetActiveEpoch :one
+SELECT * FROM context_epochs WHERE conversation_id=sqlc.arg(conversation_id) AND closed_at IS NULL;
 
--- name: MemoryEpoch :one
-SELECT * FROM context_epochs WHERE id = ?;
+-- name: GetEpoch :one
+SELECT * FROM context_epochs WHERE conversation_id=sqlc.arg(conversation_id) AND id=sqlc.arg(epoch_id);
 
--- name: CreateEpoch :one
-INSERT INTO context_epochs (chat_id, thread_id, base_through_id, owned_after_id, current_version, memory_version, summary, active)
-VALUES (sqlc.arg(chat_id), sqlc.arg(thread_id), sqlc.arg(base_through_id), sqlc.arg(owned_after_id), sqlc.arg(owned_after_id), sqlc.arg(owned_after_id), sqlc.arg(summary), 1)
-RETURNING id;
+-- name: ListPendingEpochs :many
+SELECT * FROM context_epochs
+WHERE conversation_id=sqlc.arg(conversation_id) AND id>sqlc.arg(after_id)
+  AND stable_through_turn_id>memorized_through_turn_id
+  AND (CAST(sqlc.arg(prepared) AS INTEGER)=0 OR pending_daily_day IS NOT NULL)
+ORDER BY id LIMIT sqlc.arg(page_size);
 
--- name: FinalizeEpochTurn :one
-UPDATE context_epochs SET current_version = sqlc.arg(turn_id)
-WHERE context_epochs.chat_id = sqlc.arg(chat_id)
-  AND context_epochs.thread_id = sqlc.arg(thread_id)
-  AND context_epochs.active = 1
-  AND context_epochs.current_version < sqlc.arg(turn_id)
-  AND EXISTS (
-      SELECT 1 FROM turns AS t
-      WHERE t.id = sqlc.arg(turn_id) AND t.chat_id = context_epochs.chat_id
-        AND t.thread_id = context_epochs.thread_id AND t.memory_excluded = 0
-  )
-RETURNING id;
+-- name: HasExcludedTurns :one
+SELECT CAST(EXISTS(SELECT 1 FROM turns
+    WHERE conversation_id=sqlc.arg(conversation_id) AND id>sqlc.arg(after_id) AND id<=sqlc.arg(through_id)
+      AND memory_excluded=1) AS INTEGER);
 
--- name: LastTurnAtOrBefore :one
-SELECT id FROM turns WHERE chat_id = ? AND thread_id = ? AND id <= sqlc.arg(through_id)
-ORDER BY id DESC LIMIT 1;
+-- name: CloseEpoch :execrows
+UPDATE context_epochs SET closed_at=sqlc.narg(closed_at) WHERE id=sqlc.arg(epoch_id) AND closed_at IS NULL;
 
--- name: SealEpoch :exec
-UPDATE context_epochs SET active = 0 WHERE id = ? AND active = 1;
+-- name: InsertEpoch :exec
+INSERT INTO context_epochs (conversation_id,base_summary,base_summary_memory_safe,base_through_turn_id,
+    owned_after_turn_id,stable_through_turn_id,memorized_through_turn_id)
+VALUES (sqlc.arg(conversation_id),sqlc.arg(base_summary),sqlc.arg(base_summary_memory_safe),sqlc.arg(base_through_turn_id),
+    sqlc.arg(stable_through_turn_id),sqlc.arg(stable_through_turn_id),sqlc.arg(stable_through_turn_id));
 
--- name: SealAllActiveEpochs :exec
-UPDATE context_epochs SET active = 0 WHERE active = 1 AND NOT (chat_id = 0 AND thread_id < 0);
+-- name: IsFinishedTurn :one
+SELECT CAST(EXISTS(SELECT 1 FROM turns
+    WHERE conversation_id=sqlc.arg(conversation_id) AND id=sqlc.arg(turn_id) AND state<>'running') AS INTEGER);
 
--- name: AdvanceEpochMemory :execrows
-UPDATE context_epochs SET memory_version = sqlc.arg(version)
-WHERE id = sqlc.arg(id) AND memory_version <= sqlc.arg(version) AND current_version >= sqlc.arg(version);
+-- name: ClearDaily :execrows
+UPDATE context_epochs SET pending_daily_day=NULL, pending_daily_through_turn_id=NULL
+WHERE id=sqlc.arg(epoch_id) AND conversation_id=sqlc.arg(conversation_id)
+  AND pending_daily_day=sqlc.narg(day) AND pending_daily_through_turn_id=sqlc.narg(through_id);
 
--- name: RecoverEpochTurns :many
-UPDATE context_epochs
-SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-WHERE active = 1
-  AND NOT (context_epochs.chat_id = 0 AND context_epochs.thread_id < 0)
-  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-RETURNING id;
+-- name: PrepareDaily :execrows
+UPDATE context_epochs SET pending_daily_day=sqlc.narg(day), pending_daily_through_turn_id=sqlc.arg(through_id)
+WHERE id=sqlc.arg(epoch_id) AND conversation_id=sqlc.arg(conversation_id)
+  AND memorized_through_turn_id=sqlc.arg(from_id) AND stable_through_turn_id>=sqlc.arg(through_id)
+  AND pending_daily_day IS NULL;
 
--- name: RecoverScopedFeishuEpochTurns :many
-UPDATE context_epochs
-SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-WHERE active = 1
-  AND context_epochs.chat_id = 0 AND context_epochs.thread_id = sqlc.arg(thread_id)
-  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-RETURNING id;
+-- name: ConfirmDaily :execrows
+UPDATE context_epochs SET memorized_through_turn_id=sqlc.arg(through_id), pending_daily_day=NULL, pending_daily_through_turn_id=NULL
+WHERE id=sqlc.arg(epoch_id) AND conversation_id=sqlc.arg(conversation_id)
+  AND memorized_through_turn_id=sqlc.arg(from_id) AND stable_through_turn_id>=sqlc.arg(through_id)
+  AND pending_daily_day=sqlc.narg(day) AND pending_daily_through_turn_id=sqlc.arg(through_id);
 
--- name: SaveMemoryReplyTarget :exec
-INSERT INTO memory_reply_targets (turn_id, body) VALUES (?, ?);
+-- name: MemorizeNoChange :execrows
+UPDATE context_epochs SET memorized_through_turn_id=sqlc.arg(through_id)
+WHERE id=sqlc.arg(epoch_id) AND conversation_id=sqlc.arg(conversation_id)
+  AND memorized_through_turn_id=sqlc.arg(from_id) AND stable_through_turn_id>=sqlc.arg(through_id)
+  AND pending_daily_day IS NULL;
 
--- name: ListMemoryEpochTurns :many
-SELECT t.id, t.user_text, t.image_ids, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
-FROM turns AS t LEFT JOIN memory_reply_targets AS r ON r.turn_id = t.id
-WHERE t.chat_id = sqlc.arg(chat_id) AND t.thread_id = sqlc.arg(thread_id)
-  AND t.memory_excluded = 0
-  AND t.id > sqlc.arg(after_id) AND t.id <= sqlc.arg(through_id)
-ORDER BY t.id LIMIT sqlc.arg(turn_limit);
-
--- name: HasExcludedMemoryAfter :one
-SELECT EXISTS (
-    SELECT 1 FROM turns WHERE chat_id = 0 AND thread_id = sqlc.arg(thread_id)
-      AND id > sqlc.arg(after_id) AND memory_excluded = 1
-);
+-- name: AdvanceStable :execrows
+UPDATE context_epochs SET stable_through_turn_id=sqlc.arg(turn_id)
+WHERE conversation_id=sqlc.arg(conversation_id) AND closed_at IS NULL AND stable_through_turn_id<sqlc.arg(turn_id);

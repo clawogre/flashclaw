@@ -45,7 +45,7 @@ func main() {
 	}
 }
 
-const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id]] | flashclaw --version"
+const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id] | init-storage | migrate-storage] | flashclaw --version"
 
 func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
@@ -66,7 +66,9 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 		_, err := fmt.Fprintf(out, "flashclaw %s (commit %s)\n", version, buildCommit())
 		return err
 	}
-	if flags.NArg() > 2 || (flags.NArg() != 0 && flags.Arg(0) != "login") {
+	command := flags.Arg(0)
+	if flags.NArg() > 2 || (flags.NArg() != 0 && command != "login" &&
+		(flags.NArg() != 1 || (command != "init-storage" && command != "migrate-storage"))) {
 		return errors.New(usage)
 	}
 	if *dir == "" {
@@ -79,6 +81,16 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	cfg, err := config.Load(layout.ConfigPath(config.DefaultPath))
 	if err != nil {
 		return err
+	}
+	switch command {
+	case "init-storage":
+		return initStorage(ctx, cfg.Storage, layout)
+	case "migrate-storage":
+		path, err := serviceDatabasePath(cfg.Storage, layout)
+		if err != nil {
+			return err
+		}
+		return sqlite.MigrateExisting(ctx, path)
 	}
 	if layout.DataDir != "" && strings.TrimSpace(cfg.Codex.StateDir) == "" {
 		cfg.Codex.StateDir = filepath.Join(layout.DataDir, "credentials", "codex")
@@ -161,7 +173,7 @@ func run(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt stri
 	if err != nil {
 		return err
 	}
-	return runTelegram(ctx, logger, cfg, layout, recorder, provider)
+	return runTelegram(ctx, logger, cfg, layout, recorder, provider, serveTelegram)
 }
 
 func validateTelegram(cfg config.Telegram) error {
@@ -186,54 +198,52 @@ func telegramModels(cfg config.Config, prompt string, registry *tools.Registry, 
 	return modelsFromConfig(cfg, prompt, registry, logger, layout)
 }
 
-func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder, provider turnModels) error {
-	history, path, err := openMainHistory(ctx, cfg, layout)
+type telegramStartup func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Channels, string, func(context.Context) string) error
+
+func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder, provider turnModels, start telegramStartup) error {
+	return withStorage(ctx, logger, cfg, layout, recorder, provider.summaryModel, 1,
+		func(ctx context.Context, channels *sqlite.Channels, path string, load func(context.Context) string) error {
+			return start(ctx, logger, cfg, layout, provider, channels, path, load)
+		})
+}
+
+func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder,
+	summary summaryModel, platforms int, serve func(context.Context, *sqlite.Channels, string, func(context.Context) string) error) error {
+	store, root, path, err := openStorage(ctx, cfg.Storage, layout)
 	if err != nil {
 		return err
 	}
-	defer history.Close()
-	load, stop, _ := workspaceMemory(ctx, cfg, layout, path, history, provider.summaryModel, logger, recorder, nil)
-	defer stop()
+	defer store.Close()
+	defer root.Close()
+	channels := sqlite.NewChannels(store, root)
+	var load func(context.Context) string
+	if cfg.Memory.Enabled {
+		channels.SetWorkspaceMemory(platforms)
+		worker, stop, err := startMemory(ctx, layout, store, root, channels, summary, logger, recorder)
+		if err != nil {
+			logger.Error("Start workspace memory worker failed", zap.Error(err))
+			channels.SetWorkspaceMemory(0)
+			load = func(ctx context.Context) string {
+				return memory.ReadContext(ctx, layout.WorkDir, layout.DataDir, logger)
+			}
+		} else {
+			defer stop()
+			load = worker.Context
+		}
+	} else {
+		channels.SetWorkspaceMemory(0)
+	}
 	ctx, stopTimers := timers.WithScheduler(ctx, time.Now(), logger)
 	defer stopTimers()
-	return serveTelegram(ctx, logger, cfg, layout, provider, history, path, load)
-}
-
-func openMainHistory(ctx context.Context, cfg config.Config, layout workspace.Layout) (*sqlite.Store, string, error) {
-	path, err := historyPath(cfg.Storage, layout.DataDir)
-	if err != nil {
-		return nil, "", err
-	}
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	history, err := sqlite.Open(startup, path)
-	return history, path, err
+	return serve(ctx, channels, path, load)
 }
 
 func serveTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, provider turnModels,
-	history *sqlite.Store, path string, load func(context.Context) string) error {
+	storage *sqlite.Channels, path string, load func(context.Context) string) error {
 	if load != nil {
 		ctx = conversation.WithWorkspaceMemory(ctx, load)
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
 	ctx = telegram.WithRecoveryDirectory(ctx, path+".telegram-recovery", cfg.Telegram.UserID)
-	return telegram.Run(telegram.WithBuildVersion(ctx, version), strings.TrimSpace(cfg.Telegram.Token), chatIDs, cfg.Telegram.UserID, provider, history, logger, layout.WorkDir, layout.DataDir)
-}
-
-func historyPath(cfg config.Storage, dataDir string) (string, error) {
-	if configured := strings.TrimSpace(cfg.DBPath); configured != "" {
-		return configured, nil
-	}
-	if dataDir != "" {
-		return filepath.Join(dataDir, "database", "history.sqlite3"), nil
-	}
-	state := os.Getenv("XDG_STATE_HOME")
-	if !filepath.IsAbs(state) {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", errors.New("set storage.db_path or provide a home directory")
-		}
-		state = filepath.Join(home, ".local", "state")
-	}
-	return filepath.Join(state, "flashclaw", "history.sqlite3"), nil
+	return telegram.RunScoped(telegram.WithBuildVersion(ctx, version), strings.TrimSpace(cfg.Telegram.Token), chatIDs, cfg.Telegram.UserID, provider, storage, logger, layout.WorkDir, layout.DataDir)
 }

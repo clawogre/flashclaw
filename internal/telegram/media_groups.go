@@ -160,7 +160,7 @@ func (m *mediaTransport) restoreGroup(ctx context.Context, key conversation.Key,
 			if m.images == nil || m.images.CheckStored(ctx, member.Reference) != nil {
 				return conversation.MediaGroup{}, errMediaGroupUnavailable
 			}
-		} else if tools.CheckTelegramInbound(m.mediaRoot(), member.Reference) != nil {
+		} else if tools.CheckTelegramInbound(m.inboundRoot(), member.Reference) != nil {
 			return conversation.MediaGroup{}, errMediaGroupUnavailable
 		}
 	}

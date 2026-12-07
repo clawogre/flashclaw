@@ -22,7 +22,11 @@
 
 当前私有仓库使用的 GitHub 方案未启用 `main` 的分支保护。工作流本身无法阻止合并。合并前，仓库维护者必须在 GitHub 上确认 `CI checks` 已针对 PR 当前的最新提交通过。
 
-修改 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交生成代码。
+Telegram 和飞书共用 SQLite 单库。`internal/storage/sqlite/migrations/00001_workspace.sql` 是 13 张业务表的基线，`goose_db_version` 是 Goose 的版本记录，不是业务表。Goose 执行 `migrations/` 中的 SQL；sqlc 从同一目录的 Up 段生成 `internal/storage/sqlite/db/`，不再维护另一份 schema。业务读取、写入、条件更新和清理都在 `internal/storage/sqlite/queries/` 中定义为命名查询，运行时必须调用相应的生成方法。需要判断受影响行数时使用 `:execrows`，事务内使用 `WithTx` 绑定生成查询。数据库初始化、PRAGMA、schema 自省、授权、类型转换和事务编排保留在 Go 中。业务 SQL 如需例外，须记录具体的 sqlc 错误或生成限制、尝试过的等价改写以及保留手写 SQL 的理由。
+
+`sqlc.yaml` 只有一个 SQLite 生成配置，使用上述 schema 和命名查询。部署和回滚时保留旧文件，步骤见 [SQLite 切换指南](sqlite-cutover.md)。发布后不要改写已发布的迁移。表结构变更追加更高编号的事务性迁移，默认保留已有数据；CI 同时验证空库初始化及上一版带代表性数据的库升级，并核对迁移后数据和约束。修改迁移或查询 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交对应的生成代码。
+
+可用 `go test ./internal/telegram -run '^TestPollingWithSQLite$'` 单独运行 Telegram 与共用 SQLite 的集成测试。
 
 ## 接入工具与模型
 

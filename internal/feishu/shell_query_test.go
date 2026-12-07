@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"path/filepath"
 	"slices"
 	"testing"
 
@@ -15,6 +14,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -22,7 +22,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 	for _, kind := range []string{"p2p", "group"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx := t.Context()
-			store, reader := openTickerFixture(t)
+			store, channels := storetest.Open(t, t.TempDir())
 			evt := fixtureEvent(t)
 			if kind == "group" {
 				fixtureGroup(evt.Event.Message)
@@ -30,31 +30,31 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			in, ok := accept(fixtureConfig, evt)
 			require.True(t, ok)
 			scope := scopeFor(fixtureConfig, in)
-			key, err := store.ResolveFeishuKey(ctx, scope)
-			require.NoError(t, err)
+			session := bindFeishuFixture(t, channels, scope)
+			jobs := new(sqlite.ChannelJobs)
+			jobs.Bind(session)
+			key := session.Key
 
 			const missing = `{"error":"shell job not found in this session"}`
 			otherKind := "group"
 			if in.group {
 				otherKind = "p2p"
 			}
-			sequence := 0
 			seed := func(jobScope conversation.ShellJobScope, running bool) conversation.ShellJob {
 				t.Helper()
-				sequence++
 				job := conversation.ShellJob{
-					ID: fmt.Sprintf("AAAAAAAAAAAAAAAAAAAAAAAAAA%c", 'A'+sequence), Name: "synthetic check",
+					ID: generatedid.New(generatedid.Job), Name: "synthetic check",
 					State: conversation.ShellExited, ExitCode: new(7),
 					Stdout: "fixture stdout", Stderr: "fixture stderr", Truncated: true,
 				}
-				created, err := store.CreateShellJob(ctx, jobScope, job.ID, job.Name)
+				created, err := jobs.CreateShellJob(ctx, jobScope, job.ID, job.Name)
 				require.NoError(t, err)
 				require.True(t, created)
 				if running {
 					job.State, job.ExitCode = conversation.ShellRunning, nil
-					require.NoError(t, store.SaveShellJob(ctx, jobScope, job))
+					require.NoError(t, jobs.SaveShellJob(ctx, jobScope, job))
 				} else {
-					queued, err := store.RecordShellExit(ctx, jobScope, job)
+					queued, err := jobs.RecordShellExit(ctx, jobScope, job)
 					require.NoError(t, err)
 					require.True(t, queued)
 				}
@@ -62,37 +62,38 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			}
 
 			old := seed(conversation.ShellJobScope{Key: key}, false)
-			require.NoError(t, store.ResetContext(ctx, key))
-			generation, err := store.ShellGeneration(ctx, key)
+			require.NoError(t, session.History.ResetContext(ctx, key))
+			generation, err := jobs.ShellGeneration(ctx, key)
 			require.NoError(t, err)
 			require.Positive(t, generation)
 			jobScope := conversation.ShellJobScope{Key: key, Generation: generation}
 			finished := seed(jobScope, false)
-			legacy := finished
+			second := finished
 			finished.ID = generatedid.New(generatedid.Job)
-			created, err := store.CreateShellJob(ctx, jobScope, finished.ID, finished.Name)
+			created, err := jobs.CreateShellJob(ctx, jobScope, finished.ID, finished.Name)
 			require.NoError(t, err)
 			require.True(t, created)
-			require.NoError(t, store.SaveShellJob(ctx, jobScope, finished))
+			require.NoError(t, jobs.SaveShellJob(ctx, jobScope, finished))
 			running := seed(jobScope, true)
-			telegramScope := conversation.ShellJobScope{ChatID: 123}
+			telegramKey := conversation.Key{ChatID: 123}
+			jobs.Bind(storetest.Bind(t, channels, storetest.TelegramIdentity(telegramKey), telegramKey))
+			telegramScope := conversation.ShellJobScope{Key: telegramKey}
 			foreign := []string{old.ID, seed(telegramScope, false).ID}
-			for _, other := range []sqlite.FeishuScope{
+			for _, other := range []feishuScope{
 				{AppID: scope.AppID, UserOpenID: scope.UserOpenID, ChatKind: kind, ChatID: "oc_other"},
 				{AppID: "cli_other", UserOpenID: scope.UserOpenID, ChatKind: kind, ChatID: scope.ChatID},
 				{AppID: scope.AppID, UserOpenID: "ou_other", ChatKind: kind, ChatID: scope.ChatID},
 				{AppID: scope.AppID, UserOpenID: scope.UserOpenID, ChatKind: otherKind, ChatID: scope.ChatID},
 			} {
-				otherKey, err := store.ResolveFeishuKey(ctx, other)
-				require.NoError(t, err)
+				otherSession := bindFeishuFixture(t, channels, other)
+				jobs.Bind(otherSession)
+				otherKey := otherSession.Key
 				foreign = append(foreign, seed(conversation.ShellJobScope{Key: otherKey}, false).ID)
 			}
 
-			history := NewHistory(store, fixtureConfig, zap.NewNop())
-			require.Nil(t, history.bindShellQuery(ctx, key, sqlite.FeishuScope{AppID: scope.AppID, UserOpenID: scope.UserOpenID, ChatKind: kind, ChatID: "oc_missing"}))
 			var requests, replies int
 			var progress string
-			b := bot{cfg: fixtureConfig, history: history, logger: zap.NewNop(), imageRoot: t.TempDir(),
+			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 				cards: &progressCards{
 					create: func(_ context.Context, _, content string) (string, error) {
 						progress = content
@@ -121,9 +122,9 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					want, err := json.Marshal(finished)
 					require.NoError(t, err)
 					assert.JSONEq(t, string(want), query(modelCtx, finished.ID))
-					legacyJSON, err := json.Marshal(legacy)
+					secondJSON, err := json.Marshal(second)
 					require.NoError(t, err)
-					assert.JSONEq(t, string(legacyJSON), query(modelCtx, legacy.ID))
+					assert.JSONEq(t, string(secondJSON), query(modelCtx, second.ID))
 					assert.JSONEq(t, missing, query(modelCtx, generatedid.New(generatedid.Turn)))
 					assert.JSONEq(t, `{"error":"shell job state is unavailable"}`, query(modelCtx, running.ID))
 					for _, id := range foreign {
@@ -135,15 +136,6 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 					cancel()
 					assert.JSONEq(t, `{"error":"tool call canceled"}`, query(canceled, finished.ID))
 
-					// Change the in-memory authorization after creating the turn.
-					original := history.cfg
-					if kind == "group" {
-						history.cfg.GroupChatIDs = nil
-					} else {
-						history.cfg.UserOpenID = "ou_other"
-					}
-					assert.JSONEq(t, missing, query(modelCtx, finished.ID))
-					history.cfg = original
 					return "checked", nil
 				}),
 				reply: func(_ context.Context, target incoming, content string) error {
@@ -169,47 +161,38 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			assert.NotContains(t, progress, finished.ID)
 
 			for _, job := range []conversation.ShellJob{finished, running} {
-				got, err := store.ReadShellJob(ctx, jobScope, job.ID)
+				got, err := jobs.ReadShellJob(ctx, jobScope, job.ID)
 				require.NoError(t, err)
 				assert.Equal(t, job, got)
 			}
-			var pendingID string
-			var pendingCount int
-			err = reader.QueryRowContext(ctx, `SELECT COUNT(*), COALESCE(MAX(id), '') FROM shell_jobs
-				WHERE chat_id = ? AND thread_id = ? AND generation = ? AND completion_pending = 1`,
-				key.ChatID, key.ThreadID, generation).Scan(&pendingCount, &pendingID)
+			native := resolveFixtureScope(t, store, scope)
+			pending, err := store.PendingJobExits(ctx, native, generation, 8)
 			require.NoError(t, err)
-			assert.Equal(t, 1, pendingCount)
-			assert.Equal(t, legacy.ID, pendingID)
+			require.Len(t, pending, 2)
+			b.scoped = session
+			queryCtx := b.prepareShellQuery(ctx, key, scope)(ctx)
+			bound := tools.ForTurn(queryCtx, nil)
+			require.NotNil(t, bound)
+			require.NoError(t, session.History.ResetContext(ctx, key))
+			for _, id := range []string{finished.ID, seed(conversation.ShellJobScope{Key: key, Generation: generation + 1}, false).ID} {
+				assert.JSONEq(t, missing, bound.Execute(queryCtx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output)
+			}
 
-			read := history.bindShellQuery(ctx, key, scope)
-			require.NotNil(t, read)
-			require.NoError(t, store.ResetContext(ctx, key))
-			_, err = read(ctx, finished.ID)
-			assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)
-			newJob := seed(conversation.ShellJobScope{Key: key, Generation: generation + 1}, false)
-			_, err = read(ctx, newJob.ID)
-			assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)
 		})
 	}
 }
 
 func TestFeishuShellQueryUnavailableStorage(t *testing.T) {
 	ctx := t.Context()
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "history.sqlite3"))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-	history := NewHistory(store, fixtureConfig, zap.NewNop())
+	_, channels, closeStore := openTestStore(t, t.TempDir())
 	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
-	key, err := store.ResolveFeishuKey(ctx, scope)
-	require.NoError(t, err)
-	read := history.bindShellQuery(ctx, key, scope)
-	require.NotNil(t, read)
-	bound := tools.ForTurn(tools.WithFeishuShellQuery(ctx, read), nil)
+	session := bindFeishuFixture(t, channels, scope)
+	b := bot{cfg: fixtureConfig, scoped: session, logger: zap.NewNop()}
+	queryCtx := b.prepareShellQuery(ctx, session.Key, scope)(ctx)
+	bound := tools.ForTurn(queryCtx, nil)
 	require.NotNil(t, bound)
-
-	require.NoError(t, store.Close())
-	assert.Nil(t, history.bindShellQuery(ctx, key, scope))
+	closeStore()
+	assert.Nil(t, tools.ForTurn(b.prepareShellQuery(ctx, session.Key, scope)(ctx), nil))
 	assert.JSONEq(t, `{"error":"shell job state is unavailable"}`,
-		bound.Execute(ctx, "query_shell", `{"id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`).Output)
+		bound.Execute(queryCtx, "query_shell", `{"id":"ABCDEFGHIJKLMNOPQRSTUVWXYZ"}`).Output)
 }

@@ -76,7 +76,7 @@ func (job *activeShellJob) stop() {
 // holds it.
 type BackgroundShells struct {
 	lifetime     context.Context
-	store        conversation.ShellJobStore
+	store        shellJobs
 	chatIDs      map[int64]struct{}
 	feishu       bool
 	workspace    string
@@ -92,35 +92,26 @@ type BackgroundShells struct {
 	closed     bool
 }
 
-func NewBackgroundShells(ctx context.Context, store conversation.ShellJobStore, chatIDs []int64, workspace string, logger *zap.Logger, wake func(conversation.Key)) (*BackgroundShells, error) {
-	recovery, cancel := context.WithTimeout(ctx, shellJobWriteTimeout)
-	defer cancel()
-	// Closing the previous instance's pipes tells its guards to stop their groups.
-	// Recovery only changes persisted state, with no saved command or PID.
-	for _, chatID := range chatIDs {
-		if err := store.InterruptShellJobs(recovery, chatID); err != nil {
-			return nil, fmt.Errorf("recover background shell jobs: %w", err)
-		}
-	}
+type shellJobs interface {
+	ShellGeneration(context.Context, conversation.Key) (int64, error)
+	CreateShellJob(context.Context, conversation.ShellJobScope, string, string) (bool, error)
+	ReadShellJob(context.Context, conversation.ShellJobScope, string) (conversation.ShellJob, error)
+	SaveShellJob(context.Context, conversation.ShellJobScope, conversation.ShellJob) error
+}
+
+// NewScopedBackgroundShells uses recovery already performed by the scoped lane.
+func NewScopedBackgroundShells(ctx context.Context, store shellJobs, chatIDs []int64, feishu bool, workspace string, logger *zap.Logger, wake func(conversation.Key)) *BackgroundShells {
 	m := newBackgroundShells(ctx, store, workspace, logger, wake)
+	m.feishu = feishu
 	m.chatIDs = make(map[int64]struct{}, len(chatIDs))
 	for _, chatID := range chatIDs {
 		m.chatIDs[chatID] = struct{}{}
 	}
 	context.AfterFunc(ctx, m.Close)
-	return m, nil
-}
-
-// NewFeishuBackgroundShells leaves recovery to the exact mapping's recovery
-// gate. Recovering by chat ID 0 would affect unrelated Feishu mappings.
-func NewFeishuBackgroundShells(ctx context.Context, store conversation.ShellJobStore, workspace string, logger *zap.Logger) *BackgroundShells {
-	m := newBackgroundShells(ctx, store, workspace, logger, nil)
-	m.feishu = true
-	context.AfterFunc(ctx, m.Close)
 	return m
 }
 
-func newBackgroundShells(ctx context.Context, store conversation.ShellJobStore, workspace string, logger *zap.Logger, wake func(conversation.Key)) *BackgroundShells {
+func newBackgroundShells(ctx context.Context, store shellJobs, workspace string, logger *zap.Logger, wake func(conversation.Key)) *BackgroundShells {
 	delay := shellHandoffDelay
 	if override, ok := ctx.Value(shellHandoffDelayKey{}).(time.Duration); ok {
 		delay = override
@@ -635,7 +626,9 @@ func (m *BackgroundShells) finish(id string, job *activeShellJob, result convers
 func (m *BackgroundShells) save(scope conversation.ShellJobScope, job conversation.ShellJob) error {
 	ctx, cancel := context.WithTimeout(context.Background(), shellJobWriteTimeout)
 	defer cancel()
-	if store, ok := m.store.(conversation.ShellCompletionStore); ok && job.State == conversation.ShellExited {
+	if store, ok := m.store.(interface {
+		RecordShellExit(context.Context, conversation.ShellJobScope, conversation.ShellJob) (bool, error)
+	}); ok && job.State == conversation.ShellExited {
 		queued, err := store.RecordShellExit(ctx, scope, job)
 		if err == nil && queued && m.wake != nil && m.lifetime.Err() == nil {
 			m.wake(scope.Key)

@@ -23,7 +23,7 @@ func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, t
 	}
 	now := tickers.now()
 	cmd := conversation.TickerCommand{Action: "list"}
-	result, err := cmd.Execute(ctx, tickers.store, tickers.key, now)
+	result, err := tickers.manage(ctx, cmd)
 	var reply finalReply
 	switch {
 	case errors.Is(err, conversation.ErrHistory):

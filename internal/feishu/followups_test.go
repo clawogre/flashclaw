@@ -22,6 +22,7 @@ import (
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -45,7 +46,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					const supplement = "Use violet instead"
 					const answer = "The answer is violet"
 					ctx := t.Context()
-					history := testHistory(t, fixtureConfig)
+					store, channels := storetest.Open(t, t.TempDir())
 					initial, next := fixtureEvent(t), fixtureEvent(t)
 					body := supplement
 					if tc.group {
@@ -60,12 +61,12 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					in, ok := accept(fixtureConfig, initial)
 					require.True(t, ok)
 					scope := scopeFor(fixtureConfig, in)
-					key, err := history.writer.ResolveFeishuKey(ctx, scope)
-					require.NoError(t, err)
-					mapping := sqlite.FeishuMapping{Key: key, Scope: scope}
+					bound := bindFeishuFixture(t, channels, scope)
+					key := bound.Key
+					mapping := feishuMapping{Key: key, Scope: scope}
 					if tc.timer {
-						mapping = setTickerFixture(t, history.writer, scope, tickerHandoffDue)
-						fireHandoffFixture(t, history.writer, mapping)
+						mapping = setTickerFixture(t, store, scope, tickerHandoffDue)
+						fireHandoffFixture(t, store, mapping)
 					}
 
 					var requests int
@@ -140,7 +141,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 						creates = append(creates, content)
 						return "om_card", nil
 					}
-					b := bot{cfg: fixtureConfig, history: history, logger: zap.NewNop(), imageRoot: t.TempDir(),
+					b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 						model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 							conversation.ReportReasoningSummary(ctx, "existing progress")
 							return provider.Complete(tools.WithExecutionObserver(ctx, func(_ string, args string) func() {
@@ -168,7 +169,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 						},
 						react: func(ctx context.Context, id string) {
 							if id == "om_follow" {
-								turns, err := history.writer.NewestTurns(ctx, key, 0, 1<<63-1, 2)
+								turns, err := bound.History.NewestTurns(ctx, key, 0, 1<<63-1, 2)
 								if assert.NoError(t, err) && assert.Len(t, turns, 1) {
 									assert.Contains(t, turns[0].User, "\n\n"+supplement)
 								}
@@ -212,7 +213,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					require.Len(t, creates, 1)
 					assert.NotContains(t, creates[0], followUpProgressLine)
 					if tc.shell {
-						seedPendingFeishuShell(t, history.writer, key, "completed")
+						seedPendingFeishuShell(t, store, mapping, "completed")
 						require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
 					}
 					before := time.Now()
@@ -251,14 +252,31 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					require.Len(t, reactions, 1)
 					assert.Equal(t, "om_follow", <-reactions)
 
-					turns := handoffFixtureTurns(t, history.writer, mapping)
+					turns := handoffFixtureTurns(t, store, mapping)
 					require.Len(t, turns, 1)
-					suffix := "\n\n" + supplement
 					if tc.shell {
-						suffix += "\n\n" + pastShellHeading + "\n" + fixtureShellData
+						rows, err := store.History(ctx, resolveFixtureScope(t, store, scope), 0, turns[0].ID, 2)
+						require.NoError(t, err)
+						require.Len(t, rows, 1)
+						assert.Equal(t, turns[0].ID, rows[0].ID)
+						var inputs []sqlite.Step
+						for _, step := range rows[0].Steps {
+							if step.Kind == "input" {
+								inputs = append(inputs, step)
+							}
+						}
+						require.Len(t, inputs, 3)
+						assert.Equal(t, "user", inputs[0].Source)
+						assert.Equal(t, in.text, inputs[0].Body)
+						assert.Equal(t, "user", inputs[1].Source)
+						assert.Equal(t, supplement, inputs[1].Body)
+						assert.Equal(t, "shell_completion", inputs[2].Source)
+						assert.JSONEq(t, `{"events":`+fixtureShellData+`}`, string(inputs[2].Metadata))
+						assert.True(t, strings.HasPrefix(inputs[2].Body, pastShellHeading+"\n"), "unexpected shell history: %q", inputs[2].Body)
 						assert.NotContains(t, turns[0].User, liveShellHeading)
+					} else {
+						assert.True(t, strings.HasSuffix(turns[0].User, "\n\n"+supplement), "unexpected turn input: %s", turns[0].User)
 					}
-					assert.True(t, strings.HasSuffix(turns[0].User, suffix), "unexpected turn input: %s", turns[0].User)
 					assert.Equal(t, answer, turns[0].Assistant)
 					require.Len(t, turns[0].ToolRounds, 1)
 					calls := turns[0].ToolRounds[0].Calls
@@ -337,16 +355,16 @@ func followUpCodexResponse(output []map[string]any) *http.Response {
 
 type failingFollowUpStore struct{ conversation.ContextStore }
 
-func (failingFollowUpStore) AddTurnInputs(context.Context, conversation.Key, int64, string) error {
+func (failingFollowUpStore) AddUserInputs(context.Context, conversation.Key, int64, []conversation.UserInput) error {
 	return errors.New("fixture write failure")
 }
 
 func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
 	ctx := t.Context()
-	history := testHistory(t, fixtureConfig)
+	store, channels := storetest.Open(t, t.TempDir())
 	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
-	key, err := history.writer.ResolveFeishuKey(ctx, scope)
-	require.NoError(t, err)
+	bound := bindFeishuFixture(t, channels, scope)
+	key := bound.Key
 	l := &lane{waiting: []laneWork{{message: incoming{id: "om_next", text: "supplement", privateAuthorized: true}}}}
 	turn := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1}, lane: l, scope: scope}
 	progress := new(progressHistory)
@@ -356,14 +374,14 @@ func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
 		batch, err := conversation.TakeFollowUps(ctx)
 		assert.Empty(t, batch)
 		return "", err
-	}), failingFollowUpStore{history.writer}, key)
-	_, err = session.Reply(turn.withTurnInput(ctx, scope, turnInputOptions{
+	}), failingFollowUpStore{bound.History}, key)
+	_, err := session.Reply(turn.withTurnInput(ctx, scope, turnInputOptions{
 		report: b.followUpReporter(ctx, progress, &reactions),
 	}), "initial")
 	reactions.Wait()
 	require.ErrorIs(t, err, conversation.ErrHistory)
 	assert.Empty(t, progress.snapshot())
-	turns := handoffFixtureTurns(t, history.writer, sqlite.FeishuMapping{Key: key, Scope: scope})
+	turns := handoffFixtureTurns(t, store, feishuMapping{Key: key, Scope: scope})
 	require.Len(t, turns, 1)
 	assert.Equal(t, "initial", turns[0].User)
 }
@@ -406,14 +424,14 @@ func TestFeishuFollowUpClaimAndCancellation(t *testing.T) {
 func TestFeishuFollowUpAfterFinalCheckpointStartsNextTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		history := testHistory(t, fixtureConfig)
+		channels := testChannels(t)
 		first, late := fixtureEvent(t), fixtureEvent(t)
 		late.Event.Message.MessageId = new("om_late")
 		late.Event.Message.Content = new(`{"text":"arrived after final checkpoint"}`)
 		publishing, release := make(chan struct{}), make(chan struct{})
 		finish := sync.OnceFunc(func() { close(release) })
 		var posted []string
-		b := bot{cfg: fixtureConfig, history: history, logger: zap.NewNop(), imageRoot: t.TempDir(),
+		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 			model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				batch, err := conversation.TakeFollowUps(ctx)
 				assert.Empty(t, batch)
@@ -459,7 +477,7 @@ func TestFeishuFollowUpAfterFinalCheckpointStartsNextTurn(t *testing.T) {
 func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
 	ctx := t.Context()
 	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
-	mapping := sqlite.FeishuMapping{Scope: scope}
+	mapping := feishuMapping{Scope: scope}
 	work := func(text string) laneWork {
 		return laneWork{message: incoming{id: text, text: text, privateAuthorized: true}}
 	}

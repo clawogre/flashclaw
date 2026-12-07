@@ -7,189 +7,253 @@ package db
 
 import (
 	"context"
+	"database/sql"
 )
 
-const activeEpoch = `-- name: ActiveEpoch :one
-SELECT id, chat_id, thread_id, base_through_id, owned_after_id, current_version, memory_version, summary, active FROM context_epochs WHERE chat_id = ? AND thread_id = ? AND active = 1
+const advanceStable = `-- name: AdvanceStable :execrows
+UPDATE context_epochs SET stable_through_turn_id=?1
+WHERE conversation_id=?2 AND closed_at IS NULL AND stable_through_turn_id<?1
 `
 
-type ActiveEpochParams struct {
-	ChatID   int64
-	ThreadID int64
+type AdvanceStableParams struct {
+	TurnID         int64
+	ConversationID int64
 }
 
-func (q *Queries) ActiveEpoch(ctx context.Context, arg ActiveEpochParams) (ContextEpoch, error) {
-	row := q.db.QueryRowContext(ctx, activeEpoch, arg.ChatID, arg.ThreadID)
-	var i ContextEpoch
-	err := row.Scan(
-		&i.ID,
-		&i.ChatID,
-		&i.ThreadID,
-		&i.BaseThroughID,
-		&i.OwnedAfterID,
-		&i.CurrentVersion,
-		&i.MemoryVersion,
-		&i.Summary,
-		&i.Active,
-	)
-	return i, err
-}
-
-const advanceEpochMemory = `-- name: AdvanceEpochMemory :execrows
-UPDATE context_epochs SET memory_version = ?1
-WHERE id = ?2 AND memory_version <= ?1 AND current_version >= ?1
-`
-
-type AdvanceEpochMemoryParams struct {
-	Version int64
-	ID      int64
-}
-
-func (q *Queries) AdvanceEpochMemory(ctx context.Context, arg AdvanceEpochMemoryParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, advanceEpochMemory, arg.Version, arg.ID)
+func (q *Queries) AdvanceStable(ctx context.Context, arg AdvanceStableParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, advanceStable, arg.TurnID, arg.ConversationID)
 	if err != nil {
 		return 0, err
 	}
 	return result.RowsAffected()
 }
 
-const createEpoch = `-- name: CreateEpoch :one
-INSERT INTO context_epochs (chat_id, thread_id, base_through_id, owned_after_id, current_version, memory_version, summary, active)
-VALUES (?1, ?2, ?3, ?4, ?4, ?4, ?5, 1)
-RETURNING id
+const clearDaily = `-- name: ClearDaily :execrows
+UPDATE context_epochs SET pending_daily_day=NULL, pending_daily_through_turn_id=NULL
+WHERE id=?1 AND conversation_id=?2
+  AND pending_daily_day=?3 AND pending_daily_through_turn_id=?4
 `
 
-type CreateEpochParams struct {
-	ChatID        int64
-	ThreadID      int64
-	BaseThroughID int64
-	OwnedAfterID  int64
-	Summary       string
+type ClearDailyParams struct {
+	EpochID        int64
+	ConversationID int64
+	Day            sql.NullString
+	ThroughID      sql.NullInt64
 }
 
-func (q *Queries) CreateEpoch(ctx context.Context, arg CreateEpochParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, createEpoch,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.BaseThroughID,
-		arg.OwnedAfterID,
-		arg.Summary,
-	)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
-const finalizeEpochTurn = `-- name: FinalizeEpochTurn :one
-UPDATE context_epochs SET current_version = ?1
-WHERE context_epochs.chat_id = ?2
-  AND context_epochs.thread_id = ?3
-  AND context_epochs.active = 1
-  AND context_epochs.current_version < ?1
-  AND EXISTS (
-      SELECT 1 FROM turns AS t
-      WHERE t.id = ?1 AND t.chat_id = context_epochs.chat_id
-        AND t.thread_id = context_epochs.thread_id AND t.memory_excluded = 0
-  )
-RETURNING id
-`
-
-type FinalizeEpochTurnParams struct {
-	TurnID   int64
-	ChatID   int64
-	ThreadID int64
-}
-
-func (q *Queries) FinalizeEpochTurn(ctx context.Context, arg FinalizeEpochTurnParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, finalizeEpochTurn, arg.TurnID, arg.ChatID, arg.ThreadID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
-const hasExcludedMemoryAfter = `-- name: HasExcludedMemoryAfter :one
-SELECT EXISTS (
-    SELECT 1 FROM turns WHERE chat_id = 0 AND thread_id = ?1
-      AND id > ?2 AND memory_excluded = 1
-)
-`
-
-type HasExcludedMemoryAfterParams struct {
-	ThreadID int64
-	AfterID  int64
-}
-
-func (q *Queries) HasExcludedMemoryAfter(ctx context.Context, arg HasExcludedMemoryAfterParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, hasExcludedMemoryAfter, arg.ThreadID, arg.AfterID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
-}
-
-const lastTurnAtOrBefore = `-- name: LastTurnAtOrBefore :one
-SELECT id FROM turns WHERE chat_id = ? AND thread_id = ? AND id <= ?3
-ORDER BY id DESC LIMIT 1
-`
-
-type LastTurnAtOrBeforeParams struct {
-	ChatID    int64
-	ThreadID  int64
-	ThroughID int64
-}
-
-func (q *Queries) LastTurnAtOrBefore(ctx context.Context, arg LastTurnAtOrBeforeParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, lastTurnAtOrBefore, arg.ChatID, arg.ThreadID, arg.ThroughID)
-	var id int64
-	err := row.Scan(&id)
-	return id, err
-}
-
-const listMemoryEpochTurns = `-- name: ListMemoryEpochTurns :many
-SELECT t.id, t.user_text, t.image_ids, t.assistant_text, CAST(COALESCE(r.body, '') AS TEXT) AS reply_target
-FROM turns AS t LEFT JOIN memory_reply_targets AS r ON r.turn_id = t.id
-WHERE t.chat_id = ?1 AND t.thread_id = ?2
-  AND t.memory_excluded = 0
-  AND t.id > ?3 AND t.id <= ?4
-ORDER BY t.id LIMIT ?5
-`
-
-type ListMemoryEpochTurnsParams struct {
-	ChatID    int64
-	ThreadID  int64
-	AfterID   int64
-	ThroughID int64
-	TurnLimit int64
-}
-
-type ListMemoryEpochTurnsRow struct {
-	ID            int64
-	UserText      string
-	ImageIds      string
-	AssistantText string
-	ReplyTarget   string
-}
-
-func (q *Queries) ListMemoryEpochTurns(ctx context.Context, arg ListMemoryEpochTurnsParams) ([]ListMemoryEpochTurnsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listMemoryEpochTurns,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.AfterID,
+func (q *Queries) ClearDaily(ctx context.Context, arg ClearDailyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, clearDaily,
+		arg.EpochID,
+		arg.ConversationID,
+		arg.Day,
 		arg.ThroughID,
-		arg.TurnLimit,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const closeEpoch = `-- name: CloseEpoch :execrows
+UPDATE context_epochs SET closed_at=?1 WHERE id=?2 AND closed_at IS NULL
+`
+
+type CloseEpochParams struct {
+	ClosedAt sql.NullInt64
+	EpochID  int64
+}
+
+func (q *Queries) CloseEpoch(ctx context.Context, arg CloseEpochParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, closeEpoch, arg.ClosedAt, arg.EpochID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const confirmDaily = `-- name: ConfirmDaily :execrows
+UPDATE context_epochs SET memorized_through_turn_id=?1, pending_daily_day=NULL, pending_daily_through_turn_id=NULL
+WHERE id=?2 AND conversation_id=?3
+  AND memorized_through_turn_id=?4 AND stable_through_turn_id>=?1
+  AND pending_daily_day=?5 AND pending_daily_through_turn_id=?1
+`
+
+type ConfirmDailyParams struct {
+	ThroughID      int64
+	EpochID        int64
+	ConversationID int64
+	FromID         int64
+	Day            sql.NullString
+}
+
+func (q *Queries) ConfirmDaily(ctx context.Context, arg ConfirmDailyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, confirmDaily,
+		arg.ThroughID,
+		arg.EpochID,
+		arg.ConversationID,
+		arg.FromID,
+		arg.Day,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const getActiveEpoch = `-- name: GetActiveEpoch :one
+SELECT id, conversation_id, base_summary, base_summary_memory_safe, base_through_turn_id, owned_after_turn_id, stable_through_turn_id, memorized_through_turn_id, closed_at, pending_daily_day, pending_daily_through_turn_id FROM context_epochs WHERE conversation_id=?1 AND closed_at IS NULL
+`
+
+func (q *Queries) GetActiveEpoch(ctx context.Context, conversationID int64) (ContextEpoch, error) {
+	row := q.db.QueryRowContext(ctx, getActiveEpoch, conversationID)
+	var i ContextEpoch
+	err := row.Scan(
+		&i.ID,
+		&i.ConversationID,
+		&i.BaseSummary,
+		&i.BaseSummaryMemorySafe,
+		&i.BaseThroughTurnID,
+		&i.OwnedAfterTurnID,
+		&i.StableThroughTurnID,
+		&i.MemorizedThroughTurnID,
+		&i.ClosedAt,
+		&i.PendingDailyDay,
+		&i.PendingDailyThroughTurnID,
+	)
+	return i, err
+}
+
+const getEpoch = `-- name: GetEpoch :one
+SELECT id, conversation_id, base_summary, base_summary_memory_safe, base_through_turn_id, owned_after_turn_id, stable_through_turn_id, memorized_through_turn_id, closed_at, pending_daily_day, pending_daily_through_turn_id FROM context_epochs WHERE conversation_id=?1 AND id=?2
+`
+
+type GetEpochParams struct {
+	ConversationID int64
+	EpochID        int64
+}
+
+func (q *Queries) GetEpoch(ctx context.Context, arg GetEpochParams) (ContextEpoch, error) {
+	row := q.db.QueryRowContext(ctx, getEpoch, arg.ConversationID, arg.EpochID)
+	var i ContextEpoch
+	err := row.Scan(
+		&i.ID,
+		&i.ConversationID,
+		&i.BaseSummary,
+		&i.BaseSummaryMemorySafe,
+		&i.BaseThroughTurnID,
+		&i.OwnedAfterTurnID,
+		&i.StableThroughTurnID,
+		&i.MemorizedThroughTurnID,
+		&i.ClosedAt,
+		&i.PendingDailyDay,
+		&i.PendingDailyThroughTurnID,
+	)
+	return i, err
+}
+
+const hasExcludedTurns = `-- name: HasExcludedTurns :one
+SELECT CAST(EXISTS(SELECT 1 FROM turns
+    WHERE conversation_id=?1 AND id>?2 AND id<=?3
+      AND memory_excluded=1) AS INTEGER)
+`
+
+type HasExcludedTurnsParams struct {
+	ConversationID int64
+	AfterID        int64
+	ThroughID      int64
+}
+
+func (q *Queries) HasExcludedTurns(ctx context.Context, arg HasExcludedTurnsParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasExcludedTurns, arg.ConversationID, arg.AfterID, arg.ThroughID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const insertEpoch = `-- name: InsertEpoch :exec
+INSERT INTO context_epochs (conversation_id,base_summary,base_summary_memory_safe,base_through_turn_id,
+    owned_after_turn_id,stable_through_turn_id,memorized_through_turn_id)
+VALUES (?1,?2,?3,?4,
+    ?5,?5,?5)
+`
+
+type InsertEpochParams struct {
+	ConversationID        int64
+	BaseSummary           string
+	BaseSummaryMemorySafe int64
+	BaseThroughTurnID     int64
+	StableThroughTurnID   int64
+}
+
+func (q *Queries) InsertEpoch(ctx context.Context, arg InsertEpochParams) error {
+	_, err := q.db.ExecContext(ctx, insertEpoch,
+		arg.ConversationID,
+		arg.BaseSummary,
+		arg.BaseSummaryMemorySafe,
+		arg.BaseThroughTurnID,
+		arg.StableThroughTurnID,
+	)
+	return err
+}
+
+const isFinishedTurn = `-- name: IsFinishedTurn :one
+SELECT CAST(EXISTS(SELECT 1 FROM turns
+    WHERE conversation_id=?1 AND id=?2 AND state<>'running') AS INTEGER)
+`
+
+type IsFinishedTurnParams struct {
+	ConversationID int64
+	TurnID         int64
+}
+
+func (q *Queries) IsFinishedTurn(ctx context.Context, arg IsFinishedTurnParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, isFinishedTurn, arg.ConversationID, arg.TurnID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const listPendingEpochs = `-- name: ListPendingEpochs :many
+SELECT id, conversation_id, base_summary, base_summary_memory_safe, base_through_turn_id, owned_after_turn_id, stable_through_turn_id, memorized_through_turn_id, closed_at, pending_daily_day, pending_daily_through_turn_id FROM context_epochs
+WHERE conversation_id=?1 AND id>?2
+  AND stable_through_turn_id>memorized_through_turn_id
+  AND (CAST(?3 AS INTEGER)=0 OR pending_daily_day IS NOT NULL)
+ORDER BY id LIMIT ?4
+`
+
+type ListPendingEpochsParams struct {
+	ConversationID int64
+	AfterID        int64
+	Prepared       int64
+	PageSize       int64
+}
+
+func (q *Queries) ListPendingEpochs(ctx context.Context, arg ListPendingEpochsParams) ([]ContextEpoch, error) {
+	rows, err := q.db.QueryContext(ctx, listPendingEpochs,
+		arg.ConversationID,
+		arg.AfterID,
+		arg.Prepared,
+		arg.PageSize,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []ListMemoryEpochTurnsRow
+	var items []ContextEpoch
 	for rows.Next() {
-		var i ListMemoryEpochTurnsRow
+		var i ContextEpoch
 		if err := rows.Scan(
 			&i.ID,
-			&i.UserText,
-			&i.ImageIds,
-			&i.AssistantText,
-			&i.ReplyTarget,
+			&i.ConversationID,
+			&i.BaseSummary,
+			&i.BaseSummaryMemorySafe,
+			&i.BaseThroughTurnID,
+			&i.OwnedAfterTurnID,
+			&i.StableThroughTurnID,
+			&i.MemorizedThroughTurnID,
+			&i.ClosedAt,
+			&i.PendingDailyDay,
+			&i.PendingDailyThroughTurnID,
 		); err != nil {
 			return nil, err
 		}
@@ -204,119 +268,58 @@ func (q *Queries) ListMemoryEpochTurns(ctx context.Context, arg ListMemoryEpochT
 	return items, nil
 }
 
-const memoryEpoch = `-- name: MemoryEpoch :one
-SELECT id, chat_id, thread_id, base_through_id, owned_after_id, current_version, memory_version, summary, active FROM context_epochs WHERE id = ?
+const memorizeNoChange = `-- name: MemorizeNoChange :execrows
+UPDATE context_epochs SET memorized_through_turn_id=?1
+WHERE id=?2 AND conversation_id=?3
+  AND memorized_through_turn_id=?4 AND stable_through_turn_id>=?1
+  AND pending_daily_day IS NULL
 `
 
-func (q *Queries) MemoryEpoch(ctx context.Context, id int64) (ContextEpoch, error) {
-	row := q.db.QueryRowContext(ctx, memoryEpoch, id)
-	var i ContextEpoch
-	err := row.Scan(
-		&i.ID,
-		&i.ChatID,
-		&i.ThreadID,
-		&i.BaseThroughID,
-		&i.OwnedAfterID,
-		&i.CurrentVersion,
-		&i.MemoryVersion,
-		&i.Summary,
-		&i.Active,
+type MemorizeNoChangeParams struct {
+	ThroughID      int64
+	EpochID        int64
+	ConversationID int64
+	FromID         int64
+}
+
+func (q *Queries) MemorizeNoChange(ctx context.Context, arg MemorizeNoChangeParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, memorizeNoChange,
+		arg.ThroughID,
+		arg.EpochID,
+		arg.ConversationID,
+		arg.FromID,
 	)
-	return i, err
-}
-
-const recoverEpochTurns = `-- name: RecoverEpochTurns :many
-UPDATE context_epochs
-SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-WHERE active = 1
-  AND NOT (context_epochs.chat_id = 0 AND context_epochs.thread_id < 0)
-  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-RETURNING id
-`
-
-func (q *Queries) RecoverEpochTurns(ctx context.Context) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, recoverEpochTurns)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
+	return result.RowsAffected()
 }
 
-const recoverScopedFeishuEpochTurns = `-- name: RecoverScopedFeishuEpochTurns :many
-UPDATE context_epochs
-SET current_version = (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-WHERE active = 1
-  AND context_epochs.chat_id = 0 AND context_epochs.thread_id = ?1
-  AND current_version < (SELECT max(t.id) FROM turns t WHERE t.chat_id=context_epochs.chat_id AND t.thread_id=context_epochs.thread_id AND t.memory_excluded = 0)
-RETURNING id
+const prepareDaily = `-- name: PrepareDaily :execrows
+UPDATE context_epochs SET pending_daily_day=?1, pending_daily_through_turn_id=?2
+WHERE id=?3 AND conversation_id=?4
+  AND memorized_through_turn_id=?5 AND stable_through_turn_id>=?2
+  AND pending_daily_day IS NULL
 `
 
-func (q *Queries) RecoverScopedFeishuEpochTurns(ctx context.Context, threadID int64) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, recoverScopedFeishuEpochTurns, threadID)
+type PrepareDailyParams struct {
+	Day            sql.NullString
+	ThroughID      sql.NullInt64
+	EpochID        int64
+	ConversationID int64
+	FromID         int64
+}
+
+func (q *Queries) PrepareDaily(ctx context.Context, arg PrepareDailyParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, prepareDaily,
+		arg.Day,
+		arg.ThroughID,
+		arg.EpochID,
+		arg.ConversationID,
+		arg.FromID,
+	)
 	if err != nil {
-		return nil, err
+		return 0, err
 	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var id int64
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		items = append(items, id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const saveMemoryReplyTarget = `-- name: SaveMemoryReplyTarget :exec
-INSERT INTO memory_reply_targets (turn_id, body) VALUES (?, ?)
-`
-
-type SaveMemoryReplyTargetParams struct {
-	TurnID int64
-	Body   string
-}
-
-func (q *Queries) SaveMemoryReplyTarget(ctx context.Context, arg SaveMemoryReplyTargetParams) error {
-	_, err := q.db.ExecContext(ctx, saveMemoryReplyTarget, arg.TurnID, arg.Body)
-	return err
-}
-
-const sealAllActiveEpochs = `-- name: SealAllActiveEpochs :exec
-UPDATE context_epochs SET active = 0 WHERE active = 1 AND NOT (chat_id = 0 AND thread_id < 0)
-`
-
-func (q *Queries) SealAllActiveEpochs(ctx context.Context) error {
-	_, err := q.db.ExecContext(ctx, sealAllActiveEpochs)
-	return err
-}
-
-const sealEpoch = `-- name: SealEpoch :exec
-UPDATE context_epochs SET active = 0 WHERE id = ? AND active = 1
-`
-
-func (q *Queries) SealEpoch(ctx context.Context, id int64) error {
-	_, err := q.db.ExecContext(ctx, sealEpoch, id)
-	return err
+	return result.RowsAffected()
 }

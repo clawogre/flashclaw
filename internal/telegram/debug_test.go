@@ -20,6 +20,8 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -99,21 +101,6 @@ func TestDebugSnapshotTracksHandoffAndConversation(t *testing.T) {
 	assert.Equal(t, 101, s.lastMessage.id)
 	q.clearDebugTool()
 	assert.Contains(t, q.takeDebugSnapshot(key, 108).sendParams().Text, "最近函数调用：无")
-}
-
-type debugCountingStore struct {
-	emptyContextStore
-	begins, loads atomic.Int32
-}
-
-func (s *debugCountingStore) BeginTurn(ctx context.Context, key conversation.Key, input string) (int64, error) {
-	s.begins.Add(1)
-	return s.emptyContextStore.BeginTurn(ctx, key, input)
-}
-
-func (s *debugCountingStore) LoadContext(ctx context.Context, key conversation.Key) (conversation.ContextState, error) {
-	s.loads.Add(1)
-	return s.emptyContextStore.LoadContext(ctx, key)
 }
 
 func withDebugTopicAnchor(m *models.Message) {
@@ -291,10 +278,10 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 			}
 		})
 		workspace := t.TempDir()
-		store := new(debugCountingStore)
+		database, channels := storetest.Open(t, workspace)
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, contextTestToken, []int64{group, private}, user, provider, store, zap.New(core), workspace, append(opts, bot.WithDebug())...)
+			done <- RunScoped(ctx, contextTestToken, []int64{group, private}, user, provider, channels, zap.New(core), workspace, "", append(opts, bot.WithDebug())...)
 		}()
 		synctest.Wait()
 		close(releaseBatch)
@@ -305,8 +292,15 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 		assert.Equal(t, int32(4), replies.Load())
 		assert.False(t, waitReturned.Load())
 		assert.Equal(t, int32(1), modelCalls.Load())
-		assert.Equal(t, int32(1), store.begins.Load())
-		assert.Equal(t, int32(1), store.loads.Load())
+		scope, err := lookupTestTopic(ctx, database, user, conversation.Key{ChatID: group, ThreadID: thread})
+		require.NoError(t, err)
+		rows, err := database.History(ctx, scope, 0, 1<<63-1, 2)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		for _, key := range []conversation.Key{{ChatID: group, ThreadID: thread + 1}, {ChatID: private}, {ChatID: group - 1, ThreadID: thread}} {
+			_, err := lookupTestTopic(ctx, database, user, key)
+			assert.ErrorIs(t, err, sqlite.ErrNotFound)
+		}
 		snapshots := logs.FilterMessage("Telegram debug snapshot")
 		assert.Len(t, snapshots.All(), 4)
 		for _, u := range batch[firstAccepted:] {
@@ -389,7 +383,7 @@ func TestDebugSnapshotClearsToolOnReset(t *testing.T) {
 	b, err := bot.New(contextTestToken, opts...)
 	require.NoError(t, err)
 	ctx := context.WithValue(t.Context(), topicDebugKey{}, q)
-	require.True(t, serveContextCommand(ctx, b, key, conversation.New(nil, openContextTestStore(t), key), commandNew, zap.NewNop()))
+	require.True(t, serveContextCommand(ctx, b, key, conversation.New(nil, openTestTopic(t, key).History, key), commandNew, zap.NewNop()))
 	s := q.takeDebugSnapshot(key, 103)
 	assert.Empty(t, s.args.raw)
 	assert.Contains(t, s.sendParams().Text, "最近函数调用：无")
@@ -438,7 +432,7 @@ func TestDebugSnapshotWhileManualCompactionWaitsForSummary(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	key := conversation.Key{ChatID: 456}
-	store := openContextTestStore(t)
+	store := openTestTopic(t, key).History
 	rowID, err := store.BeginTurn(ctx, key, strings.Repeat("synthetic input ", 64))
 	require.NoError(t, err)
 	require.NoError(t, store.FinishTurn(ctx, key, rowID, "synthetic answer"))

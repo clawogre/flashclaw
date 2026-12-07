@@ -9,7 +9,6 @@ import (
 
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
-	"flashclaw/internal/storage/sqlite"
 )
 
 const (
@@ -32,13 +31,13 @@ type queuedTurnContext struct {
 	parent context.Context
 	inbox  *inbox
 	lane   *lane
-	scope  sqlite.FeishuScope
+	scope  feishuScope
 }
 
 type messageKey struct{ chat, id string }
 
 type admissionKey struct {
-	scope sqlite.FeishuScope
+	scope feishuScope
 	id    string
 }
 
@@ -50,14 +49,14 @@ type completedMessage struct {
 type laneWork struct {
 	message incoming
 	timer   *tickerWake
-	shell   *sqlite.FeishuMapping
+	shell   *feishuMapping
 }
 
 type lane struct {
 	active     string
 	started    time.Time
 	waiting    []laneWork
-	shell      *sqlite.FeishuMapping
+	shell      *feishuMapping
 	shellAhead int         // Ordinary entries ahead of the standalone wake; -1 while it runs.
 	timer      *tickerWake // The lane pins one wake from admission through completion.
 	arrived    chan struct{}
@@ -71,13 +70,13 @@ type inbox struct {
 	handle    func(context.Context, incoming)
 	questions *questions
 	debug     func(context.Context, incoming, string)
-	debugging map[sqlite.FeishuScope]bool
+	debugging map[feishuScope]bool
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
-	handleShell func(context.Context, sqlite.FeishuMapping)
+	handleShell func(context.Context, feishuMapping)
 	mu          sync.Mutex
 	workers     sync.WaitGroup
-	lanes       map[sqlite.FeishuScope]*lane
+	lanes       map[feishuScope]*lane
 	seen        map[admissionKey]struct{}
 	completed   list.List
 	pending     int
@@ -86,7 +85,7 @@ type inbox struct {
 func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
 	ctx, cancel := context.WithCancel(ctx)
 	return &inbox{cfg: cfg, ctx: ctx, cancel: cancel, handle: handle,
-		debugging: make(map[sqlite.FeishuScope]bool), lanes: make(map[sqlite.FeishuScope]*lane), seen: make(map[admissionKey]struct{})}
+		debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
 func (q *inbox) submit(ctx context.Context, in incoming) error {
@@ -147,7 +146,7 @@ func (q *inbox) tryAdmitTimer(ctx context.Context, wake tickerWake) bool {
 	return true
 }
 
-func (q *inbox) tryAdmitShellCompletion(ctx context.Context, mapping sqlite.FeishuMapping) bool {
+func (q *inbox) tryAdmitShellCompletion(ctx context.Context, mapping feishuMapping) bool {
 	if !q.mu.TryLock() {
 		return false
 	}
@@ -174,7 +173,7 @@ func (q *inbox) full(l *lane) bool {
 		(l == nil && len(q.lanes) >= maxActiveChats)
 }
 
-func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
+func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	q.pending++
 	l := q.lanes[scope]
 	if l != nil {
@@ -201,7 +200,7 @@ func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
 	go q.run(scope, l, work)
 }
 
-func (q *inbox) run(scope sqlite.FeishuScope, l *lane, work laneWork) {
+func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 	defer q.workers.Done()
 	for {
 		if q.ctx.Err() == nil {

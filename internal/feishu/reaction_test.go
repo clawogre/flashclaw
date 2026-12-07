@@ -4,15 +4,16 @@ import (
 	"context"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 
-	"flashclaw/internal/conversation"
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestFeishuStartReaction(t *testing.T) {
@@ -35,7 +36,7 @@ func TestFeishuStartReaction(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			const source = "om_reactionSource"
-			history := testHistory(t, fixtureConfig)
+			store, channels := storetest.Open(t, t.TempDir())
 			started := make(chan struct{})
 			acknowledged := make(chan struct{})
 			timedOut := make(chan struct{})
@@ -77,7 +78,7 @@ func TestFeishuStartReaction(t *testing.T) {
 				})))
 			var replies []incoming
 			b := bot{
-				cfg: fixtureConfig, history: history, imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+				cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 					if tc.status == 0 {
 						select {
@@ -149,8 +150,7 @@ func TestFeishuStartReaction(t *testing.T) {
 			}
 			q.close()
 			if tc.denied || tc.noMention {
-				mappings, err := history.writer.ListFeishuMappings(ctx, b.cfg.AppID, b.cfg.UserOpenID, 0, 10)
-				assert.NoError(t, err)
+				mappings := storedFeishuScopes(t, store, b.cfg)
 				assert.Empty(t, mappings)
 				assert.Empty(t, requests)
 				assert.Empty(t, replies)

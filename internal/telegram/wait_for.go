@@ -35,7 +35,7 @@ func (q *topicInbox) waitFor(ctx context.Context, tickers *topicTickers, allowFo
 			checkTickers = false
 			// A signal may outlive the event it referred to. Check for a
 			// durable pending event and leave the claim to the normal path.
-			pending, err := tickers.store.HasPendingTickerEvents(ctx, tickers.key)
+			pending, err := tickers.hasPending(ctx)
 			if err == nil && pending {
 				tickers.signal() // Keep the worker's notification if the event stays queued.
 				return tools.WaitTicker

@@ -10,292 +10,223 @@ import (
 	"database/sql"
 )
 
-const activeTickerChats = `-- name: ActiveTickerChats :many
-SELECT CAST(allowed.value AS INTEGER) AS chat_id
-FROM json_each(CAST(?1 AS TEXT)) AS allowed
-WHERE EXISTS (
-    SELECT 1 FROM session_tickers AS t
-    WHERE t.chat_id = allowed.value AND t.next_at <= ?2 AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
-) OR EXISTS (
-    SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = allowed.value
-)
-`
-
-type ActiveTickerChatsParams struct {
-	AllowedChatIds string
-	Now            int64
-}
-
-func (q *Queries) ActiveTickerChats(ctx context.Context, arg ActiveTickerChatsParams) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, activeTickerChats, arg.AllowedChatIds, arg.Now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var chat_id int64
-		if err := rows.Scan(&chat_id); err != nil {
-			return nil, err
-		}
-		items = append(items, chat_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const advanceTicker = `-- name: AdvanceTicker :exec
-UPDATE session_tickers SET next_at = ?1
-WHERE chat_id = ?2 AND thread_id = ?3 AND name = ?4
+UPDATE session_tickers SET next_at=?1 WHERE conversation_id=?2 AND name=?3
 `
 
 type AdvanceTickerParams struct {
-	NextAt   int64
-	ChatID   int64
-	ThreadID int64
-	Name     string
+	NextAt         int64
+	ConversationID int64
+	Name           string
 }
 
 func (q *Queries) AdvanceTicker(ctx context.Context, arg AdvanceTickerParams) error {
-	_, err := q.db.ExecContext(ctx, advanceTicker,
-		arg.NextAt,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.Name,
+	_, err := q.db.ExecContext(ctx, advanceTicker, arg.NextAt, arg.ConversationID, arg.Name)
+	return err
+}
+
+const claimTickerEvent = `-- name: ClaimTickerEvent :execrows
+DELETE FROM ticker_events WHERE conversation_id=?1 AND id=?2
+`
+
+type ClaimTickerEventParams struct {
+	ConversationID int64
+	EventID        int64
+}
+
+func (q *Queries) ClaimTickerEvent(ctx context.Context, arg ClaimTickerEventParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimTickerEvent, arg.ConversationID, arg.EventID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const countOtherTickers = `-- name: CountOtherTickers :one
+SELECT count(*) FROM session_tickers WHERE conversation_id=?1 AND name<>?2
+`
+
+type CountOtherTickersParams struct {
+	ConversationID int64
+	Name           string
+}
+
+func (q *Queries) CountOtherTickers(ctx context.Context, arg CountOtherTickersParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countOtherTickers, arg.ConversationID, arg.Name)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const countTickerEvents = `-- name: CountTickerEvents :one
+SELECT count(*) FROM ticker_events WHERE conversation_id=?1
+`
+
+func (q *Queries) CountTickerEvents(ctx context.Context, conversationID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countTickerEvents, conversationID)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
+const deleteConversationTickerEvents = `-- name: DeleteConversationTickerEvents :exec
+DELETE FROM ticker_events WHERE conversation_id=?1
+`
+
+func (q *Queries) DeleteConversationTickerEvents(ctx context.Context, conversationID int64) error {
+	_, err := q.db.ExecContext(ctx, deleteConversationTickerEvents, conversationID)
+	return err
+}
+
+const deleteConversationTickers = `-- name: DeleteConversationTickers :exec
+DELETE FROM session_tickers WHERE conversation_id=?1
+`
+
+func (q *Queries) DeleteConversationTickers(ctx context.Context, conversationID int64) error {
+	_, err := q.db.ExecContext(ctx, deleteConversationTickers, conversationID)
+	return err
+}
+
+const deleteScheduledTicker = `-- name: DeleteScheduledTicker :exec
+DELETE FROM session_tickers WHERE conversation_id=?1 AND name=?2
+`
+
+type DeleteScheduledTickerParams struct {
+	ConversationID int64
+	Name           string
+}
+
+func (q *Queries) DeleteScheduledTicker(ctx context.Context, arg DeleteScheduledTickerParams) error {
+	_, err := q.db.ExecContext(ctx, deleteScheduledTicker, arg.ConversationID, arg.Name)
+	return err
+}
+
+const deleteTicker = `-- name: DeleteTicker :execrows
+DELETE FROM session_tickers WHERE conversation_id=?1 AND name=?2
+`
+
+type DeleteTickerParams struct {
+	ConversationID int64
+	Name           string
+}
+
+func (q *Queries) DeleteTicker(ctx context.Context, arg DeleteTickerParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteTicker, arg.ConversationID, arg.Name)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const getDueTicker = `-- name: GetDueTicker :one
+SELECT name,description,next_at,interval_ns,expires_at FROM session_tickers
+WHERE conversation_id=?1 AND next_at<=?2
+  AND (expires_at IS NULL OR next_at<=expires_at)
+ORDER BY next_at,name LIMIT 1
+`
+
+type GetDueTickerParams struct {
+	ConversationID int64
+	NowAt          int64
+}
+
+type GetDueTickerRow struct {
+	Name        string
+	Description string
+	NextAt      int64
+	IntervalNs  int64
+	ExpiresAt   sql.NullInt64
+}
+
+func (q *Queries) GetDueTicker(ctx context.Context, arg GetDueTickerParams) (GetDueTickerRow, error) {
+	row := q.db.QueryRowContext(ctx, getDueTicker, arg.ConversationID, arg.NowAt)
+	var i GetDueTickerRow
+	err := row.Scan(
+		&i.Name,
+		&i.Description,
+		&i.NextAt,
+		&i.IntervalNs,
+		&i.ExpiresAt,
 	)
-	return err
+	return i, err
 }
 
-const announceTickerEvents = `-- name: AnnounceTickerEvents :many
-UPDATE session_ticker_events SET announced = 1 WHERE id IN (
-    SELECT e.id FROM session_ticker_events AS e WHERE e.chat_id = ? AND e.thread_id = ? AND e.announced = 0
-    ORDER BY e.id LIMIT ?3
-)
-RETURNING id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger
+const hasChannelWork = `-- name: HasChannelWork :one
+SELECT CAST(EXISTS(
+    SELECT 1 FROM session_tickers t WHERE t.conversation_id=?1 AND next_at<=?2
+    UNION ALL SELECT 1 FROM ticker_events e WHERE e.conversation_id=?1
+    UNION ALL SELECT 1 FROM shell_jobs j JOIN conversations c ON c.id=j.conversation_id AND c.generation=j.generation
+      WHERE j.conversation_id=?1 AND j.completion_pending=1
+) AS INTEGER)
 `
 
-type AnnounceTickerEventsParams struct {
-	ChatID     int64
-	ThreadID   int64
-	EventLimit int64
+type HasChannelWorkParams struct {
+	ConversationID int64
+	NowAt          int64
 }
 
-func (q *Queries) AnnounceTickerEvents(ctx context.Context, arg AnnounceTickerEventsParams) ([]SessionTickerEvent, error) {
-	rows, err := q.db.QueryContext(ctx, announceTickerEvents, arg.ChatID, arg.ThreadID, arg.EventLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SessionTickerEvent
-	for rows.Next() {
-		var i SessionTickerEvent
-		if err := rows.Scan(
-			&i.ID,
-			&i.ChatID,
-			&i.ThreadID,
-			&i.Name,
-			&i.Description,
-			&i.ScheduledAt,
-			&i.Announced,
-			&i.LastTrigger,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const clearTickerEvents = `-- name: ClearTickerEvents :exec
-DELETE FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?
-`
-
-type ClearTickerEventsParams struct {
-	ChatID   int64
-	ThreadID int64
-}
-
-func (q *Queries) ClearTickerEvents(ctx context.Context, arg ClearTickerEventsParams) error {
-	_, err := q.db.ExecContext(ctx, clearTickerEvents, arg.ChatID, arg.ThreadID)
-	return err
-}
-
-const clearTickers = `-- name: ClearTickers :exec
-DELETE FROM session_tickers WHERE chat_id = ? AND thread_id = ?
-`
-
-type ClearTickersParams struct {
-	ChatID   int64
-	ThreadID int64
-}
-
-func (q *Queries) ClearTickers(ctx context.Context, arg ClearTickersParams) error {
-	_, err := q.db.ExecContext(ctx, clearTickers, arg.ChatID, arg.ThreadID)
-	return err
-}
-
-const deleteExhaustedFeishuTickers = `-- name: DeleteExhaustedFeishuTickers :exec
-DELETE FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
-WHERE chat_id = 0 AND thread_id = ? AND next_at > expires_at
-`
-
-func (q *Queries) DeleteExhaustedFeishuTickers(ctx context.Context, threadID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteExhaustedFeishuTickers, threadID)
-	return err
-}
-
-const deleteExhaustedTickers = `-- name: DeleteExhaustedTickers :exec
-DELETE FROM session_tickers WHERE chat_id = ? AND next_at > expires_at
-`
-
-func (q *Queries) DeleteExhaustedTickers(ctx context.Context, chatID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteExhaustedTickers, chatID)
-	return err
-}
-
-const deleteExpiredFeishuTickers = `-- name: DeleteExpiredFeishuTickers :exec
-DELETE FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
-WHERE chat_id = 0 AND thread_id = ? AND expires_at <= ?2
-`
-
-type DeleteExpiredFeishuTickersParams struct {
-	ThreadID int64
-	Now      sql.NullInt64
-}
-
-func (q *Queries) DeleteExpiredFeishuTickers(ctx context.Context, arg DeleteExpiredFeishuTickersParams) error {
-	_, err := q.db.ExecContext(ctx, deleteExpiredFeishuTickers, arg.ThreadID, arg.Now)
-	return err
-}
-
-const deleteExpiredTickers = `-- name: DeleteExpiredTickers :exec
-DELETE FROM session_tickers WHERE chat_id = ? AND expires_at <= ?2
-`
-
-type DeleteExpiredTickersParams struct {
-	ChatID int64
-	Now    sql.NullInt64
-}
-
-func (q *Queries) DeleteExpiredTickers(ctx context.Context, arg DeleteExpiredTickersParams) error {
-	_, err := q.db.ExecContext(ctx, deleteExpiredTickers, arg.ChatID, arg.Now)
-	return err
-}
-
-const dueTickerTopics = `-- name: DueTickerTopics :many
-SELECT DISTINCT thread_id FROM session_tickers
-WHERE chat_id = ? AND next_at <= ?2 AND (expires_at IS NULL OR next_at <= expires_at)
-ORDER BY thread_id LIMIT ?3
-`
-
-type DueTickerTopicsParams struct {
-	ChatID     int64
-	Now        int64
-	TopicLimit int64
-}
-
-func (q *Queries) DueTickerTopics(ctx context.Context, arg DueTickerTopicsParams) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, dueTickerTopics, arg.ChatID, arg.Now, arg.TopicLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var thread_id int64
-		if err := rows.Scan(&thread_id); err != nil {
-			return nil, err
-		}
-		items = append(items, thread_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const hasPendingTickerEvents = `-- name: HasPendingTickerEvents :one
-SELECT EXISTS (SELECT 1 FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?)
-`
-
-type HasPendingTickerEventsParams struct {
-	ChatID   int64
-	ThreadID int64
-}
-
-func (q *Queries) HasPendingTickerEvents(ctx context.Context, arg HasPendingTickerEventsParams) (bool, error) {
-	row := q.db.QueryRowContext(ctx, hasPendingTickerEvents, arg.ChatID, arg.ThreadID)
-	var exists bool
-	err := row.Scan(&exists)
-	return exists, err
+func (q *Queries) HasChannelWork(ctx context.Context, arg HasChannelWorkParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasChannelWork, arg.ConversationID, arg.NowAt)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const insertTickerEvent = `-- name: InsertTickerEvent :exec
-INSERT INTO session_ticker_events (chat_id, thread_id, name, description, scheduled_at, last_trigger) VALUES (?, ?, ?, ?, ?, ?)
+INSERT INTO ticker_events (conversation_id,ticker_name,description,scheduled_at,is_last_trigger)
+VALUES (?1,?2,?3,?4,?5)
 `
 
 type InsertTickerEventParams struct {
-	ChatID      int64
-	ThreadID    int64
-	Name        string
-	Description string
-	ScheduledAt int64
-	LastTrigger int64
+	ConversationID int64
+	TickerName     string
+	Description    string
+	ScheduledAt    int64
+	IsLastTrigger  int64
 }
 
 func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventParams) error {
 	_, err := q.db.ExecContext(ctx, insertTickerEvent,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.Name,
+		arg.ConversationID,
+		arg.TickerName,
 		arg.Description,
 		arg.ScheduledAt,
-		arg.LastTrigger,
+		arg.IsLastTrigger,
 	)
 	return err
 }
 
-const listOverdueFeishuTickers = `-- name: ListOverdueFeishuTickers :many
-SELECT chat_id, thread_id, name, description, interval_ns, expires_at, next_at FROM session_tickers INDEXED BY sqlite_autoindex_session_tickers_1
-WHERE chat_id = 0 AND thread_id = ? AND next_at <= ?2
+const listStaleTickers = `-- name: ListStaleTickers :many
+SELECT name,next_at,interval_ns,expires_at FROM session_tickers
+WHERE conversation_id=?1 AND next_at<=?2
 `
 
-type ListOverdueFeishuTickersParams struct {
-	ThreadID int64
-	Now      int64
+type ListStaleTickersParams struct {
+	ConversationID int64
+	Cutoff         int64
 }
 
-func (q *Queries) ListOverdueFeishuTickers(ctx context.Context, arg ListOverdueFeishuTickersParams) ([]SessionTicker, error) {
-	rows, err := q.db.QueryContext(ctx, listOverdueFeishuTickers, arg.ThreadID, arg.Now)
+type ListStaleTickersRow struct {
+	Name       string
+	NextAt     int64
+	IntervalNs int64
+	ExpiresAt  sql.NullInt64
+}
+
+func (q *Queries) ListStaleTickers(ctx context.Context, arg ListStaleTickersParams) ([]ListStaleTickersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listStaleTickers, arg.ConversationID, arg.Cutoff)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SessionTicker
+	var items []ListStaleTickersRow
 	for rows.Next() {
-		var i SessionTicker
+		var i ListStaleTickersRow
 		if err := rows.Scan(
-			&i.ChatID,
-			&i.ThreadID,
 			&i.Name,
-			&i.Description,
+			&i.NextAt,
 			&i.IntervalNs,
 			&i.ExpiresAt,
-			&i.NextAt,
 		); err != nil {
 			return nil, err
 		}
@@ -310,32 +241,44 @@ func (q *Queries) ListOverdueFeishuTickers(ctx context.Context, arg ListOverdueF
 	return items, nil
 }
 
-const listOverdueTickers = `-- name: ListOverdueTickers :many
-SELECT chat_id, thread_id, name, description, interval_ns, expires_at, next_at FROM session_tickers WHERE chat_id = ? AND next_at <= ?2
+const listTickerEvents = `-- name: ListTickerEvents :many
+SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted
+FROM ticker_events WHERE conversation_id=?1
+  AND (CAST(?2 AS INTEGER)=0 OR announce_attempted=0)
+ORDER BY scheduled_at,id LIMIT ?3
 `
 
-type ListOverdueTickersParams struct {
-	ChatID int64
-	Now    int64
+type ListTickerEventsParams struct {
+	ConversationID int64
+	Unannounced    int64
+	PageSize       int64
 }
 
-func (q *Queries) ListOverdueTickers(ctx context.Context, arg ListOverdueTickersParams) ([]SessionTicker, error) {
-	rows, err := q.db.QueryContext(ctx, listOverdueTickers, arg.ChatID, arg.Now)
+type ListTickerEventsRow struct {
+	ID                int64
+	TickerName        string
+	Description       string
+	ScheduledAt       int64
+	IsLastTrigger     int64
+	AnnounceAttempted int64
+}
+
+func (q *Queries) ListTickerEvents(ctx context.Context, arg ListTickerEventsParams) ([]ListTickerEventsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTickerEvents, arg.ConversationID, arg.Unannounced, arg.PageSize)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SessionTicker
+	var items []ListTickerEventsRow
 	for rows.Next() {
-		var i SessionTicker
+		var i ListTickerEventsRow
 		if err := rows.Scan(
-			&i.ChatID,
-			&i.ThreadID,
-			&i.Name,
+			&i.ID,
+			&i.TickerName,
 			&i.Description,
-			&i.IntervalNs,
-			&i.ExpiresAt,
-			&i.NextAt,
+			&i.ScheduledAt,
+			&i.IsLastTrigger,
+			&i.AnnounceAttempted,
 		); err != nil {
 			return nil, err
 		}
@@ -351,270 +294,33 @@ func (q *Queries) ListOverdueTickers(ctx context.Context, arg ListOverdueTickers
 }
 
 const listTickers = `-- name: ListTickers :many
-SELECT chat_id, thread_id, name, description, interval_ns, expires_at, next_at FROM session_tickers
-WHERE chat_id = ? AND thread_id = ? AND (expires_at IS NULL OR (expires_at >= ?3 AND next_at <= expires_at))
-ORDER BY name
+SELECT name,description,interval_ns,next_at,expires_at FROM session_tickers
+WHERE conversation_id=?1 ORDER BY name
 `
 
-type ListTickersParams struct {
-	ChatID   int64
-	ThreadID int64
-	Now      sql.NullInt64
-}
-
-func (q *Queries) ListTickers(ctx context.Context, arg ListTickersParams) ([]SessionTicker, error) {
-	rows, err := q.db.QueryContext(ctx, listTickers, arg.ChatID, arg.ThreadID, arg.Now)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SessionTicker
-	for rows.Next() {
-		var i SessionTicker
-		if err := rows.Scan(
-			&i.ChatID,
-			&i.ThreadID,
-			&i.Name,
-			&i.Description,
-			&i.IntervalNs,
-			&i.ExpiresAt,
-			&i.NextAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const nextDueTicker = `-- name: NextDueTicker :one
-SELECT t.chat_id, t.thread_id, t.name, t.description, t.interval_ns, t.expires_at, t.next_at FROM session_tickers AS t INDEXED BY sqlite_autoindex_session_tickers_1
-WHERE t.chat_id = ? AND t.thread_id = ? AND t.next_at <= ?3 AND (t.expires_at IS NULL OR t.next_at <= t.expires_at)
-AND NOT EXISTS (
-    SELECT 1 FROM session_ticker_events AS e WHERE e.chat_id = t.chat_id AND e.thread_id = t.thread_id
-    LIMIT 1 OFFSET ?4
-)
-ORDER BY t.next_at, t.name LIMIT 1
-`
-
-type NextDueTickerParams struct {
-	ChatID          int64
-	ThreadID        int64
-	Now             int64
-	LastPendingSlot int64
-}
-
-// Use the per-key primary index before sorting the bounded timer set.
-func (q *Queries) NextDueTicker(ctx context.Context, arg NextDueTickerParams) (SessionTicker, error) {
-	row := q.db.QueryRowContext(ctx, nextDueTicker,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.Now,
-		arg.LastPendingSlot,
-	)
-	var i SessionTicker
-	err := row.Scan(
-		&i.ChatID,
-		&i.ThreadID,
-		&i.Name,
-		&i.Description,
-		&i.IntervalNs,
-		&i.ExpiresAt,
-		&i.NextAt,
-	)
-	return i, err
-}
-
-const peekTickerEvents = `-- name: PeekTickerEvents :many
-SELECT id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger FROM session_ticker_events WHERE chat_id = ? AND thread_id = ?
-ORDER BY scheduled_at, id LIMIT ?3
-`
-
-type PeekTickerEventsParams struct {
-	ChatID     int64
-	ThreadID   int64
-	EventLimit int64
-}
-
-func (q *Queries) PeekTickerEvents(ctx context.Context, arg PeekTickerEventsParams) ([]SessionTickerEvent, error) {
-	rows, err := q.db.QueryContext(ctx, peekTickerEvents, arg.ChatID, arg.ThreadID, arg.EventLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []SessionTickerEvent
-	for rows.Next() {
-		var i SessionTickerEvent
-		if err := rows.Scan(
-			&i.ID,
-			&i.ChatID,
-			&i.ThreadID,
-			&i.Name,
-			&i.Description,
-			&i.ScheduledAt,
-			&i.Announced,
-			&i.LastTrigger,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const pendingTickerTopics = `-- name: PendingTickerTopics :many
-SELECT DISTINCT thread_id FROM session_ticker_events WHERE chat_id = ?
-ORDER BY thread_id LIMIT ?2
-`
-
-type PendingTickerTopicsParams struct {
-	ChatID     int64
-	TopicLimit int64
-}
-
-func (q *Queries) PendingTickerTopics(ctx context.Context, arg PendingTickerTopicsParams) ([]int64, error) {
-	rows, err := q.db.QueryContext(ctx, pendingTickerTopics, arg.ChatID, arg.TopicLimit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var items []int64
-	for rows.Next() {
-		var thread_id int64
-		if err := rows.Scan(&thread_id); err != nil {
-			return nil, err
-		}
-		items = append(items, thread_id)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const pruneGroupTickerEvents = `-- name: PruneGroupTickerEvents :exec
-DELETE FROM session_ticker_events
-WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
-`
-
-func (q *Queries) PruneGroupTickerEvents(ctx context.Context, allowedChatIds string) error {
-	_, err := q.db.ExecContext(ctx, pruneGroupTickerEvents, allowedChatIds)
-	return err
-}
-
-const pruneGroupTickers = `-- name: PruneGroupTickers :exec
-DELETE FROM session_tickers
-WHERE chat_id < 0 AND chat_id NOT IN (SELECT value FROM json_each(CAST(?1 AS TEXT)))
-`
-
-func (q *Queries) PruneGroupTickers(ctx context.Context, allowedChatIds string) error {
-	_, err := q.db.ExecContext(ctx, pruneGroupTickers, allowedChatIds)
-	return err
-}
-
-const removeTicker = `-- name: RemoveTicker :execrows
-DELETE FROM session_tickers WHERE chat_id = ? AND thread_id = ? AND name = ?
-`
-
-type RemoveTickerParams struct {
-	ChatID   int64
-	ThreadID int64
-	Name     string
-}
-
-func (q *Queries) RemoveTicker(ctx context.Context, arg RemoveTickerParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, removeTicker, arg.ChatID, arg.ThreadID, arg.Name)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const setTicker = `-- name: SetTicker :execrows
-INSERT INTO session_tickers (chat_id, thread_id, name, description, interval_ns, expires_at, next_at)
-SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
-WHERE EXISTS (SELECT 1 FROM session_tickers AS t WHERE t.chat_id = ?1 AND t.thread_id = ?2 AND t.name = ?3)
-   OR (SELECT count(*) FROM session_tickers AS t WHERE t.chat_id = ?1 AND t.thread_id = ?2) < ?8
-ON CONFLICT(chat_id, thread_id, name) DO UPDATE SET
-    description = excluded.description, interval_ns = excluded.interval_ns,
-    expires_at = excluded.expires_at, next_at = excluded.next_at
-`
-
-type SetTickerParams struct {
-	ChatID      int64
-	ThreadID    int64
+type ListTickersRow struct {
 	Name        string
 	Description string
 	IntervalNs  int64
-	ExpiresAt   sql.NullInt64
 	NextAt      int64
-	MaxTickers  int64
+	ExpiresAt   sql.NullInt64
 }
 
-func (q *Queries) SetTicker(ctx context.Context, arg SetTickerParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setTicker,
-		arg.ChatID,
-		arg.ThreadID,
-		arg.Name,
-		arg.Description,
-		arg.IntervalNs,
-		arg.ExpiresAt,
-		arg.NextAt,
-		arg.MaxTickers,
-	)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
-}
-
-const takeTickerEvents = `-- name: TakeTickerEvents :many
-DELETE FROM session_ticker_events WHERE id IN (
-    SELECT e.id FROM session_ticker_events AS e WHERE e.chat_id = ? AND e.thread_id = ?
-    ORDER BY e.scheduled_at, e.id LIMIT ?3
-)
-RETURNING id, chat_id, thread_id, name, description, scheduled_at, announced, last_trigger
-`
-
-type TakeTickerEventsParams struct {
-	ChatID     int64
-	ThreadID   int64
-	EventLimit int64
-}
-
-func (q *Queries) TakeTickerEvents(ctx context.Context, arg TakeTickerEventsParams) ([]SessionTickerEvent, error) {
-	rows, err := q.db.QueryContext(ctx, takeTickerEvents, arg.ChatID, arg.ThreadID, arg.EventLimit)
+func (q *Queries) ListTickers(ctx context.Context, conversationID int64) ([]ListTickersRow, error) {
+	rows, err := q.db.QueryContext(ctx, listTickers, conversationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var items []SessionTickerEvent
+	var items []ListTickersRow
 	for rows.Next() {
-		var i SessionTickerEvent
+		var i ListTickersRow
 		if err := rows.Scan(
-			&i.ID,
-			&i.ChatID,
-			&i.ThreadID,
 			&i.Name,
 			&i.Description,
-			&i.ScheduledAt,
-			&i.Announced,
-			&i.LastTrigger,
+			&i.IntervalNs,
+			&i.NextAt,
+			&i.ExpiresAt,
 		); err != nil {
 			return nil, err
 		}
@@ -627,4 +333,49 @@ func (q *Queries) TakeTickerEvents(ctx context.Context, arg TakeTickerEventsPara
 		return nil, err
 	}
 	return items, nil
+}
+
+const markTickerAnnounced = `-- name: MarkTickerAnnounced :execrows
+UPDATE ticker_events SET announce_attempted=1 WHERE conversation_id=?1 AND id=?2
+`
+
+type MarkTickerAnnouncedParams struct {
+	ConversationID int64
+	EventID        int64
+}
+
+func (q *Queries) MarkTickerAnnounced(ctx context.Context, arg MarkTickerAnnouncedParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, markTickerAnnounced, arg.ConversationID, arg.EventID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
+const upsertTicker = `-- name: UpsertTicker :exec
+INSERT INTO session_tickers (conversation_id,name,description,interval_ns,next_at,expires_at)
+VALUES (?1,?2,?3,?4,?5,?6)
+ON CONFLICT(conversation_id,name) DO UPDATE SET description=excluded.description,
+    interval_ns=excluded.interval_ns,next_at=excluded.next_at,expires_at=excluded.expires_at
+`
+
+type UpsertTickerParams struct {
+	ConversationID int64
+	Name           string
+	Description    string
+	IntervalNs     int64
+	NextAt         int64
+	ExpiresAt      sql.NullInt64
+}
+
+func (q *Queries) UpsertTicker(ctx context.Context, arg UpsertTickerParams) error {
+	_, err := q.db.ExecContext(ctx, upsertTicker,
+		arg.ConversationID,
+		arg.Name,
+		arg.Description,
+		arg.IntervalNs,
+		arg.NextAt,
+		arg.ExpiresAt,
+	)
+	return err
 }

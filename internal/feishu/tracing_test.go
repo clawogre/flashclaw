@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -136,7 +135,7 @@ func TestFeishuTurnTracing(t *testing.T) {
 				})})
 			require.NoError(t, err)
 			core, logs := observer.New(zap.InfoLevel)
-			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core),
+			b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core),
 				telemetry: Telemetry{Recorder: recorder, BuildVersion: "dev"},
 				model: modelFunc(func(modelCtx context.Context, messages []conversation.Message) (string, error) {
 					assert.Equal(t, tc.content, tracing.Enabled(modelCtx))
@@ -347,7 +346,7 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 					return fixtureResponse(http.StatusOK, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"}}]}`), nil
 				})})
 			require.NoError(t, err)
-			b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core), telemetry: Telemetry{Recorder: recorder, BuildVersion: build},
+			b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core), telemetry: Telemetry{Recorder: recorder, BuildVersion: build},
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					modelCalls++
 					answer, err := backend.Complete(ctx, messages)
@@ -457,7 +456,7 @@ func TestFeishuCanceledTurnSkipsFailureNotice(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	core, logs := observer.New(zap.InfoLevel)
-	b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.New(core),
+	b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core),
 		telemetry: Telemetry{Recorder: recorder, BuildVersion: "dev"},
 		model: modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
 			cancel()
@@ -515,7 +514,7 @@ func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
 	require.NotEmpty(t, telegramTraceID)
 
 	calls := 0
-	b := bot{cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+	b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 		loadMemory: func(context.Context) string { return "feishu-private-shared-fixture" },
 		model: modelFunc(func(modelCtx context.Context, messages []conversation.Message) (string, error) {
 			calls++
