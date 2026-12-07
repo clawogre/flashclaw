@@ -17,7 +17,7 @@ import (
 	"flashclaw/internal/workspace"
 )
 
-func TestTelegramStartupRequiresPreparedStorage(t *testing.T) {
+func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	layout := workspace.Layout{WorkDir: dir, DataDir: dir}
@@ -53,19 +53,12 @@ func TestTelegramStartupRequiresPreparedStorage(t *testing.T) {
 		return runTelegram(ctx, zap.NewNop(), cfg, layout, nil, turnModels{}, start)
 	}
 
-	require.ErrorContains(t, run(), "open prepared workspace database")
-	require.Zero(t, calls)
 	require.NoFileExists(t, path)
 	require.NoDirExists(t, path+".media")
-
-	require.NoError(t, os.WriteFile(path, nil, 0600))
-	require.ErrorContains(t, run(), "was not initialized")
-	require.Zero(t, calls)
-	require.NoError(t, os.Remove(path))
-	require.NoError(t, initStorage(ctx, cfg.Storage, layout))
-	require.ErrorContains(t, initStorage(ctx, cfg.Storage, layout), "must be absent")
 	require.NoError(t, run())
-	require.Equal(t, 1, calls)
+	require.FileExists(t, path)
+	require.NoError(t, run())
+	require.Equal(t, 2, calls)
 	require.DirExists(t, path+".media")
 	for file, content := range legacy {
 		data, err := os.ReadFile(file)
@@ -81,8 +74,40 @@ func TestTelegramStartupRequiresPreparedStorage(t *testing.T) {
 	require.Len(t, scopes, 1)
 	rows, err := store.History(ctx, scopes[0].Scope, 0, 1<<63-1, 10)
 	require.NoError(t, err)
-	require.Len(t, rows, 1)
+	require.Len(t, rows, 2)
 	assert.True(t, rows[0].MemoryExcluded)
+}
+
+func TestOpenStorageRejectsUnpreparedOrOrphanedState(t *testing.T) {
+	for _, tc := range []struct{ name, suffix, want string }{
+		{"existing empty file", "", "was not initialized"},
+		{"orphaned WAL", "-wal", "must be absent"},
+		{"orphaned media", ".media", "must be absent"},
+		{"orphaned restart marker", ".telegram-recovery.101", "must be absent"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			layout := workspace.Layout{WorkDir: dir, DataDir: dir}
+			path := filepath.Join(dir, "database", sqlite.Filename)
+			require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
+			if tc.suffix == "" || tc.suffix == "-wal" {
+				require.NoError(t, os.WriteFile(path+tc.suffix, nil, 0600))
+			} else {
+				require.NoError(t, os.Mkdir(path+tc.suffix, 0700))
+			}
+			_, _, _, err := openStorage(t.Context(), config.Storage{}, layout)
+			require.ErrorContains(t, err, tc.want)
+			if tc.suffix == "" {
+				info, err := os.Stat(path)
+				require.NoError(t, err)
+				assert.Zero(t, info.Size())
+			} else {
+				require.NoFileExists(t, path)
+				_, err := os.Stat(path + tc.suffix)
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
@@ -102,7 +127,6 @@ func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(workspaceDir, "memory", "MEMORY.md"), []byte(note), 0600))
 	// A regular file where the generated memory directory should be makes the worker unavailable.
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "memory"), nil, 0600))
-	require.NoError(t, initStorage(ctx, cfg.Storage, layout))
 
 	key := conversation.Key{ChatID: 1}
 	identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}

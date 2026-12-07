@@ -256,7 +256,7 @@ func TestMemoryStartupFailureKeepsReadOnlyMarkdown(t *testing.T) {
 		Memory:  config.Memory{Enabled: true},
 	}
 	ctx := t.Context()
-	require.NoError(t, initStorage(ctx, cfg.Storage, layout))
+	require.NoError(t, sqlite.CreateFresh(ctx, cfg.Storage.DBPath))
 	store, err := sqlite.OpenExisting(ctx, cfg.Storage.DBPath)
 	require.NoError(t, err)
 	_, err = store.ActivateRollups(ctx, "2026-12-01", "UTC")

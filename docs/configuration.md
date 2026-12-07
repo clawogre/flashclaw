@@ -181,7 +181,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。
 
-普通启动要求已准备的 `flashclaw.sqlite3`。全新工作区先用相同的 `--workspace` 和 `--data-dir` 参数执行 `init-storage`。旧部署先按[空库切换说明](sqlite-cutover.md)备份，再用同一个命令初始化新库，不导入旧数据库。已启用的单库后续如需改表，按[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)执行 `migrate-storage`，不重建。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。同级的 `flashclaw.sqlite3.media/` 保存按会话隔离的媒体，`flashclaw.sqlite3.telegram-recovery.<bot-id>/` 保存 Telegram 重启标记。
+正常启动会在新库及其配套文件均不存在时自动创建 `flashclaw.sqlite3` 和所需目录。旧双库部署先按[空库切换说明](sqlite-cutover.md)停服并备份；新版不读取或导入旧数据库。已启用的单库后续如需改表，按[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)执行 `migrate-storage`，不重建。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。同级的 `flashclaw.sqlite3.media/` 保存按会话隔离的媒体，`flashclaw.sqlite3.telegram-recovery.<bot-id>/` 保存 Telegram 重启标记。
 
 ## 从 `--config` 升级（systemd）
 

@@ -19,9 +19,11 @@ sudo apt install "./$file"
 flashclaw --version
 ```
 
-DEB 安装 `/usr/bin/flashclaw` 和系统服务 `flashclaw.service`。和 [RPM](rpm.md) 一样，首次安装只初始化 `/root/flashclaw/` 和示例文件，不创建正式配置，不启动服务，也不设置开机自启。服务默认以 root 运行；只应授权信任的用户访问助手。配置、模型登录和手动启动步骤见 [RPM 指南的首次安装](rpm.md#首次安装)；其中系统路径和服务命令也适用于 DEB。不要让两个实例使用同一个生产 Bot token 同时轮询。
+DEB 安装 `/usr/bin/flashclaw` 和系统服务 `flashclaw.service`。和 [RPM](rpm.md) 一样，首次安装只初始化 `/root/flashclaw/` 和示例文件，不创建正式配置，不启动服务，也不设置开机自启。服务默认以 root 运行；只应授权信任的用户访问助手。配置、模型登录和手动启动步骤见 [RPM 指南的首次安装](rpm.md#首次安装)；其中系统路径和服务命令也适用于 DEB。首次启动会自动创建数据库。不要让两个实例使用同一个生产 Bot token 同时轮询。
 
 ## 升级与卸载
+
+**从旧双库升级到单库的这一次，**先停服并按[空库切换说明](sqlite-cutover.md)备份，再安装并启动新版。
 
 下载新版 DEB 后，再次执行 `sudo apt install "./$file"`（`file` 换成新版文件名）。升级替换包内文件，只重启升级前正在运行的 FlashClaw 服务，不改变开机自启状态。`sudo apt remove flashclaw` 移除程序、服务和随包源码。两种操作都保留 `/root/flashclaw/` 内的工作区、配置、记忆、凭据和数据库；若新版有数据库迁移，升级前仍应做一致备份。
 

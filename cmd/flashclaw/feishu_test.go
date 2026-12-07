@@ -158,7 +158,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			require.NoError(t, initStorage(ctx, cfg.Storage, layout))
+			require.NoDirExists(t, filepath.Dir(historyPath))
 			require.NoError(t, runFeishuStartup(ctx, zap.NewNop(), cfg, "fixture prompt", registry, layout, recorder, startFeishu, startTelegram))
 			assert.False(t, feishuCutoff.IsZero())
 			require.Equal(t, 1, feishuCalls)

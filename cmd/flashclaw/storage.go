@@ -43,17 +43,11 @@ func serviceDatabasePath(cfg config.Storage, layout workspace.Layout) (string, e
 	return filepath.Abs(path)
 }
 
-func initStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) error {
-	path, err := serviceDatabasePath(cfg, layout)
-	if err != nil {
-		return err
-	}
+func createStorage(ctx context.Context, path string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return fmt.Errorf("create workspace database directory: %w", err)
 	}
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
-	return sqlite.CreateFresh(startup, path)
+	return sqlite.CreateFresh(ctx, path)
 }
 
 func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) (*sqlite.Store, *os.Root, string, error) {
@@ -63,9 +57,14 @@ func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 	}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+		if err := createStorage(startup, path); err != nil {
+			return nil, nil, "", fmt.Errorf("initialize workspace database: %w (see docs/sqlite-cutover.md)", err)
+		}
+	}
 	store, err := sqlite.OpenExisting(startup, path)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("open prepared workspace database: %w (see docs/sqlite-cutover.md)", err)
+		return nil, nil, "", fmt.Errorf("open workspace database: %w (see docs/sqlite-cutover.md)", err)
 	}
 	mediaPath := path + ".media"
 	if _, err := os.Lstat(mediaPath); errors.Is(err, os.ErrNotExist) {

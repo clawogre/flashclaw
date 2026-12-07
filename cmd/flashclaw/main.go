@@ -45,7 +45,7 @@ func main() {
 	}
 }
 
-const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id] | init-storage | migrate-storage] | flashclaw --version"
+const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id] | migrate-storage] | flashclaw --version"
 
 func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
@@ -68,7 +68,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	}
 	command := flags.Arg(0)
 	if flags.NArg() > 2 || (flags.NArg() != 0 && command != "login" &&
-		(flags.NArg() != 1 || (command != "init-storage" && command != "migrate-storage"))) {
+		(flags.NArg() != 1 || command != "migrate-storage")) {
 		return errors.New(usage)
 	}
 	if *dir == "" {
@@ -82,10 +82,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	switch command {
-	case "init-storage":
-		return initStorage(ctx, cfg.Storage, layout)
-	case "migrate-storage":
+	if command == "migrate-storage" {
 		path, err := serviceDatabasePath(cfg.Storage, layout)
 		if err != nil {
 			return err
