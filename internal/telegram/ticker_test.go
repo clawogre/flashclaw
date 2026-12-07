@@ -30,6 +30,7 @@ import (
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 var tickerTestStart = time.Date(2026, 11, 30, 10, 0, 0, 0, time.UTC)
@@ -368,7 +369,7 @@ func TestTickerIdleReusesMostRecentProgress(t *testing.T) {
 		_, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 		method, id, prefix := "sendMessage", "", ""
 		for _, minute := range []int{5, 10} {
-			triggerStamp := time.Now().In(beijingLocation).Format("15:04:05")
+			triggerStamp := time.Now().In(turnprogress.BeijingLocation).Format("15:04:05")
 			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(time.Duration(minute)*time.Minute))
 			req := waitTicker(t, ctx, requests)
 			checkTickerEvents(t, req.items[len(req.items)-1].text, minute)
@@ -377,7 +378,7 @@ func TestTickerIdleReusesMostRecentProgress(t *testing.T) {
 			if minute == 5 {
 				time.Sleep(time.Second)
 			}
-			completionStamp := time.Now().In(beijingLocation).Format("15:04:05")
+			completionStamp := time.Now().In(turnprogress.BeijingLocation).Format("15:04:05")
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			completed := trigger + "\n" + completionStamp + " " + tickerTestCompletion
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "editMessageText", completed, "101")

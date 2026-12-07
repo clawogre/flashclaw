@@ -23,8 +23,6 @@ const (
 	reasoningSummaryFinishTimeout  = turnprogress.FinishTimeout
 )
 
-var beijingLocation = turnprogress.BeijingLocation
-
 type progressSegment struct {
 	reportLine             func(progressLine)
 	reportSummary          func(string)

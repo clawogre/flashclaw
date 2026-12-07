@@ -420,7 +420,7 @@ func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
 		for i := 1; i <= 10; i++ {
 			detail := fmt.Sprintf("step %d", i)
 			activity("exec_shell", detail)
-			want += "\n" + time.Now().In(beijingLocation).Format("15:04:05") + " 🛠️ " + detail
+			want += "\n" + time.Now().In(turnprogress.BeijingLocation).Format("15:04:05") + " 🛠️ " + detail
 			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 			if edit.Get("message_id") != "815" || edit.Get("text") != want {
 				t.Fatalf("edit %d changed target or dropped text: %v", i, edit)
@@ -482,7 +482,7 @@ func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
 		for i := range turnProgressQueueLines {
 			progress.reportToolRoundText(fmt.Sprintf("step %d", i))
 		}
-		stamp := time.Now().In(beijingLocation).Format("15:04:05")
+		stamp := time.Now().In(turnprogress.BeijingLocation).Format("15:04:05")
 		progress.reportSilentCompletion("**Done**\r\n<ready>")
 		noReasoningSummaryCall(t, calls)
 
