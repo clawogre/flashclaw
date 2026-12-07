@@ -67,11 +67,14 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Check tracked Bash scripts
+      - name: Check tracked packaging and Shell scripts
         run: |
-          mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh')
+          mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh' packaging/deb/{postinst,prerm,postrm})
           for script in "${scripts[@]}"; do
-            bash -n -- "$script"
+            case "$script" in
+              packaging/deb/*) sh -n -- "$script" ;;
+              *) bash -n -- "$script" ;;
+            esac
           done
           shellcheck -- "${scripts[@]}"
       - name: Test RPM initialization

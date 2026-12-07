@@ -14,9 +14,12 @@ if [[ -n $unformatted ]]; then
 fi
 
 go vet ./...
-mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh')
+mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh' packaging/deb/{postinst,prerm,postrm})
 for script in "${scripts[@]}"; do
-    bash -n -- "$script"
+    case "$script" in
+        packaging/deb/*) sh -n -- "$script" ;;
+        *) bash -n -- "$script" ;;
+    esac
 done
 shellcheck -- "${scripts[@]}"
 go test -race ./...

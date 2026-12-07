@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -32,4 +34,16 @@ func TestBotStartupLogsBuildIdentity(t *testing.T) {
 	if e["msg"] != "Starting FlashClaw" || e["version"] != version || e["commit"] != buildCommit() {
 		t.Fatalf("startup log did not contain build identity: %s", logs.String())
 	}
+}
+
+func TestInstalledSourceInstructionsRequireMatchingSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	const commit = "0123456789abcdef0123456789abcdef01234567"
+	require.Empty(t, installedSourceInstructions(dir, commit))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "source.commit"), []byte(commit+"\n"), 0o644))
+	require.Empty(t, installedSourceInstructions(dir, commit))
+	source := filepath.Join(dir, "source")
+	require.NoError(t, os.Mkdir(source, 0o755))
+	require.Contains(t, installedSourceInstructions(dir, commit), source)
+	require.Empty(t, installedSourceInstructions(dir, strings.Repeat("a", 40)))
 }

@@ -1,4 +1,7 @@
 %global debug_package %{nil}
+# Fedora strips the leading dot before matching this exclusion.
+# Leave source snapshot scripts byte-for-byte unchanged.
+%global __brp_mangle_shebangs_exclude_from ^%{_datadir}/flashclaw/source/
 
 Name:           flashclaw
 Version:        %{flashclaw_version}
@@ -11,6 +14,8 @@ Source2:        init-workspace.sh
 Source3:        flashclaw.yaml.example
 Source4:        DEFAULT.md
 Source5:        THIRD_PARTY_NOTICES.txt
+Source6:        source.tar
+Source7:        source.commit
 BuildRequires:  systemd-rpm-macros
 Requires:       bash
 Requires:       systemd
@@ -27,6 +32,10 @@ install -D -m 0755 "%{SOURCE2}" "%{buildroot}%{_libexecdir}/flashclaw/init-works
 install -D -m 0644 "%{SOURCE3}" "%{buildroot}%{_datadir}/flashclaw/templates/flashclaw.yaml.example"
 install -D -m 0644 "%{SOURCE4}" "%{buildroot}%{_datadir}/flashclaw/templates/DEFAULT.md"
 install -D -m 0644 "%{SOURCE5}" "%{buildroot}%{_licensedir}/%{name}/THIRD_PARTY_NOTICES.txt"
+
+install -D -m 0644 "%{SOURCE7}" "%{buildroot}%{_datadir}/flashclaw/source.commit"
+install -d -m 0755 "%{buildroot}%{_datadir}/flashclaw/source"
+tar -xf "%{SOURCE6}" -C "%{buildroot}%{_datadir}/flashclaw/source"
 
 %post
 # Do not preset, enable or start this service on install. The owner supplies
@@ -57,3 +66,5 @@ fi
 %dir %{_datadir}/flashclaw/templates
 %{_datadir}/flashclaw/templates/flashclaw.yaml.example
 %{_datadir}/flashclaw/templates/DEFAULT.md
+%{_datadir}/flashclaw/source
+%{_datadir}/flashclaw/source.commit
