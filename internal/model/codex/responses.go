@@ -166,11 +166,13 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 	}
 	var routing *turnRouting
+	var shellDisabled bool
 	req := map[string]any{"model": m.name, "stream": true, "instructions": m.prompt}
 	if m.local == nil {
-		sessionID := conversation.RoutingSessionID(ctx)
-		if sessionID == "" {
-			sessionID = generatedid.New(generatedid.Route)
+		sessionID, resolveErr := conversation.SessionID(ctx)
+		if resolveErr != nil {
+			shellDisabled = resolveErr != conversation.ErrNoSessionIDScope
+			sessionID = generatedid.New(generatedid.Session)
 		}
 		routing = &turnRouting{sessionID: sessionID}
 		req["prompt_cache_key"] = sessionID
@@ -192,6 +194,11 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	known := map[string]bool{}
 	turnTools := tools.ForTurn(ctx, m.tools)
+	if shellDisabled {
+		turnTools = turnTools.WithoutShell(ctx)
+		// Return a tool error if the provider sends a shell call anyway.
+		known[tools.ExecShellName] = true
+	}
 	if turnTools != nil {
 		defs := turnTools.Definitions()
 		functions := make([]map[string]any, 0, len(defs))

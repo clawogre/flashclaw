@@ -43,7 +43,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	fired, err := store.FireTickers(ctx, scope, due, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, fired)
-	route, err := bound.RoutingSessionID(ctx, key)
+	sessionID, err := bound.SessionID(ctx, key)
 	require.NoError(t, err)
 
 	var requests atomic.Int32
@@ -58,8 +58,8 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 			w.WriteHeader(http.StatusBadRequest)
 			return
 		}
-		assert.Equal(t, route, r.Header.Get("session-id"))
-		assert.Equal(t, route, req.CacheKey)
+		assert.Equal(t, sessionID, r.Header.Get("session-id"))
+		assert.Equal(t, sessionID, req.CacheKey)
 		if !assert.NotEmpty(t, req.Input) {
 			w.WriteHeader(http.StatusBadRequest)
 			return

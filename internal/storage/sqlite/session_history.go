@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -25,6 +24,7 @@ type TextHistory struct {
 }
 
 var _ conversation.ContextStore = (*TextHistory)(nil)
+
 var _ conversation.TopicModelStore = (*TextHistory)(nil)
 
 // BindTextHistory prepares the history used by a serial conversation.Session.
@@ -305,9 +305,9 @@ func (h *TextHistory) SetTopicModel(ctx context.Context, key conversation.Key, m
 	return h.store.SetModel(ctx, h.scope, ref)
 }
 
-func (h *TextHistory) RoutingSessionID(ctx context.Context, key conversation.Key) (string, error) {
+func (h *TextHistory) SessionID(ctx context.Context, key conversation.Key) (string, error) {
 	if err := h.check(ctx, key); err != nil {
 		return "", err
 	}
-	return h.store.ensureRoute(ctx, h.scope, generatedid.New(generatedid.Route))
+	return h.store.sessionID(ctx, h.scope)
 }

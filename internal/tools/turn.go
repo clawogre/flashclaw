@@ -130,13 +130,32 @@ func WithDoNothing(ctx context.Context, finish func(string)) context.Context {
 }
 
 type TurnTools struct {
-	ctx      context.Context
-	base     ToolSet
-	bound    []turnTool
-	telegram bool
+	ctx           context.Context
+	base          ToolSet
+	bound         []turnTool
+	telegram      bool
+	shellDisabled bool
+}
+
+// WithoutShell disables shell advertisement and dispatch for this turn.
+func (t *TurnTools) WithoutShell(ctx context.Context) *TurnTools {
+	if t == nil {
+		return &TurnTools{ctx: ctx, shellDisabled: true}
+	}
+	filtered := *t
+	filtered.shellDisabled = true
+	return &filtered
 }
 
 func (t *TurnTools) Definitions() []Definition {
+	defs := t.definitions()
+	if t.shellDisabled {
+		defs = slices.DeleteFunc(defs, func(def Definition) bool { return def.Name == ExecShellName })
+	}
+	return defs
+}
+
+func (t *TurnTools) definitions() []Definition {
 	if t.telegram {
 		return slices.Clone(telegramDefinitions)
 	}
@@ -154,7 +173,8 @@ func (t *TurnTools) Definitions() []Definition {
 
 // HasBaseTool reports whether a workspace capability is executable in this turn.
 func (t *TurnTools) HasBaseTool(name string) bool {
-	return t != nil && t.base != nil && hasDefinition(t.base.Definitions(), name)
+	return t != nil && (!t.shellDisabled || name != ExecShellName) &&
+		t.base != nil && hasDefinition(t.base.Definitions(), name)
 }
 
 func hasDefinition(defs []Definition, name string) bool {
@@ -180,6 +200,9 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 	if ctx.Err() != nil || t.ctx.Err() != nil {
 		return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
 	}
+	if t.shellDisabled && name == ExecShellName {
+		return TurnResult{Output: resultJSON(nil, errors.New("shell execution is unavailable for this turn because its persistent session ID could not be resolved"))}
+	}
 	start, _ := t.ctx.Value(executionObserverKey{}).(func(string, string) func())
 	for _, tool := range t.bound {
 		if name != tool.def.Name || (tool.available != nil && !tool.available(t.HasBaseTool(name))) {
@@ -189,7 +212,11 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 			return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
 		}
 		// Even a caller with an unrelated context cannot outlive the turn.
-		callCtx, cancel := context.WithCancel(tool.ctx)
+		boundCtx := tool.ctx
+		if name == execShellDefinition.Name {
+			boundCtx = conversation.WithSessionIDFrom(boundCtx, t.ctx)
+		}
+		callCtx, cancel := context.WithCancel(boundCtx)
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()

@@ -48,6 +48,16 @@ func TestRunShellWorkspaceAndPipe(t *testing.T) {
 	}
 }
 
+func TestUnscopedShellOmitsInheritedSessionID(t *testing.T) {
+	t.Setenv("FLASHCLAW_SESSION_ID", "inherited-spoof")
+	value, err := runShell(t.Context(), shellTestWorkspace(t), ShellArgs{
+		Command: `printf '%s' "${FLASHCLAW_SESSION_ID-unset}"`, Description: "Check unscoped environment",
+	})
+	require.NoError(t, err)
+	require.Equal(t, shellResult{Stdout: "unset"}, value)
+	require.Equal(t, "inherited-spoof", os.Getenv("FLASHCLAW_SESSION_ID"))
+}
+
 func TestRunShellNonzero(t *testing.T) {
 	result, err := runShell(t.Context(), shellTestWorkspace(t), ShellArgs{Command: `printf 'out'; printf 'err' >&2; exit 7`, Description: "Check shell exit status"})
 	if want := (shellResult{ExitCode: 7, Stdout: "out", Stderr: "err"}); err != nil || result != want {

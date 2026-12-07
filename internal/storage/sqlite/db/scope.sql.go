@@ -20,23 +20,6 @@ func (q *Queries) EnsureActiveEpoch(ctx context.Context, conversationID int64) e
 	return err
 }
 
-const ensureRoute = `-- name: EnsureRoute :one
-UPDATE conversations SET routing_session_id=coalesce(routing_session_id, ?1)
-WHERE id=?2 RETURNING CAST(routing_session_id AS TEXT)
-`
-
-type EnsureRouteParams struct {
-	Candidate      sql.NullString
-	ConversationID int64
-}
-
-func (q *Queries) EnsureRoute(ctx context.Context, arg EnsureRouteParams) (string, error) {
-	row := q.db.QueryRowContext(ctx, ensureRoute, arg.Candidate, arg.ConversationID)
-	var routing_session_id string
-	err := row.Scan(&routing_session_id)
-	return routing_session_id, err
-}
-
 const findConversation = `-- name: FindConversation :one
 SELECT c.id FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
 WHERE h.channel=?1 AND h.connector_key=?2
@@ -119,20 +102,30 @@ func (q *Queries) GetGroupDisplayName(ctx context.Context, arg GetGroupDisplayNa
 	return column_1, err
 }
 
+const getSessionID = `-- name: GetSessionID :one
+SELECT session_id FROM conversations WHERE id=?1
+`
+
+func (q *Queries) GetSessionID(ctx context.Context, conversationID int64) (sql.NullString, error) {
+	row := q.db.QueryRowContext(ctx, getSessionID, conversationID)
+	var session_id sql.NullString
+	err := row.Scan(&session_id)
+	return session_id, err
+}
+
 const getSettings = `-- name: GetSettings :one
-SELECT model_ref, routing_session_id, generation FROM conversations WHERE id=?1
+SELECT model_ref, generation FROM conversations WHERE id=?1
 `
 
 type GetSettingsRow struct {
-	ModelRef         sql.NullString
-	RoutingSessionID sql.NullString
-	Generation       int64
+	ModelRef   sql.NullString
+	Generation int64
 }
 
 func (q *Queries) GetSettings(ctx context.Context, conversationID int64) (GetSettingsRow, error) {
 	row := q.db.QueryRowContext(ctx, getSettings, conversationID)
 	var i GetSettingsRow
-	err := row.Scan(&i.ModelRef, &i.RoutingSessionID, &i.Generation)
+	err := row.Scan(&i.ModelRef, &i.Generation)
 	return i, err
 }
 
@@ -249,7 +242,7 @@ func (q *Queries) PruneTelegramGroupTickers(ctx context.Context, arg PruneTelegr
 }
 
 const resetConversation = `-- name: ResetConversation :exec
-UPDATE conversations SET generation=generation+1, routing_session_id=NULL WHERE id=?1
+UPDATE conversations SET generation=generation+1, session_id=NULL WHERE id=?1
 `
 
 func (q *Queries) ResetConversation(ctx context.Context, conversationID int64) error {
@@ -296,23 +289,18 @@ func (q *Queries) SetModel(ctx context.Context, arg SetModelParams) error {
 	return err
 }
 
-const setRoute = `-- name: SetRoute :execrows
-UPDATE conversations SET routing_session_id=?1
-WHERE id=?2 AND generation=?3
+const setSessionID = `-- name: SetSessionID :exec
+UPDATE conversations SET session_id=?1 WHERE id=?2
 `
 
-type SetRouteParams struct {
-	RoutingSessionID sql.NullString
-	ConversationID   int64
-	Generation       int64
+type SetSessionIDParams struct {
+	SessionID      sql.NullString
+	ConversationID int64
 }
 
-func (q *Queries) SetRoute(ctx context.Context, arg SetRouteParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, setRoute, arg.RoutingSessionID, arg.ConversationID, arg.Generation)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected()
+func (q *Queries) SetSessionID(ctx context.Context, arg SetSessionIDParams) error {
+	_, err := q.db.ExecContext(ctx, setSessionID, arg.SessionID, arg.ConversationID)
+	return err
 }
 
 const upsertChat = `-- name: UpsertChat :one
