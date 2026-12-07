@@ -137,15 +137,13 @@ func (q *inbox) submitDebug(in incoming, key admissionKey) error {
 	}
 	q.seen[key] = struct{}{}
 	q.debugging[key.scope] = true
-	q.workers.Add(1)
-	go func() {
-		defer q.workers.Done()
+	q.workers.Go(func() {
 		q.debug(q.ctx, in, snapshot)
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		delete(q.debugging, key.scope)
 		q.complete(key)
-	}()
+	})
 	return nil
 }
 
