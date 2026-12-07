@@ -173,6 +173,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		bound: bound, canManage: &canManage,
 		report: b.followUpReporter(ctx, progress, &reactions),
 	})
+	var claimedShell bool
+	modelCtx = queueTurn.withShellCompletions(modelCtx, sqlite.FeishuMapping{Key: key, Scope: scope}, b.history, &claimedShell)
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
@@ -186,6 +188,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	if silentReason != "" {
 		reportSilentCompletion(silentReason)
 		outcome = nil
+		return
+	}
+	if claimedShell && (!b.matchesAuthorizedScope(ctx, key, scope) || !b.history.authorizeShellScope(ctx, scope)) {
 		return
 	}
 	if err := b.reply(ctx, in, richText(reply)); err != nil {
