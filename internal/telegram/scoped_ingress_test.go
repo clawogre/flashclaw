@@ -224,6 +224,15 @@ func TestScopedVoiceRegistersOnlyInOriginalTopic(t *testing.T) {
 }
 
 func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
+	t.Run("private", func(t *testing.T) {
+		checkScopedPollingRestart(t, conversation.Key{ChatID: 42})
+	})
+	t.Run("group topic", func(t *testing.T) {
+		checkScopedPollingRestart(t, conversation.Key{ChatID: -123, ThreadID: 7})
+	})
+}
+
+func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 	const actor, botID int64 = 42, 101
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -236,9 +245,8 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 	require.NoError(t, err)
 	defer root.Close()
 	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root})
-	key := conversation.Key{ChatID: -123, ThreadID: 7}
-	other := conversation.Key{ChatID: key.ChatID, ThreadID: 8}
-	allowed := map[int64]bool{key.ChatID: true}
+	other := conversation.Key{ChatID: -124, ThreadID: 8}
+	allowed := map[int64]bool{key.ChatID: true, other.ChatID: true}
 	for _, tc := range []struct {
 		key  conversation.Key
 		text string
@@ -251,18 +259,26 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 		require.NoError(t, session.Media.Close())
 	}
 
-	base := path + ".telegram-recovery"
-	files := recoveryFiles{directory: base + ".101", userID: actor}
-	foreign := recoveryFiles{directory: base + ".102", userID: actor}
-	require.NoError(t, files.save(key, acknowledgedProgress{}))
-	require.NoError(t, foreign.save(other, acknowledgedProgress{}))
-	ctx = WithRecoveryDirectory(ctx, base, actor)
+	identity := topicIdentity(botID, actor, key)
+	foreign := topicIdentity(botID+1, actor, other)
+	authorize := authorizeTopics(botID, actor, allowed)
+	progress := conversation.RecoveryProgress{}
+	if key.ThreadID != 0 {
+		progress = conversation.RecoveryProgress{MessageID: "321", Text: "existing shutdown notice"}
+	}
+	require.NoError(t, channels.RestartRecovery(identity, authorize).Save(ctx, progress))
+	require.NoError(t, channels.RestartRecovery(foreign, authorizeTopics(botID+1, actor, allowed)).Save(ctx, conversation.RecoveryProgress{}))
+	legacy := path + ".telegram-recovery.101"
+	require.NoError(t, os.Mkdir(legacy, 0700))
+	legacyMarker := filepath.Join(legacy, "42_-124_8.json")
+	require.NoError(t, os.WriteFile(legacyMarker, []byte(`{"MessageID":321,"Text":"legacy marker"}`), 0600))
 	requests := make(chan []conversation.Message, 4)
 	model := modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 		requests <- messages
 		return "fixture restart reply", nil
 	})
 	answered := make(chan struct{}, 4)
+	noticeMethods := make(chan string, 4)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		respond := func(result any) { _ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result}) }
@@ -280,13 +296,18 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 		case "/bot101:test/sendMessage", "/bot101:test/sendRichMessage", "/bot101:test/editMessageText":
 			if r.URL.Path == "/bot101:test/editMessageText" {
 				assert.Equal(t, "321", r.FormValue("message_id"))
-			} else {
+			} else if key.ThreadID != 0 {
 				assert.Equal(t, fmt.Sprint(key.ThreadID), r.FormValue("message_thread_id"))
+			} else {
+				assert.Empty(t, r.FormValue("message_thread_id"))
 			}
 			assert.Equal(t, fmt.Sprint(key.ChatID), r.FormValue("chat_id"))
 			respond(map[string]any{"message_id": 321, "message_thread_id": key.ThreadID, "chat": map[string]int64{"id": key.ChatID}})
 			if r.URL.Path == "/bot101:test/sendRichMessage" {
 				answered <- struct{}{}
+			} else {
+				assert.Contains(t, r.FormValue("text"), restartProgressLine)
+				noticeMethods <- filepath.Base(r.URL.Path)
 			}
 		default:
 			t.Errorf("unexpected fixture request %s", r.URL.Path)
@@ -296,7 +317,7 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 	defer server.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, "101:test", []int64{key.ChatID}, actor, model, channels, zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
+		done <- RunScoped(ctx, "101:test", []int64{key.ChatID, other.ChatID}, actor, model, channels, zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
 	}()
 	defer func() {
 		cancel()
@@ -319,6 +340,18 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("restart reply was not sent")
 	}
-	assert.NoFileExists(t, files.name(key))
-	assert.FileExists(t, foreign.name(other))
+	require.Len(t, noticeMethods, 1)
+	if key.ThreadID == 0 {
+		assert.Equal(t, "sendMessage", <-noticeMethods)
+	} else {
+		assert.Equal(t, "editMessageText", <-noticeMethods)
+	}
+	remaining, err := channels.RestartCandidates(ctx, identity, authorize)
+	require.NoError(t, err)
+	assert.Empty(t, remaining)
+	remaining, err = channels.RestartCandidates(ctx, foreign, authorizeTopics(botID+1, actor, allowed))
+	require.NoError(t, err)
+	assert.Equal(t, []sqlite.Identity{foreign}, remaining)
+	assert.FileExists(t, legacyMarker)
+	assert.NoDirExists(t, path+".telegram-recovery")
 }

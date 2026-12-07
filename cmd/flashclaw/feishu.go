@@ -75,16 +75,18 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 
 // runPlatforms joins both transports before the caller closes shared storage.
 func runPlatforms(ctx context.Context, runFeishu, runTelegram func(context.Context) error) error {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	ctx, closeService := conversation.ShareServiceShutdown(ctx)
+	defer closeService()
 	exit := make(chan error, 1)
 	go func() {
 		err := runFeishu(ctx)
-		cancel()
+		cancel(conversation.ErrTransportStopped)
 		exit <- err
 	}()
 	telegramErr := runTelegram(ctx)
-	cancel()
+	cancel(conversation.ErrTransportStopped)
 	if feishuErr := <-exit; feishuErr != nil {
 		return feishuErr
 	}

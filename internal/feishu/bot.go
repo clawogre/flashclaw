@@ -79,13 +79,30 @@ type turnContext struct{ context.Context }
 func (turnContext) Value(any) any { return nil }
 
 func (b bot) turn(ctx context.Context, in incoming) {
+	b.serveTurn(ctx, in, nil)
+}
+
+func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	queueTurn, _ := ctx.(queuedTurnContext)
-	ctx = conversation.WithFeishuShellCompletionHistory(turnContext{ctx})
+	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
+	scope := scopeFor(b.cfg, in)
+	if restart != nil {
+		scope = *restart
+	}
 	if ctx.Err() != nil {
+		if restart == nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
+			queueTurn.recovery.dropped = []string{feishuDropped(in)}
+		} else if restart != nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
+			queueTurn.recovery.interrupted = true
+		}
 		return
 	}
-	scope := scopeFor(b.cfg, in)
-	if !b.authorizes(scope) || (!in.group && !in.privateAuthorized) {
+	completed := false
+	if in.command == "" {
+		defer queueTurn.observeShutdown(ctx, &completed)
+	}
+	if !b.authorizes(scope) || (restart == nil && !in.group && !in.privateAuthorized) ||
+		(restart != nil && !queueTurn.owns(ctx, scope)) {
 		return
 	}
 	turnID := generatedid.New(generatedid.Turn)
@@ -98,7 +115,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	outcome := errTurnFailed
 	defer func() { turn.End(outcome) }()
 
-	session, key, release, err := b.bindSession(ctx, scope, false)
+	session, key, release, err := b.bindSession(ctx, scope, restart != nil)
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable", zap.Error(err))
 		if in.hasFileCandidate() {
@@ -109,6 +126,9 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	defer release()
 	if in.command != "" {
 		outcome = b.serveCommand(ctx, in, key, session)
+		return
+	}
+	if restart != nil && (!queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope)) {
 		return
 	}
 	resolveQuote := func(ctx context.Context, in incoming) incoming {
@@ -128,6 +148,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		var fileErr error
 		attachment, fileErr = b.ingestFile(ctx, in, key, scope)
 		if errors.Is(fileErr, errFileAlreadyReceived) {
+			completed = true
 			outcome = nil
 			return
 		}
@@ -136,7 +157,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 			return
 		}
 	}
-	if in.text == "" && attachment == "" && !in.image {
+	if restart == nil && in.text == "" && attachment == "" && !in.image {
+		completed = true
 		outcome = nil
 		return
 	}
@@ -170,20 +192,34 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	progress := new(progressHistory)
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
-	if in.questionClick == nil {
-		b.reactToMessage(ctx, &reactions, in.id)
+	progressBot := b
+	sourceID := in.id
+	if restart == nil {
+		if in.questionClick == nil {
+			b.reactToMessage(ctx, &reactions, in.id)
+		}
+	} else {
+		progressBot.cards = b.recoveryTurnCards(scope, turnID)
+		sourceID = ""
 	}
-	modelCtx, reportSilentCompletion, finishProgress := b.startProgressHistory(ctx, in.id, progress, false)
-	defer finishProgress()
+	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, sourceID, progress, false)
+	defer func() {
+		receipt := finishProgress()
+		if queueTurn.recovery != nil && receipt.MessageID != "" {
+			queueTurn.recovery.progress = receipt
+		}
+	}()
+	savedFinal := false
+	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
-	canManage := !in.image && !in.quotedTimer
+	canManage := restart == nil && !in.image && !in.quotedTimer
 	if canManage {
 		modelCtx = b.bindScopedShellExecution(modelCtx, key, scope)
 	}
 	modelCtx = bindShellQuery(modelCtx)
 	var questionDelivered bool
-	if b.questions != nil {
+	if restart == nil && b.questions != nil {
 		var number int
 		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) error {
 			number++
@@ -196,7 +232,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, nil)
 	var bound *scopedTurnTickers
-	if b.timerPost != nil {
+	if restart == nil && b.timerPost != nil {
 		bound, err = b.bindTickers(ctx, key, scope)
 		if err != nil && ctx.Err() == nil {
 			b.logger.Warn("Feishu timer scope unavailable")
@@ -216,17 +252,25 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 	})
 	var claimedShell bool
-	modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell)
-	modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 	var reply string
-	if imageID != "" {
-		reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
-	} else if attachment != "" {
-		reply, err = session.ReplyWithAttachmentInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}, attachment)
+	if restart != nil {
+		if !queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
+			return
+		}
+		reply, err = session.ReplyAfterRestart(modelCtx)
 	} else {
-		reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
+		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell)
+		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
+		if imageID != "" {
+			reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
+		} else if attachment != "" {
+			reply, err = session.ReplyWithAttachmentInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}, attachment)
+		} else {
+			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
+		}
 	}
 	if questionDelivered {
+		completed = err == nil
 		outcome = err
 		if err != nil {
 			b.logger.Warn("Feishu question delivered but turn did not finish")
@@ -234,21 +278,37 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 	if err != nil {
-		b.reportModelFailure(ctx, queueTurn, in, err, turnID)
+		outcome = err
+		if restart == nil {
+			b.reportModelFailure(ctx, queueTurn, in, err, turnID)
+		} else if ctx.Err() == nil {
+			b.logger.Warn("Feishu restart turn failed", zap.Error(err))
+		}
 		return
 	}
 	if silentReason != "" {
 		reportSilentCompletion(silentReason)
+		completed = true
 		outcome = nil
 		return
 	}
-	if claimedShell && !b.matchesAuthorizedScope(ctx, key, scope) {
+	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
+	defer releaseDelivery()
+	if (claimedShell || restart != nil) && !b.matchesAuthorizedScope(delivery, key, scope) {
 		return
 	}
-	if err := b.reply(ctx, in, richText(reply)); err != nil {
+	if restart != nil && b.timerPost != nil {
+		err = b.timerPost(delivery, scope.ChatID, "restart:"+turnID, richText(reply))
+	} else if restart == nil {
+		err = b.reply(delivery, in, richText(reply))
+	} else {
+		err = errPostUnconfirmed
+	}
+	if err != nil {
 		b.reportFinalFailure(err)
 		return
 	}
+	completed = true
 	outcome = nil
 	b.logger.Info("Feishu reply acknowledged")
 }
@@ -295,7 +355,7 @@ func bindTickerManager(ctx context.Context, key conversation.Key, bound conversa
 
 func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	queueTurn, _ := ctx.(queuedTurnContext)
-	ctx = conversation.WithFeishuShellCompletionHistory(turnContext{ctx})
+	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
 	scope := wake.mapping.Scope
 	session, key, release, err := b.bindSession(ctx, scope, true)
 	if err != nil {
@@ -323,6 +383,13 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		return
 	}
 
+	completed := false
+	var claimedID atomic.Int64
+	defer func() {
+		if claimedID.Load() > 0 {
+			queueTurn.observeShutdown(ctx, &completed)
+		}
+	}()
 	turnID := generatedid.New(generatedid.Turn)
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.timer", turnID)
@@ -338,7 +405,6 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	progressBot.cards = b.timerProgressCards(wake.mapping, turnID)
 	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, "", progress, true)
 	// Tool definitions are prepared before dispatch. Side effects require a durable claim.
-	var claimedID atomic.Int64
 	bound.claimed = func(id int64, events []conversation.TickerEvent) {
 		claimedID.Store(id)
 		progress.appendTickers(time.Now(), events)
@@ -362,12 +428,18 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 	})
+	savedFinal := false
+	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
 	}
-	finishProgress()
+	receipt := finishProgress()
+	if claimedID.Load() > 0 && queueTurn.recovery != nil && receipt.MessageID != "" {
+		queueTurn.recovery.progress = receipt
+	}
 	if questionDelivered {
+		completed = err == nil
 		outcome = err
 		if err != nil {
 			b.logger.Warn("Feishu timer question delivered but turn did not finish")
@@ -385,16 +457,23 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		}
 		return
 	}
-	if silentReason != "" || ctx.Err() != nil || b.timerPost == nil {
+	if silentReason != "" {
+		completed = true
+		return
+	}
+	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
+	defer releaseDelivery()
+	if delivery.Err() != nil || b.timerPost == nil {
 		return
 	}
 	// The persisted turn ID and exact owner identify this post independently of
 	// inbound message IDs. A send with an uncertain outcome is never retried.
-	if _, err := b.bindTickers(ctx, key, scope); err != nil {
+	if _, err := b.bindTickers(delivery, key, scope); err != nil {
 		outcome = err
 		return
 	}
-	outcome = b.timerPost(ctx, scope.ChatID, tickerPostKey(wake.mapping, id), richText(reply))
+	outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(reply))
+	completed = outcome == nil
 	if outcome != nil {
 		b.reportFinalFailure(outcome)
 	}
@@ -463,8 +542,30 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	b.menus = newCommandMenus(cfg, func(ctx context.Context, in incoming, id, content string) (string, error) {
 		return sendCard(ctx, api, in.id, in.chat, id, content)
 	})
-	q, closeInbox := b.startInbox(ctx)
-	defer closeInbox()
+	work, _, observeStop, closeService := conversation.ServiceShutdown(ctx)
+	defer closeService()
+	q, closeInbox := b.startInboxWithIntake(work, ctx, observeStop)
+	ready := make(chan struct{})
+	var readyOnce sync.Once
+	restartCtx, stopRestart := context.WithCancel(ctx)
+	restartDone := make(chan struct{})
+	go func() {
+		defer close(restartDone)
+		select {
+		case <-restartCtx.Done():
+		case <-ready:
+			b.loadRestartWork(restartCtx, q)
+		}
+	}()
+	defer func() {
+		observeStop()
+		stopRestart()
+		<-restartDone
+		if !conversation.IsShutdown(work) {
+			closeService()
+		}
+		closeInbox()
+	}()
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
@@ -474,6 +575,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 		larkws.WithOnReady(func() {
 			storage.RegisterConnection("feishu", cfg.AppID, cfg.UserOpenID, b.authorizeIdentity)
 			logger.Info("Feishu connection ready")
+			readyOnce.Do(func() { close(ready) })
 		}),
 		larkws.WithOnReconnecting(func() { logger.Warn("Feishu connection reconnecting") }))
 	if err := ws.Start(ctx); err != nil && ctx.Err() == nil {
@@ -483,7 +585,15 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 }
 
 func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
+	return b.startInboxWithIntake(ctx, ctx, nil)
+}
+
+func (b bot) startInboxWithIntake(ctx, intake context.Context, observeStop func()) (*inbox, func()) {
 	q := newInbox(ctx, b.cfg, b.turn)
+	q.intake, q.observeStop = intake, observeStop
+	if b.storage != nil {
+		q.restartBot = &b
+	}
 	q.questions = b.questions
 	q.debug = b.debugCommand
 	q.handleTimer = b.timerTurn
@@ -491,9 +601,9 @@ func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
 		q.handleShell = b.shellCompletionTurn
 	}
 	source := b.scopedTickerSource(q.tryAdmitTimer, q.tryAdmitShellCompletion)
-	unregister, registered := timers.Register(ctx, source)
+	unregister, registered := timers.Register(intake, source)
 	if !registered {
-		standalone, stop := timers.WithScheduler(ctx, time.Now(), b.logger)
+		standalone, stop := timers.WithScheduler(intake, time.Now(), b.logger)
 		unregister, _ = timers.Register(standalone, source)
 		return q, func() { unregister(); stop(); q.close() }
 	}

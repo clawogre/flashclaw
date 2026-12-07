@@ -16,6 +16,27 @@ type AccountUsage struct {
 	Plan, Status string
 	Expires      time.Time
 	Groups       []UsageGroup
+	XProxy       *XProxyUsage
+}
+
+// XProxyUsage separates the upstream account quota from local process counters.
+type XProxyUsage struct {
+	HasQuota    bool
+	Reset       time.Time
+	Pools       []XProxyPool
+	LiveLimited []string
+	Observed    []XProxyObserved
+}
+
+type XProxyPool struct {
+	Name                   string
+	Limit, Used, Remaining float64
+	Unlimited              bool
+}
+
+type XProxyObserved struct {
+	Model                                       string
+	Requests, Errors, InputTokens, OutputTokens uint64
 }
 
 type UsageGroup struct {

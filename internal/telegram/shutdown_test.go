@@ -18,6 +18,8 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestSendShutdownProgressRejectsUnconfirmedReceipts(t *testing.T) {
@@ -51,11 +53,13 @@ func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 	work, stop := context.WithCancelCause(testCtx)
 	defer stop(nil)
 	ctx := conversation.WithShutdownGrace(work, testCtx)
-	files := recoveryFiles{directory: filepath.Join(t.TempDir(), "markers"), userID: 6}
-	ctx = WithRecoveryDirectory(ctx, files.directory, files.userID)
 	history := &summaryTurnHistory{saved: make(chan conversation.Turn, 1)}
 	active := conversation.Key{ChatID: -20, ThreadID: 90}
 	idle := conversation.Key{ChatID: -20, ThreadID: 91}
+	activeRecovery, activeReceipt := recoveryFixture(conversation.RecoveryProgress{})
+	idleRecovery, idleReceipt := recoveryFixture(conversation.RecoveryProgress{})
+	activeCtx := context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: activeRecovery})
+	idleCtx := context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: idleRecovery})
 	requestStarted, releaseResponse := make(chan struct{}), make(chan struct{})
 	provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture", "fixture prompt", &http.Client{
 		Transport: replyStatusTransport(func(r *http.Request) (*http.Response, error) {
@@ -113,7 +117,7 @@ func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		serve(ctx, b, active, activeQueue, provider, history, zap.NewNop(), nil, nil)
+		serve(activeCtx, b, active, activeQueue, provider, history, zap.NewNop(), nil, nil)
 	}()
 	select {
 	case <-requestStarted:
@@ -123,7 +127,7 @@ func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 	stop(conversation.ErrShutdown)
 	close(releaseResponse)
 	// This worker has queued input but never entered a turn.
-	serve(ctx, b, idle, idleQueue, provider, history, zap.NewNop(), nil, nil)
+	serve(idleCtx, b, idle, idleQueue, provider, history, zap.NewNop(), nil, nil)
 	select {
 	case <-done:
 	case <-testCtx.Done():
@@ -136,11 +140,14 @@ func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 		{"sendRichMessage", "90", "saved final"},
 		{"sendMessage", "91", "🟠 已丢弃消息「  一二三四五六…」\n🟠 已丢弃消息「文件」"},
 	}, []message{<-messages, <-messages})
-	markers, err := files.listAuthorized(map[int64]bool{-20: true})
+	assert.Empty(t, activeReceipt.MessageID)
+	_, claimed, err := activeRecovery.Claim(testCtx)
 	require.NoError(t, err)
-	require.Len(t, markers, 1)
-	assert.Equal(t, idle, markers[0].key)
-	assert.Equal(t, 303, markers[0].progress.MessageID)
+	assert.False(t, claimed)
+	assert.Equal(t, "303", idleReceipt.MessageID)
+	_, claimed, err = idleRecovery.Claim(testCtx)
+	require.NoError(t, err)
+	assert.True(t, claimed)
 }
 
 func TestShutdownDiscardOrdersSelectedHandoffAndAlbumMembers(t *testing.T) {
@@ -174,4 +181,59 @@ func TestShutdownDiscardOrdersSelectedHandoffAndAlbumMembers(t *testing.T) {
 		"🟠 已丢弃消息「图片」",
 	}, queue.discardStopped(selected))
 	assert.Empty(t, queue.discardStopped(incoming{}))
+}
+
+func TestShutdownMarksInterruptedTopicInSQLite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	_, channels := storetest.Open(t, t.TempDir())
+	key := conversation.Key{ChatID: -200, ThreadID: 42}
+	identity := topicIdentity(contextTestBotID, 6, key)
+	authorize := authorizeTopics(contextTestBotID, 6, map[int64]bool{key.ChatID: true})
+	lane := storetest.Bind(t, channels, identity, key)
+	work, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	work = conversation.WithShutdownGrace(work, ctx)
+	state := channels.RestartRecovery(identity, authorize)
+	work = context.WithValue(work, recoveryWorkKey{}, recoveryWork{state: state})
+	queue := newTopicInbox()
+	queue.lifetime = work
+	require.True(t, queue.enqueue(incoming{text: "interrupted fixture"}))
+	started, done := make(chan struct{}), make(chan struct{})
+	provider := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+		close(started)
+		<-ctx.Done()
+		return "", conversation.ErrShutdown
+	})
+	b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		if method == "sendMessage" {
+			assert.Equal(t, shutdownProgressLine, r.FormValue("text"))
+			telegramOK(w, map[string]int{"message_id": 505})
+			return
+		}
+		telegramOK(w, true)
+	})...)
+	require.NoError(t, err)
+	go func() {
+		defer close(done)
+		serve(work, b, key, queue, provider, lane.History, zap.NewNop(), nil, nil)
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("synthetic model did not start")
+	}
+	stop(conversation.ErrShutdown)
+	select {
+	case <-done:
+	case <-ctx.Done():
+		t.Fatal("topic did not finish shutdown")
+	}
+	pending, err := channels.RestartCandidates(ctx, identity, authorize)
+	require.NoError(t, err)
+	require.Equal(t, []sqlite.Identity{identity}, pending)
+	receipt, claimed, err := state.Claim(ctx)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	assert.Equal(t, conversation.RecoveryProgress{MessageID: "505", Text: shutdownProgressLine}, receipt)
 }

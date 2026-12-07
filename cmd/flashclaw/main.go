@@ -251,6 +251,5 @@ func serveTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, l
 		ctx = conversation.WithWorkspaceMemory(ctx, load)
 	}
 	chatIDs := append([]int64{cfg.Telegram.ChatID}, cfg.Telegram.GroupChatIDs...)
-	ctx = telegram.WithRecoveryDirectory(ctx, path+".telegram-recovery", cfg.Telegram.UserID)
 	return telegram.RunScoped(telegram.WithBuildVersion(ctx, version), strings.TrimSpace(cfg.Telegram.Token), chatIDs, cfg.Telegram.UserID, provider, storage, logger, layout.WorkDir, layout.DataDir)
 }
