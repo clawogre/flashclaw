@@ -44,31 +44,31 @@ func TestFeishuTimerShutdownRequiresDurableClaim(t *testing.T) {
 			defer stop()
 			work, _, observe, closeService := conversation.ServiceShutdown(intake)
 			defer closeService()
-			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop()}
-			b.model = modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-				encode := func() ([]byte, error) { return []byte("{}"), nil }
-				_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
-				if !assert.NoError(t, err) {
-					return "", err
-				}
-				if tc.claim {
-					_, release, err := conversation.DispatchModelRequest(ctx)
+			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+					encode := func() ([]byte, error) { return []byte("{}"), nil }
+					_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
 					if !assert.NoError(t, err) {
 						return "", err
 					}
-					defer release()
-				}
-				stop()
-				observe()
-				if !tc.claim {
-					_, release, err := conversation.DispatchModelRequest(ctx)
-					assert.ErrorIs(t, err, conversation.ErrShutdown)
-					if release != nil {
-						release()
+					if tc.claim {
+						_, release, err := conversation.DispatchModelRequest(ctx)
+						if !assert.NoError(t, err) {
+							return "", err
+						}
+						defer release()
 					}
-				}
-				return "", conversation.ErrShutdown
-			})
+					stop()
+					observe()
+					if !tc.claim {
+						_, release, err := conversation.DispatchModelRequest(ctx)
+						assert.ErrorIs(t, err, conversation.ErrShutdown)
+						if release != nil {
+							release()
+						}
+					}
+					return "", conversation.ErrShutdown
+				})}
 			q := newInbox(work, b.cfg, b.turn)
 			q.intake, q.observeStop, q.restartBot, q.handleTimer = intake, observe, &b, b.timerTurn
 			defer q.close()
@@ -114,47 +114,47 @@ func TestFeishuShutdownUsesAcknowledgedOrdinaryProgress(t *testing.T) {
 				const unconfirmed = "unconfirmed refresh"
 				var shown, shutdownEdit, shutdownCreate string
 				var refreshAttempts int
-				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop()}
-				b.cards = &progressCards{
-					create: func(_ context.Context, source, text string) (string, error) {
-						assert.Equal(t, "om_source", source)
-						assert.Contains(t, text, "first update")
-						if tc.rejectCreate {
-							return cardID, io.ErrUnexpectedEOF
-						}
-						shown = text
-						return cardID, nil
+				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+					cards: &progressCards{
+						create: func(_ context.Context, source, text string) (string, error) {
+							assert.Equal(t, "om_source", source)
+							assert.Contains(t, text, "first update")
+							if tc.rejectCreate {
+								return cardID, io.ErrUnexpectedEOF
+							}
+							shown = text
+							return cardID, nil
+						},
+						update: func(_ context.Context, id, text string) error {
+							assert.Equal(t, cardID, id)
+							if tc.rejectCreate {
+								t.Error("attempted to edit an unacknowledged card")
+							}
+							if intake.Err() == nil {
+								refreshAttempts++
+								assert.Contains(t, text, unconfirmed)
+								return io.ErrUnexpectedEOF
+							}
+							shutdownEdit = text
+							return nil
+						},
+						createTimer: func(_ context.Context, chat, _, text string) (string, error) {
+							assert.Equal(t, "oc_private", chat)
+							shutdownCreate = text
+							return "om_shutdown", nil
+						},
 					},
-					update: func(_ context.Context, id, text string) error {
-						assert.Equal(t, cardID, id)
-						if tc.rejectCreate {
-							t.Error("attempted to edit an unacknowledged card")
-						}
-						if intake.Err() == nil {
-							refreshAttempts++
-							assert.Contains(t, text, unconfirmed)
-							return io.ErrUnexpectedEOF
-						}
-						shutdownEdit = text
-						return nil
-					},
-					createTimer: func(_ context.Context, chat, _, text string) (string, error) {
-						assert.Equal(t, "oc_private", chat)
-						shutdownCreate = text
-						return "om_shutdown", nil
-					},
-				}
-				b.model = modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-					conversation.ReportReasoningSummary(ctx, "first update")
-					time.Sleep(progressInterval + time.Millisecond)
-					synctest.Wait()
-					conversation.ReportReasoningSummary(ctx, unconfirmed)
-					time.Sleep(progressInterval + time.Millisecond)
-					synctest.Wait()
-					stop()
-					observe()
-					return "", conversation.ErrShutdown
-				})
+					model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+						conversation.ReportReasoningSummary(ctx, "first update")
+						time.Sleep(progressInterval + time.Millisecond)
+						synctest.Wait()
+						conversation.ReportReasoningSummary(ctx, unconfirmed)
+						time.Sleep(progressInterval + time.Millisecond)
+						synctest.Wait()
+						stop()
+						observe()
+						return "", conversation.ErrShutdown
+					})}
 				q := newInbox(work, b.cfg, b.turn)
 				q.intake, q.observeStop, q.restartBot = intake, observe, &b
 				defer q.close()
