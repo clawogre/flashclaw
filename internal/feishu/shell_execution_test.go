@@ -93,10 +93,10 @@ func TestFeishuShellHandoffAfterQuotedTimerFollowUp(t *testing.T) {
 	defer cancel()
 	logger := zap.NewNop()
 	ctx = tools.WithShellHandoffDelayForTest(ctx, 0)
-	store, _ := openTickerFixture(t)
-	history := NewHistory(store, fixtureConfig, logger)
-	executor := newShellExecution(ctx, history, t.TempDir(), logger)
-	t.Cleanup(executor.executor.Close)
+	_, channels := storetest.Open(t, t.TempDir())
+	jobs := new(single.ChannelJobs)
+	executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, t.TempDir(), logger, nil)
+	t.Cleanup(executor.Close)
 	in, ok := accept(fixtureConfig, fixtureEvent(t))
 	require.True(t, ok)
 	scope := scopeFor(fixtureConfig, in)
@@ -105,7 +105,7 @@ func TestFeishuShellHandoffAfterQuotedTimerFollowUp(t *testing.T) {
 	l := &lane{waiting: []laneWork{{message: followUp}}}
 	queued := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1}, lane: l, scope: scope}
 	var started conversation.ShellJob
-	b := bot{cfg: fixtureConfig, history: history, logger: logger, shells: executor,
+	b := bot{cfg: fixtureConfig, storage: channels, logger: logger, scopedJobs: jobs, scopedShells: executor,
 		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 			batch, err := conversation.TakeFollowUps(ctx)
 			require.NoError(t, err)
@@ -121,9 +121,8 @@ func TestFeishuShellHandoffAfterQuotedTimerFollowUp(t *testing.T) {
 	}
 	b.turn(queued, in)
 	require.NotEmpty(t, started.ID)
-	key, err := store.ResolveFeishuKey(ctx, scope)
-	require.NoError(t, err)
-	job, err := store.ReadShellJob(ctx, conversation.ShellJobScope{Key: key}, started.ID)
+	session := bindFeishuFixture(t, channels, scope)
+	job, err := jobs.ReadShellJob(ctx, conversation.ShellJobScope{Key: session.Key}, started.ID)
 	require.NoError(t, err)
 	require.Equal(t, conversation.ShellRunning, job.State)
 }
@@ -259,7 +258,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	require.NoError(t, err)
 	assert.Equal(t, conversation.ShellRunning, got.State)
 	for _, foreign := range []conversation.ShellJobScope{
-		{Key: otherKey}, {Key: key, Generation: 1}, {Key: conversation.Key{ChatID: 44}},
+		{Key: otherKey}, {Key: key, Generation: 1}, {ChatID: 44},
 	} {
 		_, err := jobs.ReadShellJob(ctx, foreign, started.ID)
 		assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)

@@ -11,7 +11,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/single/storetest"

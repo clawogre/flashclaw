@@ -12,7 +12,6 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -24,8 +23,8 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tracing"
-	"flashclaw/internal/vision"
 )
 
 const geminiFixtureKey = "synthetic-google-fixture"
@@ -158,16 +157,16 @@ func TestGeminiStreamingImageAndToolContinuation(t *testing.T) {
 	require.NoError(t, err)
 	tool := &openAIToolStub{}
 	p.tools = tool
-	dir := t.TempDir()
-	history := openModelHistory(t, filepath.Join(dir, "history.db"))
-	images := vision.NewStore(dir, history)
+	key := conversation.Key{ChatID: 38, ThreadID: 4}
+	_, channels := storetest.Open(t, t.TempDir())
+	fixture := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+	history, images := fixture.History, fixture.Images
 	var pixels bytes.Buffer
 	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
 	ctx := conversation.WithImageStore(t.Context(), images)
 	imageID, err := images.Put(ctx, &pixels)
 	require.NoError(t, err)
 
-	key := conversation.Key{ChatID: 38, ThreadID: 4}
 	var intermediate []string
 	ctx = conversation.WithToolRoundTextSink(ctx, func(text string) { intermediate = append(intermediate, text) })
 	reply, err := conversation.New(p, history, key).ReplyWithImageID(ctx, "fixture photo", imageID, images)

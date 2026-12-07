@@ -67,8 +67,8 @@ func TestOpenAIShutdownBoundary(t *testing.T) {
 				return "tool observed cancellation"
 			}}
 			provider.tools = tool
-			history := openModelHistory(t, filepath.Join(t.TempDir(), "private", "shutdown.sqlite3"))
 			key := conversation.Key{ChatID: 20, ThreadID: 5}
+			history := openModelHistory(t, filepath.Join(t.TempDir(), "private", "shutdown.sqlite3"), key)
 			type outcome struct {
 				reply string
 				err   error

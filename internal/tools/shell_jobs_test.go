@@ -29,7 +29,7 @@ import (
 	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
-var shellTestScope = conversation.ShellJobScope{Key: conversation.Key{ChatID: -20, ThreadID: 42}}
+var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}
 
 type shellTestStore struct {
 	single.ChannelJobs
@@ -381,7 +381,7 @@ func (s *queryShellReadFailureStore) ReadShellJob(ctx context.Context, scope con
 	if s.reads == 2 {
 		return conversation.ShellJob{}, errors.New("fixture read failure")
 	}
-	return s.Store.ReadShellJob(ctx, scope, id)
+	return s.shellTestStore.ReadShellJob(ctx, scope, id)
 }
 
 func TestQueryShellWait(t *testing.T) {
@@ -406,12 +406,12 @@ func checkQueryShellWait(t *testing.T, feishu bool, scenario string) {
 	}
 	var jobStore shellJobs = store
 	if scenario == "refresh failure" {
-		jobStore = &queryShellReadFailureStore{Store: store}
+		jobStore = &queryShellReadFailureStore{shellTestStore: store}
 	}
 	var shells *BackgroundShells
 	scope := shellTestScope
 	if feishu {
-		scope = conversation.ShellJobScope{Key: conversation.Key{ThreadID: -42}}
+		scope = conversation.ShellJobScope{ThreadID: -42}
 		store.bind(t, scope.Key)
 		shells = NewScopedBackgroundShells(lifetime, jobStore, nil, true, t.TempDir(), zap.NewNop(), nil)
 		t.Cleanup(shells.Close)
@@ -668,7 +668,7 @@ type shellLaunchValidationStore struct {
 }
 
 func (s shellLaunchValidationStore) ShellGeneration(ctx context.Context, key conversation.Key) (int64, error) {
-	generation, err := s.Store.ShellGeneration(ctx, key)
+	generation, err := s.shellTestStore.ShellGeneration(ctx, key)
 	s.afterGeneration()
 	return generation, err
 }
@@ -682,7 +682,7 @@ func TestManagedShellServiceCancellationBeforeSpawn(t *testing.T) {
 			// A live tool context is intentional. The service check must be independent.
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
-			probe := shellLaunchValidationStore{Store: store, afterGeneration: func() {
+			probe := shellLaunchValidationStore{shellTestStore: store, afterGeneration: func() {
 				if checkpoint == "generation read" {
 					stop()
 				}
@@ -727,7 +727,7 @@ func (s shellRunningWriteProbe) SaveShellJob(ctx context.Context, scope conversa
 			return ctx.Err()
 		}
 	}
-	return s.Store.SaveShellJob(ctx, scope, job)
+	return s.shellTestStore.SaveShellJob(ctx, scope, job)
 }
 
 func TestManagedShellCleanupWhileRunningWriteBlocked(t *testing.T) {
@@ -737,7 +737,7 @@ func TestManagedShellCleanupWhileRunningWriteBlocked(t *testing.T) {
 	writing, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	shells := newTestBackgroundShells(t, t.Context(), shellRunningWriteProbe{Store: store, writing: writing, release: release}, t.TempDir())
+	shells := newTestBackgroundShells(t, t.Context(), shellRunningWriteProbe{shellTestStore: store, writing: writing, release: release}, t.TempDir())
 	process := newHandoffFixtureProcess()
 	job := manageTestShell(shells, "fixture", process)
 	threshold := make(chan time.Time, 1)
@@ -837,7 +837,7 @@ func TestShellExitDuringAdmissionQueuesStartupFirst(t *testing.T) {
 	defer cancel()
 	store := openShellTestStore(t, t.TempDir())
 	process := newHandoffFixtureProcess()
-	probe := shellAdmissionProbe{Store: store, admitted: func() {
+	probe := shellAdmissionProbe{shellTestStore: store, admitted: func() {
 		close(process.exit)
 		close(process.drain)
 	}}
@@ -877,7 +877,7 @@ type shellAdmissionProbe struct {
 }
 
 func (s shellAdmissionProbe) CreateShellJob(ctx context.Context, scope conversation.ShellJobScope, id, name string) (bool, error) {
-	created, err := s.Store.CreateShellJob(ctx, scope, id, name)
+	created, err := s.shellTestStore.CreateShellJob(ctx, scope, id, name)
 	if created && err == nil {
 		s.admitted()
 	}

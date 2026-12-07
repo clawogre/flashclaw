@@ -8,21 +8,46 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
-	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/storage/sqlite/single/storetest"
 )
+
+type modelHistoryFixture struct {
+	*single.TextHistory
+	Close func() error
+}
+
+func openModelHistory(t *testing.T, path string, key conversation.Key) *modelHistoryFixture {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0700))
+	db, err := single.Open(t.Context(), path)
+	require.NoError(t, err)
+	closeDB := sync.OnceValue(db.Close)
+	t.Cleanup(func() { require.NoError(t, closeDB()) })
+	identity := storetest.TelegramIdentity(key)
+	history, err := db.BindTextHistory(t.Context(), identity, nil, key, func(_ context.Context, candidate single.Identity) error {
+		if candidate != identity {
+			return single.ErrNotFound
+		}
+		return nil
+	}, false)
+	require.NoError(t, err)
+	require.NoError(t, history.Recover(t.Context(), key))
+	return &modelHistoryFixture{TextHistory: history, Close: closeDB}
+}
 
 func modelHistoryRows(t *testing.T, store conversation.ContextStore, key conversation.Key) []conversation.StoredTurn {
 	t.Helper()

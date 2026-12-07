@@ -303,8 +303,8 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			t.Errorf("bad attachment type: %q", data.Type)
 			return "received", nil
 		}
-		parts := strings.Split(filepath.ToSlash(data.Path), "/")
-		if !filepath.IsAbs(data.Path) || !strings.HasPrefix(data.Path, ws+string(filepath.Separator)) || len(parts) < 4 || !slices.Equal(parts[len(parts)-4:len(parts)-2], []string{"media", "inbound"}) || len(parts[len(parts)-2]) < 20 || parts[len(parts)-1] != file {
+		pathParts := strings.Split(filepath.ToSlash(data.Path), "/")
+		if !filepath.IsAbs(data.Path) || !strings.HasPrefix(data.Path, ws+string(filepath.Separator)) || len(pathParts) < 4 || !slices.Equal(pathParts[len(pathParts)-4:len(pathParts)-2], []string{"media", "inbound"}) || len(pathParts[len(pathParts)-2]) < 20 || pathParts[len(pathParts)-1] != file {
 			t.Errorf("bad scoped inbound path %q", data.Path)
 			return "received", nil
 		}
