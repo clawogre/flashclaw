@@ -41,7 +41,7 @@ type turnTool struct {
 	def           Definition
 	terminal      bool
 	skillRegistry *Registry
-	available     func() bool
+	available     func(hasBase bool) bool
 	execute       func(context.Context, string) TurnResult
 }
 
@@ -182,7 +182,7 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 	}
 	start, _ := t.ctx.Value(executionObserverKey{}).(func(string, string) func())
 	for _, tool := range t.bound {
-		if name != tool.def.Name || (tool.available != nil && !tool.available()) {
+		if name != tool.def.Name || (tool.available != nil && !tool.available(t.HasBaseTool(name))) {
 			continue
 		}
 		if tool.ctx.Err() != nil {

@@ -22,7 +22,7 @@ var shellParameters = json.RawMessage(`{"type":"object","additionalProperties":f
 
 var execShellDefinition = Definition{
 	Name:        "exec_shell",
-	Description: "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if still running after 8 seconds and this turn allows background work. Use query_shell with that ID.",
+	Description: "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if still running after 8 seconds. If capacity is full, the command is not started. Use query_shell with the job ID.",
 	Parameters:  shellParameters,
 }
 
