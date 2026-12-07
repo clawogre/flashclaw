@@ -116,8 +116,8 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 	previous := "previous result"
 	reply, err := m.Complete(ctx, []conversation.Message{
 		{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{{
-			ToolCall: conversation.ToolCall{ID: historyID, Name: "read_file", Arguments: "{}"},
-			Result:   &previous,
+			ID: historyID, Name: "read_file", Arguments: "{}",
+			Result: &previous,
 		}}}},
 		{Role: "user", Content: "test"},
 	})
