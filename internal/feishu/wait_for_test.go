@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -399,4 +400,62 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestFeishuWaitAcceptsToggleAcrossWaitDeadline(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		first := incoming{chat: "oc_private", privateAuthorized: true}
+		wake := inboxTimer(first, -1)
+		scope := wake.mapping.Scope
+		card := &question{id: "ask_test", message: "om_card", scope: scope,
+			spec: tools.TelegramQuestion{Text: "Choose", Mode: tools.QuestionMulti,
+				Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}}
+		patchStarted, releasePatch := make(chan struct{}), make(chan struct{})
+		var events []string
+		qs := newQuestions(fixtureConfig, nil, func(ctx context.Context, id, content string) error {
+			assert.Equal(t, card.message, id)
+			if !strings.Contains(content, "✓ Beta") {
+				return nil
+			}
+			close(patchStarted)
+			select {
+			case <-releasePatch:
+				events = append(events, "patched")
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}, zap.NewNop())
+		qs.active[scope.ChatID] = card
+		q := newInbox(ctx, fixtureConfig, func(_ context.Context, in incoming) {
+			events = append(events, in.text)
+		})
+		defer q.close()
+		q.questions = qs
+		q.handleTimer = func(ctx context.Context, _ tickerWake) {
+			turn := ctx.(queuedTurnContext)
+			ctx = turn.withTurnInput(ctx, scope, turnInputOptions{})
+			got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
+			assert.JSONEq(t, `{"reason":"timeout"}`, got.Output)
+			events = append(events, "timeout")
+		}
+		displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, "")}
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		synctest.Wait()
+		require.True(t, qs.accept(ctx, q, actionEvent(displayed, cardChoices(t, displayed.content)["2"])))
+		<-patchStarted
+		for _, text := range []string{"one", "two"} {
+			in, ok := accept(fixtureConfig, questionTextEvent(t, false, first.chat, "om_"+text, "", text))
+			require.True(t, ok)
+			require.NoError(t, q.submit(ctx, in))
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		assert.Empty(t, events, "later messages cannot overtake the admitted click")
+		close(releasePatch)
+		q.workers.Wait()
+		assert.Equal(t, []string{"patched", "timeout", "one", "two"}, events)
+		assert.EqualValues(t, 2, card.selected)
+	})
 }

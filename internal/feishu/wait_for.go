@@ -102,7 +102,8 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 					in := l.pop().message
 					q.pending--
 					q.mu.Unlock()
-					q.questions.route(waitCtx, scope, &in)
+					// An accepted click belongs to the lane, not to this wait deadline.
+					q.questions.route(turn, scope, &in)
 					continue
 				}
 			}
