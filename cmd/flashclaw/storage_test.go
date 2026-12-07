@@ -45,7 +45,7 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		defer bound.Media.Close()
+		defer bound.Close()
 		var data bytes.Buffer
 		if err := png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 			return err
@@ -55,7 +55,18 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 			return err
 		}
 		assert.FileExists(t, filepath.Join(dir, "image", imageID[:2], imageID))
-		assert.NoDirExists(t, filepath.Join(bound.Media.Name(), "image"))
+		if calls == 1 {
+			require.NoError(t, os.RemoveAll(filepath.Join(dir, "image")))
+			require.Error(t, bound.Images.CheckStored(ctx, imageID))
+			require.NoDirExists(t, filepath.Join(dir, "image"))
+			require.NoError(t, png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 2, 1))))
+			nextID, err := bound.Images.Put(ctx, &data)
+			require.NoError(t, err)
+			assert.NotEqual(t, imageID, nextID)
+			assert.FileExists(t, filepath.Join(dir, "image", nextID[:2], nextID))
+			require.Error(t, bound.Images.CheckStored(ctx, imageID))
+		}
+		assert.NoDirExists(t, path+".media")
 		id, err := bound.History.BeginTurn(ctx, key, "synthetic input")
 		if err != nil {
 			return err
@@ -72,7 +83,7 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 	require.FileExists(t, path)
 	require.NoError(t, run())
 	require.Equal(t, 2, calls)
-	require.DirExists(t, path+".media")
+	require.NoDirExists(t, path+".media")
 	for file, content := range legacy {
 		data, err := os.ReadFile(file)
 		require.NoError(t, err)
@@ -107,7 +118,7 @@ func TestOpenStorageHonorsServiceCancellation(t *testing.T) {
 
 	store, root, _, err := openStorage(ctx, config.Storage{}, layout)
 	require.NoError(t, err)
-	require.NoError(t, root.Close())
+	require.Nil(t, root)
 	require.NoError(t, store.Close())
 }
 
@@ -171,7 +182,7 @@ func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
 			assert.Contains(t, load(ctx), note)
 			bound, err := storage.Bind(ctx, identity, nil, key, nil, authorize, false)
 			require.NoError(t, err)
-			defer bound.Media.Close()
+			defer bound.Close()
 			id, err := bound.History.BeginTurn(ctx, key, "synthetic input")
 			require.NoError(t, err)
 			return bound.History.FinishTurn(ctx, key, id, "synthetic answer")

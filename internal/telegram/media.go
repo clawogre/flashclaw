@@ -32,6 +32,7 @@ var (
 
 type attachment struct {
 	kind, id, fileName, caption string
+	fallbackStem                string
 	size                        int64
 }
 
@@ -66,17 +67,17 @@ func messageAttachment(m *models.Message) *attachment {
 }
 
 type mediaTransport struct {
-	workspace  string
-	dataDir    string
-	inboundDir string
-	http       *http.Client
-	slots      chan struct{}
-	images     vision.Storage
-	groups     telegramMediaGroups
+	workspace string
+	dataDir   string
+	http      *http.Client
+	slots     chan struct{}
+	images    vision.Storage
+	groups    telegramMediaGroups
+	now       func() time.Time
 }
 
 func newMediaTransport(workspace string, client *http.Client) *mediaTransport {
-	m := &mediaTransport{workspace: workspace, slots: make(chan struct{}, 4)}
+	m := &mediaTransport{workspace: workspace, slots: make(chan struct{}, 4), now: time.Now}
 	if client != nil {
 		copy := *client
 		// The download URL contains the bot token. Do not follow redirects,
@@ -94,13 +95,6 @@ func (m *mediaTransport) mediaRoot() string {
 	return m.workspace
 }
 
-func (m *mediaTransport) inboundRoot() string {
-	if m.inboundDir != "" {
-		return m.inboundDir
-	}
-	return m.mediaRoot()
-}
-
 func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -114,7 +108,9 @@ func acquireMediaSlot(ctx context.Context, slots chan<- struct{}) error {
 }
 
 func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
-	path, err := m.stage(ctx, b, a)
+	var staged stagedAttachments
+	defer staged.finish()
+	path, err := m.stage(ctx, b, a, nil, &staged)
 	if err != nil {
 		return "", err
 	}
@@ -122,24 +118,42 @@ func (m *mediaTransport) receive(ctx context.Context, b *bot.Bot, a *attachment)
 	if text == "" {
 		return "", errReceiveMedia
 	}
+	staged.committed = true
 	return text, nil
 }
 
-func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment) (string, error) {
+type stagedAttachments struct {
+	finishFiles []func(bool)
+	committed   bool
+}
+
+func (s *stagedAttachments) track(finish func(bool)) {
+	s.finishFiles = append(s.finishFiles, finish)
+}
+
+func (s *stagedAttachments) finish() {
+	for _, finish := range s.finishFiles {
+		finish(s.committed)
+	}
+}
+
+func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment, admit func(string) error, staged *stagedAttachments) (string, error) {
 	var path string
 	if err := m.download(ctx, b, a, maxDownloadBytes, func(_ context.Context, body io.Reader, size int64, remotePath string) error {
 		fileName := a.fileName
-		if a.kind == "voice" || (isVideoAttachment(a.kind) && fileName == "") {
-			fileName = remotePath // The saver uses only a recognized extension.
+		if a.kind == "voice" {
+			fileName = remotePath
+		} else if isVideoAttachment(a.kind) && fileName == "" {
+			fileName = a.kind + strings.ToLower(filepath.Ext(remotePath))
 		}
 		var err error
-		path, err = tools.SaveTelegramInbound(m.inboundRoot(), a.kind, fileName, body, maxDownloadBytes, size)
+		path, err = tools.SaveTelegramInbound(m.mediaRoot(), m.now(), a.kind, fileName, a.fallbackStem, body, maxDownloadBytes, size, admit, staged.track)
 		return err
 	}); err != nil {
 		return "", errReceiveMedia
 	}
-	if m.inboundDir != "" || m.dataDir != "" {
-		path = filepath.Join(m.inboundRoot(), filepath.FromSlash(path))
+	if m.dataDir != "" {
+		path = filepath.Join(m.mediaRoot(), filepath.FromSlash(path))
 	}
 	return path, nil
 }

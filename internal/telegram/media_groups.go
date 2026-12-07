@@ -101,6 +101,14 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 			return conversation.MediaGroup{}, errAlreadyStagedMediaGroup
 		}
 	}
+	var admit func(string) error
+	if scoped, ok := media.scopedGroups(); ok {
+		var release func()
+		admit, release = scoped.claimInbound(ctx)
+		defer release()
+	}
+	var staged stagedAttachments
+	defer staged.finish()
 	group := conversation.MediaGroup{ID: a.group, Kind: kind, UserID: a.userID}
 	for _, member := range a.members {
 		var ref string
@@ -108,7 +116,7 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 		if member.attachment.kind == "photo" {
 			ref, err = media.receiveVisualPhoto(ctx, b, member.attachment)
 		} else {
-			ref, err = media.stage(ctx, b, member.attachment)
+			ref, err = media.stage(ctx, b, member.attachment, admit, &staged)
 		}
 		if err != nil {
 			return conversation.MediaGroup{}, errMediaGroupDownload
@@ -124,6 +132,7 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 	if media.groups != nil && media.groups.SaveTelegramMediaGroup(ctx, key, group) != nil {
 		return conversation.MediaGroup{}, errMediaGroupDownload
 	}
+	staged.committed = true
 	return group, nil
 }
 
@@ -160,7 +169,7 @@ func (m *mediaTransport) restoreGroup(ctx context.Context, key conversation.Key,
 			if m.images == nil || m.images.CheckStored(ctx, member.Reference) != nil {
 				return conversation.MediaGroup{}, errMediaGroupUnavailable
 			}
-		} else if tools.CheckTelegramInbound(m.inboundRoot(), member.Reference) != nil {
+		} else if _, scoped := m.scopedGroups(); !scoped && tools.CheckTelegramInbound(m.mediaRoot(), member.Reference) != nil {
 			return conversation.MediaGroup{}, errMediaGroupUnavailable
 		}
 	}

@@ -31,7 +31,7 @@ func TestCodexTickerRequestRollbackAndRetry(t *testing.T) {
 	}
 	sessionStore, err := channels.Bind(ctx, identity, nil, conversation.Key{}, nil, authorize, false)
 	require.NoError(t, err)
-	defer sessionStore.Media.Close()
+	defer sessionStore.Close()
 	bound, key := sessionStore.History, sessionStore.Key
 	scope, err := store.Lookup(ctx, identity, authorize)
 	require.NoError(t, err)

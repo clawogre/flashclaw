@@ -82,7 +82,7 @@ UPDATE channel_chats SET migrated_name = display_name;
 			require.NoError(t, err)
 			current, target, err := provider.GetVersions(ctx)
 			require.NoError(t, err)
-			assert.GreaterOrEqual(t, target, int64(3))
+			assert.GreaterOrEqual(t, target, int64(4))
 			assert.Equal(t, target, current)
 			var count int
 			require.NoError(t, store.db.QueryRowContext(ctx, "SELECT count(*) FROM goose_db_version").Scan(&count))

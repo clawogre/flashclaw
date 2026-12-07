@@ -124,7 +124,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	require.NoError(t, err)
 	require.Len(t, pending, 1)
 	require.Equal(t, existingID, pending[0].ID)
-	dbURL := url.URL{Scheme: "file", Path: filepath.Join(filepath.Dir(lane.Media.Name()), sqlite.Filename), RawQuery: "mode=ro"}
+	dbURL := url.URL{Scheme: "file", Path: filepath.Join(lane.DataDirectory(), sqlite.Filename), RawQuery: "mode=ro"}
 	db, err := sql.Open("sqlite", dbURL.String())
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, db.Close()) })

@@ -66,7 +66,16 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 		blocked[day] = true
 		pending[weekName(date)] = true
 	}
-	entries, err := listDir(w.files)
+	files, err := w.openPeriods(false)
+	if err != nil {
+		w.log.Error("Open memory periods failed")
+		return
+	}
+	if files == nil {
+		return
+	}
+	defer files.Close()
+	entries, err := listDir(files)
 	if err != nil {
 		w.log.Error("List memory periods failed")
 		return
@@ -85,7 +94,7 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 			w.log.Error("Memory weekly rollup failed", memoryFailureFields(err, zap.String("period", f.Name()))...)
 		}
 	}
-	entries, err = listDir(w.files)
+	entries, err = listDir(files)
 	if err != nil {
 		w.log.Error("List memory weeks failed")
 		return

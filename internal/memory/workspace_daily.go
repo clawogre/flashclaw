@@ -19,6 +19,7 @@ func workspaceDailyMarker(epoch, version int64) string {
 }
 
 // RecoverWorkspaceDaily reconciles the exact prepared commit for an authorized epoch.
+// A nil root means the anchored parent was checked and the memory directory is absent.
 func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch) error {
 	if epoch.PendingDay == nil && epoch.PendingThrough == nil {
 		return nil
@@ -29,6 +30,9 @@ func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.St
 	name := *epoch.PendingDay + ".md"
 	if _, ok := dayFromName(name, time.UTC); !ok {
 		return errors.New("invalid workspace daily checkpoint date")
+	}
+	if files == nil {
+		return store.ClearDaily(ctx, scope, epoch.ID, *epoch.PendingThrough, *epoch.PendingDay)
 	}
 	content, file, err := openWorkspaceMarkdown(files, name)
 	if err != nil {

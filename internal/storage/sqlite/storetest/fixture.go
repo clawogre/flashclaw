@@ -22,7 +22,7 @@ func Open(t testing.TB, dir string) (*sqlite.Store, *sqlite.Channels) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
-	return store, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root})
+	return store, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root})
 }
 
 func TelegramIdentity(key conversation.Key) sqlite.Identity {
@@ -46,6 +46,6 @@ func Bind(t testing.TB, channels *sqlite.Channels, identity sqlite.Identity, key
 		return nil
 	}, false)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, session.Media.Close()) })
+	t.Cleanup(func() { require.NoError(t, session.Close()) })
 	return session
 }

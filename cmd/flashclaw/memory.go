@@ -44,7 +44,9 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Sto
 			if err != nil {
 				return "", err
 			}
-			defer media.Close()
+			if media != nil {
+				defer media.Close()
+			}
 			return summary.SummarizeDailyMemoryWithImages(conversation.WithImageStore(ctx, images), input, ids)
 		}
 	}

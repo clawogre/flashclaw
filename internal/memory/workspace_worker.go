@@ -87,6 +87,13 @@ func (w *Worker) drainWorkspace(ctx context.Context) {
 }
 
 func (w *Worker) recoverWorkspaceDates(ctx context.Context, work *workspaceExtraction) ([]string, error) {
+	files, err := w.openPeriods(false)
+	if err != nil {
+		return nil, err
+	}
+	if files != nil {
+		defer files.Close()
+	}
 	const pageSize = 32
 	var blocked []string
 	for cursor := int64(0); ; {
@@ -110,7 +117,7 @@ func (w *Worker) recoverWorkspaceDates(ctx context.Context, work *workspaceExtra
 					return nil, err
 				}
 				for _, epoch := range epochs {
-					if err := RecoverWorkspaceDaily(ctx, w.files, work.store, scope.Scope, epoch); err != nil {
+					if err := RecoverWorkspaceDaily(ctx, files, work.store, scope.Scope, epoch); err != nil {
 						w.log.Error("Workspace daily recovery failed", zap.Int64("epoch_id", epoch.ID))
 						blocked = append(blocked, *epoch.PendingDay)
 					}

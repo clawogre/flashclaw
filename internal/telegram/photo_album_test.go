@@ -103,7 +103,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			seedTicker(t, history, key)
 			media := newMediaTransport(workspace, nil)
 			media.images = lane.Images
-			media.inboundDir = lane.Media.Name()
+			media.dataDir = lane.DataDirectory()
 			media.groups = scopedMediaGroups{session: lane, userID: user}
 			const answer = "One album answer"
 			var bodies []string

@@ -16,14 +16,15 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
 )
 
 const (
-	maxFileDownload   = 16 << 20
+	maxFileDownload   = 1_000_000_000 // 1 GB
 	fileRequestLimit  = 15 * time.Second
-	fileFailureNotice = "无法读取或保存这份文件。请检查引用并重新发送文件（最大 16 MiB）。"
+	fileFailureNotice = "无法读取或保存这份文件。请检查引用并重新发送文件（最大 1 GB）。"
 )
 
 var (
@@ -35,8 +36,70 @@ var (
 )
 
 type fileIngress struct {
-	api   *lark.Client
-	slots chan struct{}
+	api      *lark.Client
+	http     *imageBoundHTTPClient
+	baseURL  string
+	identity larkcore.SelfBuiltTenantAccessTokenReq
+	slots    chan struct{}
+
+	// Only accessed while holding the file slot.
+	token       string
+	tokenExpiry time.Time
+}
+
+func newFileIngress(cfg config.Feishu, baseURL string, client *imageBoundHTTPClient) *fileIngress {
+	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(baseURL),
+		lark.WithLogger(quietSDK{}), lark.WithHttpClient(client))
+	return &fileIngress{
+		api: api, http: client, baseURL: baseURL, slots: make(chan struct{}, 1),
+		identity: larkcore.SelfBuiltTenantAccessTokenReq{AppID: cfg.AppID, AppSecret: cfg.AppSecret},
+	}
+}
+
+// Leave up to a minute of headroom without discarding most of a short-lived token.
+func fileTokenCacheTTL(expireSeconds int) time.Duration {
+	const maxDurationSeconds = int64((1<<63 - 1) / time.Second)
+	ttl := time.Duration(min(int64(expireSeconds), maxDurationSeconds)) * time.Second
+	return ttl - min(ttl/2, time.Minute)
+}
+
+// openFile must be called with the file slot held.
+func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.Response, error) {
+	if !messageID.MatchString(source) || !fileKeyPattern.MatchString(key) {
+		return nil, errFileUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if f.token == "" || !time.Now().Before(f.tokenExpiry) {
+		start := time.Now()
+		token, err := f.api.GetTenantAccessTokenBySelfBuiltApp(ctx, &f.identity)
+		if err != nil || token == nil || token.ApiResp == nil || token.StatusCode != http.StatusOK ||
+			!token.Success() || token.TenantAccessToken == "" || token.Expire <= 0 {
+			return nil, errFileUnavailable
+		}
+		f.token = token.TenantAccessToken
+		f.tokenExpiry = start.Add(fileTokenCacheTTL(token.Expire))
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		f.baseURL+"/open-apis/im/v1/messages/"+source+"/resources/"+key+"?type=file", nil)
+	if err != nil {
+		return nil, errFileUnavailable
+	}
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	resp, err := f.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode != http.StatusOK || (mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "") {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusOK {
+			f.token = ""
+		}
+		_ = resp.Body.Close()
+		return nil, errFileUnavailable
+	}
+	return resp, nil
 }
 
 func (in incoming) hasFileCandidate() bool {
@@ -147,6 +210,7 @@ func (in *incoming) discardUnverifiedFileQuote() bool {
 type stagedFeishuFile struct {
 	root      *os.Root
 	ref, text string
+	release   func()
 }
 
 func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (stagedFeishuFile, error) {
@@ -183,24 +247,27 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if err != nil {
 		return stagedFeishuFile{}, err
 	}
-	req := larkim.NewGetMessageResourceReqBuilder().MessageId(source).FileKey(body.Key).Type("file").Build()
-	resp, err := b.files.api.Im.MessageResource.Get(request, req, larkcore.WithFileDownload())
-	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
-		return stagedFeishuFile{}, errFileUnavailable
+	resp, err := b.files.openFile(request, source, body.Key)
+	if err != nil {
+		return stagedFeishuFile{}, err
 	}
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "" {
-		return stagedFeishuFile{}, errFileUnavailable
-	}
+	defer resp.Body.Close()
 	if err := request.Err(); err != nil {
 		return stagedFeishuFile{}, err
 	}
 	var staged stagedFeishuFile
-	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.File, maxFileDownload, func(ref string) error {
+	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.Body, maxFileDownload, func(ref string) error {
+		var err error
+		staged.release, err = b.scoped.ClaimInbound(request, ref)
+		return err
+	}, func(ref string) error {
 		staged.root, staged.ref = root, ref
 		return request.Err()
 	})
 	if err != nil {
+		if staged.release != nil {
+			staged.release()
+		}
 		return stagedFeishuFile{}, err
 	}
 	staged.text = fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path)

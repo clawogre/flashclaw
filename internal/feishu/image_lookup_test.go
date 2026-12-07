@@ -55,7 +55,7 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
-			store, channels := storetest.Open(t, dir)
+			store, channels, _ := openTestStore(t, dir)
 			evt := fixtureEvent(t)
 			if tc.group {
 				fixtureGroup(evt.Event.Message)
@@ -70,7 +70,6 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 			}
 			if tc.unavailable {
 				path := filepath.Join(dir, strconv.FormatInt(resolveFixtureScope(t, store, scope).ID(), 10))
-				require.NoError(t, os.Remove(path))
 				require.NoError(t, os.WriteFile(path, []byte("fixture obstruction"), 0600))
 			}
 			var requested string

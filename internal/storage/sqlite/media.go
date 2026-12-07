@@ -17,7 +17,7 @@ import (
 	"flashclaw/internal/vision"
 )
 
-// MediaRoots separates image bytes from the conversation directories for ordinary attachments.
+// MediaRoots holds the shared data root and an optional legacy attachment root.
 type MediaRoots struct {
 	Images      *os.Root
 	Attachments *os.Root
@@ -28,24 +28,11 @@ func (s *Store) OpenMedia(roots MediaRoots, scope Scope) (*os.Root, *vision.Scop
 	if err := s.check(scope); err != nil {
 		return nil, nil, err
 	}
-	if roots.Images == nil || roots.Attachments == nil {
-		return nil, nil, errors.New("conversation media roots unavailable")
+	if roots.Images == nil {
+		return nil, nil, errors.New("conversation data root unavailable")
 	}
-	root := roots.Attachments
-	dir := strconv.FormatInt(scope.id, 10)
-	if err := root.MkdirAll(dir, 0700); err != nil {
-		return nil, nil, fmt.Errorf("create conversation media directory: %w", err)
-	}
-	parent, err := root.Open(".")
-	if err != nil {
-		return nil, nil, fmt.Errorf("open media root: %w", err)
-	}
-	defer parent.Close()
-	if err := parent.Sync(); err != nil {
-		return nil, nil, fmt.Errorf("sync media root: %w", err)
-	}
-	local, err := openMediaDirectory(root, scope)
-	if err != nil {
+	local, err := openMediaDirectory(roots.Attachments, scope)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return nil, nil, err
 	}
 	return local, s.scopedImages(roots.Images, local, scope), nil
@@ -56,7 +43,13 @@ func (s *Store) scopedImages(root, previous *os.Root, scope Scope) *vision.Scope
 }
 
 func openMediaDirectory(root *os.Root, scope Scope) (*os.Root, error) {
-	dir := strconv.FormatInt(scope.id, 10)
+	if root == nil {
+		return nil, os.ErrNotExist
+	}
+	return openMediaChild(root, strconv.FormatInt(scope.id, 10))
+}
+
+func openMediaChild(root *os.Root, dir string) (*os.Root, error) {
 	info, err := root.Lstat(dir)
 	if err != nil {
 		return nil, fmt.Errorf("inspect conversation media directory: %w", err)
@@ -158,6 +151,20 @@ func (s *Store) SaveMedia(ctx context.Context, scope Scope, mediaRoot *os.Root, 
 	return s.saveMedia(ctx, scope, group, parts)
 }
 
+// A removed file must never let a subsequent upload reuse its registered path.
+func checkSharedInboundRef(ctx context.Context, q *db.Queries, ref string) error {
+	exists, err := q.HasSharedInboundRef(ctx, db.HasSharedInboundRefParams{
+		TaggedRef: sharedFilePrefix + ref, PlainRef: ref,
+	})
+	if err != nil {
+		return fmt.Errorf("check shared attachment reference: %w", err)
+	}
+	if exists != 0 {
+		return fs.ErrExist
+	}
+	return nil
+}
+
 func (s *Store) saveMedia(ctx context.Context, scope Scope, group *string, parts []MediaPart) error {
 	bundle := "message:" + parts[0].MessageKey
 	if group != nil {
@@ -190,6 +197,13 @@ func (s *Store) saveMedia(ctx context.Context, scope Scope, group *string, parts
 			}
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
+			}
+			if part.FileRef != nil {
+				if ref, shared := strings.CutPrefix(*part.FileRef, sharedFilePrefix); shared {
+					if err := checkSharedInboundRef(ctx, q, ref); err != nil {
+						return err
+					}
+				}
 			}
 			if err := q.InsertMediaPart(ctx, db.InsertMediaPartParams{
 				ConversationID: scope.id, ExternalMessageKey: part.MessageKey, PartNo: part.Part,
@@ -224,15 +238,19 @@ func (s *Store) checkMediaFiles(scope Scope, mediaRoot *os.Root, parts []MediaPa
 				return err
 			}
 		}
-		if err := syncMediaFile(local, *part.FileRef); err != nil {
+		if err := syncMediaFile(local, *part.FileRef, false); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func syncMediaFile(root *os.Root, ref string) error {
-	file, err := openMediaFile(root, ref)
+func syncMediaFile(root *os.Root, ref string, inbound bool) error {
+	open := openMediaFile
+	if inbound {
+		open = openInboundFile
+	}
+	file, err := open(root, ref)
 	if err != nil {
 		return err
 	}
@@ -267,6 +285,33 @@ func openMediaFile(root *os.Root, ref string) (*os.File, error) {
 		return nil, errors.New("conversation media file must be regular")
 	}
 	return file, nil
+}
+
+// openInboundFile checks every directory before trusting a registered inbound path.
+func openInboundFile(root *os.Root, ref string) (*os.File, error) {
+	dirs, ok := strings.CutPrefix(ref, "media/inbound/")
+	stamp, name, split := strings.Cut(dirs, "/")
+	if !ok || !split || !fs.ValidPath(ref) || strings.Contains(name, "/") {
+		return nil, ErrNotFound
+	}
+	for _, part := range []string{"media", "inbound", stamp} {
+		child, err := openMediaChild(root, part)
+		if err != nil {
+			return nil, err
+		}
+		defer child.Close()
+		root = child
+	}
+	f, err := openMediaFile(root, name)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	if err != nil || info.Size() == 0 {
+		_ = f.Close()
+		return nil, errors.New("inbound attachment is empty or unavailable")
+	}
+	return f, nil
 }
 
 // OpenAttachment resolves a registered non-image member by its native message.
@@ -349,7 +394,7 @@ func (s *Store) Replay(ctx context.Context, scope Scope, roots MediaRoots, after
 	load := func(turnID, seq int64, position int, ids []string) error {
 		for _, id := range ids {
 			if media == nil {
-				if roots.Images == nil || roots.Attachments == nil {
+				if roots.Images == nil {
 					return errors.New("conversation media roots unavailable")
 				}
 				var err error

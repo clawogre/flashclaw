@@ -8,6 +8,7 @@ import (
 	"image/png"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -98,12 +99,12 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	require.NoError(t, err)
 	defer imageRoot.Close()
 	roots := MediaRoots{Images: imageRoot, Attachments: root}
+	require.NoError(t, root.Mkdir(strconv.FormatInt(a.ID(), 10), 0700))
 	aRoot, aMedia, err := store.OpenMedia(roots, a)
 	require.NoError(t, err)
 	defer aRoot.Close()
-	bRoot, bMedia, err := store.OpenMedia(roots, b)
+	_, bMedia, err := store.OpenMedia(roots, b)
 	require.NoError(t, err)
-	defer bRoot.Close()
 	first, err := aMedia.Put(ctx, bytes.NewReader(data[0].Bytes()))
 	require.NoError(t, err)
 	second, err := aMedia.Put(ctx, bytes.NewReader(data[1].Bytes()))
@@ -190,7 +191,7 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, data[0].Bytes(), stored)
 	require.NoDirExists(t, filepath.Join(aRoot.Name(), "image"))
-	require.NoDirExists(t, filepath.Join(bRoot.Name(), "image"))
+	require.NoDirExists(t, filepath.Join(root.Name(), strconv.FormatInt(b.ID(), 10)))
 	legacy := filepath.Join("image", rec.Digest[:2], rec.Digest+rec.Suffix)
 	require.NoError(t, aRoot.MkdirAll(filepath.Dir(legacy), 0700))
 	require.NoError(t, aRoot.WriteFile(legacy, stored, 0600))

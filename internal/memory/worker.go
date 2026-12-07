@@ -40,6 +40,7 @@ func WithTextCounter(count texttokens.Counter) Option {
 
 type Worker struct {
 	files               *os.Root
+	periodParent        *os.Root
 	longTerm            *os.Root
 	workspaceRollups    *workspaceRollups
 	workspaceExtraction *workspaceExtraction
@@ -57,7 +58,12 @@ func Open(workspace, dataDir string, summarize Summarizer, log *zap.Logger, opts
 	if err != nil {
 		return nil, err
 	}
-	defer root.Close()
+	periodParent := root
+	defer func() {
+		if err != nil || periodParent != root {
+			_ = root.Close()
+		}
+	}()
 	longTerm, err := openDir(root, "memory", 0700)
 	if err != nil {
 		return nil, err
@@ -73,13 +79,18 @@ func Open(workspace, dataDir string, summarize Summarizer, log *zap.Logger, opts
 		if err != nil {
 			return nil, err
 		}
-		defer data.Close()
+		defer func() {
+			if err != nil {
+				_ = data.Close()
+			}
+		}()
 		files, err = openDir(data, "memory", 0700)
 		if err != nil {
 			return nil, err
 		}
+		periodParent = data
 	}
-	w := &Worker{files: files, longTerm: longTerm, summarize: summarize, log: log, loc: time.Local}
+	w := &Worker{files: files, periodParent: periodParent, longTerm: longTerm, summarize: summarize, log: log, loc: time.Local}
 	for _, opt := range opts {
 		opt(w)
 	}
@@ -112,7 +123,15 @@ func (w *Worker) Close() error {
 	if w.files != w.longTerm {
 		splitErr = w.longTerm.Close()
 	}
-	return errors.Join(splitErr, w.files.Close())
+	return errors.Join(splitErr, w.files.Close(), w.periodParent.Close())
+}
+
+// openPeriods reopens the generated Markdown directory beneath its anchored parent.
+func (w *Worker) openPeriods(create bool) (*os.Root, error) {
+	if create {
+		return openDir(w.periodParent, "memory", 0700)
+	}
+	return openExistingDir(w.periodParent, "memory", true)
 }
 
 func memoryFailureFields(err error, fields ...zap.Field) []zap.Field {

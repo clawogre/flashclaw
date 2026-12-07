@@ -44,9 +44,9 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 			t.Cleanup(func() { require.NoError(t, root.Close()) })
 			previous := bindTestTopic(t, sqlite.NewChannels(database, sqlite.MediaRoots{Images: root, Attachments: root}), group.UserID, key)
 			for i, name := range []string{"a.pdf", "b.png"} {
-				ref, err := tools.SaveTelegramInbound(previous.Media.Name(), "document", name, strings.NewReader("fixture"), 100, 7)
+				ref, err := tools.SaveTelegramInbound(previous.DataDirectory(), time.Now(), "document", name, "", strings.NewReader("fixture"), 100, 7, nil, nil)
 				require.NoError(t, err)
-				ref = filepath.Join(previous.Media.Name(), filepath.FromSlash(ref))
+				ref = filepath.Join(previous.DataDirectory(), filepath.FromSlash(ref))
 				group.Members = append(group.Members, conversation.MediaGroupMember{MessageID: 20 + i, Reference: ref})
 			}
 			groups := scopedMediaGroups{session: previous, userID: group.UserID}
@@ -55,7 +55,7 @@ func TestDocumentGroupRestoreAcrossStoreReopen(t *testing.T) {
 
 			_, channels := storetest.Open(t, dir)
 			current := bindTestTopic(t, channels, group.UserID, key)
-			media.inboundDir = current.Media.Name()
+			media.dataDir = current.DataDirectory()
 			media.groups = scopedMediaGroups{session: current, userID: group.UserID}
 			reply := mediaGroupReply{kind: "document", userID: 11, messageID: 21}
 			got, err := media.restoreGroup(ctx, key, reply)
@@ -117,7 +117,7 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 	_, channels := storetest.Open(t, media.workspace)
 	scoped := bindTestTopic(t, channels, user, key)
 	history := scoped.History
-	media.inboundDir = scoped.Media.Name()
+	media.dataDir = scoped.DataDirectory()
 	media.groups = scopedMediaGroups{session: scoped, userID: user}
 	queue := newTopicInbox()
 	now := time.Now()

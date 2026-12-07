@@ -61,7 +61,15 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 	if outcome != "" {
 		return nil
 	}
-	body, file, err := openWorkspaceMarkdown(w.files, target)
+	files, err := w.openPeriods(false)
+	if err != nil {
+		return stage("open_period_directory", err)
+	}
+	if files == nil {
+		return errors.New("missing_period_directory")
+	}
+	defer files.Close()
+	body, file, err := openWorkspaceMarkdown(files, target)
 	if err != nil {
 		return stage("read_period_target", err)
 	}
@@ -74,7 +82,7 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 		return stage("read_period_target", err)
 	}
 	if committed {
-		if err := syncMemoryFile(w.files, file); err != nil {
+		if err := syncMemoryFile(files, file); err != nil {
 			return errors.New("sync_period_target")
 		}
 		outcome = "appended"
@@ -82,7 +90,7 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 		if len(body) > requestBudget {
 			return errTooLarge
 		}
-		notes, err := readText(w.files, source, requestBudget)
+		notes, err := readText(files, source, requestBudget)
 		if err != nil {
 			return stage("read_period_source", err)
 		}
@@ -95,7 +103,7 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 		}
 		outcome = "no_change"
 		if addition != "" {
-			if err := publishWorkspaceBlock(w.files, target, marker, string(body), addition); err != nil {
+			if err := publishWorkspaceBlock(files, target, marker, string(body), addition); err != nil {
 				return errors.New("append_period")
 			}
 			outcome = "appended"

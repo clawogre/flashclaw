@@ -203,10 +203,16 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 		return err
 	}
 	defer store.Close()
-	defer root.Close()
+	if root != nil {
+		defer root.Close()
+	}
 	imageBase := layout.DataDir
 	if imageBase == "" {
 		imageBase = layout.WorkDir
+	}
+	imageBase, err = filepath.Abs(imageBase)
+	if err != nil {
+		return fmt.Errorf("resolve workspace data root: %w", err)
 	}
 	imageRoot, err := os.OpenRoot(imageBase)
 	if err != nil {

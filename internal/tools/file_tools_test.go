@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +32,7 @@ func readPrimitive(t *testing.T, workspace string, args ReadArgs) textResult {
 
 func writePrimitive(t *testing.T, workspace string, args WriteArgs) writeResult {
 	t.Helper()
-	v, err := writeFile(workspace, args)
+	v, err := writeFile(workspace, "", args)
 	require.NoError(t, err)
 	return v.(writeResult)
 }
@@ -163,7 +164,7 @@ func testWriteFileCreateInsertOverwrite(t *testing.T) {
 	last := utf8.RuneCountInString(lineText.Content) + 1
 	appended := writePrimitive(t, ws, WriteArgs{Path: path, Content: new("!"), StartChar: &last, ExpectedVersion: &line.Version})
 	require.Equal(t, "a猫\r\n2bc!", readPrimitive(t, ws, ReadArgs{Path: path}).Content, "append did not preserve original bytes")
-	_, err = writeFile(ws, WriteArgs{Path: path, Content: new("stale"), Overwrite: true, ExpectedVersion: &out.Version})
+	_, err = writeFile(ws, "", WriteArgs{Path: path, Content: new("stale"), Overwrite: true, ExpectedVersion: &out.Version})
 	primitiveError(t, err, "write conflict")
 	replaced := writePrimitive(t, ws, WriteArgs{Path: path, Content: new(""), Overwrite: true, ExpectedVersion: &appended.Version})
 	if final := readPrimitive(t, ws, ReadArgs{Path: path}); final.Content != "" || final.Version != "e3b0c442" || final.Version != replaced.Version {
@@ -204,12 +205,12 @@ func testWriteFileRejectsInvalidOperations(t *testing.T) {
 		{WriteArgs{Path: ".", Content: content, Create: true}, "identify a file"},
 		{WriteArgs{Path: ".", Content: content, Overwrite: true, ExpectedVersion: version}, "regular file"},
 	} {
-		_, err := writeFile(ws, tc.args)
+		_, err := writeFile(ws, "", tc.args)
 		primitiveError(t, err, tc.message)
 	}
 	putPrimitiveFile(t, filepath.Join(ws, "max-size"), strings.Repeat("a", maxFileBytes), 0600)
 	capVersion := readPrimitive(t, ws, ReadArgs{Path: "max-size"}).Version
-	_, err := writeFile(ws, WriteArgs{Path: "max-size", Content: content, StartChar: new(1), ExpectedVersion: &capVersion})
+	_, err := writeFile(ws, "", WriteArgs{Path: "max-size", Content: content, StartChar: new(1), ExpectedVersion: &capVersion})
 	primitiveError(t, err, "result would exceed")
 	if current := readPrimitive(t, ws, ReadArgs{Path: "old"}).Content; current != "abc" {
 		t.Fatalf("unexpected write: %q", current)
@@ -259,7 +260,7 @@ func testWriteFileSymlinks(t *testing.T) {
 	if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "updated" || updated.Version != got.Version {
 		t.Fatalf("linked write = %+v, target = %+v", updated, got)
 	}
-	_, err := writeFile(ws, WriteArgs{Path: "alias", Create: true, Content: new("duplicate")})
+	_, err := writeFile(ws, "", WriteArgs{Path: "alias", Create: true, Content: new("duplicate")})
 	primitiveError(t, err, "write conflict")
 	if got, err := os.Readlink(alias); err != nil || got != aliasTarget {
 		t.Fatalf("alias = %q, %v", got, err)
@@ -280,9 +281,9 @@ func testWriteFileSymlinks(t *testing.T) {
 	missing := filepath.Join(dir, "missing.txt")
 	dangling := filepath.Join(ws, "dangling")
 	require.NoError(t, os.Symlink(missing, dangling))
-	_, err = writeFile(ws, WriteArgs{Path: "dangling", Create: true, Content: new("new")})
+	_, err = writeFile(ws, "", WriteArgs{Path: "dangling", Create: true, Content: new("new")})
 	primitiveError(t, err, "write conflict")
-	if _, err := writeFile(ws, WriteArgs{Path: "dangling", Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrNotExist) {
+	if _, err := writeFile(ws, "", WriteArgs{Path: "dangling", Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("overwrite dangling link = %v", err)
 	}
 	if got, err := os.Readlink(dangling); err != nil || got != missing {
@@ -304,7 +305,7 @@ func testWriteFilePermissions(t *testing.T) {
 			t.Skip("the test account can open a read-only file for writing")
 		}
 		version := readPrimitive(t, ws, ReadArgs{Path: target}).Version
-		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
+		if _, err := writeFile(ws, "", WriteArgs{Path: target, Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("write read-only target = %v", err)
 		}
 		if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "abc" {
@@ -329,7 +330,7 @@ func testWriteFilePermissions(t *testing.T) {
 			t.Skip("the test account can write in a read-only directory")
 		}
 		version := readPrimitive(t, ws, ReadArgs{Path: target}).Version
-		if _, err := writeFile(ws, WriteArgs{Path: target, Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
+		if _, err := writeFile(ws, "", WriteArgs{Path: target, Overwrite: true, Content: new("new"), ExpectedVersion: &version}); !errors.Is(err, os.ErrPermission) {
 			t.Fatalf("write in read-only directory = %v", err)
 		}
 		if got := readPrimitive(t, ws, ReadArgs{Path: target}); got.Content != "abc" {
@@ -352,7 +353,7 @@ func testWriteFileConcurrentCreate(t *testing.T) {
 		go func() {
 			<-start
 			content := fmt.Sprintf("writer %d", i)
-			value, err := writeFile(ws, WriteArgs{Path: "shared.txt", Create: true, Content: &content})
+			value, err := writeFile(ws, "", WriteArgs{Path: "shared.txt", Create: true, Content: &content})
 			outcomes <- outcome{content, value, err}
 		}()
 	}
@@ -493,4 +494,44 @@ func TestWorkspaceSkillDiscoveryIgnoresInvalidRoot(t *testing.T) {
 	}
 	_, err := WithSkillCatalog("base", New(filepath.Join(t.TempDir(), "missing")), true)
 	primitiveError(t, err, "discover workspace skills")
+}
+
+func TestRegistryCreateRecreatesDataParents(t *testing.T) {
+	workspace, data, outside := t.TempDir(), t.TempDir(), t.TempDir()
+	registry := NewWithData(workspace, data)
+	write := func(args WriteArgs) string {
+		t.Helper()
+		payload, err := json.Marshal(args)
+		require.NoError(t, err)
+		return registry.Execute(context.Background(), writeFileDefinition.Name, string(payload))
+	}
+	parent := filepath.Join(data, "reports")
+	path := filepath.Join(parent, "weekly", "report.txt")
+	create := WriteArgs{Path: path, Content: new("fixture"), Create: true}
+	require.Contains(t, write(create), `"created":true`)
+	require.NoError(t, os.RemoveAll(parent))
+	for _, edit := range []WriteArgs{
+		{Path: path, Content: new("replace"), Overwrite: true, ExpectedVersion: new("12345678")},
+		{Path: path, Content: new("insert"), StartChar: new(1), ExpectedVersion: new("12345678")},
+	} {
+		require.Contains(t, write(edit), `"error"`)
+		require.NoDirExists(t, parent)
+	}
+	require.Contains(t, write(create), `"created":true`)
+	body, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "fixture", string(body))
+	require.Contains(t, write(create), "create requires a missing file")
+
+	require.Contains(t, write(WriteArgs{Path: "missing/report.txt", Content: new("fixture"), Create: true}), `"error"`)
+	require.NoDirExists(t, filepath.Join(workspace, "missing"))
+
+	require.NoError(t, os.RemoveAll(parent))
+	if err := os.Symlink(outside, parent); err != nil && runtime.GOOS == "windows" {
+		t.Skipf("directory symlinks unavailable: %v", err)
+	} else {
+		require.NoError(t, err)
+	}
+	require.Contains(t, write(create), "real directories")
+	require.NoDirExists(t, filepath.Join(outside, "weekly"))
 }

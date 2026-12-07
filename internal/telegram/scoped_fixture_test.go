@@ -25,7 +25,7 @@ func bindTestTopic(t testing.TB, channels *sqlite.Channels, userID int64, key co
 	t.Helper()
 	session, err := bindTopic(t.Context(), channels, contextTestBotID, userID, map[int64]bool{key.ChatID: true}, key, nil, nil)
 	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, session.Media.Close()) })
+	t.Cleanup(func() { require.NoError(t, session.Close()) })
 	return session
 }
 

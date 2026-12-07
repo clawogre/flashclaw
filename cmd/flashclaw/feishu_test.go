@@ -164,7 +164,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			require.Equal(t, 1, feishuCalls)
 			require.Same(t, registry, feishuRegistry)
 			require.NotNil(t, feishuStorage)
-			require.DirExists(t, historyPath+".media")
+			require.NoDirExists(t, historyPath+".media")
 			require.NoDirExists(t, historyPath+".feishu-images")
 			require.FileExists(t, historyPath)
 			require.NoDirExists(t, filepath.Join(dir, ".flashclaw-feishu"))

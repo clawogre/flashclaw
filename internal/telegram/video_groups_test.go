@@ -23,7 +23,7 @@ import (
 func TestTelegramVideoGroupWiring(t *testing.T) {
 	jpegData, pngData := testAttachmentPhotos(t)
 	for _, backend := range []string{"openai", "codex"} {
-		for _, scenario := range []string{"mixed", "video album", "video", "video note", "oversized member"} {
+		for _, scenario := range []string{"mixed", "video album", "unnamed album", "unnamed album without extensions", "same-name album", "video", "video note", "oversized member"} {
 			t.Run(backend+"/"+scenario, func(t *testing.T) {
 				ctx, requests, provider := tickerTestModel(t, backend)
 				key := tickerTestKey
@@ -31,11 +31,15 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 				history := lane.History
 				const user = 123
 				payloads := map[string]string{"first": jpegData, "second": "synthetic video", "third": pngData}
+				extension := ".mp4"
+				if scenario == "unnamed album without extensions" {
+					extension = ""
+				}
 				var downloaded []string
 				client := &http.Client{Transport: finalReplyTransport(func(r *http.Request) (*http.Response, error) {
 					w := httptest.NewRecorder()
 					for name, body := range payloads {
-						if strings.HasSuffix(r.URL.Path, "/"+name+".mp4") {
+						if strings.HasSuffix(r.URL.Path, "/"+name+extension) {
 							downloaded = append(downloaded, name)
 							_, _ = w.WriteString(body)
 							return w.Result(), nil
@@ -44,8 +48,9 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					return nil, fmt.Errorf("unexpected mock download")
 				})}
 				media := newMediaTransport(t.TempDir(), client)
+				media.now = func() time.Time { return time.Date(2026, 12, 7, 15, 4, 5, 0, time.Local) }
 				media.images = lane.Images
-				media.inboundDir = lane.Media.Name()
+				media.dataDir = lane.DataDirectory()
 				media.groups = scopedMediaGroups{session: lane, userID: user}
 				failures, replies := 0, 0
 				b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
@@ -53,7 +58,7 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					switch method {
 					case "getFile":
 						name := r.FormValue("file_id")
-						telegramOK(w, models.File{FilePath: "fixture/" + name + ".mp4", FileSize: int64(len(payloads[name]))})
+						telegramOK(w, models.File{FilePath: "fixture/" + name + extension, FileSize: int64(len(payloads[name]))})
 					case "sendMessage":
 						if strings.Contains(r.FormValue("text"), "telegram_media_group_unavailable") {
 							failures++
@@ -89,8 +94,16 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					if scenario == "oversized member" {
 						target.Video.FileSize = maxDownloadBytes + 1
 					}
-				case "video album":
-					msgs = append(msgs, makeMessage(21, "first", "first caption"))
+				case "video album", "unnamed album", "unnamed album without extensions", "same-name album":
+					first := makeMessage(21, "first", "first caption")
+					if scenario == "video album" || scenario == "same-name album" {
+						first.Video.FileName = "first.mp4"
+						target.Video.FileName = "second.mp4"
+					}
+					if scenario == "same-name album" {
+						target.Video.FileName = first.Video.FileName
+					}
+					msgs = append(msgs, first)
 				case "video":
 					target.ForwardOrigin = &models.MessageOrigin{}
 				case "video note":
@@ -127,7 +140,7 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					return tickerTestRequest{}
 				}
 				serve(queue.pop())
-				if scenario == "oversized member" {
+				if scenario == "oversized member" || scenario == "same-name album" {
 					select {
 					case req := <-requests:
 						req.reply <- tickerTestResponse{fail: true}
@@ -137,8 +150,27 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 						t.Fatal(ctx.Err())
 					}
 					group, err := media.groups.LoadTelegramMediaGroup(ctx, key, user, "video-group", 0)
-					if err != nil || group.ID != "" || failures != 1 || !slices.Equal(downloaded, []string{"first"}) {
-						t.Fatalf("oversized group did not fail atomically: %v %v", downloaded, err)
+					wantDownloads := []string{"first"}
+					if scenario == "same-name album" {
+						wantDownloads = append(wantDownloads, "second")
+					}
+					if err != nil || group.ID != "" || failures != 1 || !slices.Equal(downloaded, wantDownloads) {
+						t.Fatalf("group did not fail atomically: %v %v", downloaded, err)
+					}
+					if scenario == "same-name album" {
+						dir := filepath.Join(lane.DataDirectory(), "media", "inbound", "261207_150405")
+						entries, err := os.ReadDir(dir)
+						require.NoError(t, err)
+						require.Empty(t, entries)
+						target.MediaGroupID = ""
+						_, retry, ok := route(target, key.ChatID, user, 100, "", nil)
+						require.True(t, ok)
+						retried, err := standaloneVideo(retry).stage(ctx, b, media, key)
+						require.NoError(t, err)
+						require.Len(t, retried.Members, 1)
+						body, err := os.ReadFile(retried.Members[0].Reference)
+						require.NoError(t, err)
+						require.Equal(t, payloads["second"], string(body))
 					}
 					return
 				}
@@ -173,9 +205,29 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 							if member.ImagePart != parts || member.Path != "" || len(req.imageLabels) != 1 || !strings.Contains(req.imageLabels[0], member.Image) {
 								t.Fatalf("wrong image mapping: %+v", member)
 							}
-						} else if !strings.HasPrefix(member.Path, filepath.Join(lane.Media.Name(), "media", "inbound")+string(filepath.Separator)) || member.Image != "" ||
+						} else if !strings.HasPrefix(member.Path, filepath.Join(lane.DataDirectory(), "media", "inbound")+string(filepath.Separator)) || member.Image != "" ||
 							(scenario == "video note") != (member.Kind == "video_note") {
 							t.Fatalf("wrong video mapping: %+v", member)
+						}
+					}
+					if scenario == "video album" {
+						require.Equal(t, filepath.Dir(body.Members[0].Path), filepath.Dir(body.Members[1].Path))
+						require.Equal(t, "first.mp4", filepath.Base(body.Members[0].Path))
+						require.Equal(t, "second.mp4", filepath.Base(body.Members[1].Path))
+					}
+					if strings.HasPrefix(scenario, "unnamed album") {
+						wantExtension := extension
+						if wantExtension == "" {
+							wantExtension = ".bin"
+						}
+						first, second := body.Members[0].Path, body.Members[1].Path
+						require.Equal(t, filepath.Dir(first), filepath.Dir(second))
+						require.NotEqual(t, first, second)
+						for i, file := range []string{first, second} {
+							require.Equal(t, wantExtension, filepath.Ext(file))
+							content, err := os.ReadFile(file)
+							require.NoError(t, err)
+							require.Equal(t, payloads[[]string{"first", "second"}[i]], string(content))
 						}
 					}
 					if scenario == "mixed" && !slices.Equal(req.imageURLs, []string{
@@ -224,6 +276,26 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					}
 				}
 				before := replies
+				// Rebuild the inbox to bypass its in-memory deduplication.
+				queue = newTopicInbox()
+				for _, msg := range msgs {
+					_, original, ok := route(msg, key.ChatID, user, 100, "", nil)
+					require.True(t, ok)
+					require.Equal(t, inboxAccepted, queue.admit(original, now))
+				}
+				serve(queue.pop())
+				select {
+				case req := <-requests:
+					req.reply <- tickerTestResponse{fail: true}
+					t.Fatal("redelivery reached inference after a registered video was deleted")
+				case <-done:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				require.Zero(t, failures)
+				require.Equal(t, before, replies)
+				require.Len(t, downloaded, len(msgs))
+
 				serve(item)
 				select {
 				case req := <-requests:

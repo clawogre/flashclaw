@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 )
@@ -13,19 +14,31 @@ import (
 func TestSaveTelegramInboundSameFilename(t *testing.T) {
 	ws := t.TempDir()
 	const name = "同名 文档.txt"
-	first, err := SaveTelegramInbound(ws, "document", name, strings.NewReader("first"), 100, 5)
+	at := time.Date(2026, 12, 7, 15, 4, 5, 0, time.UTC)
+	first, err := SaveTelegramInbound(ws, at, "document", name, "", strings.NewReader("first"), 100, 5, nil, nil)
 	require.NoError(t, err)
-	second, err := SaveTelegramInbound(ws, "document", name, strings.NewReader("second"), 100, 6)
+	require.Equal(t, "media/inbound/261207_150405/"+name, first)
+	_, err = SaveFeishuInbound(openTestDataRoot(t, ws), at, name, strings.NewReader("second"), 100, nil, func(string) error {
+		t.Error("colliding file reached registration")
+		return nil
+	})
+	require.ErrorIs(t, err, os.ErrExist)
+	_, err = SaveTelegramInbound(ws, at, "document", name, "", strings.NewReader("second"), 100, 6, nil, nil)
+	require.ErrorIs(t, err, os.ErrExist)
+	got, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(first)))
 	require.NoError(t, err)
-	if filepath.Dir(first) == filepath.Dir(second) || filepath.Base(first) != name || filepath.Base(second) != name {
-		t.Fatalf("expected a separate directory for each %q, got %q and %q", name, first, second)
-	}
-	for path, want := range map[string]string{first: "first", second: "second"} {
-		got, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(path)))
-		if err != nil || string(got) != want {
-			t.Errorf("saved data at %q = %q, %v", path, got, err)
-		}
-	}
+	require.Equal(t, "first", string(got))
+	entries, err := os.ReadDir(filepath.Join(ws, filepath.Dir(first)))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
+}
+
+func openTestDataRoot(t *testing.T, dir string) *os.Root {
+	t.Helper()
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, root.Close()) })
+	return root
 }
 
 func TestTelegramMediaRejectsUnsafePaths(t *testing.T) {
@@ -101,7 +114,7 @@ func TestTelegramMediaRejectsUnsafePaths(t *testing.T) {
 		})
 	}
 	if os.Symlink(outside, filepath.Join(ws, "media", "inbound")) == nil {
-		if path, err := SaveTelegramInbound(ws, "document", "../report.txt", strings.NewReader("data"), 20, 4); err == nil || path != "" {
+		if path, err := SaveTelegramInbound(ws, time.Now(), "document", "../report.txt", "", strings.NewReader("data"), 20, 4, nil, nil); err == nil || path != "" {
 			t.Errorf("saved inbound through symlink: %q %v", path, err)
 		}
 		entries, err := os.ReadDir(outside)
@@ -120,7 +133,7 @@ func TestTelegramMediaRejectsUnsafePaths(t *testing.T) {
 
 func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
-	path, err := SaveTelegramInbound(data, "document", "report.txt", strings.NewReader("migrated media"), 100, 14)
+	path, err := SaveTelegramInbound(data, time.Now(), "document", "report.txt", "", strings.NewReader("migrated media"), 100, 14, nil, nil)
 	require.NoError(t, err)
 	registry := NewWithData(work, data)
 	got := registry.Execute(t.Context(), "read_file", `{"path":"`+path+`"}`)
@@ -130,4 +143,21 @@ func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
 	if prompt, err := WithSkillCatalog("", registry, true); err != nil || strings.Contains(prompt, "example") {
 		t.Fatalf("data/skills must not be used for skill discovery: %q, %v", prompt, err)
 	}
+}
+
+func TestSaveTelegramVideoPreservesFirstSameName(t *testing.T) {
+	data := t.TempDir()
+	at := time.Date(2026, 12, 7, 15, 4, 5, 0, time.UTC)
+	ref, err := SaveTelegramInbound(data, at, "video", "clip.mp4", "", strings.NewReader("first"), 100, 5, nil, nil)
+	require.NoError(t, err)
+	require.Equal(t, "media/inbound/261207_150405/clip.mp4", ref)
+	_, err = SaveTelegramInbound(data, at, "video", "clip.mp4", "", strings.NewReader("second"), 100, 6, nil, nil)
+	require.ErrorIs(t, err, os.ErrExist)
+	path := filepath.Join(data, filepath.FromSlash(ref))
+	body, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Equal(t, "first", string(body))
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+	require.Len(t, entries, 1)
 }

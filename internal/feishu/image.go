@@ -135,7 +135,7 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, images vision.St
 	return id, nil
 }
 
-// The SDK reads RawBody eagerly. Apply the limit before handing it a body.
+// Bound resource responses before the SDK or the streaming file path consumes them.
 type imageBoundHTTPClient struct {
 	ordinary http.Client
 	image    http.Client

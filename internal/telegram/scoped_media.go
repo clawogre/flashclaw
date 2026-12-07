@@ -3,7 +3,6 @@ package telegram
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -11,7 +10,6 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/tools"
 )
 
 type scopedMediaGroups struct {
@@ -42,11 +40,10 @@ func (s scopedMediaGroups) SaveTelegramMediaGroup(ctx context.Context, key conve
 		if kind == "photo" {
 			part.Kind, part.ImageID = "image", &member.Reference
 		} else {
-			ref, err := filepath.Rel(s.session.Media.Name(), member.Reference)
+			ref, err := s.session.TelegramInboundRef(member.Reference)
 			if err != nil {
 				return err
 			}
-			ref = filepath.ToSlash(ref)
 			part.FileRef = &ref
 		}
 		parts = append(parts, part)
@@ -90,6 +87,10 @@ func (s scopedMediaGroups) LoadTelegramMediaGroup(ctx context.Context, key conve
 		return conversation.MediaGroup{}, sqlite.ErrNotFound
 	}
 	result := conversation.MediaGroup{ID: nativeGroup, Kind: "photo", UserID: userID}
+	// Album admission only needs the scoped receipt, even if its files were removed.
+	if message == 0 {
+		return result, nil
+	}
 	if parts[0].Kind == "document" || parts[0].Kind == "voice" {
 		result.Kind = parts[0].Kind
 	}
@@ -105,16 +106,30 @@ func (s scopedMediaGroups) LoadTelegramMediaGroup(ctx context.Context, key conve
 		if part.ImageID != nil {
 			member.Kind, member.Reference = "photo", *part.ImageID
 		} else if part.FileRef != nil {
-			if message > 0 {
-				if err := s.session.CheckAttachment(ctx, part.MessageKey, part.Part); err != nil {
-					return conversation.MediaGroup{}, err
-				}
+			member.Reference, err = s.session.TelegramAttachmentPath(ctx, part.MessageKey, part.Part)
+			if err != nil {
+				return conversation.MediaGroup{}, err
 			}
-			member.Reference = filepath.Join(s.session.Media.Name(), filepath.FromSlash(*part.FileRef))
 		}
 		result.Members = append(result.Members, member)
 	}
 	return result, nil
+}
+
+func (s scopedMediaGroups) claimInbound(ctx context.Context) (func(string) error, func()) {
+	var releases []func()
+	return func(ref string) error {
+			release, err := s.session.ClaimInbound(ctx, ref)
+			if err != nil {
+				return err
+			}
+			releases = append(releases, release)
+			return nil
+		}, func() {
+			for _, release := range releases {
+				release()
+			}
+		}
 }
 
 func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, media *mediaTransport, key conversation.Key, item incoming) (string, error) {
@@ -122,16 +137,24 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 	if err != nil {
 		return "", errReceiveMedia
 	}
-	var path string
+	var text string
 	if group.ID != "" {
-		if len(group.Members) != 1 || group.Kind != item.attachment.kind || tools.CheckTelegramInbound(media.inboundRoot(), group.Members[0].Reference) != nil {
+		if len(group.Members) != 1 || group.Kind != item.attachment.kind {
 			return "", errReceiveMedia
 		}
-		path = group.Members[0].Reference
+		text = attachmentText(group.Members[0].Reference, item.attachment)
 	} else {
-		path, err = media.stage(ctx, b, item.attachment)
+		admit, release := s.claimInbound(ctx)
+		defer release()
+		var staged stagedAttachments
+		defer staged.finish()
+		path, err := media.stage(ctx, b, item.attachment, admit, &staged)
 		if err != nil {
 			return "", err
+		}
+		text = attachmentText(path, item.attachment)
+		if text == "" {
+			return "", errReceiveMedia
 		}
 		caption, _ := quoteEventInput(item.attachment.caption)
 		err = s.SaveTelegramMediaGroup(ctx, key, conversation.MediaGroup{
@@ -141,8 +164,8 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 		if err != nil {
 			return "", errReceiveMedia
 		}
+		staged.committed = true
 	}
-	text := attachmentText(path, item.attachment)
 	if text == "" {
 		return "", errReceiveMedia
 	}

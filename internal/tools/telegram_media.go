@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -33,9 +33,10 @@ func inboundDocumentName(original string) string {
 	return name
 }
 
-// SaveTelegramInbound creates a private, unique directory for this attachment
-// and chooses a safe local filename.
-func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxBytes, expectedBytes int64) (string, error) {
+// SaveTelegramInbound publishes a complete attachment under the given second.
+// fallbackStem is a generated name for an unnamed ordinary video only.
+// If track is set, the caller must finish the staged file with the receipt outcome.
+func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbackStem string, src io.Reader, maxBytes, expectedBytes int64, admit func(string) error, track func(func(bool))) (string, error) {
 	var name string
 	useDocumentName := false
 	switch kind {
@@ -49,11 +50,23 @@ func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxByt
 			name = "voice.bin"
 		}
 	case "video", "video_note":
-		switch ext := strings.ToLower(filepath.Ext(fileName)); ext {
+		ext := strings.ToLower(filepath.Ext(fileName))
+		switch ext {
 		case ".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi":
-			name = kind + ext
 		default:
-			name = kind + ".bin"
+			ext = ".bin"
+		}
+		name = kind + ext
+		if kind == "video" {
+			if fallbackStem != "" {
+				if candidate := fallbackStem + ext; inboundDocumentName(candidate) == candidate {
+					name = candidate
+				}
+			} else if ext != ".bin" {
+				if original := inboundDocumentName(fileName); original != inboundDocumentFallback {
+					name = original
+				}
+			}
 		}
 	default:
 		useDocumentName = true
@@ -64,51 +77,7 @@ func SaveTelegramInbound(workspace, kind, fileName string, src io.Reader, maxByt
 		return "", err
 	}
 	defer inbound.Close()
-	dirname := rand.Text()
-	if err := inbound.Mkdir(dirname, 0o700); err != nil {
-		return "", err
-	}
-	dir, _, err := openChildDir(inbound, dirname)
-	if err != nil {
-		_ = inbound.Remove(dirname)
-		return "", err
-	}
-	incomplete := ".partial"
-	// Use a distinct staging name even on case-insensitive filesystems.
-	if strings.EqualFold(incomplete, name) {
-		incomplete = ".download"
-	}
-	saved := false
-	defer func() {
-		if !saved {
-			_ = dir.Remove(incomplete)
-		}
-		_ = dir.Close()
-		if !saved {
-			_ = inbound.Remove(dirname)
-		}
-	}()
-	f, err := dir.OpenFile(incomplete, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return "", err
-	}
-	// Count independently of Telegram metadata and HTTP Content-Length.
-	n, copyErr := io.Copy(f, io.LimitReader(src, maxBytes+1))
-	closeErr := f.Close()
-	if n == 0 || n > maxBytes || (expectedBytes > 0 && n != expectedBytes) || copyErr != nil || closeErr != nil {
-		return "", errors.New("inbound file is empty, too large or incomplete")
-	}
-	err = dir.Rename(incomplete, name)
-	if err != nil && useDocumentName && name != inboundDocumentFallback {
-		// The workspace filesystem may have additional filename restrictions.
-		name = inboundDocumentFallback
-		err = dir.Rename(incomplete, name)
-	}
-	if err != nil {
-		return "", fmt.Errorf("finalize inbound attachment: %w", err)
-	}
-	saved = true
-	return "media/inbound/" + dirname + "/" + name, nil
+	return publishInbound(inbound, at, name, src, maxBytes, expectedBytes, useDocumentName, admit, nil, track)
 }
 
 // OpenTelegramOutbound opens the original file, resolving relative names from
