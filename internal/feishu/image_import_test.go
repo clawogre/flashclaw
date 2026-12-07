@@ -13,7 +13,6 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -87,7 +86,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			}
 
 			dir := t.TempDir()
-			store, channels := storetest.Open(t, dir)
+			_, channels := storetest.Open(t, dir)
 			cfg := fixtureConfig
 			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
 			evt := fixtureEvent(t)
@@ -103,8 +102,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 			chat := value(evt.Event.Message.ChatId)
 			scope := scopeFor(fixtureConfig, incoming{chat: chat, group: tc.group})
 			session := bindFeishuFixture(t, channels, scope)
-			scopedDir := filepath.Join(dir, strconv.FormatInt(resolveFixtureScope(t, store, scope).ID(), 10))
-			obstruction := filepath.Join(scopedDir, "image")
+			obstruction := filepath.Join(dir, "image")
 			if tc.destination == "unsafe" {
 				require.NoError(t, os.WriteFile(obstruction, []byte("synthetic obstruction"), 0600))
 			}

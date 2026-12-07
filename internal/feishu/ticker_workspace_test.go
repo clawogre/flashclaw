@@ -43,12 +43,14 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			ctx := t.Context()
 			cfg := fixtureConfig
 			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
-			store, channels := storetest.Open(t, t.TempDir())
+			data := t.TempDir()
+			store, channels := storetest.Open(t, data)
 			scope := feishuScope{AppID: fixtureConfig.AppID, UserOpenID: fixtureConfig.UserOpenID, ChatID: tc.chat, ChatKind: tc.kind}
 			mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
 			fireHandoffFixture(t, store, mapping)
 			native := resolveFixtureScope(t, store, scope)
-			root := filepath.Join(bindFeishuFixture(t, channels, scope).Media.Name(), "image")
+			bindFeishuFixture(t, channels, scope)
+			root := filepath.Join(data, "image")
 			workspace := t.TempDir()
 			const read = `{"path":"media/inbound/fixture.txt"}`
 			const imageArgs = `{"path":"media/inbound/fixture.png"}`

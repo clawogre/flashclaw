@@ -17,11 +17,21 @@ import (
 	"flashclaw/internal/vision"
 )
 
+// MediaRoots separates image bytes from the conversation directories for ordinary attachments.
+type MediaRoots struct {
+	Images      *os.Root
+	Attachments *os.Root
+}
+
 // OpenMedia binds image storage and file resolution to an authorized conversation.
-func (s *Store) OpenMedia(root *os.Root, scope Scope) (*os.Root, *vision.ScopedStore, error) {
+func (s *Store) OpenMedia(roots MediaRoots, scope Scope) (*os.Root, *vision.ScopedStore, error) {
 	if err := s.check(scope); err != nil {
 		return nil, nil, err
 	}
+	if roots.Images == nil || roots.Attachments == nil {
+		return nil, nil, errors.New("conversation media roots unavailable")
+	}
+	root := roots.Attachments
 	dir := strconv.FormatInt(scope.id, 10)
 	if err := root.MkdirAll(dir, 0700); err != nil {
 		return nil, nil, fmt.Errorf("create conversation media directory: %w", err)
@@ -34,28 +44,36 @@ func (s *Store) OpenMedia(root *os.Root, scope Scope) (*os.Root, *vision.ScopedS
 	if err := parent.Sync(); err != nil {
 		return nil, nil, fmt.Errorf("sync media root: %w", err)
 	}
-	return s.openMedia(root, scope)
+	local, err := openMediaDirectory(root, scope)
+	if err != nil {
+		return nil, nil, err
+	}
+	return local, s.scopedImages(roots.Images, local, scope), nil
 }
 
-func (s *Store) openMedia(root *os.Root, scope Scope) (*os.Root, *vision.ScopedStore, error) {
+func (s *Store) scopedImages(root, previous *os.Root, scope Scope) *vision.ScopedStore {
+	return vision.NewScopedStore(root, previous, imageCatalog{store: s, scope: scope})
+}
+
+func openMediaDirectory(root *os.Root, scope Scope) (*os.Root, error) {
 	dir := strconv.FormatInt(scope.id, 10)
 	info, err := root.Lstat(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("inspect conversation media directory: %w", err)
+		return nil, fmt.Errorf("inspect conversation media directory: %w", err)
 	}
 	if !info.IsDir() {
-		return nil, nil, errors.New("conversation media path must be a real directory")
+		return nil, errors.New("conversation media path must be a real directory")
 	}
 	local, err := root.OpenRoot(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open conversation media directory: %w", err)
+		return nil, fmt.Errorf("open conversation media directory: %w", err)
 	}
 	actual, err := local.Stat(".")
 	if err != nil || !os.SameFile(info, actual) {
 		_ = local.Close()
-		return nil, nil, errors.New("conversation media directory was replaced")
+		return nil, errors.New("conversation media directory was replaced")
 	}
-	return local, vision.NewScopedStore(local, imageCatalog{store: s, scope: scope}), nil
+	return local, nil
 }
 
 type imageCatalog struct {
@@ -197,7 +215,7 @@ func (s *Store) checkMediaFiles(scope Scope, mediaRoot *os.Root, parts []MediaPa
 		}
 		if local == nil {
 			var err error
-			local, _, err = s.openMedia(mediaRoot, scope)
+			local, err = openMediaDirectory(mediaRoot, scope)
 			if err != nil {
 				return err
 			}
@@ -258,7 +276,7 @@ func (s *Store) OpenAttachment(ctx context.Context, scope Scope, mediaRoot *os.R
 	if err != nil {
 		return nil, fmt.Errorf("read conversation media file reference: %w", err)
 	}
-	local, _, err := s.openMedia(mediaRoot, scope)
+	local, err := openMediaDirectory(mediaRoot, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -297,7 +315,7 @@ func (s *Store) mediaBundle(ctx context.Context, scope Scope, message, group str
 // The visitor is called outside the database transaction. No page is returned
 // when a referenced file is unavailable. Callers should discard visitor output
 // on error.
-func (s *Store) Replay(ctx context.Context, scope Scope, mediaRoot *os.Root, after, through int64, limit int,
+func (s *Store) Replay(ctx context.Context, scope Scope, roots MediaRoots, after, through int64, limit int,
 	visit func(turnID, stepSeq int64, callPosition int, id string, img vision.Image)) ([]Turn, error) {
 	turns, err := s.History(ctx, scope, after, through, limit)
 	if err != nil {
@@ -313,14 +331,15 @@ func (s *Store) Replay(ctx context.Context, scope Scope, mediaRoot *os.Root, aft
 	load := func(turnID, seq int64, position int, ids []string) error {
 		for _, id := range ids {
 			if media == nil {
-				if mediaRoot == nil {
-					return errors.New("conversation media root unavailable")
+				if roots.Images == nil || roots.Attachments == nil {
+					return errors.New("conversation media roots unavailable")
 				}
 				var err error
-				root, media, err = s.openMedia(mediaRoot, scope)
-				if err != nil {
+				root, err = openMediaDirectory(roots.Attachments, scope)
+				if err != nil && !errors.Is(err, os.ErrNotExist) {
 					return fmt.Errorf("open replay media directory: %w", err)
 				}
+				media = s.scopedImages(roots.Images, root, scope)
 			}
 			img, err := media.Get(ctx, id)
 			if err != nil {
@@ -347,8 +366,8 @@ func (s *Store) Replay(ctx context.Context, scope Scope, mediaRoot *os.Root, aft
 	return turns, nil
 }
 
-// HasMedia reports whether restoring the database requires its media directory.
-func (s *Store) HasMedia(ctx context.Context) (bool, error) {
-	exists, err := s.queries.HasMedia(ctx)
+// HasAttachments reports whether ordinary files need the conversation media root.
+func (s *Store) HasAttachments(ctx context.Context) (bool, error) {
+	exists, err := s.queries.HasAttachments(ctx)
 	return exists != 0, err
 }

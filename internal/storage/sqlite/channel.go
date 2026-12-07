@@ -14,10 +14,10 @@ import (
 )
 
 // Channels binds the service's serial channel workers to a shared database and
-// media root. The caller owns both and keeps them open until workers stop.
+// media roots. The caller keeps the database and roots open until workers stop.
 type Channels struct {
 	store *Store
-	root  *os.Root
+	roots MediaRoots
 
 	mu              sync.Mutex
 	recovered       map[Scope]bool
@@ -27,8 +27,8 @@ type Channels struct {
 	excludeMemory   bool
 }
 
-func NewChannels(store *Store, root *os.Root) *Channels {
-	return &Channels{store: store, root: root, recovered: make(map[Scope]bool)}
+func NewChannels(store *Store, roots MediaRoots) *Channels {
+	return &Channels{store: store, roots: roots, recovered: make(map[Scope]bool)}
 }
 
 type ChannelSession struct {
@@ -42,7 +42,7 @@ type ChannelSession struct {
 
 // Bind must run in the worker that serializes turns for this native identity.
 func (c *Channels) Bind(ctx context.Context, identity Identity, displayName *string, key conversation.Key, model conversation.Model, authorize Authorize, memoryExcluded bool) (*ChannelSession, error) {
-	if c == nil || c.store == nil || c.root == nil {
+	if c == nil || c.store == nil || c.roots.Attachments == nil || c.roots.Images == nil {
 		return nil, errors.New("shared conversation storage unavailable")
 	}
 	history, err := c.store.BindTextHistory(ctx, identity, displayName, key, authorize, memoryExcluded || c.excludeMemory)
@@ -54,7 +54,7 @@ func (c *Channels) Bind(ctx context.Context, identity Identity, displayName *str
 
 // BindExisting opens a worker wake from its authorized native identity.
 func (c *Channels) BindExisting(ctx context.Context, identity Identity, key conversation.Key, model conversation.Model, authorize Authorize) (*ChannelSession, error) {
-	if c == nil || c.store == nil || c.root == nil {
+	if c == nil || c.store == nil || c.roots.Attachments == nil || c.roots.Images == nil {
 		return nil, errors.New("shared conversation storage unavailable")
 	}
 	scope, err := c.store.Lookup(ctx, identity, authorize)
@@ -78,14 +78,19 @@ func (c *Channels) openSession(ctx context.Context, history *TextHistory, key co
 	if err := c.recover(ctx, history.scope); err != nil {
 		return nil, fmt.Errorf("recover channel session: %w", err)
 	}
-	root, images, err := c.store.OpenMedia(c.root, history.scope)
+	root, images, err := c.OpenMedia(history.scope)
 	if err != nil {
 		return nil, err
 	}
 	return &ChannelSession{
 		History: history, Key: key, Session: conversation.New(model, history, key),
-		Images: channelImages{history: history, storage: images}, Media: root, mediaRoot: c.root,
+		Images: channelImages{history: history, storage: images}, Media: root, mediaRoot: c.roots.Attachments,
 	}, nil
+}
+
+// OpenMedia opens files for a scope already authorized by the caller.
+func (c *Channels) OpenMedia(scope Scope) (*os.Root, *vision.ScopedStore, error) {
+	return c.store.OpenMedia(c.roots, scope)
 }
 
 func (c *Channels) recover(ctx context.Context, scope Scope) error {

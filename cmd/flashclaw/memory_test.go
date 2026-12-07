@@ -139,7 +139,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	firstDay := now.AddDate(0, 0, -oldestDaysAgo)
 	_, err = history.ActivateRollups(ctx, firstDay.Format(time.DateOnly), "UTC")
 	require.NoError(t, err)
-	channels := sqlite.NewChannels(history, root)
+	channels := sqlite.NewChannels(history, sqlite.MediaRoots{Images: root, Attachments: root})
 	channels.SetWorkspaceMemory(2)
 	key := conversation.Key{ChatID: 1}
 	identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42", ChatKind: "private", Chat: "1", Thread: "root"}
@@ -162,7 +162,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}, "", nil, zap.NewNop())
 	require.NoError(t, err)
 	_, stop, err := startMemory(ctx,
-		workspace.Layout{WorkDir: dir}, history, root, channels, provider.summaryModel, zap.NewNop(), recorder)
+		workspace.Layout{WorkDir: dir}, history, channels, provider.summaryModel, zap.NewNop(), recorder)
 	require.NoError(t, err)
 	stopWorker := sync.OnceFunc(stop)
 	defer stopWorker()

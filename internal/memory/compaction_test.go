@@ -152,7 +152,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			root, err := os.OpenRoot(dir)
 			require.NoError(t, err)
 			defer root.Close()
-			media, images, err := store.OpenMedia(root, scope)
+			media, images, err := store.OpenMedia(sqlite.MediaRoots{Images: root, Attachments: root}, scope)
 			require.NoError(t, err)
 			defer media.Close()
 			put := func(width int) string {
@@ -168,14 +168,14 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 				// Only the first image is present, so the fixture can remove its
 				// bytes while retaining the registered attachment reference.
 				var files []string
-				require.NoError(t, fs.WalkDir(media.FS(), "image", func(path string, entry fs.DirEntry, err error) error {
+				require.NoError(t, fs.WalkDir(root.FS(), "image", func(path string, entry fs.DirEntry, err error) error {
 					if err == nil && !entry.IsDir() {
 						files = append(files, path)
 					}
 					return err
 				}))
 				require.Len(t, files, 1)
-				require.NoError(t, media.Remove(files[0]))
+				require.NoError(t, root.Remove(files[0]))
 			}
 			initial := put(3)
 			literal := "image://" + strings.Repeat("0", 40) + ".png"

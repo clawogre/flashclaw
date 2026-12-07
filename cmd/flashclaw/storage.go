@@ -68,13 +68,13 @@ func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 	}
 	mediaPath := path + ".media"
 	if _, err := os.Lstat(mediaPath); errors.Is(err, os.ErrNotExist) {
-		hasMedia, err := store.HasMedia(startup)
-		if err != nil || hasMedia {
+		hasAttachments, err := store.HasAttachments(startup)
+		if err != nil || hasAttachments {
 			_ = store.Close()
 			if err != nil {
-				return nil, nil, "", fmt.Errorf("check workspace media references: %w", err)
+				return nil, nil, "", fmt.Errorf("check workspace attachment references: %w", err)
 			}
-			return nil, nil, "", errors.New("workspace database references media but its media directory is missing")
+			return nil, nil, "", errors.New("workspace database references attachments but its media directory is missing")
 		}
 	}
 	root, err := openPrivateDirectory(mediaPath)

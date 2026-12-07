@@ -12,7 +12,7 @@ import (
 func TestPruneTelegramGroupTimers(t *testing.T) {
 	store, _ := fixtureStore(t)
 	ctx := t.Context()
-	channels := NewChannels(store, nil)
+	channels := NewChannels(store, MediaRoots{})
 
 	base := Identity{Channel: "telegram", Connector: "connection", Principal: "owner",
 		ChatKind: "group", Chat: "removed", Thread: "topic:99"}

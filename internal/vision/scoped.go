@@ -3,6 +3,7 @@ package vision
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -26,14 +27,16 @@ type ScopedCatalog interface {
 	LookupContent(context.Context, string) (ContentRecord, error)
 }
 
-// ScopedStore uses a media directory and catalog already bound to one conversation.
+// ScopedStore shares file storage but authorizes each lookup through its conversation catalog.
 type ScopedStore struct {
-	root    *os.Root
-	catalog ScopedCatalog
+	root     *os.Root
+	previous *os.Root
+	catalog  ScopedCatalog
 }
 
-func NewScopedStore(root *os.Root, catalog ScopedCatalog) *ScopedStore {
-	return &ScopedStore{root: root, catalog: catalog}
+// previous is the conversation-local file root used by the initial single-database release.
+func NewScopedStore(root, previous *os.Root, catalog ScopedCatalog) *ScopedStore {
+	return &ScopedStore{root: root, previous: previous, catalog: catalog}
 }
 
 func (s *ScopedStore) Put(ctx context.Context, source io.Reader) (string, error) {
@@ -55,7 +58,7 @@ func (s *ScopedStore) PutWithPreparation(ctx context.Context, source io.Reader, 
 	}
 	id := img.stored.ID()
 	digest := fmt.Sprintf("%x", sha256.Sum256(img.body))
-	if err := publishImage(s.root, digest+img.stored.Suffix, img.body); err != nil {
+	if err := publishImage(s.root, id, img.body); err != nil {
 		return "", fmt.Errorf("publish conversation image: %w", err)
 	}
 	if err := s.catalog.RegisterContent(ctx, ContentRecord{Metadata: img.stored, Digest: digest}); err != nil {
@@ -75,7 +78,10 @@ func (s *ScopedStore) Get(ctx context.Context, id string) (Image, error) {
 	if rec.ID() != id || !validDigest(rec.Digest) {
 		return Image{}, ErrImageMismatch
 	}
-	body, err := readStoredFile(s.root, imagePath(rec.Digest+rec.Suffix), rec.Size)
+	body, err := readStoredFile(s.root, imagePath(id), rec.Size)
+	if errors.Is(err, os.ErrNotExist) && s.previous != nil {
+		body, err = readStoredFile(s.previous, imagePath(rec.Digest+rec.Suffix), rec.Size)
+	}
 	if err != nil {
 		return Image{}, fmt.Errorf("read conversation image %q: %w", id, err)
 	}

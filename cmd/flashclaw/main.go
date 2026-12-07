@@ -213,11 +213,20 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	}
 	defer store.Close()
 	defer root.Close()
-	channels := sqlite.NewChannels(store, root)
+	imageBase := layout.DataDir
+	if imageBase == "" {
+		imageBase = layout.WorkDir
+	}
+	imageRoot, err := os.OpenRoot(imageBase)
+	if err != nil {
+		return fmt.Errorf("open workspace image base: %w", err)
+	}
+	defer imageRoot.Close()
+	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: imageRoot, Attachments: root})
 	var load func(context.Context) string
 	if cfg.Memory.Enabled {
 		channels.SetWorkspaceMemory(platforms)
-		worker, stop, err := startMemory(ctx, layout, store, root, channels, summary, logger, recorder)
+		worker, stop, err := startMemory(ctx, layout, store, channels, summary, logger, recorder)
 		if err != nil {
 			logger.Error("Start workspace memory worker failed", zap.Error(err))
 			channels.SetWorkspaceMemory(0)

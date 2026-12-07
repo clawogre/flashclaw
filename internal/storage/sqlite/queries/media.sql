@@ -42,5 +42,5 @@ FROM inbound_media m WHERE m.conversation_id=sqlc.arg(conversation_id) AND
       AND b.external_message_key=sqlc.arg(external_message_key))))
 ORDER BY bundle_order;
 
--- name: HasMedia :one
-SELECT CAST(EXISTS(SELECT 1 FROM images UNION ALL SELECT 1 FROM inbound_media WHERE file_ref IS NOT NULL) AS INTEGER);
+-- name: HasAttachments :one
+SELECT CAST(EXISTS(SELECT 1 FROM inbound_media WHERE file_ref IS NOT NULL) AS INTEGER);
