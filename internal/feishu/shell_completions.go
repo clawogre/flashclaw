@@ -64,15 +64,42 @@ func (h *History) shellCompletionSource(tryWake enqueueShellRecoveryWake) timers
 // deliverShellCompletion claims one event from the original mapping. A
 // delivery error leaves the claim consumed because the send may have succeeded.
 func (h *History) deliverShellCompletion(ctx context.Context, mapping sqlite.FeishuMapping, deliver func(context.Context, sqlite.FeishuMapping, conversation.ShellCompletion) error) error {
-	bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellScope)
-	if err != nil {
-		return err
-	}
-	events, err := bound.ClaimShellCompletions(ctx, 1)
+	events, err := h.claimShellCompletions(ctx, mapping, 1)
 	if err != nil || len(events) == 0 {
 		return err
 	}
 	return deliver(ctx, mapping, events[0])
+}
+
+// Both request checkpoints and standalone wakes consume from the same durable queue.
+func (h *History) claimShellCompletions(ctx context.Context, mapping sqlite.FeishuMapping, limit int) ([]conversation.ShellCompletion, error) {
+	bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellScope)
+	if err != nil {
+		return nil, err
+	}
+	return bound.ClaimShellCompletions(ctx, limit)
+}
+
+// The lane serializes turns. Leave the wake pinned even after a claim so rows
+// outside the request budget still have an independent delivery path.
+func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping sqlite.FeishuMapping, h *History, claimed *bool) context.Context {
+	if turn.inbox == nil || turn.scope != mapping.Scope {
+		return ctx
+	}
+	return conversation.WithShellCompletionSource(ctx, func(limit int) ([]conversation.ShellCompletion, error) {
+		turn.inbox.mu.Lock()
+		l := turn.lane
+		ready := l.shell != nil && *l.shell == mapping && l.shellAhead == 0
+		turn.inbox.mu.Unlock()
+		if !ready {
+			return nil, nil
+		}
+		events, err := h.claimShellCompletions(ctx, mapping, limit)
+		if len(events) > 0 {
+			*claimed = true
+		}
+		return events, err
+	})
 }
 
 // Match the inbound private-chat rule as well as the current group allowlist.
