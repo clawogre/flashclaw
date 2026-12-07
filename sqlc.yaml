@@ -1,7 +1,7 @@
 version: "2"
 sql:
   - engine: sqlite
-    schema: internal/storage/sqlite/schema.sql
+    schema: internal/storage/sqlite/migrations
     queries: internal/storage/sqlite/queries
     gen:
       go:

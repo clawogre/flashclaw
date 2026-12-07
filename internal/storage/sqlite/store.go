@@ -4,7 +4,6 @@ package sqlite
 import (
 	"context"
 	"database/sql"
-	_ "embed"
 	"errors"
 	"fmt"
 	"net/url"
@@ -18,10 +17,6 @@ import (
 )
 
 const Filename = "flashclaw.sqlite3"
-const schemaVersion = 2
-
-//go:embed schema.sql
-var schema string
 
 type Store struct {
 	db          *sql.DB
@@ -40,54 +35,20 @@ func OpenExisting(ctx context.Context, path string) (*Store, error) {
 }
 
 func open(ctx context.Context, path string, create bool) (*Store, error) {
-	if path == "" {
-		return nil, errors.New("empty workspace database path")
-	}
-	path, err := filepath.Abs(path)
+	writer, dsn, err := openWriter(path, create)
 	if err != nil {
-		return nil, fmt.Errorf("resolve workspace database path: %w", err)
-	}
-	if err := CheckDatabaseDirectory(filepath.Dir(path)); err != nil {
 		return nil, err
 	}
-	if create {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-		if err == nil {
-			if err := file.Close(); err != nil {
-				return nil, fmt.Errorf("close new workspace database file: %w", err)
-			}
-		} else if !errors.Is(err, os.ErrExist) {
-			return nil, fmt.Errorf("create workspace database file: %w", err)
-		}
-	}
-	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
-		info, err := os.Lstat(path + suffix)
-		if suffix != "" && errors.Is(err, os.ErrNotExist) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("inspect workspace database file: %w", err)
-		}
-		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
-			return nil, fmt.Errorf("workspace database file %q must be private and regular", filepath.Base(path+suffix))
-		}
-	}
-	params := url.Values{
-		"mode":    {"rw"},
-		"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "synchronous(FULL)"},
-		"_txlock": {"immediate"},
-	}
-	dsn := url.URL{Scheme: "file", Path: path, RawQuery: params.Encode()}
-	writer, err := sql.Open("sqlite", dsn.String())
-	if err != nil {
-		return nil, fmt.Errorf("open workspace database: %w", err)
-	}
-	writer.SetMaxOpenConns(1)
-	s := &Store{db: writer, queries: db.New(writer)}
-	if err := s.initialize(ctx, create); err != nil {
+	if err := prepareSchema(ctx, writer, workspaceMigrations, create, false); err != nil {
 		_ = writer.Close()
 		return nil, err
 	}
+	if err := enableWAL(ctx, writer); err != nil {
+		_ = writer.Close()
+		return nil, err
+	}
+	s := &Store{db: writer, queries: db.New(writer)}
+	params := dsn.Query()
 	params.Set("mode", "ro")
 	params.Del("_txlock")
 	dsn.RawQuery = params.Encode()
@@ -102,51 +63,56 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) initialize(ctx context.Context, create bool) error {
-	err := s.transact(ctx, func(tx *sql.Tx) error {
-		var version int
-		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-			return err
-		}
-		switch version {
-		case schemaVersion:
-			var total, expected int
-			if err := tx.QueryRowContext(ctx, `SELECT count(*), count(CASE WHEN name IN (
-				'channel_chats','conversations','context_epochs','turns','turn_steps','tool_calls',
-				'images','inbound_media','session_tickers','ticker_events','shell_jobs',
-				'memory_rollup_settings','memory_rollup_results') THEN 1 END)
-				FROM sqlite_schema WHERE type='table' AND name NOT GLOB 'sqlite_*'`).Scan(&total, &expected); err != nil {
-				return err
-			}
-			if total != 13 || expected != 13 {
-				return errors.New("workspace database does not have the required 13 tables")
-			}
-			return nil
-		case 0:
-			if !create {
-				return errors.New("workspace database was not initialized")
-			}
-			var objects int
-			if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema WHERE name NOT GLOB 'sqlite_*'").Scan(&objects); err != nil {
-				return err
-			}
-			if objects != 0 {
-				return errors.New("unversioned workspace database already contains schema objects")
-			}
-			if _, err := tx.ExecContext(ctx, schema); err != nil {
-				return err
-			}
-			_, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion))
-			return err
-		default:
-			return fmt.Errorf("unsupported workspace schema version %d", version)
-		}
-	})
-	if err != nil {
-		return fmt.Errorf("initialize workspace schema: %w", err)
+func openWriter(path string, create bool) (*sql.DB, url.URL, error) {
+	if path == "" {
+		return nil, url.URL{}, errors.New("empty workspace database path")
 	}
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, url.URL{}, fmt.Errorf("resolve workspace database path: %w", err)
+	}
+	if err := CheckDatabaseDirectory(filepath.Dir(path)); err != nil {
+		return nil, url.URL{}, err
+	}
+	if create {
+		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+		if err == nil {
+			if err := file.Close(); err != nil {
+				return nil, url.URL{}, fmt.Errorf("close new workspace database file: %w", err)
+			}
+		} else if !errors.Is(err, os.ErrExist) {
+			return nil, url.URL{}, fmt.Errorf("create workspace database file: %w", err)
+		}
+	}
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		info, err := os.Lstat(path + suffix)
+		if suffix != "" && errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, url.URL{}, fmt.Errorf("inspect workspace database file: %w", err)
+		}
+		if !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 {
+			return nil, url.URL{}, fmt.Errorf("workspace database file %q must be private and regular", filepath.Base(path+suffix))
+		}
+	}
+	params := url.Values{
+		"mode":    {"rw"},
+		"_pragma": {"busy_timeout(5000)", "foreign_keys(1)", "synchronous(FULL)"},
+		"_txlock": {"immediate"},
+	}
+	dsn := url.URL{Scheme: "file", Path: path, RawQuery: params.Encode()}
+	writer, err := sql.Open("sqlite", dsn.String())
+	if err != nil {
+		return nil, url.URL{}, fmt.Errorf("open workspace database: %w", err)
+	}
+	writer.SetMaxOpenConns(1)
+	return writer, dsn, nil
+}
+
+func enableWAL(ctx context.Context, db *sql.DB) error {
 	var mode string
-	if err := s.db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
+	if err := db.QueryRowContext(ctx, "PRAGMA journal_mode=WAL").Scan(&mode); err != nil {
 		return fmt.Errorf("enable workspace WAL: %w", err)
 	}
 	if mode != "wal" {

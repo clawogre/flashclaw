@@ -84,6 +84,22 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	}
 }
 
+func TestDispatchStorageCommands(t *testing.T) {
+	work, data := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Chmod(data, 0700))
+	writeConfig(t, filepath.Join(data, config.DefaultPath), "{}\n")
+	run := func(command string) error {
+		return dispatch(t.Context(), quietLogger(), []string{"--workspace", work, "--data-dir", data, command}, io.Discard)
+	}
+	path := filepath.Join(data, "database", "flashclaw.sqlite3")
+	require.Error(t, run("migrate-storage"))
+	require.NoFileExists(t, path)
+	require.NoError(t, run("init-storage"))
+	require.NoError(t, run("migrate-storage"))
+	require.FileExists(t, path)
+	require.NoDirExists(t, path+".media")
+}
+
 func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
 	root := t.TempDir()
 	createPrompt(t, root)

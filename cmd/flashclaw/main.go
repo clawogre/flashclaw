@@ -45,7 +45,7 @@ func main() {
 	}
 }
 
-const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id] | init-storage] | flashclaw --version"
+const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id] | init-storage | migrate-storage] | flashclaw --version"
 
 func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
@@ -66,8 +66,9 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 		_, err := fmt.Fprintf(out, "flashclaw %s (commit %s)\n", version, buildCommit())
 		return err
 	}
-	if flags.NArg() > 2 || (flags.NArg() != 0 && flags.Arg(0) != "login" &&
-		(flags.Arg(0) != "init-storage" || flags.NArg() != 1)) {
+	command := flags.Arg(0)
+	if flags.NArg() > 2 || (flags.NArg() != 0 && command != "login" &&
+		(flags.NArg() != 1 || (command != "init-storage" && command != "migrate-storage"))) {
 		return errors.New(usage)
 	}
 	if *dir == "" {
@@ -81,8 +82,15 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	if flags.Arg(0) == "init-storage" {
+	switch command {
+	case "init-storage":
 		return initStorage(ctx, cfg.Storage, layout)
+	case "migrate-storage":
+		path, err := serviceDatabasePath(cfg.Storage, layout)
+		if err != nil {
+			return err
+		}
+		return sqlite.MigrateExisting(ctx, path)
 	}
 	if layout.DataDir != "" && strings.TrimSpace(cfg.Codex.StateDir) == "" {
 		cfg.Codex.StateDir = filepath.Join(layout.DataDir, "credentials", "codex")

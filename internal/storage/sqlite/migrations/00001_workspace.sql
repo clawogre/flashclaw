@@ -1,3 +1,7 @@
+-- +goose Up
+-- "FCLW" identifies the new single database, not either retired database.
+PRAGMA application_id = 1178815575;
+
 CREATE TABLE channel_chats (
     id INTEGER PRIMARY KEY,
     channel TEXT NOT NULL CHECK (channel IN ('telegram', 'feishu')),

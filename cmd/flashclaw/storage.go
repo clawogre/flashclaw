@@ -65,7 +65,7 @@ func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 	defer cancel()
 	store, err := sqlite.OpenExisting(startup, path)
 	if err != nil {
-		return nil, nil, "", fmt.Errorf("open prepared workspace database: %w (see docs/sqlite-cutover.md; use init-storage to prepare a new empty database)", err)
+		return nil, nil, "", fmt.Errorf("open prepared workspace database: %w (see docs/sqlite-cutover.md)", err)
 	}
 	mediaPath := path + ".media"
 	if _, err := os.Lstat(mediaPath); errors.Is(err, os.ErrNotExist) {
