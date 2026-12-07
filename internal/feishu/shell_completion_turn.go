@@ -33,8 +33,13 @@ func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping 
 }
 
 func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
-	ctx = conversation.WithFeishuShellCompletionHistory(turnContext{ctx})
-	if err := b.deliverScopedShellCompletion(ctx, mapping); err != nil && ctx.Err() == nil {
+	queueTurn, _ := ctx.(queuedTurnContext)
+	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
+	completed := false
+	defer queueTurn.observeShutdown(ctx, &completed)
+	err := b.deliverScopedShellCompletion(ctx, mapping)
+	completed = err == nil
+	if err != nil && ctx.Err() == nil {
 		b.logger.Warn("Feishu shell completion delivery failed")
 	}
 }
@@ -66,19 +71,23 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	images, err := b.scopedImages(ctx, mapping.Key, mapping.Scope)
 	b.warnImageReplay(err)
 	modelCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(modelCtx, images))
+	savedFinal := false
+	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
 	if err != nil || silent {
 		return err
 	}
 
+	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
+	defer releaseDelivery()
 	content := richText(reply)
-	if err := b.scoped.Authorize(ctx, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
+	if err := b.scoped.Authorize(delivery, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := delivery.Err(); err != nil {
 		return err
 	}
 	// Job IDs are durable and unique in the store. Keep their send keys
 	// independent of inbound message IDs and timer turn IDs.
-	return b.shellPost(ctx, mapping.Scope.ChatID, "shell_completion\x00"+event.ID, content)
+	return b.shellPost(delivery, mapping.Scope.ChatID, "shell_completion\x00"+event.ID, content)
 }

@@ -2,13 +2,8 @@ package telegram
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"testing/synctest"
 
@@ -20,96 +15,26 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-func TestRecoveryMarkerProgressNormalization(t *testing.T) {
-	// The supplementary character contributes two UTF-16 code units.
-	exact := strings.Repeat("a", turnProgressMaxUTF16-2) + "😀"
-	for _, tc := range []struct {
-		name     string
-		progress acknowledgedProgress
-		want     acknowledgedProgress
-	}{
-		{name: "zero message ID", progress: acknowledgedProgress{Text: "progress"}},
-		{name: "negative message ID", progress: acknowledgedProgress{MessageID: -1, Text: "progress"}},
-		{name: "over limit", progress: acknowledgedProgress{MessageID: 5, Text: exact + "a"}},
-		{name: "empty text", progress: acknowledgedProgress{MessageID: 5}, want: acknowledgedProgress{MessageID: 5}},
-		{name: "exact limit", progress: acknowledgedProgress{MessageID: 5, Text: exact}, want: acknowledgedProgress{MessageID: 5, Text: exact}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			key := conversation.Key{ChatID: -9, ThreadID: 4}
-			t.Run("save", func(t *testing.T) {
-				store := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 7}
-				require.NoError(t, store.save(key, tc.progress))
-
-				data, err := os.ReadFile(store.name(key))
-				require.NoError(t, err)
-				var stored acknowledgedProgress
-				require.NoError(t, json.Unmarshal(data, &stored))
-				assert.Equal(t, tc.want, stored)
-			})
-			t.Run("list authorized", func(t *testing.T) {
-				store := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 7}
-				require.NoError(t, os.Mkdir(store.directory, 0700))
-				data, err := json.Marshal(tc.progress)
-				require.NoError(t, err)
-				require.NoError(t, os.WriteFile(store.name(key), data, 0600))
-
-				markers, err := store.listAuthorized(map[int64]bool{key.ChatID: true})
-				require.NoError(t, err)
-				assert.Equal(t, []recoveryMarker{{key: key, progress: tc.want}}, markers)
-			})
-		})
-	}
-}
-
-func TestRecoveryMarkerAuthorizationAndClaim(t *testing.T) {
-	store := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 7}
-	allowed := conversation.Key{ChatID: -9, ThreadID: 4}
-	denied := conversation.Key{ChatID: -10, ThreadID: 4}
-	otherUser := store
-	otherUser.userID++
-	progress := acknowledgedProgress{MessageID: 505, Text: "fixture progress"}
-	require.NoError(t, store.save(allowed, progress))
-	require.NoError(t, store.save(denied, acknowledgedProgress{}))
-	require.NoError(t, otherUser.save(allowed, acknowledgedProgress{}))
-	markers, err := store.listAuthorized(map[int64]bool{allowed.ChatID: true})
-	require.NoError(t, err)
-	require.Equal(t, []recoveryMarker{{key: allowed, progress: progress}}, markers)
-
-	marker := markers[0]
-	notices, turns := 0, 0
-	send := func(_ context.Context, key conversation.Key, id int, text string) error {
-		notices++
-		assert.Equal(t, allowed, key)
-		assert.Equal(t, 505, id)
-		assert.Equal(t, "fixture progress\n"+restartProgressLine, text)
-		return nil
-	}
-	turn := func(context.Context) error {
-		turns++
-		return nil
-	}
-	stopped, cancel := context.WithCancel(t.Context())
-	cancel()
-	require.ErrorIs(t, marker.resume(stopped, store.claim, send, turn), context.Canceled)
-	markers, err = store.listAuthorized(map[int64]bool{allowed.ChatID: true})
-	require.NoError(t, err)
-	require.Len(t, markers, 1)
-	require.NoError(t, marker.resume(t.Context(), store.claim, send, turn))
-	require.NoError(t, marker.resume(t.Context(), store.claim, send, turn))
-	assert.Equal(t, 1, notices)
-	assert.Equal(t, 1, turns)
-}
-
-func TestRecoveryNoticeDoesNotRetryUncertainEdit(t *testing.T) {
-	uncertain := errors.New("synthetic uncertain edit")
-	marker := recoveryMarker{progress: acknowledgedProgress{MessageID: 3, Text: "progress"}}
-	var ids []int
-	err := marker.announce(t.Context(), func(_ context.Context, _ conversation.Key, id int, _ string) error {
-		ids = append(ids, id)
-		return uncertain
-	})
-	require.ErrorIs(t, err, uncertain)
-	assert.Equal(t, []int{3}, ids)
+func recoveryFixture(progress conversation.RecoveryProgress) (*conversation.Recovery, *conversation.RecoveryProgress) {
+	pending := progress.MessageID != ""
+	return &conversation.Recovery{
+		Claim: func(context.Context) (conversation.RecoveryProgress, bool, error) {
+			claimed := pending
+			pending = false
+			return progress, claimed, nil
+		},
+		Save: func(_ context.Context, receipt conversation.RecoveryProgress) error {
+			if receipt.MessageID != "" {
+				progress = receipt
+			}
+			pending = true
+			return nil
+		},
+		RecordProgress: func(_ context.Context, receipt conversation.RecoveryProgress) error {
+			progress = receipt
+			return nil
+		},
+	}, &progress
 }
 
 func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
@@ -123,11 +48,9 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				require.NoError(t, store.FinishTurn(t.Context(), key, id, "prior answer"))
 				ctx, requests, provider := tickerTestModel(t, backend)
 				ctx, cancel := context.WithCancel(ctx)
-				files := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 9}
-				marker := recoveryMarker{key: key, progress: acknowledgedProgress{MessageID: 505, Text: "earlier progress"}}
-				require.NoError(t, files.save(key, marker.progress))
+				state, _ := recoveryFixture(conversation.RecoveryProgress{MessageID: "505", Text: "earlier progress"})
 				ready := make(chan struct{})
-				ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{marker: marker, store: files, ready: ready})
+				ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: state, ready: ready, authorized: func(context.Context) bool { return true }})
 				outputs := make(chan contextTestOutput, 12)
 				edits := make(chan string, 1)
 				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
@@ -216,14 +139,13 @@ func TestRecoveryWorkerPreservesMarkerAcrossStopBeforeDispatch(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			key := tickerTestKey
-			files := recoveryFiles{directory: filepath.Join(t.TempDir(), "recovery"), userID: 9}
-			marker := recoveryMarker{key: key, progress: acknowledgedProgress{MessageID: 505, Text: "original progress"}}
-			require.NoError(t, files.save(key, marker.progress))
+			original := conversation.RecoveryProgress{MessageID: "505", Text: "original progress"}
+			state, _ := recoveryFixture(original)
 			work, stop := context.WithCancelCause(t.Context())
 			defer stop(nil)
 			ctx := conversation.WithShutdownGrace(work, t.Context())
 			ready := make(chan struct{})
-			ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{marker: marker, store: files, ready: ready})
+			ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: state, ready: ready, authorized: func(context.Context) bool { return true }})
 			green, orange := 0, 0
 			opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 				switch method {
@@ -254,17 +176,17 @@ func TestRecoveryWorkerPreservesMarkerAcrossStopBeforeDispatch(t *testing.T) {
 				return "", conversation.ErrShutdown
 			})
 			serve(ctx, b, key, queue, provider, &summaryTurnHistory{}, zap.NewNop(), nil, nil)
-			markers, err := files.listAuthorized(map[int64]bool{key.ChatID: true})
+			receipt, claimed, err := state.Claim(t.Context())
 			require.NoError(t, err)
-			require.Len(t, markers, 1)
+			require.True(t, claimed)
 			if duringNotice {
 				assert.Equal(t, 1, green)
 				assert.Zero(t, orange)
-				assert.Equal(t, acknowledgedProgress{}, markers[0].progress)
+				assert.Equal(t, original, receipt)
 			} else {
 				assert.Zero(t, green)
 				assert.Equal(t, 1, orange)
-				assert.Equal(t, marker, markers[0])
+				assert.Equal(t, conversation.RecoveryProgress{MessageID: "505", Text: "🟠 已丢弃消息「queued」"}, receipt)
 			}
 		})
 	}

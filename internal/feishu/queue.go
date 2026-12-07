@@ -9,6 +9,7 @@ import (
 
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
+	"flashclaw/internal/conversation"
 )
 
 const (
@@ -28,10 +29,11 @@ var (
 // queuedTurnContext identifies the queue-owned timeout and its live parent.
 type queuedTurnContext struct {
 	context.Context
-	parent context.Context
-	inbox  *inbox
-	lane   *lane
-	scope  feishuScope
+	parent   context.Context
+	inbox    *inbox
+	lane     *lane
+	scope    feishuScope
+	recovery *laneRecovery
 }
 
 type messageKey struct{ chat, id string }
@@ -50,6 +52,7 @@ type laneWork struct {
 	message incoming
 	timer   *tickerWake
 	shell   *feishuMapping
+	restart bool
 }
 
 type lane struct {
@@ -74,6 +77,10 @@ type inbox struct {
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
 	handleShell func(context.Context, feishuMapping)
+	restartBot  *bot
+	intake      context.Context
+	observeStop func()
+	capacity    chan struct{}
 	mu          sync.Mutex
 	workers     sync.WaitGroup
 	lanes       map[feishuScope]*lane
@@ -84,13 +91,16 @@ type inbox struct {
 
 func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
 	ctx, cancel := context.WithCancel(ctx)
-	return &inbox{cfg: cfg, ctx: ctx, cancel: cancel, handle: handle,
+	return &inbox{cfg: cfg, ctx: ctx, intake: ctx, cancel: cancel, handle: handle, capacity: make(chan struct{}, 1),
 		debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
 func (q *inbox) submit(ctx context.Context, in incoming) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	if err := q.intake.Err(); err != nil {
+		return err
+	}
 	if err := q.ctx.Err(); err != nil {
 		return err
 	}
@@ -125,7 +135,7 @@ func (q *inbox) tryAdmitTimer(ctx context.Context, wake tickerWake) bool {
 		return false
 	}
 	defer q.mu.Unlock()
-	if q.handleTimer == nil || q.ctx.Err() != nil || ctx.Err() != nil ||
+	if q.handleTimer == nil || q.intake.Err() != nil || q.ctx.Err() != nil || ctx.Err() != nil ||
 		!wake.mapping.Valid() || !allowsScope(q.cfg, wake.mapping.Scope) {
 		return false
 	}
@@ -151,7 +161,7 @@ func (q *inbox) tryAdmitShellCompletion(ctx context.Context, mapping feishuMappi
 		return false
 	}
 	defer q.mu.Unlock()
-	if q.handleShell == nil || q.ctx.Err() != nil || ctx.Err() != nil ||
+	if q.handleShell == nil || q.intake.Err() != nil || q.ctx.Err() != nil || ctx.Err() != nil ||
 		!mapping.Valid() || !allowsScope(q.cfg, mapping.Scope) {
 		return false
 	}
@@ -163,6 +173,19 @@ func (q *inbox) tryAdmitShellCompletion(ctx context.Context, mapping feishuMappi
 		return false
 	}
 	q.enqueue(mapping.Scope, laneWork{shell: &mapping})
+	return true
+}
+
+func (q *inbox) tryAdmitRestart(ctx context.Context, scope feishuScope) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.intake.Err() != nil || q.ctx.Err() != nil || ctx.Err() != nil || !q.restartBot.authorizes(scope) {
+		return true
+	}
+	if q.full(q.lanes[scope]) {
+		return false
+	}
+	q.enqueue(scope, laneWork{restart: true})
 	return true
 }
 
@@ -203,14 +226,33 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 	defer q.workers.Done()
 	for {
-		if q.ctx.Err() == nil {
+		var recovery *conversation.Recovery
+		if q.restartBot != nil {
+			recovery = q.restartBot.storage.RestartRecovery(feishuIdentity(scope), q.restartBot.authorizeIdentity)
+		}
+		state := new(laneRecovery)
+		if q.observeStop != nil {
+			q.observeStop()
+		}
+		handled := q.intake.Err() == nil && q.ctx.Err() == nil
+		if handled {
 			ctx, cancel := context.WithTimeoutCause(q.ctx, turnTimeout, errTurnTimeout)
-			turn := queuedTurnContext{Context: ctx, parent: q.ctx, inbox: q, lane: l, scope: scope}
-			if work.timer != nil {
-				q.mu.Lock()
-				allowed := allowsScope(q.cfg, scope)
-				q.mu.Unlock()
-				if allowed && ctx.Err() == nil {
+			turn := queuedTurnContext{Context: ctx, parent: q.ctx, inbox: q, lane: l, scope: scope, recovery: state}
+			if work.restart {
+				b := *q.restartBot
+				recovery.Resume(turn, b.logger, func(ctx context.Context) bool {
+					return turn.owns(ctx, scope) && b.authorizeIdentity(ctx, feishuIdentity(scope)) == nil
+				}, func(ctx context.Context, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
+					progress, err := b.restartNotice(ctx, scope, previous)
+					if err == nil {
+						state.progress = progress
+					}
+					return progress, err
+				}, func(ctx context.Context) {
+					b.serveTurn(ctx, incoming{}, &scope)
+				})
+			} else if work.timer != nil {
+				if turn.owns(ctx, scope) && allowsScope(q.cfg, scope) {
 					q.handleTimer(turn, *work.timer)
 				}
 			} else if work.shell != nil {
@@ -226,7 +268,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			l.timer = nil
 		} else if work.shell != nil {
 			l.shell = nil
-		} else {
+		} else if !work.restart {
 			q.complete(admissionKey{scope: scope, id: work.message.id})
 		}
 		for _, id := range l.consumed {
@@ -234,6 +276,36 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		}
 		clear(l.consumed)
 		l.consumed = l.consumed[:0]
+		if q.observeStop != nil {
+			q.observeStop()
+		}
+		if conversation.IsShutdown(q.ctx) && recovery != nil {
+			dropped := state.dropped
+			if !handled && work.message.id != "" {
+				dropped = append(dropped, feishuDropped(work.message))
+			}
+			for _, next := range l.waiting {
+				if next.message.id != "" {
+					dropped = append(dropped, feishuDropped(next.message))
+					delete(q.seen, admissionKey{scope: scope, id: next.message.id})
+				}
+			}
+			q.pending -= l.waitCount()
+			q.mu.Unlock()
+			// Keep ownership while persisting and publishing the stopped lane.
+			recovery.Interrupted = state.interrupted
+			q.restartBot.stopLane(q.ctx, scope, recovery, state.progress, dropped)
+			q.mu.Lock()
+			delete(q.lanes, scope)
+			q.mu.Unlock()
+			return
+		}
+		if recovery != nil {
+			select {
+			case q.capacity <- struct{}{}:
+			default:
+			}
+		}
 		switch {
 		case l.shell != nil && l.shellAhead == 0:
 			work = laneWork{shell: l.shell}

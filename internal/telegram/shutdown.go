@@ -5,7 +5,6 @@ import (
 	"errors"
 	"strings"
 	"sync"
-	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -14,52 +13,7 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-const shutdownTimeout = time.Minute
-
-const shutdownProgressLine = "🔴 服务正在退出…"
-
-// The service owns one grace period for every topic. Ordinary startup cleanup
-// cancels both lifetimes immediately.
-func serviceShutdown(parent context.Context) (work, output context.Context, observeStop, closeService func()) {
-	base := context.WithoutCancel(parent)
-	endDeadline := func() {}
-	if deadline, ok := parent.Deadline(); ok {
-		base, endDeadline = context.WithDeadline(base, deadline)
-	}
-	immediate, cancelWork := context.WithCancelCause(base)
-	grace, cancelGrace := context.WithCancelCause(base)
-	var mu sync.Mutex
-	var timer *time.Timer
-	closed := false
-	begin := func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if closed || timer != nil {
-			return
-		}
-		timer = time.AfterFunc(shutdownTimeout, func() { cancelGrace(context.DeadlineExceeded) })
-		cancelWork(conversation.ErrShutdown)
-	}
-	unwatch := context.AfterFunc(parent, begin)
-	observeStop = func() {
-		if parent.Err() != nil {
-			begin()
-		}
-	}
-	observeStop()
-	return conversation.WithShutdownGrace(immediate, grace), grace, observeStop, func() {
-		unwatch()
-		mu.Lock()
-		defer mu.Unlock()
-		closed = true
-		if timer != nil {
-			timer.Stop()
-		}
-		cancelWork(context.Canceled)
-		cancelGrace(context.Canceled)
-		endDeadline()
-	}
-}
+const shutdownProgressLine = conversation.ShutdownProgressLine
 
 type topicShutdownKey struct{}
 

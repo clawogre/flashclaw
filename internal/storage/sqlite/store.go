@@ -159,7 +159,7 @@ func CheckDatabaseDirectory(path string) error {
 	return nil
 }
 
-// CheckFreshDestination rejects database sidecars and media or restart files
+// CheckFreshDestination rejects database sidecars and media files
 // left by another database at the same destination.
 func CheckFreshDestination(path string) error {
 	parent := filepath.Dir(path)
@@ -177,10 +177,7 @@ func CheckFreshDestination(path string) error {
 			continue
 		}
 		switch suffix {
-		case "", "-wal", "-shm", "-journal", ".media", ".telegram-recovery":
-			return fmt.Errorf("destination %q must be absent", entry.Name())
-		}
-		if strings.HasPrefix(suffix, ".telegram-recovery.") {
+		case "", "-wal", "-shm", "-journal", ".media":
 			return fmt.Errorf("destination %q must be absent", entry.Name())
 		}
 	}

@@ -110,6 +110,8 @@ func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key)
 
 func (work laneWork) kind() string {
 	switch {
+	case work.restart:
+		return "重启恢复"
 	case work.timer != nil:
 		return "定时器"
 	case work.shell != nil:

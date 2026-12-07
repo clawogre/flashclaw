@@ -106,7 +106,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		allowedChats[id] = true
 	}
 	intake := ctx
-	ctx, grace, observeStop, closeService := serviceShutdown(intake)
+	ctx, grace, observeStop, closeService := conversation.ServiceShutdown(intake)
 	outbox := newTelegramOutbox(grace, logger)
 	defer func() {
 		closeService()
@@ -150,9 +150,9 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	topics := make(map[conversation.Key]*topicWorker)
 	var traceNames map[int64]*chatTraceName
 
-	recovery, _ := ctx.Value(recoveryStoreKey{}).(recoveryFiles)
 	pollingClient := &recoveryPollingClient{mediaAPIClient: mediaAPIClient{httpClient}, ready: make(chan struct{})}
-	recoveryByTopic := make(map[conversation.Key]recoveryMarker)
+	recoveryByTopic := make(map[conversation.Key]bool)
+	recoverySlots := make(chan struct{}, maxTopics)
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool, chatName *string) *topicWorker {
 		if !allowedChats[k.ChatID] {
@@ -163,18 +163,30 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		if worker := topics[k]; worker != nil || !create || !acceptTopics || intake.Err() != nil || ctx.Err() != nil {
 			return worker
 		}
-		if len(topics) >= maxTopics {
+		// Previously admitted work may span several shutdowns. Keep the
+		// ordinary topic limit and bound concurrent restart attempts separately.
+		if len(topics) >= maxTopics && !recoveryByTopic[k] {
 			logger.Warn("topic limit reached; update skipped")
 			return nil
 		}
 		worker := &topicWorker{queue: newTopicInbox()}
 		worker.queue.lifetime = intake
 		topicCtx := ctx
-		if marker, ok := recoveryByTopic[k]; ok {
-			topicCtx = context.WithValue(topicCtx, recoveryWorkKey{}, recoveryWork{
-				marker: marker, store: recovery, ready: pollingClient.ready,
-			})
+		identity := topicIdentity(b.ID(), userID, k)
+		authorize := authorizeTopics(b.ID(), userID, allowedChats)
+		recovery := recoveryWork{
+			state: storage.RestartRecovery(identity, authorize),
+			authorized: func(ctx context.Context) bool {
+				topicsMu.Lock()
+				owned := topics[k] == worker
+				topicsMu.Unlock()
+				return owned && authorize(ctx, identity) == nil
+			},
 		}
+		if recoveryByTopic[k] {
+			recovery.ready, recovery.slots = pollingClient.ready, recoverySlots
+		}
+		topicCtx = context.WithValue(topicCtx, recoveryWorkKey{}, recovery)
 		if label := traceNames[k.ChatID]; label != nil {
 			topicCtx = context.WithValue(topicCtx, chatTraceNameKey{}, label)
 		}
@@ -187,6 +199,11 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			scoped, err := bindTopic(topicCtx, storage, b.ID(), userID, allowedChats, k, chatName, model)
 			if err != nil {
 				logger.Warn("Telegram conversation unavailable", zap.Error(err))
+				if conversation.IsShutdown(topicCtx) {
+					recovery.state.Stop(topicCtx, worker.queue.discardStopped(incoming{}), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
+						return recoveryReceipt(new(topicShutdown).publish(ctx, b, k, lines, logger))
+					})
+				}
 				topicsMu.Lock()
 				delete(topics, k)
 				topicsMu.Unlock()
@@ -391,10 +408,6 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	}
 	storage.RegisterConnection(identity.Channel, identity.Connector, identity.Principal, authorize)
 	traceStore := scopedTraceNames{storage: storage, botID: b.ID(), userID: userID, authorize: authorize}
-	if recovery.directory != "" {
-		recovery.directory += "." + strconv.FormatInt(b.ID(), 10)
-		ctx = WithRecoveryDirectory(ctx, recovery.directory, recovery.userID)
-	}
 	if tracing.Enabled(ctx) {
 		traceNames = make(map[int64]*chatTraceName, len(chatIDs))
 		writer := new(chatTraceNameWriter)
@@ -403,17 +416,13 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		}
 		stopTraceNames = writer.start(ctx)
 	}
-	var markers []recoveryMarker
-	if recovery.directory != "" && recovery.userID == userID {
-		markers, err = recovery.listAuthorized(allowedChats)
-		if err != nil {
-			logger.Warn("Load Telegram restart markers failed", zap.Error(err))
-		}
-		for _, marker := range markers {
-			if authorize(ctx, topicIdentity(b.ID(), userID, marker.key)) != nil {
-				continue
-			}
-			recoveryByTopic[marker.key] = marker
+	candidates, err := storage.RestartCandidates(ctx, identity, authorize)
+	if err != nil && ctx.Err() == nil {
+		logger.Warn("Load Telegram restart markers failed", zap.Error(err))
+	}
+	for _, candidate := range candidates {
+		if key, err := keyForIdentity(candidate); err == nil {
+			recoveryByTopic[key] = true
 		}
 	}
 	registerContextCommands(b, enqueueMessage)
@@ -434,10 +443,8 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 				sendDebugSnapshot(context.WithValue(intake, outboxKey{}, outbox), b, snapshot, logger)
 			})
 		})
-	for _, marker := range markers {
-		if _, ok := recoveryByTopic[marker.key]; ok {
-			topic(b, marker.key, true, nil)
-		}
+	for key := range recoveryByTopic {
+		topic(b, key, true, nil)
 	}
 	for _, chatID := range chatIDs {
 		setContextCommandMenu(ctx, b, chatID, userID, logger)
@@ -550,36 +557,16 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 	shutdown := new(topicShutdown)
 	ctx = context.WithValue(ctx, topicShutdownKey{}, shutdown)
 	var selected incoming
-	recovery, hasRecovery := ctx.Value(recoveryWorkKey{}).(recoveryWork)
-	claimedRecovery, startedRecovery := false, false
+	recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
+	if recovery.state == nil {
+		recovery.state = new(conversation.Recovery)
+	}
 	defer func() {
-		if !conversation.IsShutdown(ctx) {
-			return
-		}
-		lines := queue.discardStopped(selected)
-		if shutdown.interrupted {
-			lines = append([]string{shutdownProgressLine}, lines...)
-		}
-		if len(lines) == 0 && (!claimedRecovery || startedRecovery) {
-			return
-		}
-		store, persist := ctx.Value(recoveryStoreKey{}).(recoveryFiles)
-		if hasRecovery {
-			// An unclaimed marker already describes this topic. A claimed
-			// marker needs replacing if stop prevented recovery dispatch.
-			store, persist = recovery.store, claimedRecovery
-		}
-		if persist {
-			if err := store.save(k, acknowledgedProgress{}); err != nil {
-				logger.Warn("Save Telegram shutdown recovery marker failed", zap.Error(err))
-				persist = false
-			}
-		}
-		progress := shutdown.publish(ctx, b, k, lines, logger)
-		if persist && progress.MessageID != 0 {
-			if err := store.save(k, progress); err != nil {
-				logger.Warn("Update Telegram shutdown recovery marker failed", zap.Error(err))
-			}
+		if conversation.IsShutdown(ctx) {
+			recovery.state.Interrupted = shutdown.interrupted
+			recovery.state.Stop(ctx, queue.discardStopped(selected), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
+				return recoveryReceipt(shutdown.publish(ctx, b, k, lines, logger))
+			})
 		}
 	}()
 	var active *pendingQuestion
@@ -594,33 +581,34 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 		}()
 		defer func() { cancel(); <-done }()
 	}
-	if hasRecovery {
+	if recovery.ready != nil {
 		select {
 		case <-ctx.Done():
 			return
 		case <-recovery.ready:
 		}
-		err := recovery.marker.resume(ctx, func(key conversation.Key) (bool, error) {
-			claimed, err := recovery.store.claim(key)
-			claimedRecovery = claimed
-			return claimed, err
-		}, func(ctx context.Context, key conversation.Key, id int, text string) error {
-			progress, err := sendShutdownProgress(ctx, b, key, id, text)
+		if recovery.slots != nil {
+			select {
+			case <-ctx.Done():
+				return
+			case recovery.slots <- struct{}{}:
+			}
+		}
+		recovery.state.Resume(ctx, logger, recovery.authorized, func(ctx context.Context, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
+			progress, err := announceRestart(ctx, b, k, previous)
 			if err == nil {
 				noteShutdownProgress(ctx, progress.MessageID, progress.Text, progress.version)
 			}
-			return err
-		}, func(ctx context.Context) error {
-			startedRecovery = true
+			return recoveryReceipt(progress), err
+		}, func(ctx context.Context) {
 			sent, _ := serveTurn(ctx, b, k, session, queue, incoming{restart: true}, logger, media, nil)
 			if sent != nil {
 				issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
 				active = sent
 			}
-			return ctx.Err()
 		})
-		if err != nil && ctx.Err() == nil {
-			logger.Warn("Telegram restart recovery progress failed")
+		if recovery.slots != nil {
+			<-recovery.slots
 		}
 	}
 	preferUser, preferShell := false, false
@@ -787,10 +775,10 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		canAttach = false
 	}
-	if platformTurn {
+	if item.ticker != nil {
 		canManage = true
 		standaloneShell.Store(true)
-	} else {
+	} else if !item.restart {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
 		canManage = !quoted && !item.indirect && item.attachment == nil && item.album == nil
@@ -839,7 +827,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		})
 		progress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充", true)
 	})
-	if tickers != nil && tickers.store != nil {
+	if !item.restart && tickers != nil && tickers.store != nil {
 		modelCtx = conversation.WithRecordedTickerSource(modelCtx, func(ctx context.Context, key conversation.Key, id int64, limit int) (string, error) {
 			return tickers.store.ClaimTickerInputs(ctx, key, id, limit, func(_ int64, events []conversation.TickerEvent) {
 				onLiveEvent()
@@ -946,11 +934,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		item.text, _ = quoteEventInput(item.text)
 	}
+	if item.restart {
+		recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
+		if recovery.authorized == nil || !recovery.authorized(ctx) {
+			return nil, active
+		}
+	}
 	if err == nil {
 		if item.messageID > 0 && item.ticker == nil && !item.isQuestionInteraction(active) {
 			closePendingQuestion()
 		}
-		if shells := backgroundShellsIn(ctx); shells != nil {
+		if shells := backgroundShellsIn(ctx); shells != nil && !item.restart {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
 				modelCtx = shells.WithTools(modelCtx, scope, standaloneShell.Load)
 				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func(events []conversation.ShellCompletion) {
@@ -964,7 +958,11 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			}
 		}
 		modelCtx = tools.WithTelegramWait(modelCtx, func(ctx context.Context) tools.WaitReason {
-			return queue.waitFor(ctx, tickers, accepted < maxFollowUps, followUpQuestion, turnLogger)
+			waitTickers := tickers
+			if item.restart {
+				waitTickers = nil
+			}
+			return queue.waitFor(ctx, waitTickers, accepted < maxFollowUps, followUpQuestion, turnLogger)
 		})
 		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
 			reply.question = newPendingQuestion(k, spec)

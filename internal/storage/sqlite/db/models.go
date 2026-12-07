@@ -80,6 +80,12 @@ type MemoryRollupSetting struct {
 	CalendarTz string
 }
 
+type RestartRecovery struct {
+	ConversationID int64
+	MessageID      string
+	DisplayedText  string
+}
+
 type SessionTicker struct {
 	ConversationID int64
 	Name           string

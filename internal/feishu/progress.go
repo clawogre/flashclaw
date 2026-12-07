@@ -162,6 +162,9 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 			}
 			flushCtx := ctx
 			if !timer {
+				if conversation.IsShutdown(ctx) {
+					return
+				}
 				flushCtx = context.WithoutCancel(ctx)
 			}
 			if err := publish(flushCtx, content); err != nil {
