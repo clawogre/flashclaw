@@ -95,6 +95,18 @@ func (s *Session) ReplyWithInput(ctx context.Context, input UserInput) (string, 
 	return s.reply(ctx, text, text, nil, nil)
 }
 
+// ReplyWithAttachmentInput preserves generated file metadata alongside bounded
+// user text and records the native reply reference.
+func (s *Session) ReplyWithAttachmentInput(ctx context.Context, input UserInput, attachment string) (string, error) {
+	input = input.normalized()
+	if input.Text != "" {
+		input.Text += "\n\n"
+	}
+	input.Text += attachment
+	ctx = context.WithValue(ctx, initialUserInputKey{}, input)
+	return s.reply(ctx, input.Text, input.Text, nil, nil)
+}
+
 // ReplyWithAttachmentMetadata preserves complete runtime-generated group metadata.
 func (s *Session) ReplyWithAttachmentMetadata(ctx context.Context, text string) (string, error) {
 	return s.reply(ctx, text, text, nil, nil)

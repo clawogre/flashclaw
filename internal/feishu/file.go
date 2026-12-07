@@ -1,0 +1,150 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"mime"
+	"net/http"
+	"regexp"
+	"time"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
+)
+
+const (
+	maxFileDownload   = 16 << 20
+	fileRequestLimit  = 15 * time.Second
+	fileFailureNotice = "无法读取或保存这份文件。请检查引用并重新发送文件（最大 16 MiB）。"
+)
+
+var (
+	fileParentPath       = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}$`)
+	fileKeyPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	errFileUnavailable   = errors.New("Feishu inbound file unavailable")
+	errFileParentLookup  = errors.New("Feishu quoted message could not be fetched")
+	errFileDownloadLimit = errors.New("Feishu response exceeds byte limit")
+)
+
+type fileIngress struct {
+	api   *lark.Client
+	slots chan struct{}
+}
+
+func (in incoming) hasFileCandidate() bool {
+	return in.fileBody != nil || in.fileParent != ""
+}
+
+func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, error) {
+	if !in.group || !messageID.MatchString(in.fileParent) || in.fileParent == in.id {
+		return nil, errFileUnavailable
+	}
+	req := larkim.NewGetMessageReqBuilder().MessageId(in.fileParent).Build()
+	resp, err := f.api.Im.Message.Get(ctx, req)
+	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK ||
+		!resp.Success() {
+		return nil, errFileParentLookup
+	}
+	if resp.Data == nil || len(resp.Data.Items) != 1 {
+		return nil, errFileUnavailable
+	}
+	parent := resp.Data.Items[0]
+	if parent == nil || value(parent.MessageId) != in.fileParent || value(parent.ChatId) != in.chat ||
+		value(parent.ThreadId) != "" || value(parent.UpperMessageId) != "" ||
+		(parent.Deleted != nil && *parent.Deleted) || value(parent.MsgType) == "" {
+		return nil, errFileUnavailable
+	}
+	if value(parent.MsgType) != "file" {
+		return nil, nil
+	}
+	if parent.Body == nil || parent.Body.Content == nil {
+		return nil, errFileUnavailable
+	}
+	return parent.Body.Content, nil
+}
+
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (string, error) {
+	if b.files == nil || !b.matchesAuthorizedScope(ctx, key, scope) {
+		return "", errFileUnavailable
+	}
+	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
+	defer cancel()
+
+	// A durable registration also prevents replay of a successful ingestion
+	// after the queue's in-memory deduplication entry expires.
+	_, parts, err := b.scoped.MediaBundle(request, in.id, "")
+	if err != nil {
+		return "", err
+	}
+	if len(parts) != 0 {
+		return "", errFileAlreadyReceived
+	}
+
+	select {
+	case b.files.slots <- struct{}{}:
+		defer func() { <-b.files.slots }()
+	case <-request.Done():
+		return "", request.Err()
+	}
+
+	source, raw := in.id, in.fileBody
+	if raw == nil {
+		source = in.fileParent
+		raw, err = b.files.parentFile(request, in)
+		if err != nil || raw == nil {
+			return "", err
+		}
+	}
+	var body struct {
+		Key  string `json:"file_key"`
+		Name string `json:"file_name"`
+	}
+	if len(*raw) > maxMessageBody || json.Unmarshal([]byte(*raw), &body) != nil ||
+		!fileKeyPattern.MatchString(body.Key) || !tools.ValidFeishuInboundName(body.Name) {
+		return "", errFileUnavailable
+	}
+
+	root, err := b.scoped.FeishuDataRoot(request)
+	if err != nil {
+		return "", err
+	}
+	req := larkim.NewGetMessageResourceReqBuilder().MessageId(source).FileKey(body.Key).Type("file").Build()
+	resp, err := b.files.api.Im.MessageResource.Get(request, req, larkcore.WithFileDownload())
+	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
+		return "", errFileUnavailable
+	}
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "" {
+		return "", errFileUnavailable
+	}
+	if err := request.Err(); err != nil {
+		return "", err
+	}
+	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.File, maxFileDownload, func(ref string) error {
+		return b.scoped.SaveFeishuFile(request, in.id, ref)
+	})
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path), nil
+}
+
+var errFileAlreadyReceived = errors.New("Feishu inbound file already registered")
+
+func (b bot) reportFileFailure(ctx context.Context, in incoming) {
+	if ctx.Err() != nil {
+		return
+	}
+	b.logger.Warn("Feishu inbound file unavailable")
+	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+	defer cancel()
+	if b.reply(request, in, encodeSingleNodePost("text", fileFailureNotice)) != nil {
+		b.logger.Warn("Feishu file notice failed")
+	}
+}

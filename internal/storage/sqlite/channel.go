@@ -38,6 +38,7 @@ type ChannelSession struct {
 	Images    vision.Storage
 	Media     *os.Root
 	mediaRoot *os.Root
+	dataRoot  *os.Root
 }
 
 // Bind must run in the worker that serializes turns for this native identity.
@@ -84,7 +85,7 @@ func (c *Channels) openSession(ctx context.Context, history *TextHistory, key co
 	}
 	return &ChannelSession{
 		History: history, Key: key, Session: conversation.New(model, history, key),
-		Images: channelImages{history: history, storage: images}, Media: root, mediaRoot: c.roots.Attachments,
+		Images: channelImages{history: history, storage: images}, Media: root, mediaRoot: c.roots.Attachments, dataRoot: c.roots.Images,
 	}, nil
 }
 
@@ -175,6 +176,9 @@ func (s *ChannelSession) HasImages(ctx context.Context) (bool, error) {
 func (s *ChannelSession) CheckAttachment(ctx context.Context, message string, part int) error {
 	if err := s.History.check(ctx, s.Key); err != nil {
 		return err
+	}
+	if s.History.identity.Channel == "feishu" {
+		return s.checkFeishuFile(ctx, message, part)
 	}
 	file, err := s.History.store.OpenAttachment(ctx, s.History.scope, s.mediaRoot, message, part)
 	if err != nil {

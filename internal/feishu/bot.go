@@ -53,6 +53,7 @@ type bot struct {
 	loadMemory   func(context.Context) string
 	registry     *tools.Registry
 	images       *imageIngress
+	files        *fileIngress
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
@@ -100,12 +101,36 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	session, key, release, err := b.bindSession(ctx, scope, false)
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable", zap.Error(err))
+		if in.hasFileCandidate() {
+			b.reportFileFailure(ctx, in)
+		}
 		return
 	}
 	defer release()
 	if in.command != "" {
 		outcome = b.serveCommand(ctx, in, key, session)
 		return
+	}
+	var attachment string
+	if in.hasFileCandidate() {
+		var fileErr error
+		attachment, fileErr = b.ingestFile(ctx, in, key, scope)
+		if errors.Is(fileErr, errFileAlreadyReceived) {
+			outcome = nil
+			return
+		}
+		if fileErr != nil {
+			b.reportFileFailure(ctx, in)
+			// A lookup failure must not swallow otherwise admissible text. Only a
+			// verified file can enter the attachment path.
+			if !errors.Is(fileErr, errFileParentLookup) || in.text == "" || ctx.Err() != nil {
+				return
+			}
+		}
+		if in.text == "" && attachment == "" {
+			outcome = nil
+			return
+		}
 	}
 	bindShellQuery := b.prepareShellQuery(ctx, key, scope)
 	workspace := b.imageImportWorkspace(scope)
@@ -178,6 +203,8 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	var reply string
 	if imageID != "" {
 		reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
+	} else if attachment != "" {
+		reply, err = session.ReplyWithAttachmentInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}, attachment)
 	} else {
 		reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
 	}
@@ -379,7 +406,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	questions.sendTimer = timerQuestionSender(api)
 	b := bot{cfg: cfg, notices: notices, storage: storage, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
-		questions: questions,
+		questions: questions, files: &fileIngress{api: api, slots: make(chan struct{}, 1)},
 		react: func(ctx context.Context, sourceID string) {
 			sendStartReaction(ctx, api, sourceID)
 		},

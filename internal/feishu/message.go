@@ -23,6 +23,8 @@ type incoming struct {
 	text              string
 	image             bool
 	imageKey          string
+	fileBody          *string
+	fileParent        string
 	group             bool
 	privateAuthorized bool
 	quotedTimer       bool
@@ -67,6 +69,16 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		return incoming{}, messageKey{}
 	}
 	switch value(msg.MessageType) {
+	case "file":
+		if in.privateAuthorized {
+			body := value(msg.Content)
+			if len(body) > maxMessageBody {
+				body = ""
+			}
+			in.fileBody = &body
+			return in, messageKey{}
+		}
+		return incoming{}, messageKey{}
 	case "image":
 		if !in.privateAuthorized {
 			return incoming{}, messageKey{}
@@ -117,6 +129,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		if !mentioned && (unlisted || !slices.Contains(cfg.GroupNoMentionChatIDs, in.chat)) {
 			return incoming{}, messageKey{}
 		}
+		if !unlisted && mentioned {
+			in.fileParent = value(msg.ParentId)
+		}
 		if unlisted {
 			// Match against the original body so removing one mention cannot
 			// create another placeholder. Raw spellings count as text here.
@@ -140,7 +155,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if !unlisted {
 		in.quoteText()
 	}
-	if in.text == "" || !withinTextLimit(in.text) {
+	if (in.text == "" && in.fileParent == "") || !withinTextLimit(in.text) {
 		return incoming{}, messageKey{}
 	}
 	if unlisted {
@@ -157,7 +172,10 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 			return incoming{}, messageKey{}
 		}
 	}
-	if parent := value(msg.ParentId); messageID.MatchString(parent) {
+	if in.command != "" {
+		in.fileParent = ""
+	}
+	if parent := value(msg.ParentId); literal != "" && messageID.MatchString(parent) {
 		in.questionParent, in.questionText = parent, literal
 	}
 	return in, messageKey{}

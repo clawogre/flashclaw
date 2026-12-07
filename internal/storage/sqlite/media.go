@@ -152,15 +152,19 @@ func (s *Store) SaveMedia(ctx context.Context, scope Scope, mediaRoot *os.Root, 
 	if len(parts) == 0 || len(parts) > 10 {
 		return errors.New("invalid media bundle size")
 	}
+	if err := s.checkMediaFiles(scope, mediaRoot, parts); err != nil {
+		return err
+	}
+	return s.saveMedia(ctx, scope, group, parts)
+}
+
+func (s *Store) saveMedia(ctx context.Context, scope Scope, group *string, parts []MediaPart) error {
 	bundle := "message:" + parts[0].MessageKey
 	if group != nil {
 		if *group == "" || len(*group) > 128 {
 			return errors.New("invalid native group key")
 		}
 		bundle = "group:" + *group
-	}
-	if err := s.checkMediaFiles(scope, mediaRoot, parts); err != nil {
-		return err
 	}
 	return s.write(ctx, func(q *db.Queries) error {
 		exists, err := q.HasMediaBundle(ctx, db.HasMediaBundleParams{ConversationID: scope.id, BundleKey: bundle})
@@ -220,27 +224,33 @@ func (s *Store) checkMediaFiles(scope Scope, mediaRoot *os.Root, parts []MediaPa
 				return err
 			}
 		}
-		file, err := openMediaFile(local, *part.FileRef)
-		if err != nil {
+		if err := syncMediaFile(local, *part.FileRef); err != nil {
 			return err
-		}
-		if err := errors.Join(file.Sync(), file.Close()); err != nil {
-			return fmt.Errorf("sync conversation media file: %w", err)
-		}
-		for dir := path.Dir(*part.FileRef); ; dir = path.Dir(dir) {
-			parent, err := local.Open(dir)
-			if err != nil {
-				return fmt.Errorf("open conversation media file directory: %w", err)
-			}
-			if err := errors.Join(parent.Sync(), parent.Close()); err != nil {
-				return fmt.Errorf("sync conversation media file directory: %w", err)
-			}
-			if dir == "." {
-				break
-			}
 		}
 	}
 	return nil
+}
+
+func syncMediaFile(root *os.Root, ref string) error {
+	file, err := openMediaFile(root, ref)
+	if err != nil {
+		return err
+	}
+	if err := errors.Join(file.Sync(), file.Close()); err != nil {
+		return fmt.Errorf("sync media file: %w", err)
+	}
+	for dir := path.Dir(ref); ; dir = path.Dir(dir) {
+		parent, err := root.Open(dir)
+		if err != nil {
+			return fmt.Errorf("open media file directory: %w", err)
+		}
+		if err := errors.Join(parent.Sync(), parent.Close()); err != nil {
+			return fmt.Errorf("sync media file directory: %w", err)
+		}
+		if dir == "." {
+			return nil
+		}
+	}
 }
 
 func openMediaFile(root *os.Root, ref string) (*os.File, error) {
@@ -267,14 +277,9 @@ func (s *Store) OpenAttachment(ctx context.Context, scope Scope, mediaRoot *os.R
 	if mediaRoot == nil {
 		return nil, errors.New("conversation media root unavailable")
 	}
-	ref, err := s.queries.GetAttachmentRef(ctx, db.GetAttachmentRefParams{
-		ConversationID: scope.id, ExternalMessageKey: message, PartNo: part,
-	})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
+	ref, err := s.attachmentRef(ctx, scope, message, part)
 	if err != nil {
-		return nil, fmt.Errorf("read conversation media file reference: %w", err)
+		return nil, err
 	}
 	local, err := openMediaDirectory(mediaRoot, scope)
 	if err != nil {
@@ -282,6 +287,19 @@ func (s *Store) OpenAttachment(ctx context.Context, scope Scope, mediaRoot *os.R
 	}
 	defer local.Close()
 	return openMediaFile(local, ref)
+}
+
+func (s *Store) attachmentRef(ctx context.Context, scope Scope, message string, part int) (string, error) {
+	ref, err := s.queries.GetAttachmentRef(ctx, db.GetAttachmentRefParams{
+		ConversationID: scope.id, ExternalMessageKey: message, PartNo: part,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", ErrNotFound
+	}
+	if err != nil {
+		return "", fmt.Errorf("read conversation media file reference: %w", err)
+	}
+	return ref, nil
 }
 
 func (s *Store) MediaByMessage(ctx context.Context, scope Scope, message string) ([]MediaPart, error) {
