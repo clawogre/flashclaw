@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/tools"
@@ -586,5 +587,57 @@ func TestFeishuWaitAcceptsToggleAcrossWaitDeadline(t *testing.T) {
 		q.workers.Wait()
 		assert.Equal(t, []string{"patched", "timeout", "one", "two"}, events)
 		assert.EqualValues(t, 2, card.selected)
+	})
+}
+
+func TestFeishuWaitCommandInterruptsQuoteLookup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		first := incoming{chat: "oc_group", id: "om_initial", text: "start", group: true}
+		quote := incoming{chat: first.chat, id: "om_quote", fileParent: "om_parent", group: true}
+		command := incoming{chat: first.chat, id: "om_command", command: chatcommands.New, group: true}
+		lookupStarted := make(chan struct{}, 1)
+		lookupCanceled := make(chan error, 1)
+		var handled []incoming
+		var lookups int
+		q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
+			handled = append(handled, in)
+			if in != first {
+				return
+			}
+			queued := ctx.(queuedTurnContext)
+			ctx = queued.withTurnInput(ctx, queued.scope, turnInputOptions{
+				resolveQuote: func(ctx context.Context, in incoming) incoming {
+					lookups++
+					lookupStarted <- struct{}{}
+					<-ctx.Done()
+					lookupCanceled <- ctx.Err()
+					// A canceled result must not modify the queued quote.
+					in.fileParent = ""
+					return in
+				},
+			})
+			before := time.Now()
+			got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
+			assert.JSONEq(t, `{"reason":"command"}`, got.Output)
+			assert.Equal(t, before, time.Now())
+			batch, err := conversation.TakeFollowUps(ctx)
+			assert.NoError(t, err)
+			assert.Empty(t, batch)
+		})
+		defer q.close()
+		require.NoError(t, q.submit(t.Context(), first))
+		synctest.Wait()
+		require.NoError(t, q.submit(t.Context(), quote))
+		synctest.Wait()
+		require.Len(t, lookupStarted, 1)
+		<-lookupStarted
+		require.NoError(t, q.submit(t.Context(), command))
+		synctest.Wait()
+		require.Len(t, lookupCanceled, 1)
+		assert.ErrorIs(t, <-lookupCanceled, context.Canceled)
+		q.workers.Wait()
+		assert.Equal(t, []incoming{first, quote, command}, handled)
+		assert.Equal(t, 1, lookups)
+		assert.Zero(t, q.pending)
 	})
 }

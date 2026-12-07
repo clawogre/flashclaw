@@ -69,24 +69,15 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		return (opts.claimed == nil || opts.claimed()) &&
 			len(l.consumed) < maxFollowUps && len(l.waiting) != 0
 	}
-	// Only the worker can remove the head; admission can append during lookup.
-	// Called with q.mu held and returns with it held. A true return means
-	// a quote without text or a verified file was discarded; check the next head.
-	resolveHead := func(ctx context.Context) bool {
-		if opts.resolveQuote == nil || !canTake() || ctx.Err() != nil {
-			return false
-		}
-		in := l.waiting[0].message
-		if !in.unresolvedFileQuote() || separate() {
-			return false
-		}
-		q.mu.Unlock()
-		in = opts.resolveQuote(ctx, in)
-		q.mu.Lock()
-		// Leave an unresolved quote queued when this wait's deadline expires.
-		if ctx.Err() != nil || turn.Err() != nil {
-			return false
-		}
+	commandPending := func() bool {
+		return slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
+	}
+	quotePending := func() bool {
+		return opts.resolveQuote != nil && canTake() && l.waiting[0].message.unresolvedFileQuote() && !separate()
+	}
+	// Only the lane worker commits the lookup result. Admission can only append.
+	// Return true if the head was discarded and the next item needs checking.
+	applyQuote := func(in incoming) bool {
 		if in.discardUnverifiedFileQuote() && opts.reportFileFailure != nil {
 			// The reporter schedules delivery without performing I/O here.
 			opts.reportFileFailure(in)
@@ -113,8 +104,19 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		batchIDs = batchIDs[:0]
 		var batch []conversation.UserInput
 		for turn.Err() == nil {
-			if resolveHead(turn.Context) {
-				continue
+			// After a command wakes wait_for, don't block its next model
+			// checkpoint by immediately retrying the interrupted lookup.
+			if quotePending() && !commandPending() {
+				in := l.waiting[0].message
+				q.mu.Unlock()
+				in = opts.resolveQuote(turn.Context, in)
+				q.mu.Lock()
+				if turn.Err() != nil {
+					break
+				}
+				if applyQuote(in) {
+					continue
+				}
 			}
 			if turn.Err() != nil || !eligible() {
 				break
@@ -134,7 +136,10 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		ctx = conversation.WithFollowUpObserver(ctx, func() { opts.report(batchIDs) })
 	}
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
-		for waitCtx.Err() == nil {
+		lookupCtx, cancelLookup := context.WithCancel(waitCtx)
+		defer cancelLookup()
+		var quoteReady chan incoming
+		for waitCtx.Err() == nil && turn.Err() == nil {
 			q.mu.Lock()
 			if len(l.waiting) != 0 && q.questions != nil {
 				if click := l.waiting[0].message.questionClick; click != nil && !click.submits() {
@@ -148,34 +153,39 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 					continue
 				}
 			}
-			if resolveHead(waitCtx) {
-				q.mu.Unlock()
-				continue
+			var reason tools.WaitReason
+			switch {
+			case eligible():
+				reason = tools.WaitFollowUp
+			case separate():
+				reason = tools.WaitQueuedTurn
+			case commandPending():
+				reason = tools.WaitCommand
+			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
+				reason = tools.WaitTicker
+			case quoteReady == nil && quotePending():
+				// Check arrivals while Feishu resolves the head. The lookup
+				// cannot mutate the queue or block publishing its result.
+				quoteReady = make(chan incoming, 1)
+				go func(in incoming, result chan<- incoming) {
+					result <- opts.resolveQuote(lookupCtx, in)
+				}(l.waiting[0].message, quoteReady)
 			}
-			if waitCtx.Err() != nil || turn.Err() != nil {
-				q.mu.Unlock()
-				return ""
-			}
-			text := eligible()
-			queuedTurn := separate()
-			timer := opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil
-			command := slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
 			q.mu.Unlock()
-			if text {
-				return tools.WaitFollowUp
-			}
-			if queuedTurn {
-				return tools.WaitQueuedTurn
-			}
-			if command {
-				return tools.WaitCommand
-			}
-			if timer {
-				return tools.WaitTicker
+			if reason != "" {
+				return reason
 			}
 			select {
 			case <-waitCtx.Done():
+			case <-turn.Done():
 			case <-l.arrived:
+			case in := <-quoteReady:
+				quoteReady = nil
+				q.mu.Lock()
+				if waitCtx.Err() == nil && turn.Err() == nil {
+					applyQuote(in)
+				}
+				q.mu.Unlock()
 			}
 		}
 		return ""
