@@ -34,7 +34,7 @@ Fedora 系统服务的 RPM 安装、初始化和升级见 [RPM 指南](docs/rpm.
 - [Codex OAuth 登录](docs/codex-oauth.md)
 - [对话历史、备份与限制](docs/history.md)
 - [开发、测试与代码生成](docs/development.md)
-- [自维护、升级与故障恢复交接](docs/maintenance.md)
+- [旧 Beta 交接与故障排查](docs/maintenance.md)
 - [文件与技能工具](docs/tools.md)
 - [Telegram 照片、文档与语音](docs/telegram-media.md)
 - [飞书机器人](docs/feishu.md)
