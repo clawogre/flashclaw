@@ -62,22 +62,25 @@ jobs:
             exit 1
           fi
 
-          output="$RUNNER_TEMP/flashclaw-packages"
-          mkdir -p -- "$output"
+          output=$(mktemp -d -- "$RUNNER_TEMP/flashclaw-packages.XXXXXXXX")
           ./scripts/test-rpm-init.sh
           ./scripts/build-rpm.sh "$output"
           ./scripts/build-deb.sh "$output"
           rpm_file="$output/flashclaw-${RELEASE_TAG#v}-1.x86_64.rpm"
+          deb_file="$output/flashclaw_${RELEASE_TAG#v}-1_amd64.deb"
           rpm -qpl "$rpm_file"
           rpm -qp --scripts "$rpm_file"
-          dpkg-deb --info "$output/flashclaw_${RELEASE_TAG#v}-1_amd64.deb"
+          dpkg-deb --info "$deb_file"
+
+          # Both builds require a clean checkout. Stage only after they finish.
+          # Upload one workspace-relative directory to keep both files at the archive root.
+          mkdir -- release-packages
+          install -m 0644 -t release-packages -- "$rpm_file" "$deb_file"
           printf 'tag_oid=%s\n' "$tag_oid" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         with:
           name: flashclaw-packages
-          path: |
-            ${{ runner.temp }}/flashclaw-packages/flashclaw-*-1.x86_64.rpm
-            ${{ runner.temp }}/flashclaw-packages/flashclaw_*-1_amd64.deb
+          path: release-packages/
           if-no-files-found: error
 
   publish:
@@ -100,8 +103,12 @@ jobs:
         run: |
           rpm_file="$RUNNER_TEMP/flashclaw-packages/flashclaw-${RELEASE_TAG#v}-1.x86_64.rpm"
           deb_file="$RUNNER_TEMP/flashclaw-packages/flashclaw_${RELEASE_TAG#v}-1_amd64.deb"
-          test -f "$rpm_file"
-          test -f "$deb_file"
+          for package in "$rpm_file" "$deb_file"; do
+            if [[ ! -s $package ]]; then
+              printf 'Missing or empty release package: %s\n' "${package##*/}" >&2
+              exit 1
+            fi
+          done
           tag_oid=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$RELEASE_TAG" --jq '.object.sha')
           if [[ $tag_oid != "$EXPECTED_TAG_OID" ]]; then
             printf 'Release tag changed since checkout.\n' >&2
