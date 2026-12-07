@@ -168,7 +168,7 @@ func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
 		work, _, observe, closeService := conversation.ServiceShutdown(intake)
 		defer closeService()
 
-		const cardID = "om_timer_progress"
+		const cardID = "om_timerprogress"
 		var shown, shutdownEdit string
 		refreshStarted := make(chan struct{})
 		releaseRefresh := make(chan struct{})
