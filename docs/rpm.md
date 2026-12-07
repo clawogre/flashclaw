@@ -45,7 +45,7 @@ sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/f
 
 ## 升级及验收
 
-**从旧双库升级到单库的这一次，不要在服务运行中直接安装。** 先停服并[按空库切换说明备份](sqlite-cutover.md)，安装新版后再启动，新版会建空库，不导入旧数据。后续同一布局下，若目标版本有表结构迁移，先停服备份，再按[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)执行 `migrate-storage`。没有表结构迁移的常规升级按下文操作。
+**从旧双库升级到单库的这一次，不要在服务运行中直接安装。** 先停服并[按空库切换说明备份](sqlite-cutover.md)，安装新版后再启动，新版会建空库，不导入旧数据。后续同一布局下，若目标版本有表结构迁移，先停服备份，再按[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)安装并启动新版。没有表结构迁移的常规升级按下文操作。
 
 按[下载步骤](#下载-rpm)选择并下载目标版本，然后安装：
 
@@ -53,7 +53,7 @@ sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/f
 sudo dnf install "./$file"
 ~~~
 
-包升级替换 RPM 自带的程序、服务单元、模板源和[源码快照](deb.md#查看运行版本的源码)，不覆盖 `/root/flashclaw/` 中的内容。升级事务重载 systemd 后只重启**正在运行**的服务；停着的不启动，两种情况下都不改自启。删除 RPM 时停止并移除服务，保留 `/root/flashclaw/`。如果升级重启失败，DNF 不会自动回滚程序或 SQLite；检查 `systemctl status flashclaw.service` 与 `journalctl -u flashclaw.service`，有数据库迁移时先做一致备份。
+包升级替换 RPM 自带的程序、服务单元、模板源和[源码快照](deb.md#查看运行版本的源码)，不覆盖 `/root/flashclaw/` 中的内容。升级事务重载 systemd 后只重启**正在运行**的服务；停着的不启动，两种情况下都不改自启。删除 RPM 时停止并移除服务，保留 `/root/flashclaw/`。如果升级重启失败，DNF 不会自动回滚程序或 SQLite；检查 `systemctl status flashclaw.service` 与 `journalctl -u flashclaw.service`。
 
 用两版 RPM 和一个独立的测试 Bot 在干净的 amd64 Fedora 验收：
 

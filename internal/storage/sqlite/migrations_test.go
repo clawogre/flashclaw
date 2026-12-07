@@ -1,11 +1,13 @@
 package sqlite
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
 	"testing/fstest"
 
+	"github.com/pressly/goose/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -23,7 +25,7 @@ func TestWorkspaceMigrations(t *testing.T) {
 		sql, err := workspaceMigrations.ReadFile(baseline)
 		require.NoError(t, err)
 		old := fstest.MapFS{baseline: {Data: sql}}
-		require.NoError(t, prepareSchema(ctx, writer, old, true, false))
+		require.NoError(t, prepareSchema(ctx, writer, old, true))
 		_, err = writer.ExecContext(ctx, `INSERT INTO channel_chats
 			(channel,connector_key,principal_key,external_chat_key,chat_kind,display_name)
 			VALUES ('telegram','bot:1','2','3','private','before upgrade')`)
@@ -35,24 +37,22 @@ ALTER TABLE channel_chats ADD COLUMN migrated_name TEXT;
 UPDATE channel_chats SET migrated_name = display_name;
 `
 		future := fstest.MapFS{baseline: {Data: sql}, next: {Data: []byte(change + "INSERT INTO missing_table VALUES (1);\n")}}
-		require.ErrorContains(t, prepareSchema(ctx, writer, future, false, false), "run migrate-storage")
-		require.ErrorContains(t, prepareSchema(ctx, writer, future, false, true), "missing_table")
-		require.NoError(t, prepareSchema(ctx, writer, old, false, false))
+		require.ErrorContains(t, prepareSchema(ctx, writer, future, false), "missing_table")
+		require.NoError(t, prepareSchema(ctx, writer, old, false))
 		var columns int
 		require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('channel_chats') WHERE name='migrated_name'`).Scan(&columns))
 		assert.Zero(t, columns)
 
 		future[next] = &fstest.MapFile{Data: []byte(change)}
-		require.NoError(t, prepareSchema(ctx, writer, future, false, true))
-		require.NoError(t, prepareSchema(ctx, writer, future, false, true))
-		require.NoError(t, prepareSchema(ctx, writer, future, false, false))
-		require.ErrorContains(t, prepareSchema(ctx, writer, old, false, false), "unsupported workspace schema version 2")
+		require.NoError(t, prepareSchema(ctx, writer, future, false))
+		require.NoError(t, prepareSchema(ctx, writer, future, false))
+		require.ErrorContains(t, prepareSchema(ctx, writer, old, false), "unsupported workspace schema version 2")
 		var preserved string
 		require.NoError(t, writer.QueryRowContext(ctx, `SELECT migrated_name FROM channel_chats WHERE id=1`).Scan(&preserved))
 		assert.Equal(t, "before upgrade", preserved)
 	})
 
-	t.Run("session ID migration preserves existing conversation data", func(t *testing.T) {
+	t.Run("startup upgrades a version 1 single database and preserves conversation data", func(t *testing.T) {
 		ctx := t.Context()
 		path := filepath.Join(t.TempDir(), Filename)
 		writer, _, err := openWriter(path, true)
@@ -61,7 +61,7 @@ UPDATE channel_chats SET migrated_name = display_name;
 		const baseline = "migrations/00001_workspace.sql"
 		sql, err := workspaceMigrations.ReadFile(baseline)
 		require.NoError(t, err)
-		require.NoError(t, prepareSchema(ctx, writer, fstest.MapFS{baseline: {Data: sql}}, true, false))
+		require.NoError(t, prepareSchema(ctx, writer, fstest.MapFS{baseline: {Data: sql}}, true))
 		const legacyID = "rte_ABCDEFGHIJKLMNOP"
 		_, err = writer.ExecContext(ctx, `
 			INSERT INTO channel_chats (id,channel,connector_key,principal_key,external_chat_key,chat_kind)
@@ -73,10 +73,29 @@ UPDATE channel_chats SET migrated_name = display_name;
 			VALUES (1,'answered','retained answer',0,1,2)`)
 		require.NoError(t, err)
 		require.NoError(t, writer.Close())
-		require.NoError(t, MigrateExisting(ctx, path))
 		store, err := OpenExisting(ctx, path)
 		require.NoError(t, err)
+		versions := func(store *Store) (int64, int) {
+			migrations, err := fs.Sub(workspaceMigrations, "migrations")
+			require.NoError(t, err)
+			provider, err := goose.NewProvider(goose.DialectSQLite3, store.db, migrations, goose.WithDisableGlobalRegistry(true))
+			require.NoError(t, err)
+			current, target, err := provider.GetVersions(ctx)
+			require.NoError(t, err)
+			assert.GreaterOrEqual(t, target, int64(3))
+			assert.Equal(t, target, current)
+			var count int
+			require.NoError(t, store.db.QueryRowContext(ctx, "SELECT count(*) FROM goose_db_version").Scan(&count))
+			return current, count
+		}
+		version, count := versions(store)
+		require.NoError(t, store.Close())
+		store, err = OpenExisting(ctx, path)
+		require.NoError(t, err)
 		t.Cleanup(func() { assert.NoError(t, store.Close()) })
+		versionAfter, countAfter := versions(store)
+		assert.Equal(t, version, versionAfter)
+		assert.Equal(t, count, countAfter)
 		scope, err := store.Lookup(ctx, Identity{
 			Channel: "telegram", Connector: "bot:1", Principal: "2", Chat: "3", ChatKind: "private", Thread: "root",
 		}, allowFixture)
@@ -106,7 +125,8 @@ UPDATE channel_chats SET migrated_name = display_name;
 	t.Run("rejects missing and legacy databases without changing files", func(t *testing.T) {
 		ctx := t.Context()
 		path := filepath.Join(t.TempDir(), Filename)
-		require.Error(t, MigrateExisting(ctx, path))
+		_, err := OpenExisting(ctx, path)
+		require.Error(t, err)
 		require.NoFileExists(t, path)
 		writer, _, err := openWriter(path, true)
 		require.NoError(t, err)
@@ -115,17 +135,17 @@ UPDATE channel_chats SET migrated_name = display_name;
 		require.NoError(t, writer.Close())
 		before, err := os.ReadFile(path)
 		require.NoError(t, err)
-		require.ErrorContains(t, MigrateExisting(ctx, path), "old databases are not migrated")
+		_, err = OpenExisting(ctx, path)
+		require.ErrorContains(t, err, "old databases are not migrated")
 		after, err := os.ReadFile(path)
 		require.NoError(t, err)
 		assert.Equal(t, before, after)
 	})
 
-	t.Run("fresh database can be reopened and migrated without changes", func(t *testing.T) {
+	t.Run("fresh database can be reopened", func(t *testing.T) {
 		ctx := t.Context()
 		path := filepath.Join(t.TempDir(), Filename)
 		require.NoError(t, CreateFresh(ctx, path))
-		require.NoError(t, MigrateExisting(ctx, path))
 		store, err := OpenExisting(ctx, path)
 		require.NoError(t, err)
 		require.NoError(t, store.Close())

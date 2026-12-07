@@ -16,18 +16,7 @@ const workspaceApplicationID = 0x46434c57 // FCLW, set by the baseline migration
 //go:embed migrations/*.sql
 var workspaceMigrations embed.FS
 
-// MigrateExisting applies pending migrations to a prepared single database.
-// Stop the service and back up the database before invoking this operation.
-func MigrateExisting(ctx context.Context, path string) (err error) {
-	writer, _, err := openWriter(path, false)
-	if err != nil {
-		return err
-	}
-	defer func() { err = errors.Join(err, writer.Close()) }()
-	return prepareSchema(ctx, writer, workspaceMigrations, false, true)
-}
-
-func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, create, upgrade bool) error {
+func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, create bool) error {
 	var appID int
 	if err := writer.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
 		return fmt.Errorf("identify workspace database: %w", err)
@@ -74,16 +63,6 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, create, up
 		}
 		if current == 0 || current > target {
 			return fmt.Errorf("unsupported workspace schema version %d (binary supports up to %d)", current, target)
-		}
-		if !upgrade {
-			pending, err := provider.HasPending(ctx)
-			if err != nil {
-				return fmt.Errorf("check workspace migration history: %w", err)
-			}
-			if pending {
-				return fmt.Errorf("workspace schema needs upgrade from %d to %d; stop the service, back up, then run migrate-storage", current, target)
-			}
-			return nil
 		}
 	}
 	if _, err := provider.Up(ctx); err != nil {

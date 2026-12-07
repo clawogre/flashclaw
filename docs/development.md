@@ -24,7 +24,7 @@
 
 Telegram 和飞书共用 SQLite 单库。`internal/storage/sqlite/migrations/00001_workspace.sql` 是 13 张业务表的基线，`goose_db_version` 是 Goose 的版本记录，不是业务表。Goose 执行 `migrations/` 中的 SQL；sqlc 从同一目录的 Up 段生成 `internal/storage/sqlite/db/`，不再维护另一份 schema。业务读取、写入、条件更新和清理都在 `internal/storage/sqlite/queries/` 中定义为命名查询，运行时必须调用相应的生成方法。需要判断受影响行数时使用 `:execrows`，事务内使用 `WithTx` 绑定生成查询。数据库初始化、PRAGMA、schema 自省、授权、类型转换和事务编排保留在 Go 中。业务 SQL 如需例外，须记录具体的 sqlc 错误或生成限制、尝试过的等价改写以及保留手写 SQL 的理由。
 
-`00002_session_id.sql` 将会话表的旧路由字段重命名为 `session_id`。从 v26.12 单库升级时，停服备份后对同一个数据库运行 `migrate-storage`。迁移保留历史及其他记录，运行时在首次需要 ID 时替换旧格式值。
+`00002_session_id.sql` 将会话表的旧路由字段重命名为 `session_id`。已启用的单库在服务启动时由 Goose 按顺序迁移。迁移保留历史及其他记录，运行时在首次需要 ID 时替换旧格式值。
 
 `sqlc.yaml` 只有一个 SQLite 生成配置，使用上述 schema 和命名查询。部署和回滚时保留旧文件，步骤见 [SQLite 切换指南](sqlite-cutover.md)。发布后不要改写已发布的迁移。表结构变更追加更高编号的事务性迁移，默认保留已有数据；CI 同时验证空库初始化及上一版带代表性数据的库升级，并核对迁移后数据和约束。修改迁移或查询 SQL 后，用 sqlc v1.31.1 运行 `sqlc generate` 并一并提交对应的生成代码。
 

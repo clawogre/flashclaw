@@ -19,7 +19,6 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite"
 )
 
 func TestModelReasoningEffortConfig(t *testing.T) {
@@ -87,21 +86,14 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	}
 }
 
-func TestDispatchMigrateStorage(t *testing.T) {
+func TestDispatchRejectsRemovedStorageCommand(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
-	require.NoError(t, os.Chmod(data, 0700))
-	writeConfig(t, filepath.Join(data, config.DefaultPath), "{}\n")
-	run := func(command string) error {
-		return dispatch(t.Context(), quietLogger(), []string{"--workspace", work, "--data-dir", data, command}, io.Discard)
-	}
-	path := filepath.Join(data, "database", "flashclaw.sqlite3")
-	require.Error(t, run("migrate-storage"))
-	require.NoFileExists(t, path)
-	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
-	require.NoError(t, sqlite.CreateFresh(t.Context(), path))
-	require.NoError(t, run("migrate-storage"))
-	require.FileExists(t, path)
-	require.NoDirExists(t, path+".media")
+	var help bytes.Buffer
+	require.NoError(t, dispatch(t.Context(), quietLogger(), []string{"--help"}, &help))
+	assert.NotContains(t, help.String(), "migrate-storage")
+	err := dispatch(t.Context(), quietLogger(), []string{"--workspace", work, "--data-dir", data, "migrate-storage"}, io.Discard)
+	assert.EqualError(t, err, usage)
+	assert.NoDirExists(t, filepath.Join(data, "database"))
 }
 
 func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {

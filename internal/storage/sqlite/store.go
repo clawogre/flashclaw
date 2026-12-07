@@ -29,7 +29,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	return open(ctx, path, true)
 }
 
-// OpenExisting opens a prepared database without creating or initializing it.
+// OpenExisting opens an initialized database and applies pending migrations.
 func OpenExisting(ctx context.Context, path string) (*Store, error) {
 	return open(ctx, path, false)
 }
@@ -39,7 +39,7 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := prepareSchema(ctx, writer, workspaceMigrations, create, false); err != nil {
+	if err := prepareSchema(ctx, writer, workspaceMigrations, create); err != nil {
 		_ = writer.Close()
 		return nil, err
 	}
