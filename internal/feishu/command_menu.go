@@ -160,12 +160,18 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 				return b.commandReply(ctx, in, detail)
 			}
 		}
+		var store conversation.TopicModelStore
+		if b.scoped != nil {
+			store = b.scoped.History
+		} else {
+			store = b.history.writer
+		}
 		if action.Kind != "providers" {
-			if err := b.history.writer.SetTopicModel(ctx, key, action.Value); err != nil {
+			if err := store.SetTopicModel(ctx, key, action.Value); err != nil {
 				return b.commandReply(ctx, in, "无法保存此聊天的模型选择。")
 			}
 		}
-		ref, err := b.history.writer.TopicModel(ctx, key)
+		ref, err := store.TopicModel(ctx, key)
 		if err != nil {
 			return b.commandReply(ctx, in, "无法读取此聊天的模型选择。")
 		}

@@ -94,7 +94,7 @@ func (b bot) reportTimerFailure(ctx context.Context, queueTurn queuedTurnContext
 	ctx, cancel := context.WithTimeout(ctx, timeoutNoticeLimit)
 	defer cancel()
 	scope := mapping.Scope
-	if _, err := b.history.writer.BindFeishuTickers(ctx, mapping.Key, scope, b.history.authorize); err != nil {
+	if _, err := b.bindTickers(ctx, mapping.Key, scope); err != nil {
 		return
 	}
 	key := tickerPostKey(mapping, id) + "\x00turn_error"

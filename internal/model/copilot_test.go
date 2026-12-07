@@ -220,7 +220,7 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			reply, err := model.Complete(t.Context(), []conversation.Message{
 				{Role: "user", Content: "earlier question"},
 				{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
-					{ID: "prior_call", Name: "lookup", Arguments: "{}", Result: &earlierResult},
+					{ToolCall: conversation.ToolCall{ID: "prior_call", Name: "lookup", Arguments: "{}"}, Result: &earlierResult},
 				}}},
 				{Role: "assistant", Content: "earlier provider reply"},
 				{Role: "user", Content: "continue"},

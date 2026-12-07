@@ -144,10 +144,10 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 只选择 `--workspace` 不会改变 SQLite 或 OAuth 凭据的位置，也不会迁移任何状态文件。未指定 `--data-dir` 时：
 
-- `storage.db_path`：Telegram 和飞书共用主库。默认用 `$XDG_STATE_HOME/flashclaw/history.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/history.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。
+- `storage.db_path`：Telegram 和飞书共用主库。默认用 `$XDG_STATE_HOME/flashclaw/flashclaw.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/flashclaw.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。
 - `codex.state_dir`：显式填写时必须是绝对路径；省略则沿用系统用户配置目录下的 `flashclaw/codex`。见 [Codex OAuth](codex-oauth.md)。
 
-- 磁盘队列位于工作区的 `data/queue/`。记忆和 Langfuse 分别使用 `memory-epochs/` 和 `langfuse-observations/`，各自的主队列和重试队列共享目录，保留各自的文件基名。见[工作区记忆](workspace-memory.md#运维与恢复)和[模型内容追踪](model-tracing.md)。
+- Langfuse 追踪队列位于工作区的 `data/queue/langfuse-observations/`。记忆待办保存在主库。见[工作区记忆](workspace-memory.md#运维与恢复)和[模型内容追踪](model-tracing.md)。
 
 ### 独立运行数据目录
 
@@ -157,23 +157,20 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | --- | --- |
 | `workspace/` | `prompts/`、`skills/`、文档、配置模板，以及人工维护且经检查可跟踪的 `memory/MEMORY.md` |
 | `data/flashclaw.yaml` | 实际配置与 Telegram、模型、追踪等密钥；权限 `0600`，不进 Git |
-| `data/database/` | Bot 默认的 `history.sqlite3` 及 SQLite 边车文件 |
+| `data/database/` | `flashclaw.sqlite3`、SQLite 边车、同级媒体和 Telegram 重启标记目录 |
 | `data/credentials/codex/` | 默认的 Codex OAuth 状态 |
-| `data/queue/memory-epochs/` | 记忆主队列和重试队列 |
 | `data/queue/langfuse-observations/` | Langfuse 主队列和重试队列 |
 | `data/memory/` | 自动生成的日、周、月记忆 |
-| `data/media/` | Telegram 收发文件 |
+| `data/media/` | Telegram 既有工作区媒体路径 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |
 
 显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。
 
-升级队列布局时，若继续使用原数据目录，主队列沿用现有数据段和读取进度。重试队列使用主目录中以 `memory-epochs-retry` 或 `langfuse-observations-retry` 为基名的文件，首次没有这些文件时从空队列开始，之后重启会继续读取积压。旧的独立 `memory-epochs-retry/` 和 `langfuse-observations-retry/` 目录及其内容留在原处，服务不会访问、迁移或清理它们。默认布局和 `--data-dir` 布局都遵循此规则。
-
-**已有实例不会自动搬迁。** 先确定正在使用的数据库和凭据路径，再停止服务并用 SQLite `.backup` 生成一致副本，校验完整性和外键；不要在活跃数据库上直接复制主文件，也不要用更旧的历史库覆盖现用库。把已核对的配置、备份和凭据迁到新路径，检查显式覆盖项、文件权限和 systemd 可写路径。停服后把周期 Markdown 和附件分别迁到 `data/memory/`、`data/media/`。旧的队列、检查点、待确认文件和队列锁留在原处。手写 `MEMORY.md` 保留原位置。使用 `read_file` 读取历史 `media/inbound/…` 会转到已迁移的运行时目录；Shell 脚本中的旧路径须更新。检查登录、历史、队列、附件和回退路径后，再处理原目录与备份。若使用独立的宿主部署入口，也应在切换前更新其状态路径并重新验证。
+普通启动要求已准备的 `flashclaw.sqlite3`。全新工作区先用相同的 `--workspace` 和 `--data-dir` 参数执行 `init-storage`。旧部署先按[空库切换说明](sqlite-cutover.md)备份，再用同一个命令初始化新库，不导入旧数据库。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。同级的 `flashclaw.sqlite3.media/` 保存按会话隔离的媒体，`flashclaw.sqlite3.telegram-recovery.<bot-id>/` 保存 Telegram 重启标记。
 
 ## 从 `--config` 升级（systemd）
 
-先准备好工作区：保留原 YAML 的配置，以 `flashclaw.yaml` 为文件名，并放好非空的 UTF-8 `prompts/DEFAULT.md`，再切换服务。默认只把单元 `ExecStart=` 里的 `--config /path/to/file.yaml` 替换为 `--workspace /path/to/workspace`，其余设置不变。也可以删掉旧参数并让 `WorkingDirectory=` 指向工作区；如果这会改变进程当前目录，先将相对 `storage.db_path` 改为原数据库的绝对路径，避免打开另一份库。不需要移动数据库或 OAuth 凭据，也不需要为升级重新授权。
+保留原 YAML 配置并命名为 `flashclaw.yaml`，准备非空 UTF-8 的 `prompts/DEFAULT.md`。将服务单元的 `--config` 替换为 `--workspace`，再按[单库切换说明](sqlite-cutover.md)准备数据库。显式设置 `storage.db_path` 时建议使用新库的绝对路径，不沿用指向旧库的路径。沿用现有 OAuth 状态目录。
 
 ## 旧环境变量对照
 

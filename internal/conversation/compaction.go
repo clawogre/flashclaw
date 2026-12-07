@@ -221,7 +221,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 		if len(turn.ToolRounds) != 0 {
 			imageIDs = append(imageIDs, turn.RetrievedImageIDs()...)
 			messages := turnMessages(turn, false)
-			if !entry.Unfinished {
+			if turn.Assistant != "" {
 				messages = messages[:len(messages)-1]
 			}
 			entry.User = messages[0].Content

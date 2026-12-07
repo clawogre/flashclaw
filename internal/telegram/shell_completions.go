@@ -10,6 +10,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/tools"
 )
 
@@ -21,9 +22,11 @@ const (
 type shellCompletionTopicKey struct{}
 
 type topicShellCompletions struct {
-	store conversation.ShellCompletionStore
-	key   conversation.Key
-	wake  chan struct{}
+	store interface {
+		ShellGeneration(context.Context, conversation.Key) (int64, error)
+	}
+	key  conversation.Key
+	wake chan struct{}
 
 	// Only the topic worker owns the retry state. Producers only signal wake.
 	retryAt time.Time
@@ -31,11 +34,14 @@ type topicShellCompletions struct {
 }
 
 type shellCompletionNotice struct {
-	scope conversation.ShellJobScope
-	event conversation.ShellCompletion
+	scope  conversation.ShellJobScope
+	event  conversation.ShellCompletion
+	turnID int64
 }
 
-func withTopicShellCompletions(ctx context.Context, store conversation.ShellCompletionStore, key conversation.Key) context.Context {
+func withTopicShellCompletions(ctx context.Context, store interface {
+	ShellGeneration(context.Context, conversation.Key) (int64, error)
+}, key conversation.Key) context.Context {
 	c := &topicShellCompletions{store: store, key: key, wake: make(chan struct{}, 1)}
 	c.signal()
 	return context.WithValue(ctx, shellCompletionTopicKey{}, c)
@@ -57,7 +63,7 @@ func (c *topicShellCompletions) take(ctx context.Context, scope conversation.She
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	events, err := c.store.TakeShellCompletions(ctx, scope, limit)
+	events, err := c.store.(conversation.ShellCompletionStore).TakeShellCompletions(ctx, scope, limit)
 	if len(events) == limit {
 		c.signal()
 	}
@@ -83,6 +89,14 @@ func (c *topicShellCompletions) claimNext(ctx context.Context) (*shellCompletion
 		return nil, err
 	}
 	scope := conversation.ShellJobScope{Key: c.key, Generation: generation}
+	if scoped, ok := c.store.(*single.TextHistory); ok {
+		id, events, err := scoped.ClaimShellExits(ctx, scope, 0, 1)
+		if err != nil || len(events) == 0 {
+			return nil, err
+		}
+		c.signal()
+		return &shellCompletionNotice{scope: scope, event: events[0], turnID: id}, nil
+	}
 	events, err := c.take(ctx, scope, 1)
 	if len(events) == 0 {
 		return nil, err
@@ -93,6 +107,21 @@ func (c *topicShellCompletions) claimNext(ctx context.Context) (*shellCompletion
 func (c *topicShellCompletions) withSource(ctx context.Context, queue *topicInbox, scope conversation.ShellJobScope, claimed func([]conversation.ShellCompletion)) context.Context {
 	if c == nil {
 		return ctx
+	}
+	if scoped, ok := c.store.(*single.TextHistory); ok {
+		return conversation.WithRecordedShellCompletionSource(ctx, func(ctx context.Context, id int64, limit int) ([]conversation.ShellCompletion, error) {
+			if queue.nextIsReset() {
+				return nil, nil
+			}
+			_, events, err := scoped.ClaimShellExits(ctx, scope, id, limit)
+			if len(events) == limit {
+				c.signal()
+			}
+			if len(events) != 0 && claimed != nil {
+				claimed(events)
+			}
+			return events, err
+		})
 	}
 	return conversation.WithShellCompletionSource(ctx, func(limit int) ([]conversation.ShellCompletion, error) {
 		if queue.nextIsReset() {
@@ -162,7 +191,11 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		return reply.prepareAttachments(text, nil)
 	})
-	reply.text, err = session.ReplyToShellCompletion(modelCtx, notice.event)
+	if notice.turnID != 0 {
+		reply.text, err = session.ReplyToClaimedShellCompletion(modelCtx, notice.turnID, notice.event)
+	} else {
+		reply.text, err = session.ReplyToShellCompletion(modelCtx, notice.event)
+	}
 	cancel()
 	if err == nil && silentReason != "" {
 		progress.reportSilentCompletion(silentReason)

@@ -20,9 +20,10 @@ Fedora 系统服务的 RPM 安装、初始化和升级见 [RPM 指南](docs/rpm.
 
 2. 按[配置指南](docs/configuration.md)填写工作区的 `flashclaw.yaml`。Bot 启动需要非空的 UTF-8 系统提示 `prompts/DEFAULT.md`，可直接用示例。
 3. 如果选择 `codex-oauth`，先运行 `go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace" login`，完成[设备授权](docs/codex-oauth.md)。
-4. 启动 Bot，然后给它发普通文本：
+4. 全新工作区先初始化存储，再启动 Bot。已有实例按[空库切换说明](docs/sqlite-cutover.md)备份旧数据并初始化新库，不导入旧数据库。
 
    ~~~sh
+   go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace" init-storage
    go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace"
    ~~~
 

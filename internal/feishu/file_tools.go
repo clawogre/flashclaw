@@ -15,6 +15,9 @@ func (b bot) withFileTools(ctx context.Context, key conversation.Key, scope sqli
 }
 
 func (b bot) matchesAuthorizedScope(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope) bool {
+	if b.scoped != nil {
+		return b.scoped.Authorize(ctx, feishuIdentity(scope), key) == nil
+	}
 	if !b.history.authorize(ctx, scope) {
 		return false
 	}

@@ -9,6 +9,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/turnprogress"
 )
@@ -19,6 +20,7 @@ type tickerTopicKey struct{}
 
 type topicTickers struct {
 	store        conversation.TickerStore
+	scoped       *single.TextHistory
 	key          conversation.Key
 	now          func() time.Time
 	wake         chan struct{}
@@ -31,15 +33,18 @@ type topicTickers struct {
 }
 
 type tickerNotice struct {
-	event   conversation.TickerEvent
-	display atomic.Pointer[progressMessage]
+	event    conversation.TickerEvent
+	deferred bool
+	display  atomic.Pointer[progressMessage]
 }
 
 func withTopicTickers(ctx context.Context, store conversation.TickerStore, key conversation.Key, now func() time.Time) context.Context {
-	return context.WithValue(ctx, tickerTopicKey{}, &topicTickers{
-		store: store, key: key, now: now, wake: make(chan struct{}, 1), progressWake: make(chan struct{}, 1),
-		announced: make(map[int64]*tickerNotice),
-	})
+	return context.WithValue(ctx, tickerTopicKey{}, newTopicTickers(store, key, now))
+}
+
+func newTopicTickers(store conversation.TickerStore, key conversation.Key, now func() time.Time) *topicTickers {
+	return &topicTickers{store: store, key: key, now: now, wake: make(chan struct{}, 1), progressWake: make(chan struct{}, 1),
+		announced: make(map[int64]*tickerNotice)}
 }
 
 func tickersIn(ctx context.Context) *topicTickers {
@@ -48,6 +53,9 @@ func tickersIn(ctx context.Context) *topicTickers {
 }
 
 func (t *topicTickers) manage(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+	if t.scoped != nil {
+		return cmd.Execute(ctx, t.scoped, t.key, t.now())
+	}
 	return cmd.Execute(ctx, t.store, t.key, t.now())
 }
 
@@ -89,7 +97,13 @@ func (t *topicTickers) announce(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	events, err := t.store.AnnounceTickerEvents(ctx, t.key, min(remaining, tickerBatchSize))
+	var events []conversation.TickerEvent
+	var err error
+	if t.scoped != nil {
+		events, err = t.scoped.AnnounceTickerEvents(ctx, t.key, min(remaining, tickerBatchSize))
+	} else {
+		events, err = t.store.AnnounceTickerEvents(ctx, t.key, min(remaining, tickerBatchSize))
+	}
 	if err != nil {
 		return err
 	}
@@ -114,8 +128,6 @@ func (t *topicTickers) runAnnouncements(ctx context.Context, logger *zap.Logger)
 }
 
 func (t *topicTickers) take(ctx context.Context, limit int) ([]*tickerNotice, error) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -123,6 +135,16 @@ func (t *topicTickers) take(ctx context.Context, limit int) ([]*tickerNotice, er
 	if err != nil {
 		return nil, err
 	}
+	notices := t.reportClaim(events)
+	if len(events) == limit {
+		t.signal() // The request budget may have left events for another turn.
+	}
+	return notices, nil
+}
+
+func (t *topicTickers) reportClaim(events []conversation.TickerEvent) []*tickerNotice {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	notices := make([]*tickerNotice, 0, len(events))
 	for _, event := range events {
 		notice := t.announced[event.ID]
@@ -133,10 +155,29 @@ func (t *topicTickers) take(ctx context.Context, limit int) ([]*tickerNotice, er
 		t.reportEvent(notice, event.Announced)
 		notices = append(notices, notice)
 	}
-	if len(events) == limit {
-		t.signal() // The request budget may have left events for another turn.
+	return notices
+}
+
+func (t *topicTickers) next(ctx context.Context) (*tickerNotice, error) {
+	if t.scoped != nil {
+		pending, err := t.hasPending(ctx)
+		if err != nil || !pending {
+			return nil, err
+		}
+		return &tickerNotice{deferred: true}, nil
 	}
-	return notices, nil
+	notices, err := t.take(ctx, 1)
+	if err != nil || len(notices) == 0 {
+		return nil, err
+	}
+	return notices[0], nil
+}
+
+func (t *topicTickers) hasPending(ctx context.Context) (bool, error) {
+	if t.scoped != nil {
+		return t.scoped.HasPendingTickerEvents(ctx, t.key)
+	}
+	return t.store.HasPendingTickerEvents(ctx, t.key)
 }
 
 func (t *topicTickers) reportEvent(notice *tickerNotice, resume bool) {

@@ -97,7 +97,7 @@ func attachToolRounds(ctx context.Context, q *db.Queries, key conversation.Key, 
 			round = &turn.ToolRounds[len(turn.ToolRounds)-1]
 			roundID = row.RoundID
 		}
-		call := conversation.RecordedToolCall{ID: row.CallID, Name: row.Name, Arguments: row.Arguments}
+		call := conversation.RecordedToolCall{ToolCall: conversation.ToolCall{ID: row.CallID, Name: row.Name, Arguments: row.Arguments}}
 		if row.Result.Valid {
 			call.Result = &row.Result.String
 		}

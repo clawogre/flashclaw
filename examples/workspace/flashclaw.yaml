@@ -39,7 +39,7 @@ model:
 
 # 不填则采用系统默认目录。建议使用绝对路径。
 # storage:
-#   db_path: /absolute/private/history.sqlite3
+#   db_path: /absolute/private/flashclaw.sqlite3
 # codex:
 #   state_dir: /absolute/private/codex
 

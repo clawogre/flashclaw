@@ -19,8 +19,8 @@ func WithFollowUpSource(ctx context.Context, take func() ([]string, error)) cont
 }
 
 type followUpSource struct {
-	take      func() ([]string, error)
-	formatted bool
+	take   func() ([]string, error)
+	inputs func() ([]UserInput, error)
 }
 
 // WithUserInputFollowUpSource accepts separately framed reply references.
@@ -28,19 +28,36 @@ func WithUserInputFollowUpSource(ctx context.Context, take func() ([]UserInput, 
 	if take == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, followUpKey{}, followUpSource{formatted: true, take: func() ([]string, error) {
-		inputs, err := take()
+	return context.WithValue(ctx, followUpKey{}, followUpSource{inputs: take})
+}
+
+func (source followUpSource) collect() ([]UserInput, []string, error) {
+	var inputs []UserInput
+	if source.inputs != nil {
+		batch, err := source.inputs()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		var batch []string
-		for _, input := range inputs {
-			if text := input.formatted(); text != "" {
-				batch = append(batch, text)
-			}
+		inputs = batch
+	} else if source.take != nil {
+		batch, err := source.take()
+		if err != nil {
+			return nil, nil, err
 		}
-		return batch, nil
-	}})
+		for _, text := range batch {
+			inputs = append(inputs, UserInput{Text: text})
+		}
+	}
+	var accepted []UserInput
+	var model []string
+	for _, input := range inputs {
+		input = input.normalized()
+		if text := input.ModelText(); text != "" {
+			accepted = append(accepted, input)
+			model = append(model, text)
+		}
+	}
+	return accepted, model, nil
 }
 
 // TakeFollowUps returns newly available user messages in arrival order.
@@ -51,10 +68,14 @@ func TakeFollowUps(ctx context.Context) ([]string, error) {
 		return nil, err
 	}
 	source, _ := ctx.Value(followUpKey{}).(followUpSource)
-	if source.take == nil {
-		return nil, nil
+	if source.inputs == nil {
+		if source.take == nil {
+			return nil, nil
+		}
+		return source.take()
 	}
-	return source.take()
+	_, model, err := source.collect()
+	return model, err
 }
 
 type followUpObserverKey struct{}
@@ -66,32 +87,28 @@ func WithFollowUpObserver(ctx context.Context, report func()) context.Context {
 
 func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context.Context {
 	source, _ := ctx.Value(followUpKey{}).(followUpSource)
-	if source.take == nil {
+	if source.take == nil && source.inputs == nil {
 		return ctx
 	}
 	return WithFollowUpSource(ctx, func() ([]string, error) {
 		if *id == 0 {
 			return nil, nil
 		}
-		batch, err := TakeFollowUps(ctx)
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		// Structured inputs were already limited before encoding the reference.
-		if !source.formatted {
-			var limited []string
-			for _, raw := range batch {
-				if message := limit(strings.TrimSpace(raw)); message != "" {
-					limited = append(limited, message)
-				}
-			}
-			batch = limited
-		}
-		if len(batch) == 0 {
-			return nil, nil
+		inputs, batch, err := source.collect()
+		if err != nil || len(batch) == 0 {
+			return nil, err
 		}
 		done := observeTurnPersistence(ctx)
-		err = s.store.AddTurnInputs(ctx, s.key, *id, strings.Join(batch, "\n\n"))
+		if store, ok := s.store.(interface {
+			AddUserInputs(context.Context, Key, int64, []UserInput) error
+		}); ok {
+			err = store.AddUserInputs(ctx, s.key, *id, inputs)
+		} else {
+			err = s.store.AddTurnInputs(ctx, s.key, *id, strings.Join(batch, "\n\n"))
+		}
 		done()
 		if err != nil {
 			tracing.Persistence(ctx, "history.add_inputs", "failed")

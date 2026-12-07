@@ -16,7 +16,7 @@ type imageReplayOnlyKey struct{}
 type scopedImageReferencesKey struct{}
 
 // WithImageStore provides the turn's store for resolving typed image references.
-func WithImageStore(ctx context.Context, images *vision.Store) context.Context {
+func WithImageStore(ctx context.Context, images vision.Storage) context.Context {
 	if images == nil {
 		return ctx
 	}
@@ -24,8 +24,8 @@ func WithImageStore(ctx context.Context, images *vision.Store) context.Context {
 }
 
 // ImageStore returns the image catalog bound to the current request.
-func ImageStore(ctx context.Context) *vision.Store {
-	images, _ := ctx.Value(imageStoreKey{}).(*vision.Store)
+func ImageStore(ctx context.Context) vision.Storage {
+	images, _ := ctx.Value(imageStoreKey{}).(vision.Storage)
 	return images
 }
 
@@ -52,7 +52,7 @@ func scopedImageReferences(ctx context.Context) bool {
 }
 
 // ImageToolStore returns the catalog available for automatic image tool binding.
-func ImageToolStore(ctx context.Context) *vision.Store {
+func ImageToolStore(ctx context.Context) vision.Storage {
 	if imageReplayOnly(ctx) || scopedImageReferences(ctx) {
 		return nil
 	}
@@ -79,8 +79,8 @@ func ImageToolResult(id string) string {
 
 func ImageToolLabel(id string) string { return "Image retrieved by get_image: image://" + id }
 
-// retrievedImageID recognizes only an accepted call's exact saved success marker.
-func (c RecordedToolCall) retrievedImageID() string {
+// legacyRetrievedImageID recognizes an accepted lookup's exact success marker.
+func (c RecordedToolCall) legacyRetrievedImageID() string {
 	if c.Name != ImageRetrievalTool || c.Result == nil {
 		return ""
 	}
@@ -91,14 +91,22 @@ func (c RecordedToolCall) retrievedImageID() string {
 	return id
 }
 
+func (c RecordedToolCall) retrievedImageIDs() []string {
+	if len(c.ImageIDs) != 0 {
+		return c.ImageIDs
+	}
+	if id := c.legacyRetrievedImageID(); id != "" {
+		return []string{id}
+	}
+	return nil
+}
+
 // RetrievedImageIDs returns successful saved lookups in tool execution order.
 func (turn StoredTurn) RetrievedImageIDs() []string {
 	var ids []string
 	for _, round := range turn.ToolRounds {
 		for _, call := range round.Calls {
-			if id := call.retrievedImageID(); id != "" {
-				ids = append(ids, id)
-			}
+			ids = append(ids, call.retrievedImageIDs()...)
 		}
 	}
 	return ids
@@ -142,12 +150,12 @@ func (s *Session) ReplyWithImage(ctx context.Context, caption string, img vision
 
 type imageGroupKey struct{}
 
-func (s *Session) ReplyWithTelegramImageGroup(ctx context.Context, caption string, ids []string, groupID string, images *vision.Store) (string, error) {
+func (s *Session) ReplyWithTelegramImageGroup(ctx context.Context, caption string, ids []string, groupID string, images vision.Storage) (string, error) {
 	return s.ReplyWithImageIDs(context.WithValue(ctx, imageGroupKey{}, groupID), caption, ids, images)
 }
 
 // ReplyWithTelegramMediaGroup preserves complete runtime-generated mixed media metadata.
-func (s *Session) ReplyWithTelegramMediaGroup(ctx context.Context, metadata string, ids []string, groupID string, images *vision.Store) (string, error) {
+func (s *Session) ReplyWithTelegramMediaGroup(ctx context.Context, metadata string, ids []string, groupID string, images vision.Storage) (string, error) {
 	if len(ids) == 0 {
 		return s.ReplyWithAttachmentMetadata(ctx, metadata)
 	}
@@ -162,12 +170,12 @@ func (s *Session) ReplyWithTelegramMediaGroup(ctx context.Context, metadata stri
 }
 
 // ReplyWithImageID attaches a single image from the instance store.
-func (s *Session) ReplyWithImageID(ctx context.Context, caption, id string, images *vision.Store) (string, error) {
+func (s *Session) ReplyWithImageID(ctx context.Context, caption, id string, images vision.Storage) (string, error) {
 	return s.ReplyWithImageIDs(ctx, caption, []string{id}, images)
 }
 
 // ReplyWithImageIDs submits one user message with ordered typed attachments.
-func (s *Session) ReplyWithImageIDs(ctx context.Context, caption string, ids []string, images *vision.Store) (string, error) {
+func (s *Session) ReplyWithImageIDs(ctx context.Context, caption string, ids []string, images vision.Storage) (string, error) {
 	if len(ids) == 0 {
 		return s.Reply(ctx, caption)
 	}

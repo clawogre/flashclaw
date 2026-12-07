@@ -1,0 +1,25 @@
+# SQLite 空库切换
+
+Telegram 单独运行、飞书单独运行及双渠道模式共用一个 `flashclaw.sqlite3`（13 张业务表）。旧版的 `history.sqlite3` 和 `memory-state/rollups.sqlite3` 不导入、不转换；新服务不会打开、覆盖或删除它们。普通启动必须找到已初始化的新库；缺库、文件名不符或 schema 不兼容时会报错，不会悄悄从空历史启动。
+
+## 会保留什么
+
+- 保留配置、凭据、现有日记、周记、月记和长期记忆 Markdown，文件位置与内容不因初始化而改变。
+- 旧聊天、上下文、图片和媒体组索引、旧任务号、定时计划、话题模型覆盖、旧记忆提取待办及汇总完成记录都只留在归档中，不重放。若还需要定时器或话题模型，切换后在原会话重新设置。
+- 新库首次启用记忆时记录新的汇总起始日期；更早的周期不补算。依然符合处理边界的来源走正常的文件标记核对，不重复追加有完整标记的内容。旧对话不再补提取为日记。
+
+## 切换步骤
+
+1. **停旧服务和后台写入。** 核对是否有正在执行或待交付的工作，先处理需要保留的事项。对两个旧库取可独立打开的一致备份，并备份同一检查点的 Markdown、旧媒体、重启标记和配置。不要只复制运行中 WAL 数据库的主文件。校验备份后将它封存，不复用旧库路径作为新库目标。
+2. **准备新路径，显式初始化。** 默认是 `<data-dir>/database/flashclaw.sqlite3`；不使用 `--data-dir` 时为 `$XDG_STATE_HOME/flashclaw/flashclaw.sqlite3` 或 `~/.local/state/flashclaw/flashclaw.sqlite3`。若配置了 `storage.db_path`，让它指向新的 `flashclaw.sqlite3`。用与服务相同的账号和布局参数执行，例如新 Fedora RPM 的默认布局：
+
+   ```sh
+   sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/flashclaw/data init-storage
+   ```
+
+   这只创建新库，不需要先删除旧文件，也不启动服务。若同名新库、其 SQLite 边车或新媒体／重启标记目录已经存在，命令拒绝覆盖。先核对冲突来源，不要删文件来强行重试。
+3. **核对后启动。** 只读检查新库的完整性、外键与 13 张业务表，确认没有导入旧行。启动后核对 Telegram 与飞书在各自会话保存新消息、记忆 Markdown 正常加载。新媒体根目录 `flashclaw.sqlite3.media/` 及 Telegram 重启标记目录 `flashclaw.sqlite3.telegram-recovery.<bot-id>/` 都在新库同级，不复用旧目录。离线演练应使用私有临时路径与合成配置，不连接生产 Bot。
+
+## 回退与后续备份
+
+新服务开始写入前，可切回旧版本、旧配置和完整旧检查点。新服务开始接收新消息或写入 Markdown 后，先备份新库及新生成的媒体、Markdown 和重启标记，再决定回退；不要用旧快照直接覆盖，也不要让两个版本同时操作同一个工作区。新版后续常规备份仍应取一致的新库及配套文件，不需要历史库参与。

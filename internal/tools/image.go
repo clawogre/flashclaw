@@ -16,7 +16,7 @@ var getImage = Definition{
 }
 
 // WithScopedImageLookup binds read-only lookup to the transport's authorized store.
-func WithScopedImageLookup(ctx context.Context, store *vision.Store) context.Context {
+func WithScopedImageLookup(ctx context.Context, store vision.Storage) context.Context {
 	ctx = conversation.WithScopedImageReferences(conversation.WithImageStore(ctx, store))
 	return withTurnTool(ctx, turnTool{def: getImage, execute: func(ctx context.Context, args string) TurnResult {
 		return retrieveImage(ctx, store, args)
@@ -31,7 +31,7 @@ type RetrievedImage struct {
 
 func (i *RetrievedImage) Label() string { return conversation.ImageToolLabel(i.ID) }
 
-func retrieveImage(ctx context.Context, store *vision.Store, args string) TurnResult {
+func retrieveImage(ctx context.Context, store vision.Storage, args string) TurnResult {
 	id, err := conversation.ParseImageToolArguments(args)
 	if err != nil {
 		return TurnResult{Output: resultJSON(nil, err), Err: err}

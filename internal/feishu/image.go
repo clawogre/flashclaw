@@ -17,6 +17,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -51,8 +52,14 @@ type imageIngress struct {
 	slots chan struct{}
 }
 
-// scopedImages opens the chat catalog without creating any directories.
-func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, allowMissing bool) (*vision.Store, string, error) {
+// scopedImages returns the bound catalog or opens the legacy chat catalog.
+func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, allowMissing bool) (vision.Storage, string, error) {
+	if b.scoped != nil {
+		if err := b.scoped.Authorize(ctx, feishuIdentity(scope), key); err != nil {
+			return nil, "", err
+		}
+		return b.scoped.Images, b.scoped.Media.Name(), nil
+	}
 	catalog, dirName, err := b.history.writer.FeishuImageCatalog(ctx, key, scope)
 	if err != nil {
 		return nil, "", err
@@ -72,13 +79,13 @@ func (b bot) warnImageReplay(err error) {
 }
 
 func (b bot) imageImportWorkspace(ctx context.Context, scope sqlite.FeishuScope) string {
-	if b.registry != nil && filepath.IsAbs(b.imageRoot) && allowsScope(b.cfg, scope) && b.history.authorize(ctx, scope) {
+	if b.registry != nil && (b.scoped != nil || filepath.IsAbs(b.imageRoot)) && allowsScope(b.cfg, scope) && b.authorizes(scope) {
 		return b.registry.Workspace()
 	}
 	return ""
 }
 
-func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key conversation.Key, images *vision.Store, workspace, root string, claimed func() bool) context.Context {
+func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key conversation.Key, images vision.Storage, workspace, root string, claimed func() bool) context.Context {
 	if images == nil || workspace == "" {
 		return ctx
 	}
@@ -88,6 +95,9 @@ func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key 
 		}
 		if !allowsScope(b.cfg, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
 			return errImageUnavailable
+		}
+		if b.scoped != nil {
+			return nil
 		}
 		if err := checkImageDirectories(root); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return errImageUnavailable
@@ -107,11 +117,14 @@ func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key 
 		if err := authorize(ctx); err != nil {
 			return err
 		}
+		if b.scoped != nil {
+			return nil
+		}
 		return prepareImageDirectory(ctx, root)
 	})
 }
 
-func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, images *vision.Store) (string, error) {
+func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, images vision.Storage) (string, error) {
 	if i == nil || in.imageKey == "" {
 		return "", errImageUnavailable
 	}
@@ -133,8 +146,10 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, ima
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
 		return "", errImageUnavailable
 	}
-	if err := prepareImageDirectory(ctx, root); err != nil {
-		return "", errImageUnavailable
+	if root != "" {
+		if err := prepareImageDirectory(ctx, root); err != nil {
+			return "", errImageUnavailable
+		}
 	}
 	id, err := images.Put(ctx, resp.File)
 	if err != nil {
@@ -246,4 +261,19 @@ func (b *imageDownloadBody) Read(p []byte) (int, error) {
 	n, err := b.ReadCloser.Read(p[:min(int64(len(p)), b.remaining)])
 	b.remaining -= int64(n)
 	return n, err
+}
+
+func (b bot) saveInboundImage(ctx context.Context, message, id string) error {
+	err := b.scoped.SaveMedia(ctx, nil, []single.MediaPart{{MessageKey: message, Kind: "image", ImageID: &id}})
+	if !errors.Is(err, single.ErrConflict) {
+		return err
+	}
+	_, parts, lookupErr := b.scoped.MediaBundle(ctx, message, "")
+	if lookupErr != nil {
+		return lookupErr
+	}
+	if len(parts) == 1 && parts[0].ImageID != nil && *parts[0].ImageID == id {
+		return nil
+	}
+	return err
 }

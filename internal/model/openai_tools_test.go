@@ -411,7 +411,7 @@ func TestOpenAIReplaysRemovedTelegramToolWithoutEnablingIt(t *testing.T) {
 	messages := []conversation.Message{
 		{Role: "user", Content: "earlier request"},
 		{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
-			{ID: "past", Name: name, Arguments: args, Result: &output},
+			{ToolCall: conversation.ToolCall{ID: "past", Name: name, Arguments: args}, Result: &output},
 		}}},
 		{Role: "assistant", Content: "already sent"},
 		{Role: "user", Content: "current request"},

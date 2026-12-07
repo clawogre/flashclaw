@@ -19,7 +19,8 @@ type ToolCall struct {
 
 type RecordedToolCall struct {
 	ToolCall
-	Result *string `json:"result"`
+	Result   *string  `json:"result"`
+	ImageIDs []string `json:"-"`
 }
 
 func (c RecordedToolCall) HistoryResult() string {
@@ -82,7 +83,19 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 			writeCtx, cancel := context.WithTimeout(ShutdownGrace(context.WithoutCancel(ctx)), 5*time.Second)
 			defer cancel()
 			defer observeTurnPersistence(ctx)()
-			if err := s.store.SaveToolResult(writeCtx, s.key, *h.turnID, roundID, position, output); err != nil {
+			var err error
+			if store, ok := s.store.(interface {
+				SaveToolResultImages(context.Context, Key, int64, int64, int, string, []string) error
+			}); ok && position >= 0 && position < len(calls) {
+				var ids []string
+				if id := (RecordedToolCall{ToolCall: calls[position], Result: &output}).legacyRetrievedImageID(); id != "" {
+					ids = []string{id}
+				}
+				err = store.SaveToolResultImages(writeCtx, s.key, *h.turnID, roundID, position, output, ids)
+			} else {
+				err = s.store.SaveToolResult(writeCtx, s.key, *h.turnID, roundID, position, output)
+			}
+			if err != nil {
 				tracing.Persistence(ctx, "history.tool_result", "failed")
 				return &sessionError{ErrHistory, "save tool result", err}
 			}

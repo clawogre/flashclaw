@@ -73,23 +73,40 @@ func (w *Worker) ActivateRollups(ctx context.Context, state RollupState, now tim
 // rollups catches up closed Markdown periods in date order. Failed daily rollups
 // hold their weekly source open so the month never consumes an incomplete week.
 func (w *Worker) rollups(ctx context.Context, today time.Time) {
-	if w.rollupState == nil {
+	if w.rollupState == nil && w.workspaceRollups == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Minute)
 	defer cancel()
+	pending := make(map[string]bool)
+	blocked := make(map[string]bool)
+	if w.workspaceRollups != nil {
+		days, err := w.workspaceRollups.recoverDaily(ctx)
+		if err != nil {
+			w.log.Error("Resume workspace daily publications before rollups failed")
+			return
+		}
+		for _, day := range days {
+			date, ok := dayFromName(day+".md", w.loc)
+			if !ok {
+				w.log.Error("Invalid pending workspace daily publication date")
+				return
+			}
+			blocked[day] = true
+			pending[weekName(date)] = true
+		}
+	}
 	entries, err := listDir(w.files)
 	if err != nil {
 		w.log.Error("List memory periods failed")
 		return
 	}
-	pending := make(map[string]bool)
 	for _, f := range entries {
 		if ctx.Err() != nil {
 			return
 		}
 		d, ok := dayFromName(f.Name(), w.loc)
-		if !ok || d.Before(w.firstDay) || !d.Before(today) {
+		if !ok || d.Before(w.firstDay) || !d.Before(today) || blocked[d.Format(time.DateOnly)] {
 			continue
 		}
 		target := weekName(d)
@@ -125,6 +142,9 @@ type rollupInput struct {
 }
 
 func (w *Worker) rollup(ctx context.Context, kind, source, target string) error {
+	if w.workspaceRollups != nil {
+		return w.workspaceRollup(ctx, kind, source, target)
+	}
 	done, err := w.rollupState.MemoryRollupDone(ctx, kind, source)
 	if err != nil {
 		return errors.New("read_period_checkpoint")

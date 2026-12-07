@@ -3,7 +3,10 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +26,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
 )
@@ -43,7 +46,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	dir := t.TempDir()
 	periods := filepath.Join(dir, "memory")
 	require.NoError(t, os.Mkdir(periods, 0700))
-	now := time.Now().In(time.Local)
+	now := time.Now().UTC()
 	const oldestDaysAgo = 21
 	for daysAgo, body := range map[int]string{
 		oldestDaysAgo: "weekly source " + secret,
@@ -75,6 +78,9 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 			_, _ = fmt.Fprintf(w, `{"error":{"message":%q}}`, "failed response "+secret)
 			return w.Result(), nil
 		case bytes.Contains(body, []byte("daily source "+secret)):
+			if !bytes.Contains(body, []byte("data:image/png;base64,")) {
+				t.Error("daily extraction did not resolve the scoped image")
+			}
 			kind = "day"
 		case bytes.Contains(body, []byte("weekly source "+secret)):
 			kind = "week"
@@ -124,15 +130,31 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	defer closeRecorder()
 
 	ctx := t.Context()
-	path := filepath.Join(dir, "db", "history.sqlite3")
-	history, err := sqlite.Open(ctx, path)
+	history, err := single.Open(ctx, filepath.Join(dir, single.Filename))
 	require.NoError(t, err)
 	defer history.Close()
-	// These historical notes predate this worker run, but were written after activation.
+	root, err := os.OpenRoot(dir)
+	require.NoError(t, err)
+	defer root.Close()
 	firstDay := now.AddDate(0, 0, -oldestDaysAgo)
-	daysSinceMonday := (int(firstDay.Weekday()) + 6) % 7
-	firstWeek := firstDay.AddDate(0, 0, -daysSinceMonday)
-	_, _, err = history.ActivateMemoryRollups(ctx, firstDay.Format(time.DateOnly), firstWeek.Format(time.DateOnly))
+	_, err = history.ActivateRollups(ctx, firstDay.Format(time.DateOnly), "UTC")
+	require.NoError(t, err)
+	channels := single.NewChannels(history, root)
+	channels.SetWorkspaceMemory(2)
+	key := conversation.Key{ChatID: 1}
+	identity := single.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42", ChatKind: "private", Chat: "1", Thread: "root"}
+	authorize := func(_ context.Context, candidate single.Identity) error {
+		if candidate != identity {
+			return single.ErrNotFound
+		}
+		return nil
+	}
+	bound, err := channels.Bind(ctx, identity, nil, key, nil, authorize, false)
+	require.NoError(t, err)
+	defer bound.Media.Close()
+	var pngData bytes.Buffer
+	require.NoError(t, png.Encode(&pngData, image.NewNRGBA(image.Rect(0, 0, 3, 3))))
+	imageID, err := bound.Images.Put(ctx, &pngData)
 	require.NoError(t, err)
 	provider, err := modelsFromConfig(config.Config{
 		Providers: map[string]config.Provider{"summary": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: secret}},
@@ -140,14 +162,19 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}, "", nil, zap.NewNop())
 	require.NoError(t, err)
 	_, stop, err := startMemory(ctx,
-		workspace.Layout{WorkDir: dir}, path, history, provider.summaryModel, zap.NewNop(), recorder, nil, true)
+		workspace.Layout{WorkDir: dir}, history, root, channels, provider.summaryModel, zap.NewNop(), recorder)
 	require.NoError(t, err)
 	stopWorker := sync.OnceFunc(stop)
 	defer stopWorker()
-	key := conversation.Key{ChatID: 1}
-	id, err := history.BeginTurn(ctx, key, "daily source "+secret)
+	channels.RegisterConnection("telegram", identity.Connector, identity.Principal, authorize)
+	synctest.Wait()
+	require.Empty(t, requests, "worker must wait for both transports")
+	id, err := bound.History.BeginImageTurn(ctx, key, "daily source "+secret, "", []string{imageID})
 	require.NoError(t, err)
-	require.NoError(t, history.FinishTurn(ctx, key, id, "daily assistant fixture"))
+	require.NoError(t, bound.History.FinishTurn(ctx, key, id, "daily assistant fixture"))
+	channels.RegisterConnection("feishu", "cli_fixture", "ou_actor", func(context.Context, single.Identity) error {
+		return single.ErrNotFound
+	})
 	synctest.Wait()
 	time.Sleep(time.Hour)
 	synctest.Wait()
@@ -156,9 +183,15 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 
 	// The failed weekly rollup is retried on the hourly pass. The other
 	// completed or empty sources do not produce additional requests.
-	if got := strings.Join(requests, ","); got != "week,failed,month,failed,day" {
+	if got := strings.Join(requests, ","); got != "week,failed,month,day,failed" {
 		t.Fatalf("model requests = %s", got)
 	}
+	for daysAgo, want := range map[int]string{oldestDaysAgo: "appended", 14: "", 7: "no_change"} {
+		got, err := history.RollupResult(ctx, "day_to_week", now.AddDate(0, 0, -daysAgo).Format(time.DateOnly))
+		require.NoError(t, err)
+		require.Equal(t, want, got)
+	}
+	require.NoDirExists(t, filepath.Join(dir, "data", "queue", "memory-epochs"))
 	if !enabled {
 		require.Empty(t, spans, "disabled tracing produced spans")
 		return

@@ -79,6 +79,8 @@ type Worker struct {
 	files                *os.Root
 	longTerm             *os.Root
 	rollupState          RollupState
+	workspaceRollups     *workspaceRollups
+	workspaceExtraction  *workspaceExtraction
 	firstDay, firstWeek  time.Time
 	queue                *diskfifo.Queue
 	skipQueue            bool
@@ -165,6 +167,9 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 	defer wg.Wait()
 	w.rollups(ctx, civilDay(time.Now().In(w.loc)))
+	if w.workspaceExtraction != nil {
+		w.drainWorkspace(ctx)
+	}
 	for ctx.Err() == nil {
 		now := time.Now().In(w.loc)
 		next := now.Add(time.Hour - time.Duration(now.Minute())*time.Minute - time.Duration(now.Second())*time.Second - time.Duration(now.Nanosecond()))
@@ -174,7 +179,11 @@ func (w *Worker) Run(ctx context.Context) {
 			t.Stop()
 		case <-t.C:
 			w.rollups(ctx, civilDay(time.Now().In(w.loc)))
-			w.drain(ctx)
+			if w.workspaceExtraction != nil {
+				w.drainWorkspace(ctx)
+			} else {
+				w.drain(ctx)
+			}
 		}
 	}
 }
@@ -469,6 +478,10 @@ type invalidSummaryError struct{ reason string }
 func (*invalidSummaryError) Error() string { return "invalid_summary" }
 
 func (w *Worker) request(ctx context.Context, kind string, payload any, imageIDs ...string) (string, error) {
+	return w.requestWithImages(ctx, kind, payload, w.summarizeDailyImages, imageIDs...)
+}
+
+func (w *Worker) requestWithImages(ctx context.Context, kind string, payload any, summarizeImages func(context.Context, string, []string) (string, error), imageIDs ...string) (string, error) {
 	b, err := json.Marshal(payload)
 	if kind != "day" && (err != nil || len(b) > requestBudget || w.requestTokens(b) > requestTokenBudget) {
 		return "", errTooLarge
@@ -480,10 +493,10 @@ func (w *Worker) request(ctx context.Context, kind string, payload any, imageIDs
 	defer cancel()
 	var result string
 	if len(imageIDs) != 0 {
-		if w.summarizeDailyImages == nil {
+		if summarizeImages == nil {
 			return "", newSummaryRequestError(conversation.ErrImageSummaryUnavailable)
 		}
-		result, err = w.summarizeDailyImages(request, string(b), imageIDs)
+		result, err = summarizeImages(request, string(b), imageIDs)
 	} else {
 		result, err = w.summarize(request, kind, string(b))
 	}

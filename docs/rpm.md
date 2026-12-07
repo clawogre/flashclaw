@@ -24,6 +24,7 @@ RPM 安装 `/usr/bin/flashclaw` 和系统服务 `flashclaw.service`，一次性�
 ~~~bash
 sudo install -m 0600 /root/flashclaw/workspace/flashclaw.yaml.example /root/flashclaw/data/flashclaw.yaml
 sudoedit /root/flashclaw/data/flashclaw.yaml
+sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/flashclaw/data init-storage
 # 仅在选择 Codex OAuth 时需要登录：
 sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/flashclaw/data login
 sudo systemctl start flashclaw.service
@@ -45,6 +46,8 @@ sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/f
 
 ## 升级及验收
 
+**从旧双库升级到单库的这一次，不要在服务运行中直接安装。** 先停服并[按空库切换说明备份](sqlite-cutover.md)，安装新版后显式初始化新库，再启动。后续同一存储布局下的常规升级按下文操作。
+
 按[下载步骤](#下载-rpm)选择并下载目标版本，然后安装：
 
 ~~~bash
@@ -56,8 +59,8 @@ sudo dnf install "./$file"
 用两版 RPM 和一个独立的测试 Bot 在干净的 amd64 Fedora 验收：
 
 1. 首装后 `systemctl is-active flashclaw.service` 为 `inactive`、`systemctl is-enabled flashclaw.service` 为 `disabled`；模板和目录已创建，正式 YAML 不存在。
-2. 填配置并启动，确认轮询和 Telegram 来回，在 `data/database/` 看到数据库。记录 `flashclaw --version`、配置的 SHA-256、自启状态和 `systemctl show flashclaw.service -p InvocationID`。
-3. 运行中安装第二版。核实版本与 invocation 更新，有新的轮询启动日志，配置 SHA-256、自启状态和已有历史不变。
+2. 填配置，执行 `init-storage`，再启动并确认 Telegram 能收发，在 `data/database/` 看到 `flashclaw.sqlite3`。记录 `flashclaw --version`、配置的 SHA-256、自启状态和 `systemctl show flashclaw.service -p InvocationID`。
+3. 在两版都使用同一存储布局的前提下，运行中安装第二版。核实版本与 invocation 更新，有新的轮询启动日志，配置 SHA-256、自启状态和已有历史不变。
 4. 用快照或另一台测试主机重复升级，先停止服务。确认它升级后仍停着；卸载后核实配置、工作区和数据仍在。
 
 ## 发布

@@ -16,7 +16,7 @@ func (in incoming) followUpText() bool {
 }
 
 type turnInputOptions struct {
-	bound                    *sqlite.ScopedFeishuTickers
+	bound                    turnTickers
 	canManage, canBackground *bool
 	claimed                  func() bool
 	report                   func([]string)
@@ -65,20 +65,20 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope sqlite.Fe
 			len(l.consumed) < maxFollowUps && len(l.waiting) != 0 && l.waiting[0].followUpText()
 	}
 	var batchIDs []string
-	ctx = conversation.WithFollowUpSource(ctx, func() ([]string, error) {
+	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
 		q.mu.Lock()
 		defer q.mu.Unlock()
 		if err := turn.Err(); err != nil {
 			return nil, err
 		}
 		batchIDs = batchIDs[:0]
-		var batch []string
+		var batch []conversation.UserInput
 		for eligible() {
 			in := l.pop().message
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
 			batchIDs = append(batchIDs, in.id)
-			batch = append(batch, in.text)
+			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
 			if in.quotedTimer {
 				if opts.canManage != nil {
 					*opts.canManage = false

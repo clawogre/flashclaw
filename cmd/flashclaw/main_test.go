@@ -132,17 +132,17 @@ func TestHistoryPath(t *testing.T) {
 		{
 			name:   "data directory takes priority over XDG",
 			dbPath: " \t", dataDir: data, state: state, home: root,
-			want: filepath.Join(data, "database", "history.sqlite3"),
+			want: filepath.Join(data, "database", "flashclaw.sqlite3"),
 		},
 		{
 			name:  "absolute XDG state directory",
 			state: state, home: root,
-			want: filepath.Join(state, "flashclaw", "history.sqlite3"),
+			want: filepath.Join(state, "flashclaw", "flashclaw.sqlite3"),
 		},
 		{
 			name:  "relative XDG state directory falls back to home",
 			state: "relative-path", home: root,
-			want: filepath.Join(root, ".local", "state", "flashclaw", "history.sqlite3"),
+			want: filepath.Join(root, ".local", "state", "flashclaw", "flashclaw.sqlite3"),
 		},
 		{
 			name:      "home directory unavailable",

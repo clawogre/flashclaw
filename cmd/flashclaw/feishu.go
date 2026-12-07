@@ -2,17 +2,13 @@ package main
 
 import (
 	"context"
-	"fmt"
-	"path/filepath"
-	"time"
 
 	"go.uber.org/zap"
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/feishu"
-	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/timers"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
@@ -23,12 +19,12 @@ func telegramConfigured(cfg config.Telegram) bool {
 }
 
 func runWithFeishu(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder) error {
-	return runFeishuStartup(ctx, logger, cfg, prompt, registry, layout, recorder, feishu.Run, serveTelegram)
+	return runFeishuStartup(ctx, logger, cfg, prompt, registry, layout, recorder, feishu.RunScoped, serveTelegram)
 }
 
 func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config, prompt string, registry *tools.Registry, layout workspace.Layout, recorder *tracing.Recorder,
-	startFeishu func(context.Context, config.Feishu, string, conversation.Model, *zap.Logger, *feishu.History, func(context.Context) string, *tools.Registry, feishu.Telemetry) error,
-	startTelegram func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Store, string, func(context.Context) string) error,
+	startFeishu func(context.Context, config.Feishu, *single.Channels, conversation.Model, *zap.Logger, func(context.Context) string, *tools.Registry, feishu.Telemetry) error,
+	startTelegram telegramStartup,
 ) error {
 	promptForFeishu := workspace.FeishuPrompt(prompt)
 	if err := cfg.Feishu.Validate(); err != nil {
@@ -59,30 +55,22 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	}
 	feishuModels := providers
 	feishuModels.Model, feishuModels.prompt, feishuModels.registry = model, promptForFeishu, nil
-	history, path, err := openMainHistory(ctx, cfg, layout)
-	if err != nil {
-		return err
+	platforms := 1
+	if withTelegram {
+		platforms++
 	}
-	defer history.Close()
-	absolute, err := filepath.Abs(path)
-	if err != nil {
-		return fmt.Errorf("resolve Feishu image directory: %w", err)
-	}
-	shared := feishu.NewHistory(history, *cfg.Feishu, logger)
-	load, stop, _ := workspaceMemory(ctx, cfg, layout, path, history, providers.summaryModel, logger, recorder, shared)
-	defer stop()
-
-	ctx, stopTimers := timers.WithScheduler(ctx, time.Now(), logger)
-	defer stopTimers()
-	runFeishu := func(runCtx context.Context) error {
-		return startFeishu(runCtx, *cfg.Feishu, absolute+".feishu-images", model, logger, shared, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version, ModelMenus: feishuModels})
-	}
-	if !withTelegram {
-		return runFeishu(ctx)
-	}
-	return runPlatforms(ctx, runFeishu, func(runCtx context.Context) error {
-		return startTelegram(runCtx, logger, cfg, layout, providers, history, path, load)
-	})
+	return withStorage(ctx, logger, cfg, layout, recorder, providers.summaryModel, platforms,
+		func(ctx context.Context, storage *single.Channels, path string, load func(context.Context) string) error {
+			runFeishu := func(runCtx context.Context) error {
+				return startFeishu(runCtx, *cfg.Feishu, storage, model, logger, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version, ModelMenus: feishuModels})
+			}
+			if !withTelegram {
+				return runFeishu(ctx)
+			}
+			return runPlatforms(ctx, runFeishu, func(runCtx context.Context) error {
+				return startTelegram(runCtx, logger, cfg, layout, providers, storage, path, load)
+			})
+		})
 }
 
 // runPlatforms joins both transports before the caller closes shared storage.

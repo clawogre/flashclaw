@@ -11,11 +11,17 @@ type ContextState struct {
 	ThroughID int64
 	Summary   string
 	LastID    int64
+	// EpochID and StableID retain the compaction snapshot when LastID is narrowed.
+	EpochID, StableID int64
 }
 
 type StoredTurn struct {
 	ID int64
 	Turn
+	// State overrides legacy inference from the final answer and tool results.
+	State string
+	// InputEnds records the byte offsets of separate input steps within User.
+	InputEnds         []int
 	ImageIDs          []string
 	ImageGroupID      string
 	ToolRounds        []StoredToolRound
@@ -24,6 +30,9 @@ type StoredTurn struct {
 
 // Unfinished reports whether the turn ended without a final answer or terminal result.
 func (t StoredTurn) Unfinished() bool {
+	if t.State != "" {
+		return t.State == "running" || t.State == "unfinished"
+	}
 	if t.Assistant != "" {
 		return false
 	}
