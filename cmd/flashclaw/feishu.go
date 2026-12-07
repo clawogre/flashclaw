@@ -57,6 +57,8 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 			return err
 		}
 	}
+	feishuModels := providers
+	feishuModels.Model, feishuModels.prompt, feishuModels.registry = model, promptForFeishu, nil
 	history, path, err := openMainHistory(ctx, cfg, layout)
 	if err != nil {
 		return err
@@ -73,7 +75,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	ctx, stopTimers := timers.WithScheduler(ctx, time.Now(), logger)
 	defer stopTimers()
 	runFeishu := func(runCtx context.Context) error {
-		return startFeishu(runCtx, *cfg.Feishu, absolute+".feishu-images", model, logger, shared, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version})
+		return startFeishu(runCtx, *cfg.Feishu, absolute+".feishu-images", model, logger, shared, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version, ModelMenus: feishuModels})
 	}
 	if !withTelegram {
 		return runFeishu(ctx)

@@ -11,6 +11,7 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 )
@@ -40,27 +41,17 @@ func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, t
 }
 
 func formatTickerList(tickers []conversation.Ticker, now time.Time) finalReply {
-	const dateLayout = "2006-01-02"
-	today := now.In(beijingLocation).Format(dateLayout)
-	formatTime := func(at time.Time) string {
-		at = at.In(beijingLocation)
-		if at.Format(dateLayout) == today {
-			return at.Format("今天 15:04")
-		}
-		return at.Format(dateLayout + " 15:04")
-	}
-
 	var text strings.Builder
 	fmt.Fprintf(&text, "🗓️ 当前话题的定时器（%d 个）", len(tickers))
 	// Eight entries with 200 astral characters each still fit in one message.
 	entities := make([]models.MessageEntity, 0, len(tickers))
 	for _, ticker := range tickers {
 		fmt.Fprintf(&text, "\n\n%s\n间隔：每 %d 分钟\n下次：%s\n",
-			ticker.Name, ticker.IntervalMinutes, formatTime(ticker.NextAt))
+			ticker.Name, ticker.IntervalMinutes, chatcommands.TickerTime(ticker.NextAt, now))
 		if ticker.ExpiresAt == nil {
 			text.WriteString("到期时间：永久\n\n")
 		} else {
-			fmt.Fprintf(&text, "到期：%s\n\n", formatTime(*ticker.ExpiresAt))
+			fmt.Fprintf(&text, "到期：%s\n\n", chatcommands.TickerTime(*ticker.ExpiresAt, now))
 		}
 		entities = append(entities, models.MessageEntity{
 			Type:   models.MessageEntityTypeExpandableBlockquote,

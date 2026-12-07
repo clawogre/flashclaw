@@ -2,34 +2,28 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strconv"
-	"strings"
 	"time"
-	"unicode"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/model"
 )
 
 const (
 	modelCallbackPrefix    = "fm:"
 	providerCallbackPrefix = "fp:"
-	menuLifetime           = 5 * time.Minute
+	menuLifetime           = chatcommands.MenuLifetime
 	modelMenuPageSize      = 20
 )
 
-type modelMenuSource interface {
-	conversation.TopicModelResolver
-	DefaultModelRef() string
-	ModelProviders() []string
-	ModelCatalog(context.Context, string) ([]model.CatalogEntry, bool, error)
-}
+type modelMenuSource = chatcommands.ModelSource
 
 type modelMenuAction struct {
 	label string
@@ -74,20 +68,12 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 		m.render(ctx, b, action.page, logger)
 	case "fixed", "follow":
 		if action.kind == "fixed" {
-			if source, ok := m.source.(interface {
-				ValidateTopicModelChoice(context.Context, string) error
-			}); ok {
-				load, cancel := context.WithTimeout(ctx, 15*time.Second)
-				err := source.ValidateTopicModelChoice(load, action.value)
-				cancel()
-				if err != nil {
-					_, detail := turnErrorDetails(err)
-					m.send(ctx, b, detail, nil, logger)
-					return
+			if err := chatcommands.ValidateFixed(ctx, m.source, action.value); err != nil {
+				_, detail := turnErrorDetails(err)
+				if errors.Is(err, chatcommands.ErrResolveChoice) {
+					detail = "所选模型不可用，请使用 /models 重选。"
 				}
-			}
-			if _, err := m.source.ResolveTopicModel(action.value); err != nil {
-				m.send(ctx, b, "所选模型不可用，请使用 /models 重选。", nil, logger)
+				m.send(ctx, b, detail, nil, logger)
 				return
 			}
 		}
@@ -116,62 +102,24 @@ func (m *topicModelMenu) showProviders(ctx context.Context, b *bot.Bot, logger *
 		m.send(ctx, b, "无法读取此话题的模型选择。", nil, logger)
 		return
 	}
-	mode := "固定选择"
-	unavailable := ""
-	if ref == "" {
-		ref, mode = m.source.DefaultModelRef(), "跟随全局默认"
-	} else if _, err := m.source.ResolveTopicModel(ref); err != nil {
-		unavailable = "\n所选模型不可用，请使用 /models 重选。"
-	}
-	m.heading = "当前模型（" + mode + "）\n" + limitModelLabel(ref, 400) + unavailable
-	m.choices = nil
+	m.heading = chatcommands.CurrentModel(m.source, ref)
+	m.choices = telegramChoices(chatcommands.ProvidersFor(m.source, "catalog"))
 	m.catalog = false
-	for _, id := range m.source.ModelProviders() {
-		m.choices = append(m.choices, modelMenuAction{label: providerDisplayName(m.source, id), kind: "catalog", value: id})
-	}
 	m.render(ctx, b, 0, logger)
 }
 
 func (m *topicModelMenu) showCatalog(ctx context.Context, b *bot.Bot, id string, logger *zap.Logger) {
-	load, cancel := context.WithTimeout(ctx, 15*time.Second)
-	entries, cached, err := m.source.ModelCatalog(load, id)
-	cancel()
-	name := providerDisplayName(m.source, id)
-	m.heading = "供应商 " + limitModelLabel(name, 400)
-	live, _ := m.source.(interface{ LiveModelCatalog(string) bool })
-	if name != id && (live == nil || !live.LiveModelCatalog(id)) {
-		m.heading += "\n目录未验证当前账号或档位能否调用这些模型。"
-	}
-	if err != nil {
-		if live != nil && live.LiveModelCatalog(id) {
-			_, detail := turnErrorDetails(err)
-			m.heading += "\n" + detail
-		} else {
-			m.heading += "\n自动发现失败。"
-		}
-		if cached {
-			m.heading += "已合并上次发现的目录。"
-		}
-	}
-	if len(entries) == 0 {
-		m.heading += "\n此供应商没有可选的对话模型。"
-		if err == nil {
-			m.heading += "目录为空，或目录中的模型不支持对话。"
-		}
-	}
-	m.choices = nil
-	m.catalog = true
-	for _, entry := range entries {
-		label := limitModelLabel(entry.ID, 48)
-		if entry.Chat == model.ChatUnknown {
-			label += " · 对话能力未知"
-		}
-		if entry.Stale {
-			label += " · 非最新"
-		}
-		m.choices = append(m.choices, modelMenuAction{label: label, kind: "fixed", value: id + "/" + entry.ID})
-	}
+	heading, choices := chatcommands.Catalog(ctx, m.source, id)
+	m.heading, m.choices, m.catalog = heading, telegramChoices(choices), true
 	m.render(ctx, b, 0, logger)
+}
+
+func telegramChoices(choices []chatcommands.Action) []modelMenuAction {
+	var result []modelMenuAction
+	for _, choice := range choices {
+		result = append(result, modelMenuAction{label: choice.Label, kind: choice.Kind, value: choice.Value})
+	}
+	return result
 }
 
 func (m *topicModelMenu) render(ctx context.Context, b *bot.Bot, page int, logger *zap.Logger) {
@@ -198,7 +146,7 @@ func (m *topicModelMenu) render(ctx context.Context, b *bot.Bot, page int, logge
 	rows := make([][]models.InlineKeyboardButton, 0, len(actions))
 	for i, action := range actions {
 		rows = append(rows, []models.InlineKeyboardButton{{
-			Text:         limitModelLabel(action.label, 64),
+			Text:         chatcommands.LimitLabel(action.label, 64),
 			CallbackData: fmt.Sprintf("%s%s:%d", prefix, id, i),
 		}})
 	}
@@ -221,27 +169,4 @@ func (m *topicModelMenu) send(ctx context.Context, b *bot.Bot, text string, mark
 	}
 	logger.Warn("Telegram provider or model menu delivery failed", zap.String("outcome", telegramRequestOutcome(err, false, "sent")))
 	return 0
-}
-
-func providerDisplayName(source any, id string) string {
-	if named, ok := source.(interface{ ProviderLabel(string) string }); ok {
-		return named.ProviderLabel(id)
-	}
-	return id
-}
-
-func limitModelLabel(text string, maxRunes int) string {
-	text = strings.Map(func(r rune) rune {
-		if !unicode.IsGraphic(r) || unicode.IsSpace(r) {
-			return ' '
-		}
-		return r
-	}, text)
-	for i := range text {
-		if maxRunes == 0 {
-			return text[:i] + "…"
-		}
-		maxRunes--
-	}
-	return text
 }

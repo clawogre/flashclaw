@@ -20,6 +20,7 @@ import (
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
@@ -46,6 +47,7 @@ type bot struct {
 	react      func(context.Context, string)
 	cards      *progressCards
 	questions  *questions
+	menus      *commandMenus
 	logger     *zap.Logger
 	loadMemory func(context.Context) string
 	registry   *tools.Registry
@@ -87,7 +89,11 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	turnID := generatedid.New(generatedid.Turn)
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
-	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.turn", turnID)
+	name := "feishu.turn"
+	if in.command != "" {
+		name = "feishu." + string(in.command)
+	}
+	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), name, turnID)
 	outcome := errTurnFailed
 	defer func() { turn.End(outcome) }()
 
@@ -98,6 +104,11 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		return
 	}
 	defer b.history.enter(key)()
+	session := b.session(key)
+	if in.command != "" {
+		outcome = b.serveCommand(ctx, in, key, session)
+		return
+	}
 	bindShellQuery := b.prepareShellQuery(ctx, key, scope)
 
 	workspace := b.imageImportWorkspace(ctx, scope)
@@ -120,7 +131,6 @@ func (b bot) turn(ctx context.Context, in incoming) {
 
 	b.warnImageReplay(imageErr)
 
-	session := conversation.New(b.model, history, key)
 	progress := new(progressHistory)
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
@@ -273,7 +283,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		canManage: &canManage, claimed: func() bool { return claimedID.Load() > 0 },
 		report: b.followUpReporter(ctx, progress, &reactions),
 	})
-	session := conversation.New(b.model, b.history.writer, key)
+	session := b.session(key)
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
@@ -319,10 +329,11 @@ func scopeFor(cfg config.Feishu, in incoming) sqlite.FeishuScope {
 	return sqlite.FeishuScope{AppID: cfg.AppID, UserOpenID: cfg.UserOpenID, ChatID: in.chat, ChatKind: kind}
 }
 
-// Telemetry supplies process-owned tracing and diagnostic metadata.
+// Telemetry supplies startup-owned tracing, diagnostics and model menu services.
 type Telemetry struct {
 	Recorder     *tracing.Recorder
 	BuildVersion string
+	ModelMenus   chatcommands.ModelSource
 }
 
 // Run connects a self-built app to Feishu CN and waits for its chat workers on exit.
@@ -362,12 +373,15 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 		b.shells = newShellExecution(ctx, history, registry.Workspace(), logger)
 		defer b.shells.executor.Close()
 	}
+	b.menus = newCommandMenus(cfg, func(ctx context.Context, in incoming, id, content string) (string, error) {
+		return sendCard(ctx, api, in.id, in.chat, id, content)
+	})
 	q, closeInbox := b.startInbox(ctx)
 	defer closeInbox()
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
-	handler.OnP2CardActionTrigger(b.questions.callback)
+	handler.OnP2CardActionTrigger(b.menus.callback(q, b.questions))
 	ws := larkws.NewClient(cfg.AppID, cfg.AppSecret, larkws.WithDomain(lark.FeishuBaseUrl),
 		larkws.WithLogger(quietSDK{}), larkws.WithEventHandler(handler),
 		larkws.WithOnReady(func() { logger.Info("Feishu connection ready") }),
@@ -381,6 +395,7 @@ func Run(ctx context.Context, cfg config.Feishu, imageRoot string, model convers
 func (b bot) startInbox(ctx context.Context) (*inbox, func()) {
 	q := newInbox(ctx, b.cfg, b.turn)
 	q.questions = b.questions
+	q.debug = b.debugCommand
 	q.handleTimer = b.timerTurn
 	source := b.history.tickerSource(q.tryAdmitTimer)
 	unregister, registered := timers.Register(ctx, source)

@@ -35,6 +35,7 @@ type progressHistory struct {
 	units           int
 	summaries       int
 	waitingForClaim bool
+	shown           string // Read by a command after joining the progress worker.
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -128,6 +129,7 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
+	defer func() { history.shown = shown }()
 	publish := func(parent context.Context, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
@@ -165,6 +167,8 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 			}
 			if err := publish(flushCtx, content); err != nil {
 				b.logger.Warn("Feishu progress card flush failed")
+			} else {
+				shown = content
 			}
 			return
 		}

@@ -18,10 +18,20 @@ type TopicModelResolver interface {
 	ResolveTopicModel(string) (Model, error)
 }
 
+// WithTopicModelResolver returns a session with channel-specific model selection.
+func (s *Session) WithTopicModelResolver(resolver TopicModelResolver) *Session {
+	copy := *s
+	copy.resolver = resolver
+	return &copy
+}
+
 func (s *Session) forTopicModel(ctx context.Context) (*Session, error) {
-	resolver, enabled := s.model.(TopicModelResolver)
+	resolver := s.resolver
+	if resolver == nil {
+		resolver, _ = s.model.(TopicModelResolver)
+	}
 	store, persisted := s.store.(TopicModelStore)
-	if !enabled || !persisted {
+	if resolver == nil || !persisted {
 		return s, nil
 	}
 	endRead := observeTurnPersistence(ctx)

@@ -119,7 +119,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 							assert.Contains(t, names, "wait_for")
 							for _, tool := range wire.Tools {
 								if tool.Function.Name == "wait_for" {
-									assert.Contains(t, tool.Function.Description, "follow_up or timeout")
+									assert.Contains(t, tool.Function.Description, "follow_up, command or timeout")
 									assert.NotContains(t, tool.Function.Description, "ticker")
 								}
 							}
@@ -383,7 +383,7 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 						manage = true
 					}
 				}
-				assert.Contains(t, waitDescription, "follow_up, ticker or timeout")
+				assert.Contains(t, waitDescription, "follow_up, command, ticker or timeout")
 				last := wire.Messages[len(wire.Messages)-1]
 				switch requests {
 				case 1:

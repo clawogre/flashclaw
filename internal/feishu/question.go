@@ -77,17 +77,25 @@ func (qs *questions) callback(_ context.Context, evt *callback.CardActionTrigger
 		Type: "warning", Content: "此操作不可用，请查看当前提问卡。"}}, nil
 }
 
-func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
+func validCardAction(cfg config.Feishu, evt *callback.CardActionTriggerEvent) bool {
 	if evt == nil || evt.EventV2Base == nil || evt.Schema != "2.0" || evt.EventV2Base.Header == nil ||
-		evt.EventV2Base.Header.AppID != qs.cfg.AppID || evt.EventV2Base.Header.EventType != "card.action.trigger" ||
+		evt.EventV2Base.Header.AppID != cfg.AppID || evt.EventV2Base.Header.EventType != "card.action.trigger" ||
 		evt.EventV2Base.Header.EventID == "" || evt.Event == nil {
 		return false
 	}
 	e := evt.Event
-	if e.Host != "im_message" || e.Operator == nil || e.Operator.OpenID == "" || e.Operator.OpenID != qs.cfg.UserOpenID ||
+	if e.Host != "im_message" || e.Operator == nil || e.Operator.OpenID == "" || e.Operator.OpenID != cfg.UserOpenID ||
 		e.Context == nil || e.Action == nil || e.Action.Tag != "button" {
 		return false
 	}
+	return true
+}
+
+func (qs *questions) accept(evt *callback.CardActionTriggerEvent) bool {
+	if !validCardAction(qs.cfg, evt) {
+		return false
+	}
+	e := evt.Event
 	id, _ := e.Action.Value["question"].(string)
 	revision, _ := e.Action.Value["revision"].(string)
 	action, _ := e.Action.Value["choice"].(string)

@@ -10,19 +10,19 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/turnprogress"
 )
 
-type contextCommand string
+type contextCommand = chatcommands.Name
 
 const (
-	commandCompact   contextCommand = "compact"
-	commandNew       contextCommand = "new"
-	commandTicker    contextCommand = "tickers"
-	commandModel     contextCommand = "models"
-	commandProviders contextCommand = "providers"
+	commandCompact   = chatcommands.Compact
+	commandNew       = chatcommands.New
+	commandTicker    = chatcommands.Tickers
+	commandModel     = chatcommands.Models
+	commandProviders = chatcommands.Providers
 
 	commandMenuTimeout = 2 * time.Second
 )
@@ -36,7 +36,7 @@ var contextCommands = []models.BotCommand{
 }
 
 func registerContextCommands(b *bot.Bot, enqueue func(*bot.Bot, *models.Update, contextCommand)) {
-	b.RegisterHandler(bot.HandlerTypeMessageText, "model", bot.MatchTypeCommandStartOnly,
+	b.RegisterHandler(bot.HandlerTypeMessageText, chatcommands.ModelAlias, bot.MatchTypeCommandStartOnly,
 		func(_ context.Context, b *bot.Bot, u *models.Update) { enqueue(b, u, commandModel) })
 	for _, command := range contextCommands {
 		b.RegisterHandler(bot.HandlerTypeMessageText, command.Command, bot.MatchTypeCommandStartOnly,
@@ -110,20 +110,12 @@ func serveContextCommand(ctx context.Context, b *bot.Bot, k conversation.Key, se
 		delivery := progress.finish()
 		delivery.log(turnLogger)
 		if err == nil {
-			switch result.Outcome {
-			case conversation.CompactionNoRawTurns:
-				notice = "没有待压缩的原始对话。"
-			case conversation.CompactionNoSavings:
-				notice = "压缩未能缩短上下文，已保留原样。"
-			case conversation.CompactionApplied:
-				// Preserve the plain receipt when the outbox rejected progress
-				// before any attempt to publish the completion.
-				if delivery.finish != "completed" || delivery.compactionCompletionAttempted ||
-					(delivery.send.outcome != "queue_full" && delivery.edit.outcome != "queue_full") {
-					return false
-				}
-				notice = turnprogress.CompactionLine(conversation.CompactionProgress{Phase: conversation.CompactionCompleted, Result: result})
+			if result.Outcome == conversation.CompactionApplied &&
+				(delivery.finish != "completed" || delivery.compactionCompletionAttempted ||
+					(delivery.send.outcome != "queue_full" && delivery.edit.outcome != "queue_full")) {
+				return false
 			}
+			notice = chatcommands.CompactionReceipt(result)
 		}
 	default:
 		return false
