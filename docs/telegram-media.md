@@ -30,7 +30,7 @@ FlashClaw 通过 Telegram Bot API 查询和下载，不抓取消息或说明文�
 
 图像请求和响应不进入 Langfuse 正文采集或留档。图注、标记和模型生成的文字（包括图像描述）仍按正常历史和记忆规则处理。查看失败时会在原话题说明。图片里的文字只能作为参考资料，运行时仍使用现有工具和附件发送权限。
 
-话题可通过 [`/models` 选择已配置的 Gemini 模型](configuration.md#telegram-bot)。后续照片及现有活动上下文会发往 Gemini Developer API。通过 `/providers` 点选 Gemini 时，Bot 只在同一话题发送「查看 AI Studio 用量和月度支出上限」，关闭链接预览。打开链接进入 AI Studio 的固定页面 [https://aistudio.google.com/spend](https://aistudio.google.com/spend)。
+话题可通过 [`/models` 选择已配置的 Gemini 模型](configuration.md#telegram-bot)。切换后，下一轮的活动上下文及随轮发送的图片会发往 Gemini Developer API。用量查询见 [Telegram Bot 配置](configuration.md#telegram-bot)中的 `/providers` 说明。
 
 ## 发送附件
 
