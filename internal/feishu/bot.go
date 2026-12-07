@@ -143,7 +143,8 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			return
 		}
 	}
-	var attachment string
+	var attachment stagedFeishuFile
+	fileCommitted := false
 	if in.hasFileCandidate() {
 		var fileErr error
 		attachment, fileErr = b.ingestFile(ctx, in, key, scope)
@@ -156,8 +157,13 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			b.reportFileFailure(ctx, in)
 			return
 		}
+		defer func() {
+			if !fileCommitted && attachment.root.Remove(attachment.ref) != nil {
+				b.logger.Warn("Feishu uncommitted file cleanup failed")
+			}
+		}()
 	}
-	if restart == nil && in.text == "" && attachment == "" && !in.image {
+	if restart == nil && in.text == "" && attachment.text == "" && !in.image {
 		completed = true
 		outcome = nil
 		return
@@ -263,8 +269,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 		if imageID != "" {
 			reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
-		} else if attachment != "" {
-			reply, err = session.ReplyWithAttachmentInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}, attachment)
+		} else if attachment.text != "" {
+			input := conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}
+			reply, err = session.ReplyWithAttachmentInput(modelCtx, input, attachment.text,
+				func(ctx context.Context, key conversation.Key, input conversation.UserInput, target string) (int64, error) {
+					id, err := b.scoped.BeginFeishuFileTurn(ctx, key, input, target, in.id, attachment.ref)
+					fileCommitted = err == nil
+					return id, err
+				})
 		} else {
 			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
 		}

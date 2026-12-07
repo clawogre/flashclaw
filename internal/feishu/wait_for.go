@@ -91,6 +91,22 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		l.waiting[0].message = in
 		return false
 	}
+	// Lookups only read a snapshot of the head. The lane worker applies ready
+	// results, so neither admission nor a model checkpoint waits on Feishu I/O.
+	var quoteReady <-chan incoming
+	var cancelQuote context.CancelFunc
+	var quoteID, skippedQuote string
+	startQuote := func() {
+		in := l.waiting[0].message
+		lookupCtx, cancel := context.WithCancel(turn.Context)
+		result := make(chan incoming, 1)
+		quoteReady, cancelQuote, quoteID = result, cancel, in.id
+		go func() { result <- opts.resolveQuote(lookupCtx, in) }()
+	}
+	clearQuote := func() {
+		cancelQuote()
+		quoteReady = nil
+	}
 	eligible := func() bool {
 		return canTake() && l.waiting[0].followUpText() && !separate()
 	}
@@ -104,18 +120,15 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		batchIDs = batchIDs[:0]
 		var batch []conversation.UserInput
 		for turn.Err() == nil {
-			// After a command wakes wait_for, don't block its next model
-			// checkpoint by immediately retrying the interrupted lookup.
-			if quotePending() && !commandPending() {
-				in := l.waiting[0].message
-				q.mu.Unlock()
-				in = opts.resolveQuote(turn.Context, in)
-				q.mu.Lock()
-				if turn.Err() != nil {
-					break
-				}
-				if applyQuote(in) {
+			select {
+			case in := <-quoteReady:
+				clearQuote()
+				if turn.Err() == nil && applyQuote(in) {
 					continue
+				}
+			default:
+				if quoteReady == nil && quotePending() && l.waiting[0].message.id != skippedQuote && !commandPending() {
+					startQuote()
 				}
 			}
 			if turn.Err() != nil || !eligible() {
@@ -136,9 +149,14 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		ctx = conversation.WithFollowUpObserver(ctx, func() { opts.report(batchIDs) })
 	}
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
-		lookupCtx, cancelLookup := context.WithCancel(waitCtx)
-		defer cancelLookup()
-		var quoteReady chan incoming
+		defer func() {
+			if quoteReady != nil {
+				// Leave the unresolved head in place. Only a new explicit
+				// wait (or its own turn) may retry this interrupted lookup.
+				skippedQuote = quoteID
+				clearQuote()
+			}
+		}()
 		for waitCtx.Err() == nil && turn.Err() == nil {
 			q.mu.Lock()
 			if len(l.waiting) != 0 && q.questions != nil {
@@ -164,12 +182,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
 				reason = tools.WaitTicker
 			case quoteReady == nil && quotePending():
-				// Check arrivals while Feishu resolves the head. The lookup
-				// cannot mutate the queue or block publishing its result.
-				quoteReady = make(chan incoming, 1)
-				go func(in incoming, result chan<- incoming) {
-					result <- opts.resolveQuote(lookupCtx, in)
-				}(l.waiting[0].message, quoteReady)
+				startQuote()
 			}
 			q.mu.Unlock()
 			if reason != "" {
@@ -180,10 +193,12 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			case <-turn.Done():
 			case <-l.arrived:
 			case in := <-quoteReady:
-				quoteReady = nil
+				clearQuote()
 				q.mu.Lock()
 				if waitCtx.Err() == nil && turn.Err() == nil {
 					applyQuote(in)
+				} else {
+					skippedQuote = quoteID
 				}
 				q.mu.Unlock()
 			}

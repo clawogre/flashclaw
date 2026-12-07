@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"mime"
 	"net/http"
+	"os"
 	"regexp"
 	"sync"
 	"time"
@@ -75,7 +76,7 @@ func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, err
 }
 
 func (b bot) checkFileReplay(ctx context.Context, id string) error {
-	// A durable registration outlives the queue's redelivery entry.
+	// File registration and its turn input commit together, even across restarts.
 	_, parts, err := b.scoped.MediaBundle(ctx, id, "")
 	if err != nil {
 		return err
@@ -124,12 +125,17 @@ func (in *incoming) discardUnverifiedFileQuote() bool {
 	return true
 }
 
-func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (string, error) {
+type stagedFeishuFile struct {
+	root      *os.Root
+	ref, text string
+}
+
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (stagedFeishuFile, error) {
 	if in.fileErr != nil {
-		return "", in.fileErr
+		return stagedFeishuFile{}, in.fileErr
 	}
 	if b.files == nil || !b.matchesAuthorizedScope(ctx, key, scope) {
-		return "", errFileUnavailable
+		return stagedFeishuFile{}, errFileUnavailable
 	}
 	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
 	defer cancel()
@@ -137,13 +143,13 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if in.fileParent != "" {
 		source = in.fileParent
 	} else if err := b.checkFileReplay(request, in.id); err != nil {
-		return "", err
+		return stagedFeishuFile{}, err
 	}
 	select {
 	case b.files.slots <- struct{}{}:
 		defer func() { <-b.files.slots }()
 	case <-request.Done():
-		return "", request.Err()
+		return stagedFeishuFile{}, request.Err()
 	}
 	var body struct {
 		Key  string `json:"file_key"`
@@ -151,32 +157,35 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	}
 	if len(*raw) > maxMessageBody || json.Unmarshal([]byte(*raw), &body) != nil ||
 		!fileKeyPattern.MatchString(body.Key) || !tools.ValidFeishuInboundName(body.Name) {
-		return "", errFileUnavailable
+		return stagedFeishuFile{}, errFileUnavailable
 	}
 
 	root, err := b.scoped.FeishuDataRoot(request)
 	if err != nil {
-		return "", err
+		return stagedFeishuFile{}, err
 	}
 	req := larkim.NewGetMessageResourceReqBuilder().MessageId(source).FileKey(body.Key).Type("file").Build()
 	resp, err := b.files.api.Im.MessageResource.Get(request, req, larkcore.WithFileDownload())
 	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
-		return "", errFileUnavailable
+		return stagedFeishuFile{}, errFileUnavailable
 	}
 	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
 	if mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "" {
-		return "", errFileUnavailable
+		return stagedFeishuFile{}, errFileUnavailable
 	}
 	if err := request.Err(); err != nil {
-		return "", err
+		return stagedFeishuFile{}, err
 	}
+	var staged stagedFeishuFile
 	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.File, maxFileDownload, func(ref string) error {
-		return b.scoped.SaveFeishuFile(request, in.id, ref)
+		staged.root, staged.ref = root, ref
+		return request.Err()
 	})
 	if err != nil {
-		return "", err
+		return stagedFeishuFile{}, err
 	}
-	return fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path), nil
+	staged.text = fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path)
+	return staged, nil
 }
 
 var errFileAlreadyReceived = errors.New("inbound file already registered")

@@ -34,7 +34,7 @@ func TestFeishuFileIngress(t *testing.T) {
 		group, bareFile, unstructured, noMention, deny   bool
 		onlyMention, downloadFail, oversized, badDisk    bool
 		wantLookup, wantDownload, wantFile, wantText     bool
-		wantNotice, deleted                              bool
+		wantNotice, deleted, stopBeforeInput             bool
 	}{
 		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
 		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true},
@@ -43,6 +43,8 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "private foreign principal", chat: "oc_private", deny: true},
 		{name: "bare group file", chat: "oc_group", group: true, bareFile: true, noMention: true},
 		{name: "group quote", chat: "oc_group", group: true, parent: "om_parent", wantLookup: true, wantDownload: true, wantFile: true},
+		{name: "redelivery after shutdown between staging and input", chat: "oc_group", group: true, parent: "om_parent",
+			stopBeforeInput: true, wantLookup: true, wantDownload: true, wantFile: true},
 		{name: "group quote with mention only", chat: "oc_group", group: true, parent: "om_parent", onlyMention: true, wantLookup: true, wantDownload: true, wantFile: true},
 		{name: "group quote with mention in opt-out group", chat: "oc_group", group: true, parent: "om_parent", noMention: true, wantLookup: true, wantDownload: true, wantFile: true},
 		{name: "structured mention without quote", chat: "oc_group", group: true, wantText: true},
@@ -182,6 +184,47 @@ func TestFeishuFileIngress(t *testing.T) {
 			if tc.deny {
 				evt.Event.Sender.SenderId.OpenId = new("ou_other")
 			}
+			if tc.stopBeforeInput {
+				in, _ := classifyMessage(b.cfg, evt)
+				scope := scopeFor(b.cfg, in)
+				bound := bindFeishuFixture(t, b.storage, scope)
+				require.NoError(t, bound.History.SetTopicModel(ctx, bound.Key, "fixture/restart"))
+				intake, stop := context.WithCancel(ctx)
+				defer stop()
+				work, _, observe, finish := conversation.ServiceShutdown(intake)
+				defer finish()
+				interrupted := b
+				interrupted.model = fileFixtureResolver{Model: b.model, resolve: func(ref string) (conversation.Model, error) {
+					assert.Equal(t, "fixture/restart", ref)
+					paths, err := filepath.Glob(filepath.Join(dir, "media", "inbound", "*", "报告.pdf"))
+					assert.NoError(t, err)
+					assert.Len(t, paths, 1, "stop after the file is staged")
+					stop()
+					observe()
+					return b.model, nil
+				}}
+				stopping := newInbox(work, b.cfg, interrupted.turn)
+				stopping.intake, stopping.observeStop, stopping.restartBot = intake, observe, &interrupted
+				defer stopping.close()
+				require.NoError(t, interrupted.receiver(stopping)(ctx, evt))
+				stopping.workers.Wait()
+				require.True(t, conversation.IsShutdown(work))
+				assert.Equal(t, 1, downloads)
+				assert.Empty(t, inputs)
+				assert.Empty(t, replies)
+
+				_, parts, err := bound.MediaBundle(ctx, in.id, "")
+				require.NoError(t, err)
+				assert.Empty(t, parts)
+				own, err := store.Lookup(ctx, feishuIdentity(scope), b.authorizeIdentity)
+				require.NoError(t, err)
+				history, err := store.History(ctx, own, 0, 1<<63-1, 10)
+				require.NoError(t, err)
+				assert.Empty(t, history)
+				paths, err := filepath.Glob(filepath.Join(dir, "media", "inbound", "*", "报告.pdf"))
+				require.NoError(t, err)
+				assert.Empty(t, paths, "uncommitted bytes should be cleaned up on graceful shutdown")
+			}
 			deliver := b.receiver(q)
 			require.NoError(t, deliver(ctx, evt))
 			evt.EventV2Base.Header.EventID = "different_delivery"
@@ -196,10 +239,19 @@ func TestFeishuFileIngress(t *testing.T) {
 				fresh.workers.Wait()
 			}
 
-			assert.Equal(t, tc.wantLookup, lookups == 1)
-			assert.Equal(t, tc.wantDownload, downloads == 1)
-			assert.LessOrEqual(t, lookups, 1)
-			assert.LessOrEqual(t, downloads, 1)
+			wantLookups, wantDownloads := 0, 0
+			if tc.wantLookup {
+				wantLookups++
+			}
+			if tc.wantDownload {
+				wantDownloads++
+			}
+			if tc.stopBeforeInput {
+				wantLookups++
+				wantDownloads++
+			}
+			assert.Equal(t, wantLookups, lookups)
+			assert.Equal(t, wantDownloads, downloads)
 			wantReplies := 0
 			if tc.wantNotice {
 				wantReplies++
@@ -283,6 +335,15 @@ func TestFeishuFileIngress(t *testing.T) {
 			assert.ErrorIs(t, bound.CheckAttachment(ctx, "om_first", 0), sqlite.ErrNotFound)
 		})
 	}
+}
+
+type fileFixtureResolver struct {
+	conversation.Model
+	resolve func(string) (conversation.Model, error)
+}
+
+func (m fileFixtureResolver) ResolveTopicModel(ref string) (conversation.Model, error) {
+	return m.resolve(ref)
 }
 
 type fixtureFileBytes struct{}

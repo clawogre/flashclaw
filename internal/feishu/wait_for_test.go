@@ -590,54 +590,82 @@ func TestFeishuWaitAcceptsToggleAcrossWaitDeadline(t *testing.T) {
 	})
 }
 
-func TestFeishuWaitCommandInterruptsQuoteLookup(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		first := incoming{chat: "oc_group", id: "om_initial", text: "start", group: true}
-		quote := incoming{chat: first.chat, id: "om_quote", fileParent: "om_parent", group: true}
-		command := incoming{chat: first.chat, id: "om_command", command: chatcommands.New, group: true}
-		lookupStarted := make(chan struct{}, 1)
-		lookupCanceled := make(chan error, 1)
-		var handled []incoming
-		var lookups int
-		q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
-			handled = append(handled, in)
-			if in != first {
-				return
-			}
-			queued := ctx.(queuedTurnContext)
-			ctx = queued.withTurnInput(ctx, queued.scope, turnInputOptions{
-				resolveQuote: func(ctx context.Context, in incoming) incoming {
-					lookups++
-					lookupStarted <- struct{}{}
-					<-ctx.Done()
-					lookupCanceled <- ctx.Err()
-					// A canceled result must not modify the queued quote.
-					in.fileParent = ""
-					return in
-				},
+func TestFeishuSlowQuoteDoesNotBlockTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name, args, output string
+		command            bool
+		elapsed            time.Duration
+	}{
+		{name: "command", args: `{"seconds":5}`, output: `{"reason":"command"}`, command: true},
+		{name: "timeout", args: `{"seconds":1}`, output: `{"reason":"timeout"}`, elapsed: time.Second},
+		{name: "no wait tool"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				first := incoming{chat: "oc_group", id: "om_initial", text: "start", group: true}
+				quote := incoming{chat: first.chat, id: "om_quote", fileParent: "om_parent", group: true}
+				command := incoming{chat: first.chat, id: "om_command", command: chatcommands.New, group: true}
+				start, checkpoint := make(chan struct{}), make(chan struct{})
+				lookupStarted := make(chan struct{}, 2)
+				lookupCanceled := make(chan error, 2)
+				var handled []incoming
+				q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
+					handled = append(handled, in)
+					if in != first {
+						return
+					}
+					queued := ctx.(queuedTurnContext)
+					ctx = queued.withTurnInput(ctx, queued.scope, turnInputOptions{
+						resolveQuote: func(ctx context.Context, in incoming) incoming {
+							lookupStarted <- struct{}{}
+							<-ctx.Done()
+							lookupCanceled <- ctx.Err()
+							// A canceled result must not modify the queued quote.
+							in.fileParent = ""
+							return in
+						},
+					})
+					<-start
+					before := time.Now()
+					if tc.args != "" {
+						got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", tc.args)
+						assert.JSONEq(t, tc.output, got.Output)
+					}
+					for range 2 {
+						batch, err := conversation.TakeFollowUps(ctx)
+						assert.NoError(t, err)
+						assert.Empty(t, batch)
+					}
+					assert.Equal(t, tc.elapsed, time.Since(before))
+					close(checkpoint)
+				})
+				defer q.close()
+				require.NoError(t, q.submit(t.Context(), first))
+				require.NoError(t, q.submit(t.Context(), quote))
+				close(start)
+				if tc.command {
+					synctest.Wait()
+					require.Len(t, lookupStarted, 1)
+					require.NoError(t, q.submit(t.Context(), command))
+				}
+				select {
+				case <-checkpoint:
+				case <-time.After(2 * time.Second):
+					t.Error("model checkpoint waited for the unresolved quote")
+					q.cancel()
+				}
+				q.workers.Wait()
+				synctest.Wait()
+				want := []incoming{first, quote}
+				if tc.command {
+					want = append(want, command)
+				}
+				assert.Equal(t, want, handled)
+				assert.Len(t, lookupStarted, 1)
+				require.Len(t, lookupCanceled, 1)
+				assert.ErrorIs(t, <-lookupCanceled, context.Canceled)
+				assert.Zero(t, q.pending)
 			})
-			before := time.Now()
-			got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
-			assert.JSONEq(t, `{"reason":"command"}`, got.Output)
-			assert.Equal(t, before, time.Now())
-			batch, err := conversation.TakeFollowUps(ctx)
-			assert.NoError(t, err)
-			assert.Empty(t, batch)
 		})
-		defer q.close()
-		require.NoError(t, q.submit(t.Context(), first))
-		synctest.Wait()
-		require.NoError(t, q.submit(t.Context(), quote))
-		synctest.Wait()
-		require.Len(t, lookupStarted, 1)
-		<-lookupStarted
-		require.NoError(t, q.submit(t.Context(), command))
-		synctest.Wait()
-		require.Len(t, lookupCanceled, 1)
-		assert.ErrorIs(t, <-lookupCanceled, context.Canceled)
-		q.workers.Wait()
-		assert.Equal(t, []incoming{first, quote, command}, handled)
-		assert.Equal(t, 1, lookups)
-		assert.Zero(t, q.pending)
-	})
+	}
 }

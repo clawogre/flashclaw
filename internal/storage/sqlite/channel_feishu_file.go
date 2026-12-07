@@ -6,6 +6,10 @@ import (
 	"io/fs"
 	"os"
 	"regexp"
+	"time"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
 )
 
 var feishuInboundRef = regexp.MustCompile(`^media/inbound/[0-9]{6}_[0-9]{6}/[^/]+$`)
@@ -22,22 +26,46 @@ func (s *ChannelSession) FeishuDataRoot(ctx context.Context) (*os.Root, error) {
 	return s.dataRoot, nil
 }
 
-// SaveFeishuFile records the triggering message in the conversation's media
-// catalog. Its reference is relative to the shared Feishu data root.
-func (s *ChannelSession) SaveFeishuFile(ctx context.Context, message, ref string) error {
+// BeginFeishuFileTurn registers the staged file and first input atomically.
+// A durable media row is a replay receipt only because it commits with the input.
+func (s *ChannelSession) BeginFeishuFileTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target, message, ref string) (int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, err
+	}
+	h := s.History
+	if key != s.Key || message == "" {
+		return 0, ErrNotFound
+	}
 	root, err := s.FeishuDataRoot(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if !fs.ValidPath(ref) || !feishuInboundRef.MatchString(ref) {
-		return fmt.Errorf("invalid Feishu inbound file reference")
+		return 0, fmt.Errorf("invalid Feishu inbound file reference")
 	}
 	if err := syncMediaFile(root, ref); err != nil {
-		return err
+		return 0, err
 	}
-	return s.History.store.saveMedia(ctx, s.History.scope, nil, []MediaPart{
-		{MessageKey: message, Kind: "document", FileRef: &ref},
+	var id int64
+	err = h.store.write(ctx, func(q *db.Queries) error {
+		var err error
+		id, err = startTurn(ctx, q, h.scope.id, h.excluded, time.Now())
+		if err != nil {
+			return err
+		}
+		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID}
+		if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, metadata, nil)); err != nil {
+			return err
+		}
+		return q.InsertMediaPart(ctx, db.InsertMediaPartParams{
+			ConversationID: h.scope.id, ExternalMessageKey: message, BundleKey: "message:" + message,
+			MediaKind: "document", FileRef: nullString(&ref),
+		})
 	})
+	if err != nil {
+		return 0, fmt.Errorf("commit Feishu file and input: %w", err)
+	}
+	return id, nil
 }
 
 func (s *ChannelSession) checkFeishuFile(ctx context.Context, message string, part int) error {
