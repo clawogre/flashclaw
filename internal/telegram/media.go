@@ -32,6 +32,7 @@ var (
 
 type attachment struct {
 	kind, id, fileName, caption string
+	fallbackStem                string
 	size                        int64
 }
 
@@ -143,7 +144,11 @@ func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment, a
 		if a.kind == "voice" {
 			fileName = remotePath
 		} else if isVideoAttachment(a.kind) && fileName == "" {
-			fileName = a.kind + strings.ToLower(filepath.Ext(remotePath))
+			stem := a.fallbackStem
+			if stem == "" {
+				stem = a.kind
+			}
+			fileName = stem + strings.ToLower(filepath.Ext(remotePath))
 		}
 		var err error
 		path, err = tools.SaveTelegramInbound(m.mediaRoot(), m.now(), a.kind, fileName, body, maxDownloadBytes, size, admit, staged.track)

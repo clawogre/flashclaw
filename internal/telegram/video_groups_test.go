@@ -23,7 +23,7 @@ import (
 func TestTelegramVideoGroupWiring(t *testing.T) {
 	jpegData, pngData := testAttachmentPhotos(t)
 	for _, backend := range []string{"openai", "codex"} {
-		for _, scenario := range []string{"mixed", "video album", "same-name album", "video", "video note", "oversized member"} {
+		for _, scenario := range []string{"mixed", "video album", "unnamed album", "same-name album", "video", "video note", "oversized member"} {
 			t.Run(backend+"/"+scenario, func(t *testing.T) {
 				ctx, requests, provider := tickerTestModel(t, backend)
 				key := tickerTestKey
@@ -90,10 +90,12 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					if scenario == "oversized member" {
 						target.Video.FileSize = maxDownloadBytes + 1
 					}
-				case "video album", "same-name album":
+				case "video album", "unnamed album", "same-name album":
 					first := makeMessage(21, "first", "first caption")
-					first.Video.FileName = "first.mp4"
-					target.Video.FileName = "second.mp4"
+					if scenario != "unnamed album" {
+						first.Video.FileName = "first.mp4"
+						target.Video.FileName = "second.mp4"
+					}
 					if scenario == "same-name album" {
 						target.Video.FileName = first.Video.FileName
 					}
@@ -209,6 +211,17 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 						require.Equal(t, "first.mp4", filepath.Base(body.Members[0].Path))
 						require.Equal(t, "second.mp4", filepath.Base(body.Members[1].Path))
 					}
+					if scenario == "unnamed album" {
+						first, second := body.Members[0].Path, body.Members[1].Path
+						require.Equal(t, filepath.Dir(first), filepath.Dir(second))
+						require.NotEqual(t, first, second)
+						for i, file := range []string{first, second} {
+							require.Equal(t, ".mp4", filepath.Ext(file))
+							content, err := os.ReadFile(file)
+							require.NoError(t, err)
+							require.Equal(t, payloads[[]string{"first", "second"}[i]], string(content))
+						}
+					}
 					if scenario == "mixed" && !slices.Equal(req.imageURLs, []string{
 						"data:image/jpeg;base64," + base64.StdEncoding.EncodeToString([]byte(jpegData)),
 						"data:image/png;base64," + base64.StdEncoding.EncodeToString([]byte(pngData)),
@@ -255,6 +268,26 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					}
 				}
 				before := replies
+				// Rebuild the inbox to bypass its in-memory deduplication.
+				queue = newTopicInbox()
+				for _, msg := range msgs {
+					_, original, ok := route(msg, key.ChatID, user, 100, "", nil)
+					require.True(t, ok)
+					require.Equal(t, inboxAccepted, queue.admit(original, now))
+				}
+				serve(queue.pop())
+				select {
+				case req := <-requests:
+					req.reply <- tickerTestResponse{fail: true}
+					t.Fatal("redelivery reached inference after a registered video was deleted")
+				case <-done:
+				case <-ctx.Done():
+					t.Fatal(ctx.Err())
+				}
+				require.Zero(t, failures)
+				require.Equal(t, before, replies)
+				require.Len(t, downloaded, len(msgs))
+
 				serve(item)
 				select {
 				case req := <-requests:

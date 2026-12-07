@@ -16,6 +16,7 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
 )
@@ -35,8 +36,63 @@ var (
 )
 
 type fileIngress struct {
-	api   *lark.Client
-	slots chan struct{}
+	api      *lark.Client
+	http     *imageBoundHTTPClient
+	baseURL  string
+	identity larkcore.SelfBuiltTenantAccessTokenReq
+	slots    chan struct{}
+
+	// Only accessed while holding the file slot.
+	token       string
+	tokenExpiry time.Time
+}
+
+func newFileIngress(cfg config.Feishu, baseURL string, client *imageBoundHTTPClient) *fileIngress {
+	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(baseURL),
+		lark.WithLogger(quietSDK{}), lark.WithHttpClient(client))
+	return &fileIngress{
+		api: api, http: client, baseURL: baseURL, slots: make(chan struct{}, 1),
+		identity: larkcore.SelfBuiltTenantAccessTokenReq{AppID: cfg.AppID, AppSecret: cfg.AppSecret},
+	}
+}
+
+// openFile must be called with the file slot held.
+func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.Response, error) {
+	if !messageID.MatchString(source) || !fileKeyPattern.MatchString(key) {
+		return nil, errFileUnavailable
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if f.token == "" || !time.Now().Before(f.tokenExpiry) {
+		start := time.Now()
+		token, err := f.api.GetTenantAccessTokenBySelfBuiltApp(ctx, &f.identity)
+		if err != nil || token == nil || token.ApiResp == nil || token.StatusCode != http.StatusOK ||
+			!token.Success() || token.TenantAccessToken == "" || token.Expire <= 0 {
+			return nil, errFileUnavailable
+		}
+		f.token = token.TenantAccessToken
+		f.tokenExpiry = start.Add(time.Duration(min(token.Expire-1, 60)) * time.Second)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		f.baseURL+"/open-apis/im/v1/messages/"+source+"/resources/"+key+"?type=file", nil)
+	if err != nil {
+		return nil, errFileUnavailable
+	}
+	req.Header.Set("Authorization", "Bearer "+f.token)
+	resp, err := f.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if resp.StatusCode != http.StatusOK || (mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "") {
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusOK {
+			f.token = ""
+		}
+		_ = resp.Body.Close()
+		return nil, errFileUnavailable
+	}
+	return resp, nil
 }
 
 func (in incoming) hasFileCandidate() bool {
@@ -184,20 +240,16 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if err != nil {
 		return stagedFeishuFile{}, err
 	}
-	req := larkim.NewGetMessageResourceReqBuilder().MessageId(source).FileKey(body.Key).Type("file").Build()
-	resp, err := b.files.api.Im.MessageResource.Get(request, req, larkcore.WithFileDownload())
-	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
-		return stagedFeishuFile{}, errFileUnavailable
+	resp, err := b.files.openFile(request, source, body.Key)
+	if err != nil {
+		return stagedFeishuFile{}, err
 	}
-	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "" {
-		return stagedFeishuFile{}, errFileUnavailable
-	}
+	defer resp.Body.Close()
 	if err := request.Err(); err != nil {
 		return stagedFeishuFile{}, err
 	}
 	var staged stagedFeishuFile
-	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.File, maxFileDownload, func(ref string) error {
+	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.Body, maxFileDownload, func(ref string) error {
 		var err error
 		staged.release, err = b.scoped.ClaimInbound(request, ref)
 		return err

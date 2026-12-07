@@ -134,11 +134,12 @@ func (q *Queries) HasMediaBundle(ctx context.Context, arg HasMediaBundleParams) 
 
 const hasSharedInboundRef = `-- name: HasSharedInboundRef :one
 SELECT CAST(EXISTS(
+    SELECT 1 FROM inbound_media WHERE file_ref = CAST(?1 AS TEXT)
+    UNION ALL
     SELECT 1 FROM inbound_media m
     JOIN conversations c ON c.id = m.conversation_id
     JOIN channel_chats chat ON chat.id = c.chat_id
-    WHERE m.file_ref = CAST(?1 AS TEXT)
-       OR (chat.channel = 'feishu' AND m.file_ref = CAST(?2 AS TEXT))
+    WHERE m.file_ref = CAST(?2 AS TEXT) AND chat.channel = 'feishu'
 ) AS INTEGER)
 `
 

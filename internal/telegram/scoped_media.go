@@ -87,6 +87,10 @@ func (s scopedMediaGroups) LoadTelegramMediaGroup(ctx context.Context, key conve
 		return conversation.MediaGroup{}, sqlite.ErrNotFound
 	}
 	result := conversation.MediaGroup{ID: nativeGroup, Kind: "photo", UserID: userID}
+	// Album admission only needs the scoped receipt, even if its files were removed.
+	if message == 0 {
+		return result, nil
+	}
 	if parts[0].Kind == "document" || parts[0].Kind == "voice" {
 		result.Kind = parts[0].Kind
 	}

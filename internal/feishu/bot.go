@@ -522,8 +522,8 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	if err := cfg.Validate(); err != nil {
 		return err
 	}
-	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(lark.FeishuBaseUrl),
-		lark.WithLogger(quietSDK{}), lark.WithHttpClient(newImageBoundHTTPClient(nil)))
+	files := newFileIngress(cfg, lark.FeishuBaseUrl, newImageBoundHTTPClient(nil))
+	api := files.api
 	notices := newAccessNotices(ctx, api, logger)
 	defer notices.close()
 	post := func(ctx context.Context, chat, id, content string) error {
@@ -535,7 +535,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	questions.sendDirect = directQuestionSender(api)
 	b := bot{cfg: cfg, notices: notices, storage: storage, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
-		questions: questions, files: &fileIngress{api: api, slots: make(chan struct{}, 1)},
+		questions: questions, files: files,
 		react: func(ctx context.Context, sourceID string) {
 			sendStartReaction(ctx, api, sourceID)
 		},

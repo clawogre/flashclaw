@@ -47,9 +47,10 @@ SELECT CAST(EXISTS(SELECT 1 FROM inbound_media WHERE file_ref IS NOT NULL) AS IN
 
 -- name: HasSharedInboundRef :one
 SELECT CAST(EXISTS(
+    SELECT 1 FROM inbound_media WHERE file_ref = CAST(sqlc.arg(tagged_ref) AS TEXT)
+    UNION ALL
     SELECT 1 FROM inbound_media m
     JOIN conversations c ON c.id = m.conversation_id
     JOIN channel_chats chat ON chat.id = c.chat_id
-    WHERE m.file_ref = CAST(sqlc.arg(tagged_ref) AS TEXT)
-       OR (chat.channel = 'feishu' AND m.file_ref = CAST(sqlc.arg(plain_ref) AS TEXT))
+    WHERE m.file_ref = CAST(sqlc.arg(plain_ref) AS TEXT) AND chat.channel = 'feishu'
 ) AS INTEGER);

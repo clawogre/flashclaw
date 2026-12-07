@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -479,6 +480,10 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	}
 	text := strings.TrimSpace(m.Text)
 	a := messageAttachment(m)
+	if a != nil && a.kind == "video" && a.fileName == "" {
+		identity := sha256.Sum256(fmt.Appendf(nil, "%d/%d/%d", botID, chatID, m.ID))
+		a.fallbackStem = fmt.Sprintf("video-%x", identity[:12])
+	}
 	item := incoming{messageID: m.ID, text: text, attachment: a, replyTo: questionReplyTarget(m, botID, issued),
 		indirect:      m.ForwardOrigin != nil || m.ViaBot != nil,
 		mediaSenderID: userID}
