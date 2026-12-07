@@ -392,7 +392,10 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
 	}
-	finishProgress()
+	receipt := finishProgress()
+	if claimedID.Load() > 0 && queueTurn.recovery != nil && receipt.MessageID != "" {
+		queueTurn.recovery.progress = receipt
+	}
 	if questionDelivered {
 		completed = err == nil
 		outcome = err

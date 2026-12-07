@@ -93,6 +93,148 @@ func TestFeishuTimerShutdownRequiresDurableClaim(t *testing.T) {
 	}
 }
 
+func TestFeishuShellShutdownRequiresDurableClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		claim bool
+	}{
+		{name: "shutdown before binding"},
+		{name: "shutdown after claim", claim: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, channels := storetest.Open(t, t.TempDir())
+			mapping := seedShellRecoveryMapping(t, store, "oc_private", false)
+			seedPendingFeishuShell(t, store, mapping, "completed")
+			native := resolveFixtureScope(t, store, mapping.Scope)
+			before, err := store.PendingJobExits(ctx, native, 0, 2)
+			require.NoError(t, err)
+			require.Len(t, before, 1)
+
+			intake, stop := context.WithCancel(ctx)
+			defer stop()
+			work, _, observe, closeService := conversation.ServiceShutdown(intake)
+			defer closeService()
+			var calls int
+			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+				model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
+					calls++
+					stop()
+					observe()
+					return "", conversation.ErrShutdown
+				})}
+			q := newInbox(work, b.cfg, b.turn)
+			q.intake, q.observeStop, q.restartBot = intake, observe, &b
+			q.handleShell = func(ctx context.Context, wake feishuMapping) {
+				if !tc.claim {
+					stop()
+					observe()
+				}
+				b.shellCompletionTurn(ctx, wake)
+			}
+			defer q.close()
+			require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
+			q.workers.Wait()
+			require.True(t, conversation.IsShutdown(work))
+
+			after, err := store.PendingJobExits(ctx, native, 0, 2)
+			require.NoError(t, err)
+			identity := feishuIdentity(mapping.Scope)
+			candidates, err := channels.RestartCandidates(ctx, identity, b.authorizeIdentity)
+			require.NoError(t, err)
+			if tc.claim {
+				assert.Equal(t, 1, calls)
+				assert.Empty(t, after)
+				assert.Equal(t, []sqlite.Identity{identity}, candidates)
+			} else {
+				assert.Zero(t, calls)
+				assert.Equal(t, before, after)
+				assert.Empty(t, candidates)
+				assert.Empty(t, handoffFixtureTurns(t, store, mapping))
+			}
+		})
+	}
+}
+
+func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
+	store, channels := storetest.Open(t, t.TempDir())
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
+	fireHandoffFixture(t, store, mapping)
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		intake, stop := context.WithCancel(ctx)
+		defer stop()
+		work, _, observe, closeService := conversation.ServiceShutdown(intake)
+		defer closeService()
+
+		const cardID = "om_timer_progress"
+		var shown, shutdownEdit string
+		refreshStarted := make(chan struct{})
+		releaseRefresh := make(chan struct{})
+		defer close(releaseRefresh)
+		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+			cards: &progressCards{
+				createTimer: func(_ context.Context, chat, key, text string) (string, error) {
+					assert.Equal(t, scope.ChatID, chat)
+					if intake.Err() != nil {
+						t.Error("shutdown created a second card")
+						return "om_shutdown", nil
+					}
+					assert.Contains(t, key, "timer-progress:")
+					shown = text
+					return cardID, nil
+				},
+				update: func(ctx context.Context, id, text string) error {
+					assert.Equal(t, cardID, id)
+					if intake.Err() != nil {
+						shutdownEdit = text
+						return nil
+					}
+					assert.Contains(t, text, "unconfirmed timer refresh")
+					close(refreshStarted)
+					// Keep the worker busy so bounded finish must take cancellation.
+					<-releaseRefresh
+					return ctx.Err()
+				},
+			},
+			model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+				encode := func() ([]byte, error) { return []byte("{}"), nil }
+				_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
+				if err != nil {
+					return "", err
+				}
+				_, release, err := conversation.DispatchModelRequest(ctx)
+				if err != nil {
+					return "", err
+				}
+				defer release()
+				time.Sleep(progressInterval + time.Millisecond)
+				synctest.Wait()
+				if !assert.NotEmpty(t, shown) {
+					return "", io.ErrUnexpectedEOF
+				}
+				conversation.ReportReasoningSummary(ctx, "unconfirmed timer refresh")
+				select {
+				case <-refreshStarted:
+				case <-time.After(2 * progressInterval):
+					t.Error("timer progress refresh did not start")
+					return "", io.ErrUnexpectedEOF
+				}
+				stop()
+				observe()
+				return "", conversation.ErrShutdown
+			})}
+		q := newInbox(work, b.cfg, b.turn)
+		q.intake, q.observeStop, q.restartBot, q.handleTimer = intake, observe, &b, b.timerTurn
+		defer q.close()
+		require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+		q.workers.Wait()
+		require.NotEmpty(t, shown)
+		assert.Equal(t, shown+"\n"+conversation.ShutdownProgressLine, shutdownEdit)
+	})
+}
+
 func TestFeishuShutdownUsesAcknowledgedOrdinaryProgress(t *testing.T) {
 	for _, tc := range []struct {
 		name         string

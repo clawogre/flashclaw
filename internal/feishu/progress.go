@@ -34,7 +34,7 @@ type progressHistory struct {
 	units           int
 	summaries       int
 	waitingForClaim bool
-	receipt         conversation.RecoveryProgress // Read only after joining the worker.
+	receipt         conversation.RecoveryProgress
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -70,6 +70,12 @@ func (h *progressHistory) snapshot() string {
 	return strings.Join(h.lines, "\n")
 }
 
+func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.receipt
+}
+
 func (b bot) startProgressHistory(ctx context.Context, sourceID string, history *progressHistory, timer bool) (context.Context, func(string), func() conversation.RecoveryProgress) {
 	if b.cards == nil {
 		return ctx, func(string) {}, func() conversation.RecoveryProgress { return conversation.RecoveryProgress{} }
@@ -103,10 +109,10 @@ func (b bot) startProgressHistory(ctx context.Context, sourceID string, history 
 			}
 		}, func() conversation.RecoveryProgress {
 			close(finished)
-			defer cancel()
 			if !timer {
+				defer cancel()
 				<-done
-				return history.receipt
+				return history.acknowledged()
 			}
 			budget := turnprogress.FinishTimeout
 			if deadline, ok := ctx.Deadline(); ok {
@@ -117,11 +123,12 @@ func (b bot) startProgressHistory(ctx context.Context, sourceID string, history 
 			defer wait.Stop()
 			select {
 			case <-done:
-				return history.receipt
 			case <-ctx.Done():
 			case <-wait.C:
 			}
-			return conversation.RecoveryProgress{}
+			// Stop timer writes before handing the last acknowledgment to the lane.
+			cancel()
+			return history.acknowledged()
 		}
 }
 
@@ -130,18 +137,26 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
-	defer func() { history.receipt = conversation.RecoveryProgress{MessageID: id, Text: shown} }()
 	publish := func(parent context.Context, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
-		if id == "" {
-			created, err := b.cards.create(request, sourceID, content)
-			if err == nil {
-				id = created
-			}
+		if err := request.Err(); err != nil {
 			return err
 		}
-		return b.cards.update(request, id, content)
+		if id == "" {
+			created, err := b.cards.create(request, sourceID, content)
+			if err != nil {
+				return err
+			}
+			id = created
+		} else if err := b.cards.update(request, id, content); err != nil {
+			return err
+		}
+		shown = content
+		history.mu.Lock()
+		history.receipt = conversation.RecoveryProgress{MessageID: id, Text: shown}
+		history.mu.Unlock()
+		return nil
 	}
 
 	for {
@@ -173,8 +188,6 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 			}
 			if err := publish(flushCtx, content); err != nil {
 				b.logger.Warn("Feishu progress card flush failed")
-			} else {
-				shown = content
 			}
 			return
 		}
@@ -190,7 +203,6 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 			// Let the final flush try any entries whose patch was interrupted.
 			continue
 		}
-		shown = content
 		tick.Reset(progressInterval)
 	}
 }
@@ -299,11 +311,17 @@ func (b bot) timerProgressCards(mapping feishuMapping, turnID string) *progressC
 			if _, err := b.bindTickers(ctx, mapping.Key, scope); err != nil {
 				return "", err
 			}
+			if err := ctx.Err(); err != nil {
+				return "", err
+			}
 			return b.cards.createTimer(ctx, scope.ChatID, "timer-progress:"+turnID, content)
 		},
 		update: func(ctx context.Context, id, content string) error {
 			if ctx.Err() != nil || !b.matchesAuthorizedScope(ctx, mapping.Key, scope) {
 				return errors.New("timer progress can no longer be delivered")
+			}
+			if err := ctx.Err(); err != nil {
+				return err
 			}
 			return b.cards.update(ctx, id, content)
 		},

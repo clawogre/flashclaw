@@ -35,16 +35,18 @@ func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping 
 func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
-	completed := false
-	defer queueTurn.observeShutdown(ctx, &completed)
-	err := b.deliverScopedShellCompletion(ctx, mapping)
-	completed = err == nil
+	var claimed bool
+	err := b.deliverScopedShellCompletion(ctx, mapping, &claimed)
+	if claimed {
+		completed := err == nil
+		queueTurn.observeShutdown(ctx, &completed)
+	}
 	if err != nil && ctx.Err() == nil {
 		b.logger.Warn("Feishu shell completion delivery failed")
 	}
 }
 
-func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMapping) error {
+func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMapping, claimed *bool) error {
 	session, key, release, err := b.bindSession(ctx, mapping.Scope, true)
 	if err != nil {
 		return err
@@ -61,6 +63,7 @@ func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMap
 	if err != nil || len(events) == 0 {
 		return err
 	}
+	*claimed = true
 	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0])
 }
 
