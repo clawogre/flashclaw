@@ -51,7 +51,7 @@ func SaveFeishuInbound(root *os.Root, at time.Time, name string, src io.Reader, 
 
 	stage := ".partial-" + rand.Text()
 	if strings.EqualFold(stage, name) {
-		return "", errors.New("Feishu staging name collision")
+		return "", errors.New("inbound file staging name collision")
 	}
 	f, err := dir.OpenFile(stage, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
@@ -64,7 +64,7 @@ func SaveFeishuInbound(root *os.Root, at time.Time, name string, src io.Reader, 
 		return "", fmt.Errorf("write Feishu file: %w", err)
 	}
 	if n == 0 || n > maxBytes {
-		return "", errors.New("Feishu file is empty or too large")
+		return "", errors.New("inbound file is empty or too large")
 	}
 	// Link publishes without replacing a file from another chat or worker.
 	if err := dir.Link(stage, name); err != nil {

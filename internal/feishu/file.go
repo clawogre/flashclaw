@@ -135,7 +135,7 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	return fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path), nil
 }
 
-var errFileAlreadyReceived = errors.New("Feishu inbound file already registered")
+var errFileAlreadyReceived = errors.New("inbound file already registered")
 
 func (b bot) reportFileFailure(ctx context.Context, in incoming) {
 	if ctx.Err() != nil {
