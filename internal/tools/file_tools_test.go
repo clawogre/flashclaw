@@ -205,7 +205,7 @@ func testWriteFileRejectsInvalidOperations(t *testing.T) {
 		{WriteArgs{Path: ".", Content: content, Create: true}, "identify a file"},
 		{WriteArgs{Path: ".", Content: content, Overwrite: true, ExpectedVersion: version}, "regular file"},
 	} {
-		_, err := writeFile(ws, tc.args)
+		_, err := writeFile(ws, "", tc.args)
 		primitiveError(t, err, tc.message)
 	}
 	putPrimitiveFile(t, filepath.Join(ws, "max-size"), strings.Repeat("a", maxFileBytes), 0600)
