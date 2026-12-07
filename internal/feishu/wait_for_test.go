@@ -176,11 +176,13 @@ func TestFeishuWaitQueue(t *testing.T) {
 		items              []incoming
 		consume            int
 		elapsed, wakeAfter time.Duration
-		cancel             bool
+		cancel, question   bool
 	}{
 		{name: "default timeout", args: `{}`, result: `{"reason":"timeout"}`, elapsed: time.Minute},
 		{name: "long timeout", args: `{"seconds":300}`, result: `{"reason":"timeout"}`, elapsed: 5 * time.Minute},
 		{name: "parent deadline", args: `{"seconds":3600}`, result: `{"error":"tool call canceled"}`, elapsed: 10 * time.Minute},
+		{name: "ordinary text bypasses active question", args: `{}`, result: `{"reason":"queued_turn"}`, question: true,
+			items: []incoming{{text: "queued"}}},
 		{name: "long wait follow-up", args: `{"seconds":3600}`, result: `{"reason":"follow_up"}`,
 			items: []incoming{{text: "queued"}}, elapsed: 2 * time.Minute, wakeAfter: 2 * time.Minute},
 		{name: "invalid", args: `{"seconds":3601}`, result: `{"error":"seconds must be an integer from 1 to 3600"}`, items: []incoming{{text: "queued"}}},
@@ -255,6 +257,10 @@ func TestFeishuWaitQueue(t *testing.T) {
 					}
 				})
 				defer q.close()
+				if tc.question {
+					q.questions = newQuestions(fixtureConfig, nil, nil, zap.NewNop())
+					q.questions.active[first.chat] = &question{scope: scope, message: "om_question"}
+				}
 				require.NoError(t, q.submit(t.Context(), first))
 				var queued []incoming
 				for i, item := range tc.items {

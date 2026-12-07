@@ -35,9 +35,10 @@ var telegramWait = waitDefinition("Telegram", "Resume on an eligible follow-up, 
 type WaitReason string
 
 const (
-	WaitFollowUp WaitReason = "follow_up"
-	WaitCommand  WaitReason = "command"
-	WaitTicker   WaitReason = "ticker"
+	WaitFollowUp   WaitReason = "follow_up"
+	WaitCommand    WaitReason = "command"
+	WaitTicker     WaitReason = "ticker"
+	WaitQueuedTurn WaitReason = "queued_turn"
 )
 
 // WithTelegramWait binds an observer of the topic's input for the current turn.
@@ -52,7 +53,7 @@ func WithFeishuWait(ctx context.Context, timerWake bool, wait func(context.Conte
 	if timerWake {
 		description = "Resume on an eligible text follow-up or pending timer at the head of this chat's queue. A same-chat queued command can also resume the wait without being consumed. Returns a reason of follow_up, command, ticker or timeout."
 	}
-	description += " Eligible text is added at the next checkpoint, up to eight messages per turn. The wait can be cut short by the parent turn's 10-minute deadline."
+	description += " A message reserved for a new turn returns queued_turn and stays queued. Eligible text is added at the next checkpoint, up to eight messages per turn. The wait can be cut short by the parent turn's 10-minute deadline."
 	return withWait(ctx, waitDefinition("Feishu", description), wait, resume)
 }
 

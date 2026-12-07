@@ -56,9 +56,17 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		})
 	}
 	// Provider tool dispatch and source calls are serial within a reply.
+	separate := func() bool {
+		if len(l.waiting) == 0 || q.questions == nil {
+			return false
+		}
+		head := l.waiting[0]
+		return (head.followUpText() || head.message.questionClick != nil) &&
+			q.questions.separateInput(scope, head.message)
+	}
 	eligible := func() bool {
 		return (opts.claimed == nil || opts.claimed()) &&
-			len(l.consumed) < maxFollowUps && len(l.waiting) != 0 && l.waiting[0].followUpText()
+			len(l.consumed) < maxFollowUps && len(l.waiting) != 0 && l.waiting[0].followUpText() && !separate()
 	}
 	var batchIDs []string
 	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
@@ -88,11 +96,15 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		for waitCtx.Err() == nil {
 			q.mu.Lock()
 			text := eligible()
+			queuedTurn := separate()
 			timer := opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil
 			command := slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
 			q.mu.Unlock()
 			if text {
 				return tools.WaitFollowUp
+			}
+			if queuedTurn {
+				return tools.WaitQueuedTurn
 			}
 			if command {
 				return tools.WaitCommand

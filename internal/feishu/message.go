@@ -26,6 +26,8 @@ type incoming struct {
 	group             bool
 	privateAuthorized bool
 	quotedTimer       bool
+	questionClick     *questionClick
+	questionContext   string
 	questionParent    string
 	questionText      string // Validated literal text before conversation-history quoting.
 }
