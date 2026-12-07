@@ -15,7 +15,7 @@ func TestSaveTelegramInboundSameFilename(t *testing.T) {
 	ws := t.TempDir()
 	const name = "同名 文档.txt"
 	at := time.Date(2026, 12, 7, 15, 4, 5, 0, time.UTC)
-	first, err := SaveTelegramInbound(ws, at, "document", name, strings.NewReader("first"), 100, 5, nil, nil)
+	first, err := SaveTelegramInbound(ws, at, "document", name, "", strings.NewReader("first"), 100, 5, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, "media/inbound/261207_150405/"+name, first)
 	_, err = SaveFeishuInbound(openTestDataRoot(t, ws), at, name, strings.NewReader("second"), 100, nil, func(string) error {
@@ -23,7 +23,7 @@ func TestSaveTelegramInboundSameFilename(t *testing.T) {
 		return nil
 	})
 	require.ErrorIs(t, err, os.ErrExist)
-	_, err = SaveTelegramInbound(ws, at, "document", name, strings.NewReader("second"), 100, 6, nil, nil)
+	_, err = SaveTelegramInbound(ws, at, "document", name, "", strings.NewReader("second"), 100, 6, nil, nil)
 	require.ErrorIs(t, err, os.ErrExist)
 	got, err := os.ReadFile(filepath.Join(ws, filepath.FromSlash(first)))
 	require.NoError(t, err)
@@ -114,7 +114,7 @@ func TestTelegramMediaRejectsUnsafePaths(t *testing.T) {
 		})
 	}
 	if os.Symlink(outside, filepath.Join(ws, "media", "inbound")) == nil {
-		if path, err := SaveTelegramInbound(ws, time.Now(), "document", "../report.txt", strings.NewReader("data"), 20, 4, nil, nil); err == nil || path != "" {
+		if path, err := SaveTelegramInbound(ws, time.Now(), "document", "../report.txt", "", strings.NewReader("data"), 20, 4, nil, nil); err == nil || path != "" {
 			t.Errorf("saved inbound through symlink: %q %v", path, err)
 		}
 		entries, err := os.ReadDir(outside)
@@ -133,7 +133,7 @@ func TestTelegramMediaRejectsUnsafePaths(t *testing.T) {
 
 func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
-	path, err := SaveTelegramInbound(data, time.Now(), "document", "report.txt", strings.NewReader("migrated media"), 100, 14, nil, nil)
+	path, err := SaveTelegramInbound(data, time.Now(), "document", "report.txt", "", strings.NewReader("migrated media"), 100, 14, nil, nil)
 	require.NoError(t, err)
 	registry := NewWithData(work, data)
 	got := registry.Execute(t.Context(), "read_file", `{"path":"`+path+`"}`)
@@ -148,10 +148,10 @@ func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
 func TestSaveTelegramVideoPreservesFirstSameName(t *testing.T) {
 	data := t.TempDir()
 	at := time.Date(2026, 12, 7, 15, 4, 5, 0, time.UTC)
-	ref, err := SaveTelegramInbound(data, at, "video", "clip.mp4", strings.NewReader("first"), 100, 5, nil, nil)
+	ref, err := SaveTelegramInbound(data, at, "video", "clip.mp4", "", strings.NewReader("first"), 100, 5, nil, nil)
 	require.NoError(t, err)
 	require.Equal(t, "media/inbound/261207_150405/clip.mp4", ref)
-	_, err = SaveTelegramInbound(data, at, "video", "clip.mp4", strings.NewReader("second"), 100, 6, nil, nil)
+	_, err = SaveTelegramInbound(data, at, "video", "clip.mp4", "", strings.NewReader("second"), 100, 6, nil, nil)
 	require.ErrorIs(t, err, os.ErrExist)
 	path := filepath.Join(data, filepath.FromSlash(ref))
 	body, err := os.ReadFile(path)

@@ -56,6 +56,13 @@ func newFileIngress(cfg config.Feishu, baseURL string, client *imageBoundHTTPCli
 	}
 }
 
+// Leave up to a minute of headroom without discarding most of a short-lived token.
+func fileTokenCacheTTL(expireSeconds int) time.Duration {
+	const maxDurationSeconds = int64((1<<63 - 1) / time.Second)
+	ttl := time.Duration(min(int64(expireSeconds), maxDurationSeconds)) * time.Second
+	return ttl - min(ttl/2, time.Minute)
+}
+
 // openFile must be called with the file slot held.
 func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.Response, error) {
 	if !messageID.MatchString(source) || !fileKeyPattern.MatchString(key) {
@@ -72,7 +79,7 @@ func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.R
 			return nil, errFileUnavailable
 		}
 		f.token = token.TenantAccessToken
-		f.tokenExpiry = start.Add(time.Duration(min(token.Expire-1, 60)) * time.Second)
+		f.tokenExpiry = start.Add(fileTokenCacheTTL(token.Expire))
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
 		f.baseURL+"/open-apis/im/v1/messages/"+source+"/resources/"+key+"?type=file", nil)

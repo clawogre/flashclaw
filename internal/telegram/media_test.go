@@ -687,13 +687,13 @@ func TestScopedTelegramInboundRecreatesParents(t *testing.T) {
 			at, err := time.ParseInLocation("060102_150405", filepath.Base(filepath.Dir(firstPath)), time.Local)
 			require.NoError(t, err)
 			admit, release := (scopedMediaGroups{session: foreign, userID: 42}).claimInbound(ctx)
-			_, err = tools.SaveTelegramInbound(data, at, "document", "first.txt", strings.NewReader("other bytes"), 100, 11, admit, nil)
+			_, err = tools.SaveTelegramInbound(data, at, "document", "first.txt", "", strings.NewReader("other bytes"), 100, 11, admit, nil)
 			release()
 			require.ErrorIs(t, err, os.ErrExist)
 			assert.Error(t, session.CheckAttachment(ctx, "10", 0))
 
 			media.now = func() time.Time { return at }
-			committed, err := tools.SaveTelegramInbound(data, at, "document", "committed.txt", strings.NewReader("retained"), 100, 8, nil, nil)
+			committed, err := tools.SaveTelegramInbound(data, at, "document", "committed.txt", "", strings.NewReader("retained"), 100, 8, nil, nil)
 			require.NoError(t, err)
 			committedPath := filepath.Join(data, filepath.FromSlash(committed))
 			// Register a competing receipt after the initial message lookup.

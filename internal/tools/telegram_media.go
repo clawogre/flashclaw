@@ -34,8 +34,9 @@ func inboundDocumentName(original string) string {
 }
 
 // SaveTelegramInbound publishes a complete attachment under the given second.
+// fallbackStem is a generated name for an unnamed ordinary video only.
 // If track is set, the caller must finish the staged file with the receipt outcome.
-func SaveTelegramInbound(workspace string, at time.Time, kind, fileName string, src io.Reader, maxBytes, expectedBytes int64, admit func(string) error, track func(func(bool))) (string, error) {
+func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbackStem string, src io.Reader, maxBytes, expectedBytes int64, admit func(string) error, track func(func(bool))) (string, error) {
 	var name string
 	useDocumentName := false
 	switch kind {
@@ -49,16 +50,23 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName string, 
 			name = "voice.bin"
 		}
 	case "video", "video_note":
-		switch ext := strings.ToLower(filepath.Ext(fileName)); ext {
+		ext := strings.ToLower(filepath.Ext(fileName))
+		switch ext {
 		case ".mp4", ".mov", ".webm", ".mkv", ".m4v", ".avi":
-			name = kind + ext
-			if kind == "video" {
+		default:
+			ext = ".bin"
+		}
+		name = kind + ext
+		if kind == "video" {
+			if fallbackStem != "" {
+				if candidate := fallbackStem + ext; inboundDocumentName(candidate) == candidate {
+					name = candidate
+				}
+			} else if ext != ".bin" {
 				if original := inboundDocumentName(fileName); original != inboundDocumentFallback {
 					name = original
 				}
 			}
-		default:
-			name = kind + ".bin"
 		}
 	default:
 		useDocumentName = true

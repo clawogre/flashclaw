@@ -384,6 +384,19 @@ func (m fileFixtureResolver) ResolveTopicModel(ref string) (conversation.Model, 
 	return m.resolve(ref)
 }
 
+func TestFeishuFileTokenCacheTTL(t *testing.T) {
+	for _, tc := range []struct {
+		expireSeconds int
+		want          time.Duration
+	}{
+		{7200, 119 * time.Minute},
+		{60, 30 * time.Second},
+		{1, 500 * time.Millisecond},
+	} {
+		assert.Equal(t, tc.want, fileTokenCacheTTL(tc.expireSeconds), "expiry: %d s", tc.expireSeconds)
+	}
+}
+
 func TestFeishuFileHTTPSizeBounds(t *testing.T) {
 	const limit int64 = 1_000_000_000
 	for _, tc := range []struct {
