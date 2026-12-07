@@ -91,6 +91,26 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 	assert.True(t, rows[0].MemoryExcluded)
 }
 
+func TestOpenStorageHonorsServiceCancellation(t *testing.T) {
+	ctx := t.Context()
+	dir := t.TempDir()
+	layout := workspace.Layout{WorkDir: dir, DataDir: dir}
+	path := filepath.Join(dir, "database", sqlite.Filename)
+	require.NoError(t, os.Mkdir(filepath.Dir(path), 0700))
+	require.NoError(t, sqlite.CreateFresh(ctx, path))
+
+	startup, cancel := context.WithCancel(ctx)
+	cancel()
+	_, _, _, err := openStorage(startup, config.Storage{}, layout)
+	require.ErrorIs(t, err, context.Canceled)
+	assert.NoDirExists(t, path+".media")
+
+	store, root, _, err := openStorage(ctx, config.Storage{}, layout)
+	require.NoError(t, err)
+	require.NoError(t, root.Close())
+	require.NoError(t, store.Close())
+}
+
 func TestOpenStorageRejectsUnpreparedOrOrphanedState(t *testing.T) {
 	for _, tc := range []struct{ name, suffix, want string }{
 		{"existing empty file", "", "was not initialized"},

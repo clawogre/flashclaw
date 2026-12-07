@@ -55,20 +55,25 @@ func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 	if err != nil {
 		return nil, nil, "", err
 	}
-	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
-	defer cancel()
 	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
-		if err := createStorage(startup, path); err != nil {
+		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
+		err := createStorage(startup, path)
+		cancel()
+		if err != nil {
 			return nil, nil, "", fmt.Errorf("initialize workspace database: %w (see docs/sqlite-cutover.md)", err)
 		}
 	}
-	store, err := sqlite.OpenExisting(startup, path)
+	// Upgrading an existing database can take longer than a startup probe.
+	// Keep the service context so an explicit stop can still cancel migration.
+	store, err := sqlite.OpenExisting(ctx, path)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("open workspace database: %w (see docs/sqlite-cutover.md)", err)
 	}
 	mediaPath := path + ".media"
 	if _, err := os.Lstat(mediaPath); errors.Is(err, os.ErrNotExist) {
-		hasAttachments, err := store.HasAttachments(startup)
+		probe, cancel := context.WithTimeout(ctx, 15*time.Second)
+		hasAttachments, err := store.HasAttachments(probe)
+		cancel()
 		if err != nil || hasAttachments {
 			_ = store.Close()
 			if err != nil {
