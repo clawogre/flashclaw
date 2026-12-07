@@ -30,11 +30,13 @@ const followUpProgressLine = "↪️ 已接入补充"
 func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		for _, tc := range []struct {
-			name               string
-			group, timer, wait bool
+			name                      string
+			group, timer, wait, shell bool
 		}{
 			{name: "private message"},
 			{name: "group message", group: true},
+			{name: "private message with earlier shell wake", shell: true},
+			{name: "group message with earlier shell wake", group: true, shell: true},
 			{name: "standalone timer", group: true, timer: true},
 			{name: "standalone timer wait", timer: true, wait: true},
 		} {
@@ -98,6 +100,15 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 							if assert.NoError(t, json.Unmarshal(data, &request)) {
 								items := append(request.Messages, request.Input...)
 								if assert.NotEmpty(t, items) {
+									if tc.shell {
+										if !assert.GreaterOrEqual(t, len(items), 2) {
+											return nil, errors.New("missing correction or shell input")
+										}
+										completion := items[len(items)-1]
+										assert.Equal(t, "user", completion.Role)
+										assert.Contains(t, string(completion.Content), liveShellHeading)
+										items = items[:len(items)-1]
+									}
 									last := items[len(items)-1]
 									assert.Equal(t, "user", last.Role)
 									assert.Contains(t, string(last.Content), supplement)
@@ -182,6 +193,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					}
 					q := newInbox(ctx, b.cfg, b.turn)
 					q.handleTimer = b.timerTurn
+					q.handleShell = b.shellCompletionTurn
 					defer q.close()
 					defer release()
 					submit := b.receiver(q)
@@ -199,6 +211,10 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					synctest.Wait()
 					require.Len(t, creates, 1)
 					assert.NotContains(t, creates[0], followUpProgressLine)
+					if tc.shell {
+						seedPendingFeishuShell(t, store, mapping, "completed")
+						require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
+					}
 					before := time.Now()
 					require.NoError(t, submit(ctx, next))
 					require.NoError(t, submit(ctx, next))
@@ -237,7 +253,12 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 
 					turns := handoffFixtureTurns(t, store, mapping)
 					require.Len(t, turns, 1)
-					assert.True(t, strings.HasSuffix(turns[0].User, "\n\n"+supplement))
+					suffix := "\n\n" + supplement
+					if tc.shell {
+						suffix += "\n\n" + pastShellHeading + "\n" + fixtureShellData
+						assert.NotContains(t, turns[0].User, liveShellHeading)
+					}
+					assert.True(t, strings.HasSuffix(turns[0].User, suffix), "unexpected turn input: %s", turns[0].User)
 					assert.Equal(t, answer, turns[0].Assistant)
 					require.Len(t, turns[0].ToolRounds, 1)
 					calls := turns[0].ToolRounds[0].Calls
@@ -448,7 +469,7 @@ func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
 	}{
 		{"image", laneWork{message: incoming{image: true, privateAuthorized: true}}},
 		{"timer", laneWork{timer: &tickerWake{mapping: mapping}}},
-		{"shell completion", laneWork{shell: &mapping}},
+		{"command", laneWork{message: incoming{command: "new"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := &lane{waiting: []laneWork{work("first"), work("second"), tc.barrier, work("later")}}

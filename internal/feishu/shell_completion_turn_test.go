@@ -184,6 +184,70 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 	}
 }
 
+// Only the first event fits in the running turn. The same wake must deliver
+// the remainder independently, without more user input or a second poll.
+func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
+	ctx := t.Context()
+	store, channels := storetest.Open(t, t.TempDir())
+	in, ok := accept(fixtureConfig, fixtureEvent(t))
+	require.True(t, ok)
+	mapping := seedShellRecoveryMapping(t, store, in.chat, in.group)
+	entered, ready := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(ready) })
+	var mixed, standalone []string
+	var posts []string
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+			last := messages[len(messages)-1].Content
+			if strings.HasPrefix(last, liveShellHeading) {
+				standalone = append(standalone, last)
+				return "independent result", nil
+			}
+			close(entered)
+			select {
+			case <-ready:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			none, err := conversation.TakeShellCompletionInput(ctx, 0)
+			assert.NoError(t, err)
+			assert.Empty(t, none)
+			one, err := conversation.TakeShellCompletionInput(ctx, 700)
+			mixed = append(mixed, one)
+			return "ordinary result", err
+		}),
+		reply: func(_ context.Context, dest incoming, _ string) error {
+			assert.Equal(t, in.id, dest.id)
+			return nil
+		},
+		shellPost: func(_ context.Context, chat, id, _ string) error {
+			assert.Equal(t, in.chat, chat)
+			posts = append(posts, id)
+			return nil
+		},
+	}
+	q := newInbox(ctx, b.cfg, b.turn)
+	q.handleShell = b.shellCompletionTurn
+	defer q.close()
+	defer release()
+	require.NoError(t, q.submit(ctx, in))
+	receive(t, entered)
+	seedPendingFeishuShell(t, store, mapping, "first")
+	seedPendingFeishuShell(t, store, mapping, "second")
+	require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
+	release()
+	q.workers.Wait()
+	// Another wake cannot claim either event again.
+	processShellWake(t, ctx, q, mapping)
+	require.Len(t, mixed, 1)
+	require.Len(t, standalone, 1)
+	assert.Contains(t, mixed[0], `"id":"first"`)
+	assert.NotContains(t, mixed[0], `"id":"second"`)
+	assert.Contains(t, standalone[0], `"id":"second"`)
+	assert.NotContains(t, standalone[0], `"id":"first"`)
+	assert.Equal(t, []string{"shell_completion\x00second"}, posts)
+}
+
 func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	ctx := t.Context()
 	store, channels := storetest.Open(t, t.TempDir())
@@ -277,8 +341,8 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	require.Equal(t, []feishuMapping{mapping}, accepted)
 	q.mu.Lock()
 	originalLane := q.lanes[mapping.Scope]
-	queued := originalLane != nil && len(originalLane.waiting) == 1 &&
-		originalLane.waiting[0].shell != nil && *originalLane.waiting[0].shell == mapping
+	queued := originalLane != nil && len(originalLane.waiting) == 0 && originalLane.shellAhead == 0 &&
+		originalLane.shell != nil && *originalLane.shell == mapping
 	q.mu.Unlock()
 	require.True(t, queued)
 	shutdownFirst()

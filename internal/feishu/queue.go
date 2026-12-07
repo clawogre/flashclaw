@@ -53,13 +53,14 @@ type laneWork struct {
 }
 
 type lane struct {
-	active   string
-	started  time.Time
-	waiting  []laneWork
-	shell    *feishuMapping
-	timer    *tickerWake // The lane pins one wake from admission through completion.
-	arrived  chan struct{}
-	consumed []string // Follow-up IDs stay pinned until the current turn ends.
+	active     string
+	started    time.Time
+	waiting    []laneWork
+	shell      *feishuMapping
+	shellAhead int         // Ordinary entries ahead of the standalone wake; -1 while it runs.
+	timer      *tickerWake // The lane pins one wake from admission through completion.
+	arrived    chan struct{}
+	consumed   []string // Follow-up IDs stay pinned until the current turn ends.
 }
 
 type inbox struct {
@@ -168,7 +169,7 @@ func (q *inbox) tryAdmitShellCompletion(ctx context.Context, mapping feishuMappi
 // full and enqueue run with the admission lock held.
 func (q *inbox) full(l *lane) bool {
 	return q.pending >= maxPending ||
-		(l != nil && len(l.waiting) >= maxPerChat-1) ||
+		(l != nil && l.waitCount() >= maxPerChat-1) ||
 		(l == nil && len(q.lanes) >= maxActiveChats)
 }
 
@@ -176,12 +177,14 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	q.pending++
 	l := q.lanes[scope]
 	if l != nil {
+		if work.shell != nil {
+			// A wake keeps its turn between workers, not a place in the user input queue.
+			l.shell, l.shellAhead = work.shell, len(l.waiting)
+			return
+		}
 		l.waiting = append(l.waiting, work)
 		if work.timer != nil {
 			l.timer = work.timer
-		}
-		if work.shell != nil {
-			l.shell = work.shell
 		}
 		if work.message.command != "" || len(l.waiting) == 1 && (work.timer != nil || work.followUpText()) {
 			select {
@@ -191,7 +194,7 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		}
 		return
 	}
-	l = &lane{active: work.kind(), started: time.Now(), arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell}
+	l = &lane{active: work.kind(), started: time.Now(), arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell, shellAhead: -1}
 	q.lanes[scope] = l
 	q.workers.Add(1)
 	go q.run(scope, l, work)
@@ -231,19 +234,34 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		}
 		clear(l.consumed)
 		l.consumed = l.consumed[:0]
-		if len(l.waiting) == 0 {
+		switch {
+		case l.shell != nil && l.shellAhead == 0:
+			work = laneWork{shell: l.shell}
+			l.shellAhead = -1
+		case len(l.waiting) > 0:
+			work = l.pop()
+		default:
 			delete(q.lanes, scope)
 			q.mu.Unlock()
 			return
 		}
-		work = l.pop()
 		l.active, l.started = work.kind(), time.Now()
 		q.mu.Unlock()
 	}
 }
 
-// pop and complete run with the admission lock held.
+// waitCount, pop and complete run with the admission lock held.
+func (l *lane) waitCount() int {
+	if l.shell != nil && l.shellAhead >= 0 {
+		return len(l.waiting) + 1
+	}
+	return len(l.waiting)
+}
+
 func (l *lane) pop() laneWork {
+	if l.shellAhead > 0 {
+		l.shellAhead--
+	}
 	work := l.waiting[0]
 	l.waiting[0] = laneWork{}
 	l.waiting = l.waiting[1:]

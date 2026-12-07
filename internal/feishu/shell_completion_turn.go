@@ -8,6 +8,30 @@ import (
 	"flashclaw/internal/tools"
 )
 
+// Keep the wake pinned so any events beyond the request budget can still be
+// delivered independently. Claiming and recording in the current turn is atomic.
+func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping feishuMapping, b bot, claimed *bool) context.Context {
+	if turn.inbox == nil || turn.scope != mapping.Scope {
+		return ctx
+	}
+	return conversation.WithRecordedShellCompletionSource(ctx, func(ctx context.Context, id int64, limit int) ([]conversation.ShellCompletion, error) {
+		turn.inbox.mu.Lock()
+		l := turn.lane
+		ready := l.shell != nil && *l.shell == mapping && l.shellAhead == 0
+		turn.inbox.mu.Unlock()
+		if !ready || !b.matchesAuthorizedScope(ctx, mapping.Key, mapping.Scope) {
+			return nil, nil
+		}
+		generation, err := b.scoped.History.ShellGeneration(ctx, mapping.Key)
+		if err != nil {
+			return nil, err
+		}
+		_, events, err := b.scoped.History.ClaimShellExits(ctx, conversation.ShellJobScope{Key: mapping.Key, Generation: generation}, id, limit)
+		*claimed = *claimed || len(events) > 0
+		return events, err
+	})
+}
+
 func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
 	ctx = conversation.WithFeishuShellCompletionHistory(turnContext{ctx})
 	if err := b.deliverScopedShellCompletion(ctx, mapping); err != nil && ctx.Err() == nil {

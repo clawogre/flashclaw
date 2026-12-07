@@ -132,7 +132,7 @@ func (q *inbox) submitDebug(in incoming, key admissionKey) error {
 	}
 	snapshot := "当前聊天：空闲\n排队：0"
 	if l := q.lanes[key.scope]; l != nil {
-		snapshot = fmt.Sprintf("当前聊天：处理中（%s，%s）\n排队：%d", l.active, time.Since(l.started).Truncate(time.Second), len(l.waiting))
+		snapshot = fmt.Sprintf("当前聊天：处理中（%s，%s）\n排队：%d", l.active, time.Since(l.started).Truncate(time.Second), l.waitCount())
 	}
 	q.seen[key] = struct{}{}
 	q.debugging[key.scope] = true
