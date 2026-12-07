@@ -89,7 +89,8 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 		if requests == 1 {
 			require.Len(t, input, 3)
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, `data: {"type":"response.reasoning_summary_text.done","item_id":"rs_1","summary_index":0,"text":"Fixture reasoning"}`+"\n\n")
+			_, err := fmt.Fprint(w, `data: {"type":"response.reasoning_summary_text.done","item_id":"rs_1","summary_index":0,"text":"Fixture reasoning"}`+"\n\n")
+			assert.NoError(t, err)
 			emitCompletion(w, map[string]any{"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"},
 				followUpTestAnswer("Checking"), functionCall(callID, "read_file", `{"path":"fixture.txt"}`))
 			return
@@ -101,7 +102,8 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 		assert.NotContains(t, input[4], "id")
 		assert.Equal(t, map[string]any{"type": "function_call_output", "call_id": callID, "output": "fixture result"}, input[5])
 		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Final reply\"}\n\n")
+		_, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Final reply\"}\n\n")
+		assert.NoError(t, err)
 		emitCompletion(w)
 	})
 	m.reasoningEffort = "low"
@@ -143,9 +145,11 @@ func TestLocalProxyStreamRequiresCompletion(t *testing.T) {
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(tc.status)
 				if tc.status == http.StatusOK {
-					fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", tc.body)
+					_, err := fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", tc.body)
+					assert.NoError(t, err)
 				} else {
-					fmt.Fprint(w, tc.body)
+					_, err := fmt.Fprint(w, tc.body)
+					assert.NoError(t, err)
 				}
 			})
 			reply, err := summaryTestComplete(t.Context(), m)

@@ -637,7 +637,8 @@ func TestXProxyProviderAssembly(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			fmt.Fprint(w, `{"object":"list","data":[{"id":"Served[Chat]"},{"id":"Served[Chat]"}]}`)
+			_, err := fmt.Fprint(w, `{"object":"list","data":[{"id":"Served[Chat]"},{"id":"Served[Chat]"}]}`)
+			assert.NoError(t, err)
 		case "/v1/responses":
 			assert.Equal(t, http.MethodPost, r.Method)
 			var req struct {
@@ -657,7 +658,8 @@ func TestXProxyProviderAssembly(t *testing.T) {
 			}
 			assert.True(t, req.Stream)
 			w.Header().Set("Content-Type", "text/event-stream")
-			fmt.Fprint(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture reply"}]}]}}`+"\n\n")
+			_, err := fmt.Fprint(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Fixture reply"}]}]}}`+"\n\n")
+			assert.NoError(t, err)
 		default:
 			t.Errorf("unexpected request path %s", r.URL.Path)
 			http.NotFound(w, r)
