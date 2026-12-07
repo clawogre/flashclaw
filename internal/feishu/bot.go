@@ -131,11 +131,11 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if restart != nil && (!queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope)) {
 		return
 	}
-	resolveQuote := func(ctx context.Context, in incoming) incoming {
-		return b.resolveFileQuote(ctx, in, key, scope)
+	inspectFile := func(ctx context.Context, in incoming) incoming {
+		return b.inspectFileCandidate(ctx, in, key, scope)
 	}
 	if in.unresolvedFileQuote() {
-		in = resolveQuote(ctx, in)
+		in = inspectFile(ctx, in)
 		if in.discardUnverifiedFileQuote() {
 			b.reportFileFailure(ctx, in)
 		}
@@ -253,7 +253,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 	}
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
-		bound: bound, canManage: &canManage, resolveQuote: resolveQuote,
+		bound: bound, canManage: &canManage, inspectFile: inspectFile,
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 	})
@@ -434,8 +434,8 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		canManage: &canManage, claimed: func() bool { return claimedID.Load() > 0 },
-		resolveQuote: func(ctx context.Context, in incoming) incoming {
-			return b.resolveFileQuote(ctx, in, key, scope)
+		inspectFile: func(ctx context.Context, in incoming) incoming {
+			return b.inspectFileCandidate(ctx, in, key, scope)
 		},
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),

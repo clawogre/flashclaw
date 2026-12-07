@@ -20,7 +20,7 @@ type turnInputOptions struct {
 	canManage         *bool
 	claimed           func() bool
 	report            func([]string)
-	resolveQuote      func(context.Context, incoming) incoming
+	inspectFile       func(context.Context, incoming) incoming
 	reportFileFailure func(incoming)
 }
 
@@ -73,12 +73,12 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	commandPending := func() bool {
 		return slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
 	}
-	quotePending := func() bool {
-		return opts.resolveQuote != nil && canTake() && l.waiting[0].message.unresolvedFileQuote() && !separate()
+	fileCheckPending := func() bool {
+		return opts.inspectFile != nil && canTake() && l.waiting[0].message.pendingFileCheck() && !separate()
 	}
 	// Only the lane worker commits the lookup result. Admission can only append.
 	// Return true if the head was discarded and the next item needs checking.
-	applyQuote := func(in incoming) bool {
+	applyFileCheck := func(in incoming) bool {
 		if in.discardUnverifiedFileQuote() && opts.reportFileFailure != nil {
 			// The reporter schedules delivery without performing I/O here.
 			opts.reportFileFailure(in)
@@ -95,19 +95,19 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	}
 	// Lookups only read a snapshot of the head. The lane worker applies ready
 	// results, so neither admission nor a model checkpoint waits on Feishu I/O.
-	var quoteReady <-chan incoming
-	var cancelQuote context.CancelFunc
-	var quoteID, skippedQuote string
-	startQuote := func() {
+	var fileChecked <-chan incoming
+	var cancelFileCheck context.CancelFunc
+	var fileCheckID, skippedFileCheck string
+	startFileCheck := func() {
 		in := l.waiting[0].message
 		lookupCtx, cancel := context.WithCancel(turn.Context)
 		result := make(chan incoming, 1)
-		quoteReady, cancelQuote, quoteID = result, cancel, in.id
-		go func() { result <- opts.resolveQuote(lookupCtx, in) }()
+		fileChecked, cancelFileCheck, fileCheckID = result, cancel, in.id
+		go func() { result <- opts.inspectFile(lookupCtx, in) }()
 	}
-	clearQuote := func() {
-		cancelQuote()
-		quoteReady = nil
+	clearFileCheck := func() {
+		cancelFileCheck()
+		fileChecked = nil
 	}
 	eligible := func() bool {
 		return canTake() && l.waiting[0].followUpText() && !separate()
@@ -123,14 +123,14 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		var batch []conversation.UserInput
 		for turn.Err() == nil {
 			select {
-			case in := <-quoteReady:
-				clearQuote()
-				if turn.Err() == nil && applyQuote(in) {
+			case in := <-fileChecked:
+				clearFileCheck()
+				if turn.Err() == nil && applyFileCheck(in) {
 					continue
 				}
 			default:
-				if quoteReady == nil && quotePending() && l.waiting[0].message.id != skippedQuote && !commandPending() {
-					startQuote()
+				if fileChecked == nil && fileCheckPending() && l.waiting[0].message.id != skippedFileCheck && !commandPending() {
+					startFileCheck()
 				}
 			}
 			if turn.Err() != nil || !eligible() {
@@ -152,11 +152,11 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	}
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
 		defer func() {
-			if quoteReady != nil {
-				// Leave the unresolved head in place. Only a new explicit
+			if fileChecked != nil {
+				// Leave the unchecked head in place. Only a new explicit
 				// wait (or its own turn) may retry this interrupted lookup.
-				skippedQuote = quoteID
-				clearQuote()
+				skippedFileCheck = fileCheckID
+				clearFileCheck()
 			}
 		}()
 		for waitCtx.Err() == nil && turn.Err() == nil {
@@ -183,8 +183,8 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				reason = tools.WaitCommand
 			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
 				reason = tools.WaitTicker
-			case quoteReady == nil && quotePending():
-				startQuote()
+			case fileChecked == nil && fileCheckPending():
+				startFileCheck()
 			}
 			q.mu.Unlock()
 			if reason != "" {
@@ -194,13 +194,13 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			case <-waitCtx.Done():
 			case <-turn.Done():
 			case <-l.arrived:
-			case in := <-quoteReady:
-				clearQuote()
+			case in := <-fileChecked:
+				clearFileCheck()
 				q.mu.Lock()
 				if waitCtx.Err() == nil && turn.Err() == nil {
-					applyQuote(in)
+					applyFileCheck(in)
 				} else {
-					skippedQuote = quoteID
+					skippedFileCheck = fileCheckID
 				}
 				q.mu.Unlock()
 			}

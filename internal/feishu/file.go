@@ -43,6 +43,14 @@ func (in incoming) hasFileCandidate() bool {
 	return in.fileBody != nil || in.fileParent != ""
 }
 
+func (in incoming) pendingFileCheck() bool {
+	return in.unresolvedFileQuote() || (in.directFile() && !in.directFileChecked)
+}
+
+func (in incoming) directFile() bool {
+	return in.privateAuthorized && in.fileBody != nil && in.fileParent == ""
+}
+
 func (in incoming) unresolvedFileQuote() bool {
 	return in.fileParent != "" && in.fileBody == nil && in.fileErr == nil
 }
@@ -87,14 +95,25 @@ func (b bot) checkFileReplay(ctx context.Context, id string) error {
 	return nil
 }
 
-func (b bot) resolveFileQuote(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) incoming {
+func (b bot) inspectFileCandidate(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) incoming {
 	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
 	defer cancel()
+	var replayErr error
 	if scopeFor(b.cfg, in) != scope || !b.matchesAuthorizedScope(request, key, scope) {
-		in.fileErr = errFileUnavailable
+		replayErr = errFileUnavailable
+	} else {
+		replayErr = b.checkFileReplay(request, in.id)
+	}
+	if in.directFile() {
+		// Only a positive receipt can change the queue. A fresh file or a
+		// failed check still belongs to its standalone turn, which rechecks.
+		in.directFileChecked = true
+		if errors.Is(replayErr, errFileAlreadyReceived) {
+			in.fileErr = replayErr
+		}
 		return in
 	}
-	if in.fileErr = b.checkFileReplay(request, in.id); in.fileErr != nil {
+	if in.fileErr = replayErr; in.fileErr != nil {
 		return in
 	}
 	if b.files == nil {
