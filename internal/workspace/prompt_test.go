@@ -112,5 +112,5 @@ func TestTimerAuthorityPromptIsShared(t *testing.T) {
 	}
 	assert.Contains(t, telegram, "A shell completion-only turn can check job status, manage timers")
 	assert.NotContains(t, feishu, "A shell completion-only turn")
-	assert.True(t, strings.HasPrefix(feishu, supplied+"\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question and continue after the user answers. Use only the tools offered in this turn."))
+	assert.True(t, strings.HasPrefix(feishu, supplied+"\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question as the final reply. The user can answer in a new turn. Use only the tools offered in this turn."))
 }

@@ -30,6 +30,9 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 		}
 		if err == nil {
 			b.menus.clear(in.chat)
+			if b.questions != nil {
+				b.questions.close(ctx, scopeFor(b.cfg, in))
+			}
 			notice = "已开启新对话。"
 		}
 	case chatcommands.Compact:

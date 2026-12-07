@@ -130,7 +130,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				require.NoError(t, err)
 				b := bot{cfg: fixtureConfig, storage: channels,
 					model: provider, logger: zap.NewNop(), loadMemory: func(context.Context) string { return "synthetic memory" },
-					questions: &questions{sendTimer: timerQuestionSender(api)},
+					questions: &questions{sendDirect: directQuestionSender(api)},
 					react: func(context.Context, string) {
 						mu.Lock()
 						observed.reactions++
