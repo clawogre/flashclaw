@@ -37,7 +37,7 @@ type Conversation struct {
 	ChatID            int64
 	ExternalThreadKey string
 	ModelRef          sql.NullString
-	RoutingSessionID  sql.NullString
+	SessionID         sql.NullString
 	Generation        int64
 }
 

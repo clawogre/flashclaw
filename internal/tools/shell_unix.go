@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"os/exec"
+	"slices"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -21,7 +23,7 @@ func runShellCommand(ctx context.Context, workspace, command string) (any, error
 	}
 
 	var stdout, stderr shellOutput
-	cmd := newShellCommand(workspace, command)
+	cmd := newShellCommand(workspace, command, "")
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Start(); err != nil {
 		return nil, fmt.Errorf("start shell: %w", err)
@@ -54,9 +56,16 @@ func runShellCommand(ctx context.Context, workspace, command string) (any, error
 	}, nil
 }
 
-func newShellCommand(workspace, command string) *exec.Cmd {
+func newShellCommand(workspace, command, sessionID string) *exec.Cmd {
 	cmd := exec.Command("/bin/bash", "-lc", command)
 	cmd.Dir = workspace
+	const sessionEnv = "FLASHCLAW_SESSION_ID="
+	cmd.Env = slices.DeleteFunc(cmd.Environ(), func(entry string) bool {
+		return strings.HasPrefix(entry, sessionEnv)
+	})
+	if sessionID != "" {
+		cmd.Env = append(cmd.Env, sessionEnv+sessionID)
+	}
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	// Bound the time spent waiting on inherited output pipes after shell exit.
 	cmd.WaitDelay = 2 * time.Second

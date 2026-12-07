@@ -18,7 +18,7 @@ const (
 	Debug           Kind = "dbg"
 	Question        Kind = "ask"
 	Menu            Kind = "mnu"
-	Route           Kind = "rte"
+	Session         Kind = "ses"
 	AttachmentBatch Kind = "atb"
 
 	bodyPattern = `[A-Za-z0-9_-]{16}`

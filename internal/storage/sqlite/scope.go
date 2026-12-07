@@ -8,6 +8,7 @@ import (
 	"strings"
 	"unicode"
 
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -104,8 +105,8 @@ func (s *Store) resolve(ctx context.Context, key Identity, displayName *string, 
 }
 
 type Settings struct {
-	Model, Route *string
-	Generation   int64
+	Model      *string
+	Generation int64
 }
 
 func (s *Store) Settings(ctx context.Context, scope Scope) (Settings, error) {
@@ -116,7 +117,7 @@ func (s *Store) Settings(ctx context.Context, scope Scope) (Settings, error) {
 	if err != nil {
 		return Settings{}, fmt.Errorf("read conversation settings: %w", err)
 	}
-	return Settings{Model: stringPointer(row.ModelRef), Route: stringPointer(row.RoutingSessionID), Generation: row.Generation}, nil
+	return Settings{Model: stringPointer(row.ModelRef), Generation: row.Generation}, nil
 }
 
 func (s *Store) SetModel(ctx context.Context, scope Scope, model *string) error {
@@ -124,15 +125,6 @@ func (s *Store) SetModel(ctx context.Context, scope Scope, model *string) error 
 		return err
 	}
 	return s.queries.SetModel(ctx, db.SetModelParams{ModelRef: nullString(model), ConversationID: scope.id})
-}
-
-func (s *Store) SetRoute(ctx context.Context, scope Scope, generation int64, route *string) error {
-	if err := s.check(scope); err != nil {
-		return err
-	}
-	return changed(s.queries.SetRoute(ctx, db.SetRouteParams{
-		RoutingSessionID: nullString(route), ConversationID: scope.id, Generation: generation,
-	}))
 }
 
 // AuthorizedPage reads a bounded page of candidate conversations for one
@@ -175,16 +167,28 @@ type ScopedIdentity struct {
 	Identity Identity
 }
 
-// ensureRoute returns the current route or initializes it atomically.
-func (s *Store) ensureRoute(ctx context.Context, scope Scope, candidate string) (string, error) {
+// sessionID serializes validation and replacement in an immediate write transaction.
+func (s *Store) sessionID(ctx context.Context, scope Scope) (string, error) {
 	if err := s.check(scope); err != nil {
 		return "", err
 	}
-	route, err := s.queries.EnsureRoute(ctx, db.EnsureRouteParams{
-		Candidate: sql.NullString{String: candidate, Valid: true}, ConversationID: scope.id,
+	var id string
+	err := s.write(ctx, func(q *db.Queries) error {
+		current, err := q.GetSessionID(ctx, scope.id)
+		if err != nil {
+			return err
+		}
+		if current.Valid && generatedid.Valid(generatedid.Session, current.String) {
+			id = current.String
+			return nil
+		}
+		id = generatedid.New(generatedid.Session)
+		return q.SetSessionID(ctx, db.SetSessionIDParams{
+			SessionID: nullString(&id), ConversationID: scope.id,
+		})
 	})
 	if err != nil {
-		return "", fmt.Errorf("initialize conversation route: %w", err)
+		return "", fmt.Errorf("get or create conversation session ID: %w", err)
 	}
-	return route, nil
+	return id, nil
 }

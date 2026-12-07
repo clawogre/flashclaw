@@ -23,6 +23,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
@@ -36,6 +37,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	_, channels := storetest.Open(t, workspace)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BASH_ENV", "")
+	t.Setenv("FLASHCLAW_SESSION_ID", "inherited-spoof")
 	batches := make(chan []models.Update, 2)
 	outputs := make(chan contextTestOutput, 40)
 	type response struct{ request, output string }
@@ -71,9 +73,9 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		result := ""
 		switch {
 		case current == "start first":
-			result = start(`sleep 30 & printf '%s\n' "$!" > first-child; printf '` + privateOutput + `'; wait`)
+			result = start(`printf '%s' "$FLASHCLAW_SESSION_ID" > first-session; sleep 30 & printf '%s\n' "$!" > first-child; printf '` + privateOutput + `'; wait`)
 		case current == "start other":
-			result = start("printf unrelated; exec sleep 30")
+			result = start(`printf '%s' "$FLASHCLAW_SESSION_ID" > other-session; printf unrelated; exec sleep 30`)
 		case strings.HasPrefix(current, "query "):
 			result = query(strings.TrimPrefix(current, "query "))
 		case strings.HasPrefix(current, "FlashClaw timer events"):
@@ -106,7 +108,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 			if got := query(strings.TrimPrefix(current, "after reset ")); !strings.Contains(got, "not found in this session") {
 				t.Errorf("new session retrieved old ID: %s", got)
 			}
-			result = start("exec sleep 30")
+			result = start(`printf '%s' "$FLASHCLAW_SESSION_ID" > reset-session; exec sleep 30`)
 		case strings.HasPrefix(current, "“FlashClaw timer events”") || current == "forwarded command":
 			if !hasStart {
 				t.Errorf("workspace shell was not offered: %q", current)
@@ -178,6 +180,23 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	}
 	otherKey := conversation.Key{ChatID: chatID, ThreadID: otherTopic}
 	store := bindTestTopic(t, channels, userID, otherKey).History
+	firstKey := conversation.Key{ChatID: chatID, ThreadID: firstTopic}
+	firstStore := bindTestTopic(t, channels, userID, firstKey).History
+	assertSession := func(history *sqlite.TextHistory, key conversation.Key, file string) string {
+		t.Helper()
+		path := filepath.Join(workspace, file)
+		require.Eventually(t, func() bool {
+			return generatedid.Valid(generatedid.Session, readShellFixture(path))
+		}, time.Second, 10*time.Millisecond)
+		id, err := history.SessionID(ctx, key)
+		require.NoError(t, err)
+		require.Equal(t, id, readShellFixture(path))
+		return id
+	}
+	firstSession := assertSession(firstStore, firstKey, "first-session")
+	otherSession := assertSession(store, otherKey, "other-session")
+	require.NotEqual(t, firstSession, otherSession)
+	require.Equal(t, "inherited-spoof", os.Getenv("FLASHCLAW_SESSION_ID"))
 	timer := conversation.TickerCommand{Action: "set", Name: "poll", Interval: "5m", ExpiresIn: "1h", Description: "Poll " + other}
 	if _, err := timer.Execute(ctx, store, otherKey, time.Now().Add(-5*time.Minute)); err != nil {
 		t.Fatal(err)
@@ -192,6 +211,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	if r := waitTicker(t, ctx, responses); parseStarted(r) == first {
 		t.Fatal("new session reused old job ID")
 	}
+	require.NotEqual(t, firstSession, assertSession(firstStore, firstKey, "reset-session"))
 	if childRunning(firstChildPID) {
 		t.Fatal("/new left a descendant running")
 	}

@@ -189,7 +189,11 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 			return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
 		}
 		// Even a caller with an unrelated context cannot outlive the turn.
-		callCtx, cancel := context.WithCancel(tool.ctx)
+		boundCtx := tool.ctx
+		if name == execShellDefinition.Name {
+			boundCtx = conversation.WithSessionIDFrom(boundCtx, t.ctx)
+		}
+		callCtx, cancel := context.WithCancel(boundCtx)
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()

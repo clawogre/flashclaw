@@ -168,9 +168,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	var routing *turnRouting
 	req := map[string]any{"model": m.name, "stream": true, "instructions": m.prompt}
 	if m.local == nil {
-		sessionID := conversation.RoutingSessionID(ctx)
-		if sessionID == "" {
-			sessionID = generatedid.New(generatedid.Route)
+		sessionID, resolveErr := conversation.SessionID(ctx)
+		if resolveErr != nil {
+			sessionID = generatedid.New(generatedid.Session)
 		}
 		routing = &turnRouting{sessionID: sessionID}
 		req["prompt_cache_key"] = sessionID

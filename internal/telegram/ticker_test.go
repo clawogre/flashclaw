@@ -825,6 +825,8 @@ type tickerTestResponse struct {
 }
 
 type tickerTestRequest struct {
+	sessionID   string
+	cacheKey    string
 	prompt      string
 	imageURLs   []string
 	imageLabels []string
@@ -876,6 +878,7 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		defer r.Body.Close()
 		var body struct {
 			Instructions string
+			CacheKey     string `json:"prompt_cache_key"`
 			Messages     []tickerWireItem
 			Input        []tickerWireItem
 			Tools        json.RawMessage
@@ -890,7 +893,7 @@ func tickerTestProviderWithPrompt(t *testing.T, backend, prompt string, imageLim
 		if p := r.URL.Path; p != "/chat/completions" && p != "/backend-api/codex/responses" {
 			return nil, fmt.Errorf("unexpected test model endpoint %q", p)
 		}
-		req := tickerTestRequest{prompt: body.Instructions, tools: make(map[string]bool), toolWire: body.Tools, callArgs: make(map[string]string), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
+		req := tickerTestRequest{sessionID: r.Header.Get("session-id"), cacheKey: body.CacheKey, prompt: body.Instructions, tools: make(map[string]bool), toolWire: body.Tools, callArgs: make(map[string]string), reply: make(chan tickerTestResponse, 1), bytes: len(data)}
 		var defs []struct {
 			Name     string
 			Function struct{ Name string }

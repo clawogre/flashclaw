@@ -309,12 +309,6 @@ func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJ
 	if !canHandoff() {
 		return nil, m.executionUnavailable()
 	}
-	// Progress can block. A stale Feishu turn must not start a new session's work.
-	if m.feishu {
-		if err := m.checkGeneration(ctx, scope); err != nil {
-			return nil, err
-		}
-	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -328,9 +322,18 @@ func (m *BackgroundShells) launch(ctx context.Context, scope conversation.ShellJ
 	if len(m.foreground)+len(m.active) >= maxBackgroundShells {
 		return nil, fmt.Errorf("background shell limit reached (%d slots); command was not started", maxBackgroundShells)
 	}
+	// Check again after progress, which can block across a reset. Resolve
+	// under the same gate as spawn so a reset cannot interleave with them.
+	if err := m.checkGeneration(ctx, scope); err != nil {
+		return nil, err
+	}
+	sessionID, err := conversation.SessionIDFor(ctx, scope.Key)
+	if err != nil {
+		return nil, err
+	}
 	// The final lifetime checks, spawn and registration share the reset and
 	// shutdown gate. The process starter checks again before each spawn.
-	process, err := startGuardedShell(m.workspace, command, changed, func() error {
+	process, err := startGuardedShell(m.workspace, command, sessionID, changed, func() error {
 		if m.feishu && !canHandoff() {
 			return m.executionUnavailable()
 		}

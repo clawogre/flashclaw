@@ -271,7 +271,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		modelCtx = WithModelImage(modelCtx, img)
 	}
 	endModel := observeTurnPhase(ctx, TurnModel)
-	reply, err = s.model.Complete(s.withRoutingSession(modelCtx), request)
+	reply, err = s.model.Complete(s.WithSessionID(modelCtx), request)
 	endModel()
 	if err != nil {
 		if prepare != nil && id != 0 {
