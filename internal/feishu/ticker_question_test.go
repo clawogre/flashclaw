@@ -63,13 +63,13 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 						return nil, err
 					}
 					cards <- delivery{body["receive_id"], body["msg_type"], body["uuid"], body["content"]}
-					return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_timer_card","chat_id":%q}}`, tc.chat)), nil
+					return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_timercard","chat_id":%q}}`, tc.chat)), nil
 				})))
 			qs := newQuestions(cfg, func(context.Context, incoming, int, string) (string, error) {
 				t.Error("timer question used the inbound reply path")
 				return "", errors.New("unexpected reply")
 			}, func(_ context.Context, id, content string) error {
-				assert.Equal(t, "om_timer_card", id)
+				assert.Equal(t, "om_timercard", id)
 				patches <- content
 				return nil
 			}, zap.NewNop())
@@ -124,7 +124,7 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 
 			parent, status := "", "提问已关闭"
 			if tc.quote {
-				parent, status = "om_timer_card", "已用文字作答"
+				parent, status = "om_timercard", "已用文字作答"
 			}
 			require.NoError(t, b.receiver(q)(t.Context(), questionTextEvent(t, tc.group, tc.chat, "om_answer", parent, tc.answer)))
 			patch := receive(t, patches)
