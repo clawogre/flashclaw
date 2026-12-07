@@ -109,7 +109,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 	}
 	bindShellQuery := b.prepareShellQuery(ctx, key, scope)
 	workspace := b.imageImportWorkspace(scope)
-	images, imageErr := b.scopedImages(ctx, key, scope)
+	images, imageErr := b.turnImages(ctx, key, scope, in.image || workspace != "")
 	var imageID string
 	if images != nil && in.image {
 		imageID, imageErr = b.images.ingest(ctx, in, images)
@@ -277,7 +277,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	var outcome error
 	defer func() { turn.End(outcome) }()
 	workspace := b.imageImportWorkspace(scope)
-	images, imageErr := b.scopedImages(ctx, key, scope)
+	images, imageErr := b.turnImages(ctx, key, scope, workspace != "")
 	b.warnImageReplay(imageErr)
 	var silentReason string
 	canManage := true

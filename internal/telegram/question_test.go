@@ -586,7 +586,7 @@ func TestPollingOrdinaryTextClosesQuestion(t *testing.T) {
 					{Role: "user", Content: "ask:multi:Which topics?"},
 					{Role: "assistant", Content: questionTestHistory(q)},
 					{Role: "user", Content: input},
-				}, f.request(input))
+				}, withoutEmptyImageIDs(f.request(input)))
 				require.Equal(t, "reply: "+input, f.expect("sendRichMessage").Text)
 				f.quiet()
 			})

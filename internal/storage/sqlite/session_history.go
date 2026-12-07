@@ -217,6 +217,7 @@ func sessionTurn(row Turn) (conversation.StoredTurn, error) {
 		turn.Assistant = *row.FinalText
 	}
 	var body strings.Builder
+	firstInput := true
 	for _, step := range row.Steps {
 		switch step.Kind {
 		case "input":
@@ -226,7 +227,8 @@ func sessionTurn(row Turn) (conversation.StoredTurn, error) {
 					return conversation.StoredTurn{}, err
 				}
 			}
-			if len(turn.InputEnds) == 0 {
+			if firstInput {
+				firstInput = false
 				turn.MemoryReplyTarget = metadata.ReplyTarget
 				turn.ImageIDs, turn.ImageGroupID = step.ImageIDs, metadata.ImageGroup
 			} else if len(step.ImageIDs) != 0 {
@@ -240,7 +242,6 @@ func sessionTurn(row Turn) (conversation.StoredTurn, error) {
 			} else {
 				body.WriteString(step.Body)
 			}
-			turn.InputEnds = append(turn.InputEnds, body.Len())
 		case "tool_round":
 			round := conversation.StoredToolRound{Text: step.Body, InputBytes: body.Len()}
 			for _, call := range step.Calls {

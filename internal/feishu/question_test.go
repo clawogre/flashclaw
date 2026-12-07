@@ -123,14 +123,14 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 			if !assert.NotNil(t, turnTools) {
 				return "", errors.New("missing question tool")
 			}
-			defs := turnTools.Definitions()
-			if !assert.Len(t, defs, 4) {
-				return "", errors.New("unexpected tools")
+			var names []string
+			for _, def := range turnTools.Definitions() {
+				names = append(names, def.Name)
 			}
-			assert.Equal(t, "query_shell", defs[0].Name)
-			assert.Equal(t, "ask_question", defs[1].Name)
-			assert.Equal(t, "do_nothing", defs[2].Name)
-			assert.Equal(t, "wait_for", defs[3].Name)
+			assert.ElementsMatch(t, []string{"query_shell", "ask_question", "do_nothing", "wait_for"}, names)
+			if !assert.Contains(t, names, "ask_question") {
+				return "", errors.New("missing question tool")
+			}
 			if !assert.Len(t, messages, 1) {
 				return "", errors.New("unexpected turn history")
 			}

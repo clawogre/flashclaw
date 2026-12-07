@@ -12,6 +12,9 @@ WHERE conversation_id=sqlc.arg(conversation_id) AND image_id=sqlc.arg(image_id);
 -- name: HasImage :one
 SELECT CAST(EXISTS(SELECT 1 FROM images WHERE conversation_id=sqlc.arg(conversation_id) AND image_id=sqlc.arg(image_id)) AS INTEGER);
 
+-- name: HasConversationImages :one
+SELECT CAST(EXISTS(SELECT 1 FROM images WHERE conversation_id=sqlc.arg(conversation_id)) AS INTEGER);
+
 -- name: HasMediaBundle :one
 SELECT CAST(EXISTS(SELECT 1 FROM inbound_media
     WHERE conversation_id=sqlc.arg(conversation_id) AND bundle_key=sqlc.arg(bundle_key)) AS INTEGER);

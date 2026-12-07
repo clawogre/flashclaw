@@ -213,17 +213,9 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 		messages = append(messages, message)
 		offset = end
 	}
-	inputEnds := turn.InputEnds
-	appendInputs := func(end int) {
-		for len(inputEnds) != 0 && inputEnds[0] <= end {
-			appendInput(inputEnds[0])
-			inputEnds = inputEnds[1:]
-		}
-		appendInput(end)
-	}
 	for i := range turn.ToolRounds {
 		round := &turn.ToolRounds[i]
-		appendInputs(round.InputBytes)
+		appendInput(round.InputBytes)
 		messages = append(messages, Message{Role: "assistant", Content: round.Text, ToolRound: &round.ToolRound})
 		if activeHistory {
 			for _, call := range round.Calls {
@@ -233,7 +225,7 @@ func turnMessages(turn StoredTurn, activeHistory bool) []Message {
 			}
 		}
 	}
-	appendInputs(len(turn.User))
+	appendInput(len(turn.User))
 	if turn.Assistant != "" {
 		messages = append(messages, Message{Role: "assistant", Content: turn.Assistant})
 	}

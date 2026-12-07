@@ -263,7 +263,7 @@ func TestShellCapacityBeforeSpawn(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
 	workspace := shellTestWorkspace(t)
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	store := openShellTestStore(t, t.TempDir())
 	shells := newTestBackgroundShells(t, ctx, store, workspace)
 	allowed := func() bool { return true }
 	type attempt struct {

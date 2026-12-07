@@ -111,6 +111,17 @@ func (s *countingTestImages) readCount(id string) int {
 	return s.reads[id]
 }
 
+// withoutEmptyImageIDs gives text-only messages a consistent representation for comparisons.
+func withoutEmptyImageIDs(messages []conversation.Message) []conversation.Message {
+	result := slices.Clone(messages)
+	for i := range result {
+		if len(result[i].ImageIDs) == 0 {
+			result[i].ImageIDs = nil
+		}
+	}
+	return result
+}
+
 // A synthetic model has no HTTP transport, so commit its timer dispatch here.
 func prepareTestTimerRequest(ctx context.Context, messages []conversation.Message) ([]conversation.Message, error) {
 	if !conversation.HasTickerFirstRequestGate(ctx) {

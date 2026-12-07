@@ -19,9 +19,7 @@ type StoredTurn struct {
 	ID int64
 	Turn
 	// State overrides legacy inference from the final answer and tool results.
-	State string
-	// InputEnds records the byte offsets of separate input steps within User.
-	InputEnds         []int
+	State             string
 	ImageIDs          []string
 	ImageGroupID      string
 	ToolRounds        []StoredToolRound

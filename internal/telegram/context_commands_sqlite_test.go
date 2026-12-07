@@ -227,14 +227,14 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			"after reset":   {user("after reset")},
 			"other topic":   {user(otherSeed.User), assistant(otherSeed.Assistant), user("other topic")},
 		}
-		initial := <-requests
-		if len(initial) != 2*len(seed) || !reflect.DeepEqual(initial[0], user(seed[0].User)) || !reflect.DeepEqual(initial[len(initial)-1], user("before command")) {
-			t.Fatal("first ordinary request did not see the older history")
-		}
+		initial := withoutEmptyImageIDs(<-requests)
+		require.Len(t, initial, 2*len(seed), "first ordinary request history")
+		assert.Equal(t, user(seed[0].User), initial[0])
+		assert.Equal(t, user("before command"), initial[len(initial)-1])
 		for range 4 {
 			got := <-requests
 			input := got[len(got)-1].Content
-			if !reflect.DeepEqual(got, wantRequests[input]) {
+			if !reflect.DeepEqual(withoutEmptyImageIDs(got), wantRequests[input]) {
 				t.Fatalf("ordinary request for %q = %+v", input, got)
 			}
 			delete(wantRequests, input)
@@ -463,7 +463,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 							{Role: "assistant", Content: tail.Assistant},
 							{Role: "user", Content: "new question"},
 						}
-						assert.Equal(t, want, got, "normal request did not contain the summary and verbatim suffix")
+						assert.Equal(t, want, withoutEmptyImageIDs(got), "normal request did not contain the summary and verbatim suffix")
 						return "reply", nil
 					},
 					summarize: func(ctx context.Context, transcript string) (string, error) {

@@ -158,6 +158,15 @@ func (s *ChannelSession) Authorize(ctx context.Context, identity Identity, key c
 	return s.History.check(ctx, key)
 }
 
+// HasImages reports whether this authorized conversation has a catalogued image.
+func (s *ChannelSession) HasImages(ctx context.Context) (bool, error) {
+	if err := s.History.check(ctx, s.Key); err != nil {
+		return false, err
+	}
+	present, err := s.History.store.queries.HasConversationImages(ctx, s.History.scope.id)
+	return present != 0, err
+}
+
 func (s *ChannelSession) CheckAttachment(ctx context.Context, message string, part int) error {
 	if err := s.History.check(ctx, s.Key); err != nil {
 		return err

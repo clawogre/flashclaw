@@ -198,7 +198,7 @@ func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventPa
 
 const listStaleTickers = `-- name: ListStaleTickers :many
 SELECT name,next_at,interval_ns,expires_at FROM session_tickers
-WHERE conversation_id=?1 AND next_at<?2
+WHERE conversation_id=?1 AND next_at<=?2
 `
 
 type ListStaleTickersParams struct {

@@ -109,7 +109,7 @@ func TestTickerSchedulerRestart(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, announced, 1)
 		require.NoError(t, bound.SetTicker(ctx, mapping.Key, conversation.Ticker{
-			Name: "expired", IntervalMinutes: tickerFixtureIntervalMinutes, NextAt: before, ExpiresAt: &before,
+			Name: "expired", Description: "Expired restart fixture", IntervalMinutes: tickerFixtureIntervalMinutes, NextAt: before, ExpiresAt: &before,
 		}))
 
 		wakes := make(chan tickerWake, 1)
@@ -126,7 +126,6 @@ func TestTickerSchedulerRestart(t *testing.T) {
 		assert.Equal(t, mapping, (<-wakes).mapping)
 		assert.Equal(t, []conversation.TickerEvent{
 			{Name: "reminder", Description: "oc_group", ScheduledAt: before, Announced: true},
-			{Name: "reminder", Description: "oc_group", ScheduledAt: cutoff},
 			{Name: "reminder", Description: "oc_group", ScheduledAt: now},
 		}, readTickerFixtureEvents(t, store, mapping))
 		list, err := bound.ListTickers(ctx, mapping.Key, before)

@@ -314,7 +314,7 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 	other := seed("oc_other", false, "other")
 	started, release := make(chan struct{}), make(chan struct{})
 	posts := make(chan string, 8)
-	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), scopedJobs: new(sqlite.ChannelJobs), model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		if !assert.Equal(t, "sensitive fixture", messages[len(messages)-1].Content) {
 			return "unexpected model input", nil
 		}
@@ -326,7 +326,6 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 			return "", ctx.Err()
 		}
 	}), reply: func(_ context.Context, _ incoming, post string) error { posts <- post; return nil }}
-	b.scopedJobs = new(sqlite.ChannelJobs)
 	b.scopedShells = tools.NewScopedBackgroundShells(ctx, b.scopedJobs, nil, true, t.TempDir(), b.logger, nil)
 	defer b.scopedShells.Close()
 	q := newInbox(ctx, fixtureConfig, b.turn)

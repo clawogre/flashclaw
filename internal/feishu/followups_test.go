@@ -21,6 +21,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 )
@@ -253,12 +254,29 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 
 					turns := handoffFixtureTurns(t, store, mapping)
 					require.Len(t, turns, 1)
-					suffix := "\n\n" + supplement
 					if tc.shell {
-						suffix += "\n\n" + pastShellHeading + "\n" + fixtureShellData
+						rows, err := store.History(ctx, resolveFixtureScope(t, store, scope), 0, turns[0].ID, 2)
+						require.NoError(t, err)
+						require.Len(t, rows, 1)
+						assert.Equal(t, turns[0].ID, rows[0].ID)
+						var inputs []sqlite.Step
+						for _, step := range rows[0].Steps {
+							if step.Kind == "input" {
+								inputs = append(inputs, step)
+							}
+						}
+						require.Len(t, inputs, 3)
+						assert.Equal(t, "user", inputs[0].Source)
+						assert.Equal(t, in.text, inputs[0].Body)
+						assert.Equal(t, "user", inputs[1].Source)
+						assert.Equal(t, supplement, inputs[1].Body)
+						assert.Equal(t, "shell_completion", inputs[2].Source)
+						assert.JSONEq(t, `{"events":`+fixtureShellData+`}`, string(inputs[2].Metadata))
+						assert.True(t, strings.HasPrefix(inputs[2].Body, pastShellHeading+"\n"), "unexpected shell history: %q", inputs[2].Body)
 						assert.NotContains(t, turns[0].User, liveShellHeading)
+					} else {
+						assert.True(t, strings.HasSuffix(turns[0].User, "\n\n"+supplement), "unexpected turn input: %s", turns[0].User)
 					}
-					assert.True(t, strings.HasSuffix(turns[0].User, suffix), "unexpected turn input: %s", turns[0].User)
 					assert.Equal(t, answer, turns[0].Assistant)
 					require.Len(t, turns[0].ToolRounds, 1)
 					calls := turns[0].ToolRounds[0].Calls

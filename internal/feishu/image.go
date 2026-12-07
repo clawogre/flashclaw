@@ -56,6 +56,18 @@ func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope feish
 	return b.scoped.Images, nil
 }
 
+func (b bot) turnImages(ctx context.Context, key conversation.Key, scope feishuScope, allowEmpty bool) (vision.Storage, error) {
+	images, err := b.scopedImages(ctx, key, scope)
+	if err != nil || allowEmpty {
+		return images, err
+	}
+	present, err := b.scoped.HasImages(ctx)
+	if err != nil || !present {
+		return nil, err
+	}
+	return images, nil
+}
+
 func (b bot) warnImageReplay(err error) {
 	if err != nil {
 		b.logger.Warn("Feishu image replay unavailable")

@@ -31,10 +31,11 @@ func TestMappedMemoryRecoveryPauseAndRestart(t *testing.T) {
 	dir := t.TempDir()
 	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
 	store, channels, closeStore := openTestStore(t, dir)
+	b := bot{cfg: fixtureConfig}
+	channels.SetWorkspaceMemory(1)
+	channels.RegisterConnection("feishu", scope.AppID, scope.UserOpenID, b.authorizeIdentity)
 	session := bindFeishuFixture(t, channels, scope)
 	native := resolveFixtureScope(t, store, scope)
-	b := bot{cfg: fixtureConfig}
-	channels.RegisterConnection("feishu", scope.AppID, scope.UserOpenID, b.authorizeIdentity)
 	id, err := session.History.BeginTurn(ctx, session.Key, "live input")
 	require.NoError(t, err)
 	scopes, _, err := channels.WorkspaceScopes(ctx, 0, 8)
@@ -48,6 +49,7 @@ func TestMappedMemoryRecoveryPauseAndRestart(t *testing.T) {
 
 	store, channels, closeStore = openTestStore(t, dir)
 	defer closeStore()
+	channels.SetWorkspaceMemory(1)
 	channels.RegisterConnection("feishu", scope.AppID, scope.UserOpenID, b.authorizeIdentity)
 	scopes, _, err = channels.WorkspaceScopes(ctx, 0, 8)
 	require.NoError(t, err)
@@ -69,6 +71,7 @@ func TestMappedMemoryDiscoveryRotatesAndChecksAuthorization(t *testing.T) {
 	ctx := t.Context()
 	store, channels := storetest.Open(t, t.TempDir())
 	b := bot{cfg: fixtureConfig}
+	channels.SetWorkspaceMemory(1)
 	channels.RegisterConnection("feishu", b.cfg.AppID, b.cfg.UserOpenID, b.authorizeIdentity)
 	group := scopeFor(b.cfg, incoming{chat: "oc_group", group: true})
 	private := scopeFor(b.cfg, incoming{chat: "oc_private"})

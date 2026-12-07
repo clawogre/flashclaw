@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -228,7 +229,14 @@ func (c *Channels) WorkSource(channel, connector, principal string, authorize Au
 	}}
 }
 
+// resumeTickers skips occurrences through the restart cutoff without claiming queued events.
 func (s *Store) resumeTickers(ctx context.Context, scope Scope, cutoff time.Time) error {
+	if err := s.check(scope); err != nil {
+		return err
+	}
+	if !tickerTimeInRange(cutoff) {
+		return errors.New("ticker recovery is outside the supported clock range")
+	}
 	return s.write(ctx, func(q *db.Queries) error {
 		at := cutoff.UnixNano()
 		stale, err := q.ListStaleTickers(ctx, db.ListStaleTickersParams{ConversationID: scope.id, Cutoff: at})
@@ -238,7 +246,7 @@ func (s *Store) resumeTickers(ctx context.Context, scope Scope, cutoff time.Time
 		for _, plan := range stale {
 			delta := uint64(at) - uint64(plan.NextAt)
 			remainder := int64(delta % uint64(plan.IntervalNs))
-			delay := (plan.IntervalNs - remainder) % plan.IntervalNs
+			delay := plan.IntervalNs - remainder
 			if at > math.MaxInt64-delay || (plan.ExpiresAt.Valid && at+delay > plan.ExpiresAt.Int64) {
 				err = q.DeleteScheduledTicker(ctx, db.DeleteScheduledTickerParams{ConversationID: scope.id, Name: plan.Name})
 			} else {

@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -23,6 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
@@ -92,15 +94,18 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
-			lane := openTestTopic(t, tickerTestKey)
+			key := tickerTestKey
+			const user = 710
+			workspace := t.TempDir()
+			_, channels := storetest.Open(t, workspace)
+			lane := bindTestTopic(t, channels, user, key)
 			history := lane.History
 			ctx = withTopicTickers(ctx, history, tickerTestKey, func() time.Time { return tickerTestStart })
 			seedTicker(t, history, tickerTestKey)
-			media := newMediaTransport(t.TempDir(), nil)
+			media := newMediaTransport(workspace, nil)
 			media.images = lane.Images
-			media.groups = scopedMediaGroups{session: lane, userID: 710}
-			key := tickerTestKey
-			const user = 710
+			media.inboundDir = lane.Media.Name()
+			media.groups = scopedMediaGroups{session: lane, userID: user}
 			const answer = "One album answer"
 			var bodies []string
 			var urls, ids []string
@@ -299,7 +304,9 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				t.Fatal("/new did not reset the new-photo turn")
 			}
 			quote(6, false)
-			require.NoError(t, os.Remove(filepath.Join(media.workspace, "image", ids[0][:2], ids[0])))
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(bodies[0])))
+			require.NoError(t, lane.Media.Remove(filepath.Join("image", digest[:2], digest+".png")))
+			require.ErrorIs(t, lane.Images.CheckStored(ctx, ids[0]), os.ErrNotExist)
 			go func() {
 				serveTurn(ctx, b, key, sess, q, item, zap.NewNop(), media, nil)
 				result <- nil

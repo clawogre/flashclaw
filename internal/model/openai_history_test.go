@@ -145,10 +145,15 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 							t.Errorf("write fixture response: %v", err)
 						}
 					case 3:
-						if len(req.Messages) != 8 || !reflect.DeepEqual(req.Messages[:3], priorMessages) ||
-							!reflect.DeepEqual(req.Messages[7], textMessage("user", "new request")) {
-							t.Fatal("wrong history after restart")
+						// Historical input is grouped between tool rounds. The live
+						// supplements above still arrive as separate messages.
+						if len(req.Messages) != 8 {
+							messages, err := json.MarshalIndent(req.Messages, "", "  ")
+							require.NoError(t, err)
+							t.Fatalf("got %d messages after restart, want 8. Messages:\n%s", len(req.Messages), messages)
 						}
+						require.Equal(t, priorMessages, req.Messages[:3], "completed history after restart")
+						require.Equal(t, textMessage("user", "new request"), req.Messages[7], "current input after restart")
 						checkUnfinishedOpenAIInput(t, req.Messages[3], initial)
 						checkUnfinishedOpenAIInput(t, req.Messages[6], first+"\n\n"+second)
 						call := fakeOpenAICall("attempted-call", "{}")

@@ -44,7 +44,7 @@ DELETE FROM ticker_events WHERE conversation_id=sqlc.arg(conversation_id) AND id
 
 -- name: ListStaleTickers :many
 SELECT name,next_at,interval_ns,expires_at FROM session_tickers
-WHERE conversation_id=sqlc.arg(conversation_id) AND next_at<sqlc.arg(cutoff);
+WHERE conversation_id=sqlc.arg(conversation_id) AND next_at<=sqlc.arg(cutoff);
 
 -- name: HasChannelWork :one
 SELECT CAST(EXISTS(

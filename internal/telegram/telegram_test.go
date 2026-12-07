@@ -153,6 +153,7 @@ func TestPollingWithSQLite(t *testing.T) {
 		case "b empty":
 			return " ", nil
 		case "b second":
+			m = withoutEmptyImageIDs(m)
 			if len(m) != 5 || !reflect.DeepEqual(m[0], conversation.Message{Role: "user", Content: "b first"}) ||
 				!reflect.DeepEqual(m[1], conversation.Message{Role: "assistant", Content: "b first"}) {
 				t.Errorf("unexpected history before b second: %+v", m)

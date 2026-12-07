@@ -535,7 +535,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				first.reply <- tickerTestResponse{calls: []tickerTestCall{{id: callID, name: "get_image", args: fmt.Sprintf(`{"image_id":%q}`, requested)}}}
 
 				wantOutput := fmt.Sprintf(`{"image_id":%q,"image_ref":%q}`, id, "image://"+id)
-				var wantCount int64
+				var wantCount int
 				if wantErr == nil {
 					second := waitTicker(t, ctx, requests)
 					want := []tickerTestItem{
@@ -567,6 +567,7 @@ func TestGetImageToolRoundTrip(t *testing.T) {
 				if !slices.Equal(activity, wantActivity) {
 					t.Fatalf("wrong progress: %v", activity)
 				}
+				require.NoError(t, images.CheckStored(ctx, id))
 				require.Equal(t, wantCount, images.readCount(id))
 				_, turns := loadContextTestTurns(t, history, tickerTestKey)
 				if len(turns) != 1 || len(turns[0].ImageIDs) != 0 || len(turns[0].ToolRounds) != 1 ||

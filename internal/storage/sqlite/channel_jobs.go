@@ -52,6 +52,9 @@ func (j *ChannelJobs) CreateShellJob(ctx context.Context, scope conversation.She
 		return false, err
 	}
 	err = h.store.StartJob(ctx, h.scope, scope.Generation, id, name)
+	if errors.Is(err, ErrConflict) {
+		return false, nil
+	}
 	return err == nil, err
 }
 

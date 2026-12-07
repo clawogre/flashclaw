@@ -24,9 +24,15 @@ func TestImportImageProgress(t *testing.T) {
 				ctx, requests, provider := tickerTestModel(t, backend)
 				lane := openTestTopic(t, tickerTestKey)
 				history, images := lane.History, countTestImages(lane.Images)
-				path := filepath.Join(t.TempDir(), "image with spaces.png")
-				require.NoError(t, os.WriteFile(path, []byte(pngData), 0600))
+				workspace := t.TempDir()
+				path := "image with spaces.png"
+				fixture := filepath.Join(workspace, path)
+				require.NoError(t, os.WriteFile(fixture, []byte(pngData), 0600))
+				if mode == "import then view" {
+					path = fixture
+				}
 				ctx = conversation.WithImageStore(ctx, images)
+				ctx = tools.WithImageImportWorkspace(ctx, workspace)
 				b, calls := newReasoningSummaryTestBot(t, nil)
 				progress := startTurnProgress(ctx, b, tickerTestKey)
 				defer progress.finish()

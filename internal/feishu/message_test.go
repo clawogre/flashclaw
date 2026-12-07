@@ -135,6 +135,10 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 			require.NoError(t, err)
 
 			replay := conversation.New(modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
+				// Replay can decode a text-only turn's image list as an empty slice.
+				if assert.NotEmpty(t, messages) && assert.Empty(t, messages[0].ImageIDs) {
+					messages[0].ImageIDs = nil
+				}
 				assert.Equal(t, []conversation.Message{
 					{Role: "user", Content: want},
 					{Role: "user", Content: wantFollowUp},

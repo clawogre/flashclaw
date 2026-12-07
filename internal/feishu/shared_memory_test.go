@@ -17,6 +17,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/memory"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 )
 
@@ -77,14 +78,28 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		}
 	}
 
-	store, channels := storetest.Open(t, t.TempDir())
+	store, channels := storetest.Open(t, dir)
 	worker, err := memory.Open(dir, "", summary, logger)
 	require.NoError(t, err)
+	telegramKey := conversation.Key{ChatID: 123}
+	telegramIdentity := storetest.TelegramIdentity(telegramKey)
+	platforms := 1
+	if coexist {
+		platforms++
+	}
+	channels.SetWorkspaceMemory(platforms)
 	authorize := bot{cfg: cfg}
 	channels.RegisterConnection("feishu", cfg.AppID, cfg.UserOpenID, authorize.authorizeIdentity)
 	if coexist {
-		channels.RegisterConnection("telegram", "bot:101", "42", allowFixtureIdentity)
+		channels.RegisterConnection(telegramIdentity.Channel, telegramIdentity.Connector, telegramIdentity.Principal,
+			func(_ context.Context, identity sqlite.Identity) error {
+				if identity != telegramIdentity {
+					return sqlite.ErrNotFound
+				}
+				return nil
+			})
 	}
+	require.NoError(t, channels.WaitForConnections(ctx))
 	require.NoError(t, worker.ActivateWorkspaceMemory(ctx, store, "UTC", time.Now(), channels.WorkspaceScopes, nil))
 	workerCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
@@ -129,8 +144,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 	}
 
 	var telegramRequest []conversation.Message
-	telegramKey := conversation.Key{ChatID: 123}
-	telegram := storetest.Bind(t, channels, storetest.TelegramIdentity(telegramKey), telegramKey)
+	telegram := storetest.Bind(t, channels, telegramIdentity, telegramKey)
 	telegramSession := func() *conversation.Session {
 		return conversation.New(modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 			telegramRequest = messages

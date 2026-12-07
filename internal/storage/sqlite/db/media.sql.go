@@ -77,6 +77,17 @@ func (q *Queries) GetImage(ctx context.Context, arg GetImageParams) (GetImageRow
 	return i, err
 }
 
+const hasConversationImages = `-- name: HasConversationImages :one
+SELECT CAST(EXISTS(SELECT 1 FROM images WHERE conversation_id=?1) AS INTEGER)
+`
+
+func (q *Queries) HasConversationImages(ctx context.Context, conversationID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasConversationImages, conversationID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const hasImage = `-- name: HasImage :one
 SELECT CAST(EXISTS(SELECT 1 FROM images WHERE conversation_id=?1 AND image_id=?2) AS INTEGER)
 `
