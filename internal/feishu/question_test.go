@@ -6,7 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -111,7 +110,7 @@ func TestFeishuQuestionResumesOnlyOriginatingTurn(t *testing.T) {
 		}
 		return nil
 	}, logger)
-	b := bot{cfg: cfg, history: testHistory(t, cfg), imageRoot: filepath.Join(t.TempDir(), "images"), logger: logger, questions: qs,
+	b := bot{cfg: cfg, storage: testChannels(t), logger: logger, questions: qs,
 		cards: &progressCards{
 			create: func(_ context.Context, source, _ string) (string, error) {
 				progress <- source
@@ -412,8 +411,8 @@ FlashClaw background shell completions (live platform events`
 			}, func(ctx context.Context, id, content string) error {
 				return updateCard(ctx, api, id, content)
 			}, logger)
-			b := bot{cfg: cfg, history: testHistory(t, cfg), logger: logger, questions: qs,
-				imageRoot: filepath.Join(t.TempDir(), "images"),
+			b := bot{cfg: cfg, storage: testChannels(t), logger: logger, questions: qs,
+
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					body := messages[len(messages)-1].Content
 					if body != "start" {

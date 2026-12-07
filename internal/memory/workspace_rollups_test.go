@@ -22,7 +22,7 @@ func TestWorkspaceRollupsResumeHoles(t *testing.T) {
 	defer store.Close()
 	var sources []string
 	fail := true
-	worker, err := Open(root, "", nil, nil, func(_ context.Context, _ string, payload string) (string, error) {
+	worker, err := Open(root, "", func(_ context.Context, _ string, payload string) (string, error) {
 		var input rollupInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
 		sources = append(sources, input.Source)
@@ -30,11 +30,11 @@ func TestWorkspaceRollupsResumeHoles(t *testing.T) {
 			return "", context.DeadlineExceeded
 		}
 		return noChange, nil
-	}, zap.NewNop(), WithoutTelegramQueue())
+	}, zap.NewNop())
 	require.NoError(t, err)
 	defer worker.Close()
 	start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
-	require.NoError(t, worker.ActivateWorkspaceRollups(ctx, store, "UTC", start, func(context.Context) ([]string, error) {
+	require.NoError(t, worker.activateWorkspaceRollups(ctx, store, "UTC", start, func(context.Context) ([]string, error) {
 		return nil, nil
 	}))
 	for _, name := range []string{"2026-12-02.md", "2026-12-03.md", "2026-11-w49.md", "2026-11-w48.md"} {

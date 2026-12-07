@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,7 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -275,9 +274,9 @@ func TestCodexFollowUpWriteFailureStopsTurn(t *testing.T) {
 				return "{}"
 			})
 
-			store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "private", "history.sqlite3"))
-			require.NoError(t, err)
-			defer store.Close()
+			key := conversation.Key{ChatID: 40, ThreadID: 5}
+			_, channels := storetest.Open(t, t.TempDir())
+			store := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
 			diskErr := errors.New("simulated follow-up write error")
 			attempts := 0
 			history := rejectingFollowUpStore{store, func() error {
@@ -288,7 +287,6 @@ func TestCodexFollowUpWriteFailureStopsTurn(t *testing.T) {
 				return diskErr
 			}}
 			ctx = conversation.WithFollowUpObserver(ctx, func() { t.Error("announced an unsaved supplement") })
-			key := conversation.Key{ChatID: 40, ThreadID: 5}
 			reply, err := conversation.New(m, history, key).Reply(ctx, "question")
 			if reply != "" || !errors.Is(err, conversation.ErrHistory) || !errors.Is(err, diskErr) {
 				t.Fatalf("reply=%q, err=%v, want history write error", reply, err)

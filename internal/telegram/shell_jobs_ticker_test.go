@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/url"
 	"path/filepath"
 	"testing"
 	"time"
@@ -14,7 +15,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/tools"
 )
 
@@ -40,23 +41,19 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	workspace := t.TempDir()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BASH_ENV", "")
-	path := filepath.Join(t.TempDir(), "state", "history.sqlite3")
-	store, err := sqlite.Open(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = store.Close() })
-	db, err := sql.Open("sqlite", path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
+	lane := openTestLane(t, tickerTestKey)
+	store := lane.History
+	var jobs single.ChannelJobs
+	jobs.Bind(lane.ChannelSession)
 	ctx, requests, provider := tickerTestModel(t, backend)
-	shells, err := tools.NewBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 0), store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), nil)
-	require.NoError(t, err)
+	shells := tools.NewScopedBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 0), &jobs, []int64{tickerTestKey.ChatID}, false, workspace, zap.NewNop(), nil)
 	t.Cleanup(shells.Close)
 	scope := conversation.ShellJobScope{Key: tickerTestKey}
-	if created, err := store.CreateShellJob(ctx, scope, existingID, ""); err != nil || !created {
+	if created, err := jobs.CreateShellJob(ctx, scope, existingID, ""); err != nil || !created {
 		t.Fatalf("seed job: created = %v, error = %v", created, err)
 	}
 	exit := 7
-	require.NoError(t, store.SaveShellJob(ctx, scope, conversation.ShellJob{
+	require.NoError(t, jobs.SaveShellJob(ctx, scope, conversation.ShellJob{
 		ID: existingID, State: conversation.ShellExited, ExitCode: &exit,
 		Stdout: "existing output",
 	}))
@@ -64,9 +61,7 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	fireTimer := func() {
 		t.Helper()
 		// Leave the event pending for the user's request checkpoint.
-		if n, err := store.FireTickers(ctx, tickerTestKey.ChatID, tickerTestStart.Add(5*time.Minute), 1); err != nil || n != 1 {
-			t.Fatalf("fire fixture timer = %d, %v", n, err)
-		}
+		lane.fire(t, ctx, tickerTestStart.Add(5*time.Minute), 1, 1)
 	}
 	if fireBeforeTurn {
 		fireTimer()
@@ -119,14 +114,21 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"still-sync", "exec_shell", syncArgs}}}
 	req = waitTicker(t, ctx, requests)
 	require.JSONEq(t, `{"exit_code":0,"stdout":"synchronous","stderr":"","truncated":false}`, result(req, "still-sync"))
-	countJobs := func(want int) {
+	pending, err := lane.database.PendingJobExits(ctx, lane.scope, scope.Generation, 8)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	require.Equal(t, existingID, pending[0].ID)
+	dbURL := url.URL{Scheme: "file", Path: filepath.Join(filepath.Dir(lane.Media.Name()), single.Filename), RawQuery: "mode=ro"}
+	db, err := sql.Open("sqlite", dbURL.String())
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	checkJobCount := func(want int) {
 		t.Helper()
 		var count int
-		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM shell_jobs").Scan(&count); err != nil || count != want {
-			t.Fatalf("shell job count = %d, %v, want %d", count, err, want)
-		}
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT count(*) FROM shell_jobs").Scan(&count))
+		require.Equal(t, want, count)
 	}
-	countJobs(1)
+	checkJobCount(1)
 
 	req.reply <- tickerTestResponse{text: "Mixed turn complete"}
 	progress := tickerProgressBeforeReply(t, ctx, outputs, "Mixed turn complete")
@@ -146,6 +148,9 @@ func testBackgroundShellWithLiveTicker(t *testing.T, backend string, fireBeforeT
 	if output := result(req, "fresh-launch"); json.Unmarshal([]byte(output), &started) != nil || started.ID == "" || started.State != conversation.ShellRunning {
 		t.Fatalf("fresh turn launch = %s", output)
 	}
-	countJobs(2)
+	persisted, err := jobs.ReadShellJob(ctx, scope, started.ID)
+	require.NoError(t, err)
+	require.Equal(t, conversation.ShellRunning, persisted.State)
+	checkJobCount(2)
 	req.reply <- tickerTestResponse{text: "Launched"}
 }

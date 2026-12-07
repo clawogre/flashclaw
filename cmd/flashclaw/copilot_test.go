@@ -16,7 +16,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/workspace"
 )
 
@@ -95,20 +95,20 @@ func TestCopilotTopicAndSummaryRouting(t *testing.T) {
 			assert.Empty(t, inference)
 			if tc.global == baseRef {
 				ctx := t.Context()
-				history, err := sqlite.Open(ctx, filepath.Join(state, "history.sqlite3"))
-				require.NoError(t, err)
-				defer history.Close()
+				_, channels := storetest.Open(t, t.TempDir())
 				a := conversation.Key{ChatID: -10042, ThreadID: 2}
 				b := conversation.Key{ChatID: -10042, ThreadID: 3}
+				history := storetest.Bind(t, channels, storetest.TelegramIdentity(a), a).History
+				other := storetest.Bind(t, channels, storetest.TelegramIdentity(b), b).History
 				topic := conversation.New(registry, history, a)
 				_, err = topic.Reply(ctx, "prior topic A")
 				require.NoError(t, err)
 				require.NoError(t, history.SetTopicModel(ctx, a, copilotRef))
 				_, err = topic.Reply(ctx, "continue topic A")
 				require.NoError(t, err)
-				_, err = conversation.New(registry, history, b).Reply(ctx, "topic B")
+				_, err = conversation.New(registry, other, b).Reply(ctx, "topic B")
 				require.NoError(t, err)
-				bRef, err := history.TopicModel(ctx, b)
+				bRef, err := other.TopicModel(ctx, b)
 				require.NoError(t, err)
 				assert.Empty(t, bRef)
 			} else {

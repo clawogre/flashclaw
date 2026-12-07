@@ -5,7 +5,6 @@ import (
 	"slices"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -16,7 +15,7 @@ func (in incoming) followUpText() bool {
 }
 
 type turnInputOptions struct {
-	bound                    turnTickers
+	bound                    *scopedTurnTickers
 	canManage, canBackground *bool
 	claimed                  func() bool
 	report                   func([]string)
@@ -27,7 +26,7 @@ func (work laneWork) followUpText() bool {
 }
 
 // The worker owns the head throughout the turn. Admission can only append.
-func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope sqlite.FeishuScope, opts turnInputOptions) context.Context {
+func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuScope, opts turnInputOptions) context.Context {
 	if turn.inbox == nil || turn.scope != scope {
 		return ctx
 	}

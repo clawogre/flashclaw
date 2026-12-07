@@ -14,10 +14,10 @@ type workspaceRollups struct {
 	recoverDaily func(context.Context) ([]string, error)
 }
 
-// ActivateWorkspaceRollups configures the worker to use the workspace calendar
+// activateWorkspaceRollups configures the worker to use the workspace calendar
 // and ledger. recoverDaily attempts authorized daily recovery and lists remaining
 // pending days. The worker serializes publication of daily, weekly and monthly notes.
-func (w *Worker) ActivateWorkspaceRollups(ctx context.Context, store *single.Store, zone string, now time.Time, recoverDaily func(context.Context) ([]string, error)) error {
+func (w *Worker) activateWorkspaceRollups(ctx context.Context, store *single.Store, zone string, now time.Time, recoverDaily func(context.Context) ([]string, error)) error {
 	if recoverDaily == nil {
 		return errors.New("workspace rollups require daily recovery")
 	}

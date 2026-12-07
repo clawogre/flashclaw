@@ -23,7 +23,6 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/vision"
 )
 
 func TestPhotoAlbumQueueReservationAndSealing(t *testing.T) {
@@ -93,12 +92,13 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
-			history := openContextTestStore(t)
+			lane := openTestTopic(t, tickerTestKey)
+			history := lane.History
 			ctx = withTopicTickers(ctx, history, tickerTestKey, func() time.Time { return tickerTestStart })
 			seedTicker(t, history, tickerTestKey)
 			media := newMediaTransport(t.TempDir(), nil)
-			media.images = vision.NewStore(media.workspace, history)
-			media.groups = history
+			media.images = lane.Images
+			media.groups = scopedMediaGroups{session: lane, userID: 710}
 			key := tickerTestKey
 			const user = 710
 			const answer = "One album answer"
@@ -336,8 +336,8 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
-			history := openContextTestStore(t)
-			images := vision.NewStore(t.TempDir(), history)
+			lane := openTestTopic(t, tickerTestKey)
+			history, images := lane.History, countTestImages(lane.Images)
 			id, err := images.Put(ctx, strings.NewReader(pngData))
 			require.NoError(t, err)
 			key := tickerTestKey
@@ -378,10 +378,7 @@ func TestCaptionlessAlbumToolRoundAndFollowUpReplay(t *testing.T) {
 			}
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			require.NoError(t, waitTicker(t, ctx, done))
-			rec, err := images.Metadata(ctx, id)
-			if err != nil || rec.UseCount != 1 {
-				t.Fatalf("identical parts did not share one image load: %d, %v", rec.UseCount, err)
-			}
+			require.Equal(t, 1, images.readCount(id), "identical parts should share an image load")
 		})
 	}
 }
@@ -396,8 +393,8 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 					limit = 32_000
 				}
 				ctx, requests, provider := tickerTestProviderWithPrompt(t, backend, "fixture", limit)
-				store := openContextTestStore(t)
-				images := vision.NewStore(t.TempDir(), store)
+				lane := openTestTopic(t, tickerTestKey)
+				store, images := lane.History, lane.Images
 				id, err := images.Put(ctx, strings.NewReader(pngData))
 				require.NoError(t, err)
 				var otherPNG bytes.Buffer

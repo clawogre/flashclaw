@@ -13,26 +13,29 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 )
 
 func TestCodexToolHistoryAfterReopen(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
+	dir := t.TempDir()
 	key := conversation.Key{ChatID: -21, ThreadID: 2}
-	open := func() *sqlite.Store {
-		store, err := sqlite.Open(t.Context(), path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return store
+	var database *single.Store
+	open := func() *single.TextHistory {
+		var err error
+		database, err = single.Open(t.Context(), filepath.Join(dir, single.Filename))
+		require.NoError(t, err)
+		history, err := database.BindTextHistory(t.Context(), storetest.TelegramIdentity(key), nil, key,
+			func(context.Context, single.Identity) error { return nil }, false)
+		require.NoError(t, err)
+		require.NoError(t, history.Recover(t.Context(), key))
+		return history
 	}
 	store := open()
-	defer func() { _ = store.Close() }()
+	defer func() { require.NoError(t, database.Close()) }()
 	reopen := func() {
-		if err := store.Close(); err != nil {
-			t.Fatal(err)
-		}
+		require.NoError(t, database.Close())
 		store = open()
 	}
 	legacy, err := store.BeginTurn(t.Context(), key, "legacy input")

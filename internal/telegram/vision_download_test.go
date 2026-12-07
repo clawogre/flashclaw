@@ -3,6 +3,7 @@ package telegram
 import (
 	"bytes"
 	"crypto/sha1"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -20,6 +21,8 @@ import (
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/vision"
 )
 
@@ -87,8 +90,9 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 			work, data := t.TempDir(), t.TempDir()
 			m := newMediaTransport(work, client)
 			m.dataDir = data
-			catalog := openContextTestStore(t)
-			m.images = vision.NewStore(data, catalog)
+			_, channels := storetest.Open(t, data)
+			lane := bindTestTopic(t, channels, 42, conversation.Key{ChatID: 42})
+			m.images = lane.Images
 			kind := tc.kind
 			if kind == "" {
 				kind = "photo"
@@ -104,23 +108,21 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 			}
 			wantID := fmt.Sprintf("%x.png", sha1.Sum([]byte(pngData)))
 			if tc.want != nil {
-				if _, err := os.Stat(filepath.Join(data, "image")); !errors.Is(err, os.ErrNotExist) {
+				if _, err := os.Stat(filepath.Join(lane.Media.Name(), "image")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("failed download or validation published a file")
 				}
-				if _, err := catalog.ImageRecord(t.Context(), wantID); !errors.Is(err, vision.ErrImageNotFound) {
+				if err := lane.Images.CheckStored(t.Context(), wantID); !errors.Is(err, vision.ErrImageNotFound) {
 					t.Fatalf("failed download or validation registered an image: %v", err)
 				}
 				return
 			}
 			require.Equal(t, wantID, id, "id=%q want %q", id, wantID)
-			body, err := os.ReadFile(filepath.Join(data, "image", id[:2], id))
+			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(pngData)))
+			body, err := os.ReadFile(filepath.Join(lane.Media.Name(), "image", digest[:2], digest+".png"))
 			if err != nil || string(body) != pngData {
 				t.Fatalf("original download not preserved: %v", err)
 			}
-			record, err := catalog.ImageRecord(t.Context(), id)
-			if err != nil || record.UseCount != 0 || record.Original != record.Stored {
-				t.Fatalf("admission must not count as reading: %+v, %v", record, err)
-			}
+			require.NoError(t, lane.Images.CheckStored(t.Context(), id))
 		})
 	}
 }

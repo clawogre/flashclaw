@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -24,7 +25,6 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				store := openContextTestStore(t)
 				ctx, requests, provider := tickerTestModel(t, backend)
 				ctx, cancel := context.WithCancel(ctx)
 				batches := make(chan []models.Update, 1)
@@ -52,7 +52,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 						contextTestReply(t, w, r, method, outputs)
 					}
 				})
-				key := tickerTestKey
+				key := conversation.Key{ChatID: -40, ThreadID: 42}
 				checkReactions := func(want ...int) {
 					t.Helper()
 					var ids []int
@@ -68,9 +68,11 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				}
 				const userID = 9
 				workspace := t.TempDir()
+				_, channels := storetest.Open(t, workspace)
+				store := bindTestTopic(t, channels, userID, key).History
 				done := make(chan error, 1)
 				go func() {
-					done <- run(ctx, contextTestToken, []int64{key.ChatID}, userID, provider, store, zap.NewNop(), workspace, opts...)
+					done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, userID, provider, channels, zap.NewNop(), workspace, "", opts...)
 				}()
 				defer func() {
 					cancel()
@@ -171,10 +173,13 @@ func TestTelegramWaitForTicker(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				store := openContextTestStore(t)
+				database, channels := storetest.Open(t, t.TempDir())
+				lane := bindTestLane(t, database, channels, tickerTestKey)
+				store := lane.History
 				other := conversation.Key{ChatID: tickerTestKey.ChatID, ThreadID: tickerTestKey.ThreadID + 1}
-				seedTicker(t, store, other)
-				gate := &waitForClaimGate{TickerStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+				otherLane := bindTestLane(t, database, channels, other)
+				seedTicker(t, otherLane.History, other)
+				gate := &waitForClaimGate{topicTickerStore: store, entered: make(chan struct{}), release: make(chan struct{})}
 				ctx, requests, provider := tickerTestModel(t, backend)
 				queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, gate)
 				const original = "wait for the due timer"
@@ -183,7 +188,7 @@ func TestTelegramWaitForTicker(t *testing.T) {
 				gate.armed.Store(true)
 				startWaitFor(t, first, "wait", `{"seconds":60}`)
 
-				pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
+				otherLane.fire(t, ctx, tickerTestStart.Add(5*time.Minute), 1, 1)
 				tickers.signal() // A stale local signal while only the other topic has an event.
 				synctest.Wait()
 				select {
@@ -195,7 +200,7 @@ func TestTelegramWaitForTicker(t *testing.T) {
 				}
 
 				seedTicker(t, store, tickerTestKey)
-				pollTestTicker(t, ctx, tickers, tickerTestStart.Add(10*time.Minute))
+				pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(10*time.Minute))
 				waitTicker(t, ctx, gate.entered)
 				_, rows := loadContextTestTurns(t, store, tickerTestKey)
 				checkContextTestArchive(t, rows, []conversation.Turn{{User: original}})
@@ -227,8 +232,8 @@ func TestTelegramWaitForTicker(t *testing.T) {
 					t.Fatal("the claimed event started another turn")
 				}
 				_, rows = loadContextTestTurns(t, store, tickerTestKey)
-				checkContextTestArchive(t, rows, []conversation.Turn{{User: original + "\n\n" + payload, Assistant: "timer observed"}})
-				if pending, err := store.HasPendingTickerEvents(ctx, other); err != nil || !pending {
+				checkTickerArchive(t, rows, []conversation.Turn{{User: original + "\n\n" + payload, Assistant: "timer observed"}})
+				if pending, err := otherLane.History.HasPendingTickerEvents(ctx, other); err != nil || !pending {
 					t.Fatalf("other topic lost its events: %t, %v", pending, err)
 				}
 			})
@@ -237,21 +242,21 @@ func TestTelegramWaitForTicker(t *testing.T) {
 }
 
 type waitForClaimGate struct {
-	conversation.TickerStore
+	topicTickerStore
 	armed            atomic.Bool
 	entered, release chan struct{}
 }
 
-func (s *waitForClaimGate) TakeTickerEvents(ctx context.Context, key conversation.Key, limit int) ([]conversation.TickerEvent, error) {
+func (s *waitForClaimGate) ClaimTickerInputs(ctx context.Context, key conversation.Key, turnID int64, limit int, claimed func(int64, []conversation.TickerEvent)) (string, error) {
 	if s.armed.CompareAndSwap(true, false) {
 		close(s.entered)
 		select {
 		case <-s.release:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return "", ctx.Err()
 		}
 	}
-	return s.TickerStore.TakeTickerEvents(ctx, key, limit)
+	return s.topicTickerStore.ClaimTickerInputs(ctx, key, turnID, limit, claimed)
 }
 
 func startWaitFor(t *testing.T, req tickerTestRequest, id, args string) {

@@ -14,7 +14,6 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -283,7 +282,7 @@ func updateCard(ctx context.Context, api *lark.Client, id, content string) error
 	return errors.New("the Feishu card update failed")
 }
 
-func (b bot) timerProgressCards(mapping sqlite.FeishuMapping, turnID string) *progressCards {
+func (b bot) timerProgressCards(mapping feishuMapping, turnID string) *progressCards {
 	if b.cards == nil || b.cards.createTimer == nil {
 		return nil
 	}

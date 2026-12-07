@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -23,39 +22,28 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
-func openContextTestStore(t testing.TB) *sqlite.Store {
-	t.Helper()
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "state", "history.sqlite3"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := store.Close(); err != nil {
-			t.Error(err)
-		}
-	})
-	return store
-}
-
-func appendContextTestTurns(t *testing.T, store *sqlite.Store, key conversation.Key, turns ...conversation.Turn) {
+func appendContextTestTurns(t *testing.T, store *single.TextHistory, key conversation.Key, turns ...conversation.Turn) {
 	t.Helper()
 	for _, turn := range turns {
 		id, err := store.BeginTurn(t.Context(), key, turn.User)
 		require.NoError(t, err)
 		if turn.Assistant != "" {
 			require.NoError(t, store.FinishTurn(t.Context(), key, id, turn.Assistant))
+		} else {
+			require.NoError(t, store.FinalizeUnfinishedEpochTurn(t.Context(), key, id))
 		}
 	}
 }
 
-func loadContextTestTurns(t *testing.T, store *sqlite.Store, key conversation.Key) (conversation.ContextState, []conversation.StoredTurn) {
+func loadContextTestTurns(t *testing.T, store conversation.ContextStore, key conversation.Key) (conversation.ContextState, []conversation.StoredTurn) {
 	t.Helper()
 	state, err := store.LoadContext(t.Context(), key)
 	require.NoError(t, err)
-	rows, err := store.OldestTurns(t.Context(), key, 0, state.LastID, 50)
+	rows, err := store.OldestTurns(t.Context(), key, 0, 1<<63-1, 50)
 	require.NoError(t, err)
 	return state, rows
 }
@@ -77,7 +65,10 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 	const summary = "Archived decisions"
 	key := conversation.Key{ChatID: chatID, ThreadID: 42}
 	other := conversation.Key{ChatID: chatID, ThreadID: 43}
-	store := openContextTestStore(t)
+	dir := t.TempDir()
+	_, channels := storetest.Open(t, dir)
+	store := bindTestTopic(t, channels, userID, key).History
+	otherStore := bindTestTopic(t, channels, userID, other).History
 	var seed []conversation.Turn
 	for i := range 15 {
 		seed = append(seed, conversation.Turn{User: fmt.Sprintf("older question %d", i), Assistant: "older answer with useful detail"})
@@ -85,7 +76,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 	seed = append(seed, conversation.Turn{User: "unfinished before compact"})
 	appendContextTestTurns(t, store, key, seed...)
 	otherSeed := conversation.Turn{User: "other topic history", Assistant: "other topic answer"}
-	appendContextTestTurns(t, store, other, otherSeed)
+	appendContextTestTurns(t, otherStore, other, otherSeed)
 
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -162,7 +153,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 		workspace := t.TempDir()
 		core, logs := observer.New(zap.WarnLevel)
 		go func() {
-			done <- run(ctx, contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
+			done <- RunScoped(ctx, contextTestToken, []int64{chatID}, userID, model, channels, zap.New(core), workspace, "", opts...)
 		}()
 		var stopped bool
 		defer func() {
@@ -304,7 +295,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 	if state.Summary != "" || state.ThroughID != rows[len(rows)-2].ID || state.LastID != rows[len(rows)-1].ID {
 		t.Fatalf("context after reset = %+v", state)
 	}
-	state, rows = loadContextTestTurns(t, store, other)
+	state, rows = loadContextTestTurns(t, otherStore, other)
 	checkContextTestArchive(t, rows, []conversation.Turn{otherSeed, {User: "other topic", Assistant: "answer for other topic"}})
 	if state.Summary != "" || state.ThroughID != 0 {
 		t.Fatalf("other topic changed context: %+v", state)
@@ -312,7 +303,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 }
 
 type compactionErrorStore struct {
-	conversation.ContextStore
+	*single.TextHistory
 	saveErr, reloadErr error
 	saved              bool
 }
@@ -321,14 +312,14 @@ func (s *compactionErrorStore) LoadContext(ctx context.Context, key conversation
 	if s.saved && s.reloadErr != nil {
 		return conversation.ContextState{}, s.reloadErr
 	}
-	return s.ContextStore.LoadContext(ctx, key)
+	return s.TextHistory.LoadContext(ctx, key)
 }
 
 func (s *compactionErrorStore) SaveCompaction(ctx context.Context, key conversation.Key, expected conversation.ContextState, throughID int64, summary string) (bool, error) {
 	if s.saveErr != nil {
 		return false, s.saveErr
 	}
-	saved, err := s.ContextStore.SaveCompaction(ctx, key, expected, throughID, summary)
+	saved, err := s.TextHistory.SaveCompaction(ctx, key, expected, throughID, summary)
 	s.saved = saved
 	return saved, err
 }
@@ -336,7 +327,7 @@ func (s *compactionErrorStore) SaveCompaction(ctx context.Context, key conversat
 func TestTelegramManualCompactionReportsContextOverflow(t *testing.T) {
 	const private = "private provider diagnostic"
 	key := conversation.Key{ChatID: -1002020, ThreadID: 42}
-	store := openContextTestStore(t)
+	store := openTestTopic(t, key).History
 	turns := []conversation.Turn{{User: strings.Repeat("雪", 25_000), Assistant: "previous answer"}, {User: "latest question", Assistant: "latest answer"}}
 	appendContextTestTurns(t, store, key, turns...)
 	initial, _ := loadContextTestTurns(t, store, key)
@@ -405,7 +396,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			key := conversation.Key{ChatID: -1002020, ThreadID: 42}
-			store := openContextTestStore(t)
+			store := openTestTopic(t, key).History
 			large := conversation.Turn{User: strings.Repeat("雪", 200_010), Assistant: "large raw reply"}
 			tail := conversation.Turn{User: strings.Repeat("雪", 9_000), Assistant: "tail answer"}
 			turns := []conversation.Turn{{User: "old archived question", Assistant: "old archived answer"}, large, tail}
@@ -414,7 +405,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 			if saved, err := store.SaveCompaction(t.Context(), key, initial, rows[0].ID, "archived summary"); err != nil || !saved {
 				t.Fatalf("seed prior compaction = %v, err=%v", saved, err)
 			}
-			initial.ThroughID, initial.Summary = rows[0].ID, "archived summary"
+			initial, _ = loadContextTestTurns(t, store, key)
 			wantState := initial
 			wantState.LastID++
 			committed := tc.notice == "" || tc.reloadError
@@ -505,7 +496,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 						return summary, nil
 					},
 				}
-				history := &compactionErrorStore{ContextStore: store}
+				history := &compactionErrorStore{TextHistory: store}
 				if tc.saveError {
 					history.saveErr = errors.New(private)
 				}
@@ -532,7 +523,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 					t.Fatal("compaction did not make exactly one request before progress resolved")
 				}
 				state, archive := loadContextTestTurns(t, store, key)
-				if state != wantState {
+				if state.ThroughID != wantState.ThroughID || state.Summary != wantState.Summary || state.LastID != wantState.LastID {
 					t.Fatalf("context before progress resolves = %+v, want %+v", state, wantState)
 				}
 				checkContextTestArchive(t, archive, turns)

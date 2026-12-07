@@ -15,9 +15,8 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		for _, existingProgress := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/progress=%t", backend, existingProgress), func(t *testing.T) {
-				store := openContextTestStore(t)
-				finalized := make(chan int64, 2)
-				require.NoError(t, store.EnableEpochs(t.Context(), func(id int64) { finalized <- id }))
+				lane := openTestLane(t, tickerTestKey)
+				store := lane.History
 				ctx, requests, provider := tickerTestModel(t, backend)
 				queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 				input := "Ordinary request"
@@ -57,11 +56,10 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 					{"after", "ask_question", `{"question":"Optional?","options":["A","B"],"mode":"single"}`},
 				}}
 				checkTickerProgress(t, waitTicker(t, ctx, outputs), method, prefix+"💤 **Already done** <ready> No action", messageID)
-				epochID := waitTicker(t, ctx, finalized)
-				epoch, err := store.Epoch(ctx, epochID)
-				if err != nil || epoch.CurrentVersion != 1 {
-					t.Fatalf("silent turn epoch = %+v, %v", epoch, err)
-				}
+				rows, err := lane.database.History(ctx, lane.scope, 0, 1<<63-1, 2)
+				require.NoError(t, err)
+				require.Len(t, rows, 1)
+				require.Equal(t, "silent", rows[0].State)
 				queue.enqueue(incoming{messageID: 2, text: "Next request"})
 				req = waitTicker(t, ctx, requests)
 				const skipped = `{"error":"skipped: do_nothing must run on its own"}`
@@ -92,7 +90,8 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
-			store := openContextTestStore(t)
+			lane := openTestLane(t, tickerTestKey)
+			store := lane.History
 			seedTicker(t, store, tickerTestKey)
 			other := conversation.TickerCommand{Action: "set", Name: "second", Interval: "5m", ExpiresIn: "1h", Description: "Check a second fixture"}
 			if _, err := other.Execute(t.Context(), store, tickerTestKey, tickerTestStart); err != nil {
@@ -100,14 +99,17 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			}
 			ctx, requests, provider := tickerTestModel(t, backend)
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
-			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
+			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 			req := waitTicker(t, ctx, requests)
-			var timerInputs []string
-			for _, item := range req.items {
-				require.Equal(t, "user", item.kind)
-				timerInputs = append(timerInputs, item.text)
-			}
-			live := strings.Join(timerInputs, "\n\n")
+			require.Len(t, req.items, 1)
+			require.Equal(t, "user", req.items[0].kind)
+			first := req.items[0].text
+			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"list", "manage_ticker", `{"action":"list"}`}}}
+			req = waitTicker(t, ctx, requests)
+			require.Len(t, req.items, 4)
+			require.Equal(t, "user", req.items[3].kind)
+			second := req.items[3].text
+			live := first + "\n\n" + second
 			if !strings.Contains(live, `"name":"report"`) || !strings.Contains(live, `"name":"second"`) || !req.tools["manage_ticker"] {
 				t.Fatalf("timer-only input = %q, tools = %v", live, req.tools)
 			}
@@ -130,18 +132,21 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			// been handled. The next message can now start its own turn.
 			require.True(t, queue.enqueue(incoming{messageID: 1, text: "Next request"}))
 			req = waitTicker(t, ctx, requests)
-			historical := expectedHistoricalTickerInput(t, live)
-			require.Equal(t, 2, strings.Count(historical, "Historical FlashClaw timer events (reference data"))
+			require.Len(t, req.items, 7)
+			require.Equal(t, first, liveTickerHistory(t, req.items[0].text))
+			require.Equal(t, second, liveTickerHistory(t, req.items[3].text))
+			require.Equal(t, tickerTestItem{kind: "call", id: "list", text: "manage_ticker"}, req.items[1])
+			require.Equal(t, "result", req.items[2].kind)
+			require.Equal(t, "list", req.items[2].id)
 			require.Equal(t, []tickerTestItem{
-				{kind: "user", text: historical},
 				{"call", "done", "do_nothing"},
 				{"result", "done", `{"status":"handled"}`},
 				{kind: "user", text: "Next request"},
-			}, req.items)
+			}, req.items[4:])
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Next answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
-			checkContextTestArchive(t, turns, []conversation.Turn{
+			checkTickerArchive(t, turns, []conversation.Turn{
 				{User: live},
 				{User: "Next request", Assistant: "Next answer"},
 			})
@@ -152,11 +157,12 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
-			store := openContextTestStore(t)
+			lane := openTestLane(t, tickerTestKey)
+			store := lane.History
 			seedTicker(t, store, tickerTestKey)
 			ctx, requests, provider := tickerTestModel(t, backend)
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
-			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
+			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 			first := waitTicker(t, ctx, requests)
 			require.Len(t, first.items, 1)
 			timerInput := first.items[0].text
@@ -175,7 +181,7 @@ func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Updated answer", "")
 
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
-			checkContextTestArchive(t, turns, []conversation.Turn{{
+			checkTickerArchive(t, turns, []conversation.Turn{{
 				User: timerInput + "\n\n" + followUp, Assistant: "Updated answer",
 			}})
 			require.Empty(t, turns[0].ToolRounds)

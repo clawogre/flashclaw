@@ -18,7 +18,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
 func TestCodexTurnRouting(t *testing.T) {
@@ -156,12 +156,12 @@ func (unavailableRoutingStore) RoutingSessionID(context.Context, conversation.Ke
 	return "", errors.New("synthetic routing storage failure")
 }
 
-type legacyRoutingStore struct{ *sqlite.Store }
+type fixedRoutingStore struct{ conversation.ContextStore }
 
-const legacyRoute = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+const fixedRoute = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
-func (legacyRoutingStore) RoutingSessionID(context.Context, conversation.Key) (string, error) {
-	return legacyRoute, nil
+func (fixedRoutingStore) RoutingSessionID(context.Context, conversation.Key) (string, error) {
+	return fixedRoute, nil
 }
 
 func TestCodexRoutingAcrossConversations(t *testing.T) {
@@ -179,11 +179,14 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 		w.Header().Set(turnStateHeader, "must-stay-within-this-complete")
 		emitCompletion(w, followUpTestAnswer("finished"))
 	})
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "db", "history.sqlite"))
-	require.NoError(t, err)
-	defer store.Close()
-	first := conversation.New(m, store, conversation.Key{ChatID: -1, ThreadID: 10})
-	second := conversation.New(m, store, conversation.Key{ChatID: -2, ThreadID: 10})
+	_, channels := storetest.Open(t, t.TempDir())
+	bind := func(key conversation.Key) conversation.ContextStore {
+		return storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
+	}
+	firstKey := conversation.Key{ChatID: -1, ThreadID: 10}
+	secondKey := conversation.Key{ChatID: -2, ThreadID: 10}
+	first := conversation.New(m, bind(firstKey), firstKey)
+	second := conversation.New(m, bind(secondKey), secondKey)
 	readRequest := func() request {
 		t.Helper()
 		require.Positive(t, len(requests))
@@ -206,11 +209,12 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 	require.NoError(t, first.Reset(t.Context()))
 	assert.NotEqual(t, id, turn(first))
 
-	_, err = m.SummarizeMemory(t.Context(), "day", "synthetic transcript")
+	_, err := m.SummarizeMemory(t.Context(), "day", "synthetic transcript")
 	require.NoError(t, err)
 	assert.Equal(t, request{}, readRequest())
 
-	fallback := conversation.New(m, unavailableRoutingStore{store}, conversation.Key{ChatID: -3})
+	fallbackKey := conversation.Key{ChatID: -3}
+	fallback := conversation.New(m, unavailableRoutingStore{bind(fallbackKey)}, fallbackKey)
 	assert.NotEqual(t, turn(fallback), turn(fallback))
 
 	bareTurn := func() string {
@@ -224,6 +228,7 @@ func TestCodexRoutingAcrossConversations(t *testing.T) {
 		return got.sessionID
 	}
 	assert.NotEqual(t, bareTurn(), bareTurn())
-	legacy := conversation.New(m, legacyRoutingStore{store}, conversation.Key{ChatID: -4})
-	assert.Equal(t, legacyRoute, turn(legacy))
+	fixedKey := conversation.Key{ChatID: -4}
+	fixed := conversation.New(m, fixedRoutingStore{bind(fixedKey)}, fixedKey)
+	assert.Equal(t, fixedRoute, turn(fixed))
 }

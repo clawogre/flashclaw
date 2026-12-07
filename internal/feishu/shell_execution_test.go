@@ -16,7 +16,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -36,8 +37,8 @@ func TestFeishuTextShellExecution(t *testing.T) {
 	for _, kind := range []string{"p2p", "group"} {
 		t.Run(kind, func(t *testing.T) {
 			ctx, logger := t.Context(), zap.NewNop()
-			store, _ := openTickerFixture(t)
-			history := NewHistory(store, fixtureConfig, logger)
+			_, channels := storetest.Open(t, t.TempDir())
+
 			evt := fixtureEvent(t)
 			if kind == "group" {
 				fixtureGroup(evt.Event.Message)
@@ -45,11 +46,12 @@ func TestFeishuTextShellExecution(t *testing.T) {
 			in, ok := accept(fixtureConfig, evt)
 			require.True(t, ok)
 			workspace := t.TempDir()
-			executor := newShellExecution(ctx, history, workspace, logger)
-			t.Cleanup(executor.executor.Close)
+			jobs := new(single.ChannelJobs)
+			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
+			t.Cleanup(executor.Close)
 			var requests int
 			var replies []incoming
-			b := bot{cfg: fixtureConfig, history: history, logger: logger, shells: executor,
+			b := bot{cfg: fixtureConfig, storage: channels, scopedJobs: jobs, logger: logger, scopedShells: executor,
 				model: modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
 					requests++
 					require.True(t, offeredShell(modelCtx))
@@ -104,37 +106,37 @@ func TestFeishuShellQueryRecoversAfterRestartWithoutExecution(t *testing.T) {
 			in, ok := accept(fixtureConfig, evt)
 			require.True(t, ok)
 			scope := scopeFor(fixtureConfig, in)
-			path := filepath.Join(t.TempDir(), "history.sqlite3")
-			telegram := conversation.ShellJobScope{ChatID: 44}
-			owned, other := func() (conversation.ShellJobScope, conversation.ShellJobScope) {
-				previous, err := sqlite.Open(ctx, path)
-				require.NoError(t, err)
-				defer func() { assert.NoError(t, previous.Close()) }()
-				key, err := previous.ResolveFeishuKey(ctx, scope)
-				require.NoError(t, err)
-				seedShellRecoveryJob(t, previous, conversation.ShellJobScope{Key: key}, oldID)
-				require.NoError(t, previous.ResetContext(ctx, key))
-				generation, err := previous.ShellGeneration(ctx, key)
-				require.NoError(t, err)
-				require.Positive(t, generation)
-				owned := conversation.ShellJobScope{Key: key, Generation: generation}
-				other := conversation.ShellJobScope{Key: seedShellRecoveryMapping(t, previous, "oc_other", false).Key}
-				// Persist running rows without creating any process or recording an exit.
-				seedShellRecoveryJob(t, previous, owned, leftoverID)
-				seedShellRecoveryJob(t, previous, other, otherID)
-				seedShellRecoveryJob(t, previous, telegram, telegramID)
-				return owned, other
-			}()
-
-			store, err := sqlite.Open(ctx, path)
+			dir := t.TempDir()
+			previous, previousChannels, closePrevious := openTestStore(t, dir)
+			session := bindFeishuFixture(t, previousChannels, scope)
+			native := resolveFixtureScope(t, previous, scope)
+			require.NoError(t, previous.StartJob(ctx, native, 0, oldID, ""))
+			require.NoError(t, session.History.ResetContext(ctx, session.Key))
+			generation, err := session.History.ShellGeneration(ctx, session.Key)
 			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, store.Close()) })
-			history := NewHistory(store, fixtureConfig, logger)
+			require.Positive(t, generation)
+			require.NoError(t, previous.StartJob(ctx, native, generation, leftoverID, ""))
+			otherScope := scopeFor(fixtureConfig, incoming{chat: "oc_other"})
+			other := resolveFixtureScope(t, previous, otherScope)
+			require.NoError(t, previous.StartJob(ctx, other, 0, otherID, ""))
+			telegramIdentity := storetest.TelegramIdentity(conversation.Key{ChatID: 44})
+			telegram, err := previous.Resolve(ctx, telegramIdentity, nil, allowFixtureIdentity)
+			require.NoError(t, err)
+			require.NoError(t, previous.StartJob(ctx, telegram, 0, telegramID, ""))
+			closePrevious()
+
+			store, channels, closeStore := openTestStore(t, dir)
+			defer closeStore()
+			native = resolveFixtureScope(t, store, scope)
+			other = resolveFixtureScope(t, store, otherScope)
+			telegram, err = store.Lookup(ctx, telegramIdentity, allowFixtureIdentity)
+			require.NoError(t, err)
 			workspace := t.TempDir()
-			executor := newShellExecution(ctx, history, workspace, logger)
-			t.Cleanup(executor.executor.Close)
+			jobs := new(single.ChannelJobs)
+			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
+			t.Cleanup(executor.Close)
 			var replies int
-			b := bot{cfg: fixtureConfig, history: history, logger: logger, shells: executor,
+			b := bot{cfg: fixtureConfig, storage: channels, scopedJobs: jobs, logger: logger, scopedShells: executor,
 				model: modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
 					bound := tools.ForTurn(modelCtx, nil)
 					require.NotNil(t, bound)
@@ -144,7 +146,6 @@ func TestFeishuShellQueryRecoversAfterRestartWithoutExecution(t *testing.T) {
 					for _, id := range []string{oldID, otherID, telegramID} {
 						assert.JSONEq(t, missing, query(id))
 					}
-					assertShellRecoveryState(t, store, owned, leftoverID, conversation.ShellRunning)
 					var job conversation.ShellJob
 					require.NoError(t, json.Unmarshal([]byte(query(leftoverID)), &job))
 					assert.Equal(t, leftoverID, job.ID)
@@ -159,9 +160,9 @@ func TestFeishuShellQueryRecoversAfterRestartWithoutExecution(t *testing.T) {
 			}
 			b.turn(ctx, in)
 			require.Equal(t, 1, replies)
-			assertShellRecoveryState(t, store, owned, leftoverID, conversation.ShellInterruptedRestart)
-			assertShellRecoveryState(t, store, other, otherID, conversation.ShellRunning)
-			assertShellRecoveryState(t, store, telegram, telegramID, conversation.ShellRunning)
+			assertFixtureJobState(t, store, native, leftoverID, conversation.ShellInterruptedRestart)
+			assertFixtureJobState(t, store, other, otherID, conversation.ShellRunning)
+			assertFixtureJobState(t, store, telegram, telegramID, conversation.ShellRunning)
 		})
 	}
 }
@@ -177,11 +178,12 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	ctx, logger := t.Context(), zap.NewNop()
 	ctx = tools.WithShellHandoffDelayForTest(ctx, 100*time.Millisecond)
 	ctx = tools.WithShellQueryWaitForTest(ctx, 10*time.Millisecond)
-	store, _ := openTickerFixture(t)
-	history := NewHistory(store, fixtureConfig, logger)
+	_, channels := storetest.Open(t, t.TempDir())
+
 	workspace := t.TempDir()
-	executor := newShellExecution(ctx, history, workspace, logger)
-	t.Cleanup(executor.executor.Close)
+	jobs := new(single.ChannelJobs)
+	executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
+	t.Cleanup(executor.Close)
 	evt := fixtureEvent(t)
 	if kind == "group" {
 		fixtureGroup(evt.Event.Message)
@@ -189,19 +191,22 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	in, ok := accept(fixtureConfig, evt)
 	require.True(t, ok)
 	scope := scopeFor(fixtureConfig, in)
-	key, err := store.ResolveFeishuKey(ctx, scope)
-	require.NoError(t, err)
+	session := bindFeishuFixture(t, channels, scope)
+	jobs.Bind(session)
+	key := session.Key
 	other := scope
 	other.ChatID, other.ChatKind = "oc_other", "p2p"
-	otherKey, err := store.ResolveFeishuKey(ctx, other)
-	require.NoError(t, err)
-	assert.False(t, offeredShell(executor.bind(ctx, key, other, nil)))
-	assert.False(t, offeredShell(executor.bind(ctx, conversation.Key{ChatID: 44}, scope, nil)))
+	otherSession := bindFeishuFixture(t, channels, other)
+	jobs.Bind(otherSession)
+	otherKey := otherSession.Key
+	b := bot{cfg: fixtureConfig, logger: logger, scoped: session, scopedShells: executor}
+	assert.False(t, offeredShell(b.bindScopedShellExecution(ctx, key, other, nil)))
+	assert.False(t, offeredShell(b.bindScopedShellExecution(ctx, conversation.Key{ChatID: 44}, scope, nil)))
 
 	// Keep the original command alive through handoff without depending on its
 	// exact startup time. If restarted, the end-to-end marker contains two lines.
 	const command = `printf 'start\n' >> start-marker; while [[ ! -f release-marker ]]; do sleep 0.05; done; printf 'fixture done'`
-	boundCtx := executor.bind(ctx, key, scope, func() bool { return true })
+	boundCtx := b.bindScopedShellExecution(ctx, key, scope, func() bool { return true })
 	require.True(t, offeredShell(boundCtx))
 	bound := tools.ForTurn(boundCtx, nil)
 	launch := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, command)).Output
@@ -210,16 +215,15 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	require.NotEmpty(t, started.ID, launch)
 	assert.Equal(t, conversation.ShellRunning, started.State)
 	owned := conversation.ShellJobScope{Key: key}
-	got, err := store.ReadShellJob(ctx, owned, started.ID)
+	got, err := jobs.ReadShellJob(ctx, owned, started.ID)
 	require.NoError(t, err)
 	assert.Equal(t, conversation.ShellRunning, got.State)
 	for _, foreign := range []conversation.ShellJobScope{
-		{Key: otherKey}, {Key: key, Generation: 1}, {ChatID: 44},
+		{Key: otherKey}, {Key: key, Generation: 1}, {Key: conversation.Key{ChatID: 44}},
 	} {
-		_, err := store.ReadShellJob(ctx, foreign, started.ID)
+		_, err := jobs.ReadShellJob(ctx, foreign, started.ID)
 		assert.ErrorIs(t, err, conversation.ErrShellJobNotFound)
 	}
-	b := bot{history: history, shells: executor}
 	queryCtx := b.prepareShellQuery(ctx, key, scope)(ctx)
 	query := tools.ForTurn(queryCtx, nil)
 	require.NotNil(t, query)
@@ -235,14 +239,16 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 		return job
 	}
 	assert.Equal(t, conversation.ShellRunning, read().State)
-	otherCtx := b.prepareShellQuery(ctx, otherKey, other)(ctx)
+	otherBot := b
+	otherBot.scoped = otherSession
+	otherCtx := otherBot.prepareShellQuery(ctx, otherKey, other)(ctx)
 	otherQuery := tools.ForTurn(otherCtx, nil)
 	require.NotNil(t, otherQuery)
 	const notFound = `{"error":"shell job not found in this session"}`
 	assert.JSONEq(t, notFound, otherQuery.Execute(otherCtx, "query_shell", string(args)).Output)
 	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release-marker"), []byte{}, 0o600))
 	require.EventuallyWithT(t, func(c *assert.CollectT) {
-		job, err := store.ReadShellJob(ctx, owned, started.ID)
+		job, err := jobs.ReadShellJob(ctx, owned, started.ID)
 		assert.NoError(c, err)
 		assert.Equal(c, conversation.ShellExited, job.State)
 		assert.Equal(c, "fixture done", job.Stdout)
@@ -252,7 +258,7 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	assert.Equal(t, "fixture done", finished.Stdout)
 	require.NotNil(t, finished.ExitCode)
 	assert.Zero(t, *finished.ExitCode)
-	require.NoError(t, store.ResetContext(ctx, key))
+	require.NoError(t, session.History.ResetContext(ctx, key))
 	assert.JSONEq(t, notFound, query.Execute(queryCtx, "query_shell", string(args)).Output)
 	starts, err := os.ReadFile(filepath.Join(workspace, "start-marker"))
 	require.NoError(t, err)
@@ -264,29 +270,38 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			store, _ := openTickerFixture(t)
+			_, channels := storetest.Open(t, t.TempDir())
 			logger := zap.NewNop()
-			history := NewHistory(store, fixtureConfig, logger)
+
 			in, ok := accept(fixtureConfig, fixtureEvent(t))
 			require.True(t, ok)
 			scope := scopeFor(fixtureConfig, in)
-			key, err := store.ResolveFeishuKey(ctx, scope)
+			cfg := fixtureConfig
+			b := bot{cfg: cfg, logger: logger}
+			authorize := func(ctx context.Context, identity single.Identity) error { return b.authorizeIdentity(ctx, identity) }
+			session, err := channels.Bind(ctx, feishuIdentity(scope), nil, conversation.Key{}, nil, authorize, false)
 			require.NoError(t, err)
+			defer session.Media.Close()
+			b.scoped = session
+			key := session.Key
 			workspace := t.TempDir()
-			executor := newShellExecution(ctx, history, workspace, logger)
-			t.Cleanup(executor.executor.Close)
+			jobs := new(single.ChannelJobs)
+			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, logger, nil)
+			t.Cleanup(executor.Close)
+			jobs.Bind(session)
+			b.scopedShells = executor
 			observed := tools.WithActivitySink(ctx, func(name, _ string) {
 				require.Equal(t, "exec_shell", name)
 				switch change {
 				case "revoke":
-					history.cfg.UserOpenID = "ou_other"
+					b.cfg.UserOpenID = "ou_other"
 				case "reset":
-					require.NoError(t, store.ResetContext(ctx, key))
+					require.NoError(t, session.History.ResetContext(ctx, key))
 				case "cancel":
 					cancel()
 				}
 			})
-			boundCtx := executor.bind(observed, key, scope, nil)
+			boundCtx := b.bindScopedShellExecution(observed, key, scope, nil)
 			require.True(t, offeredShell(boundCtx))
 			bound := tools.ForTurn(boundCtx, nil)
 			result := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, `printf 'should not run' > marker`))
@@ -294,4 +309,11 @@ func TestFeishuShellExecutionRechecksAccessAndGeneration(t *testing.T) {
 			assert.NoFileExists(t, filepath.Join(workspace, "marker"))
 		})
 	}
+}
+
+func assertFixtureJobState(t *testing.T, store *single.Store, scope single.Scope, id string, want conversation.ShellJobState) {
+	t.Helper()
+	job, err := store.ReadJob(t.Context(), scope, id)
+	require.NoError(t, err)
+	assert.Equal(t, want, job.State)
 }

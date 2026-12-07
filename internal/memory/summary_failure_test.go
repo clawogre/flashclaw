@@ -2,7 +2,6 @@ package memory
 
 import (
 	"context"
-	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,12 +20,12 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/storage/sqlite/single"
 )
 
 const summaryPrivateDetail = "synthetic private prompt and credential at https://backend.invalid/private"
 
 func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
-	const epochID = int64(9)
 	for _, tc := range []struct {
 		name, reason string
 		cause        error
@@ -38,16 +37,15 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 		{"unrecognized text", "unknown", errors.New("context deadline exceeded: Codex login required")},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			source := &fakeEpochSource{
-				e:    conversation.Epoch{ID: epochID, CurrentVersion: 1},
-				rows: []conversation.StoredTurn{{ID: 1, User: summaryPrivateDetail}},
-			}
+			ctx := t.Context()
+			dir, store, identity, scope := openTestWorkspace(t, "telegram")
+			day := time.Now()
+			finishTestTurn(t, store, scope, single.Input{Body: summaryPrivateDetail}, "silent", day)
+			epoch, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
 			core, logs := observer.New(zap.ErrorLevel)
 			calls := 0
-			w, err := Open(t.TempDir(), "", source, func(context.Context, int64, int64) error {
-				t.Fatal("failed summary advanced the memory version")
-				return nil
-			}, func(_ context.Context, kind, _ string) (string, error) {
+			w, err := Open(dir, "", func(_ context.Context, kind, _ string) (string, error) {
 				calls++
 				if kind != "day" {
 					t.Fatalf("summarizer got %q, want day", kind)
@@ -56,21 +54,26 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 			}, zap.New(core))
 			require.NoError(t, err)
 			defer w.Close()
-			require.NoError(t, w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))))
-			w.drain(t.Context())
+			require.NoError(t, w.ActivateWorkspaceMemory(ctx, store, "UTC", day,
+				func(ctx context.Context, after int64, limit int) ([]single.ScopedIdentity, int64, error) {
+					return store.AuthorizedPage(ctx, identity.Channel, identity.Connector, identity.Principal, after, limit, allowTestScope)
+				}, nil))
+			w.drainWorkspace(ctx)
+			latest, err := store.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, err)
+			require.Zero(t, latest.MemorizedThrough)
 			require.Equal(t, 1, calls, "summarizer calls = %d, want 1", calls)
 			if files, err := listDir(w.files); err != nil || len(files) != 0 {
 				t.Fatalf("failed summary wrote memory files: %v, %v", files, err)
 			}
-			checkSummaryFailureLog(t, logs.All(), "Memory extraction failed", map[string]any{
-				"epoch_id": epochID, "stage": "summary_request", "reason": tc.reason,
+			checkSummaryFailureLog(t, logs.All(), "Workspace memory extraction failed", map[string]any{
+				"epoch_id": epoch.ID, "stage": "summary_request", "reason": tc.reason,
 			})
 		})
 	}
 }
 
 func TestDailySummaryValidation(t *testing.T) {
-	const epochID = int64(9)
 	atLimit := strings.Repeat("雪", (24<<10)/len("雪"))
 	for _, tc := range []struct {
 		name, output, reason, addition string
@@ -83,19 +86,17 @@ func TestDailySummaryValidation(t *testing.T) {
 		{name: "trimmed no change", output: " \nNO_CHANGE\t"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			src := &fakeEpochSource{
-				e:    conversation.Epoch{ID: epochID, MemoryVersion: 1, CurrentVersion: 2},
-				rows: []conversation.StoredTurn{{ID: 1}, {ID: 2, User: summaryPrivateDetail}},
-			}
+			ctx := t.Context()
+			dir, store, identity, scope := openTestWorkspace(t, "telegram")
+			day := time.Now()
+			first := finishTestTurn(t, store, scope, single.Input{}, "silent", day)
+			last := finishTestTurn(t, store, scope, single.Input{Body: summaryPrivateDetail}, "silent", day)
+			epoch, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
+			require.NoError(t, store.MemorizeNoChange(ctx, scope, epoch.ID, 0, first))
 			core, logs := observer.New(zap.ErrorLevel)
-			calls, advances := 0, 0
-			w, err := Open(t.TempDir(), "", src, func(_ context.Context, id, version int64) error {
-				advances++
-				require.Equal(t, epochID, id)
-				require.EqualValues(t, 2, version)
-				src.e.MemoryVersion = version
-				return nil
-			}, func(_ context.Context, kind, input string) (string, error) {
+			calls := 0
+			w, err := Open(dir, "", func(_ context.Context, kind, input string) (string, error) {
 				calls++
 				require.Equal(t, "day", kind)
 				require.Contains(t, input, summaryPrivateDetail)
@@ -103,26 +104,31 @@ func TestDailySummaryValidation(t *testing.T) {
 			}, zap.New(core))
 			require.NoError(t, err)
 			defer w.Close()
-			require.NoError(t, w.queue.Put(binary.LittleEndian.AppendUint64(nil, uint64(epochID))))
-			w.drain(t.Context())
-			require.Zero(t, w.queue.Depth())
-			w.drain(t.Context())
+			require.NoError(t, w.ActivateWorkspaceMemory(ctx, store, "UTC", day,
+				func(ctx context.Context, after int64, limit int) ([]single.ScopedIdentity, int64, error) {
+					return store.AuthorizedPage(ctx, identity.Channel, identity.Connector, identity.Principal, after, limit, allowTestScope)
+				}, nil))
+			w.drainWorkspace(ctx)
+			latest, err := store.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, err)
+			if tc.reason == "" {
+				w.drainWorkspace(ctx)
+				w.drainWorkspace(ctx)
+			}
 			require.Equal(t, 1, calls)
 
 			files, err := listDir(w.files)
 			require.NoError(t, err)
 			if tc.reason != "" {
-				require.Zero(t, advances)
-				require.EqualValues(t, 1, src.e.MemoryVersion)
+				require.Equal(t, first, latest.MemorizedThrough)
 				require.Empty(t, files)
-				checkSummaryFailureLog(t, logs.All(), "Memory extraction failed", map[string]any{
-					"epoch_id": epochID, "stage": "invalid_summary", "reason": tc.reason,
+				checkSummaryFailureLog(t, logs.All(), "Workspace memory extraction failed", map[string]any{
+					"epoch_id": epoch.ID, "stage": "invalid_summary", "reason": tc.reason,
 				})
 				return
 			}
 			require.Zero(t, logs.Len())
-			require.Equal(t, 1, advances)
-			require.EqualValues(t, 2, src.e.MemoryVersion)
+			require.Equal(t, last, latest.MemorizedThrough)
 			if tc.addition == "" {
 				require.Empty(t, files)
 				return
@@ -130,7 +136,7 @@ func TestDailySummaryValidation(t *testing.T) {
 			require.Len(t, files, 1)
 			content, err := w.files.ReadFile(files[0].Name())
 			require.NoError(t, err)
-			require.Equal(t, "\n\n"+tc.addition+"\n"+markerLine(dailyMarker(epochID, 2))+"\n", string(content))
+			require.Equal(t, "\n\n"+tc.addition+"\n"+markerLine(workspaceDailyMarker(epoch.ID, last))+"\n", string(content))
 		})
 	}
 }
@@ -138,7 +144,7 @@ func TestDailySummaryValidation(t *testing.T) {
 func TestInvalidRollupSummaryRetries(t *testing.T) {
 	core, logs := observer.New(zap.ErrorLevel)
 	calls := map[string]int{}
-	w, err := Open(t.TempDir(), "", nil, nil, func(_ context.Context, kind, input string) (string, error) {
+	w, err := Open(t.TempDir(), "", func(_ context.Context, kind, input string) (string, error) {
 		calls[kind]++
 		require.Contains(t, input, summaryPrivateDetail)
 		if calls[kind] == 1 {
@@ -166,26 +172,22 @@ func TestInvalidRollupSummaryRetries(t *testing.T) {
 		})
 		_, err := w.files.Lstat(target.target)
 		require.ErrorIs(t, err, fs.ErrNotExist)
-		done, err := store.MemoryRollupDone(t.Context(), target.kind, target.source)
-		require.NoError(t, err)
-		require.False(t, done)
+		require.Empty(t, rollupResult(t, store, target.kind, target.source))
 	}
 	w.rollups(t.Context(), today)
 	w.rollups(t.Context(), today)
 	require.Equal(t, map[string]int{"week": 2, "month": 2}, calls)
 	require.Len(t, logs.All(), len(targets))
 	for _, target := range targets {
-		done, err := store.MemoryRollupDone(t.Context(), target.kind, target.source)
-		require.NoError(t, err)
-		require.True(t, done)
-		_, err = w.files.Lstat(target.target)
+		require.Equal(t, "no_change", rollupResult(t, store, target.kind, target.source))
+		_, err := w.files.Lstat(target.target)
 		require.ErrorIs(t, err, fs.ErrNotExist)
 	}
 }
 
 func TestRollupSummaryFailureDiagnostic(t *testing.T) {
 	core, logs := observer.New(zap.ErrorLevel)
-	w, err := Open(t.TempDir(), "", nil, nil, func(_ context.Context, kind, _ string) (string, error) {
+	w, err := Open(t.TempDir(), "", func(_ context.Context, kind, _ string) (string, error) {
 		switch kind {
 		case "week":
 			return "", fmt.Errorf("%s: %w", summaryPrivateDetail, context.DeadlineExceeded)
@@ -218,9 +220,7 @@ func TestRollupSummaryFailureDiagnostic(t *testing.T) {
 		if _, err := w.files.Lstat(target.name); !errors.Is(err, fs.ErrNotExist) {
 			t.Fatalf("failed summary wrote %s: %v", target.name, err)
 		}
-		done, err := store.MemoryRollupDone(t.Context(), target.kind, target.source)
-		require.NoError(t, err)
-		require.False(t, done)
+		require.Empty(t, rollupResult(t, store, target.kind, target.source))
 	}
 }
 
@@ -254,11 +254,14 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 		{"context overflow", http.StatusBadRequest, `{"error":{"code":"context_length_exceeded"}}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			src := &fakeEpochSource{e: conversation.Epoch{ID: 9, MemoryVersion: 1, CurrentVersion: 2},
-				rows: []conversation.StoredTurn{
-					{ID: 1, User: large},
-					{ID: 2, User: "last selected turn"},
-				}}
+			ctx := t.Context()
+			dir, store, _, scope := openTestWorkspace(t, "telegram")
+			day := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
+			first := finishTestTurn(t, store, scope, single.Input{Body: large}, "silent", day)
+			finishTestTurn(t, store, scope, single.Input{Body: "last selected turn"}, "silent", day)
+			epoch, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
+			require.NoError(t, store.MemorizeNoChange(ctx, scope, epoch.ID, 0, first))
 			calls := 0
 			client := &http.Client{Transport: dailyTestTransport(func(r *http.Request) (*http.Response, error) {
 				defer r.Body.Close()
@@ -276,21 +279,21 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 			})}
 			p, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic-token", "", client)
 			require.NoError(t, err)
-			w, err := Open(t.TempDir(), "", src, func(_ context.Context, _, version int64) error {
-				src.e.MemoryVersion = version
-				return nil
-			}, p.SummarizeMemory, zap.NewNop(), WithTextCounter(func(string) (int64, bool) {
+			w, err := Open(dir, "", p.SummarizeMemory, zap.NewNop(), WithTextCounter(func(string) (int64, bool) {
 				t.Fatal("daily extraction counted input tokens")
 				return 0, false
 			}))
 			require.NoError(t, err)
 			defer w.Close()
 			require.NoError(t, w.files.WriteFile(noteName, []byte(note), 0600))
-			err = w.extract(t.Context(), src.e.ID, time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC))
+			extractErr := w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil)
 			var failure *summaryRequestError
-			if !errors.As(err, &failure) || failure.reason != "input_too_large" || calls != 1 || src.e.MemoryVersion != 1 {
-				t.Fatalf("daily result = %v, calls = %d, watermark = %d", err, calls, src.e.MemoryVersion)
-			}
+			require.ErrorAs(t, extractErr, &failure)
+			require.Equal(t, "input_too_large", failure.reason)
+			require.Equal(t, 1, calls)
+			latest, err := store.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, err)
+			require.Equal(t, first, latest.MemorizedThrough)
 			if got, err := w.files.ReadFile(noteName); err != nil || string(got) != note {
 				t.Fatalf("daily note changed: %v", err)
 			}

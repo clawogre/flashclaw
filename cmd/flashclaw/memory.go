@@ -28,8 +28,8 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *single.Sto
 	if err != nil {
 		return nil, nil, err
 	}
-	worker, err := memory.Open(layout.WorkDir, layout.DataDir, nil, nil, summary.SummarizeMemory, logger,
-		memory.WithoutTelegramQueue(), memory.WithTextCounter(texttokens.FromModel(summary)))
+	worker, err := memory.Open(layout.WorkDir, layout.DataDir, summary.SummarizeMemory, logger,
+		memory.WithTextCounter(texttokens.FromModel(summary)))
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace memory: %w", err)
 	}

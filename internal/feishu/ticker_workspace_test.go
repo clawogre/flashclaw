@@ -10,9 +10,11 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -23,7 +25,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
 )
@@ -39,12 +41,14 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			store, reader := openTickerFixture(t)
-			history := NewHistory(store, fixtureConfig, zap.NewNop())
-			scope := sqlite.FeishuScope{AppID: fixtureConfig.AppID, UserOpenID: fixtureConfig.UserOpenID, ChatID: tc.chat, ChatKind: tc.kind}
+			cfg := fixtureConfig
+			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
+			store, channels := storetest.Open(t, t.TempDir())
+			scope := feishuScope{AppID: fixtureConfig.AppID, UserOpenID: fixtureConfig.UserOpenID, ChatID: tc.chat, ChatKind: tc.kind}
 			mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
 			fireHandoffFixture(t, store, mapping)
-			root := filepath.Join(t.TempDir(), "images")
+			native := resolveFixtureScope(t, store, scope)
+			root := filepath.Join(bindFeishuFixture(t, channels, scope).Media.Name(), "image")
 			workspace := t.TempDir()
 			const read = `{"path":"media/inbound/fixture.txt"}`
 			const imageArgs = `{"path":"media/inbound/fixture.png"}`
@@ -61,6 +65,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			require.NoError(t, os.WriteFile(filepath.Join(workspace, "media/inbound/fixture.png"), encoded.Bytes(), 0600))
 
 			var requests, posts int
+			var turnCtx context.Context
 			var originalVersion, updatedVersion, imageID string
 			provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "synthetic", "Fixture prompt",
 				&http.Client{Transport: skillTransport(func(req *http.Request) (*http.Response, error) {
@@ -94,11 +99,17 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					if requests == 1 {
 						assert.Equal(t, "user", last.Role)
 						assert.Contains(t, string(last.Content), "platform-generated")
-						state, err := store.LoadContext(req.Context(), mapping.Key)
-						assert.NoError(t, err)
-						assert.Positive(t, state.LastID)
+						turns, err := store.History(req.Context(), native, 0, math.MaxInt64, 1)
+						if assert.NoError(t, err) && assert.Len(t, turns, 1) && assert.Len(t, turns[0].Steps, 1) {
+							assert.Equal(t, "ticker", turns[0].Steps[0].Source)
+						}
 						if tc.revoke {
-							history.cfg.GroupChatIDs = nil
+							cfg.GroupChatIDs[0] = "oc_revoked"
+							turn := tools.ForTurn(turnCtx, nil)
+							assert.Contains(t, turn.Execute(turnCtx, "read_file", read).Output, "authorization unavailable")
+							assert.Contains(t, turn.Execute(turnCtx, "write_file", blockedWrite).Output, "authorization unavailable")
+							assert.JSONEq(t, `{"error":"image_store_unavailable"}`, turn.Execute(turnCtx, "import_image", imageArgs).Output)
+							return finish()
 						}
 						return call("read_file", read)
 					}
@@ -118,20 +129,6 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					}
 					if err := json.Unmarshal([]byte(output), &result); err != nil {
 						return nil, err
-					}
-					if tc.revoke {
-						switch requests {
-						case 2:
-							assert.Equal(t, "file tool authorization unavailable in Feishu", result.Error)
-							assert.Empty(t, result.Content)
-							return call("write_file", blockedWrite)
-						case 3:
-							assert.Equal(t, "file tool authorization unavailable in Feishu", result.Error)
-							return call("import_image", imageArgs)
-						case 4:
-							assert.Equal(t, "image_store_unavailable", result.Error)
-							return finish()
-						}
 					}
 					write := func(content string) (*http.Response, error) {
 						return call("write_file", fmt.Sprintf(`{"path":"media/inbound/fixture.txt","content":%q,"overwrite":true,"expected_version":%q}`, content, originalVersion))
@@ -175,7 +172,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					return nil, errors.New("unexpected Feishu request")
 				})))
 			b := bot{
-				cfg: fixtureConfig, history: history, logger: zap.NewNop(), imageRoot: root,
+				cfg: cfg, storage: channels, logger: zap.NewNop(),
 				registry: tools.NewWithData(workspace, t.TempDir()),
 				images:   &imageIngress{api: api, slots: make(chan struct{}, 1)},
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
@@ -185,6 +182,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					assert.JSONEq(t, `{"error":"image_store_unavailable"}`, turn.Execute(ctx, "import_image", imageArgs).Output)
 					_, err := os.Lstat(root)
 					assert.ErrorIs(t, err, os.ErrNotExist)
+					turnCtx = ctx
 					return provider.Complete(ctx, messages)
 				}),
 				reply: func(context.Context, incoming, string) error {
@@ -200,13 +198,13 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 				},
 			}
 			b.timerTurn(ctx, tickerWake{mapping: mapping})
-			assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
+			assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
 			_, err = os.Lstat(filepath.Join(workspace, "blocked.txt"))
 			assert.ErrorIs(t, err, os.ErrNotExist)
 			content, err := os.ReadFile(file)
 			require.NoError(t, err)
 			if tc.revoke {
-				assert.Equal(t, 4, requests)
+				assert.Equal(t, 1, requests)
 				assert.Zero(t, posts)
 				assert.Equal(t, "original", string(content))
 				_, err := os.Lstat(root)
@@ -217,22 +215,12 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			assert.Equal(t, 1, posts)
 			assert.Equal(t, "updated", string(content))
 			require.NotEmpty(t, imageID)
-			catalog, dirName, err := store.FeishuImageCatalog(ctx, mapping.Key, scope)
+			images := bindFeishuFixture(t, channels, scope).Images
+			_, err = images.Get(ctx, imageID)
 			require.NoError(t, err)
-			entries, err := os.ReadDir(root)
-			require.NoError(t, err)
-			require.Len(t, entries, 1)
-			assert.Equal(t, dirName, entries[0].Name())
-			record, err := catalog.ImageRecord(ctx, imageID)
-			require.NoError(t, err)
-			assert.EqualValues(t, 1, record.UseCount)
-
 			other := scope
 			other.ChatID, other.ChatKind = "oc_other", "p2p"
-			otherKey, err := store.ResolveFeishuKey(ctx, other)
-			require.NoError(t, err)
-			images, _, err := b.scopedImages(ctx, otherKey, other, true)
-			require.ErrorIs(t, err, os.ErrNotExist)
+			images = bindFeishuFixture(t, channels, other).Images
 			require.NotNil(t, images)
 			var silent string
 			lookup := tools.ForTurn(b.turnTools(ctx, images, &silent), nil).Execute(ctx, "get_image", fmt.Sprintf(`{"image_id":%q}`, imageID))

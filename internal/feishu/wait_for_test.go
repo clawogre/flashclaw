@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -30,8 +29,7 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				history := testHistory(t, fixtureConfig)
-				imageRoot := filepath.Join(t.TempDir(), "images")
+				channels := testChannels(t)
 				const initial, followUp, otherText = "Wait for my next message", "The answer is violet", "Other chat secret"
 				type message struct{ Role, Content string }
 				type request struct {
@@ -70,7 +68,7 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Feishu wait fixture", client)
 				require.NoError(t, err)
 				posts := make(chan incoming, 8)
-				b := bot{cfg: fixtureConfig, history: history, imageRoot: imageRoot, logger: zap.NewNop(), model: provider,
+				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: provider,
 					reply: func(_ context.Context, in incoming, content string) error {
 						assert.JSONEq(t, richText("fixture answer"), content)
 						posts <- in
@@ -155,11 +153,11 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				assert.Equal(t, "om_initial", post.id)
 
 				ctx := t.Context()
-				key, err := history.writer.ResolveFeishuKey(ctx, scopeFor(b.cfg, post))
+				bound := bindFeishuFixture(t, channels, scopeFor(b.cfg, post))
+				key := bound.Key
+				state, err := bound.History.LoadContext(ctx, key)
 				require.NoError(t, err)
-				state, err := history.writer.LoadContext(ctx, key)
-				require.NoError(t, err)
-				turns, err := history.writer.OldestTurns(ctx, key, 0, state.LastID, 10)
+				turns, err := bound.History.OldestTurns(ctx, key, 0, state.LastID, 10)
 				require.NoError(t, err)
 				require.Len(t, turns, 1)
 				assert.Equal(t, initial+"\n\n"+followUp, turns[0].User)

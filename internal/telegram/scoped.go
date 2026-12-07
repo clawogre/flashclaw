@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/single"
@@ -62,11 +63,21 @@ func authorizeTopics(botID, userID int64, allowed map[int64]bool) single.Authori
 
 func scopedTickerSource(storage *single.Channels, botID, userID int64, allowed map[int64]bool, wake func(conversation.Key, bool)) timers.Source {
 	identity := topicIdentity(botID, userID, conversation.Key{})
-	return storage.WorkSource(identity.Channel, identity.Connector, identity.Principal, authorizeTopics(botID, userID, allowed), func(_ context.Context, candidate single.ScopedIdentity, shell bool) {
+	source := storage.WorkSource(identity.Channel, identity.Connector, identity.Principal, authorizeTopics(botID, userID, allowed), func(_ context.Context, candidate single.ScopedIdentity, shell bool) {
 		if key, err := keyForIdentity(candidate.Identity); err == nil {
 			wake(key, shell)
 		}
 	})
+	discover := source.Discover
+	source.Discover = func(ctx context.Context, now time.Time, cursor int64) ([]timers.Target, int64, error) {
+		targets, next, err := discover(ctx, now, cursor)
+		if err == nil && next == cursor {
+			// Revisit previously scanned conversations as their timers become due.
+			next = 0
+		}
+		return targets, next, err
+	}
+	return source
 }
 
 type scopedTraceNames struct {

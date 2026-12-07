@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
@@ -69,7 +68,7 @@ func (b bot) sendTurnNotice(ctx context.Context, in incoming, detail, diagnostic
 	}
 }
 
-func (b bot) reportTimerFailure(ctx context.Context, queueTurn queuedTurnContext, mapping sqlite.FeishuMapping, id int64, err error, turnID string) {
+func (b bot) reportTimerFailure(ctx context.Context, queueTurn queuedTurnContext, mapping feishuMapping, id int64, err error, turnID string) {
 	reason, detail := turnprogress.VisualTurnErrorDetails(err)
 	if reason == "" {
 		reason, detail = turnprogress.ModelTurnErrorDetails(err)

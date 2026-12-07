@@ -107,6 +107,12 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	duplicate, err := bMedia.Put(ctx, bytes.NewReader(data[0].Bytes()))
 	require.NoError(t, err)
 	assert.Equal(t, first, duplicate)
+	catalog := imageCatalog{store: store, scope: a}
+	original, err := catalog.LookupContent(ctx, first)
+	require.NoError(t, err)
+	conflicting := original
+	conflicting.Width++
+	require.ErrorIs(t, catalog.RegisterContent(ctx, conflicting), ErrConflict)
 	_, err = bMedia.Get(ctx, second)
 	require.ErrorIs(t, err, vision.ErrImageNotFound)
 	_, err = store.StartTurn(ctx, b, Input{ImageIDs: []string{second}}, false, fixtureTime)
@@ -172,9 +178,18 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	})
 	require.NoError(t, err)
 	assert.Equal(t, []string{second, first, second, first, second}, replayIDs)
-	rec, err := (imageCatalog{store: store, scope: a}).LookupContent(ctx, first)
+	rec, err := (imageCatalog{store: reopened, scope: recovered}).LookupContent(ctx, first)
 	require.NoError(t, err)
-	require.NoError(t, aRoot.Remove(filepath.Join("image", rec.Digest[:2], rec.Digest+rec.Suffix)))
+	require.Equal(t, original, rec)
+	file := filepath.Join("image", rec.Digest[:2], rec.Digest+rec.Suffix)
+	stored, err := aRoot.ReadFile(file)
+	require.NoError(t, err)
+	require.Equal(t, data[0].Bytes(), stored)
+	stored[len(stored)-1] ^= 1
+	require.NoError(t, aRoot.WriteFile(file, stored, 0600))
+	_, err = aMedia.Get(ctx, first)
+	require.ErrorIs(t, err, vision.ErrImageMismatch)
+	require.NoError(t, aRoot.Remove(file))
 	page, err := reopened.Replay(ctx, recovered, root, 0, id, 8, nil)
 	require.Error(t, err)
 	require.Empty(t, page)
@@ -326,4 +341,147 @@ func TestRollupLedgerAllowsHoles(t *testing.T) {
 	assert.Equal(t, "no_change", result)
 	require.ErrorIs(t, store.CompleteRollup(ctx, "day_to_week", "2026-12-03", "appended"), ErrConflict)
 	require.Error(t, store.CompleteRollup(ctx, "week_to_month", "2026-12-02", "appended"))
+}
+
+func TestCompactionDoesNotMakeExcludedHistoryMemorySafe(t *testing.T) {
+	store, _ := fixtureStore(t)
+	ctx := t.Context()
+	scope := fixtureScope(t, store, "feishu", "root")
+	excluded, err := store.StartTurn(ctx, scope, Input{Body: "excluded"}, true, fixtureTime)
+	require.NoError(t, err)
+	require.NoError(t, store.FinishTurn(ctx, scope, excluded, "silent", nil, fixtureTime))
+	epoch, err := store.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, store.Compact(ctx, scope, epoch.ID, excluded, excluded, "includes excluded input", true, fixtureTime))
+	epoch, err = store.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	assert.False(t, epoch.MemorySafe)
+
+	included, err := store.StartTurn(ctx, scope, Input{Body: "included"}, false, fixtureTime)
+	require.NoError(t, err)
+	require.NoError(t, store.FinishTurn(ctx, scope, included, "silent", nil, fixtureTime))
+	require.NoError(t, store.Compact(ctx, scope, epoch.ID, included, included, "derived summary", true, fixtureTime))
+	epoch, err = store.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	assert.False(t, epoch.MemorySafe)
+	require.NoError(t, store.Reset(ctx, scope, fixtureTime))
+	epoch, err = store.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	assert.True(t, epoch.MemorySafe)
+	assert.Empty(t, epoch.Summary)
+}
+
+func TestPreparedTickerClaimRejectsChangedBatchAndRollsBack(t *testing.T) {
+	store, _ := fixtureStore(t)
+	ctx := t.Context()
+	scope := fixtureScope(t, store, "feishu", "root")
+	other := fixtureScope(t, store, "telegram", "root")
+	for _, item := range []struct {
+		scope Scope
+		name  string
+		at    time.Time
+	}{
+		{scope, "scheduled", fixtureTime},
+		{other, "foreign", fixtureTime},
+	} {
+		require.NoError(t, store.SetTicker(ctx, item.scope, conversation.Ticker{
+			Name: item.name, Description: item.name, IntervalMinutes: 3, NextAt: item.at,
+		}))
+	}
+	fired, err := store.FireTickers(ctx, scope, fixtureTime, 8)
+	require.NoError(t, err)
+	require.Equal(t, 1, fired)
+	fired, err = store.FireTickers(ctx, other, fixtureTime, 8)
+	require.NoError(t, err)
+	require.Equal(t, 1, fired)
+	events, err := store.TickerEvents(ctx, scope, 8, false)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	target := EventTarget{Now: fixtureTime, ExpectedTickerIDs: timerIDs(events)}
+	require.NoError(t, store.SetTicker(ctx, scope, conversation.Ticker{
+		Name: "earlier", Description: "earlier", IntervalMinutes: 3, NextAt: fixtureTime.Add(-time.Minute),
+	}))
+	fired, err = store.FireTickers(ctx, scope, fixtureTime, 8)
+	require.NoError(t, err)
+	require.Equal(t, 1, fired)
+
+	turn, _, err := store.ClaimTickerEvents(ctx, scope, target, 1)
+	require.ErrorIs(t, err, ErrConflict)
+	assert.Zero(t, turn)
+	snapshot, err := store.TickerEvents(ctx, scope, 8, false)
+	require.NoError(t, err)
+	require.Len(t, snapshot, 2)
+	assert.Equal(t, "earlier", snapshot[0].Name)
+	assert.Equal(t, "scheduled", snapshot[1].Name)
+	target.ExpectedTickerIDs = timerIDs(snapshot)
+
+	_, err = store.db.ExecContext(ctx, `CREATE TRIGGER reject_ticker_input BEFORE INSERT ON turn_steps
+		BEGIN SELECT RAISE(ABORT, 'fixture input failure'); END`)
+	require.NoError(t, err)
+	turn, _, err = store.ClaimTickerEvents(ctx, scope, target, 2)
+	require.ErrorContains(t, err, "fixture input failure")
+	assert.Zero(t, turn)
+	events, err = store.TickerEvents(ctx, scope, 8, false)
+	require.NoError(t, err)
+	assert.Equal(t, snapshot, events)
+
+	_, err = store.db.ExecContext(ctx, "DROP TRIGGER reject_ticker_input")
+	require.NoError(t, err)
+	turn, events, err = store.ClaimTickerEvents(ctx, scope, target, 2)
+	require.NoError(t, err)
+	require.Positive(t, turn)
+	assert.Equal(t, snapshot, events)
+	history, err := store.History(ctx, scope, 0, turn, 8)
+	require.NoError(t, err)
+	require.Len(t, history, 1)
+	require.Len(t, history[0].Steps, 1)
+	assert.Equal(t, "ticker", history[0].Steps[0].Source)
+	_, _, err = store.ClaimTickerEvents(ctx, scope, target, 2)
+	require.ErrorIs(t, err, ErrConflict)
+	events, err = store.TickerEvents(ctx, other, 8, false)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	assert.Equal(t, "foreign", events[0].Name)
+}
+
+func TestWorkspaceDatabaseFilePermissions(t *testing.T) {
+	t.Run("created privately", func(t *testing.T) {
+		_, path := fixtureStore(t)
+		info, err := os.Lstat(path)
+		require.NoError(t, err)
+		assert.True(t, info.Mode().IsRegular())
+		assert.Zero(t, info.Mode().Perm()&0077)
+	})
+	t.Run("writable parent", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0770))
+		path := filepath.Join(dir, Filename)
+		_, err := Open(t.Context(), path)
+		require.ErrorContains(t, err, "without group or other write access")
+		_, err = os.Lstat(path)
+		require.ErrorIs(t, err, os.ErrNotExist)
+	})
+	for _, suffix := range []string{"", "-wal", "-shm", "-journal"} {
+		t.Run(Filename+suffix, func(t *testing.T) {
+			for _, kind := range []string{"group readable", "symlink", "directory"} {
+				t.Run(kind, func(t *testing.T) {
+					path := filepath.Join(t.TempDir(), Filename)
+					unsafePath := path + suffix
+					switch kind {
+					case "group readable":
+						require.NoError(t, os.WriteFile(unsafePath, nil, 0600))
+						require.NoError(t, os.Chmod(unsafePath, 0640))
+					case "symlink":
+						target := filepath.Join(t.TempDir(), "target")
+						require.NoError(t, os.WriteFile(target, nil, 0600))
+						require.NoError(t, os.Symlink(target, unsafePath))
+					case "directory":
+						require.NoError(t, os.Mkdir(unsafePath, 0700))
+					}
+					_, err := Open(t.Context(), path)
+					require.ErrorContains(t, err, "must be private and regular")
+				})
+			}
+		})
+	}
 }

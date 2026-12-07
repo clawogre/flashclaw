@@ -30,7 +30,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 )
@@ -342,10 +342,9 @@ func TestTraceCodexAttempts(t *testing.T) {
 	})
 	stub := new(tracingTool)
 	provider.tools = stub
-	store, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "synthetic.sqlite"))
-	require.NoError(t, err)
-	defer store.Close()
-	key := conversation.Key{}
+	key := conversation.Key{ChatID: 42}
+	_, channels := storetest.Open(t, t.TempDir())
+	store := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
 	id, err := store.BeginTurn(ctx, key, strings.Repeat("fixture archived history ", 8))
 	require.NoError(t, err)
 	require.NoError(t, store.FinishTurn(ctx, key, id, "fixture archived reply"))
@@ -587,13 +586,12 @@ func TestTraceOpenAIAutomaticCompaction(t *testing.T) {
 	})}
 	p, err := model.NewOpenAI("https://upstream.invalid", "fixture-model", testAPIKey, "fixture prompt", httpClient)
 	require.NoError(t, err)
-	history, err := sqlite.Open(ctx, filepath.Join(t.TempDir(), "db", "automatic.sqlite"))
+	key := conversation.Key{ChatID: 42}
+	_, channels := storetest.Open(t, t.TempDir())
+	history := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
+	prior, err := history.BeginTurn(ctx, key, strings.Repeat("雪", 201_000))
 	require.NoError(t, err)
-	defer history.Close()
-	key := conversation.Key{}
-	if _, err := history.BeginTurn(ctx, key, strings.Repeat("雪", 201_000)); err != nil {
-		t.Fatal(err)
-	}
+	require.NoError(t, history.FinalizeUnfinishedEpochTurn(ctx, key, prior))
 	if reply, err := conversation.New(p, history, key).Reply(ctx, "fixture user message"); err != nil || reply != "automatic reply fixture" {
 		t.Fatalf("reply = %q, err = %v", reply, err)
 	}

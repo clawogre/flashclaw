@@ -25,8 +25,6 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 	case chatcommands.New:
 		if b.scopedShells != nil {
 			err = b.scopedShells.ResetTopic(ctx, key, session.Reset)
-		} else if b.shells != nil {
-			err = b.shells.executor.ResetTopic(ctx, key, session.Reset)
 		} else {
 			err = session.Reset(ctx)
 		}
@@ -38,7 +36,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 		var result conversation.CompactionResult
 		progress := new(progressHistory)
 		progressCtx, _, finish := b.startProgressHistory(ctx, in.id, progress, false)
-		images, _, imageErr := b.scopedImages(ctx, key, scopeFor(b.cfg, in), false)
+		images, imageErr := b.scopedImages(ctx, key, scopeFor(b.cfg, in))
 		b.warnImageReplay(imageErr)
 		progressCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(progressCtx, images))
 		result, err = session.Compact(progressCtx)

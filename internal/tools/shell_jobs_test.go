@@ -25,23 +25,55 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
-var shellTestScope = conversation.ShellJobScope{ChatID: -20, ThreadID: 42}
+var shellTestScope = conversation.ShellJobScope{Key: conversation.Key{ChatID: -20, ThreadID: 42}}
 
-func openShellTestStore(t *testing.T, path string) *sqlite.Store {
-	t.Helper()
-	s, err := sqlite.Open(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = s.Close() })
-	return s
+type shellTestStore struct {
+	single.ChannelJobs
+	database  *single.Store
+	channels  *single.Channels
+	histories map[conversation.Key]*single.TextHistory
 }
 
-func newTestBackgroundShells(t *testing.T, lifetime context.Context, store conversation.ShellJobStore, workspace string) *BackgroundShells {
+func openShellTestStore(t *testing.T, dir string) *shellTestStore {
 	t.Helper()
-	shells, err := NewBackgroundShells(WithShellHandoffDelayForTest(lifetime, 0), store, []int64{shellTestScope.ChatID}, workspace, zap.NewNop(), nil)
-	require.NoError(t, err)
+	database, channels := storetest.Open(t, dir)
+	fixture := &shellTestStore{database: database, channels: channels, histories: make(map[conversation.Key]*single.TextHistory)}
+	fixture.bind(t, shellTestScope.Key)
+	return fixture
+}
+
+func (s *shellTestStore) bind(t *testing.T, key conversation.Key) {
+	t.Helper()
+	identity := storetest.TelegramIdentity(key)
+	if key.ChatID == 0 {
+		identity = single.Identity{Channel: "feishu", Connector: "fixture", Principal: "fixture",
+			ChatKind: "private", Chat: "synthetic-chat", Thread: "root"}
+	}
+	session := storetest.Bind(t, s.channels, identity, key)
+	s.Bind(session)
+	s.histories[key] = session.History
+}
+
+func (s *shellTestStore) ResetContext(ctx context.Context, key conversation.Key) error {
+	return s.histories[key].ResetContext(ctx, key)
+}
+
+func (s *shellTestStore) claimExits(ctx context.Context, scope conversation.ShellJobScope, limit int) ([]conversation.ShellCompletion, error) {
+	history := s.histories[scope.Key]
+	id, events, err := history.ClaimShellExits(ctx, scope, 0, limit)
+	if err == nil && id != 0 {
+		err = history.FinishSilentTurn(ctx, scope.Key, id)
+	}
+	return events, err
+}
+
+func newTestBackgroundShells(t *testing.T, lifetime context.Context, store shellJobs, workspace string) *BackgroundShells {
+	t.Helper()
+	shells := NewScopedBackgroundShells(WithShellHandoffDelayForTest(lifetime, 0), store, []int64{shellTestScope.ChatID}, false, workspace, zap.NewNop(), nil)
 	t.Cleanup(shells.Close)
 	return shells
 }
@@ -73,7 +105,7 @@ func TestBackgroundShellLiveAndTerminalOutput(t *testing.T) {
 	workspace := shellTestWorkspace(t)
 	require.NoError(t, os.WriteFile(filepath.Join(os.Getenv("HOME"), ".bash_profile"), []byte("export FLASHCLAW_BG_PROFILE=loaded\n"), 0600))
 	t.Setenv("FLASHCLAW_BG_FIXTURE", "inherited")
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	store := openShellTestStore(t, t.TempDir())
 	shells := newTestBackgroundShells(t, WithShellQueryWaitForTest(t.Context(), 0), store, workspace)
 	registry := New(workspace)
 	for _, old := range []string{"run_shell", "start_shell", "shell_status"} {
@@ -155,7 +187,7 @@ exit 27`, maxShellOutputBytes+1, maxShellOutputBytes+1)
 	launches, err := os.ReadFile(filepath.Join(workspace, "launches"))
 	require.NoError(t, err)
 	require.Equal(t, "once", string(launches))
-	events, err := store.TakeShellCompletions(ctx, shellTestScope, 2)
+	events, err := store.claimExits(ctx, shellTestScope, 2)
 	require.NoError(t, err)
 	require.Equal(t, []conversation.ShellCompletion{{ID: started.ID, Name: "构建 RPM", State: conversation.ShellExited, ExitCode: 27}}, events)
 }
@@ -164,7 +196,7 @@ func TestShellHandoffPreservesCapturedOutput(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	workspace := shellTestWorkspace(t)
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	store := openShellTestStore(t, t.TempDir())
 	shells := newTestBackgroundShells(t, ctx, store, workspace)
 	changed := make(chan struct{}, 1)
 	job, err := shells.launch(ctx, shellTestScope, func() bool { return true }, `
@@ -206,9 +238,8 @@ func TestShellHandoffPreservesCapturedOutput(t *testing.T) {
 func TestExecShellShortCommands(t *testing.T) {
 	ctx := t.Context()
 	workspace := shellTestWorkspace(t)
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
-	shells, err := NewBackgroundShells(ctx, store, []int64{shellTestScope.ChatID}, workspace, zap.NewNop(), nil)
-	require.NoError(t, err)
+	store := openShellTestStore(t, t.TempDir())
+	shells := NewScopedBackgroundShells(ctx, store, []int64{shellTestScope.ChatID}, false, workspace, zap.NewNop(), nil)
 	t.Cleanup(shells.Close)
 	for _, code := range []int{0, 7} {
 		t.Run(strconv.Itoa(code), func(t *testing.T) {
@@ -219,7 +250,7 @@ func TestExecShellShortCommands(t *testing.T) {
 			out := shellToolCall[map[string]any](t, ctx, set, "exec_shell", args)
 			require.Equal(t, map[string]any{"exit_code": float64(code), "stdout": "out", "stderr": "err", "truncated": false}, out)
 			require.Equal(t, []string{"exec_shell Check short fixture"}, activity)
-			events, err := store.TakeShellCompletions(ctx, shellTestScope, 2)
+			events, err := store.claimExits(ctx, shellTestScope, 2)
 			require.NoError(t, err)
 			require.Empty(t, events)
 		})
@@ -280,7 +311,7 @@ func (p *handoffFixtureProcess) wait() shellWaitResult {
 }
 
 type queryShellReadFailureStore struct {
-	*sqlite.Store
+	*shellTestStore
 	reads int
 }
 
@@ -307,20 +338,21 @@ func checkQueryShellWait(t *testing.T, feishu bool, scenario string) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	store := openShellTestStore(t, t.TempDir())
 	lifetime := t.Context()
 	if scenario == "timeout" || scenario == "refresh failure" {
 		lifetime = WithShellQueryWaitForTest(lifetime, 10*time.Millisecond)
 	}
-	var jobStore conversation.ShellJobStore = store
+	var jobStore shellJobs = store
 	if scenario == "refresh failure" {
 		jobStore = &queryShellReadFailureStore{Store: store}
 	}
 	var shells *BackgroundShells
 	scope := shellTestScope
 	if feishu {
-		scope = conversation.ShellJobScope{ThreadID: -42}
-		shells = NewFeishuBackgroundShells(lifetime, jobStore, t.TempDir(), zap.NewNop())
+		scope = conversation.ShellJobScope{Key: conversation.Key{ThreadID: -42}}
+		store.bind(t, scope.Key)
+		shells = NewScopedBackgroundShells(lifetime, jobStore, nil, true, t.TempDir(), zap.NewNop(), nil)
 		t.Cleanup(shells.Close)
 	} else {
 		shells = newTestBackgroundShells(t, lifetime, jobStore, t.TempDir())
@@ -424,7 +456,7 @@ func checkQueryShellWait(t *testing.T, feishu bool, scenario string) {
 	require.Equal(t, "fixture", completed.Stdout)
 	require.NotNil(t, completed.ExitCode)
 	require.Equal(t, 7, *completed.ExitCode)
-	events, err := store.TakeShellCompletions(ctx, scope, 2)
+	events, err := store.claimExits(ctx, scope, 2)
 	require.NoError(t, err)
 	require.Equal(t, []conversation.ShellCompletion{{ID: started.ID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
 }
@@ -475,7 +507,7 @@ func TestManagedShellInterruptBeforeHandoff(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+			store := openShellTestStore(t, t.TempDir())
 			shells := newTestBackgroundShells(t, t.Context(), store, t.TempDir())
 			process := newHandoffFixtureProcess()
 			release := make(chan struct{})
@@ -512,7 +544,7 @@ func TestManagedShellInterruptBeforeHandoff(t *testing.T) {
 			require.NoError(t, waitShellTest(t, ctx, joined))
 			require.Empty(t, shells.foreground)
 			require.Empty(t, shells.active)
-			events, err := store.TakeShellCompletions(ctx, shellTestScope, 1)
+			events, err := store.claimExits(ctx, shellTestScope, 1)
 			require.NoError(t, err)
 			require.Empty(t, events)
 		})
@@ -522,11 +554,11 @@ func TestManagedShellInterruptBeforeHandoff(t *testing.T) {
 func TestManagedShellResetRacesWithPromotion(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	store := openShellTestStore(t, t.TempDir())
 	reserved, release := make(chan string, 1), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
-	probe := shellLifecycleStore{ShellJobStore: store, afterCreate: func(id string) {
+	probe := shellLifecycleStore{shellJobs: store, afterCreate: func(id string) {
 		reserved <- id
 		select {
 		case <-release:
@@ -564,13 +596,13 @@ func TestManagedShellResetRacesWithPromotion(t *testing.T) {
 	fresh.Generation++
 	_, _, err := shells.status(ctx, fresh, id)
 	require.ErrorIs(t, err, conversation.ErrShellJobNotFound)
-	events, err := store.TakeShellCompletions(ctx, fresh, 1)
+	events, err := store.claimExits(ctx, fresh, 1)
 	require.NoError(t, err)
 	require.Empty(t, events)
 }
 
 type shellLaunchValidationStore struct {
-	*sqlite.Store
+	*shellTestStore
 	afterGeneration func()
 }
 
@@ -585,7 +617,7 @@ func TestManagedShellServiceCancellationBeforeSpawn(t *testing.T) {
 		t.Run(checkpoint, func(t *testing.T) {
 			validation, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+			store := openShellTestStore(t, t.TempDir())
 			// A live tool context is intentional. The service check must be independent.
 			lifetime, stop := context.WithCancel(t.Context())
 			defer stop()
@@ -620,7 +652,7 @@ func TestManagedShellServiceCancellationBeforeSpawn(t *testing.T) {
 }
 
 type shellRunningWriteProbe struct {
-	*sqlite.Store
+	*shellTestStore
 	writing chan struct{}
 	release <-chan struct{}
 }
@@ -640,7 +672,7 @@ func (s shellRunningWriteProbe) SaveShellJob(ctx context.Context, scope conversa
 func TestManagedShellCleanupWhileRunningWriteBlocked(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	store := openShellTestStore(t, t.TempDir())
 	writing, release := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(release) })
 	defer unblock()
@@ -664,7 +696,7 @@ func TestManagedShellCleanupWhileRunningWriteBlocked(t *testing.T) {
 	require.Equal(t, conversation.ShellRunning, current.State)
 	unblock()
 	waitShellTest(t, ctx, job.done)
-	events, err := store.TakeShellCompletions(ctx, shellTestScope, 2)
+	events, err := store.claimExits(ctx, shellTestScope, 2)
 	require.NoError(t, err)
 	require.Equal(t, []conversation.ShellCompletion{{ID: started.ID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
 }
@@ -688,7 +720,7 @@ func TestShellHandoffBoundary(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
-			store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+			store := openShellTestStore(t, t.TempDir())
 			shells := newTestBackgroundShells(t, t.Context(), store, t.TempDir())
 			process := newHandoffFixtureProcess()
 			if tc.exited {
@@ -740,7 +772,7 @@ func TestShellHandoffBoundary(t *testing.T) {
 				}
 			}
 			require.Equal(t, tc.wantErr != "", waitShellTest(t, resultCtx, process.reaped))
-			events, err := store.TakeShellCompletions(t.Context(), shellTestScope, 2)
+			events, err := store.claimExits(t.Context(), shellTestScope, 2)
 			require.NoError(t, err)
 			require.Empty(t, events)
 		})
@@ -750,24 +782,23 @@ func TestShellHandoffBoundary(t *testing.T) {
 func TestShellExitDuringAdmissionQueuesStartupFirst(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+	store := openShellTestStore(t, t.TempDir())
 	process := newHandoffFixtureProcess()
 	probe := shellAdmissionProbe{Store: store, admitted: func() {
 		close(process.exit)
 		close(process.drain)
 	}}
 	wake := make(chan conversation.Key, 2)
-	shells, err := NewBackgroundShells(ctx, probe, []int64{shellTestScope.ChatID}, t.TempDir(), zap.NewNop(), func(key conversation.Key) {
+	shells := NewScopedBackgroundShells(ctx, probe, []int64{shellTestScope.ChatID}, false, t.TempDir(), zap.NewNop(), func(key conversation.Key) {
 		wake <- key
 	})
-	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	var activity []string
 	var premature []conversation.ShellCompletion
 	var claimErr error
 	turn := WithActivitySink(ctx, func(name, detail string) {
 		activity = append(activity, name+" "+detail)
-		premature, claimErr = store.TakeShellCompletions(ctx, shellTestScope, 2)
+		premature, claimErr = store.claimExits(ctx, shellTestScope, 2)
 	})
 	job := manageTestShell(shells, "执行合成任务", process)
 	threshold := make(chan time.Time, 1)
@@ -780,7 +811,7 @@ func TestShellExitDuringAdmissionQueuesStartupFirst(t *testing.T) {
 	require.Equal(t, []string{"shell_handoff 执行合成任务"}, activity)
 	require.Equal(t, shellTestScope.Key, waitShellTest(t, ctx, wake))
 	shells.Close()
-	events, err := store.TakeShellCompletions(ctx, shellTestScope, 2)
+	events, err := store.claimExits(ctx, shellTestScope, 2)
 	require.NoError(t, err)
 	require.Equal(t, []conversation.ShellCompletion{{ID: started.ID, Name: "执行合成任务", State: conversation.ShellExited, ExitCode: 7}}, events)
 	require.Empty(t, wake)
@@ -788,7 +819,7 @@ func TestShellExitDuringAdmissionQueuesStartupFirst(t *testing.T) {
 }
 
 type shellAdmissionProbe struct {
-	*sqlite.Store
+	*shellTestStore
 	admitted func()
 }
 
@@ -802,7 +833,7 @@ func (s shellAdmissionProbe) CreateShellJob(ctx context.Context, scope conversat
 
 func TestBackgroundShellAdmission(t *testing.T) {
 	t.Run("launch failure has no job", func(t *testing.T) {
-		store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+		store := openShellTestStore(t, t.TempDir())
 		shells := newTestBackgroundShells(t, t.Context(), store, filepath.Join(t.TempDir(), "missing"))
 		out, err := shells.execute(t.Context(), shellTestScope, func() bool { return true }, ShellArgs{
 			Command: "printf start", Description: "fixture",
@@ -812,11 +843,11 @@ func TestBackgroundShellAdmission(t *testing.T) {
 	})
 	t.Run("global running job cap across chats and failed reset", func(t *testing.T) {
 		ctx := t.Context()
-		store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+		store := openShellTestStore(t, t.TempDir())
 		other := shellTestScope
 		other.ChatID--
-		shells, err := NewBackgroundShells(WithShellHandoffDelayForTest(ctx, 0), store, []int64{shellTestScope.ChatID, other.ChatID}, shellTestWorkspace(t), zap.NewNop(), nil)
-		require.NoError(t, err)
+		store.bind(t, other.Key)
+		shells := NewScopedBackgroundShells(WithShellHandoffDelayForTest(ctx, 0), store, []int64{shellTestScope.ChatID, other.ChatID}, false, shellTestWorkspace(t), zap.NewNop(), nil)
 		t.Cleanup(shells.Close)
 		if got, ok := shells.Scope(ctx, other.Key); !ok || got != other {
 			t.Fatalf("other authorized chat scope = %+v, %v", got, ok)
@@ -886,13 +917,13 @@ func startTestShell(shells *BackgroundShells, ctx context.Context, scope convers
 }
 
 type shellLifecycleStore struct {
-	conversation.ShellJobStore
+	shellJobs
 	afterCreate  func(string)
 	beforeFinish func(conversation.ShellJob)
 }
 
 func (s shellLifecycleStore) CreateShellJob(ctx context.Context, scope conversation.ShellJobScope, id, name string) (bool, error) {
-	created, err := s.ShellJobStore.CreateShellJob(ctx, scope, id, name)
+	created, err := s.shellJobs.CreateShellJob(ctx, scope, id, name)
 	if created && s.afterCreate != nil {
 		s.afterCreate(id)
 	}
@@ -903,7 +934,7 @@ func (s shellLifecycleStore) SaveShellJob(ctx context.Context, scope conversatio
 	if job.State != conversation.ShellRunning && scope == shellTestScope && s.beforeFinish != nil {
 		s.beforeFinish(job)
 	}
-	return s.ShellJobStore.SaveShellJob(ctx, scope, job)
+	return s.shellJobs.SaveShellJob(ctx, scope, job)
 }
 
 func waitShellTest[T any](t *testing.T, ctx context.Context, ch <-chan T) T {
@@ -922,12 +953,12 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 	t.Run("shutdown overtakes launch", func(t *testing.T) {
 		ctx, stop := context.WithTimeout(t.Context(), 8*time.Second)
 		defer stop()
-		store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+		store := openShellTestStore(t, t.TempDir())
 		workspace := shellTestWorkspace(t)
 		lifetime, cancel := context.WithCancel(ctx)
 		defer cancel()
 		reserved, release := make(chan string, 1), make(chan struct{})
-		delayed := shellLifecycleStore{ShellJobStore: store, afterCreate: func(id string) {
+		delayed := shellLifecycleStore{shellJobs: store, afterCreate: func(id string) {
 			reserved <- id
 			select {
 			case <-release:
@@ -957,9 +988,9 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 	t.Run("reset and shutdown wait for completion", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 		defer cancel()
-		store := openShellTestStore(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+		store := openShellTestStore(t, t.TempDir())
 		completed, release := make(chan conversation.ShellJob, 1), make(chan struct{})
-		delayed := shellLifecycleStore{ShellJobStore: store, beforeFinish: func(job conversation.ShellJob) {
+		delayed := shellLifecycleStore{shellJobs: store, beforeFinish: func(job conversation.ShellJob) {
 			completed <- job
 			select {
 			case <-release:
@@ -990,6 +1021,7 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 		}
 		otherScope := shellTestScope
 		otherScope.ThreadID++
+		store.bind(t, otherScope.Key)
 		other, err := startTestShell(shells, ctx, otherScope, "exec sleep 30", "fixture")
 		if err != nil || other.State != conversation.ShellRunning {
 			t.Fatalf("other topic blocked by reset: %+v, %v", other, err)
@@ -1019,7 +1051,7 @@ func TestBackgroundShellLifecycleRaces(t *testing.T) {
 
 func TestBackgroundShellShutdownAndRestart(t *testing.T) {
 	ctx := t.Context()
-	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
+	path := t.TempDir()
 	workspace := shellTestWorkspace(t)
 	store := openShellTestStore(t, path)
 	lifetime, stop := context.WithCancel(ctx)
@@ -1040,12 +1072,12 @@ func TestBackgroundShellShutdownAndRestart(t *testing.T) {
 	})
 	stop()
 	shells.Close()
-	require.NoError(t, store.Close())
+	require.NoError(t, store.database.Close())
 	reopened := openShellTestStore(t, path)
 	current := newTestBackgroundShells(t, ctx, reopened, workspace)
 	set := ForTurn(current.WithTools(ctx, shellTestScope, nil), nil)
 	interrupted := shellToolCall[conversation.ShellJob](t, ctx, set, "query_shell", map[string]string{"id": running.ID})
-	if interrupted.State != conversation.ShellInterruptedRestart || interrupted.ExitCode == nil || *interrupted.ExitCode != -1 || interrupted.Stdout != "partial" {
+	if interrupted.State != conversation.ShellInterruptedRestart || interrupted.ExitCode != nil || interrupted.Stdout != "partial" {
 		t.Fatalf("interrupted job = %+v", interrupted)
 	}
 	finished := shellToolCall[conversation.ShellJob](t, ctx, set, "query_shell", map[string]string{"id": exited.ID})
@@ -1058,7 +1090,7 @@ func TestBackgroundShellShutdownAndRestart(t *testing.T) {
 }
 
 func TestBackgroundShellAbruptRestart(t *testing.T) {
-	if path := os.Getenv("FLASHCLAW_SHELL_CRASH_DB"); path != "" {
+	if path := os.Getenv("FLASHCLAW_SHELL_CRASH_DIR"); path != "" {
 		store := openShellTestStore(t, path)
 		shells := newTestBackgroundShells(t, t.Context(), store, os.Getenv("FLASHCLAW_SHELL_CRASH_WORKSPACE"))
 		job, err := startTestShell(shells, t.Context(), shellTestScope, "printf once >> launches; sleep 60 & printf '%s\n' \"$!\"; wait", "fixture")
@@ -1079,9 +1111,9 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	defer cancel()
 	workspace := shellTestWorkspace(t)
-	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
+	path := t.TempDir()
 	fixture := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestBackgroundShellAbruptRestart$")
-	fixture.Env = append(os.Environ(), "FLASHCLAW_SHELL_CRASH_DB="+path, "FLASHCLAW_SHELL_CRASH_WORKSPACE="+workspace)
+	fixture.Env = append(os.Environ(), "FLASHCLAW_SHELL_CRASH_DIR="+path, "FLASHCLAW_SHELL_CRASH_WORKSPACE="+workspace)
 	fixture.Stderr = os.Stderr
 	pipe, err := fixture.StdoutPipe()
 	require.NoError(t, err)
@@ -1092,8 +1124,16 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 		t.Fatalf("crash fixture job ID = %q, %v", r.Text(), r.Err())
 	}
 	jobID := r.Text()
-	store := openShellTestStore(t, path)
-	before, err := store.ReadShellJob(ctx, shellTestScope, jobID)
+	database, _ := storetest.Open(t, path)
+	identity := storetest.TelegramIdentity(shellTestScope.Key)
+	scope, err := database.Lookup(ctx, identity, func(_ context.Context, candidate single.Identity) error {
+		if candidate != identity {
+			return single.ErrNotFound
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	before, err := database.ReadJob(ctx, scope, jobID)
 	if err != nil || before.State != conversation.ShellRunning {
 		t.Fatalf("job before crash = %+v, %v", before, err)
 	}
@@ -1107,7 +1147,7 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	}
 	require.NoError(t, fixture.Process.Kill())
 	require.Error(t, fixture.Wait(), "fixture exited successfully after SIGKILL")
-	require.NoError(t, store.Close())
+	require.NoError(t, database.Close())
 	reopened := openShellTestStore(t, path)
 	after := newTestBackgroundShells(t, ctx, reopened, workspace)
 	status, _, err := after.status(ctx, shellTestScope, jobID)

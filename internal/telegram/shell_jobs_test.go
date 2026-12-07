@@ -23,6 +23,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -31,8 +32,8 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	const privateOutput = "fixture-private-shell-value"
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	store := openContextTestStore(t)
 	workspace := t.TempDir()
+	_, channels := storetest.Open(t, workspace)
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("BASH_ENV", "")
 	batches := make(chan []models.Update, 2)
@@ -50,7 +51,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		end := strings.LastIndex(suffix, ") ")
 		return err == nil && end >= 0 && !strings.HasPrefix(suffix[end+2:], "Z ")
 	}
-	model := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+	model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 		current := messages[len(messages)-1].Content
 		set := tools.ForTurn(ctx, tools.New(workspace))
 		run := func(name string, value any) tools.TurnResult {
@@ -116,7 +117,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		}
 		responses <- response{current, result}
 		return "fixture response", nil
-	})
+	}}
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 		switch method {
 		case "setMyCommands":
@@ -136,7 +137,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		defer close(done)
-		done <- run(tools.WithShellQueryWaitForTest(tools.WithShellHandoffDelayForTest(ctx, 0), 0), contextTestToken, []int64{chatID}, userID, model, store, zap.New(core), workspace, opts...)
+		done <- RunScoped(tools.WithShellQueryWaitForTest(tools.WithShellHandoffDelayForTest(ctx, 0), 0), contextTestToken, []int64{chatID}, userID, model, channels, zap.New(core), workspace, "", opts...)
 	}()
 	defer func() {
 		cancel()
@@ -176,6 +177,7 @@ func TestTelegramBackgroundShellWithSQLite(t *testing.T) {
 		t.Fatalf("different topic queried old ID: %+v", r)
 	}
 	otherKey := conversation.Key{ChatID: chatID, ThreadID: otherTopic}
+	store := bindTestTopic(t, channels, userID, otherKey).History
 	timer := conversation.TickerCommand{Action: "set", Name: "poll", Interval: "5m", ExpiresIn: "1h", Description: "Poll " + other}
 	if _, err := timer.Execute(ctx, store, otherKey, time.Now().Add(-5*time.Minute)); err != nil {
 		t.Fatal(err)

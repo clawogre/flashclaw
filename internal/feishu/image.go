@@ -6,8 +6,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"os"
-	"path/filepath"
 	"regexp"
 	"time"
 
@@ -16,7 +14,6 @@ import (
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
@@ -52,40 +49,27 @@ type imageIngress struct {
 	slots chan struct{}
 }
 
-// scopedImages returns the bound catalog or opens the legacy chat catalog.
-func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope sqlite.FeishuScope, allowMissing bool) (vision.Storage, string, error) {
-	if b.scoped != nil {
-		if err := b.scoped.Authorize(ctx, feishuIdentity(scope), key); err != nil {
-			return nil, "", err
-		}
-		return b.scoped.Images, b.scoped.Media.Name(), nil
+func (b bot) scopedImages(ctx context.Context, key conversation.Key, scope feishuScope) (vision.Storage, error) {
+	if err := b.scoped.Authorize(ctx, feishuIdentity(scope), key); err != nil {
+		return nil, err
 	}
-	catalog, dirName, err := b.history.writer.FeishuImageCatalog(ctx, key, scope)
-	if err != nil {
-		return nil, "", err
-	}
-	root := filepath.Join(b.imageRoot, dirName)
-	err = checkImageDirectories(root)
-	if err != nil && (!allowMissing || !errors.Is(err, os.ErrNotExist)) {
-		return nil, "", err
-	}
-	return vision.NewStore(root, catalog), root, err
+	return b.scoped.Images, nil
 }
 
 func (b bot) warnImageReplay(err error) {
-	if err != nil && !errors.Is(err, os.ErrNotExist) {
+	if err != nil {
 		b.logger.Warn("Feishu image replay unavailable")
 	}
 }
 
-func (b bot) imageImportWorkspace(ctx context.Context, scope sqlite.FeishuScope) string {
-	if b.registry != nil && (b.scoped != nil || filepath.IsAbs(b.imageRoot)) && allowsScope(b.cfg, scope) && b.authorizes(scope) {
+func (b bot) imageImportWorkspace(scope feishuScope) string {
+	if b.registry != nil && b.authorizes(scope) {
 		return b.registry.Workspace()
 	}
 	return ""
 }
 
-func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key conversation.Key, images vision.Storage, workspace, root string, claimed func() bool) context.Context {
+func (b bot) bindImageImport(ctx context.Context, scope feishuScope, key conversation.Key, images vision.Storage, workspace string, claimed func() bool) context.Context {
 	if images == nil || workspace == "" {
 		return ctx
 	}
@@ -94,12 +78,6 @@ func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key 
 			return err
 		}
 		if !allowsScope(b.cfg, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
-			return errImageUnavailable
-		}
-		if b.scoped != nil {
-			return nil
-		}
-		if err := checkImageDirectories(root); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return errImageUnavailable
 		}
 		return nil
@@ -113,18 +91,10 @@ func (b bot) bindImageImport(ctx context.Context, scope sqlite.FeishuScope, key 
 		}
 		return checkScope(ctx)
 	}
-	return tools.WithScopedImageImport(ctx, images, workspace, authorize, func(ctx context.Context) error {
-		if err := authorize(ctx); err != nil {
-			return err
-		}
-		if b.scoped != nil {
-			return nil
-		}
-		return prepareImageDirectory(ctx, root)
-	})
+	return tools.WithScopedImageImport(ctx, images, workspace, authorize, authorize)
 }
 
-func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, images vision.Storage) (string, error) {
+func (i *imageIngress) ingest(ctx context.Context, in incoming, images vision.Storage) (string, error) {
 	if i == nil || in.imageKey == "" {
 		return "", errImageUnavailable
 	}
@@ -146,59 +116,11 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, root string, ima
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
 		return "", errImageUnavailable
 	}
-	if root != "" {
-		if err := prepareImageDirectory(ctx, root); err != nil {
-			return "", errImageUnavailable
-		}
-	}
 	id, err := images.Put(ctx, resp.File)
 	if err != nil {
 		return "", errImageUnavailable
 	}
 	return id, nil
-}
-
-// A missing scoped directory is normal until the first image is saved.
-func checkImageDirectories(root string) error {
-	for _, dir := range []string{filepath.Dir(root), root} {
-		if err := checkImageDirectory(dir); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func checkImageDirectory(dir string) error {
-	info, err := os.Lstat(dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || info.Mode().Perm()&0077 != 0 {
-		return errImageUnavailable
-	}
-	return nil
-}
-
-func prepareImageDirectory(ctx context.Context, root string) error {
-	for _, dir := range []string{filepath.Dir(root), root} {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := os.Mkdir(dir, 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return errImageUnavailable
-		}
-		if err := checkImageDirectory(dir); err != nil {
-			return err
-		}
-		parent, err := os.Open(filepath.Dir(dir))
-		if err != nil {
-			return err
-		}
-		if err := errors.Join(parent.Sync(), parent.Close()); err != nil {
-			return err
-		}
-	}
-	return nil
 }
 
 // The SDK reads RawBody eagerly. Apply the limit before handing it a body.

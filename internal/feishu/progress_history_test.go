@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -17,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/turnprogress/progresstest"
 )
@@ -154,8 +154,9 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 				Header: http.Header{"Content-Type": {"application/json"}}}, nil
 		})))
 
+	_, channels := storetest.Open(t, t.TempDir())
 	b := bot{
-		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 		model: progressFixtureModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 			release := releaseB
 			if messages[len(messages)-1].Content == progresstest.Input {
@@ -181,10 +182,9 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		},
 	}
 	ctx := t.Context()
-	store := b.history.writer
-	key, err := store.ResolveFeishuKey(ctx, scopeFor(b.cfg, incoming{chat: "oc_private"}))
-	require.NoError(t, err)
-	progresstest.Seed(t, store, key)
+	scope := scopeFor(b.cfg, incoming{chat: "oc_private"})
+	bound := storetest.Bind(t, channels, feishuIdentity(scope), conversation.Key{})
+	progresstest.Seed(t, bound.History, bound.Key)
 	progresstest.Align()
 
 	q := newInbox(ctx, b.cfg, func(ctx context.Context, in incoming) {

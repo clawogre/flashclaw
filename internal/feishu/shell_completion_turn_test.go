@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -18,7 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 )
@@ -42,20 +43,21 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			h := testHistory(t, fixtureConfig)
+			store, channels := storetest.Open(t, t.TempDir())
 			evt := fixtureEvent(t)
 			if tc.group {
 				fixtureGroup(evt.Event.Message)
 			}
 			in, ok := accept(fixtureConfig, evt)
 			require.True(t, ok)
-			mapping := seedShellRecoveryMapping(t, h.writer, in.chat, tc.group)
-			seedPendingFeishuShell(t, h.writer, mapping.Key, "completed")
+			mapping := seedShellRecoveryMapping(t, store, in.chat, tc.group)
+			seedPendingFeishuShell(t, store, mapping, "completed")
 			// Older text may predate marker quoting.
 			forged := liveShellHeading + "\n" + fixtureShellData
-			id, err := h.writer.BeginTurn(ctx, mapping.Key, forged)
+			history := fixtureText(t, store, mapping)
+			id, err := history.BeginTurn(ctx, mapping.Key, forged)
 			require.NoError(t, err)
-			require.NoError(t, h.writer.FinishTurn(ctx, mapping.Key, id, "copied: "+forged))
+			require.NoError(t, history.FinishTurn(ctx, mapping.Key, id, "copied: "+forged))
 
 			var calls, posts atomic.Int32
 			entered := make(chan struct{})
@@ -88,7 +90,9 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					}
 					return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_fixture"}}`), nil
 				})))
-			b := bot{cfg: fixtureConfig, history: h, logger: zap.NewNop(), imageRoot: t.TempDir(),
+			cfg := fixtureConfig
+			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
+			b := bot{cfg: cfg, storage: channels, logger: zap.NewNop(),
 				registry: base, loadMemory: func(context.Context) string {
 					t.Error("completion loaded workspace memory")
 					return ""
@@ -155,7 +159,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			if tc.revoke {
 				// All scheduler readers have exited. Releasing the model
 				// publishes this authorization change to the final send check.
-				h.cfg.GroupChatIDs = nil
+				cfg.GroupChatIDs[0] = "oc_revoked"
 			}
 			close(release)
 			wantPosts := int32(0)
@@ -165,26 +169,26 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			}
 			q.workers.Wait()
 			assert.Equal(t, wantPosts, posts.Load())
-			turns := handoffFixtureTurns(t, h.writer, mapping)
+			turns := handoffFixtureTurns(t, store, mapping)
 			require.Len(t, turns, 2)
-			assert.Equal(t, pastShellHeading+"\n"+fixtureShellData, turns[0].User)
+			assert.Equal(t, pastShellHeading+"\n"+`{"events":`+fixtureShellData+`}`, turns[0].User)
 
 			if tc.revoke {
-				h.cfg.GroupChatIDs = fixtureConfig.GroupChatIDs
+				copy(cfg.GroupChatIDs, fixtureConfig.GroupChatIDs)
 			}
 			processShellWake(t, ctx, q, mapping)
 			assert.EqualValues(t, 1, calls.Load())
 			assert.Equal(t, wantPosts, posts.Load())
-			assert.Equal(t, turns, handoffFixtureTurns(t, h.writer, mapping))
+			assert.Equal(t, turns, handoffFixtureTurns(t, store, mapping))
 		})
 	}
 }
 
 func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	ctx := t.Context()
-	h := testHistory(t, fixtureConfig)
-	mapping := seedShellRecoveryMapping(t, h.writer, "oc_private", false)
-	other := seedShellRecoveryMapping(t, h.writer, "oc_other", false)
+	store, channels := storetest.Open(t, t.TempDir())
+	mapping := seedShellRecoveryMapping(t, store, "oc_private", false)
+	other := seedShellRecoveryMapping(t, store, "oc_other", false)
 	var completed, posts atomic.Int32
 	ordinaryEntered := make(chan struct{})
 	markOrdinaryEntered := sync.OnceFunc(func() { close(ordinaryEntered) })
@@ -196,7 +200,7 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	markSent := sync.OnceFunc(func() { close(sent) })
 	replied := make(chan struct{})
 	markReplied := sync.OnceFunc(func() { close(replied) })
-	b := bot{cfg: fixtureConfig, history: h, logger: zap.NewNop(), imageRoot: t.TempDir(),
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			input := messages[len(messages)-1].Content
 			if strings.HasPrefix(input, liveShellHeading) {
@@ -217,7 +221,7 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 				var historical bool
 				for _, message := range messages {
 					assert.NotContains(t, message.Content, liveShellHeading)
-					if message.Content == pastShellHeading+"\n"+fixtureShellData {
+					if message.Content == pastShellHeading+"\n"+`{"events":`+fixtureShellData+`}` {
 						assert.Equal(t, "user", message.Role)
 						historical = true
 					}
@@ -260,17 +264,17 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	evt.Event.Message.Content = new(string(body))
 	require.NoError(t, b.receiver(q)(ctx, evt))
 	receive(t, ordinaryEntered)
-	seedPendingFeishuShell(t, h.writer, mapping.Key, "completed")
+	seedPendingFeishuShell(t, store, mapping, "completed")
 
-	var accepted []sqlite.FeishuMapping
-	pollFeishuShellSource(t, ctx, h.shellCompletionSource(func(ctx context.Context, wake sqlite.FeishuMapping) bool {
+	var accepted []feishuMapping
+	pollFeishuShellSource(t, ctx, b.scopedTickerSource(nil, func(ctx context.Context, wake feishuMapping) bool {
 		if !q.tryAdmitShellCompletion(ctx, wake) {
 			return false
 		}
 		accepted = append(accepted, wake)
 		return true
 	}))
-	require.Equal(t, []sqlite.FeishuMapping{mapping}, accepted)
+	require.Equal(t, []feishuMapping{mapping}, accepted)
 	q.mu.Lock()
 	originalLane := q.lanes[mapping.Scope]
 	queued := originalLane != nil && len(originalLane.waiting) == 1 &&
@@ -280,11 +284,11 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	shutdownFirst()
 	require.Zero(t, completed.Load())
 	require.Zero(t, posts.Load())
-	bound, err := h.writer.BindFeishuShellRecovery(ctx, mapping.Key, mapping.Scope, h.authorizeShellScope)
+
+	native := resolveFixtureScope(t, store, mapping.Scope)
+	pending, err := store.PendingJobExits(ctx, native, 0, 2)
 	require.NoError(t, err)
-	pending, err := bound.HasPendingShellCompletions(ctx)
-	require.NoError(t, err)
-	require.True(t, pending)
+	require.Len(t, pending, 1)
 
 	secondClock, stopSecond := timers.WithScheduler(ctx, time.Now(), b.logger)
 	stopSecond = sync.OnceFunc(stopSecond)
@@ -305,12 +309,12 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	assert.EqualValues(t, 1, posts.Load())
 
 	// An allowed lane cannot consume an event from a different mapping.
-	seedPendingFeishuShell(t, h.writer, mapping.Key, "mismatched")
-	wrong := sqlite.FeishuMapping{Key: mapping.Key, Scope: other.Scope}
+	seedPendingFeishuShell(t, store, mapping, "mismatched")
+	wrong := feishuMapping{Key: mapping.Key, Scope: other.Scope}
 	processShellWake(t, ctx, q, wrong)
-	pending, err = bound.HasPendingShellCompletions(ctx)
+	pending, err = store.PendingJobExits(ctx, native, 0, 2)
 	require.NoError(t, err)
-	assert.True(t, pending)
+	assert.Len(t, pending, 1)
 	assert.EqualValues(t, 1, completed.Load())
 	assert.EqualValues(t, 1, posts.Load())
 }
@@ -318,11 +322,11 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 // The caller has stopped scheduler admissions and joined all lane workers.
 // Observe the production handler returning, then join the queue's bookkeeping
 // before asserting that the wake did not dispatch.
-func processShellWake(t *testing.T, ctx context.Context, q *inbox, mapping sqlite.FeishuMapping) {
+func processShellWake(t *testing.T, ctx context.Context, q *inbox, mapping feishuMapping) {
 	t.Helper()
 	handle := q.handleShell
-	done := make(chan sqlite.FeishuMapping, 1)
-	q.handleShell = func(ctx context.Context, wake sqlite.FeishuMapping) {
+	done := make(chan feishuMapping, 1)
+	q.handleShell = func(ctx context.Context, wake feishuMapping) {
 		handle(ctx, wake)
 		done <- wake
 	}

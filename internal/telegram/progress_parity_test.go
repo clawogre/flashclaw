@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -10,7 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/turnprogress/progresstest"
 )
 
@@ -22,9 +22,9 @@ func (parityProgressModel) Summarize(context.Context, string) (string, error) {
 
 func TestPublicProgressFixtureOnTelegramWire(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "history.sqlite3"))
-		require.NoError(t, err)
-		defer func() { require.NoError(t, store.Close()) }()
+		_, channels := storetest.Open(t, t.TempDir())
+		key := reasoningSummaryTestTopic
+		store := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
 		progresstest.Seed(t, store, reasoningSummaryTestTopic)
 		registry := progresstest.Registry(t)
 		b, calls := newReasoningSummaryTestBot(t, nil)
@@ -37,7 +37,7 @@ func TestPublicProgressFixtureOnTelegramWire(t *testing.T) {
 			time.Sleep(2 * time.Second)
 			return progresstest.Finish(ctx), nil
 		}}, store, reasoningSummaryTestTopic)
-		_, err = session.Reply(progress.observe(t.Context()), progresstest.Input)
+		_, err := session.Reply(progress.observe(t.Context()), progresstest.Input)
 		progress.finish()
 		require.NoError(t, err)
 
@@ -57,7 +57,16 @@ func TestTelegramClaimedTimerProgressParity(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
 		key := reasoningSummaryTestTopic
-		store := openContextTestStore(t)
+		store, channels := storetest.Open(t, t.TempDir())
+		identity := storetest.TelegramIdentity(key)
+		bound := storetest.Bind(t, channels, identity, key).History
+		scope, err := store.Lookup(t.Context(), identity, func(_ context.Context, candidate single.Identity) error {
+			if candidate != identity {
+				return single.ErrNotFound
+			}
+			return nil
+		})
+		require.NoError(t, err)
 		for _, event := range progresstest.TimerBatch() {
 			timer := conversation.Ticker{
 				Name: event.Name, Description: event.Description, NextAt: event.ScheduledAt, IntervalMinutes: 3,
@@ -65,12 +74,19 @@ func TestTelegramClaimedTimerProgressParity(t *testing.T) {
 			if event.Last {
 				timer.ExpiresAt = &event.ScheduledAt
 			}
-			require.NoError(t, store.SetTicker(t.Context(), key, timer))
-			fired, err := store.FireTickers(t.Context(), key.ChatID, event.ScheduledAt, 1)
+			require.NoError(t, bound.SetTicker(t.Context(), key, timer))
+			fired, err := store.FireTickers(t.Context(), scope, event.ScheduledAt, 1)
 			require.NoError(t, err)
 			require.Equal(t, 1, fired)
 		}
-		events, err := store.TakeTickerEvents(t.Context(), key, 8)
+		var events []conversation.TickerEvent
+		prepare := bound.PrepareTickerTurn(func(_ int64, claimed []conversation.TickerEvent) {
+			events = claimed
+		})
+		_, claim, err := prepare(t.Context(), key, 8)
+		require.NoError(t, err)
+		require.NotNil(t, claim)
+		_, err = claim(t.Context())
 		require.NoError(t, err)
 		require.Len(t, events, 2)
 		for i, expected := range progresstest.TimerBatch() {
@@ -80,11 +96,10 @@ func TestTelegramClaimedTimerProgressParity(t *testing.T) {
 			require.Equal(t, expected, assertEvent)
 		}
 		require.True(t, time.Now().Equal(progresstest.TimerDisplayTime))
-		ctx := withTopicTickers(t.Context(), store, key, time.Now)
+		tickers := newTopicTickers(bound, key, time.Now)
+		ctx := context.WithValue(t.Context(), tickerTopicKey{}, tickers)
 		progress := startTurnProgress(ctx, b, key)
-		for _, event := range events {
-			tickersIn(ctx).start(&tickerNotice{event: event})
-		}
+		tickersIn(ctx).reportClaim(events)
 		progress.finish()
 		text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text")
 		for len(calls) != 0 {

@@ -10,12 +10,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
 func inboxTimer(in incoming, threadID int) tickerWake {
-	return tickerWake{mapping: sqlite.FeishuMapping{
+	return tickerWake{mapping: feishuMapping{
 		Scope: scopeFor(fixtureConfig, in),
 		Key:   conversation.Key{ThreadID: threadID},
 	}}
@@ -178,14 +177,14 @@ func TestInboxTimerAuthorization(t *testing.T) {
 		var handled []tickerWake
 		q.handleTimer = func(_ context.Context, wake tickerWake) { handled = append(handled, wake) }
 
-		for _, invalid := range []func(*sqlite.FeishuMapping){
-			func(m *sqlite.FeishuMapping) { m.Scope.AppID = "cli_other" },
-			func(m *sqlite.FeishuMapping) { m.Scope.UserOpenID = "ou_other" },
-			func(m *sqlite.FeishuMapping) { m.Scope.ChatKind = "other" },
-			func(m *sqlite.FeishuMapping) { m.Scope.ChatID = "oc_" },
-			func(m *sqlite.FeishuMapping) { m.Scope.ChatID = "oc_unlisted" },
-			func(m *sqlite.FeishuMapping) { m.Key.ChatID = 1 },
-			func(m *sqlite.FeishuMapping) { m.Key.ThreadID = 0 },
+		for _, invalid := range []func(*feishuMapping){
+			func(m *feishuMapping) { m.Scope.AppID = "cli_other" },
+			func(m *feishuMapping) { m.Scope.UserOpenID = "ou_other" },
+			func(m *feishuMapping) { m.Scope.ChatKind = "other" },
+			func(m *feishuMapping) { m.Scope.ChatID = "oc_" },
+			func(m *feishuMapping) { m.Scope.ChatID = "oc_unlisted" },
+			func(m *feishuMapping) { m.Key.ChatID = 1 },
+			func(m *feishuMapping) { m.Key.ThreadID = 0 },
 		} {
 			bad := wake
 			invalid(&bad.mapping)

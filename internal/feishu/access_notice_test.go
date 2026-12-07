@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"sync/atomic"
 	"testing"
 
@@ -20,6 +19,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
 func noticeEvent(t *testing.T) *larkim.P2MessageReceiveV1 {
@@ -78,8 +78,8 @@ func TestAccessNoticeIsolatedFromAuthorizedTurns(t *testing.T) {
 	modelCalls := make(chan string, 16)
 	replies := make(chan string, 16)
 	reactions := make(chan string, 16)
-	history := testHistory(t, fixtureConfig)
-	b := bot{cfg: fixtureConfig, history: history, imageRoot: filepath.Join(t.TempDir(), "images"), logger: logger, notices: notices,
+	store, channels := storetest.Open(t, t.TempDir())
+	b := bot{cfg: fixtureConfig, storage: channels, logger: logger, notices: notices,
 		model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 			modelCalls <- messages[len(messages)-1].Content
 			return "synthetic response", nil
@@ -192,11 +192,10 @@ func TestAccessNoticeIsolatedFromAuthorizedTurns(t *testing.T) {
 	assert.Empty(t, modelCalls)
 	assert.Empty(t, replies)
 	assert.Empty(t, reactions)
-	mappings, err := history.writer.ListFeishuMappings(ctx, b.cfg.AppID, b.cfg.UserOpenID, 0, 10)
-	require.NoError(t, err)
+	mappings := storedFeishuScopes(t, store, b.cfg)
 	var chats []string
 	for _, mapped := range mappings {
-		chats = append(chats, mapped.Scope.ChatID)
+		chats = append(chats, mapped.Identity.Chat)
 	}
 	assert.ElementsMatch(t, []string{"oc_private", "oc_group"}, chats)
 }

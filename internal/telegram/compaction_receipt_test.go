@@ -33,7 +33,7 @@ func TestManualCompactionReceipt(t *testing.T) {
 		{name: "summary failed", failSummary: true, wantCalls: []string{"start", "error"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			store := openContextTestStore(t)
+			store := openTestTopic(t, key).History
 			seed := conversation.Turn{User: strings.Repeat("An older decision. ", 100), Assistant: "Recorded."}
 			appendContextTestTurns(t, store, key, seed)
 			before, _ := loadContextTestTurns(t, store, key)

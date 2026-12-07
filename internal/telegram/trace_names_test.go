@@ -5,7 +5,6 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -21,7 +20,8 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tracing"
 )
 
@@ -37,18 +37,24 @@ func traceNameTestContext(t *testing.T) context.Context {
 	return r.Context(t.Context())
 }
 
+func bindTraceNameTestStore(t *testing.T, channels *single.Channels, chat int64) scopedTraceNames {
+	t.Helper()
+	bindTestTopic(t, channels, 42, conversation.Key{ChatID: chat})
+	return scopedTraceNames{storage: channels, botID: contextTestBotID, userID: 42,
+		authorize: authorizeTopics(contextTestBotID, 42, map[int64]bool{chat: true})}
+}
+
+func openTraceNameTestStore(t *testing.T, chat int64) scopedTraceNames {
+	t.Helper()
+	_, channels := storetest.Open(t, t.TempDir())
+	return bindTraceNameTestStore(t, channels, chat)
+}
+
 func TestChatTraceNamePersistsOnlyGroupNames(t *testing.T) {
 	ctx := traceNameTestContext(t)
-	path := filepath.Join(t.TempDir(), "private", "trace.sqlite")
-	open := func() *sqlite.Store {
-		t.Helper()
-		store, err := sqlite.Open(ctx, path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return store
-	}
-	store := open()
+	dir := t.TempDir()
+	db, channels := storetest.Open(t, dir)
+	store := bindTraceNameTestStore(t, channels, -123)
 	writer := new(chatTraceNameWriter)
 	group := writer.add(-123, store)
 	for _, title := range []string{"旧名字", "  项目\n讨论\u202e fixture-secret  ", ""} {
@@ -60,18 +66,18 @@ func TestChatTraceNamePersistsOnlyGroupNames(t *testing.T) {
 		t.Fatalf("private display name = %q", got)
 	}
 	writer.flush(ctx, false)
-	require.NoError(t, store.Close())
-	store = open()
-	defer store.Close()
+	require.NoError(t, db.Close())
+	_, reopened := storetest.Open(t, dir)
+	store.storage = reopened
 	// A newly recreated worker with no Telegram message or bot reference can
 	// resolve the persisted name (the startup ticker/completion path).
 	if got := (&chatTraceName{chatID: -123, store: store}).resolve(ctx, nil); got != "项目 讨论 fixture-secret" {
 		t.Fatalf("restarted group display name = %q", got)
 	}
-	if got, err := store.TelegramGroupTraceName(ctx, 21); err != nil || got != "" {
+	if got, err := store.TelegramGroupTraceName(ctx, 21); !errors.Is(err, single.ErrNotFound) || got != "" {
 		t.Fatalf("private name persisted: %q, %v", got, err)
 	}
-	if got, err := store.TelegramGroupTraceName(ctx, -124); err != nil || got != "" {
+	if got, err := store.TelegramGroupTraceName(ctx, -124); !errors.Is(err, single.ErrNotFound) || got != "" {
 		t.Fatalf("another chat got the name: %q, %v", got, err)
 	}
 }
@@ -89,7 +95,7 @@ func TestChatTraceNameQueriesOnlyOnceOnColdCache(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := traceNameTestContext(t)
-			store := openContextTestStore(t)
+			store := openTraceNameTestStore(t, -123)
 			var calls atomic.Int32
 			opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 				if method != "getChat" || r.FormValue("chat_id") != "-123" {
@@ -130,7 +136,7 @@ func TestChatTraceNameQueriesOnlyOnceOnColdCache(t *testing.T) {
 func TestChatTraceNameMessageWinsInFlightLookup(t *testing.T) {
 	ctx, cancel := context.WithCancel(traceNameTestContext(t))
 	defer cancel()
-	store := openContextTestStore(t)
+	store := openTraceNameTestStore(t, -123)
 	entered, release := make(chan struct{}), make(chan struct{})
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, _ string) {
 		close(entered)
@@ -161,7 +167,6 @@ func TestChatTraceNameMessageWinsInFlightLookup(t *testing.T) {
 }
 
 type traceNameDispatchStore struct {
-	emptyContextStore
 	slowChat         int64
 	entered, release chan struct{}
 }
@@ -210,21 +215,30 @@ func TestSlowTraceNameSaveDoesNotBlockAnotherGroupsUpdate(t *testing.T) {
 			seen <- messages[len(messages)-1].Content
 			return "answer", nil
 		})
+		workspace := t.TempDir()
+		_, channels := storetest.Open(t, workspace)
+		writer := new(chatTraceNameWriter)
+		slowLabel := writer.add(slowGroup, store)
+		otherLabel := writer.add(otherGroup, store)
+		stopWriter := writer.start(ctx)
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, contextTestToken, []int64{slowGroup, otherGroup}, owner, m, store, zap.NewNop(), t.TempDir(), opts...)
+			done <- RunScoped(ctx, contextTestToken, []int64{slowGroup, otherGroup}, owner, m, channels, zap.NewNop(), workspace, "", opts...)
 		}()
 		defer func() {
 			close(store.release)
 			cancel()
+			stopWriter()
 			assert.NoError(t, <-done)
 		}()
 		slow := update(1, 1, 20, slowGroup, owner, "")
 		slow.Message.Chat.Title = "Slow cache"
+		slowLabel.observeMessage(ctx, slow.Message)
+		waitTicker(t, ctx, store.entered)
 		other := update(2, 2, 20, otherGroup, owner, "other group's message")
 		other.Message.Chat.Title = "Unrelated group"
+		otherLabel.observeMessage(ctx, other.Message)
 		updates <- []models.Update{slow, other}
-		waitTicker(t, ctx, store.entered)
 		synctest.Wait() // Do not advance time to the write's deadline.
 		select {
 		case got := <-seen:
@@ -377,7 +391,7 @@ func TestChatTraceNameUsesRoutedTopic(t *testing.T) {
 
 func TestChatTraceNameForRestoredAutomaticTurns(t *testing.T) {
 	ctx := traceNameTestContext(t)
-	store := openContextTestStore(t)
+	store := openTraceNameTestStore(t, -123)
 	const chatID = -123
 	require.NoError(t, store.SaveTelegramGroupTraceName(ctx, chatID, "Cached forum"))
 	var calls atomic.Int32

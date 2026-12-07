@@ -241,3 +241,48 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 		t.Fatalf("generation counts = %v", counts)
 	}
 }
+
+type fallbackMemorySummary struct{ summaryModel }
+
+func (fallbackMemorySummary) SummarizeMemory(context.Context, string, string) (string, error) {
+	panic("memory summarizer called after worker initialization failed")
+}
+
+func TestMemoryStartupFailureKeepsReadOnlyMarkdown(t *testing.T) {
+	dir, data := t.TempDir(), t.TempDir()
+	layout := workspace.Layout{WorkDir: dir, DataDir: data}
+	cfg := config.Config{
+		Storage: config.Storage{DBPath: filepath.Join(data, single.Filename)},
+		Memory:  config.Memory{Enabled: true},
+	}
+	ctx := t.Context()
+	require.NoError(t, initStorage(ctx, cfg.Storage, layout))
+	store, err := single.OpenExisting(ctx, cfg.Storage.DBPath)
+	require.NoError(t, err)
+	_, err = store.ActivateRollups(ctx, "2026-12-01", "UTC")
+	require.NoError(t, err)
+	require.NoError(t, store.Close())
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "memory"), 0700))
+	note := filepath.Join(dir, "memory", "MEMORY.md")
+	require.NoError(t, os.WriteFile(note, []byte("fixture preference"), 0600))
+
+	// A file where the worker needs a directory forces initialization to fail.
+	badPeriods := filepath.Join(data, "memory")
+	require.NoError(t, os.WriteFile(badPeriods, []byte("fixture obstruction"), 0600))
+	served := false
+	err = withStorage(ctx, zap.NewNop(), cfg, layout, nil, fallbackMemorySummary{}, 1,
+		func(ctx context.Context, _ *single.Channels, _ string, load func(context.Context) string) error {
+			served = true
+			require.NotNil(t, load)
+			require.JSONEq(t, `[{"file":"MEMORY.md","text":"fixture preference"}]`, load(ctx))
+			return nil
+		})
+	require.NoError(t, err)
+	require.True(t, served)
+	body, err := os.ReadFile(note)
+	require.NoError(t, err)
+	require.Equal(t, "fixture preference", string(body))
+	body, err = os.ReadFile(badPeriods)
+	require.NoError(t, err)
+	require.Equal(t, "fixture obstruction", string(body))
+}

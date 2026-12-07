@@ -117,7 +117,7 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				key := tickerTestKey
-				store := openContextTestStore(t)
+				store := openTestTopic(t, key).History
 				id, err := store.BeginTurn(t.Context(), key, conversation.RestartEvent)
 				require.NoError(t, err)
 				require.NoError(t, store.FinishTurn(t.Context(), key, id, "prior answer"))

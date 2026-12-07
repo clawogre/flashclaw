@@ -12,13 +12,13 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
 )
 
 var errFixtureClaim = errors.New("synthetic transient storage failure")
 
 type completionClaimFault struct {
-	*sqlite.Store
+	*single.TextHistory
 	failFirstGeneration bool
 	claimFailures       int
 	generationReads     []int64
@@ -31,32 +31,34 @@ func (s *completionClaimFault) ShellGeneration(ctx context.Context, key conversa
 		s.generationReads = append(s.generationReads, -1)
 		return 0, errFixtureClaim
 	}
-	g, err := s.Store.ShellGeneration(ctx, key)
+	g, err := s.TextHistory.ShellGeneration(ctx, key)
 	s.generationReads = append(s.generationReads, g)
 	return g, err
 }
 
-func (s *completionClaimFault) TakeShellCompletions(ctx context.Context, scope conversation.ShellJobScope, limit int) ([]conversation.ShellCompletion, error) {
+func (s *completionClaimFault) ClaimShellExits(ctx context.Context, scope conversation.ShellJobScope, turnID int64, limit int) (int64, []conversation.ShellCompletion, error) {
 	s.claimScopes = append(s.claimScopes, scope)
 	s.claimTimes = append(s.claimTimes, time.Now())
 	if len(s.claimScopes) <= s.claimFailures {
-		return nil, errFixtureClaim
+		return 0, nil, errFixtureClaim
 	}
-	return s.Store.TakeShellCompletions(ctx, scope, limit)
+	return s.TextHistory.ClaimShellExits(ctx, scope, turnID, limit)
 }
 
-func seedCompletionForRetry(t *testing.T, ctx context.Context, s *sqlite.Store, id string) conversation.ShellJobScope {
+func seedCompletionForRetry(t *testing.T, ctx context.Context, lane testLane, id string) conversation.ShellJobScope {
 	t.Helper()
-	key := conversation.Key{ChatID: -31, ThreadID: 42}
-	g, err := s.ShellGeneration(ctx, key)
+	key := lane.Key
+	var jobs single.ChannelJobs
+	jobs.Bind(lane.ChannelSession)
+	g, err := jobs.ShellGeneration(ctx, key)
 	require.NoError(t, err)
 	scope := conversation.ShellJobScope{Key: key, Generation: g}
-	if created, err := s.CreateShellJob(ctx, scope, id, ""); err != nil || !created {
+	if created, err := jobs.CreateShellJob(ctx, scope, id, ""); err != nil || !created {
 		t.Fatalf("create shell record: %t, %v", created, err)
 	}
 	code := 7
 	job := conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &code}
-	if queued, err := s.RecordShellExit(ctx, scope, job); err != nil || !queued {
+	if queued, err := jobs.RecordShellExit(ctx, scope, job); err != nil || !queued {
 		t.Fatalf("seed pending event: %t, %v", queued, err)
 	}
 	return scope
@@ -79,11 +81,12 @@ func awaitRetryTopicItem(ctx context.Context, q *topicInbox) <-chan completionRe
 func TestIdleShellCompletionRetriesTransientFailure(t *testing.T) {
 	for _, stage := range []string{"generation", "claim"} {
 		t.Run(stage, func(t *testing.T) {
-			store := openContextTestStore(t)
+			lane := openTestLane(t, conversation.Key{ChatID: -31, ThreadID: 42})
+			store := lane.History
 			const id = "local-retry-fixture"
-			scope := seedCompletionForRetry(t, t.Context(), store, id)
+			scope := seedCompletionForRetry(t, t.Context(), lane, id)
 			synctest.Test(t, func(t *testing.T) {
-				wrapped := &completionClaimFault{Store: store, failFirstGeneration: stage == "generation"}
+				wrapped := &completionClaimFault{TextHistory: store, failFirstGeneration: stage == "generation"}
 				if stage == "claim" {
 					wrapped.claimFailures = 1
 				}
@@ -99,7 +102,8 @@ func TestIdleShellCompletionRetriesTransientFailure(t *testing.T) {
 				if len(wrapped.generationReads) != 2 || time.Since(start) != time.Second {
 					t.Fatalf("retry state = %v after %s", wrapped.generationReads, time.Since(start))
 				}
-				if replay, err := store.TakeShellCompletions(ctx, scope, 1); err != nil || len(replay) != 0 {
+				require.Positive(t, got.item.completion.turnID)
+				if replay, err := lane.database.PendingJobExits(ctx, lane.scope, scope.Generation, 1); err != nil || len(replay) != 0 {
 					t.Fatalf("claimed event still pending: %v, %v", replay, err)
 				}
 			})
@@ -108,10 +112,11 @@ func TestIdleShellCompletionRetriesTransientFailure(t *testing.T) {
 }
 
 func TestShellCompletionBackoffYieldsToInputAndReset(t *testing.T) {
-	store := openContextTestStore(t)
-	old := seedCompletionForRetry(t, t.Context(), store, "old-event")
+	lane := openTestLane(t, conversation.Key{ChatID: -31, ThreadID: 42})
+	store := lane.History
+	old := seedCompletionForRetry(t, t.Context(), lane, "old-event")
 	synctest.Test(t, func(t *testing.T) {
-		wrapped := &completionClaimFault{Store: store, claimFailures: 100}
+		wrapped := &completionClaimFault{TextHistory: store, claimFailures: 100}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		ctx = withTopicShellCompletions(ctx, wrapped, old.Key)
@@ -145,7 +150,7 @@ func TestShellCompletionBackoffYieldsToInputAndReset(t *testing.T) {
 		if err := store.ResetContext(ctx, old.Key); err != nil {
 			t.Fatal(err)
 		}
-		fresh := seedCompletionForRetry(t, ctx, store, "new-event")
+		fresh := seedCompletionForRetry(t, ctx, lane, "new-event")
 		wrapped.claimFailures = 0
 		got := <-awaitRetryTopicItem(ctx, queue)
 		if !got.ok || got.item.completion == nil || got.item.completion.scope != fresh || got.item.completion.event.ID != "new-event" {
@@ -174,9 +179,10 @@ func TestShellCompletionBackoffYieldsToInputAndReset(t *testing.T) {
 }
 
 func TestEmptyShellCompletionRetryStopsChecking(t *testing.T) {
-	store := openContextTestStore(t)
+	lane := openTestLane(t, conversation.Key{ChatID: -31, ThreadID: 42})
+	store := lane.History
 	synctest.Test(t, func(t *testing.T) {
-		wrapped := &completionClaimFault{Store: store, claimFailures: 1}
+		wrapped := &completionClaimFault{TextHistory: store, claimFailures: 1}
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		ctx = withTopicShellCompletions(ctx, wrapped, conversation.Key{ChatID: -31, ThreadID: 42})

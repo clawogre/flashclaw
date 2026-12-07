@@ -25,7 +25,8 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -42,23 +43,38 @@ type shellExitObservation struct {
 }
 
 type shellCompletionProbe struct {
-	*sqlite.Store
+	*single.TextHistory
+	jobs       single.ChannelJobs
 	exits      chan shellExitObservation
 	beforeExit func(context.Context, conversation.ShellJob)
 	afterReset func()
+}
+
+func newShellCompletionProbe(lane *single.ChannelSession) *shellCompletionProbe {
+	probe := &shellCompletionProbe{TextHistory: lane.History, exits: make(chan shellExitObservation, 8)}
+	probe.jobs.Bind(lane)
+	return probe
+}
+
+func (s *shellCompletionProbe) CreateShellJob(ctx context.Context, scope conversation.ShellJobScope, id, name string) (bool, error) {
+	return s.jobs.CreateShellJob(ctx, scope, id, name)
+}
+
+func (s *shellCompletionProbe) SaveShellJob(ctx context.Context, scope conversation.ShellJobScope, job conversation.ShellJob) error {
+	return s.jobs.SaveShellJob(ctx, scope, job)
 }
 
 func (s *shellCompletionProbe) RecordShellExit(ctx context.Context, scope conversation.ShellJobScope, job conversation.ShellJob) (bool, error) {
 	if s.beforeExit != nil {
 		s.beforeExit(ctx, job)
 	}
-	pending, err := s.Store.RecordShellExit(ctx, scope, job)
+	pending, err := s.jobs.RecordShellExit(ctx, scope, job)
 	s.exits <- shellExitObservation{scope: scope, job: job, pending: pending, err: err}
 	return pending, err
 }
 
 func (s *shellCompletionProbe) ResetContext(ctx context.Context, key conversation.Key) error {
-	err := s.Store.ResetContext(ctx, key)
+	err := s.TextHistory.ResetContext(ctx, key)
 	if err == nil && s.afterReset != nil {
 		s.afterReset()
 	}
@@ -72,7 +88,7 @@ func shellCompletionWorkspace(t *testing.T) string {
 	return t.TempDir()
 }
 
-func startShellBotFixture(t *testing.T, ctx context.Context, provider conversation.Model, store conversation.ContextStore, workspace string) (chan<- []models.Update, <-chan contextTestOutput, func()) {
+func startShellBotFixture(t *testing.T, ctx context.Context, provider conversation.Model, channels *single.Channels, key conversation.Key, workspace string) (chan<- []models.Update, <-chan contextTestOutput, func()) {
 	t.Helper()
 	batches := make(chan []models.Update, 4)
 	outputs := make(chan contextTestOutput, 32)
@@ -94,7 +110,7 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 	ctx, cancel := context.WithCancel(tools.WithShellHandoffDelayForTest(ctx, 0))
 	done := make(chan error, 1)
 	go func() {
-		done <- run(ctx, contextTestToken, []int64{tickerTestKey.ChatID}, 710, provider, store, zap.NewNop(), workspace, opts...)
+		done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, 710, provider, channels, zap.NewNop(), workspace, "", opts...)
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()
@@ -104,18 +120,17 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 	return batches, outputs, stop
 }
 
-func startShellTopicFixture(t *testing.T, ctx context.Context, provider conversation.Model, store *shellCompletionProbe, tickerStore conversation.TickerStore, workspace string) (*topicInbox, <-chan contextTestOutput, *topicTickers) {
+func startShellTopicFixture(t *testing.T, ctx context.Context, provider conversation.Model, store *shellCompletionProbe, tickerStore topicTickerStore, workspace string) (*topicInbox, <-chan contextTestOutput, *topicTickers) {
 	t.Helper()
 	ctx = withTopicShellCompletions(ctx, store, tickerTestKey)
 	shellDone := shellCompletionsIn(ctx)
-	shells, err := tools.NewBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 0), store, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) {
+	shells := tools.NewScopedBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 0), store, []int64{tickerTestKey.ChatID}, false, workspace, zap.NewNop(), func(key conversation.Key) {
 		if key != tickerTestKey {
 			t.Errorf("shell woke wrong topic: %+v", key)
 			return
 		}
 		shellDone.signal()
 	})
-	require.NoError(t, err)
 	t.Cleanup(shells.Close)
 	ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	return startTickerTopic(t, ctx, provider, store, tickerStore)
@@ -224,10 +239,10 @@ func checkShellSilentProgress(t *testing.T, ctx context.Context, outputs <-chan 
 	}
 }
 
-func checkObservedShellExit(t *testing.T, got shellExitObservation, id string, code int, pending bool) {
+func checkObservedShellExit(t *testing.T, got shellExitObservation, key conversation.Key, id string, code int, pending bool) {
 	t.Helper()
 	if got.err != nil || got.job.ID != id || got.job.State != conversation.ShellExited || got.job.ExitCode == nil ||
-		*got.job.ExitCode != code || got.pending != pending || got.scope.Key != tickerTestKey {
+		*got.job.ExitCode != code || got.pending != pending || got.scope.Key != key {
 		t.Fatalf("observed shell exit = %+v", got)
 	}
 }
@@ -237,7 +252,9 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
 			workspace := shellCompletionWorkspace(t)
-			probe := &shellCompletionProbe{Store: openContextTestStore(t), exits: make(chan shellExitObservation, 8)}
+			database, channels := storetest.Open(t, t.TempDir())
+			lane := bindTestLane(t, database, channels, tickerTestKey)
+			probe := newShellCompletionProbe(lane.ChannelSession)
 			queue, outputs, tickers := startShellTopicFixture(t, ctx, provider, probe, probe, workspace)
 			key := tickerTestKey
 			other := conversation.Key{ChatID: key.ChatID, ThreadID: key.ThreadID + 1}
@@ -268,9 +285,10 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "Ordinary fixture complete")
 
 			seedTicker(t, probe, key)
-			pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
+			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 			// Seed the other topic after polling so only the current topic has a live event.
-			seedTicker(t, probe, other)
+			otherLane := bindTestLane(t, database, channels, other)
+			seedTicker(t, otherLane.History, other)
 			req = waitTicker(t, ctx, requests)
 			checkWire(req)
 			checkTickerEvents(t, req.items[len(req.items)-1].text, 5)
@@ -290,7 +308,7 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			remaining, err := probe.ListTickers(ctx, key, tickerTestStart)
 			require.NoError(t, err)
 			require.Empty(t, remaining)
-			remaining, err = probe.ListTickers(ctx, other, tickerTestStart)
+			remaining, err = otherLane.History.ListTickers(ctx, other, tickerTestStart)
 			require.NoError(t, err)
 			require.Len(t, remaining, 1)
 			req.reply <- tickerTestResponse{text: "Timer fixture complete"}
@@ -300,7 +318,7 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 
 			releaseShellFixture(t, workspace, "timer-launch")
 			timerExit := waitTicker(t, ctx, probe.exits)
-			checkObservedShellExit(t, timerExit, timerJob.ID, 0, true)
+			checkObservedShellExit(t, timerExit, tickerTestKey, timerJob.ID, 0, true)
 			secretPath := filepath.Join(workspace, "read-fixture")
 			writePath := filepath.Join(workspace, "write-fixture")
 			require.NoError(t, os.WriteFile(secretPath, []byte("synthetic read sentinel"), 0600))
@@ -339,7 +357,7 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 
 			releaseShellFixture(t, workspace, "completion-launch")
 			chainedExit := waitTicker(t, ctx, probe.exits)
-			checkObservedShellExit(t, chainedExit, chained.ID, 0, true)
+			checkObservedShellExit(t, chainedExit, tickerTestKey, chained.ID, 0, true)
 			require.Equal(t, timerExit.scope, chainedExit.scope)
 			req = waitTicker(t, ctx, requests)
 			checkWire(req)
@@ -355,10 +373,11 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
 			workspace := shellCompletionWorkspace(t)
-			probe := &shellCompletionProbe{Store: openContextTestStore(t), exits: make(chan shellExitObservation, 8)}
-			batches, outputs, _ := startShellBotFixture(t, ctx, provider, probe, workspace)
+			_, channels := storetest.Open(t, t.TempDir())
+			key := conversation.Key{ChatID: -40, ThreadID: tickerTestKey.ThreadID}
+			batches, outputs, _ := startShellBotFixture(t, ctx, provider, channels, key, workspace)
 			send := func(id int64, thread int, text string) {
-				batches <- []models.Update{update(id, int(id), thread, tickerTestKey.ChatID, 710, text)}
+				batches <- []models.Update{update(id, int(id), thread, key.ChatID, 710, text)}
 			}
 			thread := tickerTestKey.ThreadID
 			otherThread := thread + 1
@@ -375,20 +394,22 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			waitShellFixtureAnswer(t, ctx, outputs, thread, "Fixture started")
 
 			releaseShellFixture(t, workspace, "release")
-			checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), id, 0, true)
 			completion := waitTicker(t, ctx, requests)
 			checkTelegramToolCatalog(t, completion)
 			envelope := checkLiveShellEvents(t, completion, shellEvent(id, 0))
 			joined := rand.Text()
-			scope := conversation.ShellJobScope{Key: tickerTestKey}
-			generation, err := probe.ShellGeneration(ctx, scope.Key)
+			scope := conversation.ShellJobScope{Key: key}
+			lane := bindTestTopic(t, channels, 710, key)
+			var jobs single.ChannelJobs
+			jobs.Bind(lane)
+			generation, err := jobs.ShellGeneration(ctx, scope.Key)
 			require.NoError(t, err)
 			scope.Generation = generation
-			created, err := probe.CreateShellJob(ctx, scope, joined, "发布 RPM")
+			created, err := jobs.CreateShellJob(ctx, scope, joined, "发布 RPM")
 			require.NoError(t, err)
 			require.True(t, created)
 			code := 9
-			queued, err := probe.Store.RecordShellExit(ctx, scope, conversation.ShellJob{ID: joined, State: conversation.ShellExited, ExitCode: &code})
+			queued, err := jobs.RecordShellExit(ctx, scope, conversation.ShellJob{ID: joined, State: conversation.ShellExited, ExitCode: &code})
 			require.NoError(t, err)
 			require.True(t, queued)
 			completion.reply <- tickerTestResponse{text: "Unpublished tool round text", calls: []tickerTestCall{
@@ -470,9 +491,9 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	t.Helper()
 	ctx, requests, provider := tickerTestModel(t, backend)
 	workspace := shellCompletionWorkspace(t)
-	store := openContextTestStore(t)
-	probe := &shellCompletionProbe{Store: store, exits: make(chan shellExitObservation, 8)}
-	gate := &tickerListGate{TickerStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+	lane := openTestLane(t, tickerTestKey)
+	probe := newShellCompletionProbe(lane.ChannelSession)
+	gate := &tickerListGate{topicTickerStore: lane.History, entered: make(chan struct{}), release: make(chan struct{})}
 	queue, outputs, _ := startShellTopicFixture(t, ctx, provider, probe, gate, workspace)
 	queue.enqueue(incoming{messageID: 1, text: "Explicit background fixture request"})
 	req := waitTicker(t, ctx, requests)
@@ -485,7 +506,7 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	checkLiveShellEvents(t, req)
 	first := shellFixtureJob(t, req, "first", conversation.ShellRunning).ID
 	releaseShellFixture(t, workspace, "first")
-	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), first, 7, true)
+	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), tickerTestKey, first, 7, true)
 	if !nextRequest {
 		req.reply <- tickerTestResponse{text: "Initial answer"}
 		waitShellFixtureAnswer(t, ctx, outputs, tickerTestKey.ThreadID, "Initial answer")
@@ -501,7 +522,7 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"list", "manage_ticker", `{"action":"list"}`}}}
 	waitTicker(t, ctx, gate.entered)
 	releaseShellFixture(t, workspace, "second")
-	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), second, 0, true)
+	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), tickerTestKey, second, 0, true)
 	select {
 	case req := <-requests:
 		t.Fatalf("completion interrupted a pending tool: %+v", req.items)
@@ -529,7 +550,7 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 	require.NotContains(t, progress, second)
 	require.Contains(t, progress, "🔎 查询任务：「构建 RPM」")
 	require.NotContains(t, progress, "fixture stdout")
-	if threads, err := store.PendingShellCompletionTopics(ctx, tickerTestKey.ChatID, 2); err != nil || len(threads) != 0 {
+	if threads, err := lane.database.PendingJobExits(ctx, lane.scope, 0, 2); err != nil || len(threads) != 0 {
 		t.Fatalf("claimed completions remained pending: %v, %v", threads, err)
 	}
 	queue.enqueue(incoming{messageID: 2, text: "Next direct request"})
@@ -545,22 +566,21 @@ func testShellCompletionBusy(t *testing.T, backend string, nextRequest bool) {
 func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	ctx, requests, provider := tickerTestModel(t, "openai")
 	workspace := shellCompletionWorkspace(t)
-	store := openContextTestStore(t)
+	lane := openTestLane(t, tickerTestKey)
+	store := lane.History
 	exitObserved, releaseWrite, resetCommitted := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(releaseWrite) })
-	probe := &shellCompletionProbe{
-		Store: store, exits: make(chan shellExitObservation, 8),
-		beforeExit: func(ctx context.Context, job conversation.ShellJob) {
-			if *job.ExitCode == 29 {
-				close(exitObserved)
-				select {
-				case <-releaseWrite:
-				case <-ctx.Done():
-				}
+	probe := newShellCompletionProbe(lane.ChannelSession)
+	probe.beforeExit = func(ctx context.Context, job conversation.ShellJob) {
+		if *job.ExitCode == 29 {
+			close(exitObserved)
+			select {
+			case <-releaseWrite:
+			case <-ctx.Done():
 			}
-		},
-		afterReset: func() { close(resetCommitted) },
+		}
 	}
+	probe.afterReset = func() { close(resetCommitted) }
 	queue, outputs, _ := startShellTopicFixture(t, ctx, provider, probe, store, workspace)
 	t.Cleanup(unblock)
 	queue.enqueue(incoming{messageID: 1, text: "Run two background fixtures"})
@@ -570,7 +590,7 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	queued := shellFixtureJob(t, req, "before-reset", conversation.ShellRunning).ID
 	racing := shellFixtureJob(t, req, "races-reset", conversation.ShellRunning).ID
 	releaseShellFixture(t, workspace, "before-reset")
-	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), queued, 23, true)
+	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), tickerTestKey, queued, 23, true)
 	releaseShellFixture(t, workspace, "races-reset")
 	waitTicker(t, ctx, exitObserved)
 	queue.enqueue(incoming{messageID: 2, command: commandNew})
@@ -583,14 +603,14 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	waitTicker(t, ctx, resetCommitted)
 	unblock()
 	raced := waitTicker(t, ctx, probe.exits)
-	checkObservedShellExit(t, raced, racing, 29, false)
+	checkObservedShellExit(t, raced, tickerTestKey, racing, 29, false)
 	if raced.scope.Generation != 0 {
 		t.Fatalf("recorded racing exit against generation %d", raced.scope.Generation)
 	}
 	if out := waitTicker(t, ctx, outputs); out.method != "sendMessage" || out.form.Get("text") != "已开启新对话。" {
 		t.Fatalf("reset reply = %+v", out)
 	}
-	if threads, err := store.PendingShellCompletionTopics(ctx, tickerTestKey.ChatID, 2); err != nil || len(threads) != 0 {
+	if threads, err := lane.database.PendingJobExits(ctx, lane.scope, 1, 2); err != nil || len(threads) != 0 {
 		t.Fatalf("reset retained completion events: %v, %v", threads, err)
 	}
 	fresh := conversation.ShellJobScope{Key: tickerTestKey, Generation: 1}
@@ -611,7 +631,7 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	waitShellFixtureAnswer(t, ctx, outputs, tickerTestKey.ThreadID, "Started fresh fixture")
 	releaseShellFixture(t, workspace, "fresh")
 	exited := waitTicker(t, ctx, probe.exits)
-	checkObservedShellExit(t, exited, started.ID, 0, true)
+	checkObservedShellExit(t, exited, tickerTestKey, started.ID, 0, true)
 	if exited.scope != fresh {
 		t.Fatalf("new job exit scope = %+v, want %+v", exited.scope, fresh)
 	}
@@ -624,31 +644,28 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	ctx, requests, provider := tickerTestModel(t, "codex")
 	workspace := shellCompletionWorkspace(t)
-	path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
-	previous, err := sqlite.Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = previous.Close() })
-	require.NoError(t, previous.ResetContext(ctx, tickerTestKey))
-	scope := conversation.ShellJobScope{Key: tickerTestKey, Generation: 1}
+	dir := t.TempDir()
+	previous, channels := storetest.Open(t, dir)
+	key := conversation.Key{ChatID: -40, ThreadID: tickerTestKey.ThreadID}
+	lane := bindTestTopic(t, channels, 710, key)
+	require.NoError(t, lane.History.ResetContext(ctx, key))
+	scope := conversation.ShellJobScope{Key: key, Generation: 1}
 	observed, releaseWrite := make(chan struct{}), make(chan struct{})
 	unblock := sync.OnceFunc(func() { close(releaseWrite) })
-	probe := &shellCompletionProbe{
-		Store: previous, exits: make(chan shellExitObservation, 8),
-		beforeExit: func(ctx context.Context, job conversation.ShellJob) {
-			if *job.ExitCode == 9 {
-				close(observed)
-				select {
-				case <-releaseWrite:
-				case <-ctx.Done():
-				}
+	probe := newShellCompletionProbe(lane)
+	probe.beforeExit = func(ctx context.Context, job conversation.ShellJob) {
+		if *job.ExitCode == 9 {
+			close(observed)
+			select {
+			case <-releaseWrite:
+			case <-ctx.Done():
 			}
-		},
+		}
 	}
 	lifetime, stop := context.WithCancel(ctx)
 	defer stop()
 	wakes := make(chan conversation.Key, 8)
-	shells, err := tools.NewBackgroundShells(tools.WithShellHandoffDelayForTest(lifetime, 0), probe, []int64{tickerTestKey.ChatID}, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
-	require.NoError(t, err)
+	shells := tools.NewScopedBackgroundShells(tools.WithShellHandoffDelayForTest(lifetime, 0), probe, []int64{key.ChatID}, false, workspace, zap.NewNop(), func(key conversation.Key) { wakes <- key })
 	t.Cleanup(shells.Close)
 	t.Cleanup(unblock)
 	set := tools.ForTurn(shells.WithTools(ctx, scope, func() bool { return true }), nil)
@@ -666,16 +683,17 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 		return result.ID
 	}
 	claimed := start("exit 14")
-	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), claimed, 14, true)
-	if key := waitTicker(t, ctx, wakes); key != tickerTestKey {
-		t.Fatalf("wake key = %+v", key)
+	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), key, claimed, 14, true)
+	if woke := waitTicker(t, ctx, wakes); woke != key {
+		t.Fatalf("wake key = %+v", woke)
 	}
-	if events, err := previous.TakeShellCompletions(ctx, scope, 1); err != nil || !slices.Equal(events, []conversation.ShellCompletion{{ID: claimed, Name: "恢复任务", State: conversation.ShellExited, ExitCode: 14}}) {
-		t.Fatalf("claim with uncertain delivery = %v, %v", events, err)
-	}
+	turnID, events, err := lane.History.ClaimShellExits(ctx, scope, 0, 1)
+	require.NoError(t, err)
+	require.Positive(t, turnID)
+	require.Equal(t, []conversation.ShellCompletion{{ID: claimed, Name: "恢复任务", State: conversation.ShellExited, ExitCode: 14}}, events)
 	interrupted := start("exec sleep 30")
 	older := start("exit 11")
-	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), older, 11, true)
+	checkObservedShellExit(t, waitTicker(t, ctx, probe.exits), key, older, 11, true)
 	waitTicker(t, ctx, wakes)
 	completed := start("printf once >> launch-count; exit 9")
 	waitTicker(t, ctx, observed)
@@ -683,20 +701,18 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	unblock()
 	shells.Close()
 	exit := waitTicker(t, ctx, probe.exits)
-	checkObservedShellExit(t, exit, completed, 9, true)
+	checkObservedShellExit(t, exit, key, completed, 9, true)
 	if exit.scope != scope || len(wakes) != 0 {
 		t.Fatalf("exit during shutdown used scope %+v or woke a stopped service", exit.scope)
 	}
 	// A running row left behind by an abrupt stop has no observed exit.
 	const abandoned = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	if created, err := previous.CreateShellJob(ctx, scope, abandoned, ""); !created || err != nil {
+	if created, err := probe.jobs.CreateShellJob(ctx, scope, abandoned, ""); !created || err != nil {
 		t.Fatalf("persist interrupted fixture = %v, %v", created, err)
 	}
 	require.NoError(t, previous.Close())
-	current, err := sqlite.Open(ctx, path)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = current.Close() })
-	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, workspace)
+	_, current := storetest.Open(t, dir)
+	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, key, workspace)
 	req := waitTicker(t, ctx, requests)
 	checkTelegramToolCatalog(t, req)
 	checkLiveShellEvents(t, req, shellEvent(completed, 9), shellEvent(older, 11))
@@ -742,24 +758,27 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					prompt := strings.Repeat("x", backend.limit-base.bytes-tc.room)
 					ctx, requests, provider := tickerTestModelWithPrompt(t, backend.name, prompt)
-					store := openContextTestStore(t)
+					lane := openTestLane(t, tickerTestKey)
+					var jobs single.ChannelJobs
+					jobs.Bind(lane.ChannelSession)
 					scope := conversation.ShellJobScope{Key: tickerTestKey}
 					want := []conversation.ShellCompletion{shellEvent(strings.Repeat("A", 26), 0), shellEvent(strings.Repeat("B", 26), 7)}
 					for _, event := range want {
-						if created, err := store.CreateShellJob(ctx, scope, event.ID, ""); err != nil || !created {
+						if created, err := jobs.CreateShellJob(ctx, scope, event.ID, ""); err != nil || !created {
 							t.Fatalf("create fixture job: %v, %v", created, err)
 						}
 						job := conversation.ShellJob{ID: event.ID, State: event.State, ExitCode: &event.ExitCode}
-						if queued, err := store.RecordShellExit(ctx, scope, job); err != nil || !queued {
+						if queued, err := jobs.RecordShellExit(ctx, scope, job); err != nil || !queued {
 							t.Fatalf("record fixture exit: %v, %v", queued, err)
 						}
 					}
-					modelCtx := conversation.WithShellCompletionSource(ctx, func(limit int) ([]conversation.ShellCompletion, error) {
-						return store.TakeShellCompletions(ctx, scope, limit)
+					modelCtx := conversation.WithRecordedShellCompletionSource(ctx, func(ctx context.Context, turnID int64, limit int) ([]conversation.ShellCompletion, error) {
+						_, events, err := lane.History.ClaimShellExits(ctx, scope, turnID, limit)
+						return events, err
 					})
 					done := make(chan error, 1)
 					go func() {
-						_, err := conversation.New(provider, store, scope.Key).Reply(modelCtx, text)
+						_, err := conversation.New(provider, lane.History, scope.Key).Reply(modelCtx, text)
 						done <- err
 					}()
 					var req tickerTestRequest
@@ -776,7 +795,7 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 					}
 					req.reply <- tickerTestResponse{text: "Budget checked"}
 					require.NoError(t, waitTicker(t, ctx, done))
-					unclaimed, err := store.TakeShellCompletions(ctx, scope, 2)
+					unclaimed, err := lane.database.PendingJobExits(ctx, lane.scope, scope.Generation, 2)
 					if err != nil || !slices.Equal(unclaimed, want[tc.want:]) {
 						t.Fatalf("remaining events = %+v, %v", unclaimed, err)
 					}

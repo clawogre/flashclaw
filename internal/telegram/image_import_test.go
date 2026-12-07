@@ -22,8 +22,8 @@ func TestImportImageProgress(t *testing.T) {
 		for _, mode := range []string{"import only", "import then view"} {
 			t.Run(backend+"/"+mode, func(t *testing.T) {
 				ctx, requests, provider := tickerTestModel(t, backend)
-				history := openContextTestStore(t)
-				images := vision.NewStore(t.TempDir(), history)
+				lane := openTestTopic(t, tickerTestKey)
+				history, images := lane.History, countTestImages(lane.Images)
 				path := filepath.Join(t.TempDir(), "image with spaces.png")
 				require.NoError(t, os.WriteFile(path, []byte(pngData), 0600))
 				ctx = conversation.WithImageStore(ctx, images)
@@ -52,10 +52,8 @@ func TestImportImageProgress(t *testing.T) {
 					t.Fatal("import did not return exactly one image ID")
 				}
 				id := idOnly["image_id"]
-				rec, err := images.Metadata(ctx, id)
-				if err != nil || rec.UseCount != 0 {
-					t.Fatalf("import read or missed the image catalog entry: %v", err)
-				}
+				require.NoError(t, images.CheckStored(ctx, id))
+				require.Zero(t, images.readCount(id))
 				importLine := "📥 导入 " + id
 				sent := nextReasoningSummaryCall(t, calls, "sendMessage")
 				require.Equal(t, strconv.FormatInt(tickerTestKey.ChatID, 10), sent.Get("chat_id"))
@@ -100,8 +98,7 @@ func TestImportImageProgress(t *testing.T) {
 func TestImportImageFailuresAreToolResults(t *testing.T) {
 	ctx := t.Context()
 	root := t.TempDir()
-	history := openContextTestStore(t)
-	store := vision.NewStore(root, history)
+	store := openTestTopic(t, tickerTestKey).Images
 	ctx = conversation.WithImageStore(ctx, store)
 	ctx = tools.WithImageImportWorkspace(ctx, root)
 	b, calls := newReasoningSummaryTestBot(t, nil)

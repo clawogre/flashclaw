@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -31,7 +30,7 @@ func testProgressCardsStayWithTheirTurns(t *testing.T) {
 	cfg := fixtureConfig
 	cfg.GroupChatIDs = []string{"oc_A", "oc_B"}
 	b := bot{
-		cfg: cfg, history: testHistory(t, cfg), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+		cfg: cfg, storage: testChannels(t), logger: zap.NewNop(),
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			conversation.ReportReasoningSummary(ctx, "合成过程")
 			release := releaseA
@@ -206,7 +205,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 					return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(data)), Header: header}, nil
 				})))
 			b := bot{
-				cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(), cards: newProgressCards(api),
+				cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(), cards: newProgressCards(api),
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 					conversation.ReportReasoningSummary(ctx, "合成过程")
 					select {
@@ -255,7 +254,7 @@ func testProgressClosesOnCancellation(t *testing.T) {
 	created := make(chan struct{}, 1)
 	statuses := make(chan string, 4)
 	b := bot{
-		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 		cards: &progressCards{
 			create: func(_ context.Context, _, text string) (string, error) {
 				assert.Equal(t, "08:00:00 🧠 合成过程", text)
@@ -304,7 +303,7 @@ func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 	releasePost := make(chan struct{})
 	statuses := make(chan string, 4)
 	b := bot{
-		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 		cards: &progressCards{
 			create: func(ctx context.Context, _ string, _ string) (string, error) {
 				close(createStarted)
@@ -411,7 +410,7 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 				Body: io.NopCloser(strings.NewReader(data)), Header: http.Header{"Content-Type": {"application/json"}}}, nil
 		})))
 	b := bot{
-		cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(), cards: newProgressCards(api),
+		cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(), cards: newProgressCards(api),
 		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 			conversation.ReportReasoningSummary(ctx, "合成过程")
 			select {

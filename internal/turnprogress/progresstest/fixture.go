@@ -13,7 +13,6 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tools"
 )
@@ -30,7 +29,7 @@ const (
 // Align places the first events just before a minute boundary in synctest.
 func Align() { time.Sleep(59 * time.Second) }
 
-func Seed(t *testing.T, store *sqlite.Store, key conversation.Key) {
+func Seed(t *testing.T, store conversation.ContextStore, key conversation.Key) {
 	t.Helper()
 	id, err := store.BeginTurn(t.Context(), key, strings.Repeat("雪", 201_000))
 	require.NoError(t, err)

@@ -7,8 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net/http"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -23,6 +23,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/tools"
 )
 
@@ -39,7 +40,9 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 		t.Run(fmt.Sprintf("group=%t", group), func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
 			defer cancel()
-			store, reader := openTickerFixture(t)
+			cfg := fixtureConfig
+			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
+			store, channels := storetest.Open(t, t.TempDir())
 			chat := "oc_private"
 			if group {
 				chat = "oc_group"
@@ -47,6 +50,7 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 			scope := scopeFor(fixtureConfig, incoming{chat: chat, group: group})
 			mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
 			fireHandoffFixture(t, store, mapping)
+			native := resolveFixtureScope(t, store, scope)
 
 			type delivery struct {
 				testQuestionCard
@@ -72,11 +76,15 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 					}
 					assert.Equal(t, chat, body["receive_id"])
 					assert.Equal(t, "interactive", body["msg_type"])
-					state, err := store.LoadContext(req.Context(), mapping.Key)
-					assert.NoError(t, err)
-					assert.Positive(t, state.LastID, "card must be sent after the durable claim")
+					turns, err := store.History(req.Context(), native, 0, math.MaxInt64, 1)
+					if !assert.NoError(t, err) || !assert.Len(t, turns, 1, "card must be sent after the durable claim") {
+						return nil, errors.New("missing timer claim")
+					}
+					if assert.Len(t, turns[0].Steps, 1) {
+						assert.Equal(t, "ticker", turns[0].Steps[0].Source)
+					}
 					cardID := "om_card"
-					key := tickerPostKey(mapping, state.LastID)
+					key := tickerPostKey(mapping, turns[0].ID)
 					first := sha256.Sum256([]byte(fmt.Sprintf("question\x00%s\x00%d", key, 1)))
 					second := sha256.Sum256([]byte(fmt.Sprintf("question\x00%s\x00%d", key, 2)))
 					switch body["uuid"] {
@@ -98,8 +106,8 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 				return nil
 			}, logger)
 			qs.sendTimer = timerQuestionSender(api)
-			b := bot{cfg: fixtureConfig, history: NewHistory(store, fixtureConfig, logger), logger: logger,
-				imageRoot: filepath.Join(t.TempDir(), "images"), questions: qs,
+			b := bot{cfg: cfg, storage: channels, logger: logger,
+				questions: qs,
 				timerPost: func(_ context.Context, chatID, key, content string) error {
 					assert.Equal(t, chat, chatID)
 					assert.NotContains(t, key, "question")
@@ -194,7 +202,7 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 			queue.close()
 			assert.Empty(t, cards)
 			assert.Empty(t, final)
-			assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
+			assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
 			turns := handoffFixtureTurns(t, store, mapping)
 			require.Len(t, turns, 1)
 			assert.Equal(t, "timer answered", turns[0].Assistant)
@@ -222,9 +230,10 @@ func TestFeishuTimerQuestionFailsClosed(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 				defer cancel()
-				store, reader := openTickerFixture(t)
+				cfg := fixtureConfig
+				cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
+				store, channels := storetest.Open(t, t.TempDir())
 				logger := zap.NewNop()
-				history := NewHistory(store, fixtureConfig, logger)
 				scope := scopeFor(fixtureConfig, incoming{chat: "oc_group", group: true})
 				mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
 				fireHandoffFixture(t, store, mapping)
@@ -248,7 +257,7 @@ func TestFeishuTimerQuestionFailsClosed(t *testing.T) {
 						cards <- testQuestionCard{body["receive_id"], "om_card", body["content"]}
 						switch tc.name {
 						case "revoked during send":
-							history.cfg.GroupChatIDs = nil
+							cfg.GroupChatIDs[0] = "oc_revoked"
 						case "uncertain receipt":
 							return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 						case "wrong receipt chat":
@@ -263,13 +272,13 @@ func TestFeishuTimerQuestionFailsClosed(t *testing.T) {
 					assert.Equal(t, "om_card", id)
 					patches <- content
 					if tc.name == "reset during result patch" && strings.Contains(content, "已提交") {
-						return store.ResetContext(ctx, mapping.Key)
+						return fixtureText(t, store, mapping).ResetContext(ctx, mapping.Key)
 					}
 					return nil
 				}, logger)
 				qs.sendTimer = timerQuestionSender(api)
-				b := bot{cfg: fixtureConfig, history: history, logger: logger, questions: qs,
-					imageRoot: filepath.Join(t.TempDir(), "images"),
+				b := bot{cfg: cfg, storage: channels, logger: logger, questions: qs,
+
 					timerPost: func(_ context.Context, chat, key, content string) error {
 						assert.Equal(t, scope.ChatID, chat)
 						assert.Contains(t, key, "\x00turn_error")
@@ -290,7 +299,7 @@ func TestFeishuTimerQuestionFailsClosed(t *testing.T) {
 							ctx = work
 						}
 						if tc.name == "revoked before send" {
-							history.cfg.GroupChatIDs = nil
+							cfg.GroupChatIDs[0] = "oc_revoked"
 						}
 						result := tools.ForTurn(ctx, nil).Execute(ctx, "ask_question", questionArgs)
 						results <- result
@@ -308,7 +317,7 @@ func TestFeishuTimerQuestionFailsClosed(t *testing.T) {
 				switch tc.name {
 				case "reset while waiting":
 					waitQuestion(t, qs, card, 0)
-					require.NoError(t, store.ResetContext(ctx, mapping.Key))
+					require.NoError(t, fixtureText(t, store, mapping).ResetContext(ctx, mapping.Key))
 				case "reset during result patch":
 					waitQuestion(t, qs, card, 0)
 					require.True(t, qs.accept(actionEvent(card, cardChoices(t, card.content)["1"])))
@@ -332,7 +341,7 @@ func TestFeishuTimerQuestionFailsClosed(t *testing.T) {
 				if tc.name == "uncertain receipt" {
 					b.timerTurn(ctx, tickerWake{mapping: mapping})
 				}
-				assert.Empty(t, cards, "there must be no create retry or fallback")
+				assert.Empty(t, cards, "the question card create must occur at most once")
 				if tc.name == "reset during result patch" {
 					assert.Contains(t, receive(t, patches), "已提交")
 				}
@@ -346,10 +355,10 @@ func TestFeishuTimerQuestionFailsClosed(t *testing.T) {
 				assert.Empty(t, posts)
 				if tc.name == "before claim" {
 					assert.ErrorIs(t, result.Err, errTimerQuestionUnavailable)
-					assert.Len(t, readTickerFixtureEvents(t, reader, mapping), 1)
+					assert.Len(t, readTickerFixtureEvents(t, store, mapping), 1)
 					assert.Empty(t, handoffFixtureTurns(t, store, mapping))
 				} else {
-					assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
+					assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
 				}
 			})
 		})

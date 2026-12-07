@@ -20,20 +20,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
-func openModelHistory(t *testing.T, path string) *sqlite.Store {
-	t.Helper()
-	store, err := sqlite.Open(t.Context(), path)
-	require.NoError(t, err)
-	t.Cleanup(func() {
-		assert.NoError(t, store.Close())
-	})
-	return store
-}
-
-func modelHistoryRows(t *testing.T, store *sqlite.Store, key conversation.Key) []conversation.StoredTurn {
+func modelHistoryRows(t *testing.T, store conversation.ContextStore, key conversation.Key) []conversation.StoredTurn {
 	t.Helper()
 	rows, err := store.OldestTurns(t.Context(), key, 0, math.MaxInt64, 10)
 	require.NoError(t, err)
@@ -59,9 +50,21 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 	for _, failure := range []string{"provider error", "timeout"} {
 		t.Run(failure, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				path := filepath.Join(t.TempDir(), "private", "history.sqlite3")
-				store := openModelHistory(t, path)
+				path := filepath.Join(t.TempDir(), single.Filename)
 				key := conversation.Key{ChatID: 40, ThreadID: 5}
+				var db *single.Store
+				open := func() *single.TextHistory {
+					var err error
+					db, err = single.Open(t.Context(), path)
+					require.NoError(t, err)
+					history, err := db.BindTextHistory(t.Context(), storetest.TelegramIdentity(key), nil, key,
+						func(context.Context, single.Identity) error { return nil }, false)
+					require.NoError(t, err)
+					require.NoError(t, history.Recover(t.Context(), key))
+					return history
+				}
+				store := open()
+				defer func() { require.NoError(t, db.Close()) }()
 				id, err := store.BeginTurn(t.Context(), key, "old question")
 				if err != nil {
 					t.Fatal(err)
@@ -154,10 +157,8 @@ func TestOpenAIUnfinishedTurnSurvivesRestart(t *testing.T) {
 				if failure == "provider error" && err.Error() != "model HTTP status 503: synthetic unavailable details" {
 					t.Fatalf("expected provider failure, got %v", err)
 				}
-				if err := store.Close(); err != nil {
-					t.Fatal(err)
-				}
-				store = openModelHistory(t, path)
+				require.NoError(t, db.Close())
+				store = open()
 				reply, err = conversation.New(provider, store, key).Reply(t.Context(), "new request")
 				if reply != "plain answer" || err != nil || requests != 3 || effects != 1 {
 					t.Fatalf("new turn: reply=%q err=%v requests=%d tool effects=%d", reply, err, requests, effects)
@@ -252,7 +253,9 @@ func TestOpenAIFollowUpWriteFailureStopsTurn(t *testing.T) {
 				return "{}"
 			}}
 			p.tools = tool
-			store := openModelHistory(t, filepath.Join(t.TempDir(), "private", "history.sqlite3"))
+			key := conversation.Key{ChatID: 40, ThreadID: 5}
+			_, channels := storetest.Open(t, t.TempDir())
+			store := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
 			diskErr := errors.New("simulated follow-up write error")
 			attempts := 0
 			history := rejectingFollowUpStore{store, func() error {
@@ -263,7 +266,6 @@ func TestOpenAIFollowUpWriteFailureStopsTurn(t *testing.T) {
 				return diskErr
 			}}
 			ctx = conversation.WithFollowUpObserver(ctx, func() { t.Error("announced an unsaved supplement") })
-			key := conversation.Key{ChatID: 40, ThreadID: 5}
 			reply, err := conversation.New(p, history, key).Reply(ctx, "question")
 			if reply != "" || !errors.Is(err, conversation.ErrHistory) || !errors.Is(err, diskErr) {
 				t.Fatalf("reply=%q, err=%v, want history write error", reply, err)

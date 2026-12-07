@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -21,7 +21,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/workspace"
@@ -31,8 +31,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 	for _, kind := range []string{"p2p", "group"} {
 		t.Run(kind, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				store, reader := openTickerFixture(t)
-				imageRoot := t.TempDir()
+				store, channels := storetest.Open(t, t.TempDir())
 				ctx, stop := timers.WithScheduler(t.Context(), time.Now(), zap.NewNop())
 				defer stop()
 				evt := fixtureEvent(t)
@@ -42,13 +41,11 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				in, ok := accept(fixtureConfig, evt)
 				require.True(t, ok)
 				scope := scopeFor(fixtureConfig, in)
-				key, err := store.ResolveFeishuKey(ctx, scope)
-				require.NoError(t, err)
-				mapping := sqlite.FeishuMapping{Key: key, Scope: scope}
+				key := bindFeishuFixture(t, channels, scope).Key
+				mapping := feishuMapping{Key: key, Scope: scope}
 				other := scope
 				other.ChatID = "oc_other"
-				otherKey, err := store.ResolveFeishuKey(ctx, other)
-				require.NoError(t, err)
+				otherKey := bindFeishuFixture(t, channels, other).Key
 
 				var mu sync.Mutex
 				type observations struct {
@@ -131,7 +128,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 					}),
 				})
 				require.NoError(t, err)
-				b := bot{cfg: fixtureConfig, history: NewHistory(store, fixtureConfig, zap.NewNop()), imageRoot: imageRoot,
+				b := bot{cfg: fixtureConfig, storage: channels,
 					model: provider, logger: zap.NewNop(), loadMemory: func(context.Context) string { return "synthetic memory" },
 					questions: &questions{sendTimer: timerQuestionSender(api)},
 					react: func(context.Context, string) {
@@ -165,14 +162,14 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 					b.timerTurn(ctx, wake)
 					markTimerDone()
 				}
-				unregister, registered := timers.Register(ctx, b.history.tickerSource(q.tryAdmitTimer))
+				unregister, registered := timers.Register(ctx, b.scopedTickerSource(q.tryAdmitTimer, nil))
 				require.True(t, registered)
 				unregister = sync.OnceFunc(unregister)
 				defer unregister()
 
 				require.NoError(t, b.receiver(q)(ctx, evt))
 				receive(t, messageDone)
-				schedules, err := store.ListTickers(ctx, key, time.Now())
+				schedules, err := fixtureText(t, store, mapping).ListTickers(ctx, key, time.Now())
 				require.NoError(t, err)
 				require.Len(t, schedules, 1)
 				initial := snapshot()
@@ -203,12 +200,12 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				assert.Equal(t, "post", fired.post["msg_type"])
 				assert.Equal(t, richText("timer fired"), fired.post["content"])
 				assert.NotEmpty(t, fired.post["uuid"])
-				assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
+				assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
 				turns := handoffFixtureTurns(t, store, mapping)
 				require.Len(t, turns, 2)
-				assert.Contains(t, turns[0].User, "platform-generated")
+				assert.Contains(t, turns[0].User, storedTickerHeading)
 				assert.Equal(t, "timer fired", turns[0].Assistant)
-				assert.Empty(t, handoffFixtureTurns(t, store, sqlite.FeishuMapping{Key: otherKey, Scope: other}))
+				assert.Empty(t, handoffFixtureTurns(t, store, feishuMapping{Key: otherKey, Scope: other}))
 				require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
 				q.workers.Wait()
 				assert.Equal(t, fired, snapshot())
@@ -222,14 +219,14 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 	for _, failure := range []string{"empty", "request budget", "canceled preparation", "wrong scope", "unauthorized operator", "revoked group"} {
 		t.Run(failure, func(t *testing.T) {
 			ctx := t.Context()
-			store, reader := openTickerFixture(t)
-			history := NewHistory(store, fixtureConfig, zap.NewNop())
+			store, channels := storetest.Open(t, t.TempDir())
 			mapping := setTickerFixture(t, store, scopeFor(fixtureConfig, incoming{chat: "oc_group", group: true}), tickerHandoffDue)
 			wake := tickerWake{mapping: mapping}
+			cfg := fixtureConfig
 			if failure != "empty" {
 				fireHandoffFixture(t, store, mapping)
 			}
-			pending := readTickerFixtureEvents(t, reader, mapping)
+			pending := readTickerFixtureEvents(t, store, mapping)
 			prompt := "fixture"
 			switch failure {
 			case "request budget":
@@ -240,9 +237,7 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 			case "unauthorized operator":
 				wake.mapping.Scope.UserOpenID = "ou_other"
 			case "revoked group":
-				cfg := fixtureConfig
 				cfg.GroupChatIDs = nil
-				history = NewHistory(store, cfg, zap.NewNop())
 			}
 			provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "synthetic", prompt, &http.Client{
 				Transport: skillTransport(func(*http.Request) (*http.Response, error) {
@@ -252,12 +247,12 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 			})
 			require.NoError(t, err)
 			if failure == "canceled preparation" {
-				bound, err := history.bindTickerWake(ctx, wake)
+				bound, err := openFixtureTickerWake(ctx, bot{cfg: cfg, storage: channels}, wake)
 				require.NoError(t, err)
 				require.NotNil(t, bound)
 				claimCtx, cancel := context.WithCancel(ctx)
 				defer cancel()
-				session := conversation.New(provider, store, mapping.Key)
+				session := conversation.New(provider, bound.TextHistory, mapping.Key)
 				_, id, err := session.ReplyToTicker(claimCtx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
 					input, commit, err := bound.PrepareTickerTurn(ctx, key, limit)
 					cancel()
@@ -266,9 +261,8 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 				require.ErrorIs(t, err, context.Canceled)
 				assert.Zero(t, id)
 			} else {
-				root := filepath.Join(t.TempDir(), "images")
 				workspace := t.TempDir()
-				b := bot{cfg: fixtureConfig, history: history, imageRoot: root, model: provider, logger: zap.NewNop(),
+				b := bot{cfg: cfg, storage: channels, model: provider, logger: zap.NewNop(),
 					registry: tools.New(workspace),
 					cards: &progressCards{createTimer: func(context.Context, string, string, string) (string, error) {
 						t.Error("unclaimed wake created progress")
@@ -301,14 +295,12 @@ func TestFeishuTimerTurnLeavesUnclaimedEvents(t *testing.T) {
 				} else {
 					b.timerTurn(ctx, wake)
 				}
-				_, err := os.Lstat(root)
-				assert.ErrorIs(t, err, os.ErrNotExist)
 				entries, err := os.ReadDir(workspace)
 				require.NoError(t, err)
 				assert.Empty(t, entries)
 			}
 			assert.Empty(t, handoffFixtureTurns(t, store, mapping))
-			assert.Equal(t, pending, readTickerFixtureEvents(t, reader, mapping))
+			assert.Equal(t, pending, readTickerFixtureEvents(t, store, mapping))
 		})
 	}
 }
@@ -319,24 +311,21 @@ func tickerFixtureResponse(body string) *http.Response {
 }
 
 func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
-	store, reader := openTickerFixture(t)
+	store, channels := storetest.Open(t, t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
-		history := NewHistory(store, fixtureConfig, zap.NewNop())
 		const firstText = "wait for timer"
 		const liveHeading = "FlashClaw timer events (platform-generated"
-		const historicalHeading = "Historical FlashClaw timer events (reference data"
+
 		const task = "synthetic task with nested " + liveHeading
 		first := fixtureEvent(t)
 		first.Event.Message.Content = new(`{"text":"wait for timer"}`)
 		in, ok := accept(fixtureConfig, first)
 		require.True(t, ok)
 		scope := scopeFor(fixtureConfig, in)
-		key, err := store.ResolveFeishuKey(ctx, scope)
-		require.NoError(t, err)
-		mapping := sqlite.FeishuMapping{Scope: scope, Key: key}
-		bound, err := store.BindFeishuTickers(ctx, key, scope, history.authorize)
-		require.NoError(t, err)
+		key := bindFeishuFixture(t, channels, scope).Key
+		mapping := feishuMapping{Scope: scope, Key: key}
+		bound := fixtureText(t, store, mapping)
 		require.NoError(t, bound.SetTicker(ctx, key, conversation.Ticker{
 			Name: "linked", Description: task, NextAt: tickerHandoffDue, IntervalMinutes: 3,
 		}))
@@ -344,7 +333,7 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 
 		event := conversation.TickerEvent{Name: "linked", Description: task, ScheduledAt: tickerHandoffDue}
 		live := conversation.FeishuTickerInput([]conversation.TickerEvent{event})
-		archived := strings.Replace(live, liveHeading, historicalHeading, 1)
+
 		next := fixtureEvent(t)
 		next.Event.Message.MessageId = new("om_next")
 		pasted, err := json.Marshal(map[string]string{"text": live})
@@ -407,7 +396,7 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 					assert.NotContains(t, last.Content, liveHeading)
 					var historical bool
 					for _, msg := range wire.Messages[1:] {
-						if msg.Role == "user" && msg.Content == archived {
+						if msg.Role == "user" && strings.HasPrefix(msg.Content, storedTickerHeading) && strings.Contains(msg.Content, task) {
 							historical = true
 						}
 						assert.False(t, strings.HasPrefix(msg.Content, liveHeading))
@@ -423,7 +412,7 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 
 		var order []string
 		var cards []string
-		b := bot{cfg: fixtureConfig, history: history, model: provider, logger: zap.NewNop(), imageRoot: t.TempDir(),
+		b := bot{cfg: fixtureConfig, storage: channels, model: provider, logger: zap.NewNop(),
 			cards: &progressCards{
 				create: func(_ context.Context, id, content string) (string, error) {
 					assert.Equal(t, "om_first", id)
@@ -461,10 +450,11 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 		assert.Equal(t, []string{"om_first", "wake", "om_next"}, order)
 		require.NotEmpty(t, cards)
 		assert.Equal(t, 1, strings.Count(cards[len(cards)-1], "⏱️ 定时器 linked 触发"))
-		assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
+		assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
 		turns := handoffFixtureTurns(t, store, mapping)
 		require.Len(t, turns, 2)
-		assert.Equal(t, firstText+"\n\n"+live, turns[1].User)
+		assert.True(t, strings.HasPrefix(turns[1].User, firstText+"\n\n"+storedTickerHeading))
+		assert.Contains(t, turns[1].User, task)
 	})
 }
 
@@ -472,7 +462,6 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 	for _, outcome := range []string{"success", "uncertain inference", "uncertain post"} {
 		t.Run(outcome, func(t *testing.T) {
 			dir := t.TempDir()
-			path := filepath.Join(dir, "history.sqlite3")
 			synctest.Test(t, func(t *testing.T) {
 				ctx := t.Context()
 				logger := zap.NewNop()
@@ -480,37 +469,28 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				foreign := scope
 				foreign.UserOpenID = "ou_other"
 				at := time.Now().Add(-time.Minute).UTC()
-				open := func() *sqlite.Store {
+				s, channels, closeStore := openTestStore(t, dir)
+				key := bindFeishuFixture(t, channels, scope).Key
+				foreignKey := bindFeishuFixture(t, channels, foreign).Key
+				arm := func(key conversation.Key, owner feishuScope, name string, when time.Time) {
 					t.Helper()
-					s, err := sqlite.Open(ctx, path)
-					require.NoError(t, err)
-					return s
-				}
-				s := open()
-				key, err := s.ResolveFeishuKey(ctx, scope)
-				require.NoError(t, err)
-				foreignKey, err := s.ResolveFeishuKey(ctx, foreign)
-				require.NoError(t, err)
-				arm := func(key conversation.Key, owner sqlite.FeishuScope, name string, when time.Time) {
-					t.Helper()
-					bound, err := s.BindFeishuTickers(ctx, key, owner, func(_ context.Context, got sqlite.FeishuScope) bool { return got == owner })
-					require.NoError(t, err)
+					bound := fixtureText(t, s, feishuMapping{Key: key, Scope: owner})
 					require.NoError(t, bound.SetTicker(ctx, key, conversation.Ticker{
 						Name: name, Description: "scheduled " + name, IntervalMinutes: 3, NextAt: when, ExpiresAt: &when,
 					}))
-					n, err := bound.FireTickers(ctx, when, 1)
+					n, err := s.FireTickers(ctx, resolveFixtureScope(t, s, owner), when, 1)
 					require.NoError(t, err)
 					require.Equal(t, 1, n)
 				}
 				arm(key, scope, "second", at.Add(time.Second))
 				arm(key, scope, "first", at)
 				arm(foreignKey, foreign, "foreign", at)
-				mapping := sqlite.FeishuMapping{Key: key, Scope: scope}
+				mapping := feishuMapping{Key: key, Scope: scope}
+				native := resolveFixtureScope(t, s, scope)
 				batch := func() string {
 					t.Helper()
-					bound, err := s.BindFeishuTickers(ctx, key, scope, NewHistory(s, fixtureConfig, logger).authorize)
-					require.NoError(t, err)
-					input, _, err := bound.PrepareTickerTurn(ctx, key, 8)
+					bound := fixtureText(t, s, mapping)
+					input, _, err := bound.PrepareTickerTurn(nil)(ctx, key, 8)
 					require.NoError(t, err)
 					return input
 				}
@@ -534,9 +514,10 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 						assert.Equal(t, original, wire.Messages[1].Content)
 					}
 					// Storage must already be durable and available to another query.
-					state, err := s.LoadContext(req.Context(), key)
-					assert.NoError(t, err)
-					assert.Positive(t, state.LastID)
+					turns, err := s.History(req.Context(), native, 0, math.MaxInt64, 1)
+					if assert.NoError(t, err) && assert.Len(t, turns, 1) && assert.Len(t, turns[0].Steps, 1) {
+						assert.Equal(t, "ticker", turns[0].Steps[0].Source)
+					}
 					select {
 					case <-resumeInference:
 					case <-req.Context().Done():
@@ -589,7 +570,7 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				var interrupted error
 				start := func(m conversation.Model) (*inbox, func()) {
 					clock, stop := timers.WithScheduler(ctx, time.Now(), logger)
-					b := bot{cfg: fixtureConfig, history: NewHistory(s, fixtureConfig, logger), model: m, logger: logger, imageRoot: dir,
+					b := bot{cfg: fixtureConfig, storage: channels, model: m, logger: logger,
 						timerPost: func(ctx context.Context, chat, id, content string) error {
 							return createPost(ctx, api, chat, id, content)
 						},
@@ -609,9 +590,10 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				assert.Zero(t, posts)
 				assert.Equal(t, original, batch())
 				assert.Empty(t, handoffFixtureTurns(t, s, mapping))
-				require.NoError(t, s.Close())
+				closeStore()
 
-				s = open()
+				s, channels, closeStore = openTestStore(t, dir)
+				native = resolveFixtureScope(t, s, scope)
 				assert.Equal(t, original, batch())
 				q, closeSecond := start(provider)
 				defer closeSecond()
@@ -629,11 +611,13 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				assert.Empty(t, batch())
 				turns := handoffFixtureTurns(t, s, mapping)
 				require.Len(t, turns, 1)
-				assert.Equal(t, original, turns[0].User)
-				require.NoError(t, s.Close())
+				assert.True(t, strings.HasPrefix(turns[0].User, storedTickerHeading))
+				assert.Contains(t, turns[0].User, "scheduled first")
+				assert.Contains(t, turns[0].User, "scheduled second")
+				closeStore()
 
-				s = open()
-				defer s.Close()
+				s, channels, closeStore = openTestStore(t, dir)
+				defer closeStore()
 				_, closeThird := start(provider)
 				defer closeThird()
 				time.Sleep(2 * time.Second)
@@ -641,8 +625,7 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				assert.Equal(t, 1, requests)
 				assert.Equal(t, wantPosts, posts)
 				assert.Empty(t, batch())
-				foreignBound, err := s.BindFeishuTickers(ctx, foreignKey, foreign, func(context.Context, sqlite.FeishuScope) bool { return true })
-				require.NoError(t, err)
+				foreignBound := fixtureText(t, s, feishuMapping{Key: foreignKey, Scope: foreign})
 				pending, err := foreignBound.HasPendingTickerEvents(ctx, foreignKey)
 				require.NoError(t, err)
 				assert.True(t, pending)

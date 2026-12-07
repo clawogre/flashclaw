@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"strconv"
@@ -25,7 +24,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
@@ -184,20 +183,16 @@ func TestPollingWithSQLite(t *testing.T) {
 	})
 	core, logs := observer.New(zap.InfoLevel)
 	logger := zap.New(core)
-	path := filepath.Join(t.TempDir(), "state", "history.sqlite3")
+	dir := t.TempDir()
 	start := func() (next func() sent, stop func()) {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
-		history, err := sqlite.Open(ctx, path)
-		if err != nil {
-			cancel()
-			t.Fatal(err)
-		}
+		_, channels := storetest.Open(t, dir)
 		done := make(chan struct{})
 		var runErr error
 		go func() {
 			defer close(done)
-			runErr = run(ctx, "100:test", []int64{chatID}, userID, provider, history, logger, filepath.Dir(path), bot.WithServerURL(srv.URL))
+			runErr = RunScoped(ctx, "100:test", []int64{chatID}, userID, provider, channels, logger, dir, "", bot.WithServerURL(srv.URL))
 		}()
 		stop = sync.OnceFunc(func() {
 			cancel()
@@ -207,7 +202,6 @@ func TestPollingWithSQLite(t *testing.T) {
 			case <-time.After(time.Second):
 				t.Error("bot did not stop")
 			}
-			assert.NoError(t, history.Close())
 		})
 		t.Cleanup(stop)
 		next = func() sent {

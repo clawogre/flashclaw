@@ -2,11 +2,7 @@ package feishu
 
 import (
 	"context"
-	"crypto/sha256"
-	"database/sql"
 	"fmt"
-	"os"
-	"path/filepath"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -17,7 +13,8 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
 type modelFunc func(context.Context, []conversation.Message) (string, error)
@@ -108,43 +105,19 @@ func TestInboxShutdownDropsQueuedWork(t *testing.T) {
 	assert.Empty(t, started)
 }
 
-func testHistory(t *testing.T, cfg config.Feishu) *History {
-	t.Helper()
-	store, err := sqlite.Open(t.Context(), filepath.Join(t.TempDir(), "history.sqlite3"))
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, store.Close()) })
-	return NewHistory(store, cfg, zap.NewNop())
-}
-
 func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
-	path := filepath.Join(dir, "history.sqlite3")
-	old := filepath.Join(dir, ".flashclaw-feishu", fixtureConfig.AppID, fixtureConfig.UserOpenID)
-	require.NoError(t, os.MkdirAll(old, 0700))
-	receipt := fmt.Sprintf("%x.receipt", sha256.Sum256([]byte("oc_private\x00om_first")))
-	chat := fmt.Sprintf("%x", sha256.Sum256([]byte("oc_private")))
-	index := fmt.Sprintf("memory-sources-%x.sqlite3", sha256.Sum256([]byte(fixtureConfig.AppID+"\x00"+fixtureConfig.UserOpenID+"\x00")))
-	fixtures := map[string]string{
-		receipt: "", chat + ".sqlite3": "old database", index: "old source index",
-		chat + ".images/image/fixture": "old image", "worker/fixture": "old worker state",
-	}
-	for name, value := range fixtures {
-		file := filepath.Join(old, name)
-		require.NoError(t, os.MkdirAll(filepath.Dir(file), 0700))
-		require.NoError(t, os.WriteFile(file, []byte(value), 0600))
-	}
-
-	writer, err := sqlite.Open(ctx, path)
-	require.NoError(t, err)
+	writer, channels, closeStore := openTestStore(t, dir)
 	topic := conversation.Key{ChatID: -123, ThreadID: 42}
-	id, err := writer.BeginTurn(ctx, topic, "Telegram input")
+	telegramHistory := storetest.Bind(t, channels, storetest.TelegramIdentity(topic), topic).History
+	id, err := telegramHistory.BeginTurn(ctx, topic, "Telegram input")
 	require.NoError(t, err)
-	require.NoError(t, writer.FinishTurn(ctx, topic, id, "Telegram answer"))
+	require.NoError(t, telegramHistory.FinishTurn(ctx, topic, id, "Telegram answer"))
 	var calls [][]conversation.Message
 	var replies []incoming
-	newBot := func(cfg config.Feishu, writer *sqlite.Store) bot {
-		return bot{cfg: cfg, history: NewHistory(writer, cfg, zap.NewNop()), imageRoot: path + ".feishu-images", logger: zap.NewNop(),
+	newBot := func(cfg config.Feishu, channels *single.Channels) bot {
+		return bot{cfg: cfg, storage: channels, logger: zap.NewNop(),
 			model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 				calls = append(calls, messages)
 				return "fixture reply", nil
@@ -157,14 +130,12 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 		}
 	}
 
-	b := newBot(fixtureConfig, writer)
+	b := newBot(fixtureConfig, channels)
 	q := newInbox(ctx, b.cfg, b.turn)
 	denied := fixtureEvent(t)
 	denied.Event.Sender.SenderId.OpenId = new("ou_intruder")
 	require.NoError(t, b.receiver(q)(ctx, denied))
-	mappings, err := writer.ListFeishuMappings(ctx, b.cfg.AppID, b.cfg.UserOpenID, 0, 10)
-	require.NoError(t, err)
-	require.Empty(t, mappings)
+	require.Empty(t, storedFeishuScopes(t, writer, b.cfg))
 	event := fixtureEvent(t)
 	require.NoError(t, b.receiver(q)(ctx, event))
 	event.EventV2Base.Header.EventID = "redelivery"
@@ -172,12 +143,11 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	q.workers.Wait()
 	q.close()
 	require.Len(t, calls, 1)
-	require.NoError(t, writer.Close())
+	closeStore()
 
-	writer, err = sqlite.Open(ctx, path)
-	require.NoError(t, err)
-	defer writer.Close()
-	b = newBot(fixtureConfig, writer)
+	_, channels, closeStore = openTestStore(t, dir)
+	defer closeStore()
+	b = newBot(fixtureConfig, channels)
 	q = newInbox(ctx, b.cfg, b.turn)
 	// A synthetic redelivery after restart is a new admission.
 	require.NoError(t, b.receiver(q)(ctx, event))
@@ -200,41 +170,21 @@ func TestFeishuHistoryRestartAndReplyRouting(t *testing.T) {
 	} {
 		cfg := fixtureConfig
 		change(&cfg)
-		other := newBot(cfg, writer)
+		other := newBot(cfg, channels)
 		other.turn(ctx, incoming{chat: "oc_private", id: "om_first", text: "other scope", privateAuthorized: true})
 		require.Len(t, calls[len(calls)-1], 1)
 	}
 	cfg := fixtureConfig
 	cfg.GroupChatIDs = []string{"oc_private"}
-	group := newBot(cfg, writer)
+	group := newBot(cfg, channels)
 	group.turn(ctx, incoming{chat: "oc_private", id: "om_first", text: "group scope", group: true})
 	require.Len(t, calls[len(calls)-1], 1)
-	turns, err := writer.OldestTurns(ctx, topic, 0, id, 10)
+	telegramHistory = storetest.Bind(t, channels, storetest.TelegramIdentity(topic), topic).History
+	turns, err := telegramHistory.OldestTurns(ctx, topic, 0, id, 10)
 	require.NoError(t, err)
 	require.Len(t, turns, 1)
 	require.Equal(t, "Telegram answer", turns[0].Assistant)
-	require.NoDirExists(t, path+".feishu-images")
-	var files []string
-	require.NoError(t, filepath.WalkDir(old, func(path string, entry os.DirEntry, err error) error {
-		if err != nil || entry.IsDir() {
-			return err
-		}
-		name, err := filepath.Rel(old, path)
-		if err != nil {
-			return err
-		}
-		body, err := os.ReadFile(path)
-		require.NoError(t, err)
-		require.Equal(t, fixtures[name], string(body))
-		files = append(files, name)
-		return nil
-	}))
-	require.Len(t, files, len(fixtures))
-	for name := range fixtures {
-		require.Contains(t, files, name)
-	}
-	_, err = writer.FeishuMemorySource(ctx, chat)
-	require.ErrorIs(t, err, sql.ErrNoRows)
+
 }
 
 func TestInboxCompletedWindowDoesNotBlockAdmission(t *testing.T) {
@@ -300,11 +250,12 @@ func TestFeishuGroupMentionOptionalRouting(t *testing.T) {
 	cfg.GroupChatIDs = []string{"oc_group", "oc_required"}
 	cfg.GroupNoMentionChatIDs = []string{"oc_group"}
 
-	history := testHistory(t, cfg)
+	store, channels := storetest.Open(t, t.TempDir())
 	telegram := conversation.Key{ChatID: -123, ThreadID: 42}
-	telegramTurn, err := history.writer.BeginTurn(ctx, telegram, "Telegram input")
+	telegramHistory := storetest.Bind(t, channels, storetest.TelegramIdentity(telegram), telegram).History
+	telegramTurn, err := telegramHistory.BeginTurn(ctx, telegram, "Telegram input")
 	require.NoError(t, err)
-	require.NoError(t, history.writer.FinishTurn(ctx, telegram, telegramTurn, "Telegram answer"))
+	require.NoError(t, telegramHistory.FinishTurn(ctx, telegram, telegramTurn, "Telegram answer"))
 
 	recorder, finishTraces := traceFixture(t, true, false)
 	var calls []string
@@ -313,7 +264,7 @@ func TestFeishuGroupMentionOptionalRouting(t *testing.T) {
 	var reactions []string
 	notices := &accessNotices{ctx: ctx, pending: make(chan messageKey, 8), seen: make(map[messageKey]time.Time)}
 	b := bot{
-		cfg: cfg, history: history, logger: zap.NewNop(), notices: notices,
+		cfg: cfg, storage: channels, logger: zap.NewNop(), notices: notices,
 		telemetry: Telemetry{Recorder: recorder},
 		model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 			calls = append(calls, messages[len(messages)-1].Content)
@@ -365,9 +316,7 @@ func TestFeishuGroupMentionOptionalRouting(t *testing.T) {
 			assert.Empty(t, reactions)
 			assert.Empty(t, calls)
 			assert.Empty(t, replies)
-			mappings, err := history.writer.ListFeishuMappings(ctx, cfg.AppID, cfg.UserOpenID, 0, 10)
-			require.NoError(t, err)
-			assert.Empty(t, mappings)
+			assert.Empty(t, storedFeishuScopes(t, store, cfg))
 		})
 	}
 
@@ -429,7 +378,7 @@ func TestFeishuGroupMentionOptionalRouting(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 6, turns)
-	telegramTurns, err := history.writer.OldestTurns(ctx, telegram, 0, telegramTurn, 10)
+	telegramTurns, err := telegramHistory.OldestTurns(ctx, telegram, 0, telegramTurn, 10)
 	require.NoError(t, err)
 	require.Len(t, telegramTurns, 1)
 	assert.Equal(t, "Telegram answer", telegramTurns[0].Assistant)

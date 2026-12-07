@@ -23,10 +23,11 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 		for _, toolName := range []string{"manage_ticker", "wait_for"} {
 			t.Run(backend+"/"+toolName, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					store := openContextTestStore(t)
+					lane := openTestLane(t, tickerTestKey)
+					store := lane.History
 					ctx, requests, provider := tickerTestModel(t, backend)
 					key := tickerTestKey
-					gate := &tickerListGate{TickerStore: store, entered: make(chan struct{}), release: make(chan struct{})}
+					gate := &tickerListGate{topicTickerStore: store, entered: make(chan struct{}), release: make(chan struct{})}
 					ctx, cancel := context.WithCancel(withTopicTickers(ctx, gate, key, func() time.Time { return tickerTestStart }))
 					defer cancel()
 					outputs := make(chan contextTestOutput, 16)
@@ -41,7 +42,7 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 					queue := newTopicInbox()
 					seedTicker(t, store, key)
 					tickers := tickersIn(ctx)
-					pollTestTicker(t, ctx, tickers, tickerTestStart.Add(5*time.Minute))
+					pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 					timerItem, ok := nextTopicItem(ctx, queue, false, false, zap.NewNop())
 					require.True(t, ok)
 					require.NotNil(t, timerItem.ticker)
@@ -52,8 +53,10 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 					}()
 					defer func() { cancel(); <-done }()
 
-					original := conversation.TickerInput([]conversation.TickerEvent{timerItem.ticker.event})
 					first := waitTicker(t, ctx, requests)
+					require.Len(t, first.items, 1)
+					original := first.items[0].text
+					checkTickerEvents(t, original, 5)
 					require.Equal(t, []tickerTestItem{{kind: "user", text: original}}, first.items)
 					require.Empty(t, reactions)
 					wantResult := `{"reason":"follow_up"}`
@@ -129,7 +132,7 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 						require.Equal(t, queued, queue.next())
 					}
 					_, rows := loadContextTestTurns(t, store, key)
-					checkContextTestArchive(t, rows, []conversation.Turn{{
+					checkTickerArchive(t, rows, []conversation.Turn{{
 						User: original + "\n\n" + second.items[3].text, Assistant: "Timer answer",
 					}})
 					require.Len(t, rows[0].ToolRounds, 1)

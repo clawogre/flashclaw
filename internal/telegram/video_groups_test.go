@@ -18,7 +18,6 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/vision"
 )
 
 func TestTelegramVideoGroupWiring(t *testing.T) {
@@ -27,8 +26,9 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 		for _, scenario := range []string{"mixed", "video album", "video", "video note", "oversized member"} {
 			t.Run(backend+"/"+scenario, func(t *testing.T) {
 				ctx, requests, provider := tickerTestModel(t, backend)
-				history := openContextTestStore(t)
 				key := tickerTestKey
+				lane := openTestTopic(t, key)
+				history := lane.History
 				const user = 123
 				payloads := map[string]string{"first": jpegData, "second": "synthetic video", "third": pngData}
 				var downloaded []string
@@ -44,8 +44,9 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					return nil, fmt.Errorf("unexpected mock download")
 				})}
 				media := newMediaTransport(t.TempDir(), client)
-				media.images = vision.NewStore(media.workspace, history)
-				media.groups = history
+				media.images = lane.Images
+				media.inboundDir = lane.Media.Name()
+				media.groups = scopedMediaGroups{session: lane, userID: user}
 				failures, replies := 0, 0
 				b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 					w := httptest.NewRecorder()
@@ -135,7 +136,7 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 					case <-ctx.Done():
 						t.Fatal(ctx.Err())
 					}
-					group, err := history.LoadTelegramMediaGroup(ctx, key, user, "video-group", 0)
+					group, err := media.groups.LoadTelegramMediaGroup(ctx, key, user, "video-group", 0)
 					if err != nil || group.ID != "" || failures != 1 || !slices.Equal(downloaded, []string{"first"}) {
 						t.Fatalf("oversized group did not fail atomically: %v %v", downloaded, err)
 					}
@@ -172,7 +173,7 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 							if member.ImagePart != parts || member.Path != "" || len(req.imageLabels) != 1 || !strings.Contains(req.imageLabels[0], member.Image) {
 								t.Fatalf("wrong image mapping: %+v", member)
 							}
-						} else if !strings.HasPrefix(member.Path, "media/inbound/") || member.Image != "" ||
+						} else if !strings.HasPrefix(member.Path, filepath.Join(lane.Media.Name(), "media", "inbound")+string(filepath.Separator)) || member.Image != "" ||
 							(scenario == "video note") != (member.Kind == "video_note") {
 							t.Fatalf("wrong video mapping: %+v", member)
 						}
@@ -213,13 +214,13 @@ func TestTelegramVideoGroupWiring(t *testing.T) {
 				if len(downloaded) != len(msgs) || failures != 0 {
 					t.Fatal("restoration downloaded an old member or failed")
 				}
-				group, err := history.LoadTelegramMediaGroup(ctx, key, user, target.MediaGroupID, target.ID)
+				group, err := media.groups.LoadTelegramMediaGroup(ctx, key, user, target.MediaGroupID, target.ID)
 				if err != nil || group.ID == "" {
 					t.Fatalf("missing saved video group: %v", err)
 				}
 				for _, member := range group.Members {
 					if member.MessageID == target.ID {
-						require.NoError(t, os.Remove(filepath.Join(media.workspace, filepath.FromSlash(member.Reference))))
+						require.NoError(t, os.Remove(member.Reference))
 					}
 				}
 				before := replies

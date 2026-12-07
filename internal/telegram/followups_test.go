@@ -185,8 +185,8 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 	})
 	b, err := bot.New(contextTestToken, opts...)
 	require.NoError(t, err)
-	store := openContextTestStore(t)
-	key := conversation.Key{ChatID: 40, ThreadID: 5}
+	key := conversation.Key{ChatID: -40, ThreadID: 5}
+	store := openTestTopic(t, key).History
 	queue := newTopicInbox()
 	queue.enqueue(incoming{messageID: 2, text: "supplement"})
 	model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {

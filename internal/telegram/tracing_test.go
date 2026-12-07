@@ -98,8 +98,8 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	ctx := recorder.Context(t.Context())
-	store := openContextTestStore(t)
-	label := &chatTraceName{chatID: key.ChatID, store: store}
+	store := openTestTopic(t, key).History
+	label := &chatTraceName{chatID: key.ChatID}
 	label.observeMessage(ctx, &models.Message{Chat: models.Chat{Type: models.ChatTypeSupergroup, IsForum: true, Title: "项目讨论"}})
 	session := conversation.New(provider, store, key)
 	named := context.WithValue(ctx, chatTraceNameKey{}, label)

@@ -5,13 +5,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"image"
 	"image/png"
+	"io/fs"
 	"os"
-	"path/filepath"
-	"reflect"
-	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -20,7 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/vision"
 )
 
@@ -47,226 +44,230 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
-			dir := t.TempDir()
-			path := filepath.Join(dir, "db", "history.sqlite3")
-			store, err := sqlite.Open(ctx, path)
-			require.NoError(t, err)
-			defer store.Close()
-			var notices []int64
-			require.NoError(t, store.EnableEpochs(ctx, func(id int64) { notices = append(notices, id) }))
+			dir, store, identity, scope := openTestWorkspace(t, "telegram")
 			key := conversation.Key{ChatID: 50, ThreadID: 1}
-			begin := func(k conversation.Key, text string) int64 {
+			history, err := store.BindTextHistory(ctx, identity, nil, key, allowTestScope, false)
+			require.NoError(t, err)
+			begin := func(text string) int64 {
 				t.Helper()
-				id, err := store.BeginTurn(ctx, k, text)
-				if err != nil {
-					t.Fatal(err)
-				}
+				id, err := history.BeginTurn(ctx, key, text)
+				require.NoError(t, err)
 				return id
 			}
-			finish := func(k conversation.Key, id int64) {
+			finish := func(id int64) {
 				t.Helper()
-				if err := store.FinishTurn(ctx, k, id, "historical reply"); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, history.FinishTurn(ctx, key, id, "historical reply"))
 			}
-			first := begin(key, "historical input")
+			first := begin("historical input")
 			// Tool results exceed the active context budget, but are not part
 			// of the snapshot supplied to the memory model.
 			calls := []conversation.ToolCall{{ID: "a", Name: "fixture", Arguments: "{}"},
 				{ID: "b", Name: "fixture", Arguments: "{}"}, {ID: "c", Name: "fixture", Arguments: "{}"}}
-			round, err := store.SaveToolRound(ctx, key, first, "", calls)
+			round, err := history.SaveToolRound(ctx, key, first, "", calls)
 			require.NoError(t, err)
 			result := strings.Repeat("雪", 70_000)
 			for i := range calls {
-				require.NoError(t, store.SaveToolResult(ctx, key, first, round, i, result))
+				require.NoError(t, history.SaveToolResult(ctx, key, first, round, i, result))
 			}
-			finish(key, first)
-			require.Len(t, notices, 1, "expected the first completed turn to publish one epoch: %v", notices)
-			oldID := notices[0]
+			finish(first)
+			old, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
 			if tc.interleave {
-				other := conversation.Key{ChatID: key.ChatID, ThreadID: 2}
-				finish(other, begin(other, "other topic"))
+				other := identity
+				other.Chat = "other-chat"
+				otherScope, err := store.Resolve(ctx, other, nil, allowTestScope)
+				require.NoError(t, err)
+				finishTestTurn(t, store, otherScope, single.Input{Body: "other conversation"}, "silent", time.Now())
 			}
-			last := begin(key, "retained tail")
+			last := begin("retained tail")
 			var tailReply string
-			if !tc.unfinished {
-				finish(key, last)
+			if tc.unfinished {
+				require.NoError(t, history.Recover(ctx, key))
+			} else {
+				finish(last)
 				tailReply = "historical reply"
 			}
 			model := &automaticCompactionModel{}
-			reply, err := conversation.New(model, store, key).Reply(ctx, "triggering input")
+			reply, err := conversation.New(model, history, key).Reply(ctx, "triggering input")
 			if err != nil || reply != "new reply" || model.summaries != 1 {
 				t.Fatalf("automatic compaction: reply=%q summaries=%d err=%v", reply, model.summaries, err)
 			}
-			state, err := store.LoadContext(ctx, key)
+			state, err := history.LoadContext(ctx, key)
 			require.NoError(t, err)
 			require.Equal(t, first, state.ThroughID)
-			if len(notices) < 3 || notices[len(notices)-2] != oldID || notices[len(notices)-1] == oldID {
-				t.Fatalf("expected old epoch seal and new epoch reply: %v", notices)
-			}
-			newID := notices[len(notices)-1]
-			reader, err := sqlite.OpenEpochReader(ctx, path)
-			require.NoError(t, err)
-			defer reader.Close()
-			var extracted [][]memoryTurn
-			w, err := Open(dir, "", reader, store.AdvanceEpochMemory, func(_ context.Context, kind, input string) (string, error) {
+			require.NotEqual(t, old.ID, state.EpochID)
+			var extracted []dailyInput
+			w, err := Open(dir, "", func(_ context.Context, kind, input string) (string, error) {
+				require.Equal(t, "day", kind)
 				var got dailyInput
-				if kind != "day" || json.Unmarshal([]byte(input), &got) != nil {
-					t.Fatal("invalid daily extraction input")
-				}
-				extracted = append(extracted, got.Turns)
+				require.NoError(t, json.Unmarshal([]byte(input), &got))
+				extracted = append(extracted, got)
 				return "- sample note", nil
 			}, zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
-			day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
-			for _, id := range []int64{oldID, newID} {
-				if err := w.extract(ctx, id, day); err != nil {
-					t.Fatalf("extract epoch %d: %v", id, err)
-				}
+			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
+			for _, id := range []int64{old.ID, state.EpochID} {
+				require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, id, day, nil))
 			}
-			old, err := reader.Epoch(ctx, oldID)
-			if err != nil || old.CurrentVersion != last || old.MemoryVersion != last {
-				t.Fatalf("sealed epoch must end at turn %d: %+v, %v", last, old, err)
-			}
-			next, err := reader.Epoch(ctx, newID)
-			if err != nil || next.OwnedAfterID != last || next.CurrentVersion <= last || next.MemoryVersion != next.CurrentVersion {
-				t.Fatalf("new epoch must inherit through turn %d: %+v, %v", last, next, err)
-			}
-			if len(extracted) != 2 || !reflect.DeepEqual(extracted[0], []memoryTurn{
+			sealed, err := store.Epoch(ctx, scope, old.ID)
+			require.NoError(t, err)
+			require.Equal(t, last, sealed.StableThrough)
+			require.Equal(t, last, sealed.MemorizedThrough)
+			next, err := store.Epoch(ctx, scope, state.EpochID)
+			require.NoError(t, err)
+			require.Equal(t, last, next.OwnedAfter)
+			require.Greater(t, next.StableThrough, last)
+			require.Equal(t, next.StableThrough, next.MemorizedThrough)
+			require.Len(t, extracted, 2)
+			require.Equal(t, []memoryTurn{
 				{ID: first, User: "historical input", Assistant: "historical reply", New: true},
 				{ID: last, User: "retained tail", Assistant: tailReply, Unfinished: tc.unfinished, New: true},
-			}) {
-				t.Fatalf("unexpected old epoch extraction: %+v", extracted)
-			}
-			if got := extracted[1]; len(got) != 2 || got[0].ID != last || got[0].New ||
-				got[1].User != "triggering input" || !got[1].New {
-				t.Fatalf("new epoch must inherit the tail without extracting it again: %+v", got)
-			}
+			}, extracted[0].Turns)
+			require.Equal(t, "compressed history", extracted[1].PreviousSummary)
+			require.Equal(t, []memoryTurn{
+				{ID: last, User: "retained tail", Assistant: tailReply, Unfinished: tc.unfinished},
+				{ID: next.StableThrough, User: "triggering input", Assistant: "new reply", New: true},
+			}, extracted[1].Turns)
 		})
 	}
 }
 
-func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
-	for _, missing := range []bool{false, true} {
-		name := "success"
-		if missing {
-			name = "missing image"
-		}
-		t.Run(name, func(t *testing.T) {
-			ctx := t.Context()
-			dir := t.TempDir()
-			path := filepath.Join(dir, "db", "history.sqlite3")
-			store, err := sqlite.Open(ctx, path)
-			require.NoError(t, err)
-			defer store.Close()
-			var epochID int64
-			require.NoError(t, store.EnableEpochs(ctx, func(id int64) { epochID = id }))
+type countedImageReads struct {
+	vision.Storage
+	reads map[string]int
+}
 
-			images := vision.NewStore(dir, store)
+func (s countedImageReads) Get(ctx context.Context, id string) (vision.Image, error) {
+	s.reads[id]++
+	return s.Storage.Get(ctx, id)
+}
+
+func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
+	for _, scenario := range []string{"success", "missing image", "upstream input limit", "send failure", "oversized output"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
+			dir, store, identity, scope := openTestWorkspace(t, "telegram")
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			defer root.Close()
+			media, images, err := store.OpenMedia(root, scope)
+			require.NoError(t, err)
+			defer media.Close()
 			put := func(width int) string {
 				t.Helper()
 				var b bytes.Buffer
-				if err := png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, width, 2))); err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, png.Encode(&b, image.NewNRGBA(image.Rect(0, 0, width, 2))))
 				id, err := images.Put(ctx, &b)
-				if err != nil {
-					t.Fatal(err)
-				}
+				require.NoError(t, err)
 				return id
 			}
-			initial, retrieved := put(2), put(3)
-			unregistered := strings.Repeat("0", 40) + ".png"
-			if missing {
-				retrieved = unregistered
-			}
-			key := conversation.Key{ChatID: 50, ThreadID: 1}
-			begin := func(k conversation.Key, user string) int64 {
-				t.Helper()
-				id, err := store.BeginTurn(ctx, k, user)
-				if err != nil {
-					t.Fatal(err)
-				}
-				return id
-			}
-			finish := func(k conversation.Key, id int64) {
-				t.Helper()
-				if err := store.FinishTurn(ctx, k, id, "fixture answer"); err != nil {
-					t.Fatal(err)
-				}
-			}
-			round := func(k conversation.Key, turn int64, calls []conversation.ToolCall, results ...string) {
-				t.Helper()
-				id, err := store.SaveToolRound(ctx, k, turn, "", calls)
-				if err != nil {
-					t.Fatal(err)
-				}
-				for i, result := range results {
-					if err := store.SaveToolResult(ctx, k, turn, id, i, result); err != nil {
-						t.Fatal(err)
+			retrieved := put(2)
+			if scenario == "missing image" {
+				// Only the first image is present, so the fixture can remove its
+				// bytes while retaining the registered attachment reference.
+				var files []string
+				require.NoError(t, fs.WalkDir(media.FS(), "image", func(path string, entry fs.DirEntry, err error) error {
+					if err == nil && !entry.IsDir() {
+						files = append(files, path)
 					}
-				}
+					return err
+				}))
+				require.Len(t, files, 1)
+				require.NoError(t, media.Remove(files[0]))
 			}
-			call := func(name, id string) conversation.ToolCall {
-				return conversation.ToolCall{ID: id, Name: name, Arguments: fmt.Sprintf(`{"image_id":%q}`, id)}
-			}
-			for range pageSize {
-				finish(key, begin(key, "image://"+unregistered))
-			}
-			other := conversation.Key{ChatID: key.ChatID, ThreadID: 2}
-			foreign := begin(other, "Other topic")
-			round(other, foreign, []conversation.ToolCall{call("get_image", unregistered)}, conversation.ImageToolResult(unregistered))
-			finish(other, foreign)
-			captioned := "image://" + unregistered + "\n\nOriginal caption"
-			last, err := store.BeginImageTurn(ctx, key, captioned, "", []string{initial})
+			initial := put(3)
+			literal := "image://" + strings.Repeat("0", 40) + ".png"
+			oldBody := strings.Repeat("雪", requestBudget/3+1)
+			first := finishTestTurn(t, store, scope, single.Input{Body: oldBody, ImageIDs: []string{initial}}, "silent", day)
+			epoch, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
-			round(key, last, []conversation.ToolCall{
-				call("get_image", retrieved), call("read_file", unregistered), call("get_image", unregistered),
-				call("get_image", "image://"+initial), call("get_image", unregistered),
-			}, conversation.ImageToolResult(retrieved), conversation.ImageToolResult(unregistered), conversation.ImageToolResult(initial), conversation.ImageToolResult(initial))
-			round(key, last, []conversation.ToolCall{call("get_image", initial)}, conversation.ImageToolResult(initial))
-			finish(key, last)
+			require.NoError(t, store.MemorizeNoChange(ctx, scope, epoch.ID, 0, first))
+			for range pageSize - 1 {
+				finishTestTurn(t, store, scope, single.Input{Body: literal}, "silent", day)
+			}
+			other := identity
+			other.Chat = "other-chat"
+			otherScope, err := store.Resolve(ctx, other, nil, allowTestScope)
+			require.NoError(t, err)
+			finishTestTurn(t, store, otherScope, single.Input{Body: "other conversation"}, "silent", day)
 
-			reader, err := sqlite.OpenEpochReader(ctx, path)
+			// Malformed typed attachments are rejected at the shared store's
+			// write boundary, before they can become pending memory work.
+			before, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
-			defer reader.Close()
-			w, err := Open(dir, "", reader, store.AdvanceEpochMemory, func(context.Context, string, string) (string, error) {
-				t.Fatal("image extraction fell back to text")
+			_, err = store.StartTurn(ctx, scope, single.Input{ImageIDs: []string{"invalid"}}, false, day)
+			require.ErrorIs(t, err, vision.ErrInvalidID)
+			after, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
+			require.Equal(t, before, after)
+
+			caption := literal + "\n\nOriginal caption"
+			last, err := store.StartTurn(ctx, scope, single.Input{Body: caption, ImageIDs: []string{initial}}, false, day)
+			require.NoError(t, err)
+			round, err := store.AppendToolRound(ctx, scope, last, "", []single.Call{
+				{ProviderID: "a", Name: "get_image", Arguments: "{}"},
+				{ProviderID: "b", Name: "read_file", Arguments: "{}"},
+				{ProviderID: "c", Name: "get_image", Arguments: "{}"},
+				{ProviderID: "d", Name: "get_image", Arguments: "{}"},
+			})
+			require.NoError(t, err)
+			require.NoError(t, store.RecordToolResult(ctx, scope, last, round, 0, conversation.ImageToolResult(retrieved), []string{retrieved}))
+			require.NoError(t, store.RecordToolResult(ctx, scope, last, round, 1, literal, nil))
+			require.NoError(t, store.RecordToolResult(ctx, scope, last, round, 2, conversation.ImageToolResult(initial), []string{initial}))
+			require.NoError(t, store.FinishTurn(ctx, scope, last, "silent", nil, day))
+			w, err := Open(dir, "", func(context.Context, string, string) (string, error) {
+				t.Fatal("typed attachments reached the text summarizer")
 				return "", nil
-			}, zap.NewNop(), WithDailyImageSummarizer(func(ctx context.Context, input string, ids []string) (string, error) {
-				var got dailyInput
-				if err := json.Unmarshal([]byte(input), &got); err != nil {
-					t.Fatal(err)
-				}
-				if len(got.Turns) != pageSize+1 || got.Turns[pageSize].User != captioned ||
-					!slices.Equal(got.Turns[pageSize].ImageIDs, []string{initial}) ||
-					!slices.Equal(got.Turns[pageSize].RetrievedImageIDs, []string{retrieved, initial}) ||
-					!slices.Equal(ids, []string{initial, retrieved, initial}) {
-					t.Fatal("wrong paged extraction image provenance or order")
-				}
-				_, _, _, err := conversation.TakeSummaryImages(conversation.WithImageStore(ctx, images), input, ids)
-				return "Keep image://" + retrieved, err
-			}))
+			}, zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
-			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
-			extractErr := w.extract(ctx, epochID, day)
-			e, err := reader.Epoch(ctx, epochID)
-			require.NoError(t, err)
-			body, readErr := os.ReadFile(filepath.Join(dir, "memory", "2026-12-02.md"))
-			if missing {
-				if extractErr == nil || e.MemoryVersion != 0 || !errors.Is(readErr, os.ErrNotExist) {
-					t.Fatalf("failed image read wrote memory or advanced version: %v, %d, %v", extractErr, e.MemoryVersion, readErr)
+			const name = "2026-12-02.md"
+			require.NoError(t, w.files.WriteFile(name, []byte(literal), 0600))
+
+			calls := 0
+			counted := countedImageReads{Storage: images, reads: make(map[string]int)}
+			addition := "Keep image://" + retrieved
+			err = w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, func(ctx context.Context, payload string, ids []string) (string, error) {
+				calls++
+				var input dailyInput
+				require.NoError(t, json.Unmarshal([]byte(payload), &input))
+				require.Equal(t, literal, input.ExistingDaily)
+				require.Len(t, input.Turns, pageSize+1)
+				require.Equal(t, memoryTurn{ID: first, User: oldBody, ImageIDs: []string{initial}}, input.Turns[0])
+				require.Empty(t, input.Turns[1].ImageIDs)
+				require.Equal(t, memoryTurn{ID: last, User: caption, ImageIDs: []string{initial}, RetrievedImageIDs: []string{retrieved, initial}, New: true}, input.Turns[pageSize])
+				require.Equal(t, []string{initial, initial, retrieved, initial}, ids)
+				_, _, _, err := conversation.TakeSummaryImages(conversation.WithImageStore(ctx, counted), payload, ids)
+				if err != nil {
+					return "", err
 				}
-				return
-			}
-			if extractErr != nil || e.MemoryVersion != last || readErr != nil || !strings.Contains(string(body), "Keep image://"+retrieved) {
-				t.Fatalf("successful extraction did not save reference and advance: %v, %d, %v", extractErr, e.MemoryVersion, readErr)
-			}
-			record, err := images.Metadata(ctx, initial)
-			if err != nil || record.UseCount != 1 {
-				t.Fatalf("duplicate attachment did not share a counted read: %d, %v", record.UseCount, err)
+				switch scenario {
+				case "upstream input limit":
+					return "", conversation.ErrCompactionInputTooLarge
+				case "send failure":
+					return "", errors.New("synthetic send failure")
+				case "oversized output":
+					return strings.Repeat("x", outputBudget+1), nil
+				default:
+					return addition, nil
+				}
+			})
+			require.Equal(t, 1, calls)
+			latest, readErr := store.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, readErr)
+			body, readErr := w.files.ReadFile(name)
+			require.NoError(t, readErr)
+			if scenario == "success" {
+				require.NoError(t, err)
+				require.Equal(t, last, latest.MemorizedThrough)
+				require.Contains(t, string(body), addition)
+				require.Equal(t, map[string]int{initial: 1, retrieved: 1}, counted.reads)
+			} else {
+				require.Error(t, err)
+				require.Equal(t, first, latest.MemorizedThrough)
+				require.Equal(t, literal, string(body))
 			}
 		})
 	}

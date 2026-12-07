@@ -15,8 +15,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
 )
@@ -124,7 +125,7 @@ func TestFeishuAuthorizedFileTurns(t *testing.T) {
 			require.NoError(t, err)
 			var progress, final string
 			b := bot{
-				cfg: fixtureConfig, history: testHistory(t, fixtureConfig), imageRoot: filepath.Join(t.TempDir(), "images"),
+				cfg: fixtureConfig, storage: testChannels(t),
 				model: provider, registry: registry, logger: zap.NewNop(),
 				cards: &progressCards{},
 				reply: func(_ context.Context, _ incoming, content string) error {
@@ -189,17 +190,18 @@ func TestFeishuFileCallRequiresCurrentScope(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
 			dir := t.TempDir()
-			history := testHistory(t, fixtureConfig)
-			b := bot{history: history, registry: tools.New(dir)}
+			channels := testChannels(t)
+			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(dir)}
 			scope := scopeFor(fixtureConfig, incoming{chat: "oc_group", group: true})
-			require.True(t, history.authorize(ctx, scope))
-			key, err := history.writer.ResolveFeishuKey(ctx, scope)
+			authorize := func(ctx context.Context, identity single.Identity) error { return b.authorizeIdentity(ctx, identity) }
+			session, err := channels.Bind(ctx, feishuIdentity(scope), nil, conversation.Key{}, nil, authorize, false)
 			require.NoError(t, err)
-			originalKey := key
+			defer session.Media.Close()
+			b.scoped = session
+			key := session.Key
 			switch scenario {
 			case "mismatched mapping":
-				key, err = history.writer.ResolveFeishuKey(ctx, scopeFor(fixtureConfig, incoming{chat: "oc_private"}))
-				require.NoError(t, err)
+				key = bindFeishuFixture(t, channels, scopeFor(fixtureConfig, incoming{chat: "oc_private"})).Key
 			case "missing mapping":
 				key.ThreadID--
 			case "nil registry":
@@ -215,7 +217,7 @@ func TestFeishuFileCallRequiresCurrentScope(t *testing.T) {
 				want := "file tool authorization unavailable in Feishu"
 				switch scenario {
 				case "revoked group":
-					history.cfg.GroupChatIDs = nil
+					b.cfg.GroupChatIDs = nil
 				case "canceled turn":
 					cancel()
 					want = "tool call canceled"
@@ -229,13 +231,6 @@ func TestFeishuFileCallRequiresCurrentScope(t *testing.T) {
 				assert.Equal(t, want, result.Error)
 			}
 			require.NoFileExists(t, filepath.Join(dir, "blocked.txt"))
-			if scenario == "missing mapping" {
-				_, err := history.writer.LoadFeishuScope(t.Context(), key)
-				require.Error(t, err)
-				mappings, err := history.writer.ListFeishuMappings(t.Context(), scope.AppID, scope.UserOpenID, 0, 10)
-				require.NoError(t, err)
-				assert.Equal(t, []sqlite.FeishuMapping{{Key: originalKey, Scope: scope}}, mappings)
-			}
 		})
 	}
 }

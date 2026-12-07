@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"bufio"
 	"errors"
 	"io"
 	"io/fs"
@@ -94,73 +93,6 @@ func readMemoryBytes(f *os.File, limit int) ([]byte, error) {
 }
 
 func markerLine(marker string) string { return blockPrefix + " " + marker + " -->" }
-
-// scanMemoryLines visits lines that fit in the read buffer, including their
-// line endings. A longer line is skipped in full. The visitor can stop early.
-func scanMemoryLines(f *os.File, visit func([]byte) bool) error {
-	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
-		return errors.New("memory file is not regular")
-	}
-	reader := bufio.NewReader(f)
-	continued := false
-	for {
-		line, err := reader.ReadSlice('\n')
-		switch err {
-		case bufio.ErrBufferFull:
-			continued = true
-			continue
-		case nil, io.EOF:
-			if !continued && len(line) != 0 && !visit(line) {
-				return nil
-			}
-			if err == io.EOF {
-				return nil
-			}
-			continued = false
-		default:
-			return err
-		}
-	}
-}
-
-func appendBlock(root *os.Root, name, marker, text string) error {
-	f, err := root.OpenFile(name, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0600)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !st.Mode().IsRegular() {
-		return errors.New("memory file is not regular")
-	}
-	if err := writeMemoryBlock(f, marker, text); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	return syncDir(root)
-}
-
-type memoryBlockWriter interface {
-	WriteString(string) (int, error)
-	Sync() error
-}
-
-func writeMemoryBlock(f memoryBlockWriter, marker, text string) error {
-	// Make the payload durable before publishing its commit marker.
-	if _, err := f.WriteString("\n\n" + text + "\n"); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if _, err := f.WriteString(markerLine(marker) + "\n"); err != nil {
-		return err
-	}
-	return f.Sync()
-}
 
 func syncMemoryFile(root *os.Root, f *os.File) error {
 	if err := f.Sync(); err != nil {

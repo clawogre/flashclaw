@@ -12,15 +12,19 @@ import (
 
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
 func TestPollingGroupAllowlistAndAccessNotices(t *testing.T) {
 	const owner, guest int64 = 321, 654
 	const group, otherGroup, deniedGroup int64 = -1003210, -1003211, -1003212
-	store, workspace := openContextTestStore(t), t.TempDir()
+	workspace := t.TempDir()
+	database, channels := storetest.Open(t, workspace)
 	key := func(chat int64, thread int) conversation.Key { return conversation.Key{ChatID: chat, ThreadID: thread} }
 	synctest.Test(t, func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
@@ -61,7 +65,7 @@ func TestPollingGroupAllowlistAndAccessNotices(t *testing.T) {
 		})
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, contextTestToken, []int64{owner, group, otherGroup}, owner, model, store, zap.NewNop(), workspace, opts...)
+			done <- RunScoped(ctx, contextTestToken, []int64{owner, group, otherGroup}, owner, model, channels, zap.NewNop(), workspace, "", opts...)
 		}()
 		defer func() {
 			cancel()
@@ -135,38 +139,48 @@ func TestPollingGroupAllowlistAndAccessNotices(t *testing.T) {
 			t.Fatal("duplicate or disallowed output")
 		}
 		for k, input := range archive {
-			_, rows := loadContextTestTurns(t, store, k)
+			history := bindTestTopic(t, channels, owner, k).History
+			_, rows := loadContextTestTurns(t, history, k)
 			checkContextTestArchive(t, rows, []conversation.Turn{{User: input, Assistant: "answer: " + input}})
 		}
 		for _, k := range []conversation.Key{key(deniedGroup, 20), key(guest, 0)} {
-			_, rows := loadContextTestTurns(t, store, k)
-			checkContextTestArchive(t, rows, nil)
+			_, err := lookupTestTopic(ctx, database, owner, k)
+			require.ErrorIs(t, err, single.ErrNotFound)
 		}
 	})
 }
 
 func TestRevokedGroupTimersDoNotReturnAfterReauthorization(t *testing.T) {
 	const owner, kept, revoked int64 = 321, -1003210, -1003211
-	store, workspace := openContextTestStore(t), t.TempDir()
+	workspace := t.TempDir()
+	database, channels := storetest.Open(t, workspace)
 	removed := []conversation.Key{{ChatID: revoked}, {ChatID: revoked, ThreadID: 20}}
 	retained := []conversation.Key{{ChatID: owner}, {ChatID: kept, ThreadID: 20}}
 	cmd := conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check fixture", Interval: "5m", ExpiresIn: "forever"}
 	setAt := time.Now().Truncate(time.Second)
+	histories := make(map[conversation.Key]*single.TextHistory)
 	for _, k := range removed {
+		store := bindTestTopic(t, channels, owner, k).History
+		histories[k] = store
 		appendContextTestTurns(t, store, k, conversation.Turn{User: "archived", Assistant: "archived answer"})
 		if _, err := cmd.Execute(t.Context(), store, k, setAt.Add(-6*time.Minute)); err != nil {
 			t.Fatal(err)
 		}
+		scope, err := lookupTestTopic(t.Context(), database, owner, k)
+		require.NoError(t, err)
+		n, err := database.FireTickers(t.Context(), scope, setAt, 8)
+		require.NoError(t, err)
+		require.Equal(t, 1, n)
 	}
 	for _, k := range retained {
+		store := bindTestTopic(t, channels, owner, k).History
+		histories[k] = store
 		if _, err := cmd.Execute(t.Context(), store, k, setAt); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if n, err := store.FireTickers(t.Context(), revoked, setAt, 8); err != nil || n != 2 {
-		t.Fatalf("seed pending timers: %d, %v", n, err)
-	}
-	if ev, err := store.AnnounceTickerEvents(t.Context(), removed[1], 1); err != nil || len(ev) != 1 {
+
+	if ev, err := histories[removed[1]].AnnounceTickerEvents(t.Context(), removed[1], 1); err != nil || len(ev) != 1 {
 		t.Fatalf("seed announced event: %v, %v", ev, err)
 	}
 	boot := func(t *testing.T, allowed []int64) {
@@ -195,7 +209,7 @@ func TestRevokedGroupTimersDoNotReturnAfterReauthorization(t *testing.T) {
 		})
 		done := make(chan error, 1)
 		go func() {
-			done <- run(ctx, contextTestToken, allowed, owner, model, store, zap.NewNop(), workspace, opts...)
+			done <- RunScoped(ctx, contextTestToken, allowed, owner, model, channels, zap.NewNop(), workspace, "", opts...)
 		}()
 		defer func() {
 			cancel()
@@ -203,17 +217,17 @@ func TestRevokedGroupTimersDoNotReturnAfterReauthorization(t *testing.T) {
 		}()
 		waitTicker(t, ctx, ready)
 		for _, k := range removed {
-			if timers, err := store.ListTickers(ctx, k, setAt); err != nil || len(timers) != 0 {
+			if timers, err := histories[k].ListTickers(ctx, k, setAt); err != nil || len(timers) != 0 {
 				t.Fatalf("revoked topic still has timers: %v, %v", timers, err)
 			}
-			if pending, err := store.HasPendingTickerEvents(ctx, k); err != nil || pending {
+			if pending, err := histories[k].HasPendingTickerEvents(ctx, k); err != nil || pending {
 				t.Fatalf("revoked topic still has pending events: %v, %v", pending, err)
 			}
-			_, rows := loadContextTestTurns(t, store, k)
+			_, rows := loadContextTestTurns(t, histories[k], k)
 			checkContextTestArchive(t, rows, []conversation.Turn{{User: "archived", Assistant: "archived answer"}})
 		}
 		for _, k := range retained {
-			if timers, err := store.ListTickers(ctx, k, setAt); err != nil || len(timers) != 1 || !timers[0].NextAt.Equal(setAt.Add(5*time.Minute)) {
+			if timers, err := histories[k].ListTickers(ctx, k, setAt); err != nil || len(timers) != 1 || !timers[0].NextAt.Equal(setAt.Add(5*time.Minute)) {
 				t.Fatalf("retained timer changed: %v, %v", timers, err)
 			}
 		}

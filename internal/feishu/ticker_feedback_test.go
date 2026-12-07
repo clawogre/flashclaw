@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -19,7 +20,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 	"flashclaw/internal/turnprogress/progresstest"
 )
 
@@ -51,8 +52,9 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 			reason = "deadline_exceeded"
 		}
 		t.Run(name, func(t *testing.T) {
-			store, reader := openTickerFixture(t)
-			imageRoot := t.TempDir()
+			cfg := fixtureConfig
+			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
+			store, channels := storetest.Open(t, t.TempDir())
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core)
 			var telemetry Telemetry
@@ -84,12 +86,9 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					in = incoming{chat: "oc_private"}
 				}
 				scope := scopeFor(fixtureConfig, in)
-				key, err := store.ResolveFeishuKey(ctx, scope)
-				require.NoError(t, err)
-				mapping := sqlite.FeishuMapping{Scope: scope, Key: key}
-				history := NewHistory(store, fixtureConfig, logger)
-				bound, err := store.BindFeishuTickers(ctx, key, scope, history.authorize)
-				require.NoError(t, err)
+				key := bindFeishuFixture(t, channels, scope).Key
+				mapping := feishuMapping{Scope: scope, Key: key}
+				bound := fixtureText(t, store, mapping)
 				for _, event := range progresstest.TimerBatch() {
 					var expires *time.Time
 					if event.Last {
@@ -99,7 +98,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						Name: event.Name, Description: event.Description, NextAt: event.ScheduledAt,
 						ExpiresAt: expires, IntervalMinutes: 3,
 					}))
-					fired, err := bound.FireTickers(ctx, event.ScheduledAt, 1)
+					fired, err := store.FireTickers(ctx, resolveFixtureScope(t, store, scope), event.ScheduledAt, 1)
 					require.NoError(t, err)
 					require.Equal(t, 1, fired)
 				}
@@ -179,7 +178,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						}
 						return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_post"}}`), nil
 					})))
-				b := bot{cfg: fixtureConfig, history: history, imageRoot: imageRoot, logger: logger, telemetry: telemetry,
+				b := bot{cfg: cfg, storage: channels, logger: logger, telemetry: telemetry,
 					cards: newProgressCards(api),
 					timerPost: func(ctx context.Context, chat, wireKey, content string) error {
 						if isNotice {
@@ -208,7 +207,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 							// The card worker is idle before its first tick. The finish
 							// signal then synchronizes the authorization change.
 							synctest.Wait()
-							history.cfg.GroupChatIDs = nil
+							cfg.GroupChatIDs[0] = "oc_revoked"
 							return "", codex.ErrQuota
 						case "worker timeout":
 							<-work.Done()
@@ -234,14 +233,14 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 				wrong.mapping.Scope.ChatID = "oc_other"
 				b.timerTurn(ctx, wrong)
 				require.Empty(t, snapshot())
-				require.Len(t, readTickerFixtureEvents(t, reader, mapping), 2)
+				require.Len(t, readTickerFixtureEvents(t, store, mapping), 2)
 				require.True(t, time.Now().Equal(progresstest.TimerDisplayTime))
 				work, stop := context.WithTimeoutCause(ctx, turnTimeout, errTurnTimeout)
 				defer stop()
 				b.timerTurn(queuedTurnContext{Context: work, parent: ctx}, wake)
 				b.timerTurn(t.Context(), wake)
 				synctest.Wait()
-				assert.Empty(t, readTickerFixtureEvents(t, reader, mapping))
+				assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
 				assert.Len(t, handoffFixtureTurns(t, store, mapping), 1)
 				switch mode {
 				case "success":

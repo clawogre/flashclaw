@@ -6,7 +6,6 @@ import (
 	"io"
 	"math"
 	"net/http"
-	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -161,7 +160,7 @@ func TestFeishuDoNothing(t *testing.T) {
 							Header: http.Header{"Content-Type": {"application/json"}}}, nil
 					})))
 				b := bot{
-					cfg: cfg, history: testHistory(t, cfg), imageRoot: filepath.Join(t.TempDir(), "images"), logger: zap.NewNop(),
+					cfg: cfg, storage: testChannels(t), logger: zap.NewNop(),
 					cards: newProgressCards(api), reply: func(ctx context.Context, in incoming, content string) error {
 						assert.Equal(t, source, in.id)
 						return sendPost(ctx, api, in, content)
@@ -221,9 +220,8 @@ func TestFeishuDoNothing(t *testing.T) {
 					require.Equal(t, 2, requests)
 					in, ok := accept(cfg, event)
 					require.True(t, ok)
-					key, err := b.history.writer.ResolveFeishuKey(ctx, scopeFor(cfg, in))
-					require.NoError(t, err)
-					turns, err := b.history.writer.OldestTurns(ctx, key, 0, math.MaxInt64, 10)
+					bound := bindFeishuFixture(t, b.storage, scopeFor(cfg, in))
+					turns, err := bound.History.OldestTurns(ctx, bound.Key, 0, math.MaxInt64, 10)
 					require.NoError(t, err)
 					require.Len(t, turns, 1)
 					assert.Equal(t, in.text+"\n\n"+followUp, turns[0].User)

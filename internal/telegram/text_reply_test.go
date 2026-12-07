@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
 func checkTextReply(t *testing.T, input, wantText string, wantQuote *string) {
@@ -123,13 +124,15 @@ func TestTelegramRichQuoteUpdates(t *testing.T) {
 }
 
 func TestTelegramTextReplyReplayAndReset(t *testing.T) {
-	store := openContextTestStore(t)
+	database, channels := storetest.Open(t, t.TempDir())
 	key := tickerTestKey
+	store := bindTestLane(t, database, channels, key).History
 	other := conversation.Key{ChatID: key.ChatID, ThreadID: key.ThreadID + 1}
 	old := conversation.Turn{User: "Old unrelated turn", Assistant: "Old unrelated answer"}
 	otherTurn := conversation.Turn{User: "Private other topic history", Assistant: "Private other topic answer"}
 	appendContextTestTurns(t, store, key, old)
-	appendContextTestTurns(t, store, other, otherTurn)
+	otherStore := bindTestLane(t, database, channels, other).History
+	appendContextTestTurns(t, otherStore, other, otherTurn)
 	ctx, requests, provider := tickerTestModel(t, "openai")
 	queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 	const user, botID = 710, 100
@@ -184,14 +187,14 @@ func TestTelegramTextReplyReplayAndReset(t *testing.T) {
 	if len(rows) != 4 || rows[1].User != framed || rows[3].User != req.items[0].text {
 		t.Fatalf("unexpected receiving-topic archive: %v", rows)
 	}
-	_, rows = loadContextTestTurns(t, store, other)
+	_, rows = loadContextTestTurns(t, otherStore, other)
 	checkContextTestArchive(t, rows, []conversation.Turn{otherTurn})
 }
 
 func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
-			store := openContextTestStore(t)
+			store := openTestTopic(t, tickerTestKey).History
 			ctx, requests, provider := tickerTestModel(t, backend)
 			queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 			const user, botID = 710, 100

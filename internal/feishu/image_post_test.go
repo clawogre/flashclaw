@@ -10,11 +10,9 @@ import (
 	"image/color"
 	"image/png"
 	"io"
-	"io/fs"
 	"math"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -256,8 +254,8 @@ func TestFeishuGroupImagePost(t *testing.T) {
 					return imageLookupResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Fixture reply"}}]}`), nil
 				})})
 			require.NoError(t, err)
-			history := testHistory(t, cfg)
-			b := bot{cfg: cfg, history: history, imageRoot: filepath.Join(t.TempDir(), "feishu-images"), model: main, logger: zap.NewNop(),
+			channels := testChannels(t)
+			b := bot{cfg: cfg, storage: channels, model: main, logger: zap.NewNop(),
 				images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
 				reply: func(ctx context.Context, in incoming, post string) error {
 					return sendPost(ctx, api, in, post)
@@ -300,22 +298,17 @@ func TestFeishuGroupImagePost(t *testing.T) {
 				assert.Equal(t, []string{richText("Fixture reply")}, posts)
 				assert.Equal(t, 1, pixels)
 				scope := scopeFor(cfg, incoming{chat: "oc_group", group: true})
-				key, err := history.writer.ResolveFeishuKey(ctx, scope)
-				require.NoError(t, err)
-				turns, err := history.writer.OldestTurns(ctx, key, 0, math.MaxInt64, 10)
+				bound := bindFeishuFixture(t, channels, scope)
+				turns, err := bound.History.OldestTurns(ctx, bound.Key, 0, math.MaxInt64, 10)
 				require.NoError(t, err)
 				require.Len(t, turns, 1)
 				require.Len(t, turns[0].ImageIDs, 1)
 				id := turns[0].ImageIDs[0]
-				images, _, err := b.scopedImages(ctx, key, scope, false)
-				require.NoError(t, err)
+				images := bound.Images
 				_, err = images.Get(ctx, id)
 				require.NoError(t, err)
 				other := scopeFor(cfg, incoming{chat: "oc_private", privateAuthorized: true})
-				otherKey, err := history.writer.ResolveFeishuKey(ctx, other)
-				require.NoError(t, err)
-				otherImages, _, err := b.scopedImages(ctx, otherKey, other, true)
-				require.ErrorIs(t, err, fs.ErrNotExist)
+				otherImages := bindFeishuFixture(t, channels, other).Images
 				require.NotNil(t, otherImages)
 				_, err = otherImages.Get(ctx, id)
 				assert.ErrorIs(t, err, vision.ErrImageNotFound)

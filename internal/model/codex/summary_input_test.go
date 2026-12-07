@@ -11,7 +11,6 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -20,8 +19,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
-	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/vision"
+	"flashclaw/internal/storage/sqlite/single/storetest"
 )
 
 func TestSummaryOperationsSendFullInput(t *testing.T) {
@@ -43,11 +41,10 @@ func TestSummaryOperationsSendFullInput(t *testing.T) {
 func testFullSummaryInput(t *testing.T, backend, operation, large string, withImage bool, status int) {
 	t.Helper()
 	ctx := t.Context()
-	dir := t.TempDir()
-	store, err := sqlite.Open(ctx, filepath.Join(dir, "db", "history.sqlite3"))
-	require.NoError(t, err)
-	defer store.Close()
-	images := vision.NewStore(dir, store)
+	key := conversation.Key{ChatID: 42}
+	_, channels := storetest.Open(t, t.TempDir())
+	bound := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key)
+	store, images := bound.History, bound.Images
 	ctx = conversation.WithImageStore(ctx, images)
 	var ids []string
 	var wantURL string
@@ -215,7 +212,6 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 			t.Fatalf("summary = %q, err = %v", got, operationErr)
 		}
 	} else {
-		key := conversation.Key{ChatID: 42}
 		var first int64
 		if withImage {
 			first, err = store.BeginImageTurn(ctx, key, large, "", ids)
@@ -226,6 +222,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 		require.NoError(t, store.FinishTurn(ctx, key, first, "old answer"))
 		last, err := store.BeginTurn(ctx, key, tail)
 		require.NoError(t, err)
+		require.NoError(t, store.FinalizeUnfinishedEpochTurn(ctx, key, last))
 		session := conversation.New(provider, store, key)
 		if operation == "manual" {
 			_, operationErr = session.Compact(ctx)

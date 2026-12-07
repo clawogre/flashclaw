@@ -33,14 +33,18 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 	}
 	a, err := store.Resolve(ctx, identity, nil, authorize)
 	require.NoError(t, err)
-	writeTurn(a, "failure", false)
+	failedTurn := writeTurn(a, "failure", false)
+	failedEpoch, err := store.ActiveEpoch(ctx, a)
+	require.NoError(t, err)
+	require.NoError(t, store.Compact(ctx, a, failedEpoch.ID, failedTurn, failedTurn, "earlier context", true, start))
+	later := writeTurn(a, "later epoch", false)
 	identity.Thread = "topic:42"
 	b, err := store.Resolve(ctx, identity, nil, authorize)
 	require.NoError(t, err)
 	writeTurn(b, "excluded", true)
 	last := writeTurn(b, "eligible", false)
 	var seen []string
-	worker, err := Open(root, "", nil, nil, func(_ context.Context, kind string, payload string) (string, error) {
+	worker, err := Open(root, "", func(_ context.Context, kind string, payload string) (string, error) {
 		require.Equal(t, "day", kind)
 		var input dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
@@ -50,7 +54,7 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 			return "", context.DeadlineExceeded
 		}
 		return noChange, nil
-	}, zap.NewNop(), WithoutTelegramQueue())
+	}, zap.NewNop())
 	require.NoError(t, err)
 	defer worker.Close()
 	require.NoError(t, worker.ActivateWorkspaceMemory(ctx, store, "UTC", start,
@@ -59,10 +63,138 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 		}, nil))
 	worker.drainWorkspace(ctx)
 	assert.Equal(t, []string{"failure", "eligible"}, seen)
-	aEpoch, err := store.ActiveEpoch(ctx, a)
+	aEpoch, err := store.Epoch(ctx, a, failedEpoch.ID)
 	require.NoError(t, err)
 	assert.Zero(t, aEpoch.MemorizedThrough)
 	bEpoch, err := store.ActiveEpoch(ctx, b)
 	require.NoError(t, err)
 	assert.Equal(t, last, bEpoch.MemorizedThrough)
+
+	// The next scan skips the previously failed epoch.
+	worker.drainWorkspace(ctx)
+	require.Equal(t, []string{"failure", "eligible", "later epoch"}, seen)
+	aEpoch, err = store.ActiveEpoch(ctx, a)
+	require.NoError(t, err)
+	assert.Equal(t, later, aEpoch.MemorizedThrough)
+
+	// After exhausting newer epochs, the failed epoch is eligible for retry.
+	worker.drainWorkspace(ctx)
+	require.Equal(t, []string{"failure", "eligible", "later epoch", "failure"}, seen)
+}
+
+func openTestWorkspace(t *testing.T, channel string) (string, *single.Store, single.Identity, single.Scope) {
+	t.Helper()
+	dir := t.TempDir()
+	store, err := single.Open(t.Context(), filepath.Join(dir, single.Filename))
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, store.Close()) })
+	identity := single.Identity{Channel: channel, Connector: "fixture", Principal: "owner",
+		ChatKind: "private", Chat: "chat", Thread: "root"}
+	scope, err := store.Resolve(t.Context(), identity, nil, allowTestScope)
+	require.NoError(t, err)
+	return dir, store, identity, scope
+}
+
+func allowTestScope(context.Context, single.Identity) error { return nil }
+
+func finishTestTurn(t *testing.T, store *single.Store, scope single.Scope, input single.Input, state string, now time.Time) int64 {
+	t.Helper()
+	id, err := store.StartTurn(t.Context(), scope, input, false, now)
+	require.NoError(t, err)
+	require.NoError(t, store.FinishTurn(t.Context(), scope, id, state, nil, now))
+	return id
+}
+
+func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
+	ctx := t.Context()
+	dir, store, _, scope := openTestWorkspace(t, "telegram")
+	day := time.Date(2026, 12, 1, 12, 0, 0, 0, time.Local)
+	first := finishTestTurn(t, store, scope, single.Input{Body: "already processed"}, "silent", day)
+	e, err := store.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	require.NoError(t, store.MemorizeNoChange(ctx, scope, e.ID, 0, first))
+	last := finishTestTurn(t, store, scope, single.Input{Body: "new unfinished decision", Metadata: json.RawMessage(`{"reply_target":"option text"}`)}, "unfinished", day)
+	calls := 0
+	var added int64
+	w, err := Open(dir, "", func(_ context.Context, kind, payload string) (string, error) {
+		calls++
+		require.Equal(t, "day", kind)
+		var got dailyInput
+		require.NoError(t, json.Unmarshal([]byte(payload), &got))
+		if calls == 1 {
+			require.Equal(t, []memoryTurn{
+				{ID: first, User: "already processed"},
+				{ID: last, User: "new unfinished decision", ReplyTarget: "option text", Unfinished: true, New: true},
+			}, got.Turns)
+			added = finishTestTurn(t, store, scope, single.Input{Body: "arrived during request"}, "silent", day)
+			return "- New decision", nil
+		}
+		require.Len(t, got.Turns, 3)
+		require.False(t, got.Turns[1].New)
+		require.Equal(t, memoryTurn{ID: added, User: "arrived during request", New: true}, got.Turns[2])
+		return noChange, nil
+	}, zap.NewNop())
+	require.NoError(t, err)
+	defer w.Close()
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
+	advanced, err := store.Epoch(ctx, scope, e.ID)
+	require.NoError(t, err)
+	require.Equal(t, last, advanced.MemorizedThrough)
+	require.Equal(t, added, advanced.StableThrough)
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
+	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
+	require.Equal(t, 2, calls)
+	body, err := w.files.ReadFile("2026-12-01.md")
+	require.NoError(t, err)
+	require.Contains(t, string(body), "- New decision")
+}
+
+func TestWorkspaceScanBoundsAndResumesAcrossChannels(t *testing.T) {
+	ctx := t.Context()
+	dir, store, telegram, tg := openTestWorkspace(t, "telegram")
+	feishu := telegram
+	feishu.Channel = "feishu"
+	fs, err := store.Resolve(ctx, feishu, nil, allowTestScope)
+	require.NoError(t, err)
+	now := time.Now()
+	first := finishTestTurn(t, store, tg, single.Input{Body: "telegram fixture"}, "silent", now)
+	second := finishTestTurn(t, store, fs, single.Input{Body: "feishu fixture"}, "silent", now)
+	var seen []string
+	w, err := Open(dir, "", func(_ context.Context, _ string, payload string) (string, error) {
+		var input dailyInput
+		require.NoError(t, json.Unmarshal([]byte(payload), &input))
+		require.Len(t, input.Turns, 1)
+		seen = append(seen, input.Turns[0].User)
+		return noChange, nil
+	}, zap.NewNop())
+	require.NoError(t, err)
+	defer w.Close()
+	// Empty advancing pages represent candidates denied by the scope provider.
+	require.NoError(t, w.ActivateWorkspaceMemory(ctx, store, "UTC", now,
+		func(_ context.Context, after int64, limit int) ([]single.ScopedIdentity, int64, error) {
+			require.Equal(t, 1, limit)
+			switch after {
+			case 0:
+				return []single.ScopedIdentity{{Scope: fs, Identity: feishu}}, 1, nil
+			case maxHourlyItems:
+				return []single.ScopedIdentity{{Scope: tg, Identity: telegram}}, after + 1, nil
+			case maxHourlyItems + 1:
+				return nil, after, nil
+			default:
+				return nil, after + 1, nil
+			}
+		}, nil))
+	w.drainWorkspace(ctx)
+	require.Equal(t, []string{"feishu fixture"}, seen)
+	epoch, err := store.ActiveEpoch(ctx, tg)
+	require.NoError(t, err)
+	require.Zero(t, epoch.MemorizedThrough)
+	epoch, err = store.ActiveEpoch(ctx, fs)
+	require.NoError(t, err)
+	require.Equal(t, second, epoch.MemorizedThrough)
+	w.drainWorkspace(ctx)
+	require.Equal(t, []string{"feishu fixture", "telegram fixture"}, seen)
+	epoch, err = store.ActiveEpoch(ctx, tg)
+	require.NoError(t, err)
+	require.Equal(t, first, epoch.MemorizedThrough)
 }

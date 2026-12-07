@@ -25,16 +25,15 @@ type workspaceExtraction struct {
 	epochCursors map[single.Scope]int64
 }
 
-// ActivateWorkspaceMemory enables shared extraction and rollups on a worker
-// opened without the legacy FIFO. The scope provider checks current grants for
-// both extraction and file recovery.
+// ActivateWorkspaceMemory configures shared extraction and rollups before Run.
+// The scope provider checks current grants for both extraction and file recovery.
 func (w *Worker) ActivateWorkspaceMemory(ctx context.Context, store *single.Store, zone string, now time.Time,
 	scopes WorkspaceScopes, images func(single.ScopedIdentity) ScopedImageSummary) error {
-	if scopes == nil || w.queue != nil {
-		return errors.New("workspace memory requires authorized scope discovery and a worker opened without a FIFO")
+	if scopes == nil {
+		return errors.New("workspace memory requires authorized scope discovery")
 	}
 	extraction := &workspaceExtraction{store: store, scopes: scopes, images: images, epochCursors: make(map[single.Scope]int64)}
-	if err := w.ActivateWorkspaceRollups(ctx, store, zone, now, func(ctx context.Context) ([]string, error) {
+	if err := w.activateWorkspaceRollups(ctx, store, zone, now, func(ctx context.Context) ([]string, error) {
 		return w.recoverWorkspaceDates(ctx, extraction)
 	}); err != nil {
 		return err

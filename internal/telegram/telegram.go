@@ -23,7 +23,6 @@ import (
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/turnprogress"
-	"flashclaw/internal/vision"
 )
 
 const (
@@ -90,29 +89,12 @@ func backgroundShellsIn(ctx context.Context) *tools.BackgroundShells {
 	return shells
 }
 
-// Run uses one polling handler to enqueue updates in order. Workers reply in
-// order within a topic; a slow topic doesn't block other topic workers.
-func Run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, dataDir, opts...)
-}
-
-func run(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace string, opts ...bot.Option) error {
-	return runWithData(ctx, token, chatIDs, userID, model, history, logger, workspace, "", opts...)
-}
-
-func runWithData(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
-	return runService(ctx, token, chatIDs, userID, model, history, nil, logger, workspace, dataDir, opts...)
-}
-
 // RunScoped serves Telegram using the caller-owned shared conversation store.
+// Polling enqueues updates in order. Independent workers serialize each topic.
 func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, storage *single.Channels, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
 	if storage == nil {
 		return errors.New("missing Telegram conversation storage")
 	}
-	return runService(ctx, token, chatIDs, userID, model, nil, storage, logger, workspace, dataDir, opts...)
-}
-
-func runService(ctx context.Context, token string, chatIDs []int64, userID int64, model conversation.Model, history conversation.ContextStore, storage *single.Channels, logger *zap.Logger, workspace, dataDir string, opts ...bot.Option) error {
 	if len(chatIDs) == 0 || userID <= 0 {
 		return errors.New("an allowed chat and user are required for Telegram")
 	}
@@ -138,10 +120,6 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 	}
 	media := newMediaTransport(workspace, httpClient)
 	media.dataDir = dataDir
-	if catalog, ok := history.(vision.Catalog); ok && media.mediaRoot() != "" {
-		media.images = vision.NewStore(media.mediaRoot(), catalog)
-	}
-	media.groups, _ = history.(telegramMediaGroups)
 	var b *bot.Bot
 	var shells *tools.BackgroundShells
 	var scopedJobs single.ChannelJobs
@@ -161,37 +139,15 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 		topicsMu.Lock()
 		acceptTopics = false
 		topicsMu.Unlock()
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if shells != nil {
-				shells.Close()
-			}
-			workers.Wait()
-			if stopTraceNames != nil {
-				stopTraceNames()
-			}
-		}()
-		if !stopping || storage != nil {
-			<-done
-			return
+		if shells != nil {
+			shells.Close()
 		}
-		select {
-		case <-done:
-		case <-grace.Done():
+		workers.Wait()
+		if stopTraceNames != nil {
+			stopTraceNames()
 		}
 	}()
 	topics := make(map[conversation.Key]*topicWorker)
-	tickerStore, _ := history.(conversation.TickerStore)
-	completionStore, _ := history.(conversation.ShellCompletionStore)
-	if tickerStore != nil {
-		startup, cancel := context.WithTimeout(ctx, sendTimeout)
-		err := tickerStore.PruneGroupTickers(startup, chatIDs)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("revoke removed group timers: %w", err)
-		}
-	}
 	var traceNames map[int64]*chatTraceName
 
 	recovery, _ := ctx.Value(recoveryStoreKey{}).(recoveryFiles)
@@ -222,27 +178,12 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 		if label := traceNames[k.ChatID]; label != nil {
 			topicCtx = context.WithValue(topicCtx, chatTraceNameKey{}, label)
 		}
-		if storage != nil {
-			worker.tickers = newTopicTickers(nil, k, time.Now)
-			topicCtx = context.WithValue(topicCtx, tickerTopicKey{}, worker.tickers)
-			topicCtx = withTopicShellCompletions(topicCtx, nil, k)
-			worker.completions = shellCompletionsIn(topicCtx)
-		} else {
-			if tickerStore != nil {
-				topicCtx = withTopicTickers(topicCtx, tickerStore, k, time.Now)
-				worker.tickers = tickersIn(topicCtx)
-			}
-			if completionStore != nil {
-				topicCtx = withTopicShellCompletions(topicCtx, completionStore, k)
-				worker.completions = shellCompletionsIn(topicCtx)
-			}
-		}
+		worker.tickers = newTopicTickers(nil, k, time.Now)
+		topicCtx = context.WithValue(topicCtx, tickerTopicKey{}, worker.tickers)
+		topicCtx = withTopicShellCompletions(topicCtx, nil, k)
+		worker.completions = shellCompletionsIn(topicCtx)
 		topics[k] = worker
 		workers.Go(func() {
-			if storage == nil {
-				serve(topicCtx, b, k, worker.queue, model, history, logger, media, issued)
-				return
-			}
 			scoped, err := bindTopic(topicCtx, storage, b.ID(), userID, allowedChats, k, chatName, model)
 			if err != nil {
 				logger.Warn("Telegram conversation unavailable", zap.Error(err))
@@ -255,7 +196,7 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 			scopedJobs.Bind(scoped)
 			// Only the topic goroutine uses the repositories. Notification
 			// producers use the wake channels and the synchronized display.
-			worker.tickers.scoped = scoped.History
+			worker.tickers.store = scoped.History
 			worker.completions.store = scoped.History
 			localMedia := *media
 			localMedia.images = scoped.Images
@@ -270,17 +211,8 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 			worker.completions.signal()
 		}
 	}
-	if storage != nil {
-		shells = tools.NewScopedBackgroundShells(ctx, &scopedJobs, chatIDs, false, workspace, logger, wakeShellTopic)
-		ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
-	} else if store, ok := history.(conversation.ShellJobStore); ok {
-		var err error
-		shells, err = tools.NewBackgroundShells(ctx, store, chatIDs, workspace, logger, wakeShellTopic)
-		if err != nil {
-			return err
-		}
-		ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
-	}
+	shells = tools.NewScopedBackgroundShells(ctx, &scopedJobs, chatIDs, false, workspace, logger, wakeShellTopic)
+	ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
 	ackSlots := make(chan struct{}, maxCallbackAcks)
 	notices := make(chan accessNotice, accessNoticeQueueSize)
 	recent := make(map[int64]struct{})
@@ -442,29 +374,26 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 	if err != nil {
 		return errors.New("getMe failed for Telegram; check the test bot token and connectivity")
 	}
-	traceStore, _ := history.(groupTraceNameStore)
-	if storage != nil {
-		if b.ID() <= 0 {
-			return errors.New("missing verified Telegram bot identity")
-		}
-		identity := topicIdentity(b.ID(), userID, conversation.Key{})
-		authorize := authorizeTopics(b.ID(), userID, allowedChats)
-		nativeChats := make([]string, 0, len(chatIDs))
-		for _, id := range chatIDs {
-			nativeChats = append(nativeChats, strconv.FormatInt(id, 10))
-		}
-		startup, cancel := context.WithTimeout(ctx, sendTimeout)
-		err := storage.PruneTelegramGroupTimers(startup, identity.Connector, identity.Principal, nativeChats)
-		cancel()
-		if err != nil {
-			return fmt.Errorf("revoke removed group timers: %w", err)
-		}
-		storage.RegisterConnection(identity.Channel, identity.Connector, identity.Principal, authorize)
-		traceStore = scopedTraceNames{storage: storage, botID: b.ID(), userID: userID, authorize: authorize}
-		if recovery.directory != "" {
-			recovery.directory += "." + strconv.FormatInt(b.ID(), 10)
-			ctx = WithRecoveryDirectory(ctx, recovery.directory, recovery.userID)
-		}
+	if b.ID() <= 0 {
+		return errors.New("missing verified Telegram bot identity")
+	}
+	identity := topicIdentity(b.ID(), userID, conversation.Key{})
+	authorize := authorizeTopics(b.ID(), userID, allowedChats)
+	nativeChats := make([]string, 0, len(chatIDs))
+	for _, id := range chatIDs {
+		nativeChats = append(nativeChats, strconv.FormatInt(id, 10))
+	}
+	startup, cancel := context.WithTimeout(ctx, sendTimeout)
+	err = storage.PruneTelegramGroupTimers(startup, identity.Connector, identity.Principal, nativeChats)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("revoke removed group timers: %w", err)
+	}
+	storage.RegisterConnection(identity.Channel, identity.Connector, identity.Principal, authorize)
+	traceStore := scopedTraceNames{storage: storage, botID: b.ID(), userID: userID, authorize: authorize}
+	if recovery.directory != "" {
+		recovery.directory += "." + strconv.FormatInt(b.ID(), 10)
+		ctx = WithRecoveryDirectory(ctx, recovery.directory, recovery.userID)
 	}
 	if tracing.Enabled(ctx) {
 		traceNames = make(map[int64]*chatTraceName, len(chatIDs))
@@ -481,7 +410,7 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 			logger.Warn("Load Telegram restart markers failed", zap.Error(err))
 		}
 		for _, marker := range markers {
-			if storage != nil && authorizeTopics(b.ID(), userID, allowedChats)(ctx, topicIdentity(b.ID(), userID, marker.key)) != nil {
+			if authorize(ctx, topicIdentity(b.ID(), userID, marker.key)) != nil {
 				continue
 			}
 			recoveryByTopic[marker.key] = marker
@@ -512,46 +441,25 @@ func runService(ctx context.Context, token string, chatIDs []int64, userID int64
 	}
 	for _, chatID := range chatIDs {
 		setContextCommandMenu(ctx, b, chatID, userID, logger)
-		if completionStore != nil {
-			startup, cancel := context.WithTimeout(ctx, sendTimeout)
-			threads, err := completionStore.PendingShellCompletionTopics(startup, chatID, maxTopics)
-			cancel()
-			if err != nil {
-				if ctx.Err() != nil {
-					return nil
-				}
-				return fmt.Errorf("recover pending shell completions: %w", err)
-			}
-			for _, thread := range threads {
-				wakeShellTopic(conversation.Key{ChatID: chatID, ThreadID: thread})
-			}
+	}
+	wake := func(key conversation.Key, shell bool) {
+		if shell {
+			wakeShellTopic(key)
+			return
+		}
+		if worker := topic(b, key, true, nil); worker != nil && worker.tickers != nil {
+			worker.tickers.notify()
 		}
 	}
-	if tickerStore != nil || storage != nil {
-		wake := func(key conversation.Key, shell bool) {
-			if shell {
-				wakeShellTopic(key)
-				return
-			}
-			if worker := topic(b, key, true, nil); worker != nil && worker.tickers != nil {
-				worker.tickers.notify()
-			}
-		}
-		var source timers.Source
-		if storage != nil {
-			source = scopedTickerSource(storage, b.ID(), userID, allowedChats, wake)
-		} else {
-			source = TickerSource(tickerStore, chatIDs, func(_ context.Context, key conversation.Key) { wake(key, false) })
-		}
-		unregister, registered := timers.Register(intake, source)
-		if !registered {
-			// Direct Run callers own a standalone Telegram service.
-			standalone, stop := timers.WithScheduler(intake, time.Now(), logger)
-			defer stop()
-			unregister, _ = timers.Register(standalone, source)
-		}
-		defer unregister()
+	source := scopedTickerSource(storage, b.ID(), userID, allowedChats, wake)
+	unregister, registered := timers.Register(intake, source)
+	if !registered {
+		// Standalone callers own a standalone Telegram service.
+		standalone, stop := timers.WithScheduler(intake, time.Now(), logger)
+		defer stop()
+		unregister, _ = timers.Register(standalone, source)
 	}
+	defer unregister()
 	workers.Go(func() { runAccessNotices(ctx, b, notices, outbox) })
 	logger.Info("FlashClaw polling started")
 	b.Start(intake)
@@ -627,10 +535,6 @@ func messageKey(m *models.Message) conversation.Key {
 		k.ThreadID = m.MessageThreadID
 	}
 	return k
-}
-
-func serve(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbox, model conversation.Model, history conversation.ContextStore, logger *zap.Logger, media *mediaTransport, issued *questionMessages) {
-	serveSession(ctx, b, k, queue, model, history, conversation.New(model, history, k), logger, media, issued)
 }
 
 func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbox, model conversation.Model, history conversation.ContextStore, session *conversation.Session, logger *zap.Logger, media *mediaTransport, issued *questionMessages) {
@@ -803,7 +707,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 		if item.ticker != nil {
 			preferShell = true
 		}
-		if tickers != nil && (item.ticker == nil || !item.ticker.deferred) {
+		if tickers != nil && item.ticker == nil {
 			// Check SQLite at handoff even when the scheduler has committed
 			// an event but its wakeup has not reached this worker yet.
 			tickers.signal()
@@ -885,10 +789,6 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if platformTurn {
 		canManage = true
 		allowShellHandoff.Store(true)
-		if item.ticker != nil && !item.ticker.deferred {
-			tickers.start(item.ticker)
-			item.text = conversation.TickerInput([]conversation.TickerEvent{item.ticker.event})
-		}
 	} else {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
@@ -938,26 +838,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		})
 		progress = startProgressSegment(progressCtx, b, k, done, "↪️ 已接入补充", true)
 	})
-	if tickers != nil && tickers.scoped != nil {
+	if tickers != nil && tickers.store != nil {
 		modelCtx = conversation.WithRecordedTickerSource(modelCtx, func(ctx context.Context, key conversation.Key, id int64, limit int) (string, error) {
-			return tickers.scoped.ClaimTickerInputs(ctx, key, id, limit, func(_ int64, events []conversation.TickerEvent) {
+			return tickers.store.ClaimTickerInputs(ctx, key, id, limit, func(_ int64, events []conversation.TickerEvent) {
 				onLiveEvent()
 				tickers.reportClaim(events)
 			})
-		})
-	} else if tickers != nil {
-		modelCtx = conversation.WithTickerSource(modelCtx, func(limit int) ([]conversation.TickerEvent, error) {
-			notices, err := tickers.take(turnCtx, limit)
-			if len(notices) != 0 {
-				// Providers build the tool set before taking ticker input.
-				// The shell handler checks this flag at execution and handoff.
-				onLiveEvent()
-			}
-			events := make([]conversation.TickerEvent, 0, len(notices))
-			for _, notice := range notices {
-				events = append(events, notice.event)
-			}
-			return events, err
 		})
 	}
 	var imageIDs []string
@@ -1089,8 +975,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if imageID != "" {
 			imageIDs = []string{imageID}
 		}
-		if item.ticker != nil && item.ticker.deferred {
-			prepare := tickers.scoped.PrepareTickerTurn(func(_ int64, events []conversation.TickerEvent) {
+		if item.ticker != nil {
+			prepare := tickers.store.PrepareTickerTurn(func(_ int64, events []conversation.TickerEvent) {
 				tickers.reportClaim(events)
 			})
 			reply.text, _, err = session.ReplyToTicker(modelCtx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
