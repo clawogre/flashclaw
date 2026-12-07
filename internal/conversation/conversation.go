@@ -55,9 +55,10 @@ var ErrHistory = errors.New("conversation history unavailable")
 
 // Session coordinates one conversation. Calls for the same key are serial.
 type Session struct {
-	model Model
-	store ContextStore
-	key   Key
+	model    Model
+	resolver TopicModelResolver
+	store    ContextStore
+	key      Key
 }
 
 func New(model Model, store ContextStore, key Key) *Session {

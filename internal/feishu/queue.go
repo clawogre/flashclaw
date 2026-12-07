@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/storage/sqlite"
 )
@@ -53,6 +54,8 @@ type laneWork struct {
 }
 
 type lane struct {
+	active   string
+	started  time.Time
 	waiting  []laneWork
 	shell    *sqlite.FeishuMapping
 	timer    *tickerWake // The lane pins one wake from admission through completion.
@@ -66,6 +69,8 @@ type inbox struct {
 	cancel    context.CancelFunc
 	handle    func(context.Context, incoming)
 	questions *questions
+	debug     func(context.Context, incoming, string)
+	debugging map[sqlite.FeishuScope]bool
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
 	handleShell func(context.Context, sqlite.FeishuMapping)
@@ -80,7 +85,7 @@ type inbox struct {
 func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
 	ctx, cancel := context.WithCancel(ctx)
 	return &inbox{cfg: cfg, ctx: ctx, cancel: cancel, handle: handle,
-		lanes: make(map[sqlite.FeishuScope]*lane), seen: make(map[admissionKey]struct{})}
+		debugging: make(map[sqlite.FeishuScope]bool), lanes: make(map[sqlite.FeishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
 func (q *inbox) submit(ctx context.Context, in incoming) error {
@@ -98,8 +103,11 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	if _, duplicate := q.seen[key]; duplicate {
 		return nil
 	}
+	if in.command == chatcommands.Debug && q.debug != nil {
+		return q.submitDebug(in, key)
+	}
 	// Question routing takes only the question state lock and does no I/O.
-	if q.questions != nil && in.questionParent != "" && q.questions.routeText(scope, in.questionParent, in.questionText) {
+	if in.command == "" && q.questions != nil && in.questionParent != "" && q.questions.routeText(scope, in.questionParent, in.questionText) {
 		q.seen[key] = struct{}{}
 		q.complete(key)
 		return nil
@@ -176,7 +184,7 @@ func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
 		if work.shell != nil {
 			l.shell = work.shell
 		}
-		if len(l.waiting) == 1 && (work.timer != nil || work.followUpText()) {
+		if work.message.command != "" || len(l.waiting) == 1 && (work.timer != nil || work.followUpText()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
@@ -184,7 +192,7 @@ func (q *inbox) enqueue(scope sqlite.FeishuScope, work laneWork) {
 		}
 		return
 	}
-	l = &lane{arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell}
+	l = &lane{active: work.kind(), started: time.Now(), arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell}
 	q.lanes[scope] = l
 	q.workers.Add(1)
 	go q.run(scope, l, work)
@@ -230,6 +238,7 @@ func (q *inbox) run(scope sqlite.FeishuScope, l *lane, work laneWork) {
 			return
 		}
 		work = l.pop()
+		l.active, l.started = work.kind(), time.Now()
 		q.mu.Unlock()
 	}
 }

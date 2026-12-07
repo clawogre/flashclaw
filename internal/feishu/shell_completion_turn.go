@@ -39,7 +39,7 @@ func (b bot) replyToShellCompletion(ctx context.Context, mapping sqlite.FeishuMa
 	images, _, err := b.scopedImages(ctx, mapping.Key, mapping.Scope, false)
 	b.warnImageReplay(err)
 	modelCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(modelCtx, images))
-	session := conversation.New(b.model, b.history.writer, mapping.Key)
+	session := b.session(mapping.Key)
 	reply, err := session.ReplyToShellCompletion(modelCtx, event)
 	if err != nil || silent {
 		return err

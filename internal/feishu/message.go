@@ -10,11 +10,14 @@ import (
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 )
 
 type incoming struct {
+	command           chatcommands.Name
+	menu              *menuClick
 	chat              string
 	id                string
 	text              string
@@ -84,6 +87,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if len(raw) > maxMessageBody || json.Unmarshal([]byte(raw), &body) != nil {
 		return incoming{}, messageKey{}
 	}
+	commandText := body.Text
 	unlisted := false
 	switch value(msg.ChatType) {
 	case "p2p":
@@ -100,6 +104,12 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 			if who.isBot(cfg.BotOpenID) {
 				mentioned = true
 				return ""
+			}
+			return key
+		})
+		commandText = mentionToken.ReplaceAllStringFunc(originalText, func(key string) string {
+			if mentions[key].isBot(cfg.BotOpenID) {
+				return " "
 			}
 			return key
 		})
@@ -135,6 +145,17 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	}
 	if unlisted {
 		return incoming{}, messageKey{chat: in.chat, id: in.id}
+	}
+	commandText = strings.TrimSpace(commandText)
+	in.command = chatcommands.Parse(commandText)
+	// Match Telegram's treatment of malformed debug invocations so arguments
+	// that might contain private diagnostics never reach a model or question.
+	if in.command == "" && strings.HasPrefix(commandText, "/"+chatcommands.Debug) {
+		token := strings.Fields(commandText)[0]
+		name, _, _ := strings.Cut(token, "@")
+		if name == "/"+chatcommands.Debug {
+			return incoming{}, messageKey{}
+		}
 	}
 	if parent := value(msg.ParentId); messageID.MatchString(parent) {
 		in.questionParent, in.questionText = parent, literal

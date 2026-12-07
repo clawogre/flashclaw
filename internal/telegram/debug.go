@@ -12,13 +12,14 @@ import (
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
 )
 
-const commandDebug = "debug"
+const commandDebug = chatcommands.Debug
 
 const (
 	debugIdle  = "空闲"

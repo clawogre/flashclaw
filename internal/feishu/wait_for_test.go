@@ -106,8 +106,8 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				assert.Equal(t, "wait_for", def.Name)
 				assert.Contains(t, def.Description, "1 to 3600 seconds (default 60)")
 				assert.JSONEq(t, `{"type":"object","additionalProperties":false,"properties":{"seconds":{"type":"integer","minimum":1,"maximum":3600,"default":60}}}`, string(def.Parameters))
-				assert.Contains(t, def.Description, "follow_up or timeout")
-				assert.NotContains(t, def.Description, "command")
+				assert.Contains(t, def.Description, "follow_up, command or timeout")
+				assert.Contains(t, def.Description, "without being consumed")
 				assert.NotContains(t, def.Description, "ticker")
 
 				submit(first)

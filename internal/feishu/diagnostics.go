@@ -22,7 +22,7 @@ var (
 )
 
 func (b bot) reportModelFailure(ctx context.Context, queueTurn queuedTurnContext, in incoming, err error, turnID string) {
-	reason, detail := turnprogress.SharedTurnErrorDetails(err)
+	reason, detail := turnprogress.ModelTurnErrorDetails(err)
 	if errors.Is(err, vision.ErrImageStoreUnavailable) {
 		reason, detail = "image_replay_unavailable", "暂时无法读取此聊天的历史图片，本轮请求未发送。"
 	} else if reason == "" {
