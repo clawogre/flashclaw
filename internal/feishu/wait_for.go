@@ -95,6 +95,17 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
 		for waitCtx.Err() == nil {
 			q.mu.Lock()
+			if len(l.waiting) != 0 && q.questions != nil {
+				if click := l.waiting[0].message.questionClick; click != nil && !click.submits() {
+					// The lane worker may apply a selection without dispatching a turn.
+					// Release the admission lock before editing the card.
+					in := l.pop().message
+					q.pending--
+					q.mu.Unlock()
+					q.questions.route(waitCtx, scope, &in)
+					continue
+				}
+			}
 			text := eligible()
 			queuedTurn := separate()
 			timer := opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil

@@ -303,13 +303,15 @@ func TestFeishuWaitQueue(t *testing.T) {
 
 func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 	for _, tc := range []struct {
-		name, action, want string
-		mode               tools.QuestionMode
-		selected           uint8
-		submit             bool
+		name, action, want      string
+		mode                    tools.QuestionMode
+		selected                uint8
+		submit, sendText, quote bool
 	}{
 		{name: "multi toggle on", mode: tools.QuestionMulti, action: "2", want: "✓ Beta"},
 		{name: "multi toggle off", mode: tools.QuestionMulti, action: "2", selected: 2, want: "Beta"},
+		{name: "toggle then ordinary text", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true},
+		{name: "toggle then quoted answer", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true, quote: true},
 		{name: "single submits", mode: tools.QuestionSingle, action: "2", want: "✅ Beta", submit: true},
 		{name: "multi submits", mode: tools.QuestionMulti, action: "submit", selected: 2, want: "✅ Beta", submit: true},
 	} {
@@ -321,7 +323,7 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 				card := &question{id: "ask_test", message: "om_card", scope: scope, selected: tc.selected,
 					spec: tools.TelegramQuestion{Text: "Choose", Mode: tc.mode,
 						Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}}
-				edits := make(chan string, 1)
+				edits := make(chan string, 2)
 				qs := newQuestions(fixtureConfig, nil, func(_ context.Context, id, content string) error {
 					assert.Equal(t, card.message, id)
 					edits <- content
@@ -329,25 +331,25 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 				}, zap.NewNop())
 				qs.active[scope.ChatID] = card
 				waited := make(chan string, 1)
-				answers := make(chan string, 1)
-				q := newInbox(ctx, fixtureConfig, func(ctx context.Context, in incoming) {
-					if in.id != first.id {
-						answers <- in.text
-						return
-					}
+				answers := make(chan incoming, 1)
+				q := newInbox(ctx, fixtureConfig, func(_ context.Context, in incoming) {
+					answers <- in
+				})
+				defer q.close()
+				q.questions = qs
+				wake := inboxTimer(first, -1)
+				q.handleTimer = func(ctx context.Context, _ tickerWake) {
 					turn := ctx.(queuedTurnContext)
-					ctx = turn.withTurnInput(ctx, scope, turnInputOptions{})
+					ctx = turn.withTurnInput(ctx, scope, turnInputOptions{claimed: func() bool { return true }})
 					got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
 					batch, err := conversation.TakeFollowUps(ctx)
 					assert.NoError(t, err)
 					assert.Empty(t, batch)
 					waited <- got.Output
-				})
-				defer q.close()
-				q.questions = qs
+				}
 				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, tc.selected, "")}
 				choices := cardChoices(t, displayed.content)
-				require.NoError(t, q.submit(ctx, first))
+				require.True(t, q.tryAdmitTimer(ctx, wake))
 				synctest.Wait()
 				require.True(t, qs.accept(ctx, q, actionEvent(displayed, choices[tc.action])))
 				synctest.Wait()
@@ -356,22 +358,44 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 					assert.JSONEq(t, `{"reason":"queued_turn"}`, <-waited)
 					q.workers.Wait()
 					require.Len(t, answers, 1)
-					assert.Equal(t, "通过 Feishu 按钮选择了第 2 项。", <-answers)
-				} else {
-					require.Empty(t, waited, "changing a selection must not end the wait early")
-					assert.Empty(t, edits, "the card update stays in queue order")
-					time.Sleep(5 * time.Second)
-					q.workers.Wait()
-					require.Len(t, waited, 1)
-					assert.JSONEq(t, `{"reason":"timeout"}`, <-waited)
-					assert.Empty(t, answers)
+					assert.Equal(t, "通过 Feishu 按钮选择了第 2 项。", (<-answers).text)
 				}
-				require.Len(t, edits, 1)
+				require.Len(t, edits, 1, "the selected state is reflected before later input")
 				updated := <-edits
 				assert.Contains(t, updated, tc.want)
 				if tc.name == "multi toggle off" {
 					assert.NotContains(t, updated, "✓ Beta")
 				}
+				if !tc.submit {
+					require.Empty(t, waited, "changing a selection must not end the wait early")
+					assert.Empty(t, answers, "changing a selection must not start a turn")
+					if !tc.sendText {
+						time.Sleep(5 * time.Second)
+						q.workers.Wait()
+						require.Len(t, waited, 1)
+						assert.JSONEq(t, `{"reason":"timeout"}`, <-waited)
+						assert.Empty(t, answers)
+					} else {
+						const answer = "Later message"
+						var parent, questionContext string
+						if tc.quote {
+							parent, questionContext = card.message, questionHistory
+						}
+						in, ok := accept(fixtureConfig, questionTextEvent(t, false, first.chat, "om_answer", parent, answer))
+						require.True(t, ok)
+						require.NoError(t, q.submit(ctx, in))
+						synctest.Wait()
+						require.Len(t, waited, 1, "later text must resume the wait without a timeout")
+						assert.JSONEq(t, `{"reason":"queued_turn"}`, <-waited)
+						q.workers.Wait()
+						require.Len(t, answers, 1)
+						got := <-answers
+						assert.Equal(t, answer, got.text)
+						assert.Equal(t, questionContext, got.questionContext)
+					}
+				}
+				assert.Zero(t, q.pending)
+				assert.Empty(t, q.lanes)
 			})
 		})
 	}
