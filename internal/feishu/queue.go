@@ -116,12 +116,6 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	if in.command == chatcommands.Debug && q.debug != nil {
 		return q.submitDebug(in, key)
 	}
-	// Question routing takes only the question state lock and does no I/O.
-	if in.command == "" && q.questions != nil && in.questionParent != "" && q.questions.routeText(scope, in.questionParent, in.questionText) {
-		q.seen[key] = struct{}{}
-		q.complete(key)
-		return nil
-	}
 	if q.full(q.lanes[scope]) {
 		return errBusy
 	}
@@ -209,7 +203,7 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		if work.timer != nil {
 			l.timer = work.timer
 		}
-		if work.message.command != "" || len(l.waiting) == 1 && (work.timer != nil || work.followUpText()) {
+		if work.message.command != "" || len(l.waiting) == 1 && (work.timer != nil || work.message.questionClick != nil || work.followUpText()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
@@ -258,7 +252,11 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			} else if work.shell != nil {
 				q.handleShell(turn, *work.shell)
 			} else {
-				q.handle(turn, work.message)
+				in := work.message
+				if q.questions == nil || in.command != "" ||
+					q.questions.route(turn, scope, &in) {
+					q.handle(turn, in)
+				}
 			}
 			cancel()
 		}
@@ -268,7 +266,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			l.timer = nil
 		} else if work.shell != nil {
 			l.shell = nil
-		} else if !work.restart {
+		} else if !work.restart && work.message.questionClick == nil {
 			q.complete(admissionKey{scope: scope, id: work.message.id})
 		}
 		for _, id := range l.consumed {

@@ -3,7 +3,6 @@ package telegram
 import (
 	"context"
 	"errors"
-	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -40,14 +39,8 @@ type pendingQuestion struct {
 }
 
 func newPendingQuestion(k conversation.Key, spec tools.TelegramQuestion) *pendingQuestion {
-	var text strings.Builder
-	text.WriteString(spec.Text)
-	text.WriteByte('\n')
-	for i, option := range spec.Options {
-		fmt.Fprintf(&text, "\n%d. %s", i+1, option.Text)
-	}
 	return &pendingQuestion{
-		key: k, id: generatedid.New(generatedid.Question), spec: spec, history: text.String(),
+		key: k, id: generatedid.New(generatedid.Question), spec: spec, history: spec.HistoryText(),
 		multi: spec.Mode == tools.QuestionMulti,
 	}
 }
@@ -302,10 +295,10 @@ func (q *pendingQuestion) click(ctx context.Context, b *bot.Bot, c questionCallb
 	if q.multi && c.action == q.submitAction() {
 		return q.selected
 	}
-	if len(c.action) != 1 || c.action[0] < '1' || int(c.action[0]-'1') >= len(q.spec.Options) {
+	choice := tools.QuestionChoice(c.action, len(q.spec.Options))
+	if choice == 0 {
 		return 0
 	}
-	choice := uint8(1 << (c.action[0] - '1'))
 	if !q.multi {
 		return choice
 	}
@@ -318,13 +311,7 @@ func (q *pendingQuestion) click(ctx context.Context, b *bot.Bot, c questionCallb
 }
 
 func selectedOptions(mask uint8, count int) string {
-	var picks []string
-	for i := range count {
-		if mask&(1<<i) != 0 {
-			picks = append(picks, strconv.Itoa(i+1))
-		}
-	}
-	return "通过 Telegram 按钮选择了第 " + strings.Join(picks, "、") + " 项。"
+	return tools.QuestionSelection("Telegram", mask, count)
 }
 
 type questionTarget struct {

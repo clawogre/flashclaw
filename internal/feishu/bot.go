@@ -150,6 +150,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 
 	b.warnImageReplay(imageErr)
+	if b.questions != nil && in.questionContext == "" && !in.image && in.text != "" {
+		b.questions.close(ctx, scope)
+	}
 
 	progress := new(progressHistory)
 	var reactions sync.WaitGroup
@@ -157,7 +160,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	progressBot := b
 	sourceID := in.id
 	if restart == nil {
-		b.reactToMessage(ctx, &reactions, in.id)
+		if in.questionClick == nil {
+			b.reactToMessage(ctx, &reactions, in.id)
+		}
 	} else {
 		progressBot.cards = b.recoveryTurnCards(scope, turnID)
 		sourceID = ""
@@ -173,11 +178,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		modelCtx = b.bindScopedShellExecution(modelCtx, key, scope)
 	}
 	modelCtx = bindShellQuery(modelCtx)
+	var questionDelivered bool
 	if restart == nil && b.questions != nil {
 		var number int
-		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) (tools.FeishuQuestionAnswer, error) {
+		modelCtx = tools.WithFeishuQuestion(modelCtx, func(ctx context.Context, spec tools.TelegramQuestion) error {
 			number++
-			return b.questions.ask(ctx, in, number, spec)
+			err := b.questions.ask(ctx, in, number, spec)
+			questionDelivered = err == nil
+			return err
 		})
 	}
 	var silentReason string
@@ -211,11 +219,20 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		reply, err = session.ReplyAfterRestart(modelCtx)
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell)
+		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 		if imageID != "" {
 			reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
 		} else {
 			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
 		}
+	}
+	if questionDelivered {
+		completed = err == nil
+		outcome = err
+		if err != nil {
+			b.logger.Warn("Feishu question delivered but turn did not finish")
+		}
+		return
 	}
 	if err != nil {
 		outcome = err
@@ -346,7 +363,8 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		claimedID.Store(id)
 		progress.appendTickers(time.Now(), events)
 	}
-	modelCtx = b.withTimerQuestion(modelCtx, wake.mapping, claimedID.Load)
+	var questionDelivered bool
+	modelCtx = b.withTimerQuestion(modelCtx, wake.mapping, claimedID.Load, &questionDelivered)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = tools.WithFeishuFileTools(modelCtx, b.registry, func(ctx context.Context) bool {
 		return claimedID.Load() > 0 && b.matchesAuthorizedScope(ctx, key, scope)
@@ -367,6 +385,14 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		reportSilentCompletion(silentReason)
 	}
 	finishProgress()
+	if questionDelivered {
+		completed = err == nil
+		outcome = err
+		if err != nil {
+			b.logger.Warn("Feishu timer question delivered but turn did not finish")
+		}
+		return
+	}
 	if err != nil {
 		outcome = err
 		if conversation.IsTickerModelFailure(err) {
@@ -440,7 +466,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	questions := newQuestions(cfg, questionSender(api), func(ctx context.Context, id, content string) error {
 		return updateCard(ctx, api, id, content)
 	}, logger)
-	questions.sendTimer = timerQuestionSender(api)
+	questions.sendDirect = directQuestionSender(api)
 	b := bot{cfg: cfg, notices: notices, storage: storage, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
 		questions: questions,
