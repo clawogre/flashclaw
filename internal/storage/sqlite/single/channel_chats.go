@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 // GroupDisplayName is used by the existing Telegram trace label cache.
@@ -15,10 +17,9 @@ func (c *Channels) GroupDisplayName(ctx context.Context, key Identity, authorize
 	if err := authorize(ctx, key); err != nil {
 		return "", err
 	}
-	var name string
-	err := c.store.db.QueryRowContext(ctx, `SELECT coalesce(display_name,'') FROM channel_chats
-		WHERE channel=? AND connector_key=? AND principal_key=? AND chat_kind='group' AND external_chat_key=?`,
-		key.Channel, key.Connector, key.Principal, key.Chat).Scan(&name)
+	name, err := c.store.queries.GetGroupDisplayName(ctx, db.GetGroupDisplayNameParams{
+		Channel: key.Channel, ConnectorKey: key.Connector, PrincipalKey: key.Principal, ExternalChatKey: key.Chat,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -32,11 +33,10 @@ func (c *Channels) SaveGroupDisplayName(ctx context.Context, key Identity, name 
 	if err := authorize(ctx, key); err != nil {
 		return err
 	}
-	_, err := c.store.db.ExecContext(ctx, `INSERT INTO channel_chats
-		(channel,connector_key,principal_key,chat_kind,external_chat_key,display_name)
-		VALUES(?,?,?,'group',?,?) ON CONFLICT(channel,connector_key,principal_key,chat_kind,external_chat_key)
-		DO UPDATE SET display_name=excluded.display_name`, key.Channel, key.Connector, key.Principal, key.Chat, name)
-	return err
+	return c.store.queries.SaveGroupDisplayName(ctx, db.SaveGroupDisplayNameParams{
+		Channel: key.Channel, ConnectorKey: key.Connector, PrincipalKey: key.Principal, ExternalChatKey: key.Chat,
+		DisplayName: sql.NullString{String: name, Valid: true},
+	})
 }
 
 // PruneTelegramGroupTimers keeps the existing removal semantics for a
@@ -46,16 +46,11 @@ func (c *Channels) PruneTelegramGroupTimers(ctx context.Context, connector, prin
 	if err != nil {
 		return err
 	}
-	return c.store.write(ctx, func(tx *sql.Tx) error {
-		const removed = `SELECT c.id FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
-			WHERE h.channel='telegram' AND h.connector_key=? AND h.principal_key=? AND h.chat_kind='group'
-			AND h.external_chat_key NOT IN (SELECT value FROM json_each(?))`
-		for _, table := range []string{"ticker_events", "session_tickers"} {
-			if _, err := tx.ExecContext(ctx, "DELETE FROM "+table+" WHERE conversation_id IN ("+removed+")",
-				connector, principal, string(allowed)); err != nil {
-				return err
-			}
+	return c.store.write(ctx, func(q *db.Queries) error {
+		args := db.PruneTelegramGroupTickerEventsParams{ConnectorKey: connector, PrincipalKey: principal, AllowedChats: string(allowed)}
+		if err := q.PruneTelegramGroupTickerEvents(ctx, args); err != nil {
+			return err
 		}
-		return nil
+		return q.PruneTelegramGroupTickers(ctx, db.PruneTelegramGroupTickersParams(args))
 	})
 }

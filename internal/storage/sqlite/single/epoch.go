@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 type Epoch struct {
@@ -17,22 +19,21 @@ type Epoch struct {
 	PendingThrough                                               *int64
 }
 
-const epochColumns = `id,base_through_turn_id,owned_after_turn_id,stable_through_turn_id,
-	memorized_through_turn_id,base_summary,base_summary_memory_safe,closed_at,pending_daily_day,pending_daily_through_turn_id`
-
-func scanEpoch(row interface{ Scan(...any) error }) (Epoch, error) {
-	var e Epoch
-	err := row.Scan(&e.ID, &e.BaseThrough, &e.OwnedAfter, &e.StableThrough, &e.MemorizedThrough,
-		&e.Summary, &e.MemorySafe, &e.ClosedAt, &e.PendingDay, &e.PendingThrough)
-	return e, err
+func epochFromRow(row db.ContextEpoch) Epoch {
+	return Epoch{
+		ID: row.ID, BaseThrough: row.BaseThroughTurnID, OwnedAfter: row.OwnedAfterTurnID,
+		StableThrough: row.StableThroughTurnID, MemorizedThrough: row.MemorizedThroughTurnID,
+		Summary: row.BaseSummary, MemorySafe: row.BaseSummaryMemorySafe != 0, ClosedAt: int64Pointer(row.ClosedAt),
+		PendingDay: stringPointer(row.PendingDailyDay), PendingThrough: int64Pointer(row.PendingDailyThroughTurnID),
+	}
 }
 
 func (s *Store) ActiveEpoch(ctx context.Context, scope Scope) (Epoch, error) {
 	if err := s.check(scope); err != nil {
 		return Epoch{}, err
 	}
-	return scanEpoch(s.db.QueryRowContext(ctx, "SELECT "+epochColumns+
-		" FROM context_epochs WHERE conversation_id=? AND closed_at IS NULL", scope.id))
+	row, err := s.queries.GetActiveEpoch(ctx, scope.id)
+	return epochFromRow(row), err
 }
 
 func (s *Store) PendingEpochs(ctx context.Context, scope Scope, after int64, limit int) ([]Epoch, error) {
@@ -50,47 +51,42 @@ func (s *Store) pendingEpochs(ctx context.Context, scope Scope, after int64, lim
 	if limit < 1 || limit > 256 || after < 0 {
 		return nil, errors.New("invalid pending epoch page")
 	}
-	rows, err := s.db.QueryContext(ctx, "SELECT "+epochColumns+` FROM context_epochs
-		WHERE conversation_id=? AND id>? AND stable_through_turn_id>memorized_through_turn_id
-		AND (?=0 OR pending_daily_day IS NOT NULL) ORDER BY id LIMIT ?`,
-		scope.id, after, prepared, limit)
+	rows, err := s.queries.ListPendingEpochs(ctx, db.ListPendingEpochsParams{
+		ConversationID: scope.id, AfterID: after, Prepared: sqliteBool(prepared), PageSize: int64(limit),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var epochs []Epoch
-	for rows.Next() {
-		e, err := scanEpoch(rows)
-		if err != nil {
-			return nil, err
-		}
-		epochs = append(epochs, e)
+	for _, row := range rows {
+		epochs = append(epochs, epochFromRow(row))
 	}
-	return epochs, rows.Err()
+	return epochs, nil
 }
 
 func (s *Store) Compact(ctx context.Context, scope Scope, epochID, stable, covered int64, summary string, memorySafe bool, now time.Time) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		e, err := scanEpoch(tx.QueryRowContext(ctx, "SELECT "+epochColumns+
-			" FROM context_epochs WHERE conversation_id=? AND closed_at IS NULL", scope.id))
+	return s.write(ctx, func(q *db.Queries) error {
+		row, err := q.GetActiveEpoch(ctx, scope.id)
 		if err != nil {
 			return err
 		}
+		e := epochFromRow(row)
 		if e.ID != epochID || e.StableThrough != stable || covered < e.BaseThrough || covered > stable {
 			return ErrConflict
 		}
-		if err := checkBoundary(ctx, tx, scope.id, covered); err != nil {
+		if err := checkBoundary(ctx, q, scope.id, covered); err != nil {
 			return err
 		}
-		var excluded bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM turns
-			WHERE conversation_id=? AND id>? AND id<=? AND memory_excluded=1)`, scope.id, e.BaseThrough, covered).Scan(&excluded); err != nil {
+		excluded, err := q.HasExcludedTurns(ctx, db.HasExcludedTurnsParams{
+			ConversationID: scope.id, AfterID: e.BaseThrough, ThroughID: covered,
+		})
+		if err != nil {
 			return err
 		}
-		return replaceEpoch(ctx, tx, scope.id, e.ID, covered, stable, summary, memorySafe && e.MemorySafe && !excluded, now)
+		return replaceEpoch(ctx, q, scope.id, e.ID, covered, stable, summary, memorySafe && e.MemorySafe && excluded == 0, now)
 	})
 }
 
@@ -99,55 +95,52 @@ func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := finishRunning(ctx, tx, scope.id, now); err != nil {
+	return s.write(ctx, func(q *db.Queries) error {
+		if err := finishRunning(ctx, q, scope.id, now); err != nil {
 			return err
 		}
-		e, err := scanEpoch(tx.QueryRowContext(ctx, "SELECT "+epochColumns+
-			" FROM context_epochs WHERE conversation_id=? AND closed_at IS NULL", scope.id))
+		row, err := q.GetActiveEpoch(ctx, scope.id)
 		if err != nil {
 			return err
 		}
-		if err := replaceEpoch(ctx, tx, scope.id, e.ID, e.StableThrough, e.StableThrough, "", true, now); err != nil {
+		e := epochFromRow(row)
+		if err := replaceEpoch(ctx, q, scope.id, e.ID, e.StableThrough, e.StableThrough, "", true, now); err != nil {
 			return err
 		}
-		for _, query := range []string{
-			"UPDATE conversations SET generation=generation+1,routing_session_id=NULL WHERE id=?",
-			"DELETE FROM session_tickers WHERE conversation_id=?",
-			"DELETE FROM ticker_events WHERE conversation_id=?",
-			`UPDATE shell_jobs SET state=CASE WHEN state='running' THEN 'interrupted_by_reset' ELSE state END,
-				completion_pending=0 WHERE conversation_id=? AND (state='running' OR completion_pending=1)`,
-		} {
-			if _, err := tx.ExecContext(ctx, query, scope.id); err != nil {
-				return err
-			}
+		if err := q.ResetConversation(ctx, scope.id); err != nil {
+			return err
 		}
-		return nil
+		if err := q.DeleteConversationTickers(ctx, scope.id); err != nil {
+			return err
+		}
+		if err := q.DeleteConversationTickerEvents(ctx, scope.id); err != nil {
+			return err
+		}
+		return q.ResetJobs(ctx, scope.id)
 	})
 }
 
-func replaceEpoch(ctx context.Context, tx *sql.Tx, conversationID, epochID, covered, stable int64, summary string, safe bool, now time.Time) error {
-	if err := changed(tx.ExecContext(ctx, "UPDATE context_epochs SET closed_at=? WHERE id=? AND closed_at IS NULL",
-		now.UnixMilli(), epochID)); err != nil {
+func replaceEpoch(ctx context.Context, q *db.Queries, conversationID, epochID, covered, stable int64, summary string, safe bool, now time.Time) error {
+	if err := changed(q.CloseEpoch(ctx, db.CloseEpochParams{
+		ClosedAt: sql.NullInt64{Int64: now.UnixMilli(), Valid: true}, EpochID: epochID,
+	})); err != nil {
 		return err
 	}
-	_, err := tx.ExecContext(ctx, `INSERT INTO context_epochs(conversation_id,base_summary,
-		base_summary_memory_safe,base_through_turn_id,owned_after_turn_id,stable_through_turn_id,memorized_through_turn_id)
-		VALUES(?,?,?,?,?,?,?)`, conversationID, summary, safe, covered, stable, stable, stable)
-	return err
+	return q.InsertEpoch(ctx, db.InsertEpochParams{
+		ConversationID: conversationID, BaseSummary: summary, BaseSummaryMemorySafe: sqliteBool(safe),
+		BaseThroughTurnID: covered, StableThroughTurnID: stable,
+	})
 }
 
-func checkBoundary(ctx context.Context, tx *sql.Tx, conversationID, version int64) error {
+func checkBoundary(ctx context.Context, q *db.Queries, conversationID, version int64) error {
 	if version == 0 {
 		return nil
 	}
-	var exists bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM turns
-		WHERE conversation_id=? AND id=? AND state<>'running')`, conversationID, version).Scan(&exists)
+	exists, err := q.IsFinishedTurn(ctx, db.IsFinishedTurnParams{ConversationID: conversationID, TurnID: version})
 	if err != nil {
 		return err
 	}
-	if !exists {
+	if exists == 0 {
 		return ErrConflict
 	}
 	return nil
@@ -179,9 +172,10 @@ func (s *Store) ClearDaily(ctx context.Context, scope Scope, epoch, through int6
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return changed(s.db.ExecContext(ctx, `UPDATE context_epochs SET pending_daily_day=NULL,pending_daily_through_turn_id=NULL
-		WHERE id=? AND conversation_id=? AND pending_daily_day=? AND pending_daily_through_turn_id=?`,
-		epoch, scope.id, day, through))
+	return changed(s.queries.ClearDaily(ctx, db.ClearDailyParams{
+		EpochID: epoch, ConversationID: scope.id, Day: sql.NullString{String: day, Valid: true},
+		ThroughID: sql.NullInt64{Int64: through, Valid: true},
+	}))
 }
 
 func (s *Store) MemorizeNoChange(ctx context.Context, scope Scope, epoch, from, through int64) error {
@@ -195,21 +189,25 @@ func (s *Store) dailyAdvance(ctx context.Context, scope Scope, epoch, from, thro
 	if through <= from {
 		return ErrConflict
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := checkBoundary(ctx, tx, scope.id, through); err != nil {
+	return s.write(ctx, func(q *db.Queries) error {
+		if err := checkBoundary(ctx, q, scope.id, through); err != nil {
 			return err
 		}
-		const target = " WHERE id=? AND conversation_id=? AND memorized_through_turn_id=? AND stable_through_turn_id>=?"
 		switch {
 		case prepare:
-			return changed(tx.ExecContext(ctx, `UPDATE context_epochs SET pending_daily_day=?,pending_daily_through_turn_id=?`+
-				target+" AND pending_daily_day IS NULL", day, through, epoch, scope.id, from, through))
+			return changed(q.PrepareDaily(ctx, db.PrepareDailyParams{
+				EpochID: epoch, ConversationID: scope.id, FromID: from,
+				Day: sql.NullString{String: day, Valid: true}, ThroughID: sql.NullInt64{Int64: through, Valid: true},
+			}))
 		case confirm:
-			return changed(tx.ExecContext(ctx, `UPDATE context_epochs SET memorized_through_turn_id=?,pending_daily_day=NULL,pending_daily_through_turn_id=NULL`+
-				target+" AND pending_daily_day=? AND pending_daily_through_turn_id=?", through, epoch, scope.id, from, through, day, through))
+			return changed(q.ConfirmDaily(ctx, db.ConfirmDailyParams{
+				EpochID: epoch, ConversationID: scope.id, FromID: from, ThroughID: through,
+				Day: sql.NullString{String: day, Valid: true},
+			}))
 		default:
-			return changed(tx.ExecContext(ctx, "UPDATE context_epochs SET memorized_through_turn_id=?"+
-				target+" AND pending_daily_day IS NULL", through, epoch, scope.id, from, through))
+			return changed(q.MemorizeNoChange(ctx, db.MemorizeNoChangeParams{
+				EpochID: epoch, ConversationID: scope.id, FromID: from, ThroughID: through,
+			}))
 		}
 	})
 }
@@ -219,10 +217,9 @@ func (s *Store) Epoch(ctx context.Context, scope Scope, id int64) (Epoch, error)
 	if err := s.check(scope); err != nil {
 		return Epoch{}, err
 	}
-	epoch, err := scanEpoch(s.db.QueryRowContext(ctx, "SELECT "+epochColumns+
-		" FROM context_epochs WHERE conversation_id=? AND id=?", scope.id, id))
+	row, err := s.queries.GetEpoch(ctx, db.GetEpochParams{ConversationID: scope.id, EpochID: id})
 	if errors.Is(err, sql.ErrNoRows) {
 		return Epoch{}, ErrNotFound
 	}
-	return epoch, err
+	return epochFromRow(row), err
 }

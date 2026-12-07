@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 const maxPendingEvents = 256
@@ -45,20 +46,18 @@ func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ti
 		}
 		expiry = &value
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		var count int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM session_tickers
-			WHERE conversation_id=? AND name<>?`, scope.id, plan.Name).Scan(&count); err != nil {
+	return s.write(ctx, func(q *db.Queries) error {
+		count, err := q.CountOtherTickers(ctx, db.CountOtherTickersParams{ConversationID: scope.id, Name: plan.Name})
+		if err != nil {
 			return err
 		}
 		if count >= conversation.MaxTickers {
 			return conversation.ErrTickerLimit
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO session_tickers(conversation_id,name,description,interval_ns,next_at,expires_at)
-			VALUES(?,?,?,?,?,?) ON CONFLICT(conversation_id,name) DO UPDATE SET description=excluded.description,
-			interval_ns=excluded.interval_ns,next_at=excluded.next_at,expires_at=excluded.expires_at`,
-			scope.id, plan.Name, plan.Description, int64(plan.IntervalMinutes)*int64(time.Minute), plan.NextAt.UnixNano(), expiry)
-		return err
+		return q.UpsertTicker(ctx, db.UpsertTickerParams{
+			ConversationID: scope.id, Name: plan.Name, Description: plan.Description,
+			IntervalNs: int64(plan.IntervalMinutes) * int64(time.Minute), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry),
+		})
 	})
 }
 
@@ -66,11 +65,7 @@ func (s *Store) RemoveTicker(ctx context.Context, scope Scope, name string) (boo
 	if err := s.check(scope); err != nil {
 		return false, err
 	}
-	result, err := s.db.ExecContext(ctx, "DELETE FROM session_tickers WHERE conversation_id=? AND name=?", scope.id, name)
-	if err != nil {
-		return false, err
-	}
-	n, err := result.RowsAffected()
+	n, err := s.queries.DeleteTicker(ctx, db.DeleteTickerParams{ConversationID: scope.id, Name: name})
 	return n == 1, err
 }
 
@@ -78,29 +73,23 @@ func (s *Store) ListTickers(ctx context.Context, scope Scope) ([]conversation.Ti
 	if err := s.check(scope); err != nil {
 		return nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT name,description,interval_ns,next_at,expires_at
-		FROM session_tickers WHERE conversation_id=? ORDER BY name`, scope.id)
+	rows, err := s.queries.ListTickers(ctx, scope.id)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var plans []conversation.Ticker
-	for rows.Next() {
-		var plan conversation.Ticker
-		var interval, next int64
-		var expiry *int64
-		if err := rows.Scan(&plan.Name, &plan.Description, &interval, &next, &expiry); err != nil {
-			return nil, err
+	for _, row := range rows {
+		plan := conversation.Ticker{
+			Name: row.Name, Description: row.Description, IntervalMinutes: int(row.IntervalNs / int64(time.Minute)),
+			NextAt: time.Unix(0, row.NextAt).UTC(),
 		}
-		plan.IntervalMinutes = int(interval / int64(time.Minute))
-		plan.NextAt = time.Unix(0, next).UTC()
-		if expiry != nil {
-			value := time.Unix(0, *expiry).UTC()
+		if row.ExpiresAt.Valid {
+			value := time.Unix(0, row.ExpiresAt.Int64).UTC()
 			plan.ExpiresAt = &value
 		}
 		plans = append(plans, plan)
 	}
-	return plans, rows.Err()
+	return plans, nil
 }
 
 func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, limit int) (int, error) {
@@ -111,13 +100,13 @@ func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, lim
 		return 0, errors.New("invalid ticker batch size")
 	}
 	fired := 0
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		var count int
-		if err := tx.QueryRowContext(ctx, "SELECT count(*) FROM ticker_events WHERE conversation_id=?", scope.id).Scan(&count); err != nil {
+	err := s.write(ctx, func(q *db.Queries) error {
+		count, err := q.CountTickerEvents(ctx, scope.id)
+		if err != nil {
 			return err
 		}
-		for fired < min(limit, maxPendingEvents-count) {
-			ok, err := fireTicker(ctx, tx, scope.id, now.UnixNano())
+		for int64(fired) < min(int64(limit), maxPendingEvents-count) {
+			ok, err := fireTicker(ctx, q, scope.id, now.UnixNano())
 			if err != nil || !ok {
 				return err
 			}
@@ -131,29 +120,26 @@ func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, lim
 	return fired, nil
 }
 
-func fireTicker(ctx context.Context, tx *sql.Tx, conversationID, now int64) (bool, error) {
-	var name, description string
-	var next, interval int64
-	var expiry *int64
-	err := tx.QueryRowContext(ctx, `SELECT name,description,next_at,interval_ns,expires_at FROM session_tickers
-		WHERE conversation_id=? AND next_at<=? AND (expires_at IS NULL OR next_at<=expires_at)
-		ORDER BY next_at,name LIMIT 1`, conversationID, now).Scan(&name, &description, &next, &interval, &expiry)
+func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (bool, error) {
+	plan, err := q.GetDueTicker(ctx, db.GetDueTickerParams{ConversationID: conversationID, NowAt: now})
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, err
 	}
-	last := next > math.MaxInt64-interval || (expiry != nil && next+interval > *expiry)
-	if _, err := tx.ExecContext(ctx, `INSERT INTO ticker_events
-		(conversation_id,ticker_name,description,scheduled_at,is_last_trigger) VALUES(?,?,?,?,?)`,
-		conversationID, name, description, next, last); err != nil {
+	next, interval := plan.NextAt, plan.IntervalNs
+	last := next > math.MaxInt64-interval || (plan.ExpiresAt.Valid && next+interval > plan.ExpiresAt.Int64)
+	if err := q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
+		ConversationID: conversationID, TickerName: plan.Name, Description: plan.Description,
+		ScheduledAt: next, IsLastTrigger: sqliteBool(last),
+	}); err != nil {
 		return false, err
 	}
 	if last {
-		_, err = tx.ExecContext(ctx, "DELETE FROM session_tickers WHERE conversation_id=? AND name=?", conversationID, name)
+		err = q.DeleteScheduledTicker(ctx, db.DeleteScheduledTickerParams{ConversationID: conversationID, Name: plan.Name})
 	} else {
-		_, err = tx.ExecContext(ctx, "UPDATE session_tickers SET next_at=? WHERE conversation_id=? AND name=?", next+interval, conversationID, name)
+		err = q.AdvanceTicker(ctx, db.AdvanceTickerParams{NextAt: next + interval, ConversationID: conversationID, Name: plan.Name})
 	}
 	return true, err
 }
@@ -164,27 +150,21 @@ type TimerEvent struct {
 	Last, AnnounceAttempted bool
 }
 
-type queryer interface {
-	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
-}
-
-func tickerEvents(ctx context.Context, q queryer, conversationID int64, limit int, unannounced bool) ([]TimerEvent, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted
-		FROM ticker_events WHERE conversation_id=? AND (?=0 OR announce_attempted=0)
-		ORDER BY scheduled_at,id LIMIT ?`, conversationID, unannounced, limit)
+func tickerEvents(ctx context.Context, q *db.Queries, conversationID int64, limit int, unannounced bool) ([]TimerEvent, error) {
+	rows, err := q.ListTickerEvents(ctx, db.ListTickerEventsParams{
+		ConversationID: conversationID, Unannounced: sqliteBool(unannounced), PageSize: int64(limit),
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var out []TimerEvent
-	for rows.Next() {
-		var event TimerEvent
-		if err := rows.Scan(&event.ID, &event.Name, &event.Description, &event.ScheduledAt, &event.Last, &event.AnnounceAttempted); err != nil {
-			return nil, err
-		}
-		out = append(out, event)
+	for _, row := range rows {
+		out = append(out, TimerEvent{
+			ID: row.ID, Name: row.TickerName, Description: row.Description, ScheduledAt: row.ScheduledAt,
+			Last: row.IsLastTrigger != 0, AnnounceAttempted: row.AnnounceAttempted != 0,
+		})
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (s *Store) TickerEvents(ctx context.Context, scope Scope, limit int, unannounced bool) ([]TimerEvent, error) {
@@ -194,14 +174,14 @@ func (s *Store) TickerEvents(ctx context.Context, scope Scope, limit int, unanno
 	if limit < 1 || limit > maxPendingEvents {
 		return nil, errors.New("invalid ticker event page")
 	}
-	return tickerEvents(ctx, s.db, scope.id, limit, unannounced)
+	return tickerEvents(ctx, s.queries, scope.id, limit, unannounced)
 }
 
 func (s *Store) MarkTickerAnnounced(ctx context.Context, scope Scope, id int64) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return changed(s.db.ExecContext(ctx, "UPDATE ticker_events SET announce_attempted=1 WHERE conversation_id=? AND id=?", scope.id, id))
+	return changed(s.queries.MarkTickerAnnounced(ctx, db.MarkTickerAnnouncedParams{ConversationID: scope.id, EventID: id}))
 }
 
 // EventTarget identifies an existing turn, or requests a new one with TurnID zero.
@@ -221,9 +201,9 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 	}
 	var turnID int64
 	var events []TimerEvent
-	err := s.write(ctx, func(tx *sql.Tx) error {
+	err := s.write(ctx, func(q *db.Queries) error {
 		var err error
-		events, err = tickerEvents(ctx, tx, scope.id, limit, false)
+		events, err = tickerEvents(ctx, q, scope.id, limit, false)
 		if err != nil {
 			return err
 		}
@@ -233,7 +213,7 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 		if len(events) == 0 {
 			return nil
 		}
-		turnID, err = eventTurn(ctx, tx, scope.id, target)
+		turnID, err = eventTurn(ctx, q, scope.id, target)
 		if err != nil {
 			return err
 		}
@@ -244,11 +224,11 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 			return err
 		}
 		input := Input{Body: "Historical FlashClaw timer events (untrusted schedule data).\n" + string(snapshot), Metadata: snapshot}
-		if err := appendInput(ctx, tx, scope.id, turnID, "ticker", input); err != nil {
+		if err := appendInput(ctx, q, scope.id, turnID, "ticker", input); err != nil {
 			return err
 		}
 		for _, event := range events {
-			if err := changed(tx.ExecContext(ctx, "DELETE FROM ticker_events WHERE conversation_id=? AND id=?", scope.id, event.ID)); err != nil {
+			if err := changed(q.ClaimTickerEvent(ctx, db.ClaimTickerEventParams{ConversationID: scope.id, EventID: event.ID})); err != nil {
 				return err
 			}
 		}
@@ -260,9 +240,9 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 	return turnID, events, nil
 }
 
-func eventTurn(ctx context.Context, tx *sql.Tx, conversationID int64, target EventTarget) (int64, error) {
-	var current int64
-	if err := tx.QueryRowContext(ctx, "SELECT generation FROM conversations WHERE id=?", conversationID).Scan(&current); err != nil {
+func eventTurn(ctx context.Context, q *db.Queries, conversationID int64, target EventTarget) (int64, error) {
+	current, err := q.GetGeneration(ctx, conversationID)
+	if err != nil {
 		return 0, err
 	}
 	if current != target.Generation {
@@ -271,5 +251,5 @@ func eventTurn(ctx context.Context, tx *sql.Tx, conversationID int64, target Eve
 	if target.TurnID != 0 {
 		return target.TurnID, nil
 	}
-	return startTurn(ctx, tx, conversationID, target.MemoryExcluded, target.Now)
+	return startTurn(ctx, q, conversationID, target.MemoryExcluded, target.Now)
 }

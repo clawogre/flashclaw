@@ -7,3 +7,17 @@ sql:
       go:
         package: db
         out: internal/storage/sqlite/db
+  - engine: sqlite
+    schema: internal/storage/sqlite/single/schema.sql
+    queries: internal/storage/sqlite/single/queries
+    gen:
+      go:
+        package: db
+        out: internal/storage/sqlite/single/db
+        overrides:
+          - column: inbound_media.part_no
+            go_type: int
+          - column: shell_jobs.exit_code
+            go_type:
+              type: int
+              pointer: true

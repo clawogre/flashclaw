@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	_ "modernc.org/sqlite"
+
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 const Filename = "flashclaw.sqlite3"
@@ -22,8 +24,10 @@ const schemaVersion = 2
 var schema string
 
 type Store struct {
-	db     *sql.DB
-	reader *sql.DB
+	db          *sql.DB
+	reader      *sql.DB
+	queries     *db.Queries
+	readQueries *db.Queries
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
@@ -74,14 +78,14 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 		"_txlock": {"immediate"},
 	}
 	dsn := url.URL{Scheme: "file", Path: path, RawQuery: params.Encode()}
-	db, err := sql.Open("sqlite", dsn.String())
+	writer, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
 		return nil, fmt.Errorf("open workspace database: %w", err)
 	}
-	db.SetMaxOpenConns(1)
-	s := &Store{db: db}
+	writer.SetMaxOpenConns(1)
+	s := &Store{db: writer, queries: db.New(writer)}
 	if err := s.initialize(ctx, create); err != nil {
-		_ = db.Close()
+		_ = writer.Close()
 		return nil, err
 	}
 	params.Set("mode", "ro")
@@ -89,16 +93,17 @@ func open(ctx context.Context, path string, create bool) (*Store, error) {
 	dsn.RawQuery = params.Encode()
 	reader, err := sql.Open("sqlite", dsn.String())
 	if err != nil {
-		_ = db.Close()
+		_ = writer.Close()
 		return nil, fmt.Errorf("open workspace history reader: %w", err)
 	}
 	reader.SetMaxOpenConns(2)
 	s.reader = reader
+	s.readQueries = db.New(reader)
 	return s, nil
 }
 
 func (s *Store) initialize(ctx context.Context, create bool) error {
-	err := s.write(ctx, func(tx *sql.Tx) error {
+	err := s.transact(ctx, func(tx *sql.Tx) error {
 		var version int
 		if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
 			return err
@@ -150,7 +155,13 @@ func (s *Store) initialize(ctx context.Context, create bool) error {
 	return nil
 }
 
-func (s *Store) write(ctx context.Context, work func(*sql.Tx) error) error {
+func (s *Store) write(ctx context.Context, work func(*db.Queries) error) error {
+	return s.transact(ctx, func(tx *sql.Tx) error {
+		return work(s.queries.WithTx(tx))
+	})
+}
+
+func (s *Store) transact(ctx context.Context, work func(*sql.Tx) error) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("begin workspace transaction: %w", err)

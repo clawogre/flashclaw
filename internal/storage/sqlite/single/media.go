@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 
+	"flashclaw/internal/storage/sqlite/single/db"
 	"flashclaw/internal/vision"
 )
 
@@ -66,32 +67,29 @@ func (c imageCatalog) RegisterContent(ctx context.Context, image vision.ContentR
 	if !vision.IsID(image.ID()) {
 		return vision.ErrInvalidID
 	}
-	return changed(c.store.db.ExecContext(ctx, `INSERT INTO images
-		(conversation_id,image_id,digest,format,size_bytes,width,height) VALUES(?,?,?,?,?,?,?)
-		ON CONFLICT(conversation_id,image_id) DO UPDATE SET digest=excluded.digest
-		WHERE images.digest=excluded.digest AND images.format=excluded.format AND images.size_bytes=excluded.size_bytes
-		AND images.width=excluded.width AND images.height=excluded.height`,
-		c.scope.id, image.ID(), image.Digest, strings.TrimPrefix(image.Suffix, "."), image.Size, image.Width, image.Height))
+	return changed(c.store.queries.RegisterImage(ctx, db.RegisterImageParams{
+		ConversationID: c.scope.id, ImageID: image.ID(), Digest: image.Digest, Format: strings.TrimPrefix(image.Suffix, "."),
+		SizeBytes: image.Size, Width: int64(image.Width), Height: int64(image.Height),
+	}))
 }
 
 func (c imageCatalog) LookupContent(ctx context.Context, id string) (vision.ContentRecord, error) {
-	var out vision.ContentRecord
-	err := c.store.db.QueryRowContext(ctx, `SELECT digest,format,size_bytes,width,height FROM images
-		WHERE conversation_id=? AND image_id=?`, c.scope.id, id).
-		Scan(&out.Digest, &out.Suffix, &out.Size, &out.Width, &out.Height)
+	row, err := c.store.queries.GetImage(ctx, db.GetImageParams{ConversationID: c.scope.id, ImageID: id})
 	if errors.Is(err, sql.ErrNoRows) {
 		return vision.ContentRecord{}, vision.ErrImageNotFound
 	}
 	if err != nil {
 		return vision.ContentRecord{}, fmt.Errorf("read conversation image metadata: %w", err)
 	}
-	out.SHA1, _, _ = strings.Cut(id, ".")
-	out.Suffix = "." + out.Suffix
-	return out, nil
+	sha1, _, _ := strings.Cut(id, ".")
+	return vision.ContentRecord{
+		Digest:   row.Digest,
+		Metadata: vision.Metadata{SHA1: sha1, Suffix: "." + row.Format, Size: row.SizeBytes, Width: int(row.Width), Height: int(row.Height)},
+	}, nil
 }
 
-func encodeImages(ctx context.Context, tx *sql.Tx, conversationID int64, ids []string) (string, error) {
-	if err := checkImages(ctx, tx, conversationID, ids); err != nil {
+func encodeImages(ctx context.Context, q *db.Queries, conversationID int64, ids []string) (string, error) {
+	if err := checkImages(ctx, q, conversationID, ids); err != nil {
 		return "", err
 	}
 	if len(ids) == 0 {
@@ -101,7 +99,7 @@ func encodeImages(ctx context.Context, tx *sql.Tx, conversationID int64, ids []s
 	return string(data), err
 }
 
-func checkImages(ctx context.Context, tx *sql.Tx, conversationID int64, ids []string) error {
+func checkImages(ctx context.Context, q *db.Queries, conversationID int64, ids []string) error {
 	if len(ids) > maxImageRefs {
 		return errors.New("too many image references")
 	}
@@ -109,12 +107,11 @@ func checkImages(ctx context.Context, tx *sql.Tx, conversationID int64, ids []st
 		if !vision.IsID(id) {
 			return vision.ErrInvalidID
 		}
-		var found bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM images
-			WHERE conversation_id=? AND image_id=?)`, conversationID, id).Scan(&found); err != nil {
+		found, err := q.HasImage(ctx, db.HasImageParams{ConversationID: conversationID, ImageID: id})
+		if err != nil {
 			return err
 		}
-		if !found {
+		if found == 0 {
 			return fmt.Errorf("image %q: %w", id, vision.ErrImageNotFound)
 		}
 	}
@@ -147,13 +144,12 @@ func (s *Store) SaveMedia(ctx context.Context, scope Scope, mediaRoot *os.Root, 
 	if err := s.checkMediaFiles(scope, mediaRoot, parts); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM inbound_media
-			WHERE conversation_id=? AND bundle_key=?)`, scope.id, bundle).Scan(&exists); err != nil {
+	return s.write(ctx, func(q *db.Queries) error {
+		exists, err := q.HasMediaBundle(ctx, db.HasMediaBundleParams{ConversationID: scope.id, BundleKey: bundle})
+		if err != nil {
 			return err
 		}
-		if exists {
+		if exists != 0 {
 			return ErrConflict
 		}
 		for order, part := range parts {
@@ -166,19 +162,18 @@ func (s *Store) SaveMedia(ctx context.Context, scope Scope, mediaRoot *os.Root, 
 				}
 			}
 
-			var existingBundle string
-			err := tx.QueryRowContext(ctx, `SELECT bundle_key FROM inbound_media
-				WHERE conversation_id=? AND external_message_key=? LIMIT 1`, scope.id, part.MessageKey).Scan(&existingBundle)
+			existingBundle, err := q.FindMessageBundle(ctx, db.FindMessageBundleParams{ConversationID: scope.id, ExternalMessageKey: part.MessageKey})
 			if err == nil && existingBundle != bundle {
 				return ErrConflict
 			}
 			if err != nil && !errors.Is(err, sql.ErrNoRows) {
 				return err
 			}
-			if _, err := tx.ExecContext(ctx, `INSERT INTO inbound_media
-				(conversation_id,external_message_key,part_no,bundle_key,bundle_order,media_kind,image_id,file_ref,caption)
-				VALUES(?,?,?,?,?,?,?,?,?)`, scope.id, part.MessageKey, part.Part, bundle, order, part.Kind,
-				part.ImageID, part.FileRef, part.Caption); err != nil {
+			if err := q.InsertMediaPart(ctx, db.InsertMediaPartParams{
+				ConversationID: scope.id, ExternalMessageKey: part.MessageKey, PartNo: part.Part,
+				BundleKey: bundle, BundleOrder: int64(order), MediaKind: part.Kind,
+				ImageID: nullString(part.ImageID), FileRef: nullString(part.FileRef), Caption: nullString(part.Caption),
+			}); err != nil {
 				return fmt.Errorf("save media member: %w", err)
 			}
 		}
@@ -254,10 +249,9 @@ func (s *Store) OpenAttachment(ctx context.Context, scope Scope, mediaRoot *os.R
 	if mediaRoot == nil {
 		return nil, errors.New("conversation media root unavailable")
 	}
-	var ref string
-	err := s.db.QueryRowContext(ctx, `SELECT file_ref FROM inbound_media
-		WHERE conversation_id=? AND external_message_key=? AND part_no=? AND file_ref IS NOT NULL`,
-		scope.id, message, part).Scan(&ref)
+	ref, err := s.queries.GetAttachmentRef(ctx, db.GetAttachmentRefParams{
+		ConversationID: scope.id, ExternalMessageKey: message, PartNo: part,
+	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -281,25 +275,22 @@ func (s *Store) mediaBundle(ctx context.Context, scope Scope, message, group str
 	if err := s.check(scope); err != nil {
 		return "", nil, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT bundle_key,external_message_key,part_no,media_kind,image_id,file_ref,caption
-  FROM inbound_media WHERE conversation_id=? AND
-  ((?<>'' AND bundle_key=?) OR (?='' AND bundle_key IN
-  (SELECT bundle_key FROM inbound_media WHERE conversation_id=? AND external_message_key=?)))
-  ORDER BY bundle_order`, scope.id, group, "group:"+group, group, scope.id, message)
+	rows, err := s.queries.ListMediaBundle(ctx, db.ListMediaBundleParams{
+		ConversationID: scope.id, GroupKey: group, BundleKey: "group:" + group, ExternalMessageKey: message,
+	})
 	if err != nil {
 		return "", nil, fmt.Errorf("load conversation media bundle: %w", err)
 	}
-	defer rows.Close()
 	var parts []MediaPart
 	var bundle string
-	for rows.Next() {
-		var part MediaPart
-		if err := rows.Scan(&bundle, &part.MessageKey, &part.Part, &part.Kind, &part.ImageID, &part.FileRef, &part.Caption); err != nil {
-			return "", nil, err
-		}
-		parts = append(parts, part)
+	for _, row := range rows {
+		bundle = row.BundleKey
+		parts = append(parts, MediaPart{
+			MessageKey: row.ExternalMessageKey, Part: row.PartNo, Kind: row.MediaKind,
+			ImageID: stringPointer(row.ImageID), FileRef: stringPointer(row.FileRef), Caption: stringPointer(row.Caption),
+		})
 	}
-	return bundle, parts, rows.Err()
+	return bundle, parts, nil
 }
 
 // Replay reads a history page and resolves each native image in step order.
@@ -358,8 +349,6 @@ func (s *Store) Replay(ctx context.Context, scope Scope, mediaRoot *os.Root, aft
 
 // HasMedia reports whether restoring the database requires its media directory.
 func (s *Store) HasMedia(ctx context.Context) (bool, error) {
-	var exists bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM images
-		UNION ALL SELECT 1 FROM inbound_media WHERE file_ref IS NOT NULL)`).Scan(&exists)
-	return exists, err
+	exists, err := s.queries.HasMedia(ctx)
+	return exists != 0, err
 }

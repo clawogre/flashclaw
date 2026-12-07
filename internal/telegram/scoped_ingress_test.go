@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -276,13 +277,13 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 			}
 		case "/bot101:test/setMyCommands", "/bot101:test/sendChatAction":
 			respond(true)
-		case "/bot101:test/sendMessage", "/bot101:test/sendRichMessage":
-			var input struct {
-				Thread int `json:"message_thread_id"`
+		case "/bot101:test/sendMessage", "/bot101:test/sendRichMessage", "/bot101:test/editMessageText":
+			if r.URL.Path == "/bot101:test/editMessageText" {
+				assert.Equal(t, "321", r.FormValue("message_id"))
+			} else {
+				assert.Equal(t, fmt.Sprint(key.ThreadID), r.FormValue("message_thread_id"))
 			}
-			if assert.NoError(t, json.NewDecoder(r.Body).Decode(&input)) {
-				assert.Equal(t, key.ThreadID, input.Thread)
-			}
+			assert.Equal(t, fmt.Sprint(key.ChatID), r.FormValue("chat_id"))
 			respond(map[string]any{"message_id": 321, "message_thread_id": key.ThreadID, "chat": map[string]int64{"id": key.ChatID}})
 			if r.URL.Path == "/bot101:test/sendRichMessage" {
 				answered <- struct{}{}

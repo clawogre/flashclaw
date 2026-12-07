@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 type RollupSettings struct {
@@ -20,8 +22,7 @@ func (s *Store) ActivateRollups(ctx context.Context, day, zone string) (RollupSe
 	if err := validateZone(zone); err != nil {
 		return RollupSettings{}, err
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO memory_rollup_settings(id,first_day,calendar_tz)
-		VALUES(1,?,?) ON CONFLICT(id) DO NOTHING`, day, zone)
+	err := s.queries.ActivateRollups(ctx, db.ActivateRollupsParams{FirstDay: day, CalendarTz: zone})
 	if err != nil {
 		return RollupSettings{}, fmt.Errorf("activate memory rollups: %w", err)
 	}
@@ -39,12 +40,11 @@ func validateZone(zone string) error {
 }
 
 func (s *Store) RollupSettings(ctx context.Context) (RollupSettings, error) {
-	var out RollupSettings
-	err := s.db.QueryRowContext(ctx, "SELECT first_day,calendar_tz FROM memory_rollup_settings WHERE id=1").
-		Scan(&out.FirstDay, &out.Zone)
+	row, err := s.queries.GetRollupSettings(ctx)
 	if err != nil {
 		return RollupSettings{}, fmt.Errorf("read rollup settings: %w", err)
 	}
+	out := RollupSettings{FirstDay: row.FirstDay, Zone: row.CalendarTz}
 	if _, err := calendarDay(out.FirstDay); err != nil {
 		return RollupSettings{}, err
 	}
@@ -66,8 +66,7 @@ func (s *Store) RollupResult(ctx context.Context, kind, source string) (string, 
 	if err := validateRollupKey(kind, source); err != nil {
 		return "", err
 	}
-	var outcome string
-	err := s.db.QueryRowContext(ctx, "SELECT outcome FROM memory_rollup_results WHERE kind=? AND source_day=?", kind, source).Scan(&outcome)
+	outcome, err := s.queries.GetRollupResult(ctx, db.GetRollupResultParams{Kind: kind, SourceDay: source})
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -78,7 +77,5 @@ func (s *Store) CompleteRollup(ctx context.Context, kind, source, outcome string
 	if err := validateRollupKey(kind, source); err != nil {
 		return err
 	}
-	return changed(s.db.ExecContext(ctx, `INSERT INTO memory_rollup_results(kind,source_day,outcome)
-		VALUES(?,?,?) ON CONFLICT(kind,source_day) DO UPDATE SET outcome=excluded.outcome
-		WHERE memory_rollup_results.outcome=excluded.outcome`, kind, source, outcome))
+	return changed(s.queries.CompleteRollup(ctx, db.CompleteRollupParams{Kind: kind, SourceDay: source, Outcome: outcome}))
 }

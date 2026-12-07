@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 // ChannelJobs retains the verified bindings needed by live process callbacks.
@@ -79,11 +80,10 @@ func (j *ChannelJobs) SaveShellJob(ctx context.Context, scope conversation.Shell
 		return nil
 	}
 	if job.State == conversation.ShellRunning {
-		_, err := h.store.db.ExecContext(ctx, `UPDATE shell_jobs
-			SET stdout=CAST(? AS BLOB),stderr=CAST(? AS BLOB),truncated=?
-			WHERE conversation_id=? AND generation=? AND job_id=? AND state='running'`,
-			job.Stdout, job.Stderr, job.Truncated, h.scope.id, scope.Generation, job.ID)
-		return err
+		return h.store.queries.SaveRunningJobOutput(ctx, db.SaveRunningJobOutputParams{
+			Stdout: job.Stdout, Stderr: job.Stderr, Truncated: sqliteBool(job.Truncated),
+			ConversationID: h.scope.id, Generation: scope.Generation, JobID: job.ID,
+		})
 	}
 	return h.store.FinishJob(ctx, h.scope, scope.Generation, job)
 }
@@ -109,12 +109,9 @@ func (h *TextHistory) ClaimShellExits(ctx context.Context, scope conversation.Sh
 }
 
 func (s *Store) hasJobExits(ctx context.Context, scope Scope) (bool, error) {
-	var pending bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
-		SELECT 1 FROM shell_jobs j JOIN conversations c ON c.id=j.conversation_id AND c.generation=j.generation
-		WHERE j.conversation_id=? AND j.completion_pending=1)`, scope.id).Scan(&pending)
+	pending, err := s.queries.HasJobExits(ctx, scope.id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, ErrNotFound
 	}
-	return pending, err
+	return pending != 0, err
 }

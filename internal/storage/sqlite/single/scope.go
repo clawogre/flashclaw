@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 // Identity contains normalized native keys from the channel boundary.
@@ -52,12 +54,11 @@ func (s *Store) resolve(ctx context.Context, key Identity, displayName *string, 
 	if err := authorize(ctx, key); err != nil {
 		return Scope{}, fmt.Errorf("authorize conversation: %w", err)
 	}
-	args := []any{key.Channel, key.Connector, key.Principal, key.ChatKind, key.Chat}
-	var id int64
 	if !create {
-		err := s.db.QueryRowContext(ctx, `SELECT c.id FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
-			WHERE h.channel=? AND h.connector_key=? AND h.principal_key=? AND h.chat_kind=?
-			AND h.external_chat_key=? AND c.external_thread_key=?`, append(args, key.Thread)...).Scan(&id)
+		id, err := s.queries.FindConversation(ctx, db.FindConversationParams{
+			Channel: key.Channel, ConnectorKey: key.Connector, PrincipalKey: key.Principal,
+			ChatKind: key.ChatKind, ExternalChatKey: key.Chat, ExternalThreadKey: key.Thread,
+		})
 		if errors.Is(err, sql.ErrNoRows) {
 			return Scope{}, ErrNotFound
 		}
@@ -78,25 +79,23 @@ func (s *Store) resolve(ctx context.Context, key Identity, displayName *string, 
 			displayName = &name
 		}
 	}
-	err := s.write(ctx, func(tx *sql.Tx) error {
-		var chatID int64
-		if err := tx.QueryRowContext(ctx, `INSERT INTO channel_chats
-			(channel,connector_key,principal_key,chat_kind,external_chat_key,display_name) VALUES(?,?,?,?,?,?)
-			ON CONFLICT(channel,connector_key,principal_key,chat_kind,external_chat_key)
-			DO UPDATE SET display_name=coalesce(excluded.display_name,channel_chats.display_name)
-			RETURNING id`, append(args, displayName)...).Scan(&chatID); err != nil {
+	var id int64
+	err := s.write(ctx, func(q *db.Queries) error {
+		chatID, err := q.UpsertChat(ctx, db.UpsertChatParams{
+			Channel: key.Channel, ConnectorKey: key.Connector, PrincipalKey: key.Principal,
+			ChatKind: key.ChatKind, ExternalChatKey: key.Chat, DisplayName: nullString(displayName),
+		})
+		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO conversations(chat_id,external_thread_key)
-			VALUES(?,?) ON CONFLICT(chat_id,external_thread_key) DO NOTHING`, chatID, key.Thread); err != nil {
+		if err := q.InsertConversation(ctx, db.InsertConversationParams{ChatID: chatID, ExternalThreadKey: key.Thread}); err != nil {
 			return err
 		}
-		if err := tx.QueryRowContext(ctx, "SELECT id FROM conversations WHERE chat_id=? AND external_thread_key=?", chatID, key.Thread).Scan(&id); err != nil {
+		id, err = q.FindConversationByThread(ctx, db.FindConversationByThreadParams{ChatID: chatID, ExternalThreadKey: key.Thread})
+		if err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `INSERT INTO context_epochs(conversation_id) VALUES(?)
-			ON CONFLICT(conversation_id) WHERE closed_at IS NULL DO NOTHING`, id)
-		return err
+		return q.EnsureActiveEpoch(ctx, id)
 	})
 	if err != nil {
 		return Scope{}, fmt.Errorf("resolve authorized conversation: %w", err)
@@ -110,46 +109,30 @@ type Settings struct {
 }
 
 func (s *Store) Settings(ctx context.Context, scope Scope) (Settings, error) {
-	var settings Settings
 	if err := s.check(scope); err != nil {
-		return settings, err
+		return Settings{}, err
 	}
-	err := s.db.QueryRowContext(ctx, "SELECT model_ref,routing_session_id,generation FROM conversations WHERE id=?",
-		scope.id).Scan(&settings.Model, &settings.Route, &settings.Generation)
+	row, err := s.queries.GetSettings(ctx, scope.id)
 	if err != nil {
 		return Settings{}, fmt.Errorf("read conversation settings: %w", err)
 	}
-	return settings, nil
+	return Settings{Model: stringPointer(row.ModelRef), Route: stringPointer(row.RoutingSessionID), Generation: row.Generation}, nil
 }
 
 func (s *Store) SetModel(ctx context.Context, scope Scope, model *string) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, "UPDATE conversations SET model_ref=? WHERE id=?", model, scope.id)
-	return err
+	return s.queries.SetModel(ctx, db.SetModelParams{ModelRef: nullString(model), ConversationID: scope.id})
 }
 
 func (s *Store) SetRoute(ctx context.Context, scope Scope, generation int64, route *string) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return changed(s.db.ExecContext(ctx, "UPDATE conversations SET routing_session_id=? WHERE id=? AND generation=?",
-		route, scope.id, generation))
-}
-
-func changed(result sql.Result, err error) error {
-	if err != nil {
-		return err
-	}
-	n, err := result.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if n != 1 {
-		return ErrConflict
-	}
-	return nil
+	return changed(s.queries.SetRoute(ctx, db.SetRouteParams{
+		RoutingSessionID: nullString(route), ConversationID: scope.id, Generation: generation,
+	}))
 }
 
 // AuthorizedPage reads a bounded page of candidate conversations for one
@@ -159,31 +142,23 @@ func (s *Store) AuthorizedPage(ctx context.Context, channel, connector, principa
 	if authorize == nil || after < 0 || limit < 1 || limit > 256 || connector == "" || principal == "" {
 		return nil, after, errors.New("invalid authorized scope page")
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT c.id,h.chat_kind,h.external_chat_key,c.external_thread_key
-		FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
-		WHERE h.channel=? AND h.connector_key=? AND h.principal_key=? AND c.id>? ORDER BY c.id LIMIT ?`,
-		channel, connector, principal, after, limit)
+	rows, err := s.queries.ListCandidateConversations(ctx, db.ListCandidateConversationsParams{
+		Channel: channel, ConnectorKey: connector, PrincipalKey: principal, AfterID: after, PageSize: int64(limit),
+	})
 	if err != nil {
 		return nil, after, fmt.Errorf("list candidate conversations: %w", err)
 	}
-	defer rows.Close()
-	var candidates []ScopedIdentity
 	cursor := after
-	for rows.Next() {
-		key := Identity{Channel: channel, Connector: connector, Principal: principal}
-		if err := rows.Scan(&cursor, &key.ChatKind, &key.Chat, &key.Thread); err != nil {
-			return nil, after, err
-		}
-		candidates = append(candidates, ScopedIdentity{Scope: Scope{store: s, id: cursor}, Identity: key})
-	}
-	if err := rows.Err(); err != nil {
-		return nil, after, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, after, err
+	if len(rows) != 0 {
+		cursor = rows[len(rows)-1].ID
 	}
 	var out []ScopedIdentity
-	for _, candidate := range candidates {
+	for _, row := range rows {
+		candidate := ScopedIdentity{
+			Scope: Scope{store: s, id: row.ID},
+			Identity: Identity{Channel: channel, Connector: connector, Principal: principal,
+				ChatKind: row.ChatKind, Chat: row.ExternalChatKey, Thread: row.ExternalThreadKey},
+		}
 		if err := authorize(ctx, candidate.Identity); err != nil {
 			if !errors.Is(err, ErrNotFound) {
 				return nil, after, fmt.Errorf("recheck conversation authorization: %w", err)
@@ -205,9 +180,9 @@ func (s *Store) ensureRoute(ctx context.Context, scope Scope, candidate string) 
 	if err := s.check(scope); err != nil {
 		return "", err
 	}
-	var route string
-	err := s.db.QueryRowContext(ctx, `UPDATE conversations SET routing_session_id=coalesce(routing_session_id,?)
-		WHERE id=? RETURNING routing_session_id`, candidate, scope.id).Scan(&route)
+	route, err := s.queries.EnsureRoute(ctx, db.EnsureRouteParams{
+		Candidate: sql.NullString{String: candidate, Valid: true}, ConversationID: scope.id,
+	})
 	if err != nil {
 		return "", fmt.Errorf("initialize conversation route: %w", err)
 	}

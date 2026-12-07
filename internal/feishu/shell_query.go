@@ -3,6 +3,8 @@ package feishu
 import (
 	"context"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"

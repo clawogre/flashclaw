@@ -2,7 +2,6 @@ package single
 
 import (
 	"context"
-	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 // TextHistory binds the conversation engine's history to one authorized
@@ -112,9 +112,9 @@ func (h *TextHistory) AddUserInputs(ctx context.Context, key conversation.Key, i
 	if err := h.check(ctx, key); err != nil {
 		return err
 	}
-	return h.store.write(ctx, func(tx *sql.Tx) error {
+	return h.store.write(ctx, func(q *db.Queries) error {
 		for _, input := range inputs {
-			if err := appendInput(ctx, tx, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID}, nil)); err != nil {
+			if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID}, nil)); err != nil {
 				return err
 			}
 		}

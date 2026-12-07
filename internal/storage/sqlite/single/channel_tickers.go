@@ -2,12 +2,12 @@ package single
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"math"
 	"time"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/db"
 	"flashclaw/internal/timers"
 )
 
@@ -77,14 +77,14 @@ func (h *TextHistory) AnnounceTickerEvents(ctx context.Context, key conversation
 		return nil, fmt.Errorf("invalid ticker announcement page")
 	}
 	var events []TimerEvent
-	err := h.store.write(ctx, func(tx *sql.Tx) error {
+	err := h.store.write(ctx, func(q *db.Queries) error {
 		var err error
-		events, err = tickerEvents(ctx, tx, h.scope.id, limit, true)
+		events, err = tickerEvents(ctx, q, h.scope.id, limit, true)
 		if err != nil {
 			return err
 		}
 		for _, event := range events {
-			if err := changed(tx.ExecContext(ctx, `UPDATE ticker_events SET announce_attempted=1 WHERE conversation_id=? AND id=?`, h.scope.id, event.ID)); err != nil {
+			if err := changed(q.MarkTickerAnnounced(ctx, db.MarkTickerAnnouncedParams{ConversationID: h.scope.id, EventID: event.ID})); err != nil {
 				return err
 			}
 		}
@@ -229,41 +229,20 @@ func (c *Channels) WorkSource(channel, connector, principal string, authorize Au
 }
 
 func (s *Store) resumeTickers(ctx context.Context, scope Scope, cutoff time.Time) error {
-	return s.write(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT name,next_at,interval_ns,expires_at
-			FROM session_tickers WHERE conversation_id=? AND next_at<?`, scope.id, cutoff.UnixNano())
+	return s.write(ctx, func(q *db.Queries) error {
+		at := cutoff.UnixNano()
+		stale, err := q.ListStaleTickers(ctx, db.ListStaleTickersParams{ConversationID: scope.id, Cutoff: at})
 		if err != nil {
 			return err
 		}
-		type staleTicker struct {
-			name           string
-			next, interval int64
-			expires        *int64
-		}
-		var stale []staleTicker
-		for rows.Next() {
-			var plan staleTicker
-			if err := rows.Scan(&plan.name, &plan.next, &plan.interval, &plan.expires); err != nil {
-				_ = rows.Close()
-				return err
-			}
-			stale = append(stale, plan)
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		at := cutoff.UnixNano()
 		for _, plan := range stale {
-			delta := uint64(at) - uint64(plan.next)
-			remainder := int64(delta % uint64(plan.interval))
-			delay := (plan.interval - remainder) % plan.interval
-			if at > math.MaxInt64-delay || (plan.expires != nil && at+delay > *plan.expires) {
-				_, err = tx.ExecContext(ctx, `DELETE FROM session_tickers WHERE conversation_id=? AND name=?`, scope.id, plan.name)
+			delta := uint64(at) - uint64(plan.NextAt)
+			remainder := int64(delta % uint64(plan.IntervalNs))
+			delay := (plan.IntervalNs - remainder) % plan.IntervalNs
+			if at > math.MaxInt64-delay || (plan.ExpiresAt.Valid && at+delay > plan.ExpiresAt.Int64) {
+				err = q.DeleteScheduledTicker(ctx, db.DeleteScheduledTickerParams{ConversationID: scope.id, Name: plan.Name})
 			} else {
-				_, err = tx.ExecContext(ctx, `UPDATE session_tickers SET next_at=? WHERE conversation_id=? AND name=?`, at+delay, scope.id, plan.name)
+				err = q.AdvanceTicker(ctx, db.AdvanceTickerParams{NextAt: at + delay, ConversationID: scope.id, Name: plan.Name})
 			}
 			if err != nil {
 				return err
@@ -274,12 +253,6 @@ func (s *Store) resumeTickers(ctx context.Context, scope Scope, cutoff time.Time
 }
 
 func (s *Store) hasChannelWork(ctx context.Context, scope Scope, now time.Time) (bool, error) {
-	var active bool
-	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(
-  SELECT 1 FROM session_tickers WHERE conversation_id=? AND next_at<=?
-  UNION ALL SELECT 1 FROM ticker_events WHERE conversation_id=?
-  UNION ALL SELECT 1 FROM shell_jobs j JOIN conversations c ON c.id=j.conversation_id AND c.generation=j.generation
-    WHERE j.conversation_id=? AND j.completion_pending=1
- )`, scope.id, now.UnixNano(), scope.id, scope.id).Scan(&active)
-	return active, err
+	active, err := s.queries.HasChannelWork(ctx, db.HasChannelWorkParams{ConversationID: scope.id, NowAt: now.UnixNano()})
+	return active != 0, err
 }

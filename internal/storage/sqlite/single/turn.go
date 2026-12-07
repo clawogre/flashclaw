@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/single/db"
 )
 
 const maxImageRefs = 32
@@ -55,13 +56,13 @@ func (s *Store) StartTurn(ctx context.Context, scope Scope, input Input, exclude
 		return 0, err
 	}
 	var id int64
-	err := s.write(ctx, func(tx *sql.Tx) error {
+	err := s.write(ctx, func(q *db.Queries) error {
 		var err error
-		id, err = startTurn(ctx, tx, scope.id, excluded, now)
+		id, err = startTurn(ctx, q, scope.id, excluded, now)
 		if err != nil {
 			return err
 		}
-		return appendInput(ctx, tx, scope.id, id, "user", input)
+		return appendInput(ctx, q, scope.id, id, "user", input)
 	})
 	if err != nil {
 		return 0, fmt.Errorf("start turn: %w", err)
@@ -69,24 +70,23 @@ func (s *Store) StartTurn(ctx context.Context, scope Scope, input Input, exclude
 	return id, nil
 }
 
-func startTurn(ctx context.Context, tx *sql.Tx, conversationID int64, excluded bool, now time.Time) (int64, error) {
-	var id int64
-	err := tx.QueryRowContext(ctx, `INSERT INTO turns(conversation_id,state,memory_excluded,started_at)
-		VALUES(?,'running',?,?) RETURNING id`, conversationID, excluded, now.UnixMilli()).Scan(&id)
-	return id, err
+func startTurn(ctx context.Context, q *db.Queries, conversationID int64, excluded bool, now time.Time) (int64, error) {
+	return q.StartTurn(ctx, db.StartTurnParams{
+		ConversationID: conversationID, MemoryExcluded: sqliteBool(excluded), StartedAt: now.UnixMilli(),
+	})
 }
 
 func (s *Store) AppendInput(ctx context.Context, scope Scope, id int64, input Input) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		return appendInput(ctx, tx, scope.id, id, "user", input)
+	return s.write(ctx, func(q *db.Queries) error {
+		return appendInput(ctx, q, scope.id, id, "user", input)
 	})
 }
 
-func appendInput(ctx context.Context, tx *sql.Tx, conversationID, id int64, source string, input Input) error {
-	seq, err := nextStep(ctx, tx, conversationID, id)
+func appendInput(ctx context.Context, q *db.Queries, conversationID, id int64, source string, input Input) error {
+	seq, err := nextStep(ctx, q, conversationID, id)
 	if err != nil {
 		return err
 	}
@@ -98,23 +98,31 @@ func appendInput(ctx context.Context, tx *sql.Tx, conversationID, id int64, sour
 		value := string(input.Metadata)
 		metadata = &value
 	}
-	images, err := encodeImages(ctx, tx, conversationID, input.ImageIDs)
+	images, err := encodeImages(ctx, q, conversationID, input.ImageIDs)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO turn_steps(turn_id,seq,kind,input_source,body,input_metadata,image_ids)
-		VALUES(?,?,'input',?,?,?,?)`, id, seq, source, input.Body, metadata, images)
-	return err
+	return q.AppendInput(ctx, db.AppendInputParams{
+		TurnID: id, Seq: seq, InputSource: sql.NullString{String: source, Valid: true},
+		Body: input.Body, InputMetadata: nullString(metadata), ImageIds: images,
+	})
 }
 
-func nextStep(ctx context.Context, tx *sql.Tx, conversationID, id int64) (int64, error) {
-	var seq int64
-	err := tx.QueryRowContext(ctx, `SELECT coalesce((SELECT max(seq)+1 FROM turn_steps WHERE turn_id=t.id),0)
-		FROM turns t WHERE t.id=? AND t.conversation_id=? AND t.state='running'`, id, conversationID).Scan(&seq)
+func nextStep(ctx context.Context, q *db.Queries, conversationID, id int64) (int64, error) {
+	value, err := q.NextStep(ctx, db.NextStepParams{TurnID: id, ConversationID: conversationID})
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, ErrNotFound
 	}
-	return seq, err
+	if err != nil {
+		return 0, err
+	}
+	// SQLite promotes overflowing integer arithmetic to REAL. Keep the
+	// integer scan so an overflowing step sequence still fails.
+	var seq sql.NullInt64
+	if err := seq.Scan(value); err != nil {
+		return 0, fmt.Errorf("read next step sequence: %w", err)
+	}
+	return seq.Int64, nil
 }
 
 func jsonObject(value string) bool {
@@ -134,19 +142,20 @@ func (s *Store) AppendToolRound(ctx context.Context, scope Scope, id int64, body
 		}
 	}
 	var seq int64
-	err := s.write(ctx, func(tx *sql.Tx) error {
+	err := s.write(ctx, func(q *db.Queries) error {
 		var err error
-		seq, err = nextStep(ctx, tx, scope.id, id)
+		seq, err = nextStep(ctx, q, scope.id, id)
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `INSERT INTO turn_steps(turn_id,seq,kind,body)
-			VALUES(?,?,'tool_round',?)`, id, seq, body); err != nil {
+		if err := q.AppendToolRound(ctx, db.AppendToolRoundParams{TurnID: id, Seq: seq, Body: body}); err != nil {
 			return err
 		}
 		for position, call := range calls {
-			if _, err := tx.ExecContext(ctx, `INSERT INTO tool_calls(turn_id,step_seq,position,provider_call_id,tool_name,arguments)
-				VALUES(?,?,?,?,?,?)`, id, seq, position, call.ProviderID, call.Name, call.Arguments); err != nil {
+			if err := q.InsertToolCall(ctx, db.InsertToolCallParams{
+				TurnID: id, StepSeq: seq, Position: int64(position), ProviderCallID: call.ProviderID,
+				ToolName: call.Name, Arguments: call.Arguments,
+			}); err != nil {
 				return err
 			}
 		}
@@ -162,15 +171,15 @@ func (s *Store) RecordToolResult(ctx context.Context, scope Scope, id, seq, posi
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		images, err := encodeImages(ctx, tx, scope.id, imageIDs)
+	return s.write(ctx, func(q *db.Queries) error {
+		images, err := encodeImages(ctx, q, scope.id, imageIDs)
 		if err != nil {
 			return err
 		}
-		return changed(tx.ExecContext(ctx, `UPDATE tool_calls SET result=?,image_ids=?
-			WHERE turn_id=? AND step_seq=? AND position=? AND result IS NULL AND EXISTS
-			(SELECT 1 FROM turns WHERE id=? AND conversation_id=? AND state='running')`,
-			result, images, id, seq, position, id, scope.id))
+		return changed(q.RecordToolResult(ctx, db.RecordToolResultParams{
+			Result: sql.NullString{String: result, Valid: true}, ImageIds: images, TurnID: id,
+			StepSeq: seq, Position: position, ConversationID: scope.id,
+		}))
 	})
 }
 
@@ -181,44 +190,42 @@ func (s *Store) FinishTurn(ctx context.Context, scope Scope, id int64, state str
 	if state != "answered" && state != "silent" && state != "unfinished" {
 		return errors.New("invalid terminal turn state")
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		return finishTurn(ctx, tx, scope.id, id, state, final, now)
+	return s.write(ctx, func(q *db.Queries) error {
+		return finishTurn(ctx, q, scope.id, id, state, final, now)
 	})
 }
 
-func finishTurn(ctx context.Context, tx *sql.Tx, conversationID, id int64, state string, final *string, now time.Time) error {
-	if err := changed(tx.ExecContext(ctx, `UPDATE turns SET state=?,final_text=?,ended_at=?
-		WHERE id=? AND conversation_id=? AND state='running'`, state, final, now.UnixMilli(), id, conversationID)); err != nil {
+func finishTurn(ctx context.Context, q *db.Queries, conversationID, id int64, state string, final *string, now time.Time) error {
+	if err := changed(q.FinishTurn(ctx, db.FinishTurnParams{
+		State: state, FinalText: nullString(final), EndedAt: sql.NullInt64{Int64: now.UnixMilli(), Valid: true},
+		TurnID: id, ConversationID: conversationID,
+	})); err != nil {
 		return err
 	}
-	return changed(tx.ExecContext(ctx, `UPDATE context_epochs SET stable_through_turn_id=?
-		WHERE conversation_id=? AND closed_at IS NULL AND stable_through_turn_id < ?`, id, conversationID, id))
+	return changed(q.AdvanceStable(ctx, db.AdvanceStableParams{TurnID: id, ConversationID: conversationID}))
 }
 
 func (s *Store) Recover(ctx context.Context, scope Scope, now time.Time) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return s.write(ctx, func(tx *sql.Tx) error {
-		if err := finishRunning(ctx, tx, scope.id, now); err != nil {
+	return s.write(ctx, func(q *db.Queries) error {
+		if err := finishRunning(ctx, q, scope.id, now); err != nil {
 			return err
 		}
-		_, err := tx.ExecContext(ctx, `UPDATE shell_jobs SET state='interrupted_by_restart'
-			WHERE conversation_id=? AND state='running'`, scope.id)
-		return err
+		return q.InterruptRunningJobs(ctx, scope.id)
 	})
 }
 
-func finishRunning(ctx context.Context, tx *sql.Tx, conversationID int64, now time.Time) error {
-	var id int64
-	err := tx.QueryRowContext(ctx, `SELECT id FROM turns WHERE conversation_id=? AND state='running'`, conversationID).Scan(&id)
+func finishRunning(ctx context.Context, q *db.Queries, conversationID int64, now time.Time) error {
+	id, err := q.GetRunningTurnID(ctx, conversationID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return finishTurn(ctx, tx, conversationID, id, "unfinished", nil, now)
+	return finishTurn(ctx, q, conversationID, id, "unfinished", nil, now)
 }
 
 // History reads an ascending, inclusive-through page after the cursor.
@@ -234,86 +241,59 @@ func (s *Store) history(ctx context.Context, scope Scope, after, through int64, 
 	if after < 0 || through < after || limit < 1 || limit > 256 {
 		return nil, errors.New("invalid history bounds")
 	}
-	var out []Turn
 	tx, err := s.reader.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, fmt.Errorf("begin history snapshot: %w", err)
 	}
 	defer tx.Rollback()
-	err = func() error {
-		order := "ASC"
-		if newest {
-			order = "DESC"
-		}
-		rows, err := tx.QueryContext(ctx, `SELECT id,state,final_text,memory_excluded,started_at,ended_at
-			FROM turns WHERE conversation_id=? AND id>? AND id<=? ORDER BY id `+order+" LIMIT ?", scope.id, after, through, limit)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			var turn Turn
-			if err := rows.Scan(&turn.ID, &turn.State, &turn.FinalText, &turn.MemoryExcluded, &turn.StartedAt, &turn.EndedAt); err != nil {
-				return err
-			}
-			out = append(out, turn)
-		}
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-		for i := range out {
-			out[i].Steps, err = readSteps(ctx, tx, scope.id, out[i].ID)
-			if err != nil {
-				return err
-			}
-		}
-		return nil
-	}()
+	q := s.readQueries.WithTx(tx)
+	args := db.ListHistoryParams{ConversationID: scope.id, AfterID: after, ThroughID: through, PageSize: int64(limit)}
+	var rows []db.Turn
+	if newest {
+		rows, err = q.ListRecentHistory(ctx, db.ListRecentHistoryParams(args))
+	} else {
+		rows, err = q.ListHistory(ctx, args)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("read conversation history: %w", err)
+	}
+	var out []Turn
+	for _, row := range rows {
+		steps, err := readSteps(ctx, q, scope.id, row.ID)
+		if err != nil {
+			return nil, fmt.Errorf("read conversation history: %w", err)
+		}
+		out = append(out, Turn{
+			ID: row.ID, State: row.State, FinalText: stringPointer(row.FinalText), MemoryExcluded: row.MemoryExcluded != 0,
+			StartedAt: row.StartedAt, EndedAt: int64Pointer(row.EndedAt), Steps: steps,
+		})
 	}
 	return out, nil
 }
 
-func readSteps(ctx context.Context, tx *sql.Tx, conversationID, id int64) ([]Step, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT seq,kind,coalesce(input_source,''),body,input_metadata,image_ids
-		FROM turn_steps WHERE turn_id=? ORDER BY seq`, id)
+func readSteps(ctx context.Context, q *db.Queries, conversationID, id int64) ([]Step, error) {
+	rows, err := q.ListTurnSteps(ctx, id)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var steps []Step
-	for rows.Next() {
-		var step Step
-		var metadata *string
-		var images string
-		if err := rows.Scan(&step.Sequence, &step.Kind, &step.Source, &step.Body, &metadata, &images); err != nil {
-			return nil, err
+	for _, row := range rows {
+		step := Step{Sequence: row.Seq, Kind: row.Kind, Source: row.InputSource, Body: row.Body}
+		if row.InputMetadata.Valid {
+			step.Metadata = json.RawMessage(row.InputMetadata.String)
 		}
-		if metadata != nil {
-			step.Metadata = json.RawMessage(*metadata)
-		}
-		if err := json.Unmarshal([]byte(images), &step.ImageIDs); err != nil {
+		if err := json.Unmarshal([]byte(row.ImageIds), &step.ImageIDs); err != nil {
 			return nil, err
 		}
 		steps = append(steps, step)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
 	for i := range steps {
 		step := &steps[i]
-		if err := checkImages(ctx, tx, conversationID, step.ImageIDs); err != nil {
+		if err := checkImages(ctx, q, conversationID, step.ImageIDs); err != nil {
 			return nil, err
 		}
 		if step.Kind == "tool_round" {
-			step.Calls, err = readCalls(ctx, tx, conversationID, id, step.Sequence)
+			step.Calls, err = readCalls(ctx, q, conversationID, id, step.Sequence)
 			if err != nil {
 				return nil, err
 			}
@@ -322,33 +302,21 @@ func readSteps(ctx context.Context, tx *sql.Tx, conversationID, id int64) ([]Ste
 	return steps, nil
 }
 
-func readCalls(ctx context.Context, tx *sql.Tx, conversationID, id, seq int64) ([]Call, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT provider_call_id,tool_name,arguments,result,image_ids
-		FROM tool_calls WHERE turn_id=? AND step_seq=? ORDER BY position`, id, seq)
+func readCalls(ctx context.Context, q *db.Queries, conversationID, id, seq int64) ([]Call, error) {
+	rows, err := q.ListToolCalls(ctx, db.ListToolCallsParams{TurnID: id, StepSeq: seq})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	var calls []Call
-	for rows.Next() {
-		var call Call
-		var images string
-		if err := rows.Scan(&call.ProviderID, &call.Name, &call.Arguments, &call.Result, &images); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal([]byte(images), &call.ImageIDs); err != nil {
+	for _, row := range rows {
+		call := Call{ProviderID: row.ProviderCallID, Name: row.ToolName, Arguments: row.Arguments, Result: stringPointer(row.Result)}
+		if err := json.Unmarshal([]byte(row.ImageIds), &call.ImageIDs); err != nil {
 			return nil, err
 		}
 		calls = append(calls, call)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
 	for _, call := range calls {
-		if err := checkImages(ctx, tx, conversationID, call.ImageIDs); err != nil {
+		if err := checkImages(ctx, q, conversationID, call.ImageIDs); err != nil {
 			return nil, err
 		}
 	}
