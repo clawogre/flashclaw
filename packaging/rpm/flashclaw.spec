@@ -1,6 +1,7 @@
 %global debug_package %{nil}
-# Source snapshots retain the exact script bytes and modes from Git.
-%global __brp_mangle_shebangs_exclude_from ^[.]/usr/share/flashclaw/source/
+# Fedora strips the leading dot before matching this exclusion.
+# Leave source snapshot scripts byte-for-byte unchanged.
+%global __brp_mangle_shebangs_exclude_from ^%{_datadir}/flashclaw/source/
 
 Name:           flashclaw
 Version:        %{flashclaw_version}

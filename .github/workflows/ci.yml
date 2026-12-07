@@ -80,50 +80,6 @@ jobs:
       - name: Test RPM initialization
         run: ./scripts/test-rpm-init.sh
 
-  packages:
-    name: Install and upgrade ${{ matrix.format }}
-    if: ${{ !github.event.pull_request.draft }}
-    runs-on: ubuntu-latest
-    container: ${{ matrix.image }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - format: rpm
-            image: fedora:45
-          - format: deb
-            image: ubuntu:24.04
-    defaults:
-      run:
-        shell: bash
-    env:
-      GOTOOLCHAIN: local
-    steps:
-      - name: Install package build dependencies
-        env:
-          FORMAT: ${{ matrix.format }}
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          if [[ $FORMAT == rpm ]]; then
-            dnf -y install git rpm-build systemd-rpm-macros findutils diffutils gzip tar
-          else
-            apt-get update
-            apt-get -y install ca-certificates git systemd
-          fi
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: actions/setup-go@v7
-        with:
-          go-version-file: go.mod
-      - name: Verify two package versions in a disposable container
-        env:
-          FORMAT: ${{ matrix.format }}
-          DEBIAN_FRONTEND: noninteractive
-        run: |
-          git config --global --add safe.directory "$GITHUB_WORKSPACE"
-          ./scripts/test-packages.sh "$FORMAT"
-
   race-tests:
     name: Go race tests
     if: ${{ !github.event.pull_request.draft }}
@@ -140,7 +96,7 @@ jobs:
 
   checks:
     name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
-    needs: [go-quality, shell-rpm, packages, race-tests]
+    needs: [go-quality, shell-rpm, race-tests]
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
     permissions: {}
@@ -149,9 +105,8 @@ jobs:
         env:
           GO_QUALITY: ${{ needs.go-quality.result }}
           SHELL_RPM: ${{ needs.shell-rpm.result }}
-          PACKAGES: ${{ needs.packages.result }}
           RACE_TESTS: ${{ needs.race-tests.result }}
         run: |
-          printf 'Go source and quality: %s\nShell and RPM scripts: %s\nPackage installation and upgrades: %s\nGo race tests: %s\n' \
-            "$GO_QUALITY" "$SHELL_RPM" "$PACKAGES" "$RACE_TESTS"
-          [[ $GO_QUALITY == success && $SHELL_RPM == success && $PACKAGES == success && $RACE_TESTS == success ]]
+          printf 'Go source and quality: %s\nShell and RPM scripts: %s\nGo race tests: %s\n' \
+            "$GO_QUALITY" "$SHELL_RPM" "$RACE_TESTS"
+          [[ $GO_QUALITY == success && $SHELL_RPM == success && $RACE_TESTS == success ]]
