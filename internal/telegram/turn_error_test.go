@@ -258,7 +258,7 @@ func TestSQLiteTurnFailureIncludesCause(t *testing.T) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
-	store := bindTestTopic(t, sqlite.NewChannels(database, root), 42, key).History
+	store := bindTestTopic(t, sqlite.NewChannels(database, sqlite.MediaRoots{Images: root, Attachments: root}), 42, key).History
 	require.NoError(t, database.Close())
 	session := conversation.New(nil, store, key)
 	_, err = session.Reply(t.Context(), "synthetic turn")

@@ -38,7 +38,7 @@ func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 	require.NoError(t, err)
 	defer root.Close()
 	b := bot{
-		cfg: fixtureConfig, storage: sqlite.NewChannels(store, root), logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}), logger: zap.NewNop(),
 		reply: func(context.Context, incoming, string) error { return nil },
 	}
 	var q *inbox
@@ -132,7 +132,7 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 	var imageID string
 	var calls int
 	b := bot{
-		cfg: cfg, storage: sqlite.NewChannels(store, root), logger: zap.NewNop(),
+		cfg: cfg, storage: sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}), logger: zap.NewNop(),
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)},
 		reply:  func(context.Context, incoming, string) error { return nil },
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
@@ -195,7 +195,7 @@ func TestScopedFeishuWorkerClaimsTimerAndShellInputs(t *testing.T) {
 	var timerPost, shellPost bool
 	jobID := generatedid.New(generatedid.Job)
 	b := bot{
-		cfg: fixtureConfig, storage: sqlite.NewChannels(store, root), logger: zap.NewNop(),
+		cfg: fixtureConfig, storage: sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}), logger: zap.NewNop(),
 		reply: func(context.Context, incoming, string) error { return nil },
 		timerPost: func(_ context.Context, chat, _, _ string) error {
 			assert.Equal(t, "oc_private", chat)

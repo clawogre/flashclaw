@@ -3,7 +3,6 @@ package telegram
 import (
 	"bytes"
 	"crypto/sha1"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image"
@@ -108,7 +107,7 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 			}
 			wantID := fmt.Sprintf("%x.png", sha1.Sum([]byte(pngData)))
 			if tc.want != nil {
-				if _, err := os.Stat(filepath.Join(lane.Media.Name(), "image")); !errors.Is(err, os.ErrNotExist) {
+				if _, err := os.Stat(filepath.Join(data, "image")); !errors.Is(err, os.ErrNotExist) {
 					t.Fatal("failed download or validation published a file")
 				}
 				if err := lane.Images.CheckStored(t.Context(), wantID); !errors.Is(err, vision.ErrImageNotFound) {
@@ -117,8 +116,7 @@ func TestReceiveVisualPhotoAdmitsOnlyCompleteImages(t *testing.T) {
 				return
 			}
 			require.Equal(t, wantID, id, "id=%q want %q", id, wantID)
-			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(pngData)))
-			body, err := os.ReadFile(filepath.Join(lane.Media.Name(), "image", digest[:2], digest+".png"))
+			body, err := os.ReadFile(filepath.Join(data, "image", id[:2], id))
 			if err != nil || string(body) != pngData {
 				t.Fatalf("original download not preserved: %v", err)
 			}

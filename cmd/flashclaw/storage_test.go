@@ -1,7 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"image"
+	"image/png"
 	"os"
 	"path/filepath"
 	"testing"
@@ -43,6 +46,16 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 			return err
 		}
 		defer bound.Media.Close()
+		var data bytes.Buffer
+		if err := png.Encode(&data, image.NewNRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+			return err
+		}
+		imageID, err := bound.Images.Put(ctx, &data)
+		if err != nil {
+			return err
+		}
+		assert.FileExists(t, filepath.Join(dir, "image", imageID[:2], imageID))
+		assert.NoDirExists(t, filepath.Join(bound.Media.Name(), "image"))
 		id, err := bound.History.BeginTurn(ctx, key, "synthetic input")
 		if err != nil {
 			return err
@@ -166,7 +179,7 @@ func TestWorkspaceDiscoveryUsesBothCurrentConnections(t *testing.T) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	channels := sqlite.NewChannels(store, root)
+	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root})
 	channels.SetWorkspaceMemory(2)
 
 	telegram := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "42", ChatKind: "group", Chat: "-123", Thread: "topic:7"}

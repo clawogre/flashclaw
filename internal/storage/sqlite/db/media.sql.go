@@ -77,6 +77,17 @@ func (q *Queries) GetImage(ctx context.Context, arg GetImageParams) (GetImageRow
 	return i, err
 }
 
+const hasAttachments = `-- name: HasAttachments :one
+SELECT CAST(EXISTS(SELECT 1 FROM inbound_media WHERE file_ref IS NOT NULL) AS INTEGER)
+`
+
+func (q *Queries) HasAttachments(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasAttachments)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const hasConversationImages = `-- name: HasConversationImages :one
 SELECT CAST(EXISTS(SELECT 1 FROM images WHERE conversation_id=?1) AS INTEGER)
 `
@@ -99,17 +110,6 @@ type HasImageParams struct {
 
 func (q *Queries) HasImage(ctx context.Context, arg HasImageParams) (int64, error) {
 	row := q.db.QueryRowContext(ctx, hasImage, arg.ConversationID, arg.ImageID)
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
-}
-
-const hasMedia = `-- name: HasMedia :one
-SELECT CAST(EXISTS(SELECT 1 FROM images UNION ALL SELECT 1 FROM inbound_media WHERE file_ref IS NOT NULL) AS INTEGER)
-`
-
-func (q *Queries) HasMedia(ctx context.Context) (int64, error) {
-	row := q.db.QueryRowContext(ctx, hasMedia)
 	var column_1 int64
 	err := row.Scan(&column_1)
 	return column_1, err

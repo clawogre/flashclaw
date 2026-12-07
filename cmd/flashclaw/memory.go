@@ -20,7 +20,7 @@ import (
 	"flashclaw/internal/workspace"
 )
 
-func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Store, root *os.Root, channels *sqlite.Channels, summary summaryModel,
+func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Store, channels *sqlite.Channels, summary summaryModel,
 	logger *zap.Logger, recorder *tracing.Recorder) (_ *memory.Worker, _ func(), err error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -40,7 +40,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Sto
 	}()
 	summarize := func(scope sqlite.ScopedIdentity) memory.ScopedImageSummary {
 		return func(ctx context.Context, input string, ids []string) (string, error) {
-			media, images, err := store.OpenMedia(root, scope.Scope)
+			media, images, err := channels.OpenMedia(scope.Scope)
 			if err != nil {
 				return "", err
 			}

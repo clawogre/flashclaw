@@ -31,7 +31,7 @@ func openTestStore(t testing.TB, dir string) (*sqlite.Store, *sqlite.Channels, f
 	require.NoError(t, err)
 	closeRoot := sync.OnceFunc(func() { require.NoError(t, root.Close()) })
 	t.Cleanup(closeRoot)
-	return store, sqlite.NewChannels(store, root), func() { closeRoot(); closeStore() }
+	return store, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}), func() { closeRoot(); closeStore() }
 }
 
 func bindFeishuFixture(t testing.TB, channels *sqlite.Channels, scope feishuScope) *sqlite.ChannelSession {

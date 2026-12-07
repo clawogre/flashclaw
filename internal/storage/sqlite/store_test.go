@@ -94,10 +94,14 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 		pixel.SetRGBA(0, 0, color.RGBA{R: uint8(i * 255), A: 255})
 		require.NoError(t, png.Encode(&data[i], pixel))
 	}
-	aRoot, aMedia, err := store.OpenMedia(root, a)
+	imageRoot, err := os.OpenRoot(t.TempDir())
+	require.NoError(t, err)
+	defer imageRoot.Close()
+	roots := MediaRoots{Images: imageRoot, Attachments: root}
+	aRoot, aMedia, err := store.OpenMedia(roots, a)
 	require.NoError(t, err)
 	defer aRoot.Close()
-	bRoot, bMedia, err := store.OpenMedia(root, b)
+	bRoot, bMedia, err := store.OpenMedia(roots, b)
 	require.NoError(t, err)
 	defer bRoot.Close()
 	first, err := aMedia.Put(ctx, bytes.NewReader(data[0].Bytes()))
@@ -173,7 +177,7 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	assert.Contains(t, history[0].Steps[3].Calls[0].HistoryResult(), "execution status unknown")
 	require.ErrorIs(t, reopened.AppendInput(ctx, recovered, id, Input{Body: "late"}), ErrNotFound)
 	var replayIDs []string
-	_, err = reopened.Replay(ctx, recovered, root, 0, id, 8, func(_, _ int64, _ int, id string, _ vision.Image) {
+	_, err = reopened.Replay(ctx, recovered, roots, 0, id, 8, func(_, _ int64, _ int, id string, _ vision.Image) {
 		replayIDs = append(replayIDs, id)
 	})
 	require.NoError(t, err)
@@ -181,20 +185,28 @@ func TestOrderedHistoryAndMediaIsolation(t *testing.T) {
 	rec, err := (imageCatalog{store: reopened, scope: recovered}).LookupContent(ctx, first)
 	require.NoError(t, err)
 	require.Equal(t, original, rec)
-	file := filepath.Join("image", rec.Digest[:2], rec.Digest+rec.Suffix)
-	stored, err := aRoot.ReadFile(file)
+	file := filepath.Join("image", first[:2], first)
+	stored, err := imageRoot.ReadFile(file)
 	require.NoError(t, err)
 	require.Equal(t, data[0].Bytes(), stored)
+	require.NoDirExists(t, filepath.Join(aRoot.Name(), "image"))
+	require.NoDirExists(t, filepath.Join(bRoot.Name(), "image"))
+	legacy := filepath.Join("image", rec.Digest[:2], rec.Digest+rec.Suffix)
+	require.NoError(t, aRoot.MkdirAll(filepath.Dir(legacy), 0700))
+	require.NoError(t, aRoot.WriteFile(legacy, stored, 0600))
 	stored[len(stored)-1] ^= 1
-	require.NoError(t, aRoot.WriteFile(file, stored, 0600))
+	require.NoError(t, imageRoot.WriteFile(file, stored, 0600))
 	_, err = aMedia.Get(ctx, first)
-	require.ErrorIs(t, err, vision.ErrImageMismatch)
-	require.NoError(t, aRoot.Remove(file))
-	page, err := reopened.Replay(ctx, recovered, root, 0, id, 8, nil)
-	require.Error(t, err)
-	require.Empty(t, page)
+	require.ErrorIs(t, err, vision.ErrImageMismatch, "do not hide corruption with a fallback")
+	require.NoError(t, imageRoot.Remove(file))
 	_, err = bMedia.Get(ctx, first)
+	require.ErrorIs(t, err, os.ErrNotExist, "another conversation cannot use the fallback file")
+	_, err = reopened.Replay(ctx, recovered, roots, 0, id, 8, nil)
 	require.NoError(t, err)
+	require.NoError(t, aRoot.Remove(legacy))
+	page, err := reopened.Replay(ctx, recovered, roots, 0, id, 8, nil)
+	require.ErrorIs(t, err, os.ErrNotExist)
+	require.Empty(t, page)
 }
 
 func TestCompactionResetAndDailyCheckpoint(t *testing.T) {

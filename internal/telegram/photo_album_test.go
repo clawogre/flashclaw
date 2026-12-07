@@ -3,7 +3,6 @@ package telegram
 import (
 	"bytes"
 	"crypto/sha1"
-	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -304,8 +303,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				t.Fatal("/new did not reset the new-photo turn")
 			}
 			quote(6, false)
-			digest := fmt.Sprintf("%x", sha256.Sum256([]byte(bodies[0])))
-			require.NoError(t, lane.Media.Remove(filepath.Join("image", digest[:2], digest+".png")))
+			require.NoError(t, os.Remove(filepath.Join(workspace, "image", ids[0][:2], ids[0])))
 			require.ErrorIs(t, lane.Images.CheckStored(ctx, ids[0]), os.ErrNotExist)
 			go func() {
 				serveTurn(ctx, b, key, sess, q, item, zap.NewNop(), media, nil)

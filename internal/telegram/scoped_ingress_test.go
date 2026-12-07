@@ -86,7 +86,7 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 	defer server.Close()
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, "101:test", []int64{chat}, actor, model, sqlite.NewChannels(store, root), zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
+		done <- RunScoped(ctx, "101:test", []int64{chat}, actor, model, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}), zap.NewNop(), dir, "", bot.WithServerURL(server.URL))
 	}()
 	defer func() {
 		cancel()
@@ -147,7 +147,7 @@ func TestScopedTelegramRestoresOrderedMediaFromAnyMember(t *testing.T) {
 	defer root.Close()
 	const owner int64 = 42
 	key := conversation.Key{ChatID: -123, ThreadID: 7}
-	bridge := sqlite.NewChannels(store, root)
+	bridge := sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root})
 	allowed := map[int64]bool{key.ChatID: true}
 	scoped, err := bindTopic(ctx, bridge, 101, owner, allowed, key, nil, nil)
 	require.NoError(t, err)
@@ -194,7 +194,7 @@ func TestScopedVoiceRegistersOnlyInOriginalTopic(t *testing.T) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	channels := sqlite.NewChannels(store, root)
+	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root})
 	key := conversation.Key{ChatID: -123, ThreadID: 7}
 	allowed := map[int64]bool{key.ChatID: true}
 	session, err := bindTopic(ctx, channels, 101, 42, allowed, key, nil, nil)
@@ -235,7 +235,7 @@ func TestScopedPollingResumesSameBotAndTopic(t *testing.T) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	defer root.Close()
-	channels := sqlite.NewChannels(store, root)
+	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root})
 	key := conversation.Key{ChatID: -123, ThreadID: 7}
 	other := conversation.Key{ChatID: key.ChatID, ThreadID: 8}
 	allowed := map[int64]bool{key.ChatID: true}
