@@ -94,14 +94,14 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
-			key := tickerTestKey
+			key := conversation.Key{ChatID: -40, ThreadID: 42}
 			const user = 710
 			workspace := t.TempDir()
 			_, channels := storetest.Open(t, workspace)
 			lane := bindTestTopic(t, channels, user, key)
 			history := lane.History
-			ctx = withTopicTickers(ctx, history, tickerTestKey, func() time.Time { return tickerTestStart })
-			seedTicker(t, history, tickerTestKey)
+			ctx = withTopicTickers(ctx, history, key, func() time.Time { return tickerTestStart })
+			seedTicker(t, history, key)
 			media := newMediaTransport(workspace, nil)
 			media.images = lane.Images
 			media.inboundDir = lane.Media.Name()

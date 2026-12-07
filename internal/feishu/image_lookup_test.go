@@ -99,6 +99,15 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 					requested = seed(session.Images)
 				}
 			}
+			if tc.foreign != "" && tc.foreign != "path" {
+				// Populate the local catalog with a different image so the model can
+				// attempt a scoped lookup without making a foreign image available.
+				var local bytes.Buffer
+				require.NoError(t, png.Encode(&local, image.NewGray(image.Rect(0, 0, 2, 2))))
+				id, err := session.Images.Put(ctx, &local)
+				require.NoError(t, err)
+				require.NotEqual(t, requested, id)
+			}
 			switch tc.reject {
 			case "chat":
 				evt.Event.Message.ChatId = new("oc_unlisted")

@@ -140,8 +140,7 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 					messages[0].ImageIDs = nil
 				}
 				assert.Equal(t, []conversation.Message{
-					{Role: "user", Content: want},
-					{Role: "user", Content: wantFollowUp},
+					{Role: "user", Content: want + "\n\n" + wantFollowUp},
 					{Role: "assistant", Content: "answer"},
 					{Role: "user", Content: "next"},
 				}, messages)

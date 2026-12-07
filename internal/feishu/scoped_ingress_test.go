@@ -83,11 +83,10 @@ func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 	require.NoError(t, b.receiver(q)(ctx, second))
 	q.workers.Wait()
 	require.Len(t, requests, 2)
-	require.Len(t, requests[1], 4)
-	assert.Equal(t, "hello", requests[1][0].Content)
-	assert.Equal(t, "supplement", requests[1][1].Content)
-	assert.Equal(t, "fixture reply", requests[1][2].Content)
-	assert.Equal(t, "second turn", requests[1][3].Content)
+	require.Len(t, requests[1], 3)
+	assert.Equal(t, "hello\n\nsupplement", requests[1][0].Content)
+	assert.Equal(t, "fixture reply", requests[1][1].Content)
+	assert.Equal(t, "second turn", requests[1][2].Content)
 
 	scope, err := store.Lookup(ctx, identity, b.authorizeIdentity)
 	require.NoError(t, err)
@@ -149,8 +148,7 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 				}
 			} else {
 				assert.Empty(t, images)
-				_, err := conversation.ImageStore(ctx).Get(ctx, imageID)
-				assert.ErrorIs(t, err, vision.ErrImageNotFound)
+				assert.Nil(t, conversation.ImageStore(ctx), "a fresh chat has no image tools or replay store")
 			}
 			return "fixture reply", nil
 		}),
@@ -179,6 +177,9 @@ func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
 	require.Len(t, parts, 1)
 	require.NotNil(t, parts[0].ImageID)
 	assert.Equal(t, imageID, *parts[0].ImageID)
+	other := scopeFor(cfg, incoming{chat: "oc_other", privateAuthorized: true})
+	_, err = bindFeishuFixture(t, b.storage, other).Images.Get(ctx, imageID)
+	assert.ErrorIs(t, err, vision.ErrImageNotFound)
 }
 
 func TestScopedFeishuWorkerClaimsTimerAndShellInputs(t *testing.T) {

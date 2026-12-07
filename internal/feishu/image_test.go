@@ -81,7 +81,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	dir := t.TempDir()
 	cfg := fixtureConfig
 	cfg.AppID = "cli_imageintegration"
-	store, channels, closeStore := openTestStore(t, dir)
+	_, channels, closeStore := openTestStore(t, dir)
 	event := imageEvent(t, `{"image_key":"img_v3_fixture"}`)
 	event.EventV2Base.Header.AppID = cfg.AppID
 	_, ok := accept(cfg, event)
@@ -230,7 +230,7 @@ func TestPrivateImageMainModelAndHistory(t *testing.T) {
 	// Restart the shared writer and replay the image in the next text turn.
 	q.close()
 	closeStore()
-	store, channels, closeStore = openTestStore(t, dir)
+	store, channels, closeStore := openTestStore(t, dir)
 	defer closeStore()
 	restarted := newBot(channels)
 	restartedInbox := newInbox(t.Context(), restarted.cfg, restarted.turn)

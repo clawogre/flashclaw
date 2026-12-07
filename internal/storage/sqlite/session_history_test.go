@@ -139,15 +139,15 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	assert.Equal(t, interrupted, recovered.StableID)
 	selectedModel := sessionHistoryModel{complete: func(ctx context.Context, messages []conversation.Message) (string, error) {
 		assert.Equal(t, route, conversation.RoutingSessionID(ctx))
-		require.Len(t, messages, 9)
+		require.Len(t, messages, 8)
 		assert.Equal(t, "first batch", messages[1].Content)
 		assert.Equal(t, "saved output", messages[1].ToolRound.Calls[0].HistoryResult())
-		assert.Equal(t, "follow-up A", messages[2].Content)
-		assert.Equal(t, "follow-up B", messages[3].Content)
-		assert.Equal(t, "second batch", messages[4].Content)
-		assert.Equal(t, "saved answer", messages[5].Content)
-		assert.Contains(t, messages[6].Content, "Unfinished historical user input")
-		assert.Contains(t, messages[7].ToolRound.Calls[0].HistoryResult(), "execution status unknown")
+		assert.Equal(t, "follow-up A\n\nfollow-up B", messages[2].Content)
+		assert.Equal(t, "second batch", messages[3].Content)
+		assert.Equal(t, "saved answer", messages[4].Content)
+		assert.Contains(t, messages[5].Content, "Unfinished historical user input")
+		assert.Contains(t, messages[6].ToolRound.Calls[0].HistoryResult(), "execution status unknown")
+		assert.Equal(t, "next", messages[7].Content)
 		return "after recovery", nil
 	}}
 	tgSession = conversation.New(selectingHistoryModel{
