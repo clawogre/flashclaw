@@ -181,7 +181,7 @@ func TestTickerSchedulerSharesClockAcrossTelegramAndFeishu(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
 		cutoff := time.Now().UTC()
-		due := cutoff
+		due := cutoff.Add(time.Second)
 		mapping := setTickerFixture(t, store, scopeFor(fixtureConfig, incoming{chat: "oc_private"}), due)
 		slow := conversation.Key{ChatID: -12, ThreadID: 1}
 		fast := conversation.Key{ChatID: -13, ThreadID: 2}
@@ -243,6 +243,10 @@ func TestTickerSchedulerSharesClockAcrossTelegramAndFeishu(t *testing.T) {
 		}, nil)
 
 		startTickerScheduler(t, cutoff, telegramSource, feishuSource)
+		synctest.Wait()
+		require.Empty(t, telegramLane)
+		require.Empty(t, feishuLane)
+		time.Sleep(time.Until(due))
 		synctest.Wait()
 		select {
 		case <-entered:
