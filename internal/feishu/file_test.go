@@ -75,6 +75,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			const apiPrefix = "/open-apis/im/v1/messages/"
 			var lookups, downloads int
+			var replies, replyUUIDs []string
 			api := lark.NewClient(fixtureConfig.AppID, fixtureConfig.AppSecret,
 				lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
 				lark.WithHttpClient(newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -83,6 +84,18 @@ func TestFeishuFileIngress(t *testing.T) {
 					case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = io.WriteString(w, syntheticImageToken)
+					case r.URL.Path == strings.TrimSuffix(apiPrefix, "/"):
+						assert.Equal(t, http.MethodPost, r.Method)
+						assert.Equal(t, "chat_id", r.URL.Query().Get("receive_id_type"))
+						var body map[string]string
+						if assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+							assert.Equal(t, tc.chat, body["receive_id"])
+							assert.Equal(t, "post", body["msg_type"])
+							replies = append(replies, body["content"])
+							replyUUIDs = append(replyUUIDs, body["uuid"])
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"code":0,"data":{"message_id":"om_answer"}}`)
 					case tc.parent != "" && r.URL.Path == apiPrefix+tc.parent:
 						lookups++
 						assert.Equal(t, http.MethodGet, r.Method)
@@ -129,14 +142,12 @@ func TestFeishuFileIngress(t *testing.T) {
 					}
 					return w.Result(), nil
 				}))))
-			var inputs, replies []string
+			var inputs []string
 			b := bot{cfg: fixtureConfig, logger: zap.NewNop(),
 				storage: sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}),
 				files:   &fileIngress{api: api, slots: make(chan struct{}, 1)},
-				reply: func(_ context.Context, in incoming, reply string) error {
-					assert.Equal(t, tc.chat, in.chat)
-					replies = append(replies, reply)
-					return nil
+				reply: func(ctx context.Context, in incoming, reply string) error {
+					return sendPost(ctx, api, in, reply)
 				},
 				model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
 					inputs = append(inputs, messages[len(messages)-1].Content)
@@ -198,6 +209,19 @@ func TestFeishuFileIngress(t *testing.T) {
 				wantReplies++
 			}
 			require.Len(t, replies, wantReplies)
+			if tc.wantNotice && tc.wantText {
+				require.Len(t, replyUUIDs, 2)
+				assert.JSONEq(t, richText("fixture reply"), replies[1])
+				assert.Equal(t, "d5084c312ad91745717a789c1749aafa", replyUUIDs[1])
+				assert.Regexp(t, `^[0-9a-f]{32}$`, replyUUIDs[0])
+				assert.NotEqual(t, replyUUIDs[0], replyUUIDs[1])
+
+				in, _ := classifyMessage(b.cfg, evt)
+				b.reportFileFailure(ctx, in)
+				require.Len(t, replyUUIDs, 3)
+				assert.Equal(t, replyUUIDs[0], replyUUIDs[2])
+				assert.Equal(t, replies[0], replies[2])
+			}
 			if !tc.wantFile && !tc.wantText {
 				assert.Empty(t, inputs)
 				entries, err := os.ReadDir(filepath.Join(dir, "media", "inbound"))

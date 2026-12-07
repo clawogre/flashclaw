@@ -15,10 +15,11 @@ func (in incoming) followUpText() bool {
 }
 
 type turnInputOptions struct {
-	bound     *scopedTurnTickers
-	canManage *bool
-	claimed   func() bool
-	report    func([]string)
+	bound        *scopedTurnTickers
+	canManage    *bool
+	claimed      func() bool
+	report       func([]string)
+	resolveQuote func(context.Context, incoming) incoming
 }
 
 func (work laneWork) followUpText() bool {
@@ -56,9 +57,31 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		})
 	}
 	// Provider tool dispatch and source calls are serial within a reply.
-	eligible := func() bool {
+	canTake := func() bool {
 		return (opts.claimed == nil || opts.claimed()) &&
-			len(l.consumed) < maxFollowUps && len(l.waiting) != 0 && l.waiting[0].followUpText()
+			len(l.consumed) < maxFollowUps && len(l.waiting) != 0
+	}
+	// Admission can append while the worker classifies the head. Keep its
+	// queue position and dedup entry until the worker consumes or runs it.
+	// Called with q.mu held and returns with it held.
+	resolveHead := func(ctx context.Context) {
+		if opts.resolveQuote == nil || !canTake() || ctx.Err() != nil {
+			return
+		}
+		in := l.waiting[0].message
+		if in.unresolvedFileQuote() {
+			q.mu.Unlock()
+			in = opts.resolveQuote(ctx, in)
+			q.mu.Lock()
+			// A wait deadline must not turn a still-pending quote into a failed
+			// attachment. Leave it for the next checkpoint or queue turn.
+			if ctx.Err() == nil {
+				l.waiting[0].message = in
+			}
+		}
+	}
+	eligible := func() bool {
+		return canTake() && l.waiting[0].followUpText()
 	}
 	var batchIDs []string
 	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
@@ -69,7 +92,11 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		}
 		batchIDs = batchIDs[:0]
 		var batch []conversation.UserInput
-		for eligible() {
+		for turn.Err() == nil {
+			resolveHead(turn.Context)
+			if turn.Err() != nil || !eligible() {
+				break
+			}
 			in := l.pop().message
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
@@ -87,6 +114,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
 		for waitCtx.Err() == nil {
 			q.mu.Lock()
+			resolveHead(waitCtx)
 			text := eligible()
 			timer := opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil
 			command := slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })

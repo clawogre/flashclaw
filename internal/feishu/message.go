@@ -25,6 +25,8 @@ type incoming struct {
 	imageKey          string
 	fileBody          *string
 	fileParent        string
+	fileErr           error
+	replyUUIDSuffix   string
 	group             bool
 	privateAuthorized bool
 	quotedTimer       bool

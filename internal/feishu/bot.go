@@ -111,6 +111,12 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		outcome = b.serveCommand(ctx, in, key, session)
 		return
 	}
+	resolveQuote := func(ctx context.Context, in incoming) incoming {
+		return b.resolveFileQuote(ctx, in, key, scope)
+	}
+	if in.unresolvedFileQuote() {
+		in = resolveQuote(ctx, in)
+	}
 	var attachment string
 	if in.hasFileCandidate() {
 		var fileErr error
@@ -127,10 +133,10 @@ func (b bot) turn(ctx context.Context, in incoming) {
 				return
 			}
 		}
-		if in.text == "" && attachment == "" {
-			outcome = nil
-			return
-		}
+	}
+	if in.text == "" && attachment == "" && !in.image {
+		outcome = nil
+		return
 	}
 	bindShellQuery := b.prepareShellQuery(ctx, key, scope)
 	workspace := b.imageImportWorkspace(scope)
@@ -195,7 +201,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 		}
 	}
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
-		bound: bound, canManage: &canManage,
+		bound: bound, canManage: &canManage, resolveQuote: resolveQuote,
 		report: b.followUpReporter(ctx, progress, &reactions),
 	})
 	var claimedShell bool
@@ -330,6 +336,9 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		canManage: &canManage, claimed: func() bool { return claimedID.Load() > 0 },
+		resolveQuote: func(ctx context.Context, in incoming) incoming {
+			return b.resolveFileQuote(ctx, in, key, scope)
+		},
 		report: b.followUpReporter(ctx, progress, &reactions),
 	})
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
@@ -472,7 +481,7 @@ func sendStartReaction(ctx context.Context, api *lark.Client, sourceID string) {
 
 func sendPost(ctx context.Context, api *lark.Client, in incoming, content string) error {
 	// Preserve the final reply UUID derived from the original message ID.
-	return createPost(ctx, api, in.chat, in.id, content)
+	return createPost(ctx, api, in.chat, in.id+in.replyUUIDSuffix, content)
 }
 
 func sendNoticePost(ctx context.Context, api *lark.Client, in incoming, content string) error {

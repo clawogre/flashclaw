@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -375,7 +376,12 @@ FlashClaw background shell completions (live platform events`
 				lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
 					status := http.StatusOK
 					data := `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
-					if req.URL.Path != "/open-apis/auth/v3/tenant_access_token/internal" {
+					switch req.URL.Path {
+					case "/open-apis/auth/v3/tenant_access_token/internal":
+					case "/open-apis/im/v1/messages/om_someone":
+						assert.Equal(t, http.MethodGet, req.Method)
+						data = fmt.Sprintf(`{"code":0,"data":{"items":[{"message_id":"om_someone","chat_id":%q,"msg_type":"text"}]}}`, tc.chat)
+					default:
 						data = `{"code":0}`
 						assert.Equal(t, http.MethodPatch, req.Method)
 						assert.Equal(t, "/open-apis/im/v1/messages/om_card", req.URL.Path)
@@ -412,7 +418,6 @@ FlashClaw background shell completions (live platform events`
 				return updateCard(ctx, api, id, content)
 			}, logger)
 			b := bot{cfg: cfg, storage: testChannels(t), logger: logger, questions: qs,
-
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					body := messages[len(messages)-1].Content
 					if body != "start" {
@@ -438,6 +443,9 @@ FlashClaw background shell completions (live platform events`
 					posts <- testQuestionCard{chat: in.chat, id: in.id, content: content}
 					return nil
 				},
+			}
+			if tc.group {
+				b.files = &fileIngress{api: api, slots: make(chan struct{}, 1)}
 			}
 			inbox, stop := b.startInbox(ctx)
 			defer stop()

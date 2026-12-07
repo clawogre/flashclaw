@@ -9,6 +9,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -29,7 +30,7 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
-				channels := testChannels(t)
+				store, channels, _ := openTestStore(t, t.TempDir())
 				const initial, followUp, otherText = "Wait for my next message", "The answer is violet", "Other chat secret"
 				type message struct{ Role, Content string }
 				type request struct {
@@ -38,6 +39,8 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				}
 				var waitingRequests, otherRequests []request
 				resumeModel := make(chan struct{})
+				var lookups int
+				resumeLookup := make(chan struct{})
 				client := &http.Client{Transport: skillTransport(func(r *http.Request) (*http.Response, error) {
 					defer r.Body.Close()
 					var req request
@@ -74,6 +77,25 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 						posts <- in
 						return nil
 					},
+				}
+				if tc.group {
+					api := lark.NewClient("cli_waitfixture", "fake-value",
+						lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+						lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+							if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+								return fixtureResponse(http.StatusOK, syntheticImageToken), nil
+							}
+							assert.Equal(t, http.MethodGet, req.Method)
+							assert.Equal(t, "/open-apis/im/v1/messages/om_parent", req.URL.Path)
+							lookups++
+							select {
+							case <-resumeLookup:
+							case <-req.Context().Done():
+								return nil, req.Context().Err()
+							}
+							return fixtureResponse(http.StatusOK, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":"oc_group","msg_type":"text"}]}}`), nil
+						})))
+					b.files = &fileIngress{api: api, slots: make(chan struct{}, 1)}
 				}
 				q := newInbox(t.Context(), b.cfg, b.turn)
 				defer q.close()
@@ -128,7 +150,21 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				assert.Equal(t, "oc_other", (<-posts).chat)
 
 				next := event(tc.chat, "om_next", followUp, tc.group)
+				const second = "Second plain follow-up"
+				if tc.group {
+					next.Event.Message.ParentId = new("om_parent")
+				}
 				submit(next)
+				if tc.group {
+					synctest.Wait()
+					require.Equal(t, 1, lookups)
+					submit(event(tc.chat, "om_second", second, true))
+					submit(next)
+					synctest.Wait()
+					require.Len(t, waitingRequests, 1)
+					require.Empty(t, posts)
+					close(resumeLookup)
+				}
 				synctest.Wait()
 				require.Len(t, waitingRequests, 2)
 				require.Empty(t, posts)
@@ -141,7 +177,13 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				assert.Contains(t, waitingRequests[1].Messages, message{Role: "tool", Content: `{"reason":"follow_up"}`})
 				msgs := waitingRequests[1].Messages
 				require.NotEmpty(t, msgs)
-				assert.Equal(t, message{Role: "user", Content: followUp}, msgs[len(msgs)-1])
+				wantFollowUps := []message{{Role: "user", Content: followUp}}
+				if tc.group {
+					wantFollowUps = append(wantFollowUps, message{Role: "user", Content: second})
+					assert.Equal(t, 1, lookups)
+				}
+				require.GreaterOrEqual(t, len(msgs), len(wantFollowUps))
+				assert.Equal(t, wantFollowUps, msgs[len(msgs)-len(wantFollowUps):])
 				for _, msg := range msgs {
 					assert.NotContains(t, msg.Content, otherText)
 					assert.NotContains(t, msg.Content, "Denied sender")
@@ -160,7 +202,22 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				turns, err := bound.History.OldestTurns(ctx, key, 0, state.LastID, 10)
 				require.NoError(t, err)
 				require.Len(t, turns, 1)
-				assert.Equal(t, initial+"\n\n"+followUp, turns[0].User)
+				wantUser := initial + "\n\n" + followUp
+				if tc.group {
+					wantUser += "\n\n" + second
+					scope := resolveFixtureScope(t, store, scopeFor(b.cfg, post))
+					history, err := store.History(ctx, scope, 0, state.LastID, 10)
+					require.NoError(t, err)
+					require.Len(t, history, 1)
+					var metadata []string
+					for _, step := range history[0].Steps {
+						if step.Kind == "input" && step.Body == followUp {
+							metadata = append(metadata, string(step.Metadata))
+						}
+					}
+					assert.Equal(t, []string{`{"native_reply_id":"om_parent"}`}, metadata)
+				}
+				assert.Equal(t, wantUser, turns[0].User)
 				assert.Equal(t, "fixture answer", turns[0].Assistant)
 				require.Len(t, turns[0].ToolRounds, 1)
 				require.Len(t, turns[0].ToolRounds[0].Calls, 1)
@@ -176,7 +233,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 		items              []incoming
 		consume            int
 		elapsed, wakeAfter time.Duration
-		cancel             bool
+		cancel, quotedFile bool
 	}{
 		{name: "default timeout", args: `{}`, result: `{"reason":"timeout"}`, elapsed: time.Minute},
 		{name: "long timeout", args: `{"seconds":300}`, result: `{"reason":"timeout"}`, elapsed: 5 * time.Minute},
@@ -185,6 +242,8 @@ func TestFeishuWaitQueue(t *testing.T) {
 			items: []incoming{{text: "queued"}}, elapsed: 2 * time.Minute, wakeAfter: 2 * time.Minute},
 		{name: "invalid", args: `{"seconds":3601}`, result: `{"error":"seconds must be an integer from 1 to 3600"}`, items: []incoming{{text: "queued"}}},
 		{name: "canceled", args: `{}`, result: `{"error":"tool call canceled"}`, items: []incoming{{image: true}, {text: "queued"}}, cancel: true},
+		{name: "resolved file quote at head", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, quotedFile: true,
+			items: []incoming{{fileParent: "om_parent", text: "file caption"}, {text: "queued"}, {fileParent: "om_later", text: "later quote"}}, elapsed: time.Second},
 		{name: "attachment at head", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, items: []incoming{{image: true}, {text: "queued"}}, elapsed: time.Second},
 		{name: "cap", args: `{"seconds":1}`, result: `{"reason":"timeout"}`, consume: maxFollowUps, elapsed: time.Second,
 			items: []incoming{{text: "1"}, {text: "2"}, {text: "3"}, {text: "4"}, {text: "5"}, {text: "6"}, {text: "7"}, {text: "8"}, {text: "9"}}},
@@ -198,6 +257,8 @@ func TestFeishuWaitQueue(t *testing.T) {
 				firstBatch := make(chan struct{})
 				remaining := make(chan struct{})
 				var handled []incoming
+				var lookups int
+				fileBody := `{"file_key":"fixture","file_name":"example.txt"}`
 				q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
 					handled = append(handled, in)
 					if in != first {
@@ -212,7 +273,14 @@ func TestFeishuWaitQueue(t *testing.T) {
 					assert.Nil(t, tools.ForTurn(queued.withTurnInput(ctx, wrongUser, turnInputOptions{}), nil))
 					assert.Nil(t, tools.ForTurn(queued.withTurnInput(ctx, wrongKind, turnInputOptions{}), nil))
 					assert.Nil(t, tools.ForTurn(queued.withTurnInput(ctx, wrongChat, turnInputOptions{}), nil))
-					ctx = queued.withTurnInput(ctx, scope, turnInputOptions{})
+					ctx = queued.withTurnInput(ctx, scope, turnInputOptions{
+						resolveQuote: func(_ context.Context, in incoming) incoming {
+							lookups++
+							assert.Equal(t, "om_parent", in.fileParent)
+							in.fileBody = &fileBody
+							return in
+						},
+					})
 					turn := tools.ForTurn(ctx, nil)
 					if tc.consume > 0 {
 						before := time.Now()
@@ -286,6 +354,12 @@ func TestFeishuWaitQueue(t *testing.T) {
 				consumed := tc.consume
 				if tc.name == "invalid" || tc.wakeAfter > 0 {
 					consumed = 1
+				}
+				if tc.quotedFile {
+					assert.Equal(t, 1, lookups)
+					queued[0].fileBody = &fileBody
+				} else {
+					assert.Zero(t, lookups)
 				}
 				assert.Equal(t, append([]incoming{first}, queued[consumed:]...), handled)
 				assert.Zero(t, q.pending)

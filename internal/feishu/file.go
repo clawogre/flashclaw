@@ -41,6 +41,10 @@ func (in incoming) hasFileCandidate() bool {
 	return in.fileBody != nil || in.fileParent != ""
 }
 
+func (in incoming) unresolvedFileQuote() bool {
+	return in.fileParent != "" && in.fileBody == nil && in.fileErr == nil
+}
+
 func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, error) {
 	if !in.group || !messageID.MatchString(in.fileParent) || in.fileParent == in.id {
 		return nil, errFileUnavailable
@@ -69,37 +73,62 @@ func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, err
 	return parent.Body.Content, nil
 }
 
+func (b bot) checkFileReplay(ctx context.Context, id string) error {
+	// A durable registration outlives the queue's redelivery entry.
+	_, parts, err := b.scoped.MediaBundle(ctx, id, "")
+	if err != nil {
+		return err
+	}
+	if len(parts) != 0 {
+		return errFileAlreadyReceived
+	}
+	return nil
+}
+
+func (b bot) resolveFileQuote(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) incoming {
+	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
+	defer cancel()
+	if b.files == nil || scopeFor(b.cfg, in) != scope || !b.matchesAuthorizedScope(request, key, scope) {
+		in.fileErr = errFileUnavailable
+		return in
+	}
+	if in.fileErr = b.checkFileReplay(request, in.id); in.fileErr != nil {
+		return in
+	}
+	select {
+	case b.files.slots <- struct{}{}:
+		defer func() { <-b.files.slots }()
+	case <-request.Done():
+		in.fileErr = errFileParentLookup
+		return in
+	}
+	in.fileBody, in.fileErr = b.files.parentFile(request, in)
+	if in.fileBody == nil && in.fileErr == nil {
+		in.fileParent = ""
+	}
+	return in
+}
+
 func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (string, error) {
+	if in.fileErr != nil {
+		return "", in.fileErr
+	}
 	if b.files == nil || !b.matchesAuthorizedScope(ctx, key, scope) {
 		return "", errFileUnavailable
 	}
 	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
 	defer cancel()
-
-	// A durable registration also prevents replay of a successful ingestion
-	// after the queue's in-memory deduplication entry expires.
-	_, parts, err := b.scoped.MediaBundle(request, in.id, "")
-	if err != nil {
+	source, raw := in.id, in.fileBody
+	if in.fileParent != "" {
+		source = in.fileParent
+	} else if err := b.checkFileReplay(request, in.id); err != nil {
 		return "", err
 	}
-	if len(parts) != 0 {
-		return "", errFileAlreadyReceived
-	}
-
 	select {
 	case b.files.slots <- struct{}{}:
 		defer func() { <-b.files.slots }()
 	case <-request.Done():
 		return "", request.Err()
-	}
-
-	source, raw := in.id, in.fileBody
-	if raw == nil {
-		source = in.fileParent
-		raw, err = b.files.parentFile(request, in)
-		if err != nil || raw == nil {
-			return "", err
-		}
 	}
 	var body struct {
 		Key  string `json:"file_key"`
@@ -144,6 +173,7 @@ func (b bot) reportFileFailure(ctx context.Context, in incoming) {
 	b.logger.Warn("Feishu inbound file unavailable")
 	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
+	in.replyUUIDSuffix = "\x00file_failure"
 	if b.reply(request, in, encodeSingleNodePost("text", fileFailureNotice)) != nil {
 		b.logger.Warn("Feishu file notice failed")
 	}
