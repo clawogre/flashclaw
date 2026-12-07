@@ -73,6 +73,8 @@ model:
 
 将示例模型 ID 换成服务提供的原始 ID，保留其大小写和括号。启动时不访问服务。Telegram 与飞书的 `/models` 菜单按需读取 `GET /v1/models`，并沿用手填目录和上次成功发现结果的回退规则。推理使用 `POST /v1/responses` 并要求流以 `response.completed` 确认完成。也可用同一供应商配置独立的 `summary_model`。
 
+在 Telegram 或飞书的 `/providers` 中点选该供应商，会按需读取 `GET /v1/usage`。账号额度按额度池显示，共享池只列一次；代理已观测到的模型额度拒绝会另行提示，即使缓存仍显示有剩余。本次代理进程的请求数、错误数和 Token 与账号额度分开显示，代理重启后重新统计。FlashClaw 不轮询或保存用量。
+
 ## 模型思考等级
 
 `model.reasoning_effort` 适用于 `codex-oauth` 和 `x-proxy` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
