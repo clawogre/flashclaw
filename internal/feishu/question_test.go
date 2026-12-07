@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
@@ -176,6 +177,15 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 			require.NoError(t, err)
 			b := bot{cfg: fixtureConfig, storage: testChannels(t), model: provider, questions: qs, logger: zap.NewNop(),
 				reply: func(_ context.Context, _ incoming, content string) error { posts <- content; return nil }}
+			if tc.group {
+				api := lark.NewClient("cli_questionfixture", "fake-value",
+					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+						assert.Fail(t, "known question card reached file ingress", "%s %s", req.Method, req.URL.Path)
+						return fixtureResponse(http.StatusForbidden, `{"code":1}`), nil
+					})))
+				b.files = &fileIngress{api: api, slots: make(chan struct{}, 1)}
+			}
 			q := newInbox(t.Context(), b.cfg, b.turn)
 			defer q.close()
 			defer confirm()
@@ -227,6 +237,17 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 				unmentioned := questionTextEvent(t, true, chat, "om_wrong", card.id, "ignored")
 				unmentioned.Event.Message.Mentions = nil
 				require.NoError(t, receiveEvent(t.Context(), unmentioned))
+				for _, deny := range []func(*larkim.P2MessageReceiveV1){
+					func(e *larkim.P2MessageReceiveV1) { e.EventV2Base.Header.AppID = "cli_other" },
+					func(e *larkim.P2MessageReceiveV1) { e.Event.Sender.SenderId.OpenId = new("ou_other") },
+					func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ThreadId = new("omt_fixture") },
+					func(e *larkim.P2MessageReceiveV1) { e.Event.Message.ChatId = new("oc_unlisted") },
+				} {
+					e := questionTextEvent(t, true, chat, "om_denied", card.id, "ignored")
+					deny(e)
+					require.NoError(t, receiveEvent(t.Context(), e))
+				}
+				submit("om_empty", card.id, "")
 				submit("om_answer", card.id, "  "+tc.want+"  ")
 				submit("om_answer", card.id, "  "+tc.want+"  ")
 				assert.Empty(t, requests)

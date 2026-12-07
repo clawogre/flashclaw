@@ -53,6 +53,7 @@ type bot struct {
 	loadMemory   func(context.Context) string
 	registry     *tools.Registry
 	images       *imageIngress
+	files        *fileIngress
 }
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
@@ -117,6 +118,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	session, key, release, err := b.bindSession(ctx, scope, restart != nil)
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable", zap.Error(err))
+		if in.hasFileCandidate() {
+			b.reportFileFailure(ctx, in)
+		}
 		return
 	}
 	defer release()
@@ -125,6 +129,43 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return
 	}
 	if restart != nil && (!queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope)) {
+		return
+	}
+	inspectFile := func(ctx context.Context, in incoming) incoming {
+		return b.inspectFileCandidate(ctx, in, key, scope)
+	}
+	if in.unresolvedFileQuote() {
+		in = inspectFile(ctx, in)
+		if in.discardUnverifiedFileQuote() {
+			b.reportFileFailure(ctx, in)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+	}
+	var attachment stagedFeishuFile
+	fileCommitted := false
+	if in.hasFileCandidate() {
+		var fileErr error
+		attachment, fileErr = b.ingestFile(ctx, in, key, scope)
+		if errors.Is(fileErr, errFileAlreadyReceived) {
+			completed = true
+			outcome = nil
+			return
+		}
+		if fileErr != nil {
+			b.reportFileFailure(ctx, in)
+			return
+		}
+		defer func() {
+			if !fileCommitted && attachment.root.Remove(attachment.ref) != nil {
+				b.logger.Warn("Feishu uncommitted file cleanup failed")
+			}
+		}()
+	}
+	if restart == nil && in.text == "" && attachment.text == "" && !in.image {
+		completed = true
+		outcome = nil
 		return
 	}
 	bindShellQuery := b.prepareShellQuery(ctx, key, scope)
@@ -212,8 +253,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 	}
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
-		bound: bound, canManage: &canManage,
-		report: b.followUpReporter(ctx, progress, &reactions),
+		bound: bound, canManage: &canManage, inspectFile: inspectFile,
+		report:            b.followUpReporter(ctx, progress, &reactions),
+		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 	})
 	var claimedShell bool
 	var reply string
@@ -227,6 +269,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 		if imageID != "" {
 			reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
+		} else if attachment.text != "" {
+			input := conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}
+			reply, err = session.ReplyWithAttachmentInput(modelCtx, input, attachment.text,
+				func(ctx context.Context, key conversation.Key, input conversation.UserInput, target string) (int64, error) {
+					id, err := b.scoped.BeginFeishuFileTurn(ctx, key, input, target, in.id, attachment.ref)
+					fileCommitted = err == nil
+					return id, err
+				})
 		} else {
 			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
 		}
@@ -384,7 +434,11 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		canManage: &canManage, claimed: func() bool { return claimedID.Load() > 0 },
-		report: b.followUpReporter(ctx, progress, &reactions),
+		inspectFile: func(ctx context.Context, in incoming) incoming {
+			return b.inspectFileCandidate(ctx, in, key, scope)
+		},
+		report:            b.followUpReporter(ctx, progress, &reactions),
+		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 	})
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
@@ -480,7 +534,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	questions.sendDirect = directQuestionSender(api)
 	b := bot{cfg: cfg, notices: notices, storage: storage, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
-		questions: questions,
+		questions: questions, files: &fileIngress{api: api, slots: make(chan struct{}, 1)},
 		react: func(ctx context.Context, sourceID string) {
 			sendStartReaction(ctx, api, sourceID)
 		},
@@ -577,7 +631,7 @@ func sendStartReaction(ctx context.Context, api *lark.Client, sourceID string) {
 
 func sendPost(ctx context.Context, api *lark.Client, in incoming, content string) error {
 	// Preserve the final reply UUID derived from the original message ID.
-	return createPost(ctx, api, in.chat, in.id, content)
+	return createPost(ctx, api, in.chat, in.id+in.replyUUIDSuffix, content)
 }
 
 func sendNoticePost(ctx context.Context, api *lark.Client, in incoming, content string) error {

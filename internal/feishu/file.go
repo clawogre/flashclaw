@@ -1,0 +1,230 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"mime"
+	"net/http"
+	"os"
+	"regexp"
+	"sync"
+	"time"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/tools"
+)
+
+const (
+	maxFileDownload   = 16 << 20
+	fileRequestLimit  = 15 * time.Second
+	fileFailureNotice = "无法读取或保存这份文件。请检查引用并重新发送文件（最大 16 MiB）。"
+)
+
+var (
+	fileParentPath          = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}$`)
+	fileKeyPattern          = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+	errFileUnavailable      = errors.New("inbound file unavailable")
+	errFileParentUnverified = errors.New("quoted message could not be verified")
+	errFileDownloadLimit    = errors.New("file API response exceeds byte limit")
+)
+
+type fileIngress struct {
+	api   *lark.Client
+	slots chan struct{}
+}
+
+func (in incoming) hasFileCandidate() bool {
+	return in.fileBody != nil || in.fileParent != ""
+}
+
+func (in incoming) pendingFileCheck() bool {
+	return in.unresolvedFileQuote() || (in.directFile() && !in.directFileChecked)
+}
+
+func (in incoming) directFile() bool {
+	return in.privateAuthorized && in.fileBody != nil && in.fileParent == ""
+}
+
+func (in incoming) unresolvedFileQuote() bool {
+	return in.fileParent != "" && in.fileBody == nil && in.fileErr == nil
+}
+
+func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, error) {
+	if !in.group || !messageID.MatchString(in.fileParent) || in.fileParent == in.id {
+		return nil, errFileParentUnverified
+	}
+	req := larkim.NewGetMessageReqBuilder().MessageId(in.fileParent).Build()
+	resp, err := f.api.Im.Message.Get(ctx, req)
+	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK ||
+		!resp.Success() {
+		return nil, errFileParentUnverified
+	}
+	if resp.Data == nil || len(resp.Data.Items) != 1 {
+		return nil, errFileParentUnverified
+	}
+	parent := resp.Data.Items[0]
+	if parent == nil || value(parent.MessageId) != in.fileParent || value(parent.ChatId) != in.chat ||
+		value(parent.ThreadId) != "" || value(parent.UpperMessageId) != "" ||
+		(parent.Deleted != nil && *parent.Deleted) || value(parent.MsgType) == "" {
+		return nil, errFileParentUnverified
+	}
+	if value(parent.MsgType) != "file" {
+		return nil, nil
+	}
+	if parent.Body == nil || parent.Body.Content == nil {
+		return nil, errFileUnavailable
+	}
+	return parent.Body.Content, nil
+}
+
+func (b bot) checkFileReplay(ctx context.Context, id string) error {
+	// File registration and its turn input commit together, even across restarts.
+	_, parts, err := b.scoped.MediaBundle(ctx, id, "")
+	if err != nil {
+		return err
+	}
+	if len(parts) != 0 {
+		return errFileAlreadyReceived
+	}
+	return nil
+}
+
+func (b bot) inspectFileCandidate(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) incoming {
+	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
+	defer cancel()
+	var replayErr error
+	if scopeFor(b.cfg, in) != scope || !b.matchesAuthorizedScope(request, key, scope) {
+		replayErr = errFileUnavailable
+	} else {
+		replayErr = b.checkFileReplay(request, in.id)
+	}
+	if in.directFile() {
+		// Only a positive receipt can change the queue. A fresh file or a
+		// failed check still belongs to its standalone turn, which rechecks.
+		in.directFileChecked = true
+		if errors.Is(replayErr, errFileAlreadyReceived) {
+			in.fileErr = replayErr
+		}
+		return in
+	}
+	if in.fileErr = replayErr; in.fileErr != nil {
+		return in
+	}
+	if b.files == nil {
+		in.fileErr = errFileParentUnverified
+		return in
+	}
+	select {
+	case b.files.slots <- struct{}{}:
+		defer func() { <-b.files.slots }()
+	case <-request.Done():
+		in.fileErr = errFileParentUnverified
+		return in
+	}
+	in.fileBody, in.fileErr = b.files.parentFile(request, in)
+	if in.fileBody == nil && in.fileErr == nil {
+		in.fileParent = ""
+	}
+	return in
+}
+
+// discardUnverifiedFileQuote drops the attachment candidate, not the native reply ID.
+func (in *incoming) discardUnverifiedFileQuote() bool {
+	if !errors.Is(in.fileErr, errFileParentUnverified) {
+		return false
+	}
+	in.fileParent = ""
+	in.fileErr = nil
+	return true
+}
+
+type stagedFeishuFile struct {
+	root      *os.Root
+	ref, text string
+}
+
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (stagedFeishuFile, error) {
+	if in.fileErr != nil {
+		return stagedFeishuFile{}, in.fileErr
+	}
+	if b.files == nil || !b.matchesAuthorizedScope(ctx, key, scope) {
+		return stagedFeishuFile{}, errFileUnavailable
+	}
+	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
+	defer cancel()
+	source, raw := in.id, in.fileBody
+	if in.fileParent != "" {
+		source = in.fileParent
+	} else if err := b.checkFileReplay(request, in.id); err != nil {
+		return stagedFeishuFile{}, err
+	}
+	select {
+	case b.files.slots <- struct{}{}:
+		defer func() { <-b.files.slots }()
+	case <-request.Done():
+		return stagedFeishuFile{}, request.Err()
+	}
+	var body struct {
+		Key  string `json:"file_key"`
+		Name string `json:"file_name"`
+	}
+	if len(*raw) > maxMessageBody || json.Unmarshal([]byte(*raw), &body) != nil ||
+		!fileKeyPattern.MatchString(body.Key) || !tools.ValidFeishuInboundName(body.Name) {
+		return stagedFeishuFile{}, errFileUnavailable
+	}
+
+	root, err := b.scoped.FeishuDataRoot(request)
+	if err != nil {
+		return stagedFeishuFile{}, err
+	}
+	req := larkim.NewGetMessageResourceReqBuilder().MessageId(source).FileKey(body.Key).Type("file").Build()
+	resp, err := b.files.api.Im.MessageResource.Get(request, req, larkcore.WithFileDownload())
+	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
+		return stagedFeishuFile{}, errFileUnavailable
+	}
+	mediaType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
+	if mediaType == "application/json" && resp.Header.Get("Content-Disposition") == "" {
+		return stagedFeishuFile{}, errFileUnavailable
+	}
+	if err := request.Err(); err != nil {
+		return stagedFeishuFile{}, err
+	}
+	var staged stagedFeishuFile
+	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.File, maxFileDownload, func(ref string) error {
+		staged.root, staged.ref = root, ref
+		return request.Err()
+	})
+	if err != nil {
+		return stagedFeishuFile{}, err
+	}
+	staged.text = fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path)
+	return staged, nil
+}
+
+var errFileAlreadyReceived = errors.New("inbound file already registered")
+
+// Do not let a failure notice delay a wait result or a later follow-up.
+func (b bot) followUpFileFailureReporter(ctx context.Context, pending *sync.WaitGroup) func(incoming) {
+	return func(in incoming) {
+		pending.Go(func() { b.reportFileFailure(ctx, in) })
+	}
+}
+
+func (b bot) reportFileFailure(ctx context.Context, in incoming) {
+	if ctx.Err() != nil {
+		return
+	}
+	b.logger.Warn("Feishu inbound file unavailable")
+	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+	defer cancel()
+	in.replyUUIDSuffix = "\x00file_failure"
+	if b.reply(request, in, encodeSingleNodePost("text", fileFailureNotice)) != nil {
+		b.logger.Warn("Feishu file notice failed")
+	}
+}

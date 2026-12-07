@@ -182,6 +182,11 @@ func openMediaDir(workspace, direction string, create bool) (*os.Root, error) {
 	if err != nil {
 		return nil, err
 	}
+	return openMediaSubdir(root, direction, create)
+}
+
+// openMediaSubdir takes ownership of root.
+func openMediaSubdir(root *os.Root, direction string, create bool) (*os.Root, error) {
 	for _, name := range []string{"media", direction} {
 		if create {
 			if err := root.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {

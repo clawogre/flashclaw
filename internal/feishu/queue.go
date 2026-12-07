@@ -109,6 +109,10 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	}
 	q.pruneCompleted(time.Now())
 	scope := scopeFor(q.cfg, in)
+	if in.text == "" && in.unresolvedFileQuote() && q.questions != nil && q.questions.separateText(scope, in) {
+		// A mention-only reply to a known card is neither an answer nor a file.
+		return nil
+	}
 	key := admissionKey{scope: scope, id: in.id}
 	if _, duplicate := q.seen[key]; duplicate {
 		return nil
@@ -203,7 +207,8 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		if work.timer != nil {
 			l.timer = work.timer
 		}
-		if work.message.command != "" || len(l.waiting) == 1 && (work.timer != nil || work.message.questionClick != nil || work.followUpText()) {
+		if work.message.command != "" || len(l.waiting) == 1 &&
+			(work.timer != nil || work.message.questionClick != nil || work.followUpText() || work.message.pendingFileCheck()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:

@@ -2,6 +2,7 @@ package feishu
 
 import (
 	"context"
+	"errors"
 	"slices"
 
 	"flashclaw/internal/conversation"
@@ -11,14 +12,16 @@ import (
 const maxFollowUps = 8
 
 func (in incoming) followUpText() bool {
-	return in.command == "" && !in.image && in.text != "" && (in.group || in.privateAuthorized)
+	return in.command == "" && !in.image && !in.hasFileCandidate() && in.text != "" && (in.group || in.privateAuthorized)
 }
 
 type turnInputOptions struct {
-	bound     *scopedTurnTickers
-	canManage *bool
-	claimed   func() bool
-	report    func([]string)
+	bound             *scopedTurnTickers
+	canManage         *bool
+	claimed           func() bool
+	report            func([]string)
+	inspectFile       func(context.Context, incoming) incoming
+	reportFileFailure func(incoming)
 }
 
 func (work laneWork) followUpText() bool {
@@ -60,13 +63,54 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		if len(l.waiting) == 0 || q.questions == nil {
 			return false
 		}
-		head := l.waiting[0]
-		return head.message.questionClick.submits() ||
-			(head.followUpText() && q.questions.separateText(scope, head.message))
+		in := l.waiting[0].message
+		return in.questionClick.submits() || q.questions.separateText(scope, in)
+	}
+	canTake := func() bool {
+		return (opts.claimed == nil || opts.claimed()) &&
+			len(l.consumed) < maxFollowUps && len(l.waiting) != 0
+	}
+	commandPending := func() bool {
+		return slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
+	}
+	fileCheckPending := func() bool {
+		return opts.inspectFile != nil && canTake() && l.waiting[0].message.pendingFileCheck() && !separate()
+	}
+	// Only the lane worker commits the lookup result. Admission can only append.
+	// Return true if the head was discarded and the next item needs checking.
+	applyFileCheck := func(in incoming) bool {
+		if in.discardUnverifiedFileQuote() && opts.reportFileFailure != nil {
+			// The reporter schedules delivery without performing I/O here.
+			opts.reportFileFailure(in)
+		}
+		// A committed file receipt covers its caption as well as its attachment.
+		if errors.Is(in.fileErr, errFileAlreadyReceived) || (!in.hasFileCandidate() && in.fileErr == nil && in.text == "") {
+			l.pop()
+			q.pending--
+			q.complete(admissionKey{scope: scope, id: in.id})
+			return true
+		}
+		l.waiting[0].message = in
+		return false
+	}
+	// Lookups only read a snapshot of the head. The lane worker applies ready
+	// results, so neither admission nor a model checkpoint waits on Feishu I/O.
+	var fileChecked <-chan incoming
+	var cancelFileCheck context.CancelFunc
+	var fileCheckID, skippedFileCheck string
+	startFileCheck := func() {
+		in := l.waiting[0].message
+		lookupCtx, cancel := context.WithCancel(turn.Context)
+		result := make(chan incoming, 1)
+		fileChecked, cancelFileCheck, fileCheckID = result, cancel, in.id
+		go func() { result <- opts.inspectFile(lookupCtx, in) }()
+	}
+	clearFileCheck := func() {
+		cancelFileCheck()
+		fileChecked = nil
 	}
 	eligible := func() bool {
-		return (opts.claimed == nil || opts.claimed()) &&
-			len(l.consumed) < maxFollowUps && len(l.waiting) != 0 && l.waiting[0].followUpText() && !separate()
+		return canTake() && l.waiting[0].followUpText() && !separate()
 	}
 	var batchIDs []string
 	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
@@ -77,7 +121,21 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		}
 		batchIDs = batchIDs[:0]
 		var batch []conversation.UserInput
-		for eligible() {
+		for turn.Err() == nil {
+			select {
+			case in := <-fileChecked:
+				clearFileCheck()
+				if turn.Err() == nil && applyFileCheck(in) {
+					continue
+				}
+			default:
+				if fileChecked == nil && fileCheckPending() && l.waiting[0].message.id != skippedFileCheck && !commandPending() {
+					startFileCheck()
+				}
+			}
+			if turn.Err() != nil || !eligible() {
+				break
+			}
 			in := l.pop().message
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
@@ -93,7 +151,15 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		ctx = conversation.WithFollowUpObserver(ctx, func() { opts.report(batchIDs) })
 	}
 	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
-		for waitCtx.Err() == nil {
+		defer func() {
+			if fileChecked != nil {
+				// Leave the unchecked head in place. Only a new explicit
+				// wait (or its own turn) may retry this interrupted lookup.
+				skippedFileCheck = fileCheckID
+				clearFileCheck()
+			}
+		}()
+		for waitCtx.Err() == nil && turn.Err() == nil {
 			q.mu.Lock()
 			if len(l.waiting) != 0 && q.questions != nil {
 				if click := l.waiting[0].message.questionClick; click != nil && !click.submits() {
@@ -107,26 +173,36 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 					continue
 				}
 			}
-			text := eligible()
-			queuedTurn := separate()
-			timer := opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil
-			command := slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
+			var reason tools.WaitReason
+			switch {
+			case eligible():
+				reason = tools.WaitFollowUp
+			case separate():
+				reason = tools.WaitQueuedTurn
+			case commandPending():
+				reason = tools.WaitCommand
+			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
+				reason = tools.WaitTicker
+			case fileChecked == nil && fileCheckPending():
+				startFileCheck()
+			}
 			q.mu.Unlock()
-			if text {
-				return tools.WaitFollowUp
-			}
-			if queuedTurn {
-				return tools.WaitQueuedTurn
-			}
-			if command {
-				return tools.WaitCommand
-			}
-			if timer {
-				return tools.WaitTicker
+			if reason != "" {
+				return reason
 			}
 			select {
 			case <-waitCtx.Done():
+			case <-turn.Done():
 			case <-l.arrived:
+			case in := <-fileChecked:
+				clearFileCheck()
+				q.mu.Lock()
+				if waitCtx.Err() == nil && turn.Err() == nil {
+					applyFileCheck(in)
+				} else {
+					skippedFileCheck = fileCheckID
+				}
+				q.mu.Unlock()
 			}
 		}
 		return ""

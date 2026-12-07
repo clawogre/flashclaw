@@ -28,7 +28,7 @@ const (
 
 var (
 	imageKeyPattern       = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
-	imageResourcePath     = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}/resources/[A-Za-z0-9_-]{1,128}$`)
+	messageResourcePath   = regexp.MustCompile(`^/open-apis/im/v1/messages/om_[A-Za-z0-9]{1,128}/resources/[A-Za-z0-9_-]{1,128}$`)
 	errImageUnavailable   = errors.New("inbound image unavailable")
 	errImageDownloadLimit = errors.New("image download exceeds byte limit")
 )
@@ -153,7 +153,14 @@ func newImageBoundHTTPClient(transport http.RoundTripper) *imageBoundHTTPClient 
 }
 
 func (c *imageBoundHTTPClient) Do(req *http.Request) (*http.Response, error) {
-	if req.Method != http.MethodGet || !imageResourcePath.MatchString(req.URL.EscapedPath()) || req.URL.Query().Get("type") != "image" {
+	limit, unavailable, tooLarge := int64(maxImageDownload), errImageUnavailable, errImageDownloadLimit
+	switch {
+	case req.Method == http.MethodGet && messageResourcePath.MatchString(req.URL.EscapedPath()) && req.URL.Query().Get("type") == "image":
+	case req.Method == http.MethodGet && messageResourcePath.MatchString(req.URL.EscapedPath()) && req.URL.Query().Get("type") == "file":
+		limit, unavailable, tooLarge = maxFileDownload, errFileUnavailable, errFileDownloadLimit
+	case req.Method == http.MethodGet && fileParentPath.MatchString(req.URL.EscapedPath()):
+		limit, unavailable, tooLarge = maxMessageBody*2, errFileUnavailable, errFileDownloadLimit
+	default:
 		return c.ordinary.Do(req)
 	}
 	resp, err := c.image.Do(req)
@@ -163,21 +170,22 @@ func (c *imageBoundHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	var rejection error
 	switch {
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
-		rejection = errImageUnavailable
-	case resp.ContentLength > maxImageDownload:
-		rejection = errImageDownloadLimit
+		rejection = unavailable
+	case resp.ContentLength > limit:
+		rejection = tooLarge
 	}
 	if rejection != nil {
-		_ = resp.Body.Close() // The response is unusable and the rejection takes precedence.
+		_ = resp.Body.Close()
 		return nil, rejection
 	}
-	resp.Body = &imageDownloadBody{ReadCloser: resp.Body, remaining: maxImageDownload}
+	resp.Body = &imageDownloadBody{ReadCloser: resp.Body, remaining: limit, tooLarge: tooLarge}
 	return resp, nil
 }
 
 type imageDownloadBody struct {
 	io.ReadCloser
 	remaining int64
+	tooLarge  error
 }
 
 func (b *imageDownloadBody) Read(p []byte) (int, error) {
@@ -188,7 +196,7 @@ func (b *imageDownloadBody) Read(p []byte) (int, error) {
 		var extra [1]byte
 		n, err := b.ReadCloser.Read(extra[:])
 		if n != 0 {
-			return 0, errImageDownloadLimit
+			return 0, b.tooLarge
 		}
 		return 0, err
 	}

@@ -153,7 +153,7 @@ func (qs *questions) route(ctx context.Context, scope feishuScope, in *incoming)
 		in.text = tools.QuestionSelection("Feishu", selected, len(q.spec.Options))
 		status = "已提交"
 	} else {
-		if q == nil || q.scope != scope || q.message != in.questionParent {
+		if in.text == "" || q == nil || q.scope != scope || q.message != in.questionParent {
 			known := qs.knowsCard(in.questionParent)
 			qs.mu.Unlock()
 			return !known
@@ -163,6 +163,7 @@ func (qs *questions) route(ctx context.Context, scope feishuScope, in *incoming)
 	qs.mu.Unlock()
 	in.questionContext = q.spec.HistoryText()
 	in.questionParent = ""
+	in.fileParent = ""
 	qs.renderClosed(ctx, q, selected, status)
 	return true
 }
@@ -184,11 +185,15 @@ func (qs *questions) knowsCard(id string) bool {
 	return false
 }
 
-// separateText keeps question replies and ordinary bypasses out of follow-ups.
+// separateText keeps known card quotes ahead of file lookup and keeps ordinary
+// text that would close an active question out of follow-ups.
 func (qs *questions) separateText(scope feishuScope, in incoming) bool {
+	if in.command != "" {
+		return false
+	}
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
-	return qs.active[scope.ChatID] != nil || qs.knowsCard(in.questionParent)
+	return qs.knowsCard(in.questionParent) || (in.followUpText() && qs.active[scope.ChatID] != nil)
 }
 
 func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tools.TelegramQuestion) error {

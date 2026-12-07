@@ -1,0 +1,378 @@
+package feishu
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"testing"
+	"time"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+)
+
+func TestFeishuFileIngress(t *testing.T) {
+	const (
+		fileBody = `{"file_key":"file_v3_fixture","file_name":"报告.pdf"}`
+		payload  = "synthetic-file-bytes"
+	)
+	pathLine := regexp.MustCompile(`(?m)^本地路径：(".*")$`)
+	for _, tc := range []struct {
+		name, chat, parent, parentChat, parentType, body string
+		group, bareFile, unstructured, noMention, deny   bool
+		onlyMention, downloadFail, oversized, badDisk    bool
+		wantLookup, wantDownload, wantFile, wantText     bool
+		wantNotice, deleted, stopBeforeInput             bool
+	}{
+		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
+		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true},
+		{name: "private malformed file", chat: "oc_private", body: `{"file_name":"hello.pdf"}`, wantNotice: true},
+		{name: "private traversal", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"../hello.pdf"}`, wantNotice: true},
+		{name: "private foreign principal", chat: "oc_private", deny: true},
+		{name: "bare group file", chat: "oc_group", group: true, bareFile: true, noMention: true},
+		{name: "group quote", chat: "oc_group", group: true, parent: "om_parent", wantLookup: true, wantDownload: true, wantFile: true},
+		{name: "redelivery after shutdown between staging and input", chat: "oc_group", group: true, parent: "om_parent",
+			stopBeforeInput: true, wantLookup: true, wantDownload: true, wantFile: true},
+		{name: "group quote with mention only", chat: "oc_group", group: true, parent: "om_parent", onlyMention: true, wantLookup: true, wantDownload: true, wantFile: true},
+		{name: "group quote with mention in opt-out group", chat: "oc_group", group: true, parent: "om_parent", noMention: true, wantLookup: true, wantDownload: true, wantFile: true},
+		{name: "structured mention without quote", chat: "oc_group", group: true, wantText: true},
+		{name: "body only quote spoof", chat: "oc_group", group: true, body: `{"text":"@_user_1 review","parent_id":"om_parent","file_key":"file_v3_fixture"}`, wantText: true},
+		{name: "unstructured mention", chat: "oc_group", group: true, parent: "om_parent", unstructured: true},
+		{name: "no mention permission does not admit files", chat: "oc_group", group: true, parent: "om_parent", noMention: true, unstructured: true, wantText: true},
+		{name: "unlisted group", chat: "oc_unlisted", group: true, parent: "om_parent"},
+		{name: "unauthorized group sender", chat: "oc_group", group: true, parent: "om_parent", deny: true},
+		{name: "cross chat", chat: "oc_group", group: true, parent: "om_parent", parentChat: "oc_other", wantLookup: true, wantNotice: true, wantText: true},
+		{name: "wrong returned ID", chat: "oc_group", group: true, parent: "om_wrong", wantLookup: true, wantNotice: true, wantText: true},
+		{name: "invalid parent syntax", chat: "oc_group", group: true, parent: "../om_parent", wantNotice: true, wantText: true},
+		{name: "deleted parent preserves text", chat: "oc_group", group: true, parent: "om_parent", deleted: true, wantLookup: true, wantNotice: true, wantText: true},
+		{name: "parent denied by API preserves text", chat: "oc_group", group: true, parent: "om_denied", wantLookup: true, wantNotice: true, wantText: true},
+		{name: "parent denied by API with no text", chat: "oc_group", group: true, parent: "om_denied", onlyMention: true, wantLookup: true, wantNotice: true},
+		{name: "ordinary quoted text", chat: "oc_group", group: true, parent: "om_parent", parentType: "text", wantLookup: true, wantText: true},
+		{name: "download failure", chat: "oc_group", group: true, parent: "om_parent", downloadFail: true, wantLookup: true, wantDownload: true, wantNotice: true},
+		{name: "oversize unknown length", chat: "oc_private", oversized: true, wantDownload: true, wantNotice: true},
+		{name: "unsafe disk location", chat: "oc_private", badDisk: true, wantDownload: true, wantNotice: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			dir := t.TempDir()
+			store, err := sqlite.Open(ctx, filepath.Join(dir, sqlite.Filename))
+			require.NoError(t, err)
+			defer store.Close()
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			defer root.Close()
+			if tc.badDisk {
+				require.NoError(t, os.Symlink(t.TempDir(), filepath.Join(dir, "media")))
+			}
+			const apiPrefix = "/open-apis/im/v1/messages/"
+			var lookups, downloads int
+			var replies, replyUUIDs []string
+			api := lark.NewClient(fixtureConfig.AppID, fixtureConfig.AppSecret,
+				lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
+					w := httptest.NewRecorder()
+					switch {
+					case r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal":
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, syntheticImageToken)
+					case r.URL.Path == strings.TrimSuffix(apiPrefix, "/"):
+						assert.Equal(t, http.MethodPost, r.Method)
+						assert.Equal(t, "chat_id", r.URL.Query().Get("receive_id_type"))
+						var body map[string]string
+						if assert.NoError(t, json.NewDecoder(r.Body).Decode(&body)) {
+							assert.Equal(t, tc.chat, body["receive_id"])
+							assert.Equal(t, "post", body["msg_type"])
+							replies = append(replies, body["content"])
+							replyUUIDs = append(replyUUIDs, body["uuid"])
+						}
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = io.WriteString(w, `{"code":0,"data":{"message_id":"om_answer"}}`)
+					case tc.parent != "" && r.URL.Path == apiPrefix+tc.parent:
+						lookups++
+						assert.Equal(t, http.MethodGet, r.Method)
+						w.Header().Set("Content-Type", "application/json")
+						if tc.parent == "om_denied" {
+							w.WriteHeader(http.StatusForbidden)
+							_, _ = io.WriteString(w, `{"code":230001,"msg":"fixture denied"}`)
+							break
+						}
+						chat, kind := tc.parentChat, tc.parentType
+						if chat == "" {
+							chat = tc.chat
+						}
+						if kind == "" {
+							kind = "file"
+						}
+						_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":%q,"deleted":%t,"body":{"content":%q}}]}}`, chat, kind, tc.deleted, fileBody)
+					case strings.HasSuffix(r.URL.Path, "/resources/file_v3_fixture"):
+						downloads++
+						wantSource := "om_first"
+						if tc.group {
+							wantSource = tc.parent
+						}
+						assert.Equal(t, apiPrefix+wantSource+"/resources/file_v3_fixture", r.URL.Path)
+						assert.Equal(t, "file", r.URL.Query().Get("type"))
+						assert.Equal(t, http.MethodGet, r.Method)
+						assert.NotEmpty(t, r.Header.Get("Authorization"))
+						if tc.oversized {
+							return &http.Response{StatusCode: http.StatusOK, ContentLength: -1, Header: make(http.Header),
+								Body: io.NopCloser(io.LimitReader(fixtureFileBytes{}, maxFileDownload+1))}, nil
+						}
+						if tc.downloadFail {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(http.StatusForbidden)
+							_, _ = io.WriteString(w, `{"code":230001,"msg":"fixture denied"}`)
+							break
+						}
+						w.Header().Set("Content-Type", "application/octet-stream")
+						w.Header().Set("Content-Disposition", `attachment; filename="different.pdf"`)
+						_, _ = io.WriteString(w, payload)
+					default:
+						t.Errorf("unexpected SDK request %s", r.URL.Path)
+						w.WriteHeader(http.StatusNotFound)
+					}
+					return w.Result(), nil
+				}))))
+			var inputs []string
+			b := bot{cfg: fixtureConfig, logger: zap.NewNop(),
+				storage: sqlite.NewChannels(store, sqlite.MediaRoots{Images: root, Attachments: root}),
+				files:   &fileIngress{api: api, slots: make(chan struct{}, 1)},
+				reply: func(ctx context.Context, in incoming, reply string) error {
+					return sendPost(ctx, api, in, reply)
+				},
+				model: modelFunc(func(_ context.Context, messages []conversation.Message) (string, error) {
+					inputs = append(inputs, messages[len(messages)-1].Content)
+					return "fixture reply", nil
+				}),
+			}
+			if tc.noMention {
+				b.cfg.GroupNoMentionChatIDs = []string{tc.chat}
+			}
+			q := newInbox(ctx, b.cfg, b.turn)
+			defer q.close()
+			evt := fixtureEvent(t)
+			m := evt.Event.Message
+			if tc.group {
+				fixtureGroup(m)
+				m.Content = new(`{"text":"@_user_1 review"}`)
+			}
+			m.ChatId, m.ParentId = new(tc.chat), new(tc.parent)
+			if !tc.group || tc.bareFile {
+				m.MessageType, m.Content = new("file"), new(fileBody)
+			}
+			if tc.body != "" {
+				m.Content = new(tc.body)
+			}
+			if tc.onlyMention {
+				m.Content = new(`{"text":"@_user_1"}`)
+			}
+			if tc.unstructured {
+				m.Mentions = nil
+			}
+			if tc.deny {
+				evt.Event.Sender.SenderId.OpenId = new("ou_other")
+			}
+			if tc.stopBeforeInput {
+				in, _ := classifyMessage(b.cfg, evt)
+				scope := scopeFor(b.cfg, in)
+				bound := bindFeishuFixture(t, b.storage, scope)
+				require.NoError(t, bound.History.SetTopicModel(ctx, bound.Key, "fixture/restart"))
+				intake, stop := context.WithCancel(ctx)
+				defer stop()
+				work, _, observe, finish := conversation.ServiceShutdown(intake)
+				defer finish()
+				interrupted := b
+				interrupted.model = fileFixtureResolver{Model: b.model, resolve: func(ref string) (conversation.Model, error) {
+					assert.Equal(t, "fixture/restart", ref)
+					paths, err := filepath.Glob(filepath.Join(dir, "media", "inbound", "*", "报告.pdf"))
+					assert.NoError(t, err)
+					assert.Len(t, paths, 1, "stop after the file is staged")
+					stop()
+					observe()
+					return b.model, nil
+				}}
+				stopping := newInbox(work, b.cfg, interrupted.turn)
+				stopping.intake, stopping.observeStop, stopping.restartBot = intake, observe, &interrupted
+				defer stopping.close()
+				require.NoError(t, interrupted.receiver(stopping)(ctx, evt))
+				stopping.workers.Wait()
+				require.True(t, conversation.IsShutdown(work))
+				assert.Equal(t, 1, downloads)
+				assert.Empty(t, inputs)
+				assert.Empty(t, replies)
+
+				_, parts, err := bound.MediaBundle(ctx, in.id, "")
+				require.NoError(t, err)
+				assert.Empty(t, parts)
+				own, err := store.Lookup(ctx, feishuIdentity(scope), b.authorizeIdentity)
+				require.NoError(t, err)
+				history, err := store.History(ctx, own, 0, 1<<63-1, 10)
+				require.NoError(t, err)
+				assert.Empty(t, history)
+				paths, err := filepath.Glob(filepath.Join(dir, "media", "inbound", "*", "报告.pdf"))
+				require.NoError(t, err)
+				assert.Empty(t, paths, "uncommitted bytes should be cleaned up on graceful shutdown")
+			}
+			deliver := b.receiver(q)
+			require.NoError(t, deliver(ctx, evt))
+			evt.EventV2Base.Header.EventID = "different_delivery"
+			require.NoError(t, deliver(ctx, evt))
+			q.workers.Wait()
+			require.NoError(t, deliver(ctx, evt))
+			q.workers.Wait()
+			if tc.wantFile {
+				fresh := newInbox(ctx, b.cfg, b.turn)
+				defer fresh.close()
+				require.NoError(t, b.receiver(fresh)(ctx, evt))
+				fresh.workers.Wait()
+			}
+
+			wantLookups, wantDownloads := 0, 0
+			if tc.wantLookup {
+				wantLookups++
+			}
+			if tc.wantDownload {
+				wantDownloads++
+			}
+			if tc.stopBeforeInput {
+				wantLookups++
+				wantDownloads++
+			}
+			assert.Equal(t, wantLookups, lookups)
+			assert.Equal(t, wantDownloads, downloads)
+			wantReplies := 0
+			if tc.wantNotice {
+				wantReplies++
+				require.NotEmpty(t, replies)
+				assert.Contains(t, replies[0], fileFailureNotice)
+			}
+			if tc.wantFile || tc.wantText {
+				wantReplies++
+			}
+			require.Len(t, replies, wantReplies)
+			if tc.wantNotice && tc.wantText {
+				require.Len(t, replyUUIDs, 2)
+				assert.JSONEq(t, richText("fixture reply"), replies[1])
+				assert.Equal(t, "d5084c312ad91745717a789c1749aafa", replyUUIDs[1])
+				assert.Regexp(t, `^[0-9a-f]{32}$`, replyUUIDs[0])
+				assert.NotEqual(t, replyUUIDs[0], replyUUIDs[1])
+
+				in, _ := classifyMessage(b.cfg, evt)
+				b.reportFileFailure(ctx, in)
+				require.Len(t, replyUUIDs, 3)
+				assert.Equal(t, replyUUIDs[0], replyUUIDs[2])
+				assert.Equal(t, replies[0], replies[2])
+			}
+			if !tc.wantFile && !tc.wantText {
+				assert.Empty(t, inputs)
+				entries, err := os.ReadDir(filepath.Join(dir, "media", "inbound"))
+				if !os.IsNotExist(err) {
+					require.NoError(t, err)
+					assert.Empty(t, entries)
+				}
+				return
+			}
+			require.Len(t, inputs, 1)
+			if tc.wantText {
+				assert.Contains(t, inputs[0], "review")
+				assert.NotContains(t, inputs[0], "本地路径")
+				return
+			}
+			matches := pathLine.FindStringSubmatch(inputs[0])
+			require.Len(t, matches, 2)
+			var path string
+			require.NoError(t, json.Unmarshal([]byte(matches[1]), &path))
+			name := "报告.pdf"
+			if tc.body != "" {
+				name = "archive.zip"
+			}
+			assert.Contains(t, inputs[0], "文件名："+fmt.Sprintf("%q", name))
+			assert.NotContains(t, inputs[0], payload)
+			content, err := os.ReadFile(path)
+			require.NoError(t, err)
+			assert.Equal(t, payload, string(content))
+			ref, err := filepath.Rel(dir, path)
+			require.NoError(t, err)
+			assert.Regexp(t, `^media/inbound/[0-9]{6}_[0-9]{6}/`+regexp.QuoteMeta(name)+`$`, filepath.ToSlash(ref))
+
+			in, _ := classifyMessage(b.cfg, evt)
+			own, err := store.Lookup(ctx, feishuIdentity(scopeFor(b.cfg, in)), b.authorizeIdentity)
+			require.NoError(t, err)
+			parts, err := store.MediaByMessage(ctx, own, "om_first")
+			require.NoError(t, err)
+			require.Len(t, parts, 1)
+			require.NotNil(t, parts[0].FileRef)
+			assert.Equal(t, filepath.ToSlash(ref), *parts[0].FileRef)
+			history, err := store.History(ctx, own, 0, 1<<63-1, 10)
+			require.NoError(t, err)
+			require.Len(t, history, 1)
+			if tc.group {
+				if !tc.onlyMention {
+					assert.True(t, strings.HasPrefix(inputs[0], "review\n\n"))
+				}
+				require.NotEmpty(t, history[0].Steps)
+				assert.JSONEq(t, `{"native_reply_id":"om_parent"}`, string(history[0].Steps[0].Metadata))
+			}
+			current := bindFeishuFixture(t, b.storage, scopeFor(b.cfg, in))
+			require.NoError(t, current.CheckAttachment(ctx, "om_first", 0))
+			other := scopeFor(b.cfg, incoming{chat: "oc_other", privateAuthorized: true})
+			bound := bindFeishuFixture(t, b.storage, other)
+			_, foreign, err := bound.MediaBundle(ctx, "om_first", "")
+			require.NoError(t, err)
+			assert.Empty(t, foreign)
+			assert.ErrorIs(t, bound.CheckAttachment(ctx, "om_first", 0), sqlite.ErrNotFound)
+		})
+	}
+}
+
+type fileFixtureResolver struct {
+	conversation.Model
+	resolve func(string) (conversation.Model, error)
+}
+
+func (m fileFixtureResolver) ResolveTopicModel(ref string) (conversation.Model, error) {
+	return m.resolve(ref)
+}
+
+type fixtureFileBytes struct{}
+
+func (fixtureFileBytes) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestFeishuFileHTTPBounds(t *testing.T) {
+	for _, path := range []string{
+		"/open-apis/im/v1/messages/om_parent",
+		"/open-apis/im/v1/messages/om_parent/resources/file_v3_fixture?type=file",
+	} {
+		t.Run(path, func(t *testing.T) {
+			client := newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
+				deadline, ok := r.Context().Deadline()
+				assert.True(t, ok)
+				assert.LessOrEqual(t, time.Until(deadline), sdkRequestTimeout)
+				assert.Equal(t, "feishu.example.invalid", r.URL.Host)
+				w := httptest.NewRecorder()
+				w.Header().Set("Location", "https://redirect.example.invalid")
+				w.WriteHeader(http.StatusFound)
+				return w.Result(), nil
+			}))
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://feishu.example.invalid"+path, nil)
+			require.NoError(t, err)
+			_, err = client.Do(req)
+			require.ErrorIs(t, err, errFileUnavailable)
+		})
+	}
+}
