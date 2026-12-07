@@ -287,7 +287,7 @@ func TestPrivateTurnsWithUnsafeImageDirectory(t *testing.T) {
 		t.Run(obstruct, func(t *testing.T) {
 			ctx := t.Context()
 			dir := t.TempDir()
-			store, channels := storetest.Open(t, dir)
+			store, channels, _ := openTestStore(t, dir)
 			scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
 			native := resolveFixtureScope(t, store, scope)
 			scopeDir := filepath.Join(dir, strconv.FormatInt(native.ID(), 10))
