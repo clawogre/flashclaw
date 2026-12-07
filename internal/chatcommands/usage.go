@@ -23,12 +23,6 @@ func UsageLines(usage model.AccountUsage, err error) []string {
 		return []string{detail}
 	}
 	var lines []string
-	if err != nil {
-		if usage.Plan == "" && usage.Status == "" && usage.Expires.IsZero() && len(usage.Groups) == 0 {
-			return []string{"查询失败。"}
-		}
-		lines = append(lines, "仅取得部分数据。")
-	}
 	if usage.Plan != "" {
 		lines = append(lines, "套餐档位："+usage.Plan)
 	}
@@ -37,6 +31,12 @@ func UsageLines(usage model.AccountUsage, err error) []string {
 	}
 	if !usage.Expires.IsZero() {
 		lines = append(lines, "订阅到期："+usageTime(usage.Expires))
+	}
+	if err != nil {
+		if len(lines) == 0 && len(usage.Groups) == 0 {
+			return []string{"查询失败。"}
+		}
+		lines = append([]string{"仅取得部分数据。"}, lines...)
 	}
 	if len(usage.Groups) == 0 {
 		return append(lines, "额度窗口无数据。")
