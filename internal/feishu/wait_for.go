@@ -68,24 +68,32 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		return (opts.claimed == nil || opts.claimed()) &&
 			len(l.consumed) < maxFollowUps && len(l.waiting) != 0
 	}
-	// Admission can append while the worker classifies the head. Keep its
-	// queue position and dedup entry until the worker consumes or runs it.
-	// Called with q.mu held and returns with it held.
-	resolveHead := func(ctx context.Context) {
+	// Only the worker can remove the head; admission can append during lookup.
+	// Called with q.mu held and returns with it held. A true return means
+	// an empty non-file quote was discarded and the next head needs checking.
+	resolveHead := func(ctx context.Context) bool {
 		if opts.resolveQuote == nil || !canTake() || ctx.Err() != nil {
-			return
+			return false
 		}
 		in := l.waiting[0].message
-		if in.unresolvedFileQuote() && !separate() {
-			q.mu.Unlock()
-			in = opts.resolveQuote(ctx, in)
-			q.mu.Lock()
-			// A wait deadline must not turn a still-pending quote into a failed
-			// attachment. Leave it for the next checkpoint or queue turn.
-			if ctx.Err() == nil {
-				l.waiting[0].message = in
-			}
+		if !in.unresolvedFileQuote() || separate() {
+			return false
 		}
+		q.mu.Unlock()
+		in = opts.resolveQuote(ctx, in)
+		q.mu.Lock()
+		// Leave an unresolved quote queued when this wait's deadline expires.
+		if ctx.Err() != nil {
+			return false
+		}
+		if !in.hasFileCandidate() && in.fileErr == nil && in.text == "" {
+			l.pop()
+			q.pending--
+			q.complete(admissionKey{scope: scope, id: in.id})
+			return true
+		}
+		l.waiting[0].message = in
+		return false
 	}
 	eligible := func() bool {
 		return canTake() && l.waiting[0].followUpText() && !separate()
@@ -100,7 +108,9 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		batchIDs = batchIDs[:0]
 		var batch []conversation.UserInput
 		for turn.Err() == nil {
-			resolveHead(turn.Context)
+			if resolveHead(turn.Context) {
+				continue
+			}
 			if turn.Err() != nil || !eligible() {
 				break
 			}
@@ -133,7 +143,10 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 					continue
 				}
 			}
-			resolveHead(waitCtx)
+			if resolveHead(waitCtx) {
+				q.mu.Unlock()
+				continue
+			}
 			text := eligible()
 			queuedTurn := separate()
 			timer := opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil

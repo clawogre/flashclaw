@@ -23,11 +23,12 @@ import (
 
 func TestFeishuWaitProviderFollowUp(t *testing.T) {
 	for _, tc := range []struct {
-		name, chat string
-		group      bool
+		name, chat        string
+		group, emptyQuote bool
 	}{
-		{"private", "oc_private", false},
-		{"allowlisted group", "oc_group", true},
+		{name: "private", chat: "oc_private"},
+		{name: "allowlisted group", chat: "oc_group", group: true},
+		{name: "mention-only non-file quote before follow-ups", chat: "oc_group", group: true, emptyQuote: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -152,13 +153,20 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 
 				next := event(tc.chat, "om_next", followUp, tc.group)
 				const second = "Second plain follow-up"
-				if tc.group {
-					next.Event.Message.ParentId = new("om_parent")
+				quoted := next
+				if tc.emptyQuote {
+					quoted = event(tc.chat, "om_empty", "", true)
 				}
-				submit(next)
+				if tc.group {
+					quoted.Event.Message.ParentId = new("om_parent")
+				}
+				submit(quoted)
 				if tc.group {
 					synctest.Wait()
 					require.Equal(t, 1, lookups)
+					if tc.emptyQuote {
+						submit(next)
+					}
 					submit(event(tc.chat, "om_second", second, true))
 					submit(next)
 					synctest.Wait()
@@ -173,6 +181,9 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				close(resumeModel)
 				q.workers.Wait()
 				submit(next)
+				if tc.emptyQuote {
+					submit(quoted)
+				}
 				q.workers.Wait()
 				require.Len(t, waitingRequests, 2)
 				assert.Contains(t, waitingRequests[1].Messages, message{Role: "tool", Content: `{"reason":"follow_up"}`})
@@ -206,6 +217,8 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				wantUser := initial + "\n\n" + followUp
 				if tc.group {
 					wantUser += "\n\n" + second
+				}
+				if tc.group && !tc.emptyQuote {
 					scope := resolveFixtureScope(t, store, scopeFor(b.cfg, post))
 					history, err := store.History(ctx, scope, 0, state.LastID, 10)
 					require.NoError(t, err)
