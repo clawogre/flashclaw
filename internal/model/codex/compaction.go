@@ -11,7 +11,7 @@ import (
 	"flashclaw/internal/vision"
 )
 
-// Summarize makes one text-only inference request using the normal OAuth transport.
+// Summarize makes one text-only inference request using the configured Responses transport.
 func (m *Model) Summarize(ctx context.Context, transcript string) (summary string, err error) {
 	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt, transcript, nil)
 }
@@ -47,12 +47,15 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	ctx, turn := tracing.StartTurn(ctx, "codex.summarize", "")
+	ctx, turn := tracing.StartTurn(ctx, m.traceTurn("summarize"), "")
 	defer func() { turn.End(err) }()
 	req := map[string]any{
-		"model": m.name, "store": false, "stream": true,
+		"model": m.name, "stream": true,
 		"instructions": prompt,
 		"input":        []inputItem{userInput(transcript)},
+	}
+	if m.local == nil {
+		req["store"] = false
 	}
 	var imageParts map[int][]vision.ModelImage
 	var input []any

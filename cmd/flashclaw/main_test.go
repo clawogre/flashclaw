@@ -25,7 +25,9 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 	for _, tc := range []struct{ backend, effort, wantError string }{
 		{"codex-oauth", "xhigh", ""},
 		{"codex-oauth", "not-a-level", "must be one of"},
-		{"openai-compatible", "xhigh", "requires the codex-oauth backend"},
+		{"x-proxy", "low", ""},
+		{"x-proxy", "not-a-level", "must be one of"},
+		{"openai-compatible", "xhigh", "requires the codex-oauth or x-proxy backend"},
 	} {
 		t.Run(tc.backend+"/"+tc.effort, func(t *testing.T) {
 			dir := t.TempDir()

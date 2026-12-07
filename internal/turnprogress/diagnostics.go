@@ -84,6 +84,8 @@ func ModelTurnErrorDetails(err error) (reason, detail string) {
 		return "codex_quota", "Codex 额度已用尽，或当前套餐不包含此用量。"
 	case errors.Is(err, codex.ErrRateLimited):
 		return "codex_rate_limited", "Codex 请求过于频繁，请稍后再发。"
+	case errors.Is(err, codex.ErrLocalProxyProtocol):
+		return "x_proxy_protocol", "未收到可用的 X Proxy 最终答复。"
 	case errors.Is(err, codex.ErrProtocol):
 		return "codex_protocol", "未收到可用的 Codex 最终答复。"
 	case errors.Is(err, context.DeadlineExceeded):
