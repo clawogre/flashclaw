@@ -164,10 +164,12 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 	}()
 	// Do not echo the configured credential even if it entered session history.
 	if bytes.Contains(body, []byte(g.key)) {
+		generation.NotDispatched()
 		return choice, errors.New("Gemini request contains credential data")
 	}
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
 	if err != nil {
+		generation.NotDispatched()
 		return choice, err
 	}
 	defer release()

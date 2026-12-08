@@ -46,6 +46,8 @@ model:
 # 默认关闭。仅在获准处理对话内容的测试环境显式开启。
 tracing:
   capture_content: false
+  # 省略 outputs 时沿用 Langfuse。也可选 [local] 或 [local, langfuse]。
+  # outputs: [local]
   # 仅在 capture_content 开启时生效。
   capture_raw_bodies: false
   # 省略 endpoint 时使用 Langfuse Cloud 日本区域。

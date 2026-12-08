@@ -39,6 +39,24 @@ func TestLoadAllSettings(t *testing.T) {
 	require.Equal(t, want, got)
 }
 
+func TestLoadTracingOutputs(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want []string
+	}{
+		{"capture_content: true", nil},
+		{"outputs: []", []string{}},
+		{"outputs: [local]", []string{"local"}},
+		{"outputs: [local, langfuse]", []string{"local", "langfuse"}},
+	} {
+		t.Run(tc.yaml, func(t *testing.T) {
+			cfg, err := Load(configFile(t, "tracing: {"+tc.yaml+"}", 0600))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, cfg.Tracing.Outputs)
+		})
+	}
+}
+
 func TestLoadCaptureRawBodies(t *testing.T) {
 	for _, tc := range []struct {
 		name, tracing string

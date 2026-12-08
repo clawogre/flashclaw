@@ -1,17 +1,35 @@
 # 模型内容追踪
 
-FlashClaw 默认关闭内容追踪。获准将对话内容发送到指定 Langfuse 项目的测试环境，可以在私有工作区的 `flashclaw.yaml` 加入下列设置。配置文件应为 `0600`，密钥应只用于该项目。生产启用须另行审批。
+FlashClaw 默认关闭内容追踪。在私有工作区的 `flashclaw.yaml` 中配置输出位置。以下示例只写本机临时目录，可用服务日志中的 `turn_id` 找到对应文件。
 
 ```yaml
 tracing:
   capture_content: true
+  outputs: [local]
+  capture_raw_bodies: false
+```
+
+| 配置 | 输出 |
+| --- | --- |
+| `capture_content: false`（默认） | 关闭内容采集。 |
+| `capture_content: true`，省略 `outputs` | 沿用 Langfuse 输出及启动校验。 |
+| `outputs: [local]` | 仅写本地文件。跳过 Langfuse 端点和密钥校验，也不创建上传队列。 |
+| `outputs: [langfuse]` | 仅发往 Langfuse。 |
+| `outputs: [local, langfuse]` | 两处共用回合和请求采集，使用相同的 trace ID、span ID、父 span ID 和尝试序号。 |
+
+开启内容追踪时，空列表或未知的输出名会导致配置错误。获准将对话内容发送到 Langfuse 项目时，可显式配置该输出。含密钥的配置文件应为 `0600`，密钥应只用于该项目。
+
+```yaml
+tracing:
+  capture_content: true
+  outputs: [langfuse]
   capture_raw_bodies: false
   public_key: 'YOUR_LANGFUSE_PUBLIC_KEY'
   secret_key: 'YOUR_LANGFUSE_SECRET_KEY'
   # endpoint: https://traces.example.invalid/api/public/otel/v1/traces
 ```
 
-省略 `endpoint` 时使用 Langfuse Cloud 日本区域的 `https://jp.cloud.langfuse.com/api/public/otel/v1/traces`。指定自托管地址时填写完整的 HTTPS traces URL。FlashClaw 用 OpenTelemetry Go SDK 经 OTLP/HTTP 发送 gzip 压缩的 Protobuf，以项目密钥做 Basic Auth，并指定 Langfuse v4 摄取头。启用时缺少密钥或端点格式有误会在启动阶段返回配置错误。修改 YAML 后重启 Bot。 [OpenTelemetry 集成](https://langfuse.com/integrations/native/opentelemetry) · [OTLP API 定义](https://github.com/langfuse/langfuse/blob/main/fern/apis/server/definition/opentelemetry.yml)
+省略 `endpoint` 时使用 Langfuse Cloud 日本区域的 `https://jp.cloud.langfuse.com/api/public/otel/v1/traces`。指定自托管地址时填写完整的 HTTPS traces URL。FlashClaw 用 OpenTelemetry Go SDK 经 OTLP/HTTP 发送 gzip 压缩的 Protobuf，以项目密钥做 Basic Auth，并指定 Langfuse v4 摄取头。选用 Langfuse 时，缺少密钥、端点格式有误或无法打开上传队列会在启动阶段返回错误。修改 YAML 后重启 Bot。 [OpenTelemetry 集成](https://langfuse.com/integrations/native/opentelemetry) · [OTLP API 定义](https://github.com/langfuse/langfuse/blob/main/fern/apis/server/definition/opentelemetry.yml)
 
 `tracing.capture_raw_bodies` 默认关闭，包括升级前已开启内容追踪的部署。常规 Input、Output 和模型用量继续记录。需要保留适用请求和响应的原始正文字节时，将该选项设为 `true`。关闭 `capture_content` 时不会启用追踪。
 
@@ -29,7 +47,7 @@ tracing:
 
 - 飞书私聊和授权群聊各自开启独立的 `feishu.turn` 根 span，使用固定 Trace Name 和随机 `turn_id`。飞书沿用现有后端的 Input、Output 和原始正文采集规则。飞书事件及消息投递本身不属于模型采集范围。失败时可用编号关联飞书日志、可送达的提示及启用时的追踪。 [飞书回合追踪与故障提示](feishu.md#回合追踪与故障提示153)
 
-- Langfuse 的 Trace Name 在 Telegram 群里显示群名，在私聊显示个人显示名，不加操作名；Span、Generation 的名称和 `turn_id` 不变。群名按聊天保存在本地 SQLite，各个话题共用；重启后定时器等自动回合沿用上次记录的名字。收到新群名只影响后续 trace。没有已知群名时，首次需要才调用一次 `getChat`；查不到就沿用该操作的固定名称，等后续消息提供群名。私聊没有可用的显示名时也沿用固定名称。关闭追踪时不采集这些名字，也不会为命名调用 Telegram。
+- Langfuse 的 Trace Name 在 Telegram 群里显示群名，在私聊显示个人显示名，不加操作名；Span、Generation 的名称和 `turn_id` 不变。群名按聊天保存在本地 SQLite，各个话题共用；重启后定时器等自动回合沿用上次记录的名字。收到新群名只影响后续 trace。没有已知群名时，首次需要才调用一次 `getChat`；查不到就沿用该操作的固定名称，等后续消息提供群名。私聊没有可用的显示名时也沿用固定名称。仅本地输出或关闭追踪时，不采集这些名字，也不会为命名调用 Telegram。
 
 - 后台工作区记忆请求使用 `model.memory.day`、`model.memory.week` 和 `model.memory.month` Generation，分别对应每日提取、每日笔记汇总至周记和每周笔记汇总至月记。它们使用模型后端现有的 `openai.summarize` 或 `codex.summarize` trace 名称。普通聊天注入的工作区记忆也随实际 POST 正文采集。
 
@@ -40,14 +58,42 @@ base64 -d < raw_request_gzip_base64.txt | gzip -dc > request.json
 base64 -d < raw_response_gzip_base64.txt | gzip -dc > response.bin
 ```
 
+## 本地文件
+
+服务就绪后，日志中的 `Local model trace directory` 给出实际实例目录。路径为 `<os.TempDir()>/flashclaw-traces/<实例标识>/<YYYY-MM-DD>/<turn_id>.<trace_id>.jsonl`。实例标识根据工作区和有效数据目录的规范绝对路径计算。未指定 `--data-dir` 时，有效数据目录为工作区下的 `data`。同一实例重启后继续使用同一个实例目录。查找日志中 `turn_id=trn_example` 的文件时，可将示例中的目录替换成启动日志记录的实际路径。
+
+```sh
+find '/tmp/flashclaw-traces/<实例标识>' -type f -name 'trn_example.*.jsonl'
+```
+
+日期取回合开始时的主机本地日期，跨午夜继续追加到原文件。每行的 `at` 使用带时区偏移的 RFC 3339 时间。每条记录包含版本 `v`、`turn_id`、`trace_id` 和 `span_id`。本地文件有三种记录。
+
+| 记录 | 内容 |
+| --- | --- |
+| `turn.start` | 开始时写入根 span 和固定回合类型。 |
+| `generation.end` | 发起的每一次推理完成后写入，包括 HTTP 失败、网络失败、重试和工具续轮。有数据时记录父 span、尝试序号、后端、模型、耗时、HTTP 状态、用量、输入输出和固定错误标记。请求前被拒绝的尝试仍可出现在 Langfuse，因此本地尝试序号可能有间隔。 |
+| `turn.end` | 记录根 span、总耗时、最终状态及可用的历史写入状态。每个历史操作保留最近一次状态，例如 `history.tool_result` 中的 `saved` 或 `failed`。 |
+
+模型采集允许的 JSON 对象和数组直接写入本地 JSONL，其余 UTF-8 正文写为字符串。未取得响应时省略 `output`。`input_loss` 和 `output_loss` 说明内容为何缺失或不完整。采集字段超限时仍可保留该次请求的诊断行，正文按采集限制省略。开启 `capture_raw_bodies` 后，本地原始字段使用与 Langfuse 相同的编码、字段限额及后端限制。Gemini 仍省略带不透明状态的请求和响应正文。GitHub Copilot 仍仅保留通过安全检查的请求和允许的响应预览。
+
+工具调用从对应请求的 `output` 查看。工具结果只有在发送给模型时才会出现在后续请求的 `input`。终止回合的工具结果不会额外写入文件，`history.tool_result` 仅表示历史写入状态。
+
+后台写入器在回合开始时创建文件，随后按事件追加。进程异常退出后，已写完的行可逐行读取。最后一行可能不完整，缺少 `turn.end` 表示没有记录到结束。正常退出时在追踪关闭期限内尝试排空队列。
+
 ## 访问与保留
 
 启用内容追踪后，常规 Input 和 Output 仍可能包含完整的请求或响应文本。正文可能包含用户上传的图片、工作区记忆、工具读取的文件或出现在正文中的凭据。HTTP 头、认证选项、账户配置和 OAuth 交易均在采集范围之外。Telegram 与本地运行的最终错误也可能包含正文中的凭据，且独立于内容追踪开关。 [Telegram 系统错误](configuration.md#telegram-系统错误)
+
+本地目录权限为 `0700`，文件权限为 `0600`，由运行服务的账号拥有。临时路径拒绝符号链接和不受信任的目录。若系统默认临时路径包含符号链接，可将 `TMPDIR` 设为可信目录的实际路径。多个服务账号应各自使用可信的 `TMPDIR`，避免争用同一个私有 `flashclaw-traces` 目录。本地文件可能含对话、记忆、工具结果和正文中的凭据，应按敏感数据处理。
+
+本地输出没有自动清理或磁盘总量上限。临时目录可能由宿主机定期清理。需自行清理时，应先停用写入同一实例目录的所有进程。异常退出留下的文件与仍在写入的文件都可能缺少 `turn.end`。没有跨进程的写入协调和容量核算，仅依靠文件时间或结束行无法安全保证总容量上限。
 
 拥有 Langfuse 项目访问权限的人员可按其权限查看追踪。追踪包含的对话、文件内容、命令结果、群名和个人显示名可能含有真实凭据。仅对获准采集的数据启用，并用访问受限的项目与最小必要权限。为项目设置实际删除数据的保留期，确认当前方案支持相应设置，避免复制到保留策略不同的数据集或导出位置。关闭采集只影响后续请求。 [项目权限](https://langfuse.com/docs/administration/rbac) · [数据保留](https://langfuse.com/docs/administration/data-retention)
 
 ## 限额和故障
 
-已完成的 observation 先进入容量为 32 的内存队列，由后台写入容量为 128 条的磁盘 FIFO。单条记录对应一个 OTLP envelope，保留原始 trace ID、span ID 和父子关系。主队列和重试队列共享 `<data-dir>/queue/langfuse-observations/`，未指定 `--data-dir` 时共享 `workspace/data/queue/langfuse-observations/`。主队列文件基名为 `langfuse-observations`，重试队列文件基名为 `langfuse-observations-retry`，数据段分别为 1 GiB、16 MiB，优先读取重试队列。目录权限为 `0700`，文件权限为 `0600`。队列无进程间锁，部署时同一组队列只交给一个服务进程。两种布局在原数据目录升级时都保留主队列的数据和读取进度。共享目录内没有重试文件时，重试队列从空队列开始，之后重启会继续读取积压。旧的独立 `queue/langfuse-observations-retry/` 目录留在原处，服务不会访问、迁移或清理它。更早的 `.flashclaw-langfuse/` 也留在原处。已发送记录所在的数据段可能保留到队列轮换。队列文件包含采集到的对话内容，也可能包含已启用的原始正文元数据，应按受限数据管理。重启时待发记录使用当前配置的 Langfuse 项目。
+本地输出使用独立的 32 条事件内存队列。目录初始化失败时会告警并停用本次进程的本地写入。队列满或写文件失败时，受影响回合停止接收或写入后续事件，保留此前已写入的行。告警包含目录、文件路径或 trace ID 以便定位，不记录正文。正常聊天和 Langfuse 仍可继续，Langfuse 上传失败也不影响本地写入。已写完的行交给操作系统缓存，每行不单独同步到磁盘。
+
+对于 Langfuse，已完成的 observation 先进入容量为 32 的内存队列，由后台写入容量为 128 条的磁盘 FIFO。单条记录对应一个 OTLP envelope，保留原始 trace ID、span ID 和父子关系。主队列和重试队列共享 `<data-dir>/queue/langfuse-observations/`，未指定 `--data-dir` 时共享 `workspace/data/queue/langfuse-observations/`。主队列文件基名为 `langfuse-observations`，重试队列文件基名为 `langfuse-observations-retry`，数据段分别为 1 GiB、16 MiB，优先读取重试队列。目录权限为 `0700`，文件权限为 `0600`。队列无进程间锁，部署时同一组队列只交给一个服务进程。两种布局在原数据目录升级时都保留主队列的数据和读取进度。共享目录内没有重试文件时，重试队列从空队列开始，之后重启会继续读取积压。旧的独立 `queue/langfuse-observations-retry/` 目录留在原处，服务不会访问、迁移或清理它。更早的 `.flashclaw-langfuse/` 也留在原处。已发送记录所在的数据段可能保留到队列轮换。队列文件包含采集到的对话内容，也可能包含已启用的原始正文元数据，应按受限数据管理。重启时待发记录使用当前配置的 Langfuse 项目。
 
 每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、结构化 Output、Output JSON 字符串包装的大小计算。启用原始正文采集时，原始 SSE 正文和 gzip 后的 Base64 字段也适用各自的 1 MiB 限制。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。追踪导出日志只包含固定诊断或状态，不记录导出的 HTTP 正文或认证数据。

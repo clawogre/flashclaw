@@ -830,6 +830,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	p.imageBudget.WarnOutbound(operation, len(body), imageCount)
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
 	if err != nil {
+		generation.NotDispatched()
 		return choice, err
 	}
 	defer release()

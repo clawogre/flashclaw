@@ -571,11 +571,13 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	}()
 
 	if err := ctx.Err(); err != nil {
+		generation.NotDispatched()
 		return completion{}, err
 	}
 	m.imageBudget.WarnOutbound(operation, len(b), options.imageCount)
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
 	if err != nil {
+		generation.NotDispatched()
 		return completion{}, err
 	}
 	defer release()

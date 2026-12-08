@@ -7,15 +7,19 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/tracing"
 )
 
 type failingToolHistory struct {
@@ -201,14 +205,35 @@ func TestOpenAIToolHistoryOfTerminalAndRejectedCalls(t *testing.T) {
 	})
 	stub := &openAIToolStub{}
 	p.tools = stub
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	recorder, err := tracing.New(config.Tracing{CaptureContent: true, Outputs: []string{"local"}}, t.TempDir(), nil, nil)
+	require.NoError(t, err)
+	t.Cleanup(recorder.Close)
 	staged := 0
-	ctx := tools.WithTelegramQuestion(t.Context(), func(tools.TelegramQuestion) string {
+	traceCtx, turn := tracing.StartTurn(recorder.Context(t.Context()), "fixture.turn", "terminal_fixture")
+	ctx := tools.WithTelegramQuestion(traceCtx, func(tools.TelegramQuestion) string {
 		staged++
 		return display
 	})
-	if reply, err := conversation.New(p, store, key).Reply(ctx, "ask me"); err != nil || reply != display {
-		t.Fatalf("terminal reply = %q, error = %v", reply, err)
-	}
+	reply, err := conversation.New(p, store, key).Reply(ctx, "ask me")
+	turn.End(err)
+	require.NoError(t, err)
+	assert.Equal(t, display, reply)
+	recorder.Close()
+	paths, err := filepath.Glob(filepath.Join(temp, "flashclaw-traces", "*", "*", "terminal_fixture."+tracing.TurnTraceID(traceCtx)+".jsonl"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	body, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	lines := strings.Split(strings.TrimSuffix(string(body), "\n"), "\n")
+	require.Len(t, lines, 3)
+	assert.Contains(t, lines[1], `"type":"generation.end"`)
+	assert.Contains(t, lines[1], "ask_question")
+	assert.Contains(t, lines[2], `"type":"turn.end"`)
+	assert.Contains(t, lines[2], `"tool_result":"saved"`)
+	assert.NotContains(t, string(body), "staged")
+	assert.NotContains(t, string(body), tools.SkippedForTerminal)
 	ctx = conversation.WithToolRoundTextSink(t.Context(), func(text string) { t.Errorf("rejected round reported %q", text) })
 	for _, batch := range rejected {
 		if reply, err := conversation.New(p, store, key).Reply(ctx, batch.input); reply != "" || !errors.Is(err, errInvalidOpenAIToolCall) {

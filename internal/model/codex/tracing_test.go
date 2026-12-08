@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -62,7 +63,7 @@ func tracedContext(t *testing.T, enabled bool) (context.Context, *tracing.Record
 	return tracedContextWithRaw(t, enabled, false)
 }
 
-func tracedContextWithRaw(t *testing.T, enabled, raw bool) (context.Context, *tracing.Recorder, *traceSink) {
+func tracedContextWithRaw(t *testing.T, enabled, raw bool, outputs ...string) (context.Context, *tracing.Recorder, *traceSink) {
 	t.Helper()
 	sink := &traceSink{}
 	client := &http.Client{Transport: summaryTransport(func(r *http.Request) (*http.Response, error) {
@@ -114,7 +115,7 @@ func tracedContextWithRaw(t *testing.T, enabled, raw bool) (context.Context, *tr
 		sink.mu.Unlock()
 		return httptest.NewRecorder().Result(), nil
 	})}
-	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, CaptureRawBodies: raw, PublicKey: testPublicKey, SecretKey: testSecretKey}, t.TempDir(), zap.NewNop(), client)
+	recorder, err := tracing.New(config.Tracing{CaptureContent: enabled, Outputs: outputs, CaptureRawBodies: raw, PublicKey: testPublicKey, SecretKey: testSecretKey}, t.TempDir(), zap.NewNop(), client)
 	require.NoError(t, err)
 	t.Cleanup(recorder.Close)
 	return recorder.Context(t.Context()), recorder, sink
@@ -264,7 +265,9 @@ func TestTraceCodexAttempts(t *testing.T) {
 	t.Setenv("OTEL_EXPORTER_OTLP_HEADERS", "X-Unwanted=header-only-marker")
 	t.Setenv("OTEL_TRACES_SAMPLER", "always_off")
 	t.Setenv("OTEL_SPAN_ATTRIBUTE_VALUE_LENGTH_LIMIT", "8")
-	ctx, recorder, sink := tracedContext(t, true)
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
+	ctx, recorder, sink := tracedContextWithRaw(t, true, false, "local", "langfuse")
 	const compacted = "fixture saved summary"
 	const failedState = "routing-token-on-http-error"
 	const turnState = "routing-token-from-successful-sse"
@@ -423,6 +426,44 @@ func TestTraceCodexAttempts(t *testing.T) {
 		attr(final, traceModel) != "returned-model" || !strings.Contains(attr(final, traceOutput), "custom_visible") {
 		t.Fatal("final generation is missing model, usage, timing or extra output")
 	}
+	paths, err := filepath.Glob(filepath.Join(temp, "flashclaw-traces", "*", "*", "synthetic-turn-id."+tracing.TurnTraceID(turnCtx)+".jsonl"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	body, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	rows := bytes.Split(bytes.TrimSuffix(body, []byte("\n")), []byte("\n"))
+	require.Len(t, rows, 5)
+	for i, attempt := range attempts {
+		var event struct {
+			Type       string          `json:"type"`
+			Attempt    int             `json:"attempt"`
+			SpanID     string          `json:"span_id"`
+			Parent     string          `json:"parent_span_id"`
+			Input      json.RawMessage `json:"input"`
+			Output     json.RawMessage `json:"output"`
+			HTTPStatus int             `json:"http_status"`
+			Failure    string          `json:"failure_reason"`
+		}
+		require.NoError(t, json.Unmarshal(rows[i+1], &event))
+		assert.Equal(t, "generation.end", event.Type)
+		assert.Equal(t, i+1, event.Attempt)
+		assert.Equal(t, hex.EncodeToString(attempt.SpanId), event.SpanID)
+		assert.Equal(t, hex.EncodeToString(root.SpanId), event.Parent)
+		assert.JSONEq(t, sent[i+1], string(event.Input))
+		switch i {
+		case 0:
+			assert.Equal(t, "reasoning_summary_rejected", event.Failure)
+			assert.Equal(t, http.StatusBadRequest, event.HTTPStatus)
+		case 1:
+			assert.Contains(t, string(event.Output), "synthetic.txt")
+		case 2:
+			assert.Contains(t, string(event.Input), "fixture tool result")
+		}
+	}
+	for _, headerOnly := range []string{failedState, turnState, "compaction-routing-token", testRefresh} {
+		assert.NotContains(t, string(body), headerOnly)
+	}
+
 }
 
 func TestTraceCodexFailedStreams(t *testing.T) {

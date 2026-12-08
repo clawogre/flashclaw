@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -411,11 +413,15 @@ func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
 		}
 		return httptest.NewRecorder().Result(), nil
 	})}
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
 	recorder, err := tracing.New(config.Tracing{
-		CaptureContent: true,
-		Endpoint:       "https://trace.invalid/api/public/otel/v1/traces",
-		PublicKey:      "fixture-public",
-		SecretKey:      "fixture-secret",
+		CaptureContent:   true,
+		Outputs:          []string{"local", "langfuse"},
+		CaptureRawBodies: true,
+		Endpoint:         "https://trace.invalid/api/public/otel/v1/traces",
+		PublicKey:        "fixture-public",
+		SecretKey:        "fixture-secret",
 	}, t.TempDir(), nil, exporter)
 	require.NoError(t, err)
 	closeRecorder := sync.OnceFunc(recorder.Close)
@@ -428,6 +434,24 @@ func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "final reply", reply)
 	closeRecorder()
+
+	paths, err := filepath.Glob(filepath.Join(temp, "flashclaw-traces", "*", "*", "fixture-gemini-turn."+tracing.TurnTraceID(ctx)+".jsonl"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	body, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), geminiFixtureKey)
+	assert.NotContains(t, string(body), "RklOQUw=")
+	lines := bytes.Split(bytes.TrimSuffix(body, []byte("\n")), []byte("\n"))
+	require.Len(t, lines, 3)
+	var generation map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(lines[1], &generation))
+	assert.JSONEq(t, `{"prompt_token_count":12,"candidates_token_count":2,"thoughts_token_count":3,"total":17}`, string(generation["usage"]))
+	for _, key := range []string{"input", "output", "raw_request_gzip_base64", "raw_response_gzip_base64"} {
+		assert.NotContains(t, generation, key)
+	}
+	assert.Equal(t, `"gemini_opaque_state"`, string(generation["input_loss"]))
+	assert.Equal(t, `"gemini_opaque_state"`, string(generation["output_loss"]))
 
 	mu.Lock()
 	defer mu.Unlock()
