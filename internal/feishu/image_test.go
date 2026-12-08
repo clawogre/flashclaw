@@ -352,11 +352,12 @@ func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
 				lark.WithLogger(quietSDK{}), lark.WithHttpClient(newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
 					w := httptest.NewRecorder()
 					w.Header().Set("Content-Type", "application/json")
-					if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+					switch r.URL.Path {
+					case "/open-apis/auth/v3/tenant_access_token/internal":
 						if _, err := io.WriteString(w, syntheticImageToken); err != nil {
 							return nil, errors.New("write synthetic SDK token response")
 						}
-					} else if r.URL.Path == "/open-apis/im/v1/messages" {
+					case "/open-apis/im/v1/messages":
 						notices++
 						assert.Equal(t, http.MethodPost, r.Method)
 						assert.Equal(t, "receive_id_type=chat_id", r.URL.RawQuery)
@@ -368,7 +369,7 @@ func TestPrivateImageFailureAndInadmissibleEvents(t *testing.T) {
 							assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"无法读取这张图片。请重新发送一张清晰的静态图片（JPEG、PNG、GIF 或 WebP，最大 16 MiB）。"}]]}}`, body["content"])
 						}
 						return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_image_notice"}}`), nil
-					} else {
+					default:
 						downloads++
 						if test.status == 0 {
 							t.Error("unexpected resource download")
