@@ -550,8 +550,10 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 	const request = "把 work/report.pdf 发给我"
 	const ref = "work/report.pdf"
 	const fencedList = "- ```text\n  Synthetic report summary.\n  ```"
+	const numberedFence = "1. Prepare\n2. ```go\n   handlers[i](ctx)\n   ```"
 	const marker = artifact.Marker + ` {"kind":"document","path":"` + ref + `"} -->`
 	const listExample = "- ```markdown\n  " + marker + "\n  ```"
+	const numberedExample = "1. Prepare\n2. ```markdown\n   " + marker + "\n   ```"
 	const topLevelExample = fencedList + "\n\n```markdown\n\n" + marker + "\n```"
 	original := []byte("%PDF-1.7\n% original synthetic bytes\n\x00\xff")
 	for _, tc := range []struct {
@@ -561,7 +563,9 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 	}{
 		{name: "natural language sends the existing original", text: request, kinds: []string{"post", "upload_file", "file"}},
 		{name: "intentional trailer after fenced list", text: request, modelText: artifactFinalText(fencedList, "document", ref), wantProse: fencedList, kinds: []string{"post", "upload_file", "file"}},
+		{name: "numbered sibling fence with document trailer", text: request, modelText: artifactFinalText(numberedFence, "document", ref), wantProse: numberedFence, kinds: []string{"post", "upload_file", "file"}},
 		{name: "literal marker in fenced list", text: request, modelText: listExample, wantProse: listExample, kinds: []string{"post"}},
+		{name: "literal marker in numbered sibling fence", text: request, modelText: numberedExample, wantProse: numberedExample, kinds: []string{"post"}},
 		{name: "literal marker in top-level code after fenced list", text: request, modelText: topLevelExample, wantProse: topLevelExample, kinds: []string{"post"}},
 		{name: "absolute original in authorized group", text: "把指定的绝对路径原件发到这个群", absolute: true, group: true, kinds: []string{"post", "upload_file", "file"}},
 		{name: "logical outbound alias uses separate data root", text: "把 media/outbound/report.pdf 发给我", alias: true, kinds: []string{"post", "upload_file", "file"}},
@@ -679,7 +683,11 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 			assert.Equal(t, original, after)
 			if tc.text == request && tc.followUp == "" && len(tc.kinds) > 1 {
 				b.turn(ctx, in)
-				assert.Equal(t, []string{"post", "upload_file", "file", "post"}, fixture.kinds())
+				require.Equal(t, []string{"post", "upload_file", "file", "post"}, fixture.kinds())
+				if tc.wantProse != "" {
+					assert.NotContains(t, fixture.calls[3].content, "flashclaw:attach")
+					assert.NotContains(t, fixture.calls[3].content, ref)
+				}
 			}
 		})
 	}

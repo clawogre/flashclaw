@@ -26,6 +26,7 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 	var visible strings.Builder
 	var fence, rawEnd string
 	var fenceIndent, offset int
+	var items []listItem
 	for i, line := range lines {
 		start := offset
 		offset += len(line)
@@ -51,18 +52,18 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 			if indent-fenceIndent < 4 && strings.HasPrefix(delimiter, fence) && strings.Trim(delimiter, fence[:1]) == "" {
 				fence, fenceIndent = "", 0
 			}
-		case indent >= 4:
 		case isAttachmentMarker(line):
 			markers = append(markers, i)
 			continue
 		default:
-			fence = openingFence(trimmed)
-			if fence == "" {
+			if trimmed != "" {
 				interrupt := i > 0 && strings.Trim(lines[i-1], " \t") != ""
-				fence, fenceIndent = openingListFence(trimmed, indent, interrupt)
+				items, fence, fenceIndent = scanListLine(items, trimmed, indent, interrupt)
 			}
-			if end := markdownRawEnd(trimmed); end != "" && !strings.Contains(strings.ToLower(trimmed[1:]), end) {
-				rawEnd = end
+			if indent < 4 {
+				if end := markdownRawEnd(trimmed); end != "" && !strings.Contains(strings.ToLower(trimmed[1:]), end) {
+					rawEnd = end
+				}
 			}
 		}
 		visible.WriteString(reply[start:offset])
@@ -102,25 +103,67 @@ func markdownIndent(line string, column int) (string, int) {
 	return "", column
 }
 
-// A fence at the start of list content is relative to the item's content column.
-func openingListFence(line string, column int, interrupt bool) (string, int) {
-	for width := listMarkerWidth(line); width != 0; width = listMarkerWidth(line) {
-		// A nonblank preceding line may be a paragraph. Only ordered
-		// markers starting at one can interrupt it.
-		if interrupt && width > 1 && strings.TrimLeft(line[:width-1], "0") != "1" {
-			return "", 0
-		}
-		markerEnd := column + width
-		line, column = markdownIndent(line[width:], markerEnd)
-		if column == markerEnd || column-markerEnd > 4 {
+type listItem struct {
+	content   int
+	delimiter byte
+}
+
+func scanListLine(items []listItem, line string, column int, interrupt bool) ([]listItem, string, int) {
+	var sibling byte
+	for len(items) > 0 && column < items[len(items)-1].content {
+		sibling = items[len(items)-1].delimiter
+		items = items[:len(items)-1]
+	}
+	base := 0
+	if len(items) > 0 {
+		base = items[len(items)-1].content
+	}
+	for column-base < 4 {
+		// A thematic break takes precedence over a list marker.
+		if isThematicBreak(line) {
 			break
 		}
 		if fence := openingFence(line); fence != "" {
-			return fence, column
+			return items, fence, base
 		}
+		width := listMarkerWidth(line)
+		if width == 0 {
+			break
+		}
+		delimiter := line[width-1]
+		markerEnd := column + width
+		content, contentColumn := markdownIndent(line[width:], markerEnd)
+		if contentColumn == markerEnd || contentColumn-markerEnd > 4 {
+			break
+		}
+		// Only a sibling with the same delimiter can continue an ordered
+		// list at a number other than one during a paragraph.
+		if interrupt && delimiter != sibling &&
+			(content == "" || width > 1 && strings.TrimLeft(line[:width-1], "0") != "1") {
+			break
+		}
+		items = append(items, listItem{content: contentColumn, delimiter: delimiter})
+		line, column, base = content, contentColumn, contentColumn
 		interrupt = false
 	}
-	return "", 0
+	return items, "", 0
+}
+
+func isThematicBreak(line string) bool {
+	if line == "" || !strings.ContainsRune("-*_", rune(line[0])) {
+		return false
+	}
+	marker, count := line[0], 0
+	for i := range len(line) {
+		switch line[i] {
+		case marker:
+			count++
+		case ' ', '\t':
+		default:
+			return false
+		}
+	}
+	return count >= 3
 }
 
 func listMarkerWidth(line string) int {

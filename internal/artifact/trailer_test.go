@@ -14,6 +14,11 @@ func TestTrailerAfterListFence(t *testing.T) {
 	}{
 		{name: "explicit close", body: "- ```text\n  example\n  ```", separator: "\n\n", accepted: true},
 		{name: "ordered list and longer close", body: "1) ~~~text\n   " + marker + "\n    ~~~~", separator: "\n\n", accepted: true},
+		{name: "numbered sibling opens fence", body: "1. Prepare\n2. ```go\n   handlers[i](ctx)\n   ```", separator: "\n\n", accepted: true},
+		{name: "sibling after indented continuation", body: "1. Prepare\n   the report\n2. ```\n   " + marker + "\n   ```", separator: "\n\n", accepted: true},
+		{name: "nested sibling opens fence", body: "- 1) Prepare\n  2) ```\n     example\n     ```", separator: "\n\n", accepted: true},
+		{name: "dedent returns to outer sibling", body: "1. Prepare\n   - details\n2. ```\n   example\n   ```", separator: "\n\n", accepted: true},
+		{name: "nested fence on continuation line", body: "1. Prepare\n2. Run\n   ```\n   example\n   ```", separator: "\n\n", accepted: true},
 		{name: "same-line nested list", body: "- - ```\n    example\n    ```", separator: "\n\n", accepted: true},
 		{name: "short and annotated delimiters stay inside code", body: "- ````\n  ```\n  ```` text\n  ````", separator: "\n\n", accepted: true},
 		{name: "unclosed list fence ends on dedent", body: "- ```\r\n  example  \r\n\t" + marker, separator: "\r\n\r\n", accepted: true},
@@ -21,6 +26,13 @@ func TestTrailerAfterListFence(t *testing.T) {
 		{name: "dedented fence opens a top-level example", body: "- ```\n  example\n```", separator: "\n\n"},
 		{name: "top-level HTML after dedent", body: "- ```\n  example\n<PRE>", separator: "\n\n"},
 		{name: "noninitial ordered number cannot interrupt prose", body: "Example\n2. ```\n   ```", separator: "\n\n"},
+		{name: "changed delimiter cannot continue ordered list", body: "1. Prepare\n2) ```\n   ```", separator: "\n\n"},
+		{name: "first marker needs a separator", body: "1.Prepare\n2. ```\n   ```", separator: "\n\n"},
+		{name: "sibling marker needs a separator", body: "1. Prepare\n2.```\n   ```", separator: "\n\n"},
+		{name: "dedented prose clears nested list context", body: "- 1. Prepare\nExample\n  2. ```\n  ```", separator: "\n\n"},
+		{name: "thematic break is not a list before top-level code", body: "- - -\n  ```", separator: "\n\n"},
+		{name: "trailer after thematic break and closed fence", body: "- - -\n  ```\n  ```", separator: "\n\n", accepted: true},
+		{name: "dedented top-level example after numbered sibling", body: "1. Prepare\n2. ```\n   example\n```", separator: "\n\n"},
 		{name: "missing blank separator", body: "- ```\n  example\n  ```", separator: "\n", invalid: true},
 		{name: "blank lines do not dedent code", body: "- ```\n  example", separator: "\n\n  "},
 	} {
@@ -41,4 +53,24 @@ func TestTrailerAfterListFence(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestTrailerAfterNumberedListFenceRespectsFileLimit(t *testing.T) {
+	const body = "1. Prepare\n2. ```go\n   handlers[i](ctx)\n   ```"
+	const first = Marker + ` {"kind":"document","path":"work/report.pdf"} -->`
+	const second = Marker + ` {"kind":"document","path":"work/appendix.pdf"} -->`
+	reply := body + "\n\n" + first + "\n" + second
+
+	text, files, invalid := Trailer(reply, 1)
+	assert.True(t, invalid)
+	assert.Equal(t, body, text)
+	assert.Empty(t, files)
+
+	text, files, invalid = Trailer(reply, 0)
+	assert.False(t, invalid)
+	assert.Equal(t, body, text)
+	assert.Equal(t, []Directive{
+		{Kind: "document", Path: "work/report.pdf"},
+		{Kind: "document", Path: "work/appendix.pdf"},
+	}, files)
 }
