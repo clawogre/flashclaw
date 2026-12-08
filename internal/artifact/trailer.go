@@ -149,6 +149,14 @@ func scanListLine(items []listItem, line string, column int, paragraph bool) ([]
 		markerEnd := column + width
 		content, contentColumn := markdownIndent(line[width:], markerEnd)
 		if contentColumn == markerEnd || contentColumn-markerEnd > 4 {
+			if paragraph && sibling == '.' && delimiter == '.' && len(content) > 0 &&
+				contentColumn == markerEnd && content[0] >= '0' && content[0] <= '9' {
+				// A version or decimal can continue the paragraph. Retain
+				// the list delimiter for a sibling, but never its content indent.
+				inside = items[:depth+1]
+				inside[depth].siblingOnly = true
+				return inside, "", 0, true
+			}
 			// A rejected marker cannot lend the next line the old item's indent.
 			return inside, "", 0, true
 		}

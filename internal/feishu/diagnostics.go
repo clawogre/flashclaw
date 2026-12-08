@@ -52,7 +52,7 @@ func (b bot) sendTurnNotice(ctx context.Context, in incoming, detail, diagnostic
 		return
 	}
 	text := turnprogress.FormatTurnError(detail, diagnostic, timestamp, turnID, reason, b.telemetry.BuildVersion, turnprogress.MaxUTF16)
-	if err := b.notice(ctx, in, encodeSingleNodePost("text", text)); err != nil {
+	if err := b.notice(ctx, in, richText(text)); err != nil {
 		turnprogress.LogTurnError(b.logger, "Feishu turn notice failed", err, "无法确认排障提示已送达。", "notice_send_failed", time.Now())
 	}
 }
@@ -81,7 +81,7 @@ func (b bot) reportTimerFailure(ctx context.Context, mapping feishuMapping, id i
 		return
 	}
 	key := tickerPostKey(mapping, id) + "\x00turn_error"
-	if err := b.timerPost(ctx, scope.ChatID, key, encodeSingleNodePost("text", text)); err != nil {
+	if err := b.timerPost(ctx, scope.ChatID, key, richText(text)); err != nil {
 		turnprogress.LogTurnError(b.logger, "Feishu timer notice failed", err, "无法确认排障提示已送达。", "notice_send_failed", time.Now())
 	}
 }

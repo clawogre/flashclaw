@@ -343,8 +343,8 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		}
 		return "", nil
 	}
-	reply = limit(strings.TrimSpace(reply))
-	if reply == "" {
+	reply = limit(NormalizeReplyWhitespace(ctx, reply))
+	if strings.TrimSpace(reply) == "" {
 		err := errors.New("empty model reply")
 		if prepare != nil && id != 0 {
 			return "", &tickerModelFailure{err}

@@ -76,6 +76,7 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(modelCtx, images))
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
+	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
 	if err != nil || silent {

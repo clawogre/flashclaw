@@ -185,7 +185,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			b.logger.Warn("Feishu inbound image unavailable")
 			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 			defer cancel()
-			if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+			if b.reply(noticeCtx, in, richText(imageFailureNotice)) != nil {
 				b.logger.Warn("Feishu image notice failed")
 			}
 		}
@@ -220,6 +220,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	defer finish()
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
+	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
 	canManage := restart == nil && !in.image && !in.quotedTimer
@@ -470,6 +471,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	})
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
+	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {

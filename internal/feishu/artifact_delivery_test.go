@@ -36,15 +36,19 @@ type artifactFixtureCall struct {
 }
 
 type artifactFixture struct {
-	calls       []artifactFixtureCall
-	uploadSizes []int64
-	uploadNames []string
-	fileNames   []string
-	uploadBytes *bytes.Buffer
-	answer      func(kind, content string) (int, string, error)
+	calls              []artifactFixtureCall
+	uploadSizes        []int64
+	uploadNames        []string
+	fileNames          []string
+	uploadBytes        *bytes.Buffer
+	answer             func(kind, content string) (int, string, error)
+	allowLiteralMarker bool
 }
 
 func (f *artifactFixture) client(t *testing.T, chat string) *lark.Client {
+	encodedMarker, err := json.Marshal(artifact.Marker)
+	require.NoError(t, err)
+	markerInJSON := strings.Trim(string(encodedMarker), `"`)
 	return lark.NewClient("cli_artifactfixture", "synthetic",
 		lark.WithOpenBaseUrl("https://artifact.example.invalid"), lark.WithLogger(quietSDK{}),
 		lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
@@ -98,7 +102,10 @@ func (f *artifactFixture) client(t *testing.T, chat string) *lark.Client {
 				assert.Equal(t, chat, message["receive_id"])
 				assert.Len(t, message["uuid"], 32)
 				kind, content := message["msg_type"], message["content"]
-				assert.NotContains(t, content, artifact.Marker)
+				if !f.allowLiteralMarker {
+					assert.NotContains(t, content, artifact.Marker)
+					assert.NotContains(t, content, markerInJSON)
+				}
 				f.calls = append(f.calls, artifactFixtureCall{kind: kind, content: content, uuid: message["uuid"]})
 				body = fmt.Sprintf(`{"code":0,"data":{"message_id":"om_sent%d","chat_id":%q,"msg_type":%q,"body":{"content":%q}}}`,
 					len(f.calls), chat, kind, content)
@@ -469,6 +476,9 @@ func TestFeishuArtifactImageUploadFallback(t *testing.T) {
 }
 
 func TestFeishuCombinedArtifactReceipts(t *testing.T) {
+	const markdown = "**Fixture result**\r\n\r\n```text\r\n<ssh://demo@example.invalid>\r\nvalues[i](x)  \r\n```"
+	const markdownRow = `[{"tag":"md","text":%q}]`
+	const imageRow = `[{"tag":"img","image_key":"image_fixture_1"}]`
 	for _, tc := range []struct {
 		name, body string
 		status     int
@@ -495,8 +505,8 @@ func TestFeishuCombinedArtifactReceipts(t *testing.T) {
 			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "画一张图"}
 			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
 			fixtureArtifactPNG(t, turn.workspace, dir+"/plot.png", 0)
-			reply := turn.filter(artifactFinal("photo", dir+"/plot.png"))
-			require.Equal(t, "**Fixture result**", reply)
+			reply := turn.filter(artifactFinalText(markdown, "photo", dir+"/plot.png"))
+			require.Equal(t, markdown, reply)
 			require.Len(t, turn.files, 1)
 			fixture := &artifactFixture{answer: func(kind, content string) (int, string, error) {
 				if kind == "post" && strings.Contains(content, "image_fixture") {
@@ -509,10 +519,12 @@ func TestFeishuCombinedArtifactReceipts(t *testing.T) {
 				return sendPost(ctx, api, in, content)
 			}}
 			require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
-			assert.Equal(t, tc.kinds, fixture.kinds())
-			require.GreaterOrEqual(t, len(fixture.calls), 2)
-			assert.Contains(t, fixture.calls[1].content, `"tag":"img"`)
-			assert.Contains(t, fixture.calls[1].content, `"tag":"md"`)
+			require.Equal(t, tc.kinds, fixture.kinds())
+			assert.JSONEq(t, fmt.Sprintf(`{"zh_cn":{"content":[`+markdownRow+`,`+imageRow+`]}}`, markdown), fixture.calls[1].content)
+			if tc.kinds[len(tc.kinds)-1] == "image" {
+				assert.JSONEq(t, fmt.Sprintf(`{"zh_cn":{"content":[`+markdownRow+`]}}`, markdown), fixture.calls[2].content)
+				assert.JSONEq(t, `{"image_key":"image_fixture_1"}`, fixture.calls[3].content)
+			}
 			if tc.report != "" {
 				assert.Contains(t, fixture.calls[len(fixture.calls)-1].content, tc.report)
 			}
@@ -553,6 +565,8 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 	const numberedFence = "1. Prepare\n2. ```go\n   handlers[i](ctx)\n   ```"
 	const headingFence = "## Report\n2. ```text\n   Synthetic report summary.\n   ```"
 	const lazyFence = "1. Prepare\nthe report\n2. ```text\n   Synthetic report summary.\n   ```"
+	const versionFence = "\r\n1. Prepare\r\n2.1 release\r\n2. ```text\r\n   Synthetic report summary.  \r\n   ```"
+	const decimalFence = "1. Prepare\n3.14 is the estimate\n2. ```text\n   Synthetic report summary.\n   ```"
 	const marker = artifact.Marker + ` {"kind":"document","path":"` + ref + `"} -->`
 	const listExample = "- ```markdown\n  " + marker + "\n  ```"
 	const numberedExample = "1. Prepare\n2. ```markdown\n   " + marker + "\n   ```"
@@ -560,6 +574,9 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 	const changedDelimiterExample = "1. Prepare\n2) ```\n   ```\n\n" + marker
 	const changedDelimiterAfterProse = "1. Prepare\nthe report\n2) ```\n   ```\n\n" + marker
 	const missingPaddingExample = "1. Prepare\n2.```\n   ```\n\n" + marker
+	const versionChangedDelimiter = "1. Prepare\n2.1 release\n2) ```\n   ```\n\n" + marker
+	const versionBareFence = "1. Prepare\n2.1 release\n   ```\n   example\n\n" + marker
+	const decimalMissingPadding = "1. Prepare\n3.14 is the estimate\n2.```\n   ```\n\n" + marker
 	original := []byte("%PDF-1.7\n% original synthetic bytes\n\x00\xff")
 	for _, tc := range []struct {
 		name, text, modelText, followUp, wantProse                                            string
@@ -571,12 +588,18 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 		{name: "numbered sibling fence with document trailer", text: request, modelText: artifactFinalText(numberedFence, "document", ref), wantProse: numberedFence, kinds: []string{"post", "upload_file", "file"}},
 		{name: "ordered fence after ATX heading with document trailer", text: request, modelText: artifactFinalText(headingFence, "document", ref), wantProse: headingFence, kinds: []string{"post", "upload_file", "file"}},
 		{name: "ordered sibling after lazy prose with document trailer", text: request, modelText: artifactFinalText(lazyFence, "document", ref), wantProse: lazyFence, kinds: []string{"post", "upload_file", "file"}},
+		{name: "ordered sibling after lazy version with document trailer", text: request, modelText: artifactFinalText(versionFence, "document", ref), wantProse: versionFence, kinds: []string{"post", "upload_file", "file"}},
+		{name: "ordered sibling after lazy decimal with document trailer", text: request, modelText: artifactFinalText(decimalFence, "document", ref), wantProse: decimalFence, kinds: []string{"post", "upload_file", "file"}},
 		{name: "literal marker in fenced list", text: request, modelText: listExample, wantProse: listExample, kinds: []string{"post"}},
 		{name: "literal marker in numbered sibling fence", text: request, modelText: numberedExample, wantProse: numberedExample, kinds: []string{"post"}},
 		{name: "literal marker in top-level code after fenced list", text: request, modelText: topLevelExample, wantProse: topLevelExample, kinds: []string{"post"}},
 		{name: "changed list delimiter does not authorize delivery", text: request, modelText: changedDelimiterExample, wantProse: changedDelimiterExample, kinds: []string{"post"}},
 		{name: "lazy prose does not bridge a changed delimiter for delivery", text: request, modelText: changedDelimiterAfterProse, wantProse: changedDelimiterAfterProse, kinds: []string{"post"}},
 		{name: "missing list padding does not authorize delivery", text: request, modelText: missingPaddingExample, wantProse: missingPaddingExample, kinds: []string{"post"}},
+		{name: "lazy version does not bridge a changed delimiter", text: request, modelText: versionChangedDelimiter, wantProse: versionChangedDelimiter, kinds: []string{"post"}},
+		{name: "bare fence after lazy version keeps trailer literal", text: request, modelText: versionBareFence, wantProse: versionBareFence, kinds: []string{"post"}},
+		{name: "lazy decimal does not excuse missing list padding", text: request, modelText: decimalMissingPadding, wantProse: decimalMissingPadding, kinds: []string{"post"}},
+		{name: "trailer after version fence still needs a blank line", text: request, modelText: versionFence + "\n" + marker, wantProse: versionFence + "\n\n附件指令无效，整批附件均未发送。", kinds: []string{"post"}},
 		{name: "absolute original in authorized group", text: "把指定的绝对路径原件发到这个群", absolute: true, group: true, kinds: []string{"post", "upload_file", "file"}},
 		{name: "logical outbound alias uses separate data root", text: "把 media/outbound/report.pdf 发给我", alias: true, kinds: []string{"post", "upload_file", "file"}},
 		{name: "generate at normal path", text: "生成 PDF", generate: true, kinds: []string{"post", "upload_file", "file"}},
@@ -645,7 +668,7 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 				ctx = queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1},
 					lane: &lane{waiting: []laneWork{{message: next}}}, scope: scopeFor(fixtureConfig, in)}
 			}
-			fixture := &artifactFixture{uploadBytes: new(bytes.Buffer)}
+			fixture := &artifactFixture{uploadBytes: new(bytes.Buffer), allowLiteralMarker: strings.Contains(tc.wantProse, artifact.Marker)}
 			api := fixture.client(t, in.chat)
 			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(),
 				artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {

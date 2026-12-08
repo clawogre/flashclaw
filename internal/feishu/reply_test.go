@@ -200,7 +200,7 @@ func TestOfflineFeishuSmilePost(t *testing.T) {
 	}
 }
 
-func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
+func TestBotFinalMarkdownPost(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		reply      string
@@ -210,26 +210,70 @@ func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
 		{"marker only", ":feishu-SMILE:", `{"zh_cn":{"content":[[{"tag":"md","text":":feishu-SMILE:"}]]}}`, false},
 		{"mixed plain text", "你好  :feishu-SMILE:  👋", `{"zh_cn":{"content":[[{"tag":"md","text":"你好  :feishu-SMILE:  👋"}]]}}`, false},
 		{"Markdown and Unicode", "**你好** 👋 :feishu-SMILE:", `{"zh_cn":{"content":[[{"tag":"md","text":"**你好** 👋 :feishu-SMILE:"}]]}}`, false},
-		{"literal brackets and rejection", "[OK] :feishu-SMILE: 👋", `{"zh_cn":{"content":[[{"tag":"text","text":"[OK] :feishu-SMILE: 👋"}]]}}`, true},
+		{"literal brackets and rejection", "[OK] :feishu-SMILE: 👋", `{"zh_cn":{"content":[[{"tag":"md","text":"[OK] :feishu-SMILE: 👋"}]]}}`, true},
+		{"subscript calls and bold", "**Run**\n\n```go\nhandlers[i](ctx)\n```\n\nThen `handlers[i](ctx)`.", `{"zh_cn":{"content":[[{"tag":"md","text":"**Run**\n\n\u0060\u0060\u0060go\nhandlers[i](ctx)\n\u0060\u0060\u0060\n\nThen \u0060handlers[i](ctx)\u0060."}]]}}`, false},
+		{"indented code at start", "    handlers[i](ctx)\n\thandlers[j](ctx)\n\n    handlers[k](ctx)  ",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"    handlers[i](ctx)\n\thandlers[j](ctx)\n\n    handlers[k](ctx)  "}]]}}`, false},
+		{"indented code between paragraphs", "Before\n    [inline](/doc)\n\n\thandlers[i](ctx)\n \t\n    [ref]: /doc <ssh://host>\n    <at user_id=\"all\"></at> ![pic](img_v3_fixture)\n[after](/doc)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"Before\n    [inline]\\(/doc)\n\n\thandlers[i](ctx)\n \t\n    [ref]: /doc <ssh://host>\n    \\<at user_id=\"all\">\\</at> \\!\\[pic](img_v3_fixture)\n[after]\\(/doc)"}]]}}`, false},
+		{"indented list paragraph", "- First paragraph\n\n    [nested](/doc)\n\n[after](/doc)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- First paragraph\n\n    [nested]\\(/doc)\n\n[after]\\(/doc)"}]]}}`, false},
+		{"indented list code and adjacent paragraph", "- Execute:\n\n      handlers[i](ctx)\n      handlers[j](ctx)\n\n      [ref]: /doc <ssh://host>\n      <at user_id=\"all\"></at> ![pic](img_v3_fixture)\n    [after](/doc)\n      [continuation](/doc)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- Execute:\n\n      handlers[i](ctx)\n      handlers[j](ctx)\n\n      [ref]: /doc <ssh://host>\n      \\<at user_id=\"all\">\\</at> \\!\\[pic](img_v3_fixture)\n    [after]\\(/doc)\n      [continuation]\\(/doc)"}]]}}`, false},
+		{"list code cannot interrupt item paragraph", "- Execute:\n      [continuation](/doc)\n\n      handlers[i](ctx)\n[after](/doc)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- Execute:\n      [continuation]\\(/doc)\n\n      handlers[i](ctx)\n[after]\\(/doc)"}]]}}`, false},
+		{"nested and ordered list code columns", "10. Outer\n    - Execute:\n\n        [nested](/doc)\n\n          handlers[i](ctx)\n    [outer](/doc)\n\n        handlers[j](ctx)\n11. [sibling](/doc)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"10. Outer\n    - Execute:\n\n        [nested]\\(/doc)\n\n          handlers[i](ctx)\n    [outer]\\(/doc)\n\n        handlers[j](ctx)\n11. [sibling]\\(/doc)"}]]}}`, false},
+		{"indented code after closed fence", "```go\nhandlers[i](ctx)\n```\n    handlers[j](ctx)\n[after](/doc)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"\u0060\u0060\u0060go\nhandlers[i](ctx)\n\u0060\u0060\u0060\n    handlers[j](ctx)\n[after]\\(/doc)"}]]}}`, false},
+		{"quoted tilde fence", "> ~~~go\n> handlers[i](ctx)\n> ~~~\n\n[manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"> ~~~go\n> handlers[i](ctx)\n> ~~~\n\n[manual]\\(/ref)"}]]}}`, false},
+		{"quoted backtick fence", "> ```go\n> handlers[i](ctx)\n> ```\n\n[manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"> \u0060\u0060\u0060go\n> handlers[i](ctx)\n> \u0060\u0060\u0060\n\n[manual]\\(/ref)"}]]}}`, false},
+		{"nested quote fence with Feishu extensions", "> > ~~~go\r\n>> handlers[i](ctx) <at user_id=\"fixture\"></at> ![pic](img_v3_fixture)\r\n> > ~~~\r\n> [manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"> > ~~~go\r\n>> handlers[i](ctx) \\<at user_id=\"fixture\">\\</at> \\!\\[pic](img_v3_fixture)\r\n> > ~~~\r\n> [manual]\\(/ref)"}]]}}`, false},
+		{"quote fence inside list", "- > ~~~go\n  > handlers[i](ctx)\n  > ~~~\n  [manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- > ~~~go\n  > handlers[i](ctx)\n  > ~~~\n  [manual]\\(/ref)"}]]}}`, false},
+		{"list fence inside quote", ">- ~~~go\n>   handlers[i](ctx)\n>   ~~~\n>   [manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":">- ~~~go\n>   handlers[i](ctx)\n>   ~~~\n>   [manual]\\(/ref)"}]]}}`, false},
+		{"missing quote prefix ends fence", "> ```go\n> handlers[i](ctx)\n[manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"> \u0060\u0060\u0060go\n> handlers[i](ctx)\n[manual]\\(/ref)"}]]}}`, false},
+		{"fence after list marker", "- ```go\n  handlers[i](ctx)\n  ```\n\n[manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- \u0060\u0060\u0060go\n  handlers[i](ctx)\n  \u0060\u0060\u0060\n\n[manual]\\(/ref)"}]]}}`, false},
+		{"fence after same-line nested bullets", "- - ```go\n    handlers[i](ctx)\n    ```\n\n[manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- - \u0060\u0060\u0060go\n    handlers[i](ctx)\n    \u0060\u0060\u0060\n\n[manual]\\(/ref)"}]]}}`, false},
+		{"same-line mixed lists with tab padding and sibling", "10.\t+\t~~~go\n\t\thandlers[i](ctx)\n\t\t   ~~~\n\n\t\t[inside](/ref)\n\t+ [sibling](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"10.\t+\t~~~go\n\t\thandlers[i](ctx)\n\t\t   ~~~\n\n\t\t[inside]\\(/ref)\n\t+ [sibling]\\(/ref)"}]]}}`, false},
+		{"excess padding before nested fence", "- -     ~~~go\n    [manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- -     ~~~go\n    [manual]\\(/ref)"}]]}}`, false},
+		{"nested ordered list fence and Feishu extensions", "- Outer\n\n  10. ~~~~go\n      - ~~~text\n      ~~~\n          ~~~~\n\n      handlers[i](ctx) <at user_id=\"all\"></at> ![pic](img_v3_fixture)\n       ~~~~~\n      [manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- Outer\n\n  10. ~~~~go\n      - ~~~text\n      ~~~\n          ~~~~\n\n      handlers[i](ctx) \\<at user_id=\"all\">\\</at> \\!\\[pic](img_v3_fixture)\n       ~~~~~\n      [manual]\\(/ref)"}]]}}`, false},
+		{"list fence ends at dedent", "- Outer\n  - ```go\n    handlers[i](ctx)\n\n  [manual](/ref)\n  ```\n  handlers[j](ctx)\n  ```\n  [after](/doc)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"- Outer\n  - \u0060\u0060\u0060go\n    handlers[i](ctx)\n\n  [manual]\\(/ref)\n  \u0060\u0060\u0060\n  handlers[j](ctx)\n  \u0060\u0060\u0060\n  [after]\\(/doc)"}]]}}`, false},
+		{"list marker inside indented code", "    - ```go\n    handlers[i](ctx)\n\n[manual](/ref)",
+			`{"zh_cn":{"content":[[{"tag":"md","text":"    - \u0060\u0060\u0060go\n    handlers[i](ctx)\n\n[manual]\\(/ref)"}]]}}`, false},
+		{"SSH command and bold", "**Clone**\n\n```sh\ngit clone git@example.org:team/repo.git\n```", `{"zh_cn":{"content":[[{"tag":"md","text":"**Clone**\n\n\u0060\u0060\u0060sh\ngit clone git@example.org:team/repo.git\n\u0060\u0060\u0060"}]]}}`, false},
+		{"email", "Email user@example.org.", `{"zh_cn":{"content":[[{"tag":"md","text":"Email user@example.org."}]]}}`, false},
+		{"one line", "One line.", `{"zh_cn":{"content":[[{"tag":"md","text":"One line."}]]}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, accepted := accept(fixtureConfig, fixtureEvent(t))
 			require.True(t, accepted)
 			core, logs := observer.New(zap.WarnLevel)
 			posts := 0
+			api := markdownPostFixture(t, func(body map[string]string) {
+				posts++
+				assert.Equal(t, in.chat, body["receive_id"])
+				assert.Equal(t, "d5084c312ad91745717a789c1749aafa", body["uuid"])
+				assert.JSONEq(t, tc.content, body["content"])
+			}, tc.rejectPost)
 			b := bot{
 				cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core),
 				model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
 					return tc.reply, nil
 				}),
-				reply: func(_ context.Context, target incoming, content string) error {
-					posts++
-					assert.Equal(t, in, target)
-					assert.Equal(t, tc.content, content)
-					if tc.rejectPost {
-						return errors.New("fixture-secret")
-					}
-					return nil
+				reply: func(ctx context.Context, target incoming, content string) error {
+					return sendPost(ctx, api, target, content)
 				},
 			}
 			b.turn(t.Context(), in)
@@ -246,4 +290,68 @@ func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDebugMarkdownPost(t *testing.T) {
+	for _, chat := range []string{"oc_private", "oc_group"} {
+		t.Run(chat, func(t *testing.T) {
+			const id = "om_debugpost"
+			var posts []map[string]string
+			api := markdownPostFixture(t, func(body map[string]string) {
+				posts = append(posts, body)
+			}, false)
+			b := bot{cfg: fixtureConfig, logger: zap.NewNop(),
+				reply: func(ctx context.Context, in incoming, content string) error {
+					return sendPost(ctx, api, in, content)
+				},
+			}
+			q := newInbox(t.Context(), b.cfg, b.turn)
+			q.debug = b.debugCommand
+			defer q.close()
+			event := questionTextEvent(t, chat == "oc_group", chat, id, "", "/debug")
+			in, accepted := accept(b.cfg, event)
+			require.True(t, accepted, "debug fixture must pass event admission")
+			require.Equal(t, id, in.id)
+			require.NoError(t, b.receiver(q)(t.Context(), event))
+			q.workers.Wait()
+
+			require.Len(t, posts, 1)
+			assert.Equal(t, chat, posts[0]["receive_id"])
+			assert.Equal(t, "747571d7142cf4509145a075d99d90af", posts[0]["uuid"])
+			var post struct {
+				Zh struct {
+					Content [][]struct{ Tag, Text string }
+				} `json:"zh_cn"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(posts[0]["content"]), &post))
+			require.Len(t, post.Zh.Content, 1)
+			require.Len(t, post.Zh.Content[0], 1)
+			assert.Equal(t, "md", post.Zh.Content[0][0].Tag)
+			assert.Contains(t, post.Zh.Content[0][0].Text, "空闲")
+		})
+	}
+}
+
+func markdownPostFixture(t *testing.T, capture func(map[string]string), reject bool) *lark.Client {
+	t.Helper()
+	return lark.NewClient("cli_markdownfixture", "fake-value",
+		lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+		lark.WithLogger(quietSDK{}),
+		lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, http.MethodPost, req.Method)
+			if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+				return fixtureResponse(http.StatusOK, syntheticImageToken), nil
+			}
+			assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+			assert.Equal(t, "receive_id_type=chat_id", req.URL.RawQuery)
+			var body map[string]string
+			if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
+				assert.Equal(t, "post", body["msg_type"])
+				capture(body)
+			}
+			if reject {
+				return fixtureResponse(http.StatusBadRequest, `{"code":123456789,"msg":"fixture-secret"}`), nil
+			}
+			return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_markdown"}}`), nil
+		})))
 }
