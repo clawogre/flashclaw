@@ -27,6 +27,7 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 	var fence, rawEnd string
 	var fenceIndent, offset int
 	var items []listItem
+	var paragraph bool
 	for i, line := range lines {
 		start := offset
 		offset += len(line)
@@ -54,15 +55,20 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 			}
 		case isAttachmentMarker(line):
 			markers = append(markers, i)
+			paragraph = false
 			continue
 		default:
-			if trimmed != "" {
-				interrupt := i > 0 && strings.Trim(lines[i-1], " \t") != ""
-				items, fence, fenceIndent = scanListLine(items, trimmed, indent, interrupt)
+			if trimmed == "" {
+				paragraph = false
+			} else {
+				items, fence, fenceIndent, paragraph = scanListLine(items, trimmed, indent, paragraph)
 			}
 			if indent < 4 {
-				if end := markdownRawEnd(trimmed); end != "" && !strings.Contains(strings.ToLower(trimmed[1:]), end) {
-					rawEnd = end
+				if end := markdownRawEnd(trimmed); end != "" {
+					paragraph = false
+					if !strings.Contains(strings.ToLower(trimmed[1:]), end) {
+						rawEnd = end
+					}
 				}
 			}
 		}
@@ -104,27 +110,36 @@ func markdownIndent(line string, column int) (string, int) {
 }
 
 type listItem struct {
-	content   int
-	delimiter byte
+	content     int
+	delimiter   byte
+	siblingOnly bool
 }
 
-func scanListLine(items []listItem, line string, column int, interrupt bool) ([]listItem, string, int) {
-	var sibling byte
-	for len(items) > 0 && column < items[len(items)-1].content {
-		sibling = items[len(items)-1].delimiter
-		items = items[:len(items)-1]
+func scanListLine(items []listItem, line string, column int, paragraph bool) ([]listItem, string, int, bool) {
+	depth := len(items)
+	for depth > 0 && (items[depth-1].siblingOnly || column < items[depth-1].content) {
+		depth--
 	}
+	inside := items[:depth]
 	base := 0
-	if len(items) > 0 {
-		base = items[len(items)-1].content
+	if depth > 0 {
+		base = inside[depth-1].content
+	}
+	var sibling byte
+	if depth < len(items) && column < items[depth].content {
+		sibling = items[depth].delimiter
 	}
 	for column-base < 4 {
-		// A thematic break takes precedence over a list marker.
-		if isThematicBreak(line) {
-			break
+		if line == "" || isThematicBreak(line) || isATXHeading(line) ||
+			paragraph && sibling == 0 && strings.Trim(strings.TrimRight(line, " \t"), "=") == "" {
+			return inside, "", 0, false
+		}
+		if line[0] == '>' {
+			// A quote opens a block and can itself contain a lazy paragraph.
+			return inside, "", 0, true
 		}
 		if fence := openingFence(line); fence != "" {
-			return items, fence, base
+			return inside, fence, base, false
 		}
 		width := listMarkerWidth(line)
 		if width == 0 {
@@ -138,15 +153,27 @@ func scanListLine(items []listItem, line string, column int, interrupt bool) ([]
 		}
 		// Only a sibling with the same delimiter can continue an ordered
 		// list at a number other than one during a paragraph.
-		if interrupt && delimiter != sibling &&
+		if paragraph && delimiter != sibling &&
 			(content == "" || width > 1 && strings.TrimLeft(line[:width-1], "0") != "1") {
 			break
 		}
-		items = append(items, listItem{content: contentColumn, delimiter: delimiter})
+		inside = append(inside, listItem{content: contentColumn, delimiter: delimiter})
 		line, column, base = content, contentColumn, contentColumn
-		interrupt = false
+		paragraph, sibling = false, 0
 	}
-	return items, "", 0
+	if paragraph && sibling != 0 {
+		// A lazy dedent across multiple items can resume at the outer
+		// sibling, but subsequent indentation cannot revive the deeper list.
+		inside = items[:depth+1]
+		inside[depth].siblingOnly = inside[depth].siblingOnly || len(items) > depth+1
+	}
+	return inside, "", 0, paragraph || column-base < 4
+}
+
+func isATXHeading(line string) bool {
+	rest := strings.TrimLeft(line, "#")
+	width := len(line) - len(rest)
+	return width >= 1 && width <= 6 && (rest == "" || rest[0] == ' ' || rest[0] == '\t')
 }
 
 func isThematicBreak(line string) bool {
