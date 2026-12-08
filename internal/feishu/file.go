@@ -291,7 +291,7 @@ func (b bot) reportFileFailure(ctx context.Context, in incoming) {
 	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
 	in.replyUUIDSuffix = "\x00file_failure"
-	if b.reply(request, in, encodeSingleNodePost("text", fileFailureNotice)) != nil {
+	if b.reply(request, in, richText(fileFailureNotice)) != nil {
 		b.logger.Warn("Feishu file notice failed")
 	}
 }

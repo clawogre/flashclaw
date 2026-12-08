@@ -1,6 +1,24 @@
 package conversation
 
-import "context"
+import (
+	"context"
+	"strings"
+)
+
+type preserveReplyWhitespaceKey struct{}
+
+// WithPreservedReplyWhitespace keeps whitespace significant to the transport.
+func WithPreservedReplyWhitespace(ctx context.Context) context.Context {
+	return context.WithValue(ctx, preserveReplyWhitespaceKey{}, true)
+}
+
+// NormalizeReplyWhitespace applies the transport's final-reply whitespace policy.
+func NormalizeReplyWhitespace(ctx context.Context, text string) string {
+	if preserve, _ := ctx.Value(preserveReplyWhitespaceKey{}).(bool); preserve {
+		return text
+	}
+	return strings.TrimSpace(text)
+}
 
 type finalReplyFilterKey struct{}
 

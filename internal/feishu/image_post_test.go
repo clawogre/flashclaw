@@ -323,7 +323,7 @@ func TestFeishuGroupImagePost(t *testing.T) {
 			assert.Equal(t, tc.calls, calls)
 			switch {
 			case tc.failure:
-				assert.Equal(t, []string{encodeSingleNodePost("text", imageFailureNotice)}, posts)
+				assert.Equal(t, []string{richText(imageFailureNotice)}, posts)
 				assert.Zero(t, pixels)
 			case tc.calls == 0:
 				assert.Empty(t, posts)
