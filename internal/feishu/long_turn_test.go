@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -33,7 +35,17 @@ func TestFeishuLongQueuedTurn(t *testing.T) {
 				work, _, observeStop, closeService := conversation.ServiceShutdown(intake)
 				defer closeService()
 				channels := testChannels(t)
-				var requestTimes []time.Duration
+				var (
+					mu             sync.Mutex
+					requestTimes   []time.Duration
+					posts, notices int
+				)
+				// Waiting for quiescence does not protect against later callbacks.
+				snapshot := func() ([]time.Duration, int, int) {
+					mu.Lock()
+					defer mu.Unlock()
+					return slices.Clone(requestTimes), posts, notices
+				}
 				var start time.Time
 				provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "Feishu long turn fixture",
 					&http.Client{Timeout: 45 * time.Second, Transport: skillTransport(func(req *http.Request) (*http.Response, error) {
@@ -44,14 +56,16 @@ func TestFeishuLongQueuedTurn(t *testing.T) {
 						if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 							return nil, err
 						}
+						mu.Lock()
 						requestTimes = append(requestTimes, time.Since(start))
+						step := len(requestTimes)
+						mu.Unlock()
 						var results []string
 						for _, message := range body.Messages {
 							if message.Role == "tool" {
 								results = append(results, message.Content)
 							}
 						}
-						step := len(requestTimes)
 						assert.Len(t, results, step-1)
 						for _, result := range results {
 							assert.JSONEq(t, `{"reason":"timeout"}`, result)
@@ -67,14 +81,15 @@ func TestFeishuLongQueuedTurn(t *testing.T) {
 						}
 					})})
 				require.NoError(t, err)
-				var posts, notices int
 				api := lark.NewClient("cli_longturnfixture", fixtureConfig.AppSecret,
 					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
 					lark.WithHttpClient(newImageBoundHTTPClient(traceTransport(func(req *http.Request) (*http.Response, error) {
 						if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 							return fixtureResponse(http.StatusOK, syntheticImageToken), nil
 						}
+						mu.Lock()
 						posts++
+						mu.Unlock()
 						deadline, bounded := req.Context().Deadline()
 						assert.True(t, bounded)
 						assert.Equal(t, sdkRequestTimeout, time.Until(deadline))
@@ -96,7 +111,9 @@ func TestFeishuLongQueuedTurn(t *testing.T) {
 						return sendPost(ctx, api, in, content)
 					},
 					notice: func(context.Context, incoming, string) error {
+						mu.Lock()
 						notices++
+						mu.Unlock()
 						return nil
 					},
 				}
@@ -105,25 +122,29 @@ func TestFeishuLongQueuedTurn(t *testing.T) {
 				start = time.Now()
 				require.NoError(t, b.receiver(q)(intake, fixtureEvent(t)))
 				synctest.Wait()
-				require.Equal(t, []time.Duration{0}, requestTimes)
+				times, _, _ := snapshot()
+				require.Equal(t, []time.Duration{0}, times)
 				time.Sleep(11 * time.Minute)
 				synctest.Wait()
-				require.Equal(t, []time.Duration{0, 6 * time.Minute}, requestTimes)
-				require.Zero(t, posts)
-				require.Zero(t, notices)
+				times, sent, notified := snapshot()
+				require.Equal(t, []time.Duration{0, 6 * time.Minute}, times)
+				require.Zero(t, sent)
+				require.Zero(t, notified)
 				if tc.shutdown {
 					stop()
 					observeStop()
-					q.workers.Wait()
-					assert.Equal(t, 11*time.Minute, time.Since(start))
-					assert.Equal(t, []time.Duration{0, 6 * time.Minute}, requestTimes)
-					assert.Zero(t, posts)
-				} else {
-					q.workers.Wait()
-					assert.Equal(t, []time.Duration{0, 6 * time.Minute, 12 * time.Minute}, requestTimes)
-					assert.Equal(t, 1, posts)
 				}
-				assert.Zero(t, notices)
+				q.workers.Wait()
+				times, sent, notified = snapshot()
+				if tc.shutdown {
+					assert.Equal(t, 11*time.Minute, time.Since(start))
+					assert.Equal(t, []time.Duration{0, 6 * time.Minute}, times)
+					assert.Zero(t, sent)
+				} else {
+					assert.Equal(t, []time.Duration{0, 6 * time.Minute, 12 * time.Minute}, times)
+					assert.Equal(t, 1, sent)
+				}
+				assert.Zero(t, notified)
 			})
 		})
 	}
