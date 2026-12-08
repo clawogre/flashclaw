@@ -162,7 +162,7 @@ func (s countedImageReads) Get(ctx context.Context, id string) (vision.Image, er
 }
 
 func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
-	for _, scenario := range []string{"success", "missing image", "upstream input limit", "send failure", "oversized output"} {
+	for _, scenario := range []string{"success", "missing image", "upstream input limit", "send failure", "reserved marker output"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
@@ -196,7 +196,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			}
 			initial := put(3)
 			literal := "image://" + strings.Repeat("0", 40) + ".png"
-			oldBody := strings.Repeat("雪", requestBudget/3+1)
+			oldBody := strings.Repeat("雪", (1<<20)/3+1)
 			first := finishTestTurn(t, store, scope, sqlite.Input{Body: oldBody, ImageIDs: []string{initial}}, "silent", day)
 			epoch, err := store.ActiveEpoch(ctx, scope)
 			require.NoError(t, err)
@@ -265,8 +265,8 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 					return "", conversation.ErrCompactionInputTooLarge
 				case "send failure":
 					return "", errors.New("synthetic send failure")
-				case "oversized output":
-					return strings.Repeat("x", outputBudget+1), nil
+				case "reserved marker output":
+					return markerLine("unexpected"), nil
 				default:
 					return addition, nil
 				}

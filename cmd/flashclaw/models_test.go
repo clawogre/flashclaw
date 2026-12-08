@@ -723,3 +723,28 @@ func TestXProxyProviderRejectsCredentials(t *testing.T) {
 		assert.NotContains(t, err.Error(), "fixture-key")
 	}
 }
+
+func TestChatTokenBudgetComposition(t *testing.T) {
+	type budgeted interface{ ChatTokenBudget() int64 }
+	for _, tc := range []struct {
+		configured, want int64
+	}{{0, 200_000}, {400_000, 400_000}} {
+		t.Run(fmt.Sprint(tc.want), func(t *testing.T) {
+			cfg := config.Config{
+				ChatTokenBudget: tc.configured,
+				Providers: map[string]config.Provider{
+					"compatible": {Backend: "openai-compatible", BaseURL: "https://fixture.invalid/v1", APIKey: "synthetic-key"},
+					"local":      {Backend: "x-proxy", BaseURL: "http://127.0.0.1:8321/v1"},
+				},
+				Model: config.Model{Ref: "compatible/chat"},
+			}
+			models, err := modelsFromConfig(cfg, "", nil, nil)
+			require.NoError(t, err)
+			require.Equal(t, tc.want, models.ChatTokenBudget())
+			require.Equal(t, tc.want, models.Model.(budgeted).ChatTokenBudget())
+			chosen, err := models.ResolveTopicModel("local/chat")
+			require.NoError(t, err)
+			require.Equal(t, tc.want, chosen.(fixedTurnModel).Model.(budgeted).ChatTokenBudget())
+		})
+	}
+}

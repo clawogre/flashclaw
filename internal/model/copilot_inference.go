@@ -1,7 +1,6 @@
 package model
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -223,6 +222,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 	}()
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
 	if err != nil {
+		generation.NotDispatched()
 		return openAIChoice{}, err
 	}
 	defer release()
@@ -252,7 +252,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 	// arguments. Raw SSE may contain credentials anywhere, including in fields
 	// deliberately ignored by both protocol parsers.
 	loss = "untrusted_sse_wire"
-	choice, err := c.readStream(resp.Body, generation)
+	choice, err := c.readStream(resp.Body, generation, IsBackgroundMemory(operation))
 	if err != nil {
 		if dispatch.Err() != nil {
 			return openAIChoice{}, dispatch.Err()
@@ -320,18 +320,22 @@ func safeCopilotTraceJSON(raw []byte, token string) bool {
 }
 
 // Consume only completed output. Partial calls must never reach the tool loop.
-func (c *copilotInference) readStream(body io.Reader, generation *tracing.Generation) (openAIChoice, error) {
+func (c *copilotInference) readStream(body io.Reader, generation *tracing.Generation, unbounded bool) (openAIChoice, error) {
 	const streamLimit = 16 << 20
-	reader := bufio.NewScanner(io.LimitReader(body, streamLimit+1))
-	reader.Buffer(make([]byte, 4096), 4<<20)
+	if !unbounded {
+		body = io.LimitReader(body, streamLimit+1)
+	}
+	reader := NewInferenceLines(body, 4096, 4<<20, unbounded)
 	var data bytes.Buffer
 	var claude claudeStream
 	total := 0
 	for reader.Scan() {
 		line := reader.Bytes()
-		total += len(line) + 1
-		if total > streamLimit {
-			break
+		if !unbounded {
+			total += len(line) + 1
+			if total > streamLimit {
+				break
+			}
 		}
 		if payload, ok := bytes.CutPrefix(line, []byte("data:")); ok {
 			if data.Len() > 0 {

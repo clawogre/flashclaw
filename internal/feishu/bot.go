@@ -302,7 +302,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		outcome = err
 		if restart == nil {
 			tracker.SetPhase(busyturn.Send)
-			b.reportModelFailure(ctx, queueTurn, in, err, turnID)
+			b.reportModelFailure(ctx, in, err, turnID)
 		} else if ctx.Err() == nil {
 			b.logger.Warn("Feishu restart turn failed", zap.Error(err))
 		}
@@ -478,7 +478,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		outcome = err
 		if conversation.IsTickerModelFailure(err) {
 			tracker.SetPhase(busyturn.Send)
-			b.reportTimerFailure(ctx, queueTurn, wake.mapping, id, err, turnID)
+			b.reportTimerFailure(ctx, wake.mapping, id, err, turnID)
 		} else if id != 0 {
 			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")
 		} else if ctx.Err() == nil && !errors.Is(err, conversation.ErrTickerNoEvents) {

@@ -16,34 +16,40 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 )
 
-func TestFeishuQueueTimeoutNotice(t *testing.T) {
+func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 	const buildVersion = "v0.0.0-timeout-fixture"
 	for i, tc := range []struct {
-		name, reason          string
-		upstream              bool
-		cancelBeforeNotice    bool
-		shutdownDuringNotice  bool
-		blockUntilNoticeLimit bool
+		name, reason         string
+		parentDeadline       bool
+		parentCanceled       bool
+		shutdownBeforeNotice bool
+		shutdownDuringNotice bool
 	}{
-		{name: "queue deadline", reason: "turn_timeout"},
-		{name: "upstream deadline", reason: "upstream_timeout", upstream: true},
-		{name: "parent canceled before notice", reason: "canceled", cancelBeforeNotice: true},
-		{name: "service stops during notice", reason: "turn_timeout", shutdownDuringNotice: true},
-		{name: "notice deadline", reason: "turn_timeout", blockUntilNoticeLimit: true},
+		{name: "upstream deadline", reason: "upstream_timeout"},
+		{name: "parent deadline", reason: "deadline_exceeded", parentDeadline: true},
+		{name: "parent canceled", reason: "canceled", parentCanceled: true},
+		{name: "service stops before upstream notice", reason: "canceled", shutdownBeforeNotice: true},
+		{name: "service stops during upstream notice", reason: "upstream_timeout", shutdownDuringNotice: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			wantAttempt := !tc.parentDeadline && !tc.parentCanceled && !tc.shutdownBeforeNotice
 			recorder, finish := traceFixture(t, true, false)
 			core, logs := observer.New(zap.InfoLevel)
 			var content string
 			synctest.Test(t, func(t *testing.T) {
 				parent, cancel := context.WithCancelCause(t.Context())
 				defer cancel(nil)
+				if tc.parentDeadline {
+					deadlineCtx, stop := context.WithTimeout(parent, time.Second)
+					defer stop()
+					parent = deadlineCtx
+				}
 				postStarted := make(chan struct{})
 				var attempts int
-				var turnDeadline time.Time
 				api := lark.NewClient(fmt.Sprintf("cli_timeoutfixture%d", i), fixtureConfig.AppSecret,
 					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
 					lark.WithHttpClient(newImageBoundHTTPClient(traceTransport(func(req *http.Request) (*http.Response, error) {
@@ -67,12 +73,6 @@ func TestFeishuQueueTimeoutNotice(t *testing.T) {
 						content = post.Content
 						deadline, ok := req.Context().Deadline()
 						assert.True(t, ok)
-						if tc.upstream {
-							assert.True(t, time.Now().Before(turnDeadline))
-						} else {
-							assert.False(t, time.Now().Before(turnDeadline))
-							assert.Equal(t, timeoutNoticeLimit, time.Until(deadline))
-						}
 						if tc.shutdownDuringNotice && attempts == 1 {
 							close(postStarted)
 							<-req.Context().Done()
@@ -80,39 +80,38 @@ func TestFeishuQueueTimeoutNotice(t *testing.T) {
 							assert.True(t, time.Now().Before(deadline))
 							return nil, req.Context().Err()
 						}
-						if tc.blockUntilNoticeLimit {
-							<-req.Context().Done()
-							assert.ErrorIs(t, req.Context().Err(), context.DeadlineExceeded)
-							return nil, req.Context().Err()
-						}
 						return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_timeout_notice"}}`), nil
 					}))))
 				b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core),
 					telemetry: Telemetry{Recorder: recorder, BuildVersion: buildVersion},
 					model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-						var ok bool
-						turnDeadline, ok = ctx.Deadline()
-						assert.True(t, ok)
-						assert.Equal(t, turnTimeout, time.Until(turnDeadline))
-						if tc.upstream {
-							request, stop := context.WithTimeout(ctx, time.Second)
-							defer stop()
-							<-request.Done()
-							assert.NoError(t, ctx.Err())
-							return "", request.Err()
+						deadline, hasDeadline := ctx.Deadline()
+						assert.Equal(t, tc.parentDeadline, hasDeadline)
+						if tc.parentDeadline {
+							assert.Equal(t, time.Second, time.Until(deadline))
+							<-ctx.Done()
+							return "", ctx.Err()
 						}
-						<-ctx.Done()
-						assert.ErrorIs(t, ctx.Err(), context.DeadlineExceeded)
-						if tc.cancelBeforeNotice {
+						request, stop := context.WithTimeout(ctx, time.Second)
+						defer stop()
+						<-request.Done()
+						assert.NoError(t, ctx.Err())
+						if tc.parentCanceled {
 							cancel(nil)
+						} else if tc.shutdownBeforeNotice {
+							cancel(conversation.ErrShutdown)
 						}
-						return "", ctx.Err()
+						return "", request.Err()
 					}),
 					reply: func(context.Context, incoming, string) error {
 						t.Error("timed-out model work attempted a final answer")
 						return nil
 					},
 					notice: func(ctx context.Context, in incoming, content string) error {
+						assert.True(t, wantAttempt, "canceled turn should not call the notice sender")
+						phase := debugTracker(ctx).Read()
+						assert.True(t, phase.Active)
+						assert.Equal(t, busyturn.Send, phase.Phase)
 						return sendNoticePost(ctx, api, in, content)
 					},
 				}
@@ -132,10 +131,10 @@ func TestFeishuQueueTimeoutNotice(t *testing.T) {
 					}
 				}
 				<-done
-				if tc.cancelBeforeNotice {
-					assert.Zero(t, attempts)
-				} else {
+				if wantAttempt {
 					assert.Equal(t, 1, attempts)
+				} else {
+					assert.Zero(t, attempts)
 				}
 			})
 
@@ -147,12 +146,12 @@ func TestFeishuQueueTimeoutNotice(t *testing.T) {
 			assert.NotEmpty(t, id)
 			assert.Equal(t, buildVersion, fields["version"])
 			assert.Equal(t, tc.reason, fields["reason"])
-			if !tc.cancelBeforeNotice {
+			if wantAttempt {
 				assert.Contains(t, content, "排障编号："+id+" · "+tc.reason)
 				assert.Contains(t, content, buildVersion)
 			}
 			failures := logs.FilterMessage("Feishu turn notice failed").All()
-			if tc.shutdownDuringNotice || tc.blockUntilNoticeLimit {
+			if tc.shutdownDuringNotice {
 				require.Len(t, failures, 1)
 				assert.Equal(t, id, failures[0].ContextMap()["turn_id"])
 			} else {

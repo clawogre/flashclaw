@@ -21,6 +21,11 @@ type Generation struct {
 	span            trace.Span
 	now             func() time.Time
 	queue           *exportQueue
+	turn            *Turn
+	local           localEvent
+	dispatched      bool
+	ended           bool
+	previewMissing  bool
 	requestModel    string
 	request         []byte
 	response        *responseCapture
@@ -37,7 +42,7 @@ type Generation struct {
 
 const dropGeneration = attribute.Key("flashclaw.internal.drop_generation")
 
-// StartGeneration is called once per inference POST, after acquiring credentials.
+// StartGeneration opens an inference attempt after acquiring credentials.
 // No transport options are used to construct span attributes.
 func StartGeneration(ctx context.Context, backend, operation, model string, body []byte) *Generation {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
@@ -46,6 +51,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 		return nil
 	}
 	start := turn.now()
+	attempt := turn.attempts.Add(1)
 	_, span := recorder.tracer.Start(trace.ContextWithSpan(ctx, turn.span), operation,
 		trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient),
 		trace.WithAttributes(recorder.deployment...),
@@ -54,9 +60,22 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 			attribute.String(traceName, turn.name),
 			attribute.String(metadata+"turn_id", turn.id),
 			attribute.String(metadata+"backend", backend),
-			attribute.String(metadata+"attempt", strconv.FormatInt(turn.attempts.Add(1), 10)),
+			attribute.String(metadata+"attempt", strconv.FormatInt(attempt, 10)),
 		))
-	return &Generation{span: span, now: turn.now, queue: recorder.queue, start: start, captureRawBodies: recorder.captureRawBodies, requestModel: model, request: body}
+	g := &Generation{span: span, now: turn.now, queue: recorder.queue, start: start,
+		captureRawBodies: recorder.captureRawBodies, requestModel: model, request: body, turn: turn, dispatched: true}
+	if turn.local != nil {
+		g.local = localEvent{"backend": backend, "attempt": attempt, "parent_span_id": turn.span.SpanContext().SpanID().String()}
+	}
+	return g
+}
+
+// NotDispatched preserves the legacy span for preflight failures while excluding
+// them from the local record of dispatched model requests.
+func (g *Generation) NotDispatched() {
+	if g != nil {
+		g.dispatched = false
+	}
 }
 
 // CaptureRequest supplies a request body after provider-specific privacy checks.
@@ -70,13 +89,13 @@ func (g *Generation) CaptureRequest(body []byte) {
 func (g *Generation) OmitRequest(reason string) {
 	if g != nil {
 		g.request = nil
-		g.span.SetAttributes(attribute.String(metadata+"input_loss", reason))
+		g.setContent(metadata+"input_loss", "input_loss", reason, reason)
 	}
 }
 
 func (g *Generation) HTTPStatus(code int) {
 	if g != nil {
-		g.span.SetAttributes(attribute.String(metadata+"http_status", strconv.Itoa(code)))
+		g.setContent(metadata+"http_status", "http_status", strconv.Itoa(code), code)
 	}
 }
 
@@ -133,6 +152,7 @@ func (r *responseCapture) Read(p []byte) (int, error) {
 func (g *Generation) StreamOutput(body []byte) {
 	// Even if the preview cannot be encoded, retain the SSE capture mode.
 	if body == nil {
+		g.previewMissing = true
 		body = []byte("{}")
 	}
 	g.streamOutput = body
@@ -144,9 +164,11 @@ func (g *Generation) OmitWireResponse(reason string, preview []byte) {
 	if g == nil {
 		return
 	}
-	g.span.SetAttributes(attribute.String(metadata+"output_loss", reason))
+	g.setContent(metadata+"output_loss", "output_loss", reason, reason)
 	if len(preview) <= PayloadLimit {
 		g.responsePreview = preview
+	} else if g.local != nil {
+		g.local["output_loss"] = "size_limit"
 	}
 }
 
@@ -182,18 +204,19 @@ func (g *Generation) Interrupted(err error) {
 
 // End records fixed failure labels and the measured provider interval.
 func (g *Generation) End(phase, reason string) {
-	if g == nil {
+	if g == nil || g.ended {
 		return
 	}
+	g.ended = true
 	finished := g.now()
 	if phase != "" {
 		if g.interruption != "" {
 			reason = g.interruption
 		}
 		g.span.SetStatus(codes.Error, phase)
-		g.span.SetAttributes(attribute.String(metadata+"failure_phase", phase))
+		g.setContent(metadata+"failure_phase", "failure_phase", phase, phase)
 		if reason != "" {
-			g.span.SetAttributes(attribute.String(metadata+"failure_reason", reason))
+			g.setContent(metadata+"failure_reason", "failure_reason", reason, reason)
 		}
 	}
 	if !g.first.IsZero() {
@@ -202,14 +225,24 @@ func (g *Generation) End(phase, reason string) {
 	if !g.completion.IsZero() {
 		g.span.SetAttributes(attribute.String("langfuse.observation.completion_start_time", g.completion.UTC().Format(time.RFC3339Nano)))
 	}
-	if !g.recordContent() {
-		g.queue.logger.Error("Langfuse generation exceeds size limit")
+	fits := g.recordContent()
+	if !fits {
+		if g.queue != nil {
+			g.queue.logger.Error("Langfuse generation exceeds size limit")
+		}
 		g.span.SetAttributes(dropGeneration.Bool(true))
-		g.span.End(trace.WithTimestamp(finished))
-		return
+		if g.local == nil {
+			g.span.End(trace.WithTimestamp(finished))
+			return
+		}
 	}
-	inputValue, _ := parseJSON(g.request)
-	input, _ := inputValue.(map[string]any)
+	if fits {
+		inputValue, _ := parseJSON(g.request)
+		input, _ := inputValue.(map[string]any)
+		if settings := modelParameters(input); len(settings) != 0 && withinPreviewDepth(settings, 0) {
+			g.setJSONObject("langfuse.observation.model.parameters", settings)
+		}
+	}
 	model := g.responseModel
 	output := map[string]any{"usage": g.usage}
 	if g.response != nil {
@@ -223,41 +256,83 @@ func (g *Generation) End(phase, reason string) {
 		model = g.requestModel
 	}
 	if model != "" && len(model) <= 256 {
-		g.span.SetAttributes(attribute.String("langfuse.observation.model.name", model))
-	}
-	if settings := modelParameters(input); len(settings) != 0 && withinPreviewDepth(settings, 0) {
-		g.setJSONObject("langfuse.observation.model.parameters", settings)
+		g.setContent("langfuse.observation.model.name", "model", model, model)
 	}
 	if usage := tokenUsage(output); len(usage) != 0 {
-		g.setJSONObject("langfuse.observation.usage_details", usage)
+		if fits {
+			g.setJSONObject("langfuse.observation.usage_details", usage)
+		}
+		if g.local != nil {
+			g.local["usage"] = usage
+		}
+	}
+	if g.local != nil && g.dispatched {
+		if g.local["output"] == nil && g.local["output_loss"] == nil && g.local["http_status"] == nil {
+			g.local["output_loss"] = "no_response"
+		}
+		g.local["duration_ms"] = finished.Sub(g.start).Milliseconds()
+		g.turn.mu.Lock()
+		if !g.turn.ended {
+			g.turn.local.emit("generation.end", finished, g.span.SpanContext(), g.local)
+		}
+		g.turn.mu.Unlock()
 	}
 	g.span.End(trace.WithTimestamp(finished))
 }
 
+func (g *Generation) setContent(attributeKey, localKey, value string, localValue any) {
+	g.span.SetAttributes(attribute.String(attributeKey, value))
+	if g.local != nil {
+		g.local[localKey] = localValue
+	}
+}
+
+func (g *Generation) contentTooLarge(field string) bool {
+	if g.local != nil {
+		g.local[field+"_loss"] = "size_limit"
+		if g.request != nil && g.local["input_loss"] == nil {
+			g.local["input_loss"] = "generation_size_limit"
+		}
+		if (g.response != nil || g.responsePreview != nil) && g.local["output_loss"] == nil {
+			g.local["output_loss"] = "generation_size_limit"
+		}
+	}
+	return false
+}
+
 func (g *Generation) recordContent() bool {
 	if len(g.request) > PayloadLimit {
-		return false
+		return g.contentTooLarge("input")
 	}
 	r := g.response
 	var wrapped []byte
 	var rawResponse string
+	var localOutput any
+	var localLoss string
 	if r != nil {
 		// For SSE, the separate wire limit applies only when exporting the raw field.
 		if (g.streamOutput == nil || g.captureRawBodies) && (r.oversized || r.length > PayloadLimit) {
-			return false
+			return g.contentTooLarge("output")
 		}
 		if g.streamOutput != nil {
 			if g.captureRawBodies {
 				var fits bool
 				rawResponse, fits = encodeWireBody(r.body)
 				if !fits {
-					return false
+					return g.contentTooLarge("output")
 				}
 			}
 			if len(g.streamOutput) > PayloadLimit {
-				return false
+				return g.contentTooLarge("output")
 			}
 			wrapped = streamPreview(g.streamOutput)
+			if g.local != nil {
+				if !g.previewMissing && bytes.Equal(wrapped, g.streamOutput) {
+					localOutput = localBody(wrapped)
+				} else {
+					localLoss = "invalid_preview"
+				}
+			}
 		} else {
 			validText := utf8.Valid(r.body)
 			var output string
@@ -266,12 +341,14 @@ func (g *Generation) recordContent() bool {
 				var fits bool
 				rawResponse, fits = encodeWireBody(r.body)
 				if !fits {
-					return false
+					return g.contentTooLarge("output")
 				}
 			}
 			if validText {
 				output = string(r.body)
+				localOutput = localBody(output)
 			} else {
+				localLoss = "invalid_utf8"
 				output = "[Response bytes are not UTF-8. Raw body capture is disabled.]"
 				if rawResponse != "" {
 					output = "[Response bytes are not UTF-8. See raw_response_gzip_base64.]"
@@ -281,7 +358,7 @@ func (g *Generation) recordContent() bool {
 			// keeps the response as text, including JSON whitespace and emptiness.
 			wrapped, _ = json.Marshal(output)
 			if len(wrapped) > PayloadLimit {
-				return false
+				return g.contentTooLarge("output")
 			}
 		}
 	}
@@ -289,27 +366,44 @@ func (g *Generation) recordContent() bool {
 		if g.captureRawBodies {
 			rawRequest, fits := encodeWireBody(g.request)
 			if !fits {
-				return false
+				return g.contentTooLarge("input")
 			}
-			g.span.SetAttributes(attribute.String(metadata+"raw_request_gzip_base64", rawRequest))
+			g.setContent(metadata+"raw_request_gzip_base64", "raw_request_gzip_base64", rawRequest, rawRequest)
 		}
-		g.span.SetAttributes(attribute.String("langfuse.observation.input", string(g.request)))
+		input := string(g.request)
+		g.span.SetAttributes(attribute.String("langfuse.observation.input", input))
+		if g.local != nil {
+			if utf8.ValidString(input) {
+				g.local["input"] = localBody(input)
+			} else {
+				g.local["input_loss"] = "invalid_utf8"
+			}
+		}
 	}
 	if r == nil {
 		if g.responsePreview != nil {
-			g.span.SetAttributes(attribute.String("langfuse.observation.output", string(g.responsePreview)))
+			preview := string(g.responsePreview)
+			g.setContent("langfuse.observation.output", "output", preview, localBody(preview))
 		}
 		return true
 	}
 	if rawResponse != "" {
-		g.span.SetAttributes(attribute.String(metadata+"raw_response_gzip_base64", rawResponse))
+		g.setContent(metadata+"raw_response_gzip_base64", "raw_response_gzip_base64", rawResponse, rawResponse)
 	}
 	g.span.SetAttributes(attribute.String("langfuse.observation.output", string(wrapped)))
+	if g.local != nil {
+		if localOutput != nil {
+			g.local["output"] = localOutput
+		}
+		if localLoss != "" {
+			g.local["output_loss"] = localLoss
+		}
+	}
 	switch {
 	case r.readError || (r.eof && r.length > r.bytesRead):
-		g.span.SetAttributes(attribute.String(metadata+"output_loss", "read_error"))
+		g.setContent(metadata+"output_loss", "output_loss", "read_error", "read_error")
 	case !r.eof && (r.length < 0 || r.length != r.bytesRead):
-		g.span.SetAttributes(attribute.String(metadata+"output_loss", "body_not_fully_read"))
+		g.setContent(metadata+"output_loss", "output_loss", "body_not_fully_read", "body_not_fully_read")
 	}
 	return true
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 
 	"go.yaml.in/yaml/v3"
+
+	"flashclaw/internal/texttokens"
 )
 
 const (
@@ -18,15 +20,16 @@ const (
 )
 
 type Config struct {
-	Providers    map[string]Provider `yaml:"providers"`
-	Telegram     Telegram            `yaml:"telegram"`
-	Feishu       *Feishu             `yaml:"feishu"`
-	Model        Model               `yaml:"model"`
-	SummaryModel *Model              `yaml:"summary_model"`
-	Memory       Memory              `yaml:"memory"`
-	Storage      Storage             `yaml:"storage"`
-	Codex        Codex               `yaml:"codex"`
-	Tracing      Tracing             `yaml:"tracing"`
+	ChatTokenBudget int64               `yaml:"chat_token_budget"`
+	Providers       map[string]Provider `yaml:"providers"`
+	Telegram        Telegram            `yaml:"telegram"`
+	Feishu          *Feishu             `yaml:"feishu"`
+	Model           Model               `yaml:"model"`
+	SummaryModel    *Model              `yaml:"summary_model"`
+	Memory          Memory              `yaml:"memory"`
+	Storage         Storage             `yaml:"storage"`
+	Codex           Codex               `yaml:"codex"`
+	Tracing         Tracing             `yaml:"tracing"`
 }
 
 type Telegram struct {
@@ -141,11 +144,12 @@ type Codex struct {
 }
 
 type Tracing struct {
-	CaptureContent   bool   `yaml:"capture_content"`
-	CaptureRawBodies bool   `yaml:"capture_raw_bodies"`
-	Endpoint         string `yaml:"endpoint"`
-	PublicKey        string `yaml:"public_key"`
-	SecretKey        string `yaml:"secret_key"`
+	CaptureContent   bool     `yaml:"capture_content"`
+	Outputs          []string `yaml:"outputs"`
+	CaptureRawBodies bool     `yaml:"capture_raw_bodies"`
+	Endpoint         string   `yaml:"endpoint"`
+	PublicKey        string   `yaml:"public_key"`
+	SecretKey        string   `yaml:"secret_key"`
 }
 
 // Load reads one YAML document. Required fields depend on the selected command
@@ -180,6 +184,14 @@ func Load(path string) (Config, error) {
 	// Decode only keys for the migration diagnostic, then apply strict decoding.
 	var sections map[string]yaml.Node
 	if yaml.Unmarshal(data, &sections) == nil {
+		if budget, ok := sections["chat_token_budget"]; ok {
+			if budget.Kind == yaml.AliasNode {
+				budget = *budget.Alias
+			}
+			if budget.Kind != yaml.ScalarNode || budget.ShortTag() != "!!int" {
+				return Config{}, errors.New("chat_token_budget must be a positive integer")
+			}
+		}
 		for _, field := range []string{"model", "summary_model"} {
 			section := sections[field]
 			var keys map[string]yaml.Node
@@ -194,7 +206,7 @@ func Load(path string) (Config, error) {
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	cfg := &Config{Memory: Memory{Enabled: true}}
+	cfg := &Config{ChatTokenBudget: texttokens.DefaultChatBudget, Memory: Memory{Enabled: true}}
 	if err := decoder.Decode(&cfg); errors.Is(err, io.EOF) || (err == nil && cfg == nil) {
 		return Config{}, errors.New("configuration file must contain a YAML mapping")
 	} else if err != nil {
@@ -205,6 +217,9 @@ func Load(path string) (Config, error) {
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
 		return Config{}, errors.New("configuration file must contain exactly one YAML document")
+	}
+	if cfg.ChatTokenBudget <= 0 {
+		return Config{}, errors.New("chat_token_budget must be positive")
 	}
 	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
 		return Config{}, err

@@ -12,6 +12,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -25,6 +27,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
 )
 
 const geminiFixtureKey = "synthetic-google-fixture"
@@ -411,11 +414,15 @@ func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
 		}
 		return httptest.NewRecorder().Result(), nil
 	})}
+	temp := t.TempDir()
+	t.Setenv("TMPDIR", temp)
 	recorder, err := tracing.New(config.Tracing{
-		CaptureContent: true,
-		Endpoint:       "https://trace.invalid/api/public/otel/v1/traces",
-		PublicKey:      "fixture-public",
-		SecretKey:      "fixture-secret",
+		CaptureContent:   true,
+		Outputs:          []string{"local", "langfuse"},
+		CaptureRawBodies: true,
+		Endpoint:         "https://trace.invalid/api/public/otel/v1/traces",
+		PublicKey:        "fixture-public",
+		SecretKey:        "fixture-secret",
 	}, t.TempDir(), nil, exporter)
 	require.NoError(t, err)
 	closeRecorder := sync.OnceFunc(recorder.Close)
@@ -429,6 +436,24 @@ func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
 	assert.Equal(t, "final reply", reply)
 	closeRecorder()
 
+	paths, err := filepath.Glob(filepath.Join(temp, "flashclaw-traces", "*", "*", "fixture-gemini-turn."+tracing.TurnTraceID(ctx)+".jsonl"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	body, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), geminiFixtureKey)
+	assert.NotContains(t, string(body), "RklOQUw=")
+	lines := bytes.Split(bytes.TrimSuffix(body, []byte("\n")), []byte("\n"))
+	require.Len(t, lines, 3)
+	var generation map[string]json.RawMessage
+	require.NoError(t, json.Unmarshal(lines[1], &generation))
+	assert.JSONEq(t, `{"prompt_token_count":12,"candidates_token_count":2,"thoughts_token_count":3,"total":17}`, string(generation["usage"]))
+	for _, key := range []string{"input", "output", "raw_request_gzip_base64", "raw_response_gzip_base64"} {
+		assert.NotContains(t, generation, key)
+	}
+	assert.Equal(t, `"gemini_opaque_state"`, string(generation["input_loss"]))
+	assert.Equal(t, `"gemini_opaque_state"`, string(generation["output_loss"]))
+
 	mu.Lock()
 	defer mu.Unlock()
 	require.Len(t, generations, 1)
@@ -438,4 +463,35 @@ func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
 		fields["langfuse.observation.usage_details"])
 	assert.Empty(t, fields["langfuse.observation.metadata.raw_request_gzip_base64"])
 	assert.Empty(t, fields["langfuse.observation.metadata.raw_response_gzip_base64"])
+}
+
+func TestGeminiConfiguredVisualChatBudget(t *testing.T) {
+	calls := 0
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		calls++
+		return copilotFixtureResponse(http.StatusOK, "text/event-stream", "data: "+geminiFixtureReply+"\n\n"), nil
+	})
+	p, err := g.NewModel("gemini-2.5-flash", "")
+	require.NoError(t, err)
+	p.WithImageRequestBudget(ImageRequestBudget{ChatTokenBudget: 400_000})
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
+	img, err := vision.Read(&pixels)
+	require.NoError(t, err)
+	ctx := conversation.WithModelImage(t.Context(), img)
+	for _, tc := range []struct {
+		tokens  int64
+		allowed bool
+	}{{249_000, true}, {400_001, false}} {
+		p.textCounter = func(string) (int64, bool) { return tc.tokens, true }
+		_, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture photo"}})
+		if tc.allowed {
+			require.NoError(t, err)
+		} else {
+			var overflow *LocalImageTokenOverflow
+			require.ErrorAs(t, err, &overflow)
+		}
+	}
+	require.Equal(t, 1, calls)
 }

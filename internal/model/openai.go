@@ -103,7 +103,10 @@ func (p *OpenAI) WithTools(registry *tools.Registry) *OpenAI {
 	return p
 }
 
-// WithImageRequestBudget configures the endpoint's image POST limit and logger.
+// ChatTokenBudget returns the configured local chat threshold.
+func (p *OpenAI) ChatTokenBudget() int64 { return p.imageBudget.ChatTokenBudget }
+
+// WithImageRequestBudget configures local image request admission.
 func (p *OpenAI) WithImageRequestBudget(budget ImageRequestBudget) *OpenAI {
 	p.imageBudget = budget
 	return p
@@ -421,11 +424,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		if calls, err := choice.toolCalls(); err != nil || len(calls) != 0 {
 			return errInvalidOpenAIToolCall
 		}
-		if operation == "model.compaction" {
-			summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
-		} else {
-			summary, err = conversation.ValidateMemorySummary(choice.Message.Content, p.TextCounter())
-		}
+		summary, err = conversation.ValidateCompactionSummary(choice.Message.Content)
 		return err
 	})
 	if ctx.Err() != nil {
@@ -570,8 +569,13 @@ func (r openAIRequest) encodeInference(operation string, parts map[int][]vision.
 	if IsUnboundedSummaryInput(operation) && (!r.gemini || len(parts) == 0) {
 		return r.marshalWireRequest()
 	}
-	if len(parts) != 0 {
-		if err := r.imageBudget.CheckImageTokens(r.Model, parts, r.wireRequest(false), r.textCounter); err != nil {
+	if len(parts) != 0 && !IsBackgroundMemory(operation) {
+		budget := r.imageBudget
+		if operation == "model.compaction" {
+			// Native Gemini compaction retains its existing visual checks.
+			budget.ChatTokenBudget = 0
+		}
+		if err := budget.CheckImageTokens(r.Model, parts, r.wireRequest(false), r.textCounter); err != nil {
 			return nil, err
 		}
 	}
@@ -830,6 +834,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	p.imageBudget.WarnOutbound(operation, len(body), imageCount)
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
 	if err != nil {
+		generation.NotDispatched()
 		return choice, err
 	}
 	defer release()
@@ -889,13 +894,18 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		return choice, withDiagnostic(fmt.Errorf("model HTTP status %d", resp.StatusCode))
 	}
 	phase = "read_response"
-	b, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
+	var response io.Reader = resp.Body
+	unbounded := IsBackgroundMemory(operation)
+	if !unbounded {
+		response = io.LimitReader(response, maxResponseBytes+1)
+	}
+	b, err := io.ReadAll(response)
 	if err != nil {
 		generation.Interrupted(err)
 		generation.Interrupted(requestCtx.Err())
 		return choice, errors.New("read model response")
 	}
-	if len(b) > maxResponseBytes {
+	if !unbounded && len(b) > maxResponseBytes {
 		return choice, errors.New("model response exceeds size limit")
 	}
 	phase = "decode_response"

@@ -234,10 +234,16 @@ func TestFeishuDebugTraceAndOversizedParameters(t *testing.T) {
 
 func TestFeishuDebugArgumentPost(t *testing.T) {
 	for _, tc := range []struct {
-		name, raw, fence string
+		name, raw, escaped, fence string
 	}{
-		{"Markdown punctuation and backticks", "{\n  \"text\": \"**bold** _italic_ # heading ~~~ ``` then `````\",\n  \"n\": 1\n}", "``````"},
-		{"Feishu extension syntax", `{"text":"![image](img_fixture) &lt;at user_id=\"all\"&gt;"}`, "```"},
+		{name: "Markdown punctuation and backticks", raw: "{\n  \"text\": \"**bold** _italic_ # heading ~~~ ``` then `````\",\n  \"n\": 1\n}", fence: "``````"},
+		{name: "ordinary punctuation and entities", raw: `{"text":"x < y &amp; wow! [label](custom:target)"}`, fence: "```"},
+		{
+			name:    "Feishu extension syntax",
+			raw:     `{"text":"![image](img_fixture) !\\[image](img_fixture) &#33;&#91;image] <AT user_id=\"all\"> &lt;at user_id=\"all\"&gt; </at>"}`,
+			escaped: `{"text":"\u0021[image](img_fixture) \u0021\\[image](img_fixture) \u0026#33;&#91;image] \u003cAT user_id=\"all\"> \u0026lt;at user_id=\"all\"&gt; \u003c/at>"}`,
+			fence:   "```",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var tracker busyturn.Tracker[string]
@@ -257,7 +263,16 @@ func TestFeishuDebugArgumentPost(t *testing.T) {
 			require.Len(t, nodes, 1)
 			_, args, found := strings.Cut(nodes[0].Text, "\n参数：\n")
 			require.True(t, found)
-			assert.Equal(t, tc.fence+"json\n"+tc.raw+"\n"+tc.fence, args)
+			want := tc.escaped
+			if want == "" {
+				want = tc.raw
+			}
+			assert.Equal(t, tc.fence+"json\n"+want+"\n"+tc.fence, args)
+			payload := strings.TrimSuffix(strings.TrimPrefix(args, tc.fence+"json\n"), "\n"+tc.fence)
+			var original, sent map[string]any
+			require.NoError(t, json.Unmarshal([]byte(tc.raw), &original))
+			require.NoError(t, json.Unmarshal([]byte(payload), &sent))
+			assert.Equal(t, original, sent)
 		})
 	}
 }
@@ -286,6 +301,12 @@ func TestFeishuDebugArgumentWrappingLimit(t *testing.T) {
 	overflow := strings.Replace(raw, "😀", "😀a", 1)
 	require.True(t, withinTextLimit(strings.TrimSuffix(prefix, "\n")+overflow))
 	assert.Equal(t, strings.TrimSuffix(prefix, "\n")+"已省略", render(overflow))
+
+	extension := strings.Replace(raw, "😀aa", "😀![", 1)
+	require.NotEqual(t, raw, extension)
+	require.True(t, withinTextLimit(prefix+"```json\n"+extension+"\n```"))
+	assert.Equal(t, strings.TrimSuffix(prefix, "\n")+"已省略", render(extension))
+	assert.Equal(t, strings.TrimSuffix(prefix, "\n")+"已省略", render(`{"text":`))
 }
 
 func TestFeishuDebugSeparatesWorkerReservation(t *testing.T) {

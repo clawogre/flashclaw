@@ -409,7 +409,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	}
 	storage.RegisterConnection(identity.Channel, identity.Connector, identity.Principal, authorize)
 	traceStore := scopedTraceNames{storage: storage, botID: b.ID(), userID: userID, authorize: authorize}
-	if tracing.Enabled(ctx) {
+	if tracing.UsesLangfuse(ctx) {
 		traceNames = make(map[int64]*chatTraceName, len(chatIDs))
 		writer := new(chatTraceNameWriter)
 		for _, chatID := range chatIDs {

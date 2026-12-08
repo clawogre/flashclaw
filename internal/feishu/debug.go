@@ -2,7 +2,10 @@ package feishu
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"html"
+	"regexp"
 	"strings"
 	"time"
 
@@ -159,7 +162,7 @@ func (s debugSnapshot) text(in incoming, version string) string {
 	}
 	if s.ToolName != "" {
 		prefix := text + "\n参数："
-		if !s.Args.Omitted {
+		if !s.Args.Omitted && json.Valid([]byte(s.Args.Raw)) {
 			candidate := prefix + "\n" + fencedDebugArguments(s.Args.Raw)
 			if withinTextLimit(candidate) {
 				return candidate
@@ -171,6 +174,7 @@ func (s debugSnapshot) text(in incoming, version string) string {
 }
 
 func fencedDebugArguments(raw string) string {
+	raw = escapeDebugExtensions(raw)
 	width, run := 3, 0
 	for i := range len(raw) {
 		if raw[i] == '`' {
@@ -182,6 +186,59 @@ func fencedDebugArguments(raw string) string {
 	}
 	fence := strings.Repeat("`", width)
 	return fence + "json\n" + raw + "\n" + fence
+}
+
+var (
+	debugPostEntity    = regexp.MustCompile(`&(?:#[xX][0-9a-fA-F]+|#[0-9]+|[a-zA-Z][a-zA-Z0-9]*);?`)
+	debugPostExtension = regexp.MustCompile(`(?i)<\s*/?at(?:[\s/>]|$)|!\\*\[`)
+	debugJSONEscape    = map[byte]string{'<': `\u003c`, '!': `\u0021`, '&': `\u0026`}
+)
+
+// Match Feishu extensions in the same entity-decoded view as the Markdown
+// guards. Escape only the corresponding starter in the original JSON so
+// decoding the displayed arguments preserves their values.
+func escapeDebugExtensions(raw string) string {
+	view := raw
+	var offsets []int
+	if entities := debugPostEntity.FindAllStringIndex(raw, -1); len(entities) != 0 {
+		var decoded strings.Builder
+		offsets = make([]int, 0, len(raw))
+		start := 0
+		for _, entity := range entities {
+			decoded.WriteString(raw[start:entity[0]])
+			for i := start; i < entity[0]; i++ {
+				offsets = append(offsets, i)
+			}
+			value := html.UnescapeString(raw[entity[0]:entity[1]])
+			decoded.WriteString(value)
+			for range len(value) {
+				offsets = append(offsets, entity[0])
+			}
+			start = entity[1]
+		}
+		decoded.WriteString(raw[start:])
+		for i := start; i < len(raw); i++ {
+			offsets = append(offsets, i)
+		}
+		view = decoded.String()
+	}
+	matches := debugPostExtension.FindAllStringIndex(view, -1)
+	if len(matches) == 0 {
+		return raw
+	}
+	var escaped strings.Builder
+	start := 0
+	for _, match := range matches {
+		index := match[0]
+		if offsets != nil {
+			index = offsets[index]
+		}
+		escaped.WriteString(raw[start:index])
+		escaped.WriteString(debugJSONEscape[raw[index]])
+		start = index + 1
+	}
+	escaped.WriteString(raw[start:])
+	return escaped.String()
 }
 
 func orNone(value string) string {
