@@ -517,25 +517,23 @@ func TestConfiguredChatBudgetKeepsWholeTurnsPastHalf(t *testing.T) {
 						return 0, true
 					}
 				},
-				summarizingModel: summarizingModel{
-					summarize: func(_ context.Context, input string) (string, error) {
-						calls++
-						got := decodeTranscript(t, input)
-						require.Equal(t, []transcriptTurn{{Turn: turns[0]}, {Turn: turns[1]}}, got.Turns)
-						return "summary", nil
-					},
-					modelFunc: func(_ context.Context, messages []Message) (string, error) {
-						require.EqualValues(t, extra, calls)
-						if extra == 0 {
-							require.Len(t, messages, 7)
-							require.Equal(t, "first", messages[0].Content)
-						} else {
-							require.Len(t, messages, 4)
-							require.Equal(t, summaryHistoryHeading+"summary", messages[0].Content)
-							require.Equal(t, "retained", messages[1].Content)
-						}
-						return "reply", nil
-					},
+				summarize: func(_ context.Context, input string) (string, error) {
+					calls++
+					got := decodeTranscript(t, input)
+					require.Equal(t, []transcriptTurn{{Turn: turns[0]}, {Turn: turns[1]}}, got.Turns)
+					return "summary", nil
+				},
+				modelFunc: func(_ context.Context, messages []Message) (string, error) {
+					require.EqualValues(t, extra, calls)
+					if extra == 0 {
+						require.Len(t, messages, 7)
+						require.Equal(t, "first", messages[0].Content)
+					} else {
+						require.Len(t, messages, 4)
+						require.Equal(t, summaryHistoryHeading+"summary", messages[0].Content)
+						require.Equal(t, "retained", messages[1].Content)
+					}
+					return "reply", nil
 				},
 			}}
 			reply, err := New(model, history, Key{}).Reply(t.Context(), question)
