@@ -20,21 +20,17 @@ var (
 	errPostUnconfirmed = errors.New("feishu post delivery unconfirmed")
 )
 
-func (b bot) reportModelFailure(ctx context.Context, queueTurn queuedTurnContext, in incoming, err error, turnID string) {
+func (b bot) reportModelFailure(ctx context.Context, in incoming, err error, turnID string) {
 	reason, detail := turnprogress.ModelTurnErrorDetails(err)
 	if errors.Is(err, vision.ErrImageStoreUnavailable) {
 		reason, detail = "image_replay_unavailable", "暂时无法读取此聊天的历史图片，本轮请求未发送。"
 	} else if reason == "" {
 		reason, detail = "model_error", "模型暂时没能给出答复。"
 	}
-	canceled := ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown) ||
-		(queueTurn.parent != nil && queueTurn.parent.Err() == context.Canceled)
-	localTimeout := queueTurn.parent != nil && context.Cause(queueTurn) == errTurnTimeout
+	canceled := ctx.Err() == context.Canceled || errors.Is(err, context.Canceled) || errors.Is(err, conversation.ErrShutdown)
 	switch {
 	case canceled:
 		reason = "canceled"
-	case localTimeout:
-		reason, detail = "turn_timeout", "本轮已达到十分钟处理时限。"
 	case ctx.Err() == nil && errors.Is(err, context.DeadlineExceeded):
 		reason, detail = "upstream_timeout", "上游模型请求超时。"
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
@@ -43,13 +39,6 @@ func (b bot) reportModelFailure(ctx context.Context, queueTurn queuedTurnContext
 	timestamp := turnprogress.LogTurnError(b.logger, "Feishu turn failed", err, modelFailureDiagnostic, reason, time.Now())
 	if canceled {
 		return
-	}
-	if localTimeout {
-		// Only the queue's own deadline may be replaced. Shutdown and any
-		// deadline on the parent still bound this one notice attempt.
-		noticeCtx, cancel := context.WithTimeout(queueTurn.parent, timeoutNoticeLimit)
-		defer cancel()
-		ctx = turnContext{noticeCtx}
 	}
 	b.sendTurnNotice(ctx, in, detail, modelFailureDiagnostic, timestamp, turnID, reason)
 }
@@ -68,7 +57,7 @@ func (b bot) sendTurnNotice(ctx context.Context, in incoming, detail, diagnostic
 	}
 }
 
-func (b bot) reportTimerFailure(ctx context.Context, queueTurn queuedTurnContext, mapping feishuMapping, id int64, err error, turnID string) {
+func (b bot) reportTimerFailure(ctx context.Context, mapping feishuMapping, id int64, err error, turnID string) {
 	reason, detail := turnprogress.VisualTurnErrorDetails(err)
 	if reason == "" {
 		reason, detail = turnprogress.ModelTurnErrorDetails(err)
@@ -79,11 +68,6 @@ func (b bot) reportTimerFailure(ctx context.Context, queueTurn queuedTurnContext
 	timestamp := turnprogress.LogTurnError(b.logger, "timer turn failed", err, modelFailureDiagnostic, reason, time.Now())
 	if errors.Is(err, context.Canceled) {
 		return
-	}
-	if queueTurn.parent != nil && context.Cause(queueTurn) == errTurnTimeout {
-		// Replace only the queue-owned deadline. The live service parent still
-		// controls whether the notice can be sent.
-		ctx = queueTurn.parent
 	}
 	if b.timerPost == nil || !turnprogress.CanDeliverTurn(ctx, err) {
 		return

@@ -18,18 +18,13 @@ const (
 	maxActiveChats = 32
 	maxCompleted   = 4096
 	redeliveryTTL  = time.Hour
-	turnTimeout    = 10 * time.Minute
 )
 
-var (
-	errBusy        = errors.New("the Feishu message queue is full")
-	errTurnTimeout = errors.New("feishu turn timed out")
-)
+var errBusy = errors.New("the Feishu message queue is full")
 
-// queuedTurnContext identifies the queue-owned timeout and its live parent.
+// queuedTurnContext carries lane ownership and recovery state for the turn.
 type queuedTurnContext struct {
 	context.Context
-	parent   context.Context
 	inbox    *inbox
 	lane     *lane
 	scope    feishuScope
@@ -235,8 +230,8 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		}
 		handled := q.intake.Err() == nil && q.ctx.Err() == nil
 		if handled {
-			ctx, cancel := context.WithTimeoutCause(q.ctx, turnTimeout, errTurnTimeout)
-			turn := queuedTurnContext{Context: ctx, parent: q.ctx, inbox: q, lane: l, scope: scope, recovery: state}
+			ctx, cancel := context.WithCancel(q.ctx)
+			turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
 			if work.restart {
 				b := *q.restartBot
 				recovery.Resume(turn, b.logger, func(ctx context.Context) bool {

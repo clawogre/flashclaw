@@ -53,7 +53,7 @@ func WithFeishuWait(ctx context.Context, timerWake bool, wait func(context.Conte
 	if timerWake {
 		description = "Resume on an eligible text follow-up or pending timer at the head of this chat's queue. A same-chat queued command can also resume the wait without being consumed. Returns a reason of follow_up, command, ticker or timeout."
 	}
-	description += " A message reserved for a new turn returns queued_turn and stays queued. Eligible text is added at the next checkpoint, up to eight messages per turn. The wait can be cut short by the parent turn's 10-minute deadline."
+	description += " A message reserved for a new turn returns queued_turn and stays queued. Eligible text is added at the next checkpoint, up to eight messages per turn. Cancellation or an earlier parent deadline can end the wait."
 	return withWait(ctx, waitDefinition("Feishu", description), wait, resume)
 }
 
