@@ -211,6 +211,7 @@ func TestBotFinalMarkdownPost(t *testing.T) {
 		{"mixed plain text", "你好  :feishu-SMILE:  👋", `{"zh_cn":{"content":[[{"tag":"md","text":"你好  :feishu-SMILE:  👋"}]]}}`, false},
 		{"Markdown and Unicode", "**你好** 👋 :feishu-SMILE:", `{"zh_cn":{"content":[[{"tag":"md","text":"**你好** 👋 :feishu-SMILE:"}]]}}`, false},
 		{"literal brackets and rejection", "[OK] :feishu-SMILE: 👋", `{"zh_cn":{"content":[[{"tag":"md","text":"[OK] :feishu-SMILE: 👋"}]]}}`, true},
+		{"subscript calls and bold", "**Run**\n\n```go\nhandlers[i](ctx)\n```\n\nThen `handlers[i](ctx)`.", `{"zh_cn":{"content":[[{"tag":"md","text":"**Run**\n\n\u0060\u0060\u0060go\nhandlers[i](ctx)\n\u0060\u0060\u0060\n\nThen \u0060handlers[i](ctx)\u0060."}]]}}`, false},
 		{"SSH command and bold", "**Clone**\n\n```sh\ngit clone git@example.org:team/repo.git\n```", `{"zh_cn":{"content":[[{"tag":"md","text":"**Clone**\n\n\u0060\u0060\u0060sh\ngit clone git@example.org:team/repo.git\n\u0060\u0060\u0060"}]]}}`, false},
 		{"email", "Email user@example.org.", `{"zh_cn":{"content":[[{"tag":"md","text":"Email user@example.org."}]]}}`, false},
 		{"one line", "One line.", `{"zh_cn":{"content":[[{"tag":"md","text":"One line."}]]}}`, false},

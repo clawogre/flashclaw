@@ -33,8 +33,8 @@ func richText(text string) string {
 }
 
 // Scan an entity-decoded view for delimiters, but edit only the matched
-// punctuation in the original text. Feishu's extension parsing order is
-// unspecified, so these rewrites do not depend on recognizing code spans.
+// punctuation in the original text. Feishu mention and image guards also
+// apply in code because the service's extension parsing order is unspecified.
 func literalPostMarkdown(text string) string {
 	view := text
 	var offsets []int
@@ -81,19 +81,27 @@ func literalPostMarkdown(text string) string {
 	for _, match := range postImage.FindAllStringIndex(view, -1) {
 		escapes = append(escapes, match[0], match[1]-1)
 	}
+	code := postCodeRanges(text)
+	inCode := func(index int) bool {
+		if offsets != nil {
+			index = offsets[index]
+		}
+		i := sort.Search(len(code), func(i int) bool { return code[i].end > index })
+		return i < len(code) && code[i].start <= index
+	}
 	firstLabel := strings.IndexByte(view, '[')
 	for _, match := range postInlineLink.FindAllStringIndex(view, -1) {
-		if firstLabel >= 0 && firstLabel < match[0] && !postWebDestination(view[match[1]:]) {
+		if firstLabel >= 0 && firstLabel < match[0] && !inCode(match[1]-1) && !postWebDestination(view[match[1]:]) {
 			escapes = append(escapes, match[1]-1)
 		}
 	}
 	for _, match := range postReference.FindAllStringIndex(view, -1) {
-		if !postWebDestination(view[match[1]:]) {
+		if !inCode(match[1]-1) && !postWebDestination(view[match[1]:]) {
 			escapes = append(escapes, match[1]-1)
 		}
 	}
 	for _, match := range postAngleLink.FindAllStringIndex(view, -1) {
-		if !postWebDestination(view[match[0]+1:]) {
+		if !inCode(match[0]) && !postWebDestination(view[match[0]+1:]) {
 			escapes = append(escapes, match[0])
 		}
 	}
@@ -143,4 +151,108 @@ func postWebDestination(text string) bool {
 	}
 	u, err := url.Parse("https://" + authority)
 	return err == nil && u.Hostname() != ""
+}
+
+type postCodeRange struct {
+	start, end int
+}
+
+// Recognize top-level fences and matching inline backtick runs within
+// uninterrupted text. Use raw bytes because entities cannot open code.
+func postCodeRanges(text string) []postCodeRange {
+	var ranges []postCodeRange
+	var fenceStart, fenceWidth int
+	var fenceMarker byte
+	paragraph := 0
+	for start := 0; start < len(text); {
+		lineEnd := start
+		for lineEnd < len(text) && text[lineEnd] != '\r' && text[lineEnd] != '\n' {
+			lineEnd++
+		}
+		next := lineEnd
+		if next < len(text) {
+			next++
+			if text[lineEnd] == '\r' && next < len(text) && text[next] == '\n' {
+				next++
+			}
+		}
+		line := text[start:lineEnd]
+		marker, width, rest := postFence(line)
+		if fenceWidth != 0 {
+			if marker == fenceMarker && width >= fenceWidth && strings.Trim(rest, " \t") == "" {
+				ranges = append(ranges, postCodeRange{fenceStart, next})
+				fenceWidth = 0
+				paragraph = next
+			}
+		} else if width != 0 && (marker == '~' || !strings.ContainsRune(rest, '`')) {
+			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
+			fenceStart, fenceMarker, fenceWidth = start, marker, width
+		} else if strings.Trim(line, " \t") == "" {
+			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
+			paragraph = next
+		}
+		start = next
+	}
+	if fenceWidth != 0 {
+		return append(ranges, postCodeRange{fenceStart, len(text)})
+	}
+	return appendPostInlineCode(ranges, text[paragraph:], paragraph)
+}
+
+func postFence(line string) (marker byte, width int, rest string) {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 || len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+		return 0, 0, ""
+	}
+	marker = trimmed[0]
+	for width < len(trimmed) && trimmed[width] == marker {
+		width++
+	}
+	if width < 3 {
+		return 0, 0, ""
+	}
+	return marker, width, trimmed[width:]
+}
+
+func appendPostInlineCode(ranges []postCodeRange, text string, offset int) []postCodeRange {
+	type tickRun struct {
+		start, end, closer int
+	}
+	var runs []tickRun
+	for start := 0; start < len(text); {
+		i := strings.IndexByte(text[start:], '`')
+		if i < 0 {
+			break
+		}
+		start += i
+		end := start + 1
+		for end < len(text) && text[end] == '`' {
+			end++
+		}
+		runs = append(runs, tickRun{start: start, end: end})
+		start = end
+	}
+	if len(runs) < 2 {
+		return ranges
+	}
+	// Index the next run of each exact width. An odd backslash escape
+	// consumes the first opening tick, but backslashes inside code are literal.
+	next := make(map[int]int)
+	for i := len(runs) - 1; i >= 0; i-- {
+		run := &runs[i]
+		escape := run.start
+		for escape > 0 && text[escape-1] == '\\' {
+			escape--
+		}
+		width := run.end - run.start
+		run.closer = next[width-(run.start-escape)%2]
+		next[width] = i
+	}
+	for i := 0; i < len(runs); i++ {
+		if closer := runs[i].closer; closer != 0 {
+			ranges = append(ranges, postCodeRange{offset + runs[i].start, offset + runs[closer].end})
+			i = closer
+		}
+	}
+	return ranges
 }

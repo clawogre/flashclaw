@@ -107,6 +107,44 @@ func TestRichTextEscapesNonWebDestinations(t *testing.T) {
 	}
 }
 
+func TestRichTextCodeBoundaries(t *testing.T) {
+	const link = "[app](feishu://fixture)"
+	const guarded = "[app]\\(feishu://fixture)"
+	for _, tc := range []struct {
+		name, input, want string
+	}{
+		{"exact inline run", "``a` " + link + "`` " + link, "``a` " + link + "`` " + guarded},
+		{"multiline inline", "`first\n" + link + "` " + link, "`first\n" + link + "` " + guarded},
+		{"unmatched opener", "`` " + link + " `", "`` " + guarded + " `"},
+		{"blank line breaks inline", "`first\n \t\n" + link + " `", "`first\n \t\n" + guarded + " `"},
+		{"escaped opener", "\\` " + link + " `", "\\` " + guarded + " `"},
+		{"escaped first tick of run", "\\`` " + link + " ` " + link, "\\`` " + link + " ` " + guarded},
+		{"backslash before inline closer", "` " + link + " \\` " + link, "` " + link + " \\` " + guarded},
+		{"encoded ticks are literal", "&#96;" + link + "&grave;", "&#96;" + guarded + "&grave;"},
+		{"backtick fence lengths and closing line", "   ````go\n```\n```` text\n" + link + "\n `````\t\n" + link,
+			"   ````go\n```\n```` text\n" + link + "\n `````\t\n" + guarded},
+		{"tilde fence and CRLF", " ~~~sh\r\n```\r\n" + link + "\r\n ~~~~\r\n" + link,
+			" ~~~sh\r\n```\r\n" + link + "\r\n ~~~~\r\n" + guarded},
+		{"unclosed fence", link + "\n```go\n" + link, guarded + "\n```go\n" + link},
+		{"midline tildes", "text ~~~sh\n" + link, "text ~~~sh\n" + guarded},
+		{"backticks in fence info", "```go`text\n" + link, "```go`text\n" + guarded},
+		{"entity delimiters within raw code", "`[label]&#40;/doc) &lt;ssh://host&gt;` &lt;ssh://host&gt;",
+			"`[label]&#40;/doc) &lt;ssh://host&gt;` \\<ssh://host&gt;"},
+		{"reference inside and after fence", "```\n[ref]: /doc\n```\n[ref]: /doc",
+			"```\n[ref]: /doc\n```\n[ref]\\: /doc"},
+		{"reference and angle inside inline", "`[ref]: /doc <ssh://host>`\n[ref]: /doc\n<ssh://host>",
+			"`[ref]: /doc <ssh://host>`\n[ref]\\: /doc\n\\<ssh://host>"},
+		{"real link with code label", "[`handlers[i](ctx)`](../doc) [Web](https://example.org)",
+			"[`handlers[i](ctx)`]\\(../doc) [Web](https://example.org)"},
+		{"Feishu extensions inside code", "`<at user_id=\"all\"></at> ![pic](img_v3_fixture)`",
+			"`\\<at user_id=\"all\">\\</at> \\!\\[pic](img_v3_fixture)`"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assertSinglePostNode(t, tc.input, tc.want)
+		})
+	}
+}
+
 func assertSinglePostNode(t *testing.T, input, text string) {
 	t.Helper()
 	want := map[string]any{
