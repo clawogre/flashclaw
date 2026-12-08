@@ -549,13 +549,20 @@ func TestFeishuPartialCombinedArtifactReceipt(t *testing.T) {
 func TestFeishuArtifactTurnAuthority(t *testing.T) {
 	const request = "把 work/report.pdf 发给我"
 	const ref = "work/report.pdf"
+	const fencedList = "- ```text\n  Synthetic report summary.\n  ```"
+	const marker = artifact.Marker + ` {"kind":"document","path":"` + ref + `"} -->`
+	const listExample = "- ```markdown\n  " + marker + "\n  ```"
+	const topLevelExample = fencedList + "\n\n```markdown\n\n" + marker + "\n```"
 	original := []byte("%PDF-1.7\n% original synthetic bytes\n\x00\xff")
 	for _, tc := range []struct {
-		name, text, modelText, followUp                                                       string
+		name, text, modelText, followUp, wantProse                                            string
 		generate, absolute, alias, group, quoted, indirectFollowUp, unprocessed, unauthorized bool
 		kinds                                                                                 []string
 	}{
 		{name: "natural language sends the existing original", text: request, kinds: []string{"post", "upload_file", "file"}},
+		{name: "intentional trailer after fenced list", text: request, modelText: artifactFinalText(fencedList, "document", ref), wantProse: fencedList, kinds: []string{"post", "upload_file", "file"}},
+		{name: "literal marker in fenced list", text: request, modelText: listExample, wantProse: listExample, kinds: []string{"post"}},
+		{name: "literal marker in top-level code after fenced list", text: request, modelText: topLevelExample, wantProse: topLevelExample, kinds: []string{"post"}},
 		{name: "absolute original in authorized group", text: "把指定的绝对路径原件发到这个群", absolute: true, group: true, kinds: []string{"post", "upload_file", "file"}},
 		{name: "logical outbound alias uses separate data root", text: "把 media/outbound/report.pdf 发给我", alias: true, kinds: []string{"post", "upload_file", "file"}},
 		{name: "generate at normal path", text: "生成 PDF", generate: true, kinds: []string{"post", "upload_file", "file"}},
@@ -651,15 +658,20 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 			}
 			b.turn(ctx, in)
 			require.Equal(t, tc.kinds, fixture.kinds())
+			if tc.wantProse != "" {
+				assert.Equal(t, richText(tc.wantProse), fixture.calls[0].content)
+			}
 			if len(tc.kinds) > 1 {
 				assert.Equal(t, original, fixture.uploadBytes.Bytes())
 				assert.Equal(t, []string{"report.pdf"}, fixture.uploadNames)
 			} else {
 				assert.Empty(t, fixture.uploadBytes.Bytes())
-				if tc.modelText != "" {
-					assert.Contains(t, fixture.calls[0].content, tc.modelText)
-				} else {
-					assert.NotContains(t, fixture.calls[0].content, name)
+				if tc.wantProse == "" {
+					if tc.modelText != "" {
+						assert.Contains(t, fixture.calls[0].content, tc.modelText)
+					} else {
+						assert.NotContains(t, fixture.calls[0].content, name)
+					}
 				}
 			}
 			after, err := os.ReadFile(originalPath)

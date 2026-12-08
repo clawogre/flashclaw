@@ -23,11 +23,24 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 	normalized := strings.ReplaceAll(strings.ReplaceAll(reply, "\r\n", "\n"), "\r", "\n")
 	lines := strings.Split(normalized, "\n")
 	var markers []int
-	var visible []string
+	var visible strings.Builder
 	var fence, rawEnd string
+	var fenceIndent, offset int
 	for i, line := range lines {
-		trimmed := strings.TrimLeft(line, " ")
-		indented := len(line)-len(trimmed) >= 4 || strings.HasPrefix(trimmed, "\t")
+		start := offset
+		offset += len(line)
+		if i < len(lines)-1 {
+			if strings.HasPrefix(reply[offset:], "\r\n") {
+				offset++
+			}
+			offset++
+		}
+		trimmed, indent := markdownIndent(line, 0)
+		if fence != "" && trimmed != "" && indent < fenceIndent {
+			// A nonblank line outside the list ends its fenced block. Scan
+			// the line again at top level, where it can open its own block.
+			fence, fenceIndent = "", 0
+		}
 		switch {
 		case rawEnd != "":
 			if strings.Contains(strings.ToLower(line), rawEnd) {
@@ -35,27 +48,31 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 			}
 		case fence != "":
 			delimiter := strings.TrimRight(trimmed, " \t")
-			if !indented && strings.HasPrefix(delimiter, fence) && strings.Trim(delimiter, fence[:1]) == "" {
-				fence = ""
+			if indent-fenceIndent < 4 && strings.HasPrefix(delimiter, fence) && strings.Trim(delimiter, fence[:1]) == "" {
+				fence, fenceIndent = "", 0
 			}
-		case indented:
+		case indent >= 4:
 		case isAttachmentMarker(line):
 			markers = append(markers, i)
 			continue
 		default:
 			fence = openingFence(trimmed)
+			if fence == "" {
+				interrupt := i > 0 && strings.Trim(lines[i-1], " \t") != ""
+				fence, fenceIndent = openingListFence(trimmed, indent, interrupt)
+			}
 			if end := markdownRawEnd(trimmed); end != "" && !strings.Contains(strings.ToLower(trimmed[1:]), end) {
 				rawEnd = end
 			}
 		}
-		visible = append(visible, line)
+		visible.WriteString(reply[start:offset])
 	}
 	if len(markers) == 0 {
 		return reply, nil, false
 	}
 
 	first, end := markers[0], markers[len(markers)-1]+1
-	text = strings.TrimRight(strings.Join(visible, "\n"), " \t\n")
+	text = strings.TrimRight(visible.String(), " \t\r\n")
 	if first < 2 || strings.Trim(lines[first-1], " \t") != "" || strings.TrimSpace(text) == "" ||
 		strings.Trim(strings.Join(lines[end:], "\n"), " \t\n") != "" ||
 		end-first != len(markers) || maxFiles > 0 && len(markers) > maxFiles {
@@ -69,6 +86,58 @@ func Trailer(reply string, maxFiles int) (text string, files []Directive, invali
 		files = append(files, file)
 	}
 	return text, files, false
+}
+
+func markdownIndent(line string, column int) (string, int) {
+	for i := 0; i < len(line); i++ {
+		switch line[i] {
+		case ' ':
+			column++
+		case '\t':
+			column += 4 - column%4
+		default:
+			return line[i:], column
+		}
+	}
+	return "", column
+}
+
+// A fence at the start of list content is relative to the item's content column.
+func openingListFence(line string, column int, interrupt bool) (string, int) {
+	for width := listMarkerWidth(line); width != 0; width = listMarkerWidth(line) {
+		// A nonblank preceding line may be a paragraph. Only ordered
+		// markers starting at one can interrupt it.
+		if interrupt && width > 1 && strings.TrimLeft(line[:width-1], "0") != "1" {
+			return "", 0
+		}
+		markerEnd := column + width
+		line, column = markdownIndent(line[width:], markerEnd)
+		if column == markerEnd || column-markerEnd > 4 {
+			break
+		}
+		if fence := openingFence(line); fence != "" {
+			return fence, column
+		}
+		interrupt = false
+	}
+	return "", 0
+}
+
+func listMarkerWidth(line string) int {
+	if line == "" {
+		return 0
+	}
+	if strings.ContainsRune("-+*", rune(line[0])) {
+		return 1
+	}
+	n := 0
+	for n < len(line) && n < 9 && line[n] >= '0' && line[n] <= '9' {
+		n++
+	}
+	if n > 0 && n < len(line) && (line[n] == '.' || line[n] == ')') {
+		return n + 1
+	}
+	return 0
 }
 
 func isAttachmentMarker(line string) bool {
