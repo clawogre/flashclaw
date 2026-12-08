@@ -160,7 +160,7 @@ type postCodeRange struct {
 	start, end int
 }
 
-// Recognize top-level fences, indented code (including within list items),
+// Recognize fences, indented code (including within list items),
 // and matching inline backtick runs. Use raw bytes because entities cannot
 // open code.
 func postCodeRanges(text string) []postCodeRange {
@@ -169,7 +169,7 @@ func postCodeRanges(text string) []postCodeRange {
 		marker        byte
 	}
 	var ranges []postCodeRange
-	var fenceStart, fenceWidth int
+	var fenceStart, fenceWidth, fenceColumn int
 	var fenceMarker byte
 	var indented postCodeRange
 	var codeColumn int
@@ -191,6 +191,24 @@ func postCodeRanges(text string) []postCodeRange {
 		trimmed := strings.TrimLeft(line, " \t")
 		blank := trimmed == ""
 		indent := postIndent(line, 0)
+		if fenceWidth != 0 {
+			if blank || indent >= fenceColumn {
+				if !blank && indent-fenceColumn <= 3 {
+					marker, width, rest := postFence(trimmed)
+					if marker == fenceMarker && width >= fenceWidth && strings.Trim(rest, " \t") == "" {
+						ranges = append(ranges, postCodeRange{fenceStart, next})
+						fenceWidth = 0
+						paragraph = next
+					}
+				}
+				start = next
+				continue
+			}
+			// A dedent ends the fenced block. Process this line in its own container.
+			ranges = append(ranges, postCodeRange{fenceStart, start})
+			fenceWidth = 0
+			paragraph = start
+		}
 		if indented.end != 0 {
 			// A blank line belongs to the range only if more code follows it.
 			if blank || indent >= codeColumn {
@@ -204,31 +222,26 @@ func postCodeRanges(text string) []postCodeRange {
 			indented = postCodeRange{}
 			paragraph = start
 		}
-		marker, width, rest := postFence(line)
-		opensFence := width != 0 && (marker == '~' || !strings.ContainsRune(rest, '`'))
-		blockEnd := postBlockEnd.MatchString(line)
 		depth := len(items)
 		for depth > 0 && indent < items[depth-1].contentColumn {
 			depth--
-		}
-		// A paragraph can continue lazily across a dedent. Keep its list
-		// items until a new block starts.
-		if !blank && (paragraph == start || blockEnd || opensFence) && fenceWidth == 0 {
-			items = items[:depth]
 		}
 		contentColumn := 0
 		if depth > 0 {
 			contentColumn = items[depth-1].contentColumn
 		}
-		if fenceWidth != 0 {
-			if marker == fenceMarker && width >= fenceWidth && strings.Trim(rest, " \t") == "" {
-				ranges = append(ranges, postCodeRange{fenceStart, next})
-				fenceWidth = 0
-				paragraph = next
-			}
-		} else if opensFence {
+		marker, width, rest := postFence(trimmed)
+		opensFence := indent-contentColumn <= 3 && width != 0 && (marker == '~' || !strings.ContainsRune(rest, '`'))
+		blockEnd := postBlockEnd.MatchString(line)
+		// A paragraph can continue lazily across a dedent. Keep its list
+		// items until a new block starts.
+		if !blank && (paragraph == start || blockEnd || opensFence) {
+			items = items[:depth]
+		}
+		if opensFence {
 			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
 			fenceStart, fenceMarker, fenceWidth = start, marker, width
+			fenceColumn = contentColumn
 		} else if blank {
 			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
 			paragraph = next
@@ -249,15 +262,24 @@ func postCodeRanges(text string) []postCodeRange {
 				(len(listMarker) == 1 || listMarker[0] == '1' && len(listMarker) == 2)) {
 				markerEnd := indent + marker[3]
 				itemColumn := postIndent(trimmed[marker[3]:], markerEnd)
-				if marker[1] == len(trimmed) || itemColumn-markerEnd > 4 {
+				hasItemContent := marker[1] < len(trimmed)
+				validPadding := itemColumn-markerEnd <= 4
+				if !hasItemContent || !validPadding {
 					itemColumn = markerEnd + 1
 				}
 				ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
 				paragraph = start
-				if marker[1] == len(trimmed) {
+				if !hasItemContent {
 					paragraph = next
 				}
 				items = append(items[:depth], listItem{itemColumn, markerKind})
+				if hasItemContent && validPadding {
+					fence, width, info := postFence(trimmed[marker[1]:])
+					if width != 0 && (fence == '~' || !strings.ContainsRune(info, '`')) {
+						fenceStart, fenceMarker, fenceWidth = start, fence, width
+						fenceColumn = itemColumn
+					}
+				}
 			}
 		}
 		start = next
@@ -285,9 +307,8 @@ func postIndent(line string, column int) int {
 	return column
 }
 
-func postFence(line string) (marker byte, width int, rest string) {
-	trimmed := strings.TrimLeft(line, " ")
-	if len(line)-len(trimmed) > 3 || len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
+func postFence(trimmed string) (marker byte, width int, rest string) {
+	if len(trimmed) < 3 || (trimmed[0] != '`' && trimmed[0] != '~') {
 		return 0, 0, ""
 	}
 	marker = trimmed[0]
