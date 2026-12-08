@@ -39,13 +39,9 @@ func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping 
 func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
-	turnID := generatedid.New(generatedid.Turn)
-	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
-	tracker := queueTurn.debugTracker()
-	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)
-	tracker.SetPhase(busyturn.Store)
+	b.logger = b.logger.With(zap.String("version", b.telemetry.BuildVersion))
 	var claimed bool
-	err := b.deliverScopedShellCompletion(ctx, mapping, &claimed)
+	err := b.deliverScopedShellCompletion(ctx, mapping, queueTurn, &claimed)
 	if claimed {
 		completed := err == nil
 		queueTurn.observeShutdown(ctx, &completed)
@@ -57,7 +53,7 @@ func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
 	}
 }
 
-func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMapping, claimed *bool) error {
+func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMapping, queueTurn queuedTurnContext, claimed *bool) error {
 	session, key, release, err := b.bindSession(ctx, mapping.Scope, true)
 	if err != nil {
 		return err
@@ -75,7 +71,12 @@ func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMap
 		return err
 	}
 	*claimed = true
-	debugTracker(ctx).ObserveRow(id)
+	turnID := generatedid.New(generatedid.Turn)
+	b.logger = b.logger.With(zap.String("turn_id", turnID))
+	tracker := queueTurn.debugTracker()
+	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)
+	tracker.ObserveRow(id)
+	tracker.SetPhase(busyturn.Store)
 	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0])
 }
 
