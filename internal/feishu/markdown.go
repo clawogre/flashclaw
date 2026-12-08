@@ -260,25 +260,39 @@ func postCodeRanges(text string) []postCodeRange {
 			// paragraph as a new ordered list.
 			if paragraph == start || sibling || (marker[1] < len(trimmed) &&
 				(len(listMarker) == 1 || listMarker[0] == '1' && len(listMarker) == 2)) {
-				markerEnd := indent + marker[3]
-				itemColumn := postIndent(trimmed[marker[3]:], markerEnd)
-				hasItemContent := marker[1] < len(trimmed)
-				validPadding := itemColumn-markerEnd <= 4
-				if !hasItemContent || !validPadding {
-					itemColumn = markerEnd + 1
-				}
 				ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
 				paragraph = start
-				if !hasItemContent {
-					paragraph = next
-				}
-				items = append(items[:depth], listItem{itemColumn, markerKind})
-				if hasItemContent && validPadding {
-					fence, width, info := postFence(trimmed[marker[1]:])
+				items = items[:depth]
+				itemStart := indent
+				// Each prefix starts a fresh item. Measure padding from its
+				// actual column so tabs align with the rest of the line.
+				for marker != nil {
+					markerEnd := itemStart + marker[3]
+					itemColumn := postIndent(trimmed[marker[3]:], markerEnd)
+					empty := marker[1] == len(trimmed)
+					validPadding := itemColumn-markerEnd <= 4
+					if empty || !validPadding {
+						itemColumn = markerEnd + 1
+					}
+					items = append(items, listItem{itemColumn, trimmed[marker[3]-1]})
+					if empty {
+						paragraph = next
+					}
+					if empty || !validPadding {
+						break
+					}
+					trimmed = trimmed[marker[1]:]
+					fence, width, info := postFence(trimmed)
 					if width != 0 && (fence == '~' || !strings.ContainsRune(info, '`')) {
 						fenceStart, fenceMarker, fenceWidth = start, fence, width
 						fenceColumn = itemColumn
+						break
 					}
+					if postBlockEnd.MatchString(trimmed) {
+						break
+					}
+					itemStart = itemColumn
+					marker = postListMarker.FindStringSubmatchIndex(trimmed)
 				}
 			}
 		}
