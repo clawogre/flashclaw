@@ -103,7 +103,10 @@ func (m *Model) WithTools(registry *tools.Registry) *Model {
 	return m
 }
 
-// WithImageRequestBudget configures the endpoint's image POST limit and logger.
+// ChatTokenBudget returns the configured local chat threshold.
+func (m *Model) ChatTokenBudget() int64 { return m.imageBudget.ChatTokenBudget }
+
+// WithImageRequestBudget configures local image request admission.
 func (m *Model) WithImageRequestBudget(budget model.ImageRequestBudget) *Model {
 	m.imageBudget = budget
 	return m
@@ -896,6 +899,9 @@ func (o responseOptions) classifyError(status int, codes ...string) error {
 }
 
 func (o responseOptions) streamFailure(cause error, data string) error {
+	if len(data) > maxSSEEventBytes {
+		return o.diagnostic(cause, data, nil, maxSSEEventBytes)
+	}
 	if !jsontext.Value(data).IsValid() {
 		return fmt.Errorf("%w: provider diagnostic omitted (invalid or ambiguous event JSON)", cause)
 	}
@@ -1055,19 +1061,22 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 	capture := newStreamCapture(options.generation)
 	defer capture.finish()
 	limited := &io.LimitedReader{R: body, N: 8 << 20}
-	s := bufio.NewScanner(limited)
-	s.Buffer(make([]byte, 8192), maxSSEEventBytes)
+	unbounded := model.IsBackgroundMemory(options.operation)
+	if !unbounded {
+		body = limited
+	}
+	s := model.NewInferenceLines(body, 8192, maxSSEEventBytes, unbounded)
 	var frame, deltas strings.Builder
 	refused := false
 	for s.Scan() {
-		line := s.Text()
+		line := string(s.Bytes())
 		if line != "" {
 			if data, ok := strings.CutPrefix(line, "data:"); ok {
 				if frame.Len() > 0 {
 					frame.WriteByte('\n')
 				}
 				frame.WriteString(strings.TrimPrefix(data, " "))
-				if frame.Len() > maxSSEEventBytes {
+				if !unbounded && frame.Len() > maxSSEEventBytes {
 					return completion{}, sseEventSizeLimit
 				}
 			}
@@ -1106,9 +1115,8 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		case "response.refusal.delta", "response.refusal.done":
 			refused = true
 		case "response.output_text.delta":
-			// Topic compaction uses only the final output, so there is no
-			// need to accumulate a second copy of the summary.
-			if options.operation == "model.compaction" {
+			// Summaries use only the final output.
+			if options.operation == "model.compaction" || unbounded {
 				continue
 			}
 			deltas.WriteString(ev.Delta)
@@ -1208,7 +1216,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		}
 		return completion{}, sseReadFailed
 	}
-	if limited.N == 0 {
+	if !unbounded && limited.N == 0 {
 		return completion{}, sseStreamSizeLimit
 	}
 	return completion{}, sseUnexpectedEOF

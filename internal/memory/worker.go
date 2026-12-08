@@ -14,29 +14,16 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
-	"flashclaw/internal/texttokens"
 )
 
 const (
-	requestBudget      = 1 << 20
-	requestTokenBudget = 180_000
-	outputBudget       = 24 << 10
-	pageSize           = 16
-	maxHourlyItems     = 512
-	noChange           = "NO_CHANGE"
-	blockPrefix        = "<!-- flashclaw-memory:"
+	pageSize       = 16
+	maxHourlyItems = 512
+	noChange       = "NO_CHANGE"
+	blockPrefix    = "<!-- flashclaw-memory:"
 )
 
-var errTooLarge = errors.New("memory input exceeds local request budget")
-
 type Summarizer func(context.Context, string, string) (string, error)
-
-type Option func(*Worker)
-
-// WithTextCounter selects the counter for the model receiving memory requests.
-func WithTextCounter(count texttokens.Counter) Option {
-	return func(w *Worker) { w.countText = count }
-}
 
 type Worker struct {
 	files               *os.Root
@@ -45,7 +32,6 @@ type Worker struct {
 	workspaceRollups    *workspaceRollups
 	workspaceExtraction *workspaceExtraction
 	firstDay, firstWeek time.Time
-	countText           texttokens.Counter
 	summarize           Summarizer
 	log                 *zap.Logger
 	loc                 *time.Location
@@ -53,7 +39,7 @@ type Worker struct {
 
 // Open opens the Markdown directories. ActivateWorkspaceMemory configures the
 // shared store and authorized scope discovery before Run.
-func Open(workspace, dataDir string, summarize Summarizer, log *zap.Logger, opts ...Option) (_ *Worker, err error) {
+func Open(workspace, dataDir string, summarize Summarizer, log *zap.Logger) (_ *Worker, err error) {
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
@@ -91,9 +77,6 @@ func Open(workspace, dataDir string, summarize Summarizer, log *zap.Logger, opts
 		periodParent = data
 	}
 	w := &Worker{files: files, periodParent: periodParent, longTerm: longTerm, summarize: summarize, log: log, loc: time.Local}
-	for _, opt := range opts {
-		opt(w)
-	}
 	return w, nil
 }
 
@@ -189,32 +172,6 @@ type dailyInput struct {
 	Turns           []memoryTurn `json:"turns"`
 }
 
-func estimateRequestTokens(body []byte) int {
-	ascii, other := 0, 0
-	for _, r := range string(body) {
-		if r < 128 {
-			ascii++
-		} else {
-			other++
-		}
-	}
-	return (ascii+3)/4 + other
-}
-
-func (w *Worker) requestTokens(body []byte) int64 {
-	if tokens, ok := texttokens.Count(w.countText, string(body)); ok {
-		return tokens
-	}
-	return int64(estimateRequestTokens(body))
-}
-
-func stage(name string, err error) error {
-	if errors.Is(err, errTooLarge) {
-		return errTooLarge
-	}
-	return errors.New(name)
-}
-
 // summaryRequestError retains a fixed diagnostic reason, not the backend error.
 type summaryRequestError struct{ reason string }
 
@@ -246,9 +203,6 @@ func (w *Worker) request(ctx context.Context, kind string, payload any) (string,
 
 func (w *Worker) requestWithImages(ctx context.Context, kind string, payload any, summarizeImages func(context.Context, string, []string) (string, error), imageIDs ...string) (string, error) {
 	b, err := json.Marshal(payload)
-	if kind != "day" && (err != nil || len(b) > requestBudget || w.requestTokens(b) > requestTokenBudget) {
-		return "", errTooLarge
-	}
 	if err != nil {
 		return "", fmt.Errorf("encode memory input: %w", err)
 	}
@@ -273,8 +227,6 @@ func (w *Worker) requestWithImages(ctx context.Context, kind string, payload any
 	switch {
 	case result == "":
 		return "", &invalidSummaryError{reason: "empty_after_trim"}
-	case len(result) > outputBudget:
-		return "", &invalidSummaryError{reason: "output_too_large"}
 	case strings.Contains(result, blockPrefix):
 		return "", &invalidSummaryError{reason: "reserved_block_marker"}
 	}

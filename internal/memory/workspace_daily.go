@@ -78,7 +78,7 @@ func openWorkspaceMarkdown(root *os.Root, name string) ([]byte, *os.File, error)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace Markdown: %w", err)
 	}
-	data, err := readMemoryBytes(file, unlimitedMemoryRead)
+	data, err := readMemoryBytes(file)
 	if err != nil || !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
 		_ = file.Close()
 		return nil, nil, errors.New("workspace Markdown is unreadable or invalid")

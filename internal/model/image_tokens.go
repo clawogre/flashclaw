@@ -25,14 +25,23 @@ func IsLocalImageOverflow(err error) bool {
 // IsUnboundedSummaryInput identifies the inference operations that submit the
 // complete selected history and leave input size enforcement to the provider.
 func IsUnboundedSummaryInput(operation string) bool {
-	return operation == "model.compaction" || operation == "model.memory.day"
+	return operation == "model.compaction" || IsBackgroundMemory(operation)
+}
+
+// IsBackgroundMemory reports whether the request generates a workspace note.
+func IsBackgroundMemory(operation string) bool {
+	switch operation {
+	case "model.memory.day", "model.memory.week", "model.memory.month":
+		return true
+	default:
+		return false
+	}
 }
 
 // CheckImageTokens estimates the visible JSON structure and text with native
 // image bytes omitted. Each typed image occurrence is charged at auto detail.
 func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]vision.ModelImage, textRequest any, count texttokens.Counter) error {
-	const limit = 200_000
-	var imageTokens int
+	remaining := texttokens.ChatBudget(budget.ChatTokenBudget)
 	for _, images := range parts {
 		for _, img := range images {
 			w, h := img.Dimensions()
@@ -48,10 +57,10 @@ func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]v
 				return fmt.Errorf("local image token estimate: %w", err)
 			}
 			// Saturate above the limit while still validating every part.
-			if n > limit-imageTokens {
-				imageTokens = limit + 1
+			if int64(n) > remaining {
+				remaining = -1
 			} else {
-				imageTokens += n
+				remaining -= int64(n)
 			}
 		}
 	}
@@ -59,7 +68,7 @@ func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]v
 	if err != nil {
 		return errors.New("encode request for token estimation")
 	}
-	if texttokens.Estimate(count, string(body)) > int64(limit-imageTokens) {
+	if texttokens.Estimate(count, string(body)) > remaining {
 		return &LocalImageTokenOverflow{}
 	}
 	return nil

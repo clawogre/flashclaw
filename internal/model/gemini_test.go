@@ -27,6 +27,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
 )
 
 const geminiFixtureKey = "synthetic-google-fixture"
@@ -462,4 +463,35 @@ func TestGeminiTraceKeepsUsageWithoutSignatures(t *testing.T) {
 		fields["langfuse.observation.usage_details"])
 	assert.Empty(t, fields["langfuse.observation.metadata.raw_request_gzip_base64"])
 	assert.Empty(t, fields["langfuse.observation.metadata.raw_response_gzip_base64"])
+}
+
+func TestGeminiConfiguredVisualChatBudget(t *testing.T) {
+	calls := 0
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		calls++
+		return copilotFixtureResponse(http.StatusOK, "text/event-stream", "data: "+geminiFixtureReply+"\n\n"), nil
+	})
+	p, err := g.NewModel("gemini-2.5-flash", "")
+	require.NoError(t, err)
+	p.WithImageRequestBudget(ImageRequestBudget{ChatTokenBudget: 400_000})
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
+	img, err := vision.Read(&pixels)
+	require.NoError(t, err)
+	ctx := conversation.WithModelImage(t.Context(), img)
+	for _, tc := range []struct {
+		tokens  int64
+		allowed bool
+	}{{249_000, true}, {400_001, false}} {
+		p.textCounter = func(string) (int64, bool) { return tc.tokens, true }
+		_, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture photo"}})
+		if tc.allowed {
+			require.NoError(t, err)
+		} else {
+			var overflow *LocalImageTokenOverflow
+			require.ErrorAs(t, err, &overflow)
+		}
+	}
+	require.Equal(t, 1, calls)
 }

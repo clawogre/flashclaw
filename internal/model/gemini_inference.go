@@ -1,7 +1,6 @@
 package model
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -195,7 +194,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 	if media != "text/event-stream" {
 		return choice, errGeminiStream
 	}
-	choice, err = g.readStream(resp.Body, name, generation, rejectEcho)
+	choice, err = g.readStream(resp.Body, name, generation, rejectEcho, IsBackgroundMemory(operation))
 	if dispatch.Err() != nil {
 		return openAIChoice{}, dispatch.Err()
 	}
@@ -245,11 +244,13 @@ func (u geminiUsage) trace(generation *tracing.Generation) {
 	generation.ResponseDetails("", raw)
 }
 
-func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Generation, rejectEcho func(string) error) (openAIChoice, error) {
+func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Generation, rejectEcho func(string) error, unbounded bool) (openAIChoice, error) {
 	const limit = 16 << 20
 	limited := &io.LimitedReader{R: body, N: limit + 1}
-	scanner := bufio.NewScanner(limited)
-	scanner.Buffer(make([]byte, 4096), maxResponseBytes)
+	if !unbounded {
+		body = limited
+	}
+	scanner := NewInferenceLines(body, 4096, maxResponseBytes, unbounded)
 	var data bytes.Buffer
 	hasData := false
 	var text strings.Builder
@@ -274,7 +275,7 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 			}
 			hasData = true
 			data.Write(value)
-			if data.Len() > maxResponseBytes {
+			if !unbounded && data.Len() > maxResponseBytes {
 				return openAIChoice{}, errGeminiStream
 			}
 			continue
@@ -346,7 +347,7 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 				calls = append(calls, call)
 			case part.Text != nil:
 				if !part.Thought {
-					if text.Len()+len(*part.Text) > maxResponseBytes {
+					if !unbounded && text.Len()+len(*part.Text) > maxResponseBytes {
 						return openAIChoice{}, errGeminiStream
 					}
 					generation.CompletionStarted()
@@ -367,7 +368,7 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 		generation.Interrupted(scanner.Err())
 		return openAIChoice{}, errGeminiStream
 	}
-	if limited.N <= 0 || hasData || !finished {
+	if (!unbounded && limited.N <= 0) || hasData || !finished {
 		return openAIChoice{}, errGeminiStream
 	}
 	if requiresSignature && len(calls) > 0 && !firstSigned {

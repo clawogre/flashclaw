@@ -50,7 +50,7 @@ func openMemoryRead(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
 
-func readText(root *os.Root, name string, limit int) (string, error) {
+func readText(root *os.Root, name string) (string, error) {
 	f, err := openMemoryRead(root, name)
 	if errors.Is(err, fs.ErrNotExist) {
 		return "", nil
@@ -59,7 +59,7 @@ func readText(root *os.Root, name string, limit int) (string, error) {
 		return "", err
 	}
 	defer f.Close()
-	b, err := readMemoryBytes(f, limit)
+	b, err := readMemoryBytes(f)
 	if err != nil {
 		return "", err
 	}
@@ -69,27 +69,12 @@ func readText(root *os.Root, name string, limit int) (string, error) {
 	return string(b), nil
 }
 
-const unlimitedMemoryRead = -1
-
-func readMemoryBytes(f *os.File, limit int) ([]byte, error) {
+func readMemoryBytes(f *os.File) ([]byte, error) {
 	stat, err := f.Stat()
 	if err != nil || !stat.Mode().IsRegular() {
 		return nil, errors.New("memory file is not regular")
 	}
-	if limit == unlimitedMemoryRead {
-		return io.ReadAll(f)
-	}
-	if stat.Size() > int64(limit) {
-		return nil, errTooLarge
-	}
-	b, err := io.ReadAll(io.LimitReader(f, int64(limit)+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(b) > limit {
-		return nil, errTooLarge
-	}
-	return b, nil
+	return io.ReadAll(f)
 }
 
 func markerLine(marker string) string { return blockPrefix + " " + marker + " -->" }

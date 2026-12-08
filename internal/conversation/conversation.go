@@ -8,6 +8,7 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
 )
@@ -55,14 +56,19 @@ var ErrHistory = errors.New("conversation history unavailable")
 
 // Session coordinates one conversation. Calls for the same key are serial.
 type Session struct {
-	model    Model
-	resolver TopicModelResolver
-	store    ContextStore
-	key      Key
+	chatTokenBudget int64
+	model           Model
+	resolver        TopicModelResolver
+	store           ContextStore
+	key             Key
 }
 
 func New(model Model, store ContextStore, key Key) *Session {
-	return &Session{model: model, store: store, key: key}
+	var budget int64
+	if configured, ok := model.(interface{ ChatTokenBudget() int64 }); ok {
+		budget = configured.ChatTokenBudget()
+	}
+	return &Session{model: model, store: store, key: key, chatTokenBudget: texttokens.ChatBudget(budget)}
 }
 
 func (s *Session) Reply(ctx context.Context, text string) (string, error) {
