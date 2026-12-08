@@ -103,7 +103,7 @@ Telegram 普通文档沿用暂存流程。本地图片与已暂存的图片文�
 
 ## 模型内容追踪
 
-`tracing.capture_content` 默认关闭。获准传输对话及每日、每周和每月记忆内容的环境可以用 Langfuse 记录 FlashClaw 实际发出的模型请求。已启用追踪的部署升级后也会采集后台记忆请求。升级后仍记录常规 Input 和 Output，默认省略原始正文元数据。需要继续采集这些字段时，显式设置 `tracing.capture_raw_bodies: true`。该设置仅在内容追踪开启时生效。配置项、可见数据、访问权限、保留期和丢失告警见[模型内容追踪](model-tracing.md)。
+`tracing.capture_content` 默认关闭。启用后可用 `tracing.outputs: [local]` 在本机临时目录记录模型回合，用 `[langfuse]` 发送到 Langfuse，或用 `[local, langfuse]` 同时输出。省略 `outputs` 时沿用 Langfuse 输出和启动校验。仅本地输出不需要 Langfuse 密钥或端点，也不初始化上传队列。原始正文默认省略，需保留适用后端的原始字节时显式设置 `tracing.capture_raw_bodies: true`。内容追踪也覆盖后台记忆请求。路径、可见数据、权限、保留与故障行为见[模型内容追踪](model-tracing.md)。
 
 ## Telegram Bot
 
