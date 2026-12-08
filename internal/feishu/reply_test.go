@@ -200,7 +200,7 @@ func TestOfflineFeishuSmilePost(t *testing.T) {
 	}
 }
 
-func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
+func TestBotFinalMarkdownPost(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		reply      string
@@ -210,26 +210,29 @@ func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
 		{"marker only", ":feishu-SMILE:", `{"zh_cn":{"content":[[{"tag":"md","text":":feishu-SMILE:"}]]}}`, false},
 		{"mixed plain text", "你好  :feishu-SMILE:  👋", `{"zh_cn":{"content":[[{"tag":"md","text":"你好  :feishu-SMILE:  👋"}]]}}`, false},
 		{"Markdown and Unicode", "**你好** 👋 :feishu-SMILE:", `{"zh_cn":{"content":[[{"tag":"md","text":"**你好** 👋 :feishu-SMILE:"}]]}}`, false},
-		{"literal brackets and rejection", "[OK] :feishu-SMILE: 👋", `{"zh_cn":{"content":[[{"tag":"text","text":"[OK] :feishu-SMILE: 👋"}]]}}`, true},
+		{"literal brackets and rejection", "[OK] :feishu-SMILE: 👋", `{"zh_cn":{"content":[[{"tag":"md","text":"[OK] :feishu-SMILE: 👋"}]]}}`, true},
+		{"SSH command and bold", "**Clone**\n\n```sh\ngit clone git@example.org:team/repo.git\n```", `{"zh_cn":{"content":[[{"tag":"md","text":"**Clone**\n\n\u0060\u0060\u0060sh\ngit clone git@example.org:team/repo.git\n\u0060\u0060\u0060"}]]}}`, false},
+		{"email", "Email user@example.org.", `{"zh_cn":{"content":[[{"tag":"md","text":"Email user@example.org."}]]}}`, false},
+		{"one line", "One line.", `{"zh_cn":{"content":[[{"tag":"md","text":"One line."}]]}}`, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, accepted := accept(fixtureConfig, fixtureEvent(t))
 			require.True(t, accepted)
 			core, logs := observer.New(zap.WarnLevel)
 			posts := 0
+			api := markdownPostFixture(t, func(body map[string]string) {
+				posts++
+				assert.Equal(t, in.chat, body["receive_id"])
+				assert.Equal(t, "d5084c312ad91745717a789c1749aafa", body["uuid"])
+				assert.JSONEq(t, tc.content, body["content"])
+			}, tc.rejectPost)
 			b := bot{
 				cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core),
 				model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
 					return tc.reply, nil
 				}),
-				reply: func(_ context.Context, target incoming, content string) error {
-					posts++
-					assert.Equal(t, in, target)
-					assert.Equal(t, tc.content, content)
-					if tc.rejectPost {
-						return errors.New("fixture-secret")
-					}
-					return nil
+				reply: func(ctx context.Context, target incoming, content string) error {
+					return sendPost(ctx, api, target, content)
 				},
 			}
 			b.turn(t.Context(), in)
@@ -246,4 +249,65 @@ func TestBotFinalPostKeepsSmileMarkerLiteral(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestDebugMarkdownPost(t *testing.T) {
+	for _, chat := range []string{"oc_private", "oc_group"} {
+		t.Run(chat, func(t *testing.T) {
+			const id = "om_debug_post"
+			var posts []map[string]string
+			api := markdownPostFixture(t, func(body map[string]string) {
+				posts = append(posts, body)
+			}, false)
+			b := bot{cfg: fixtureConfig, logger: zap.NewNop(),
+				reply: func(ctx context.Context, in incoming, content string) error {
+					return sendPost(ctx, api, in, content)
+				},
+			}
+			q := newInbox(t.Context(), b.cfg, b.turn)
+			q.debug = b.debugCommand
+			defer q.close()
+			event := questionTextEvent(t, chat == "oc_group", chat, id, "", "/debug")
+			require.NoError(t, b.receiver(q)(t.Context(), event))
+			q.workers.Wait()
+
+			require.Len(t, posts, 1)
+			assert.Equal(t, chat, posts[0]["receive_id"])
+			assert.Equal(t, "71fad2caa7a1ceaf86dbb703c469832e", posts[0]["uuid"])
+			var post struct {
+				Zh struct {
+					Content [][]struct{ Tag, Text string }
+				} `json:"zh_cn"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(posts[0]["content"]), &post))
+			require.Len(t, post.Zh.Content, 1)
+			require.Len(t, post.Zh.Content[0], 1)
+			assert.Equal(t, "md", post.Zh.Content[0][0].Tag)
+			assert.Contains(t, post.Zh.Content[0][0].Text, "空闲")
+		})
+	}
+}
+
+func markdownPostFixture(t *testing.T, capture func(map[string]string), reject bool) *lark.Client {
+	t.Helper()
+	return lark.NewClient("cli_markdownfixture", "fake-value",
+		lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+		lark.WithLogger(quietSDK{}),
+		lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, http.MethodPost, req.Method)
+			if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+				return fixtureResponse(http.StatusOK, syntheticImageToken), nil
+			}
+			assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+			assert.Equal(t, "receive_id_type=chat_id", req.URL.RawQuery)
+			var body map[string]string
+			if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
+				assert.Equal(t, "post", body["msg_type"])
+				capture(body)
+			}
+			if reject {
+				return fixtureResponse(http.StatusBadRequest, `{"code":123456789,"msg":"fixture-secret"}`), nil
+			}
+			return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_markdown"}}`), nil
+		})))
 }

@@ -184,7 +184,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			b.logger.Warn("Feishu inbound image unavailable")
 			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 			defer cancel()
-			if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+			if b.reply(noticeCtx, in, richText(imageFailureNotice)) != nil {
 				b.logger.Warn("Feishu image notice failed")
 			}
 		}

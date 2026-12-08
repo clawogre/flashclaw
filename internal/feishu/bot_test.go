@@ -273,7 +273,7 @@ func TestFeishuGroupMentionOptionalRouting(t *testing.T) {
 		}),
 		reply: func(_ context.Context, in incoming, content string) error {
 			replies = append(replies, messageKey{chat: in.chat, id: in.id})
-			assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"text","text":"<at user_id=all>everyone</at>"}]]}}`, content)
+			assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"\\<at user_id=all>everyone\\</at>"}]]}}`, content)
 			return nil
 		},
 		react: func(_ context.Context, id string) { reactions = append(reactions, id) },
