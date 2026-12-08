@@ -3,7 +3,6 @@ package memory
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -127,40 +126,4 @@ func TestSplitMemoryDirectories(t *testing.T) {
 	}
 	require.NoDirExists(t, filepath.Join(work, "data"))
 	require.NoDirExists(t, filepath.Join(data, "queue"))
-}
-
-func TestMemoryRequestTokenCounterAndFallback(t *testing.T) {
-	body, err := json.Marshal("お誕生日おめでとう")
-	require.NoError(t, err)
-
-	w := &Worker{}
-	require.EqualValues(t, 10, w.requestTokens(body))
-
-	w.countText = func(string) (int64, bool) { return 0, false }
-	// Memory's existing fallback charges one token per non-ASCII rune.
-	require.EqualValues(t, 3, w.requestTokens([]byte(`"雪😀"`)))
-}
-
-func TestRequestChecksFinalJSONAndByteCap(t *testing.T) {
-	w := &Worker{
-		countText: func(input string) (int64, bool) {
-			if len(input) > requestBudget {
-				t.Fatal("byte cap must run before counting")
-			}
-			return requestTokenBudget + 1, true
-		},
-		summarize: func(context.Context, string, string) (string, error) {
-			t.Fatal("oversized request reached the summarizer")
-			return "", nil
-		},
-	}
-	for _, kind := range []string{"week", "month"} {
-		t.Run(kind, func(t *testing.T) {
-			for _, payload := range []string{"fits bytes", strings.Repeat("a", requestBudget)} {
-				if _, err := w.request(t.Context(), kind, payload); !errors.Is(err, errTooLarge) {
-					t.Fatalf("request with %d payload bytes: %v", len(payload), err)
-				}
-			}
-		})
-	}
 }

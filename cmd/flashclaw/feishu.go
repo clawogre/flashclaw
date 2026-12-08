@@ -48,7 +48,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	if withTelegram {
 		id, name, _ := config.SplitModelRef(cfg.Model.Ref)
 		// Reuse provider sessions with a separate prompt and grants.
-		model, err = providers.providers[id].newModel(name, cfg.Model, promptForFeishu, nil, logger)
+		model, err = providers.providers[id].newModel(name, cfg.Model, promptForFeishu, nil, logger, providers.chatTokenBudget)
 		if err != nil {
 			return err
 		}

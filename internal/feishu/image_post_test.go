@@ -45,6 +45,7 @@ func fixtureImagePost(t *testing.T, nodes ...string) *larkim.P2MessageReceiveV1 
 
 func TestFeishuGroupImagePost(t *testing.T) {
 	const resource = "/open-apis/im/v1/messages/om_first/resources/img_v3_fixture"
+	const validImageBody = `{"image_key":"img_v3_fixture"}`
 	center := color.NRGBA{R: 89, G: 114, B: 217, A: 255}
 	img := image.NewNRGBA(image.Rect(0, 0, 3, 3))
 	img.SetNRGBA(1, 1, center)
@@ -57,6 +58,7 @@ func TestFeishuGroupImagePost(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
 		nodes     []string
+		imageBody string
 		change    func(*config.Feishu, *larkim.P2MessageReceiveV1)
 		body      string
 		status    int
@@ -136,6 +138,26 @@ func TestFeishuGroupImagePost(t *testing.T) {
 			e.Event.Message.MessageType = new("text")
 			e.Event.Message.Content = new(`{"text":"@_user_1 Read the center pixel"}`)
 		}},
+		{name: "independent image in no-mention group", imageBody: validImageBody, noMention: true, fetch: 1, calls: 1},
+		{name: "independent image in mention-required group", imageBody: validImageBody},
+		{name: "independent image with mention metadata in mention-required group", imageBody: validImageBody, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.Mentions = []*larkim.MentionEvent{{
+				Key: new("@_user_1"), Id: &larkim.UserId{OpenId: new("ou_bot")}, MentionedType: new("bot"),
+			}}
+		}},
+		{name: "independent image from another sender", imageBody: validImageBody, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			e.Event.Sender.SenderId.OpenId = new("ou_other")
+		}},
+		{name: "independent image in unlisted group", imageBody: validImageBody, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.ChatId = new("oc_unlisted")
+		}},
+		{name: "independent image in group thread", imageBody: validImageBody, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.ThreadId = new("omt_fixture")
+		}},
+		{name: "independent image in topic chat", imageBody: validImageBody, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			e.Event.Message.ChatType = new("topic_group")
+		}},
+		{name: "independent image with invalid key", imageBody: `{"image_key":"invalid/path"}`, noMention: true, failure: true},
 		{name: "canceled admission", canceled: true},
 		{name: "oversize body", nodes: []string{postAt, postImg, `{"tag":"text","text":"` + strings.Repeat("x", maxMessageBody) + `"}`}},
 		{name: "oversize caption", nodes: []string{postAt, postImg, `{"tag":"text","text":"` + strings.Repeat("x", conversation.MaxTextUnits) + `"}`}},
@@ -157,6 +179,11 @@ func TestFeishuGroupImagePost(t *testing.T) {
 				nodes = []string{postAt, postCaption, postImg}
 			}
 			event := fixtureImagePost(t, nodes...)
+			if tc.imageBody != "" {
+				event.Event.Message.MessageType = new("image")
+				event.Event.Message.Content = new(tc.imageBody)
+				event.Event.Message.Mentions = nil
+			}
 			if tc.change != nil {
 				tc.change(&cfg, event)
 			}
@@ -231,8 +258,12 @@ func TestFeishuGroupImagePost(t *testing.T) {
 								continue
 							}
 							pixels++
-							assert.Contains(t, string(message.Content), "Read the center pixel")
-							assert.Contains(t, string(message.Content), "Fixture title")
+							if tc.imageBody == "" {
+								assert.Contains(t, string(message.Content), "Read the center pixel")
+								assert.Contains(t, string(message.Content), "Fixture title")
+							} else {
+								assert.Contains(t, string(message.Content), "image://")
+							}
 							assert.NotContains(t, string(message.Content), "img_v3_fixture")
 							assert.NotContains(t, string(message.Content), "@_user_1")
 							assert.NotContains(t, string(message.Content), "Fixture Bot")
@@ -281,6 +312,12 @@ func TestFeishuGroupImagePost(t *testing.T) {
 				require.NoError(t, receive(ctx, separate))
 			}
 			q.workers.Wait()
+			if tc.imageBody != "" {
+				// A new delivery of the same message must not download or run the turn again.
+				event.EventV2Base.Header.EventID = "evt_image_replay"
+				require.NoError(t, receive(ctx, event))
+				q.workers.Wait()
+			}
 
 			assert.Equal(t, tc.fetch, downloads)
 			assert.Equal(t, tc.calls, calls)

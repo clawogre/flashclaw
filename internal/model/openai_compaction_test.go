@@ -47,7 +47,7 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "legacy function", message: output + `,"function_call":{"name":"lookup","arguments":"{}"}`, finish: "stop"},
 		{name: "refusal", message: output + `,"refusal":"private refusal marker"`, finish: "stop"},
 		{name: "long complete handoff", message: `"role":"assistant","content":"` + longSummary + `"`, finish: "stop", want: longSummary},
-		{name: "memory over budget", memory: true, message: `"role":"assistant","content":"` + strings.Repeat("雪", 8_001) + `"`, finish: "stop"},
+		{name: "complete large memory addition", memory: true, message: `"role":"assistant","content":"` + longSummary + `"`, finish: "stop", want: longSummary},
 		{name: "empty", message: `"role":"assistant","content":" "`, finish: "stop"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,9 +109,6 @@ func TestOpenAISummarizeUsesTextOnlyRequest(t *testing.T) {
 				}
 			}
 			got, err := summarize(ctx, transcript)
-			if tc.memory {
-				require.ErrorContains(t, err, "exceeds estimated token budget")
-			}
 			if got != tc.want || (err != nil) != (tc.want == "") {
 				t.Fatalf("wrong summary (got %d bytes, want %d), err = %v", len(got), len(tc.want), err)
 			}

@@ -17,6 +17,9 @@ providers:
   #   api_key: 'YOUR_MODEL_API_KEY'
   #   models: [your-chat-model, your-summary-model]
 
+# 可选：聊天活动历史和原生图文请求共用的估算 token 阈值，默认 200000。
+# chat_token_budget: 200000
+
 model:
   ref: chatgpt/gpt-6.2-sol  # 或 compatible/your-chat-model
   # 可选：含原生图像的完整 JSON 请求体上限（字节）。省略或设为 0 时使用 64 MiB。
@@ -30,8 +33,8 @@ model:
 # summary_model:
 #   ref: chatgpt/gpt-6.2-sol  # 或 compatible/your-summary-model
 #   reasoning_effort: low  # 使用 OpenAI-compatible 时删除此项
-#   image_request_max_bytes: 67108864  # 压缩和日记提取不使用
-#   image_tokens_per_image: 0  # 压缩和日记提取不使用
+#   image_request_max_bytes: 67108864  # 原生 Gemini 图像摘要会使用
+#   image_tokens_per_image: 0  # 原生 Gemini 图像压缩会使用
 
 # 默认生成和加载记忆，私聊、授权群和话题共用 Markdown 记忆。取消下两行的注释可关闭。
 # memory:
@@ -46,6 +49,8 @@ model:
 # 默认关闭。仅在获准处理对话内容的测试环境显式开启。
 tracing:
   capture_content: false
+  # 省略 outputs 时沿用 Langfuse。也可选 [local] 或 [local, langfuse]。
+  # outputs: [local]
   # 仅在 capture_content 开启时生效。
   capture_raw_bodies: false
   # 省略 endpoint 时使用 Langfuse Cloud 日本区域。

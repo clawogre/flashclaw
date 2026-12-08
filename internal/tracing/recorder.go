@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 	"unicode"
@@ -34,6 +35,7 @@ type Recorder struct {
 	provider         *sdktrace.TracerProvider
 	tracer           trace.Tracer
 	queue            *exportQueue
+	local            *localSink
 	client           *http.Client
 	deployment       []attribute.KeyValue
 	captureRawBodies bool
@@ -49,6 +51,50 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	if !cfg.CaptureContent {
 		return nil, nil
 	}
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+	local, langfuse := false, cfg.Outputs == nil
+	if cfg.Outputs != nil && len(cfg.Outputs) == 0 {
+		return nil, errors.New("tracing.outputs must contain local or langfuse")
+	}
+	for _, output := range cfg.Outputs {
+		switch output {
+		case "local":
+			local = true
+		case "langfuse":
+			langfuse = true
+		default:
+			return nil, errors.New("tracing.outputs supports only local and langfuse")
+		}
+	}
+	r := &Recorder{captureRawBodies: cfg.CaptureRawBodies}
+	options := []sdktrace.TracerProviderOption{
+		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
+		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{
+			AttributeValueLengthLimit: -1, AttributeCountLimit: -1, EventCountLimit: -1, AttributePerEventCountLimit: -1,
+		}),
+	}
+	if langfuse {
+		queue, httpClient, err := newLangfuse(cfg, workspace, dataDir, logger, client)
+		if err != nil {
+			return nil, err
+		}
+		r.queue, r.client = queue, httpClient
+		options = append(options, sdktrace.WithSpanProcessor(queue))
+		hostname, _ := os.Hostname()
+		r.deployment = deploymentAttributes(buildVersion, hostname)
+	}
+	if local {
+		r.local = newLocalSink(os.TempDir(), workspace, dataDir, logger)
+	}
+	r.provider = sdktrace.NewTracerProvider(options...)
+	r.tracer = r.provider.Tracer("flashclaw")
+	return r, nil
+}
+
+func newLangfuse(cfg config.Tracing, workspace, dataDir string, logger *zap.Logger, client *http.Client) (*exportQueue, *http.Client, error) {
 	endpoint := strings.TrimSpace(cfg.Endpoint)
 	if endpoint == "" {
 		endpoint = defaultEndpoint
@@ -56,10 +102,10 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
 		u.Fragment != "" || u.RawPath != "" || !strings.HasSuffix(u.Path, tracesPath) {
-		return nil, errors.New("tracing.endpoint must be an HTTPS OTLP traces URL ending in /api/public/otel/v1/traces without credentials, query or fragment")
+		return nil, nil, errors.New("tracing.endpoint must be an HTTPS OTLP traces URL ending in /api/public/otel/v1/traces without credentials, query or fragment")
 	}
 	if !validKey(cfg.PublicKey) || !validKey(cfg.SecretKey) || strings.Contains(cfg.PublicKey, ":") {
-		return nil, errors.New("tracing.public_key and tracing.secret_key must be valid single-line Langfuse keys")
+		return nil, nil, errors.New("tracing.public_key and tracing.secret_key must be valid single-line Langfuse keys")
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte(cfg.PublicKey + ":" + cfg.SecretKey))
 	transport := &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 1, MaxResponseHeaderBytes: 64 << 10}
@@ -70,27 +116,14 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	httpClient.Transport = exportHTTPTransport{transport: httpClient.Transport}
 	httpClient.Timeout = exportTimeout
 	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-	if logger == nil {
-		logger = zap.NewNop()
-	}
 	fifo, release, err := openTraceSpool(workspace, dataDir, logger)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	queue := newExportQueue(fifo, release, func(ctx context.Context, row []byte) error {
 		return uploadOTLP(ctx, &httpClient, endpoint, auth, row)
 	}, logger)
-	provider := sdktrace.NewTracerProvider(
-		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
-		sdktrace.WithSampler(sdktrace.AlwaysSample()),
-		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{
-			AttributeValueLengthLimit: -1, AttributeCountLimit: -1, EventCountLimit: -1, AttributePerEventCountLimit: -1,
-		}),
-		sdktrace.WithSpanProcessor(queue),
-	)
-	hostname, _ := os.Hostname()
-	return &Recorder{provider: provider, tracer: provider.Tracer("flashclaw"), queue: queue, client: &httpClient,
-		deployment: deploymentAttributes(buildVersion, hostname), captureRawBodies: cfg.CaptureRawBodies}, nil
+	return queue, &httpClient, nil
 }
 
 func validKey(key string) bool {
@@ -112,6 +145,12 @@ func (r *Recorder) Context(ctx context.Context) context.Context {
 func Enabled(ctx context.Context) bool {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
 	return recorder != nil
+}
+
+// UsesLangfuse reports whether this context needs Langfuse display labels.
+func UsesLangfuse(ctx context.Context) bool {
+	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
+	return recorder != nil && recorder.queue != nil
 }
 
 // CleanTraceName normalizes and bounds a display label before persisting or exporting it.
@@ -151,8 +190,14 @@ func (r *Recorder) Close() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 	defer cancel()
-	defer r.client.CloseIdleConnections()
-	if err := r.provider.Shutdown(ctx); err != nil {
+	if r.local != nil {
+		r.local.stop()
+		defer r.local.wait(ctx)
+	}
+	if r.client != nil {
+		defer r.client.CloseIdleConnections()
+	}
+	if err := r.provider.Shutdown(ctx); err != nil && r.queue != nil {
 		// Close the queue even if the SDK's deadline expired before visiting it.
 		_ = r.queue.Shutdown(ctx)
 		r.queue.logger.Warn("Model trace shutdown incomplete", zap.Int("queued_spans", len(r.queue.spans)))
@@ -165,6 +210,11 @@ type Turn struct {
 	id       string
 	name     string
 	attempts atomic.Int64
+	local    *localTrace
+	start    time.Time
+	history  map[string]string
+	mu       sync.Mutex
+	ended    bool
 }
 
 // StartTurn opens a logical request only if one is not already in scope. The
@@ -180,7 +230,10 @@ func StartTurnWithNameSuffix(ctx context.Context, kind, id, name, suffix string)
 	if recorder == nil || ctx.Value(turnKey{}) != nil {
 		return ctx, nil
 	}
-	start := time.Now()
+	return recorder.startTurn(ctx, kind, id, name, suffix, time.Now())
+}
+
+func (recorder *Recorder) startTurn(ctx context.Context, kind, id, name, suffix string, start time.Time) (context.Context, *Turn) {
 	// Project every timestamp from the same wall-clock anchor using monotonic
 	// elapsed time. A later wall-clock change must not reorder related spans.
 	now := func() time.Time { return start.Add(time.Since(start)) }
@@ -194,7 +247,10 @@ func StartTurnWithNameSuffix(ctx context.Context, kind, id, name, suffix string)
 		name += suffix
 	}
 	span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, name))
-	turn := &Turn{span: span, now: now, id: id, name: name}
+	turn := &Turn{span: span, now: now, id: id, name: name, start: start}
+	if recorder.local != nil {
+		turn.local = recorder.local.start(start, id, span.SpanContext(), kind)
+	}
 	return context.WithValue(ctx, turnKey{}, turn), turn
 }
 
@@ -212,7 +268,25 @@ func (t *Turn) End(err error) {
 	if t == nil {
 		return
 	}
+	t.mu.Lock()
+	if t.ended {
+		t.mu.Unlock()
+		return
+	}
+	t.ended = true
 	finished := t.now()
+	if t.local != nil {
+		status := "ok"
+		if err != nil {
+			status = "error"
+		}
+		event := localEvent{"status": status, "duration_ms": finished.Sub(t.start).Milliseconds()}
+		if len(t.history) != 0 {
+			event["history"] = t.history
+		}
+		t.local.emit("turn.end", finished, t.span.SpanContext(), event)
+	}
+	t.mu.Unlock()
 	if err != nil {
 		t.span.SetStatus(codes.Error, "request_failed")
 	}
@@ -222,6 +296,16 @@ func (t *Turn) End(err error) {
 // Persistence annotates the existing turn with a fixed operation and result.
 func Persistence(ctx context.Context, operation, outcome string) {
 	if t, _ := ctx.Value(turnKey{}).(*Turn); t != nil {
+		if t.local != nil && strings.HasPrefix(operation, "history.") {
+			t.mu.Lock()
+			if !t.ended {
+				if t.history == nil {
+					t.history = make(map[string]string)
+				}
+				t.history[strings.TrimPrefix(operation, "history.")] = outcome
+			}
+			t.mu.Unlock()
+		}
 		t.span.AddEvent(operation, trace.WithTimestamp(t.now()), trace.WithAttributes(attribute.String("outcome", outcome)))
 	}
 }

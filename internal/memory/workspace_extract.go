@@ -21,13 +21,13 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	if epoch.PendingDay != nil {
 		files, err := w.openPeriods(false)
 		if err != nil {
-			return stage("open_workspace_memory", err)
+			return errors.New("open_workspace_memory")
 		}
 		if files != nil {
 			defer files.Close()
 		}
 		if err := RecoverWorkspaceDaily(ctx, files, store, scope, epoch); err != nil {
-			return stage("recover_workspace_daily", err)
+			return errors.New("recover_workspace_daily")
 		}
 		epoch, err = store.Epoch(ctx, scope, id)
 		if err != nil {
@@ -69,14 +69,14 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	}
 	files, err := w.openPeriods(false)
 	if err != nil {
-		return stage("open_workspace_memory", err)
+		return errors.New("open_workspace_memory")
 	}
 	var daily string
 	if files != nil {
 		defer files.Close()
-		daily, err = readText(files, dayKey+".md", unlimitedMemoryRead)
+		daily, err = readText(files, dayKey+".md")
 		if err != nil {
-			return stage("read_workspace_daily", err)
+			return errors.New("read_workspace_daily")
 		}
 	}
 	input.ExistingDaily = daily
@@ -89,7 +89,7 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	}
 	target, err := w.openPeriods(true)
 	if err != nil {
-		return stage("open_workspace_memory_for_write", err)
+		return errors.New("open_workspace_memory_for_write")
 	}
 	defer target.Close()
 	return PublishWorkspaceDaily(ctx, target, store, scope, epoch, dayKey, daily, addition)

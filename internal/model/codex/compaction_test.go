@@ -49,6 +49,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		protocol     bool
 		want         string
 		memory       bool
+		largeRollup  string
 	}{
 		{name: "complete", events: delta, output: []map[string]any{{"type": "reasoning", "id": "rs_1"}, text}, want: "compact facts"},
 		{name: "incomplete", events: delta + "data: {\"type\":\"response.incomplete\"}\n\n", protocol: true},
@@ -69,9 +70,15 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "long complete handoff", events: longDelta, output: []map[string]any{followUpTestAnswer(longSummary)}, want: longSummary},
 		{name: "empty final text with prior deltas", events: delta, output: []map[string]any{followUpTestAnswer(" ")}, protocol: true},
 		{name: "duplicate terminal status", events: "data: " + `{"type":"response.completed","response":{"status":"incomplete","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]}]}}` + "\n\n", protocol: true},
-		{name: "memory over budget", memory: true, output: []map[string]any{followUpTestAnswer(strings.Repeat("雪", 8_001))}},
+		{name: "complete large memory addition", memory: true, output: []map[string]any{followUpTestAnswer(longSummary)}, events: longDelta, want: longSummary},
+		{name: "oversized weekly input", memory: true, largeRollup: "week", output: []map[string]any{text}, want: "compact facts"},
+		{name: "oversized monthly input", memory: true, largeRollup: "month", output: []map[string]any{text}, want: "compact facts"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			inputText := transcript
+			if tc.largeRollup != "" {
+				inputText = `{"new_notes":"` + strings.Repeat("x", maxCodexRequestBytes) + `","existing":"kept tail"}`
+			}
 			state := filepath.Join(t.TempDir(), "state")
 			session, err := NewSession(state)
 			require.NoError(t, err)
@@ -108,7 +115,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				var input []inputItem
 				if err := json.Unmarshal(req["input"], &input); err != nil || len(input) != 1 ||
 					input[0].Role != "user" || input[0].Type != "message" || len(input[0].Content) != 1 ||
-					input[0].Content[0]["type"] != "input_text" || input[0].Content[0]["text"] != transcript {
+					input[0].Content[0]["type"] != "input_text" || input[0].Content[0]["text"] != inputText {
 					t.Error("summary request did not send just the transcript")
 				}
 				rec := httptest.NewRecorder()
@@ -146,14 +153,15 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 			})
 			summarize := model.Summarize
 			if tc.memory {
+				kind := tc.largeRollup
+				if kind == "" {
+					kind = "week"
+				}
 				summarize = func(ctx context.Context, input string) (string, error) {
-					return model.SummarizeMemory(ctx, "week", input)
+					return model.SummarizeMemory(ctx, kind, input)
 				}
 			}
-			got, err := summarize(ctx, transcript)
-			if tc.memory {
-				require.ErrorContains(t, err, "exceeds estimated token budget")
-			}
+			got, err := summarize(ctx, inputText)
 			if got != tc.want || (err != nil) != (tc.want == "") || errors.Is(err, ErrProtocol) != tc.protocol ||
 				errors.Is(err, conversation.ErrCompactionInputTooLarge) != tc.tooLarge {
 				t.Fatalf("wrong summary (got %d bytes, want %d), err = %v", len(got), len(tc.want), err)
@@ -163,19 +171,6 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 			}
 			if requests != 1 || tool.invocations.Load() != 0 {
 				t.Fatalf("requests = %d, tool calls = %d", requests, tool.invocations.Load())
-			}
-		})
-	}
-}
-
-func TestCodexRollupsKeepLocalRequestSizeLimit(t *testing.T) {
-	// The guard rejects before reading credentials or calling the backend.
-	p := &Model{name: "test-model"}
-	for _, kind := range []string{"week", "month"} {
-		t.Run(kind, func(t *testing.T) {
-			got, err := p.SummarizeMemory(t.Context(), kind, strings.Repeat("x", maxCodexRequestBytes))
-			if got != "" || !errors.Is(err, conversation.ErrCompactionInputTooLarge) {
-				t.Fatalf("summary=%q, err=%v", got, err)
 			}
 		})
 	}

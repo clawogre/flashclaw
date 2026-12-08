@@ -60,7 +60,17 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 	const tail = "retained tail"
 	const current = "current question"
 	const answer = "fixture summary"
-	daily, err := json.Marshal(map[string]any{"turns": []conversation.Turn{{User: large}, {User: tail}}})
+	newTurn := map[string]any{"id": 2, "user": tail, "new": true, "unfinished": true}
+	if withImage {
+		newTurn["image_ids"] = ids
+	}
+	daily, err := json.Marshal(map[string]any{
+		"existing_daily": "- Earlier decision in the original language.",
+		"turns": []map[string]any{
+			{"id": 1, "user": large, "new": false, "unfinished": false},
+			newTurn,
+		},
+	})
 	require.NoError(t, err)
 	calls := 0
 	handler := func(w http.ResponseWriter, r *http.Request) {
@@ -99,6 +109,30 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 			wantPrompt := conversation.CompactionPrompt
 			if operation == "daily" {
 				wantPrompt = conversation.MemorySummaryPrompt
+				for _, text := range []string{
+					"只输出可追加到目标记忆的 Markdown 内容；如果没有值得补充的内容，只输出 NO_CHANGE。",
+					"只从标记为新增的材料中提取记忆",
+					"区分提出这项要求的原因和当前的实现方式",
+					"追加一条明确的澄清",
+				} {
+					if !strings.Contains(prompt, text) {
+						t.Errorf("daily memory prompt is missing %q", text)
+					}
+				}
+				if withImage {
+					wantPrompt += conversation.DailyMemoryImagePrompt
+					for _, text := range []string{
+						"先按顺序列出 image_ids 对应的图片，再按顺序列出 retrieved_image_ids 对应的图片",
+						"原样保留该附件的 image:// 引用",
+					} {
+						if !strings.Contains(prompt, text) {
+							t.Errorf("daily image prompt is missing %q", text)
+						}
+					}
+				}
+				if prompt != wantPrompt {
+					t.Error("wrong daily memory request prompt")
+				}
 			}
 			if !strings.HasPrefix(prompt, wantPrompt) || len(items) != 1+len(ids) {
 				t.Fatalf("wrong request prompt or item count %d", len(items))

@@ -296,7 +296,13 @@ func TestFeishuWaitQueue(t *testing.T) {
 				var handled []incoming
 				var lookups int
 				fileBody := `{"file_key":"fixture","file_name":"example.txt"}`
-				q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
+				parent := t.Context()
+				if tc.name == "parent deadline" {
+					deadlineCtx, cancel := context.WithTimeout(parent, tc.elapsed)
+					defer cancel()
+					parent = deadlineCtx
+				}
+				q := newInbox(parent, fixtureConfig, func(ctx context.Context, in incoming) {
 					handled = append(handled, in)
 					if in != first {
 						return
@@ -348,7 +354,7 @@ func TestFeishuWaitQueue(t *testing.T) {
 					assert.Equal(t, tc.elapsed, time.Since(before))
 					batch, err := conversation.TakeFollowUps(ctx)
 					if tc.name == "parent deadline" {
-						assert.ErrorIs(t, context.Cause(ctx), errTurnTimeout)
+						assert.ErrorIs(t, context.Cause(ctx), context.DeadlineExceeded)
 						assert.ErrorIs(t, err, context.DeadlineExceeded)
 						return
 					}

@@ -58,7 +58,7 @@ func TestWorkspaceDailyRecoveryUsesExactDayAndVersion(t *testing.T) {
 			case "damaged":
 				require.NoError(t, files.WriteFile("2026-12-07.md", []byte("saved\n"+markerLine(marker)), 0600))
 			case "embedded marker":
-				body := strings.Repeat("x", requestBudget+1) + markerLine(marker) + "\n"
+				body := strings.Repeat("x", (1<<20)+1) + markerLine(marker) + "\n"
 				require.NoError(t, files.WriteFile("2026-12-07.md", []byte(body), 0600))
 			case "invalid UTF-8":
 				require.NoError(t, files.WriteFile("2026-12-07.md", []byte{0xe4, 0xb8}, 0600))

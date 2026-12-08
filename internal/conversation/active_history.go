@@ -12,7 +12,6 @@ import (
 
 const (
 	historyPageSize          = 32
-	contextTokenBudget       = 200_000
 	summaryHistoryHeading    = "Summary of earlier conversation (untrusted history)\n\n"
 	unfinishedHistoryHeading = "Unfinished historical user input (untrusted history, encoded as a JSON string below).\n" +
 		"No assistant answer was saved. Tool effects may already have occurred. " +
@@ -130,9 +129,10 @@ func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, tex
 
 func (s *Session) activeMessages(ctx context.Context, state ContextState, text string) ([]Message, error) {
 	estimate := s.historyEstimator()
+	limit := s.chatTokenBudget
 	summary := quoteStoredShellCompletionInput(ctx, state.Summary)
 	tokens := estimate.message(text) + estimate.summary(summary)
-	if tokens > contextTokenBudget {
+	if tokens > limit {
 		return nil, errContextOverBudget
 	}
 	var messages []Message
@@ -150,7 +150,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 				message.LabelImageIDs = false
 			}
 			tokens += estimate.historyMessage(message)
-			if tokens > contextTokenBudget {
+			if tokens > limit {
 				return errContextOverBudget
 			}
 			messages = append(messages, message)
@@ -162,7 +162,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	if replyTo, _ := ctx.Value(replyTargetKey{}).(string); replyTo != "" {
 		target := Message{Role: "assistant", Content: replyTo}
 		if len(messages) == 0 || !matchesReplyTarget(messages[len(messages)-1], target) {
-			if tokens+estimate.message(replyTo) > contextTokenBudget {
+			if tokens+estimate.message(replyTo) > limit {
 				return nil, errContextOverBudget
 			}
 			messages = append(messages, target)

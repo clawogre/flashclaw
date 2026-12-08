@@ -74,15 +74,15 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 }
 
 func TestDailySummaryValidation(t *testing.T) {
-	atLimit := strings.Repeat("雪", (24<<10)/len("雪"))
+	large := strings.Repeat("雪", (24<<10)/len("雪")+1)
 	for _, tc := range []struct {
 		name, output, reason, addition string
 	}{
 		{name: "empty after trim", output: " \r\n\t\u3000", reason: "empty_after_trim"},
-		{name: "one byte over", output: atLimit + "x", reason: "output_too_large"},
+		{name: "large addition", output: large + "x", addition: large + "x"},
 		{name: "embedded marker", output: summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", reason: "reserved_block_marker"},
-		{name: "oversize before marker", output: atLimit + "<!-- flashclaw-memory:fixture -->", reason: "output_too_large"},
-		{name: "trimmed byte limit", output: " \n" + atLimit + "\u3000", addition: atLimit},
+		{name: "reserved marker in large addition", output: large + "<!-- flashclaw-memory:fixture -->", reason: "reserved_block_marker"},
+		{name: "trimmed large addition", output: " \n" + large + "\u3000", addition: large},
 		{name: "trimmed no change", output: " \nNO_CHANGE\t"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -243,8 +243,8 @@ func (f dailyTestTransport) RoundTrip(req *http.Request) (*http.Response, error)
 
 func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 	const noteName = "2026-12-01.md"
-	note := strings.Repeat("x", requestBudget+1)
-	large := strings.Repeat("雪", requestTokenBudget+1)
+	note := strings.Repeat("x", (1<<20)+1)
+	large := strings.Repeat("雪", 180_001)
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -279,10 +279,7 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 			})}
 			p, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic-token", "", client)
 			require.NoError(t, err)
-			w, err := Open(dir, "", p.SummarizeMemory, zap.NewNop(), WithTextCounter(func(string) (int64, bool) {
-				t.Fatal("daily extraction counted input tokens")
-				return 0, false
-			}))
+			w, err := Open(dir, "", p.SummarizeMemory, zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
 			require.NoError(t, w.files.WriteFile(noteName, []byte(note), 0600))
