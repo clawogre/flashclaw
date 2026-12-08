@@ -43,11 +43,7 @@ jobs:
         if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         with:
           go-version-file: go.mod
-      - name: go test -race ./...
-        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
-        run: go test -race ./...
 
-      # Run source checks last: commands like go fmt may modify a failing tree.
       - name: go mod tidy
         id: go-tidy
         if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
@@ -95,3 +91,17 @@ jobs:
       - name: go build -v ./...
         if: ${{ !cancelled() && steps.go-lint.outcome == 'success' }}
         run: go build -v ./...
+
+      # Keep race tests independent, but don't test a tree changed by failed source checks.
+      - name: Restore checkout after a failed source rewrite
+        id: restore-checkout
+        if: >-
+          ${{ !cancelled() &&
+              (steps.go-tidy.outcome == 'failure' || steps.go-fmt.outcome == 'failure' ||
+               steps.go-generate.outcome == 'failure') }}
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: go test -race ./...
+        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.restore-checkout.outcome != 'failure' }}
+        run: go test -race ./...
