@@ -267,17 +267,14 @@ func TestFeishuArtifactBatches(t *testing.T) {
 			in := incoming{chat: "oc_group", id: "om_fixture", group: true, artifactText: true, text: "生成原件"}
 			workspace := t.TempDir()
 			turn, dir := fixtureArtifactTurn(t, workspace, in)
-			final := "**Fixture result**\n"
+			var directives []string
 			for i, name := range tc.names {
 				ref := dir + "/" + name
 				kind := "document"
 				if strings.HasSuffix(name, ".png") {
 					kind = "photo"
 				}
-				if i != 0 {
-					final += "\n"
-				}
-				final += strings.TrimPrefix(artifactFinal(kind, ref), "**Fixture result**\n")
+				directives = append(directives, strings.TrimPrefix(artifactFinal(kind, ref), "**Fixture result**\n\n"))
 				switch {
 				case strings.HasSuffix(name, ".png"):
 					fixtureArtifactPNG(t, workspace, ref, int(tc.sizes[i]))
@@ -285,7 +282,7 @@ func TestFeishuArtifactBatches(t *testing.T) {
 					fixtureArtifactPDF(t, workspace, ref, tc.sizes[i])
 				}
 			}
-			reply := turn.filter(final)
+			reply := turn.filter("**Fixture result**\n\n" + strings.Join(directives, "\n"))
 			require.Len(t, turn.files, len(tc.names))
 			uploads, sends := 0, 0
 			fixture := &artifactFixture{answer: func(kind, _ string) (int, string, error) {

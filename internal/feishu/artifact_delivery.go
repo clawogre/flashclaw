@@ -16,9 +16,9 @@ import (
 )
 
 var (
-	errArtifactUnconfirmed = errors.New("Feishu did not confirm artifact delivery")
-	errArtifactRejected    = errors.New("Feishu rejected artifact delivery")
-	errArtifactPostFormat  = errors.New("Feishu rejected the combined post content")
+	errArtifactUnconfirmed = errors.New("artifact delivery was not confirmed by Feishu")
+	errArtifactRejected    = errors.New("artifact delivery was rejected by Feishu")
+	errArtifactPostFormat  = errors.New("combined post content was rejected by Feishu")
 	errArtifactUpload      = errors.New("Feishu did not acknowledge artifact upload")
 )
 
