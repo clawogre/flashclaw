@@ -19,6 +19,7 @@ import (
 	larkws "github.com/larksuite/oapi-sdk-go/v3/ws"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
@@ -111,10 +112,15 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if in.command != "" {
 		name = "feishu." + string(in.command)
 	}
-	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), name, turnID)
+	tracker := queueTurn.debugTracker()
+	ctx = tracker.Begin(b.telemetry.Recorder.Context(ctx), in.id, turnID)
+	ctx = withDebugTracker(ctx, tracker)
+	ctx, turn := tracing.StartTurn(ctx, name, turnID)
+	tracker.Trace(ctx)
 	outcome := errTurnFailed
 	defer func() { turn.End(outcome) }()
 
+	tracker.SetPhase(busyturn.Store)
 	session, key, release, err := b.bindSession(ctx, scope, restart != nil)
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable", zap.Error(err))
@@ -131,6 +137,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if restart != nil && (!queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope)) {
 		return
 	}
+	tracker.SetPhase(busyturn.Input)
 	inspectFile := func(ctx context.Context, in incoming) incoming {
 		return b.inspectFileCandidate(ctx, in, key, scope)
 	}
@@ -293,6 +300,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if err != nil {
 		outcome = err
 		if restart == nil {
+			tracker.SetPhase(busyturn.Send)
 			b.reportModelFailure(ctx, queueTurn, in, err, turnID)
 		} else if ctx.Err() == nil {
 			b.logger.Warn("Feishu restart turn failed", zap.Error(err))
@@ -310,6 +318,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if (claimedShell || restart != nil) && !b.matchesAuthorizedScope(delivery, key, scope) {
 		return
 	}
+	tracker.SetPhase(busyturn.Send)
 	if restart != nil && b.timerPost != nil {
 		err = b.timerPost(delivery, scope.ChatID, "restart:"+turnID, richText(reply))
 	} else if restart == nil {
@@ -370,6 +379,8 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
 	scope := wake.mapping.Scope
+	tracker := queueTurn.debugTracker()
+	tracker.SetPhase(busyturn.Store)
 	session, key, release, err := b.bindSession(ctx, scope, true)
 	if err != nil {
 		if ctx.Err() == nil {
@@ -405,9 +416,12 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	}()
 	turnID := generatedid.New(generatedid.Turn)
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
-	ctx, turn := tracing.StartTurn(b.telemetry.Recorder.Context(ctx), "feishu.timer", turnID)
+	ctx = tracker.Begin(b.telemetry.Recorder.Context(ctx), "", turnID)
+	ctx, turn := tracing.StartTurn(ctx, "feishu.timer", turnID)
+	tracker.Trace(ctx)
 	var outcome error
 	defer func() { turn.End(outcome) }()
+	tracker.SetPhase(busyturn.Input)
 	workspace := b.imageImportWorkspace(scope)
 	images, imageErr := b.turnImages(ctx, key, scope, workspace != "")
 	b.warnImageReplay(imageErr)
@@ -462,6 +476,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	if err != nil {
 		outcome = err
 		if conversation.IsTickerModelFailure(err) {
+			tracker.SetPhase(busyturn.Send)
 			b.reportTimerFailure(ctx, queueTurn, wake.mapping, id, err, turnID)
 		} else if id != 0 {
 			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")
@@ -485,6 +500,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		outcome = err
 		return
 	}
+	tracker.SetPhase(busyturn.Send)
 	outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(reply))
 	completed = outcome == nil
 	if outcome != nil {

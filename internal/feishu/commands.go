@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
@@ -29,6 +30,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 			err = session.Reset(ctx)
 		}
 		if err == nil {
+			debugTracker(ctx).ClearTool()
 			b.menus.clear(in.chat)
 			if b.questions != nil {
 				b.questions.close(ctx, scopeFor(b.cfg, in))
@@ -74,6 +76,7 @@ func (b bot) commandReply(ctx context.Context, in incoming, text string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	debugTracker(ctx).SetPhase(busyturn.Send)
 	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
 	err := b.reply(request, in, encodeSingleNodePost("text", text))
@@ -109,55 +112,4 @@ func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key)
 		text.WriteString("\n" + ticker.Description)
 	}
 	return text.String(), nil
-}
-
-func (work laneWork) kind() string {
-	switch {
-	case work.restart:
-		return "重启恢复"
-	case work.timer != nil:
-		return "定时器"
-	case work.shell != nil:
-		return "后台 Shell 完成"
-	case work.message.command != "":
-		return "/" + string(work.message.command)
-	default:
-		return "消息"
-	}
-}
-
-// submitDebug runs with the admission lock held. The asynchronous reply uses
-// only the snapshot, never the live lane or the active turn's input.
-func (q *inbox) submitDebug(in incoming, key admissionKey) error {
-	if !allowsScope(q.cfg, key.scope) || (!in.group && !in.privateAuthorized) {
-		return nil
-	}
-	if q.debugging[key.scope] || len(q.debugging) >= maxActiveChats {
-		return errBusy
-	}
-	snapshot := "当前聊天：空闲\n排队：0"
-	if l := q.lanes[key.scope]; l != nil {
-		snapshot = fmt.Sprintf("当前聊天：处理中（%s，%s）\n排队：%d", l.active, time.Since(l.started).Truncate(time.Second), l.waitCount())
-	}
-	q.seen[key] = struct{}{}
-	q.debugging[key.scope] = true
-	q.workers.Go(func() {
-		q.debug(q.ctx, in, snapshot)
-		q.mu.Lock()
-		defer q.mu.Unlock()
-		delete(q.debugging, key.scope)
-		q.complete(key)
-	})
-	return nil
-}
-
-func (b bot) debugCommand(ctx context.Context, in incoming, snapshot string) {
-	if ctx.Err() != nil || !b.authorizes(scopeFor(b.cfg, in)) {
-		return
-	}
-	text := "飞书排障快照\n" + snapshot
-	if b.telemetry.BuildVersion != "" {
-		text += "\n版本：" + chatcommands.LimitLabel(b.telemetry.BuildVersion, 80)
-	}
-	_ = b.commandReply(ctx, in, text)
 }

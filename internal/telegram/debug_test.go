@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -28,13 +29,13 @@ import (
 func TestDebugSnapshotUTF16Boundary(t *testing.T) {
 	const marker = "合成参数😀" + "`<&>"
 	s := (*topicInbox)(nil).takeDebugSnapshot(conversation.Key{ChatID: -123, ThreadID: 42}, 99)
-	s.toolName = "read_file"
+	s.ToolName = "read_file"
 	prefixUnits := utf16Units(s.sendParams().Text)
 	for _, delta := range []int{-1, 0, 1} {
 		t.Run(strconv.Itoa(delta), func(t *testing.T) {
 			head, tail := `{"path":"`+marker, `"}`
 			raw := head + strings.Repeat("a", conversation.MaxTextUnits-prefixUnits-utf16Units(head+tail)+delta) + tail
-			s.args = boundedDebugArgs(raw)
+			s.Args = busyturn.BoundedArgs(raw)
 			params := s.sendParams()
 			assert.Equal(t, int64(-123), params.ChatID)
 			assert.Equal(t, 42, params.MessageThreadID)
@@ -70,28 +71,28 @@ func TestDebugSnapshotTracksHandoffAndConversation(t *testing.T) {
 	require.Equal(t, 102, q.holdNext().messageID)
 	q.handoff(incoming{restart: true})
 	s := q.takeDebugSnapshot(key, 103)
-	assert.Equal(t, 100, s.turn.startMessage)
+	assert.Equal(t, 100, s.Turn.StartMessage)
 	assert.Equal(t, 101, s.lastMessage.id)
 	assert.Equal(t, 1, s.held)
 	assert.Zero(t, s.queued)
 	assert.Contains(t, s.sendParams().Text, "SQLite 回合 ID：尚未生成")
 	assert.Contains(t, s.sendParams().Text, "Langfuse Trace ID：未启用")
 
-	older := q.debugToolStarted("read_file", `{"path":"older-fixture"}`)
-	newer := q.debugToolStarted("wait_for", `{"seconds":37}`)
+	older := q.debug.ToolStarted("read_file", `{"path":"older-fixture"}`)
+	newer := q.debug.ToolStarted("wait_for", `{"seconds":37}`)
 	newer()
 	s = q.takeDebugSnapshot(key, 104)
-	assert.Equal(t, "read_file", s.runningTool)
-	assert.Equal(t, "wait_for", s.toolName)
-	assert.Equal(t, `{"seconds":37}`, s.args.raw)
+	assert.Equal(t, "read_file", s.RunningTool)
+	assert.Equal(t, "wait_for", s.ToolName)
+	assert.Equal(t, `{"seconds":37}`, s.Args.Raw)
 	older()
 	q.finishDebugTurn()
 	s = q.takeDebugSnapshot(key, 105)
 	assert.Contains(t, s.sendParams().Text, "回合关联：最近回合")
-	assert.Equal(t, "synthetic-turn", s.turn.logID)
+	assert.Equal(t, "synthetic-turn", s.Turn.LogID)
 
 	isolated := newTopicInbox().takeDebugSnapshot(conversation.Key{ChatID: key.ChatID, ThreadID: 43}, 106)
-	assert.Empty(t, isolated.args.raw)
+	assert.Empty(t, isolated.Args.Raw)
 	assert.Zero(t, isolated.lastMessage.id)
 	assert.Contains(t, isolated.sendParams().Text, "SQLite 回合 ID：未知")
 
@@ -343,14 +344,14 @@ func TestDebugSnapshotBeforeTurnRowExists(t *testing.T) {
 		q := newTopicInbox()
 		key := conversation.Key{ChatID: 456}
 		q.beginDebugTurn(t.Context(), 0, "previous-fixture")
-		q.observeDebugTurnRow(780)
+		q.debug.ObserveRow(780)
 		q.finishDebugTurn()
 		ctx := q.beginDebugTurn(t.Context(), 100, "current-fixture")
 		store := debugBeginStore{before: make(chan struct{}), release: make(chan struct{})}
 		session := conversation.New(modelFunc(func(_ context.Context, _ []conversation.Message) (string, error) {
 			s := q.takeDebugSnapshot(key, 102)
-			assert.Equal(t, int64(781), s.turn.rowID)
-			assert.Equal(t, debugModel, s.phase)
+			assert.Equal(t, int64(781), s.Turn.RowID)
+			assert.Equal(t, debugModel, s.Phase)
 			return "synthetic answer", nil
 		}), store, key)
 		done := make(chan error, 1)
@@ -360,9 +361,9 @@ func TestDebugSnapshotBeforeTurnRowExists(t *testing.T) {
 		}()
 		<-store.before
 		s := q.takeDebugSnapshot(key, 101)
-		assert.Equal(t, debugStore, s.phase)
-		assert.Equal(t, "current-fixture", s.turn.logID)
-		assert.Zero(t, s.turn.rowID)
+		assert.Equal(t, debugStore, s.Phase)
+		assert.Equal(t, "current-fixture", s.Turn.LogID)
+		assert.Zero(t, s.Turn.RowID)
 		assert.Contains(t, s.sendParams().Text, "SQLite 回合 ID：尚未生成")
 		close(store.release)
 		require.NoError(t, <-done)
@@ -372,7 +373,7 @@ func TestDebugSnapshotBeforeTurnRowExists(t *testing.T) {
 func TestDebugSnapshotClearsToolOnReset(t *testing.T) {
 	key := conversation.Key{ChatID: 456}
 	q := newTopicInbox()
-	finish := q.debugToolStarted("read_file", `{"path":"old-conversation-fixture"}`)
+	finish := q.debug.ToolStarted("read_file", `{"path":"old-conversation-fixture"}`)
 	finish()
 	opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
 		if method != "sendRichMessage" && method != "sendMessage" {
@@ -385,7 +386,7 @@ func TestDebugSnapshotClearsToolOnReset(t *testing.T) {
 	ctx := context.WithValue(t.Context(), topicDebugKey{}, q)
 	require.True(t, serveContextCommand(ctx, b, key, conversation.New(nil, openTestTopic(t, key).History, key), commandNew, zap.NewNop()))
 	s := q.takeDebugSnapshot(key, 103)
-	assert.Empty(t, s.args.raw)
+	assert.Empty(t, s.Args.Raw)
 	assert.Contains(t, s.sendParams().Text, "最近函数调用：无")
 }
 
@@ -393,14 +394,14 @@ func TestDebugSnapshotOmitsOversizedArgsInMemory(t *testing.T) {
 	const marker = "oversized-synthetic-marker"
 	raw := `{"text":"` + marker + strings.Repeat("😀", conversation.MaxTextUnits) + `"}`
 	q := newTopicInbox()
-	q.debugToolStarted("read_file", `{"path":"previous-fixture"}`)()
-	finish := q.debugToolStarted("write_file", raw)
+	q.debug.ToolStarted("read_file", `{"path":"previous-fixture"}`)()
+	finish := q.debug.ToolStarted("write_file", raw)
 	defer finish()
 
 	s := q.takeDebugSnapshot(conversation.Key{ChatID: 456}, 101)
-	assert.Equal(t, "write_file", s.runningTool)
-	assert.Equal(t, debugToolArgs{bytes: len(raw), omitted: true}, q.debug.args)
-	assert.Equal(t, q.debug.args, s.args)
+	assert.Equal(t, "write_file", s.RunningTool)
+	assert.Equal(t, busyturn.Args{Bytes: len(raw), Omitted: true}, q.debug.Read().Args)
+	assert.Equal(t, q.debug.Read().Args, s.Args)
 	params := s.sendParams()
 	assert.Contains(t, params.Text, "最近函数调用：write_file\n参数：已省略")
 	assert.NotContains(t, params.Text, marker)
@@ -449,7 +450,7 @@ func TestDebugSnapshotWhileManualCompactionWaitsForSummary(t *testing.T) {
 
 	q := newTopicInbox()
 	q.beginDebugTurn(ctx, 100, "previous-fixture")
-	q.observeDebugTurnRow(rowID)
+	q.debug.ObserveRow(rowID)
 	q.finishDebugTurn()
 	require.True(t, q.enqueue(incoming{messageID: 101, command: commandCompact}))
 	require.Equal(t, commandCompact, q.next().command)
@@ -471,11 +472,11 @@ func TestDebugSnapshotWhileManualCompactionWaitsForSummary(t *testing.T) {
 	}
 
 	s := q.takeDebugSnapshot(key, 102)
-	assert.True(t, s.active)
-	assert.Equal(t, debugModel, s.phase)
-	assert.Equal(t, 101, s.turn.startMessage)
-	assert.NotEqual(t, "previous-fixture", s.turn.logID)
-	assert.Zero(t, s.turn.rowID)
+	assert.True(t, s.Active)
+	assert.Equal(t, debugModel, s.Phase)
+	assert.Equal(t, 101, s.Turn.StartMessage)
+	assert.NotEqual(t, "previous-fixture", s.Turn.LogID)
+	assert.Zero(t, s.Turn.RowID)
 	assert.Contains(t, s.sendParams().Text, "SQLite 回合 ID：尚未生成")
 	close(model.release)
 	select {
@@ -483,5 +484,5 @@ func TestDebugSnapshotWhileManualCompactionWaitsForSummary(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("synthetic compaction did not complete")
 	}
-	assert.Equal(t, debugIdle, q.takeDebugSnapshot(key, 103).phase)
+	assert.Equal(t, debugIdle, q.takeDebugSnapshot(key, 103).Phase)
 }

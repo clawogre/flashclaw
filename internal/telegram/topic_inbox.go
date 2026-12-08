@@ -31,10 +31,11 @@ type topicInbox struct {
 }
 
 func newTopicInbox() *topicInbox {
-	return &topicInbox{
+	q := &topicInbox{
 		items: make([]incoming, 0, topicQueue), arrived: make(chan struct{}, 1),
-		debug: topicDebug{phase: debugIdle, since: time.Now()},
 	}
+	q.debugPhase(debugIdle)
+	return q
 }
 
 func (q *topicInbox) enqueue(item incoming) bool {
@@ -135,7 +136,7 @@ func (q *topicInbox) handoff(item incoming) {
 	}
 	now := time.Now()
 	q.noteDequeued(item, now)
-	q.debug.phase, q.debug.since = debugInput, now
+	q.debug.Handoff(now)
 }
 
 // noteDequeued is called with q.mu held.

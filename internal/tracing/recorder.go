@@ -114,6 +114,12 @@ func Enabled(ctx context.Context) bool {
 	return recorder != nil
 }
 
+// UsesLangfuse reports whether this context needs Langfuse display labels.
+func UsesLangfuse(ctx context.Context) bool {
+	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
+	return recorder != nil && recorder.queue != nil
+}
+
 // CleanTraceName normalizes and bounds a display label before persisting or exporting it.
 func CleanTraceName(ctx context.Context, name string) string {
 	return cleanTraceName(ctx, name, 160)

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
@@ -56,8 +57,8 @@ type laneWork struct {
 }
 
 type lane struct {
-	active     string
-	started    time.Time
+	held       bool
+	debug      laneDebug
 	waiting    []laneWork
 	shell      *feishuMapping
 	shellAhead int         // Ordinary entries ahead of the standalone wake; -1 while it runs.
@@ -72,7 +73,8 @@ type inbox struct {
 	cancel    context.CancelFunc
 	handle    func(context.Context, incoming)
 	questions *questions
-	debug     func(context.Context, incoming, string)
+	debug     func(context.Context, incoming, debugSnapshot)
+	recent    map[feishuScope]laneDebug
 	debugging map[feishuScope]bool
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
@@ -92,7 +94,7 @@ type inbox struct {
 func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
 	ctx, cancel := context.WithCancel(ctx)
 	return &inbox{cfg: cfg, ctx: ctx, intake: ctx, cancel: cancel, handle: handle, capacity: make(chan struct{}, 1),
-		debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
+		recent: make(map[feishuScope]laneDebug), debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
 func (q *inbox) submit(ctx context.Context, in incoming) error {
@@ -216,7 +218,11 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		}
 		return
 	}
-	l = &lane{active: work.kind(), started: time.Now(), arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell, shellAhead: -1}
+	l = &lane{held: true, debug: q.recent[scope], arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell, shellAhead: -1}
+	delete(q.recent, scope)
+	if l.debug.tracker == nil {
+		l.debug.tracker = new(busyturn.Tracker[string])
+	}
 	q.lanes[scope] = l
 	q.workers.Add(1)
 	go q.run(scope, l, work)
@@ -224,7 +230,16 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 
 func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 	defer q.workers.Done()
+	first := true
 	for {
+		q.mu.Lock()
+		l.held = false
+		if first {
+			l.noteDequeued(work.message)
+			first = false
+		}
+		l.debug.tracker.Handoff(time.Now())
+		q.mu.Unlock()
 		var recovery *conversation.Recovery
 		if q.restartBot != nil {
 			recovery = q.restartBot.storage.RestartRecovery(feishuIdentity(scope), q.restartBot.authorizeIdentity)
@@ -266,6 +281,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			cancel()
 		}
 		q.mu.Lock()
+		l.debug.tracker.Finish()
 		q.pending--
 		if work.timer != nil {
 			l.timer = nil
@@ -316,11 +332,12 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		case len(l.waiting) > 0:
 			work = l.pop()
 		default:
+			q.rememberDebug(scope, l.debug)
 			delete(q.lanes, scope)
 			q.mu.Unlock()
 			return
 		}
-		l.active, l.started = work.kind(), time.Now()
+		l.held = true
 		q.mu.Unlock()
 	}
 }
@@ -338,6 +355,7 @@ func (l *lane) pop() laneWork {
 		l.shellAhead--
 	}
 	work := l.waiting[0]
+	l.noteDequeued(work.message)
 	l.waiting[0] = laneWork{}
 	l.waiting = l.waiting[1:]
 	return work
