@@ -20,6 +20,7 @@ var (
 	errArtifactRejected    = errors.New("artifact delivery was rejected by Feishu")
 	errArtifactPostFormat  = errors.New("combined post content was rejected by Feishu")
 	errArtifactUpload      = errors.New("artifact upload was not acknowledged by Feishu")
+	errArtifactImageFormat = errors.New("image representation was rejected by Feishu")
 )
 
 type artifactRequestKey struct{}
@@ -49,6 +50,15 @@ func uploadArtifact(ctx context.Context, api *lark.Client, file preparedArtifact
 			resp.Data != nil && imageKeyPattern.MatchString(value(resp.Data.ImageKey)) {
 			return value(resp.Data.ImageKey), nil
 		}
+		if err == nil && resp != nil && resp.ApiResp != nil && resp.StatusCode == http.StatusBadRequest &&
+			(resp.Data == nil || value(resp.Data.ImageKey) == "") {
+			// Upload Image documents HTTP 400 for image size, format, and resolution:
+			// https://open.feishu.cn/document/server-docs/im-v1/image/create.md
+			switch resp.Code {
+			case 234006, 234011, 234039:
+				return "", errArtifactImageFormat
+			}
+		}
 	} else {
 		body := larkim.NewCreateFileReqBodyBuilder().FileType("stream").FileName(file.info.Name()).File(data).Build()
 		resp, err := api.Im.File.Create(ctx, larkim.NewCreateFileReqBuilder().Body(body).Build())
@@ -61,20 +71,28 @@ func uploadArtifact(ctx context.Context, api *lark.Client, file preparedArtifact
 }
 
 func combinedArtifactPost(text string, files []preparedArtifact) string {
+	nodes := make([]map[string]string, 0, len(files))
+	for _, file := range files {
+		nodes = append(nodes, map[string]string{"tag": "img", "image_key": file.key})
+	}
+	return appendArtifactPostRows(richText(text), nodes)
+}
+
+func appendArtifactPostRows(content string, nodes []map[string]string) string {
 	var post map[string]struct {
 		Content [][]json.RawMessage `json:"content"`
 	}
-	if err := json.Unmarshal([]byte(richText(text)), &post); err != nil {
+	if err := json.Unmarshal([]byte(content), &post); err != nil {
 		return ""
 	}
 	locale := post["zh_cn"]
-	for _, file := range files {
-		node, _ := json.Marshal(map[string]string{"tag": "img", "image_key": file.key})
+	for _, fields := range nodes {
+		node, _ := json.Marshal(fields)
 		locale.Content = append(locale.Content, []json.RawMessage{node})
 	}
 	post["zh_cn"] = locale
-	content, _ := json.Marshal(post)
-	return string(content)
+	encoded, _ := json.Marshal(post)
+	return string(encoded)
 }
 
 func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, turn *artifactTurn, authorize func() bool) error {
@@ -92,7 +110,7 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 		return errArtifactRejected
 	}
 	if !valid {
-		return b.reply(ctx, in, encodeSingleNodePost("text", appendArtifactNotice(reply, "整批附件均未发送。\n"+artifactReport(files))))
+		return b.reply(ctx, in, artifactReport(reply, files, "整批附件均未发送。", "附件投递结果"))
 	}
 	if err := turn.claimDelivery(); err != nil {
 		notice := "无法登记附件投递，整批附件均未发送。"
@@ -110,18 +128,23 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 		if !authorize() {
 			return errArtifactRejected
 		}
-		return createPost(ctx, b.artifactAPI, in.chat, key+"\x00artifact_status", encodeSingleNodePost("text", artifactReport(files)))
+		return createPost(ctx, b.artifactAPI, in.chat, key+"\x00artifact_status", artifactReport("附件投递结果", files))
 	}
 	upload := func(i int) bool {
 		if !authorize() {
 			return false
 		}
 		file := &files[i]
-		file.key, err = uploadArtifact(ctx, b.artifactAPI, *file)
+		uploadedKey, err := uploadArtifact(ctx, b.artifactAPI, *file)
+		if errors.Is(err, errArtifactImageFormat) && authorize() {
+			file.kind = "file"
+			uploadedKey, err = uploadArtifact(ctx, b.artifactAPI, *file)
+		}
 		if err != nil {
 			file.status = "未发送（上传未获确认）"
 			return false
 		}
+		file.key = uploadedKey
 		return true
 	}
 	if allImages {
@@ -132,7 +155,10 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 				}
 				return report()
 			}
+			allImages = allImages && files[i].kind == "image"
 		}
+	}
+	if allImages {
 		content := combinedArtifactPost(reply, files)
 		if !authorize() {
 			return errArtifactRejected
@@ -189,13 +215,30 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 	return nil
 }
 
-func artifactReport(files []preparedArtifact) string {
-	var report strings.Builder
-	report.WriteString("附件投递结果")
-	for i, file := range files {
-		fmt.Fprintf(&report, "\n%d. %s：%s", i+1, file.name, file.status)
+func artifactReport(text string, files []preparedArtifact, notices ...string) string {
+	// Status rows are Markdown, but filenames within them are literal text.
+	nodes := make([]map[string]string, 0, len(notices)+len(files))
+	for _, notice := range notices {
+		nodes = append(nodes, map[string]string{"tag": "md", "text": notice})
 	}
-	return report.String()
+	for i, file := range files {
+		line := fmt.Sprintf("%d. %s：%s", i+1, artifactLiteralFilename(file.name), file.status)
+		nodes = append(nodes, map[string]string{"tag": "md", "text": line})
+	}
+	return appendArtifactPostRows(richText(text), nodes)
+}
+
+// Escape both CommonMark formatting and Feishu's extension starters. Keep
+// the original filename in the upload itself; this is only display text.
+func artifactLiteralFilename(name string) string {
+	var text strings.Builder
+	for _, r := range name {
+		if strings.ContainsRune("\\*_`[]<>&!~|@", r) {
+			text.WriteByte('\\')
+		}
+		text.WriteRune(r)
+	}
+	return text.String()
 }
 
 func artifactSendStatus(err error) string {

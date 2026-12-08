@@ -32,13 +32,14 @@ import (
 )
 
 type artifactFixtureCall struct {
-	kind, content string
+	kind, content, uuid string
 }
 
 type artifactFixture struct {
 	calls       []artifactFixtureCall
 	uploadSizes []int64
 	uploadNames []string
+	fileNames   []string
 	uploadBytes *bytes.Buffer
 	answer      func(kind, content string) (int, string, error)
 }
@@ -81,6 +82,11 @@ func (f *artifactFixture) client(t *testing.T, chat string) *lark.Client {
 						f.uploadSizes = append(f.uploadSizes, n)
 						f.uploadNames = append(f.uploadNames, part.FileName())
 					}
+					if part.FormName() == "file_name" {
+						name, err := io.ReadAll(part)
+						assert.NoError(t, err)
+						f.fileNames = append(f.fileNames, string(name))
+					}
 				}
 				body = fmt.Sprintf(`{"code":0,"data":{"%s_key":"%s_fixture_%d"}}`, kind, kind, len(f.uploadSizes))
 			case "/open-apis/im/v1/messages":
@@ -93,7 +99,7 @@ func (f *artifactFixture) client(t *testing.T, chat string) *lark.Client {
 				assert.Len(t, message["uuid"], 32)
 				kind, content := message["msg_type"], message["content"]
 				assert.NotContains(t, content, artifact.Marker)
-				f.calls = append(f.calls, artifactFixtureCall{kind, content})
+				f.calls = append(f.calls, artifactFixtureCall{kind: kind, content: content, uuid: message["uuid"]})
 				body = fmt.Sprintf(`{"code":0,"data":{"message_id":"om_sent%d","chat_id":%q,"msg_type":%q,"body":{"content":%q}}}`,
 					len(f.calls), chat, kind, content)
 			default:
@@ -240,6 +246,8 @@ func TestFeishuArtifactImageTypeMismatchStopsDelivery(t *testing.T) {
 }
 
 func TestFeishuArtifactBatches(t *testing.T) {
+	const literalName = `**one** ![x](img_v3_fixture) <at user_id="all"> &amp;.pdf`
+	const escapedName = `\*\*one\*\* \!\[x\](img\_v3\_fixture) \<at user\_id="all"\> \&amp;.pdf`
 	for _, tc := range []struct {
 		name                                  string
 		names                                 []string
@@ -253,14 +261,14 @@ func TestFeishuArtifactBatches(t *testing.T) {
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file"}},
 		{name: "four documents", names: []string{"one.pdf", "two.pdf", "three.pdf", "four.pdf"}, sizes: []int64{1_000_000, 1_000_000, 1_000_000, 1_000_000},
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "upload_file", "file", "upload_file", "file"}},
-		{name: "whole batch fails preflight", names: []string{"one.png", "absent.pdf", "large.pdf", "last.pdf"}, sizes: []int64{0, 0, 40_000_000, 1024},
-			kinds: []string{"post"}, report: []string{"整批附件均未发送", "one.png：未尝试", "absent.pdf：预检失败", "large.pdf：预检失败（超过 30 MB", "last.pdf：未尝试"}},
-		{name: "permission denies upload midway", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectUpload: 2,
-			kinds: []string{"post", "upload_file", "file", "upload_file", "post"}, report: []string{"one.pdf：已送达", "two.pdf：未发送", "three.pdf：未尝试"}},
+		{name: "whole batch fails preflight", names: []string{"one.png", literalName, "large.pdf", "last.pdf"}, sizes: []int64{0, 0, 40_000_000, 1024},
+			kinds: []string{"post"}, report: []string{"整批附件均未发送。", "附件投递结果", "1. one.png：未尝试发送", "2. " + escapedName + "：预检失败（文件缺失、不安全或为空）", "3. large.pdf：预检失败（超过 30 MB 文件上限）", "4. last.pdf：未尝试发送"}},
+		{name: "permission denies upload midway", names: []string{literalName, "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectUpload: 2,
+			kinds: []string{"post", "upload_file", "file", "upload_file", "post"}, report: []string{"1. " + escapedName + "：已送达", "2. two.pdf：未发送（上传未获确认）", "3. three.pdf：未尝试发送"}},
 		{name: "bot removed from group midway", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectSend: 2,
-			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"one.pdf：已送达", "two.pdf：未发送（飞书拒绝）", "three.pdf：未尝试"}},
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"1. one.pdf：已送达", "2. two.pdf：未发送（飞书拒绝）", "3. three.pdf：未尝试发送"}},
 		{name: "attachment publish times out", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, timeoutSend: 2,
-			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"one.pdf：已送达", "two.pdf：送达结果不明", "three.pdf：未尝试"}},
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"1. one.pdf：已送达", "2. two.pdf：送达结果不明，请先检查原聊天", "3. three.pdf：未尝试发送"}},
 		{name: "local scope denied", names: []string{"one.pdf"}, sizes: []int64{1024}, deny: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -317,9 +325,26 @@ func TestFeishuArtifactBatches(t *testing.T) {
 			if len(tc.report) == 0 && !tc.deny {
 				assert.Equal(t, tc.sizes, fixture.uploadSizes)
 			}
-			for _, line := range tc.report {
+			if len(tc.report) != 0 {
 				require.NotEmpty(t, fixture.calls)
-				assert.Contains(t, fixture.calls[len(fixture.calls)-1].content, line)
+				call := fixture.calls[len(fixture.calls)-1]
+				assert.Equal(t, "post", call.kind)
+				var post map[string]struct {
+					Content [][]map[string]any `json:"content"`
+				}
+				require.NoError(t, json.Unmarshal([]byte(call.content), &post))
+				rows := post["zh_cn"].Content
+				require.Len(t, rows, len(tc.report)+1)
+				if len(tc.kinds) == 1 {
+					assert.Equal(t, []map[string]any{{"tag": "md", "text": "**Fixture result**"}}, rows[0])
+					assert.Equal(t, "422c06c1fc178689dfd433ca89b829d9", call.uuid)
+				} else {
+					assert.Equal(t, []map[string]any{{"tag": "md", "text": "附件投递结果"}}, rows[0])
+					assert.Equal(t, "3e19842f05e049accb26abcd30f2eb13", call.uuid)
+				}
+				for i, line := range tc.report {
+					assert.Equal(t, []map[string]any{{"tag": "md", "text": line}}, rows[i+1])
+				}
 			}
 			for i, name := range tc.names {
 				if tc.sizes[i] == 0 {
@@ -329,6 +354,116 @@ func TestFeishuArtifactBatches(t *testing.T) {
 				require.NoError(t, err)
 				assert.Equal(t, tc.sizes[i], info.Size())
 			}
+		})
+	}
+}
+
+func TestFeishuArtifactImageUploadFallback(t *testing.T) {
+	for _, tc := range []struct {
+		name, filename, body string
+		status               int
+		uploadErr            error
+		mixed, uncertainSend bool
+		kinds                []string
+	}{
+		{name: "format rejection", filename: "原件 [plot].png", status: 400, body: `{"code":234011}`,
+			kinds: []string{"upload_image", "upload_file", "post", "file"}},
+		{name: "size rejection", filename: "原件 [plot].jpeg", status: 400, body: `{"code":234006}`,
+			kinds: []string{"upload_image", "upload_file", "post", "file"}},
+		{name: "resolution rejection alongside native image", filename: "原件 [plot].png", status: 400, body: `{"code":234039}`, mixed: true,
+			kinds: []string{"upload_image", "upload_image", "upload_file", "post", "image", "file"}},
+		{name: "unconfirmed fallback publish", filename: "原件 [plot].png", status: 400, body: `{"code":234011}`, uncertainSend: true,
+			kinds: []string{"upload_image", "upload_file", "post", "file", "post"}},
+		{name: "permission denial", filename: "plot.png", status: 403, body: `{"code":99991672}`,
+			kinds: []string{"upload_image", "post", "post"}},
+		{name: "authentication failure", filename: "plot.png", status: 401, body: `{"code":234002}`,
+			kinds: []string{"upload_image", "post", "post"}},
+		{name: "generic invalid parameter", filename: "plot.png", status: 400, body: `{"code":234001,"msg":"invalid image format"}`,
+			kinds: []string{"upload_image", "post", "post"}},
+		{name: "network timeout", filename: "plot.png", uploadErr: context.DeadlineExceeded,
+			kinds: []string{"upload_image", "post", "post"}},
+		{name: "missing image key", filename: "plot.png", status: 200, body: `{"code":0,"data":{}}`,
+			kinds: []string{"upload_image", "post", "post"}},
+		{name: "contradictory image key", filename: "plot.png", status: 400, body: `{"code":234011,"data":{"image_key":"image_fixture_1"}}`,
+			kinds: []string{"upload_image", "post", "post"}},
+		{name: "server failure with representation code", filename: "plot.png", status: 500, body: `{"code":234011}`,
+			kinds: []string{"upload_image", "post", "post"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "发原件"}
+			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+			ref := dir + "/" + tc.filename
+			var original bytes.Buffer
+			picture := image.NewGray(image.Rect(0, 0, 3, 2))
+			if strings.HasSuffix(ref, ".jpeg") {
+				require.NoError(t, jpeg.Encode(&original, picture, nil))
+			} else {
+				require.NoError(t, png.Encode(&original, picture))
+			}
+			originalPath := filepath.Join(turn.workspace, ref)
+			require.NoError(t, os.WriteFile(originalPath, original.Bytes(), 0o600))
+			final := artifactFinal("photo", ref)
+			var expectedUploads bytes.Buffer
+			var expectedNames []string
+			imageAttempts := 1
+			if tc.mixed {
+				native := dir + "/native.png"
+				fixtureArtifactPNG(t, turn.workspace, native, 0)
+				data, err := os.ReadFile(filepath.Join(turn.workspace, native))
+				require.NoError(t, err)
+				expectedUploads.Write(data)
+				expectedNames = append(expectedNames, "native.png")
+				imageAttempts++
+				final = artifactFinal("photo", native) + strings.TrimPrefix(final, "**Fixture result**\n")
+			}
+			reply := turn.filter(final)
+			require.Len(t, turn.files, imageAttempts)
+			fixture := &artifactFixture{uploadBytes: new(bytes.Buffer)}
+			imageUploads := 0
+			fixture.answer = func(kind, _ string) (int, string, error) {
+				if kind == "upload_image" {
+					imageUploads++
+					if imageUploads == imageAttempts {
+						return tc.status, tc.body, tc.uploadErr
+					}
+				}
+				if kind == "file" && tc.uncertainSend {
+					return 0, "", context.DeadlineExceeded
+				}
+				return 0, "", nil
+			}
+			api := fixture.client(t, in.chat)
+			b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
+				return sendPost(ctx, api, in, content)
+			}}
+			require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
+			require.Equal(t, tc.kinds, fixture.kinds())
+			expectedUploads.Write(original.Bytes())
+			expectedNames = append(expectedNames, tc.filename)
+			if tc.kinds[imageAttempts] == "upload_file" {
+				expectedUploads.Write(original.Bytes())
+				expectedNames = append(expectedNames, tc.filename)
+				assert.Equal(t, []string{tc.filename}, fixture.fileNames)
+			}
+			assert.Equal(t, expectedUploads.Bytes(), fixture.uploadBytes.Bytes())
+			assert.Equal(t, expectedNames, fixture.uploadNames)
+			for _, call := range fixture.calls {
+				switch call.kind {
+				case "post":
+					assert.NotContains(t, call.content, `"tag":"img"`)
+					assert.NotContains(t, call.content, "file_fixture")
+				case "image":
+					assert.JSONEq(t, `{"image_key":"image_fixture_1"}`, call.content)
+				case "file":
+					assert.JSONEq(t, fmt.Sprintf(`{"file_key":"file_fixture_%d"}`, imageAttempts+1), call.content)
+				}
+			}
+			if tc.uncertainSend {
+				assert.Contains(t, fixture.calls[len(fixture.calls)-1].content, "送达结果不明")
+			}
+			after, err := os.ReadFile(originalPath)
+			require.NoError(t, err)
+			assert.Equal(t, original.Bytes(), after)
 		})
 	}
 }
