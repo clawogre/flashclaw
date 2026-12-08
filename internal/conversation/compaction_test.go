@@ -15,6 +15,8 @@ import (
 	"flashclaw/internal/texttokens"
 )
 
+const contextTokenBudget = texttokens.DefaultChatBudget
+
 type summarizingModel struct {
 	modelFunc
 	summarize func(context.Context, string) (string, error)
@@ -480,5 +482,66 @@ func TestCompactCaptionlessImageWithoutTextSavings(t *testing.T) {
 	}
 	if history.saves != 1 || history.state.ThroughID != history.state.LastID || history.state.Summary != summary {
 		t.Fatal("compaction did not save the image reference and advance the checkpoint")
+	}
+}
+
+type budgetedSummaryFixture struct {
+	countedSummaryFixture
+}
+
+func (budgetedSummaryFixture) ChatTokenBudget() int64 { return 400_000 }
+
+func TestConfiguredChatBudgetKeepsWholeTurnsPastHalf(t *testing.T) {
+	const question = "current"
+	turns := []Turn{
+		{User: "first", Assistant: "first answer"},
+		{User: "crossing", Assistant: "crossing answer"},
+		{User: "retained", Assistant: "retained answer"},
+	}
+	// Include message framing so the first turn is exactly half the budget.
+	for _, extra := range []int64{0, 1} {
+		t.Run(fmt.Sprintf("extra=%d", extra), func(t *testing.T) {
+			history := &fakeHistory{}
+			for _, turn := range turns {
+				history.seed(turn)
+			}
+			calls := 0
+			model := budgetedSummaryFixture{countedSummaryFixture{
+				count: func(text string) (int64, bool) {
+					switch text {
+					case "first":
+						return 200_000 - 2*messageFramingTokens, true
+					case "retained":
+						return 200_000 - 5*messageFramingTokens + extra, true
+					default:
+						return 0, true
+					}
+				},
+				summarizingModel: summarizingModel{
+					summarize: func(_ context.Context, input string) (string, error) {
+						calls++
+						got := decodeTranscript(t, input)
+						require.Equal(t, []transcriptTurn{{Turn: turns[0]}, {Turn: turns[1]}}, got.Turns)
+						return "summary", nil
+					},
+					modelFunc: func(_ context.Context, messages []Message) (string, error) {
+						require.EqualValues(t, extra, calls)
+						if extra == 0 {
+							require.Len(t, messages, 7)
+							require.Equal(t, "first", messages[0].Content)
+						} else {
+							require.Len(t, messages, 4)
+							require.Equal(t, summaryHistoryHeading+"summary", messages[0].Content)
+							require.Equal(t, "retained", messages[1].Content)
+						}
+						return "reply", nil
+					},
+				},
+			}}
+			reply, err := New(model, history, Key{}).Reply(t.Context(), question)
+			require.NoError(t, err)
+			require.Equal(t, "reply", reply)
+			require.EqualValues(t, extra, calls)
+		})
 	}
 }

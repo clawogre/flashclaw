@@ -63,7 +63,7 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 	}
 	files, err := w.openPeriods(false)
 	if err != nil {
-		return stage("open_period_directory", err)
+		return errors.New("open_period_directory")
 	}
 	if files == nil {
 		return errors.New("missing_period_directory")
@@ -71,7 +71,7 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 	defer files.Close()
 	body, file, err := openWorkspaceMarkdown(files, target)
 	if err != nil {
-		return stage("read_period_target", err)
+		return errors.New("read_period_target")
 	}
 	if file != nil {
 		defer file.Close()
@@ -79,7 +79,7 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 	marker := kind + " " + source
 	committed, err := workspaceMarker(body, marker)
 	if err != nil {
-		return stage("read_period_target", err)
+		return errors.New("read_period_target")
 	}
 	if committed {
 		if err := syncMemoryFile(files, file); err != nil {
@@ -87,12 +87,9 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 		}
 		outcome = "appended"
 	} else {
-		if len(body) > requestBudget {
-			return errTooLarge
-		}
-		notes, err := readText(files, source, requestBudget)
+		notes, err := readText(files, source)
 		if err != nil {
-			return stage("read_period_source", err)
+			return errors.New("read_period_source")
 		}
 		var addition string
 		if strings.TrimSpace(notes) != "" {

@@ -15,7 +15,6 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/memory"
 	"flashclaw/internal/storage/sqlite"
-	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/workspace"
 )
@@ -28,8 +27,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Sto
 	if err != nil {
 		return nil, nil, err
 	}
-	worker, err := memory.Open(layout.WorkDir, layout.DataDir, summary.SummarizeMemory, logger,
-		memory.WithTextCounter(texttokens.FromModel(summary)))
+	worker, err := memory.Open(layout.WorkDir, layout.DataDir, summary.SummarizeMemory, logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace memory: %w", err)
 	}

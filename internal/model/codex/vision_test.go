@@ -710,6 +710,13 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 			if got, err := provider.SummarizeDailyMemoryWithImages(ctx, "Extract this", []string{id}); err != nil || got != "fixture answer" || calls != 7 {
 				t.Fatalf("daily extraction failed without an image estimate: %q, %v", got, err)
 			}
+			setBudget(model.ImageRequestBudget{ChatTokenBudget: 400_000, UnknownModelTokensPerImage: 249_000})
+			_, err = provider.Complete(imageCtx, messages)
+			require.NoError(t, err)
+			require.Equal(t, 8, calls, "a roughly 250k image request should reach the upstream")
+			_, err = provider.Complete(ctx, two)
+			require.ErrorAs(t, err, &overflow)
+			require.Equal(t, 8, calls, "a request exceeding 400k should be rejected locally")
 		})
 	}
 }

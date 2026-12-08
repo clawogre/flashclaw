@@ -69,7 +69,7 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "long complete handoff", events: longDelta, output: []map[string]any{followUpTestAnswer(longSummary)}, want: longSummary},
 		{name: "empty final text with prior deltas", events: delta, output: []map[string]any{followUpTestAnswer(" ")}, protocol: true},
 		{name: "duplicate terminal status", events: "data: " + `{"type":"response.completed","response":{"status":"incomplete","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"partial"}]}]}}` + "\n\n", protocol: true},
-		{name: "memory over budget", memory: true, output: []map[string]any{followUpTestAnswer(strings.Repeat("雪", 8_001))}},
+		{name: "complete large memory addition", memory: true, output: []map[string]any{followUpTestAnswer(longSummary)}, events: longDelta, want: longSummary},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := filepath.Join(t.TempDir(), "state")
@@ -151,9 +151,6 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 				}
 			}
 			got, err := summarize(ctx, transcript)
-			if tc.memory {
-				require.ErrorContains(t, err, "exceeds estimated token budget")
-			}
 			if got != tc.want || (err != nil) != (tc.want == "") || errors.Is(err, ErrProtocol) != tc.protocol ||
 				errors.Is(err, conversation.ErrCompactionInputTooLarge) != tc.tooLarge {
 				t.Fatalf("wrong summary (got %d bytes, want %d), err = %v", len(got), len(tc.want), err)

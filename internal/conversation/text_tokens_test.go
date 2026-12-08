@@ -1,7 +1,6 @@
 package conversation
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,12 +30,4 @@ func TestHistoryInvalidTextPreservesGroupedFallback(t *testing.T) {
 	require.EqualValues(t, messageFramingTokens+2, estimate.message("a", "b", "\xff"))
 	const envelope = `{"content":""}`
 	require.Equal(t, estimateWireMessage(envelope, "\xff"), estimate.wireMessage(envelope, "\xff"))
-}
-
-func TestMemorySummaryUsesDefaultTokenizer(t *testing.T) {
-	// Digits cost one token per three characters, more than the fallback.
-	summary := strings.Repeat("123", memorySummaryTokens)
-	require.Less(t, estimateMessage(summaryHistoryHeading, summary), int64(memorySummaryTokens))
-	_, err := ValidateMemorySummary(summary, nil)
-	require.ErrorContains(t, err, "exceeds estimated token budget")
 }
