@@ -64,7 +64,7 @@ sudo dnf install "./$file"
 
 ## 发布
 
-按[开发指南](development.md#创建发布-tag)推送一个新版本 tag 后，GitHub Actions 在 Fedora 45 容器中验证该 tag 对应的提交可从 `origin/main` 到达，运行 `scripts/test-rpm-init.sh`，并构建和验证同一提交的 RPM 和 DEB。发布作业创建同名 GitHub Release，并附上 `flashclaw-<版本>-1.x86_64.rpm` 和 `flashclaw_<版本>-1_amd64.deb`。已有同名 Release 不会被覆盖。发布流程不部署服务。
+按[开发指南](development.md#创建发布-tag)推送一个新版本 tag 后，GitHub Actions 在 Fedora 45 容器中验证该 tag 对应的提交可从 `origin/main` 到达，运行 `scripts/test-rpm-init.sh`，并构建和验证同一提交的 RPM 和 DEB。同一作业在两种安装包都验证通过后创建同名 GitHub Release，并附上 `flashclaw-<版本>-1.x86_64.rpm` 和 `flashclaw_<版本>-1_amd64.deb`。已有同名 Release 不会被覆盖。发布流程不部署服务。
 
 RPM 版本去掉发布 tag 的 `v` 前缀。二进制的 `flashclaw --version` 仍显示带 `v` 的版本及提交。
 
