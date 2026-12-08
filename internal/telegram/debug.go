@@ -69,9 +69,9 @@ func (q *topicInbox) finishDebugTurn()               { q.debugTracker().Finish()
 func (q *topicInbox) clearDebugTool()                { q.debugTracker().ClearTool() }
 
 func (q *topicInbox) takeDebugSnapshot(key conversation.Key, commandMessage int) debugSnapshot {
-	s := debugSnapshot{key: key, id: generatedid.New(generatedid.Debug), commandMessage: commandMessage, Snapshot: busyturn.Snapshot[int]{Phase: debugIdle}}
+	s := debugSnapshot{key: key, id: generatedid.New(generatedid.Debug), commandMessage: commandMessage}
 	if q == nil {
-		s.at = time.Now()
+		s.Phase, s.at = debugIdle, time.Now()
 		return s
 	}
 	q.mu.Lock()

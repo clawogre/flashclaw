@@ -157,7 +157,7 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 		send(true, "oc_group", "om_supplement", "synthetic follow-up")
 		synctest.Wait()
 		time.Sleep(2 * time.Second)
-		for i := 0; i < maxPerChat-1; i++ {
+		for i := range maxPerChat - 1 {
 			send(true, "oc_group", fmt.Sprintf("om_reset%d", i), "/new")
 		}
 		congested := questionTextEvent(t, true, "oc_group", "om_rejected", "", "/new")
