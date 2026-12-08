@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -159,7 +160,7 @@ func (s debugSnapshot) text(in incoming, version string) string {
 	if s.ToolName != "" {
 		prefix := text + "\n参数："
 		if !s.Args.Omitted {
-			candidate := prefix + s.Args.Raw
+			candidate := prefix + "\n" + fencedDebugArguments(s.Args.Raw)
 			if withinTextLimit(candidate) {
 				return candidate
 			}
@@ -167,6 +168,20 @@ func (s debugSnapshot) text(in incoming, version string) string {
 		text = prefix + "已省略"
 	}
 	return text
+}
+
+func fencedDebugArguments(raw string) string {
+	width, run := 3, 0
+	for i := range len(raw) {
+		if raw[i] == '`' {
+			run++
+			width = max(width, run+1)
+		} else {
+			run = 0
+		}
+	}
+	fence := strings.Repeat("`", width)
+	return fence + "json\n" + raw + "\n" + fence
 }
 
 func orNone(value string) string {

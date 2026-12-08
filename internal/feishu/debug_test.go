@@ -10,6 +10,7 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+	"unicode/utf16"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -134,7 +135,7 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 		} {
 			assert.Contains(t, fixture.text, "当前阶段：执行工具 wait_for · 11s")
 			assert.Contains(t, fixture.text, "最近函数调用：wait_for")
-			assert.Contains(t, fixture.text, "参数："+fixture.args)
+			assert.Contains(t, fixture.text, "参数：\n```json\n"+fixture.args+"\n```")
 			assert.Contains(t, fixture.text, "起始消息："+fixture.id)
 			assert.Contains(t, fixture.text, "Langfuse Trace ID：未启用")
 			assert.NotContains(t, fixture.text, fixture.foreign)
@@ -166,7 +167,7 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 		group, modelFields := sample(true, "oc_group", "om_modelDebug")
 		assert.Contains(t, group, "当前阶段：等待模型 · 2s")
 		assert.Contains(t, group, "最近函数调用：wait_for")
-		assert.Contains(t, group, `参数：{"seconds":52}`)
+		assert.Contains(t, group, "参数：\n```json\n"+`{"seconds":52}`+"\n```")
 		assert.Contains(t, group, "起始消息：om_group")
 		assert.Contains(t, group, "最近出队：om_supplement")
 		assert.Contains(t, group, fmt.Sprintf("排队：%d", maxPerChat-1))
@@ -195,7 +196,7 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 
 		idle, _ = sample(false, "oc_private", "om_recent")
 		assert.Contains(t, idle, "回合关联：最近回合")
-		assert.Contains(t, idle, `参数：{"seconds":51}`)
+		assert.Contains(t, idle, "参数：\n```json\n"+`{"seconds":51}`+"\n```")
 		reset, _ := sample(true, "oc_group", "om_afterReset")
 		assert.Contains(t, reset, "当前阶段：空闲")
 		assert.Contains(t, reset, "最近函数调用：无")
@@ -229,6 +230,62 @@ func TestFeishuDebugTraceAndOversizedParameters(t *testing.T) {
 		assert.NotContains(t, text, "oversized-fixture-")
 		assert.Equal(t, len(raw), s.Args.Bytes)
 	}
+}
+
+func TestFeishuDebugArgumentPost(t *testing.T) {
+	for _, tc := range []struct {
+		name, raw, fence string
+	}{
+		{"Markdown punctuation and backticks", "{\n  \"text\": \"**bold** _italic_ # heading ~~~ ``` then `````\",\n  \"n\": 1\n}", "``````"},
+		{"Feishu extension syntax", `{"text":"![image](img_fixture) &lt;at user_id=\"all\"&gt;"}`, "```"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var tracker busyturn.Tracker[string]
+			tracker.ToolStarted("fixture_tool", tc.raw)()
+			s := debugSnapshot{Snapshot: tracker.Read(), at: time.Now()}
+			in := incoming{id: "om_debug", chat: "oc_private", privateAuthorized: true}
+			var post string
+			b := bot{cfg: fixtureConfig, logger: zap.NewNop(),
+				reply: func(_ context.Context, _ incoming, content string) error {
+					post = content
+					return nil
+				},
+			}
+			b.debugCommand(t.Context(), in, s)
+			nodes, err := decodePostNodes(post)
+			require.NoError(t, err)
+			require.Len(t, nodes, 1)
+			_, args, found := strings.Cut(nodes[0].Text, "\n参数：\n")
+			require.True(t, found)
+			assert.Equal(t, tc.fence+"json\n"+tc.raw+"\n"+tc.fence, args)
+		})
+	}
+}
+
+func TestFeishuDebugArgumentWrappingLimit(t *testing.T) {
+	var tracker busyturn.Tracker[string]
+	in := incoming{id: "om_debug", chat: "oc_private"}
+	s := debugSnapshot{at: time.Now()}
+	const sample = `{"text":"😀"}`
+	const wrapper = "```json\n" + sample + "\n```"
+	render := func(raw string) string {
+		tracker.ToolStarted("fixture_tool", raw)()
+		s.Snapshot = tracker.Read()
+		require.False(t, s.Args.Omitted)
+		return s.text(in, "fixture-build")
+	}
+	prefix, _, found := strings.Cut(render(sample), wrapper)
+	require.True(t, found)
+	padding := conversation.MaxTextUnits - len(utf16.Encode([]rune(prefix+wrapper)))
+	require.Positive(t, padding)
+	raw := strings.Replace(sample, "😀", "😀"+strings.Repeat("a", padding), 1)
+	fits := render(raw)
+	assert.Equal(t, conversation.MaxTextUnits, len(utf16.Encode([]rune(fits))))
+	assert.Equal(t, prefix+"```json\n"+raw+"\n```", fits)
+
+	overflow := strings.Replace(raw, "😀", "😀a", 1)
+	require.True(t, withinTextLimit(strings.TrimSuffix(prefix, "\n")+overflow))
+	assert.Equal(t, strings.TrimSuffix(prefix, "\n")+"已省略", render(overflow))
 }
 
 func TestFeishuDebugSeparatesWorkerReservation(t *testing.T) {
@@ -286,20 +343,43 @@ func TestFeishuDebugUsesLiveLangfuseTraceID(t *testing.T) {
 	assert.Contains(t, debugPostText(t, <-posts), "Langfuse Trace ID："+traceID)
 }
 
-// Extract visible text without requiring a particular tag or row layout.
+type testPostNode struct {
+	Tag  string
+	Text string
+}
+
+func decodePostNodes(post string) ([]testPostNode, error) {
+	var document map[string]struct {
+		Content [][]testPostNode
+	}
+	if err := json.Unmarshal([]byte(post), &document); err != nil {
+		return nil, err
+	}
+	var nodes []testPostNode
+	for _, row := range document["zh_cn"].Content {
+		nodes = append(nodes, row...)
+	}
+	return nodes, nil
+}
+
 func debugPostText(t *testing.T, post string) string {
 	t.Helper()
-	var document map[string]struct {
-		Content [][]struct{ Text string }
-	}
-	require.NoError(t, json.Unmarshal([]byte(post), &document))
+	nodes, err := decodePostNodes(post)
+	require.NoError(t, err)
 	var lines []string
-	for _, row := range document["zh_cn"].Content {
-		for _, node := range row {
-			lines = append(lines, node.Text)
-		}
+	for _, node := range nodes {
+		lines = append(lines, node.Text)
 	}
 	return strings.Join(lines, "\n")
+}
+
+func assertNoticePost(t *testing.T, post, notice string) {
+	t.Helper()
+	nodes, err := decodePostNodes(post)
+	if assert.NoError(t, err) && assert.Len(t, nodes, 1) {
+		assert.Equal(t, notice, nodes[0].Text)
+		assert.Equal(t, "text", nodes[0].Tag)
+	}
 }
 
 func TestFeishuDebugDuringAttachmentFailureDelivery(t *testing.T) {
@@ -343,7 +423,9 @@ func TestFeishuDebugDuringAttachmentFailureDelivery(t *testing.T) {
 						case "om_debug":
 							posts <- post
 						case "om_first":
-							if post == encodeSingleNodePost("text", tc.notice) {
+							nodes, err := decodePostNodes(post)
+							if assert.NoError(t, err) && len(nodes) == 1 && nodes[0].Text == tc.notice {
+								assert.Equal(t, "text", nodes[0].Tag)
 								started <- time.Now()
 								select {
 								case <-release:
