@@ -276,7 +276,7 @@ func TestDebugMarkdownPost(t *testing.T) {
 
 			require.Len(t, posts, 1)
 			assert.Equal(t, chat, posts[0]["receive_id"])
-			assert.Equal(t, "747571d7142cf4509145a075d99d90afa", posts[0]["uuid"])
+			assert.Equal(t, "747571d7142cf4509145a075d99d90af", posts[0]["uuid"])
 			var post struct {
 				Zh struct {
 					Content [][]struct{ Tag, Text string }
