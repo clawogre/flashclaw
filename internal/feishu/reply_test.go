@@ -254,7 +254,7 @@ func TestBotFinalMarkdownPost(t *testing.T) {
 func TestDebugMarkdownPost(t *testing.T) {
 	for _, chat := range []string{"oc_private", "oc_group"} {
 		t.Run(chat, func(t *testing.T) {
-			const id = "om_debug_post"
+			const id = "om_debugpost"
 			var posts []map[string]string
 			api := markdownPostFixture(t, func(body map[string]string) {
 				posts = append(posts, body)
@@ -268,12 +268,15 @@ func TestDebugMarkdownPost(t *testing.T) {
 			q.debug = b.debugCommand
 			defer q.close()
 			event := questionTextEvent(t, chat == "oc_group", chat, id, "", "/debug")
+			in, accepted := accept(b.cfg, event)
+			require.True(t, accepted, "debug fixture must pass event admission")
+			require.Equal(t, id, in.id)
 			require.NoError(t, b.receiver(q)(t.Context(), event))
 			q.workers.Wait()
 
 			require.Len(t, posts, 1)
 			assert.Equal(t, chat, posts[0]["receive_id"])
-			assert.Equal(t, "71fad2caa7a1ceaf86dbb703c469832e", posts[0]["uuid"])
+			assert.Equal(t, "747571d7142cf4509145a075d99d90afa", posts[0]["uuid"])
 			var post struct {
 				Zh struct {
 					Content [][]struct{ Tag, Text string }
