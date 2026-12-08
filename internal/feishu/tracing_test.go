@@ -412,7 +412,7 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 				require.Len(t, notice.Zh.Content, 1)
 				require.Len(t, notice.Zh.Content[0], 1)
 				node := notice.Zh.Content[0][0]
-				assert.Equal(t, "text", node.Tag)
+				assert.Equal(t, "md", node.Tag)
 				assert.Contains(t, node.Text, "⚠️ FlashClaw 未完成本轮")
 				assert.Contains(t, node.Text, "排障编号："+id+" · "+tc.reason)
 				assert.Contains(t, node.Text, "发生时间："+timestamp)

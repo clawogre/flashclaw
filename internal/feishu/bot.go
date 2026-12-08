@@ -192,7 +192,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 			defer cancel()
 			tracker.SetPhase(busyturn.Send)
-			if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
+			if b.reply(noticeCtx, in, richText(imageFailureNotice)) != nil {
 				b.logger.Warn("Feishu image notice failed")
 			}
 		}
@@ -226,6 +226,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}()
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
+	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
 	canManage := restart == nil && !in.image && !in.quotedTimer
@@ -301,7 +302,6 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if err != nil {
 		outcome = err
 		if restart == nil {
-			tracker.SetPhase(busyturn.Send)
 			b.reportModelFailure(ctx, in, err, turnID)
 		} else if ctx.Err() == nil {
 			b.logger.Warn("Feishu restart turn failed", zap.Error(err))
@@ -319,10 +319,11 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if (claimedShell || restart != nil) && !b.matchesAuthorizedScope(delivery, key, scope) {
 		return
 	}
-	tracker.SetPhase(busyturn.Send)
 	if restart != nil && b.timerPost != nil {
+		tracker.SetPhase(busyturn.Send)
 		err = b.timerPost(delivery, scope.ChatID, "restart:"+turnID, richText(reply))
 	} else if restart == nil {
+		tracker.SetPhase(busyturn.Send)
 		err = b.reply(delivery, in, richText(reply))
 	} else {
 		err = errPostUnconfirmed
@@ -417,7 +418,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	}()
 	turnID := generatedid.New(generatedid.Turn)
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
-	ctx = tracker.Begin(b.telemetry.Recorder.Context(ctx), "", turnID)
+	ctx = withDebugTracker(tracker.Begin(b.telemetry.Recorder.Context(ctx), "", turnID), tracker)
 	ctx, turn := tracing.StartTurn(ctx, "feishu.timer", turnID)
 	tracker.Trace(ctx)
 	var outcome error
@@ -458,6 +459,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	})
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
+	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
@@ -477,7 +479,6 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	if err != nil {
 		outcome = err
 		if conversation.IsTickerModelFailure(err) {
-			tracker.SetPhase(busyturn.Send)
 			b.reportTimerFailure(ctx, wake.mapping, id, err, turnID)
 		} else if id != 0 {
 			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")

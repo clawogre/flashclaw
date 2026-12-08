@@ -90,7 +90,7 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				b := bot{cfg: fixtureConfig, storage: channels, logger: logger, model: provider,
 					reply: func(ctx context.Context, in incoming, content string) error {
 						if in.replyUUIDSuffix == "\x00file_failure" {
-							assertNoticePost(t, content, fileFailureNotice)
+							assert.Equal(t, fileFailureNotice, assertSingleMarkdownPost(t, content))
 							tracker := debugTracker(ctx)
 							if assert.NotNil(t, tracker) {
 								assert.Equal(t, busyturn.Model, tracker.Read().Phase)

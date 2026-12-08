@@ -295,7 +295,7 @@ func (b bot) reportFileFailure(ctx context.Context, in incoming, terminal bool) 
 	if terminal {
 		debugTracker(ctx).SetPhase(busyturn.Send)
 	}
-	if b.reply(request, in, encodeSingleNodePost("text", fileFailureNotice)) != nil {
+	if b.reply(request, in, richText(fileFailureNotice)) != nil {
 		b.logger.Warn("Feishu file notice failed")
 	}
 }

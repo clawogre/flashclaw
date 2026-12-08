@@ -252,6 +252,7 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 }
 
 func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
+	const shellReply = "\n    synthetic code  \n\n"
 	ctx := t.Context()
 	store, channels := storetest.Open(t, t.TempDir())
 	in, ok := accept(fixtureConfig, fixtureEvent(t))
@@ -272,7 +273,7 @@ func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
 			last := messages[len(messages)-1].Content
 			if strings.HasPrefix(last, liveShellHeading) {
 				assert.Contains(t, last, `"id":"independent"`)
-				return "independent result", nil
+				return shellReply, nil
 			}
 			debugTracker(ctx).ToolStarted("fixture_tool", `{"value":"synthetic"}`)()
 			markEntered()
@@ -283,7 +284,8 @@ func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
 		}),
 		reply: func(ctx context.Context, dest incoming, post string) error {
 			if dest.id == in.id {
-				assert.Equal(t, richText("ordinary result"), post)
+				assert.Equal(t, busyturn.Send, debugTracker(ctx).Read().Phase)
+				assert.Equal(t, "ordinary result", assertSingleMarkdownPost(t, post))
 				return nil
 			}
 			select {
@@ -298,7 +300,8 @@ func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
 			if !assert.Equal(t, "shell_completion\x00independent", id) {
 				return nil
 			}
-			assert.Equal(t, richText("independent result"), post)
+			assert.Equal(t, busyturn.Send, debugTracker(ctx).Read().Phase)
+			assert.Equal(t, shellReply, assertSingleMarkdownPost(t, post))
 			markSending()
 			select {
 			case <-sendReady:
@@ -369,7 +372,7 @@ func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
 	require.Len(t, after, 2)
 	assert.Equal(t, before[0], after[1])
 	assert.Contains(t, after[0].User, `"id":"independent"`)
-	assert.Equal(t, "independent result", after[0].Assistant)
+	assert.Equal(t, shellReply, after[0].Assistant)
 	require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, in.group, in.chat, "om_duringSend", "", "/debug")))
 	post := debugPostText(t, receive(t, debugReplies))
 	assert.Contains(t, post, "当前阶段："+busyturn.Send)

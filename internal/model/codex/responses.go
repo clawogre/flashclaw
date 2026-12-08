@@ -317,7 +317,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				conversation.MarkValidatedFinal(ctx)
 				text = strings.TrimSuffix(text, final) + conversation.FilterFinalReply(ctx, final)
 			}
-			return strings.TrimSpace(text), nil
+			return conversation.NormalizeReplyWhitespace(ctx, text), nil
 		}
 		record, err := conversation.RecordToolRound(ctx, completed.text, codexHistoryCalls(calls))
 		if err != nil {

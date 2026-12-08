@@ -79,7 +79,7 @@ func (b bot) commandReply(ctx context.Context, in incoming, text string) error {
 	debugTracker(ctx).SetPhase(busyturn.Send)
 	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
-	err := b.reply(request, in, encodeSingleNodePost("text", text))
+	err := b.reply(request, in, richText(text))
 	if err != nil {
 		b.reportFinalFailure(err)
 	}

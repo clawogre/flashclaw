@@ -70,7 +70,7 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 						assert.Equal(t, "oc_private", post.Chat)
 						assert.Equal(t, "post", post.Type)
 						assert.NoError(t, req.Context().Err())
-						content = post.Content
+						content = assertSingleMarkdownPost(t, post.Content)
 						deadline, ok := req.Context().Deadline()
 						assert.True(t, ok)
 						if tc.shutdownDuringNotice && attempts == 1 {

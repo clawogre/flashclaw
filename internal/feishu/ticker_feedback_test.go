@@ -166,15 +166,16 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						assert.NotEqual(t, progressUUID, body["uuid"])
 						if isNotice {
 							record("notice")
-							assert.Contains(t, body["content"], "排障编号："+loggedNoticeID(t)+" · "+reason)
-							assert.Contains(t, body["content"], "fixture-version")
-							assert.NotContains(t, body["content"], privateError)
+							text := assertSingleMarkdownPost(t, body["content"])
+							assert.Contains(t, text, "排障编号："+loggedNoticeID(t)+" · "+reason)
+							assert.Contains(t, text, "fixture-version")
+							assert.NotContains(t, text, privateError)
 							if mode == "notice failure" {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 							}
 						} else {
 							record("final")
-							assert.Equal(t, richText("answer"), body["content"])
+							assert.Equal(t, "answer", assertSingleMarkdownPost(t, body["content"]))
 							if mode == "final failure" {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 							}
@@ -186,10 +187,10 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					timerPost: func(ctx context.Context, chat, wireKey, content string) error {
 						if isNotice {
 							assert.Contains(t, wireKey, "\x00turn_error")
-							phase := tracker.Read()
-							assert.True(t, phase.Active)
-							assert.Equal(t, busyturn.Send, phase.Phase)
 						}
+						phase := tracker.Read()
+						assert.True(t, phase.Active)
+						assert.Equal(t, busyturn.Send, phase.Phase)
 						return createPost(ctx, api, chat, wireKey, content)
 					},
 					notice: func(context.Context, incoming, string) error {

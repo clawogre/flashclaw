@@ -261,6 +261,7 @@ func TestFeishuDebugArgumentPost(t *testing.T) {
 			nodes, err := decodePostNodes(post)
 			require.NoError(t, err)
 			require.Len(t, nodes, 1)
+			assert.Equal(t, "md", nodes[0].Tag)
 			_, args, found := strings.Cut(nodes[0].Text, "\n参数：\n")
 			require.True(t, found)
 			want := tc.escaped
@@ -376,11 +377,11 @@ func decodePostNodes(post string) ([]testPostNode, error) {
 	if err := json.Unmarshal([]byte(post), &document); err != nil {
 		return nil, err
 	}
-	var nodes []testPostNode
-	for _, row := range document["zh_cn"].Content {
-		nodes = append(nodes, row...)
+	rows := document["zh_cn"].Content
+	if len(rows) != 1 {
+		return nil, fmt.Errorf("expected one post row, got %d", len(rows))
 	}
-	return nodes, nil
+	return rows[0], nil
 }
 
 func debugPostText(t *testing.T, post string) string {
@@ -394,13 +395,14 @@ func debugPostText(t *testing.T, post string) string {
 	return strings.Join(lines, "\n")
 }
 
-func assertNoticePost(t *testing.T, post, notice string) {
+func assertSingleMarkdownPost(t *testing.T, post string) string {
 	t.Helper()
 	nodes, err := decodePostNodes(post)
 	if assert.NoError(t, err) && assert.Len(t, nodes, 1) {
-		assert.Equal(t, notice, nodes[0].Text)
-		assert.Equal(t, "text", nodes[0].Tag)
+		assert.Equal(t, "md", nodes[0].Tag)
+		return nodes[0].Text
 	}
+	return ""
 }
 
 func TestFeishuDebugDuringAttachmentFailureDelivery(t *testing.T) {
@@ -446,7 +448,8 @@ func TestFeishuDebugDuringAttachmentFailureDelivery(t *testing.T) {
 						case "om_first":
 							nodes, err := decodePostNodes(post)
 							if assert.NoError(t, err) && len(nodes) == 1 && nodes[0].Text == tc.notice {
-								assert.Equal(t, "text", nodes[0].Tag)
+								assert.Equal(t, "md", nodes[0].Tag)
+								assert.Equal(t, tc.phase, debugTracker(ctx).Read().Phase)
 								started <- time.Now()
 								select {
 								case <-release:
@@ -555,6 +558,7 @@ func TestFeishuDebugDuringProviderMenuDelivery(t *testing.T) {
 		menus := newCommandMenus(fixtureConfig, func(ctx context.Context, in incoming, _ string, content string) (string, error) {
 			assert.Equal(t, chat, in.chat)
 			assert.Equal(t, "om_providers", in.id)
+			assert.Equal(t, busyturn.Send, debugTracker(ctx).Read().Phase)
 			cards <- testQuestionCard{chat: in.chat, id: "om_card", content: content}
 			return "om_card", pause(ctx)
 		})
@@ -562,7 +566,8 @@ func TestFeishuDebugDuringProviderMenuDelivery(t *testing.T) {
 			telemetry: Telemetry{ModelMenus: source},
 			reply: func(ctx context.Context, in incoming, post string) error {
 				if in.id == "om_card" {
-					assert.Contains(t, post, chatcommands.AIStudioURL)
+					assert.Equal(t, busyturn.Send, debugTracker(ctx).Read().Phase)
+					assert.Contains(t, assertSingleMarkdownPost(t, post), chatcommands.AIStudioURL)
 					return pause(ctx)
 				}
 				posts <- post
