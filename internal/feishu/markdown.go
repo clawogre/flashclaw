@@ -160,20 +160,20 @@ type postCodeRange struct {
 	start, end int
 }
 
-// Recognize fences, indented code (including within list items),
+// Recognize fences, indented code (including within lists and block quotes),
 // and matching inline backtick runs. Use raw bytes because entities cannot
 // open code.
 func postCodeRanges(text string) []postCodeRange {
-	type listItem struct {
-		contentColumn int
+	type container struct {
+		contentColumn int // List indentation relative to the enclosing quote, if any.
 		marker        byte
 	}
 	var ranges []postCodeRange
-	var fenceStart, fenceWidth, fenceColumn int
+	var fenceStart, fenceWidth int
 	var fenceMarker byte
 	var indented postCodeRange
 	var codeColumn int
-	var items []listItem
+	var containers []container
 	paragraph := 0
 	for start := 0; start < len(text); {
 		lineEnd := start
@@ -188,12 +188,29 @@ func postCodeRanges(text string) []postCodeRange {
 			}
 		}
 		line := text[start:lineEnd]
+		depth, lineColumn, contentColumn := 0, 0, 0
+		for _, parent := range containers {
+			if parent.marker == '>' {
+				content, column, ok := postQuote(line, lineColumn, contentColumn)
+				if !ok {
+					break
+				}
+				line, lineColumn, contentColumn = content, column, column
+			} else {
+				column := lineColumn + parent.contentColumn
+				if postIndent(line, lineColumn) < column && strings.Trim(line, " \t") != "" {
+					break
+				}
+				contentColumn = column
+			}
+			depth++
+		}
 		trimmed := strings.TrimLeft(line, " \t")
 		blank := trimmed == ""
-		indent := postIndent(line, 0)
+		indent := postIndent(line, lineColumn)
 		if fenceWidth != 0 {
-			if blank || indent >= fenceColumn {
-				if !blank && indent-fenceColumn <= 3 {
+			if depth == len(containers) {
+				if !blank && indent-contentColumn <= 3 {
 					marker, width, rest := postFence(trimmed)
 					if marker == fenceMarker && width >= fenceWidth && strings.Trim(rest, " \t") == "" {
 						ranges = append(ranges, postCodeRange{fenceStart, next})
@@ -204,14 +221,14 @@ func postCodeRanges(text string) []postCodeRange {
 				start = next
 				continue
 			}
-			// A dedent ends the fenced block. Process this line in its own container.
+			// A missing container prefix ends the fence before this line.
 			ranges = append(ranges, postCodeRange{fenceStart, start})
 			fenceWidth = 0
 			paragraph = start
 		}
 		if indented.end != 0 {
 			// A blank line belongs to the range only if more code follows it.
-			if blank || indent >= codeColumn {
+			if depth == len(containers) && (blank || indent >= codeColumn) {
 				if !blank {
 					indented.end = next
 				}
@@ -222,79 +239,96 @@ func postCodeRanges(text string) []postCodeRange {
 			indented = postCodeRange{}
 			paragraph = start
 		}
-		depth := len(items)
-		for depth > 0 && indent < items[depth-1].contentColumn {
-			depth--
-		}
-		contentColumn := 0
-		if depth > 0 {
-			contentColumn = items[depth-1].contentColumn
-		}
-		marker, width, rest := postFence(trimmed)
-		opensFence := indent-contentColumn <= 3 && width != 0 && (marker == '~' || !strings.ContainsRune(rest, '`'))
-		blockEnd := postBlockEnd.MatchString(line)
-		// A paragraph can continue lazily across a dedent. Keep its list
-		// items until a new block starts.
-		if !blank && (paragraph == start || blockEnd || opensFence) {
-			items = items[:depth]
-		}
-		if opensFence {
-			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
-			fenceStart, fenceMarker, fenceWidth = start, marker, width
-			fenceColumn = contentColumn
-		} else if blank {
-			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
-			paragraph = next
-		} else if indent >= contentColumn+4 && paragraph == start {
-			indented = postCodeRange{start, next}
-			codeColumn = contentColumn + 4
-		} else if len(items) == 0 && (blockEnd || (paragraph < start && postSetext.MatchString(line))) {
-			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
-			ranges = appendPostInlineCode(ranges, line, start)
-			paragraph = next
-		} else if marker := postListMarker.FindStringSubmatchIndex(trimmed); marker != nil && indent < contentColumn+4 && !postBlockEnd.MatchString(trimmed) {
-			listMarker := trimmed[marker[2]:marker[3]]
-			markerKind := listMarker[len(listMarker)-1]
-			sibling := depth < len(items) && items[depth].marker == markerKind
-			// Only a nonempty item starting at 1 can interrupt a
-			// paragraph as a new ordered list.
-			if paragraph == start || sibling || (marker[1] < len(trimmed) &&
-				(len(listMarker) == 1 || listMarker[0] == '1' && len(listMarker) == 2)) {
+	parseBlock:
+		for {
+			for {
+				content, column, ok := postQuote(line, lineColumn, contentColumn)
+				if !ok {
+					break
+				}
 				ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
 				paragraph = start
-				items = items[:depth]
-				itemStart := indent
-				// Each prefix starts a fresh item. Measure padding from its
-				// actual column so tabs align with the rest of the line.
-				for marker != nil {
-					markerEnd := itemStart + marker[3]
-					itemColumn := postIndent(trimmed[marker[3]:], markerEnd)
-					empty := marker[1] == len(trimmed)
-					validPadding := itemColumn-markerEnd <= 4
-					if empty || !validPadding {
-						itemColumn = markerEnd + 1
+				containers = append(containers[:depth], container{marker: '>'})
+				depth++
+				line, lineColumn, contentColumn = content, column, column
+			}
+			trimmed = strings.TrimLeft(line, " \t")
+			blank = trimmed == ""
+			indent = postIndent(line, lineColumn)
+
+			marker, width, rest := postFence(trimmed)
+			opensFence := indent-contentColumn <= 3 && width != 0 && (marker == '~' || !strings.ContainsRune(rest, '`'))
+			blockEnd := postBlockEnd.MatchString(line)
+			// A paragraph can continue lazily across a dedent. Keep its
+			// containers until a new block starts.
+			if !blank && (paragraph == start || blockEnd || opensFence) {
+				containers = containers[:depth]
+			}
+			if opensFence {
+				ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
+				fenceStart, fenceMarker, fenceWidth = start, marker, width
+			} else if blank {
+				containers = containers[:depth]
+				ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
+				paragraph = next
+			} else if indent >= contentColumn+4 && paragraph == start {
+				indented = postCodeRange{start, next}
+				codeColumn = contentColumn + 4
+			} else if (len(containers) == 0 || containers[len(containers)-1].marker == '>') &&
+				(blockEnd || (paragraph < start && postSetext.MatchString(line))) {
+				ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
+				ranges = appendPostInlineCode(ranges, text[start:lineEnd], start)
+				paragraph = next
+			} else if marker := postListMarker.FindStringSubmatchIndex(trimmed); marker != nil && indent < contentColumn+4 && !postBlockEnd.MatchString(trimmed) {
+				listMarker := trimmed[marker[2]:marker[3]]
+				markerKind := listMarker[len(listMarker)-1]
+				sibling := depth < len(containers) && containers[depth].marker == markerKind
+				// Only a nonempty item starting at 1 can interrupt a
+				// paragraph as a new ordered list.
+				if paragraph == start || sibling || (marker[1] < len(trimmed) &&
+					(len(listMarker) == 1 || listMarker[0] == '1' && len(listMarker) == 2)) {
+					ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
+					paragraph = start
+					containers = containers[:depth]
+					itemStart := indent
+					// Each prefix starts a fresh item. Measure padding from its
+					// actual column so tabs align with the rest of the line.
+					for marker != nil {
+						markerEnd := itemStart + marker[3]
+						itemColumn := postIndent(trimmed[marker[3]:], markerEnd)
+						empty := marker[1] == len(trimmed)
+						validPadding := itemColumn-markerEnd <= 4
+						if empty || !validPadding {
+							itemColumn = markerEnd + 1
+						}
+						containers = append(containers, container{itemColumn - lineColumn, trimmed[marker[3]-1]})
+						if empty {
+							paragraph = next
+						}
+						if empty || !validPadding {
+							break
+						}
+						trimmed = trimmed[marker[1]:]
+						if content, column, ok := postQuote(trimmed, itemColumn, itemColumn); ok {
+							containers = append(containers, container{marker: '>'})
+							depth = len(containers)
+							line, lineColumn, contentColumn = content, column, column
+							continue parseBlock
+						}
+						fence, width, info := postFence(trimmed)
+						if width != 0 && (fence == '~' || !strings.ContainsRune(info, '`')) {
+							fenceStart, fenceMarker, fenceWidth = start, fence, width
+							break
+						}
+						if postBlockEnd.MatchString(trimmed) {
+							break
+						}
+						itemStart = itemColumn
+						marker = postListMarker.FindStringSubmatchIndex(trimmed)
 					}
-					items = append(items, listItem{itemColumn, trimmed[marker[3]-1]})
-					if empty {
-						paragraph = next
-					}
-					if empty || !validPadding {
-						break
-					}
-					trimmed = trimmed[marker[1]:]
-					fence, width, info := postFence(trimmed)
-					if width != 0 && (fence == '~' || !strings.ContainsRune(info, '`')) {
-						fenceStart, fenceMarker, fenceWidth = start, fence, width
-						fenceColumn = itemColumn
-						break
-					}
-					if postBlockEnd.MatchString(trimmed) {
-						break
-					}
-					itemStart = itemColumn
-					marker = postListMarker.FindStringSubmatchIndex(trimmed)
 				}
 			}
+			break
 		}
 		start = next
 	}
@@ -305,6 +339,33 @@ func postCodeRanges(text string) []postCodeRange {
 		return append(ranges, indented)
 	}
 	return appendPostInlineCode(ranges, text[paragraph:], paragraph)
+}
+
+// postQuote removes one quote prefix from the scanning view of a line.
+// A tab after the marker contributes one column to the prefix.
+func postQuote(line string, lineColumn, contentColumn int) (string, int, bool) {
+	trimmed := strings.TrimLeft(line, " \t")
+	if !strings.HasPrefix(trimmed, ">") {
+		return line, lineColumn, false
+	}
+	column := postIndent(line, lineColumn)
+	if column < contentColumn || column-contentColumn > 3 {
+		return line, lineColumn, false
+	}
+	content := trimmed[1:]
+	column++
+	if len(content) > 0 {
+		switch content[0] {
+		case ' ':
+			content = content[1:]
+			column++
+		case '\t':
+			padding := 4 - column%4
+			content = strings.Repeat(" ", padding-1) + content[1:]
+			column++
+		}
+	}
+	return content, column, true
 }
 
 func postIndent(line string, column int) int {
