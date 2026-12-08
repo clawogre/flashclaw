@@ -574,7 +574,10 @@ func TestFeishuDebugDuringProviderMenuDelivery(t *testing.T) {
 		q.debug = b.debugCommand
 		send := func(id, text string) {
 			t.Helper()
-			require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, false, chat, id, "", text)))
+			event := questionTextEvent(t, false, chat, id, "", text)
+			_, accepted := accept(b.cfg, event)
+			require.True(t, accepted, "fixture message %s must pass event admission", id)
+			require.NoError(t, b.receiver(q)(ctx, event))
 		}
 		checkDelivery := func(before time.Time, debugID, turnID string) {
 			t.Helper()
@@ -604,7 +607,7 @@ func TestFeishuDebugDuringProviderMenuDelivery(t *testing.T) {
 
 		before := time.Now()
 		send("om_providers", "/providers")
-		checkDelivery(before, "om_debug_card", "om_providers")
+		checkDelivery(before, "om_debugcard", "om_providers")
 		require.Len(t, cards, 1)
 		card := <-cards
 		choice := cardChoices(t, card.content)["0"]
@@ -612,10 +615,10 @@ func TestFeishuDebugDuringProviderMenuDelivery(t *testing.T) {
 
 		before = time.Now()
 		require.True(t, menus.accept(ctx, q, actionEvent(card, choice)))
-		checkDelivery(before, "om_debug_link", "om_card")
+		checkDelivery(before, "om_debuglink", "om_card")
 		assert.Zero(t, source.usageCalls)
 
-		send("om_debug_idle", "/debug")
+		send("om_debugidle", "/debug")
 		synctest.Wait()
 		require.Len(t, posts, 1)
 		assert.Contains(t, debugPostText(t, <-posts), "当前阶段："+busyturn.Idle)
