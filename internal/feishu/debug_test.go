@@ -514,3 +514,110 @@ func TestFeishuDebugDuringAttachmentFailureDelivery(t *testing.T) {
 		})
 	}
 }
+
+type delayedStudioMenuSource struct {
+	commandModelSource
+	delay time.Duration
+}
+
+func (s *delayedStudioMenuSource) ModelProviders() []string {
+	time.Sleep(s.delay)
+	return s.commandModelSource.ModelProviders()
+}
+
+func (s *delayedStudioMenuSource) ProviderUsesAIStudio(id string) bool {
+	time.Sleep(s.delay)
+	return id == "fixture"
+}
+
+func TestFeishuDebugDuringProviderMenuDelivery(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chat = "oc_private"
+		const preparation = 5 * time.Second
+		const delivery = time.Second
+
+		ctx := t.Context()
+		core, logs := observer.New(zap.InfoLevel)
+		source := &delayedStudioMenuSource{delay: preparation}
+		started := make(chan time.Time, 1)
+		release := make(chan struct{})
+		cards := make(chan testQuestionCard, 1)
+		posts := make(chan string, 1)
+		pause := func(ctx context.Context) error {
+			started <- time.Now()
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		}
+		menus := newCommandMenus(fixtureConfig, func(ctx context.Context, in incoming, _ string, content string) (string, error) {
+			assert.Equal(t, chat, in.chat)
+			assert.Equal(t, "om_providers", in.id)
+			cards <- testQuestionCard{chat: in.chat, id: "om_card", content: content}
+			return "om_card", pause(ctx)
+		})
+		b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.New(core), menus: menus,
+			telemetry: Telemetry{ModelMenus: source},
+			reply: func(ctx context.Context, in incoming, post string) error {
+				if in.id == "om_card" {
+					assert.Contains(t, post, chatcommands.AIStudioURL)
+					return pause(ctx)
+				}
+				posts <- post
+				return nil
+			},
+		}
+		q := newInbox(ctx, b.cfg, b.turn)
+		defer q.close()
+		q.debug = b.debugCommand
+		send := func(id, text string) {
+			t.Helper()
+			require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, false, chat, id, "", text)))
+		}
+		checkDelivery := func(before time.Time, debugID, turnID string) {
+			t.Helper()
+			time.Sleep(preparation)
+			synctest.Wait()
+			require.Len(t, started, 1)
+			sendAt := <-started
+			assert.Equal(t, preparation, sendAt.Sub(before))
+
+			time.Sleep(delivery)
+			send(debugID, "/debug")
+			synctest.Wait()
+			require.Len(t, posts, 1)
+			assert.Contains(t, debugPostText(t, <-posts), "当前阶段："+busyturn.Send+" · "+delivery.String()+"\n")
+			entries := logs.FilterMessage("Feishu debug snapshot").FilterField(zap.String("debug_message_id", debugID)).All()
+			require.Len(t, entries, 1)
+			fields := entries[0].ContextMap()
+			assert.Equal(t, busyturn.Send, fields["phase"])
+			assert.Equal(t, sendAt, fields["phase_started_at"])
+			assert.Equal(t, sendAt.Add(delivery), fields["sampled_at"])
+			assert.Equal(t, turnID, fields["turn_start_message_id"])
+			assert.Equal(t, true, fields["turn_active"])
+
+			release <- struct{}{}
+			q.workers.Wait()
+		}
+
+		before := time.Now()
+		send("om_providers", "/providers")
+		checkDelivery(before, "om_debug_card", "om_providers")
+		require.Len(t, cards, 1)
+		card := <-cards
+		choice := cardChoices(t, card.content)["0"]
+		require.NotEmpty(t, choice)
+
+		before = time.Now()
+		require.True(t, menus.accept(ctx, q, actionEvent(card, choice)))
+		checkDelivery(before, "om_debug_link", "om_card")
+		assert.Zero(t, source.usageCalls)
+
+		send("om_debug_idle", "/debug")
+		synctest.Wait()
+		require.Len(t, posts, 1)
+		assert.Contains(t, debugPostText(t, <-posts), "当前阶段："+busyturn.Idle)
+	})
+}

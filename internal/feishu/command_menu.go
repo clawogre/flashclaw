@@ -11,6 +11,7 @@ import (
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
@@ -196,7 +197,9 @@ func (m *commandMenus) show(ctx context.Context, menu *commandMenu, page int) er
 	menu.id = generatedid.New(generatedid.Menu)
 	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
-	card, err := m.send(request, menu.source, "menu:"+menu.id, menuContent(menu))
+	content := menuContent(menu)
+	debugTracker(ctx).SetPhase(busyturn.Send)
+	card, err := m.send(request, menu.source, "menu:"+menu.id, content)
 	if err != nil {
 		return err
 	}
@@ -245,7 +248,9 @@ func (b bot) providerUsage(ctx context.Context, in incoming, source chatcommands
 	if studio, ok := source.(interface{ ProviderUsesAIStudio(string) bool }); ok && studio.ProviderUsesAIStudio(id) {
 		request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 		defer cancel()
-		return b.reply(request, in, richText(fmt.Sprintf("[%s](%s)", chatcommands.AIStudioLabel, chatcommands.AIStudioURL)))
+		post := richText(fmt.Sprintf("[%s](%s)", chatcommands.AIStudioLabel, chatcommands.AIStudioURL))
+		debugTracker(ctx).SetPhase(busyturn.Send)
+		return b.reply(request, in, post)
 	}
 	load, cancel := context.WithTimeout(ctx, 15*time.Second)
 	usage, err := source.ProviderUsage(load, id)
