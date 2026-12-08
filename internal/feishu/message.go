@@ -86,7 +86,11 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		return incoming{}, messageKey{}
 	case "image":
 		if !in.privateAuthorized {
-			return incoming{}, messageKey{}
+			if value(msg.ChatType) != "group" || !slices.Contains(cfg.GroupChatIDs, in.chat) ||
+				!slices.Contains(cfg.GroupNoMentionChatIDs, in.chat) {
+				return incoming{}, messageKey{}
+			}
+			in.group = true
 		}
 		in.image = true
 		in.imageKey = parseImageKey(value(msg.Content))
