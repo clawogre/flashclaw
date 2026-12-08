@@ -15,7 +15,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
@@ -77,10 +80,21 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				require.NoError(t, err)
 				posts := make(chan incoming, 8)
 				notices := make(chan incoming, 8)
-				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: provider,
-					reply: func(_ context.Context, in incoming, content string) error {
+				core, _ := observer.New(zap.WarnLevel)
+				logger := zap.New(core, zap.Hooks(func(entry zapcore.Entry) error {
+					if entry.Message == "Feishu inbound file unavailable" {
+						time.Sleep(time.Second)
+					}
+					return nil
+				}))
+				b := bot{cfg: fixtureConfig, storage: channels, logger: logger, model: provider,
+					reply: func(ctx context.Context, in incoming, content string) error {
 						if in.replyUUIDSuffix == "\x00file_failure" {
 							assert.JSONEq(t, encodeSingleNodePost("text", fileFailureNotice), content)
+							tracker := debugTracker(ctx)
+							if assert.NotNil(t, tracker) {
+								assert.Equal(t, busyturn.Model, tracker.Read().Phase)
+							}
 							notices <- in
 							return nil
 						}
@@ -192,6 +206,11 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 				synctest.Wait()
 				require.Len(t, waitingRequests, 2)
 				require.Empty(t, posts)
+				if tc.lookupError {
+					time.Sleep(time.Second)
+					synctest.Wait()
+					require.Len(t, notices, 1)
+				}
 				submit(next)
 				close(resumeModel)
 				q.workers.Wait()

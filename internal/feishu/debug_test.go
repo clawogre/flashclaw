@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/busyturn"
@@ -299,4 +300,114 @@ func debugPostText(t *testing.T, post string) string {
 		}
 	}
 	return strings.Join(lines, "\n")
+}
+
+func TestFeishuDebugDuringAttachmentFailureDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, notice, phase string
+		bindFailure, continuation bool
+	}{
+		{name: "image", kind: "image", notice: imageFailureNotice, phase: busyturn.Send},
+		{name: "file", kind: "file", notice: fileFailureNotice, phase: busyturn.Send},
+		{name: "file bind failure", kind: "file", notice: fileFailureNotice, phase: busyturn.Send, bindFailure: true},
+		{name: "unverified quote without text", notice: fileFailureNotice, phase: busyturn.Send},
+		{name: "unverified quote with text", notice: fileFailureNotice, phase: busyturn.Input, continuation: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				_, channels, closeStore := openTestStore(t, t.TempDir())
+				if tc.bindFailure {
+					closeStore()
+				}
+				const preparation = 5 * time.Second
+				const delivery = time.Second
+				core, logs := observer.New(zap.InfoLevel)
+				logger := zap.New(core, zap.Hooks(func(entry zapcore.Entry) error {
+					switch entry.Message {
+					case "Feishu inbound image unavailable", "Feishu inbound file unavailable":
+						time.Sleep(preparation)
+					}
+					return nil
+				}))
+				release := make(chan struct{})
+				started := make(chan time.Time, 1)
+				posts := make(chan string, 1)
+				modelCalls := 0
+				b := bot{cfg: fixtureConfig, storage: channels, logger: logger,
+					model: modelFunc(func(context.Context, []conversation.Message) (string, error) {
+						modelCalls++
+						return "continued", nil
+					}),
+					reply: func(ctx context.Context, in incoming, post string) error {
+						switch in.id {
+						case "om_debug":
+							posts <- post
+						case "om_first":
+							if post == encodeSingleNodePost("text", tc.notice) {
+								started <- time.Now()
+								select {
+								case <-release:
+								case <-ctx.Done():
+									return ctx.Err()
+								}
+							}
+						}
+						return nil
+					},
+				}
+				ctx := t.Context()
+				q := newInbox(ctx, b.cfg, b.turn)
+				defer q.close()
+				q.debug = b.debugCommand
+				evt := fixtureEvent(t)
+				msg := evt.Event.Message
+				switch tc.kind {
+				case "image":
+					msg.MessageType, msg.Content = new("image"), new(`{"image_key":"img_fixture"}`)
+				case "file":
+					msg.MessageType, msg.Content = new("file"), new(`{"file_key":"file_v3_fixture","file_name":"fixture.pdf"}`)
+				default:
+					fixtureGroup(msg)
+					msg.ParentId = new("om_parent")
+					if !tc.continuation {
+						msg.Content = new(`{"text":"@_user_1"}`)
+					}
+				}
+				before := time.Now()
+				require.NoError(t, b.receiver(q)(ctx, evt))
+				time.Sleep(preparation)
+				synctest.Wait()
+				require.Len(t, started, 1)
+				sendAt := <-started
+				assert.Equal(t, preparation, sendAt.Sub(before))
+				time.Sleep(delivery)
+				require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, tc.kind == "", *msg.ChatId, "om_debug", "", "/debug")))
+				synctest.Wait()
+				require.Len(t, posts, 1)
+				elapsed := delivery
+				phaseStart := sendAt
+				if tc.continuation {
+					elapsed += preparation
+					phaseStart = before
+				}
+				assert.Contains(t, debugPostText(t, <-posts), "当前阶段："+tc.phase+" · "+elapsed.String())
+				entries := logs.FilterMessage("Feishu debug snapshot").All()
+				require.Len(t, entries, 1)
+				fields := entries[0].ContextMap()
+				assert.Equal(t, tc.phase, fields["phase"])
+				assert.Equal(t, phaseStart, fields["phase_started_at"])
+				assert.Equal(t, sendAt.Add(delivery), fields["sampled_at"])
+				assert.Equal(t, "om_first", fields["turn_start_message_id"])
+				assert.Equal(t, true, fields["turn_active"])
+				assert.Zero(t, modelCalls)
+				close(release)
+				q.workers.Wait()
+				if tc.continuation {
+					assert.Equal(t, 1, modelCalls)
+				} else {
+					assert.Zero(t, modelCalls)
+				}
+			})
+		})
+	}
 }

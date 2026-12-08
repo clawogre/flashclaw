@@ -279,7 +279,7 @@ func TestFeishuFileIngress(t *testing.T) {
 				assert.NotEqual(t, replyUUIDs[0], replyUUIDs[1])
 
 				in, _ := classifyMessage(b.cfg, evt)
-				b.reportFileFailure(ctx, in)
+				b.reportFileFailure(ctx, in, true)
 				require.Len(t, replyUUIDs, 3)
 				assert.Equal(t, replyUUIDs[0], replyUUIDs[2])
 				assert.Equal(t, replies[0], replies[2])

@@ -125,7 +125,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable", zap.Error(err))
 		if in.hasFileCandidate() {
-			b.reportFileFailure(ctx, in)
+			b.reportFileFailure(ctx, in, true)
 		}
 		return
 	}
@@ -144,7 +144,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if in.unresolvedFileQuote() {
 		in = inspectFile(ctx, in)
 		if in.discardUnverifiedFileQuote() {
-			b.reportFileFailure(ctx, in)
+			b.reportFileFailure(ctx, in, in.text == "" && !in.image)
 		}
 		if ctx.Err() != nil {
 			return
@@ -161,7 +161,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			return
 		}
 		if fileErr != nil {
-			b.reportFileFailure(ctx, in)
+			b.reportFileFailure(ctx, in, true)
 			return
 		}
 		defer attachment.release()
@@ -191,6 +191,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			b.logger.Warn("Feishu inbound image unavailable")
 			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 			defer cancel()
+			tracker.SetPhase(busyturn.Send)
 			if b.reply(noticeCtx, in, encodeSingleNodePost("text", imageFailureNotice)) != nil {
 				b.logger.Warn("Feishu image notice failed")
 			}
