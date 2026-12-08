@@ -187,6 +187,75 @@ func readLocalEvents(t *testing.T, path string) []localEvent {
 	return events
 }
 
+func TestLocalTraceRecreatesDeletedDirectories(t *testing.T) {
+	for _, name := range []string{"instance", "private parent", "untrusted replacement"} {
+		t.Run(name, func(t *testing.T) {
+			temp := t.TempDir()
+			t.Setenv("TMPDIR", temp)
+			core, logs := observer.New(zap.InfoLevel)
+			r, err := New(config.Tracing{CaptureContent: true, Outputs: []string{"local"}}, t.TempDir(), zap.New(core), nil)
+			require.NoError(t, err)
+			t.Cleanup(r.Close)
+			writeTurn := func(id string) string {
+				ctx, turn := StartTurn(r.Context(t.Context()), "fixture.turn", id)
+				StartGeneration(ctx, "fixture", "model.complete", "fixture", nil).End("", "")
+				turn.End(nil)
+				return TurnTraceID(ctx)
+			}
+			checkTurn := func(path string) {
+				var types []any
+				for _, event := range readLocalEvents(t, path) {
+					types = append(types, event["type"])
+				}
+				require.Equal(t, []any{"turn.start", "generation.end", "turn.end"}, types)
+			}
+
+			firstID := writeTurn("first")
+			require.Eventually(t, func() bool {
+				matches, _ := filepath.Glob(filepath.Join(temp, "flashclaw-traces", "*", "*", "first."+firstID+".jsonl"))
+				if len(matches) != 1 {
+					return false
+				}
+				body, err := os.ReadFile(matches[0])
+				return err == nil && bytes.Count(body, []byte("\n")) == 3
+			}, 3*time.Second, 10*time.Millisecond)
+			firstPath := localTestPath(t, temp, "first", firstID)
+			checkTurn(firstPath)
+			instance := filepath.Dir(filepath.Dir(firstPath))
+			entries := logs.FilterMessage("Local model trace directory").All()
+			require.Len(t, entries, 1)
+			assert.Equal(t, instance, entries[0].ContextMap()["directory"])
+			deleted := instance
+			if name == "private parent" {
+				deleted = filepath.Dir(instance)
+			}
+			require.NoError(t, os.RemoveAll(deleted))
+
+			wantWarnings := 0
+			if name == "untrusted replacement" {
+				target := t.TempDir()
+				require.NoError(t, os.Symlink(target, instance))
+				writeTurn("blocked")
+				require.Eventually(t, func() bool {
+					return logs.FilterMessage("Local model trace stopped").Len() == 1
+				}, 3*time.Second, 10*time.Millisecond)
+				files, err := os.ReadDir(target)
+				require.NoError(t, err)
+				assert.Empty(t, files)
+				require.NoError(t, os.Remove(instance))
+				wantWarnings = 1
+			}
+			secondID := writeTurn("second")
+			r.Close()
+			secondPath := localTestPath(t, temp, "second", secondID)
+			assert.Equal(t, instance, filepath.Dir(filepath.Dir(secondPath)))
+			checkTurn(secondPath)
+			assert.NoFileExists(t, firstPath)
+			assert.Equal(t, wantWarnings, logs.FilterMessage("Local model trace stopped").Len())
+		})
+	}
+}
+
 func TestLocalTraceConcurrentMidnight(t *testing.T) {
 	temp := t.TempDir()
 	t.Setenv("TMPDIR", temp)

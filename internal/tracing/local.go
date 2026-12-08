@@ -132,14 +132,14 @@ func (s *localSink) run(temp, workspace, dataDir string) {
 		}
 		return
 	}
-	defer root.Close()
+	_ = root.Close()
 	s.logger.Info("Local model trace directory", zap.String("directory", path))
 	for write := range s.events {
 		t := write.trace
 		if t.failed {
 			continue
 		}
-		if err := appendLocalEvent(root, write); err != nil {
+		if err := appendLocalEvent(path, write); err != nil {
 			t.failed = true
 			s.logger.Warn("Local model trace stopped", zap.String("file", filepath.Join(path, t.date, t.file)), zap.Error(err))
 		}
@@ -175,22 +175,34 @@ func openLocalRoot(temp, workspace, dataDir string) (*os.File, string, error) {
 		}
 	}
 	instance := fmt.Sprintf("%x", sha256.Sum256([]byte(work+"\x00"+data)))
-	base, err := openTraceTemp(temp)
+	temp, err = filepath.Abs(temp)
 	if err != nil {
-		return nil, path, fmt.Errorf("open trace temp directory: %w", err)
+		return nil, path, fmt.Errorf("resolve trace temp directory: %w", err)
+	}
+	path = filepath.Join(temp, "flashclaw-traces", instance)
+	root, err := openLocalInstance(path, true)
+	return root, path, err
+}
+
+// Reopen from the trusted temp path so deletion cannot leave the writer
+// pinned to an old instance. Only a turn's first event can create directories.
+func openLocalInstance(path string, create bool) (*os.File, error) {
+	parentPath := filepath.Dir(path)
+	base, err := openTraceTemp(filepath.Dir(parentPath))
+	if err != nil {
+		return nil, fmt.Errorf("open trace temp directory: %w", err)
 	}
 	defer base.Close()
-	path = filepath.Join(base.Name(), "flashclaw-traces", instance)
-	parent, err := openLocalDirectory(base, "flashclaw-traces", true)
+	parent, err := openLocalDirectory(base, filepath.Base(parentPath), true, create)
 	if err != nil {
-		return nil, path, fmt.Errorf("open local trace directory: %w", err)
+		return nil, fmt.Errorf("open local trace directory: %w", err)
 	}
 	defer parent.Close()
-	root, err := openLocalDirectory(parent, instance, true)
+	root, err := openLocalDirectory(parent, filepath.Base(path), true, create)
 	if err != nil {
-		return nil, path, fmt.Errorf("open trace instance directory: %w", err)
+		return nil, fmt.Errorf("open trace instance directory: %w", err)
 	}
-	return root, path, nil
+	return root, nil
 }
 
 // Walk from the filesystem root so no temp path component can redirect a
@@ -208,7 +220,7 @@ func openTraceTemp(path string) (*os.File, error) {
 		if name == "" {
 			continue
 		}
-		next, err := openLocalDirectory(root, name, false)
+		next, err := openLocalDirectory(root, name, false, false)
 		_ = root.Close()
 		if err != nil {
 			return nil, err
@@ -218,8 +230,8 @@ func openTraceTemp(path string) (*os.File, error) {
 	return root, nil
 }
 
-func openLocalDirectory(parent *os.File, name string, private bool) (*os.File, error) {
-	if private {
+func openLocalDirectory(parent *os.File, name string, private, create bool) (*os.File, error) {
+	if create {
 		if err := unix.Mkdirat(int(parent.Fd()), name, 0700); err != nil && !errors.Is(err, os.ErrExist) {
 			return nil, err
 		}
@@ -262,12 +274,17 @@ func openLocalAt(parent *os.File, name string, flags int, mode uint32) (*os.File
 	return os.NewFile(uintptr(fd), filepath.Join(parent.Name(), name)), nil
 }
 
-func appendLocalEvent(root *os.File, write localWrite) error {
+func appendLocalEvent(path string, write localWrite) error {
 	row, err := json.Marshal(write.event)
 	if err != nil {
 		return errors.New("encode JSONL event")
 	}
-	dir, err := openLocalDirectory(root, write.trace.date, true)
+	root, err := openLocalInstance(path, write.start)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	dir, err := openLocalDirectory(root, write.trace.date, true, write.start)
 	if err != nil {
 		return fmt.Errorf("open trace date directory: %w", err)
 	}
