@@ -567,6 +567,7 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 	const lazyFence = "1. Prepare\nthe report\n2. ```text\n   Synthetic report summary.\n   ```"
 	const versionFence = "\r\n1. Prepare\r\n2.1 release\r\n2. ```text\r\n   Synthetic report summary.  \r\n   ```"
 	const decimalFence = "1. Prepare\n3.14 is the estimate\n2. ```text\n   Synthetic report summary.\n   ```"
+	const parenthesizedFence = "1) Prepare\n2.1 release\n2) ```text\n   Synthetic report summary.\n   ```"
 	const marker = artifact.Marker + ` {"kind":"document","path":"` + ref + `"} -->`
 	const listExample = "- ```markdown\n  " + marker + "\n  ```"
 	const numberedExample = "1. Prepare\n2. ```markdown\n   " + marker + "\n   ```"
@@ -590,6 +591,7 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 		{name: "ordered sibling after lazy prose with document trailer", text: request, modelText: artifactFinalText(lazyFence, "document", ref), wantProse: lazyFence, kinds: []string{"post", "upload_file", "file"}},
 		{name: "ordered sibling after lazy version with document trailer", text: request, modelText: artifactFinalText(versionFence, "document", ref), wantProse: versionFence, kinds: []string{"post", "upload_file", "file"}},
 		{name: "ordered sibling after lazy decimal with document trailer", text: request, modelText: artifactFinalText(decimalFence, "document", ref), wantProse: decimalFence, kinds: []string{"post", "upload_file", "file"}},
+		{name: "parenthesized sibling after lazy version with document trailer", text: request, modelText: artifactFinalText(parenthesizedFence, "document", ref), wantProse: parenthesizedFence, kinds: []string{"post", "upload_file", "file"}},
 		{name: "literal marker in fenced list", text: request, modelText: listExample, wantProse: listExample, kinds: []string{"post"}},
 		{name: "literal marker in numbered sibling fence", text: request, modelText: numberedExample, wantProse: numberedExample, kinds: []string{"post"}},
 		{name: "literal marker in top-level code after fenced list", text: request, modelText: topLevelExample, wantProse: topLevelExample, kinds: []string{"post"}},
