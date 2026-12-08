@@ -19,7 +19,7 @@ var (
 	errArtifactUnconfirmed = errors.New("artifact delivery was not confirmed by Feishu")
 	errArtifactRejected    = errors.New("artifact delivery was rejected by Feishu")
 	errArtifactPostFormat  = errors.New("combined post content was rejected by Feishu")
-	errArtifactUpload      = errors.New("Feishu did not acknowledge artifact upload")
+	errArtifactUpload      = errors.New("artifact upload was not acknowledged by Feishu")
 )
 
 type artifactRequestKey struct{}
