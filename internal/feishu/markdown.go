@@ -19,7 +19,7 @@ var (
 	postWebScheme  = regexp.MustCompile(`(?i)^https?\\?:\\?/\\?/`)
 	postBlockEnd   = regexp.MustCompile(`^ {0,3}(#{1,6}([ \t]|$)|((-[ \t]*){3,}|(\*[ \t]*){3,}|(_[ \t]*){3,})$)`)
 	postSetext     = regexp.MustCompile(`^ {0,3}(=+|-+)[ \t]*$`)
-	postListMarker = regexp.MustCompile(`^ {0,3}([-+*]|[0-9]{1,9}[.)])([ \t]+|$)`)
+	postListMarker = regexp.MustCompile(`^([-+*]|[0-9]{1,9}[.)])([ \t]+|$)`)
 )
 
 func richText(text string) string {
@@ -160,14 +160,20 @@ type postCodeRange struct {
 	start, end int
 }
 
-// Recognize top-level code blocks and matching inline backtick runs within
-// uninterrupted text. Use raw bytes because entities cannot open code.
+// Recognize top-level fences, indented code (including within list items),
+// and matching inline backtick runs. Use raw bytes because entities cannot
+// open code.
 func postCodeRanges(text string) []postCodeRange {
+	type listItem struct {
+		contentColumn int
+		marker        byte
+	}
 	var ranges []postCodeRange
 	var fenceStart, fenceWidth int
 	var fenceMarker byte
 	var indented postCodeRange
-	var listIndent int
+	var codeColumn int
+	var items []listItem
 	paragraph := 0
 	for start := 0; start < len(text); {
 		lineEnd := start
@@ -182,11 +188,12 @@ func postCodeRanges(text string) []postCodeRange {
 			}
 		}
 		line := text[start:lineEnd]
-		blank := strings.Trim(line, " \t") == ""
+		trimmed := strings.TrimLeft(line, " \t")
+		blank := trimmed == ""
 		indent := postIndent(line, 0)
 		if indented.end != 0 {
 			// A blank line belongs to the range only if more code follows it.
-			if blank || indent >= 4 {
+			if blank || indent >= codeColumn {
 				if !blank {
 					indented.end = next
 				}
@@ -200,8 +207,18 @@ func postCodeRanges(text string) []postCodeRange {
 		marker, width, rest := postFence(line)
 		opensFence := width != 0 && (marker == '~' || !strings.ContainsRune(rest, '`'))
 		blockEnd := postBlockEnd.MatchString(line)
-		if !blank && indent < listIndent && (paragraph == start || blockEnd || opensFence) {
-			listIndent = 0
+		depth := len(items)
+		for depth > 0 && indent < items[depth-1].contentColumn {
+			depth--
+		}
+		// A paragraph can continue lazily across a dedent. Keep its list
+		// items until a new block starts.
+		if !blank && (paragraph == start || blockEnd || opensFence) && fenceWidth == 0 {
+			items = items[:depth]
+		}
+		contentColumn := 0
+		if depth > 0 {
+			contentColumn = items[depth-1].contentColumn
 		}
 		if fenceWidth != 0 {
 			if marker == fenceMarker && width >= fenceWidth && strings.Trim(rest, " \t") == "" {
@@ -215,23 +232,32 @@ func postCodeRanges(text string) []postCodeRange {
 		} else if blank {
 			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
 			paragraph = next
-		} else if listIndent == 0 && indent >= 4 && paragraph == start {
+		} else if indent >= contentColumn+4 && paragraph == start {
 			indented = postCodeRange{start, next}
-		} else if listIndent == 0 && (blockEnd || (paragraph < start && postSetext.MatchString(line))) {
+			codeColumn = contentColumn + 4
+		} else if len(items) == 0 && (blockEnd || (paragraph < start && postSetext.MatchString(line))) {
 			ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
 			ranges = appendPostInlineCode(ranges, line, start)
 			paragraph = next
-		} else if marker := postListMarker.FindStringSubmatchIndex(line); marker != nil && (listIndent == 0 || indent < listIndent) {
-			listMarker := line[marker[2]:marker[3]]
+		} else if marker := postListMarker.FindStringSubmatchIndex(trimmed); marker != nil && indent < contentColumn+4 && !postBlockEnd.MatchString(trimmed) {
+			listMarker := trimmed[marker[2]:marker[3]]
+			markerKind := listMarker[len(listMarker)-1]
+			sibling := depth < len(items) && items[depth].marker == markerKind
 			// Only a nonempty item starting at 1 can interrupt a
-			// paragraph as an ordered list.
-			if paragraph == start || (marker[1] < len(line) &&
+			// paragraph as a new ordered list.
+			if paragraph == start || sibling || (marker[1] < len(trimmed) &&
 				(len(listMarker) == 1 || listMarker[0] == '1' && len(listMarker) == 2)) {
-				markerEnd := marker[3]
-				listIndent = postIndent(line, markerEnd)
-				if listIndent == markerEnd || listIndent-markerEnd > 4 {
-					listIndent = markerEnd + 1
+				markerEnd := indent + marker[3]
+				itemColumn := postIndent(trimmed[marker[3]:], markerEnd)
+				if marker[1] == len(trimmed) || itemColumn-markerEnd > 4 {
+					itemColumn = markerEnd + 1
 				}
+				ranges = appendPostInlineCode(ranges, text[paragraph:start], paragraph)
+				paragraph = start
+				if marker[1] == len(trimmed) {
+					paragraph = next
+				}
+				items = append(items[:depth], listItem{itemColumn, markerKind})
 			}
 		}
 		start = next
@@ -245,9 +271,8 @@ func postCodeRanges(text string) []postCodeRange {
 	return appendPostInlineCode(ranges, text[paragraph:], paragraph)
 }
 
-func postIndent(line string, start int) int {
-	column := start
-	for i := start; i < len(line); i++ {
+func postIndent(line string, column int) int {
+	for i := 0; i < len(line); i++ {
 		switch line[i] {
 		case ' ':
 			column++
