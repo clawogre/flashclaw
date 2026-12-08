@@ -557,6 +557,9 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 	const listExample = "- ```markdown\n  " + marker + "\n  ```"
 	const numberedExample = "1. Prepare\n2. ```markdown\n   " + marker + "\n   ```"
 	const topLevelExample = fencedList + "\n\n```markdown\n\n" + marker + "\n```"
+	const changedDelimiterExample = "1. Prepare\n2) ```\n   ```\n\n" + marker
+	const changedDelimiterAfterProse = "1. Prepare\nthe report\n2) ```\n   ```\n\n" + marker
+	const missingPaddingExample = "1. Prepare\n2.```\n   ```\n\n" + marker
 	original := []byte("%PDF-1.7\n% original synthetic bytes\n\x00\xff")
 	for _, tc := range []struct {
 		name, text, modelText, followUp, wantProse                                            string
@@ -571,6 +574,9 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 		{name: "literal marker in fenced list", text: request, modelText: listExample, wantProse: listExample, kinds: []string{"post"}},
 		{name: "literal marker in numbered sibling fence", text: request, modelText: numberedExample, wantProse: numberedExample, kinds: []string{"post"}},
 		{name: "literal marker in top-level code after fenced list", text: request, modelText: topLevelExample, wantProse: topLevelExample, kinds: []string{"post"}},
+		{name: "changed list delimiter does not authorize delivery", text: request, modelText: changedDelimiterExample, wantProse: changedDelimiterExample, kinds: []string{"post"}},
+		{name: "lazy prose does not bridge a changed delimiter for delivery", text: request, modelText: changedDelimiterAfterProse, wantProse: changedDelimiterAfterProse, kinds: []string{"post"}},
+		{name: "missing list padding does not authorize delivery", text: request, modelText: missingPaddingExample, wantProse: missingPaddingExample, kinds: []string{"post"}},
 		{name: "absolute original in authorized group", text: "把指定的绝对路径原件发到这个群", absolute: true, group: true, kinds: []string{"post", "upload_file", "file"}},
 		{name: "logical outbound alias uses separate data root", text: "把 media/outbound/report.pdf 发给我", alias: true, kinds: []string{"post", "upload_file", "file"}},
 		{name: "generate at normal path", text: "生成 PDF", generate: true, kinds: []string{"post", "upload_file", "file"}},

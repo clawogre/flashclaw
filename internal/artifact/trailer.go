@@ -149,13 +149,14 @@ func scanListLine(items []listItem, line string, column int, paragraph bool) ([]
 		markerEnd := column + width
 		content, contentColumn := markdownIndent(line[width:], markerEnd)
 		if contentColumn == markerEnd || contentColumn-markerEnd > 4 {
-			break
+			// A rejected marker cannot lend the next line the old item's indent.
+			return inside, "", 0, true
 		}
 		// Only a sibling with the same delimiter can continue an ordered
 		// list at a number other than one during a paragraph.
 		if paragraph && delimiter != sibling &&
 			(content == "" || width > 1 && strings.TrimLeft(line[:width-1], "0") != "1") {
-			break
+			return inside, "", 0, true
 		}
 		inside = append(inside, listItem{content: contentColumn, delimiter: delimiter})
 		line, column, base = content, contentColumn, contentColumn
