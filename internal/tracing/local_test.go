@@ -178,7 +178,7 @@ func readLocalEvents(t *testing.T, path string) []localEvent {
 	require.NoError(t, err)
 	require.True(t, bytes.HasSuffix(body, []byte("\n")))
 	var events []localEvent
-	for _, row := range bytes.Split(bytes.TrimSuffix(body, []byte("\n")), []byte("\n")) {
+	for row := range bytes.SplitSeq(bytes.TrimSuffix(body, []byte("\n")), []byte("\n")) {
 		var event localEvent
 		require.NoError(t, json.Unmarshal(row, &event))
 		assert.EqualValues(t, 1, event["v"])
