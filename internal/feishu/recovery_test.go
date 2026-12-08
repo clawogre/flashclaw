@@ -484,7 +484,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 					return "", err
 				}
 				calls <- messages
-				return "resumed answer", nil
+				return conversation.FilterFinalReply(ctx, artifactFinalText("resumed answer", "document", "private-fixture.pdf")), nil
 			})
 			var closeRestarted func()
 			restarted, closeRestarted = b.startInbox(ctx)

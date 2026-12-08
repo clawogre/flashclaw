@@ -1,0 +1,604 @@
+package feishu
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"hash/crc32"
+	"image"
+	"image/jpeg"
+	"image/png"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/artifact"
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
+	"flashclaw/internal/tools"
+)
+
+type artifactFixtureCall struct {
+	kind, content string
+}
+
+type artifactFixture struct {
+	calls       []artifactFixtureCall
+	uploadSizes []int64
+	uploadNames []string
+	uploadBytes *bytes.Buffer
+	answer      func(kind, content string) (int, string, error)
+}
+
+func (f *artifactFixture) client(t *testing.T, chat string) *lark.Client {
+	return lark.NewClient("cli_artifactfixture", "synthetic",
+		lark.WithOpenBaseUrl("https://artifact.example.invalid"), lark.WithLogger(quietSDK{}),
+		lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+			assert.Equal(t, "artifact.example.invalid", req.URL.Host)
+			status, body := http.StatusOK, ""
+			switch req.URL.Path {
+			case "/open-apis/auth/v3/tenant_access_token/internal":
+				body = `{"code":0,"tenant_access_token":"synthetic","expire":7200}`
+			case "/open-apis/im/v1/files", "/open-apis/im/v1/images":
+				kind := "file"
+				if strings.HasSuffix(req.URL.Path, "/images") {
+					kind = "image"
+				}
+				f.calls = append(f.calls, artifactFixtureCall{kind: "upload_" + kind})
+				_, params, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+				if !assert.NoError(t, err) {
+					return nil, err
+				}
+				parts := multipart.NewReader(req.Body, params["boundary"])
+				for {
+					part, err := parts.NextPart()
+					if err == io.EOF {
+						break
+					}
+					if !assert.NoError(t, err) {
+						return nil, err
+					}
+					if part.FormName() == kind {
+						dest := io.Discard
+						if f.uploadBytes != nil {
+							dest = f.uploadBytes
+						}
+						n, err := io.Copy(dest, part)
+						assert.NoError(t, err)
+						f.uploadSizes = append(f.uploadSizes, n)
+						f.uploadNames = append(f.uploadNames, part.FileName())
+					}
+				}
+				body = fmt.Sprintf(`{"code":0,"data":{"%s_key":"%s_fixture_%d"}}`, kind, kind, len(f.uploadSizes))
+			case "/open-apis/im/v1/messages":
+				assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
+				var message map[string]string
+				if err := json.NewDecoder(req.Body).Decode(&message); !assert.NoError(t, err) {
+					return nil, err
+				}
+				assert.Equal(t, chat, message["receive_id"])
+				assert.Len(t, message["uuid"], 32)
+				kind, content := message["msg_type"], message["content"]
+				assert.NotContains(t, content, artifact.Marker)
+				f.calls = append(f.calls, artifactFixtureCall{kind, content})
+				body = fmt.Sprintf(`{"code":0,"data":{"message_id":"om_sent%d","chat_id":%q,"msg_type":%q,"body":{"content":%q}}}`,
+					len(f.calls), chat, kind, content)
+			default:
+				return nil, fmt.Errorf("unexpected fixture route %q", req.URL.Path)
+			}
+			if f.answer != nil && len(f.calls) != 0 {
+				last := f.calls[len(f.calls)-1]
+				if override, replacement, err := f.answer(last.kind, last.content); err != nil || override != 0 {
+					if err != nil {
+						return nil, err
+					}
+					status, body = override, replacement
+				}
+			}
+			return &http.Response{StatusCode: status, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		})))
+}
+
+func (f *artifactFixture) kinds() []string {
+	var result []string
+	for _, call := range f.calls {
+		result = append(result, call.kind)
+	}
+	return result
+}
+
+func fixtureArtifactTurn(t *testing.T, workspace string, in incoming) (*artifactTurn, string) {
+	t.Helper()
+	require.NoError(t, os.Mkdir(filepath.Join(workspace, "work"), 0o700))
+	return newArtifactTurn(workspace, nil, scopeFor(fixtureConfig, in), in), "work"
+}
+
+func fixtureArtifactPDF(t *testing.T, workspace, name string, size int64) {
+	t.Helper()
+	file, err := os.Create(filepath.Join(workspace, name))
+	require.NoError(t, err)
+	_, err = io.WriteString(file, "%PDF-1.7\n% fixture\n")
+	require.NoError(t, err)
+	require.NoError(t, file.Truncate(size))
+	require.NoError(t, file.Close())
+}
+
+func fixtureArtifactPNG(t *testing.T, workspace, name string, size int) {
+	t.Helper()
+	var small bytes.Buffer
+	require.NoError(t, png.Encode(&small, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
+	if size == 0 {
+		require.NoError(t, os.WriteFile(filepath.Join(workspace, name), small.Bytes(), 0o600))
+		return
+	}
+	file, err := os.Create(filepath.Join(workspace, name))
+	require.NoError(t, err)
+	contents := small.Bytes()
+	// Insert valid ancillary padding before IEND without allocating the fixture size.
+	_, err = file.Write(contents[:len(contents)-12])
+	require.NoError(t, err)
+	padding := size - len(contents) - 12
+	require.NoError(t, binary.Write(file, binary.BigEndian, uint32(padding)))
+	checksum := crc32.NewIEEE()
+	_, err = io.WriteString(io.MultiWriter(file, checksum), "paDd")
+	require.NoError(t, err)
+	var zero [32 << 10]byte
+	for remaining := padding; remaining > 0; {
+		n := min(remaining, len(zero))
+		_, err := checksum.Write(zero[:n])
+		require.NoError(t, err)
+		remaining -= n
+	}
+	_, err = file.Seek(int64(padding), io.SeekCurrent)
+	require.NoError(t, err)
+	require.NoError(t, binary.Write(file, binary.BigEndian, checksum.Sum32()))
+	_, err = file.Write(contents[len(contents)-12:])
+	require.NoError(t, err)
+	require.NoError(t, file.Close())
+}
+
+func artifactFinal(kind, name string) string {
+	return artifactFinalText("**Fixture result**", kind, name)
+}
+
+func artifactFinalText(text, kind, name string) string {
+	return fmt.Sprintf("%s\n\n%s {\"kind\":%q,\"path\":%q} -->", text, artifact.Marker, kind, name)
+}
+
+func TestFeishuArtifactOriginalFormatsUseFileUpload(t *testing.T) {
+	// A little-endian, uncompressed 1x1 grayscale TIFF with an 8-bit pixel.
+	tiff, err := hex.DecodeString("49492a00080000000900000103000100000001000000010103000100000001000000" +
+		"02010300010000000800000003010300010000000100000006010300010000000100000011010400010000007a000000" +
+		"1501030001000000010000001601040001000000010000001701040001000000010000000000000080")
+	require.NoError(t, err)
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"plot.tif", tiff},
+		{"plot.tiff", tiff},
+		{"plot.HEIC", []byte("synthetic opaque payload for extension-based routing")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "生成原件"}
+			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+			ref := dir + "/" + tc.name
+			require.NoError(t, os.WriteFile(filepath.Join(turn.workspace, ref), tc.data, 0o600))
+			reply := turn.filter(artifactFinal("photo", ref))
+			fixture := &artifactFixture{uploadBytes: new(bytes.Buffer)}
+			api := fixture.client(t, in.chat)
+			b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
+				return sendPost(ctx, api, in, content)
+			}}
+
+			require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
+			assert.Equal(t, []string{"post", "upload_file", "file"}, fixture.kinds())
+			assert.Equal(t, tc.data, fixture.uploadBytes.Bytes())
+			assert.Equal(t, []string{tc.name}, fixture.uploadNames)
+		})
+	}
+}
+
+func TestFeishuArtifactImageTypeMismatchStopsDelivery(t *testing.T) {
+	for _, name := range []string{"plot.jpg", "plot.jpeg", "plot.png"} {
+		t.Run(name, func(t *testing.T) {
+			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "生成原件"}
+			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+			ref := dir + "/" + name
+			if name == "plot.png" {
+				var data bytes.Buffer
+				require.NoError(t, jpeg.Encode(&data, image.NewGray(image.Rect(0, 0, 2, 2)), nil))
+				require.NoError(t, os.WriteFile(filepath.Join(turn.workspace, ref), data.Bytes(), 0o600))
+			} else {
+				fixtureArtifactPNG(t, turn.workspace, ref, 0)
+			}
+			reply := turn.filter(artifactFinal("photo", ref))
+			fixture := new(artifactFixture)
+			api := fixture.client(t, in.chat)
+			b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
+				return sendPost(ctx, api, in, content)
+			}}
+
+			require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
+			require.Equal(t, []string{"post"}, fixture.kinds())
+			assert.Contains(t, fixture.calls[0].content, "图片内容与 JPEG 或 PNG 扩展名不匹配")
+		})
+	}
+}
+
+func TestFeishuArtifactBatches(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		names                                 []string
+		sizes                                 []int64
+		rejectUpload, rejectSend, timeoutSend int
+		deny                                  bool
+		kinds                                 []string
+		report                                []string
+	}{
+		{name: "large original PNG and PDF", names: []string{"plot.png", "report.pdf"}, sizes: []int64{12_000_000, 20_000_000},
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file"}},
+		{name: "four documents", names: []string{"one.pdf", "two.pdf", "three.pdf", "four.pdf"}, sizes: []int64{1_000_000, 1_000_000, 1_000_000, 1_000_000},
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "upload_file", "file", "upload_file", "file"}},
+		{name: "whole batch fails preflight", names: []string{"one.png", "absent.pdf", "large.pdf", "last.pdf"}, sizes: []int64{0, 0, 40_000_000, 1024},
+			kinds: []string{"post"}, report: []string{"整批附件均未发送", "one.png：未尝试", "absent.pdf：预检失败", "large.pdf：预检失败（超过 30 MB", "last.pdf：未尝试"}},
+		{name: "permission denies upload midway", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectUpload: 2,
+			kinds: []string{"post", "upload_file", "file", "upload_file", "post"}, report: []string{"one.pdf：已送达", "two.pdf：未发送", "three.pdf：未尝试"}},
+		{name: "bot removed from group midway", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectSend: 2,
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"one.pdf：已送达", "two.pdf：未发送（飞书拒绝）", "three.pdf：未尝试"}},
+		{name: "attachment publish times out", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, timeoutSend: 2,
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"one.pdf：已送达", "two.pdf：送达结果不明", "three.pdf：未尝试"}},
+		{name: "local scope denied", names: []string{"one.pdf"}, sizes: []int64{1024}, deny: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_group", id: "om_fixture", group: true, artifactText: true, text: "生成原件"}
+			workspace := t.TempDir()
+			turn, dir := fixtureArtifactTurn(t, workspace, in)
+			final := "**Fixture result**\n"
+			for i, name := range tc.names {
+				ref := dir + "/" + name
+				kind := "document"
+				if strings.HasSuffix(name, ".png") {
+					kind = "photo"
+				}
+				if i != 0 {
+					final += "\n"
+				}
+				final += strings.TrimPrefix(artifactFinal(kind, ref), "**Fixture result**\n")
+				switch {
+				case strings.HasSuffix(name, ".png"):
+					fixtureArtifactPNG(t, workspace, ref, int(tc.sizes[i]))
+				case tc.sizes[i] > 0:
+					fixtureArtifactPDF(t, workspace, ref, tc.sizes[i])
+				}
+			}
+			reply := turn.filter(final)
+			require.Len(t, turn.files, len(tc.names))
+			uploads, sends := 0, 0
+			fixture := &artifactFixture{answer: func(kind, _ string) (int, string, error) {
+				if kind == "upload_file" {
+					uploads++
+					if uploads == tc.rejectUpload {
+						return http.StatusForbidden, `{"code":99991672,"msg":"synthetic permission denial"}`, nil
+					}
+				}
+				if kind == "file" {
+					sends++
+					if sends == tc.rejectSend {
+						return http.StatusBadRequest, `{"code":230002,"msg":"synthetic route denial"}`, nil
+					}
+					if sends == tc.timeoutSend {
+						return 0, "", context.DeadlineExceeded
+					}
+				}
+				return 0, "", nil
+			}}
+			api := fixture.client(t, in.chat)
+			b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
+				return sendPost(ctx, api, in, content)
+			}}
+			err := b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return !tc.deny })
+			if tc.deny {
+				require.ErrorIs(t, err, errArtifactRejected)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.kinds, fixture.kinds())
+			if len(tc.report) == 0 && !tc.deny {
+				assert.Equal(t, tc.sizes, fixture.uploadSizes)
+			}
+			for _, line := range tc.report {
+				require.NotEmpty(t, fixture.calls)
+				assert.Contains(t, fixture.calls[len(fixture.calls)-1].content, line)
+			}
+			for i, name := range tc.names {
+				if tc.sizes[i] == 0 {
+					continue
+				}
+				info, err := os.Stat(filepath.Join(workspace, dir, name))
+				require.NoError(t, err)
+				assert.Equal(t, tc.sizes[i], info.Size())
+			}
+		})
+	}
+}
+
+func TestFeishuCombinedArtifactReceipts(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		err        error
+		kinds      []string
+		report     string
+	}{
+		{name: "combined acknowledged", kinds: []string{"upload_image", "post"}},
+		{name: "confirmed post format only", status: 400, body: `{"code":230001,"msg":"invalid post content"}`,
+			kinds: []string{"upload_image", "post", "post", "image"}},
+		{name: "documented combined post length rejection", status: 400, body: `{"code":230025}`,
+			kinds: []string{"upload_image", "post", "post", "image"}},
+		{name: "send still in progress is ambiguous", status: 400, body: `{"code":230049}`,
+			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明"},
+		{name: "invalid receiver is no format fallback", status: 400, body: `{"code":230001,"msg":"ext=invalid receive_id"}`,
+			kinds: []string{"upload_image", "post", "post"}, report: "未发送（飞书拒绝）"},
+		{name: "timeout never repeats the post or image", err: context.DeadlineExceeded,
+			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明"},
+		{name: "acknowledged text only is ambiguous", status: 200,
+			body:  `{"code":0,"data":{"message_id":"om_onlytext","chat_id":"oc_private","msg_type":"post","body":{"content":"{}"}}}`,
+			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "画一张图"}
+			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+			fixtureArtifactPNG(t, turn.workspace, dir+"/plot.png", 0)
+			reply := turn.filter(artifactFinal("photo", dir+"/plot.png"))
+			require.Equal(t, "**Fixture result**", reply)
+			require.Len(t, turn.files, 1)
+			fixture := &artifactFixture{answer: func(kind, content string) (int, string, error) {
+				if kind == "post" && strings.Contains(content, "image_fixture") {
+					return tc.status, tc.body, tc.err
+				}
+				return 0, "", nil
+			}}
+			api := fixture.client(t, in.chat)
+			b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
+				return sendPost(ctx, api, in, content)
+			}}
+			require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
+			assert.Equal(t, tc.kinds, fixture.kinds())
+			require.GreaterOrEqual(t, len(fixture.calls), 2)
+			assert.Contains(t, fixture.calls[1].content, `"tag":"img"`)
+			assert.Contains(t, fixture.calls[1].content, `"tag":"md"`)
+			if tc.report != "" {
+				assert.Contains(t, fixture.calls[len(fixture.calls)-1].content, tc.report)
+			}
+		})
+	}
+}
+
+func TestFeishuPartialCombinedArtifactReceipt(t *testing.T) {
+	in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "画两张图"}
+	turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+	fixtureArtifactPNG(t, turn.workspace, dir+"/first.png", 0)
+	fixtureArtifactPNG(t, turn.workspace, dir+"/second.png", 0)
+	final := artifactFinal("photo", dir+"/first.png") + strings.TrimPrefix(artifactFinal("photo", dir+"/second.png"), "**Fixture result**\n")
+	reply := turn.filter(final)
+	require.Len(t, turn.files, 2)
+	fixture := &artifactFixture{answer: func(kind, content string) (int, string, error) {
+		if kind == "post" && strings.Contains(content, "image_fixture_2") {
+			const received = `{"content":[[{"tag":"img","image_key":"image_fixture_1"}]]}`
+			return http.StatusOK, fmt.Sprintf(`{"code":0,"data":{"message_id":"om_partial","chat_id":"oc_private","msg_type":"post","body":{"content":%q}}}`, received), nil
+		}
+		return 0, "", nil
+	}}
+	api := fixture.client(t, in.chat)
+	b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
+		return sendPost(ctx, api, in, content)
+	}}
+	require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
+	assert.Equal(t, []string{"upload_image", "upload_image", "post", "post"}, fixture.kinds())
+	report := fixture.calls[len(fixture.calls)-1].content
+	assert.Contains(t, report, "first.png：已送达")
+	assert.Contains(t, report, "second.png：送达结果不明")
+}
+
+func TestFeishuArtifactTurnAuthority(t *testing.T) {
+	const request = "把 work/report.pdf 发给我"
+	const ref = "work/report.pdf"
+	original := []byte("%PDF-1.7\n% original synthetic bytes\n\x00\xff")
+	for _, tc := range []struct {
+		name, text, modelText, followUp                                                       string
+		generate, absolute, alias, group, quoted, indirectFollowUp, unprocessed, unauthorized bool
+		kinds                                                                                 []string
+	}{
+		{name: "natural language sends the existing original", text: request, kinds: []string{"post", "upload_file", "file"}},
+		{name: "absolute original in authorized group", text: "把指定的绝对路径原件发到这个群", absolute: true, group: true, kinds: []string{"post", "upload_file", "file"}},
+		{name: "logical outbound alias uses separate data root", text: "把 media/outbound/report.pdf 发给我", alias: true, kinds: []string{"post", "upload_file", "file"}},
+		{name: "generate at normal path", text: "生成 PDF", generate: true, kinds: []string{"post", "upload_file", "file"}},
+		{name: "model returns only path", text: "只给路径", modelText: ref, kinds: []string{"post"}},
+		{name: "input prefix cannot dispatch by itself", text: "发送原件 work/report.pdf", modelText: ref, kinds: []string{"post"}},
+		{name: "model honors hold correction", text: request, followUp: "先别发，只给路径", modelText: ref, kinds: []string{"post"}},
+		{name: "model honors another recipient", text: "把 work/report.pdf 发给李四", modelText: "请在目标聊天中发起请求。", kinds: []string{"post"}},
+		{name: "direct follow-up permits model directive", text: "看看工作区", followUp: request, kinds: []string{"post", "upload_file", "file"}},
+		{name: "quoted request cannot authorize model directive", text: request, quoted: true, kinds: []string{"post"}},
+		{name: "indirect follow-up blocks mixed turn", text: request, followUp: request, indirectFollowUp: true, kinds: []string{"post"}},
+		{name: "unprocessed output is ignored", text: request, unprocessed: true, kinds: []string{"post"}},
+		{name: "unauthorized chat never reaches model", text: request, group: true, unauthorized: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			workspace, dataDir := t.TempDir(), t.TempDir()
+			_, channels, _ := openTestStore(t, dataDir)
+			event := fixtureEvent(t)
+			msg := event.Event.Message
+			if tc.group {
+				fixtureGroup(msg)
+			}
+			if tc.unauthorized {
+				msg.ChatId = new("oc_unlisted")
+			}
+			text := tc.text
+			if tc.absolute {
+				text = "把 " + filepath.ToSlash(filepath.Join(workspace, ref)) + " 发到这个群"
+			}
+			if tc.group {
+				text = "@_user_1 " + text
+			}
+			msg.Content = new(fmt.Sprintf(`{"text":%q}`, text))
+			if tc.quoted {
+				msg.ParentId = new("om_quote")
+			}
+			in, ok := accept(fixtureConfig, event)
+			if tc.unauthorized {
+				require.False(t, ok)
+				assert.Empty(t, in)
+				return
+			}
+			require.True(t, ok)
+			assert.Equal(t, !tc.quoted, in.artifactText)
+			name, originalPath := ref, filepath.Join(workspace, ref)
+			if tc.absolute {
+				name = filepath.ToSlash(originalPath)
+			}
+			if tc.alias {
+				name, originalPath = "media/outbound/report.pdf", filepath.Join(dataDir, "media", "outbound", "report.pdf")
+			}
+			require.NoError(t, os.MkdirAll(filepath.Dir(originalPath), 0o700))
+			if !tc.generate {
+				require.NoError(t, os.WriteFile(originalPath, original, 0o600))
+			}
+
+			ctx := t.Context()
+			if tc.followUp != "" {
+				follow := fixtureEvent(t)
+				follow.Event.Message.MessageId = new("om_followup")
+				follow.Event.Message.Content = new(fmt.Sprintf(`{"text":%q}`, tc.followUp))
+				if tc.indirectFollowUp {
+					follow.Event.Message.ParentId = new("om_quote")
+				}
+				next, ok := accept(fixtureConfig, follow)
+				require.True(t, ok)
+				ctx = queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1},
+					lane: &lane{waiting: []laneWork{{message: next}}}, scope: scopeFor(fixtureConfig, in)}
+			}
+			fixture := &artifactFixture{uploadBytes: new(bytes.Buffer)}
+			api := fixture.client(t, in.chat)
+			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(),
+				artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
+					return sendPost(ctx, api, in, content)
+				},
+				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+					if tc.followUp != "" {
+						batch, err := conversation.TakeFollowUps(ctx)
+						require.NoError(t, err)
+						require.Equal(t, []string{tc.followUp}, batch)
+					}
+					if tc.generate {
+						require.NoError(t, os.WriteFile(originalPath, original, 0o600))
+					}
+					final := tc.modelText
+					if final == "" {
+						final = artifactFinal("document", name)
+					}
+					if tc.unprocessed {
+						return final, nil
+					}
+					return conversation.FilterFinalReply(ctx, final), nil
+				}),
+			}
+			b.turn(ctx, in)
+			require.Equal(t, tc.kinds, fixture.kinds())
+			if len(tc.kinds) > 1 {
+				assert.Equal(t, original, fixture.uploadBytes.Bytes())
+				assert.Equal(t, []string{"report.pdf"}, fixture.uploadNames)
+			} else {
+				assert.Empty(t, fixture.uploadBytes.Bytes())
+				if tc.modelText != "" {
+					assert.Contains(t, fixture.calls[0].content, tc.modelText)
+				} else {
+					assert.NotContains(t, fixture.calls[0].content, name)
+				}
+			}
+			after, err := os.ReadFile(originalPath)
+			require.NoError(t, err)
+			assert.Equal(t, original, after)
+			if tc.text == request && tc.followUp == "" && len(tc.kinds) > 1 {
+				b.turn(ctx, in)
+				assert.Equal(t, []string{"post", "upload_file", "file", "post"}, fixture.kinds())
+			}
+		})
+	}
+}
+
+func TestFeishuArtifactAttemptRegistrationIsAtomic(t *testing.T) {
+	workspace := t.TempDir()
+	head := incoming{chat: "oc_private", id: "om_head", privateAuthorized: true, artifactText: true}
+	next := head
+	next.id = "om_next"
+	scope := scopeFor(fixtureConfig, head)
+
+	// A staging failure after the first ID leaves neither ID committed.
+	batch := newArtifactTurn(workspace, nil, scope, head)
+	batch.observe(next)
+	batch.observe(next)
+	require.ErrorIs(t, batch.claimDelivery(), os.ErrExist)
+
+	nextOnly := newArtifactTurn(workspace, nil, scope, next)
+	require.NoError(t, nextOnly.claimDelivery())
+
+	// An overlap with a prior batch leaves the unrelated head unclaimed.
+	batch = newArtifactTurn(workspace, nil, scope, head)
+	batch.observe(next)
+	require.ErrorIs(t, batch.claimDelivery(), os.ErrExist)
+	headOnly := newArtifactTurn(workspace, nil, scope, head)
+	require.NoError(t, headOnly.claimDelivery())
+	require.ErrorIs(t, headOnly.claimDelivery(), os.ErrExist)
+}
+
+func TestFeishuArtifactMixedTimerTurn(t *testing.T) {
+	ctx := t.Context()
+	store, channels := storetest.Open(t, t.TempDir())
+	workspace := t.TempDir()
+	fixtureArtifactPDF(t, workspace, "private-fixture.pdf", 1024)
+	in, ok := accept(fixtureConfig, fixtureEvent(t))
+	require.True(t, ok)
+	mapping := setTickerFixture(t, store, scopeFor(fixtureConfig, in), tickerHandoffDue)
+	fireHandoffFixture(t, store, mapping)
+	wake := tickerWake{mapping: mapping}
+	queued := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1},
+		lane: &lane{waiting: []laneWork{{timer: &wake}}}, scope: mapping.Scope}
+	fixture := new(artifactFixture)
+	api := fixture.client(t, in.chat)
+	b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(),
+		artifactAPI: api, timerPost: func(context.Context, string, string, string) error {
+			t.Error("ordinary text reply used timer route")
+			return nil
+		},
+		reply: func(ctx context.Context, in incoming, content string) error {
+			return sendPost(ctx, api, in, content)
+		},
+		model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			wait := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
+			require.Contains(t, wait.Output, string(tools.WaitTicker))
+			input, err := conversation.TakeTickerInput(ctx, 1<<20)
+			require.NoError(t, err)
+			require.Contains(t, input, "reminder")
+			return conversation.FilterFinalReply(ctx, artifactFinal("document", "private-fixture.pdf")), nil
+		}),
+	}
+	b.turn(queued, in)
+	require.Equal(t, []string{"post"}, fixture.kinds())
+	assert.Equal(t, richText("**Fixture result**"), fixture.calls[0].content)
+	assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
+}

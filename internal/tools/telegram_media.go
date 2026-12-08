@@ -83,26 +83,28 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbac
 // OpenTelegramOutbound opens the original file, resolving relative names from
 // base. Walking from the volume root also checks ancestors of that base.
 func OpenTelegramOutbound(base, path string) (*os.File, os.FileInfo, error) {
+	f, info, err := OpenOutboundOriginal(base, path, MaxTelegramUploadBytes)
+	if errors.Is(err, errOutboundOriginalUnavailable) || errors.Is(err, ErrOutboundOriginalTooLarge) {
+		return nil, nil, errors.New("outbound file is unavailable, unsafe, empty or larger than 8 MiB")
+	}
+	return f, info, err
+}
+
+// OpenOutboundOriginal accepts the same local paths as OpenTelegramOutbound,
+// with a caller-supplied per-file limit.
+func OpenOutboundOriginal(base, path string, maxBytes int64) (*os.File, os.FileInfo, error) {
 	volume := filepath.VolumeName(path)
 	absolute := filepath.IsAbs(path)
 	rel := path
 	if absolute {
 		rel = strings.TrimPrefix(path[len(volume):], "/")
 	}
-	if len(path) > 1024 || (volume != "" && (!absolute || len(volume) != 2 || volume[1] != ':')) ||
-		rel == "." || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:") || strings.ContainsFunc(rel, unicode.IsControl) {
+	if len(path) > 1024 || (volume != "" && (!absolute || len(volume) != 2 || volume[1] != ':')) {
 		return nil, nil, errors.New("use an original local file path without traversal")
 	}
-	local, err := filepath.Localize(rel)
+	local, err := validateOutboundPath(rel)
 	if err != nil {
-		return nil, nil, errors.New("invalid attachment path")
-	}
-	if runtime.GOOS == "windows" {
-		for component := range strings.SplitSeq(rel, "/") {
-			if strings.TrimRight(component, " .") != component {
-				return nil, nil, errors.New("attachment path has an ambiguous Windows component")
-			}
-		}
+		return nil, nil, err
 	}
 	if !absolute {
 		if base == "" {
@@ -120,23 +122,72 @@ func OpenTelegramOutbound(base, path string) (*os.File, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("open attachment volume: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	return openOutboundOriginal(root, rel, maxBytes)
+}
+
+// OpenOutboundOriginalAt resolves a relative original against a borrowed root.
+func OpenOutboundOriginalAt(root *os.Root, rel string, maxBytes int64) (*os.File, os.FileInfo, error) {
+	if _, err := validateOutboundPath(rel); err != nil {
+		return nil, nil, err
+	}
+	return openOutboundOriginal(root, rel, maxBytes)
+}
+
+func validateOutboundPath(rel string) (string, error) {
+	if len(rel) > 1024 || rel == "." || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:") || strings.ContainsFunc(rel, unicode.IsControl) {
+		return "", errors.New("use an original local file path without traversal")
+	}
+	local, err := filepath.Localize(rel)
+	if err != nil {
+		return "", errors.New("invalid attachment path")
+	}
+	if runtime.GOOS == "windows" {
+		for component := range strings.SplitSeq(rel, "/") {
+			if strings.TrimRight(component, " .") != component {
+				return "", errors.New("attachment path has an ambiguous Windows component")
+			}
+		}
+	}
+	return local, nil
+}
+
+var (
+	errOutboundOriginalUnavailable = errors.New("outbound original is unavailable, unsafe or empty")
+	ErrOutboundOriginalTooLarge    = errors.New("outbound original exceeds the upload limit")
+)
+
+func openOutboundOriginal(root *os.Root, rel string, maxBytes int64) (*os.File, os.FileInfo, error) {
+	var child *os.Root
+	defer func() {
+		if child != nil {
+			_ = child.Close()
+		}
+	}()
 	parts := strings.Split(rel, "/")
 	for _, component := range parts[:len(parts)-1] {
-		child, _, err := openChildDir(root, component)
+		next, _, err := openChildDir(root, component)
 		if err != nil {
 			return nil, nil, errors.New("outbound directories must be real directories")
 		}
-		_ = root.Close()
-		root = child
+		if child != nil {
+			_ = child.Close()
+		}
+		child, root = next, next
 	}
 	f, err := openRootedRegular(root, parts[len(parts)-1], os.O_RDONLY, func(info os.FileInfo) error {
-		if !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > MaxTelegramUploadBytes {
-			return errors.New("outbound file must be a nonempty regular file up to 8 MiB")
+		if !info.Mode().IsRegular() || info.Size() <= 0 {
+			return errOutboundOriginalUnavailable
+		}
+		if info.Size() > maxBytes {
+			return ErrOutboundOriginalTooLarge
 		}
 		return nil
 	})
+	if errors.Is(err, ErrOutboundOriginalTooLarge) {
+		return nil, nil, err
+	}
 	if err != nil {
-		return nil, nil, errors.New("outbound file is unavailable, unsafe, empty or larger than 8 MiB")
+		return nil, nil, errOutboundOriginalUnavailable
 	}
 	info, err := f.Stat()
 	if err != nil || !hasOneMediaLink(f, info) {

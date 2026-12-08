@@ -76,6 +76,7 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(modelCtx, images))
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
+	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
 	if err != nil || silent {
 		return err
@@ -83,7 +84,7 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 
 	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
 	defer releaseDelivery()
-	content := richText(reply)
+	content := richText(stripArtifactDirectives(reply))
 	if err := b.scoped.Authorize(delivery, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
 		return err
 	}

@@ -116,7 +116,7 @@ func TestFeishuStartReaction(t *testing.T) {
 				e.Event.Message.Content = new(`{"text":"hello"}`)
 				e.Event.Message.Mentions = nil
 			}
-			want := incoming{chat: "oc_private", id: source, text: "hello", privateAuthorized: !tc.group}
+			want := incoming{chat: "oc_private", id: source, text: "hello", privateAuthorized: !tc.group, artifactText: true}
 			if tc.group {
 				want.chat = "oc_group"
 				want.group = true
