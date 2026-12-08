@@ -33,7 +33,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 		{mode: "model failure"},
 		{mode: "notice failure", private: true},
 		{mode: "canceled"},
-		{mode: "worker timeout", private: true},
+		{mode: "upstream timeout", private: true},
 		{mode: "revoked after claim"},
 		{mode: "card failure"},
 		{mode: "wrong card chat", private: true},
@@ -46,9 +46,9 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 		if tc.private {
 			name = mode + "/private"
 		}
-		isNotice := mode == "model failure" || mode == "notice failure" || mode == "worker timeout"
+		isNotice := mode == "model failure" || mode == "notice failure" || mode == "upstream timeout"
 		reason := "codex_quota"
-		if mode == "worker timeout" {
+		if mode == "upstream timeout" {
 			reason = "deadline_exceeded"
 		}
 		t.Run(name, func(t *testing.T) {
@@ -209,9 +209,11 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 							synctest.Wait()
 							cfg.GroupChatIDs[0] = "oc_revoked"
 							return "", codex.ErrQuota
-						case "worker timeout":
-							<-work.Done()
-							return "", work.Err()
+						case "upstream timeout":
+							request, cancel := context.WithTimeout(work, 2*progressInterval)
+							defer cancel()
+							<-request.Done()
+							return "", request.Err()
 						case "canceled":
 							cancel()
 							return "", context.Canceled
@@ -235,9 +237,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 				require.Empty(t, snapshot())
 				require.Len(t, readTickerFixtureEvents(t, store, mapping), 2)
 				require.True(t, time.Now().Equal(progresstest.TimerDisplayTime))
-				work, stop := context.WithTimeoutCause(ctx, turnTimeout, errTurnTimeout)
-				defer stop()
-				b.timerTurn(queuedTurnContext{Context: work, parent: ctx}, wake)
+				b.timerTurn(ctx, wake)
 				b.timerTurn(t.Context(), wake)
 				synctest.Wait()
 				assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
@@ -245,7 +245,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 				switch mode {
 				case "success":
 					assert.Equal(t, []string{"model", "card", "update", "final"}, snapshot())
-				case "model failure", "notice failure", "worker timeout":
+				case "model failure", "notice failure", "upstream timeout":
 					assert.Equal(t, []string{"model", "card", "notice"}, snapshot())
 				case "canceled", "revoked after claim":
 					assert.Equal(t, []string{"model"}, snapshot())

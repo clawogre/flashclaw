@@ -84,7 +84,7 @@ func readContext(ctx context.Context, longTerm, periods *os.Root, now time.Time,
 		if root == nil {
 			continue
 		}
-		text, err := readText(root, name, unlimitedMemoryRead)
+		text, err := readText(root, name)
 		if ctx.Err() != nil {
 			return ""
 		}

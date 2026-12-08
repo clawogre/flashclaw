@@ -12,8 +12,6 @@ import (
 	"flashclaw/internal/vision"
 )
 
-const compactionPrefixTokens = 100_000
-
 // CompactionPrompt is shared by the dedicated provider requests.
 const CompactionPrompt = `Write a plain-text handoff that lets a later assistant continue answering questions or take over work described in the supplied JSON transcript. Organize by topic when there are several topics, with no fixed sections required. Preserve useful facts, preferences, questions and conclusions, decisions and their reasons. Merge repeated information, keep useful detail, and avoid filler.
 
@@ -302,11 +300,12 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 // compactionPrefix selects whole turns through the first threshold crossing.
 // The rest of the snapshot is counted for compaction progress.
 func (s *Session) compactionPrefix(ctx context.Context, state ContextState, estimate historyEstimator) (int64, int64, error) {
+	threshold := s.chatTokenBudget / 2
 	lastID := state.ThroughID
 	var prefixTokens, suffixTokens int64
 	err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
 		tokens := estimate.turn(turn)
-		if prefixTokens > compactionPrefixTokens {
+		if prefixTokens > threshold {
 			suffixTokens += tokens
 		} else {
 			prefixTokens += tokens
@@ -317,7 +316,7 @@ func (s *Session) compactionPrefix(ctx context.Context, state ContextState, esti
 	if err != nil {
 		return 0, 0, err
 	}
-	if lastID != state.ThroughID && prefixTokens <= compactionPrefixTokens {
+	if lastID != state.ThroughID && prefixTokens <= threshold {
 		// Local compaction requires a prefix that strictly crosses the threshold.
 		return 0, 0, errCompactionPrefixTooSmall
 	}

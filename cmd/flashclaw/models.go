@@ -29,12 +29,13 @@ type summaryModel interface {
 type turnModels struct {
 	conversation.Model
 	summaryModel
-	defaultRef string
-	providers  map[string]configuredProvider
-	chat       config.Model
-	prompt     string
-	registry   *tools.Registry
-	logger     *zap.Logger
+	defaultRef      string
+	chatTokenBudget int64
+	providers       map[string]configuredProvider
+	chat            config.Model
+	prompt          string
+	registry        *tools.Registry
+	logger          *zap.Logger
 }
 
 type configuredProvider struct {
@@ -50,6 +51,8 @@ type configuredProvider struct {
 func (m turnModels) TextCounter() texttokens.Counter {
 	return texttokens.FromModel(m.Model)
 }
+
+func (m turnModels) ChatTokenBudget() int64 { return m.chatTokenBudget }
 
 func (m turnModels) DefaultModelRef() string { return m.defaultRef }
 
@@ -140,7 +143,7 @@ func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 	if p.oauth == nil && p.xProxy == nil {
 		params.ReasoningEffort = ""
 	}
-	chat, err := p.newModel(name, params, m.prompt, m.registry, m.logger)
+	chat, err := p.newModel(name, params, m.prompt, m.registry, m.logger, m.chatTokenBudget)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", conversation.ErrTopicModelUnavailable, err)
 	}
@@ -162,7 +165,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 	if err := cfg.ValidateModelRefs(); err != nil {
 		return turnModels{}, err
 	}
-	result := turnModels{defaultRef: cfg.Model.Ref, chat: cfg.Model, prompt: prompt,
+	result := turnModels{defaultRef: cfg.Model.Ref, chatTokenBudget: texttokens.ChatBudget(cfg.ChatTokenBudget), chat: cfg.Model, prompt: prompt,
 		registry: registry, logger: logger, providers: make(map[string]configuredProvider)}
 	var layout workspace.Layout
 	if len(layouts) != 0 {
@@ -252,14 +255,14 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 		result.providers[id] = provider
 	}
 	id, name, _ := config.SplitModelRef(cfg.Model.Ref)
-	primary, err := result.providers[id].newModel(name, cfg.Model, prompt, registry, logger)
+	primary, err := result.providers[id].newModel(name, cfg.Model, prompt, registry, logger, result.chatTokenBudget)
 	if err != nil {
 		return turnModels{}, fmt.Errorf("model: %w", err)
 	}
 	summary := primary
 	if cfg.SummaryModel != nil {
 		id, name, _ = config.SplitModelRef(cfg.SummaryModel.Ref)
-		summary, err = result.providers[id].newModel(name, *cfg.SummaryModel, "", nil, logger)
+		summary, err = result.providers[id].newModel(name, *cfg.SummaryModel, "", nil, logger, result.chatTokenBudget)
 		if err != nil {
 			return turnModels{}, fmt.Errorf("summary_model: %w", err)
 		}
@@ -271,12 +274,12 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 	return result, nil
 }
 
-func (p configuredProvider) newModel(name string, params config.Model, prompt string, registry *tools.Registry, logger *zap.Logger) (conversation.Model, error) {
+func (p configuredProvider) newModel(name string, params config.Model, prompt string, registry *tools.Registry, logger *zap.Logger, chatTokenBudget int64) (conversation.Model, error) {
 	fallback, err := params.ImageTokenFallback()
 	if err != nil {
 		return nil, err
 	}
-	budget := model.ImageRequestBudget{MaxBytes: int(params.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
+	budget := model.ImageRequestBudget{ChatTokenBudget: chatTokenBudget, MaxBytes: int(params.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
 	if p.oauth != nil {
 		backend, err := codex.NewModel(p.oauth, name, prompt, params.ReasoningEffort)
 		if err != nil {

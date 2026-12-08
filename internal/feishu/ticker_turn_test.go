@@ -180,7 +180,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 
 				// Let the scheduler reach the persisted deadline and wait for the
 				// timer handler to return after the SDK's failed delivery receipt.
-				deadline := time.NewTimer(time.Until(schedules[0].NextAt) + turnTimeout)
+				deadline := time.NewTimer(time.Until(schedules[0].NextAt) + time.Minute)
 				defer deadline.Stop()
 				select {
 				case <-timerDone:

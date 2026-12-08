@@ -27,13 +27,14 @@ func TestLoadAllSettings(t *testing.T) {
 		"tracing:\n  capture_content: true\n  endpoint: https://traces.example.invalid/api/public/otel/v1/traces\n  public_key: pk-test\n  secret_key: sk-test\n", 0600)
 	got, err := Load(path)
 	want := Config{
-		Telegram:  Telegram{Token: "test:only", ChatID: -1009876543210, UserID: 9876543210},
-		Model:     Model{Ref: "test/test-model"},
-		Providers: map[string]Provider{"test": {Backend: "openai-compatible", BaseURL: "https://example.test/v1", APIKey: "test-key"}},
-		Memory:    Memory{Enabled: true},
-		Storage:   Storage{DBPath: "/private/test.sqlite3"},
-		Codex:     Codex{StateDir: "/private/codex"},
-		Tracing:   Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test"},
+		ChatTokenBudget: 200_000,
+		Telegram:        Telegram{Token: "test:only", ChatID: -1009876543210, UserID: 9876543210},
+		Model:           Model{Ref: "test/test-model"},
+		Providers:       map[string]Provider{"test": {Backend: "openai-compatible", BaseURL: "https://example.test/v1", APIKey: "test-key"}},
+		Memory:          Memory{Enabled: true},
+		Storage:         Storage{DBPath: "/private/test.sqlite3"},
+		Codex:           Codex{StateDir: "/private/codex"},
+		Tracing:         Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test"},
 	}
 	require.NoError(t, err)
 	require.Equal(t, want, got)
@@ -271,6 +272,31 @@ func TestArkIAMFieldsRequirePrivateConfiguration(t *testing.T) {
 			_, err := Load(configFile(t, config, 0644))
 			require.ErrorContains(t, err, "0600")
 			assert.NotContains(t, err.Error(), "fixture")
+		})
+	}
+}
+
+func TestLoadChatTokenBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name, yaml string
+		want       int64
+	}{
+		{"omitted", "{}", 200_000},
+		{"configured", "chat_token_budget: 400000", 400_000},
+		{"zero", "chat_token_budget: 0", 0},
+		{"negative", "chat_token_budget: -1", 0},
+		{"fractional", "chat_token_budget: 400000.5", 0},
+		{"null", "chat_token_budget: null", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := configFile(t, tc.yaml, 0600)
+			cfg, err := Load(path)
+			if tc.want == 0 {
+				require.ErrorContains(t, err, "chat_token_budget must be")
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.want, cfg.ChatTokenBudget)
 		})
 	}
 }

@@ -3,6 +3,8 @@ package model
 import (
 	"bytes"
 	"compress/gzip"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -20,6 +22,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/vision"
 )
 
 func copilotSSE(events ...string) string {
@@ -214,7 +217,75 @@ func TestCopilotStreamAllowsUnknownFields(t *testing.T) {
 	backend := &copilotInference{endpoint: copilotResponsesPath, token: fixtureCopilotToken}
 	wire := copilotSSE(`{"type":"new.event","unknown":{"n":1}}`,
 		strings.Replace(copilotResponsesText(`"fixture output"`), `"status":`, `"extra":{"field":true},"status":`, 1))
-	choice, err := backend.readStream(strings.NewReader(wire), nil)
+	choice, err := backend.readStream(strings.NewReader(wire), nil, false)
 	require.NoError(t, err)
 	assert.Equal(t, "fixture output", choice.Message.Content)
+}
+
+func TestCopilotLargeMemoryStreamAndChatLimit(t *testing.T) {
+	output := "first " + strings.Repeat("x", 16<<20) + " last"
+	for _, model := range []string{"gpt-fixture", "claude-fixture"} {
+		t.Run(model, func(t *testing.T) {
+			text := strconv.Quote(output)
+			var wire string
+			if model == "claude-fixture" {
+				wire = copilotSSE(
+					`{"type":"message_start","message":{"role":"assistant"}}`,
+					`{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}`,
+					`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":`+text+`}}`,
+					`{"type":"content_block_stop","index":0}`,
+					`{"type":"message_delta","delta":{"stop_reason":"end_turn"}}`,
+					`{"type":"message_stop"}`)
+			} else {
+				wire = copilotSSE(copilotResponsesText(text))
+			}
+			calls := 0
+			session := copilotReviewSession(t, func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				calls++
+				return copilotFixtureResponse(http.StatusOK, "text/event-stream", wire), nil
+			})
+			adapter := session.NewModel(model, "")
+			got, err := adapter.SummarizeMemory(t.Context(), "month", "fixture memory input")
+			require.NoError(t, err)
+			require.True(t, got == output, "memory stream changed the output")
+			_, err = adapter.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "fixture chat input"}})
+			require.ErrorIs(t, err, errCopilotStream)
+			require.Equal(t, 2, calls)
+		})
+	}
+}
+
+func TestCopilotConfiguredVisualChatBudget(t *testing.T) {
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewGray(image.Rect(0, 0, 8, 8))))
+	img, err := vision.Read(&pixels)
+	require.NoError(t, err)
+	ctx := conversation.WithModelImage(t.Context(), img)
+	calls := 0
+	session := copilotReviewSession(t, func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		calls++
+		assert.Equal(t, "true", r.Header.Get("Copilot-Vision-Request"))
+		return copilotFixtureResponse(http.StatusOK, "text/event-stream", copilotSSE(copilotResponsesText(`"fixture response"`))), nil
+	})
+	transport := session.client.Transport
+	session.client.Transport = copilotTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == fixtureCopilotOrigin+"/models" {
+			catalog := strings.Replace(fixtureCopilotCatalog, `"streaming":true,"tool_calls":true`, `"streaming":true,"tool_calls":true,"vision":true`, 1)
+			return copilotFixtureResponse(http.StatusOK, "application/json", catalog), nil
+		}
+		return transport.RoundTrip(r)
+	})
+	adapter := session.NewModel("gpt-fixture", "").WithImageRequestBudget(ImageRequestBudget{ChatTokenBudget: 400_000})
+	counted := int64(249_000)
+	adapter.textCounter = func(string) (int64, bool) { return counted, true }
+	messages := []conversation.Message{{Role: "user", Content: "fixture photo"}}
+	_, err = adapter.Complete(ctx, messages)
+	require.NoError(t, err)
+	counted = 400_001
+	_, err = adapter.Complete(ctx, messages)
+	var overflow *LocalImageTokenOverflow
+	require.ErrorAs(t, err, &overflow)
+	require.Equal(t, 1, calls)
 }

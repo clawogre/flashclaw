@@ -116,17 +116,13 @@ func TestFailedDailyRollupHoldsClosedWeek(t *testing.T) {
 	require.Equal(t, []string{"week", "week", "month"}, calls)
 }
 
-func TestWorkspaceRollupRecoversMarkerPastRequestBudget(t *testing.T) {
+func TestWorkspaceRollupRecoversMarkerInLargeTarget(t *testing.T) {
 	w, err := Open(t.TempDir(), "", nil, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
 	store := activateTestRollups(t, w, "2026-12-02")
 	const source, target = "2026-12-03.md", "2026-11-w49.md"
-	longBody := strings.Repeat("x", requestBudget+1) + "\n"
-	require.NoError(t, w.files.WriteFile(target, []byte(longBody), 0600))
-	require.ErrorIs(t, w.workspaceRollup(t.Context(), "week", source, target), errTooLarge)
-	require.Empty(t, rollupResult(t, store, "week", source))
-
+	longBody := strings.Repeat("x", (1<<20)+1) + "\n"
 	body := longBody + markerLine("week "+source) + "\r\nlater notes\n"
 	require.NoError(t, w.files.WriteFile(target, []byte(body), 0600))
 	require.NoError(t, w.workspaceRollup(t.Context(), "week", source, target))
