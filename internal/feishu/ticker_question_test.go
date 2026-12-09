@@ -55,6 +55,11 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 					if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
+					if req.Method == http.MethodGet {
+						assert.True(t, tc.quote)
+						assert.Equal(t, "/open-apis/im/v1/messages/om_timercard", req.URL.Path)
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"items":[{"message_id":"om_timercard","chat_id":%q,"msg_type":"interactive"}]}}`, tc.chat)), nil
+					}
 					if req.Method == http.MethodPatch {
 						assert.Equal(t, "/open-apis/im/v1/messages/om_timercard", req.URL.Path)
 						var body map[string]string
@@ -111,6 +116,9 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 					}
 					return result.Terminal.Text, nil
 				}),
+			}
+			if tc.quote {
+				b.files = &fileIngress{api: api, slots: make(chan struct{}, 1)}
 			}
 			q := newInbox(t.Context(), cfg, b.turn)
 			defer q.close()

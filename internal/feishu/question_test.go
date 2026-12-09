@@ -178,7 +178,7 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			questionBody := "Choose"
 			if tc.answer == "body" {
-				questionBody += "\n\n" + strings.Repeat("Synthetic question details. ", 45) + "End of question."
+				questionBody += "\n\n" + strings.Repeat("Synthetic question details. ", 33) + "End of question."
 			}
 			history := strings.Replace(questionHistory, "Choose", questionBody, 1)
 			chat := "oc_private"
@@ -209,17 +209,23 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 						assert.Equal(t, "om_card", id)
 						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"items":[{"message_id":%q,"chat_id":%q,"msg_type":"interactive"}]}}`, id, chat)), nil
 					}
-					var body map[string]string
+					var body struct {
+						Kind          string `json:"msg_type"`
+						UUID          string `json:"uuid"`
+						Content       string `json:"content"`
+						ReplyInThread *bool  `json:"reply_in_thread"`
+					}
 					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 						return nil, err
 					}
 					switch {
 					case req.Method == http.MethodPost && req.URL.Path == messages+"om_start/reply":
-						wire <- replyRequest{body["msg_type"], body["uuid"], body["content"]}
+						assert.Equal(t, new(false), body.ReplyInThread)
+						wire <- replyRequest{body.Kind, body.UUID, body.Content}
 						id := "om_body"
-						if body["msg_type"] == "interactive" {
+						if body.Kind == "interactive" {
 							id = "om_card"
-							sent <- testQuestionCard{chat, id, body["content"]}
+							sent <- testQuestionCard{chat, id, body.Content}
 							select {
 							case <-delivered:
 							case <-req.Context().Done():
@@ -228,7 +234,7 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 						}
 						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":%q,"chat_id":%q}}`, id, chat)), nil
 					case req.Method == http.MethodPatch && req.URL.Path == messages+"om_card":
-						content := body["content"]
+						content := body.Content
 						if tc.answer == "quote" && strings.Contains(content, `"revision":"1"`) {
 							close(patchInFlight)
 							select {
