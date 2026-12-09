@@ -485,14 +485,22 @@ func TestFeishuQueryShellWakesForLaneInput(t *testing.T) {
 }
 
 func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
-	const queryTimeout = 200 * time.Millisecond
+	const (
+		queryTimeout = 200 * time.Millisecond
+		textDeadline = 5 * time.Second
+	)
 	for _, tc := range []struct {
-		name           string
-		quote, timeout bool
+		name  string
+		quote bool
+		exit  bool
+		text  bool
+		media bool
 	}{
-		{name: "exit during quote verification", quote: true},
-		{name: "exit with pending toggle"},
-		{name: "timeout with pending toggle", timeout: true},
+		{name: "exit during quote verification", quote: true, exit: true},
+		{name: "exit with pending toggle", exit: true},
+		{name: "timeout with pending toggle only"},
+		{name: "text arrives behind pending toggle", text: true},
+		{name: "media blocks text behind pending toggle", media: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
@@ -507,7 +515,10 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 			jobs.Bind(session)
 			workspace := t.TempDir()
 			lifetime := tools.WithShellHandoffDelayForTest(ctx, 100*time.Millisecond)
-			if tc.timeout {
+			switch {
+			case tc.text:
+				lifetime = tools.WithShellQueryWaitForTest(lifetime, textDeadline)
+			case !tc.exit:
 				lifetime = tools.WithShellQueryWaitForTest(lifetime, queryTimeout)
 			}
 			executor := tools.NewScopedBackgroundShells(lifetime, jobs, nil, true, workspace, zap.NewNop(), nil)
@@ -569,7 +580,7 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 				querying = true
 				started := time.Now()
 				output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_shell", `{"id":"`+job.ID+`"}`).Output
-				if tc.timeout {
+				if !tc.exit && !tc.text {
 					assert.GreaterOrEqual(t, time.Since(started), queryTimeout)
 				}
 				result <- output
@@ -624,7 +635,26 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, "")}
 				require.True(t, qs.accept(ctx, q, actionEvent(displayed, cardChoices(t, displayed.content)["2"])))
 			}
-			require.NoError(t, q.submit(ctx, incoming{chat: first.chat, id: "om_correction", text: "correction", privateAuthorized: true}))
+			correction := incoming{chat: first.chat, id: "om_correction", text: "correction", privateAuthorized: true}
+			wantHandled := []string{"patched"}
+			switch {
+			case tc.quote:
+				require.NoError(t, q.submit(ctx, correction))
+			case tc.media:
+				require.NoError(t, q.submit(ctx, incoming{chat: first.chat, id: "om_image", image: true, privateAuthorized: true}))
+				require.NoError(t, q.submit(ctx, correction))
+				wantHandled = append(wantHandled, "om_image", correction.id)
+			case tc.text:
+				// Clear the click's notification so the parked observer needs a new one.
+				q.mu.Lock()
+				arrived := q.lanes[scope].arrived
+				q.mu.Unlock()
+				select {
+				case <-arrived:
+				default:
+					t.Fatal("click did not notify the lane")
+				}
+			}
 			close(startQuery)
 			select {
 			case <-observing:
@@ -633,7 +663,11 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 			case <-ctx.Done():
 				t.Fatal("query did not reach the queue observer")
 			}
-			if !tc.timeout {
+			if tc.text {
+				require.NoError(t, q.submit(ctx, correction))
+				wantHandled = append(wantHandled, correction.id)
+			}
+			if tc.exit {
 				require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0o600))
 			}
 			select {
@@ -641,14 +675,17 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 				var got conversation.ShellJob
 				require.NoError(t, json.Unmarshal([]byte(output), &got))
 				require.Equal(t, job.ID, got.ID)
-				if tc.timeout {
-					assert.Equal(t, conversation.ShellRunning, got.State)
-				} else {
+				if tc.exit {
 					assert.Equal(t, conversation.ShellExited, got.State)
+				} else {
+					assert.Equal(t, conversation.ShellRunning, got.State)
 				}
+			case <-patchStarted:
+				t.Fatal("query attempted to edit the card")
 			case <-time.After(2 * time.Second):
 				t.Fatal("query did not return promptly")
 			}
+			assert.Empty(t, patchStarted)
 			close(continueTurn)
 			if !tc.quote {
 				select {
@@ -663,7 +700,7 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 				assert.Empty(t, handled)
 				assert.Empty(t, lookupStarted)
 			} else {
-				assert.Equal(t, []string{"patched", "om_correction"}, handled)
+				assert.Equal(t, wantHandled, handled)
 				assert.Empty(t, patchStarted)
 			}
 		})

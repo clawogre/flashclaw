@@ -28,6 +28,15 @@ func (work laneWork) followUpText() bool {
 	return work.timer == nil && work.shell == nil && work.message.followUpText()
 }
 
+func (l *lane) leadingSelectionEdits() int {
+	for i, work := range l.waiting {
+		if click := work.message.questionClick; click == nil || click.submits() {
+			return i
+		}
+	}
+	return len(l.waiting)
+}
+
 // The worker owns the head throughout the turn. Admission can only append.
 func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuScope, opts turnInputOptions) context.Context {
 	if turn.inbox == nil || turn.scope != scope {
@@ -59,12 +68,14 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		})
 	}
 	// Provider tool dispatch and source calls are serial within a reply.
-	separate := func() bool {
-		if len(l.waiting) == 0 || q.questions == nil {
+	separate := func(in incoming) bool {
+		if q.questions == nil {
 			return false
 		}
-		in := l.waiting[0].message
 		return in.questionClick.submits() || q.questions.separateText(scope, in)
+	}
+	headSeparate := func() bool {
+		return len(l.waiting) != 0 && separate(l.waiting[0].message)
 	}
 	canTake := func() bool {
 		return (opts.claimed == nil || opts.claimed()) &&
@@ -74,7 +85,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		return slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
 	}
 	fileCheckPending := func() bool {
-		return opts.inspectFile != nil && canTake() && l.waiting[0].message.pendingFileCheck() && !separate()
+		return opts.inspectFile != nil && canTake() && l.waiting[0].message.pendingFileCheck() && !headSeparate()
 	}
 	// Only the lane worker commits the lookup result. Admission can only append.
 	// Return true if the head was discarded and the next item needs checking.
@@ -110,7 +121,19 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		fileChecked = nil
 	}
 	eligible := func() bool {
-		return canTake() && l.waiting[0].followUpText() && !separate()
+		return canTake() && l.waiting[0].followUpText() && !headSeparate()
+	}
+	// Observe the next input without applying selection edits or claiming work.
+	queuedBehindSelectionEdits := func() bool {
+		if q.questions == nil {
+			return false
+		}
+		i := l.leadingSelectionEdits()
+		if i == 0 || i == len(l.waiting) || (l.shell != nil && l.shellAhead >= 0 && l.shellAhead <= i) {
+			return false
+		}
+		work := l.waiting[i]
+		return separate(work.message) || (work.followUpText() && canTake())
 	}
 	var batchIDs []string
 	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
@@ -170,10 +193,12 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			switch {
 			case eligible():
 				reason = tools.WaitFollowUp
-			case separate():
+			case headSeparate():
 				reason = tools.WaitQueuedTurn
 			case commandPending():
 				reason = tools.WaitCommand
+			case !explicit && queuedBehindSelectionEdits():
+				reason = tools.WaitQueuedTurn
 			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
 				reason = tools.WaitTicker
 			case fileChecked == nil && fileCheckPending() && (explicit || l.waiting[0].message.id != skippedFileCheck):
