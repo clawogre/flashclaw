@@ -71,7 +71,7 @@ func TestFeishuAuthorizedFileTurns(t *testing.T) {
 						}
 					}
 				}
-				assert.ElementsMatch(t, []string{"read_file", "write_file", "load_skill", "query_shell", "do_nothing", "get_image", "import_image", "wait_for"}, names)
+				assert.ElementsMatch(t, []string{"read_file", "write_file", "load_skill", "query_shell", "do_nothing", "get_image", "import_image", "wait_for", "manage_ticker"}, names)
 				for _, message := range req.Messages {
 					assert.NotContains(t, message.Content, telegramRead.Content)
 				}

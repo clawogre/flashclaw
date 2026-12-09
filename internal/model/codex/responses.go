@@ -231,14 +231,27 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		req["instructions"] = prompt
-		body, err := conversation.PrepareModelRequest(ctx, func() int {
+		recoverRoom := func(serialize func() ([]byte, error)) ([]byte, error) {
+			return model.EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
+		}
+		requestCtx := conversation.WithTickerRequestProbe(ctx, func(text string) error {
+			candidate := append(input, userInput(text))
+			request := maps.Clone(req)
+			request["input"] = candidate
+			_, err := m.encodeInference(request, "model.complete", candidate, imageParts)
+			if model.IsLocalImageOverflow(err) || errors.Is(err, errCodexRequestTooLarge) {
+				return conversation.ErrTickerRequestRoom
+			}
+			return err
+		})
+		body, err := conversation.PrepareModelRequest(requestCtx, func() int {
 			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()
 			}
 			return maxCodexRequestBytes
 		}, appendFollowUps, func() ([]byte, error) {
-			return model.EncodeWithPrefixRecovery(encode, &recoverPrefix, replacePrefix)
-		}, encode)
+			return recoverRoom(encode)
+		}, encode, recoverRoom)
 		if err != nil {
 			return "", err
 		}
@@ -304,6 +317,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 		}
 		if err != nil {
+			return "", err
+		}
+		if err := conversation.AcknowledgeTickerRequest(ctx); err != nil {
 			return "", err
 		}
 		if len(followUps) != 0 {

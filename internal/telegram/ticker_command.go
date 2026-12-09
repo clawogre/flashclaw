@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -36,11 +37,20 @@ func serveTickerCommand(ctx context.Context, b *bot.Bot, key conversation.Key, t
 		reply.text = "当前话题没有定时器。"
 	default:
 		reply = formatTickerList(result.Tickers, now)
+		if len(reply.entities) == 0 {
+			for part := range chatcommands.TickerReplyParts(reply.text) {
+				if !deliverTurn(ctx, b, key, "context_command", finalReply{text: part}, nil, "", logger) {
+					break
+				}
+			}
+			return
+		}
 	}
 	deliverTurn(ctx, b, key, "context_command", reply, nil, "", logger)
 }
 
 func formatTickerList(tickers []conversation.Ticker, now time.Time) finalReply {
+	plain := slices.ContainsFunc(tickers, func(ticker conversation.Ticker) bool { return ticker.Command != nil })
 	var text strings.Builder
 	fmt.Fprintf(&text, "🗓️ 当前话题的定时器（%d 个）", len(tickers))
 	// Eight entries with 200 astral characters each still fit in one message.
@@ -53,12 +63,15 @@ func formatTickerList(tickers []conversation.Ticker, now time.Time) finalReply {
 		} else {
 			fmt.Fprintf(&text, "到期：%s\n\n", chatcommands.TickerTime(*ticker.ExpiresAt, now))
 		}
-		entities = append(entities, models.MessageEntity{
-			Type:   models.MessageEntityTypeExpandableBlockquote,
-			Offset: utf16Units(text.String()),
-			Length: utf16Units(ticker.Description),
-		})
+		if !plain {
+			entities = append(entities, models.MessageEntity{
+				Type:   models.MessageEntityTypeExpandableBlockquote,
+				Offset: utf16Units(text.String()),
+				Length: utf16Units(ticker.Description),
+			})
+		}
 		text.WriteString(ticker.Description)
+		chatcommands.AppendTickerCommand(&text, ticker)
 	}
 	return finalReply{text: text.String(), entities: entities}
 }

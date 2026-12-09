@@ -23,14 +23,21 @@ var (
 )
 
 func richText(text string) string {
-	text = literalPostMarkdown(text)
+	return textPost("md", literalPostMarkdown(text))
+}
+
+func plainPost(text string) string {
+	return textPost("text", text)
+}
+
+func textPost(tag, text string) string {
 	type node struct {
 		Tag  string `json:"tag"`
 		Text string `json:"text"`
 	}
 	post := map[string]struct {
 		Content [][]node `json:"content"`
-	}{"zh_cn": {Content: [][]node{{{Tag: "md", Text: text}}}}}
+	}{"zh_cn": {Content: [][]node{{{Tag: tag, Text: text}}}}}
 	content, _ := json.Marshal(post)
 	return string(content)
 }

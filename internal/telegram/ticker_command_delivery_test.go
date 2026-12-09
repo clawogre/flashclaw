@@ -1,0 +1,64 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
+)
+
+func TestTelegramTickerCommandAuthorityAndDelivery(t *testing.T) {
+	runs := make(chan string, 2)
+	stdout := strings.Repeat("x", 6<<10)
+	database, channels := storetest.Open(t, t.TempDir(), sqlite.WithTickerCommandRunner(
+		func(_ context.Context, command string) (conversation.TickerCommandResult, error) {
+			runs <- command
+			code := 7
+			return conversation.TickerCommandResult{Status: string(conversation.ShellExited), StartedAt: time.Now().UTC(),
+				Stdout: stdout, ExitCode: &code}, nil
+		}))
+	lane := bindTestLane(t, database, channels, tickerTestKey)
+	ctx, requests, provider := tickerTestModel(t, "openai")
+	queue, outputs, tickers := startTickerTopic(t, ctx, provider, lane.History, lane.History)
+	require.True(t, queue.enqueue(incoming{messageID: 1, directText: true, text: "Run the synthetic command in three minutes"}))
+	first := waitTicker(t, ctx, requests)
+	const args = `{"action":"set","name":"shell","interval":"3m","expires_in":"3m","description":"synthetic fixture","command":"  synthetic-telegram-command\n# *fixture*  "}`
+	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"set", "manage_ticker", args}}}
+	second := waitTicker(t, ctx, requests)
+	require.Contains(t, shellFixtureToolResult(t, second, "set"), `"interval_minutes":3`)
+	var result conversation.TickerResult
+	require.NoError(t, json.Unmarshal([]byte(shellFixtureToolResult(t, second, "set")), &result))
+	require.Len(t, result.Tickers, 1)
+	saved := result.Tickers[0]
+	require.Equal(t, new("  synthetic-telegram-command\n# *fixture*  "), saved.Command)
+	second.reply <- tickerTestResponse{text: "timer set"}
+	tickerProgressBeforeReply(t, ctx, outputs, "timer set")
+	require.Empty(t, runs)
+	_, history := loadContextTestTurns(t, lane.History, tickerTestKey)
+	require.Len(t, history, 1)
+	require.Len(t, history[0].ToolRounds, 1)
+	require.Equal(t, args, history[0].ToolRounds[0].Calls[0].Arguments)
+	require.True(t, queue.enqueue(incoming{command: commandTicker}))
+	list := waitTicker(t, ctx, outputs)
+	require.Equal(t, "sendMessage", list.method)
+	require.Empty(t, list.form.Get("parse_mode"))
+	require.Contains(t, list.form.Get("text"), *saved.Command)
+	pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(3*time.Minute))
+	timer := waitTicker(t, ctx, requests)
+	require.Equal(t, *saved.Command, waitTicker(t, ctx, runs))
+	require.Contains(t, timer.items[len(timer.items)-1].text, stdout)
+	require.Contains(t, timer.items[len(timer.items)-1].text, `"exit_code":7`)
+	timer.reply <- tickerTestResponse{calls: []tickerTestCall{{"repeat", "manage_ticker", args}}}
+	retry := waitTicker(t, ctx, requests)
+	require.Contains(t, shellFixtureToolResult(t, retry, "repeat"), `"command":`)
+	retry.reply <- tickerTestResponse{text: "timer processed"}
+	tickerProgressBeforeReply(t, ctx, outputs, "timer processed")
+	require.Empty(t, runs)
+}

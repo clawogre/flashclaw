@@ -369,10 +369,10 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			}
 			require.Equal(t, second.toolWire, third.toolWire)
 			require.Equal(t, "photo-remove", third.items[8].id)
-			require.Contains(t, third.items[8].text, "manage_ticker is unavailable")
+			require.JSONEq(t, `{"tickers":[]}`, third.items[8].text)
 			timers, err := store.ListTickers(ctx, key, tickerTestStart)
 			require.NoError(t, err)
-			require.Len(t, timers, 1)
+			require.Empty(t, timers)
 			trailer := testAttachmentMarker("document", "media/outbound/report.txt", "")
 			third.reply <- tickerTestResponse{text: answer + "\n\n" + trailer}
 			waitTicker(t, ctx, done)

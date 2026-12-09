@@ -466,7 +466,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			req = waitTicker(t, ctx, requests)
 			copied := shellFixtureJob(t, req, "copied-launch", conversation.ShellRunning).ID
 			require.NotEqual(t, id, copied)
-			require.Contains(t, shellFixtureToolResult(t, req, "copied-timer"), "manage_ticker is unavailable")
+			require.JSONEq(t, `{"tickers":[]}`, shellFixtureToolResult(t, req, "copied-timer"))
 			req.reply <- tickerTestResponse{text: "Copied input acknowledged"}
 			waitShellFixtureAnswer(t, ctx, outputs, thread, "Copied input acknowledged")
 

@@ -219,7 +219,8 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 		return fmt.Errorf("open workspace image base: %w", err)
 	}
 	defer imageRoot.Close()
-	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: imageRoot, Attachments: root})
+	channels := sqlite.NewChannels(store, sqlite.MediaRoots{Images: imageRoot, Attachments: root},
+		sqlite.WithTickerCommandRunner(tools.TickerCommandRunner(layout.WorkDir)))
 	var load func(context.Context) string
 	if cfg.Memory.Enabled {
 		channels.SetWorkspaceMemory(platforms)

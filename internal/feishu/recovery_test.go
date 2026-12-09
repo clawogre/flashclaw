@@ -472,9 +472,11 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			followUp.Event.Message.Content = new(string(content))
 			b.model = modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				assert.True(t, conversation.IsRestartTurn(ctx))
-				for _, def := range tools.ForTurn(ctx, nil).Definitions() {
-					assert.Contains(t, []string{"wait_for", "do_nothing"}, def.Name)
+				bound := tools.ForTurn(ctx, nil)
+				for _, def := range bound.Definitions() {
+					assert.Contains(t, []string{"wait_for", "do_nothing", "manage_ticker"}, def.Name)
 				}
+				assert.Contains(t, bound.Execute(ctx, "manage_ticker", `{"action":"remove","name":"invalid timer name"}`).Output, "name must be")
 				if err := b.receiver(restarted)(ctx, followUp); err != nil {
 					return "", err
 				}

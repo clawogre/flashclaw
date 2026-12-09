@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -133,6 +134,31 @@ func TestFormatTickerList(t *testing.T) {
 			Offset: len(utf16.Encode([]rune(prefix))),
 			Length: len(utf16.Encode([]rune(description))),
 		}}, reply.entities)
+	})
+
+	t.Run("literal maximum-length command across replies", func(t *testing.T) {
+		const start = "  # *fixture* 🕐\n"
+		command := start + strings.Repeat(" ", conversation.MaxTickerShellCommandBytes-len(start))
+		reply := formatTickerList([]conversation.Ticker{{
+			Name: "report", Description: "fixture", Command: &command,
+		}}, tickerTestStart)
+		require.Empty(t, reply.entities)
+		var joined strings.Builder
+		var parts int
+		for part := range chatcommands.TickerReplyParts(reply.text) {
+			require.LessOrEqual(t, utf16Units(part), conversation.MaxTextUnits)
+			if parts != 0 {
+				var ok bool
+				part, ok = strings.CutPrefix(part, "（续）\n")
+				require.True(t, ok)
+			}
+			joined.WriteString(part)
+			parts++
+		}
+		require.Equal(t, 2, parts)
+		_, got, ok := strings.Cut(joined.String(), "\n命令：\n")
+		require.True(t, ok)
+		assert.Equal(t, command, got)
 	})
 
 	t.Run("full topic with maximum length descriptions", func(t *testing.T) {

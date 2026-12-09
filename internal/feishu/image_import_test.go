@@ -124,7 +124,7 @@ func TestFeishuScopedImageImport(t *testing.T) {
 							assert.JSONEq(t, `{"type":"object","additionalProperties":false,"required":["path"],"properties":{"path":{"type":"string","minLength":1}}}`, string(def.Parameters))
 						}
 					}
-					assert.Equal(t, []string{"load_skill", "read_file", "write_file", "query_shell", "do_nothing", "get_image", "import_image", "wait_for"}, names)
+					assert.Equal(t, []string{"load_skill", "read_file", "write_file", "query_shell", "do_nothing", "get_image", "import_image", "wait_for", "manage_ticker"}, names)
 					if calls == 2 {
 						foreign = turn.Execute(ctx, "get_image", lookupArgs)
 						return reply, nil

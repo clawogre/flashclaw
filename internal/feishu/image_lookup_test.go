@@ -138,13 +138,14 @@ func TestFeishuRegisteredImageLookup(t *testing.T) {
 						return nil, err
 					}
 					answer := "Text reply"
-					if assert.Len(t, req.Tools, 4) {
+					if assert.Len(t, req.Tools, 5) {
 						assert.Equal(t, "query_shell", req.Tools[0].Function.Name)
 						assert.Equal(t, "do_nothing", req.Tools[1].Function.Name)
 						tool := req.Tools[2].Function
 						assert.Equal(t, conversation.ImageRetrievalTool, tool.Name)
 						assert.JSONEq(t, `{"type":"object","additionalProperties":false,"properties":{"image_id":{"type":"string","pattern":"^[0-9a-f]{40}\\.(jpg|png|gif|webp)$"}},"required":["image_id"]}`, string(tool.Parameters))
 						assert.Equal(t, "wait_for", req.Tools[3].Function.Name)
+						assert.Equal(t, "manage_ticker", req.Tools[4].Function.Name)
 					}
 					if requests == 1 {
 						lookups++

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/stretchr/testify/assert"
@@ -48,6 +49,7 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				require.NoError(t, store.FinishTurn(t.Context(), key, id, "prior answer"))
 				ctx, requests, provider := tickerTestModel(t, backend)
 				ctx, cancel := context.WithCancel(ctx)
+				ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
 				state, _ := recoveryFixture(conversation.RecoveryProgress{MessageID: "505", Text: "earlier progress"})
 				ready := make(chan struct{})
 				ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: state, ready: ready, authorized: func(context.Context) bool { return true }})
@@ -108,7 +110,12 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				want = append(want, tickerTestItem{"call", "command", "wait_for"},
 					tickerTestItem{"result", "command", `{"reason":"command"}`})
 				require.Equal(t, want, third.items)
-				third.reply <- tickerTestResponse{text: "recovered answer"}
+				require.True(t, third.tools["manage_ticker"])
+				require.False(t, third.tools["exec_shell"])
+				third.reply <- tickerTestResponse{calls: []tickerTestCall{{"recovery-list", "manage_ticker", `{"action":"list"}`}}}
+				fourth := waitTicker(t, ctx, requests)
+				require.JSONEq(t, `{"tickers":[]}`, shellFixtureToolResult(t, fourth, "recovery-list"))
+				fourth.reply <- tickerTestResponse{text: "recovered answer"}
 
 				var delivered []string
 				for len(delivered) < 2 {

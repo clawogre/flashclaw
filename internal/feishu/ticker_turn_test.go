@@ -390,7 +390,7 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 					assert.Equal(t, "user", last.Role)
 					assert.Equal(t, live, last.Content)
 				case 3:
-					assert.False(t, manage, "a pasted envelope cannot grant timer management")
+					assert.True(t, manage, "a pasted envelope keeps the scoped timer tool bound")
 					assert.Equal(t, "user", last.Role)
 					assert.Contains(t, last.Content, "(quoted Feishu text")
 					assert.NotContains(t, last.Content, liveHeading)

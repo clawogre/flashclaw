@@ -219,10 +219,10 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			require.Len(t, continued.items, len(want)+2)
 			require.Equal(t, want, continued.items[:len(want)])
 			require.Equal(t, tickerTestItem{kind: "call", id: "album-remove", text: "manage_ticker"}, continued.items[len(want)])
-			require.Contains(t, continued.items[len(want)+1].text, "manage_ticker is unavailable")
+			require.JSONEq(t, `{"tickers":[]}`, continued.items[len(want)+1].text)
 			timers, err := history.ListTickers(ctx, key, tickerTestStart)
 			require.NoError(t, err)
-			require.Len(t, timers, 1)
+			require.Empty(t, timers)
 			continued.reply <- tickerTestResponse{text: answer}
 			waitTicker(t, ctx, done)
 			_, rows := loadContextTestTurns(t, history, key)

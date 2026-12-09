@@ -17,7 +17,6 @@ func (in incoming) followUpText() bool {
 
 type turnInputOptions struct {
 	bound             *scopedTurnTickers
-	canManage         *bool
 	claimed           func() bool
 	report            func([]string)
 	inspectFile       func(context.Context, incoming) incoming
@@ -145,9 +144,6 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				opts.observeFollowUp(in)
 			}
 			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
-			if in.quotedTimer && opts.canManage != nil {
-				*opts.canManage = false
-			}
 		}
 		return batch, nil
 	})

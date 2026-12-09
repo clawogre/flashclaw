@@ -108,14 +108,18 @@ func TestRecordedFeishuTickerInput(t *testing.T) {
 	claims := 0
 	ctx := WithRecordedFeishuTickerSource(t.Context(), func(ctx context.Context, gotKey Key, turnID int64, limit int) (string, error) {
 		claims++
-		assert.Same(t, requestCtx, ctx)
+		assert.Equal(t, requestCtx.Done(), ctx.Done(), "claim inherits request cancellation")
+		gotRoom, ok := TickerRequestRoom(ctx)
+		require.True(t, ok)
 		assert.Equal(t, key, gotKey)
 		require.Len(t, history.turns, claims)
 		assert.Equal(t, history.turns[claims-1].ID, turnID)
 		if claims == 1 {
+			assert.Equal(t, room, gotRoom)
 			assert.Equal(t, 2, limit)
 			return want, history.AddTurnInputs(ctx, gotKey, turnID, want)
 		}
+		assert.Equal(t, math.MaxInt, gotRoom)
 		assert.Equal(t, 8, limit)
 		return "", nil
 	})

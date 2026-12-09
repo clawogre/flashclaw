@@ -53,7 +53,22 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 			}
 		}
 	case chatcommands.Tickers:
-		notice, err = b.listTickers(ctx, in, key)
+		var plain bool
+		notice, plain, err = b.listTickers(ctx, in, key)
+		if err == nil && plain {
+			i := 0
+			for part := range chatcommands.TickerReplyParts(notice) {
+				delivery := in
+				if i != 0 {
+					delivery.replyUUIDSuffix += fmt.Sprintf("\x00tickers_%d", i)
+				}
+				if err := b.sendCommandPost(ctx, delivery, plainPost(part)); err != nil {
+					return err
+				}
+				i++
+			}
+			return nil
+		}
 	case chatcommands.Models, chatcommands.Providers:
 		return b.serveMenu(ctx, in, key)
 	default:
@@ -73,34 +88,39 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 }
 
 func (b bot) commandReply(ctx context.Context, in incoming, text string) error {
+	return b.sendCommandPost(ctx, in, richText(text))
+}
+
+func (b bot) sendCommandPost(ctx context.Context, in incoming, content string) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	debugTracker(ctx).SetPhase(busyturn.Send)
 	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
-	err := b.reply(request, in, richText(text))
+	err := b.reply(request, in, content)
 	if err != nil {
 		b.reportFinalFailure(err)
 	}
 	return err
 }
 
-func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key) (string, error) {
+func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key) (string, bool, error) {
 	store, err := b.bindTickers(ctx, key, scopeFor(b.cfg, in))
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	now := time.Now()
 	cmd := conversation.TickerCommand{Action: "list"}
 	result, err := cmd.Execute(ctx, store, key, now)
 	if err != nil {
-		return "", err
+		return "", false, err
 	}
 	if len(result.Tickers) == 0 {
-		return "当前聊天没有定时器。", nil
+		return "当前聊天没有定时器。", false, nil
 	}
 	var text strings.Builder
+	var plain bool
 	fmt.Fprintf(&text, "🗓️ 当前聊天的定时器（%d 个）", len(result.Tickers))
 	for _, ticker := range result.Tickers {
 		fmt.Fprintf(&text, "\n\n%s\n间隔：每 %d 分钟\n下次：%s", ticker.Name, ticker.IntervalMinutes, chatcommands.TickerTime(ticker.NextAt, now))
@@ -110,6 +130,8 @@ func (b bot) listTickers(ctx context.Context, in incoming, key conversation.Key)
 			fmt.Fprintf(&text, "\n到期：%s", chatcommands.TickerTime(*ticker.ExpiresAt, now))
 		}
 		text.WriteString("\n" + ticker.Description)
+		chatcommands.AppendTickerCommand(&text, ticker)
+		plain = plain || ticker.Command != nil
 	}
-	return text.String(), nil
+	return text.String(), plain, nil
 }

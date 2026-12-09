@@ -19,8 +19,9 @@ import (
 // Channels binds the service's serial channel workers to a shared database and
 // media roots. The caller keeps the database and roots open until workers stop.
 type Channels struct {
-	store *Store
-	roots MediaRoots
+	store            *Store
+	roots            MediaRoots
+	runTickerCommand conversation.TickerCommandRunner
 
 	mu              sync.Mutex
 	recovered       map[Scope]bool
@@ -30,8 +31,18 @@ type Channels struct {
 	excludeMemory   bool
 }
 
-func NewChannels(store *Store, roots MediaRoots) *Channels {
-	return &Channels{store: store, roots: roots, recovered: make(map[Scope]bool)}
+type ChannelOption func(*Channels)
+
+func WithTickerCommandRunner(run conversation.TickerCommandRunner) ChannelOption {
+	return func(c *Channels) { c.runTickerCommand = run }
+}
+
+func NewChannels(store *Store, roots MediaRoots, options ...ChannelOption) *Channels {
+	c := &Channels{store: store, roots: roots, recovered: make(map[Scope]bool)}
+	for _, option := range options {
+		option(c)
+	}
+	return c
 }
 
 type ChannelSession struct {
@@ -69,6 +80,7 @@ func (c *Channels) BindExisting(ctx context.Context, identity Identity, key conv
 }
 
 func (c *Channels) openSession(ctx context.Context, history *TextHistory, key conversation.Key, model conversation.Model) (*ChannelSession, error) {
+	history.runTickerCommand = c.runTickerCommand
 	if key == (conversation.Key{}) {
 		// Feishu needs a local engine key only. Authorization uses native IDs.
 		id := history.scope.ID()
