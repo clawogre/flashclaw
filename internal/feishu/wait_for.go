@@ -12,7 +12,7 @@ import (
 const maxFollowUps = 8
 
 func (in incoming) followUpText() bool {
-	return in.command == "" && !in.image && !in.hasFileCandidate() && in.text != "" && (in.group || in.privateAuthorized)
+	return in.command == "" && in.postNotice == "" && !in.image && !in.hasFileCandidate() && in.text != "" && (in.group || in.privateAuthorized)
 }
 
 type turnInputOptions struct {

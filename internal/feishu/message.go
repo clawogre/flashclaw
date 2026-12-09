@@ -23,6 +23,8 @@ type incoming struct {
 	text              string
 	image             bool
 	imageKey          string
+	postMedia         *postMediaBatch
+	postNotice        string
 	fileBody          *string
 	fileParent        string
 	fileErr           error
@@ -95,7 +97,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		in.imageKey = parseImageKey(value(msg.Content))
 		return in, messageKey{}
 	case "post":
-		return classifyGroupImagePost(cfg, msg, in), messageKey{}
+		return classifyRichPost(cfg, msg, in), messageKey{}
 	case "text":
 	default:
 		return incoming{}, messageKey{}

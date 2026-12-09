@@ -104,7 +104,11 @@ func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.R
 }
 
 func (in incoming) hasFileCandidate() bool {
-	return in.fileBody != nil || in.fileParent != ""
+	return in.fileBody != nil || in.fileParent != "" || in.hasPostFiles()
+}
+
+func (in incoming) hasPostFiles() bool {
+	return in.postMedia != nil && len(in.postMedia.fileBodies) != 0
 }
 
 func (in incoming) pendingFileCheck() bool {

@@ -29,13 +29,13 @@ func TestFeishuFileIngress(t *testing.T) {
 	)
 	pathLine := regexp.MustCompile(`(?m)^本地路径：(".*")$`)
 	for _, tc := range []struct {
-		name, chat, parent, parentChat, parentType, body string
-		group, bareFile, unstructured, noMention, deny   bool
-		onlyMention, downloadFail, oversized, badDisk    bool
-		wantLookup, wantDownload, wantFile, wantText     bool
-		wantNotice, deleted, stopBeforeInput             bool
-		removeParent                                     string
-		jsonError                                        bool
+		name, chat, parent, parentChat, parentType, body     string
+		group, bareFile, post, unstructured, noMention, deny bool
+		onlyMention, downloadFail, oversized, badDisk        bool
+		wantLookup, wantDownload, wantFile, wantText         bool
+		wantNotice, deleted, stopBeforeInput                 bool
+		removeParent                                         string
+		jsonError                                            bool
 	}{
 		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
 		{name: "recreate media", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media"},
@@ -43,6 +43,12 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true},
 		{name: "private malformed file", chat: "oc_private", body: `{"file_name":"hello.pdf"}`, wantNotice: true},
 		{name: "private traversal", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"../hello.pdf"}`, wantNotice: true},
+		{name: "private pure media post", chat: "oc_private", post: true, wantDownload: true, wantFile: true,
+			body: `{"content":[[{"tag":"media","file_key":"file_v3_fixture","file_name":"报告.pdf","image_key":"cover"}]]}`},
+		{name: "group pure media post", chat: "oc_group", group: true, post: true, wantDownload: true, wantFile: true,
+			body: `{"content":[[` + postAt + `,{"tag":"media","file_key":"file_v3_fixture","file_name":"报告.pdf"}]]}`},
+		{name: "media post does not accept a URL or image key as a file", chat: "oc_private", post: true, wantNotice: true,
+			body: `{"content":[[{"tag":"media","url":"https://example.invalid/video.mp4","image_key":"file_v3_fixture"}]]}`},
 		{name: "private foreign principal", chat: "oc_private", deny: true},
 		{name: "bare group file", chat: "oc_group", group: true, bareFile: true, noMention: true},
 		{name: "group quote", chat: "oc_group", group: true, parent: "om_parent", wantLookup: true, wantDownload: true, wantFile: true},
@@ -83,7 +89,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			const apiPrefix = "/open-apis/im/v1/messages/"
 			var lookups, downloads int
 			wantSource := "om_first"
-			if tc.group {
+			if tc.group && !tc.post {
 				wantSource = tc.parent
 			}
 			var replies, replyUUIDs []string
@@ -180,6 +186,9 @@ func TestFeishuFileIngress(t *testing.T) {
 			m.ChatId, m.ParentId = new(tc.chat), new(tc.parent)
 			if !tc.group || tc.bareFile {
 				m.MessageType, m.Content = new("file"), new(fileBody)
+			}
+			if tc.post {
+				m.MessageType = new("post")
 			}
 			if tc.body != "" {
 				m.Content = new(tc.body)
@@ -302,7 +311,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			var path string
 			require.NoError(t, json.Unmarshal([]byte(matches[1]), &path))
 			name := "报告.pdf"
-			if tc.body != "" {
+			if tc.body != "" && !tc.post {
 				name = "archive.zip"
 			}
 			assert.Contains(t, inputs[0], "文件名："+fmt.Sprintf("%q", name))
@@ -325,7 +334,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			history, err := store.History(ctx, own, 0, 1<<63-1, 10)
 			require.NoError(t, err)
 			require.Len(t, history, 1)
-			if tc.group {
+			if tc.group && !tc.post {
 				if !tc.onlyMention {
 					assert.True(t, strings.HasPrefix(inputs[0], "review\n\n"))
 				}

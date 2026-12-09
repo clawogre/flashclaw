@@ -110,8 +110,24 @@ func (s *Session) ReplyWithInput(ctx context.Context, input UserInput) (string, 
 // user text. The channel's begin function commits the file and input together.
 func (s *Session) ReplyWithAttachmentInput(ctx context.Context, input UserInput, attachment string,
 	begin func(context.Context, Key, UserInput, string) (int64, error)) (string, error) {
+	return s.ReplyWithMediaInput(ctx, input, attachment, nil, nil, begin)
+}
+
+// ReplyWithMediaInput preserves file metadata and typed image references in a
+// single turn. The channel's begin function must commit the whole bundle.
+func (s *Session) ReplyWithMediaInput(ctx context.Context, input UserInput, attachment string, imageIDs []string, images vision.Storage,
+	begin func(context.Context, Key, UserInput, string) (int64, error)) (string, error) {
 	if begin == nil {
 		return "", errors.New("missing attachment turn persistence")
+	}
+	if len(imageIDs) != 0 {
+		if err := ValidateImageIDs(imageIDs); err != nil {
+			return "", err
+		}
+		if images == nil {
+			return "", vision.ErrImageStoreUnavailable
+		}
+		ctx = WithImageStore(ctx, images)
 	}
 	input = input.normalized()
 	if input.Text != "" {
@@ -119,7 +135,7 @@ func (s *Session) ReplyWithAttachmentInput(ctx context.Context, input UserInput,
 	}
 	input.Text += attachment
 	ctx = context.WithValue(ctx, initialUserInputKey{}, initialUserInput{input: input, begin: begin})
-	return s.reply(ctx, input.Text, input.Text, nil, nil)
+	return s.reply(ctx, input.Text, input.Text, nil, imageIDs)
 }
 
 // ReplyWithAttachmentMetadata preserves complete runtime-generated group metadata.
@@ -197,7 +213,10 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	if prepare == nil && id == 0 {
 		endBegin := observeTurnPersistence(ctx)
 		initial, hasInitial := ctx.Value(initialUserInputKey{}).(initialUserInput)
-		if len(imageIDs) != 0 {
+		if initial.begin != nil {
+			target, _ := ctx.Value(replyTargetKey{}).(string)
+			id, err = initial.begin(ctx, s.key, initial.input, limit(target))
+		} else if len(imageIDs) != 0 {
 			store, ok := s.store.(interface {
 				BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
 			})
@@ -213,9 +232,6 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 			} else {
 				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
 			}
-		} else if initial.begin != nil {
-			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = initial.begin(ctx, s.key, initial.input, limit(target))
 		} else if store, ok := s.store.(interface {
 			BeginUserTurn(context.Context, Key, UserInput, string) (int64, error)
 		}); ok && hasInitial {
