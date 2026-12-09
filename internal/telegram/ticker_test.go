@@ -717,11 +717,7 @@ func checkTickerEvents(t *testing.T, input string, minutes ...int) {
 
 func checkTickerDisplay(t *testing.T, got contextTestOutput, method, text, id string) {
 	t.Helper()
-	gotText := got.form.Get("text")
-	if got.method == "sendRichMessage" {
-		gotText = testRichMarkdown(t, got.form.Get("rich_message"))
-	}
-	checkTickerDisplayText(t, got, method, gotText, text, id)
+	checkTickerDisplayText(t, got, method, testDisplayText(t, got.form), text, id)
 }
 
 func tickerProgressBeforeReply(t *testing.T, ctx context.Context, outputs <-chan contextTestOutput, answer string) string {

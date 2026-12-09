@@ -120,7 +120,9 @@ func editRichProgress(ctx context.Context, b *bot.Bot, key conversation.Key, id 
 // Keep its request and response handling while dropping that multipart field.
 func omitProgressEditText(req *http.Request) (*http.Request, error) {
 	defer req.Body.Close()
-	form, err := req.MultipartReader()
+	// MultipartReader marks its request as consumed for ParseMultipartForm.
+	// Read from a clone so that marker does not leak to the rebuilt request.
+	form, err := req.Clone(req.Context()).MultipartReader()
 	if err != nil {
 		return nil, fmt.Errorf("read rich progress edit form: %w", err)
 	}
