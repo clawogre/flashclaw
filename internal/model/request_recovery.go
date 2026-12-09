@@ -18,10 +18,16 @@ func EncodeWithPrefixRecovery(encode func() ([]byte, error), recoverPrefix *func
 	recover := *recoverPrefix
 	*recoverPrefix = nil
 	prefix, recoveryErr := recover()
-	if recoveryErr != nil {
-		return nil, errors.Join(err, recoveryErr)
+	if recoveryErr == nil {
+		recoveryErr = replace(prefix)
 	}
-	if recoveryErr := replace(prefix); recoveryErr != nil {
+	if recoveryErr != nil {
+		if errors.Is(err, conversation.ErrTickerRequestRoom) {
+			if errors.Is(recoveryErr, conversation.ErrRequestPrefixUnchanged) {
+				return body, err
+			}
+			return nil, recoveryErr
+		}
 		return nil, errors.Join(err, recoveryErr)
 	}
 	return encode()

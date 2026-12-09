@@ -27,8 +27,11 @@ func (h *TextHistory) prepareTickerEvents(ctx context.Context, key conversation.
 		return nil, errors.New("invalid ticker claim size")
 	}
 	events, err := h.store.TickerEvents(ctx, h.scope, limit, false)
-	if err != nil {
-		return nil, err
+	if err != nil || len(events) == 0 {
+		return events, err
+	}
+	if probe := conversation.TickerRequestProbe(ctx); probe != nil {
+		return h.fitTickerEvents(ctx, key, target, events, probe)
 	}
 	room, bounded := conversation.TickerRequestRoom(ctx)
 	room -= tickerBatchWireOverhead
@@ -48,6 +51,40 @@ func (h *TextHistory) prepareTickerEvents(ctx context.Context, key conversation.
 		}
 	}
 	return events, nil
+}
+
+func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key, target EventTarget, events []TimerEvent, probe func(string) error) ([]TimerEvent, error) {
+	fits := func(size int) error {
+		return probe(h.renderTicker(toTickerEvents(events[:size])))
+	}
+	for i := range events {
+		event := &events[i]
+		if event.Command == nil || event.Result != nil {
+			continue
+		}
+		// Check the candidate before executing a command whose result is
+		// not yet saved. A retry can then load the result without rerunning it.
+		if err := fits(i + 1); err != nil {
+			if !errors.Is(err, conversation.ErrTickerRequestRoom) {
+				return nil, err
+			}
+			events = events[:i]
+			break
+		}
+		if err := h.prepareTickerCommand(ctx, key, target, event); err != nil {
+			return nil, err
+		}
+	}
+	for size := len(events); size > 0; size-- {
+		err := fits(size)
+		if err == nil {
+			return events[:size], nil
+		}
+		if !errors.Is(err, conversation.ErrTickerRequestRoom) {
+			return nil, err
+		}
+	}
+	return nil, conversation.ErrTickerRequestRoom
 }
 
 func tickerBatchPrefix(events []TimerEvent, size int) ([]TimerEvent, error) {

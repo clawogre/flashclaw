@@ -234,7 +234,17 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		recoverRoom := func(serialize func() ([]byte, error)) ([]byte, error) {
 			return model.EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
 		}
-		body, err := conversation.PrepareModelRequest(ctx, func() int {
+		requestCtx := conversation.WithTickerRequestProbe(ctx, func(text string) error {
+			candidate := append(input, userInput(text))
+			request := maps.Clone(req)
+			request["input"] = candidate
+			_, err := m.encodeInference(request, "model.complete", candidate, imageParts)
+			if model.IsLocalImageOverflow(err) || errors.Is(err, errCodexRequestTooLarge) {
+				return conversation.ErrTickerRequestRoom
+			}
+			return err
+		})
+		body, err := conversation.PrepareModelRequest(requestCtx, func() int {
 			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()
 			}

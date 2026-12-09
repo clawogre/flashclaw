@@ -46,7 +46,32 @@ func AcknowledgeTickerRequest(ctx context.Context) error {
 	return nil
 }
 
+type tickerRequestProbeKey struct{}
+
+// WithTickerRequestProbe supplies a provider's local encoder check for a
+// candidate timer user message. ErrTickerRequestRoom means it does not fit.
+func WithTickerRequestProbe(ctx context.Context, probe func(string) error) context.Context {
+	return context.WithValue(ctx, tickerRequestProbeKey{}, probe)
+}
+
+// TickerRequestProbe returns the encoder check for the current request.
+func TickerRequestProbe(ctx context.Context) func(string) error {
+	probe, _ := ctx.Value(tickerRequestProbeKey{}).(func(string) error)
+	return probe
+}
+
 type tickerRequestRecovery func(func() ([]byte, error)) ([]byte, error)
+
+func retryTickerRequest(recoverRoom tickerRequestRecovery, body []byte, err error, retry func() ([]byte, error)) ([]byte, error) {
+	first := true
+	return recoverRoom(func() ([]byte, error) {
+		if first {
+			first = false
+			return body, err
+		}
+		return retry()
+	})
+}
 
 type tickerFirstRequestKey struct{}
 
@@ -108,7 +133,7 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 		input, err := take(ctx, maxBytes()-len(body))
 		if errors.Is(err, ErrTickerRequestRoom) {
 			if recoverRoom != nil {
-				recovered, retryErr := recoverRoom(func() ([]byte, error) {
+				recovered, retryErr := retryTickerRequest(recoverRoom, body, err, func() ([]byte, error) {
 					next, err := encodeBatch()
 					if err != nil {
 						return nil, err
@@ -153,13 +178,16 @@ func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes
 	prepare := func(body []byte) error {
 		room := maxBytes() - len(body)
 		limit := min(tickerRequestLimit(room), maxRecordedTickerEvents)
+		if TickerRequestProbe(ctx) != nil {
+			limit = maxRecordedTickerEvents
+		}
 		var err error
 		input, commit, err = gate.prepare(withTickerRequestRoom(ctx, room), max(1, limit))
 		return err
 	}
 	err = prepare(body)
 	if errors.Is(err, ErrTickerRequestRoom) && recoverRoom != nil {
-		_, err = recoverRoom(func() ([]byte, error) {
+		_, err = retryTickerRequest(recoverRoom, body, err, func() ([]byte, error) {
 			next, err := encodeBatch()
 			if err != nil {
 				return nil, err

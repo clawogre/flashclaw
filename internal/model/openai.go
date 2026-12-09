@@ -257,7 +257,16 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 		input.Messages[0].Content = &prompt
 		encodeBatch := func() ([]byte, error) { return input.encodeInference("model.complete", imageParts) }
-		body, err := conversation.PrepareModelRequest(ctx, func() int {
+		requestCtx := conversation.WithTickerRequestProbe(ctx, func(text string) error {
+			candidate := input
+			candidate.Messages = append(candidate.Messages, openAIMessage{Role: "user", Content: &text})
+			_, err := candidate.encodeInference("model.complete", imageParts)
+			if IsLocalImageOverflow(err) || errors.Is(err, errOpenAIToolRequestTooLarge) || errors.Is(err, errGeminiRequestTooLarge) {
+				return conversation.ErrTickerRequestRoom
+			}
+			return err
+		})
+		body, err := conversation.PrepareModelRequest(requestCtx, func() int {
 			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) {
 			return encode(encodeBatch)

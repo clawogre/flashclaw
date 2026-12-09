@@ -209,21 +209,30 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 		}, nil
 	}
 	room := 2112
+	var exactOffset *int
 	interrupted := errors.New("synthetic transport interruption")
 	interrupt := true
 	provider := tickerBoundaryModel(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		encode := func() ([]byte, error) { return json.Marshal(messages) }
 		base, err := encode()
 		require.NoError(t, err)
-		body, err := conversation.PrepareModelRequest(ctx, func() int { return len(base) + room },
-			func(batch []string) {
-				for _, text := range batch {
-					messages = append(messages, conversation.Message{Role: "user", Content: text})
-				}
-			}, encode, encode)
+		limit := len(base) + room
+		if exactOffset != nil {
+			events, err := store.TickerEvents(ctx, scope, 1, false)
+			require.NoError(t, err)
+			require.Len(t, events, 1)
+			require.NotNil(t, events[0].Result)
+			full, err := json.Marshal(append(messages, conversation.Message{
+				Role: "user", Content: h.renderTicker(toTickerEvents(events)),
+			}))
+			require.NoError(t, err)
+			limit = len(full) + *exactOffset
+		}
+		body, err := prepareTickerBoundaryRequest(ctx, &messages, limit, nil)
 		if err != nil {
 			return "", err
 		}
+		assert.Len(t, body, limit-1)
 		assert.Contains(t, string(body), "failed_to_wait")
 		assert.Contains(t, messages[len(messages)-1].Content, strings.Repeat(`\u003cé`, 2048))
 		assert.Equal(t, "user", messages[len(messages)-1].Role)
@@ -253,7 +262,21 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 	assert.Zero(t, id)
 	assert.Equal(t, 1, runs)
 
-	room = 64 << 10
+	saved, err := store.TickerEvents(ctx, scope, 1, false)
+	require.NoError(t, err)
+	require.Len(t, saved, 1)
+	require.NotNil(t, saved[0].Result)
+
+	exactOffset = new(-1)
+	_, id, err = session.ReplyToTicker(ctx, h.PrepareTickerTurn(nil))
+	require.ErrorIs(t, err, conversation.ErrTickerRequestRoom)
+	assert.Zero(t, id)
+	pending, err := store.TickerEvents(ctx, scope, 1, false)
+	require.NoError(t, err)
+	assert.Equal(t, saved, pending)
+	assert.Equal(t, 1, runs)
+
+	exactOffset = new(1)
 	_, id, err = session.ReplyToTicker(ctx, h.PrepareTickerTurn(nil))
 	require.ErrorIs(t, err, interrupted)
 	assert.Positive(t, id)
@@ -274,6 +297,92 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 	assert.Positive(t, id)
 	assert.Equal(t, "fixture response", reply)
 	assert.Equal(t, 1, runs)
+}
+
+func prepareTickerBoundaryRequest(ctx context.Context, messages *[]conversation.Message, limit int, recoverRoom func(func() ([]byte, error)) ([]byte, error)) ([]byte, error) {
+	encode := func() ([]byte, error) { return json.Marshal(*messages) }
+	ctx = conversation.WithTickerRequestProbe(ctx, func(text string) error {
+		body, err := json.Marshal(append(*messages, conversation.Message{Role: "user", Content: text}))
+		if err == nil && len(body) > limit {
+			return conversation.ErrTickerRequestRoom
+		}
+		return err
+	})
+	return conversation.PrepareModelRequest(ctx, func() int { return limit }, func(batch []string) {
+		for _, text := range batch {
+			*messages = append(*messages, conversation.Message{Role: "user", Content: text})
+		}
+	}, encode, encode, recoverRoom)
+}
+
+func TestBusyTickerRequestSelectsLongestFittingPrefix(t *testing.T) {
+	ctx := t.Context()
+	store, _ := fixtureStore(t)
+	scope := fixtureScope(t, store, "telegram", "root")
+	key := conversation.Key{ChatID: 83}
+	h := &TextHistory{store: store, scope: scope, key: key, authorize: allowFixture}
+	runs := 0
+	h.runTickerCommand = func(context.Context, string) (conversation.TickerCommandResult, error) {
+		runs++
+		return conversation.TickerCommandResult{
+			StartedAt: fixtureTime.Add(time.Second), Status: string(conversation.ShellWaitFailed),
+			Stdout: strings.Repeat("<é", 2048),
+		}, nil
+	}
+	for i, name := range []string{"head", "tail"} {
+		require.NoError(t, h.SetTicker(ctx, key, conversation.Ticker{
+			Name: name, Command: &name, Description: "fixture " + name,
+			NextAt: fixtureTime.Add(time.Duration(i) * time.Second), IntervalMinutes: 3,
+		}))
+	}
+	fired, err := store.FireTickers(ctx, scope, fixtureTime.Add(time.Second), 2)
+	require.NoError(t, err)
+	require.Equal(t, 2, fired)
+
+	// Prepare both results without committing their turn.
+	_, commit, err := h.PrepareTickerTurn(nil)(ctx, key, 2)
+	require.NoError(t, err)
+	require.NotNil(t, commit)
+	saved, err := store.TickerEvents(ctx, scope, 2, false)
+	require.NoError(t, err)
+	require.Len(t, saved, 2)
+	assert.Equal(t, 2, runs)
+
+	ctx = conversation.WithRecordedTickerSource(ctx, func(ctx context.Context, key conversation.Key, id int64, limit int) (string, error) {
+		return h.ClaimTickerInputs(ctx, key, id, limit, nil)
+	})
+	provider := tickerBoundaryModel(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		want := h.renderTicker(toTickerEvents(saved[:1]))
+		full, err := json.Marshal(append(messages, conversation.Message{Role: "user", Content: want}))
+		require.NoError(t, err)
+		messages = append([]conversation.Message{{Role: "system", Content: strings.Repeat("x", 1024)}}, messages...)
+		recovered := false
+		body, err := prepareTickerBoundaryRequest(ctx, &messages, len(full)+1, func(retry func() ([]byte, error)) ([]byte, error) {
+			_, err := retry()
+			require.ErrorIs(t, err, conversation.ErrTickerRequestRoom)
+			messages = messages[1:]
+			recovered = true
+			return retry()
+		})
+		require.NoError(t, err)
+		assert.True(t, recovered)
+		assert.Equal(t, full, body)
+		pending, err := store.TickerEvents(ctx, scope, 2, false)
+		require.NoError(t, err)
+		assert.Equal(t, saved, pending)
+		_, release, err := conversation.DispatchModelRequest(ctx)
+		require.NoError(t, err)
+		defer release()
+		require.NoError(t, conversation.AcknowledgeTickerRequest(ctx))
+		return "fixture response", nil
+	})
+	reply, err := conversation.New(provider, h, key).Reply(ctx, "fixture user input")
+	require.NoError(t, err)
+	assert.Equal(t, "fixture response", reply)
+	pending, err := store.TickerEvents(ctx, scope, 2, false)
+	require.NoError(t, err)
+	assert.Equal(t, saved[1:], pending)
+	assert.Equal(t, 2, runs)
 }
 
 func TestTickerCommandResultCannotCrossReset(t *testing.T) {

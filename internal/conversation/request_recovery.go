@@ -5,6 +5,9 @@ import (
 	"errors"
 )
 
+// ErrRequestPrefixUnchanged means compaction could not shorten the prior history.
+var ErrRequestPrefixUnchanged = errors.New("prior history could not be shortened")
+
 type requestRecoveryKey struct{}
 
 type requestRecovery struct {
@@ -35,7 +38,7 @@ func (s *Session) withRequestRecovery(ctx context.Context, id int64, text string
 				return nil, err
 			}
 			if result.Outcome != CompactionApplied {
-				return nil, errors.New("prior history could not be shortened")
+				return nil, ErrRequestPrefixUnchanged
 			}
 			messages, err := s.rebuildReplyMessages(ctx, id, text)
 			if err != nil {
