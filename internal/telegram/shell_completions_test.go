@@ -822,3 +822,84 @@ func TestShellCompletionProviderRequestBudget(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	workspace := shellCompletionWorkspace(t)
+	lane := openTestLane(t, tickerTestKey)
+	var jobs sqlite.ChannelJobs
+	jobs.Bind(lane.ChannelSession)
+	scope := conversation.ShellJobScope{Key: tickerTestKey}
+	shells := tools.NewScopedBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 100*time.Millisecond),
+		&jobs, []int64{scope.ChatID}, false, workspace, zap.NewNop(), nil)
+	t.Cleanup(shells.Close)
+	primary, foreign := newTopicInbox(), newTopicInbox()
+	observing := make(chan struct{}, 2)
+	turn := shells.WithTools(ctx, scope, func() bool { return true })
+	turn = tools.WithTelegramWait(turn, func(ctx context.Context) tools.WaitReason {
+		observing <- struct{}{}
+		return primary.waitFor(ctx, nil, true, nil, zap.NewNop())
+	})
+	turn = lane.Session.WithSessionID(turn)
+	bound := tools.ForTurn(turn, nil)
+	start := bound.Execute(turn, "exec_shell", `{"command":"printf fixture; while [[ ! -e release ]]; do sleep .01; done","description":"Wait for fixture"}`)
+	var job conversation.ShellJob
+	require.NoError(t, json.Unmarshal([]byte(start.Output), &job))
+	require.Equal(t, conversation.ShellRunning, job.State)
+	require.Eventually(t, func() bool {
+		got, err := jobs.ReadShellJob(ctx, scope, job.ID)
+		return err == nil && got.Stdout == "fixture"
+	}, 2*time.Second, 10*time.Millisecond)
+
+	query := func() string {
+		return bound.Execute(turn, "query_shell", fmt.Sprintf(`{"id":%q}`, job.ID)).Output
+	}
+	check := func(output string) {
+		t.Helper()
+		var got conversation.ShellJob
+		require.NoError(t, json.Unmarshal([]byte(output), &got))
+		require.Equal(t, job.ID, got.ID)
+		require.Equal(t, conversation.ShellRunning, got.State)
+		require.Equal(t, "fixture", got.Stdout)
+		require.Nil(t, got.ExitCode)
+	}
+	queued := incoming{text: "already queued"}
+	require.True(t, primary.enqueue(queued))
+	<-primary.arrived
+	check(query())
+	waitTicker(t, ctx, observing)
+	require.Equal(t, []incoming{queued}, primary.drainFollowUps(maxFollowUps, nil))
+
+	result := make(chan string, 1)
+	go func() { result <- query() }()
+	waitTicker(t, ctx, observing)
+	require.True(t, foreign.enqueue(incoming{text: "another topic"}))
+	select {
+	case output := <-result:
+		t.Fatalf("another topic woke query: %s", output)
+	case <-time.After(50 * time.Millisecond):
+	}
+	live := incoming{text: "arrived during query"}
+	require.True(t, primary.enqueue(live))
+	check(waitTicker(t, ctx, result))
+	require.Equal(t, []incoming{live}, primary.drainFollowUps(maxFollowUps, nil))
+
+	go func() { result <- query() }()
+	waitTicker(t, ctx, observing)
+	blocked := incoming{attachment: &attachment{kind: "photo"}}
+	text := incoming{text: "behind attachment"}
+	require.True(t, primary.enqueue(blocked))
+	require.True(t, primary.enqueue(text))
+	select {
+	case output := <-result:
+		t.Fatalf("ineligible topic input woke query: %s", output)
+	case <-time.After(50 * time.Millisecond):
+	}
+	command := incoming{command: commandNew}
+	require.True(t, primary.enqueue(command))
+	check(waitTicker(t, ctx, result))
+	for _, want := range []incoming{blocked, text, command} {
+		require.Equal(t, want, primary.next())
+	}
+}

@@ -297,7 +297,7 @@ func TestShellCompletionFailureShowsExitProgress(t *testing.T) {
 	notice.turnID, _, err = store.History.ClaimShellExits(t.Context(), notice.scope, 0, 1)
 	require.NoError(t, err)
 	require.Positive(t, notice.turnID)
-	serveShellCompletion(t.Context(), b, session, newTopicInbox(), notice, zap.New(core))
+	serveShellCompletion(t.Context(), b, session, newTopicInbox(), notice, nil, zap.New(core))
 	require.Len(t, outputs, 1)
 	out := <-outputs
 	assert.Equal(t, "sendMessage", out.method)

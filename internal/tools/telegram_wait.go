@@ -57,7 +57,20 @@ func WithFeishuWait(ctx context.Context, timerWake bool, wait func(context.Conte
 	return withWait(ctx, waitDefinition("Feishu", description), wait, resume)
 }
 
+type turnInputObserverKey struct{}
+
+type turnInputObserver struct {
+	wait   func(context.Context) WaitReason
+	resume func(WaitReason)
+}
+
+// WithTurnInputObserver binds a queue observer without registering wait_for.
+func WithTurnInputObserver(ctx context.Context, wait func(context.Context) WaitReason) context.Context {
+	return context.WithValue(ctx, turnInputObserverKey{}, turnInputObserver{wait: wait})
+}
+
 func withWait(ctx context.Context, def Definition, wait func(context.Context) WaitReason, resume func(WaitReason)) context.Context {
+	ctx = context.WithValue(ctx, turnInputObserverKey{}, turnInputObserver{wait: wait, resume: resume})
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
 		var input struct {
 			Seconds int `json:"seconds"`
