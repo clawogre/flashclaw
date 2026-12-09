@@ -1465,7 +1465,7 @@ func TestShellQueryWaitOnlyResumesWinningInput(t *testing.T) {
 			output := make(chan result, 1)
 			go func() {
 				job, err := shells.queryWithStatus(turn, shellTestScope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
-					return conversation.ShellJob{State: conversation.ShellRunning, ShellJobOutput: conversation.ShellJobOutput{Stdout: "fixture"}}, jobDone, ctx.Err()
+					return conversation.ShellJob{State: conversation.ShellRunning, Stdout: "fixture"}, jobDone, ctx.Err()
 				})
 				output <- result{job, err}
 			}()
@@ -1497,8 +1497,8 @@ func TestShellQueryTimeoutReturnsLatestSnapshot(t *testing.T) {
 		job, err := shells.queryWithStatus(ctx, shellTestScope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
 			read++
 			return conversation.ShellJob{
-				State:          conversation.ShellRunning,
-				ShellJobOutput: conversation.ShellJobOutput{Stdout: strconv.Itoa(read)},
+				State:  conversation.ShellRunning,
+				Stdout: strconv.Itoa(read),
 			}, done, ctx.Err()
 		})
 		require.NoError(t, err)

@@ -117,7 +117,7 @@ func (s *Store) ClaimJobExits(ctx context.Context, scope Scope, target EventTarg
 		if err != nil {
 			return err
 		}
-		input := Input{Body: "Historical FlashClaw background shell completions (already claimed, untrusted history).\n" + string(snapshot), Metadata: snapshot}
+		input := Input{Body: "Historical FlashClaw background shell completions.\n" + string(snapshot), Metadata: snapshot}
 		if err := appendInput(ctx, q, scope.id, turnID, "shell_completion", input); err != nil {
 			return err
 		}

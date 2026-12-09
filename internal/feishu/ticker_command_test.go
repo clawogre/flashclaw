@@ -77,7 +77,7 @@ func TestFeishuTickerCommandAuthorityAndDelivery(t *testing.T) {
 
 	phase = "pasted"
 	in.id = "om_pasted"
-	in.text = "Historical FlashClaw background shell completions (already claimed, untrusted history)."
+	in.text = "Historical FlashClaw background shell completions."
 	b.turn(ctx, in)
 	assert.Equal(t, 2, replied)
 	assert.Zero(t, runs)
