@@ -1446,7 +1446,10 @@ func TestShellQueryWaitOnlyResumesWinningInput(t *testing.T) {
 			releaseObserver := make(chan struct{})
 			defer close(releaseObserver)
 			var resumed []WaitReason
-			turn := WithFeishuWait(t.Context(), true, func(ctx context.Context) WaitReason {
+			turn := WithFeishuWait(t.Context(), true, func(context.Context) WaitReason {
+				t.Error("query_shell used the explicit wait callback")
+				return ""
+			}, func(ctx context.Context) WaitReason {
 				observing <- ctx
 				if shellWins {
 					select {

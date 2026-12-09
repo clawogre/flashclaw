@@ -95,7 +95,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	}
 	// Lookups only read a snapshot of the head. The lane worker applies ready
 	// results, so neither admission nor a model checkpoint waits on Feishu I/O.
-	var fileChecked <-chan incoming
+	var fileChecked chan incoming
 	var cancelFileCheck context.CancelFunc
 	var fileCheckID, skippedFileCheck string
 	startFileCheck := func() {
@@ -150,18 +150,11 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	if opts.report != nil {
 		ctx = conversation.WithFollowUpObserver(ctx, func() { opts.report(batchIDs) })
 	}
-	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
-		defer func() {
-			if fileChecked != nil {
-				// Leave the unchecked head in place. Only a new explicit
-				// wait (or its own turn) may retry this interrupted lookup.
-				skippedFileCheck = fileCheckID
-				clearFileCheck()
-			}
-		}()
+	waitForInput := func(waitCtx context.Context, explicit bool) tools.WaitReason {
 		for waitCtx.Err() == nil && turn.Err() == nil {
 			q.mu.Lock()
-			if len(l.waiting) != 0 && q.questions != nil {
+			// Queries leave selection edits queued for normal lane processing.
+			if explicit && len(l.waiting) != 0 && q.questions != nil {
 				if click := l.waiting[0].message.questionClick; click != nil && !click.submits() {
 					// The lane worker may apply a selection without dispatching a turn.
 					// Release the admission lock before editing the card.
@@ -183,7 +176,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				reason = tools.WaitCommand
 			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
 				reason = tools.WaitTicker
-			case fileChecked == nil && fileCheckPending():
+			case fileChecked == nil && fileCheckPending() && (explicit || l.waiting[0].message.id != skippedFileCheck):
 				startFileCheck()
 			}
 			q.mu.Unlock()
@@ -195,17 +188,35 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			case <-turn.Done():
 			case <-l.arrived:
 			case in := <-fileChecked:
-				clearFileCheck()
 				q.mu.Lock()
-				if waitCtx.Err() == nil && turn.Err() == nil {
+				switch {
+				case waitCtx.Err() == nil && turn.Err() == nil:
+					clearFileCheck()
 					applyFileCheck(in)
-				} else {
+				case explicit:
+					clearFileCheck()
 					skippedFileCheck = fileCheckID
+				default:
+					// Keep the result available for the next ordinary checkpoint.
+					fileChecked <- in
 				}
 				q.mu.Unlock()
 			}
 		}
 		return ""
+	}
+	return tools.WithFeishuWait(ctx, opts.bound != nil, func(waitCtx context.Context) tools.WaitReason {
+		defer func() {
+			if fileChecked != nil {
+				// Leave the unchecked head in place. Only a new explicit
+				// wait (or its own turn) may retry this interrupted lookup.
+				skippedFileCheck = fileCheckID
+				clearFileCheck()
+			}
+		}()
+		return waitForInput(waitCtx, true)
+	}, func(queryCtx context.Context) tools.WaitReason {
+		return waitForInput(queryCtx, false)
 	}, func(reason tools.WaitReason) {
 		if reason == tools.WaitTicker {
 			timerReady, timerObserved = true, true
