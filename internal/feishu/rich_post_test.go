@@ -186,7 +186,7 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 			evt.Event.Message.Content = new(`{"content":[[` + nodes + `]]}`)
 			in, ok := accept(b.cfg, evt)
 			require.True(t, ok)
-			for i := 0; i < 2; i++ {
+			for range 2 {
 				q := newInbox(ctx, b.cfg, b.turn)
 				t.Cleanup(q.close)
 				require.NoError(t, b.receiver(q)(ctx, evt))
