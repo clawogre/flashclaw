@@ -14,9 +14,11 @@
 
 面向 `main` 的非草稿 PR 在创建、重新打开、更新提交或标记为可供审查时，由 GitHub 托管的临时运行器在一个 `CI checks` Job 内执行。
 
-- Go 源码与质量检查运行 `go mod tidy`、`go fmt ./...`、`go generate ./...`、`go fix -diff ./...`、`go vet -v ./...`、golangci-lint v2.15.0 和 `go build -v ./...`。前三条命令各自检查工作树，出现已跟踪文件的改动或新的未跟踪文件即失败；`go fix -diff` 只打印建议补丁，不改文件，有建议时检查失败。
+- Go 源码与质量检查运行 `go mod tidy`、`go fmt ./...`、`go generate ./...`、`go fix -diff ./...`、`go vet -v ./...`、golangci-lint v2.15.0 和 `go build -v ./...`。`go fix -diff` 只打印建议补丁，不改文件，有建议时检查失败。
 - Shell 与 RPM 检查对已跟踪的 Shell 脚本和 DEB 安装脚本运行语法检查与 ShellCheck，并执行 RPM 初始化测试。安装、升级和卸载不在常规 PR CI 中执行；需要时在全新、未启动 systemd 的一次性容器内手动运行 `scripts/test-packages.sh rpm` 或 `scripts/test-packages.sh deb`。
-- Go 竞态测试运行 `go test -race ./...`。集成测试使用本地模拟服务和临时 SQLite 数据库，无需模型、Telegram 或软件包仓库凭据。
+- Go 竞态测试在构建通过后最后运行 `go test -race ./...`。集成测试使用本地模拟服务和临时 SQLite 数据库，无需模型、Telegram 或软件包仓库凭据。
+
+检查按顺序串行执行。命令非零退出，或执行后发现已跟踪文件发生变化（包括暂存、修改和删除）或留下未被忽略的新文件，都会使当前检查失败，日志列出有变化的路径。只新增被忽略的文件不算失败。不恢复 checkout，也不执行后续检查。
 
 同一个 PR 的新运行会取消旧运行，转回草稿也会触发取消。草稿不执行检查，显示为 `Draft (not run)`。`CI checks` 在所有检查都成功时才通过，不再另起汇总 Job。`./scripts/check.sh` 仍可用于本地离线检查。
 
