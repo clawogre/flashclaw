@@ -28,7 +28,7 @@ type incoming struct {
 	fileBody          *string
 	fileParent        string
 	fileErr           error
-	directFileChecked bool
+	receiptChecked    bool
 	replyUUIDSuffix   string
 	group             bool
 	privateAuthorized bool

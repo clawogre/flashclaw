@@ -164,10 +164,10 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			defer cancel()
 			fileCtx = batch
 		}
-		for _, body := range fileBodies {
+		for part, body := range fileBodies {
 			resource := in
 			resource.fileBody = body
-			attachment, fileErr := b.ingestFile(fileCtx, resource, key, scope)
+			attachment, fileErr := b.ingestFile(fileCtx, resource, key, scope, part)
 			if errors.Is(fileErr, errFileAlreadyReceived) {
 				completed = true
 				outcome = nil

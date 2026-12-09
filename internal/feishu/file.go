@@ -112,11 +112,11 @@ func (in incoming) hasPostFiles() bool {
 }
 
 func (in incoming) pendingFileCheck() bool {
-	return in.unresolvedFileQuote() || (in.directFile() && !in.directFileChecked)
+	return in.unresolvedFileQuote() || (in.directFile() && !in.receiptChecked)
 }
 
 func (in incoming) directFile() bool {
-	return in.privateAuthorized && in.fileBody != nil && in.fileParent == ""
+	return in.hasPostFiles() || (in.privateAuthorized && in.fileBody != nil && in.fileParent == "")
 }
 
 func (in incoming) unresolvedFileQuote() bool {
@@ -175,7 +175,7 @@ func (b bot) inspectFileCandidate(ctx context.Context, in incoming, key conversa
 	if in.directFile() {
 		// Only a positive receipt can change the queue. A fresh file or a
 		// failed check still belongs to its standalone turn, which rechecks.
-		in.directFileChecked = true
+		in.receiptChecked = true
 		if errors.Is(replayErr, errFileAlreadyReceived) {
 			in.fileErr = replayErr
 		}
@@ -218,7 +218,7 @@ type stagedFeishuFile struct {
 	release   func()
 }
 
-func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope) (stagedFeishuFile, error) {
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int) (stagedFeishuFile, error) {
 	if in.fileErr != nil {
 		return stagedFeishuFile{}, in.fileErr
 	}
@@ -260,8 +260,12 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if err := request.Err(); err != nil {
 		return stagedFeishuFile{}, err
 	}
+	storedName := body.Name
+	if in.hasPostFiles() {
+		storedName = postFileStoredName(scope, in.id, part, body.Name)
+	}
 	var staged stagedFeishuFile
-	path, err := tools.SaveFeishuInbound(root, time.Now(), body.Name, resp.Body, maxFileDownload, func(ref string) error {
+	path, err := tools.SaveFeishuInbound(root, time.Now(), storedName, resp.Body, maxFileDownload, func(ref string) error {
 		var err error
 		staged.release, err = b.scoped.ClaimInbound(request, ref)
 		return err

@@ -697,12 +697,17 @@ func TestFeishuSlowQuoteDoesNotBlockTurn(t *testing.T) {
 
 func TestFeishuWaitFileReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		name, chat     string
-		group, newFile bool
+		name, chat                        string
+		group, post, newFile, unavailable bool
 	}{
 		{name: "group quote redelivery", chat: "oc_group", group: true},
 		{name: "private file redelivery", chat: "oc_private"},
 		{name: "new private file stays ahead of text", chat: "oc_private", newFile: true},
+		{name: "private post redelivery", chat: "oc_private", post: true},
+		{name: "group post redelivery", chat: "oc_group", group: true, post: true},
+		{name: "new private post stays ahead of text", chat: "oc_private", post: true, newFile: true},
+		{name: "new group post stays ahead of text", chat: "oc_group", group: true, post: true, newFile: true},
+		{name: "group post with unavailable receipt is rechecked in its turn", chat: "oc_group", group: true, post: true, unavailable: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -710,7 +715,21 @@ func TestFeishuWaitFileReceipt(t *testing.T) {
 				_, channels, _ := openTestStore(t, t.TempDir())
 				first := incoming{chat: tc.chat, id: "om_initial", text: "start", group: tc.group, privateAuthorized: !tc.group}
 				file := incoming{chat: first.chat, id: "om_received", group: tc.group, privateAuthorized: !tc.group}
-				if tc.group {
+				if tc.post {
+					evt := fixtureEvent(t)
+					msg := evt.Event.Message
+					if tc.group {
+						fixtureGroup(msg)
+					}
+					msg.MessageId, msg.MessageType = new(file.id), new("post")
+					msg.Content = new(`{"title":"post caption","content":[[` + postAt + `,
+						{"tag":"media","file_key":"file_fixture","file_name":"report.pdf"}]]}`)
+					var ok bool
+					file, ok = accept(fixtureConfig, evt)
+					require.True(t, ok)
+					require.True(t, file.hasPostFiles())
+					require.Equal(t, "post caption", file.text)
+				} else if tc.group {
 					file.text, file.fileParent = "old caption", "om_file"
 				} else {
 					file.fileBody = new(`{"file_key":"file_fixture","file_name":"report.pdf"}`)
@@ -737,17 +756,36 @@ func TestFeishuWaitFileReceipt(t *testing.T) {
 						t.Errorf("queue receipt check made a Feishu API request: %s", req.URL.Path)
 						return nil, fmt.Errorf("unexpected Feishu API request")
 					})))
-				b := bot{cfg: fixtureConfig, scoped: bound, files: &fileIngress{api: api, slots: make(chan struct{}, 1)}}
+				b := bot{cfg: fixtureConfig, scoped: bound, storage: channels, logger: zap.NewNop(),
+					files: &fileIngress{api: api, slots: make(chan struct{}, 1)},
+					reply: func(_ context.Context, _ incoming, content string) error {
+						t.Errorf("unexpected standalone reply: %s", content)
+						return nil
+					},
+					model: modelFunc(func(_ context.Context, _ []conversation.Message) (string, error) {
+						t.Error("unexpected standalone model turn for a replayed post")
+						return "", nil
+					}),
+				}
+				staysQueued := tc.newFile || tc.unavailable
 				result := make(chan string, 1)
 				var handled []incoming
 				q := newInbox(ctx, b.cfg, func(ctx context.Context, in incoming) {
 					handled = append(handled, in)
 					if in != first {
+						if tc.unavailable && in.id == file.id {
+							b.turn(ctx, in)
+						}
 						return
 					}
 					turn := ctx.(queuedTurnContext)
 					ctx = turn.withTurnInput(ctx, scope, turnInputOptions{
 						inspectFile: func(ctx context.Context, in incoming) incoming {
+							if tc.unavailable {
+								canceled, cancel := context.WithCancel(ctx)
+								cancel()
+								ctx = canceled
+							}
 							return b.inspectFileCandidate(ctx, in, bound.Key, scope)
 						},
 						reportFileFailure: func(in incoming) { t.Errorf("unexpected file failure notice for %s", in.id) },
@@ -755,7 +793,7 @@ func TestFeishuWaitFileReceipt(t *testing.T) {
 					got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":5}`)
 					batch, err := conversation.TakeFollowUps(ctx)
 					assert.NoError(t, err)
-					if tc.newFile {
+					if staysQueued {
 						assert.Empty(t, batch)
 					} else {
 						assert.Equal(t, []string{followUp.text}, batch)
@@ -768,12 +806,12 @@ func TestFeishuWaitFileReceipt(t *testing.T) {
 				require.NoError(t, q.submit(ctx, file))
 				require.NoError(t, q.submit(ctx, followUp))
 				synctest.Wait()
-				if tc.newFile {
-					assert.Empty(t, result, "text cannot overtake a new file")
+				if staysQueued {
+					assert.Empty(t, result, "text cannot overtake a file without a confirmed receipt")
 					q.workers.Wait()
 					require.Len(t, result, 1)
 					assert.JSONEq(t, `{"reason":"timeout"}`, <-result)
-					file.directFileChecked = true
+					file.receiptChecked = true
 					assert.Equal(t, []incoming{first, file, followUp}, handled)
 				} else {
 					require.Len(t, result, 1, "later text should wake this wait without advancing the clock")

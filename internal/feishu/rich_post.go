@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
 )
 
 const (
@@ -79,7 +81,7 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 				}
 			case "media":
 				if len(media.isImage) <= maxPostMedia {
-					media.fileBodies = append(media.fileBodies, richPostFileBody(node, in.id, len(media.isImage)))
+					media.fileBodies = append(media.fileBodies, richPostFileBody(node))
 					media.isImage = append(media.isImage, false)
 				}
 			case "text", "a", "md":
@@ -127,16 +129,13 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	return in
 }
 
-func richPostFileBody(node richPostNode, message string, part int) *string {
+func richPostFileBody(node richPostNode) *string {
 	var key, name string
 	if json.Unmarshal(node.FileKey, &key) != nil {
 		key = ""
 	}
 	if len(node.FileName) == 0 {
-		// Unnamed files are common in posts; do not place two of them at
-		// the same timestamp/name or expose the native message ID in a path.
-		digest := sha256.Sum256([]byte(message))
-		name = fmt.Sprintf("feishu-media-%x-%d.bin", digest[:8], part+1)
+		name = "feishu-media.bin"
 	} else if json.Unmarshal(node.FileName, &name) != nil {
 		name = ""
 	}
@@ -145,6 +144,25 @@ func richPostFileBody(node richPostNode, message string, part int) *string {
 		Name string `json:"file_name"`
 	}{key, name})
 	return new(string(body))
+}
+
+// Keep post parts distinct in the shared timestamp directory without exposing
+// native IDs or requiring a different inbound reference layout.
+func postFileStoredName(scope feishuScope, message string, part int, name string) string {
+	identity := fmt.Sprintf("%s/%s/%s/%s/%s/%d", scope.AppID, scope.UserOpenID, scope.ChatKind, scope.ChatID, message, part)
+	digest := sha256.Sum256([]byte(identity))
+	suffix := fmt.Sprintf("-%x", digest[:16])
+	ext := filepath.Ext(name)
+	candidate := strings.TrimSuffix(name, ext) + suffix + ext
+	if tools.ValidFeishuInboundName(candidate) {
+		return candidate
+	}
+	// Adding the suffix can put an otherwise valid name over the length limit.
+	candidate = "feishu-media" + suffix + ext
+	if tools.ValidFeishuInboundName(candidate) {
+		return candidate
+	}
+	return "feishu-media" + suffix + ".bin"
 }
 
 func (m *postMediaBatch) parts(message string, files []stagedFeishuFile, images []string) []sqlite.MediaPart {

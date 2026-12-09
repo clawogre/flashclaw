@@ -321,7 +321,12 @@ func TestFeishuFileIngress(t *testing.T) {
 			assert.Equal(t, payload, string(content))
 			ref, err := filepath.Rel(dir, path)
 			require.NoError(t, err)
-			assert.Regexp(t, `^media/inbound/[0-9]{6}_[0-9]{6}/`+regexp.QuoteMeta(name)+`$`, filepath.ToSlash(ref))
+			stored := regexp.QuoteMeta(name)
+			if tc.post {
+				ext := filepath.Ext(name)
+				stored = regexp.QuoteMeta(strings.TrimSuffix(name, ext)) + `-[a-f0-9]{32}` + regexp.QuoteMeta(ext)
+			}
+			assert.Regexp(t, `^media/inbound/[0-9]{6}_[0-9]{6}/`+stored+`$`, filepath.ToSlash(ref))
 
 			in, _ := classifyMessage(b.cfg, evt)
 			own, err := store.Lookup(ctx, feishuIdentity(scopeFor(b.cfg, in)), b.authorizeIdentity)

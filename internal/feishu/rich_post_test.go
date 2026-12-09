@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -110,14 +111,14 @@ func TestFeishuRichPostReceiver(t *testing.T) {
 
 func TestFeishuPureMediaPostBundle(t *testing.T) {
 	const nodeA = `{"tag":"media","file_key":"file_fixture_a","file_name":"one.mp4"}`
-	const nodeB = `{"tag":"media","file_key":"file_fixture_b"}`
+	const nodeB = `{"tag":"media","file_key":"file_fixture_b","file_name":"one.mp4"}`
 	for _, tc := range []struct {
 		name                     string
 		withImage, fail, unnamed bool
 	}{
 		{name: "two unnamed files and no text", unnamed: true},
-		{name: "two files and a picture without text", withImage: true},
-		{name: "second file fails without publishing a partial turn", fail: true},
+		{name: "two same-name files and a picture without text", withImage: true},
+		{name: "second same-name file fails without publishing a partial turn", fail: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -176,7 +177,7 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 			}
 			nodes := nodeA + "," + nodeB
 			if tc.unnamed {
-				nodes = strings.Replace(nodes, `,"file_name":"one.mp4"`, "", 1)
+				nodes = strings.ReplaceAll(nodes, `,"file_name":"one.mp4"`, "")
 			}
 			if tc.withImage {
 				nodes = nodeA + "," + postImg + "," + nodeB
@@ -201,6 +202,7 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 			parts, err := store.MediaByMessage(ctx, native, in.id)
 			require.NoError(t, err)
 			if tc.fail {
+				assert.Equal(t, []string{"file_fixture_a", "file_fixture_b"}, requests)
 				assert.Empty(t, input)
 				assert.Empty(t, parts)
 				assert.Equal(t, []string{richText(fileFailureNotice)}, replies)
@@ -228,9 +230,22 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 				require.NotNil(t, parts[1].ImageID)
 				assert.Equal(t, imageIDs[0], *parts[1].ImageID)
 			}
-			for _, index := range []int{0, len(parts) - 1} {
+			last := len(parts) - 1
+			require.NotNil(t, parts[0].FileRef)
+			require.NotNil(t, parts[last].FileRef)
+			assert.NotEqual(t, *parts[0].FileRef, *parts[last].FileRef)
+			assert.NotEqual(t, filepath.Base(*parts[0].FileRef), filepath.Base(*parts[last].FileRef))
+			name := "one.mp4"
+			if tc.unnamed {
+				name = "feishu-media.bin"
+			}
+			assert.Equal(t, 2, strings.Count(input[0], "文件名："+strconv.Quote(name)))
+			for _, index := range []int{0, last} {
 				require.NotNil(t, parts[index].FileRef)
 				file := filepath.Join(dir, filepath.FromSlash(*parts[index].FileRef))
+				ext := filepath.Ext(name)
+				assert.True(t, strings.HasPrefix(filepath.Base(file), strings.TrimSuffix(name, ext)+"-"))
+				assert.Equal(t, ext, filepath.Ext(file))
 				assert.Contains(t, input[0], file)
 				data, err := os.ReadFile(file)
 				require.NoError(t, err)
