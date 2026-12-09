@@ -4,7 +4,11 @@ import (
 	"context"
 	"errors"
 
+	"go.uber.org/zap"
+
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
 )
 
@@ -35,18 +39,21 @@ func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping 
 func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
+	b.logger = b.logger.With(zap.String("version", b.telemetry.BuildVersion))
 	var claimed bool
-	err := b.deliverScopedShellCompletion(ctx, mapping, &claimed)
+	err := b.deliverScopedShellCompletion(ctx, mapping, queueTurn, &claimed)
 	if claimed {
 		completed := err == nil
 		queueTurn.observeShutdown(ctx, &completed)
 	}
 	if err != nil && ctx.Err() == nil {
 		b.logger.Warn("Feishu shell completion delivery failed")
+	} else if claimed && err == nil {
+		b.logger.Info("Feishu shell completion turn completed")
 	}
 }
 
-func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMapping, claimed *bool) error {
+func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMapping, queueTurn queuedTurnContext, claimed *bool) error {
 	session, key, release, err := b.bindSession(ctx, mapping.Scope, true)
 	if err != nil {
 		return err
@@ -64,6 +71,12 @@ func (b bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMap
 		return err
 	}
 	*claimed = true
+	turnID := generatedid.New(generatedid.Turn)
+	b.logger = b.logger.With(zap.String("turn_id", turnID))
+	tracker := queueTurn.debugTracker()
+	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)
+	tracker.ObserveRow(id)
+	tracker.SetPhase(busyturn.Store)
 	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0])
 }
 
@@ -94,5 +107,6 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	}
 	// Job IDs are durable and unique in the store. Keep their send keys
 	// independent of inbound message IDs and timer turn IDs.
+	debugTracker(ctx).SetPhase(busyturn.Send)
 	return b.shellPost(delivery, mapping.Scope.ChatID, "shell_completion\x00"+event.ID, content)
 }

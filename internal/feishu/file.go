@@ -16,6 +16,7 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
@@ -279,11 +280,11 @@ var errFileAlreadyReceived = errors.New("inbound file already registered")
 // Do not let a failure notice delay a wait result or a later follow-up.
 func (b bot) followUpFileFailureReporter(ctx context.Context, pending *sync.WaitGroup) func(incoming) {
 	return func(in incoming) {
-		pending.Go(func() { b.reportFileFailure(ctx, in) })
+		pending.Go(func() { b.reportFileFailure(ctx, in, false) })
 	}
 }
 
-func (b bot) reportFileFailure(ctx context.Context, in incoming) {
+func (b bot) reportFileFailure(ctx context.Context, in incoming, terminal bool) {
 	if ctx.Err() != nil {
 		return
 	}
@@ -291,6 +292,9 @@ func (b bot) reportFileFailure(ctx context.Context, in incoming) {
 	request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 	defer cancel()
 	in.replyUUIDSuffix = "\x00file_failure"
+	if terminal {
+		debugTracker(ctx).SetPhase(busyturn.Send)
+	}
 	if b.reply(request, in, richText(fileFailureNotice)) != nil {
 		b.logger.Warn("Feishu file notice failed")
 	}

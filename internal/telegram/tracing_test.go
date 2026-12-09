@@ -108,10 +108,10 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	_, saved := loadContextTestTurns(t, store, key)
 	require.Len(t, delivery, 1)
 	require.Len(t, saved, 1)
-	require.True(t, snapshot.active)
-	require.Equal(t, debugModel, snapshot.phase)
-	require.Equal(t, saved[0].ID, snapshot.turn.rowID)
-	require.NotEmpty(t, snapshot.turn.traceID)
+	require.True(t, snapshot.Active)
+	require.Equal(t, debugModel, snapshot.Phase)
+	require.Equal(t, saved[0].ID, snapshot.Turn.RowID)
+	require.NotEmpty(t, snapshot.Turn.TraceID)
 	label.observeMessage(ctx, &models.Message{Chat: models.Chat{Type: models.ChatTypeSupergroup, IsForum: true, Title: longTitle}})
 	serveContextCommand(named, b, key, session, commandCompact, logger)
 	untitled := &chatTraceName{chatID: key.ChatID, forum: true, checked: true}
@@ -122,7 +122,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 	}
 
 	turnID, _ := delivery[0].ContextMap()["turn_id"].(string)
-	require.Equal(t, turnID, snapshot.turn.logID)
+	require.Equal(t, turnID, snapshot.Turn.LogID)
 	for range len(wantTraceNames) {
 		span := <-spans
 		want, ok := wantTraceNames[span.Name]
@@ -145,7 +145,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		if span.Name != "telegram.turn" && span.Name != "model.complete" {
 			continue
 		}
-		require.Equal(t, snapshot.turn.traceID, hex.EncodeToString(span.TraceId))
+		require.Equal(t, snapshot.Turn.TraceID, hex.EncodeToString(span.TraceId))
 		if turnID == "" || id != turnID {
 			t.Fatal("export and delivery logs do not share a turn ID")
 		}

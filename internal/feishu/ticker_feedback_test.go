@@ -18,6 +18,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -33,6 +34,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 		{mode: "model failure"},
 		{mode: "notice failure", private: true},
 		{mode: "canceled"},
+		{mode: "shutdown"},
 		{mode: "upstream timeout", private: true},
 		{mode: "revoked after claim"},
 		{mode: "card failure"},
@@ -79,8 +81,9 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 				require.NotNil(t, telemetry.Recorder)
 			}
 			synctest.Test(t, func(t *testing.T) {
-				ctx, cancel := context.WithCancel(t.Context())
-				defer cancel()
+				ctx, cancel := context.WithCancelCause(t.Context())
+				defer cancel(nil)
+				var tracker busyturn.Tracker[string]
 				in := incoming{chat: "oc_group", group: true}
 				if tc.private {
 					in = incoming{chat: "oc_private"}
@@ -163,15 +166,16 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						assert.NotEqual(t, progressUUID, body["uuid"])
 						if isNotice {
 							record("notice")
-							assert.Contains(t, body["content"], "排障编号："+loggedNoticeID(t)+" · "+reason)
-							assert.Contains(t, body["content"], "fixture-version")
-							assert.NotContains(t, body["content"], privateError)
+							text := assertSingleMarkdownPost(t, body["content"])
+							assert.Contains(t, text, "排障编号："+loggedNoticeID(t)+" · "+reason)
+							assert.Contains(t, text, "fixture-version")
+							assert.NotContains(t, text, privateError)
 							if mode == "notice failure" {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 							}
 						} else {
 							record("final")
-							assert.Equal(t, richText("answer"), body["content"])
+							assert.Equal(t, "answer", assertSingleMarkdownPost(t, body["content"]))
 							if mode == "final failure" {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 							}
@@ -184,6 +188,9 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						if isNotice {
 							assert.Contains(t, wireKey, "\x00turn_error")
 						}
+						phase := tracker.Read()
+						assert.True(t, phase.Active)
+						assert.Equal(t, busyturn.Send, phase.Phase)
 						return createPost(ctx, api, chat, wireKey, content)
 					},
 					notice: func(context.Context, incoming, string) error {
@@ -215,8 +222,11 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 							<-request.Done()
 							return "", request.Err()
 						case "canceled":
-							cancel()
+							cancel(nil)
 							return "", context.Canceled
+						case "shutdown":
+							cancel(conversation.ErrShutdown)
+							return "", context.DeadlineExceeded
 						case "success":
 							time.Sleep(progressInterval + time.Millisecond)
 							synctest.Wait()
@@ -237,7 +247,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 				require.Empty(t, snapshot())
 				require.Len(t, readTickerFixtureEvents(t, store, mapping), 2)
 				require.True(t, time.Now().Equal(progresstest.TimerDisplayTime))
-				b.timerTurn(ctx, wake)
+				b.timerTurn(queuedTurnContext{Context: ctx, lane: &lane{debug: laneDebug{tracker: &tracker}}}, wake)
 				b.timerTurn(t.Context(), wake)
 				synctest.Wait()
 				assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
@@ -247,7 +257,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					assert.Equal(t, []string{"model", "card", "update", "final"}, snapshot())
 				case "model failure", "notice failure", "upstream timeout":
 					assert.Equal(t, []string{"model", "card", "notice"}, snapshot())
-				case "canceled", "revoked after claim":
+				case "canceled", "shutdown", "revoked after claim":
 					assert.Equal(t, []string{"model"}, snapshot())
 				default:
 					assert.Equal(t, []string{"model", "card", "final"}, snapshot())

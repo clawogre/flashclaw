@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -17,7 +18,9 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
@@ -253,6 +256,146 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	assert.NotContains(t, standalone[0], `"id":"first"`)
 	assert.Equal(t, []string{"shell_completion\x00second"}, posts)
 	assert.Empty(t, api.calls)
+}
+
+func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
+	const shellReply = "\n    synthetic code  \n\n"
+	ctx := t.Context()
+	store, channels := storetest.Open(t, t.TempDir())
+	in, ok := accept(fixtureConfig, fixtureEvent(t))
+	require.True(t, ok)
+	mapping := seedShellRecoveryMapping(t, store, in.chat, in.group)
+	core, logs := observer.New(zap.InfoLevel)
+	entered, ordinaryReady := make(chan struct{}), make(chan struct{})
+	wakeEntered, wakeReady := make(chan struct{}), make(chan struct{})
+	sending, sendReady := make(chan struct{}), make(chan struct{})
+	markEntered := sync.OnceFunc(func() { close(entered) })
+	markSending := sync.OnceFunc(func() { close(sending) })
+	releaseOrdinary := sync.OnceFunc(func() { close(ordinaryReady) })
+	releaseWake := sync.OnceFunc(func() { close(wakeReady) })
+	releaseSend := sync.OnceFunc(func() { close(sendReady) })
+	debugReplies := make(chan string, 2)
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.New(core),
+		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+			last := messages[len(messages)-1].Content
+			if strings.HasPrefix(last, liveShellHeading) {
+				assert.Contains(t, last, `"id":"independent"`)
+				return shellReply, nil
+			}
+			debugTracker(ctx).ToolStarted("fixture_tool", `{"value":"synthetic"}`)()
+			markEntered()
+			<-ordinaryReady
+			input, err := conversation.TakeShellCompletionInput(ctx, 700)
+			assert.Contains(t, input, `"id":"absorbed"`)
+			return "ordinary result", err
+		}),
+		reply: func(ctx context.Context, dest incoming, post string) error {
+			if dest.id == in.id {
+				assert.Equal(t, busyturn.Send, debugTracker(ctx).Read().Phase)
+				assert.Equal(t, "ordinary result", assertSingleMarkdownPost(t, post))
+				return nil
+			}
+			select {
+			case debugReplies <- post:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+		shellPost: func(ctx context.Context, chat, id, post string) error {
+			assert.Equal(t, in.chat, chat)
+			if !assert.Equal(t, "shell_completion\x00independent", id) {
+				return nil
+			}
+			assert.Equal(t, busyturn.Send, debugTracker(ctx).Read().Phase)
+			assert.Equal(t, shellReply, assertSingleMarkdownPost(t, post))
+			markSending()
+			select {
+			case <-sendReady:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}
+	q := newInbox(ctx, b.cfg, b.turn)
+	q.debug = b.debugCommand
+	q.handleShell = func(ctx context.Context, wake feishuMapping) {
+		close(wakeEntered)
+		<-wakeReady
+		b.shellCompletionTurn(ctx, wake)
+	}
+	defer q.close()
+	defer releaseOrdinary()
+	defer releaseWake()
+	defer releaseSend()
+
+	sample := func(id, start, logID string, rowID int64) map[string]any {
+		t.Helper()
+		require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, in.group, in.chat, id, "", "/debug")))
+		post := debugPostText(t, receive(t, debugReplies))
+		assert.Contains(t, post, "起始消息："+orNone(start))
+		assert.Contains(t, post, "日志回合 ID："+logID)
+		assert.Contains(t, post, fmt.Sprintf("SQLite 回合 ID：%d", rowID))
+		entries := logs.FilterMessage("Feishu debug snapshot").FilterField(zap.String("debug_message_id", id)).All()
+		require.Len(t, entries, 1)
+		fields := entries[0].ContextMap()
+		assert.Equal(t, start, fields["turn_start_message_id"])
+		assert.Equal(t, logID, fields["turn_id"])
+		assert.Equal(t, rowID, fields["sqlite_turn_id"])
+		return fields
+	}
+
+	require.NoError(t, q.submit(ctx, in))
+	receive(t, entered)
+	seedPendingFeishuShell(t, store, mapping, "absorbed")
+	require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
+	releaseOrdinary()
+	receive(t, wakeEntered)
+	before := handoffFixtureTurns(t, store, mapping)
+	require.Len(t, before, 1)
+	require.Equal(t, "ordinary result", before[0].Assistant)
+	require.Contains(t, before[0].User, `"id":"absorbed"`)
+	ordinaryLogs := logs.FilterMessage("Feishu reply acknowledged").All()
+	require.Len(t, ordinaryLogs, 1)
+	ordinaryID, ok := ordinaryLogs[0].ContextMap()["turn_id"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, ordinaryID)
+
+	releaseWake()
+	q.workers.Wait()
+	assert.Equal(t, before, handoffFixtureTurns(t, store, mapping))
+	fields := sample("om_afterEmpty", in.id, ordinaryID, before[0].ID)
+	assert.Equal(t, "fixture_tool", fields["last_tool"])
+	assert.Equal(t, int64(len(`{"value":"synthetic"}`)), fields["tool_args_bytes"])
+	assert.Equal(t, false, fields["turn_active"])
+	q.workers.Wait()
+
+	q.handleShell = b.shellCompletionTurn
+	seedPendingFeishuShell(t, store, mapping, "independent")
+	require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
+	receive(t, sending)
+	after := handoffFixtureTurns(t, store, mapping)
+	require.Len(t, after, 2)
+	assert.Equal(t, before[0], after[1])
+	assert.Contains(t, after[0].User, `"id":"independent"`)
+	assert.Equal(t, shellReply, after[0].Assistant)
+	require.NoError(t, b.receiver(q)(ctx, questionTextEvent(t, in.group, in.chat, "om_duringSend", "", "/debug")))
+	post := debugPostText(t, receive(t, debugReplies))
+	assert.Contains(t, post, "当前阶段："+busyturn.Send)
+	releaseSend()
+	q.workers.Wait()
+
+	completed := logs.FilterMessage("Feishu shell completion turn completed").All()
+	require.Len(t, completed, 1)
+	independentID, ok := completed[0].ContextMap()["turn_id"].(string)
+	require.True(t, ok)
+	require.NotEmpty(t, independentID)
+	assert.NotEqual(t, ordinaryID, independentID)
+	assert.NotEqual(t, before[0].ID, after[0].ID)
+	fields = sample("om_afterSend", "", independentID, after[0].ID)
+	assert.Equal(t, false, fields["turn_active"])
+	q.workers.Wait()
 }
 
 func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {

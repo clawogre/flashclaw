@@ -26,6 +26,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/artifact"
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -657,7 +658,8 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 				require.NoError(t, os.WriteFile(originalPath, original, 0o600))
 			}
 
-			ctx := t.Context()
+			tracker := new(busyturn.Tracker[string])
+			ctx := queuedTurnContext{Context: t.Context(), lane: &lane{debug: laneDebug{tracker: tracker}}, scope: scopeFor(fixtureConfig, in)}
 			if tc.followUp != "" {
 				follow := fixtureEvent(t)
 				follow.Event.Message.MessageId = new("om_followup")
@@ -667,10 +669,19 @@ func TestFeishuArtifactTurnAuthority(t *testing.T) {
 				}
 				next, ok := accept(fixtureConfig, follow)
 				require.True(t, ok)
-				ctx = queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1},
-					lane: &lane{waiting: []laneWork{{message: next}}}, scope: scopeFor(fixtureConfig, in)}
+				ctx.inbox = &inbox{pending: 1}
+				ctx.lane.waiting = []laneWork{{message: next}}
 			}
-			fixture := &artifactFixture{uploadBytes: new(bytes.Buffer), allowLiteralMarker: strings.Contains(tc.wantProse, artifact.Marker)}
+			fixture := &artifactFixture{
+				uploadBytes:        new(bytes.Buffer),
+				allowLiteralMarker: strings.Contains(tc.wantProse, artifact.Marker),
+				answer: func(kind, _ string) (int, string, error) {
+					phase := tracker.Read()
+					assert.True(t, phase.Active, kind)
+					assert.Equal(t, busyturn.Send, phase.Phase, kind)
+					return 0, "", nil
+				},
+			}
 			api := fixture.client(t, in.chat)
 			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(),
 				artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
