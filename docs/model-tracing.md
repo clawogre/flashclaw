@@ -60,7 +60,7 @@ base64 -d < raw_response_gzip_base64.txt | gzip -dc > response.bin
 
 ## 本地文件
 
-服务就绪后，日志中的 `Local model trace directory` 给出实际实例目录。路径为 `<os.TempDir()>/flashclaw-traces/<实例标识>/<YYYY-MM-DD>/<turn_id>.<trace_id>.jsonl`。实例标识根据工作区和有效数据目录的规范绝对路径计算。未指定 `--data-dir` 时，有效数据目录为工作区下的 `data`。同一实例重启后继续使用同一个实例目录。查找日志中 `turn_id=trn_example` 的文件时，可将示例中的目录替换成启动日志记录的实际路径。
+服务就绪后，日志中的 `Local model trace directory` 给出实际实例目录。路径为 `<os.TempDir()>/flashclaw-traces/<实例标识>/<YYYY-MM-DD>/<turn_id>.<trace_id>.jsonl`。实例标识取进程启动时的主机本地时间，格式为 `YYMMDD_HHMMSS_ffffff`（末尾固定六位微秒）。运行中的进程跨日继续使用同一个实例目录；重启后使用新的启动时间。旧文件和旧的哈希目录保留原位，不迁移、不清理。查找日志中 `turn_id=trn_example` 的文件时，可将示例中的目录替换成启动日志记录的实际路径。
 
 ```sh
 find '/tmp/flashclaw-traces/<实例标识>' -type f -name 'trn_example.*.jsonl'
