@@ -85,6 +85,9 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 					if len(keys)%4 == 3 {
 						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 						assert.Equal(t, "post", body.Type)
+					} else if len(keys)%4 == 0 {
+						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+						assert.Equal(t, "interactive", body.Type)
 					} else {
 						assert.Equal(t, "/open-apis/im/v1/messages/om_source/reply", req.URL.Path)
 						assert.Equal(t, "interactive", body.Type)
@@ -98,7 +101,7 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 		})))
 	in := incoming{chat: "oc_group", id: "om_source"}
 	for range 2 {
-		_, err := newProgressCards(api).create(t.Context(), in.id, "08:00 🧠 合成过程")
+		_, err := newProgressCards(api).create(t.Context(), in.chat, in.id, 0, "08:00:00 🧠 合成过程")
 		require.NoError(t, err)
 		for number := 1; number <= 2; number++ {
 			_, err := questionSender(api)(t.Context(), in, number, progressContent("synthetic question"))

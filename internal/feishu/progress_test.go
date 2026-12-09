@@ -45,7 +45,7 @@ func testProgressCardsStayWithTheirTurns(t *testing.T) {
 			}
 		}),
 		cards: &progressCards{
-			create: func(_ context.Context, source, status string) (string, error) {
+			create: func(_ context.Context, _, source string, _ int, status string) (string, error) {
 				assert.Equal(t, "08:00:00 🧠 合成过程", status)
 				created <- source
 				return "card_" + source, nil
@@ -135,33 +135,24 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 					switch req.URL.Path {
 					case "/open-apis/auth/v3/tenant_access_token/internal":
 						data = `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
-					case "/open-apis/im/v1/messages/om_fixture/reply":
-						assert.Equal(t, http.MethodPost, req.Method)
-						var body struct {
-							Kind    string `json:"msg_type"`
-							Content string `json:"content"`
-							Thread  *bool  `json:"reply_in_thread"`
-							UUID    string `json:"uuid"`
-						}
-						assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
-						if assert.NotNil(t, body.Thread) {
-							assert.False(t, *body.Thread)
-						}
-						assert.Equal(t, "interactive", body.Kind)
-						creates++
-						cardUUID = body.UUID
-						assert.JSONEq(t, `{"config":{"update_multi":true},"elements":[{"tag":"div","text":{"tag":"plain_text","content":"08:00:00 🧠 合成过程"}}]}`, body.Content)
-						data = `{"code":0,"data":{"message_id":"om_card"}}`
-						if scenario.failCreate {
-							status, data = 400, `{"code":230027,"msg":"fixture-secret"}`
-						}
-						close(created)
 					case "/open-apis/im/v1/messages":
 						assert.Equal(t, http.MethodPost, req.Method)
 						assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
 						var body map[string]string
 						assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 						assert.Equal(t, "oc_fixture", body["receive_id"])
+						assert.NotContains(t, body, "reply_in_thread")
+						if body["msg_type"] == "interactive" {
+							creates++
+							cardUUID = body["uuid"]
+							assert.JSONEq(t, progressContent("08:00:00 🧠 合成过程"), body["content"])
+							data = `{"code":0,"data":{"message_id":"om_card","chat_id":"oc_fixture"}}`
+							if scenario.failCreate {
+								status, data = 400, `{"code":230027,"msg":"fixture-secret"}`
+							}
+							close(created)
+							break
+						}
 						assert.Equal(t, "post", body["msg_type"])
 						assert.JSONEq(t, `{"zh_cn":{"content":[[{"tag":"md","text":"synthetic answer"}]]}}`, body["content"])
 						posts++
@@ -256,7 +247,7 @@ func testProgressClosesOnCancellation(t *testing.T) {
 	b := bot{
 		cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 		cards: &progressCards{
-			create: func(_ context.Context, _, text string) (string, error) {
+			create: func(_ context.Context, _, _ string, _ int, text string) (string, error) {
 				assert.Equal(t, "08:00:00 🧠 合成过程", text)
 				created <- struct{}{}
 				return "om_fixturecard", nil
@@ -305,7 +296,7 @@ func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 	b := bot{
 		cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 		cards: &progressCards{
-			create: func(ctx context.Context, _ string, _ string) (string, error) {
+			create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
 				close(createStarted)
 				select {
 				case <-postStarted:
@@ -369,7 +360,7 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 			switch req.URL.Path {
 			case "/open-apis/auth/v3/tenant_access_token/internal":
 				data = `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
-			case "/open-apis/im/v1/messages/om_fixture/reply":
+			case "/open-apis/im/v1/messages":
 				assert.Equal(t, http.MethodPost, req.Method)
 				var body struct {
 					Kind string `json:"msg_type"`
@@ -378,7 +369,7 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 					!assert.Equal(t, "interactive", body.Kind) {
 					return nil, io.ErrUnexpectedEOF
 				}
-				data = `{"code":0,"data":{"message_id":"om_fixturecard"}}`
+				data = `{"code":0,"data":{"message_id":"om_fixturecard","chat_id":"oc_fixture"}}`
 				close(created)
 			case "/open-apis/im/v1/messages/om_fixturecard":
 				assert.Equal(t, http.MethodPatch, req.Method)

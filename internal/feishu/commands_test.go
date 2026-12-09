@@ -449,7 +449,7 @@ func TestFeishuCompactUsesSessionAndProgress(t *testing.T) {
 			},
 		},
 		cards: &progressCards{
-			create: func(_ context.Context, _ string, content string) (string, error) {
+			create: func(_ context.Context, _, _ string, _ int, content string) (string, error) {
 				progress = append(progress, content)
 				return "om_progress", nil
 			},

@@ -4,10 +4,12 @@ import (
 	"context"
 	"slices"
 	"strings"
+	"time"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/turnprogress"
 )
 
 func (b bot) loadRestartWork(ctx context.Context, q *inbox) {
@@ -46,7 +48,12 @@ func (b bot) publishRecovery(ctx context.Context, scope feishuScope, previous co
 	if b.cards == nil || b.cards.createTimer == nil {
 		return conversation.RecoveryProgress{}, errPostUnconfirmed
 	}
-	return conversation.PublishRecoveryProgress(ctx, previous, text,
+	at := time.Now()
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		lines[i] = turnprogress.Timestamp(at, line)
+	}
+	return conversation.PublishRecoveryProgress(ctx, previous, strings.Join(lines, "\n"),
 		func(ctx context.Context, id, text string) (conversation.RecoveryProgress, error) {
 			if err := b.authorizeIdentity(ctx, feishuIdentity(scope)); err != nil {
 				return conversation.RecoveryProgress{}, err
@@ -132,8 +139,8 @@ func (b bot) recoveryTurnCards(scope feishuScope, turnID string) *progressCards 
 		return nil
 	}
 	return &progressCards{
-		create: func(ctx context.Context, _, text string) (string, error) {
-			return b.cards.createTimer(ctx, scope.ChatID, "restart-progress:"+turnID, text)
+		create: func(ctx context.Context, _, _ string, segment int, text string) (string, error) {
+			return b.cards.createTimer(ctx, scope.ChatID, progressKey("restart-progress:"+turnID, segment), text)
 		},
 		update: b.cards.update,
 	}

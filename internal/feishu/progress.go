@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -23,7 +24,7 @@ const (
 )
 
 type progressCards struct {
-	create      func(context.Context, string, string) (string, error)
+	create      func(context.Context, string, string, int, string) (string, error)
 	update      func(context.Context, string, string) error
 	createTimer func(context.Context, string, string, string) (string, error)
 }
@@ -31,6 +32,9 @@ type progressCards struct {
 type progressHistory struct {
 	mu              sync.Mutex
 	lines           []string
+	header          string
+	sealed          []string
+	segment         int
 	units           int
 	summaries       int
 	waitingForClaim bool
@@ -52,7 +56,7 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 		}
 		h.summaries++
 	}
-	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
+	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, turnprogress.SingleLine(line)))
 }
 
 func (h *progressHistory) appendTickers(at time.Time, events []conversation.TickerEvent) {
@@ -67,7 +71,50 @@ func (h *progressHistory) appendTickers(at time.Time, events []conversation.Tick
 func (h *progressHistory) snapshot() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return strings.Join(h.lines, "\n")
+	return h.content()
+}
+
+func (h *progressHistory) content() string {
+	if h.header == "" {
+		return strings.Join(h.lines, "\n")
+	}
+	lines, units := h.lines, h.units
+	budget := turnprogress.MaxUTF16 - turnprogress.UTF16Units(h.header) - 1
+	for units > budget && len(lines) > 1 {
+		units -= turnprogress.UTF16Units(lines[0]) + 1
+		lines = lines[1:]
+	}
+	body := turnprogress.LimitLine("", strings.Join(lines, "\n"), budget)
+	if body == "" {
+		return h.header
+	}
+	return h.header + "\n" + body
+}
+
+// Seal the old body before accepting progress for the persisted follow-up batch.
+func (h *progressHistory) rotate(at time.Time) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.waitingForClaim {
+		return
+	}
+	h.sealed = append(h.sealed, h.content())
+	h.receipt = conversation.RecoveryProgress{}
+	h.header = turnprogress.Timestamp(at, "↪️ 已接入补充")
+	h.lines, h.units, h.summaries = nil, 0, 0
+}
+
+func (h *progressHistory) next() (segment int, content string, sealed bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if len(h.sealed) == 0 {
+		return h.segment, h.content(), false
+	}
+	segment, content = h.segment, h.sealed[0]
+	h.sealed[0] = ""
+	h.sealed = h.sealed[1:]
+	h.segment++
+	return segment, content, true
 }
 
 func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
@@ -76,7 +123,7 @@ func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
 	return h.receipt
 }
 
-func (b bot) startProgressHistory(ctx context.Context, sourceID string, history *progressHistory, timer bool) (context.Context, func(string), func() conversation.RecoveryProgress) {
+func (b bot) startProgressHistory(ctx context.Context, chat, key string, history *progressHistory, timer bool) (context.Context, func(string), func() conversation.RecoveryProgress) {
 	if b.cards == nil {
 		return ctx, func(string) {}, func() conversation.RecoveryProgress { return conversation.RecoveryProgress{} }
 	}
@@ -86,12 +133,12 @@ func (b bot) startProgressHistory(ctx context.Context, sourceID string, history 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		b.runProgress(workerCtx, sourceID, history, finished, timer)
+		b.runProgress(workerCtx, chat, key, history, finished, timer)
 	}()
 
 	observed := turnprogress.Observe(ctx,
 		func(text string) {
-			history.append(time.Now(), turnprogress.SummaryEntry(text), true)
+			history.append(time.Now(), turnprogress.SummaryMarkdownEntry(text), true)
 		},
 		func(text string) {
 			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)
@@ -132,11 +179,13 @@ func (b bot) startProgressHistory(ctx context.Context, sourceID string, history 
 		}
 }
 
-func (b bot) runProgress(ctx context.Context, sourceID string, history *progressHistory, finished <-chan struct{}, timer bool) {
+func (b bot) runProgress(ctx context.Context, chat, key string, history *progressHistory, finished <-chan struct{}, timer bool) {
 	// Use one worker per turn. Reports only update the bounded history in memory.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
+	var active int
+	var failed bool
 	publish := func(parent context.Context, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
@@ -144,7 +193,7 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 			return err
 		}
 		if id == "" {
-			created, err := b.cards.create(request, sourceID, content)
+			created, err := b.cards.create(request, chat, key, active, content)
 			if err != nil {
 				return err
 			}
@@ -154,7 +203,10 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 		}
 		shown = content
 		history.mu.Lock()
-		history.receipt = conversation.RecoveryProgress{MessageID: id, Text: shown}
+		// Shutdown and restart may only edit the current segment's card.
+		if active == history.segment+len(history.sealed) {
+			history.receipt = conversation.RecoveryProgress{MessageID: id, Text: shown}
+		}
 		history.mu.Unlock()
 		return nil
 	}
@@ -173,45 +225,47 @@ func (b bot) runProgress(ctx context.Context, sourceID string, history *progress
 			finishing = true
 		default:
 		}
-		canceled := ctx.Err() != nil
-		content := history.snapshot()
-		if finishing || canceled {
-			if content == "" || content == shown || canceled && (timer || id == "") {
-				return
+		for {
+			segment, content, sealed := history.next()
+			if active != segment {
+				active, id, shown, failed = segment, "", "", false
 			}
-			flushCtx := ctx
-			if !timer {
-				if conversation.IsShutdown(ctx) {
+			canceled := ctx.Err() != nil
+			if !failed && content != "" && content != shown && !(canceled && (timer || id == "")) {
+				request := ctx
+				if (finishing || canceled) && !timer {
+					if conversation.IsShutdown(ctx) {
+						return
+					}
+					request = context.WithoutCancel(ctx)
+				}
+				if err := publish(request, content); err != nil {
+					if finishing || id == "" || ctx.Err() == nil {
+						b.logger.Warn("Feishu progress card delivery failed")
+						failed = true
+					}
+				}
+			}
+			if !sealed {
+				if finishing || canceled {
 					return
 				}
-				flushCtx = context.WithoutCancel(ctx)
+				break
 			}
-			if err := publish(flushCtx, content); err != nil {
-				b.logger.Warn("Feishu progress card flush failed")
-			}
-			return
-		}
-		if content == "" || content == shown {
-			continue
-		}
-
-		if err := publish(ctx, content); err != nil {
-			if id == "" || ctx.Err() == nil {
-				b.logger.Warn("Feishu progress card refresh failed")
-				return
-			}
-			// Let the final flush try any entries whose patch was interrupted.
-			continue
 		}
 		tick.Reset(progressInterval)
 	}
 }
 
+var progressTimestamp = regexp.MustCompile(`(?m)^([0-9]{2}:[0-9]{2}:[0-9]{2}) `)
+
 func progressContent(text string) string {
 	card := map[string]any{
 		"config": map[string]bool{"update_multi": true},
 		"elements": []map[string]any{{
-			"tag": "div", "text": map[string]string{"tag": "plain_text", "content": text},
+			"tag": "div", "text": map[string]string{
+				"tag": "lark_md", "content": literalPostMarkdown(progressTimestamp.ReplaceAllString(text, "`$1` ")),
+			},
 		}},
 	}
 	content, _ := json.Marshal(card)
@@ -219,21 +273,33 @@ func progressContent(text string) string {
 }
 
 func newProgressCards(api *lark.Client) *progressCards {
+	create := func(ctx context.Context, chat, key, text string) (string, error) {
+		id, deliveredChat, err := createMessage(ctx, api, chat, key, "interactive", progressContent(text))
+		if err != nil || !messageID.MatchString(id) || deliveredChat != chat {
+			return "", errors.New("the Feishu progress card create failed")
+		}
+		return id, nil
+	}
 	return &progressCards{
-		createTimer: func(ctx context.Context, chat, key, text string) (string, error) {
-			id, deliveredChat, err := createMessage(ctx, api, chat, key, "interactive", progressContent(text))
-			if err != nil || !messageID.MatchString(id) || deliveredChat != chat {
-				return "", errors.New("the Feishu timer card create failed")
+		createTimer: create,
+		create: func(ctx context.Context, chat, key string, segment int, text string) (string, error) {
+			id, err := create(ctx, chat, progressKey("progress:"+key, segment), text)
+			if err == nil && id == key {
+				return "", errors.New("the Feishu progress card receipt matches the source message")
 			}
-			return id, nil
-		},
-		create: func(ctx context.Context, sourceID, text string) (string, error) {
-			return sendCard(ctx, api, sourceID, "", "progress:"+sourceID, progressContent(text))
+			return id, err
 		},
 		update: func(ctx context.Context, id, text string) error {
 			return updateCard(ctx, api, id, progressContent(text))
 		},
 	}
+}
+
+func progressKey(key string, segment int) string {
+	if segment == 0 {
+		return key
+	}
+	return key + ":" + strconv.Itoa(segment)
 }
 
 func questionSender(api *lark.Client) func(context.Context, incoming, int, string) (string, error) {
@@ -307,14 +373,14 @@ func (b bot) timerProgressCards(mapping feishuMapping, turnID string) *progressC
 	}
 	scope := mapping.Scope
 	return &progressCards{
-		create: func(ctx context.Context, _, content string) (string, error) {
+		create: func(ctx context.Context, _, _ string, segment int, content string) (string, error) {
 			if _, err := b.bindTickers(ctx, mapping.Key, scope); err != nil {
 				return "", err
 			}
 			if err := ctx.Err(); err != nil {
 				return "", err
 			}
-			return b.cards.createTimer(ctx, scope.ChatID, "timer-progress:"+turnID, content)
+			return b.cards.createTimer(ctx, scope.ChatID, progressKey("timer-progress:"+turnID, segment), content)
 		},
 		update: func(ctx context.Context, id, content string) error {
 			if ctx.Err() != nil || !b.matchesAuthorizedScope(ctx, mapping.Key, scope) {
