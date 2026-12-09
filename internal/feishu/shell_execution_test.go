@@ -370,3 +370,339 @@ func assertFixtureJobState(t *testing.T, store *sqlite.Store, scope sqlite.Scope
 	require.NoError(t, err)
 	assert.Equal(t, want, job.State)
 }
+
+func TestFeishuQueryShellWakesForLaneInput(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("BASH_ENV", "")
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	_, channels := storetest.Open(t, t.TempDir())
+	first := incoming{chat: "oc_private", id: "om_initial", text: "start", privateAuthorized: true}
+	scope := scopeFor(fixtureConfig, first)
+	session := bindFeishuFixture(t, channels, scope)
+	jobs := new(sqlite.ChannelJobs)
+	jobs.Bind(session)
+	workspace := t.TempDir()
+	executor := tools.NewScopedBackgroundShells(tools.WithShellHandoffDelayForTest(ctx, 100*time.Millisecond),
+		jobs, nil, true, workspace, zap.NewNop(), nil)
+	t.Cleanup(executor.Close)
+	b := bot{cfg: fixtureConfig, logger: zap.NewNop(), scoped: session, scopedShells: executor}
+	launchCtx := session.Session.WithSessionID(b.bindScopedShellExecution(ctx, session.Key, scope))
+	start := tools.ForTurn(launchCtx, nil).Execute(launchCtx, "exec_shell",
+		shellFixtureArgs(t, "printf fixture; while [[ ! -f release ]]; do sleep .01; done"))
+	var job conversation.ShellJob
+	require.NoError(t, json.Unmarshal([]byte(start.Output), &job))
+	require.Equal(t, conversation.ShellRunning, job.State)
+	require.Eventually(t, func() bool {
+		got, err := jobs.ReadShellJob(ctx, conversation.ShellJobScope{Key: session.Key}, job.ID)
+		return err == nil && got.Stdout == "fixture"
+	}, 2*time.Second, 10*time.Millisecond)
+
+	startQuery, nextQuery := make(chan struct{}), make(chan struct{})
+	queryReady, lookupStarted := make(chan struct{}), make(chan struct{})
+	results := make(chan string, 2)
+	followUps := make(chan []string, 2)
+	handled := make(chan string, 4)
+	q := newInbox(ctx, fixtureConfig, func(turnCtx context.Context, in incoming) {
+		if in.id != first.id {
+			handled <- in.id
+			return
+		}
+		turn := turnCtx.(queuedTurnContext)
+		modelCtx := b.prepareShellQuery(turnCtx, session.Key, scope)(turnCtx)
+		modelCtx = turn.withTurnInput(modelCtx, scope, turnInputOptions{
+			inspectFile: func(ctx context.Context, in incoming) incoming {
+				close(lookupStarted)
+				<-ctx.Done()
+				return in
+			},
+		})
+		close(queryReady)
+		for _, signal := range []<-chan struct{}{startQuery, nextQuery} {
+			select {
+			case <-signal:
+			case <-turnCtx.Done():
+				return
+			}
+			output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_shell", `{"id":"`+job.ID+`"}`).Output
+			batch, err := conversation.TakeFollowUps(modelCtx)
+			assert.NoError(t, err)
+			followUps <- batch
+			results <- output
+		}
+	})
+	defer q.close()
+	await := func(ch <-chan struct{}) {
+		t.Helper()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	check := func(want []string) {
+		t.Helper()
+		select {
+		case output := <-results:
+			var got conversation.ShellJob
+			require.NoError(t, json.Unmarshal([]byte(output), &got))
+			require.Equal(t, job.ID, got.ID)
+			require.Equal(t, conversation.ShellRunning, got.State)
+			require.Equal(t, "fixture", got.Stdout)
+			require.Nil(t, got.ExitCode)
+			require.Equal(t, want, <-followUps)
+		case <-ctx.Done():
+			t.Fatal(ctx.Err())
+		}
+	}
+	require.NoError(t, q.submit(ctx, first))
+	await(queryReady)
+	require.NoError(t, q.submit(ctx, incoming{chat: first.chat, id: "om_queued", text: "prequeued", privateAuthorized: true}))
+	close(startQuery)
+	check([]string{"prequeued"})
+
+	close(nextQuery)
+	require.NoError(t, q.submit(ctx, incoming{chat: "oc_other", id: "om_other", text: "unrelated", privateAuthorized: true}))
+	file := incoming{chat: first.chat, id: "om_quote", text: "quote", fileParent: "om_file", privateAuthorized: true}
+	require.True(t, file.pendingFileCheck())
+	require.NoError(t, q.submit(ctx, file))
+	await(lookupStarted)
+	require.NoError(t, q.submit(ctx, incoming{chat: first.chat, id: "om_blocked", text: "behind quote", privateAuthorized: true}))
+	select {
+	case got := <-results:
+		t.Fatalf("ineligible lane input woke query: %s", got)
+	case <-time.After(50 * time.Millisecond):
+	}
+	require.NoError(t, q.submit(ctx, incoming{chat: first.chat, id: "om_command", command: "/new", privateAuthorized: true}))
+	check(nil)
+	q.workers.Wait()
+	close(handled)
+	var remaining []string
+	for id := range handled {
+		remaining = append(remaining, id)
+	}
+	require.ElementsMatch(t, []string{"om_other", "om_quote", "om_blocked", "om_command"}, remaining)
+}
+
+func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
+	const (
+		queryTimeout = 200 * time.Millisecond
+		textDeadline = 5 * time.Second
+	)
+	for _, tc := range []struct {
+		name  string
+		quote bool
+		exit  bool
+		text  bool
+		media bool
+	}{
+		{name: "exit during quote verification", quote: true, exit: true},
+		{name: "exit with pending toggle", exit: true},
+		{name: "timeout with pending toggle only"},
+		{name: "text arrives behind pending toggle", text: true},
+		{name: "media blocks text behind pending toggle", media: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("BASH_ENV", "")
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			_, channels := storetest.Open(t, t.TempDir())
+			first := incoming{chat: "oc_private", id: "om_initial", text: "start", privateAuthorized: true}
+			scope := scopeFor(fixtureConfig, first)
+			session := bindFeishuFixture(t, channels, scope)
+			jobs := new(sqlite.ChannelJobs)
+			jobs.Bind(session)
+			workspace := t.TempDir()
+			lifetime := tools.WithShellHandoffDelayForTest(ctx, 100*time.Millisecond)
+			switch {
+			case tc.text:
+				lifetime = tools.WithShellQueryWaitForTest(lifetime, textDeadline)
+			case !tc.exit:
+				lifetime = tools.WithShellQueryWaitForTest(lifetime, queryTimeout)
+			}
+			executor := tools.NewScopedBackgroundShells(lifetime, jobs, nil, true, workspace, zap.NewNop(), nil)
+			defer executor.Close()
+			b := bot{cfg: fixtureConfig, logger: zap.NewNop(), scoped: session, scopedShells: executor}
+			launchCtx := session.Session.WithSessionID(b.bindScopedShellExecution(ctx, session.Key, scope))
+			start := tools.ForTurn(launchCtx, nil).Execute(launchCtx, "exec_shell",
+				shellFixtureArgs(t, "while [[ ! -f release ]]; do sleep .01; done"))
+			var job conversation.ShellJob
+			require.NoError(t, json.Unmarshal([]byte(start.Output), &job))
+			require.Equal(t, conversation.ShellRunning, job.State)
+
+			startQuery, observing, continueTurn := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			lookupStarted := make(chan struct{}, 2)
+			patchStarted, releasePatch := make(chan struct{}, 2), make(chan struct{})
+			result := make(chan string, 1)
+			var handled []string
+			q := newInbox(ctx, fixtureConfig, func(turnCtx context.Context, in incoming) {
+				if in.id != first.id {
+					handled = append(handled, in.id)
+					return
+				}
+				turn := turnCtx.(queuedTurnContext)
+				modelCtx := b.prepareShellQuery(turn, session.Key, scope)(turn)
+				var querying bool
+				modelCtx = turn.withTurnInput(modelCtx, scope, turnInputOptions{
+					claimed: func() bool {
+						if querying {
+							querying = false
+							close(observing)
+						}
+						return true
+					},
+					inspectFile: func(lookupCtx context.Context, in incoming) incoming {
+						lookupStarted <- struct{}{}
+						select {
+						case <-continueTurn:
+							in.fileParent = "" // The quoted parent is an ordinary message.
+						case <-lookupCtx.Done():
+						}
+						return in
+					},
+				})
+				select {
+				case <-startQuery:
+				case <-turn.Done():
+					return
+				}
+				if tc.quote {
+					batch, err := conversation.TakeFollowUps(modelCtx)
+					assert.NoError(t, err)
+					assert.Empty(t, batch)
+					select {
+					case <-lookupStarted:
+					case <-turn.Done():
+						return
+					}
+				}
+				querying = true
+				started := time.Now()
+				output := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "query_shell", `{"id":"`+job.ID+`"}`).Output
+				if !tc.exit && !tc.text {
+					assert.GreaterOrEqual(t, time.Since(started), queryTimeout)
+				}
+				result <- output
+				select {
+				case <-continueTurn:
+				case <-turn.Done():
+					return
+				}
+				if tc.quote {
+					for deadline := time.Now().Add(time.Second); ; {
+						batch, err := conversation.TakeFollowUps(modelCtx)
+						assert.NoError(t, err)
+						if len(batch) != 0 {
+							assert.Equal(t, []string{"quote", "correction"}, batch)
+							break
+						}
+						if time.Now().After(deadline) {
+							t.Error("ordinary checkpoints did not return the quote and correction")
+							break
+						}
+						time.Sleep(5 * time.Millisecond)
+					}
+					batch, err := conversation.TakeFollowUps(modelCtx)
+					assert.NoError(t, err)
+					assert.Empty(t, batch)
+				}
+			})
+			defer q.close()
+			if tc.quote {
+				require.NoError(t, q.submit(ctx, first))
+				require.NoError(t, q.submit(ctx, incoming{chat: first.chat, id: "om_quote", text: "quote",
+					fileParent: "om_parent", privateAuthorized: true}))
+			} else {
+				card := &question{id: "ask_test", message: "om_card", scope: scope,
+					spec: tools.TelegramQuestion{Text: "Choose", Mode: tools.QuestionMulti,
+						Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}}}}
+				qs := newQuestions(fixtureConfig, nil, func(patchCtx context.Context, id, content string) error {
+					assert.Equal(t, card.message, id)
+					assert.Contains(t, content, "✓ Beta")
+					patchStarted <- struct{}{}
+					select {
+					case <-releasePatch:
+						handled = append(handled, "patched")
+						return nil
+					case <-patchCtx.Done():
+						return patchCtx.Err()
+					}
+				}, zap.NewNop())
+				qs.active[scope.ChatID] = card
+				q.questions = qs
+				require.NoError(t, q.submit(ctx, first))
+				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, "")}
+				require.True(t, qs.accept(ctx, q, actionEvent(displayed, cardChoices(t, displayed.content)["2"])))
+			}
+			correction := incoming{chat: first.chat, id: "om_correction", text: "correction", privateAuthorized: true}
+			wantHandled := []string{"patched"}
+			switch {
+			case tc.quote:
+				require.NoError(t, q.submit(ctx, correction))
+			case tc.media:
+				require.NoError(t, q.submit(ctx, incoming{chat: first.chat, id: "om_image", image: true, privateAuthorized: true}))
+				require.NoError(t, q.submit(ctx, correction))
+				wantHandled = append(wantHandled, "om_image", correction.id)
+			case tc.text:
+				// Clear the click's notification so the parked observer needs a new one.
+				q.mu.Lock()
+				arrived := q.lanes[scope].arrived
+				q.mu.Unlock()
+				select {
+				case <-arrived:
+				default:
+					t.Fatal("click did not notify the lane")
+				}
+			}
+			close(startQuery)
+			select {
+			case <-observing:
+			case <-patchStarted:
+				t.Fatal("query attempted to edit the card")
+			case <-ctx.Done():
+				t.Fatal("query did not reach the queue observer")
+			}
+			if tc.text {
+				require.NoError(t, q.submit(ctx, correction))
+				wantHandled = append(wantHandled, correction.id)
+			}
+			if tc.exit {
+				require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0o600))
+			}
+			select {
+			case output := <-result:
+				var got conversation.ShellJob
+				require.NoError(t, json.Unmarshal([]byte(output), &got))
+				require.Equal(t, job.ID, got.ID)
+				if tc.exit {
+					assert.Equal(t, conversation.ShellExited, got.State)
+				} else {
+					assert.Equal(t, conversation.ShellRunning, got.State)
+				}
+			case <-patchStarted:
+				t.Fatal("query attempted to edit the card")
+			case <-time.After(2 * time.Second):
+				t.Fatal("query did not return promptly")
+			}
+			assert.Empty(t, patchStarted)
+			close(continueTurn)
+			if !tc.quote {
+				select {
+				case <-patchStarted:
+					close(releasePatch)
+				case <-ctx.Done():
+					t.Fatal("lane did not process the pending click")
+				}
+			}
+			q.workers.Wait()
+			if tc.quote {
+				assert.Empty(t, handled)
+				assert.Empty(t, lookupStarted)
+			} else {
+				assert.Equal(t, wantHandled, handled)
+				assert.Empty(t, patchStarted)
+			}
+		})
+	}
+}

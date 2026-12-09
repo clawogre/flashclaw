@@ -18,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/require"
@@ -1343,4 +1344,169 @@ func TestBackgroundShellAbruptRestart(t *testing.T) {
 	if launches, err := os.ReadFile(filepath.Join(workspace, "launches")); err != nil || string(launches) != "once" {
 		t.Fatalf("launches after crash = %q, %v", launches, err)
 	}
+}
+
+func TestQueryShellWakesOnScopedExitWithoutClaiming(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	store := openShellTestStore(t, t.TempDir())
+	foreign := shellTestScope
+	foreign.ThreadID++
+	store.bind(t, foreign.Key)
+	wakeEntered, releaseWake := make(chan struct{}), make(chan struct{})
+	shells := NewScopedBackgroundShells(t.Context(), store, []int64{shellTestScope.ChatID}, false, t.TempDir(), zap.NewNop(), func(key conversation.Key) {
+		if key == shellTestScope.Key {
+			select {
+			case <-wakeEntered:
+			default:
+				close(wakeEntered)
+			}
+			<-releaseWake
+		}
+	})
+	t.Cleanup(shells.Close)
+	defer close(releaseWake)
+
+	start := func(scope conversation.ShellJobScope) (string, *activeShellJob, *handoffFixtureProcess) {
+		t.Helper()
+		process := newHandoffFixtureProcess()
+		shells.mu.Lock()
+		job := shells.manage(scope, "fixture", process)
+		shells.mu.Unlock()
+		threshold := make(chan time.Time)
+		close(threshold)
+		result, err := shells.awaitHandoff(ctx, func() bool { return true }, job, nil, threshold)
+		require.NoError(t, err)
+		return result.(shellStartResult).ID, job, process
+	}
+	id, _, running := start(shellTestScope)
+	otherID, _, other := start(shellTestScope)
+	foreignID, foreignJob, foreignProcess := start(foreign)
+
+	observing := make(chan struct{})
+	turn := shells.WithTools(ctx, shellTestScope, nil)
+	turn = WithTelegramWait(turn, func(ctx context.Context) WaitReason {
+		close(observing)
+		<-ctx.Done()
+		return ""
+	})
+	args := fmt.Sprintf(`{"id":%q}`, id)
+	result := make(chan string, 1)
+	go func() { result <- ForTurn(turn, nil).Execute(ctx, "query_shell", args).Output }()
+	waitShellTest(t, ctx, observing)
+
+	close(foreignProcess.drain)
+	waitShellTest(t, ctx, foreignJob.done)
+	select {
+	case output := <-result:
+		t.Fatalf("another topic woke query: %s", output)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	close(other.drain)
+	waitShellTest(t, ctx, wakeEntered)
+	checkRunning := func(output string) {
+		t.Helper()
+		var got conversation.ShellJob
+		require.NoError(t, json.Unmarshal([]byte(output), &got))
+		require.Equal(t, id, got.ID)
+		require.Equal(t, conversation.ShellRunning, got.State)
+		require.Equal(t, "fixture", got.Stdout)
+		require.Nil(t, got.ExitCode)
+		select {
+		case <-running.stopped:
+			t.Fatal("query stopped the running job")
+		default:
+		}
+	}
+	checkRunning(waitShellTest(t, ctx, result))
+	// The same exit is already queued for a later model checkpoint.
+	checkRunning(ForTurn(shells.WithTools(ctx, shellTestScope, nil), nil).Execute(ctx, "query_shell", args).Output)
+	events, err := store.claimExits(ctx, shellTestScope, 2)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.ShellCompletion{{ID: otherID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
+	events, err = store.claimExits(ctx, foreign, 2)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.ShellCompletion{{ID: foreignID, Name: "fixture", State: conversation.ShellExited, ExitCode: 7}}, events)
+	shells.mu.Lock()
+	watches := len(shells.queryWakes)
+	shells.mu.Unlock()
+	require.Zero(t, watches)
+}
+
+func TestShellQueryWaitOnlyResumesWinningInput(t *testing.T) {
+	for _, shellWins := range []bool{false, true} {
+		name := "timer"
+		if shellWins {
+			name = "exit"
+		}
+		t.Run(name, func(t *testing.T) {
+			shells := newBackgroundShells(t.Context(), nil, "", zap.NewNop(), nil)
+			jobDone, observing := make(chan struct{}), make(chan context.Context, 1)
+			releaseObserver := make(chan struct{})
+			defer close(releaseObserver)
+			var resumed []WaitReason
+			turn := WithFeishuWait(t.Context(), true, func(context.Context) WaitReason {
+				t.Error("query_shell used the explicit wait callback")
+				return ""
+			}, func(ctx context.Context) WaitReason {
+				observing <- ctx
+				if shellWins {
+					select {
+					case <-ctx.Done():
+					case <-releaseObserver:
+					}
+				}
+				return WaitTicker
+			}, func(reason WaitReason) {
+				resumed = append(resumed, reason)
+			})
+			type result struct {
+				job conversation.ShellJob
+				err error
+			}
+			output := make(chan result, 1)
+			go func() {
+				job, err := shells.queryWithStatus(turn, shellTestScope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+					return conversation.ShellJob{State: conversation.ShellRunning, Stdout: "fixture"}, jobDone, ctx.Err()
+				})
+				output <- result{job, err}
+			}()
+			ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+			defer cancel()
+			waitShellTest(t, ctx, observing)
+			if shellWins {
+				close(jobDone)
+			}
+			got := waitShellTest(t, ctx, output)
+			require.NoError(t, got.err)
+			require.Equal(t, "fixture", got.job.Stdout)
+			if shellWins {
+				require.Empty(t, resumed)
+			} else {
+				require.Equal(t, []WaitReason{WaitTicker}, resumed)
+			}
+		})
+	}
+}
+
+func TestShellQueryTimeoutReturnsLatestSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		shells := newBackgroundShells(ctx, nil, "", zap.NewNop(), nil)
+		done := make(chan struct{})
+		read := 0
+		start := time.Now()
+		job, err := shells.queryWithStatus(ctx, shellTestScope, func(ctx context.Context) (conversation.ShellJob, <-chan struct{}, error) {
+			read++
+			return conversation.ShellJob{
+				State:  conversation.ShellRunning,
+				Stdout: strconv.Itoa(read),
+			}, done, ctx.Err()
+		})
+		require.NoError(t, err)
+		require.Equal(t, 30*time.Second, time.Since(start))
+		require.Equal(t, conversation.ShellRunning, job.State)
+		require.Equal(t, "2", job.Stdout)
+	})
 }

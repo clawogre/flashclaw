@@ -74,7 +74,7 @@ func TestFeishuWaitCancellationObservedByQueueFirst(t *testing.T) {
 		assert.ErrorIs(t, lane.Err(), context.Canceled)
 		assert.NoError(t, waitCtx.Err())
 		return ""
-	}, func(WaitReason) { t.Error("a canceled wait must not resume queued input") })
+	}, nil, func(WaitReason) { t.Error("a canceled wait must not resume queued input") })
 	got := ForTurn(ctx, nil).Execute(ctx, "wait_for", `{}`)
 	assert.JSONEq(t, `{"error":"tool call canceled"}`, got.Output)
 }

@@ -682,7 +682,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			answered.close(ctx, b, selected, logger)
 		}
 		if item.completion != nil {
-			serveShellCompletion(ctx, b, session, queue, item.completion, logger)
+			serveShellCompletion(ctx, b, session, queue, item.completion, active, logger)
 			preferShell = false
 		} else {
 			var sent *pendingQuestion

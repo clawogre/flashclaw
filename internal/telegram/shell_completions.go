@@ -112,7 +112,7 @@ func reportShellCompletion(report func(progressLine), event conversation.ShellCo
 	report(progressLine{text: "🏁 任务结束：「" + conversation.ShellJobDisplayName(event.Name) + "」"})
 }
 
-func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, logger *zap.Logger) {
+func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, active *pendingQuestion, logger *zap.Logger) {
 	turnID := generatedid.New(generatedid.Turn)
 	ctx = queue.beginDebugTurn(ctx, 0, turnID)
 	defer queue.finishDebugTurn()
@@ -137,13 +137,20 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	modelCtx = tools.WithActivitySink(modelCtx, progress.reportActivity)
 	var silentReason string
 	modelCtx = tools.WithShellCompletion(modelCtx)
+	tickers := tickersIn(ctx)
+	if tickers != nil && tickers.key != notice.scope.Key {
+		tickers = nil
+	}
+	modelCtx = tools.WithTurnInputObserver(modelCtx, func(ctx context.Context) tools.WaitReason {
+		return queue.waitFor(ctx, tickers, true, active, logger)
+	})
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	if shells := backgroundShellsIn(ctx); shells != nil {
 		modelCtx = shells.WithTools(modelCtx, notice.scope, func() bool { return true })
 	}
 	completions := shellCompletionsIn(ctx)
-	if tickers := tickersIn(ctx); tickers != nil && completions != nil && tickers.key == notice.scope.Key && completions.key == notice.scope.Key {
+	if tickers != nil && completions != nil && completions.key == notice.scope.Key {
 		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
 			generation, err := completions.store.ShellGeneration(ctx, notice.scope.Key)
 			if err != nil || generation != notice.scope.Generation {

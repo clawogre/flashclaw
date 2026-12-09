@@ -224,6 +224,11 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 		if name == execShellDefinition.Name {
 			boundCtx = conversation.WithSessionIDFrom(boundCtx, t.ctx)
 		}
+		if name == queryShell.Name {
+			if observer, ok := t.ctx.Value(turnInputObserverKey{}).(turnInputObserver); ok {
+				boundCtx = context.WithValue(boundCtx, turnInputObserverKey{}, observer)
+			}
+		}
 		callCtx, cancel := context.WithCancel(boundCtx)
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)

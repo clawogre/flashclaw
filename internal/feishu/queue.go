@@ -204,7 +204,9 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		if work.timer != nil {
 			l.timer = work.timer
 		}
-		if work.message.command != "" || len(l.waiting) == 1 &&
+		firstAfterSelectionEdits := q.questions != nil && len(l.waiting) > 1 &&
+			l.leadingSelectionEdits() == len(l.waiting)-1
+		if work.message.command != "" || firstAfterSelectionEdits || len(l.waiting) == 1 &&
 			(work.timer != nil || work.message.questionClick != nil || work.followUpText() || work.message.pendingFileCheck()) {
 			select {
 			case l.arrived <- struct{}{}:

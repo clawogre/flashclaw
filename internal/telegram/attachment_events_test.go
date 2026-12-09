@@ -148,7 +148,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				go func() {
 					defer close(done)
 					if item.completion != nil {
-						serveShellCompletion(ctx, b, session, queue, item.completion, logger)
+						serveShellCompletion(ctx, b, session, queue, item.completion, nil, logger)
 					} else {
 						serveTurn(ctx, b, key, session, queue, item, logger, media, nil)
 					}
