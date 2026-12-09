@@ -82,13 +82,15 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 					UUID string `json:"uuid"`
 				}
 				if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
-					if len(keys)%4 == 3 {
-						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
-						assert.Equal(t, "post", body.Type)
-					} else if len(keys)%4 == 0 {
+					switch len(keys) {
+					case 0, 4:
 						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 						assert.Equal(t, "interactive", body.Type)
-					} else {
+					case 3, 7:
+						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+						assert.Equal(t, "post", body.Type)
+					default:
+						// The final mismatched-chat probe is also a question reply.
 						assert.Equal(t, "/open-apis/im/v1/messages/om_source/reply", req.URL.Path)
 						assert.Equal(t, "interactive", body.Type)
 					}
