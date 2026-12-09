@@ -263,28 +263,14 @@ var (
 )
 
 func progressContent(text string) string {
-	const background = "cus-0"
-	// An empty line between entries forces a break in the v2 renderer;
-	// a single newline can be rendered as a space.
-	marked := strings.TrimPrefix(progressTimestamp.ReplaceAllString(text, "\n`$1` "), "\n")
+	marked := progressTimestamp.ReplaceAllString(text, "`$1` ")
 	markdown := literalFeishuMarkdown(marked, progressCardTags)
 	card := map[string]any{
 		"schema": "2.0",
-		"config": map[string]any{
-			"update_multi": true,
-			"style": map[string]any{"color": map[string]map[string]string{
-				background: {"light_mode": "rgba(250,241,233,1)", "dark_mode": "rgba(0,0,0,0)"},
-			}},
+		"config": map[string]bool{"update_multi": true},
+		"body": map[string][]map[string]string{
+			"elements": {{"tag": "markdown", "content": markdown}},
 		},
-		// A single full-width column styles the body without adding a header
-		// or an interactive component. Dark mode retains the card background.
-		"body": map[string]any{"elements": []map[string]any{{
-			"tag": "column_set",
-			"columns": []map[string]any{{
-				"tag": "column", "width": "weighted", "weight": 1, "background_style": background,
-				"elements": []map[string]string{{"tag": "markdown", "content": markdown}},
-			}},
-		}}},
 	}
 	content, _ := json.Marshal(card)
 	return string(content)

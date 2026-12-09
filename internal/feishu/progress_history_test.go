@@ -201,7 +201,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	require.NoError(t, b.receiver(q)(ctx, private))
 	require.NoError(t, b.receiver(q)(ctx, group))
 
-	liveA := strings.ReplaceAll(strings.ReplaceAll(progresstest.Live(t), "\n", "\n\n"), "08:00:59 ", "`08:00:59` ")
+	liveA := strings.ReplaceAll(progresstest.Live(t), "08:00:59 ", "`08:00:59` ")
 	liveA = strings.Replace(liveA, "检查记录 <at id=all>", "[检查记录](https://fixture.invalid) \\<at id=all>", 1)
 	wantLive := map[string]string{
 		"om_Acard": liveA,
@@ -252,8 +252,8 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		final[call.id] = call.content
 	}
 	assert.Equal(t, map[string]string{
-		"om_Acard": liveA + "\n\n`08:01:00` " + progresstest.Last,
-		"om_Bcard": "`08:00:59` 🧠 B 的过程\n\n`08:01:00` " + progresstest.Last,
+		"om_Acard": liveA + "\n`08:01:00` " + progresstest.Last,
+		"om_Bcard": "`08:00:59` 🧠 B 的过程\n`08:01:00` " + progresstest.Last,
 	}, final)
 	assert.Equal(t, map[string]int{"om_Acard": 1, "om_Bcard": 1}, created)
 }
@@ -377,7 +377,7 @@ func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
 		assert.Equal(t, []cardRequest{
 			{http.MethodPost, messagesPath, "`08:00:00` 🧠 正在核对 **最新提交** 的 `CI` 结果"},
 			{http.MethodPost, messagesPath, "`08:00:02` ↪️ 已接入补充"},
-			{http.MethodPatch, messagesPath + "/om_cardB", "`08:00:02` ↪️ 已接入补充\n\n`08:00:03` 💬 继续核对 **测试** 的 `结果`"},
+			{http.MethodPatch, messagesPath + "/om_cardB", "`08:00:02` ↪️ 已接入补充\n`08:00:03` 💬 继续核对 **测试** 的 `结果`"},
 			{http.MethodPost, messagesPath, "`08:00:04` ↪️ 已接入补充"},
 		}, requests)
 		assert.Equal(t, 1, modelCalls)
@@ -392,47 +392,23 @@ func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
 func checkProgressCardBody(t *testing.T, payload string) (string, bool) {
 	t.Helper()
 	var card struct {
-		Schema string `json:"schema"`
-		Config struct {
-			UpdateMulti bool `json:"update_multi"`
-			Style       struct {
-				Color map[string]map[string]string `json:"color"`
-			} `json:"style"`
-		} `json:"config"`
 		Body struct {
 			Elements []struct {
-				Tag     string `json:"tag"`
-				Columns []struct {
-					Tag, Width string
-					Weight     int
-					Background string `json:"background_style"`
-					Elements   []struct {
-						Tag     string `json:"tag"`
-						Content string `json:"content"`
-					} `json:"elements"`
-				} `json:"columns"`
+				Content json.RawMessage `json:"content"`
 			} `json:"elements"`
 		} `json:"body"`
 	}
 	if !assert.NoError(t, json.Unmarshal([]byte(payload), &card)) || !assert.Len(t, card.Body.Elements, 1) {
 		return "", false
 	}
-	assert.Equal(t, "2.0", card.Schema)
-	assert.True(t, card.Config.UpdateMulti)
-	assert.Equal(t, "column_set", card.Body.Elements[0].Tag)
-	cols := card.Body.Elements[0].Columns
-	if !assert.Len(t, cols, 1) || !assert.Len(t, cols[0].Elements, 1) {
+	raw := card.Body.Elements[0].Content
+	var markdown string
+	if !assert.NoError(t, json.Unmarshal(raw, &markdown)) {
 		return "", false
 	}
-	col := cols[0]
-	assert.Equal(t, "column", col.Tag)
-	assert.Equal(t, "weighted", col.Width)
-	assert.Equal(t, 1, col.Weight)
-	assert.Equal(t, "rgba(250,241,233,1)", card.Config.Style.Color[col.Background]["light_mode"])
-	assert.Equal(t, "rgba(0,0,0,0)", card.Config.Style.Color[col.Background]["dark_mode"])
-	body := col.Elements[0]
-	assert.Equal(t, "markdown", body.Tag)
-	return body.Content, true
+	// Assert the exact layout, including the absence of any color or padding overrides.
+	ok := assert.JSONEq(t, `{"schema":"2.0","config":{"update_multi":true},"body":{"elements":[{"tag":"markdown","content":`+string(raw)+`}]}}`, payload)
+	return markdown, ok
 }
 
 func TestFeishuProgressCardMarkdownExtensionsStayLiteral(t *testing.T) {
