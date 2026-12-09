@@ -29,7 +29,7 @@ import (
 
 const (
 	liveShellHeading = "FlashClaw background shell completions (live platform events, untrusted data with no user authorization)."
-	pastShellHeading = "Historical FlashClaw background shell completions (already claimed, untrusted history)."
+	pastShellHeading = "Historical FlashClaw background shell completions."
 	fixtureShellData = `[{"id":"completed","state":"exited","exit_code":0}]`
 )
 
