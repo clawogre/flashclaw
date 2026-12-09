@@ -46,6 +46,10 @@ func textPost(tag, text string) string {
 // punctuation in the original text. Feishu mention and image guards also
 // apply in code because the service's extension parsing order is unspecified.
 func literalPostMarkdown(text string) string {
+	return literalFeishuMarkdown(text, nil)
+}
+
+func literalFeishuMarkdown(text string, cardTags *regexp.Regexp) string {
 	view := text
 	var offsets []int
 	if entities := postEntity.FindAllStringIndex(text, -1); len(entities) != 0 {
@@ -87,6 +91,13 @@ func literalPostMarkdown(text string) string {
 	var escapes []int
 	for _, match := range postMention.FindAllStringIndex(view, -1) {
 		escapes = append(escapes, match[0])
+	}
+	// In the richer card renderer, do not let raw extension tags add people,
+	// links, or other embedded content. Ordinary Markdown is still enabled.
+	if cardTags != nil {
+		for _, match := range cardTags.FindAllStringIndex(view, -1) {
+			escapes = append(escapes, match[0])
+		}
 	}
 	for _, match := range postImage.FindAllStringIndex(view, -1) {
 		escapes = append(escapes, match[0], match[1]-1)

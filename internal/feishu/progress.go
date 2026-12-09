@@ -257,12 +257,19 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 	}
 }
 
-var progressTimestamp = regexp.MustCompile(`(?m)^([0-9]{2}:[0-9]{2}:[0-9]{2}) `)
+var (
+	progressTimestamp = regexp.MustCompile(`(?m)^([0-9]{2}:[0-9]{2}:[0-9]{2}) `)
+	progressCardTags  = regexp.MustCompile(`(?i)<\s*/?(?:a|link|number_tag|person|raw|img)(?:[\s/>]|$)`)
+)
 
 func progressContent(text string) string {
 	const background = "cus-0"
-	markdown := literalPostMarkdown(progressTimestamp.ReplaceAllString(text, "`$1` "))
+	// An empty line between entries forces a break in the v2 renderer;
+	// a single newline can be rendered as a space.
+	marked := strings.TrimPrefix(progressTimestamp.ReplaceAllString(text, "\n`$1` "), "\n")
+	markdown := literalFeishuMarkdown(marked, progressCardTags)
 	card := map[string]any{
+		"schema": "2.0",
 		"config": map[string]any{
 			"update_multi": true,
 			"style": map[string]any{"color": map[string]map[string]string{
@@ -271,15 +278,13 @@ func progressContent(text string) string {
 		},
 		// A single full-width column styles the body without adding a header
 		// or an interactive component. Dark mode retains the card background.
-		"elements": []map[string]any{{
+		"body": map[string]any{"elements": []map[string]any{{
 			"tag": "column_set",
 			"columns": []map[string]any{{
 				"tag": "column", "width": "weighted", "weight": 1, "background_style": background,
-				"elements": []map[string]any{{
-					"tag": "div", "text": map[string]string{"tag": "lark_md", "content": markdown},
-				}},
+				"elements": []map[string]string{{"tag": "markdown", "content": markdown}},
 			}},
-		}},
+		}}},
 	}
 	content, _ := json.Marshal(card)
 	return string(content)
