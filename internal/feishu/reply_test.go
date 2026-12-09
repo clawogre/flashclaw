@@ -106,7 +106,7 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 		_, err := newProgressCards(api).create(t.Context(), in.chat, in.id, 0, "08:00:00 🧠 合成过程")
 		require.NoError(t, err)
 		for number := 1; number <= 2; number++ {
-			_, err := questionSender(api)(t.Context(), in, number, progressContent("synthetic question"))
+			_, err := questionSender(api)(t.Context(), in, number, `{"elements":[{"tag":"div","text":{"tag":"plain_text","content":"synthetic question"}}]}`)
 			require.NoError(t, err)
 		}
 		require.NoError(t, sendPost(t.Context(), api, in, richText("final")))
@@ -120,7 +120,7 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 	}
 	assert.Len(t, unique, 4)
 
-	_, err := questionSender(api)(t.Context(), incoming{chat: "oc_mismatch", id: in.id}, 1, progressContent("wrong chat"))
+	_, err := questionSender(api)(t.Context(), incoming{chat: "oc_mismatch", id: in.id}, 1, `{"elements":[{"tag":"div","text":{"tag":"plain_text","content":"wrong chat"}}]}`)
 	require.Error(t, err)
 }
 

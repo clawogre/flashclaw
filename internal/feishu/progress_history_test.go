@@ -130,17 +130,10 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 				assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 				content, ok := body["content"].(string)
 				assert.True(t, ok)
-				var card struct {
-					Elements []struct {
-						Text map[string]string `json:"text"`
-					} `json:"elements"`
-				}
-				assert.NoError(t, json.Unmarshal([]byte(content), &card))
-				if !assert.Len(t, card.Elements, 1) {
+				markdown, ok := checkProgressCardBody(t, content)
+				if !ok {
 					return nil, io.ErrUnexpectedEOF
 				}
-				text := card.Elements[0].Text
-				assert.Equal(t, "lark_md", text["tag"])
 				create := req.Method == http.MethodPost
 				if create {
 					assert.Equal(t, "interactive", body["msg_type"])
@@ -154,7 +147,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 				} else {
 					assert.Equal(t, http.MethodPatch, req.Method)
 				}
-				cards <- cardCall{id: id, content: text["content"], create: create}
+				cards <- cardCall{id: id, content: markdown, create: create}
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(data)),
 				Header: http.Header{"Content-Type": {"application/json"}}}, nil
@@ -300,17 +293,11 @@ func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
 				}
 				var body map[string]string
 				assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
-				var card struct {
-					Elements []struct {
-						Text map[string]string `json:"text"`
-					} `json:"elements"`
-				}
-				assert.NoError(t, json.Unmarshal([]byte(body["content"]), &card))
-				if !assert.Len(t, card.Elements, 1) {
+				markdown, ok := checkProgressCardBody(t, body["content"])
+				if !ok {
 					return nil, io.ErrUnexpectedEOF
 				}
-				assert.Equal(t, "lark_md", card.Elements[0].Text["tag"])
-				requests = append(requests, cardRequest{req.Method, req.URL.Path, card.Elements[0].Text["content"]})
+				requests = append(requests, cardRequest{req.Method, req.URL.Path, markdown})
 				if req.Method == http.MethodPatch {
 					assert.Len(t, body, 1)
 					return fixtureResponse(http.StatusOK, `{"code":0}`), nil
@@ -399,4 +386,48 @@ func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
 		require.Len(t, turns, 1)
 		assert.Equal(t, "initial\n\nfirst supplement\n\nsecond supplement\n\nthird supplement", turns[0].User)
 	})
+}
+
+// Check the actual card payload, not a second call to the production encoder.
+func checkProgressCardBody(t *testing.T, payload string) (string, bool) {
+	t.Helper()
+	var card struct {
+		Config struct {
+			UpdateMulti bool `json:"update_multi"`
+			Style       struct {
+				Color map[string]map[string]string `json:"color"`
+			} `json:"style"`
+		} `json:"config"`
+		Elements []struct {
+			Tag     string `json:"tag"`
+			Columns []struct {
+				Tag, Width string
+				Weight     int
+				Background string `json:"background_style"`
+				Elements   []struct {
+					Tag  string            `json:"tag"`
+					Text map[string]string `json:"text"`
+				} `json:"elements"`
+			} `json:"columns"`
+		} `json:"elements"`
+	}
+	if !assert.NoError(t, json.Unmarshal([]byte(payload), &card)) || !assert.Len(t, card.Elements, 1) {
+		return "", false
+	}
+	assert.True(t, card.Config.UpdateMulti)
+	assert.Equal(t, "column_set", card.Elements[0].Tag)
+	cols := card.Elements[0].Columns
+	if !assert.Len(t, cols, 1) || !assert.Len(t, cols[0].Elements, 1) {
+		return "", false
+	}
+	col := cols[0]
+	assert.Equal(t, "column", col.Tag)
+	assert.Equal(t, "weighted", col.Width)
+	assert.Equal(t, 1, col.Weight)
+	assert.Equal(t, "rgba(250,241,233,1)", card.Config.Style.Color[col.Background]["light_mode"])
+	assert.Equal(t, "rgba(0,0,0,0)", card.Config.Style.Color[col.Background]["dark_mode"])
+	body := col.Elements[0]
+	assert.Equal(t, "div", body.Tag)
+	assert.Equal(t, "lark_md", body.Text["tag"])
+	return body.Text["content"], true
 }

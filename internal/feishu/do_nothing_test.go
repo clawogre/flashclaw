@@ -242,9 +242,9 @@ func TestFeishuDoNothing(t *testing.T) {
 
 				checkCard := func(card, want string) {
 					t.Helper()
-					encoded, err := json.Marshal(want)
-					require.NoError(t, err)
-					assert.JSONEq(t, `{"config":{"update_multi":true},"elements":[{"tag":"div","text":{"tag":"lark_md","content":`+string(encoded)+`}}]}`, card)
+					markdown, ok := checkProgressCardBody(t, card)
+					require.True(t, ok)
+					assert.Equal(t, want, markdown)
 				}
 				terminal := " 💤 **Already done** <ready> No action"
 				switch {

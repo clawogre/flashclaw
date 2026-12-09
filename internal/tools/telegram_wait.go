@@ -74,10 +74,13 @@ func withWait(ctx context.Context, def Definition, wait func(context.Context) Wa
 		waitCtx, cancel := context.WithTimeout(ctx, time.Duration(input.Seconds)*time.Second)
 		defer cancel()
 		reason := wait(waitCtx)
-		if ctx.Err() != nil {
+		waitErr := waitCtx.Err()
+		// A channel observer can see its turn stop before cancellation
+		// reaches this tool context. An empty reason is not a wake event.
+		if ctx.Err() != nil || (reason == "" && waitErr == nil) {
 			return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
 		}
-		if waitCtx.Err() != nil {
+		if waitErr != nil {
 			reason = "timeout"
 		}
 		if (reason == WaitFollowUp || reason == WaitTicker) && resume != nil {
