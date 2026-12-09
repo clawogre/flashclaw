@@ -17,13 +17,14 @@ jobs:
     name: ${{ github.event.pull_request.draft && 'Draft (not run)' || 'CI checks' }}
     if: ${{ !github.event.pull_request.draft }}
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash scripts/check-ci-tree.sh {0}
     steps:
       - uses: actions/checkout@v7
-        id: checkout
         with:
           persist-credentials: false
       - name: Check tracked packaging and Shell scripts
-        id: shell-syntax
         run: |
           mapfile -d '' -t scripts < <(git ls-files -z -- '*.sh' packaging/deb/{postinst,prerm,postrm})
           for script in "${scripts[@]}"; do
@@ -34,74 +35,33 @@ jobs:
           done
           shellcheck -- "${scripts[@]}"
       - name: Test RPM initialization
-        if: ${{ !cancelled() && steps.shell-syntax.outcome == 'success' }}
         run: ./scripts/test-rpm-init.sh
 
-      # Keep Go diagnostics independent of the outcome of the packaging checks.
       - uses: actions/setup-go@v7
-        id: setup-go
-        if: ${{ !cancelled() && steps.checkout.outcome == 'success' }}
         with:
           go-version-file: go.mod
+      - name: Check working tree after setup-go
+        shell: bash
+        run: bash scripts/check-ci-tree.sh
 
       - name: go mod tidy
-        id: go-tidy
-        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' }}
-        run: |
-          go mod tidy
-          changes=$(git status --porcelain=v1 --untracked-files=all)
-          if [[ -n $changes ]]; then
-            printf 'Working tree changed:\n%s\n' "$changes" >&2
-            exit 1
-          fi
+        run: go mod tidy
       - name: go fmt ./...
-        id: go-fmt
-        if: ${{ !cancelled() && steps.go-tidy.outcome == 'success' }}
-        run: |
-          go fmt ./...
-          changes=$(git status --porcelain=v1 --untracked-files=all)
-          if [[ -n $changes ]]; then
-            printf 'Working tree changed:\n%s\n' "$changes" >&2
-            exit 1
-          fi
+        run: go fmt ./...
       - name: go generate ./...
-        id: go-generate
-        if: ${{ !cancelled() && steps.go-fmt.outcome == 'success' }}
-        run: |
-          go generate ./...
-          changes=$(git status --porcelain=v1 --untracked-files=all)
-          if [[ -n $changes ]]; then
-            printf 'Working tree changed:\n%s\n' "$changes" >&2
-            exit 1
-          fi
+        run: go generate ./...
       - name: go fix -diff ./...
-        id: go-fix
-        if: ${{ !cancelled() && steps.go-generate.outcome == 'success' }}
         run: go fix -diff ./...
       - name: go vet -v ./...
-        id: go-vet
-        if: ${{ !cancelled() && steps.go-fix.outcome == 'success' }}
         run: go vet -v ./...
       - name: golangci-lint
-        id: go-lint
-        if: ${{ !cancelled() && steps.go-vet.outcome == 'success' }}
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.15.0
+      - name: Check working tree after golangci-lint
+        shell: bash
+        run: bash scripts/check-ci-tree.sh
       - name: go build -v ./...
-        if: ${{ !cancelled() && steps.go-lint.outcome == 'success' }}
         run: go build -v ./...
-
-      # Keep race tests independent, but don't test a tree changed by failed source checks.
-      - name: Restore checkout after a failed source rewrite
-        id: restore-checkout
-        if: >-
-          ${{ !cancelled() &&
-              (steps.go-tidy.outcome == 'failure' || steps.go-fmt.outcome == 'failure' ||
-               steps.go-generate.outcome == 'failure') }}
-        uses: actions/checkout@v7
-        with:
-          persist-credentials: false
       - name: go test -race ./...
-        if: ${{ !cancelled() && steps.setup-go.outcome == 'success' && steps.restore-checkout.outcome != 'failure' }}
         run: go test -race ./...
