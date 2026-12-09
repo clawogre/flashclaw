@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
+	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 )
 
@@ -24,13 +25,18 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 	for i, tc := range []struct {
 		name, reason         string
 		parentDeadline       bool
+		parentCanceled       bool
+		shutdownBeforeNotice bool
 		shutdownDuringNotice bool
 	}{
 		{name: "upstream deadline", reason: "upstream_timeout"},
 		{name: "parent deadline", reason: "deadline_exceeded", parentDeadline: true},
+		{name: "parent canceled", reason: "canceled", parentCanceled: true},
+		{name: "service stops before upstream notice", reason: "canceled", shutdownBeforeNotice: true},
 		{name: "service stops during upstream notice", reason: "upstream_timeout", shutdownDuringNotice: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			wantAttempt := !tc.parentDeadline && !tc.parentCanceled && !tc.shutdownBeforeNotice
 			recorder, finish := traceFixture(t, true, false)
 			core, logs := observer.New(zap.InfoLevel)
 			var content string
@@ -64,7 +70,7 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 						assert.Equal(t, "oc_private", post.Chat)
 						assert.Equal(t, "post", post.Type)
 						assert.NoError(t, req.Context().Err())
-						content = post.Content
+						content = assertSingleMarkdownPost(t, post.Content)
 						deadline, ok := req.Context().Deadline()
 						assert.True(t, ok)
 						if tc.shutdownDuringNotice && attempts == 1 {
@@ -90,6 +96,11 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 						defer stop()
 						<-request.Done()
 						assert.NoError(t, ctx.Err())
+						if tc.parentCanceled {
+							cancel(nil)
+						} else if tc.shutdownBeforeNotice {
+							cancel(conversation.ErrShutdown)
+						}
 						return "", request.Err()
 					}),
 					reply: func(context.Context, incoming, string) error {
@@ -97,6 +108,10 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 						return nil
 					},
 					notice: func(ctx context.Context, in incoming, content string) error {
+						assert.True(t, wantAttempt, "canceled turn should not call the notice sender")
+						phase := debugTracker(ctx).Read()
+						assert.True(t, phase.Active)
+						assert.Equal(t, busyturn.Send, phase.Phase)
 						return sendNoticePost(ctx, api, in, content)
 					},
 				}
@@ -116,10 +131,10 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 					}
 				}
 				<-done
-				if tc.parentDeadline {
-					assert.Zero(t, attempts)
-				} else {
+				if wantAttempt {
 					assert.Equal(t, 1, attempts)
+				} else {
+					assert.Zero(t, attempts)
 				}
 			})
 
@@ -131,7 +146,7 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 			assert.NotEmpty(t, id)
 			assert.Equal(t, buildVersion, fields["version"])
 			assert.Equal(t, tc.reason, fields["reason"])
-			if !tc.parentDeadline {
+			if wantAttempt {
 				assert.Contains(t, content, "排障编号："+id+" · "+tc.reason)
 				assert.Contains(t, content, buildVersion)
 			}
