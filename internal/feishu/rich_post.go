@@ -1,8 +1,10 @@
 package feishu
 
 import (
+	"crypto/sha256"
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"fmt"
 	"slices"
 	"strings"
 
@@ -77,7 +79,7 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 				}
 			case "media":
 				if len(media.isImage) <= maxPostMedia {
-					media.fileBodies = append(media.fileBodies, richPostFileBody(node))
+					media.fileBodies = append(media.fileBodies, richPostFileBody(node, in.id, len(media.isImage)))
 					media.isImage = append(media.isImage, false)
 				}
 			case "text", "a", "md":
@@ -125,13 +127,16 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	return in
 }
 
-func richPostFileBody(node richPostNode) *string {
+func richPostFileBody(node richPostNode, message string, part int) *string {
 	var key, name string
 	if json.Unmarshal(node.FileKey, &key) != nil {
 		key = ""
 	}
 	if len(node.FileName) == 0 {
-		name = "feishu-media"
+		// Unnamed files are common in posts; do not place two of them at
+		// the same timestamp/name or expose the native message ID in a path.
+		digest := sha256.Sum256([]byte(message))
+		name = fmt.Sprintf("feishu-media-%x-%d.bin", digest[:8], part+1)
 	} else if json.Unmarshal(node.FileName, &name) != nil {
 		name = ""
 	}

@@ -113,10 +113,10 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 	const nodeA = `{"tag":"media","file_key":"file_fixture_a","file_name":"one.mp4"}`
 	const nodeB = `{"tag":"media","file_key":"file_fixture_b"}`
 	for _, tc := range []struct {
-		name            string
-		withImage, fail bool
+		name                     string
+		withImage, fail, unnamed bool
 	}{
-		{name: "two files and no text"},
+		{name: "two unnamed files and no text", unnamed: true},
 		{name: "two files and a picture without text", withImage: true},
 		{name: "second file fails without publishing a partial turn", fail: true},
 	} {
@@ -176,6 +176,9 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 				},
 			}
 			nodes := nodeA + "," + nodeB
+			if tc.unnamed {
+				nodes = strings.Replace(nodes, `,"file_name":"one.mp4"`, "", 1)
+			}
 			if tc.withImage {
 				nodes = nodeA + "," + postImg + "," + nodeB
 			}
