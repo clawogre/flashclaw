@@ -5,8 +5,6 @@ import (
 	"errors"
 	"strconv"
 
-	lark "github.com/larksuite/oapi-sdk-go/v3"
-
 	"flashclaw/internal/tools"
 )
 
@@ -55,20 +53,10 @@ func (b bot) withTimerQuestion(turnCtx context.Context, mapping feishuMapping, c
 		}
 		number++
 		sendKey := "question\x00" + tickerPostKey(mapping, id) + "\x00" + strconv.Itoa(number)
-		err = qs.askCard(ctx, scope, spec, func(ctx context.Context, content string) (string, error) {
-			return qs.sendDirect(ctx, scope.ChatID, sendKey, content)
+		err = qs.askCard(ctx, scope, spec, func(ctx context.Context, post, card string) (string, error) {
+			return qs.sendDirect(ctx, scope.ChatID, sendKey, post, card)
 		})
 		*delivered = err == nil
 		return err
 	})
-}
-
-func directQuestionSender(api *lark.Client) func(context.Context, string, string, string) (string, error) {
-	return func(ctx context.Context, chat, key, content string) (string, error) {
-		id, deliveredChat, err := createMessage(ctx, api, chat, key, "interactive", content)
-		if err != nil || !messageID.MatchString(id) || deliveredChat != chat {
-			return "", errors.New("the Feishu question create failed")
-		}
-		return id, nil
-	}
 }

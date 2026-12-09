@@ -106,10 +106,6 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	}
 	q.pruneCompleted(time.Now())
 	scope := scopeFor(q.cfg, in)
-	if in.text == "" && in.unresolvedFileQuote() && q.questions != nil && q.questions.separateText(scope, in) {
-		// A mention-only reply to a known card is neither an answer nor a file.
-		return nil
-	}
 	key := admissionKey{scope: scope, id: in.id}
 	if _, duplicate := q.seen[key]; duplicate {
 		return nil

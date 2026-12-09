@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -64,6 +65,62 @@ func cardChoices(t *testing.T, content string) map[string]map[string]any {
 	return choices
 }
 
+type questionWireElement struct {
+	Tag, Content string
+	Text         struct{ Tag, Content string }
+	Behaviors    []struct {
+		Type  string
+		Value map[string]any
+	}
+}
+
+func questionElements(t *testing.T, content string) []questionWireElement {
+	t.Helper()
+	var card struct {
+		Schema string
+		Config struct {
+			UpdateMulti bool `json:"update_multi"`
+		}
+		Body struct{ Elements []questionWireElement }
+	}
+	require.NoError(t, json.Unmarshal([]byte(content), &card))
+	require.Equal(t, "2.0", card.Schema)
+	require.True(t, card.Config.UpdateMulti)
+	require.NotEmpty(t, card.Body.Elements)
+	return card.Body.Elements
+}
+
+func questionChoices(t *testing.T, content string) map[string]map[string]any {
+	t.Helper()
+	choices := make(map[string]map[string]any)
+	for _, element := range questionElements(t, content) {
+		if element.Tag == "markdown" {
+			continue
+		}
+		require.Equal(t, "button", element.Tag)
+		require.Equal(t, "plain_text", element.Text.Tag)
+		require.Len(t, element.Behaviors, 1)
+		behavior := element.Behaviors[0]
+		require.Equal(t, "callback", behavior.Type)
+		choice, ok := behavior.Value["choice"].(string)
+		require.True(t, ok)
+		require.NotEmpty(t, behavior.Value["question"])
+		require.NotEmpty(t, behavior.Value["revision"])
+		choices[choice] = behavior.Value
+	}
+	return choices
+}
+
+func assertQuestionResult(t *testing.T, content, want string) {
+	t.Helper()
+	elements := questionElements(t, content)
+	require.Len(t, elements, 1)
+	assert.Equal(t, "markdown", elements[0].Tag)
+	assert.Equal(t, strings.ReplaceAll(want, "\n", "<br />"), elements[0].Content)
+	assert.Empty(t, elements[0].Behaviors)
+	assert.Empty(t, elements[0].Text.Tag)
+}
+
 func actionEvent(card testQuestionCard, choice map[string]any) *callback.CardActionTriggerEvent {
 	return &callback.CardActionTriggerEvent{
 		EventV2Base: &larkevent.EventV2Base{Schema: "2.0", Header: &larkevent.EventHeader{
@@ -94,22 +151,43 @@ func questionTextEvent(t *testing.T, group bool, chat, id, parent, body string) 
 
 const questionHistory = "Choose\n\n1. Alpha\n2. Beta"
 
+func TestFeishuQuestionMovesLongButtonLabelToPost(t *testing.T) {
+	label := "a" + strings.Repeat("\u0301", 100)
+	spec := tools.TelegramQuestion{Text: "**Choose**", Mode: tools.QuestionMulti,
+		Options: []tools.QuestionOption{{Text: label}, {Text: "Beta"}}}
+	var content map[string]struct{ Content [][]outboundPostNode }
+	require.NoError(t, json.Unmarshal([]byte(questionPost(spec)), &content))
+	assert.Equal(t, [][]outboundPostNode{{{Tag: "md", Text: spec.Text}}, {{Tag: "text", Text: "1. " + label}}}, content["zh_cn"].Content)
+	elements := questionElements(t, questionContent(&question{id: "q_fixture", spec: spec}, 1, 1, false))
+	require.Len(t, elements, 3)
+	assert.Equal(t, "plain_text", elements[0].Text.Tag)
+	assert.Equal(t, "✓ 1", elements[0].Text.Content)
+}
+
 func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 	for _, tc := range []struct {
-		name, answer, want, status string
+		name, answer, want, result string
 		group                      bool
 	}{
-		{name: "ordinary during delivery", answer: "ordinary", want: "Beta", status: "提问已关闭"},
-		{name: "group literal quote during toggle patch", group: true, answer: "quote", want: "2  [OK]\nBeta", status: "已用文字作答"},
-		{name: "single", answer: "single", want: "通过 Feishu 按钮选择了第 2 项。", status: "已提交"},
-		{name: "group multi", group: true, answer: "multi", want: "通过 Feishu 按钮选择了第 1 项。", status: "已提交"},
+		{name: "ordinary during delivery", answer: "ordinary", want: "Beta", result: "1️⃣ ~~Alpha~~\n2️⃣ ~~Beta~~"},
+		{name: "quote question body", answer: "body", want: "2", result: "1️⃣ ~~Alpha~~\n2️⃣ ~~Beta~~"},
+		{name: "group literal quote during toggle patch", group: true, answer: "quote", want: "2  [OK]\nBeta", result: "1️⃣ ~~Alpha~~\n2️⃣ ~~Beta~~"},
+		{name: "single", answer: "single", want: "通过 Feishu 按钮选择了第 2 项。", result: "1️⃣ ~~Alpha~~\n✅ Beta"},
+		{name: "group multi", group: true, answer: "multi", want: "通过 Feishu 按钮选择了第 1 项。", result: "✅ Alpha\n2️⃣ ~~Beta~~"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			questionBody := "Choose"
+			if tc.answer == "body" {
+				questionBody += "\n\n" + strings.Repeat("Synthetic question details. ", 45) + "End of question."
+			}
+			history := strings.Replace(questionHistory, "Choose", questionBody, 1)
 			chat := "oc_private"
 			if tc.group {
 				chat = "oc_group"
 			}
 			sent := make(chan testQuestionCard, 2)
+			type replyRequest struct{ kind, uuid, content string }
+			wire := make(chan replyRequest, 8)
 			edits := make(chan testQuestionCard, 8)
 			posts := make(chan string, 4)
 			requests := make(chan string, 4)
@@ -119,25 +197,55 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 			patchInFlight := make(chan struct{})
 			patchGate := make(chan struct{})
 			releasePatch := sync.OnceFunc(func() { close(patchGate) })
-			qs := newQuestions(fixtureConfig, func(ctx context.Context, in incoming, _ int, content string) (string, error) {
-				sent <- testQuestionCard{in.chat, "om_card", content}
-				select {
-				case <-delivered:
-					return "om_card", nil
-				case <-ctx.Done():
-					return "", ctx.Err()
-				}
-			}, func(ctx context.Context, id, content string) error {
-				if tc.answer == "quote" && strings.Contains(content, `"revision":"1"`) {
-					close(patchInFlight)
-					select {
-					case <-patchGate:
-					case <-ctx.Done():
-						return ctx.Err()
+			api := lark.NewClient("cli_questionfixture", "fake-value",
+				lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+					const messages = "/open-apis/im/v1/messages/"
+					if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
-				}
-				edits <- testQuestionCard{id: id, content: content}
-				return nil
+					if req.Method == http.MethodGet {
+						id := strings.TrimPrefix(req.URL.Path, messages)
+						assert.Equal(t, "om_card", id)
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"items":[{"message_id":%q,"chat_id":%q,"msg_type":"interactive"}]}}`, id, chat)), nil
+					}
+					var body map[string]string
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						return nil, err
+					}
+					switch {
+					case req.Method == http.MethodPost && req.URL.Path == messages+"om_start/reply":
+						wire <- replyRequest{body["msg_type"], body["uuid"], body["content"]}
+						id := "om_body"
+						if body["msg_type"] == "interactive" {
+							id = "om_card"
+							sent <- testQuestionCard{chat, id, body["content"]}
+							select {
+							case <-delivered:
+							case <-req.Context().Done():
+								return nil, req.Context().Err()
+							}
+						}
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":%q,"chat_id":%q}}`, id, chat)), nil
+					case req.Method == http.MethodPatch && req.URL.Path == messages+"om_card":
+						content := body["content"]
+						if tc.answer == "quote" && strings.Contains(content, `"revision":"1"`) {
+							close(patchInFlight)
+							select {
+							case <-patchGate:
+							case <-req.Context().Done():
+								return nil, req.Context().Err()
+							}
+						}
+						edits <- testQuestionCard{id: "om_card", content: content}
+						return tickerFixtureResponse(`{"code":0}`), nil
+					default:
+						assert.Fail(t, "unexpected question request", "%s %s", req.Method, req.URL.Path)
+						return fixtureResponse(http.StatusBadRequest, `{"code":1}`), nil
+					}
+				})))
+			qs := newQuestions(fixtureConfig, questionSender(api), func(ctx context.Context, id, content string) error {
+				return updateCard(ctx, api, id, content)
 			}, zap.NewNop())
 			calls := 0
 			provider, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic", "fixture",
@@ -151,15 +259,16 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 					}
 					calls++
 					if calls == 1 {
-						args := questionArgs
+						mode := "single"
 						if tc.answer == "multi" || tc.answer == "quote" {
-							args = strings.Replace(args, "single", "multi", 1)
+							mode = "multi"
 						}
-						encoded, _ := json.Marshal(args)
+						args, _ := json.Marshal(map[string]any{
+							"question": questionBody, "options": []string{"Alpha", "Beta"}, "mode": mode,
+						})
+						encoded, _ := json.Marshal(string(args))
 						return tickerFixtureResponse(`{"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","content":"duplicate prose","tool_calls":[
-       {"id":"ask","type":"function","function":{"name":"ask_question","arguments":` + string(encoded) + `}},
-       {"id":"peer","type":"function","function":{"name":"do_nothing","arguments":"{\"reason\":\"skip me\"}"}},
-       {"id":"second","type":"function","function":{"name":"ask_question","arguments":` + string(encoded) + `}}
+       {"id":"ask","type":"function","function":{"name":"ask_question","arguments":` + string(encoded) + `}}
       ]}}]}`), nil
 					}
 					if len(request.Messages) == 0 {
@@ -168,7 +277,7 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 					last := request.Messages[len(request.Messages)-1]
 					assert.Equal(t, "user", last.Role)
 					if calls == 2 {
-						assert.Contains(t, request.Messages, struct{ Role, Content string }{"assistant", questionHistory})
+						assert.Contains(t, request.Messages, struct{ Role, Content string }{"assistant", history})
 						assert.Equal(t, tc.want, last.Content)
 					}
 					requests <- last.Content
@@ -178,12 +287,6 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 			b := bot{cfg: fixtureConfig, storage: testChannels(t), model: provider, questions: qs, logger: zap.NewNop(),
 				reply: func(_ context.Context, _ incoming, content string) error { posts <- content; return nil }}
 			if tc.group {
-				api := lark.NewClient("cli_questionfixture", "fake-value",
-					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
-					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
-						assert.Fail(t, "known question card reached file ingress", "%s %s", req.Method, req.URL.Path)
-						return fixtureResponse(http.StatusForbidden, `{"code":1}`), nil
-					})))
 				b.files = &fileIngress{api: api, slots: make(chan struct{}, 1)}
 			}
 			q := newInbox(t.Context(), b.cfg, b.turn)
@@ -199,7 +302,22 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 			submit("om_start", "", "start")
 			card := receive(t, sent)
 			assert.Equal(t, chat, card.chat)
-			choices := cardChoices(t, card.content)
+			post, buttons := receive(t, wire), receive(t, wire)
+			assert.Equal(t, "post", post.kind)
+			assert.JSONEq(t, richText(questionBody), post.content)
+			assert.Equal(t, "interactive", buttons.kind)
+			assert.NotEqual(t, post.uuid, buttons.uuid)
+			assert.Equal(t, card.content, buttons.content)
+			elements := questionElements(t, buttons.content)
+			labels := []string{"Alpha", "Beta"}
+			if tc.answer == "quote" || tc.answer == "multi" {
+				labels = append(labels, "提交")
+			}
+			require.Len(t, elements, len(labels))
+			for i, label := range labels {
+				assert.Equal(t, label, elements[i].Text.Content)
+			}
+			choices := questionChoices(t, card.content)
 			if tc.answer == "ordinary" {
 				submit("om_new", "", "Beta")
 			}
@@ -229,7 +347,6 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 				wrongUser.Event.Operator.OpenID = "ou_other"
 				require.NotNil(t, dispatch(wrongUser).Toast)
 			}
-			var selected string
 			switch tc.answer {
 			case "quote":
 				require.Nil(t, dispatch(click).Toast)
@@ -247,26 +364,26 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 					deny(e)
 					require.NoError(t, receiveEvent(t.Context(), e))
 				}
-				submit("om_empty", card.id, "")
 				submit("om_answer", card.id, "  "+tc.want+"  ")
 				submit("om_answer", card.id, "  "+tc.want+"  ")
 				assert.Empty(t, requests)
 				releasePatch()
 				assert.Contains(t, receive(t, edits).content, "✓ Beta")
+			case "body":
+				submit("om_answer", "om_body", tc.want)
 			case "single":
 				accepted := make(chan bool, 2)
 				for range 2 {
 					go func() { accepted <- qs.accept(t.Context(), q, click) }()
 				}
 				assert.NotEqual(t, receive(t, accepted), receive(t, accepted))
-				selected = "✅ Beta"
 			case "multi":
 				require.NotNil(t, dispatch(actionEvent(card, choices["submit"])).Toast)
 				for _, step := range []struct{ action, label string }{{"2", "✓ Beta"}, {"1", "✓ Alpha"}, {"2", "✓ Alpha"}} {
 					require.Nil(t, dispatch(actionEvent(card, choices[step.action])).Toast)
 					edit := receive(t, edits)
 					assert.Contains(t, edit.content, step.label)
-					choices = cardChoices(t, edit.content)
+					choices = questionChoices(t, edit.content)
 					revision := choices["1"]["revision"]
 					require.Eventually(t, func() bool {
 						qs.mu.Lock()
@@ -278,29 +395,28 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 				}
 				assert.Empty(t, requests)
 				require.Nil(t, dispatch(actionEvent(card, choices["submit"])).Toast)
-				selected = "✅ Alpha"
 			}
 			closed := receive(t, edits)
 			assert.Equal(t, card.id, closed.id)
-			assert.Empty(t, cardChoices(t, closed.content))
-			assert.Contains(t, closed.content, tc.status)
-			if selected == "" {
-				assert.NotContains(t, closed.content, "✅")
-			} else {
-				assert.Contains(t, closed.content, selected)
-				assert.Equal(t, 1, strings.Count(closed.content, "✅"))
-			}
+			assertQuestionResult(t, closed.content, tc.result)
 			assert.Equal(t, tc.want, receive(t, requests))
 			assert.Equal(t, richText("synthetic response"), receive(t, posts))
 			require.NotNil(t, dispatch(click).Toast)
-			submit("om_stale", card.id, "late")
+			if tc.answer == "single" || tc.answer == "multi" {
+				submit("om_stale", card.id, "late")
+				assert.Equal(t, "late", receive(t, requests))
+				assert.Equal(t, richText("synthetic response"), receive(t, posts))
+			}
 			require.NoError(t, receiveEvent(t.Context(), questionTextEvent(t, false, "oc_other", "om_cross", card.id, "cross chat")))
+			assert.Equal(t, "cross chat", receive(t, requests))
+			assert.Equal(t, richText("synthetic response"), receive(t, posts))
 			submit("om_probe", "", "probe")
 			assert.Equal(t, "probe", receive(t, requests))
 			assert.Equal(t, richText("synthetic response"), receive(t, posts))
 			q.close()
 			assert.Empty(t, posts)
 			assert.Empty(t, sent)
+			assert.Empty(t, wire)
 			assert.Empty(t, edits)
 			assert.Empty(t, requests)
 		})
@@ -318,7 +434,7 @@ func TestFeishuQuestionFailedSendAndReset(t *testing.T) {
 	fail := errors.New("synthetic failure")
 	patches := make(chan string, 2)
 	logger := zap.NewNop()
-	qs := newQuestions(fixtureConfig, func(_ context.Context, _ incoming, n int, _ string) (string, error) {
+	qs := newQuestions(fixtureConfig, func(_ context.Context, _ incoming, n int, _, _ string) (string, error) {
 		switch n {
 		case 1:
 			return "om_firstcard", nil
@@ -328,7 +444,7 @@ func TestFeishuQuestionFailedSendAndReset(t *testing.T) {
 			return "om_nextcard", nil
 		}
 	}, func(_ context.Context, id, content string) error {
-		assert.Empty(t, cardChoices(t, content))
+		assert.Empty(t, questionChoices(t, content))
 		patches <- id
 		return nil
 	}, logger)
@@ -372,6 +488,6 @@ func TestFeishuQuestionQuoteKeepsInboundSourceMarkers(t *testing.T) {
 	require.True(t, qs.route(t.Context(), scope, &quoted))
 	assert.Equal(t, ordinary.text, quoted.text)
 	assert.Equal(t, ordinary.quotedTimer, quoted.quotedTimer)
-	assert.NotEmpty(t, quoted.questionContext)
-	assert.Empty(t, quoted.questionParent)
+	assert.Empty(t, quoted.questionContext)
+	assert.Equal(t, card, quoted.nativeReplyID)
 }

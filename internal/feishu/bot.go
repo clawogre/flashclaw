@@ -347,7 +347,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		} else if len(imageIDs) != 0 {
 			reply, err = session.ReplyWithImageIDs(modelCtx, in.text, imageIDs, images)
 		} else {
-			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
+			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID})
 		}
 	}
 	if questionDelivered {

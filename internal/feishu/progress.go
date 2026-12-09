@@ -306,12 +306,6 @@ func progressKey(key string, segment int) string {
 	return key + ":" + strconv.Itoa(segment)
 }
 
-func questionSender(api *lark.Client) func(context.Context, incoming, int, string) (string, error) {
-	return func(ctx context.Context, in incoming, number int, content string) (string, error) {
-		return sendCard(ctx, api, in.id, in.chat, questionReplyKey(in.id, number), content)
-	}
-}
-
 func sendCard(ctx context.Context, api *lark.Client, sourceID, chat, key, content string) (string, error) {
 	resp, err := sendReply(ctx, api, sourceID, "interactive", key, content)
 	if err != nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || resp.Data == nil ||

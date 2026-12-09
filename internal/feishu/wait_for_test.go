@@ -446,7 +446,7 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 		{name: "multi toggle on", mode: tools.QuestionMulti, action: "2", want: "✓ Beta"},
 		{name: "multi toggle off", mode: tools.QuestionMulti, action: "2", selected: 2, want: "Beta"},
 		{name: "toggle then ordinary text", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true},
-		{name: "toggle then quoted answer", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true, quote: true},
+		{name: "toggle then quoted text", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true, quote: true},
 		{name: "toggle then group question quote", mode: tools.QuestionMulti, action: "2", want: "✓ Beta", sendText: true, quote: true, group: true},
 		{name: "single submits", mode: tools.QuestionSingle, action: "2", want: "✅ Beta", submit: true},
 		{name: "multi submits", mode: tools.QuestionMulti, action: "submit", selected: 2, want: "✅ Beta", submit: true},
@@ -482,7 +482,7 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 					ctx = turn.withTurnInput(ctx, scope, turnInputOptions{
 						claimed: func() bool { return true },
 						inspectFile: func(_ context.Context, in incoming) incoming {
-							assert.Fail(t, "known question card reached file quote lookup")
+							in.fileParent = ""
 							return in
 						},
 					})
@@ -492,8 +492,8 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 					assert.Empty(t, batch)
 					waited <- got.Output
 				}
-				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, tc.selected, "")}
-				choices := cardChoices(t, displayed.content)
+				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, tc.selected, false)}
+				choices := questionChoices(t, displayed.content)
 				require.True(t, q.tryAdmitTimer(ctx, wake))
 				synctest.Wait()
 				require.True(t, qs.accept(ctx, q, actionEvent(displayed, choices[tc.action])))
@@ -522,9 +522,9 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 						assert.Empty(t, answers)
 					} else {
 						const answer = "Later message"
-						var parent, questionContext string
+						var parent string
 						if tc.quote {
-							parent, questionContext = card.message, questionHistory
+							parent = card.message
 						}
 						in, ok := accept(fixtureConfig, questionTextEvent(t, tc.group, first.chat, "om_answer", parent, answer))
 						require.True(t, ok)
@@ -544,8 +544,8 @@ func TestFeishuWaitQuestionCallbacks(t *testing.T) {
 						require.Len(t, answers, 1)
 						got := <-answers
 						assert.Equal(t, answer, got.text)
-						assert.Equal(t, questionContext, got.questionContext)
-						assert.False(t, got.hasFileCandidate())
+						assert.Empty(t, got.questionContext)
+						assert.Equal(t, parent, got.nativeReplyID)
 						require.NoError(t, q.submit(ctx, in))
 						q.workers.Wait()
 						assert.Empty(t, answers)
@@ -596,10 +596,10 @@ func TestFeishuWaitAcceptsToggleAcrossWaitDeadline(t *testing.T) {
 			assert.JSONEq(t, `{"reason":"timeout"}`, got.Output)
 			events = append(events, "timeout")
 		}
-		displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, "")}
+		displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, false)}
 		require.True(t, q.tryAdmitTimer(ctx, wake))
 		synctest.Wait()
-		require.True(t, qs.accept(ctx, q, actionEvent(displayed, cardChoices(t, displayed.content)["2"])))
+		require.True(t, qs.accept(ctx, q, actionEvent(displayed, questionChoices(t, displayed.content)["2"])))
 		<-patchStarted
 		for _, text := range []string{"one", "two"} {
 			in, ok := accept(fixtureConfig, questionTextEvent(t, false, first.chat, "om_"+text, "", text))

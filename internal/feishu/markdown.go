@@ -30,14 +30,19 @@ func plainPost(text string) string {
 	return textPost("text", text)
 }
 
+type outboundPostNode struct {
+	Tag  string `json:"tag"`
+	Text string `json:"text"`
+}
+
 func textPost(tag, text string) string {
-	type node struct {
-		Tag  string `json:"tag"`
-		Text string `json:"text"`
-	}
+	return encodePost([][]outboundPostNode{{{Tag: tag, Text: text}}})
+}
+
+func encodePost(paragraphs [][]outboundPostNode) string {
 	post := map[string]struct {
-		Content [][]node `json:"content"`
-	}{"zh_cn": {Content: [][]node{{{Tag: tag, Text: text}}}}}
+		Content [][]outboundPostNode `json:"content"`
+	}{"zh_cn": {Content: paragraphs}}
 	content, _ := json.Marshal(post)
 	return string(content)
 }

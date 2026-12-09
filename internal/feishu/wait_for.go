@@ -166,7 +166,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			if opts.observeFollowUp != nil {
 				opts.observeFollowUp(in)
 			}
-			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
+			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID})
 		}
 		return batch, nil
 	})

@@ -55,6 +55,15 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 					if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
+					if req.Method == http.MethodPatch {
+						assert.Equal(t, "/open-apis/im/v1/messages/om_timercard", req.URL.Path)
+						var body map[string]string
+						if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+							return nil, err
+						}
+						patches <- body["content"]
+						return tickerFixtureResponse(`{"code":0}`), nil
+					}
 					assert.Equal(t, http.MethodPost, req.Method)
 					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 					assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
@@ -63,15 +72,17 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 						return nil, err
 					}
 					cards <- delivery{body["receive_id"], body["msg_type"], body["uuid"], body["content"]}
-					return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_timercard","chat_id":%q}}`, tc.chat)), nil
+					id := "om_timercard"
+					if body["msg_type"] == "post" {
+						id = "om_timerbody"
+					}
+					return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":%q,"chat_id":%q}}`, id, tc.chat)), nil
 				})))
-			qs := newQuestions(cfg, func(context.Context, incoming, int, string) (string, error) {
+			qs := newQuestions(cfg, func(context.Context, incoming, int, string, string) (string, error) {
 				t.Error("timer question used the inbound reply path")
 				return "", errors.New("unexpected reply")
-			}, func(_ context.Context, id, content string) error {
-				assert.Equal(t, "om_timercard", id)
-				patches <- content
-				return nil
+			}, func(ctx context.Context, id, content string) error {
+				return updateCard(ctx, api, id, content)
 			}, zap.NewNop())
 			qs.sendDirect = directQuestionSender(api)
 			b := bot{cfg: cfg, storage: channels, logger: zap.NewNop(), questions: qs,
@@ -109,11 +120,15 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 				close(done)
 			}
 			require.True(t, q.tryAdmitTimer(t.Context(), tickerWake{mapping: mapping}))
-			card := receive(t, cards)
+			body, card := receive(t, cards), receive(t, cards)
+			assert.Equal(t, tc.chat, body.receiveID)
+			assert.Equal(t, "post", body.msgType)
+			assert.JSONEq(t, richText("Choose"), body.content)
+			assert.NotEqual(t, body.uuid, card.uuid)
 			receive(t, done)
 			require.Equal(t, tc.chat, card.receiveID)
 			assert.Equal(t, "interactive", card.msgType)
-			assert.Len(t, cardChoices(t, card.content), 2)
+			assert.Len(t, questionChoices(t, card.content), 2)
 			assert.Empty(t, timerPosts)
 			turns := handoffFixtureTurns(t, store, mapping)
 			require.Len(t, turns, 1)
@@ -122,14 +137,14 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 			hash := sha256.Sum256([]byte(key))
 			assert.Equal(t, hex.EncodeToString(hash[:16]), card.uuid)
 
-			parent, status := "", "提问已关闭"
+			parent := ""
 			if tc.quote {
-				parent, status = "om_timercard", "已用文字作答"
+				parent = "om_timercard"
 			}
 			require.NoError(t, b.receiver(q)(t.Context(), questionTextEvent(t, tc.group, tc.chat, "om_answer", parent, tc.answer)))
 			patch := receive(t, patches)
-			assert.Empty(t, cardChoices(t, patch))
-			assert.Contains(t, patch, status)
+			assertQuestionResult(t, patch, "1️⃣ ~~Alpha~~\n2️⃣ ~~Beta~~")
+			assert.Empty(t, cards)
 			assert.Equal(t, richText("answer handled"), receive(t, posts))
 			q.close()
 			turns = handoffFixtureTurns(t, store, mapping)
@@ -145,13 +160,29 @@ func TestFeishuTimerQuestionInOriginChat(t *testing.T) {
 
 func TestFeishuTimerQuestionRequiresClaimAndConfirmedReceipt(t *testing.T) {
 	for _, tc := range []struct {
-		name    string
-		claim   bool
-		receipt string
+		name     string
+		claim    bool
+		receipts []string
 	}{
 		{name: "before claim"},
-		{name: "uncertain receipt", claim: true, receipt: `{"code":0,"data":{}}`},
-		{name: "wrong receipt chat", claim: true, receipt: `{"code":0,"data":{"message_id":"om_card","chat_id":"oc_other"}}`},
+		{name: "unconfirmed post", claim: true, receipts: []string{`{"code":0,"data":{}}`}},
+		{name: "wrong post chat", claim: true, receipts: []string{`{"code":0,"data":{"message_id":"om_body","chat_id":"oc_other"}}`}},
+		{name: "failed card after confirmed post", claim: true, receipts: []string{
+			`{"code":0,"data":{"message_id":"om_body","chat_id":"oc_group"}}`,
+			`{"code":1}`,
+		}},
+		{name: "card transport failure after confirmed post", claim: true, receipts: []string{
+			`{"code":0,"data":{"message_id":"om_body","chat_id":"oc_group"}}`,
+			"",
+		}},
+		{name: "wrong card chat", claim: true, receipts: []string{
+			`{"code":0,"data":{"message_id":"om_body","chat_id":"oc_group"}}`,
+			`{"code":0,"data":{"message_id":"om_card","chat_id":"oc_other"}}`,
+		}},
+		{name: "card acknowledged with body ID", claim: true, receipts: []string{
+			`{"code":0,"data":{"message_id":"om_body","chat_id":"oc_group"}}`,
+			`{"code":0,"data":{"message_id":"om_body","chat_id":"oc_group"}}`,
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			store, channels := storetest.Open(t, t.TempDir())
@@ -166,7 +197,20 @@ func TestFeishuTimerQuestionRequiresClaimAndConfirmedReceipt(t *testing.T) {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
 					sends++
-					return tickerFixtureResponse(tc.receipt), nil
+					if !assert.LessOrEqual(t, sends, len(tc.receipts)) {
+						return fixtureResponse(http.StatusBadRequest, `{"code":1}`), nil
+					}
+					var body map[string]string
+					if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+						return nil, err
+					}
+					assert.Equal(t, []string{"post", "interactive"}[sends-1], body["msg_type"])
+					assert.Equal(t, "oc_group", body["receive_id"])
+					receipt := tc.receipts[sends-1]
+					if receipt == "" {
+						return nil, errors.New("synthetic transport failure")
+					}
+					return tickerFixtureResponse(receipt), nil
 				})))
 			qs := newQuestions(fixtureConfig, nil, nil, zap.NewNop())
 			qs.sendDirect = directQuestionSender(api)
@@ -196,7 +240,7 @@ func TestFeishuTimerQuestionRequiresClaimAndConfirmedReceipt(t *testing.T) {
 			assert.Nil(t, result.Terminal)
 			assert.Empty(t, qs.active)
 			if tc.claim {
-				assert.Equal(t, 1, sends)
+				assert.Equal(t, len(tc.receipts), sends)
 				require.Len(t, posts, 1)
 				assert.Contains(t, posts[0], "排障编号")
 				assert.Empty(t, readTickerFixtureEvents(t, store, mapping))

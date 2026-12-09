@@ -36,7 +36,7 @@ type incoming struct {
 	quotedTimer       bool
 	questionClick     *questionClick
 	questionContext   string
-	questionParent    string
+	nativeReplyID     string
 }
 
 const maxMessageBody = 32 << 10
@@ -188,7 +188,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		in.fileParent = ""
 	}
 	if parent := value(msg.ParentId); messageID.MatchString(parent) {
-		in.questionParent = parent
+		in.nativeReplyID = parent
 	}
 	return in, messageKey{}
 }
