@@ -40,7 +40,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 	case chatcommands.Compact:
 		var result conversation.CompactionResult
 		progress := new(progressHistory)
-		progressCtx, _, finish := b.startProgressHistory(ctx, in.id, progress, false)
+		progressCtx, _, finish := b.startProgressHistory(ctx, in.chat, in.id, progress, false)
 		images, imageErr := b.scopedImages(ctx, key, scopeFor(b.cfg, in))
 		b.warnImageReplay(imageErr)
 		progressCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(progressCtx, images))

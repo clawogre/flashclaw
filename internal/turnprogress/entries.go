@@ -46,8 +46,7 @@ func SingleLine(text string) string {
 	return strings.ReplaceAll(summaryLineBreaks.Replace(text), "\n", " ")
 }
 
-// Provider summaries sometimes begin with Markdown, even though the progress
-// message is plain text. Strip common decoration before taking the visible line.
+// Use the plain form to skip decoration-only lines and for plain-text progress.
 var (
 	summaryLineBreaks  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
 	summaryLinks       = regexp.MustCompile(`!?\[([^]\[]+)\]\([^)]*\)`)
@@ -62,7 +61,19 @@ func SummaryEntry(text string) string {
 	return ""
 }
 
+// SummaryMarkdownEntry keeps inline markup in the first visible summary line.
+func SummaryMarkdownEntry(text string) string {
+	if line := summaryLine(text, true); line != "" {
+		return "🧠 " + line
+	}
+	return ""
+}
+
 func SummaryLine(text string) string {
+	return summaryLine(text, false)
+}
+
+func summaryLine(text string, markdown bool) string {
 	text = summaryLineBreaks.Replace(strings.TrimSpace(text))
 	for text != "" {
 		raw, rest, _ := strings.Cut(text, "\n")
@@ -71,12 +82,16 @@ func SummaryLine(text string) string {
 		if mark, rest, ok := strings.Cut(line, " "); ok && (mark == ">" || mark == "-" || mark == "*" || (mark != "" && strings.Trim(mark, "#") == "")) {
 			line = rest
 		}
-		line = summaryLinks.ReplaceAllString(line, "$1")
-		line = summaryDecorations.Replace(line)
-		line = strings.TrimSpace(summaryEmphasis.ReplaceAllString(line, "$1"))
-		if line == "" {
+		plain := summaryLinks.ReplaceAllString(line, "$1")
+		plain = summaryDecorations.Replace(plain)
+		plain = strings.TrimSpace(summaryEmphasis.ReplaceAllString(plain, "$1"))
+		if plain == "" {
 			continue
 		}
+		if !markdown {
+			line = plain
+		}
+		line = strings.TrimSpace(line)
 		count := 0
 		for i := range line {
 			if count == summaryMaxRunes {

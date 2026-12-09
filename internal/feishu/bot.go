@@ -244,7 +244,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		progressBot.cards = b.recoveryTurnCards(scope, turnID)
 		sourceID = ""
 	}
-	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, sourceID, progress, false)
+	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, scope.ChatID, sourceID, progress, false)
 	finish := sync.OnceFunc(func() {
 		receipt := finishProgress()
 		if queueTurn.recovery != nil && receipt.MessageID != "" {
@@ -418,7 +418,7 @@ func (b bot) reactToMessage(ctx context.Context, reactions *sync.WaitGroup, id s
 
 func (b bot) followUpReporter(ctx context.Context, progress *progressHistory, reactions *sync.WaitGroup) func([]string) {
 	return func(ids []string) {
-		progress.append(time.Now(), "↪️ 已接入补充", false)
+		progress.rotate(time.Now())
 		for _, id := range ids {
 			b.reactToMessage(ctx, reactions, id)
 		}
@@ -496,7 +496,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	progress := &progressHistory{waitingForClaim: true}
 	progressBot := b
 	progressBot.cards = b.timerProgressCards(wake.mapping, turnID)
-	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, "", progress, true)
+	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, scope.ChatID, "", progress, true)
 	// Tool definitions are prepared before dispatch. Side effects require a durable claim.
 	bound.claimed = func(id int64, events []conversation.TickerEvent) {
 		claimedID.Store(id)

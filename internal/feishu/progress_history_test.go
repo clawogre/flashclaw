@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -39,7 +42,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			close(finished)
 			var creates []string
 			b := bot{logger: zap.NewNop(), cards: &progressCards{
-				create: func(_ context.Context, source, content string) (string, error) {
+				create: func(_ context.Context, _, source string, _ int, content string) (string, error) {
 					assert.Equal(t, "om_fast", source)
 					creates = append(creates, content)
 					return "om_fast_card", nil
@@ -49,7 +52,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 					return nil
 				},
 			}}
-			b.runProgress(t.Context(), "om_fast", history, finished, false)
+			b.runProgress(t.Context(), "oc_fast", "om_fast", history, finished, false)
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
@@ -69,24 +72,24 @@ func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 	close(finished)
 	var creates []string
 	b := bot{logger: zap.NewNop(), cards: &progressCards{
-		create: func(_ context.Context, _, content string) (string, error) {
+		create: func(_ context.Context, _, _ string, _ int, content string) (string, error) {
 			creates = append(creates, content)
 			return "om_card", nil
 		},
 	}}
-	b.runProgress(t.Context(), "om_source", &history, finished, false)
+	b.runProgress(t.Context(), "oc_source", "om_source", &history, finished, false)
 	assert.Equal(t, []string{"21:43:07 🧠 first step\n21:43:12 🧠 second step"}, creates)
 }
 
 func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		b := bot{logger: zap.NewNop(), cards: &progressCards{
-			create: func(context.Context, string, string) (string, error) {
+			create: func(context.Context, string, string, int, string) (string, error) {
 				t.Error("eventless turn created a card")
 				return "", io.ErrUnexpectedEOF
 			},
 		}}
-		_, _, finish := b.startProgressHistory(t.Context(), "om_empty", new(progressHistory), false)
+		_, _, finish := b.startProgressHistory(t.Context(), "oc_empty", "om_empty", new(progressHistory), false)
 		time.Sleep(3 * progressInterval)
 		finish()
 	})
@@ -127,28 +130,24 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 				assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 				content, ok := body["content"].(string)
 				assert.True(t, ok)
-				var card struct {
-					Elements []struct {
-						Text map[string]string `json:"text"`
-					} `json:"elements"`
-				}
-				assert.NoError(t, json.Unmarshal([]byte(content), &card))
-				if !assert.Len(t, card.Elements, 1) {
+				markdown, ok := checkProgressCardBody(t, content)
+				if !ok {
 					return nil, io.ErrUnexpectedEOF
 				}
-				text := card.Elements[0].Text
-				assert.Equal(t, "plain_text", text["tag"])
 				create := req.Method == http.MethodPost
 				if create {
 					assert.Equal(t, "interactive", body["msg_type"])
-					assert.Equal(t, false, body["reply_in_thread"])
-					assert.True(t, strings.HasSuffix(id, "/reply"))
-					id = strings.TrimSuffix(id, "/reply") + "card"
-					data = `{"code":0,"data":{"message_id":"` + id + `"}}`
+					assert.Equal(t, strings.TrimSuffix(base, "/"), req.URL.Path)
+					assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
+					assert.NotContains(t, body, "reply_in_thread")
+					chat, _ := body["receive_id"].(string)
+					id = map[string]string{"oc_private": "om_Acard", "oc_group": "om_Bcard"}[chat]
+					assert.NotEmpty(t, id)
+					data = `{"code":0,"data":{"message_id":"` + id + `","chat_id":"` + chat + `"}}`
 				} else {
 					assert.Equal(t, http.MethodPatch, req.Method)
 				}
-				cards <- cardCall{id: id, content: text["content"], create: create}
+				cards <- cardCall{id: id, content: markdown, create: create}
 			}
 			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(data)),
 				Header: http.Header{"Content-Type": {"application/json"}}}, nil
@@ -202,10 +201,11 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	require.NoError(t, b.receiver(q)(ctx, private))
 	require.NoError(t, b.receiver(q)(ctx, group))
 
-	liveA := progresstest.Live(t)
+	liveA := strings.ReplaceAll(strings.ReplaceAll(progresstest.Live(t), "\n", "\n\n"), "08:00:59 ", "`08:00:59` ")
+	liveA = strings.Replace(liveA, "检查记录 <at id=all>", "[检查记录](https://fixture.invalid) \\<at id=all>", 1)
 	wantLive := map[string]string{
 		"om_Acard": liveA,
-		"om_Bcard": "08:00:59 🧠 B 的过程",
+		"om_Bcard": "`08:00:59` 🧠 B 的过程",
 	}
 	created := map[string]int{}
 	checkCall := func(call cardCall) {
@@ -252,8 +252,8 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 		final[call.id] = call.content
 	}
 	assert.Equal(t, map[string]string{
-		"om_Acard": liveA + "\n08:01:00 " + progresstest.Last,
-		"om_Bcard": "08:00:59 🧠 B 的过程\n08:01:00 " + progresstest.Last,
+		"om_Acard": liveA + "\n\n`08:01:00` " + progresstest.Last,
+		"om_Bcard": "`08:00:59` 🧠 B 的过程\n\n`08:01:00` " + progresstest.Last,
 	}, final)
 	assert.Equal(t, map[string]int{"om_Acard": 1, "om_Bcard": 1}, created)
 }
@@ -273,4 +273,170 @@ func TestProgressHistoryUsesSharedVisibleBudget(t *testing.T) {
 	history.append(at, "💬 保留重复条目", false)
 	content = history.snapshot()
 	assert.Equal(t, "08:00:00 "+newer+"\n08:00:00 💬 保留重复条目\n08:00:00 💬 保留重复条目", content)
+}
+
+func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chat = "oc_private"
+		const messagesPath = "/open-apis/im/v1/messages"
+		type cardRequest struct {
+			method, path, markdown string
+		}
+		var requests []cardRequest
+		var keys []string
+		api := lark.NewClient("cli_segmentsfixture", "fake-value",
+			lark.WithOpenBaseUrl("https://feishu.example.invalid"),
+			lark.WithLogger(quietSDK{}),
+			lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+					return fixtureResponse(http.StatusOK, `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`), nil
+				}
+				var body map[string]string
+				assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
+				markdown, ok := checkProgressCardBody(t, body["content"])
+				if !ok {
+					return nil, io.ErrUnexpectedEOF
+				}
+				requests = append(requests, cardRequest{req.Method, req.URL.Path, markdown})
+				if req.Method == http.MethodPatch {
+					assert.Len(t, body, 1)
+					return fixtureResponse(http.StatusOK, `{"code":0}`), nil
+				}
+				assert.Equal(t, http.MethodPost, req.Method)
+				assert.Equal(t, messagesPath, req.URL.Path)
+				assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
+				assert.Equal(t, chat, body["receive_id"])
+				assert.Equal(t, "interactive", body["msg_type"])
+				assert.ElementsMatch(t, []string{"receive_id", "msg_type", "content", "uuid"}, slices.Collect(maps.Keys(body)))
+				assert.NotEmpty(t, body["uuid"])
+				assert.NotContains(t, keys, body["uuid"])
+				keys = append(keys, body["uuid"])
+				id := "om_card" + string(rune('A'+len(keys)-1))
+				return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"`+id+`","chat_id":"`+chat+`"}}`), nil
+			})))
+
+		ctx := t.Context()
+		store, channels := storetest.Open(t, t.TempDir())
+		in := incoming{chat: chat, id: "om_first", text: "initial", privateAuthorized: true}
+		scope := scopeFor(fixtureConfig, in)
+		bound := bindFeishuFixture(t, channels, scope)
+		entered, checkpoint := make(chan struct{}), make(chan struct{})
+		var modelCalls, finalReplies int
+		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), cards: newProgressCards(api),
+			model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+				modelCalls++
+				conversation.ReportReasoningSummary(ctx, "正在核对 **最新提交** 的 `CI` 结果")
+				close(entered)
+				<-checkpoint
+				batch, err := conversation.TakeFollowUps(ctx)
+				assert.Equal(t, []string{"first supplement", "second supplement"}, batch)
+				if err != nil {
+					return "", err
+				}
+				time.Sleep(progressInterval + time.Millisecond)
+				record, err := conversation.RecordToolRound(ctx, "继续核对 **测试** 的 `结果`",
+					[]conversation.ToolCall{{ID: "fixture", Name: "fixture", Arguments: "{}"}})
+				if err != nil {
+					return "", err
+				}
+				if err := record(0, `{"status":"ok"}`); err != nil {
+					return "", err
+				}
+				time.Sleep(progressInterval)
+				batch, err = conversation.TakeFollowUps(ctx)
+				assert.Equal(t, []string{"third supplement"}, batch)
+				return "answer", err
+			}),
+			reply: func(_ context.Context, target incoming, content string) error {
+				finalReplies++
+				assert.Equal(t, in.id, target.id)
+				assert.Equal(t, richText("answer"), content)
+				return nil
+			},
+		}
+		q := newInbox(ctx, b.cfg, b.turn)
+		defer q.close()
+		release := sync.OnceFunc(func() { close(checkpoint) })
+		defer release()
+		require.NoError(t, q.submit(ctx, in))
+		<-entered
+		submit := func(id, text string) {
+			require.NoError(t, q.submit(ctx, incoming{chat: chat, id: id, text: text, privateAuthorized: true}))
+		}
+		submit("om_followA", "first supplement")
+		submit("om_followB", "second supplement")
+		time.Sleep(2 * progressInterval)
+		synctest.Wait()
+		assert.Len(t, requests, 1, "queued input must leave the original card alone")
+		release()
+		time.Sleep(progressInterval)
+		synctest.Wait()
+		submit("om_followC", "third supplement")
+		q.workers.Wait()
+
+		assert.Equal(t, []cardRequest{
+			{http.MethodPost, messagesPath, "`08:00:00` 🧠 正在核对 **最新提交** 的 `CI` 结果"},
+			{http.MethodPost, messagesPath, "`08:00:02` ↪️ 已接入补充"},
+			{http.MethodPatch, messagesPath + "/om_cardB", "`08:00:02` ↪️ 已接入补充\n\n`08:00:03` 💬 继续核对 **测试** 的 `结果`"},
+			{http.MethodPost, messagesPath, "`08:00:04` ↪️ 已接入补充"},
+		}, requests)
+		assert.Equal(t, 1, modelCalls)
+		assert.Equal(t, 1, finalReplies)
+		turns := handoffFixtureTurns(t, store, feishuMapping{Key: bound.Key, Scope: scope})
+		require.Len(t, turns, 1)
+		assert.Equal(t, "initial\n\nfirst supplement\n\nsecond supplement\n\nthird supplement", turns[0].User)
+	})
+}
+
+// Check the actual card payload, not a second call to the production encoder.
+func checkProgressCardBody(t *testing.T, payload string) (string, bool) {
+	t.Helper()
+	var card struct {
+		Schema string `json:"schema"`
+		Config struct {
+			UpdateMulti bool `json:"update_multi"`
+			Style       struct {
+				Color map[string]map[string]string `json:"color"`
+			} `json:"style"`
+		} `json:"config"`
+		Body struct {
+			Elements []struct {
+				Tag     string `json:"tag"`
+				Columns []struct {
+					Tag, Width string
+					Weight     int
+					Background string `json:"background_style"`
+					Elements   []struct {
+						Tag     string `json:"tag"`
+						Content string `json:"content"`
+					} `json:"elements"`
+				} `json:"columns"`
+			} `json:"elements"`
+		} `json:"body"`
+	}
+	if !assert.NoError(t, json.Unmarshal([]byte(payload), &card)) || !assert.Len(t, card.Body.Elements, 1) {
+		return "", false
+	}
+	assert.Equal(t, "2.0", card.Schema)
+	assert.True(t, card.Config.UpdateMulti)
+	assert.Equal(t, "column_set", card.Body.Elements[0].Tag)
+	cols := card.Body.Elements[0].Columns
+	if !assert.Len(t, cols, 1) || !assert.Len(t, cols[0].Elements, 1) {
+		return "", false
+	}
+	col := cols[0]
+	assert.Equal(t, "column", col.Tag)
+	assert.Equal(t, "weighted", col.Width)
+	assert.Equal(t, 1, col.Weight)
+	assert.Equal(t, "rgba(250,241,233,1)", card.Config.Style.Color[col.Background]["light_mode"])
+	assert.Equal(t, "rgba(0,0,0,0)", card.Config.Style.Color[col.Background]["dark_mode"])
+	body := col.Elements[0]
+	assert.Equal(t, "markdown", body.Tag)
+	return body.Content, true
+}
+
+func TestFeishuProgressCardMarkdownExtensionsStayLiteral(t *testing.T) {
+	content, ok := checkProgressCardBody(t, progressContent("17:54:01 💬 **最新提交** `CI` <person id='ou_fixture'></person> &lt;link url='fixture'&gt;cap&lt;/link&gt;"))
+	require.True(t, ok)
+	assert.Equal(t, "`17:54:01` 💬 **最新提交** `CI` \\<person id='ou_fixture'>\\</person> \\<link url='fixture'&gt;cap\\</link&gt;", content)
 }

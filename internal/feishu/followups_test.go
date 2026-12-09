@@ -177,7 +177,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 							reactions <- id
 						},
 						cards: &progressCards{
-							create: func(_ context.Context, source, content string) (string, error) {
+							create: func(_ context.Context, _, source string, _ int, content string) (string, error) {
 								assert.Equal(t, "om_first", source)
 								return recordCard(content)
 							},
@@ -240,11 +240,13 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					assert.Equal(t, 2, requests)
 					require.Len(t, posts, 1)
 					assert.Equal(t, richText(answer), <-posts)
-					require.Len(t, creates, 1)
-					require.Len(t, updates, 1)
-					assert.Equal(t, 1, strings.Count(updates[0], followUpProgressLine))
-					assert.Contains(t, updates[0], creates[0])
-					assert.NotContains(t, updates[0], supplement)
+					require.Len(t, creates, 2)
+					assert.Equal(t, 1, strings.Count(creates[1], followUpProgressLine))
+					assert.NotContains(t, creates[1], "existing progress")
+					assert.NotContains(t, creates[1], supplement)
+					for _, update := range updates {
+						assert.NotContains(t, update, followUpProgressLine)
+					}
 					if !tc.timer {
 						require.Len(t, reactions, 2)
 						assert.Equal(t, "om_first", <-reactions)
@@ -368,6 +370,7 @@ func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
 	l := &lane{waiting: []laneWork{{message: incoming{id: "om_next", text: "supplement", privateAuthorized: true}}}}
 	turn := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1}, lane: l, scope: scope}
 	progress := new(progressHistory)
+	progress.append(time.Unix(0, 0), "🧠 initial progress", true)
 	var reactions sync.WaitGroup
 	b := bot{react: func(context.Context, string) { t.Error("reacted to unsaved input") }}
 	session := conversation.New(modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
@@ -380,7 +383,8 @@ func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
 	}), "initial")
 	reactions.Wait()
 	require.ErrorIs(t, err, conversation.ErrHistory)
-	assert.Empty(t, progress.snapshot())
+	assert.Equal(t, "08:00:00 🧠 initial progress", progress.snapshot())
+	assert.Empty(t, progress.sealed)
 	turns := handoffFixtureTurns(t, store, feishuMapping{Key: key, Scope: scope})
 	require.Len(t, turns, 1)
 	assert.Equal(t, "initial", turns[0].User)
@@ -451,7 +455,7 @@ func TestFeishuFollowUpAfterFinalCheckpointStartsNextTurn(t *testing.T) {
 				return nil
 			},
 			cards: &progressCards{
-				create: func(context.Context, string, string) (string, error) {
+				create: func(context.Context, string, string, int, string) (string, error) {
 					t.Error("late message produced a follow-up card")
 					return "", nil
 				},

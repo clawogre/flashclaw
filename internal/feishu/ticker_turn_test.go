@@ -414,7 +414,7 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 		var cards []string
 		b := bot{cfg: fixtureConfig, storage: channels, model: provider, logger: zap.NewNop(),
 			cards: &progressCards{
-				create: func(_ context.Context, id, content string) (string, error) {
+				create: func(_ context.Context, _, id string, _ int, content string) (string, error) {
 					assert.Equal(t, "om_first", id)
 					cards = append(cards, content)
 					return "om_wait_card", nil

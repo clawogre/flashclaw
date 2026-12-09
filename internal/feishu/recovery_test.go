@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -231,7 +232,7 @@ func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
 		require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
 		q.workers.Wait()
 		require.NotEmpty(t, shown)
-		assert.Equal(t, shown+"\n"+conversation.ShutdownProgressLine, shutdownEdit)
+		assert.Regexp(t, `^[0-9:]{8} `+conversation.ShutdownProgressLine+`$`, strings.TrimPrefix(shutdownEdit, shown+"\n"))
 	})
 }
 
@@ -258,7 +259,7 @@ func TestFeishuShutdownUsesAcknowledgedOrdinaryProgress(t *testing.T) {
 				var refreshAttempts int
 				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 					cards: &progressCards{
-						create: func(_ context.Context, source, text string) (string, error) {
+						create: func(_ context.Context, _, source string, _ int, text string) (string, error) {
 							assert.Equal(t, "om_source", source)
 							assert.Contains(t, text, "first update")
 							if tc.rejectCreate {
@@ -305,11 +306,11 @@ func TestFeishuShutdownUsesAcknowledgedOrdinaryProgress(t *testing.T) {
 				if tc.rejectCreate {
 					assert.Zero(t, refreshAttempts)
 					assert.Empty(t, shutdownEdit)
-					assert.Equal(t, conversation.ShutdownProgressLine, shutdownCreate)
+					assert.Regexp(t, `^[0-9:]{8} `+conversation.ShutdownProgressLine+`$`, shutdownCreate)
 				} else {
 					assert.Equal(t, 1, refreshAttempts)
 					require.NotEmpty(t, shown)
-					assert.Equal(t, shown+"\n"+conversation.ShutdownProgressLine, shutdownEdit)
+					assert.Regexp(t, `^[0-9:]{8} `+conversation.ShutdownProgressLine+`$`, strings.TrimPrefix(shutdownEdit, shown+"\n"))
 					assert.Empty(t, shutdownCreate)
 				}
 			})

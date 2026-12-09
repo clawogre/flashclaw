@@ -121,25 +121,6 @@ func TestFeishuDoNothing(t *testing.T) {
 						switch req.URL.Path {
 						case "/open-apis/auth/v3/tenant_access_token/internal":
 							response = `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
-						case "/open-apis/im/v1/messages/" + source + "/reply":
-							assert.Equal(t, http.MethodPost, req.Method)
-							var reply struct {
-								Kind    string `json:"msg_type"`
-								Content string `json:"content"`
-								Thread  *bool  `json:"reply_in_thread"`
-							}
-							assert.NoError(t, json.NewDecoder(req.Body).Decode(&reply))
-							assert.Equal(t, "interactive", reply.Kind)
-							if assert.NotNil(t, reply.Thread) {
-								assert.False(t, *reply.Thread)
-							}
-							creates = append(creates, reply.Content)
-							select {
-							case created <- struct{}{}:
-							default:
-							}
-							data, _ := json.Marshal(map[string]string{"message_id": "om_silentcard", "chat_id": chat})
-							response = `{"code":0,"data":` + string(data) + `}`
 						case "/open-apis/im/v1/messages/om_silentcard":
 							assert.Equal(t, http.MethodPatch, req.Method)
 							assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
@@ -150,6 +131,21 @@ func TestFeishuDoNothing(t *testing.T) {
 							assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
 							assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 							assert.Equal(t, chat, body["receive_id"])
+							assert.NotContains(t, body, "reply_in_thread")
+							if body["msg_type"] == "interactive" {
+								creates = append(creates, body["content"])
+								select {
+								case created <- struct{}{}:
+								default:
+								}
+								id := "om_silentcard"
+								if len(creates) > 1 {
+									id = "om_followcard"
+								}
+								data, _ := json.Marshal(map[string]string{"message_id": id, "chat_id": chat})
+								response = `{"code":0,"data":` + string(data) + `}`
+								break
+							}
 							assert.Equal(t, "post", body["msg_type"])
 							posts = append(posts, body["content"])
 							response = `{"code":0,"data":{"message_id":"om_answer"}}`
@@ -246,23 +242,26 @@ func TestFeishuDoNothing(t *testing.T) {
 
 				checkCard := func(card, want string) {
 					t.Helper()
-					encoded, err := json.Marshal(want)
-					require.NoError(t, err)
-					assert.JSONEq(t, `{"config":{"update_multi":true},"elements":[{"tag":"div","text":{"tag":"plain_text","content":`+string(encoded)+`}}]}`, card)
+					markdown, ok := checkProgressCardBody(t, card)
+					require.True(t, ok)
+					assert.Equal(t, want, markdown)
 				}
-				terminal := "08:00:00 💤 **Already done** <ready> No action"
-				require.Len(t, creates, 1)
-				if scenario.earlier {
-					terminal = "08:00:01 💤 **Already done** <ready> No action"
-					checkCard(creates[0], "08:00:00 🧠 working")
+				terminal := " 💤 **Already done** <ready> No action"
+				switch {
+				case scenario.waitForFollowUp:
+					require.Len(t, creates, 2)
 					require.Len(t, patches, 1)
-					want := "08:00:00 🧠 working\n"
-					if scenario.waitForFollowUp {
-						want += "08:00:01 ⏳ 等待 1分\n08:00:01 ↪️ 已接入补充\n"
-					}
-					checkCard(patches[0], want+terminal)
-				} else {
-					checkCard(creates[0], terminal)
+					checkCard(creates[0], "`08:00:00` 🧠 working")
+					checkCard(patches[0], "`08:00:00` 🧠 working\n\n`08:00:01` ⏳ 等待 1分")
+					checkCard(creates[1], "`08:00:01` ↪️ 已接入补充\n\n`08:00:01`"+terminal)
+				case scenario.earlier:
+					require.Len(t, creates, 1)
+					require.Len(t, patches, 1)
+					checkCard(creates[0], "`08:00:00` 🧠 working")
+					checkCard(patches[0], "`08:00:00` 🧠 working\n\n`08:00:01`"+terminal)
+				default:
+					require.Len(t, creates, 1)
+					checkCard(creates[0], "`08:00:00`"+terminal)
 					assert.Empty(t, patches)
 				}
 			})

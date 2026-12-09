@@ -82,10 +82,15 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 					UUID string `json:"uuid"`
 				}
 				if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
-					if len(keys)%4 == 3 {
+					switch len(keys) {
+					case 0, 4:
+						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+						assert.Equal(t, "interactive", body.Type)
+					case 3, 7:
 						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 						assert.Equal(t, "post", body.Type)
-					} else {
+					default:
+						// The final mismatched-chat probe is also a question reply.
 						assert.Equal(t, "/open-apis/im/v1/messages/om_source/reply", req.URL.Path)
 						assert.Equal(t, "interactive", body.Type)
 					}
@@ -98,10 +103,10 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 		})))
 	in := incoming{chat: "oc_group", id: "om_source"}
 	for range 2 {
-		_, err := newProgressCards(api).create(t.Context(), in.id, "08:00 🧠 合成过程")
+		_, err := newProgressCards(api).create(t.Context(), in.chat, in.id, 0, "08:00:00 🧠 合成过程")
 		require.NoError(t, err)
 		for number := 1; number <= 2; number++ {
-			_, err := questionSender(api)(t.Context(), in, number, progressContent("synthetic question"))
+			_, err := questionSender(api)(t.Context(), in, number, `{"elements":[{"tag":"div","text":{"tag":"plain_text","content":"synthetic question"}}]}`)
 			require.NoError(t, err)
 		}
 		require.NoError(t, sendPost(t.Context(), api, in, richText("final")))
@@ -115,7 +120,7 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 	}
 	assert.Len(t, unique, 4)
 
-	_, err := questionSender(api)(t.Context(), incoming{chat: "oc_mismatch", id: in.id}, 1, progressContent("wrong chat"))
+	_, err := questionSender(api)(t.Context(), incoming{chat: "oc_mismatch", id: in.id}, 1, `{"elements":[{"tag":"div","text":{"tag":"plain_text","content":"wrong chat"}}]}`)
 	require.Error(t, err)
 }
 

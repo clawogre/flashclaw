@@ -95,7 +95,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			var progress string
 			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 				cards: &progressCards{
-					create: func(_ context.Context, _, content string) (string, error) {
+					create: func(_ context.Context, _, _ string, _ int, content string) (string, error) {
 						progress = content
 						return "om_progress", nil
 					},
