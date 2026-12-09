@@ -133,7 +133,7 @@ func TestFeishuAuthorizedFileTurns(t *testing.T) {
 					return nil
 				},
 			}
-			b.cards.create = func(_ context.Context, source, text string) (string, error) {
+			b.cards.create = func(_ context.Context, _, source string, _ int, text string) (string, error) {
 				assert.Equal(t, "om_filefixture", source)
 				progress = text
 				return "om_fileprogress", nil
