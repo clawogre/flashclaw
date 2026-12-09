@@ -231,7 +231,7 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 				active, id, shown, failed = segment, "", "", false
 			}
 			canceled := ctx.Err() != nil
-			if !failed && content != "" && content != shown && !(canceled && (timer || id == "")) {
+			if !failed && content != "" && content != shown && (!canceled || (!timer && id != "")) {
 				request := ctx
 				if (finishing || canceled) && !timer {
 					if conversation.IsShutdown(ctx) {
