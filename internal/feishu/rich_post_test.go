@@ -18,7 +18,6 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite"
 )
 
 func TestFeishuRichPostReceiver(t *testing.T) {
