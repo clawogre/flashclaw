@@ -3,6 +3,7 @@ package tracing
 import (
 	"bytes"
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -43,11 +44,7 @@ func containsTickerCommandCall(value any) bool {
 			}
 		}
 	case []any:
-		for _, item := range value {
-			if containsTickerCommandCall(item) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(value, containsTickerCommandCall)
 	}
 	return false
 }
