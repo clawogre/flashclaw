@@ -199,12 +199,16 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	release := sync.OnceFunc(func() { close(ready) })
 	var mixed, standalone []string
 	var posts []string
+	workspace := t.TempDir()
+	fixtureArtifactPDF(t, workspace, "private-fixture.pdf", 1024)
+	api := new(artifactFixture)
 	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+		registry: tools.New(workspace), artifactAPI: api.client(t, in.chat),
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			last := messages[len(messages)-1].Content
 			if strings.HasPrefix(last, liveShellHeading) {
 				standalone = append(standalone, last)
-				return "independent result", nil
+				return conversation.FilterFinalReply(ctx, artifactFinalText("independent result", "document", "private-fixture.pdf")), nil
 			}
 			close(entered)
 			select {
@@ -217,14 +221,16 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 			assert.Empty(t, none)
 			one, err := conversation.TakeShellCompletionInput(ctx, 700)
 			mixed = append(mixed, one)
-			return "ordinary result", err
+			return conversation.FilterFinalReply(ctx, artifactFinal("document", "private-fixture.pdf")), err
 		}),
-		reply: func(_ context.Context, dest incoming, _ string) error {
+		reply: func(_ context.Context, dest incoming, content string) error {
 			assert.Equal(t, in.id, dest.id)
+			assert.Equal(t, richText("**Fixture result**"), content)
 			return nil
 		},
-		shellPost: func(_ context.Context, chat, id, _ string) error {
+		shellPost: func(_ context.Context, chat, id, content string) error {
 			assert.Equal(t, in.chat, chat)
+			assert.Equal(t, richText("independent result"), content)
 			posts = append(posts, id)
 			return nil
 		},
@@ -249,6 +255,7 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	assert.Contains(t, standalone[0], `"id":"second"`)
 	assert.NotContains(t, standalone[0], `"id":"first"`)
 	assert.Equal(t, []string{"shell_completion\x00second"}, posts)
+	assert.Empty(t, api.calls)
 }
 
 func TestFeishuShellCompletionDebugIdentity(t *testing.T) {

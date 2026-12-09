@@ -32,6 +32,7 @@ type incoming struct {
 	replyUUIDSuffix   string
 	group             bool
 	privateAuthorized bool
+	artifactText      bool
 	quotedTimer       bool
 	questionClick     *questionClick
 	questionContext   string
@@ -162,7 +163,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	}
 	in.text = strings.TrimSpace(body.Text)
 	if !unlisted {
+		original := in.text
 		in.quoteText()
+		in.artifactText = original != "" && in.text == original && value(msg.ParentId) == "" && value(msg.RootId) == ""
 	}
 	if (in.text == "" && in.fileParent == "") || !withinTextLimit(in.text) {
 		return incoming{}, messageKey{}

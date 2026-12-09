@@ -233,10 +233,10 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 
 	finishedAt := time.Now()
 	close(releaseB)
-	assert.Equal(t, incoming{chat: "oc_group", id: "om_B", text: inputB, group: true}, receive(t, posted))
+	assert.Equal(t, incoming{chat: "oc_group", id: "om_B", text: inputB, group: true, artifactText: true}, receive(t, posted))
 	assert.Equal(t, "om_B", receive(t, completed))
 	close(releaseA)
-	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input, group: false, privateAuthorized: true}, receive(t, posted))
+	assert.Equal(t, incoming{chat: "oc_private", id: "om_A", text: progresstest.Input, group: false, privateAuthorized: true, artifactText: true}, receive(t, posted))
 	assert.Equal(t, "om_A", receive(t, completed))
 	assert.Equal(t, finishedAt, time.Now(), "final entries must flush before the next refresh")
 	// Closing the inbox cancels live turns. Join each turn before shutting it down

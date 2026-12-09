@@ -236,7 +236,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 							synctest.Wait()
 							conversation.ReportReasoningSummary(work, "must not patch another chat")
 						}
-						return "answer", nil
+						return conversation.FilterFinalReply(ctx, artifactFinalText("answer", "document", "private-fixture.pdf")), nil
 					}),
 				}
 				wake := tickerWake{mapping: mapping}
