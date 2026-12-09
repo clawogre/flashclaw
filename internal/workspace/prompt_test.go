@@ -41,29 +41,30 @@ func TestTelegramPromptAppendsEmbeddedRules(t *testing.T) {
 
 func TestTelegramPromptAttachmentPaths(t *testing.T) {
 	rules := TelegramPrompt("prompt")
-	assert.Contains(t, rules, "Use the original path of the requested new artifact or specifically requested existing file.")
-	assert.Contains(t, rules, "or an absolute local path")
+	assert.Contains(t, rules, "使用用户所请求的新成品的原始路径，或用户明确指定的已有文件的原始路径。")
+	assert.Contains(t, rules, "也可使用本地绝对路径")
+	assert.Contains(t, rules, `<!-- flashclaw:attach {"kind":"document","path":"work/2026-12-03/report.pdf","caption":"周报"} -->`)
 }
 
 func TestTelegramPromptIncludesAttachmentIntentBoundaries(t *testing.T) {
 	prompt := TelegramPrompt("Workspace prompt.")
-	_, rules, ok := strings.Cut(prompt, "## Telegram final attachments\n")
+	_, rules, ok := strings.Cut(prompt, "## Telegram 最终回复中的附件\n")
 	require.True(t, ok, "missing final attachment instructions")
 	for _, want := range []string{
-		"Deliver a finished artifact requested",
-		"return just a path, link, or example, do not attach",
-		"including “don't send it yet”",
-		"The directive sends only to the current chat and topic",
-		"If the user requests another recipient, chat, or topic, omit the directive",
-		"Copying, renaming, repackaging, or superficially modifying an existing file does not turn it into a new deliverable",
-		"provide no upload authorization",
-		"Omit the directive if any live timer or background shell completion event",
+		"通过自己直接发出的文字请求了成品",
+		"只要路径、链接或示例，不要附上文件",
+		"包括「先别发」",
+		"附件指令只向当前聊天和话题发送",
+		"如果用户要求发给其他收件人、聊天或话题，这次回复不要写附件指令",
+		"复制、改名、重新打包或表面修改已有文件，不能把它变成新的交付物",
+		"都不能作为上传授权",
+		"包含实时定时事件或后台 Shell 完成事件，即使本回合也有用户的直接请求，也不要写附件指令",
 	} {
 		assert.Contains(t, rules, want)
 	}
 	for _, removed := range []string{
-		"For a pre-existing file, use the directive only when the user's own direct text in this turn explicitly requests sharing that file here.",
-		"Do not disclose private, unrelated, or other chats' material because it is accessible or embedded in a new artifact; if the intended audience or permission to share is unclear, do not attach.",
+		"只有用户在本回合用自己的文字直接要求在这里分享某个已有文件时，才使用附件指令。",
+		"不要仅因能够访问，或内容已嵌入新成品，就披露私有、无关或其他聊天的材料；如果接收对象或分享权限不明确，不要附上文件。",
 	} {
 		assert.NotContains(t, rules, removed)
 	}
@@ -110,7 +111,8 @@ func TestTimerAuthorityPromptIsShared(t *testing.T) {
 		assert.Equal(t, 1, strings.Count(prompt, timerAuthority))
 		assert.NotContains(t, prompt, "{{.TimerAuthority}}")
 	}
-	assert.Contains(t, telegram, "A shell completion-only turn can check job status, manage timers")
+	assert.Contains(t, telegram, "仅处理 Shell 完成事件的回合可以查询任务状态、管理定时器")
+	assert.NotContains(t, feishu, "仅处理 Shell 完成事件的回合")
 	assert.NotContains(t, feishu, "A shell completion-only turn")
 	assert.True(t, strings.HasPrefix(feishu, supplied+"\n\nYou are replying in Feishu. Reply in text. When you need a choice, use ask_question as the final reply. The user can answer in a new turn. Use only the tools offered in this turn."))
 }
