@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"slices"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
@@ -20,10 +21,11 @@ import (
 )
 
 const (
-	maxImageDownload   = 16 << 20
-	sdkRequestTimeout  = 15 * time.Second
-	imageRequestLimit  = 15 * time.Second
-	imageFailureNotice = "无法读取这张图片。请重新发送一张清晰的静态图片（JPEG、PNG、GIF 或 WebP，最大 16 MiB）。"
+	maxImageDownload        = 16 << 20
+	sdkRequestTimeout       = 15 * time.Second
+	imageRequestLimit       = 15 * time.Second
+	postImagesFailureNotice = "无法读取这组图片。请检查图片是否有效，或分批发送（每条富文本最多 10 张静态图片）。"
+	imageFailureNotice      = "无法读取这张图片。请重新发送一张清晰的静态图片（JPEG、PNG、GIF 或 WebP，最大 16 MiB）。"
 )
 
 var (
@@ -106,8 +108,8 @@ func (b bot) bindImageImport(ctx context.Context, scope feishuScope, key convers
 	return tools.WithScopedImageImport(ctx, images, workspace, authorize, authorize)
 }
 
-func (i *imageIngress) ingest(ctx context.Context, in incoming, images vision.Storage) (string, error) {
-	if i == nil || in.imageKey == "" {
+func (i *imageIngress) ingest(ctx context.Context, message, key string, images vision.Storage) (string, error) {
+	if i == nil || !imageKeyPattern.MatchString(key) {
 		return "", errImageUnavailable
 	}
 	// Serialize downloads and normalization across Feishu chat workers.
@@ -123,7 +125,7 @@ func (i *imageIngress) ingest(ctx context.Context, in incoming, images vision.St
 
 	request, cancel := context.WithTimeout(ctx, imageRequestLimit)
 	defer cancel()
-	req := larkim.NewGetMessageResourceReqBuilder().MessageId(in.id).FileKey(in.imageKey).Type("image").Build()
+	req := larkim.NewGetMessageResourceReqBuilder().MessageId(message).FileKey(key).Type("image").Build()
 	resp, err := i.api.Im.MessageResource.Get(request, req, larkcore.WithFileDownload())
 	if err != nil || resp == nil || resp.StatusCode != http.StatusOK || resp.File == nil {
 		return "", errImageUnavailable
@@ -210,17 +212,54 @@ func (b *imageDownloadBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
-func (b bot) saveInboundImage(ctx context.Context, message, id string) error {
-	err := b.scoped.SaveMedia(ctx, nil, []sqlite.MediaPart{{MessageKey: message, Kind: "image", ImageID: &id}})
+func (b bot) ingestInboundImages(ctx context.Context, in incoming, images vision.Storage) ([]string, error) {
+	keys := []string{in.imageKey}
+	if in.postMedia != nil {
+		keys = in.postMedia.imageKeys
+	}
+	if slices.Contains(keys, "") {
+		return nil, errImageUnavailable
+	}
+	if len(keys) > 1 {
+		// Bound total work for a batch without changing the single-image wait.
+		batch, cancel := context.WithTimeout(ctx, imageRequestLimit)
+		defer cancel()
+		ctx = batch
+	}
+	ids := make([]string, 0, len(keys))
+	for _, key := range keys {
+		id, err := b.images.ingest(ctx, in.id, key, images)
+		if err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	if in.hasPostFiles() {
+		return ids, nil // The mixed bundle commits with its first input.
+	}
+	return ids, b.saveInboundImages(ctx, in.id, ids)
+}
+
+func (b bot) saveInboundImages(ctx context.Context, message string, ids []string) error {
+	parts := make([]sqlite.MediaPart, len(ids))
+	for i := range ids {
+		parts[i] = sqlite.MediaPart{MessageKey: message, Part: i, Kind: "image", ImageID: &ids[i]}
+	}
+	err := b.scoped.SaveMedia(ctx, nil, parts)
 	if !errors.Is(err, sqlite.ErrConflict) {
 		return err
 	}
-	_, parts, lookupErr := b.scoped.MediaBundle(ctx, message, "")
+	_, previous, lookupErr := b.scoped.MediaBundle(ctx, message, "")
 	if lookupErr != nil {
 		return lookupErr
 	}
-	if len(parts) == 1 && parts[0].ImageID != nil && *parts[0].ImageID == id {
-		return nil
+	if len(previous) != len(ids) {
+		return err
 	}
-	return err
+	for i, part := range previous {
+		if part.Kind != "image" || part.ImageID == nil || *part.ImageID != ids[i] {
+			return err
+		}
+	}
+	return nil
 }

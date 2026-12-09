@@ -28,44 +28,75 @@ func (s *ChannelSession) FeishuDataRoot(ctx context.Context) (*os.Root, error) {
 // BeginFeishuFileTurn registers the staged file and first input atomically.
 // A durable media row is a replay receipt only because it commits with the input.
 func (s *ChannelSession) BeginFeishuFileTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target, message, ref string) (int64, error) {
+	return s.BeginFeishuMediaTurn(ctx, key, input, target, []MediaPart{{MessageKey: message, Kind: "document", FileRef: &ref}})
+}
+
+// BeginFeishuMediaTurn persists a native post, all of its authorized media,
+// and its first user input together. The receipt covers the complete bundle.
+func (s *ChannelSession) BeginFeishuMediaTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target string, parts []MediaPart) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	h := s.History
-	if key != s.Key || message == "" {
+	if key != s.Key || len(parts) == 0 || len(parts) > 10 || parts[0].MessageKey == "" {
 		return 0, ErrNotFound
 	}
 	root, err := s.FeishuDataRoot(ctx)
 	if err != nil {
 		return 0, err
 	}
-	if !validSharedInboundRef(ref) {
-		return 0, fmt.Errorf("invalid Feishu inbound file reference")
-	}
-	if err := syncMediaFile(root, ref, true); err != nil {
-		return 0, err
+	message := parts[0].MessageKey
+	var ids []string
+	for i, part := range parts {
+		if part.MessageKey != message || part.Part != i {
+			return 0, fmt.Errorf("invalid Feishu media part")
+		}
+		switch {
+		case part.Kind == "image" && part.ImageID != nil && part.FileRef == nil:
+			ids = append(ids, *part.ImageID)
+		case part.Kind == "document" && part.FileRef != nil && part.ImageID == nil && validSharedInboundRef(*part.FileRef):
+			if err := syncMediaFile(root, *part.FileRef, true); err != nil {
+				return 0, err
+			}
+		default:
+			return 0, fmt.Errorf("invalid Feishu inbound media reference")
+		}
 	}
 	var id int64
 	err = h.store.write(ctx, func(q *db.Queries) error {
-		if err := checkSharedInboundRef(ctx, q, ref); err != nil {
+		bundle := "message:" + message
+		exists, err := q.HasMediaBundle(ctx, db.HasMediaBundleParams{ConversationID: h.scope.id, BundleKey: bundle})
+		if err != nil {
 			return err
 		}
-		var err error
+		if exists != 0 {
+			return ErrConflict
+		}
 		id, err = startTurn(ctx, q, h.scope.id, h.excluded, time.Now())
 		if err != nil {
 			return err
 		}
 		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID}
-		if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, metadata, nil)); err != nil {
+		if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, metadata, ids)); err != nil {
 			return err
 		}
-		return q.InsertMediaPart(ctx, db.InsertMediaPartParams{
-			ConversationID: h.scope.id, ExternalMessageKey: message, BundleKey: "message:" + message,
-			MediaKind: "document", FileRef: nullString(&ref),
-		})
+		for i, part := range parts {
+			if part.FileRef != nil {
+				if err := checkSharedInboundRef(ctx, q, *part.FileRef); err != nil {
+					return err
+				}
+			}
+			if err := q.InsertMediaPart(ctx, db.InsertMediaPartParams{
+				ConversationID: h.scope.id, ExternalMessageKey: message, BundleKey: bundle,
+				PartNo: i, BundleOrder: int64(i), MediaKind: part.Kind, FileRef: nullString(part.FileRef), ImageID: nullString(part.ImageID),
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err != nil {
-		return 0, fmt.Errorf("commit Feishu file and input: %w", err)
+		return 0, fmt.Errorf("commit Feishu media and input: %w", err)
 	}
 	return id, nil
 }

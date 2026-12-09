@@ -31,6 +31,7 @@ import (
 const (
 	postAt      = `{"tag":"at","user_id":"@_user_1","user_name":"Fixture Bot"}`
 	postImg     = `{"tag":"img","image_key":"img_v3_fixture","width":3,"height":3}`
+	postImg2    = `{"tag":"img","image_key":"img_v3_second"}`
 	postCaption = `{"tag":"text","text":"Read the center pixel","style":["bold"]}`
 )
 
@@ -51,6 +52,10 @@ func TestFeishuGroupImagePost(t *testing.T) {
 	img.SetNRGBA(1, 1, center)
 	var encoded bytes.Buffer
 	require.NoError(t, png.Encode(&encoded, img))
+	secondCenter := color.NRGBA{R: 220, G: 14, B: 33, A: 255}
+	img.SetNRGBA(1, 1, secondCenter)
+	var second bytes.Buffer
+	require.NoError(t, png.Encode(&second, img))
 
 	clearMentions := func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 		e.Event.Message.Mentions = nil
@@ -77,8 +82,8 @@ func TestFeishuGroupImagePost(t *testing.T) {
 		{name: "unlisted group without bot mention", nodes: []string{postCaption, postImg}, noMention: true, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.ChatId = new("oc_unlisted")
 		}},
-		{name: "post without image when enabled", nodes: []string{postCaption}, noMention: true},
-		{name: "two images without bot mention when enabled", nodes: []string{postCaption, postImg, postImg}, noMention: true},
+		{name: "post without image when enabled", nodes: []string{postCaption}, noMention: true, calls: 1},
+		{name: "two images without bot mention when enabled", nodes: []string{postCaption, postImg, postImg2}, noMention: true, fetch: 2, calls: 1},
 		{name: "invalid key without bot mention when enabled", nodes: []string{postCaption, `{"tag":"img","image_key":"invalid/path"}`}, noMention: true, failure: true},
 		{name: "missing mention", change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.Mentions = nil
@@ -105,7 +110,7 @@ func TestFeishuGroupImagePost(t *testing.T) {
 		{name: "duplicate metadata field", nodes: []string{postAt, postImg, `{"tag":"text","text":"Caption","style":[],"style":["bold"]}`}},
 		{name: "literal mention", nodes: []string{`{"tag":"text","text":"@_user_1 @Fixture Bot"}`, postImg}},
 		{name: "nested mention", nodes: []string{`{"tag":"text","text":"Caption","nodes":[` + postAt + `]}`, postImg}},
-		{name: "nested image", nodes: []string{postAt, `{"tag":"text","text":"Caption","nodes":[` + postImg + `]}`}},
+		{name: "nested image", nodes: []string{postAt, `{"tag":"text","text":"Caption","nodes":[` + postImg + `]}`}, calls: 1},
 		{name: "alternate locale wrapper", change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.Content = new(`{"en_us":` + value(e.Event.Message.Content) + `}`)
 		}},
@@ -131,8 +136,10 @@ func TestFeishuGroupImagePost(t *testing.T) {
 		{name: "thread", change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.ThreadId = new("omt_fixture")
 		}},
-		{name: "private post", change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
-			e.Event.Message.ChatType, e.Event.Message.ChatId = new("p2p"), new("oc_private")
+		{name: "private pure two-image post", fetch: 2, calls: 1, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
+			m := e.Event.Message
+			m.ChatType, m.ChatId, m.Mentions = new("p2p"), new("oc_private"), nil
+			m.Content = new(`{"content":[[` + postImg + `],[` + postImg2 + `]]}`)
 		}},
 		{name: "text and independent image", calls: 1, change: func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 			e.Event.Message.MessageType = new("text")
@@ -161,7 +168,7 @@ func TestFeishuGroupImagePost(t *testing.T) {
 		{name: "canceled admission", canceled: true},
 		{name: "oversize body", nodes: []string{postAt, postImg, `{"tag":"text","text":"` + strings.Repeat("x", maxMessageBody) + `"}`}},
 		{name: "oversize caption", nodes: []string{postAt, postImg, `{"tag":"text","text":"` + strings.Repeat("x", conversation.MaxTextUnits) + `"}`}},
-		{name: "two images", nodes: []string{postAt, postImg, postImg}},
+		{name: "too many images", nodes: []string{postAt, strings.TrimSuffix(strings.Repeat(postImg+",", maxPostMedia+1), ",")}, failure: true},
 		{name: "invalid key", nodes: []string{postAt, `{"tag":"img","image_key":"https://example.invalid/image.png"}`}, failure: true},
 		{name: "non-string key", nodes: []string{postAt, `{"tag":"img","image_key":42,"width":3}`}, failure: true},
 		{name: "URL without image key", nodes: []string{postAt, `{"tag":"img","url":"https://example.invalid/image.png"}`}, failure: true},
@@ -188,7 +195,9 @@ func TestFeishuGroupImagePost(t *testing.T) {
 				tc.change(&cfg, event)
 			}
 
-			var downloads, calls, pixels int
+			chat := value(event.Event.Message.ChatId)
+			var resources []string
+			var calls, pixels int
 			var posts []string
 			api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl("https://feishu.example.invalid"),
 				lark.WithLogger(quietSDK{}), lark.WithHttpClient(newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -198,8 +207,8 @@ func TestFeishuGroupImagePost(t *testing.T) {
 					case "/open-apis/auth/v3/tenant_access_token/internal":
 						w.Header().Set("Content-Type", "application/json")
 						_, _ = io.WriteString(w, syntheticImageToken)
-					case resource:
-						downloads++
+					case resource, "/open-apis/im/v1/messages/om_first/resources/img_v3_second":
+						resources = append(resources, r.URL.Path)
 						assert.Equal(t, http.MethodGet, r.Method)
 						assert.Equal(t, "type=image", r.URL.RawQuery)
 						if tc.status != 0 {
@@ -209,6 +218,8 @@ func TestFeishuGroupImagePost(t *testing.T) {
 						w.Header().Set("Content-Type", "image/png")
 						if tc.body != "" {
 							_, _ = io.WriteString(w, tc.body)
+						} else if r.URL.Path != resource {
+							_, _ = w.Write(second.Bytes())
 						} else {
 							_, _ = w.Write(encoded.Bytes())
 						}
@@ -219,7 +230,7 @@ func TestFeishuGroupImagePost(t *testing.T) {
 						if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 							return nil, err
 						}
-						assert.Equal(t, "oc_group", body["receive_id"])
+						assert.Equal(t, chat, body["receive_id"])
 						assert.Equal(t, "post", body["msg_type"])
 						posts = append(posts, body["content"])
 						w.Header().Set("Content-Type", "application/json")
@@ -258,7 +269,7 @@ func TestFeishuGroupImagePost(t *testing.T) {
 								continue
 							}
 							pixels++
-							if tc.imageBody == "" {
+							if tc.imageBody == "" && chat == "oc_group" {
 								assert.Contains(t, string(message.Content), "Read the center pixel")
 								assert.Contains(t, string(message.Content), "Fixture title")
 							} else {
@@ -279,7 +290,11 @@ func TestFeishuGroupImagePost(t *testing.T) {
 							if err != nil {
 								return nil, err
 							}
-							assert.Equal(t, center, color.NRGBAModel.Convert(pixelImage.At(1, 1)))
+							want := center
+							if tc.fetch == 2 && pixels%2 == 0 {
+								want = secondCenter
+							}
+							assert.Equal(t, want, color.NRGBAModel.Convert(pixelImage.At(1, 1)))
 						}
 					}
 					return imageLookupResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Fixture reply"}}]}`), nil
@@ -319,11 +334,18 @@ func TestFeishuGroupImagePost(t *testing.T) {
 				q.workers.Wait()
 			}
 
-			assert.Equal(t, tc.fetch, downloads)
+			assert.Len(t, resources, tc.fetch)
+			if tc.fetch == 2 {
+				assert.Equal(t, []string{resource, "/open-apis/im/v1/messages/om_first/resources/img_v3_second"}, resources)
+			}
 			assert.Equal(t, tc.calls, calls)
 			switch {
 			case tc.failure:
-				assert.Equal(t, []string{richText(imageFailureNotice)}, posts)
+				notice := imageFailureNotice
+				if tc.name == "too many images" {
+					notice = postMediaLimitNotice
+				}
+				assert.Equal(t, []string{richText(notice)}, posts)
 				assert.Zero(t, pixels)
 			case tc.calls == 0:
 				assert.Empty(t, posts)
@@ -333,31 +355,41 @@ func TestFeishuGroupImagePost(t *testing.T) {
 				assert.Zero(t, pixels)
 			default:
 				assert.Equal(t, []string{richText("Fixture reply")}, posts)
-				assert.Equal(t, 1, pixels)
-				scope := scopeFor(cfg, incoming{chat: "oc_group", group: true})
+				assert.Equal(t, tc.fetch, pixels)
+				scope := scopeFor(cfg, incoming{chat: chat, group: chat == "oc_group", privateAuthorized: chat != "oc_group"})
 				bound := bindFeishuFixture(t, channels, scope)
 				turns, err := bound.History.OldestTurns(ctx, bound.Key, 0, math.MaxInt64, 10)
 				require.NoError(t, err)
 				require.Len(t, turns, 1)
-				require.Len(t, turns[0].ImageIDs, 1)
+				require.Len(t, turns[0].ImageIDs, tc.fetch)
+				_, parts, err := bound.MediaBundle(ctx, "om_first", "")
+				require.NoError(t, err)
+				require.Len(t, parts, tc.fetch)
+				for i, part := range parts {
+					require.NotNil(t, part.ImageID)
+					assert.Equal(t, i, part.Part)
+					assert.Equal(t, turns[0].ImageIDs[i], *part.ImageID)
+				}
 				id := turns[0].ImageIDs[0]
 				images := bound.Images
 				_, err = images.Get(ctx, id)
 				require.NoError(t, err)
-				other := scopeFor(cfg, incoming{chat: "oc_private", privateAuthorized: true})
+				other := scopeFor(cfg, incoming{chat: "oc_elsewhere", privateAuthorized: true})
 				otherImages := bindFeishuFixture(t, channels, other).Images
 				require.NotNil(t, otherImages)
 				_, err = otherImages.Get(ctx, id)
 				assert.ErrorIs(t, err, vision.ErrImageNotFound)
 
 				followUp := fixtureEvent(t)
-				fixtureGroup(followUp.Event.Message)
+				if chat == "oc_group" {
+					fixtureGroup(followUp.Event.Message)
+				}
 				followUp.Event.Message.MessageId = new("om_followup")
 				require.NoError(t, receive(ctx, followUp))
 				q.workers.Wait()
-				assert.Equal(t, 1, downloads)
+				assert.Len(t, resources, tc.fetch)
 				assert.Equal(t, 2, calls)
-				assert.Equal(t, 2, pixels)
+				assert.Equal(t, 2*tc.fetch, pixels)
 				assert.Equal(t, []string{richText("Fixture reply"), richText("Fixture reply")}, posts)
 			}
 		})

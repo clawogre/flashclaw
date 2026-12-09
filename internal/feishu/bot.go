@@ -151,28 +151,53 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			return
 		}
 	}
-	var attachment stagedFeishuFile
-	fileCommitted := false
+	var inboundFiles []stagedFeishuFile
+	filesCommitted := false
 	if in.hasFileCandidate() {
-		var fileErr error
-		attachment, fileErr = b.ingestFile(ctx, in, key, scope)
-		if errors.Is(fileErr, errFileAlreadyReceived) {
-			completed = true
-			outcome = nil
-			return
+		fileBodies := []*string{in.fileBody}
+		if in.hasPostFiles() {
+			fileBodies = in.postMedia.fileBodies
 		}
-		if fileErr != nil {
-			b.reportFileFailure(ctx, in, true)
-			return
+		fileCtx := ctx
+		if len(fileBodies) > 1 {
+			batch, cancel := context.WithTimeout(ctx, fileRequestLimit)
+			defer cancel()
+			fileCtx = batch
 		}
-		defer attachment.release()
-		defer func() {
-			if !fileCommitted && attachment.root.Remove(attachment.ref) != nil {
-				b.logger.Warn("Feishu uncommitted file cleanup failed")
+		for part, body := range fileBodies {
+			resource := in
+			resource.fileBody = body
+			attachment, fileErr := b.ingestFile(fileCtx, resource, key, scope, part)
+			if errors.Is(fileErr, errFileAlreadyReceived) {
+				completed = true
+				outcome = nil
+				return
 			}
-		}()
+			if fileErr != nil {
+				b.reportFileFailure(ctx, in, true)
+				return
+			}
+			inboundFiles = append(inboundFiles, attachment)
+			defer attachment.release()
+			defer func() {
+				if !filesCommitted && attachment.root.Remove(attachment.ref) != nil {
+					b.logger.Warn("Feishu uncommitted file cleanup failed")
+				}
+			}()
+		}
 	}
-	if restart == nil && in.text == "" && attachment.text == "" && !in.image {
+	if restart == nil && in.postNotice != "" {
+		request, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
+		defer cancel()
+		tracker.SetPhase(busyturn.Send)
+		outcome = b.reply(request, in, richText(in.postNotice))
+		completed = outcome == nil
+		if outcome != nil {
+			b.reportFinalFailure(outcome)
+		}
+		return
+	}
+	if restart == nil && in.text == "" && len(inboundFiles) == 0 && !in.image {
 		completed = true
 		outcome = nil
 		return
@@ -180,12 +205,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	bindShellQuery := b.prepareShellQuery(ctx, key, scope)
 	workspace := b.imageImportWorkspace(scope)
 	images, imageErr := b.turnImages(ctx, key, scope, in.image || workspace != "")
-	var imageID string
+	var imageIDs []string
 	if images != nil && in.image {
-		imageID, imageErr = b.images.ingest(ctx, in, images)
-		if imageErr == nil {
-			imageErr = b.saveInboundImage(ctx, in.id, imageID)
-		}
+		imageIDs, imageErr = b.ingestInboundImages(ctx, in, images)
 	}
 	if imageErr != nil && in.image {
 		if ctx.Err() == nil {
@@ -193,7 +215,11 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			noticeCtx, cancel := context.WithTimeout(ctx, sdkRequestTimeout)
 			defer cancel()
 			tracker.SetPhase(busyturn.Send)
-			if b.reply(noticeCtx, in, richText(imageFailureNotice)) != nil {
+			notice := imageFailureNotice
+			if in.postMedia != nil && len(in.postMedia.imageKeys) > 1 {
+				notice = postImagesFailureNotice
+			}
+			if b.reply(noticeCtx, in, richText(notice)) != nil {
 				b.logger.Warn("Feishu image notice failed")
 			}
 		}
@@ -296,16 +322,27 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
-		if imageID != "" {
-			reply, err = session.ReplyWithImageID(modelCtx, in.text, imageID, images)
-		} else if attachment.text != "" {
+		if len(inboundFiles) != 0 {
 			input := conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}
-			reply, err = session.ReplyWithAttachmentInput(modelCtx, input, attachment.text,
+			var notes []string
+			for _, attachment := range inboundFiles {
+				notes = append(notes, attachment.text)
+			}
+			reply, err = session.ReplyWithMediaInput(modelCtx, input, strings.Join(notes, "\n\n"), imageIDs, images,
 				func(ctx context.Context, key conversation.Key, input conversation.UserInput, target string) (int64, error) {
-					id, err := b.scoped.BeginFeishuFileTurn(ctx, key, input, target, in.id, attachment.ref)
-					fileCommitted = err == nil
+					var id int64
+					var err error
+					if in.hasPostFiles() {
+						parts := in.postMedia.parts(in.id, inboundFiles, imageIDs)
+						id, err = b.scoped.BeginFeishuMediaTurn(ctx, key, input, target, parts)
+					} else {
+						id, err = b.scoped.BeginFeishuFileTurn(ctx, key, input, target, in.id, inboundFiles[0].ref)
+					}
+					filesCommitted = err == nil
 					return id, err
 				})
+		} else if len(imageIDs) != 0 {
+			reply, err = session.ReplyWithImageIDs(modelCtx, in.text, imageIDs, images)
 		} else {
 			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
 		}

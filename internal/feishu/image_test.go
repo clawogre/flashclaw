@@ -556,12 +556,11 @@ func TestSDKImageDownloadDeadlineReleasesSlot(t *testing.T) {
 		api := lark.NewClient("cli_deadlinefixture", fixtureConfig.AppSecret, lark.WithOpenBaseUrl("https://feishu.example.invalid"),
 			lark.WithLogger(quietSDK{}), lark.WithHttpClient(client))
 		ingress := imageIngress{api: api, slots: make(chan struct{}, 1)}
-		in := incoming{id: "om_deadline", imageKey: "img_deadline"}
 		// The outer turn budget is deliberately longer than the resource deadline.
 		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
 		defer cancel()
 		start := time.Now()
-		_, err := ingress.ingest(ctx, in, nil)
+		_, err := ingress.ingest(ctx, "om_deadline", "img_deadline", nil)
 		require.ErrorIs(t, err, errImageUnavailable)
 		assert.Equal(t, 15*time.Second, downloadBudget)
 		assert.Equal(t, 15*time.Second, time.Since(start))
@@ -569,7 +568,7 @@ func TestSDKImageDownloadDeadlineReleasesSlot(t *testing.T) {
 		assert.NoError(t, ctx.Err())
 		assert.Len(t, ingress.slots, 0)
 
-		_, err = ingress.ingest(ctx, incoming{id: "om_next", imageKey: "img_next"}, nil)
+		_, err = ingress.ingest(ctx, "om_next", "img_next", nil)
 		assert.ErrorIs(t, err, errImageUnavailable)
 		assert.Equal(t, 2, requests)
 	})
