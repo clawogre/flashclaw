@@ -77,12 +77,13 @@ type shellOutput struct {
 	buf       bytes.Buffer
 	truncated bool
 	changed   chan<- struct{}
+	lookahead int
 }
 
 func (o *shellOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	n := min(len(p), maxShellOutputBytes-o.buf.Len())
+	n := min(len(p), maxShellOutputBytes+o.lookahead-o.buf.Len())
 	overflow := n < len(p)
 	if n != 0 || (overflow && !o.truncated) {
 		o.truncated = o.truncated || overflow

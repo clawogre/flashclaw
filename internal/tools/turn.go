@@ -58,7 +58,7 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 		// A restart marker does not confer the original request's tool grants.
 		bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
 		active := slices.DeleteFunc(slices.Clone(bound), func(tool turnTool) bool {
-			return tool.ctx.Err() != nil || tool.def.Name != "wait_for" && tool.def.Name != doNothing.Name
+			return tool.ctx.Err() != nil || tool.def.Name != "wait_for" && tool.def.Name != doNothing.Name && tool.def.Name != manageTicker.Name
 		})
 		return &TurnTools{ctx: ctx, bound: active}
 	}
@@ -229,7 +229,7 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
 		if start != nil {
-			defer start(name, conversation.LoggableToolArguments(name, args))()
+			defer start(name, args)()
 		}
 		return tool.execute(callCtx, args)
 	}

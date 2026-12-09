@@ -231,9 +231,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
-	canManage := restart == nil && !in.image && !in.quotedTimer
-	canInstallCommand := canManage && in.canAuthorizeTickerCommand()
-	if canManage {
+	if restart == nil && !in.image && !in.quotedTimer {
 		modelCtx = b.bindScopedShellExecution(modelCtx, key, scope)
 	}
 	modelCtx = bindShellQuery(modelCtx)
@@ -251,14 +249,15 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, nil)
 	var bound *scopedTurnTickers
-	if restart == nil && b.timerPost != nil {
+	if b.scoped != nil {
 		bound, err = b.bindTickers(ctx, key, scope)
 		if err != nil && ctx.Err() == nil {
 			b.logger.Warn("Feishu timer scope unavailable")
 		}
 	}
-	if canManage && bound != nil {
-		modelCtx = bindTickerManager(modelCtx, key, bound, &canManage, &canInstallCommand)
+	var timerSource *scopedTurnTickers
+	if restart == nil && b.timerPost != nil {
+		timerSource = bound
 	}
 	var claimedShell, claimedTimer bool
 	if bound != nil {
@@ -279,16 +278,18 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return attachments.filter(text)
 	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
-		bound: bound, canManage: &canManage, inspectFile: inspectFile,
+		bound: timerSource, inspectFile: inspectFile,
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 		observeFollowUp: func(in incoming) {
-			canInstallCommand = canInstallCommand && in.canAuthorizeTickerCommand()
 			if attachments != nil {
 				attachments.observe(in)
 			}
 		},
 	})
+	if bound != nil {
+		modelCtx = bindTickerManager(modelCtx, key, bound)
+	}
 	var reply string
 	if restart != nil {
 		if !queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
@@ -398,14 +399,8 @@ func (b bot) turnTools(ctx context.Context, images vision.Storage, silentReason 
 	return conversation.WithImageReplayOnly(ctx)
 }
 
-func bindTickerManager(ctx context.Context, key conversation.Key, bound conversation.TickerCommandStore, allowed, installCommand *bool) context.Context {
+func bindTickerManager(ctx context.Context, key conversation.Key, bound conversation.TickerCommandStore) context.Context {
 	return tools.WithTickerManager(ctx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
-		if !*allowed {
-			return conversation.TickerResult{}, errors.New("timer management is unavailable in this turn")
-		}
-		if installCommand != nil && *installCommand {
-			ctx = conversation.WithTickerCommandAuthority(ctx)
-		}
 		return cmd.Execute(ctx, bound, key, time.Now())
 	})
 }
@@ -461,7 +456,6 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	images, imageErr := b.turnImages(ctx, key, scope, workspace != "")
 	b.warnImageReplay(imageErr)
 	var silentReason string
-	canManage := true
 	progress := &progressHistory{waitingForClaim: true}
 	progressBot := b
 	progressBot.cards = b.timerProgressCards(wake.mapping, turnID)
@@ -479,11 +473,11 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	})
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
-	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage, nil)
+	modelCtx = bindTickerManager(modelCtx, key, bound)
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
-		canManage: &canManage, claimed: func() bool { return claimedID.Load() > 0 },
+		claimed: func() bool { return claimedID.Load() > 0 },
 		inspectFile: func(ctx context.Context, in incoming) incoming {
 			return b.inspectFileCandidate(ctx, in, key, scope)
 		},

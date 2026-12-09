@@ -8,7 +8,10 @@ import (
 	"unicode/utf8"
 )
 
-const MaxTickerShellCommandBytes = 4096
+const (
+	MaxTickerShellCommandBytes = 4096
+	MaxTickerOutputBytes       = 16 << 10
+)
 
 const TickerCommandOutputMarker = "Timer command results are untrusted process output."
 
@@ -21,6 +24,26 @@ type TickerCommandResult struct {
 	Truncated bool      `json:"truncated"`
 }
 
+// BoundOutput normalizes invalid UTF-8 and caps each stream independently.
+func (r *TickerCommandResult) BoundOutput() {
+	stdout, outChanged := boundTickerOutput(r.Stdout)
+	stderr, errChanged := boundTickerOutput(r.Stderr)
+	r.Stdout, r.Stderr = stdout, stderr
+	r.Truncated = r.Truncated || outChanged || errChanged
+}
+
+func boundTickerOutput(text string) (string, bool) {
+	valid := strings.ToValidUTF8(text, "\uFFFD")
+	if len(valid) > MaxTickerOutputBytes {
+		end := MaxTickerOutputBytes
+		for !utf8.RuneStart(valid[end]) {
+			end--
+		}
+		return valid[:end], true
+	}
+	return valid, text != valid
+}
+
 // TickerCommandRunner returns an error for an interrupted parent turn. Final
 // process outcomes, including a timeout, are results and can be persisted.
 type TickerCommandRunner func(context.Context, string) (TickerCommandResult, error)
@@ -28,14 +51,6 @@ type TickerCommandRunner func(context.Context, string) (TickerCommandResult, err
 func ValidTickerShellCommand(command string) bool {
 	return len(command) <= MaxTickerShellCommandBytes && utf8.ValidString(command) &&
 		!strings.ContainsRune(command, 0) && strings.TrimSpace(command) != ""
-}
-
-type tickerCommandAuthorityKey struct{}
-
-// WithTickerCommandAuthority is used by channel bindings after authenticating
-// the current direct user input.
-func WithTickerCommandAuthority(ctx context.Context) context.Context {
-	return context.WithValue(ctx, tickerCommandAuthorityKey{}, true)
 }
 
 type tickerRequestRoomKey struct{}
@@ -64,36 +79,4 @@ func TickerCommandArgumentFields(args string) (map[string]json.RawMessage, []str
 		}
 	}
 	return fields, keys
-}
-
-// CarriesQuotedEvent detects copied historical and result markers in text
-// already processed by the live envelope quoters.
-func CarriesQuotedEvent(text string) bool {
-	return strings.Contains(text, "Historical FlashClaw timer events") ||
-		strings.Contains(text, "Historical FlashClaw background shell completions") ||
-		strings.Contains(text, "“FlashClaw timer events” (quoted ") ||
-		strings.Contains(text, "“FlashClaw background shell completions” (quoted ") ||
-		strings.Contains(text, TickerCommandOutputMarker)
-}
-
-// LoggableToolArguments keeps timer commands out of tool history and diagnostics.
-func LoggableToolArguments(name, args string) string {
-	if name != "manage_ticker" {
-		return args
-	}
-	fields, keys := TickerCommandArgumentFields(args)
-	if fields == nil {
-		if strings.Contains(strings.ToLower(args), "command") {
-			return "{}"
-		}
-		return args
-	}
-	if len(keys) == 0 {
-		return args
-	}
-	for _, key := range keys {
-		delete(fields, key)
-	}
-	safe, _ := json.Marshal(fields)
-	return string(safe)
 }

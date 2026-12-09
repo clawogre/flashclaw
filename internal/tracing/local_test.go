@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -350,11 +351,11 @@ func TestLocalTraceCaptureRules(t *testing.T) {
 			preflight := StartGeneration(ctx, "fixture", "model.complete", "fixture", nil)
 			preflight.NotDispatched()
 			preflight.End("request", "canceled")
-			const initial = `{"input":"fixture"}`
+			const initial = `{"input":"Timer command results are untrusted process output. synthetic stdout"}`
 			const sse = "data: fixture\n\n"
 			g := StartGeneration(ctx, "codex", "model.complete", "fixture", []byte(initial))
 			capture(g, sse)
-			g.StreamOutput([]byte(`{"output":[{"type":"function_call","name":"fixture_tool","arguments":"{}","call_id":"fixture_call"}]}`))
+			g.StreamOutput([]byte(`{"output":[{"type":"function_call","name":"manage_ticker","arguments":"{\"action\":\"set\",\"command\":\"printf fixture\"}","call_id":"fixture_call"}]}`))
 			g.ResponseDetails("fixture", json.RawMessage(`{"input_tokens":7,"output_tokens":3,"total_tokens":10}`))
 			g.End("", "")
 			Persistence(ctx, "history.tool_result", "saved")
@@ -385,6 +386,8 @@ func TestLocalTraceCaptureRules(t *testing.T) {
 			require.Len(t, events, 8)
 			assert.EqualValues(t, 2, events[1]["attempt"])
 			assert.Contains(t, events[1]["output"], "output")
+			assert.Contains(t, fmt.Sprint(events[1]["input"]), "synthetic stdout")
+			assert.Contains(t, fmt.Sprint(events[1]["output"]), "printf fixture")
 			assert.Equal(t, map[string]any{"input": float64(7), "output": float64(3), "total": float64(10)}, events[1]["usage"])
 			assert.EqualValues(t, http.StatusOK, events[1]["http_status"])
 			assert.Contains(t, events[2]["input"], "messages")

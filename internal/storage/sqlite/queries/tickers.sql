@@ -11,7 +11,7 @@ ON CONFLICT(conversation_id,name) DO UPDATE SET description=excluded.description
 DELETE FROM session_tickers WHERE conversation_id=sqlc.arg(conversation_id) AND name=sqlc.arg(name);
 
 -- name: ListTickers :many
-SELECT name,description,interval_ns,next_at,expires_at FROM session_tickers
+SELECT name,description,interval_ns,next_at,expires_at,command FROM session_tickers
 WHERE conversation_id=sqlc.arg(conversation_id) ORDER BY name;
 
 -- name: CountTickerEvents :one
@@ -31,7 +31,7 @@ VALUES (sqlc.arg(conversation_id),sqlc.arg(ticker_name),sqlc.arg(description),sq
 UPDATE session_tickers SET next_at=sqlc.arg(next_at) WHERE conversation_id=sqlc.arg(conversation_id) AND name=sqlc.arg(name);
 
 -- name: ListTickerEvents :many
-SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted,CAST(command IS NOT NULL AS INTEGER) AS has_command,command_result
+SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted,command,command_result
 FROM ticker_events WHERE conversation_id=sqlc.arg(conversation_id)
   AND (CAST(sqlc.arg(unannounced) AS INTEGER)=0 OR announce_attempted=0)
 ORDER BY scheduled_at,id LIMIT sqlc.arg(page_size);

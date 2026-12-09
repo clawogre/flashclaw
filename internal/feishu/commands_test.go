@@ -2,7 +2,9 @@ package feishu
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -304,6 +306,7 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 		}))
 		require.NoError(t, session.History.SetTicker(ctx, session.Key, conversation.Ticker{
 			Name: chat, Description: "fixture timer", IntervalMinutes: 5, NextAt: now.Add(-time.Minute),
+			Command: new("  # *fixture* " + chat + "\nprintf status  "),
 		}))
 		count, err := store.FireTickers(ctx, scope, now, 8)
 		require.NoError(t, err)
@@ -340,6 +343,16 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 	tickerList := <-posts
 	assert.Contains(t, tickerList, "oc_group")
 	assert.NotContains(t, tickerList, "oc_other")
+	var literal struct {
+		ZhCN struct {
+			Content [][]struct{ Tag, Text string }
+		} `json:"zh_cn"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(tickerList), &literal))
+	require.Len(t, literal.ZhCN.Content, 1)
+	require.Len(t, literal.ZhCN.Content[0], 1)
+	assert.Equal(t, "text", literal.ZhCN.Content[0][0].Tag)
+	assert.True(t, strings.HasSuffix(literal.ZhCN.Content[0][0].Text, "  # *fixture* oc_group \nprintf status  "))
 	send("om_compact", "/compact")
 	q.workers.Wait()
 	require.Len(t, posts, 1)

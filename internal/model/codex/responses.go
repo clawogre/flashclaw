@@ -231,14 +231,17 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		req["instructions"] = prompt
+		recoverRoom := func(serialize func() ([]byte, error)) ([]byte, error) {
+			return model.EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
+		}
 		body, err := conversation.PrepareModelRequest(ctx, func() int {
 			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()
 			}
 			return maxCodexRequestBytes
 		}, appendFollowUps, func() ([]byte, error) {
-			return model.EncodeWithPrefixRecovery(encode, &recoverPrefix, replacePrefix)
-		}, encode)
+			return recoverRoom(encode)
+		}, encode, recoverRoom)
 		if err != nil {
 			return "", err
 		}
@@ -304,6 +307,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 		}
 		if err != nil {
+			return "", err
+		}
+		if err := conversation.AcknowledgeTickerRequest(ctx); err != nil {
 			return "", err
 		}
 		if len(followUps) != 0 {

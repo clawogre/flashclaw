@@ -2,7 +2,6 @@ package conversation
 
 import (
 	"context"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,7 +70,7 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 	if h, ok := ctx.Value(toolHistoryKey{}).(toolHistory); ok && *h.turnID != 0 {
 		s := h.session
 		done := observeTurnPersistence(ctx)
-		roundID, err := s.store.SaveToolRound(ctx, s.key, *h.turnID, text, toolCallsForHistory(calls))
+		roundID, err := s.store.SaveToolRound(ctx, s.key, *h.turnID, text, calls)
 		done()
 		if err != nil {
 			tracing.Persistence(ctx, "history.tool_round", "failed")
@@ -127,21 +126,4 @@ func (ids *ToolCallIDs) Add(id string) string {
 	}
 	ids.used[id] = true
 	return id
-}
-
-func toolCallsForHistory(calls []ToolCall) []ToolCall {
-	var saved []ToolCall
-	for i, call := range calls {
-		args := LoggableToolArguments(call.Name, call.Arguments)
-		if args != call.Arguments {
-			if saved == nil {
-				saved = slices.Clone(calls)
-			}
-			saved[i].Arguments = args
-		}
-	}
-	if saved != nil {
-		return saved
-	}
-	return calls
 }

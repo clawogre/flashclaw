@@ -69,10 +69,11 @@ func TestFeishuDoNothing(t *testing.T) {
 					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&request)) {
 						return nil, io.ErrUnexpectedEOF
 					}
-					if assert.Len(t, request.Tools, 3) {
+					if assert.Len(t, request.Tools, 4) {
 						assert.Equal(t, "query_shell", request.Tools[0].Function.Name)
 						assert.Equal(t, "do_nothing", request.Tools[1].Function.Name)
 						assert.Equal(t, "wait_for", request.Tools[2].Function.Name)
+						assert.Equal(t, "manage_ticker", request.Tools[3].Function.Name)
 					}
 					requests++
 					var body string

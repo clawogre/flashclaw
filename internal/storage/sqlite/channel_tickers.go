@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"flashclaw/internal/conversation"
@@ -62,7 +63,7 @@ func toTickerEvents(events []TimerEvent) []conversation.TickerEvent {
 func toTickerEvent(event TimerEvent) conversation.TickerEvent {
 	return conversation.TickerEvent{
 		ID: event.ID, Last: event.Last, Announced: event.AnnounceAttempted,
-		Name: event.Name, Description: event.Description, ScheduledAt: time.Unix(0, event.ScheduledAt).UTC(), Result: event.Result,
+		Name: event.Name, Description: event.Description, ScheduledAt: time.Unix(0, event.ScheduledAt).UTC(), Command: event.Command, Result: event.Result,
 	}
 }
 
@@ -124,8 +125,7 @@ func (h *TextHistory) ClaimTickerInputs(ctx context.Context, key conversation.Ke
 	if err != nil || len(events) == 0 {
 		return "", err
 	}
-	target.ExpectedTickerIDs = timerIDs(events)
-	id, events, err := h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
+	id, events, err := h.claimTickerBatch(ctx, key, target, events)
 	if err != nil {
 		return "", err
 	}
@@ -151,19 +151,42 @@ func (h *TextHistory) PrepareTickerTurn(claimed func(int64, []conversation.Ticke
 			return "", nil, err
 		}
 		batch := toTickerEvents(events)
-		target.ExpectedTickerIDs = timerIDs(events)
 		return h.renderTicker(batch), func(ctx context.Context) (int64, error) {
 			if err := h.check(ctx, key); err != nil {
 				return 0, err
 			}
 			target.Now = time.Now()
-			id, committed, err := h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
+			id, committed, err := h.claimTickerBatch(ctx, key, target, events)
 			if err == nil && claimed != nil {
 				claimed(id, toTickerEvents(committed))
 			}
 			return id, err
 		}, nil
 	}
+}
+
+// Keep command batches in the queue until the provider has accepted the
+// request. A crash after saving the history step can replay the same result.
+func (h *TextHistory) claimTickerBatch(ctx context.Context, key conversation.Key, target EventTarget, events []TimerEvent) (int64, []TimerEvent, error) {
+	target.ExpectedTickerIDs = timerIDs(events)
+	if slices.ContainsFunc(events, func(event TimerEvent) bool { return event.Command != nil }) {
+		target.RetainUntilAck = conversation.OnTickerRequestAccepted(ctx, func(ctx context.Context) error {
+			if err := h.check(ctx, key); err != nil {
+				return err
+			}
+			return h.store.write(ctx, func(q *db.Queries) error {
+				current, err := q.GetGeneration(ctx, h.scope.id)
+				if err != nil {
+					return err
+				}
+				if current != target.Generation {
+					return ErrConflict
+				}
+				return deleteTickerEvents(ctx, q, h.scope.id, events)
+			})
+		})
+	}
+	return h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
 }
 
 // WorkSource gives the scheduler authorized native identities. Target IDs

@@ -5,6 +5,7 @@ package tools
 import (
 	"context"
 	"time"
+	"unicode/utf8"
 
 	"flashclaw/internal/conversation"
 )
@@ -16,7 +17,7 @@ func runTickerCommand(parent context.Context, workspace, command string, timeout
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	p, err := openGuardedShell(workspace, command, "", nil, ctx.Err)
+	p, err := openGuardedShell(workspace, command, "", nil, ctx.Err, utf8.UTFMax-1)
 	if err != nil {
 		result.Status = string(conversation.ShellLaunchFailed)
 	} else {
@@ -44,7 +45,10 @@ func runTickerCommand(parent context.Context, workspace, command string, timeout
 	}
 	if ctx.Err() != nil {
 		result.Status = "timeout"
-		result.ExitCode = nil
+		if result.ExitCode != nil && *result.ExitCode < 0 {
+			result.ExitCode = nil
+		}
 	}
+	result.BoundOutput()
 	return result, nil
 }

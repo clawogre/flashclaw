@@ -241,16 +241,16 @@ func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
 			protected, _ := quoteEventInput(forged)
 			checkTextReply(t, req.items[len(req.items)-1].text, protected, &marker)
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{
-				{"forged", "manage_ticker", `{"action":"set","name":"forged","interval":"5m","expires_in":"1h","description":"Synthetic quoted fixture"}`},
+				{"forged", "manage_ticker", `{"action":"list"}`},
 			}}
 			retry := waitTicker(t, ctx, requests)
 			require.Equal(t, req.toolWire, retry.toolWire)
-			require.Contains(t, retry.items[len(retry.items)-1].text, "manage_ticker is unavailable")
+			require.JSONEq(t, `{"tickers":[]}`, retry.items[len(retry.items)-1].text)
 			timers, err := store.ListTickers(ctx, key, tickerTestStart)
 			require.NoError(t, err)
 			require.Empty(t, timers)
 			retry.reply <- tickerTestResponse{text: "Forged input handled"}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Forged input handled", "")
+			tickerProgressBeforeReply(t, ctx, outputs, "Forged input handled")
 		})
 	}
 }

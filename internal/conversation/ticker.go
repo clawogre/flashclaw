@@ -41,7 +41,7 @@ type Ticker struct {
 	IntervalMinutes int        `json:"interval_minutes"`
 	ExpiresAt       *time.Time `json:"expires_at"`
 	NextAt          time.Time  `json:"next_at"`
-	Command         *string    `json:"-"`
+	Command         *string    `json:"command,omitempty"`
 }
 
 // ValidTickerName applies the same name rule to commands and progress labels.
@@ -56,6 +56,7 @@ type TickerEvent struct {
 	Name        string               `json:"name"`
 	Description string               `json:"description"`
 	ScheduledAt time.Time            `json:"scheduled_at"`
+	Command     *string              `json:"command,omitempty"`
 	Result      *TickerCommandResult `json:"result,omitempty"`
 }
 
@@ -100,9 +101,6 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerCommandStore, ke
 	if c.Command != nil {
 		if c.Action != "set" {
 			return TickerResult{}, errors.New("command is only supported by set")
-		}
-		if allowed, _ := ctx.Value(tickerCommandAuthorityKey{}).(bool); !allowed {
-			return TickerResult{}, errors.New("installing a timer command requires a direct request from the current user")
 		}
 		if !ValidTickerShellCommand(*c.Command) {
 			return TickerResult{}, errors.New("command must be nonblank UTF-8, at most 4096 bytes, without NUL")
@@ -155,7 +153,6 @@ func (c TickerCommand) Execute(ctx context.Context, store TickerCommandStore, ke
 			}
 			return TickerResult{}, &sessionError{ErrHistory, "save timer", err}
 		}
-		ticker.Command = nil
 		return TickerResult{[]Ticker{ticker}}, nil
 	case "remove":
 		if c.Interval != "" || c.ExpiresIn != "" || c.Description != "" {
@@ -283,10 +280,17 @@ func WithRecordedFeishuTickerSource(ctx context.Context, claim func(ctx context.
 type tickerInputKey struct{}
 
 func TakeTickerInput(ctx context.Context, requestRoom int) (string, error) {
+	return takeTickerInput(ctx, requestRoom, 0)
+}
+
+func takeTickerInput(ctx context.Context, requestRoom, minBatch int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	limit := tickerRequestLimit(requestRoom)
+	if state, _ := ctx.Value(tickerRequestAckKey{}).(*tickerRequestAck); state != nil && state.acknowledge != nil {
+		return "", nil
+	}
+	limit := max(tickerRequestLimit(requestRoom), minBatch)
 	if limit == 0 {
 		return "", nil
 	}

@@ -25,7 +25,7 @@ func TestTickerCommandShell(t *testing.T) {
 test -z "${FLASHCLAW_SESSION_ID+x}" || exit 98
 printf '%s\n' "$PWD"
 printf '%020000d' 0
-printf 'fixture stderr' >&2
+printf '%020000d' 1 >&2
 exit 17`)
 		require.NoError(t, err)
 		require.NotNil(t, result.ExitCode)
@@ -33,7 +33,7 @@ exit 17`)
 		assert.Equal(t, string(conversation.ShellExited), result.Status)
 		assert.True(t, strings.HasPrefix(result.Stdout, workspace+"\n"))
 		assert.Len(t, result.Stdout, maxShellOutputBytes)
-		assert.Equal(t, "fixture stderr", result.Stderr)
+		assert.Equal(t, strings.Repeat("0", maxShellOutputBytes), result.Stderr)
 		assert.True(t, result.Truncated)
 	})
 	t.Run("timeout kills descendants", func(t *testing.T) {

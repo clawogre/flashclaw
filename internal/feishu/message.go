@@ -32,7 +32,6 @@ type incoming struct {
 	privateAuthorized bool
 	artifactText      bool
 	quotedTimer       bool
-	quotedShell       bool
 	questionClick     *questionClick
 	questionContext   string
 	questionParent    string
@@ -221,7 +220,6 @@ func (in *incoming) quoteText() {
 	quoted := conversation.QuoteFeishuTickerInput(in.text)
 	in.quotedTimer = quoted != in.text
 	in.text = conversation.QuoteFeishuShellCompletionInput(quoted)
-	in.quotedShell = in.text != quoted
 }
 
 func withinTextLimit(text string) bool {
@@ -233,10 +231,4 @@ func withinTextLimit(text string) bool {
 		}
 	}
 	return true
-}
-
-func (in incoming) canAuthorizeTickerCommand() bool {
-	return in.id != "" && in.text != "" && !in.image && !in.hasFileCandidate() &&
-		!in.quotedTimer && !in.quotedShell && in.questionClick == nil && in.questionContext == "" &&
-		!conversation.CarriesQuotedEvent(in.text)
 }

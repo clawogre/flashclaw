@@ -88,6 +88,9 @@ func (s *Store) ListTickers(ctx context.Context, scope Scope) ([]conversation.Ti
 			value := time.Unix(0, row.ExpiresAt.Int64).UTC()
 			plan.ExpiresAt = &value
 		}
+		if row.Command.Valid {
+			plan.Command = &row.Command.String
+		}
 		plans = append(plans, plan)
 	}
 	return plans, nil
@@ -150,7 +153,7 @@ type TimerEvent struct {
 	Name, Description       string
 	Last, AnnounceAttempted bool
 	Result                  *conversation.TickerCommandResult `json:"result,omitempty"`
-	hasCommand              bool
+	Command                 *string                           `json:"command,omitempty"`
 }
 
 func tickerEvents(ctx context.Context, q *db.Queries, conversationID int64, limit int, unannounced bool) ([]TimerEvent, error) {
@@ -165,14 +168,16 @@ func tickerEvents(ctx context.Context, q *db.Queries, conversationID int64, limi
 		event := TimerEvent{
 			ID: row.ID, Name: row.TickerName, Description: row.Description, ScheduledAt: row.ScheduledAt,
 			Last: row.IsLastTrigger != 0, AnnounceAttempted: row.AnnounceAttempted != 0,
-			hasCommand: row.HasCommand != 0,
+		}
+		if row.Command.Valid {
+			event.Command = &row.Command.String
 		}
 		if row.CommandResult.Valid {
 			var result conversation.TickerCommandResult
 			if err := json.Unmarshal([]byte(row.CommandResult.String), &result); err != nil {
 				return nil, errors.New("decode saved ticker command result")
 			}
-			event.Result = presentTickerResult(event, result)
+			event.Result = &result
 		}
 		out = append(out, event)
 	}
@@ -202,6 +207,7 @@ type EventTarget struct {
 	MemoryExcluded     bool
 	Now                time.Time
 	ExpectedTickerIDs  []int64
+	RetainUntilAck     bool
 }
 
 func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target EventTarget, limit int) (int64, []TimerEvent, error) {
@@ -227,7 +233,7 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 		}
 		hasResult := false
 		for _, event := range events {
-			if event.hasCommand && event.Result == nil {
+			if event.Command != nil && event.Result == nil {
 				return ErrConflict
 			}
 			hasResult = hasResult || event.Result != nil
@@ -246,21 +252,33 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 		if hasResult {
 			heading += conversation.TickerCommandOutputMarker + "\n"
 		}
-		input := Input{Body: heading + string(snapshot), Metadata: snapshot}
+		input := Input{Body: heading + string(snapshot)}
+		// Command batches can exceed the metadata limit. The full snapshot
+		// lives in the input body used by history and recovery.
+		if !hasResult {
+			input.Metadata = snapshot
+		}
 		if err := appendInput(ctx, q, scope.id, turnID, "ticker", input); err != nil {
 			return err
 		}
-		for _, event := range events {
-			if err := changed(q.ClaimTickerEvent(ctx, db.ClaimTickerEventParams{ConversationID: scope.id, EventID: event.ID})); err != nil {
-				return err
-			}
+		if target.RetainUntilAck && hasResult {
+			return nil
 		}
-		return nil
+		return deleteTickerEvents(ctx, q, scope.id, events)
 	})
 	if err != nil {
 		return 0, nil, fmt.Errorf("claim ticker events: %w", err)
 	}
 	return turnID, events, nil
+}
+
+func deleteTickerEvents(ctx context.Context, q *db.Queries, conversationID int64, events []TimerEvent) error {
+	for _, event := range events {
+		if err := changed(q.ClaimTickerEvent(ctx, db.ClaimTickerEventParams{ConversationID: conversationID, EventID: event.ID})); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func eventTurn(ctx context.Context, q *db.Queries, conversationID int64, target EventTarget) (int64, error) {

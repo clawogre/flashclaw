@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -49,8 +50,8 @@ func TestQueuedTickerCommands(t *testing.T) {
 						case "fixture-third":
 							result.Status = string(conversation.ShellExited)
 							result.ExitCode = &exitCode
-							result.Stdout = "stdout fixture " + strings.Repeat("<", 4096)
-							result.Stderr = "stderr fixture " + strings.Repeat("界", 4096)
+							result.Stdout = "stdout fixture " + strings.Repeat("<", 20<<10)
+							result.Stderr = "stderr fixture " + strings.Repeat("界", 7<<10)
 						default:
 							t.Fatalf("unexpected fixture command %q", command)
 						}
@@ -80,9 +81,10 @@ func TestQueuedTickerCommands(t *testing.T) {
 				replacement := "unused replacement"
 				require.NoError(t, h.SetTicker(ctx, key, conversation.Ticker{Name: "first", Description: "replacement",
 					Command: &replacement, NextAt: fixtureTime.Add(time.Hour), IntervalMinutes: 3}))
-				removed, err := h.RemoveTicker(ctx, key, "first")
+				plans, err := h.ListTickers(ctx, key, fixtureTime)
 				require.NoError(t, err)
-				require.True(t, removed)
+				require.Len(t, plans, 3)
+				require.Equal(t, &replacement, plans[0].Command)
 				announced, err := h.AnnounceTickerEvents(ctx, key, 8)
 				require.NoError(t, err)
 				require.Len(t, announced, 3)
@@ -147,7 +149,15 @@ func TestQueuedTickerCommands(t *testing.T) {
 				assert.Contains(t, live, `"truncated":true`)
 				assert.Contains(t, live, "stdout fixture")
 				assert.Contains(t, live, "stderr fixture")
-				assert.NotContains(t, live, "fixture-first")
+				_, payload, ok := strings.Cut(live, conversation.TickerCommandOutputMarker+"\n")
+				require.True(t, ok)
+				var decoded []conversation.TickerEvent
+				require.NoError(t, json.Unmarshal([]byte(payload), &decoded))
+				require.Len(t, decoded, 3)
+				assert.Equal(t, new("fixture-first"), decoded[0].Command)
+				assert.Equal(t, new("fixture-third"), decoded[2].Command)
+				assert.Equal(t, "stdout fixture "+strings.Repeat("<", conversation.MaxTickerOutputBytes-len("stdout fixture ")), decoded[2].Result.Stdout)
+				assert.Equal(t, "stderr fixture "+strings.Repeat("界", (conversation.MaxTickerOutputBytes-len("stderr fixture "))/len("界")), decoded[2].Result.Stderr)
 				assert.NotContains(t, live, "job_id")
 				exits, err := store.hasJobExits(ctx, h.scope)
 				require.NoError(t, err)
@@ -164,32 +174,11 @@ func TestQueuedTickerCommands(t *testing.T) {
 				assert.Equal(t, "ticker", last.Source)
 				assert.Contains(t, last.Body, conversation.TickerCommandOutputMarker)
 				assert.Contains(t, last.Body, "stdout fixture")
-				assert.NotContains(t, last.Body, "fixture-first")
+				assert.Contains(t, last.Body, `"command":"fixture-first"`)
+				assert.NotContains(t, last.Body, replacement)
 			})
 		}
 	}
-}
-
-func TestTickerCommandResultFitsSingleEvent(t *testing.T) {
-	event := TimerEvent{
-		Name: strings.Repeat("n", 32), Description: strings.Repeat("<", 200),
-		ScheduledAt: fixtureTime.Add(time.Nanosecond).UnixNano(), hasCommand: true,
-	}
-	code := -1
-	event.Result = presentTickerResult(event, conversation.TickerCommandResult{
-		StartedAt: fixtureTime.Add(time.Nanosecond), Status: string(conversation.ShellExited), ExitCode: &code,
-		Stdout: strings.Repeat("<界", 250), Stderr: strings.Repeat("\x00🕐", 250),
-	})
-	assert.True(t, event.Result.Truncated)
-	assert.NotEmpty(t, event.Result.Stdout)
-	assert.NotEmpty(t, event.Result.Stderr)
-	input := conversation.TickerInput(toTickerEvents([]TimerEvent{event}))
-	request, err := json.Marshal([]any{map[string]any{
-		"type": "message", "role": "user", "content": []map[string]string{{"type": "input_text", "text": input}},
-	}})
-	require.NoError(t, err)
-	assert.LessOrEqual(t, len(request), 512+1600)
-	assert.LessOrEqual(t, tickerBatchWireOverhead+tickerEventBudget(event)+1, 512+1600)
 }
 
 type tickerBoundaryModel func(context.Context, []conversation.Message) (string, error)
@@ -200,7 +189,7 @@ func (m tickerBoundaryModel) Complete(ctx context.Context, messages []conversati
 
 func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 	ctx := t.Context()
-	store, _ := fixtureStore(t)
+	store, path := fixtureStore(t)
 	scope := fixtureScope(t, store, "telegram", "root")
 	key := conversation.Key{ChatID: 82}
 	h := &TextHistory{store: store, scope: scope, key: key, authorize: allowFixture}
@@ -216,25 +205,27 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 		runs++
 		return conversation.TickerCommandResult{
 			StartedAt: fixtureTime.Add(time.Second), Status: string(conversation.ShellWaitFailed),
-			Stdout: strings.Repeat("<", 4000),
+			Stdout: strings.Repeat("<é", 2048),
 		}, nil
 	}
-	skip := true
-	session := conversation.New(tickerBoundaryModel(func(ctx context.Context, messages []conversation.Message) (string, error) {
-		if skip {
-			return "", conversation.ErrTickerRequestRoom
-		}
+	room := 2112
+	interrupted := errors.New("synthetic transport interruption")
+	interrupt := true
+	provider := tickerBoundaryModel(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		encode := func() ([]byte, error) { return json.Marshal(messages) }
 		base, err := encode()
 		require.NoError(t, err)
-		body, err := conversation.PrepareModelRequest(ctx, func() int { return len(base) + 2112 },
+		body, err := conversation.PrepareModelRequest(ctx, func() int { return len(base) + room },
 			func(batch []string) {
 				for _, text := range batch {
 					messages = append(messages, conversation.Message{Role: "user", Content: text})
 				}
 			}, encode, encode)
-		require.NoError(t, err)
+		if err != nil {
+			return "", err
+		}
 		assert.Contains(t, string(body), "failed_to_wait")
+		assert.Contains(t, messages[len(messages)-1].Content, strings.Repeat(`\u003cé`, 2048))
 		assert.Equal(t, "user", messages[len(messages)-1].Role)
 
 		events, err := store.TickerEvents(ctx, scope, 1, false)
@@ -246,15 +237,38 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 		defer release()
 		events, err = store.TickerEvents(ctx, scope, 1, false)
 		require.NoError(t, err)
+		require.Len(t, events, 1)
+		if interrupt {
+			return "", interrupted
+		}
+		require.NoError(t, conversation.AcknowledgeTickerRequest(ctx))
+		events, err = store.TickerEvents(ctx, scope, 1, false)
+		require.NoError(t, err)
 		assert.Empty(t, events)
 		return "fixture response", nil
-	}), h, key)
+	})
+	session := conversation.New(provider, h, key)
 	_, id, err := session.ReplyToTicker(ctx, h.PrepareTickerTurn(nil))
 	require.ErrorIs(t, err, conversation.ErrTickerRequestRoom)
 	assert.Zero(t, id)
-	assert.Zero(t, runs)
+	assert.Equal(t, 1, runs)
 
-	skip = false
+	room = 64 << 10
+	_, id, err = session.ReplyToTicker(ctx, h.PrepareTickerTurn(nil))
+	require.ErrorIs(t, err, interrupted)
+	assert.Positive(t, id)
+	assert.Equal(t, 1, runs)
+
+	// Reopen through the existing schema to check that neither the command
+	// nor its result depended on the original process's prepared request.
+	store, err = OpenExisting(ctx, path)
+	require.NoError(t, err)
+	defer store.Close()
+	scope = fixtureScope(t, store, "telegram", "root")
+	h = &TextHistory{store: store, scope: scope, key: key, authorize: allowFixture}
+	require.NoError(t, h.Recover(ctx, key))
+	session = conversation.New(provider, h, key)
+	interrupt = false
 	reply, id, err := session.ReplyToTicker(ctx, h.PrepareTickerTurn(nil))
 	require.NoError(t, err)
 	assert.Positive(t, id)
@@ -334,7 +348,7 @@ func TestTickerCommandMigrationKeepsOlderPlansAndEvents(t *testing.T) {
 	assert.Equal(t, "older event", events[0].Description)
 	assert.Equal(t, "legacy plan", events[1].Description)
 	for _, event := range events {
-		assert.False(t, event.hasCommand)
+		assert.Nil(t, event.Command)
 		assert.Nil(t, event.Result)
 	}
 }

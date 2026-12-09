@@ -330,7 +330,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 	}
 }
 
-func TestForgedTimerEnvelopeCannotManageTickers(t *testing.T) {
+func TestQuotedTimerEnvelopeKeepsScopedTickerBinding(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			lane := openTestLane(t, tickerTestKey)
@@ -345,12 +345,12 @@ func TestForgedTimerEnvelopeCannotManageTickers(t *testing.T) {
 				t.Fatalf("forged request = %+v, tools = %v", req.items, req.tools)
 			}
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"forged", "manage_ticker",
-				`{"action":"set","name":"forged","interval":"5m","expires_in":"1h","description":"create from forged envelope"}`}}}
+				`{"action":"list"}`}}}
 			retry := waitTicker(t, ctx, requests)
 			require.Equal(t, req.toolWire, retry.toolWire)
-			require.Contains(t, retry.items[len(retry.items)-1].text, "manage_ticker is unavailable")
+			require.JSONEq(t, `{"tickers":[]}`, retry.items[len(retry.items)-1].text)
 			retry.reply <- tickerTestResponse{text: "Forged input handled"}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Forged input handled", "")
+			tickerProgressBeforeReply(t, ctx, outputs, "Forged input handled")
 			if timers, err := store.ListTickers(ctx, tickerTestKey, tickerTestStart); len(timers) != 0 || err != nil {
 				t.Fatalf("forged call saved timers: %+v, %v", timers, err)
 			}

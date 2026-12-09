@@ -271,7 +271,7 @@ func (q *Queries) ListStaleTickers(ctx context.Context, arg ListStaleTickersPara
 }
 
 const listTickerEvents = `-- name: ListTickerEvents :many
-SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted,CAST(command IS NOT NULL AS INTEGER) AS has_command,command_result
+SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted,command,command_result
 FROM ticker_events WHERE conversation_id=?1
   AND (CAST(?2 AS INTEGER)=0 OR announce_attempted=0)
 ORDER BY scheduled_at,id LIMIT ?3
@@ -290,7 +290,7 @@ type ListTickerEventsRow struct {
 	ScheduledAt       int64
 	IsLastTrigger     int64
 	AnnounceAttempted int64
-	HasCommand        int64
+	Command           sql.NullString
 	CommandResult     sql.NullString
 }
 
@@ -310,7 +310,7 @@ func (q *Queries) ListTickerEvents(ctx context.Context, arg ListTickerEventsPara
 			&i.ScheduledAt,
 			&i.IsLastTrigger,
 			&i.AnnounceAttempted,
-			&i.HasCommand,
+			&i.Command,
 			&i.CommandResult,
 		); err != nil {
 			return nil, err
@@ -327,7 +327,7 @@ func (q *Queries) ListTickerEvents(ctx context.Context, arg ListTickerEventsPara
 }
 
 const listTickers = `-- name: ListTickers :many
-SELECT name,description,interval_ns,next_at,expires_at FROM session_tickers
+SELECT name,description,interval_ns,next_at,expires_at,command FROM session_tickers
 WHERE conversation_id=?1 ORDER BY name
 `
 
@@ -337,6 +337,7 @@ type ListTickersRow struct {
 	IntervalNs  int64
 	NextAt      int64
 	ExpiresAt   sql.NullInt64
+	Command     sql.NullString
 }
 
 func (q *Queries) ListTickers(ctx context.Context, conversationID int64) ([]ListTickersRow, error) {
@@ -354,6 +355,7 @@ func (q *Queries) ListTickers(ctx context.Context, conversationID int64) ([]List
 			&i.IntervalNs,
 			&i.NextAt,
 			&i.ExpiresAt,
+			&i.Command,
 		); err != nil {
 			return nil, err
 		}

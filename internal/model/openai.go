@@ -261,7 +261,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) {
 			return encode(encodeBatch)
-		}, encodeBatch)
+		}, encodeBatch, encode)
 		if err != nil {
 			return "", err
 		}
@@ -312,6 +312,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return nil
 		})
 		if err != nil {
+			return "", err
+		}
+		if err := conversation.AcknowledgeTickerRequest(ctx); err != nil {
 			return "", err
 		}
 		if len(followUps) != 0 {

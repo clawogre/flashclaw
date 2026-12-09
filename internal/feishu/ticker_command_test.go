@@ -50,16 +50,17 @@ func TestFeishuTickerCommandAuthorityAndDelivery(t *testing.T) {
 				last := messages[len(messages)-1]
 				assert.Equal(t, "user", last.Role)
 				assert.Contains(t, last.Content, "synthetic Feishu output")
-				assert.NotContains(t, last.Content, "synthetic-feishu-command")
+				assert.Contains(t, last.Content, `"command":"synthetic-feishu-command"`)
 			}
 			toolSet := tools.ForTurn(ctx, nil)
 			require.NotNil(t, toolSet)
-			result := toolSet.Execute(ctx, "manage_ticker", args)
 			if phase == "direct" {
+				result := toolSet.Execute(ctx, "manage_ticker", args)
 				assert.Contains(t, result.Output, `"interval_minutes":3`)
-				assert.NotContains(t, result.Output, "synthetic-feishu-command")
+				assert.Contains(t, result.Output, `"command":"synthetic-feishu-command"`)
 			} else {
-				assert.Contains(t, result.Output, "requires a direct request")
+				result := toolSet.Execute(ctx, "manage_ticker", `{"action":"list"}`)
+				assert.JSONEq(t, `{"tickers":[]}`, result.Output)
 			}
 			return "fixture reply", nil
 		}),

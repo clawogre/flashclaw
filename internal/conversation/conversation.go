@@ -265,6 +265,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	ctx = s.withRequestRecovery(ctx, priorTo, text, boundary, memory)
 	ctx = s.withToolHistory(s.withPersistedFollowUps(ctx, &id), &id)
 	ctx = s.withPersistedTickerInputs(ctx, &id)
+	ctx = context.WithValue(ctx, tickerRequestAckKey{}, &tickerRequestAck{})
 	ctx = s.withPersistedShellCompletions(ctx, &id)
 	if prepare != nil {
 		ctx = withTickerFirstRequestGate(ctx, func(requestCtx context.Context, limit int) (string, func(context.Context) error, error) {
@@ -312,6 +313,9 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	}
 	if prepare != nil && id == 0 {
 		return "", ErrTickerNoEvents
+	}
+	if err := AcknowledgeTickerRequest(ctx); err != nil {
+		return "", err
 	}
 	writeCtx := ctx
 	if validatedFinal {

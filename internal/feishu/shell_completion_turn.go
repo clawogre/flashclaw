@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"errors"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -77,12 +78,23 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)
 	tracker.ObserveRow(id)
 	tracker.SetPhase(busyturn.Store)
-	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0])
+	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0], generation)
 }
 
-func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion) error {
+func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64) error {
 	var silent bool
 	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
+	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
+	if err != nil {
+		return err
+	}
+	modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+		current, err := bound.ShellGeneration(ctx, mapping.Key)
+		if err != nil || current != generation {
+			return conversation.TickerResult{}, errors.New("shell session is unavailable or has changed")
+		}
+		return cmd.Execute(ctx, bound, mapping.Key, time.Now())
+	})
 	// Preserve typed history replay without exposing image or file tools.
 	images, err := b.scopedImages(ctx, mapping.Key, mapping.Scope)
 	b.warnImageReplay(err)
