@@ -133,7 +133,12 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					if assert.NotNil(t, bound) && assert.Len(t, bound.Definitions(), 2) {
 						assert.Equal(t, "do_nothing", bound.Definitions()[0].Name)
 						assert.Equal(t, "manage_ticker", bound.Definitions()[1].Name)
-						assert.JSONEq(t, `{"tickers":[]}`, bound.Execute(ctx, "manage_ticker", `{"action":"list"}`).Output)
+						result := bound.Execute(ctx, "manage_ticker", `{"action":"list"}`)
+						if tc.revoke {
+							assert.JSONEq(t, `{"error":"shell session is unavailable or has changed"}`, result.Output)
+						} else {
+							assert.JSONEq(t, `{"tickers":[]}`, result.Output)
+						}
 						if tc.silent {
 							result := bound.Execute(ctx, "do_nothing", `{"reason":"handled"}`)
 							assert.NotNil(t, result.Terminal)
