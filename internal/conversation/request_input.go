@@ -80,11 +80,12 @@ func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes
 	if err != nil {
 		return nil, err
 	}
-	limit := min(tickerRequestLimit(maxBytes()-len(body)), maxRecordedTickerEvents)
+	room := maxBytes() - len(body)
+	limit := min(tickerRequestLimit(room), maxRecordedTickerEvents)
 	if limit == 0 {
 		return nil, ErrTickerRequestRoom
 	}
-	input, commit, err := gate.prepare(ctx, limit)
+	input, commit, err := gate.prepare(withTickerRequestRoom(ctx, room), limit)
 	if err != nil {
 		return nil, err
 	}

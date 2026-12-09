@@ -229,7 +229,7 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 		stop := context.AfterFunc(ctx, cancel)
 		defer stop()
 		if start != nil {
-			defer start(name, args)()
+			defer start(name, conversation.LoggableToolArguments(name, args))()
 		}
 		return tool.execute(callCtx, args)
 	}

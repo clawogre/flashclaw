@@ -232,6 +232,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
 	canManage := restart == nil && !in.image && !in.quotedTimer
+	canInstallCommand := canManage && in.canAuthorizeTickerCommand()
 	if canManage {
 		modelCtx = b.bindScopedShellExecution(modelCtx, key, scope)
 	}
@@ -257,7 +258,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 	}
 	if canManage && bound != nil {
-		modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
+		modelCtx = bindTickerManager(modelCtx, key, bound, &canManage, &canInstallCommand)
 	}
 	var claimedShell, claimedTimer bool
 	if bound != nil {
@@ -282,6 +283,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 		observeFollowUp: func(in incoming) {
+			canInstallCommand = canInstallCommand && in.canAuthorizeTickerCommand()
 			if attachments != nil {
 				attachments.observe(in)
 			}
@@ -396,10 +398,13 @@ func (b bot) turnTools(ctx context.Context, images vision.Storage, silentReason 
 	return conversation.WithImageReplayOnly(ctx)
 }
 
-func bindTickerManager(ctx context.Context, key conversation.Key, bound conversation.TickerCommandStore, allowed *bool) context.Context {
+func bindTickerManager(ctx context.Context, key conversation.Key, bound conversation.TickerCommandStore, allowed, installCommand *bool) context.Context {
 	return tools.WithTickerManager(ctx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
 		if !*allowed {
 			return conversation.TickerResult{}, errors.New("timer management is unavailable in this turn")
+		}
+		if installCommand != nil && *installCommand {
+			ctx = conversation.WithTickerCommandAuthority(ctx)
 		}
 		return cmd.Execute(ctx, bound, key, time.Now())
 	})
@@ -474,7 +479,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	})
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
-	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
+	modelCtx = bindTickerManager(modelCtx, key, bound, &canManage, nil)
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{

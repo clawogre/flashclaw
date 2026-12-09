@@ -93,6 +93,7 @@ type SessionTicker struct {
 	IntervalNs     int64
 	NextAt         int64
 	ExpiresAt      sql.NullInt64
+	Command        sql.NullString
 }
 
 type ShellJob struct {
@@ -116,6 +117,8 @@ type TickerEvent struct {
 	ScheduledAt       int64
 	IsLastTrigger     int64
 	AnnounceAttempted int64
+	Command           sql.NullString
+	CommandResult     sql.NullString
 }
 
 type ToolCall struct {

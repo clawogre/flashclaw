@@ -27,6 +27,14 @@ type guardedShell struct {
 }
 
 func startGuardedShell(workspace, command, sessionID string, changed chan<- struct{}, check func() error) (backgroundProcess, error) {
+	process, err := openGuardedShell(workspace, command, sessionID, changed, check)
+	if err != nil {
+		return nil, err
+	}
+	return process, nil
+}
+
+func openGuardedShell(workspace, command, sessionID string, changed chan<- struct{}, check func() error) (*guardedShell, error) {
 	var readers, writers [2]*os.File
 	started := false
 	defer func() {

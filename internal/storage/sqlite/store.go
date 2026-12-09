@@ -20,11 +20,12 @@ import (
 const Filename = "flashclaw.sqlite3"
 
 type Store struct {
-	db            *sql.DB
-	reader        *sql.DB
-	queries       *db.Queries
-	readQueries   *db.Queries
-	inboundClaims sync.Map
+	db             *sql.DB
+	reader         *sql.DB
+	queries        *db.Queries
+	readQueries    *db.Queries
+	inboundClaims  sync.Map
+	tickerCommands sync.Map
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {

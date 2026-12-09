@@ -301,6 +301,14 @@ func (g *Generation) contentTooLarge(field string) bool {
 }
 
 func (g *Generation) recordContent() bool {
+	// Timer commands and process output can also be echoed in a response.
+	sensitive := containsTickerCommandContent(g.request) || containsTickerCommandContent(g.streamOutput) ||
+		containsTickerCommandContent(g.responsePreview) || (g.response != nil && containsTickerCommandContent(g.response.body))
+	if sensitive {
+		g.setContent(metadata+"input_loss", "input_loss", "ticker_command", "ticker_command")
+		g.setContent(metadata+"output_loss", "output_loss", "ticker_command", "ticker_command")
+		return true
+	}
 	if len(g.request) > PayloadLimit {
 		return g.contentTooLarge("input")
 	}

@@ -15,12 +15,13 @@ import (
 // TextHistory binds the conversation engine's history to one authorized
 // native identity. The engine key is only a guard against misrouting a call.
 type TextHistory struct {
-	store     *Store
-	scope     Scope
-	key       conversation.Key
-	identity  Identity
-	authorize Authorize
-	excluded  bool
+	store            *Store
+	scope            Scope
+	key              conversation.Key
+	identity         Identity
+	authorize        Authorize
+	excluded         bool
+	runTickerCommand conversation.TickerCommandRunner
 }
 
 var _ conversation.ContextStore = (*TextHistory)(nil)

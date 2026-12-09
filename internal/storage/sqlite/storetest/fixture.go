@@ -14,7 +14,7 @@ import (
 	"flashclaw/internal/storage/sqlite"
 )
 
-func Open(t testing.TB, dir string) (*sqlite.Store, *sqlite.Channels) {
+func Open(t testing.TB, dir string, options ...sqlite.ChannelOption) (*sqlite.Store, *sqlite.Channels) {
 	t.Helper()
 	store, err := sqlite.Open(t.Context(), filepath.Join(dir, sqlite.Filename))
 	require.NoError(t, err)
@@ -22,7 +22,7 @@ func Open(t testing.TB, dir string) (*sqlite.Store, *sqlite.Channels) {
 	root, err := os.OpenRoot(dir)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, root.Close()) })
-	return store, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root})
+	return store, sqlite.NewChannels(store, sqlite.MediaRoots{Images: root}, options...)
 }
 
 func TelegramIdentity(key conversation.Key) sqlite.Identity {

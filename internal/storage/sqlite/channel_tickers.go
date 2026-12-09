@@ -54,12 +54,16 @@ func (h *TextHistory) HasPendingTickerEvents(ctx context.Context, key conversati
 func toTickerEvents(events []TimerEvent) []conversation.TickerEvent {
 	out := make([]conversation.TickerEvent, 0, len(events))
 	for _, event := range events {
-		out = append(out, conversation.TickerEvent{
-			ID: event.ID, Last: event.Last, Announced: event.AnnounceAttempted,
-			Name: event.Name, Description: event.Description, ScheduledAt: time.Unix(0, event.ScheduledAt).UTC(),
-		})
+		out = append(out, toTickerEvent(event))
 	}
 	return out
+}
+
+func toTickerEvent(event TimerEvent) conversation.TickerEvent {
+	return conversation.TickerEvent{
+		ID: event.ID, Last: event.Last, Announced: event.AnnounceAttempted,
+		Name: event.Name, Description: event.Description, ScheduledAt: time.Unix(0, event.ScheduledAt).UTC(), Result: event.Result,
+	}
 }
 
 func timerIDs(events []TimerEvent) []int64 {
@@ -115,7 +119,13 @@ func (h *TextHistory) ClaimTickerInputs(ctx context.Context, key conversation.Ke
 	if err != nil {
 		return "", err
 	}
-	id, events, err := h.store.ClaimTickerEvents(ctx, h.scope, EventTarget{TurnID: turnID, Generation: settings.Generation, Now: time.Now()}, limit)
+	target := EventTarget{TurnID: turnID, Generation: settings.Generation, Now: time.Now()}
+	events, err := h.prepareTickerEvents(ctx, key, target, limit)
+	if err != nil || len(events) == 0 {
+		return "", err
+	}
+	target.ExpectedTickerIDs = timerIDs(events)
+	id, events, err := h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
 	if err != nil {
 		return "", err
 	}
@@ -135,12 +145,13 @@ func (h *TextHistory) PrepareTickerTurn(claimed func(int64, []conversation.Ticke
 		if err != nil {
 			return "", nil, err
 		}
-		events, err := h.store.TickerEvents(ctx, h.scope, limit, false)
+		target := EventTarget{Generation: settings.Generation, MemoryExcluded: h.excluded}
+		events, err := h.prepareTickerEvents(ctx, key, target, limit)
 		if err != nil || len(events) == 0 {
 			return "", nil, err
 		}
 		batch := toTickerEvents(events)
-		target := EventTarget{Generation: settings.Generation, MemoryExcluded: h.excluded, ExpectedTickerIDs: timerIDs(events)}
+		target.ExpectedTickerIDs = timerIDs(events)
 		return h.renderTicker(batch), func(ctx context.Context) (int64, error) {
 			if err := h.check(ctx, key); err != nil {
 				return 0, err

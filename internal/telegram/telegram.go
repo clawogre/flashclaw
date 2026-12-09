@@ -769,7 +769,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	// Keep replies to this question out of the turn even after admission closes it.
 	followUpQuestion := active
-	canAttach, canManage := false, false
+	canAttach, canManage, canInstallCommand := false, false, false
 	var retired sync.WaitGroup
 	finishWork := func() {
 		cancel()
@@ -797,12 +797,16 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		item.text = text
 		canManage = !quoted && !item.indirect && item.attachment == nil && item.album == nil
 		canAttach = item.directText && !quoted
+		canInstallCommand = canManage && item.directText && item.callback == nil && item.questionContext == "" && !conversation.CarriesQuotedEvent(text)
 		standaloneShell.Store(canManage && item.callback == nil)
 	}
 	if tickers != nil && canManage && tickers.key == k {
 		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
 			if !canManage {
 				return conversation.TickerResult{}, errors.New("timer management is unavailable in this Telegram turn; continue without changing timers")
+			}
+			if canInstallCommand {
+				ctx = conversation.WithTickerCommandAuthority(ctx)
 			}
 			return tickers.manage(ctx, cmd)
 		})
@@ -820,6 +824,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				followUpMessageIDs = append(followUpMessageIDs, followUp.messageID)
 			}
 			canManage = canManage && !quoted && !followUp.indirect
+			canInstallCommand = canInstallCommand && canManage && followUp.directText && !conversation.CarriesQuotedEvent(text)
 			canAttach = canAttach && followUp.directText && !quoted
 			if !canManage {
 				standaloneShell.Store(false)

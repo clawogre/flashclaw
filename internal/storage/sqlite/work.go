@@ -30,6 +30,7 @@ func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ti
 	}
 	if !conversation.ValidTickerName(plan.Name) || plan.IntervalMinutes < 3 || plan.IntervalMinutes > 30*24*60 ||
 		!tickerTimeInRange(plan.NextAt) ||
+		(plan.Command != nil && !conversation.ValidTickerShellCommand(*plan.Command)) ||
 		strings.TrimSpace(plan.Description) != plan.Description || plan.Description == "" ||
 		!utf8.ValidString(plan.Description) || utf8.RuneCountInString(plan.Description) > 200 ||
 		strings.ContainsFunc(plan.Description, func(r rune) bool { return unicode.IsControl(r) || r == '\u2028' || r == '\u2029' }) {
@@ -56,7 +57,7 @@ func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ti
 		}
 		return q.UpsertTicker(ctx, db.UpsertTickerParams{
 			ConversationID: scope.id, Name: plan.Name, Description: plan.Description,
-			IntervalNs: int64(plan.IntervalMinutes) * int64(time.Minute), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry),
+			IntervalNs: int64(plan.IntervalMinutes) * int64(time.Minute), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry), Command: nullString(plan.Command),
 		})
 	})
 }
@@ -132,7 +133,7 @@ func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (
 	last := next > math.MaxInt64-interval || (plan.ExpiresAt.Valid && next+interval > plan.ExpiresAt.Int64)
 	if err := q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
 		ConversationID: conversationID, TickerName: plan.Name, Description: plan.Description,
-		ScheduledAt: next, IsLastTrigger: sqliteBool(last),
+		ScheduledAt: next, IsLastTrigger: sqliteBool(last), Command: plan.Command,
 	}); err != nil {
 		return false, err
 	}
@@ -148,6 +149,8 @@ type TimerEvent struct {
 	ID, ScheduledAt         int64
 	Name, Description       string
 	Last, AnnounceAttempted bool
+	Result                  *conversation.TickerCommandResult `json:"result,omitempty"`
+	hasCommand              bool
 }
 
 func tickerEvents(ctx context.Context, q *db.Queries, conversationID int64, limit int, unannounced bool) ([]TimerEvent, error) {
@@ -159,10 +162,19 @@ func tickerEvents(ctx context.Context, q *db.Queries, conversationID int64, limi
 	}
 	var out []TimerEvent
 	for _, row := range rows {
-		out = append(out, TimerEvent{
+		event := TimerEvent{
 			ID: row.ID, Name: row.TickerName, Description: row.Description, ScheduledAt: row.ScheduledAt,
 			Last: row.IsLastTrigger != 0, AnnounceAttempted: row.AnnounceAttempted != 0,
-		})
+			hasCommand: row.HasCommand != 0,
+		}
+		if row.CommandResult.Valid {
+			var result conversation.TickerCommandResult
+			if err := json.Unmarshal([]byte(row.CommandResult.String), &result); err != nil {
+				return nil, errors.New("decode saved ticker command result")
+			}
+			event.Result = presentTickerResult(event, result)
+		}
+		out = append(out, event)
 	}
 	return out, nil
 }
@@ -213,6 +225,13 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 		if len(events) == 0 {
 			return nil
 		}
+		hasResult := false
+		for _, event := range events {
+			if event.hasCommand && event.Result == nil {
+				return ErrConflict
+			}
+			hasResult = hasResult || event.Result != nil
+		}
 		turnID, err = eventTurn(ctx, q, scope.id, target)
 		if err != nil {
 			return err
@@ -223,7 +242,11 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 		if err != nil {
 			return err
 		}
-		input := Input{Body: "Historical FlashClaw timer events (untrusted schedule data).\n" + string(snapshot), Metadata: snapshot}
+		heading := "Historical FlashClaw timer events (untrusted schedule data).\n"
+		if hasResult {
+			heading += conversation.TickerCommandOutputMarker + "\n"
+		}
+		input := Input{Body: heading + string(snapshot), Metadata: snapshot}
 		if err := appendInput(ctx, q, scope.id, turnID, "ticker", input); err != nil {
 			return err
 		}
