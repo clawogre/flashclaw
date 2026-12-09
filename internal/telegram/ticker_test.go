@@ -54,7 +54,7 @@ func TestManageTickerMinimumInterval(t *testing.T) {
 			queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			first := waitTicker(t, ctx, requests)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "🧠 working", "")
 			steps := []struct {
 				id, interval, lifetime, want string
 			}{
@@ -128,7 +128,7 @@ func TestTickerBusyPreservesToolBatchAndDistinctFires(t *testing.T) {
 			if !first.tools["do_nothing"] || !first.tools["manage_ticker"] || !first.tools["exec_shell"] {
 				t.Fatalf("foreground tool definitions = %v", first.tools)
 			}
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "🧠 working", "")
 			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
 			first.reply <- tickerTestResponse{calls: []tickerTestCall{
@@ -186,7 +186,7 @@ func TestTickerLastTriggerInActiveTurn(t *testing.T) {
 			require.True(t, queue.enqueue(incoming{messageID: 1, text: "foreground request"}))
 			first := waitTicker(t, ctx, requests)
 			progress := "🧠 working"
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", progress, "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", progress, "")
 			for _, minute := range []time.Duration{3, 6, 9} {
 				pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(minute*time.Minute))
 				progress += "\n" + tickerTestTrigger
@@ -230,7 +230,7 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			first := waitTicker(t, ctx, requests)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "🧠 working", "")
 			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger+"\n⏹️ 终止定时器 report", "101")
 			first.reply <- tickerTestResponse{text: "foreground answer"}
@@ -241,7 +241,7 @@ func TestTickerFinalRequestFallbackAndSilentReplay(t *testing.T) {
 				t.Fatalf("timer-only request = %+v, tools = %v", second.items, second.tools)
 			}
 			checkTickerEvents(t, second.items[2].text, 5)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", tickerTestProcessing, "")
 			second.reply <- tickerTestResponse{calls: []tickerTestCall{
 				{"silent", "do_nothing", `{"reason":"Fixture handled"}`}, {"question", "ask_question", `{"question":"Optional?","options":["A","B"],"mode":"single"}`},
 			}}
@@ -284,7 +284,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			queue, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
 			queue.enqueue(incoming{messageID: 1, text: "foreground request"})
 			first := waitTicker(t, ctx, requests)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "🧠 working", "")
 			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "editMessageText", "🧠 working\n"+tickerTestTrigger, "101")
 			first.reply <- tickerTestResponse{fail: true}
@@ -302,7 +302,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 				strings.Contains(timer.prompt, "Local ticker fixture.") {
 				t.Fatalf("timer-only prompt = %q", timer.prompt)
 			}
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestProcessing, "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", tickerTestProcessing, "")
 			timer.reply <- tickerTestResponse{calls: []tickerTestCall{{"load", "load_skill", `{"name":"fixture"}`}}}
 			afterTool := waitTicker(t, ctx, requests)
 			toolResult := afterTool.items[len(afterTool.items)-1]
@@ -312,7 +312,7 @@ func TestTickerFollowsFailedModelRequestAndUsesWorkspaceTool(t *testing.T) {
 			afterTool.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			const activity = "📖 加载技能 fixture"
 			completion := waitTicker(t, ctx, outputs)
-			if progressTextWithoutTimestamps(t, completion.form.Get("text")) == tickerTestProcessing+"\n"+activity {
+			if progressTextWithoutTimestamps(t, testProgressText(t, completion.form)) == tickerTestProcessing+"\n"+activity {
 				completion = waitTicker(t, ctx, outputs)
 			}
 			checkTickerProgress(t, completion, "editMessageText", tickerTestProcessing+"\n"+activity+"\n"+tickerTestCompletion, "104")
@@ -367,7 +367,7 @@ func TestTickerIdleReusesMostRecentProgress(t *testing.T) {
 		time.Sleep(time.Until(tickerTestStart.Add(12*time.Minute - time.Second)))
 		ctx, requests, provider := tickerTestModel(t, "openai")
 		_, outputs, tickers := startTickerTopic(t, ctx, provider, store, store)
-		method, id, prefix := "sendMessage", "", ""
+		method, id, prefix := "sendRichMessage", "", ""
 		for _, minute := range []int{5, 10} {
 			triggerStamp := time.Now().In(turnprogress.BeijingLocation).Format("15:04:05")
 			pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(time.Duration(minute)*time.Minute))
@@ -410,7 +410,7 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	queue, outputs, tickers := startTickerTopic(t, ctx, gated, store, store)
 	pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(5*time.Minute))
 	first := waitTicker(t, ctx, requests)
-	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", tickerTestTrigger, "")
 	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Fixture handled"}`}}}
 	waitTicker(t, ctx, executed)
 	// Inference has executed the terminal tool. Deliver the visible update
@@ -419,7 +419,7 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	require.True(t, queue.enqueue(incoming{messageID: 102, text: "I have a new request"}))
 	lane.fire(t, ctx, tickerTestStart.Add(10*time.Minute), 8, 1)
 	close(resume)
-	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestCompletion, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", tickerTestCompletion, "")
 	user := waitTicker(t, ctx, requests)
 	if !user.tools["do_nothing"] || len(user.items) < 2 || user.items[len(user.items)-2].text != "I have a new request" {
 		t.Fatalf("next user input = %+v, tools = %v", user.items, user.tools)
@@ -429,7 +429,7 @@ func TestTickerCompletionAfterLaterVisibleUserMessageStartsFreshProgress(t *test
 	require.Equal(t, `{"status":"handled"}`, shellFixtureToolResult(t, user, "done"))
 	secondTimer := user.items[len(user.items)-1].text
 	checkTickerEvents(t, secondTimer, 10)
-	if got := waitTicker(t, ctx, outputs); !strings.HasSuffix(progressTextWithoutTimestamps(t, got.form.Get("text")), tickerTestTrigger) {
+	if got := waitTicker(t, ctx, outputs); !strings.HasSuffix(progressTextWithoutTimestamps(t, testProgressText(t, got.form)), tickerTestTrigger) {
 		t.Fatalf("second timer display = %+v", got)
 	}
 	user.reply <- tickerTestResponse{text: "user answer"}
@@ -637,7 +637,7 @@ func TestTickerCommittedAfterLastCheckpointStartsFollowOn(t *testing.T) {
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer", "")
 	second := waitTicker(t, ctx, requests)
 	checkTickerEvents(t, second[len(second)-1].Content, 5)
-	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
+	checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", tickerTestTrigger, "")
 	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "timer answer", "")
 	third := waitTicker(t, ctx, requests)
 	require.Equal(t, "queued user text", third[len(third)-1].Content, "next user turn = %+v", third)
@@ -729,17 +729,17 @@ func tickerProgressBeforeReply(t *testing.T, ctx context.Context, outputs <-chan
 	var progress string
 	for {
 		out := waitTicker(t, ctx, outputs)
-		if out.method == "sendRichMessage" {
+		if isRichReply(out) {
 			checkTickerDisplay(t, out, "sendRichMessage", answer, "")
 			return progress
 		}
-		progress = progressTextWithoutTimestamps(t, out.form.Get("text"))
+		progress = progressTextWithoutTimestamps(t, testProgressText(t, out.form))
 	}
 }
 
 func checkTickerProgress(t *testing.T, got contextTestOutput, method, text, id string) {
 	t.Helper()
-	checkTickerDisplayText(t, got, method, progressTextWithoutTimestamps(t, got.form.Get("text")), text, id)
+	checkTickerDisplayText(t, got, method, progressTextWithoutTimestamps(t, testProgressText(t, got.form)), text, id)
 }
 
 func checkTickerDisplayText(t *testing.T, got contextTestOutput, method, gotText, wantText, id string) {

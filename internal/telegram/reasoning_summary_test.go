@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -45,7 +44,7 @@ func newReasoningSummaryTestBot(t *testing.T, respond func(context.Context, stri
 	client := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
 		method, ok := strings.CutPrefix(r.URL.String(), testURL+"/bot"+testToken+"/")
-		if !ok || r.Method != http.MethodPost || (method != "sendMessage" && method != "editMessageText" && method != "sendRichMessage") {
+		if !ok || r.Method != http.MethodPost || (method != "sendRichMessage" && method != "editMessageText") {
 			t.Errorf("unexpected Bot API request: %s %s", r.Method, r.URL)
 			return nil, errors.New("unexpected Bot API request")
 		}
@@ -70,7 +69,7 @@ func newReasoningSummaryTestBot(t *testing.T, respond func(context.Context, stri
 		}
 		return &http.Response{StatusCode: status, Body: io.NopCloser(strings.NewReader(body))}, nil
 	})}
-	b, err := bot.New(testToken, bot.WithSkipGetMe(), bot.WithServerURL(testURL), bot.WithHTTPClient(time.Second, client))
+	b, err := bot.New(testToken, bot.WithSkipGetMe(), bot.WithServerURL(testURL), bot.WithHTTPClient(time.Second, mediaAPIClient{client}))
 	require.NoError(t, err)
 	return b, calls
 }
@@ -142,35 +141,19 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		report("\r\n \t\n　")
 		noReasoningSummaryCall(t, calls)
 
-		const first = "先看 输入 🙂"
-		const second = "🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
-		report(" \n \t\r\n　先看 *输入* 🙂  \r\n  忽略第二行 ")
-		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
-		if sent.Get("message_thread_id") != "42" || sent.Has("message_id") {
-			t.Errorf("send routing = %v", sent)
-		}
-		if sent.Has("reply_parameters") {
-			t.Errorf("progress unexpectedly quoted a user message: %q", sent.Get("reply_parameters"))
-		}
+		const first = "🧠 先看 **输入** " + "`source.go` 🙂"
+		const second = "🧠 🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
+		report(" \n \t\r\n　先看 **输入** `source.go` 🙂  \r\n  忽略第二行 ")
+		sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Equal(t, "42", sent.Get("message_thread_id"))
+		require.False(t, sent.Has("message_id"))
 		checkText := func(form url.Values, want string) {
 			t.Helper()
-			if form.Get("text") != want || form.Has("parse_mode") {
-				t.Errorf("expected verbatim quote text %q, got %v", want, form)
-			}
-			var entities []struct {
-				Type   string `json:"type"`
-				Offset int    `json:"offset"`
-				Length int    `json:"length"`
-			}
-			if err := json.Unmarshal([]byte(form.Get("entities")), &entities); err != nil || len(entities) != 1 ||
-				entities[0].Type != "blockquote" || entities[0].Offset != 0 || entities[0].Length != len(utf16.Encode([]rune(want))) {
-				t.Errorf("entities = %q, want one blockquote covering %q in UTF-16", form.Get("entities"), want)
-			}
-			if form.Get("chat_id") != strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10) {
-				t.Errorf("wrong chat_id in %v", form)
-			}
+			require.Equal(t, want, testProgressMarkdown(t, form))
+			require.Equal(t, strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10), form.Get("chat_id"))
+			require.False(t, form.Has("reply_parameters"))
 		}
-		checkText(sent, "08:00:00 🧠 "+first)
+		checkText(sent, "> `08:00:00` "+first)
 
 		// Start the edit window just before midnight in Beijing.
 		time.Sleep(16*time.Hour - reasoningSummaryEditInterval/2)
@@ -187,7 +170,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 				t.Errorf("edit routing = %v", form)
 			}
 		}
-		want := "08:00:00 🧠 " + first + "\n23:59:59 🧠 " + second + "\n00:00:00 🧠 检查边界"
+		want := "> `08:00:00` " + first + "  \n> `23:59:59` " + second + "  \n> `00:00:00` 🧠 检查边界"
 		checkEdit(edit, want)
 
 		report("末行\u2028不显示")
@@ -196,7 +179,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		if time.Since(began) != 0 {
 			t.Error("finish waited for the edit coalescing window")
 		}
-		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"\n00:00:00 🧠 末行")
+		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"  \n> `00:00:00` 🧠 末行")
 		report("after finish")
 		noReasoningSummaryCall(t, calls)
 	})
@@ -211,7 +194,7 @@ func TestProgressSegmentTimestampsHeaderBeforePriorSegmentFinishes(t *testing.T)
 		time.Sleep(time.Minute)
 		close(previous)
 		defer finish()
-		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "08:00:00 ↪️ 已接入补充" {
+		if text := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage")); text != "08:00:00 ↪️ 已接入补充" {
 			t.Errorf("follow-up progress header = %q", text)
 		}
 	})
@@ -232,9 +215,9 @@ func TestTelegramBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 
 		close(previous)
 		progress.finish()
-		text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text")
+		text := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
 		if len(calls) != 0 {
-			text = nextReasoningSummaryCall(t, calls, "editMessageText").Get("text")
+			text = testProgressText(t, nextReasoningSummaryCall(t, calls, "editMessageText"))
 		}
 		require.Equal(t, "21:43:07 🧠 first step\n21:43:12 🧠 second step", text)
 		noReasoningSummaryCall(t, calls)
@@ -255,14 +238,14 @@ func TestReasoningSummaryEmptyAndLineCap(t *testing.T) {
 		report, finish = progress.reportSummary, progress.finish
 		defer finish()
 		report("1")
-		if sent := nextReasoningSummaryCall(t, calls, "sendMessage"); sent.Has("message_thread_id") {
+		if sent := nextReasoningSummaryCall(t, calls, "sendRichMessage"); sent.Has("message_thread_id") {
 			t.Errorf("General should omit message_thread_id: %v", sent)
 		}
 		for i := 2; i <= 1000; i++ {
 			report(strconv.Itoa(i))
 		}
 		finish()
-		got := strings.Split(nextReasoningSummaryCall(t, calls, "editMessageText").Get("text"), "\n")
+		got := strings.Split(testProgressText(t, nextReasoningSummaryCall(t, calls, "editMessageText")), "\n")
 		if len(got) != reasoningSummaryMaxLines {
 			t.Fatalf("got %d lines, want %d", len(got), reasoningSummaryMaxLines)
 		}
@@ -283,7 +266,7 @@ func TestReasoningSummaryStopsAfterAPIFailure(t *testing.T) {
 					if status == 0 {
 						return 0, "", io.ErrUnexpectedEOF // Telegram may have already accepted the send.
 					}
-					if method == "sendMessage" {
+					if method == "sendRichMessage" {
 						return http.StatusOK, reasoningSummaryTestOK, nil
 					}
 					return status, fmt.Sprintf("{\"ok\":false,\"error_code\":%d,\"parameters\":{\"retry_after\":60}}", status), nil
@@ -292,7 +275,7 @@ func TestReasoningSummaryStopsAfterAPIFailure(t *testing.T) {
 				report, finish := progress.reportSummary, progress.finish
 				defer finish()
 				report("first")
-				nextReasoningSummaryCall(t, calls, "sendMessage")
+				nextReasoningSummaryCall(t, calls, "sendRichMessage")
 				if status != 0 {
 					report("second")
 					nextReasoningSummaryCall(t, calls, "editMessageText")
@@ -310,7 +293,7 @@ func TestReasoningSummaryServiceCancellation(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cancelled := make(chan error, 1)
 		b, calls := newReasoningSummaryTestBot(t, func(ctx context.Context, method string) (int, string, error) {
-			if method == "sendMessage" {
+			if method == "sendRichMessage" {
 				return http.StatusOK, reasoningSummaryTestOK, nil
 			}
 			<-ctx.Done()
@@ -322,7 +305,7 @@ func TestReasoningSummaryServiceCancellation(t *testing.T) {
 		progress := startTurnProgress(ctx, b, reasoningSummaryTestTopic)
 		report, finish := progress.reportSummary, progress.finish
 		report("first")
-		nextReasoningSummaryCall(t, calls, "sendMessage")
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		report("second")
 		nextReasoningSummaryCall(t, calls, "editMessageText")
 		cancel()
@@ -339,7 +322,7 @@ func TestReasoningSummaryFinishHasOneShortBudget(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cancelled := make(chan error, 1)
 		b, calls := newReasoningSummaryTestBot(t, func(ctx context.Context, method string) (int, string, error) {
-			if method == "sendMessage" {
+			if method == "sendRichMessage" {
 				time.Sleep(reasoningSummaryRequestTimeout - 25*time.Millisecond)
 				return http.StatusOK, reasoningSummaryTestOK, nil
 			}
@@ -350,7 +333,7 @@ func TestReasoningSummaryFinishHasOneShortBudget(t *testing.T) {
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report, finish := progress.reportSummary, progress.finish
 		report("first")
-		nextReasoningSummaryCall(t, calls, "sendMessage")
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		report("second")
 		began := time.Now()
 		finish()
@@ -374,7 +357,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report, finish := progress.reportSummary, progress.finish
 		report("**Calculating replay lag**")
-		if text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); text != "08:00:00 🧠 Calculating replay lag" {
+		if text := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage")); text != "08:00:00 🧠 **Calculating replay lag**" {
 			t.Errorf("unexpected progress text %q", text)
 		}
 		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
@@ -390,7 +373,7 @@ func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		summary, activity, finish := progress.reportSummary, progress.reportActivity, progress.finish
 		summary("first")
-		nextReasoningSummaryCall(t, calls, "sendMessage")
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		for range reasoningSummaryMaxLines + 4 {
 			summary("**Summary**")
 		}
@@ -400,7 +383,7 @@ func TestTurnProgressRetainsToolSlotsAfterSummaryCap(t *testing.T) {
 		}
 		result := finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
-		lines := strings.Split(edit.Get("text"), "\n")
+		lines := strings.Split(testProgressText(t, edit), "\n")
 		if result.segments != reasoningSummaryMaxLines+5 || result.activities != toolEvents || len(lines) != reasoningSummaryMaxLines+toolEvents || lines[len(lines)-1] != "08:00:00 📖 加载技能 fixture" {
 			t.Fatalf("unexpected capped progress: %+v, %v", result, lines)
 		}
@@ -415,14 +398,14 @@ func TestTurnProgressCanEditSameMessageMoreThanEightTimes(t *testing.T) {
 		activity, finish := progress.reportActivity, progress.finish
 		defer finish()
 		activity("exec_shell", "step 0")
-		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
-		want := sent.Get("text")
+		sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		want := testProgressText(t, sent)
 		for i := 1; i <= 10; i++ {
 			detail := fmt.Sprintf("step %d", i)
 			activity("exec_shell", detail)
 			want += "\n" + time.Now().In(turnprogress.BeijingLocation).Format("15:04:05") + " 🛠️ " + detail
 			edit := nextReasoningSummaryCall(t, calls, "editMessageText")
-			if edit.Get("message_id") != "815" || edit.Get("text") != want {
+			if edit.Get("message_id") != "815" || testProgressText(t, edit) != want {
 				t.Fatalf("edit %d changed target or dropped text: %v", i, edit)
 			}
 		}
@@ -441,7 +424,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		detail := strings.Repeat("🙂", 71) + "x"
 		line := "08:01:00 🛠️ " + detail
 		activity("exec_shell", detail)
-		nextReasoningSummaryCall(t, calls, "sendMessage")
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		time.Sleep(time.Minute)
 		for range 25 {
 			activity("exec_shell", detail)
@@ -451,7 +434,7 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		activity("exec_shell", boundaryDetail) // Exactly 4096 including separator.
 		full := nextReasoningSummaryCall(t, calls, "editMessageText")
 		want := "08:00:00 🛠️ " + detail + "\n" + strings.Repeat(line+"\n", 25) + boundaryLine
-		if got := full.Get("text"); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
+		if got := testProgressText(t, full); got != want || len(utf16.Encode([]rune(got))) != 4096 || full.Get("message_id") != "815" {
 			t.Fatalf("first message should fit exactly: target=%q units=%d", full.Get("message_id"), len(utf16.Encode([]rune(got))))
 		}
 		noReasoningSummaryCall(t, calls)
@@ -460,16 +443,10 @@ func TestTurnProgressTrimsOldestLinesWithoutSendingAnotherMessage(t *testing.T) 
 		finish()
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 		want = strings.Repeat(line+"\n", 25) + boundaryLine + "\n08:02:01 🛠️ next step"
-		if edit.Get("message_id") != "815" || edit.Get("text") != want || edit.Has("reply_parameters") {
+		if edit.Get("message_id") != "815" || testProgressText(t, edit) != want || edit.Has("reply_parameters") {
 			t.Fatalf("overflow should trim the oldest line and edit in place: %v", edit)
 		}
-		for _, form := range []url.Values{full, edit} {
-			var entities []struct{ Length int }
-			units := len(utf16.Encode([]rune(form.Get("text"))))
-			if err := json.Unmarshal([]byte(form.Get("entities")), &entities); err != nil || len(entities) != 1 || entities[0].Length != units {
-				t.Fatalf("edit entity = %s, want length %d", form.Get("entities"), units)
-			}
-		}
+
 		noReasoningSummaryCall(t, calls)
 	})
 }
@@ -493,7 +470,7 @@ func TestSilentCompletionSurvivesFullProgressQueue(t *testing.T) {
 		want := fmt.Sprintf("💬 step %d\n%s 💤 **Done** <ready>", turnProgressQueueLines-1, stamp)
 		var completions int
 		for len(calls) > 0 {
-			text := (<-calls).form.Get("text")
+			text := testProgressText(t, (<-calls).form)
 			completions += strings.Count(text, "💤")
 			if strings.Contains(text, "💤") && !strings.HasSuffix(text, want) {
 				t.Errorf("completion is outside the final position or has incorrect text")
@@ -514,7 +491,7 @@ func TestLastTickerNoticeStaysWithItsTriggerInBatch(t *testing.T) {
 		progress := startTurnProgress(ctx, b, key)
 		defer progress.finish()
 		progress.reportActivity("manage_ticker", "list")
-		nextReasoningSummaryCall(t, calls, "sendMessage")
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 
 		first := &tickerNotice{event: conversation.TickerEvent{Name: "first", Last: true}}
 		second := &tickerNotice{event: conversation.TickerEvent{Name: "second", Last: true}}
@@ -523,7 +500,7 @@ func TestLastTickerNoticeStaysWithItsTriggerInBatch(t *testing.T) {
 		progress.finish()
 		edited := nextReasoningSummaryCall(t, calls, "editMessageText")
 		require.Equal(t, "🗓️ 查询定时器\n⏱️ 定时器 first 触发\n⏹️ 终止定时器 first\n⏱️ 定时器 second 触发\n⏹️ 终止定时器 second",
-			progressTextWithoutTimestamps(t, edited.Get("text")))
+			progressTextWithoutTimestamps(t, testProgressText(t, edited)))
 
 		// A later visible reply makes the old progress unavailable for reuse.
 		// The resumed event keeps its existing processing line.
@@ -533,8 +510,8 @@ func TestLastTickerNoticeStaysWithItsTriggerInBatch(t *testing.T) {
 		defer resumed.finish()
 		tickers.start(first)
 		resumed.finish()
-		sent := nextReasoningSummaryCall(t, calls, "sendMessage")
-		require.Equal(t, "⏱️ 定时器 first 正在处理", progressTextWithoutTimestamps(t, sent.Get("text")))
+		sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Equal(t, "⏱️ 定时器 first 正在处理", progressTextWithoutTimestamps(t, testProgressText(t, sent)))
 		noReasoningSummaryCall(t, calls)
 	})
 }
@@ -553,9 +530,9 @@ func TestReasoningSummaryCountsAttemptsSeparatelyFromSubmissions(t *testing.T) {
 		defer o.close()
 		progress := startTurnProgress(context.WithValue(t.Context(), outboxKey{}, o), b, reasoningSummaryTestTopic)
 		progress.reportSummary("fixture")
-		first := nextReasoningSummaryCall(t, calls, "sendMessage")
+		first := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		result := progress.finish()
-		second := nextReasoningSummaryCall(t, calls, "sendMessage")
+		second := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		require.Equal(t, first, second)
 		require.Equal(t, 1, result.send.submissions)
 		require.Equal(t, 2, result.send.attempts)

@@ -300,9 +300,9 @@ func TestShellCompletionFailureShowsExitProgress(t *testing.T) {
 	serveShellCompletion(t.Context(), b, session, newTopicInbox(), notice, nil, zap.New(core))
 	require.Len(t, outputs, 1)
 	out := <-outputs
-	assert.Equal(t, "sendMessage", out.method)
+	assert.Equal(t, "sendRichMessage", out.method)
 	assert.Equal(t, "40", out.form.Get("chat_id"))
-	assert.Equal(t, "🏁 任务结束：「未命名任务」", progressTextWithoutTimestamps(t, out.form.Get("text")))
+	assert.Equal(t, "🏁 任务结束：「未命名任务」", progressTextWithoutTimestamps(t, testProgressText(t, out.form)))
 	entries := logs.FilterMessage("Shell completion turn failed").All()
 	if len(entries) != 1 {
 		t.Fatalf("want one shell failure log, got %d", len(entries))
@@ -349,7 +349,7 @@ func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
 			serveTurn(ctx, b, key, session, newTopicInbox(), item, zap.New(core), nil, nil)
 			require.NotEmpty(t, outputs)
 			first := <-outputs
-			checkTickerProgress(t, first, "sendMessage", "⏱️ 定时器 reminder 触发", "")
+			checkTickerProgress(t, first, "sendRichMessage", "⏱️ 定时器 reminder 触发", "")
 			entries := logs.FilterMessage("turn failed").All()
 			if errors.Is(failure, conversation.ErrShutdown) {
 				assert.Empty(t, entries)

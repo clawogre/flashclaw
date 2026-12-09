@@ -53,7 +53,7 @@ func contextTestOptions(t *testing.T, handle func(http.ResponseWriter, *http.Req
 		}
 		return rec.Result(), nil
 	})}
-	return []bot.Option{bot.WithServerURL(contextTestURL), bot.WithHTTPClient(time.Minute, client)}
+	return []bot.Option{bot.WithServerURL(contextTestURL), bot.WithHTTPClient(time.Minute, mediaAPIClient{client})}
 }
 
 func commandUpdate(id int64, thread int, chatID, userID int64, text string) models.Update {

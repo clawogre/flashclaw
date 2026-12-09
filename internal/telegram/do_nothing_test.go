@@ -20,7 +20,7 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 				ctx, requests, provider := tickerTestModel(t, backend)
 				queue, outputs, _ := startTickerTopic(t, ctx, provider, store, store)
 				input := "Ordinary request"
-				method, messageID, prefix := "sendMessage", "", ""
+				method, messageID, prefix := "sendRichMessage", "", ""
 				if existingProgress {
 					input = "foreground request"
 					method, messageID, prefix = "editMessageText", "101", "🧠 working\n"
@@ -31,7 +31,7 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 					t.Fatalf("ordinary chat tools = %v", req.tools)
 				}
 				if existingProgress {
-					checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "🧠 working", "")
+					checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "🧠 working", "")
 				}
 				for i, args := range []string{`{}`, `{"reason":""}`, `{"reason":" \t\u2003"}`, `{"reason":42}`, `{"reason":null}`} {
 					id := fmt.Sprintf("invalid-%d", i)
@@ -116,10 +116,10 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"done", "do_nothing", `{"reason":"Both checked"}`}}}
 			for {
 				out := waitTicker(t, ctx, outputs)
-				if out.method != "sendMessage" && out.method != "editMessageText" {
+				if !isProgressRich(out.form.Get("rich_message")) {
 					t.Fatalf("unexpected timer reply: %+v", out)
 				}
-				text := progressTextWithoutTimestamps(t, out.form.Get("text"))
+				text := progressTextWithoutTimestamps(t, testProgressText(t, out.form))
 				if strings.Contains(text, "💤") {
 					if strings.Count(text, "💤") != 1 || !strings.HasSuffix(text, "\n💤 Both checked") ||
 						!strings.Contains(text, "定时器 report") || !strings.Contains(text, "定时器 second") {
@@ -167,7 +167,7 @@ func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
 			require.Len(t, first.items, 1)
 			timerInput := first.items[0].text
 			checkTickerEvents(t, timerInput, 5)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", tickerTestTrigger, "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", tickerTestTrigger, "")
 
 			const followUp = "Add this to the current request."
 			require.True(t, queue.enqueue(incoming{messageID: 102, text: followUp}))
@@ -176,7 +176,7 @@ func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
 			}}
 			second := waitTicker(t, ctx, requests)
 			require.Equal(t, []tickerTestItem{first.items[0], {kind: "user", text: followUp}}, second.items)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "↪️ 已接入补充", "")
+			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "↪️ 已接入补充", "")
 			second.reply <- tickerTestResponse{text: "Updated answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Updated answer", "")
 

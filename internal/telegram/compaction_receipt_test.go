@@ -43,15 +43,15 @@ func TestManualCompactionReceipt(t *testing.T) {
 				core, logs := observer.New(zap.WarnLevel)
 				var calls []string
 				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
-					text := r.FormValue("text")
+					text := testDisplayText(t, r.MultipartForm.Value)
 					if r.FormValue("chat_id") != fmt.Sprint(key.ChatID) {
 						t.Errorf("unexpected chat: %v", r.Form)
 					}
-					if method == "sendMessage" && r.FormValue("message_thread_id") != fmt.Sprint(key.ThreadID) {
+					if method != "editMessageText" && r.FormValue("message_thread_id") != fmt.Sprint(key.ThreadID) {
 						t.Errorf("wrong topic: %v", r.Form)
 					}
 					switch {
-					case method == "sendMessage" && strings.Contains(text, "正在压缩上下文") && !strings.Contains(text, "压缩完成"):
+					case method == "sendRichMessage" && strings.Contains(text, "正在压缩上下文") && !strings.Contains(text, "压缩完成"):
 						calls = append(calls, "start")
 						startSent <- struct{}{}
 						if tc.uncertain == "send" {

@@ -47,7 +47,7 @@ func recoveryReceipt(progress acknowledgedProgress) conversation.RecoveryProgres
 
 func announceRestart(ctx context.Context, b *bot.Bot, key conversation.Key, previous conversation.RecoveryProgress) (acknowledgedProgress, error) {
 	var progress acknowledgedProgress
-	_, err := conversation.PublishRecoveryProgress(ctx, previous, restartProgressLine,
+	_, err := conversation.PublishRecoveryProgress(ctx, previous, timestampProgressLine(restartProgressLine),
 		func(ctx context.Context, messageID, text string) (conversation.RecoveryProgress, error) {
 			id := 0
 			if messageID != "" {

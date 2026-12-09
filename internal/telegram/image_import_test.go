@@ -61,10 +61,10 @@ func TestImportImageProgress(t *testing.T) {
 				require.NoError(t, images.CheckStored(ctx, id))
 				require.Zero(t, images.readCount(id))
 				importLine := "📥 导入 " + id
-				sent := nextReasoningSummaryCall(t, calls, "sendMessage")
+				sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 				require.Equal(t, strconv.FormatInt(tickerTestKey.ChatID, 10), sent.Get("chat_id"))
 				require.Equal(t, strconv.Itoa(tickerTestKey.ThreadID), sent.Get("message_thread_id"))
-				require.Equal(t, importLine, progressTextWithoutTimestamps(t, sent.Get("text")))
+				require.Equal(t, importLine, progressTextWithoutTimestamps(t, testProgressText(t, sent)))
 
 				wantRounds := 1
 				if mode == "import then view" {
@@ -76,7 +76,7 @@ func TestImportImageProgress(t *testing.T) {
 					require.True(t, strings.HasPrefix(third.imageURLs[0], "data:image/png;base64,"))
 					edit := nextReasoningSummaryCall(t, calls, "editMessageText")
 					require.Equal(t, "815", edit.Get("message_id"))
-					require.Equal(t, importLine+"\n🖼 查看 "+id, progressTextWithoutTimestamps(t, edit.Get("text")))
+					require.Equal(t, importLine+"\n🖼 查看 "+id, progressTextWithoutTimestamps(t, testProgressText(t, edit)))
 					third.reply <- tickerTestResponse{text: "Viewed"}
 				} else {
 					second.reply <- tickerTestResponse{text: "Imported"}

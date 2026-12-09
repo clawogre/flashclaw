@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"strings"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -41,15 +42,15 @@ func TestPublicProgressFixtureOnTelegramWire(t *testing.T) {
 		progress.finish()
 		require.NoError(t, err)
 
-		first := nextReasoningSummaryCall(t, calls, "sendMessage")
+		first := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		require.Equal(t, "42", first.Get("message_thread_id"))
-		require.NotEmpty(t, first.Get("text"))
+		require.NotEmpty(t, testProgressText(t, first))
 		// The next refresh and the finish flush may publish separately.
-		last := first.Get("text")
+		last := testProgressText(t, first)
 		for len(calls) != 0 {
-			last = nextReasoningSummaryCall(t, calls, "editMessageText").Get("text")
+			last = testProgressText(t, nextReasoningSummaryCall(t, calls, "editMessageText"))
 		}
-		require.Equal(t, progresstest.Live(t)+"\n08:01:01 "+progresstest.Last, last)
+		require.Equal(t, strings.Replace(progresstest.Live(t), "检查记录", "[检查记录](https://fixture.invalid)", 1)+"\n08:01:01 "+progresstest.Last, last)
 	})
 }
 
@@ -101,9 +102,9 @@ func TestTelegramClaimedTimerProgressParity(t *testing.T) {
 		progress := startTurnProgress(ctx, b, key)
 		tickersIn(ctx).reportClaim(events)
 		progress.finish()
-		text := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text")
+		text := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
 		for len(calls) != 0 {
-			text = nextReasoningSummaryCall(t, calls, "editMessageText").Get("text")
+			text = testProgressText(t, nextReasoningSummaryCall(t, calls, "editMessageText"))
 		}
 		require.Equal(t, progresstest.TimerLines, text)
 	})

@@ -84,7 +84,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 					reject(w)
 					return
 				}
-				if method == "sendRichMessage" {
+				if method == "sendRichMessage" && !isProgressRich(r.FormValue("rich_message")) {
 					if got := testRichMarkdown(t, r.FormValue("rich_message")); got != answer {
 						t.Errorf("final reply = %q, want %q", got, answer)
 					}
@@ -120,7 +120,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 				_, _ = io.WriteString(w, reasoningSummaryTestOK)
 			}))
 			defer srv.Close()
-			b, err := bot.New(token, bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(2*time.Second, srv.Client()))
+			b, err := bot.New(token, bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(2*time.Second, mediaAPIClient{srv.Client()}))
 			require.NoError(t, err)
 			model := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 				conversation.ReportReasoningSummary(ctx, "")
@@ -165,13 +165,13 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 			}
 
 			if tc.segments > 0 {
-				if got := nextReasoningSummaryCall(t, calls, "sendMessage").Get("text"); progressTextWithoutTimestamps(t, got) != "🧠 "+first {
+				if got := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage")); progressTextWithoutTimestamps(t, got) != "🧠 "+first {
 					t.Errorf("initial summary text = %q", got)
 				}
 			}
 			if tc.editOutcome != "not_attempted" {
 				edit := nextReasoningSummaryCall(t, calls, "editMessageText")
-				if edit.Get("message_id") != "815" || !strings.Contains(progressTextWithoutTimestamps(t, edit.Get("text")), second) {
+				if edit.Get("message_id") != "815" || !strings.Contains(progressTextWithoutTimestamps(t, testProgressText(t, edit)), second) {
 					t.Errorf("summary edit = %v", edit)
 				}
 			}

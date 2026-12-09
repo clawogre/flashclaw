@@ -3,14 +3,17 @@ package telegram
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 const shutdownProgressLine = conversation.ShutdownProgressLine
@@ -23,7 +26,7 @@ type topicShutdown struct {
 	progress    acknowledgedProgress
 }
 
-// This snapshot contains only the acknowledged, Telegram-limited edit payload.
+// Keep the acknowledged, Telegram-limited progress text before rendering.
 type acknowledgedProgress struct {
 	MessageID int
 	Text      string
@@ -57,6 +60,11 @@ func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.
 	version, release := reserveProgressVersion(ctx, k.ChatID)
 	defer release()
 	previous := s.acknowledged()
+	at := time.Now()
+	lines = slices.Clone(lines)
+	for i, line := range lines {
+		lines[i] = turnprogress.Timestamp(at, turnprogress.SingleLine(line))
+	}
 	var last acknowledgedProgress
 	for len(lines) != 0 && ctx.Err() == nil {
 		version.messageID = previous.MessageID
@@ -108,21 +116,17 @@ func sendShutdownProgress(ctx context.Context, b *bot.Bot, k conversation.Key, i
 }
 
 func sendProgressSnapshot(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string, version progressVersion) (acknowledgedProgress, error) {
-	entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: utf16Units(text)}}
-	preview := &models.LinkPreviewOptions{IsDisabled: bot.True()}
-	var message *models.Message
-	var err error
+	rich := richProgress(text)
+	kind := outboxSendProgress
 	if id != 0 {
-		message, err = queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
-			return b.EditMessageText(request, &bot.EditMessageTextParams{
-				ChatID: k.ChatID, MessageID: id, Text: text, Entities: entities, LinkPreviewOptions: preview,
-			})
-		})
-	} else {
-		message, err = sendTelegram(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, b.SendMessage, &bot.SendMessageParams{
-			ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: text, Entities: entities, LinkPreviewOptions: preview,
-		})
+		kind = outboxEditProgress
 	}
+	message, err := queueTelegramMessage(ctx, k.ChatID, kind, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
+		if id != 0 {
+			return editRichProgress(request, b, k, id, rich)
+		}
+		return sendRichProgress(request, b, k, rich)
+	})
 	if err != nil {
 		return acknowledgedProgress{}, err
 	}

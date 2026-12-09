@@ -118,8 +118,8 @@ func TestTelegramTickerAdmitsText(t *testing.T) {
 					second.reply <- tickerTestResponse{text: "Timer answer"}
 					var progress int
 					out := waitTicker(t, ctx, outputs)
-					for ; out.method != "sendRichMessage"; out = waitTicker(t, ctx, outputs) {
-						if strings.Contains(out.form.Get("text"), "↪️ 已接入补充") && out.method == "sendMessage" {
+					for ; !isRichReply(out); out = waitTicker(t, ctx, outputs) {
+						if strings.Contains(testProgressText(t, out.form), "↪️ 已接入补充") && out.method == "sendRichMessage" {
 							require.Equal(t, strconv.Itoa(key.ThreadID), out.form.Get("message_thread_id"))
 							progress++
 						}

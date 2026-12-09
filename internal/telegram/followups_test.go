@@ -46,12 +46,8 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 				return
 			}
 			defer r.MultipartForm.RemoveAll()
-			d := display{method: method, text: r.FormValue("text"), topic: r.FormValue("message_thread_id")}
+			d := display{method: method, text: testDisplayText(t, r.MultipartForm.Value), topic: r.FormValue("message_thread_id")}
 			assert.Nil(t, r.MultipartForm.Value["reply_parameters"], "%s unexpectedly quoted the user", method)
-			if method == "sendRichMessage" {
-				d.text = testRichMarkdown(t, r.FormValue("rich_message"))
-
-			}
 			displays <- d
 			if strings.HasSuffix(d.text, " 🧠 before") {
 				// Hold up the old progress response until the model has accepted the
@@ -72,7 +68,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 	}))
 	defer srv.Close()
-	b, err := bot.New("100:followups", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL))
+	b, err := bot.New("100:followups", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{srv.Client()}))
 	require.NoError(t, err)
 	release := make(chan struct{})
 	provider := modelFunc(func(ctx context.Context, req []conversation.Message) (string, error) {
@@ -117,7 +113,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			return display{}
 		}
 	}
-	if got := next(); got.method != "sendMessage" || progressTextWithoutTimestamps(t, got.text) != "🧠 before" || got.topic != "42" {
+	if got := next(); got.method != "sendRichMessage" || progressTextWithoutTimestamps(t, got.text) != "🧠 before" || got.topic != "42" {
 		t.Fatalf("first progress: %+v", got)
 	}
 	require.Len(t, reactions, 1)
@@ -133,7 +129,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	const header = "↪️ 已接入补充"
 	const continued = header + "\n🧠 after"
 	body := progressTextWithoutTimestamps(t, got.text)
-	if got.method != "sendMessage" || got.topic != "42" || (body != header && body != continued) {
+	if got.method != "sendRichMessage" || got.topic != "42" || (body != header && body != continued) {
 		t.Fatalf("separate progress in the same topic: %+v", got)
 	}
 	if body == header {
@@ -172,7 +168,7 @@ func TestServeTurnReportsUnsavedFollowUpAsHistoryError(t *testing.T) {
 	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 		switch method {
 		case "sendMessage", "editMessageText", "sendRichMessage":
-			messages = append(messages, r.FormValue("text"))
+			messages = append(messages, testDisplayText(t, r.MultipartForm.Value))
 			telegramOK(w, map[string]int{"message_id": 10})
 		case "setMessageReaction":
 			reactions = append(reactions, r.FormValue("message_id"))

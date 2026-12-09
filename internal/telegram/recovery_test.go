@@ -57,7 +57,7 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				edits := make(chan string, 1)
 				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 					if method == "editMessageText" && r.FormValue("message_id") == "505" {
-						edits <- r.FormValue("text")
+						edits <- testProgressMarkdown(t, r.MultipartForm.Value)
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"message to edit not found"}`))
 						return
@@ -77,10 +77,10 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				assert.Empty(t, requests)
 				assert.Empty(t, outputs)
 				close(ready)
-				assert.Equal(t, "earlier progress\n"+restartProgressLine, waitTicker(t, ctx, edits))
+				assert.Equal(t, "> earlier progress  \n> `08:00:00` "+restartProgressLine, waitTicker(t, ctx, edits))
 				green := waitTicker(t, ctx, outputs)
-				assert.Equal(t, "sendMessage", green.method)
-				assert.Equal(t, restartProgressLine, green.form.Get("text"))
+				assert.Equal(t, "sendRichMessage", green.method)
+				assert.Equal(t, "> `08:00:00` "+restartProgressLine, testProgressMarkdown(t, green.form))
 				assert.Equal(t, strconv.Itoa(key.ThreadID), green.form.Get("message_thread_id"))
 
 				first := waitTicker(t, ctx, requests)
@@ -121,7 +121,7 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				for len(delivered) < 2 {
 					out := waitTicker(t, ctx, outputs)
 					switch {
-					case out.method == "sendRichMessage":
+					case isRichReply(out):
 						delivered = append(delivered, testRichMarkdown(t, out.form.Get("rich_message")))
 					case out.form.Get("text") == "已开启新对话。":
 						delivered = append(delivered, out.form.Get("text"))
@@ -158,16 +158,16 @@ func TestRecoveryWorkerPreservesMarkerAcrossStopBeforeDispatch(t *testing.T) {
 				switch method {
 				case "editMessageText":
 					green++
-					assert.Equal(t, "original progress\n"+restartProgressLine, r.FormValue("text"))
+					assert.Regexp(t, "^> original progress  \n> `[0-9:]{8}` "+restartProgressLine+"$", testProgressMarkdown(t, r.MultipartForm.Value))
 					stop(conversation.ErrShutdown)
 					// Simulate an edit without a platform acknowledgement. A
 					// successful response can race with request cancellation.
 					w.WriteHeader(http.StatusBadRequest)
 					_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"message to edit not found"}`))
 					return
-				case "sendMessage":
+				case "sendRichMessage":
 					orange++
-					assert.Equal(t, "🟠 已丢弃消息「queued」", r.FormValue("text"))
+					assert.Equal(t, "🟠 已丢弃消息「queued」", progressTextWithoutTimestamps(t, testProgressText(t, r.MultipartForm.Value)))
 				default:
 					t.Errorf("unexpected Telegram method %s", method)
 				}
@@ -198,7 +198,8 @@ func TestRecoveryWorkerPreservesMarkerAcrossStopBeforeDispatch(t *testing.T) {
 			} else {
 				assert.Zero(t, green)
 				assert.Equal(t, 1, orange)
-				assert.Equal(t, conversation.RecoveryProgress{MessageID: "505", Text: "🟠 已丢弃消息「queued」"}, receipt)
+				assert.Equal(t, "505", receipt.MessageID)
+				assert.Equal(t, "🟠 已丢弃消息「queued」", progressTextWithoutTimestamps(t, receipt.Text))
 			}
 		})
 	}

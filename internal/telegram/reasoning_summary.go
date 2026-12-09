@@ -16,7 +16,7 @@ import (
 
 const (
 	reasoningSummaryMaxLines       = turnprogress.MaxSummaryLines
-	turnProgressMaxUTF16           = turnprogress.MaxUTF16 // Conservative text limit, also used for entity ranges.
+	turnProgressMaxUTF16           = turnprogress.MaxUTF16
 	turnProgressQueueLines         = 256
 	reasoningSummaryEditInterval   = time.Second
 	reasoningSummaryRequestTimeout = 3 * time.Second
@@ -66,7 +66,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		default:
 		}
 		if line.ticker == nil {
-			line.text = turnprogress.Timestamp(at, line.text)
+			line.text = turnprogress.Timestamp(at, turnprogress.SingleLine(line.text))
 		} else {
 			line.at = at
 		}
@@ -99,7 +99,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}
 	reportSummary := func(summary string) {
 		at := time.Now()
-		if line := turnprogress.SummaryEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
+		if line := turnprogress.SummaryMarkdownEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
 			queueAt(at, progressLine{text: line})
 		}
 	}
@@ -205,15 +205,15 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			}
 			text := line.text
 			if line.ticker != nil {
-				text = turnprogress.TickerEntry(line.at, line.ticker.event, line.resume, line.ticker.display.Load() == nil)
+				event := line.ticker.event
+				event.Name = turnprogress.SingleLine(event.Name)
+				text = turnprogress.TickerEntry(line.at, event, line.resume, line.ticker.display.Load() == nil)
 			}
 			next.append(text)
 			changed = true
 		}
 		return next, notices, changed
 	}
-	disablePreview := true
-	preview := &models.LinkPreviewOptions{IsDisabled: &disablePreview}
 	publish := func() bool {
 		if ctx.Err() != nil {
 			return false
@@ -239,17 +239,14 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			return true
 		}
 		text := strings.Join(next.lines, "\n")
-		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: next.units}}
+		rich := richProgress(text)
 		completion := slices.ContainsFunc(batch, func(line progressLine) bool { return line.compactionComplete })
 		sent := next.id == 0
 		if sent {
 			telemetry.submitted(&telemetry.delivery.send)
 			m, err := queueTelegramMessage(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.send, completion)()
-				m, err := b.SendMessage(request, &bot.SendMessageParams{
-					ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: text,
-					Entities: entities, LinkPreviewOptions: preview,
-				})
+				m, err := sendRichProgress(request, b, k, rich)
 				return m, confirmSend(k, m, err)
 			})
 			telemetry.finishOperation(&telemetry.delivery.send, err, "sent")
@@ -261,10 +258,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			telemetry.submitted(&telemetry.delivery.edit)
 			_, err := queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.edit, completion)()
-				m, err := b.EditMessageText(request, &bot.EditMessageTextParams{
-					ChatID: k.ChatID, MessageID: version.messageID, Text: text,
-					Entities: entities, LinkPreviewOptions: preview,
-				})
+				m, err := editRichProgress(request, b, k, version.messageID, rich)
 				if err == nil && (!acknowledgesTopic(m, k) || m.ID != version.messageID) {
 					err = errTelegramUnconfirmed
 				}

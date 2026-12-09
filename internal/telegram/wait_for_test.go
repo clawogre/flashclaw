@@ -84,7 +84,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				first := waitTicker(t, ctx, requests)
 				checkReactions(1)
 				startWaitFor(t, first, "follow", `{}`)
-				checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendMessage", "⏳ 等待 1分", "")
+				checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "⏳ 等待 1分", "")
 
 				batches <- []models.Update{
 					update(2, 2, key.ThreadID, key.ChatID, userID+1, "wrong user"),
@@ -148,7 +148,7 @@ func TestTelegramWaitForFollowUpAndCommand(t *testing.T) {
 				for len(replies) < 3 {
 					out := waitTicker(t, ctx, outputs)
 					switch {
-					case out.method == "sendRichMessage":
+					case isRichReply(out):
 						replies = append(replies, testRichMarkdown(t, out.form.Get("rich_message")))
 					case out.form.Get("text") == "已开启新对话。":
 						replies = append(replies, out.form.Get("text"))
@@ -222,7 +222,7 @@ func TestTelegramWaitForTicker(t *testing.T) {
 				checkTickerEvents(t, payload, 5, 10)
 				second.reply <- tickerTestResponse{text: "timer observed"}
 				for {
-					if out := waitTicker(t, ctx, outputs); out.method == "sendRichMessage" {
+					if out := waitTicker(t, ctx, outputs); isRichReply(out) {
 						checkTickerDisplay(t, out, "sendRichMessage", "timer observed", "")
 						break
 					}
