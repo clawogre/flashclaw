@@ -22,6 +22,7 @@ type turnInputOptions struct {
 	report            func([]string)
 	inspectFile       func(context.Context, incoming) incoming
 	reportFileFailure func(incoming)
+	observeFollowUp   func(incoming)
 }
 
 func (work laneWork) followUpText() bool {
@@ -140,6 +141,9 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
 			batchIDs = append(batchIDs, in.id)
+			if opts.observeFollowUp != nil {
+				opts.observeFollowUp(in)
+			}
 			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
 			if in.quotedTimer && opts.canManage != nil {
 				*opts.canManage = false

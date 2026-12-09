@@ -42,6 +42,7 @@ type bot struct {
 	scopedShells *tools.BackgroundShells
 	model        conversation.Model
 	reply        replyFunc
+	artifactAPI  *lark.Client
 	timerPost    func(context.Context, string, string, string) error
 	shellPost    func(context.Context, string, string, string) error
 	notice       replyFunc
@@ -218,12 +219,13 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		sourceID = ""
 	}
 	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, sourceID, progress, false)
-	defer func() {
+	finish := sync.OnceFunc(func() {
 		receipt := finishProgress()
 		if queueTurn.recovery != nil && receipt.MessageID != "" {
 			queueTurn.recovery.progress = receipt
 		}
-	}()
+	})
+	defer finish()
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
@@ -257,17 +259,34 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if canManage && bound != nil {
 		modelCtx = bindTickerManager(modelCtx, key, bound, &canManage)
 	}
+	var claimedShell, claimedTimer bool
 	if bound != nil {
 		bound.claimed = func(_ int64, events []conversation.TickerEvent) {
+			claimedTimer = claimedTimer || len(events) != 0
 			progress.appendTickers(time.Now(), events)
 		}
 	}
+	var attachments *artifactTurn
+	if restart == nil && b.artifactAPI != nil && workspace != "" {
+		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
+		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
+	}
+	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		if attachments == nil || claimedShell || claimedTimer {
+			return stripArtifactDirectives(text)
+		}
+		return attachments.filter(text)
+	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		bound: bound, canManage: &canManage, inspectFile: inspectFile,
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
+		observeFollowUp: func(in incoming) {
+			if attachments != nil {
+				attachments.observe(in)
+			}
+		},
 	})
-	var claimedShell bool
 	var reply string
 	if restart != nil {
 		if !queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
@@ -319,9 +338,18 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if (claimedShell || restart != nil) && !b.matchesAuthorizedScope(delivery, key, scope) {
 		return
 	}
+	// Some providers can return visible commentary before the accepted
+	// final segment. Strip control lines there without staging any files.
+	reply = stripArtifactDirectives(reply)
 	if restart != nil && b.timerPost != nil {
 		tracker.SetPhase(busyturn.Send)
 		err = b.timerPost(delivery, scope.ChatID, "restart:"+turnID, richText(reply))
+	} else if restart == nil && !claimedTimer && !claimedShell && attachments != nil && len(attachments.files) != 0 {
+		finish()
+		tracker.SetPhase(busyturn.Send)
+		err = b.deliverArtifacts(delivery, in, reply, attachments, func() bool {
+			return b.authorizes(scope) && b.matchesAuthorizedScope(delivery, key, scope)
+		})
 	} else if restart == nil {
 		tracker.SetPhase(busyturn.Send)
 		err = b.reply(delivery, in, richText(reply))
@@ -460,6 +488,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
+	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
@@ -503,7 +532,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		return
 	}
 	tracker.SetPhase(busyturn.Send)
-	outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(reply))
+	outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(stripArtifactDirectives(reply)))
 	completed = outcome == nil
 	if outcome != nil {
 		b.reportFinalFailure(outcome)
@@ -553,7 +582,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	questions.sendDirect = directQuestionSender(api)
 	b := bot{cfg: cfg, notices: notices, storage: storage, model: model, logger: logger, loadMemory: load, telemetry: telemetry,
 		images: &imageIngress{api: api, slots: make(chan struct{}, 1)}, registry: registry, cards: newProgressCards(api),
-		questions: questions, files: files,
+		questions: questions, files: files, artifactAPI: api,
 		react: func(ctx context.Context, sourceID string) {
 			sendStartReaction(ctx, api, sourceID)
 		},
@@ -662,12 +691,16 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 	return err
 }
 
-func createMessage(ctx context.Context, api *lark.Client, chat, uuidKey, msgType, content string) (string, string, error) {
+func requestMessage(ctx context.Context, api *lark.Client, chat, uuidKey, msgType, content string) (*larkim.CreateMessageResp, error) {
 	digest := sha256.Sum256([]byte(uuidKey))
 	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chat).MsgType(msgType).Content(content).
 		Uuid(hex.EncodeToString(digest[:16])).Build()
 	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").Body(body).Build()
-	resp, err := api.Im.Message.Create(ctx, req)
+	return api.Im.Message.Create(ctx, req)
+}
+
+func createMessage(ctx context.Context, api *lark.Client, chat, uuidKey, msgType, content string) (string, string, error) {
+	resp, err := requestMessage(ctx, api, chat, uuidKey, msgType, content)
 	// Require a positive receipt. An error response cannot establish that
 	// the answer was never delivered.
 	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 ||
