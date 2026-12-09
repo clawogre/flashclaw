@@ -87,7 +87,7 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 		r.deployment = deploymentAttributes(buildVersion, hostname)
 	}
 	if local {
-		r.local = newLocalSink(os.TempDir(), workspace, dataDir, logger)
+		r.local = newLocalSink(os.TempDir(), processStartedAt, logger)
 	}
 	r.provider = sdktrace.NewTracerProvider(options...)
 	r.tracer = r.provider.Tracer("flashclaw")

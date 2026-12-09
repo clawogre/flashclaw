@@ -2,7 +2,6 @@ package tracing
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,6 +18,9 @@ import (
 )
 
 const localQueueSize = 32
+
+// Capture the host-local time once at process initialization, before any turn.
+var processStartedAt = time.Now()
 
 type localEvent map[string]any
 
@@ -46,9 +48,9 @@ type localWrite struct {
 	start bool
 }
 
-func newLocalSink(temp, workspace, dataDir string, logger *zap.Logger) *localSink {
+func newLocalSink(temp string, startedAt time.Time, logger *zap.Logger) *localSink {
 	s := &localSink{logger: logger, events: make(chan localWrite, localQueueSize), done: make(chan struct{})}
-	go s.run(temp, workspace, dataDir)
+	go s.run(temp, startedAt)
 	return s
 }
 
@@ -122,9 +124,9 @@ func (t *localTrace) emit(kind string, at time.Time, span trace.SpanContext, eve
 	}
 }
 
-func (s *localSink) run(temp, workspace, dataDir string) {
+func (s *localSink) run(temp string, startedAt time.Time) {
 	defer close(s.done)
-	root, path, err := openLocalRoot(temp, workspace, dataDir)
+	root, path, err := openLocalRoot(temp, startedAt)
 	if err != nil {
 		s.stop()
 		s.logger.Warn("Local model trace unavailable", zap.String("directory", path), zap.Error(err))
@@ -146,42 +148,15 @@ func (s *localSink) run(temp, workspace, dataDir string) {
 	}
 }
 
-func canonicalTracePath(path string) (string, error) {
+func openLocalRoot(temp string, startedAt time.Time) (*os.File, string, error) {
+	instance := fmt.Sprintf("%s_%06d", startedAt.Format("060102_150405"), startedAt.Nanosecond()/int(time.Microsecond))
+	path := filepath.Join(temp, "flashclaw-traces", instance)
 	abs, err := filepath.Abs(path)
-	if err != nil {
-		return "", err
-	}
-	return filepath.EvalSymlinks(abs)
-}
-
-func openLocalRoot(temp, workspace, dataDir string) (*os.File, string, error) {
-	path := filepath.Join(temp, "flashclaw-traces")
-	work, err := canonicalTracePath(workspace)
-	if err != nil {
-		return nil, path, errors.New("resolve workspace for local trace identity")
-	}
-	if dataDir == "" {
-		dataDir = filepath.Join(work, "data")
-		// The default state directory may never have been created.
-		if _, err := os.Lstat(dataDir); errors.Is(err, os.ErrNotExist) {
-			dataDir = ""
-		}
-	}
-	data := filepath.Join(work, "data")
-	if dataDir != "" {
-		data, err = canonicalTracePath(dataDir)
-		if err != nil {
-			return nil, path, errors.New("resolve data directory for local trace identity")
-		}
-	}
-	instance := fmt.Sprintf("%x", sha256.Sum256([]byte(work+"\x00"+data)))
-	temp, err = filepath.Abs(temp)
 	if err != nil {
 		return nil, path, fmt.Errorf("resolve trace temp directory: %w", err)
 	}
-	path = filepath.Join(temp, "flashclaw-traces", instance)
-	root, err := openLocalInstance(path, true)
-	return root, path, err
+	root, err := openLocalInstance(abs, true)
+	return root, abs, err
 }
 
 // Reopen from the trusted temp path so deletion cannot leave the writer
