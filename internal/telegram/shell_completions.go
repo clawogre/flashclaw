@@ -109,7 +109,7 @@ func reportShellCompletion(report func(progressLine), event conversation.ShellCo
 	if event.State != conversation.ShellExited {
 		return
 	}
-	report(progressLine{text: "🏁 任务结束：「" + conversation.ShellJobDisplayName(event.Name) + "」"})
+	report(progressLine{text: "🏁 任务结束：「" + conversation.ShellJobDisplayName(event.Name) + "」", literal: true})
 }
 
 func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, active *pendingQuestion, logger *zap.Logger) {

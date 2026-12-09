@@ -1,13 +1,17 @@
 package telegram
 
 import (
+	"context"
 	"encoding/json"
 	"net/url"
 	"regexp"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 )
 
 func isProgressRich(raw string) bool {
@@ -88,6 +92,11 @@ func TestRichProgressKeepsInlineCodeAndEscapesStructuralSyntax(t *testing.T) {
 			want: "> `08:00:00` 🛠️ !\\[image\\](https://fixture.invalid) \\<iframe\\> \\&lt;widget\\&gt;\\\\",
 		},
 		{
+			name: "links adjacent to escaped markup",
+			text: "08:00:00 💬 [report](https://example.org/a(b)) ![image](https://example.org/a) <b> \\[escaped](url) [ref][id]",
+			want: "> `08:00:00` 💬 [report](https://example.org/a(b)) !\\[image\\](https://example.org/a) \\<b\\> \\\\\\[escaped\\](url) \\[ref\\]\\[id\\]",
+		},
+		{
 			name: "legacy snapshot with structural markers",
 			text: "  > previous\n1. plain label\n🔴 服务正在退出…\n08:00:01 🟢 服务已经重启",
 			want: "> \\> previous  \n> 1\\. plain label  \n> 🔴 服务正在退出…  \n> `08:00:01` 🟢 服务已经重启",
@@ -95,6 +104,67 @@ func TestRichProgressKeepsInlineCodeAndEscapesStructuralSyntax(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Equal(t, tc.want, richProgress(tc.text).Markdown)
+		})
+	}
+}
+
+func TestProgressInlineMarkdownOnWire(t *testing.T) {
+	const link = "[检查记录](https://example.org/report)"
+	for _, tc := range []struct {
+		name   string
+		report func(progressSegment)
+		want   string
+	}{
+		{
+			name:   "assistant round text",
+			report: func(p progressSegment) { p.reportToolRoundText(link + " __init__.py") },
+			want:   "💬 " + link + " __init__.py",
+		},
+		{
+			name:   "reasoning summary",
+			report: func(p progressSegment) { p.reportSummary(link + " __init__.py") },
+			want:   "🧠 " + link + " __init__.py",
+		},
+		{
+			name:   "tool path",
+			report: func(p progressSegment) { p.reportActivity("read_file", "__init__.py") },
+			want:   `🔍 查看 \_\_init\_\_.py`,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				b, calls := newReasoningSummaryTestBot(t, nil)
+				state := new(topicShutdown)
+				ctx := context.WithValue(t.Context(), topicShutdownKey{}, state)
+				outbox := newTelegramOutbox(ctx, zap.NewNop())
+				defer outbox.close()
+				ctx = context.WithValue(ctx, outboxKey{}, outbox)
+				key := reasoningSummaryTestTopic
+				progress := startTurnProgress(ctx, b, key)
+				defer progress.finish()
+				tc.report(progress)
+				first := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+				want := "> `08:00:00` " + tc.want
+				require.Equal(t, want, testProgressMarkdown(t, first))
+
+				progress.reportSummary("next")
+				progress.finish()
+				checkEdit := func(want string) {
+					t.Helper()
+					edit := nextReasoningSummaryCall(t, calls, "editMessageText")
+					require.Equal(t, "815", edit.Get("message_id"))
+					require.Equal(t, want, testProgressMarkdown(t, edit))
+				}
+				want += "  \n> `08:00:00` 🧠 next"
+				checkEdit(want)
+
+				shutdown := state.publish(ctx, b, key, []string{shutdownProgressLine}, zap.NewNop())
+				want += "  \n> `08:00:00` " + shutdownProgressLine
+				checkEdit(want)
+				_, err := announceRestart(ctx, b, key, recoveryReceipt(shutdown))
+				require.NoError(t, err)
+				checkEdit(want + "  \n> `08:00:00` " + restartProgressLine)
+			})
 		})
 	}
 }

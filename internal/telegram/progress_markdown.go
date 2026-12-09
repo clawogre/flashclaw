@@ -18,11 +18,14 @@ import (
 )
 
 var (
-	progressTimestamp  = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2} `)
+	progressTimestamp = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2} `)
+	// Match simple inline links with a bare destination, allowing one level
+	// of parentheses in the URL. Other bracket syntax stays escaped.
+	progressInlineLink = regexp.MustCompile(`^\[[^\[\]<>\\\x60]+\]\((?:[^()<>\\\x60[:space:]]|\([^()<>\\\x60[:space:]]*\))+\)`)
 	progressBlockStart = regexp.MustCompile(`^(?:([0-9]{1,9})[.)]|[#>~+:-]|\*(?:[ \t]|$)|(?:[* \t]{3,}|[_ \t]{3,})$)`)
 )
 
-func richProgress(text string) models.InputRichMessage {
+func richProgress(text string, literalLines ...int) models.InputRichMessage {
 	var markdown strings.Builder
 	for i, line := range strings.Split(text, "\n") {
 		if i > 0 {
@@ -43,7 +46,17 @@ func richProgress(text string) models.InputRichMessage {
 			markdown.WriteByte(line[pos])
 			line = line[pos+1:]
 		}
-		writeProgressInline(&markdown, line)
+		if len(literalLines) != 0 && literalLines[0] == i {
+			literalLines = literalLines[1:]
+			for _, r := range line {
+				if strings.ContainsRune("\\[]<>&|$`*_~=", r) {
+					markdown.WriteByte('\\')
+				}
+				markdown.WriteRune(r)
+			}
+		} else {
+			writeProgressInline(&markdown, line)
+		}
 	}
 	return models.InputRichMessage{Markdown: markdown.String()}
 }
@@ -64,6 +77,23 @@ func writeProgressInline(out *strings.Builder, line string) {
 				line = line[2:]
 				continue
 			}
+		}
+		if line[0] == '[' {
+			if link := progressInlineLink.FindString(line); link != "" {
+				out.WriteString(link)
+				line = line[len(link):]
+				continue
+			}
+		}
+		// Consume image and escaped link openers before checking for links.
+		if strings.HasPrefix(line, "![") || strings.HasPrefix(line, "\\[") {
+			if line[0] == '\\' {
+				out.WriteByte('\\')
+			}
+			out.WriteByte(line[0])
+			out.WriteString(`\[`)
+			line = line[2:]
+			continue
 		}
 		if line[0] != '`' {
 			if strings.ContainsRune("\\[]<>&|$", rune(line[0])) {

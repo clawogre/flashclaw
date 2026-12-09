@@ -13,6 +13,7 @@ import (
 
 type progressLine struct {
 	text               string
+	literal            bool
 	ticker             *tickerNotice
 	at                 time.Time
 	resume             bool
@@ -24,6 +25,7 @@ type progressLine struct {
 type progressMessage struct {
 	id      int
 	lines   []string
+	literal []bool
 	units   int
 	version uint64
 }
@@ -43,15 +45,18 @@ func (d *topicDisplay) latestProgress() (*progressMessage, progressMessage) {
 	return d.latest, *d.latest
 }
 
-func (d *topicDisplay) published(target *progressMessage, id int, lines []string, units int, sent bool, version uint64) {
+func (d *topicDisplay) published(target *progressMessage, next progressMessage, sent bool, version uint64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if target.id == id && target.version > version {
+	if target.id == next.id && target.version > version {
 		return
 	}
-	*target = progressMessage{id: id, lines: slices.Clone(lines), units: units, version: version}
-	if sent && id >= d.latestID {
-		d.latestID, d.latest = id, target
+	next.lines = slices.Clone(next.lines)
+	next.literal = slices.Clone(next.literal)
+	next.version = version
+	*target = next
+	if sent && next.id >= d.latestID {
+		d.latestID, d.latest = next.id, target
 	}
 }
 

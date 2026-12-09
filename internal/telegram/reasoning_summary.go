@@ -113,7 +113,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		at := time.Now()
 		if line := turnprogress.ToolActivityLine(name, detail); line != "" {
 			telemetry.receive(true)
-			queueAt(at, progressLine{text: line})
+			queueAt(at, progressLine{text: line, literal: true})
 		}
 	}
 	reportCompaction := func(event conversation.CompactionProgress) {
@@ -190,7 +190,9 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		trackLatest = trackLatest || line.ticker != nil
 	}
 	prepare := func() (progressMessage, map[*tickerNotice]bool, bool) {
-		next := progressMessage{id: current.id, lines: slices.Clone(current.lines), units: current.units}
+		next := current
+		next.lines = slices.Clone(current.lines)
+		next.literal = slices.Clone(current.literal)
 		var notices map[*tickerNotice]bool
 		changed := false
 		for _, line := range batch {
@@ -209,7 +211,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				event.Name = turnprogress.SingleLine(event.Name)
 				text = turnprogress.TickerEntry(line.at, event, line.resume, line.ticker.display.Load() == nil)
 			}
-			next.append(text)
+			next.append(text, line.literal || line.ticker != nil)
 			changed = true
 		}
 		return next, notices, changed
@@ -238,8 +240,8 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			batch = batch[:0]
 			return true
 		}
-		text := strings.Join(next.lines, "\n")
-		rich := richProgress(text)
+		snapshot := next.snapshot(version.number)
+		rich := richProgress(snapshot.Text, snapshot.literalLines...)
 		completion := slices.ContainsFunc(batch, func(line progressLine) bool { return line.compactionComplete })
 		sent := next.id == 0
 		if sent {
@@ -270,12 +272,13 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			}
 		}
 		if tickers != nil {
-			tickers.display.published(message, next.id, next.lines, next.units, sent, version.number)
+			tickers.display.published(message, next, sent, version.number)
 			for notice := range notices {
 				notice.display.Store(message)
 			}
 		}
-		noteShutdownProgress(ctx, next.id, text, version.number)
+		snapshot.MessageID = next.id
+		noteShutdownProgress(ctx, snapshot)
 		current = next
 		clear(batch)
 		batch = batch[:0]
@@ -336,8 +339,25 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	}
 }
 
-func (p *progressMessage) append(line string) {
+func (p *progressMessage) append(line string, literal bool) {
 	p.lines, p.units = turnprogress.AppendVisible(p.lines, p.units, line)
+	p.literal = append(p.literal, literal)
+	p.literal = p.literal[len(p.literal)-len(p.lines):]
+}
+
+func (p *progressMessage) snapshot(version uint64) acknowledgedProgress {
+	snapshot := acknowledgedProgress{MessageID: p.id, Text: strings.Join(p.lines, "\n"), version: version}
+	line := 0
+	for i, entry := range p.lines {
+		count := strings.Count(entry, "\n") + 1
+		if p.literal[i] {
+			for offset := range count {
+				snapshot.literalLines = append(snapshot.literalLines, line+offset)
+			}
+		}
+		line += count
+	}
+	return snapshot
 }
 
 func utf16Units(text string) int {
