@@ -64,6 +64,21 @@ func TestTelegramWaitBounds(t *testing.T) {
 	}
 }
 
+func TestFeishuWaitCancellationObservedByQueueFirst(t *testing.T) {
+	// The lane context and tool context can observe a common cancellation at
+	// different times. Keep the latter live to cover the ordering deterministically.
+	lane, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	ctx := WithFeishuWait(t.Context(), false, func(waitCtx context.Context) WaitReason {
+		cancel()
+		assert.ErrorIs(t, lane.Err(), context.Canceled)
+		assert.NoError(t, waitCtx.Err())
+		return ""
+	}, func(WaitReason) { t.Error("a canceled wait must not resume queued input") })
+	got := ForTurn(ctx, nil).Execute(ctx, "wait_for", `{}`)
+	assert.JSONEq(t, `{"error":"tool call canceled"}`, got.Output)
+}
+
 func TestTelegramWaitRejectsInvalidArguments(t *testing.T) {
 	ctx := WithTelegramWait(t.Context(), func(context.Context) WaitReason {
 		t.Error("wait started with invalid arguments")
