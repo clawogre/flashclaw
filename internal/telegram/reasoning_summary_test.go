@@ -565,18 +565,19 @@ func TestReasoningSummaryCountsAttemptsSeparatelyFromSubmissions(t *testing.T) {
 }
 
 func TestShellProgressShortNames(t *testing.T) {
-	for _, tc := range []struct{ description, short string }{
-		{"定位已有开发记录并", "定位已有开发记录并"},
-		{"定位已有开发记录并更", "定位已有开发记录并更"},
-		{"定位已有开发记录并更新", "定位已有开发记录并更…"},
+	for _, tc := range []struct{ description, short, completion string }{
+		{"定位已有开发记录并", "定位已有开发记录并", "定位已有开发记录并"},
+		{"abcdefghij0123456789", "abcdefghij0123456789", "abcdefghij…"},
+		{"abcdefghij中间内容0123456789", "abcdefghij…0123456789", "abcdefghij…"},
+		{"甲乙丙丁戊己庚辛壬癸中一二三四五六七八九十", "甲乙丙丁戊己庚辛壬癸…一二三四五六七八九十", "甲乙丙丁戊己庚辛壬癸…"},
 	} {
 		t.Run(tc.description, func(t *testing.T) {
 			require.Equal(t, "🛠️ "+tc.description, turnprogress.ToolActivityLine("exec_shell", tc.description))
-			short := conversation.ShellJobDisplayName(tc.description)
+			short := conversation.ShellJobProgressName(tc.description)
 			require.Equal(t, "🚀 启动任务：「"+tc.short+"」", turnprogress.ToolActivityLine("shell_handoff", short))
 			require.Equal(t, "🔎 查询任务：「"+tc.short+"」", turnprogress.ToolActivityLine("query_shell", short))
 			reportShellCompletion(func(line progressLine) {
-				require.Equal(t, "🏁 任务结束：「"+tc.short+"」", line.text)
+				require.Equal(t, "🏁 任务结束：「"+tc.completion+"」", line.text)
 			}, conversation.ShellCompletion{ID: "synthetic-job-id", State: conversation.ShellExited, Name: tc.description})
 		})
 	}

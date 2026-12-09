@@ -156,7 +156,7 @@ func TestFeishuMessageShellQuery(t *testing.T) {
 			b.turn(ctx, in)
 			require.Equal(t, 1, requests)
 			require.Equal(t, 1, replies)
-			assert.Contains(t, progress, "🔎 查询任务：「"+conversation.ShellJobDisplayName(finished.Name)+"」")
+			assert.Contains(t, progress, "🔎 查询任务：「"+conversation.ShellJobProgressName(finished.Name)+"」")
 			assert.NotContains(t, progress, finished.Stdout)
 			assert.NotContains(t, progress, finished.ID)
 

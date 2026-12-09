@@ -42,6 +42,18 @@ func ShellJobDisplayName(name string) string {
 	return name
 }
 
+// ShellJobProgressName abbreviates only the start and query progress lines.
+func ShellJobProgressName(name string) string {
+	if !validShellJobName(name) {
+		return "未命名任务"
+	}
+	const edge = 10
+	if runes := []rune(name); len(runes) > 2*edge {
+		return string(runes[:edge]) + "…" + string(runes[len(runes)-edge:])
+	}
+	return name
+}
+
 type ShellJobOutput struct {
 	Stdout    string `json:"stdout"`
 	Stderr    string `json:"stderr"`

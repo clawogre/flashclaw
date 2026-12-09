@@ -266,7 +266,7 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 		return TurnResult{Output: invoke(args, func(a input) (any, error) {
 			job, err := read(ctx, a.ID)
 			if err == nil {
-				reportActivity(ctx, queryShell.Name, conversation.ShellJobDisplayName(job.Name))
+				reportActivity(ctx, queryShell.Name, conversation.ShellJobProgressName(job.Name))
 			}
 			return job, err
 		})}
@@ -429,7 +429,7 @@ func (m *BackgroundShells) awaitHandoff(ctx context.Context, canHandoff func() b
 		if id != "" {
 			// Startup is enqueued before any completion can be persisted or
 			// wake the topic. It is still best-effort Telegram progress.
-			reportCommittedActivity(ctx, activityShellHandoff, conversation.ShellJobDisplayName(job.name))
+			reportCommittedActivity(ctx, activityShellHandoff, conversation.ShellJobProgressName(job.name))
 			go m.track(id, job, changed)
 			return shellStartResult{ID: id, State: conversation.ShellRunning}, nil
 		}
