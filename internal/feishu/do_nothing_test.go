@@ -252,13 +252,13 @@ func TestFeishuDoNothing(t *testing.T) {
 					require.Len(t, creates, 2)
 					require.Len(t, patches, 1)
 					checkCard(creates[0], "`08:00:00` 🧠 working")
-					checkCard(patches[0], "`08:00:00` 🧠 working\n\n`08:00:01` ⏳ 等待 1分")
-					checkCard(creates[1], "`08:00:01` ↪️ 已接入补充\n\n`08:00:01`"+terminal)
+					checkCard(patches[0], "`08:00:00` 🧠 working\n`08:00:01` ⏳ 等待 1分")
+					checkCard(creates[1], "`08:00:01` ↪️ 已接入补充\n`08:00:01`"+terminal)
 				case scenario.earlier:
 					require.Len(t, creates, 1)
 					require.Len(t, patches, 1)
 					checkCard(creates[0], "`08:00:00` 🧠 working")
-					checkCard(patches[0], "`08:00:00` 🧠 working\n\n`08:00:01`"+terminal)
+					checkCard(patches[0], "`08:00:00` 🧠 working\n`08:00:01`"+terminal)
 				default:
 					require.Len(t, creates, 1)
 					checkCard(creates[0], "`08:00:00`"+terminal)
