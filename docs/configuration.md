@@ -6,7 +6,7 @@
 
 从[示例工作区](../examples/workspace/)复制模板。默认读取工作区根目录的 `flashclaw.yaml`；传入 `--data-dir` 时只从该数据目录读取同名文件。未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
-Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。Bot 原样保留用户提示，在其后追加对应渠道的内置说明。现有工作区可直接使用。记忆开启时，Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
+Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。Bot 原样保留用户提示，在其后依次追加内置的共用说明 `FLASHCLAW.md` 和对应渠道的补充说明（`FLASHCLAW_TELEGRAM.md` 或 `FLASHCLAW_FEISHU.md`）。现有工作区可直接使用。记忆开启时，Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
 
 相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
 
