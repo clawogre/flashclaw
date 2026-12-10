@@ -2,14 +2,11 @@ package feishu
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"sync"
 	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
-	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"go.uber.org/zap"
 )
 
@@ -90,13 +87,9 @@ func (q *accessNotices) close() {
 }
 
 func sendAccessNotice(ctx context.Context, api *lark.Client, key messageKey) error {
-	digest := sha256.Sum256([]byte("flashclaw:feishu:access-notice\x00" + key.chat + "\x00" + key.id))
-	// The validated chat ID contains only ASCII letters, digits, and the oc_ prefix.
-	content := `{"text":"未授权。群 ID：` + key.chat + `。"}`
-	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(key.chat).MsgType("text").
-		Content(content).Uuid(hex.EncodeToString(digest[:16])).Build()
-	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").Body(body).Build()
-	resp, err := api.Im.Message.Create(ctx, req)
+	uuidKey := "flashclaw:feishu:access-notice\x00" + key.chat + "\x00" + key.id
+	content := plainPost("未授权。群 ID：" + key.chat + "。")
+	resp, err := requestMessage(ctx, api, key.chat, uuidKey, "post", content)
 	if err != nil || resp == nil || resp.StatusCode < 200 || resp.StatusCode >= 300 || !resp.Success() ||
 		resp.Data == nil || !messageID.MatchString(value(resp.Data.MessageId)) {
 		return errors.New("the Feishu access notice failed")

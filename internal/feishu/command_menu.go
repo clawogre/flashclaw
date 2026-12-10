@@ -229,15 +229,20 @@ func menuContent(menu *commandMenu) string {
 	}
 	elements := []map[string]any{{"tag": "div", "text": plain(menu.heading)}}
 	for i, action := range menu.actions {
-		elements = append(elements, map[string]any{"tag": "action", "actions": []any{
-			map[string]any{"tag": "button", "text": plain(chatcommands.LimitLabel(action.Label, 64)), "behaviors": []any{
+		elements = append(elements, map[string]any{
+			"tag": "button", "type": "default", "text": plain(chatcommands.LimitLabel(action.Label, 64)),
+			"behaviors": []any{
 				map[string]any{"type": "callback", "value": map[string]string{
 					"menu": menu.id, "choice": strconv.Itoa(i),
 				}},
-			}},
-		}})
+			},
+		})
 	}
-	content, _ := json.Marshal(map[string]any{"config": map[string]bool{"update_multi": true}, "elements": elements})
+	content, _ := json.Marshal(map[string]any{
+		"schema": "2.0",
+		"config": map[string]bool{"update_multi": true},
+		"body":   map[string][]map[string]any{"elements": elements},
+	})
 	return string(content)
 }
 

@@ -615,7 +615,7 @@ func TestFeishuDebugDuringProviderMenuDelivery(t *testing.T) {
 		checkDelivery(before, "om_debugcard", "om_providers")
 		require.Len(t, cards, 1)
 		card := <-cards
-		choice := cardChoices(t, card.content)["0"]
+		choice := menuCardChoices(t, card.content, nil)["0"]
 		require.NotEmpty(t, choice)
 
 		before = time.Now()
