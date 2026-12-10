@@ -197,7 +197,7 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 				q.workers.Wait()
 			}
 			click := func(card testQuestionCard, index string) *callback.CardActionTriggerEvent {
-				return actionEvent(card, cardChoices(t, card.content)[index])
+				return actionEvent(card, menuCardChoices(t, card.content, nil)[index])
 			}
 			next := func() testQuestionCard {
 				t.Helper()

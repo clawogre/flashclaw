@@ -103,11 +103,12 @@ func TestAccessNoticeIsolatedFromAuthorizedTurns(t *testing.T) {
 	first := receive(t, requests)
 	assert.Equal(t, map[string]string{
 		"receive_id": "oc_unlisted",
-		"msg_type":   "text",
-		"content":    `{"text":"未授权。群 ID：oc_unlisted。"}`,
+		"msg_type":   "post",
+		"content":    `{"zh_cn":{"content":[[{"tag":"text","text":"未授权。群 ID：oc_unlisted。"}]]}}`,
 		"uuid":       first["uuid"],
 	}, first)
-	assert.Regexp(t, `^[a-f0-9]{32}$`, first["uuid"])
+	noticeKey := sha256.Sum256([]byte("flashclaw:feishu:access-notice\x00oc_unlisted\x00om_first"))
+	assert.Equal(t, hex.EncodeToString(noticeKey[:16]), first["uuid"])
 	finalKey := sha256.Sum256([]byte("om_first"))
 	assert.NotEqual(t, hex.EncodeToString(finalKey[:16]), first["uuid"])
 

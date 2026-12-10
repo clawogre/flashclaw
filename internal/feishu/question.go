@@ -175,9 +175,7 @@ func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tool
 func (qs *questions) askCard(ctx context.Context, scope feishuScope, spec tools.TelegramQuestion,
 	send func(context.Context, string, string) (string, error)) error {
 	q := &question{id: generatedid.New(generatedid.Question), spec: spec, scope: scope}
-	request, cancel := context.WithTimeout(ctx, progressTimeout)
-	id, err := send(request, questionPost(spec), questionContent(q, 0, 0, false))
-	cancel()
+	id, err := send(ctx, questionPost(spec), questionContent(q, 0, 0, false))
 	if err != nil {
 		return err
 	}

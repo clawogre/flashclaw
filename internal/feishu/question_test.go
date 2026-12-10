@@ -34,37 +34,6 @@ type testQuestionCard struct {
 	chat, id, content string
 }
 
-func cardChoices(t *testing.T, content string) map[string]map[string]any {
-	t.Helper()
-	var card struct {
-		Config struct {
-			UpdateMulti bool `json:"update_multi"`
-		}
-		Elements []struct {
-			Actions []struct {
-				Behaviors []struct {
-					Type  string
-					Value map[string]any
-				}
-			}
-		}
-	}
-	require.NoError(t, json.Unmarshal([]byte(content), &card))
-	require.True(t, card.Config.UpdateMulti)
-	choices := make(map[string]map[string]any)
-	for _, element := range card.Elements {
-		for _, button := range element.Actions {
-			require.Len(t, button.Behaviors, 1)
-			behavior := button.Behaviors[0]
-			require.Equal(t, "callback", behavior.Type)
-			choice, ok := behavior.Value["choice"].(string)
-			require.True(t, ok)
-			choices[choice] = behavior.Value
-		}
-	}
-	return choices
-}
-
 type questionWireElement struct {
 	Tag, Content string
 	Text         struct{ Tag, Content string }

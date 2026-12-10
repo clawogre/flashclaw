@@ -227,7 +227,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 
 	b.warnImageReplay(imageErr)
-	if b.questions != nil && in.questionContext == "" && !in.image && in.text != "" {
+	if restart == nil && b.questions != nil && in.questionClick == nil {
 		b.questions.close(ctx, scope)
 	}
 
