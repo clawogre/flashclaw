@@ -19,6 +19,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/servicelog"
 )
 
 func TestModelReasoningEffortConfig(t *testing.T) {
@@ -312,4 +313,35 @@ tracing:
 			assert.Equal(t, []string{filepath.Join(data, config.DefaultPath)}, dataEntries)
 		})
 	}
+}
+
+func TestDispatchServiceLog(t *testing.T) {
+	work, data := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Chmod(data, 0700))
+	var stderr bytes.Buffer
+	args := []string{"--workspace", work, "--data-dir", data}
+	logger := newLogger(&stderr)
+	require.NoError(t, dispatch(t.Context(), logger, append(args, "--version"), io.Discard))
+	logDir := filepath.Join(data, "log")
+	assert.NoDirExists(t, logDir)
+
+	err := dispatch(t.Context(), logger, args, io.Discard)
+	require.ErrorContains(t, err, "configuration file not found")
+	files, err := filepath.Glob(filepath.Join(logDir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	records, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(records), "configuration file not found")
+	assert.Contains(t, stderr.String(), "configuration file not found")
+	assert.NoDirExists(t, filepath.Join(work, "data"))
+
+	blockedData := t.TempDir()
+	require.NoError(t, os.Chmod(blockedData, 0700))
+	blockedLog := filepath.Join(blockedData, "log")
+	require.NoError(t, os.WriteFile(blockedLog, []byte("fixture"), 0600))
+	err = dispatch(t.Context(), logger, []string{"--workspace", work, "--data-dir", blockedData}, io.Discard)
+	var failure *servicelog.ActiveError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, blockedLog, failure.Path)
 }

@@ -29,11 +29,19 @@ func TestBotStartupLogsBuildIdentity(t *testing.T) {
 	var logs bytes.Buffer
 	err := dispatch(t.Context(), newLogger(&logs), []string{"--workspace", workspace}, io.Discard)
 	require.ErrorContains(t, err, "telegram.token", "expected token validation failure, got %v", err)
-	var e map[string]any
-	require.NoError(t, json.Unmarshal(logs.Bytes(), &e))
-	if e["msg"] != "Starting FlashClaw" || e["version"] != version || e["commit"] != buildCommit() {
-		t.Fatalf("startup log did not contain build identity: %s", logs.String())
+	decoder := json.NewDecoder(bytes.NewReader(logs.Bytes()))
+	for {
+		var entry map[string]any
+		err := decoder.Decode(&entry)
+		if err == io.EOF {
+			break
+		}
+		require.NoError(t, err)
+		if entry["msg"] == "Starting FlashClaw" && entry["version"] == version && entry["commit"] == buildCommit() {
+			return
+		}
 	}
+	t.Fatalf("startup log did not contain build identity: %s", logs.String())
 }
 
 func TestInstalledSourceInstructionsRequireMatchingSnapshot(t *testing.T) {
