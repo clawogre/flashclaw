@@ -72,7 +72,7 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", filepath.Join(root, "legacy-codex"))
 	for _, args := range [][]string{nil, {"login"}} {
 		err := dispatchWithDefaultDataDir(t.Context(), quietLogger(), args, io.Discard, data)
-		assert.ErrorContains(t, err, "configuration file not found", "args %v: missing config should not fall back to the workspace or environment, got %v", args, err)
+		assert.EqualError(t, err, fmt.Sprintf("configuration file not found: create %q", filepath.Join(data, config.DefaultPath)), "args %v: missing config should not fall back to the workspace or environment", args)
 	}
 	writeConfig(t, filepath.Join(data, config.DefaultPath), "codex: {state_dir: relative-path}\n")
 	createPrompt(t, root)
@@ -223,8 +223,9 @@ func TestDispatchUsesPrivateDataConfiguration(t *testing.T) {
 	createPrompt(t, work)
 	writeConfig(t, filepath.Join(work, config.DefaultPath), "unrecognized_legacy_fixture: true\n")
 	args := []string{"--workspace", work, "--data-dir", data}
-	if err := dispatch(t.Context(), quietLogger(), args, io.Discard); err == nil || !strings.Contains(err.Error(), "configuration file not found") {
-		t.Fatalf("split mode must not fall back to workspace config: %v", err)
+	for _, suffix := range [][]string{nil, {"login"}} {
+		err := dispatch(t.Context(), quietLogger(), append(args, suffix...), io.Discard)
+		assert.EqualError(t, err, fmt.Sprintf("configuration file not found: create %q", filepath.Join(data, config.DefaultPath)))
 	}
 	writeConfig(t, filepath.Join(data, config.DefaultPath), "providers: {test: {backend: codex-oauth}}\nmodel: {ref: test/test-model}\n")
 	assert.ErrorContains(t, dispatch(t.Context(), quietLogger(), args, io.Discard), "telegram.token")
