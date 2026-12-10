@@ -227,7 +227,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 
 	b.warnImageReplay(imageErr)
-	if b.questions != nil && in.questionContext == "" && !in.image && in.text != "" {
+	if restart == nil && b.questions != nil && in.questionClick == nil {
 		b.questions.close(ctx, scope)
 	}
 
@@ -347,7 +347,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		} else if len(imageIDs) != 0 {
 			reply, err = session.ReplyWithImageIDs(modelCtx, in.text, imageIDs, images)
 		} else {
-			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.questionParent})
+			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID})
 		}
 	}
 	if questionDelivered {

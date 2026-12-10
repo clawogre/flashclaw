@@ -415,7 +415,7 @@ func TestFeishuImagePostQuotesCaption(t *testing.T) {
 	require.True(t, ok)
 	assert.True(t, in.image)
 	assert.True(t, in.quotedTimer)
-	assert.Empty(t, in.questionParent)
+	assert.Empty(t, in.nativeReplyID)
 	assert.NotContains(t, in.text, caption)
 	assert.Equal(t, conversation.QuoteFeishuShellCompletionInput(conversation.QuoteFeishuTickerInput(title+"\n\n"+caption)), in.text)
 }

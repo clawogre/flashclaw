@@ -632,8 +632,8 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 				qs.active[scope.ChatID] = card
 				q.questions = qs
 				require.NoError(t, q.submit(ctx, first))
-				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, "")}
-				require.True(t, qs.accept(ctx, q, actionEvent(displayed, cardChoices(t, displayed.content)["2"])))
+				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, false)}
+				require.True(t, qs.accept(ctx, q, actionEvent(displayed, questionChoices(t, displayed.content)["2"])))
 			}
 			correction := incoming{chat: first.chat, id: "om_correction", text: "correction", privateAuthorized: true}
 			wantHandled := []string{"patched"}

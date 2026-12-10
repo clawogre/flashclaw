@@ -190,7 +190,6 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 			}
 			questions := newQuestions(fixtureConfig, nil, nil, zap.NewNop())
 			b.questions = questions
-			questions.recent[0] = "om_closed"
 			q, stop := b.startInbox(ctx)
 			defer func() { stop() }()
 			send := func(chat, id, body string, group bool) {

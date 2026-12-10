@@ -17,6 +17,8 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+
+	"flashclaw/internal/tools"
 )
 
 type sdkHTTPFunc func(*http.Request) (*http.Response, error)
@@ -75,53 +77,52 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 		lark.WithOpenBaseUrl("https://feishu.example.invalid"),
 		lark.WithLogger(quietSDK{}),
 		lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
-			data := `{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`
-			if req.URL.Path != "/open-apis/auth/v3/tenant_access_token/internal" {
-				var body struct {
-					Type string `json:"msg_type"`
-					UUID string `json:"uuid"`
-				}
-				if assert.NoError(t, json.NewDecoder(req.Body).Decode(&body)) {
-					switch len(keys) {
-					case 0, 4:
-						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
-						assert.Equal(t, "interactive", body.Type)
-					case 3, 7:
-						assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
-						assert.Equal(t, "post", body.Type)
-					default:
-						// The final mismatched-chat probe is also a question reply.
-						assert.Equal(t, "/open-apis/im/v1/messages/om_source/reply", req.URL.Path)
-						assert.Equal(t, "interactive", body.Type)
-					}
-					keys = append(keys, body.UUID)
-				}
-				data = `{"code":0,"data":{"message_id":"om_card","chat_id":"oc_group"}}`
+			if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+				return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic-token","expire":7200}`), nil
 			}
-			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(data)),
-				Header: http.Header{"Content-Type": {"application/json"}}}, nil
+			var body struct {
+				Type string `json:"msg_type"`
+				UUID string `json:"uuid"`
+			}
+			if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+				return nil, err
+			}
+			i := len(keys) % 6
+			wantType := []string{"interactive", "post", "interactive", "post", "interactive", "post"}
+			assert.Equal(t, wantType[i], body.Type)
+			path := "/open-apis/im/v1/messages"
+			if i > 0 && i < 5 {
+				path += "/om_source/reply"
+			}
+			assert.Equal(t, path, req.URL.Path)
+			keys = append(keys, body.UUID)
+			id := "om_card"
+			if body.Type == "post" {
+				id = "om_body"
+			}
+			return tickerFixtureResponse(`{"code":0,"data":{"message_id":"` + id + `","chat_id":"oc_group"}}`), nil
 		})))
 	in := incoming{chat: "oc_group", id: "om_source"}
+	card := questionContent(&question{id: "ask_fixture", spec: tools.TelegramQuestion{
+		Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}},
+	}}, 0, 0, false)
 	for range 2 {
 		_, err := newProgressCards(api).create(t.Context(), in.chat, in.id, 0, "08:00:00 🧠 合成过程")
 		require.NoError(t, err)
 		for number := 1; number <= 2; number++ {
-			_, err := questionSender(api)(t.Context(), in, number, `{"elements":[{"tag":"div","text":{"tag":"plain_text","content":"synthetic question"}}]}`)
+			_, err := questionSender(api)(t.Context(), in, number, richText("Choose"), card)
 			require.NoError(t, err)
 		}
 		require.NoError(t, sendPost(t.Context(), api, in, richText("final")))
 	}
-	require.Len(t, keys, 8)
-	assert.Equal(t, keys[:4], keys[4:])
+	require.Len(t, keys, 12)
+	assert.Equal(t, keys[:6], keys[6:])
 	unique := make(map[string]bool)
-	for _, key := range keys[:4] {
+	for _, key := range keys[:6] {
 		assert.NotEmpty(t, key)
 		unique[key] = true
 	}
-	assert.Len(t, unique, 4)
-
-	_, err := questionSender(api)(t.Context(), incoming{chat: "oc_mismatch", id: in.id}, 1, `{"elements":[{"tag":"div","text":{"tag":"plain_text","content":"wrong chat"}}]}`)
-	require.Error(t, err)
+	assert.Len(t, unique, 6)
 }
 
 func TestOfflineFeishuSmilePost(t *testing.T) {

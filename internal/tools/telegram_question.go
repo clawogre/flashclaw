@@ -214,7 +214,7 @@ func parseQuestion(args string) (TelegramQuestion, error) {
 // WithFeishuQuestion ends the turn only after Feishu confirms the card.
 func WithFeishuQuestion(ctx context.Context, send func(context.Context, TelegramQuestion) error) context.Context {
 	def := telegramQuestion
-	def.Description = "Ask one question on a Feishu card as the final reply in this turn. Use single for one choice or multi for several choices. The user can also quote the card to answer in text. Call this tool on its own. Any answer starts a new turn."
+	def.Description = "Send a question and its option buttons as the final reply in this turn. Use single for one choice or multi for several choices. Call this tool once on its own, with both the full question and its options. A submitted choice starts a new turn."
 	return withTurnTool(ctx, turnTool{def: def, terminal: true, execute: func(ctx context.Context, args string) TurnResult {
 		q, err := parseQuestion(args)
 		if err != nil {
