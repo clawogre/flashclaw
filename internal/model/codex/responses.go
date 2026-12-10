@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"slices"
 	"strings"
-	"time"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
@@ -46,6 +45,10 @@ type Model struct {
 	imageBudget      model.ImageRequestBudget
 }
 
+func localInferenceRequestContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, model.InferenceRequestTimeout)
+}
+
 func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, error) {
 	if session == nil {
 		return nil, errors.New("missing Codex OAuth session")
@@ -58,7 +61,7 @@ func NewModel(session *Session, name, prompt, reasoningEffort string) (*Model, e
 	m.session = session
 	m.inference = session.client
 	httpClient := *m.inference.http
-	httpClient.Timeout = 10 * time.Minute
+	httpClient.Timeout = model.InferenceRequestTimeout
 	m.inference.http = &httpClient
 	return m, nil
 }
@@ -602,7 +605,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	defer release()
 	var resp *http.Response
 	if options.local {
-		requestCtx, cancel := context.WithTimeout(dispatch, 10*time.Minute)
+		requestCtx, cancel := localInferenceRequestContext(dispatch)
 		defer cancel()
 		resp, err = m.local.request(requestCtx, http.MethodPost, "/responses", "text/event-stream", bytes.NewReader(b))
 		if err != nil {

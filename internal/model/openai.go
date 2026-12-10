@@ -69,7 +69,7 @@ func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI,
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("model ID is required")
 	}
-	c := http.Client{Timeout: 45 * time.Second}
+	c := http.Client{Timeout: InferenceRequestTimeout}
 	if client != nil {
 		c = *client
 	}

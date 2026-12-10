@@ -226,7 +226,8 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		return openAIChoice{}, err
 	}
 	defer release()
-	resp, err := c.session.doRequest(dispatch, http.MethodPost, c.origin+c.endpoint, "Bearer "+c.token,
+	inference := c.session.inferenceSession()
+	resp, err := inference.doRequest(dispatch, http.MethodPost, c.origin+c.endpoint, "Bearer "+c.token,
 		"text/event-stream", "application/json", bytes.NewReader(body), headers)
 	if err != nil {
 		return openAIChoice{}, err

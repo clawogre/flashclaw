@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 )
 
 func TestCodexRequestTimeouts(t *testing.T) {
@@ -26,7 +27,14 @@ func TestCodexRequestTimeouts(t *testing.T) {
 	m, err := NewModel(s, "test-model", "", "")
 	require.NoError(t, err)
 	assert.Equal(t, 75*time.Second, s.client.http.Timeout, "OAuth request timeout")
-	assert.Equal(t, 10*time.Minute, m.inference.http.Timeout, "inference request timeout")
+	assert.Equal(t, model.InferenceRequestTimeout, m.inference.http.Timeout, "inference request timeout")
+
+	started := time.Now()
+	requestCtx, stop := localInferenceRequestContext(t.Context())
+	defer stop()
+	deadline, ok := requestCtx.Deadline()
+	require.True(t, ok, "local inference must have a deadline")
+	assert.WithinDuration(t, started.Add(model.InferenceRequestTimeout), deadline, time.Second)
 }
 
 func TestCompleteReplaysTextHistoryWithoutTools(t *testing.T) {
