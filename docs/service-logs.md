@@ -1,6 +1,6 @@
 # 本机服务日志
 
-服务向 `stderr` 输出 Info 及以上级别，向 `data/log/YYMMDD.log` 输出全部级别（包括 Debug）。指定 `--data-dir` 时，使用该数据目录下的 `log/`；未指定时使用工作区下的 `data/log/`。`--version`、帮助和 `login` 子命令不会启动日常服务日志。
+服务向 `stderr` 输出 Info 及以上级别，向 `data/log/YYMMDD.log` 输出全部级别（包括 Debug）。指定 `--data-dir` 时，使用该数据目录下的 `log/`；未指定时使用 `/root/flashclaw/data/log/`。`--version`、帮助和 `login` 子命令不会启动日常服务日志。
 
 日志按服务器本地日期切换，同一天重启继续追加。日志满 7 个自然日后压缩为 `YYMMDD.log.gz`，满 30 个自然日后删除。启动和运行中都会处理历史日志；压缩失败不删除原件，压缩或删除失败会记录具体错误并在后续维护时重试。
 

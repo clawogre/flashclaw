@@ -41,7 +41,7 @@ Telegram 提示 `codex_login_required` 时，请在服务所在的主机上重�
 sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/flashclaw/data login
 ~~~
 
-如果覆盖过服务的启动配置，以当前实例的系统用户、工作目录和 `ExecStart` 为准：保留原有的 `--workspace`、`--data-dir` 参数，把 `login` 加在末尾。不要为了重新登录把正式配置复制回工作区，也不要分享一次性登录码。未设置这两个参数的旧布局可用相同的系统用户，从服务工作目录运行 `flashclaw login`。
+如果覆盖过服务的启动配置，以当前实例的系统用户、工作目录和 `ExecStart` 为准：保留原有的 `--workspace`、`--data-dir` 参数，把 `login` 加在末尾。不要为了重新登录把正式配置复制回工作区，也不要分享一次性登录码。早期未设置 `--data-dir` 的实例先参照[配置与启动](configuration.md)核对升级后的数据目录。
 
 ## 升级及验收
 

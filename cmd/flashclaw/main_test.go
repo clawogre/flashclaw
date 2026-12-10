@@ -62,16 +62,19 @@ type dispatchTestTransport func(*http.Request) (*http.Response, error)
 func (f dispatchTestTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
-	root := t.TempDir()
+	root, data := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Chmod(data, 0700))
+	assert.Equal(t, "/root/flashclaw/data/", defaultDataDir)
+	writeConfig(t, filepath.Join(root, config.DefaultPath), "unrecognized_legacy_fixture: true\n")
 	t.Chdir(root)
 	t.Setenv("FLASHCLAW_TELEGRAM_TOKEN", "legacy-value")
 	t.Setenv("FLASHCLAW_DB_PATH", filepath.Join(root, "legacy.sqlite3"))
 	t.Setenv("FLASHCLAW_CODEX_STATE_DIR", filepath.Join(root, "legacy-codex"))
 	for _, args := range [][]string{nil, {"login"}} {
-		err := dispatch(t.Context(), quietLogger(), args, io.Discard)
-		assert.ErrorContains(t, err, "configuration file not found", "args %v: missing config should not fall back to the environment, got %v", args, err)
+		err := dispatchWithDefaultDataDir(t.Context(), quietLogger(), args, io.Discard, data)
+		assert.ErrorContains(t, err, "configuration file not found", "args %v: missing config should not fall back to the workspace or environment, got %v", args, err)
 	}
-	writeConfig(t, config.DefaultPath, "codex: {state_dir: relative-path}\n")
+	writeConfig(t, filepath.Join(data, config.DefaultPath), "codex: {state_dir: relative-path}\n")
 	createPrompt(t, root)
 	for _, tt := range []struct {
 		args []string
@@ -80,7 +83,7 @@ func TestDispatchRequiresDefaultYAMLForAllCommands(t *testing.T) {
 		{nil, "telegram.token"},
 		{[]string{"login"}, "codex.state_dir must be an absolute path"},
 	} {
-		err := dispatch(t.Context(), quietLogger(), tt.args, io.Discard)
+		err := dispatchWithDefaultDataDir(t.Context(), quietLogger(), tt.args, io.Discard, data)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("args %v: wanted %q, got %v", tt.args, tt.want, err)
 		}
@@ -98,9 +101,10 @@ func TestDispatchRejectsRemovedStorageCommand(t *testing.T) {
 }
 
 func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
-	root := t.TempDir()
+	root, data := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Chmod(data, 0700))
 	createPrompt(t, root)
-	path := filepath.Join(root, config.DefaultPath)
+	path := filepath.Join(data, config.DefaultPath)
 	db := filepath.Join(root, "unused.sqlite3")
 	for _, tt := range []struct {
 		chat, user int64
@@ -111,7 +115,7 @@ func TestDispatchBotValidatesIDsBeforeOpeningHistory(t *testing.T) {
 		{-1009876543210, 9876543210, "model.ref"},
 	} {
 		writeConfig(t, path, fmt.Sprintf("telegram: {token: fake, chat_id: %d, user_id: %d}\nstorage: {db_path: %q}\n", tt.chat, tt.user, db))
-		err := dispatch(t.Context(), quietLogger(), []string{"--workspace", root}, io.Discard)
+		err := dispatch(t.Context(), quietLogger(), []string{"--workspace", root, "--data-dir", data}, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), tt.field) {
 			t.Errorf("wanted %q, got %v", tt.field, err)
 		}
@@ -193,16 +197,18 @@ func createPrompt(t *testing.T, dir string) {
 }
 
 func TestDispatchWorkspaceRequiresPromptForBot(t *testing.T) {
-	dir := t.TempDir()
-	writeConfig(t, filepath.Join(dir, config.DefaultPath), "codex: {state_dir: relative-path}\n")
+	dir, data := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Chmod(data, 0700))
+	writeConfig(t, filepath.Join(data, config.DefaultPath), "codex: {state_dir: relative-path}\n")
 	for _, tt := range []struct {
 		args []string
 		want string
 	}{
-		{[]string{"--workspace", dir}, "missing prompts/DEFAULT.md"},
-		{[]string{"--workspace", dir, "login"}, "codex.state_dir must be an absolute path"},
+		{[]string{"--workspace", dir, "--data-dir", data}, "missing prompts/DEFAULT.md"},
+		{[]string{"--workspace", dir, "--data-dir", data, "login"}, "codex.state_dir must be an absolute path"},
 		{[]string{"--config", filepath.Join(dir, config.DefaultPath)}, usage},
 		{[]string{"--workspace", ""}, "requires a non-empty directory"},
+		{[]string{"--workspace", dir, "--data-dir", ""}, "--data-dir requires a non-empty directory"},
 	} {
 		err := dispatch(t.Context(), quietLogger(), tt.args, io.Discard)
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -225,8 +231,9 @@ func TestDispatchUsesPrivateDataConfiguration(t *testing.T) {
 }
 
 func TestDispatchLoginUsesSplitLayout(t *testing.T) {
-	work, data := t.TempDir(), t.TempDir()
+	work, data, defaultData := t.TempDir(), t.TempDir(), t.TempDir()
 	require.NoError(t, os.Chmod(data, 0700))
+	require.NoError(t, os.Chmod(defaultData, 0700))
 	t.Chdir(work)
 	// A relative state path stops login locally after the YAML is read.
 	writeConfig(t, filepath.Join(data, config.DefaultPath), "codex: {state_dir: relative-path}\n")
@@ -235,11 +242,11 @@ func TestDispatchLoginUsesSplitLayout(t *testing.T) {
 		args []string
 		want string
 	}{
-		{"bare command misses split config", []string{"login"}, "configuration file not found"},
+		{"bare command uses default rather than custom data", []string{"login"}, "configuration file not found"},
 		{"service flags reach split config", []string{"--workspace", work, "--data-dir", data, "login"}, "codex.state_dir must be an absolute path"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := dispatch(t.Context(), quietLogger(), tc.args, io.Discard); err == nil || !strings.Contains(err.Error(), tc.want) {
+			if err := dispatchWithDefaultDataDir(t.Context(), quietLogger(), tc.args, io.Discard, defaultData); err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("login error = %v, want %q", err, tc.want)
 			}
 		})
