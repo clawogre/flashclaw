@@ -41,6 +41,14 @@ func NewCopilotSession(state string) *CopilotSession {
 	}}
 }
 
+// inferenceSession preserves the shorter control-plane timeout for login,
+// account and catalog requests while allowing model responses five minutes.
+func (s *CopilotSession) inferenceSession() CopilotSession {
+	inference := *s
+	inference.client.Timeout = InferenceRequestTimeout
+	return inference
+}
+
 func copilotOrigin(raw string) (string, error) {
 	switch strings.TrimSuffix(raw, "/") {
 	case "https://api.githubcopilot.com", "https://api.individual.githubcopilot.com",

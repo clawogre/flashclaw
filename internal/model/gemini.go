@@ -11,7 +11,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"time"
 
 	jsonv2 "encoding/json/v2"
 
@@ -39,7 +38,7 @@ func NewGemini(key string, client *http.Client) (*Gemini, error) {
 	if !geminiKey.MatchString(key) {
 		return nil, errors.New("api_key must be a non-empty Gemini API key on one line")
 	}
-	c := http.Client{Timeout: 45 * time.Second}
+	c := http.Client{Timeout: InferenceRequestTimeout}
 	if client != nil {
 		c = *client
 	}
