@@ -14,6 +14,7 @@ import (
 type progressLine struct {
 	text               string
 	literal            bool
+	multiline          bool
 	ticker             *tickerNotice
 	at                 time.Time
 	resume             bool

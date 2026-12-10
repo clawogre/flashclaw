@@ -5,7 +5,6 @@ import (
 	"maps"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/vision"
 )
 
 // EncodeWithPrefixRecovery retries serialization after replacing only the
@@ -43,15 +42,4 @@ func ReplaceImageIndexes[T any](old, replacement map[int]T, oldBoundary, newBoun
 		}
 	}
 	return indexes
-}
-
-// PrefixImages keeps removed images available to response echo guards.
-func PrefixImages(urls map[int][]vision.ModelImage, boundary int) map[int][]vision.ModelImage {
-	prefix := make(map[int][]vision.ModelImage)
-	for index, value := range urls {
-		if index < boundary {
-			prefix[index] = value
-		}
-	}
-	return prefix
 }

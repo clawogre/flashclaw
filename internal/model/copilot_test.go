@@ -139,7 +139,7 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 	responses := fixture{
 		id: "gpt-fixture", path: copilotResponsesPath,
 		firstStream: `{"type":"response.output_text.delta","delta":"working"}
-{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-fixture","status":"completed"},{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}]}}`,
+{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-fixture","thinking":"unverified proxy text","summary":[{"type":"summary_text","text":"fixture summary\nsecond line"},{"type":"other","text":"unverified summary type"}],"status":"completed"},{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}]}}`,
 		finalStream: `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"fixture answer"}]}]}}`,
 		toolResult:  "function_call_output",
 	}
@@ -153,10 +153,13 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 {"type":"message_delta","delta":{"stop_reason":"tool_use"}}
 {"type":"message_stop"}`,
 		finalStream: `{"type":"message_start","message":{"role":"assistant"}}
-{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
-{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fixture "}}
-{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"answer"}}
+{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"unverified proxy text"}}
 {"type":"content_block_stop","index":0}
+{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"fixture "}}
+{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"answer"}}
+{"type":"content_block_stop","index":1}
 {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
 {"type":"message_stop"}`,
 		toolResult: "tool_result",
@@ -217,7 +220,11 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			stub := &openAIToolStub{}
 			model.tools = stub
 			earlierResult := "earlier tool result"
-			reply, err := model.Complete(t.Context(), []conversation.Message{
+			var summaries []string
+			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) {
+				summaries = append(summaries, text)
+			})
+			reply, err := model.Complete(ctx, []conversation.Message{
 				{Role: "user", Content: "earlier question"},
 				{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
 					{ID: "prior_call", Name: "lookup", Arguments: "{}", Result: &earlierResult},
@@ -228,6 +235,11 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "fixture answer", reply)
 			assert.Equal(t, []string{"{}"}, stub.calls)
+			if fx.path == copilotResponsesPath {
+				assert.Equal(t, []string{"fixture summary\nsecond line"}, summaries)
+			} else {
+				assert.Empty(t, summaries)
+			}
 			available = false
 			_, err = model.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "retry selected model"}})
 			require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)

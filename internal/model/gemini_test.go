@@ -160,12 +160,13 @@ func TestGeminiCatalogPageLimit(t *testing.T) {
 }
 
 func TestGeminiStreamingImageAndToolContinuation(t *testing.T) {
-	const thought = `{"text":"private thought","thought":true,"thoughtSignature":"VEhPVUdIVA=="}`
+	const thought = `{"text":"Public summary\n","thought":true,"thoughtSignature":"VEhPVUdIVA=="}`
+	const moreThought = `{"text":"Second line","thought":true}`
 	const signedText = `{"text":"Working. ","thoughtSignature":"VEVYVA=="}`
 	const first = `{"functionCall":{"id":"first","name":"lookup","args":{"q":"one"}},"thoughtSignature":"Q0FMTC0x"}`
 	const second = `{"functionCall":{"id":"second","name":"lookup","args":{"q":"two"}}}`
 	const third = `{"functionCall":{"name":"lookup","args":{"q":"three"},"willContinue":false},"thoughtSignature":"Q0FMTC0z"}`
-	var requests []string
+	var requests, progress []string
 	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
 		assert.Equal(t, http.MethodPost, r.Method)
 		assert.Equal(t, "sse", r.URL.Query().Get("alt"))
@@ -182,8 +183,9 @@ func TestGeminiStreamingImageAndToolContinuation(t *testing.T) {
 		case 1:
 			assert.Equal(t, "/v1beta/models/gemini-3-pro:streamGenerateContent", r.URL.Path)
 			_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[%s,%s,%s]}}]}\n\n", thought, signedText, first)
-			_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[%s]},\"finishReason\":\"STOP\"}]}\n\n", second)
+			_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[%s,%s]},\"finishReason\":\"STOP\"}]}\n\n", moreThought, second)
 		case 2:
+			assert.Equal(t, []string{"Public summary\nSecond line", "Working. "}, progress)
 			_, _ = fmt.Fprintf(w, "data: {\"candidates\":[{\"content\":{\"parts\":[%s]},\"finishReason\":\"STOP\"}]}\n\n", third)
 		default:
 			_, _ = fmt.Fprintf(w, "data: %s\n\n", geminiFixtureReply)
@@ -204,14 +206,17 @@ func TestGeminiStreamingImageAndToolContinuation(t *testing.T) {
 	imageID, err := images.Put(ctx, &pixels)
 	require.NoError(t, err)
 
-	var intermediate []string
-	ctx = conversation.WithToolRoundTextSink(ctx, func(text string) { intermediate = append(intermediate, text) })
+	ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { progress = append(progress, text) })
+	ctx = conversation.WithToolRoundTextSink(ctx, func(text string) { progress = append(progress, text) })
 	reply, err := conversation.New(p, history, key).ReplyWithImageID(ctx, "fixture photo", imageID, images)
 	require.NoError(t, err)
 	assert.Equal(t, "final reply", reply)
-	assert.Equal(t, []string{"Working. "}, intermediate)
+	assert.Equal(t, []string{"Public summary\nSecond line", "Working. "}, progress)
 	assert.Equal(t, []string{`{"q":"one"}`, `{"q":"two"}`, `{"q":"three"}`}, tool.calls)
 	require.Len(t, requests, 3)
+	for _, request := range requests {
+		assert.Contains(t, request, `"thinkingConfig":{"includeThoughts":true}`)
+	}
 	assert.Contains(t, requests[0], `"systemInstruction":{"parts":[{"text":"fixture instructions"}]}`)
 	assert.Contains(t, requests[0], `"parametersJsonSchema":{"type":"object"}`)
 	assert.Contains(t, requests[0], `"inlineData":{"data":"`)
@@ -229,7 +234,7 @@ func TestGeminiStreamingImageAndToolContinuation(t *testing.T) {
 	require.NoError(t, json.Unmarshal([]byte(requests[1]), &wire))
 	require.Len(t, wire.Contents, 3)
 	assert.Equal(t, "model", wire.Contents[1].Role)
-	assert.Equal(t, []json.RawMessage{json.RawMessage(thought), json.RawMessage(signedText), json.RawMessage(first), json.RawMessage(second)}, wire.Contents[1].Parts)
+	assert.Equal(t, []json.RawMessage{json.RawMessage(thought), json.RawMessage(signedText), json.RawMessage(first), json.RawMessage(moreThought), json.RawMessage(second)}, wire.Contents[1].Parts)
 	assert.Equal(t, "user", wire.Contents[2].Role)
 	require.Len(t, wire.Contents[2].Parts, 2)
 	for i, id := range []string{"first", "second"} {
@@ -271,7 +276,7 @@ func TestGeminiStreamingImageAndToolContinuation(t *testing.T) {
 	assert.Contains(t, string(openAIWire), "final reply")
 	assert.Contains(t, string(openAIWire), "result for")
 	assert.NotContains(t, string(openAIWire), "thoughtSignature")
-	assert.NotContains(t, string(openAIWire), "private thought")
+	assert.NotContains(t, string(openAIWire), "Public summary")
 }
 
 func TestGeminiRejectsUnsafeToolBatches(t *testing.T) {

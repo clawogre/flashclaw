@@ -66,7 +66,10 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		default:
 		}
 		if line.ticker == nil {
-			line.text = turnprogress.Timestamp(at, turnprogress.SingleLine(line.text))
+			if !line.multiline {
+				line.text = turnprogress.SingleLine(line.text)
+			}
+			line.text = turnprogress.Timestamp(at, line.text)
 		} else {
 			line.at = at
 		}
@@ -99,8 +102,8 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}
 	reportSummary := func(summary string) {
 		at := time.Now()
-		if line := turnprogress.SummaryMarkdownEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
-			queueAt(at, progressLine{text: line})
+		if line := turnprogress.SummaryEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
+			queueAt(at, progressLine{text: line, multiline: true})
 		}
 	}
 	reportToolRoundText := func(text string) {
@@ -170,10 +173,6 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 // Preserve the record's time through batching and later edits.
 func timestampProgressLine(text string) string {
 	return turnprogress.Timestamp(time.Now(), text)
-}
-
-func reasoningSummaryLine(text string) string {
-	return turnprogress.SummaryLine(text)
 }
 
 func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports, silentCompletion <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) {

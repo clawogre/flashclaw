@@ -3,7 +3,6 @@ package turnprogress
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,7 +16,6 @@ const (
 	MaxUTF16        = 4096
 	MaxSummaryLines = 24
 	FinishTimeout   = 4 * time.Second
-	summaryMaxRunes = 100
 	timestampLayout = "15:04:05 "
 )
 
@@ -43,65 +41,16 @@ func Timestamp(at time.Time, text string) string {
 }
 
 func SingleLine(text string) string {
-	return strings.ReplaceAll(summaryLineBreaks.Replace(text), "\n", " ")
+	return strings.ReplaceAll(conversation.NormalizeReasoningLines(text), "\n", " ")
 }
 
-// Use the plain form to skip decoration-only lines and for plain-text progress.
-var (
-	summaryLineBreaks  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
-	summaryLinks       = regexp.MustCompile(`!?\[([^]\[]+)\]\([^)]*\)`)
-	summaryEmphasis    = regexp.MustCompile(`\*([^*]+)\*`)
-	summaryDecorations = strings.NewReplacer("**", "", "__", "", "~~", "", "\x60", "")
-)
-
+// SummaryEntry keeps provider Markdown and line breaks within the display budget.
 func SummaryEntry(text string) string {
-	if line := SummaryLine(text); line != "" {
-		return "🧠 " + line
+	text = strings.TrimSpace(conversation.NormalizeReasoningLines(text))
+	if text == "" {
+		return ""
 	}
-	return ""
-}
-
-// SummaryMarkdownEntry keeps inline markup in the first visible summary line.
-func SummaryMarkdownEntry(text string) string {
-	if line := summaryLine(text, true); line != "" {
-		return "🧠 " + line
-	}
-	return ""
-}
-
-func SummaryLine(text string) string {
-	return summaryLine(text, false)
-}
-
-func summaryLine(text string, markdown bool) string {
-	text = summaryLineBreaks.Replace(strings.TrimSpace(text))
-	for text != "" {
-		raw, rest, _ := strings.Cut(text, "\n")
-		text = rest
-		line := strings.TrimSpace(raw)
-		if mark, rest, ok := strings.Cut(line, " "); ok && (mark == ">" || mark == "-" || mark == "*" || (mark != "" && strings.Trim(mark, "#") == "")) {
-			line = rest
-		}
-		plain := summaryLinks.ReplaceAllString(line, "$1")
-		plain = summaryDecorations.Replace(plain)
-		plain = strings.TrimSpace(summaryEmphasis.ReplaceAllString(plain, "$1"))
-		if plain == "" {
-			continue
-		}
-		if !markdown {
-			line = plain
-		}
-		line = strings.TrimSpace(line)
-		count := 0
-		for i := range line {
-			if count == summaryMaxRunes {
-				return strings.TrimSpace(line[:i]) + "…"
-			}
-			count++
-		}
-		return strings.Clone(line)
-	}
-	return ""
+	return LimitLine("🧠 ", text, MaxUTF16-len(timestampLayout))
 }
 
 func ToolRoundTextLine(text string) string {

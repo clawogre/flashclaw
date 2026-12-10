@@ -222,6 +222,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 			require.NoError(t, err)
 
 			attempts := 0
+			var dataURL string
 			handler := func(w http.ResponseWriter, r *http.Request) {
 				attempts++
 				var wire struct {
@@ -246,7 +247,6 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 					!strings.Contains(transcript, "tool_history") || strings.Contains(transcript, "base64,") {
 					t.Fatal("transcript lost its text references or tool history")
 				}
-				var dataURL string
 				for _, item := range items[1:] {
 					var parts []struct {
 						Type, Text string
@@ -272,10 +272,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 					}
 					dataURL = url
 				}
-				answer := "Summary retains " + ref
-				if attempts == 1 {
-					_, answer, _ = strings.Cut(dataURL, ",")
-				}
+				_, answer, _ := strings.Cut(dataURL, ",")
 				if backend == "codex" {
 					emitCompletion(w, followUpTestAnswer(answer))
 				} else {
@@ -301,22 +298,16 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				t.Fatalf("missing store did not stop compaction before transport: %v", err)
 			}
 			ctx = conversation.WithImageStore(ctx, images)
-			if _, err := session.Compact(ctx); !errors.Is(err, conversation.ErrCompaction) || errors.Unwrap(err).Error() != "model response included image input data" || attempts != 1 {
-				t.Fatalf("echo did not fail compaction: %v", err)
-			}
-			after, err := store.LoadContext(ctx, key)
-			if err != nil || after != before {
-				t.Fatalf("failed compaction changed checkpoint: %v", err)
-			}
 			result, err := session.Compact(ctx)
-			if err != nil || result.Outcome != conversation.CompactionApplied || attempts != 2 {
+			if err != nil || result.Outcome != conversation.CompactionApplied || attempts != 1 {
 				t.Fatalf("compaction did not apply: %+v, %v", result, err)
 			}
-			after, err = store.LoadContext(ctx, key)
-			if err != nil || after.ThroughID != before.LastID || after.Summary != "Summary retains "+ref {
+			_, echoed, _ := strings.Cut(dataURL, ",")
+			after, err := store.LoadContext(ctx, key)
+			if err != nil || after.ThroughID != before.LastID || after.Summary != echoed {
 				t.Fatalf("wrong saved summary checkpoint: %v", err)
 			}
-			require.Equal(t, 2, images.reads, "one attachment read per pass")
+			require.Equal(t, 1, images.reads, "one attachment read per pass")
 			recorder.Close()
 			var generations int
 			for _, span := range sink.snapshot() {
@@ -327,7 +318,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				require.Contains(t, attr(span, traceInput), "data:image/png;base64,")
 				require.NotEmpty(t, attr(span, traceOutput))
 			}
-			require.Equal(t, 2, generations)
+			require.Equal(t, 1, generations)
 		})
 	}
 }

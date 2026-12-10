@@ -55,8 +55,10 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 			return
 		}
 		h.summaries++
+	} else {
+		line = turnprogress.SingleLine(line)
 	}
-	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, turnprogress.SingleLine(line)))
+	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
 }
 
 func (h *progressHistory) appendTickers(at time.Time, events []conversation.TickerEvent) {
@@ -138,7 +140,7 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 
 	observed := turnprogress.Observe(ctx,
 		func(text string) {
-			history.append(time.Now(), turnprogress.SummaryMarkdownEntry(text), true)
+			history.append(time.Now(), turnprogress.SummaryEntry(text), true)
 		},
 		func(text string) {
 			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)

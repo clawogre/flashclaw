@@ -111,23 +111,6 @@ func progressTextWithoutTimestamps(t *testing.T, text string) string {
 	return strings.Join(lines, "\n")
 }
 
-func TestReasoningSummaryFirstLineLength(t *testing.T) {
-	under := strings.Repeat("界", 99)
-	exact := under + "🙂"
-	for _, tc := range []struct{ name, input, want string }{
-		{"short multiline", "Searching for another source\nExtra details", "Searching for another source"},
-		{"99 characters", under, under},
-		{"100 characters with Markdown", "**" + exact + "**\nSecond line", exact},
-		{"101 characters", exact + "字", exact + "…"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := reasoningSummaryLine(tc.input); got != tc.want {
-				t.Errorf("reasoningSummaryLine() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 	serverLocal := time.Local
 	time.Local = time.FixedZone("test server", -7*60*60)
@@ -143,7 +126,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 
 		const first = "🧠 先看 **输入** " + "`source.go` 🙂"
 		const second = "🧠 🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
-		report(" \n \t\r\n　先看 **输入** `source.go` 🙂  \r\n  忽略第二行 ")
+		report(" \n \t\r\n　先看 **输入** `source.go` 🙂  \r\n  保留第二行 ")
 		sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		require.Equal(t, "42", sent.Get("message_thread_id"))
 		require.False(t, sent.Has("message_id"))
@@ -153,7 +136,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 			require.Equal(t, strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10), form.Get("chat_id"))
 			require.False(t, form.Has("reply_parameters"))
 		}
-		checkText(sent, "> `08:00:00` "+first)
+		checkText(sent, "> `08:00:00` "+first+"  \n> 保留第二行")
 
 		// Start the edit window just before midnight in Beijing.
 		time.Sleep(16*time.Hour - reasoningSummaryEditInterval/2)
@@ -170,16 +153,16 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 				t.Errorf("edit routing = %v", form)
 			}
 		}
-		want := "> `08:00:00` " + first + "  \n> `23:59:59` " + second + "  \n> `00:00:00` 🧠 检查边界"
+		want := "> `08:00:00` " + first + "  \n> 保留第二行  \n> `23:59:59` " + second + "  \n> `00:00:00` 🧠 检查边界"
 		checkEdit(edit, want)
 
-		report("末行\u2028不显示")
+		report("末行\u2028继续显示")
 		began := time.Now()
 		finish()
 		if time.Since(began) != 0 {
 			t.Error("finish waited for the edit coalescing window")
 		}
-		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"  \n> `00:00:00` 🧠 末行")
+		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"  \n> `00:00:00` 🧠 末行  \n> 继续显示")
 		report("after finish")
 		noReasoningSummaryCall(t, calls)
 	})

@@ -113,6 +113,7 @@ func (p *OpenAI) WithImageRequestBudget(budget ImageRequestBudget) *OpenAI {
 }
 
 type openAIRequest struct {
+	geminiThoughts   bool
 	gemini           bool
 	copilotReasoning map[string][]copilotObject
 	copilot          *copilotInference
@@ -157,6 +158,8 @@ type openAIToolCall struct {
 }
 
 type openAIChoice struct {
+	publicSummary    string
+	reasoningText    string
 	gemini           *geminiRound
 	copilotReasoning []copilotObject
 	Message          struct {
@@ -190,12 +193,11 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return "", err
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	input := openAIRequest{gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
+	input := openAIRequest{geminiThoughts: p.gemini != nil && geminiThoughtSummaries(p.name) && conversation.HasReasoningSummarySink(ctx), gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
 	imageParts := make(map[int][]vision.ModelImage)
 	wireBoundary := input.appendMessages(messages, &ids, messageImages, imageParts, boundary)
-	var retiredImages map[int][]vision.ModelImage
 	originalMessages := messages
 	replacePrefix := func(messages []conversation.Message) error {
 		_, urls, err := conversation.TakeModelImages(ctx, messages)
@@ -207,7 +209,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		newBoundary := prefix.appendMessages(messages, &ids, urls, wireImages, len(messages))
 		input.Messages = append(prefix.Messages, input.Messages[wireBoundary:]...)
 		input.images = ReplaceImageIndexes(input.images, prefix.images, wireBoundary, newBoundary)
-		retiredImages = PrefixImages(imageParts, wireBoundary)
 		imageParts = ReplaceImageIndexes(imageParts, wireImages, wireBoundary, newBoundary)
 		if boundary < len(originalMessages) && originalMessages[boundary].ImageGroupID != "" {
 			current := originalMessages[boundary]
@@ -227,12 +228,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	}
 	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
 		return EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
-	}
-	rejectEcho := func(structured bool, values ...string) error {
-		if err := vision.RejectModelImageEcho(imageParts, structured, values...); err != nil {
-			return err
-		}
-		return vision.RejectModelImageEcho(retiredImages, structured, values...)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -276,10 +271,8 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		}
 		var followUps []string
 		var calls []openAIToolCall
-		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(body string) error { return rejectEcho(true, body) }, func(choice openAIChoice) error {
-			if err := rejectEcho(false, choice.Message.Content); err != nil {
-				return err
-			}
+		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
+			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
 			if ctx.Err() == nil {
 				followUps, err = conversation.TakeFollowUps(ctx)
@@ -302,12 +295,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 						geminiSequence++
 						call.ID = fmt.Sprintf("gemini_call_%d", geminiSequence)
 						calls[i].ID = call.ID
-					}
-					if err := rejectEcho(false, call.ID, call.Function.Name); err != nil {
-						return err
-					}
-					if err := rejectEcho(true, call.Function.Arguments); err != nil {
-						return err
 					}
 					if used[call.ID] || !call.valid(allowed) {
 						return errInvalidOpenAIToolCall
@@ -421,12 +408,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 		}
 		return "", err
 	}
-	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), false, func(body string) error {
-		return vision.RejectModelImageEcho(imageParts, true, body)
-	}, func(choice openAIChoice) error {
-		if err := vision.RejectModelImageEcho(imageParts, false, choice.Message.Content); err != nil {
-			return err
-		}
+	_, err = p.chat(ctx, body, true, operation, ImagePartCount(imageParts), false, func(choice openAIChoice) error {
 		var finish, refusal string
 		refusalField := choice.Message.Refusal
 		if json.Unmarshal(choice.FinishReason, &finish) != nil || finish != "stop" || choice.Message.Role != "assistant" ||
@@ -810,13 +792,13 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	return batch, terminal, nil
 }
 
-func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, fromTool bool, rejectEcho func(string) error, validate func(openAIChoice) error) (choice openAIChoice, err error) {
+func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, fromTool bool, validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	if err := ctx.Err(); err != nil {
 		return choice, err
 	}
 	if p.gemini != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
-		return p.gemini.chat(ctx, body, strict, operation, p.name, rejectEcho, validate)
+		return p.gemini.chat(ctx, body, strict, operation, p.name, validate)
 	}
 	if p.copilotInference != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
@@ -880,7 +862,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 			if p.arkPlan {
 				return cause
 			}
-			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes, rejectEcho)
+			return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes)
 		}
 		if readErr == nil && len(b) <= maxResponseBytes {
 			var payload struct {
@@ -936,6 +918,21 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
+		if p.arkPlan && operation == "model.complete" && conversation.HasReasoningSummarySink(ctx) {
+			var detail struct {
+				Choices []struct {
+					Message struct {
+						Reasoning string `json:"reasoning_content"`
+					} `json:"message"`
+				} `json:"choices"`
+			}
+			if jsonv2.Unmarshal(b, &detail) == nil && len(detail.Choices) != 0 {
+				reasoning := detail.Choices[0].Message.Reasoning
+				if !strings.Contains(reasoning, p.key) {
+					choice.reasoningText = reasoning
+				}
+			}
+		}
 	}
 	phase = "validate_response"
 	if err := requestCtx.Err(); err != nil {

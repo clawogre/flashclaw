@@ -139,7 +139,18 @@ Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在
 
 ## 回合与回复
 
-同一段进度始终编辑原消息；超过 Telegram 文本长度上限时移除最旧的行，不因长度另开。每段进度用 Telegram 富消息的 Markdown 显示为一个原生引用块。每个条目独占一行，长条目自然折行，行首以行内代码显示北京时间 `HH:mm:ss`，随后是条目的图标。进度按顺序追加 Codex 提供的可展示思考摘要、助手在工具调用轮次里的进展文字和实际调用的工具。助手的进展文字在时间戳后标 💬，这个标记只用于展示，不加入模型上下文或对话历史。摘要标记 🧠，只显示首个有内容的行，并保留粗体和行内代码等行内格式；超过 100 个 Unicode 字符时保留前 100 个字符并加省略号；工具显示文件短路径、技能名或 Shell 简短描述，不显示命令、文件内容或工具输出。没有可展示事件时不发占位。正式回复另发，停服续跑只保存渲染前的进度快照；OpenAI-compatible 也显示工具操作，但不提供 Codex 摘要。
+同一段进度始终编辑原消息；超过 Telegram 文本长度上限时移除最旧的条目。每段进度用 Telegram 富消息的 Markdown 显示为一个原生引用块。条目首行以行内代码显示北京时间 `HH:mm:ss`，随后是条目的图标。进度依次展示已接收的思考条目、助手在工具调用轮次里的进展文字（💬）和实际调用的工具。工具显示文件短路径、技能名或 Shell 简短描述。没有可展示事件时不发占位。正式回复另发，停服续跑只保存渲染前的进度快照。
+
+Telegram 和飞书都以 🧠 标记思考。每次对话推理请求最多展示一条，在本次请求的工具活动前追加。优先展示供应商公开摘要并保留换行，仍受进度消息的总长度限制。摘要缺失或全白时，只有供应商明确提供可展示的思考文本才会取首个非空行，最多 100 个 Unicode 字符。带图请求和取图后的续接适用同样规则。
+
+| 后端 | 思考条目来源 |
+| --- | --- |
+| `codex-oauth` | 接收已完成的 `summary_text`。本仓库的 OAuth 协议夹具覆盖摘要事件和完成响应，OpenAI 公开契约定义 `reasoning.summary`。 [OpenAI 推理摘要](https://developers.openai.com/api/docs/guides/reasoning#reasoning-summaries) |
+| `google-gemini` | 对已知思考模型请求 `includeThoughts`，拼接流中标记 `thought: true` 的文本。模型按可用性返回。 [Gemini 思考摘要](https://ai.google.dev/gemini-api/docs/generate-content/thinking#summaries) |
+| `ark-agent-plan` | 在套餐的 Chat Completions 路径读取方舟 Chat API 定义的 `choices[0].message.reasoning_content`，作为首行回退。专属端点沿用该字段语义是根据两份方舟文档作出的推断，模型是否返回该字段取决于上游。 [Agent Plan Chat 路径](https://docs.volcengine.com/docs/ark/agent-plan-personal-opencode?lang=en) [方舟 Chat API 字段](https://console.volcengine.com/ark/region%3Acn-beijing/docs/agent-model-invocation-practice) |
+| `x-proxy` | 代理转发标准 Responses 摘要完成事件或显式 `summary_text` 时展示；不新增摘要请求参数，不读取代理自定义字段。实际代理是否转发尚待核实。 |
+| `openai-compatible` | 通用 Chat Completions 没有统一的公开思考文本扩展契约。 |
+| `github-copilot` | Responses 路由被动读取完成响应中标准类型的 `summary_text`，不新增请求参数。Messages 路由及网关自定义字段的可展示性未确认，不展示。 [Anthropic Messages 思考字段](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) |
 
 同一私聊或 Topic 在处理期间收到的新文本，无需点「回复」，可按顺序补充到当前回合。附件、上下文命令、问答按钮操作和直接回复问题的文本按队列顺序独立处理，从它们开始的后续消息留在队列。正在生成的模型请求、正在执行的工具正常结束。到下一步之前，FlashClaw 先将取到的补充写入当前回合，保存后才使用补充、丢弃过时的答案和未开始的工具计划，并保留本轮已经完成的工具结果。每批保存后，保留上一条进度，并另开引用块从「↪️ 已接入补充」继续。保存失败会结束本轮。详见[回合保存](history.md#回合保存)。
 
@@ -212,4 +223,4 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 模型推理 HTTP 错误会保留完整读取且符合大小限制的响应正文，包括纯文本和 JSON 未知字段。OpenAI 兼容接口保留最多 1 MiB，Codex 接口保留最多 256 KiB。Codex 流式失败只保留已完整接收的失败事件，单事件上限为 512 KiB。诊断可能包含供应商回显的聊天内容和工作区记忆，这些文字在失败对话和本地日志中可见。
 
-正文读取超时或中断、超过大小限制、包含无效 UTF-8 或二进制数据、复述已知图像输入数据时，错误会保留 HTTP 状态或已识别的分类，并附上省略原因。分类需要完整且符合原有解析规则的正文时，正文缺失只保留 HTTP 状态及由状态判断的分类。正文符合诊断条件时，其中直接出现的 Base64 图像 data URL 会替换为 `[inline image omitted]`，周围文字与 JSON 布局照常保留。若正文回显了本次请求提交的图像数据，则仍省略整个诊断正文。此规则只处理错误文本，模型内容追踪沿用其正文采集规则。无法安全解析的流式事件不会附带原文。这些是读取和诊断阶段的省略，与 Telegram 单条消息过长时省略整段「原始错误」分别处理。
+正文读取超时或中断、超过大小限制、包含无效 UTF-8 或二进制数据时，错误会保留 HTTP 状态或已识别的分类，并附上省略原因。分类需要完整且符合原有解析规则的正文时，正文缺失只保留 HTTP 状态及由状态判断的分类。正文符合诊断条件时，其中直接出现的 Base64 图像 data URL 会替换为 `[inline image omitted]`，周围文字与 JSON 布局照常保留。此规则只处理错误文本，模型内容追踪沿用其正文采集规则。无法安全解析的流式事件不会附带原文。这些是读取和诊断阶段的省略，与 Telegram 单条消息过长时省略整段「原始错误」分别处理。
