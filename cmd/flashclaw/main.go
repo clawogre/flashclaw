@@ -20,6 +20,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/memory"
 	"flashclaw/internal/model/codex"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/telegram"
 	"flashclaw/internal/timers"
@@ -41,13 +42,17 @@ func main() {
 	if err := dispatch(ctx, logger, os.Args[1:], os.Stdout); err != nil {
 		logger.Error("FlashClaw stopped", zap.String("reason", err.Error()))
 		stop()
+		var logErr *servicelog.ActiveError
+		if errors.As(err, &logErr) {
+			os.Exit(73) // systemd must not retry a service that cannot log.
+		}
 		os.Exit(1)
 	}
 }
 
 const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id]] | flashclaw --version"
 
-func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
+func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) (result error) {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("workspace", ".", "workspace directory")
@@ -75,6 +80,27 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	layout, err := workspace.ResolveLayout(*dir, *data)
 	if err != nil {
 		return err
+	}
+	if flags.NArg() == 0 {
+		logCtx, cancel := context.WithCancelCause(ctx)
+		defer cancel(nil)
+		dataDir := layout.DataDir
+		if dataDir == "" {
+			dataDir = filepath.Join(layout.WorkDir, "data")
+		}
+		daily, err := servicelog.Open(logCtx, filepath.Join(dataDir, "log"), logger, cancel)
+		if err != nil {
+			return err
+		}
+		ctx, logger = logCtx, daily.Logger()
+		defer func() {
+			if result != nil && context.Cause(logCtx) == nil {
+				logger.Error("FlashClaw service failed", zap.Error(result))
+			}
+			if err := daily.Close(); err != nil {
+				result = err
+			}
+		}()
 	}
 	cfg, err := config.Load(layout.ConfigPath(config.DefaultPath))
 	if err != nil {

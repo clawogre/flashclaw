@@ -11,6 +11,7 @@ WorkingDirectory=/root/flashclaw/workspace
 ExecStart=/usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/flashclaw/data
 UMask=0077
 Restart=on-failure
+RestartPreventExitStatus=73
 RestartSec=5s
 
 [Install]
