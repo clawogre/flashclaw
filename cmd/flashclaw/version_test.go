@@ -23,11 +23,12 @@ func TestVersionDoesNotRequireWorkspace(t *testing.T) {
 }
 
 func TestBotStartupLogsBuildIdentity(t *testing.T) {
-	workspace := t.TempDir()
+	workspace, data := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Chmod(data, 0700))
 	createPrompt(t, workspace)
-	writeConfig(t, filepath.Join(workspace, "flashclaw.yaml"), "model: {}\n")
+	writeConfig(t, filepath.Join(data, "flashclaw.yaml"), "model: {}\n")
 	var logs bytes.Buffer
-	err := dispatch(t.Context(), newLogger(&logs), []string{"--workspace", workspace}, io.Discard)
+	err := dispatch(t.Context(), newLogger(&logs), []string{"--workspace", workspace, "--data-dir", data}, io.Discard)
 	require.ErrorContains(t, err, "telegram.token", "expected token validation failure, got %v", err)
 	decoder := json.NewDecoder(bytes.NewReader(logs.Bytes()))
 	for {

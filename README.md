@@ -14,19 +14,20 @@ FlashClaw 是一个用 Go 编写的轻量个人助理。它通过 Telegram 接�
 
    ~~~sh
    workspace="$HOME/flashclaw-workspace"
-   (umask 077; mkdir "$workspace" && cp -R examples/workspace/. "$workspace/") &&
-     chmod 600 "$workspace/flashclaw.yaml"
+   data="$HOME/flashclaw-data"
+   (umask 077; mkdir "$workspace" "$data" && cp -R examples/workspace/. "$workspace/" &&
+     mv "$workspace/flashclaw.yaml" "$data/flashclaw.yaml" && chmod 600 "$data/flashclaw.yaml")
    ~~~
 
-2. 按[配置指南](docs/configuration.md)填写工作区的 `flashclaw.yaml`。Bot 启动需要非空的 UTF-8 系统提示 `prompts/DEFAULT.md`，可直接用示例。
-3. 如果选择 `codex-oauth`，先运行 `go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace" login`，完成[设备授权](docs/codex-oauth.md)。
+2. 按[配置指南](docs/configuration.md)填写数据目录的 `flashclaw.yaml`。Bot 启动需要非空的 UTF-8 系统提示 `prompts/DEFAULT.md`，可直接用示例。
+3. 如果选择 `codex-oauth`，先运行 `go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace" --data-dir "$HOME/flashclaw-data" login`，完成[设备授权](docs/codex-oauth.md)。
 4. 启动 Bot。全新工作区会自动创建数据库；已有双库实例先按[空库切换说明](docs/sqlite-cutover.md)备份，不导入旧数据库。
 
    ~~~sh
-   go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace"
+   go run ./cmd/flashclaw --workspace "$HOME/flashclaw-workspace" --data-dir "$HOME/flashclaw-data"
    ~~~
 
-不传 `--workspace` 时使用进程当前目录；旧 `--config` 参数已移除。
+不传 `--workspace` 时使用进程当前目录；不传 `--data-dir` 时使用 `/root/flashclaw/data/`，不从工作区读取配置。旧 `--config` 参数已移除。
 
 ## 文档
 

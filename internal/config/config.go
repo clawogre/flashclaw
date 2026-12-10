@@ -157,7 +157,7 @@ type Tracing struct {
 func Load(path string) (Config, error) {
 	info, err := os.Stat(path)
 	if errors.Is(err, os.ErrNotExist) {
-		return Config{}, errors.New("configuration file not found: create flashclaw.yaml in the workspace")
+		return Config{}, fmt.Errorf("configuration file not found: create %q", path)
 	}
 	if err != nil {
 		return Config{}, errors.New("cannot access configuration file")

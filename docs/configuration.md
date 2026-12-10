@@ -4,7 +4,7 @@
 
 默认将进程当前目录作为工作区；可用 `--workspace DIR` 指定其他目录，如 `flashclaw --workspace /path/to/workspace`。使用 `login` 时，参数必须放在子命令前。旧 `--config` 已移除，没有别名。
 
-从[示例工作区](../examples/workspace/)复制模板。默认读取工作区根目录的 `flashclaw.yaml`；传入 `--data-dir` 时只从该数据目录读取同名文件。未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
+从[示例工作区](../examples/workspace/)复制模板。把正式 `flashclaw.yaml` 放在数据目录（默认 `/root/flashclaw/data/`，可用 `--data-dir` 覆盖）。服务和 `login` 只从有效数据目录读取配置，不回退到工作区；帮助和版本命令不读取配置。未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
 Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。Bot 原样保留用户提示，在其后依次追加内置的共用说明 `FLASHCLAW.md` 和对应渠道的补充说明（`FLASHCLAW_TELEGRAM.md` 或 `FLASHCLAW_FEISHU.md`）。现有工作区可直接使用。记忆开启时，Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
 
@@ -161,16 +161,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 
 ## 数据与凭据路径
 
-只选择 `--workspace` 不会改变 SQLite 或 OAuth 凭据的位置，也不会迁移任何状态文件。未指定 `--data-dir` 时：
-
-- `storage.db_path`：Telegram 和飞书共用主库。默认用 `$XDG_STATE_HOME/flashclaw/flashclaw.sqlite3`（仅当 `XDG_STATE_HOME` 为绝对路径），否则用 `~/.local/state/flashclaw/flashclaw.sqlite3`。相对路径仍以**进程当前目录**为准，不是 `--workspace` 指定的目录。
-- `codex.state_dir`：显式填写时必须是绝对路径；省略则沿用系统用户配置目录下的 `flashclaw/codex`。见 [Codex OAuth](codex-oauth.md)。
-
-- Langfuse 追踪队列位于工作区的 `data/queue/langfuse-observations/`。记忆待办保存在主库。见[工作区记忆](workspace-memory.md#运维与恢复)和[模型内容追踪](model-tracing.md)。
-
-### 独立运行数据目录
-
-使用 `flashclaw --workspace /path/flashclaw/workspace --data-dir /path/flashclaw/data` 启用分离布局。先建好两个目录，`data/` 权限设为 `0700`；两者不能互相嵌套。`login` 使用同样的启动参数。布局如下：
+工作区与运行数据目录始终分离。不传 `--data-dir` 等同显式传 `/root/flashclaw/data/`；其他路径用 `--data-dir DIR` 指定。先建好两个目录，数据目录权限设为 `0700`；两者不能互相嵌套。服务和 `login` 使用同一目录规则。布局如下：
 
 | 路径 | 内容 |
 | --- | --- |
@@ -180,18 +171,23 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `data/credentials/codex/` | 默认的 Codex OAuth 状态 |
 | `data/queue/langfuse-observations/` | Langfuse 主队列和重试队列 |
 | `data/memory/` | 自动生成的日、周、月记忆 |
+| `data/log/` | [本机服务日志](service-logs.md) |
 | `data/media/` | Telegram 既有工作区媒体路径 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |
 
 显式的 `storage.db_path` 和 `codex.state_dir` 仍有效。启用内容追踪时，OTLP 队列保存在 `--data-dir` 下的私有目录。
 
-正常启动会在新库及其配套文件均不存在时自动创建 `flashclaw.sqlite3` 和所需目录。旧双库部署先按[空库切换说明](sqlite-cutover.md)停服并备份；新版不读取或导入旧数据库。已启用的单库会在服务启动时自动迁移并保留数据，见[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。图片文件保存到 `<data-dir>/image/<前两位>/<图片ID>`；没设置 `--data-dir` 时用工作区的 `image/`。SQLite 按会话检查图片访问权限。Telegram 和飞书的新普通附件写入数据目录（未分离时为工作区）的 `media/inbound/YYMMDD_hhmmss/<文件名>`。SQLite 按会话核验已登记的附件引用。数据库同级已有的 `flashclaw.sqlite3.media/` 继续供旧附件和旧图片回读。Telegram 和飞书的正常停服续跑标记保存在同一 SQLite 库中。旧 Telegram 重启标记目录可人工清理，服务会保留目录原样。
+正常启动会在新库及其配套文件均不存在时自动创建 `flashclaw.sqlite3` 和所需目录。旧双库部署先按[空库切换说明](sqlite-cutover.md)停服并备份；新版不读取或导入旧数据库。已启用的单库会在服务启动时自动迁移并保留数据，见[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)。显式 `storage.db_path` 的文件名也必须是 `flashclaw.sqlite3`。图片文件保存到 `<data-dir>/image/<前两位>/<图片ID>`。SQLite 按会话检查图片访问权限。Telegram 和飞书的新普通附件写入数据目录的 `media/inbound/YYMMDD_hhmmss/<文件名>`。SQLite 按会话核验已登记的附件引用。数据库同级已有的 `flashclaw.sqlite3.media/` 继续供旧附件和旧图片回读。Telegram 和飞书的正常停服续跑标记保存在同一 SQLite 库中。旧 Telegram 重启标记目录可人工清理，服务会保留目录原样。
 
-新附件、图片和自动生成的记忆在写入时按需创建所需的子目录。对显式配置的数据目录，`write_file` 的 `create=true` 也会逐级创建缺失的真实父目录；数据目录本身须预先存在。覆盖和插入仍要求目标文件存在并通过版本检查。运行中的 SQLite 数据库和追踪队列依赖已打开的文件及其配套状态，删除后需按各自的恢复流程处理。已删除的 OAuth 凭据需要重新登录。
+新附件、图片和自动生成的记忆在写入时按需创建所需的子目录。对有效数据目录，`write_file` 的 `create=true` 也会逐级创建缺失的真实父目录；数据目录本身须预先存在。覆盖和插入仍要求目标文件存在并通过版本检查。运行中的 SQLite 数据库和追踪队列依赖已打开的文件及其配套状态，删除后需按各自的恢复流程处理。已删除的 OAuth 凭据需要重新登录。
+
+## 从旧的不带 `--data-dir` 启动方式升级
+
+已经显式传 `--data-dir` 的实例无需改变目录。旧版未传该参数的实例，升级前应先停服并备份配置、已有 SQLite 数据库及其配套状态、凭据和运行数据。新版本不自动迁移路径：将正式配置放到选定的数据目录，并确认 `storage.db_path` 仍指向原有单库（可使用绝对路径；旧布局的默认位置是 `$XDG_STATE_HOME/flashclaw/flashclaw.sqlite3` 或 `~/.local/state/flashclaw/flashclaw.sqlite3`），否则可能启动一个空库。按需保留原有 `codex.state_dir`，并核对 Copilot 凭据、媒体及记忆等运行数据的位置后再启动。不支持沿用旧双库；见[空库切换说明](sqlite-cutover.md)。
 
 ## 从 `--config` 升级（systemd）
 
-保留原 YAML 配置并命名为 `flashclaw.yaml`，准备非空 UTF-8 的 `prompts/DEFAULT.md`。将服务单元的 `--config` 替换为 `--workspace`，再按[单库切换说明](sqlite-cutover.md)准备数据库。显式设置 `storage.db_path` 时建议使用新库的绝对路径，不沿用指向旧库的路径。沿用现有 OAuth 状态目录。
+将原 YAML 配置放入有效数据目录并命名为 `flashclaw.yaml`，准备非空 UTF-8 的 `prompts/DEFAULT.md`。将服务单元的 `--config` 替换为 `--workspace`，再按[单库切换说明](sqlite-cutover.md)准备数据库。显式设置 `storage.db_path` 时建议使用新库的绝对路径，不沿用指向旧库的路径。沿用现有 OAuth 状态目录。
 
 ## 旧环境变量对照
 

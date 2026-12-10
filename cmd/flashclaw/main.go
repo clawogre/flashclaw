@@ -51,11 +51,17 @@ func main() {
 
 const usage = "usage: flashclaw [--workspace dir] [--data-dir dir] [login [provider-id]] | flashclaw --version"
 
-func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) (result error) {
+const defaultDataDir = "/root/flashclaw/data/"
+
+func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Writer) error {
+	return dispatchWithDefaultDataDir(ctx, logger, args, out, defaultDataDir)
+}
+
+func dispatchWithDefaultDataDir(ctx context.Context, logger *zap.Logger, args []string, out io.Writer, fallbackDataDir string) (result error) {
 	flags := flag.NewFlagSet("flashclaw", flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	dir := flags.String("workspace", ".", "workspace directory")
-	data := flags.String("data-dir", "", "private runtime data directory")
+	data := flags.String("data-dir", fallbackDataDir, "private runtime data directory")
 	showVersion := flags.Bool("version", false, "print the build version and exit")
 	if err := flags.Parse(args); errors.Is(err, flag.ErrHelp) {
 		_, err := fmt.Fprintln(out, usage)
@@ -76,6 +82,9 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if *dir == "" {
 		return errors.New("--workspace requires a non-empty directory")
 	}
+	if strings.TrimSpace(*data) == "" {
+		return errors.New("--data-dir requires a non-empty directory")
+	}
 	layout, err := workspace.ResolveLayout(*dir, *data)
 	if err != nil {
 		return err
@@ -83,11 +92,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if flags.NArg() == 0 {
 		logCtx, cancel := context.WithCancelCause(ctx)
 		defer cancel(nil)
-		dataDir := layout.DataDir
-		if dataDir == "" {
-			dataDir = filepath.Join(layout.WorkDir, "data")
-		}
-		daily, err := servicelog.Open(logCtx, filepath.Join(dataDir, "log"), logger, cancel)
+		daily, err := servicelog.Open(logCtx, filepath.Join(layout.DataDir, "log"), logger, cancel)
 		if err != nil {
 			return err
 		}
@@ -105,7 +110,7 @@ func dispatch(ctx context.Context, logger *zap.Logger, args []string, out io.Wri
 	if err != nil {
 		return err
 	}
-	if layout.DataDir != "" && strings.TrimSpace(cfg.Codex.StateDir) == "" {
+	if strings.TrimSpace(cfg.Codex.StateDir) == "" {
 		cfg.Codex.StateDir = filepath.Join(layout.DataDir, "credentials", "codex")
 	}
 	if flags.NArg() == 2 {
