@@ -666,8 +666,9 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(b.receiver(q))
 	handler.OnP2CardActionTrigger(b.menus.callback(q, b.questions))
+	registerIgnoredNotifications(handler, logger)
 	ws := larkws.NewClient(cfg.AppID, cfg.AppSecret, larkws.WithDomain(lark.FeishuBaseUrl),
-		larkws.WithLogger(quietSDK{}), larkws.WithEventHandler(handler),
+		larkws.WithLogger(callbackSDKLogger{logger: logger}), larkws.WithEventHandler(handler),
 		larkws.WithOnReady(func() {
 			storage.RegisterConnection("feishu", cfg.AppID, cfg.UserOpenID, b.authorizeIdentity)
 			logger.Info("Feishu connection ready")
