@@ -33,7 +33,7 @@ func TestFeishuNotificationAcknowledgments(t *testing.T) {
 		business.Add(1)
 		logs := raw().All()
 		if assert.NotEmpty(t, logs, "log the callback before invoking the message handler") {
-			assert.Equal(t, string(event.EventReq.Body), logs[len(logs)-1].ContextMap()["payload"])
+			assert.Equal(t, string(event.Body), logs[len(logs)-1].ContextMap()["payload"])
 		}
 		if event.EventV2Base.Header.EventID == "business-error" {
 			return errors.New("synthetic business failure")
