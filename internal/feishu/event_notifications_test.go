@@ -73,7 +73,8 @@ func TestFeishuNotificationAcknowledgments(t *testing.T) {
 	defer func() {
 		stop()
 		select {
-		case <-done:
+		case err := <-done:
+			assert.ErrorIs(t, err, context.Canceled)
 		case <-time.After(5 * time.Second):
 			t.Error("synthetic Feishu WebSocket did not stop")
 		}
