@@ -256,15 +256,14 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		var followUps []string
 		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts)}
-		var summaryParts []string
-		// The proxy may forward standard summary events without supporting the
-		// optional request parameter. Recognize the typed events, not aliases.
-		if reasoning["summary"] != "" || (m.local != nil && conversation.HasReasoningSummarySink(ctx)) {
-			options.reportSummary = func(text string) { summaryParts = append(summaryParts, text) }
+		// Only the OAuth contract explicitly requests public summaries. A local
+		// proxy may rename private reasoning into similarly named events, and the
+		// loopback protocol gives no trustworthy source marker to distinguish it.
+		if reasoning["summary"] != "" {
+			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
-			conversation.ReportReasoning(ctx, strings.Join(summaryParts, "\n"), "")
 			var err error
 			if ctx.Err() == nil {
 				followUps, err = conversation.TakeFollowUps(ctx)

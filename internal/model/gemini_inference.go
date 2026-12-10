@@ -205,7 +205,8 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 	if media != "text/event-stream" {
 		return choice, errGeminiStream
 	}
-	choice, err = g.readStream(resp.Body, name, generation, operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation))
+	choice, err = g.readStream(resp.Body, name, generation,
+		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation))
 	if requestCtx.Err() != nil {
 		return openAIChoice{}, requestCtx.Err()
 	}

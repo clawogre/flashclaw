@@ -416,3 +416,39 @@ func TestFeishuProgressCardMarkdownExtensionsStayLiteral(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, "`17:54:01` 💬 **最新提交** `CI` \\<person id='ou_fixture'>\\</person> \\<link url='fixture'&gt;cap\\</link&gt;", content)
 }
+
+func TestFeishuLongSummarySegmentsAreNotDroppedByCardBudget(t *testing.T) {
+	var history progressHistory
+	head := strings.Repeat("甲", 100)
+	tail := strings.Repeat("乙", 5000) + "末尾"
+	summary := head + "\n" + tail
+	entries := turnprogress.SummaryEntries(summary)
+	require.GreaterOrEqual(t, len(entries), 2)
+
+	// Use the same sink path as a live turn: overflow entries are sealed into
+	// separate cards instead of being dropped from the bounded current card.
+	history.appendSummary(time.Unix(0, 0), entries)
+
+	var cards []string
+	for {
+		_, content, sealed := history.next()
+		if content != "" {
+			cards = append(cards, content)
+		}
+		if !sealed {
+			break
+		}
+	}
+	require.GreaterOrEqual(t, len(cards), 2)
+	require.Contains(t, cards[0], head)
+
+	var visible strings.Builder
+	for _, card := range cards {
+		for line := range strings.SplitSeq(card, "\n") {
+			line = strings.TrimPrefix(line, "08:00:00 ")
+			line = strings.TrimPrefix(line, "🧠 ")
+			visible.WriteString(line)
+		}
+	}
+	require.Equal(t, head+tail, visible.String())
+}

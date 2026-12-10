@@ -50,15 +50,44 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	if h.waitingForClaim {
 		return
 	}
-	if summary {
-		if h.summaries == turnprogress.MaxSummaryLines {
-			return
-		}
-		h.summaries++
-	} else {
+	if !summary {
 		line = turnprogress.SingleLine(line)
 	}
 	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
+}
+
+// appendSummary preserves a complete source summary across physical progress
+// cards when a bounded card cannot hold the next split entry.
+func (h *progressHistory) appendSummary(at time.Time, entries []string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, entry := range entries {
+		line := turnprogress.Timestamp(at, entry)
+		units := turnprogress.UTF16Units(line)
+		if len(h.lines) != 0 && h.units+1+units > turnprogress.MaxUTF16 {
+			h.sealed = append(h.sealed, h.contentLocked())
+			h.receipt = conversation.RecoveryProgress{}
+			h.lines, h.units = nil, 0
+		}
+		h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
+	}
+}
+
+func (h *progressHistory) contentLocked() string {
+	if h.header == "" {
+		return strings.Join(h.lines, "\n")
+	}
+	lines, units := h.lines, h.units
+	budget := turnprogress.MaxUTF16 - turnprogress.UTF16Units(h.header) - 1
+	for units > budget && len(lines) > 1 {
+		units -= turnprogress.UTF16Units(lines[0]) + 1
+		lines = lines[1:]
+	}
+	body := turnprogress.LimitLine("", strings.Join(lines, "\n"), budget)
+	if body == "" {
+		return h.header
+	}
+	return h.header + "\n" + body
 }
 
 func (h *progressHistory) appendTickers(at time.Time, events []conversation.TickerEvent) {
@@ -140,7 +169,15 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 
 	observed := turnprogress.Observe(ctx,
 		func(text string) {
-			history.append(time.Now(), turnprogress.SummaryEntry(text), true)
+			at := time.Now()
+			history.mu.Lock()
+			if history.summaries == turnprogress.MaxSummaryLines {
+				history.mu.Unlock()
+				return
+			}
+			history.summaries++
+			history.mu.Unlock()
+			history.appendSummary(at, turnprogress.SummaryEntries(text))
 		},
 		func(text string) {
 			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)

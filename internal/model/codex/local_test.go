@@ -112,9 +112,8 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 		assert.JSONEq(t, `{"path":"fixture.txt"}`, args)
 		return "fixture result"
 	})
-	var summaries []string
-	ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) {
-		summaries = append(summaries, text)
+	ctx := conversation.WithReasoningSummarySink(t.Context(), func(string) {
+		t.Error("local proxy must not publish unverified reasoning as a public summary")
 	})
 	previous := "previous result"
 	reply, err := m.Complete(ctx, []conversation.Message{
@@ -127,7 +126,6 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Final reply", reply)
 	assert.Equal(t, 2, requests)
-	assert.Equal(t, []string{"Fixture reasoning"}, summaries)
 }
 
 func TestLocalProxyStreamRequiresCompletion(t *testing.T) {

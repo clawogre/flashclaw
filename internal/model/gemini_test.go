@@ -137,7 +137,7 @@ func TestGeminiCatalogAndInferenceRequestTimeouts(t *testing.T) {
 	_, err := g.catalogPage(t.Context(), "")
 	require.NoError(t, err)
 	_, err = g.chat(t.Context(), []byte(`{}`), true, "model.complete", "gemini-2.5-flash",
-		func(string) error { return nil }, func(openAIChoice) error { return nil })
+		func(openAIChoice) error { return nil })
 	require.NoError(t, err)
 	require.Len(t, observed, 2)
 	assert.Equal(t, http.MethodGet, observed[0].method)
@@ -533,4 +533,34 @@ func TestGeminiConfiguredVisualChatBudget(t *testing.T) {
 		}
 	}
 	require.Equal(t, 1, calls)
+}
+
+func TestGeminiAliasReportsReturnedThoughtWithoutRequestingIt(t *testing.T) {
+	var requestBody string
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		raw, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		requestBody = string(raw)
+		assert.Equal(t, "/v1beta/models/gemini-flash-latest:streamGenerateContent", r.URL.Path)
+		w := httptest.NewRecorder()
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = fmt.Fprint(w, `data: {"candidates":[{"content":{"role":"model","parts":[{"text":"Public thought from alias","thought":true},{"text":"final reply"}]},"finishReason":"STOP"}]}`+"\n\n")
+		return w.Result(), nil
+	})
+	p, err := g.NewModel("gemini-flash-latest", "fixture instructions")
+	require.NoError(t, err)
+
+	var progress []string
+	ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { progress = append(progress, text) })
+	reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture question"}})
+	require.NoError(t, err)
+	assert.Equal(t, "final reply", reply)
+
+	// The alias is outside the known thinking families, so the client must not
+	// proactively request thoughts; a thought the provider still returns is
+	// protocol-marked public summary and is surfaced through the sink anyway.
+	assert.False(t, geminiThoughtSummaries("gemini-flash-latest"))
+	assert.NotContains(t, requestBody, "includeThoughts")
+	assert.NotContains(t, requestBody, "thinkingConfig")
+	assert.Equal(t, []string{"Public thought from alias"}, progress)
 }

@@ -44,13 +44,103 @@ func SingleLine(text string) string {
 	return strings.ReplaceAll(conversation.NormalizeReasoningLines(text), "\n", " ")
 }
 
-// SummaryEntry keeps provider Markdown and line breaks within the display budget.
+// SummaryEntry returns the first physical entry for a provider summary. Short
+// summaries, including multi-line ones, stay in one entry and keep their line
+// breaks; only summaries beyond one channel message overflow into the extra
+// entries produced by SummaryEntries.
 func SummaryEntry(text string) string {
-	text = strings.TrimSpace(conversation.NormalizeReasoningLines(text))
-	if text == "" {
+	entries := SummaryEntries(text)
+	if len(entries) == 0 {
 		return ""
 	}
-	return LimitLine("🧠 ", text, MaxUTF16-len(timestampLayout))
+	return entries[0]
+}
+
+// SummaryEntries preserves a complete public summary across one or more
+// physical progress entries. The first entry keeps as many whole lines as fit
+// in one channel message, retaining their line breaks. Overflow lines start a
+// new entry that channels publish as a separate message or card. A single line
+// longer than the budget is hard-split on UTF-16 units. Every entry, once the
+// channel prepends its timestamp, stays within MaxUTF16.
+func SummaryEntries(text string) []string {
+	text = strings.TrimSpace(conversation.NormalizeReasoningLines(text))
+	if text == "" {
+		return nil
+	}
+	const entryBudget = MaxUTF16 - len(timestampLayout)
+	var entries []string
+	var cur strings.Builder
+	curUnits := 0
+	flush := func() {
+		if cur.Len() != 0 {
+			entries = append(entries, cur.String())
+			cur.Reset()
+			curUnits = 0
+		}
+	}
+	for line := range strings.SplitSeq(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		for line != "" {
+			overhead := 1 // separator before a continued line in this entry
+			if cur.Len() == 0 {
+				overhead = UTF16Units(summaryPrefix)
+			}
+			if curUnits+overhead+UTF16Units(line) <= entryBudget {
+				if cur.Len() == 0 {
+					cur.WriteString(summaryPrefix)
+				} else {
+					cur.WriteByte('\n')
+				}
+				curUnits += overhead
+				cur.WriteString(line)
+				curUnits += UTF16Units(line)
+				break
+			}
+			if cur.Len() != 0 {
+				// Seal the current entry and retry the whole line on a fresh one.
+				flush()
+				continue
+			}
+			// A single line exceeds one entry: hard-split on UTF-16 units.
+			chunk, rest := splitUTF16Line(line, entryBudget-UTF16Units(summaryPrefix))
+			if chunk == "" {
+				flush()
+				return entries
+			}
+			cur.WriteString(summaryPrefix)
+			curUnits = UTF16Units(summaryPrefix)
+			cur.WriteString(chunk)
+			curUnits += UTF16Units(chunk)
+			flush()
+			line = rest
+		}
+	}
+	flush()
+	return entries
+}
+
+const summaryPrefix = "🧠 "
+
+func splitUTF16Line(line string, budget int) (chunk, rest string) {
+	if UTF16Units(line) <= budget {
+		return line, ""
+	}
+	units := 0
+	cut := 0
+	for i, r := range line {
+		size := utf16.RuneLen(r)
+		if units+size > budget {
+			cut = i
+			break
+		}
+		units += size
+	}
+	if cut == 0 {
+		return "", line
+	}
+	return line[:cut], strings.TrimSpace(line[cut:])
 }
 
 func ToolRoundTextLine(text string) string {

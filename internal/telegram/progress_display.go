@@ -15,6 +15,7 @@ type progressLine struct {
 	text               string
 	literal            bool
 	multiline          bool
+	newSegment         bool
 	ticker             *tickerNotice
 	at                 time.Time
 	resume             bool

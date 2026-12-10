@@ -49,7 +49,8 @@ func summaryTestComplete(ctx context.Context, m *Model) (string, error) {
 	return m.Complete(ctx, []conversation.Message{{Role: "user", Content: "test"}})
 }
 
-func TestReasoningSummaryCombinesCompletedPublicParts(t *testing.T) {
+func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
+	allowTerminal := make(chan struct{})
 	reported := make(chan string, maxReasoningSummaryParts)
 	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
 		summaryTestRequest(t, r, true)
@@ -70,6 +71,15 @@ func TestReasoningSummaryCombinesCompletedPublicParts(t *testing.T) {
 			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":0,"text":" public A ","encrypted_content":"opaque"}`,
 			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":0,"part":{"type":"summary_text","text":"duplicate of A"}}`,
 		)
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("flush: %v", err)
+			return
+		}
+		select {
+		case <-allowTerminal:
+		case <-r.Context().Done():
+			return
+		}
 		summaryTestEvents(w,
 			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":1,"part":{"type":"summary_text","text":"public B"}}`,
 			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":1,"text":"duplicate of B"}`,
@@ -87,17 +97,32 @@ func TestReasoningSummaryCombinesCompletedPublicParts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { reported <- text })
-	reply, err := summaryTestComplete(ctx, m)
-	close(reported)
+	type result struct {
+		text string
+		err  error
+	}
+	finished := make(chan result, 1)
+	go func() { text, err := summaryTestComplete(ctx, m); finished <- result{text, err} }()
 	var got []string
+	select {
+	case first := <-reported:
+		got = append(got, first)
+	case r := <-finished:
+		t.Fatalf("completed before summary: %q, %v", r.text, r.err)
+	case <-ctx.Done():
+		t.Fatal("no summary arrived before completion")
+	}
+	close(allowTerminal)
+	r := <-finished
+	close(reported)
 	for text := range reported {
 		got = append(got, text)
 	}
-	if want := []string{"public A\npublic B\nend-only\npublic A"}; !slices.Equal(got, want) {
+	if want := []string{"public A", "public B", "end-only", "public A"}; !slices.Equal(got, want) {
 		t.Errorf("summaries = %q, want %q", got, want)
 	}
-	if err != nil || reply != "final answer" {
-		t.Fatalf("wrong completion: %q, %v", reply, err)
+	if r.err != nil || r.text != "final answer" {
+		t.Fatalf("wrong completion: %q, %v", r.text, r.err)
 	}
 }
 

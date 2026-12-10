@@ -102,8 +102,20 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}
 	reportSummary := func(summary string) {
 		at := time.Now()
-		if line := turnprogress.SummaryEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
-			queueAt(at, progressLine{text: line, multiline: true})
+		entries := turnprogress.SummaryEntries(summary)
+		if len(entries) == 0 {
+			return
+		}
+		// Count each non-empty logical summary once, including reports beyond
+		// the display cap, before deciding whether to publish its entries.
+		if telemetry.receive(false) > reasoningSummaryMaxLines {
+			return
+		}
+		for i, line := range entries {
+			// The first entry, including its internal line breaks, is coalesced
+			// into the message already being edited. Only an overflow entry from
+			// a summary longer than one message opens a new physical message.
+			queueAt(at, progressLine{text: line, multiline: true, newSegment: i > 0})
 		}
 	}
 	reportToolRoundText := func(text string) {
@@ -321,6 +333,12 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				return
 			}
 		case line := <-reports:
+			if line.newSegment && current.id != 0 {
+				if !publish() {
+					return
+				}
+				message, current = new(progressMessage), progressMessage{}
+			}
 			queue(line)
 			if current.id == 0 {
 				if !publish() {
