@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -110,6 +111,39 @@ func TestGeminiCatalog(t *testing.T) {
 	assert.True(t, entries[0].Stale)
 	assert.True(t, entries[1].Stale)
 	assert.False(t, entries[2].Stale)
+}
+
+func TestGeminiCatalogAndInferenceRequestTimeouts(t *testing.T) {
+	type observedRequest struct {
+		method   string
+		started  time.Time
+		deadline time.Time
+	}
+	var observed []observedRequest
+	g := geminiFixtureTransport(t, func(r *http.Request) (*http.Response, error) {
+		deadline, ok := r.Context().Deadline()
+		require.True(t, ok, "Gemini requests must carry an explicit deadline")
+		observed = append(observed, observedRequest{method: r.Method, started: time.Now(), deadline: deadline})
+		w := httptest.NewRecorder()
+		if r.Method == http.MethodGet {
+			_, _ = io.WriteString(w, `{"models":[]}`)
+		} else {
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n")
+		}
+		return w.Result(), nil
+	})
+
+	_, err := g.catalogPage(t.Context(), "")
+	require.NoError(t, err)
+	_, err = g.chat(t.Context(), []byte(`{}`), true, "model.complete", "gemini-2.5-flash",
+		func(string) error { return nil }, func(openAIChoice) error { return nil })
+	require.NoError(t, err)
+	require.Len(t, observed, 2)
+	assert.Equal(t, http.MethodGet, observed[0].method)
+	assert.WithinDuration(t, observed[0].started.Add(geminiCatalogRequestTimeout), observed[0].deadline, time.Second)
+	assert.Equal(t, http.MethodPost, observed[1].method)
+	assert.WithinDuration(t, observed[1].started.Add(InferenceRequestTimeout), observed[1].deadline, time.Second)
 }
 
 func TestGeminiCatalogPageLimit(t *testing.T) {

@@ -172,7 +172,9 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 		return choice, err
 	}
 	defer release()
-	resp, err := g.request(dispatch, http.MethodPost, "/models/"+name+":streamGenerateContent?alt=sse", body)
+	requestCtx, cancel := context.WithTimeout(dispatch, InferenceRequestTimeout)
+	defer cancel()
+	resp, err := g.request(requestCtx, http.MethodPost, "/models/"+name+":streamGenerateContent?alt=sse", body)
 	if err != nil {
 		return choice, err
 	}
@@ -195,8 +197,8 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 		return choice, errGeminiStream
 	}
 	choice, err = g.readStream(resp.Body, name, generation, rejectEcho, IsBackgroundMemory(operation))
-	if dispatch.Err() != nil {
-		return openAIChoice{}, dispatch.Err()
+	if requestCtx.Err() != nil {
+		return openAIChoice{}, requestCtx.Err()
 	}
 	if err != nil {
 		return choice, err

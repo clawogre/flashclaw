@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	jsonv2 "encoding/json/v2"
 
@@ -18,9 +19,10 @@ import (
 )
 
 const (
-	geminiBase         = "https://generativelanguage.googleapis.com/v1beta"
-	geminiCatalogPages = 16
-	geminiInlineLimit  = 20_000_000
+	geminiBase                  = "https://generativelanguage.googleapis.com/v1beta"
+	geminiCatalogPages          = 16
+	geminiInlineLimit           = 20_000_000
+	geminiCatalogRequestTimeout = 45 * time.Second
 )
 
 var (
@@ -135,11 +137,13 @@ type geminiModelPage struct {
 }
 
 func (g *Gemini) catalogPage(ctx context.Context, token string) (geminiModelPage, error) {
+	requestCtx, cancel := context.WithTimeout(ctx, geminiCatalogRequestTimeout)
+	defer cancel()
 	query := url.Values{"pageSize": {"100"}}
 	if token != "" {
 		query.Set("pageToken", token)
 	}
-	resp, err := g.request(ctx, http.MethodGet, "/models?"+query.Encode(), nil)
+	resp, err := g.request(requestCtx, http.MethodGet, "/models?"+query.Encode(), nil)
 	if err != nil {
 		return geminiModelPage{}, err
 	}
@@ -148,8 +152,8 @@ func (g *Gemini) catalogPage(ctx context.Context, token string) (geminiModelPage
 		return geminiModelPage{}, fmt.Errorf("Gemini catalog HTTP status %d", resp.StatusCode)
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
-	if err != nil && ctx.Err() != nil {
-		return geminiModelPage{}, ctx.Err()
+	if err != nil && requestCtx.Err() != nil {
+		return geminiModelPage{}, requestCtx.Err()
 	}
 	var page geminiModelPage
 	if err != nil || len(raw) > maxResponseBytes || jsonv2.Unmarshal(raw, &page) != nil {

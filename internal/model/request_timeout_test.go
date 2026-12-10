@@ -19,7 +19,7 @@ func TestProviderInferenceRequestTimeouts(t *testing.T) {
 
 	gemini, err := NewGemini(geminiFixtureKey, nil)
 	require.NoError(t, err)
-	assert.Equal(t, 5*time.Minute, gemini.http.Timeout)
+	assert.Equal(t, InferenceRequestTimeout, gemini.http.Timeout)
 
 	copilot := NewCopilotSession(t.TempDir())
 	assert.Equal(t, 90*time.Second, copilot.client.Timeout, "control-plane timeout")
