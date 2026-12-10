@@ -42,8 +42,7 @@ func main() {
 	if err := dispatch(ctx, logger, os.Args[1:], os.Stdout); err != nil {
 		logger.Error("FlashClaw stopped", zap.String("reason", err.Error()))
 		stop()
-		var logErr *servicelog.ActiveError
-		if errors.As(err, &logErr) {
+		if _, ok := errors.AsType[*servicelog.ActiveError](err); ok {
 			os.Exit(73) // systemd must not retry a service that cannot log.
 		}
 		os.Exit(1)
