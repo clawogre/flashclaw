@@ -144,10 +144,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 				return
 			}
 			defer r.MultipartForm.RemoveAll()
-			text := r.FormValue("text")
-			if method == "sendRichMessage" {
-				text = testRichMarkdown(t, r.FormValue("rich_message"))
-			}
+			text := testDisplayText(t, r.MultipartForm.Value)
 			select {
 			case displays <- display{method, text, r.FormValue("message_id"), r.FormValue("message_thread_id")}:
 			case <-r.Context().Done():
@@ -162,7 +159,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 	}))
 	defer srv.Close()
-	b, err := bot.New("100:summary-test", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, srv.Client()))
+	b, err := bot.New("100:summary-test", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{srv.Client()}))
 	require.NoError(t, err)
 	const first, second, answer = "先核对输入", "再核对边界条件", "最终回复"
 	dir := t.TempDir()
@@ -215,7 +212,7 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		}
 	}
 	sent := next()
-	if sent.method != "sendMessage" || progressTextWithoutTimestamps(t, sent.text) != "🧠 "+first || sent.topic != "42" {
+	if sent.method != "sendRichMessage" || progressTextWithoutTimestamps(t, sent.text) != "🧠 "+first || sent.topic != "42" {
 		t.Fatalf("first send = %+v", sent)
 	}
 	close(release)

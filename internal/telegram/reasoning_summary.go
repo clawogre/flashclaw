@@ -16,7 +16,7 @@ import (
 
 const (
 	reasoningSummaryMaxLines       = turnprogress.MaxSummaryLines
-	turnProgressMaxUTF16           = turnprogress.MaxUTF16 // Conservative text limit, also used for entity ranges.
+	turnProgressMaxUTF16           = turnprogress.MaxUTF16
 	turnProgressQueueLines         = 256
 	reasoningSummaryEditInterval   = time.Second
 	reasoningSummaryRequestTimeout = 3 * time.Second
@@ -66,7 +66,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		default:
 		}
 		if line.ticker == nil {
-			line.text = turnprogress.Timestamp(at, line.text)
+			line.text = turnprogress.Timestamp(at, turnprogress.SingleLine(line.text))
 		} else {
 			line.at = at
 		}
@@ -99,7 +99,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}
 	reportSummary := func(summary string) {
 		at := time.Now()
-		if line := turnprogress.SummaryEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
+		if line := turnprogress.SummaryMarkdownEntry(summary); line != "" && telemetry.receive(false) <= reasoningSummaryMaxLines {
 			queueAt(at, progressLine{text: line})
 		}
 	}
@@ -113,7 +113,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		at := time.Now()
 		if line := turnprogress.ToolActivityLine(name, detail); line != "" {
 			telemetry.receive(true)
-			queueAt(at, progressLine{text: line})
+			queueAt(at, progressLine{text: line, literal: true})
 		}
 	}
 	reportCompaction := func(event conversation.CompactionProgress) {
@@ -190,7 +190,9 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		trackLatest = trackLatest || line.ticker != nil
 	}
 	prepare := func() (progressMessage, map[*tickerNotice]bool, bool) {
-		next := progressMessage{id: current.id, lines: slices.Clone(current.lines), units: current.units}
+		next := current
+		next.lines = slices.Clone(current.lines)
+		next.literal = slices.Clone(current.literal)
 		var notices map[*tickerNotice]bool
 		changed := false
 		for _, line := range batch {
@@ -205,15 +207,15 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			}
 			text := line.text
 			if line.ticker != nil {
-				text = turnprogress.TickerEntry(line.at, line.ticker.event, line.resume, line.ticker.display.Load() == nil)
+				event := line.ticker.event
+				event.Name = turnprogress.SingleLine(event.Name)
+				text = turnprogress.TickerEntry(line.at, event, line.resume, line.ticker.display.Load() == nil)
 			}
-			next.append(text)
+			next.append(text, line.literal || line.ticker != nil)
 			changed = true
 		}
 		return next, notices, changed
 	}
-	disablePreview := true
-	preview := &models.LinkPreviewOptions{IsDisabled: &disablePreview}
 	publish := func() bool {
 		if ctx.Err() != nil {
 			return false
@@ -238,18 +240,15 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			batch = batch[:0]
 			return true
 		}
-		text := strings.Join(next.lines, "\n")
-		entities := []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: next.units}}
+		snapshot := next.snapshot(version.number)
+		rich := richProgress(snapshot.Text, snapshot.literalLines...)
 		completion := slices.ContainsFunc(batch, func(line progressLine) bool { return line.compactionComplete })
 		sent := next.id == 0
 		if sent {
 			telemetry.submitted(&telemetry.delivery.send)
 			m, err := queueTelegramMessage(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.send, completion)()
-				m, err := b.SendMessage(request, &bot.SendMessageParams{
-					ChatID: k.ChatID, MessageThreadID: k.ThreadID, Text: text,
-					Entities: entities, LinkPreviewOptions: preview,
-				})
+				m, err := sendRichProgress(request, b, k, rich)
 				return m, confirmSend(k, m, err)
 			})
 			telemetry.finishOperation(&telemetry.delivery.send, err, "sent")
@@ -261,10 +260,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			telemetry.submitted(&telemetry.delivery.edit)
 			_, err := queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.edit, completion)()
-				m, err := b.EditMessageText(request, &bot.EditMessageTextParams{
-					ChatID: k.ChatID, MessageID: version.messageID, Text: text,
-					Entities: entities, LinkPreviewOptions: preview,
-				})
+				m, err := editRichProgress(request, b, k, version.messageID, rich)
 				if err == nil && (!acknowledgesTopic(m, k) || m.ID != version.messageID) {
 					err = errTelegramUnconfirmed
 				}
@@ -276,12 +272,13 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			}
 		}
 		if tickers != nil {
-			tickers.display.published(message, next.id, next.lines, next.units, sent, version.number)
+			tickers.display.published(message, next, sent, version.number)
 			for notice := range notices {
 				notice.display.Store(message)
 			}
 		}
-		noteShutdownProgress(ctx, next.id, text, version.number)
+		snapshot.MessageID = next.id
+		noteShutdownProgress(ctx, snapshot)
 		current = next
 		clear(batch)
 		batch = batch[:0]
@@ -342,8 +339,25 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	}
 }
 
-func (p *progressMessage) append(line string) {
+func (p *progressMessage) append(line string, literal bool) {
 	p.lines, p.units = turnprogress.AppendVisible(p.lines, p.units, line)
+	p.literal = append(p.literal, literal)
+	p.literal = p.literal[len(p.literal)-len(p.lines):]
+}
+
+func (p *progressMessage) snapshot(version uint64) acknowledgedProgress {
+	snapshot := acknowledgedProgress{MessageID: p.id, Text: strings.Join(p.lines, "\n"), version: version}
+	line := 0
+	for i, entry := range p.lines {
+		count := strings.Count(entry, "\n") + 1
+		if p.literal[i] {
+			for offset := range count {
+				snapshot.literalLines = append(snapshot.literalLines, line+offset)
+			}
+		}
+		line += count
+	}
+	return snapshot
 }
 
 func utf16Units(text string) int {

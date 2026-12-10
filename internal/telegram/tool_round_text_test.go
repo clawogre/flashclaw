@@ -85,7 +85,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 				telegramOK(w, true)
 			case "sendMessage", "editMessageText", "sendRichMessage":
 				calls <- reasoningSummaryWireCall{method, r.MultipartForm.Value}
-				if method == "sendMessage" && progressSends.Add(1) == 2 {
+				if method == "sendRichMessage" && isProgressRich(r.FormValue("rich_message")) && progressSends.Add(1) == 2 {
 					close(followUpSent)
 				}
 				telegramOK(w, map[string]int{"message_id": 100 + int(progressSends.Load())})
@@ -173,13 +173,13 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		checkProgress := func(method, id, want string) {
 			t.Helper()
 			form := nextReasoningSummaryCall(t, calls, method)
-			if got := progressTextWithoutTimestamps(t, form.Get("text")); got != want || form.Has("parse_mode") || form.Get("message_id") != id {
+			if got := progressTextWithoutTimestamps(t, testProgressText(t, form)); got != want || form.Has("parse_mode") || form.Get("message_id") != id {
 				t.Fatalf("%s = %v, want progress %q for message %q", method, form, want, id)
 			}
 		}
 		const summary = "🧠 Plan ready"
 		const timerActivity = "🗓️ 查询定时器"
-		checkProgress("sendMessage", "", summary)
+		checkProgress("sendRichMessage", "", summary)
 		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n"+timerActivity)
 		synctest.Wait()
 		select {
@@ -190,7 +190,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 		queue.enqueue(incoming{messageID: 20, text: "Also check skills"})
 		close(releaseTool)
 		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n"+timerActivity+"\n📖 加载技能 fixture")
-		checkProgress("sendMessage", "", header)
+		checkProgress("sendRichMessage", "", header)
 		checkProgress("editMessageText", "102", header+"\n💬 "+updateText+"\n📖 加载技能 fixture\n📖 加载技能 fixture")
 		if form := nextReasoningSummaryCall(t, calls, "sendRichMessage"); testRichMarkdown(t, form.Get("rich_message")) != reply || form.Get("message_thread_id") != "42" {
 			t.Fatalf("final reply = %v, want %q in topic 42", form, reply)

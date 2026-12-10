@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -28,19 +29,28 @@ func TestSendShutdownProgressRejectsUnconfirmedReceipts(t *testing.T) {
 		name, method, result string
 		id                   int
 	}{
-		{name: "send to wrong topic", method: "sendMessage", result: `{"message_id":505,"message_thread_id":43}`},
+		{name: "send to wrong topic", method: "sendRichMessage", result: `{"message_id":505,"message_thread_id":43}`},
 		{name: "edit in wrong topic", method: "editMessageText", id: 505, result: `{"message_id":505,"message_thread_id":43}`},
 		{name: "edit with missing ID", method: "editMessageText", id: 505, result: `{}`},
 		{name: "edit with wrong ID", method: "editMessageText", id: 505, result: `{"message_id":506}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
+			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 				assert.Equal(t, tc.method, method)
+				assert.Equal(t, "-1001234", r.FormValue("chat_id"))
+				if tc.id == 0 {
+					assert.Equal(t, "42", r.FormValue("message_thread_id"))
+					assert.NotContains(t, r.MultipartForm.Value, "message_id")
+				} else {
+					assert.Equal(t, strconv.Itoa(tc.id), r.FormValue("message_id"))
+					assert.NotContains(t, r.MultipartForm.Value, "message_thread_id")
+				}
+				assert.Equal(t, "> `08:12:34` "+shutdownProgressLine, testProgressMarkdown(t, r.MultipartForm.Value))
 				telegramOK(w, json.RawMessage(tc.result))
 			})...)
 			require.NoError(t, err)
 
-			progress, err := sendShutdownProgress(t.Context(), b, key, tc.id, shutdownProgressLine)
+			progress, err := sendShutdownProgress(t.Context(), b, key, tc.id, "08:12:34 "+shutdownProgressLine)
 			require.ErrorIs(t, err, errTelegramUnconfirmed)
 			assert.Equal(t, acknowledgedProgress{}, progress)
 		})
@@ -91,10 +101,11 @@ func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 				return nil, err
 			}
 			defer r.MultipartForm.RemoveAll()
-			text := r.FormValue("text")
-			if method == "sendRichMessage" {
+			text := testDisplayText(t, r.MultipartForm.Value)
+			if isProgressRich(r.FormValue("rich_message")) {
+				text = progressTextWithoutTimestamps(t, text)
+			} else if method == "sendRichMessage" {
 				assert.Len(t, history.saved, 1, "persist before delivery")
-				text = testRichMarkdown(t, r.FormValue("rich_message"))
 			}
 			select {
 			case messages <- message{method, r.FormValue("message_thread_id"), text}:
@@ -138,7 +149,7 @@ func TestShutdownFinishesValidatedReplyAndDropsQueuedOnlyTopic(t *testing.T) {
 	require.Len(t, messages, 2)
 	assert.ElementsMatch(t, []message{
 		{"sendRichMessage", "90", "saved final"},
-		{"sendMessage", "91", "🟠 已丢弃消息「  一二三四五六…」\n🟠 已丢弃消息「文件」"},
+		{"sendRichMessage", "91", "🟠 已丢弃消息「  一二三四五六…」\n🟠 已丢弃消息「文件」"},
 	}, []message{<-messages, <-messages})
 	assert.Empty(t, activeReceipt.MessageID)
 	_, claimed, err := activeRecovery.Claim(testCtx)
@@ -206,8 +217,8 @@ func TestShutdownMarksInterruptedTopicInSQLite(t *testing.T) {
 		return "", conversation.ErrShutdown
 	})
 	b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
-		if method == "sendMessage" {
-			assert.Equal(t, shutdownProgressLine, r.FormValue("text"))
+		if method == "sendRichMessage" {
+			assert.Equal(t, shutdownProgressLine, progressTextWithoutTimestamps(t, testProgressText(t, r.MultipartForm.Value)))
 			telegramOK(w, map[string]int{"message_id": 505})
 			return
 		}
@@ -235,5 +246,6 @@ func TestShutdownMarksInterruptedTopicInSQLite(t *testing.T) {
 	receipt, claimed, err := state.Claim(ctx)
 	require.NoError(t, err)
 	require.True(t, claimed)
-	assert.Equal(t, conversation.RecoveryProgress{MessageID: "505", Text: shutdownProgressLine}, receipt)
+	assert.Equal(t, "505", receipt.MessageID)
+	assert.Equal(t, shutdownProgressLine, progressTextWithoutTimestamps(t, receipt.Text))
 }

@@ -260,6 +260,13 @@ type richPhotoUploadKey struct{}
 
 func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	method := req.URL.Path[strings.LastIndexByte(req.URL.Path, '/')+1:]
+	if method == "editMessageText" && req.Context().Value(richProgressEditKey{}) != nil {
+		var err error
+		req, err = omitProgressEditText(req)
+		if err != nil {
+			return nil, err
+		}
+	}
 	upload := method == "sendPhoto" || method == "sendDocument" ||
 		(method == "sendRichMessage" && req.Context().Value(richPhotoUploadKey{}) != nil)
 	attempt, _ := req.Context().Value(outboxAttemptKey{}).(*outboxAttempt)

@@ -98,19 +98,19 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					case "sendChatAction", "setMessageReaction":
 						telegramOK(w, true)
 						return w.Result(), nil
-					case "sendRichMessage":
-						if testRichMarkdown(t, r.FormValue("rich_message")) != prose || len(r.MultipartForm.File) != 0 {
-							t.Errorf("unexpected final reply: %v", r.Form)
-						}
-						deliveries = append(deliveries, "text")
 					case "sendDocument":
 						if got := testMultipartFile(t, r, "document"); got.content != "local report" {
 							t.Errorf("unexpected document: %+v", got)
 						}
 						deliveries = append(deliveries, "file")
-					case "sendMessage", "editMessageText":
-						text := r.FormValue("text")
-						if text == attachmentContextNotice {
+					case "sendMessage", "sendRichMessage", "editMessageText":
+						text := testDisplayText(t, r.MultipartForm.Value)
+						if method == "sendRichMessage" && !isProgressRich(r.FormValue("rich_message")) {
+							if text != prose || len(r.MultipartForm.File) != 0 {
+								t.Errorf("unexpected final reply: %v", r.Form)
+							}
+							deliveries = append(deliveries, "text")
+						} else if text == attachmentContextNotice {
 							deliveries = append(deliveries, "notice")
 						} else {
 							completed := false

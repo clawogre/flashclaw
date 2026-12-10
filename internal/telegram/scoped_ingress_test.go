@@ -315,10 +315,14 @@ func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 			}
 			assert.Equal(t, fmt.Sprint(key.ChatID), r.FormValue("chat_id"))
 			respond(map[string]any{"message_id": 321, "message_thread_id": key.ThreadID, "chat": map[string]int64{"id": key.ChatID}})
-			if r.URL.Path == "/bot101:test/sendRichMessage" {
+			if r.URL.Path == "/bot101:test/sendRichMessage" && !isProgressRich(r.FormValue("rich_message")) {
 				answered <- struct{}{}
 			} else {
-				assert.Contains(t, r.FormValue("text"), restartProgressLine)
+				markdown := testProgressMarkdown(t, r.MultipartForm.Value)
+				if key.ThreadID != 0 {
+					assert.Contains(t, markdown, "> existing shutdown notice  \n")
+				}
+				assert.Regexp(t, "> `[0-9:]{8}` "+restartProgressLine+"$", markdown)
 				noticeMethods <- filepath.Base(r.URL.Path)
 			}
 		default:
@@ -354,7 +358,7 @@ func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 	}
 	require.Len(t, noticeMethods, 1)
 	if key.ThreadID == 0 {
-		assert.Equal(t, "sendMessage", <-noticeMethods)
+		assert.Equal(t, "sendRichMessage", <-noticeMethods)
 	} else {
 		assert.Equal(t, "editMessageText", <-noticeMethods)
 	}

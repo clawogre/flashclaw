@@ -150,16 +150,20 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 				case "setMessageReaction", "sendChatAction":
 					telegramOK(w, true)
 					return w.Result(), nil
-				case "sendRichMessage":
-					if testRichMarkdown(t, r.FormValue("rich_message")) != wantText || len(r.MultipartForm.File) != 0 {
-						t.Errorf("unexpected final reply: %v", r.Form)
-					}
-					sends = append(sends, method)
-				case "sendMessage", "editMessageText":
-					if text := r.FormValue("text"); text == tc.notice {
+				case "sendRichMessage", "sendMessage", "editMessageText":
+					text := testDisplayText(t, r.MultipartForm.Value)
+					switch {
+					case method == "sendRichMessage" && !isProgressRich(r.FormValue("rich_message")):
+						if text != wantText || len(r.MultipartForm.File) != 0 {
+							t.Errorf("unexpected final reply: %v", r.Form)
+						}
+						sends = append(sends, method)
+					case method == "sendMessage" && text == tc.notice:
 						sends = append(sends, "notice")
-					} else if (!tc.ticker || !strings.Contains(text, "定时器 test")) && (!tc.followUp || !strings.Contains(text, "已接入补充")) {
-						t.Errorf("unexpected notice or progress: %q", text)
+					default:
+						if (!tc.ticker || !strings.Contains(text, "定时器 test")) && (!tc.followUp || !strings.Contains(text, "已接入补充")) {
+							t.Errorf("unexpected notice or progress: %q", text)
+						}
 					}
 				case "sendDocument":
 					if got := testMultipartFile(t, r, "document"); got != (attachmentTestFile{"report.txt", content}) {
@@ -284,10 +288,17 @@ func TestServeFinalAttachmentWaitsForFinalReply(t *testing.T) {
 						return w.Result(), nil
 					case "sendMessage", "editMessageText":
 						assert.Len(t, r.MultipartForm.File, 0, "progress carried file data")
-						if strings.Contains(r.FormValue("text"), marker) {
+						if strings.Contains(testDisplayText(t, r.MultipartForm.Value), marker) {
 							sends <- "progress"
 						}
 					case "sendRichMessage":
+						if isProgressRich(r.FormValue("rich_message")) {
+							assert.Len(t, r.MultipartForm.File, 0, "progress carried file data")
+							if strings.Contains(testProgressText(t, r.MultipartForm.Value), marker) {
+								sends <- "progress"
+							}
+							break
+						}
 						if testRichMarkdown(t, r.FormValue("rich_message")) != prose || len(r.MultipartForm.File) != 0 {
 							t.Errorf("prose changed: %v", r.Form)
 						}

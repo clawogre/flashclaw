@@ -171,10 +171,14 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 					} else {
 						telegramOK(w, models.File{FilePath: fmt.Sprintf("photos/%d.png", index), FileSize: int64(len(bodies[index]))})
 					}
-				case "sendRichMessage":
-					replies++
-					if replies == 1 && testRichMarkdown(t, r.FormValue("rich_message")) != answer {
-						t.Error("wrong album reply")
+				case "sendRichMessage", "editMessageText":
+					if isProgressRich(r.FormValue("rich_message")) {
+						testProgressMarkdown(t, r.MultipartForm.Value)
+					} else {
+						replies++
+						if replies == 1 && testRichMarkdown(t, r.FormValue("rich_message")) != answer {
+							t.Error("wrong album reply")
+						}
 					}
 					telegramOK(w, models.Message{ID: 50})
 				case "sendMessage":

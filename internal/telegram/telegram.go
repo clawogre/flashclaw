@@ -602,7 +602,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 		recovery.state.Resume(ctx, logger, recovery.authorized, func(ctx context.Context, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
 			progress, err := announceRestart(ctx, b, k, previous)
 			if err == nil {
-				noteShutdownProgress(ctx, progress.MessageID, progress.Text, progress.version)
+				noteShutdownProgress(ctx, progress)
 			}
 			return recoveryReceipt(progress), err
 		}, func(ctx context.Context) {

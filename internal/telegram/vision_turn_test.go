@@ -301,13 +301,15 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 				case "getFile":
 					telegramOK(w, models.File{FilePath: "photos/fixture.png", FileSize: int64(len(pngData))})
 					return w.Result(), nil
-				case "sendRichMessage":
-					if testRichMarkdown(t, r.FormValue("rich_message")) != answer || len(r.MultipartForm.File) != 0 {
-						t.Error("expected only the photo description in the final reply")
+				case "sendRichMessage", "sendMessage", "editMessageText":
+					if method == "sendRichMessage" && !isProgressRich(r.FormValue("rich_message")) {
+						if testRichMarkdown(t, r.FormValue("rich_message")) != answer || len(r.MultipartForm.File) != 0 {
+							t.Error("expected only the photo description in the final reply")
+						}
+						deliveries = append(deliveries, "text")
+						break
 					}
-					deliveries = append(deliveries, "text")
-				case "sendMessage", "editMessageText":
-					switch text := r.FormValue("text"); {
+					switch text := testDisplayText(t, r.MultipartForm.Value); {
 					case text == attachmentContextNotice:
 						deliveries = append(deliveries, "attachment blocked")
 					case strings.Contains(text, "已接入补充"), strings.Contains(text, "定时器 report"), strings.Contains(text, "加载技能 fixture"):

@@ -209,7 +209,7 @@ func waitShellFixtureAnswer(t *testing.T, ctx context.Context, outputs <-chan co
 	t.Helper()
 	for {
 		out := waitTicker(t, ctx, outputs)
-		if out.method == "sendRichMessage" {
+		if isRichReply(out) {
 			if answer := testRichMarkdown(t, out.form.Get("rich_message")); answer != want || out.form.Get("message_thread_id") != strconv.Itoa(thread) {
 				t.Fatalf("reply in topic %s = %q, want %q in %d", out.form.Get("message_thread_id"), answer, want, thread)
 			}
@@ -225,13 +225,13 @@ func checkShellSilentProgress(t *testing.T, ctx context.Context, outputs <-chan 
 	for {
 		out := waitTicker(t, ctx, outputs)
 		if first {
-			require.Equal(t, "sendMessage", out.method)
+			require.Equal(t, "sendRichMessage", out.method)
 			require.Equal(t, strconv.Itoa(tickerTestKey.ThreadID), out.form.Get("message_thread_id"))
 			first = false
 		} else {
 			require.Equal(t, "editMessageText", out.method)
 		}
-		progress := progressTextWithoutTimestamps(t, out.form.Get("text"))
+		progress := progressTextWithoutTimestamps(t, testProgressText(t, out.form))
 		if strings.HasSuffix(progress, tickerTestCompletion) {
 			require.Equal(t, strings.Join(lines, "\n"), progress)
 			return

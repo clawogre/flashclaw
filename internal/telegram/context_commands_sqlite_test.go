@@ -171,7 +171,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 				select {
 				case output := <-outputs:
 					sent = append(sent, output)
-					if output.method == "sendRichMessage" {
+					if isRichReply(output) {
 						count--
 					}
 				case <-ctx.Done():
@@ -246,7 +246,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			if output.form.Get("chat_id") != fmt.Sprint(chatID) {
 				t.Fatalf("wrong output chat: %v", output.form)
 			}
-			if output.form.Get("message_thread_id") == fmt.Sprint(other.ThreadID) && output.method == "sendRichMessage" {
+			if output.form.Get("message_thread_id") == fmt.Sprint(other.ThreadID) && isRichReply(output) {
 				continue
 			}
 			if output.form.Has("parse_mode") {
@@ -259,12 +259,12 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			} else if output.form.Get("message_thread_id") != fmt.Sprint(key.ThreadID) {
 				t.Fatalf("incorrect topic: %v", output.form)
 			}
-			text := output.form.Get("text")
+			text := testDisplayText(t, output.form)
 			switch {
 			case output.method == "sendMessage" && text == fmt.Sprintf("未授权。你的用户 ID：%d；群 ID：%d。", userID+1, chatID):
 				// This notice is independent of the context command order.
-			case output.method == "sendRichMessage":
-				topicOrder = append(topicOrder, testRichMarkdown(t, output.form.Get("rich_message")))
+			case isRichReply(output):
+				topicOrder = append(topicOrder, text)
 			case strings.Contains(text, "08:00:00 📂 正在压缩上下文 "):
 				if !start {
 					topicOrder = append(topicOrder, "start")
@@ -354,7 +354,7 @@ func TestTelegramManualCompactionReportsContextOverflow(t *testing.T) {
 		t.Fatalf("summary calls=%d, outgoing messages=%d", calls, len(outputs))
 	}
 	progress, final := <-outputs, <-outputs
-	if progress.method != "sendMessage" || !strings.Contains(progress.form.Get("text"), "正在压缩上下文") ||
+	if progress.method != "sendRichMessage" || !strings.Contains(testProgressText(t, progress.form), "正在压缩上下文") ||
 		final.method != "sendMessage" || final.form.Get("text") != loggedTurnErrorNotice(t, logs, "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。", "compaction_input_too_large") {
 		t.Fatal("manual command did not show a safe overflow notice after progress")
 	}
@@ -429,7 +429,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 				outputs := make(chan contextTestOutput, 10)
 				modelCalls, summaryCalls := 0, 0
 				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
-					if method == "sendMessage" && strings.HasPrefix(r.FormValue("text"), startLine) {
+					if method == "sendRichMessage" && isProgressRich(r.FormValue("rich_message")) && strings.HasPrefix(testProgressText(t, r.MultipartForm.Value), startLine) {
 						outputs <- contextTestOutput{method, r.MultipartForm.Value}
 						select {
 						case <-progressCalled:
@@ -541,13 +541,14 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 					t.Fatalf("outgoing requests=%d, want %d", len(outputs), wantOutputs)
 				}
 				first := <-outputs
-				if first.method != "sendMessage" || !strings.HasPrefix(first.form.Get("text"), startLine) || !strings.Contains(first.form.Get("entities"), "blockquote") {
+				if first.method != "sendRichMessage" || !strings.HasPrefix(testProgressText(t, first.form), startLine) {
 					t.Fatalf("bad compaction start: %+v", first)
 				}
 				if wantOutputs == 3 {
 					progress := <-outputs
-					if progress.method != "editMessageText" || !strings.HasPrefix(progress.form.Get("text"), first.form.Get("text")+"\n"+finishLine+"9k") ||
-						strings.Contains(progress.form.Get("text"), summary) || progress.form.Has("parse_mode") {
+					text := testProgressText(t, progress.form)
+					if progress.method != "editMessageText" || !strings.HasPrefix(text, testProgressText(t, first.form)+"\n"+finishLine+"9k") ||
+						strings.Contains(text, summary) {
 						t.Fatalf("bad compaction completion: %+v", progress)
 					}
 				}

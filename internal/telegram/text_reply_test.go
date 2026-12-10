@@ -228,8 +228,8 @@ func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
 			req = waitTicker(t, ctx, requests)
 			require.Equal(t, tickerTestItem{kind: "result", id: "list", text: `{"tickers":[]}`}, req.items[len(req.items)-1])
 			req.reply <- tickerTestResponse{text: "Final answer"}
-			for out := waitTicker(t, ctx, outputs); out.method != "sendRichMessage"; out = waitTicker(t, ctx, outputs) {
-				require.Contains(t, out.form.Get("text"), "已接入补充", "unexpected follow-up activity: %+v", out)
+			for out := waitTicker(t, ctx, outputs); !isRichReply(out); out = waitTicker(t, ctx, outputs) {
+				require.Contains(t, testProgressText(t, out.form), "已接入补充", "unexpected follow-up activity: %+v", out)
 			}
 			_, rows := loadContextTestTurns(t, store, key)
 			checkContextTestArchive(t, rows, []conversation.Turn{{User: want, Assistant: "Final answer"}})
