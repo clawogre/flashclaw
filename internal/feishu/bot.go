@@ -729,11 +729,15 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 }
 
 func requestMessage(ctx context.Context, api *lark.Client, chat, uuidKey, msgType, content string) (*larkim.CreateMessageResp, error) {
-	digest := sha256.Sum256([]byte(uuidKey))
-	body := larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chat).MsgType(msgType).Content(content).
-		Uuid(hex.EncodeToString(digest[:16])).Build()
+	body := createMessageBody(chat, uuidKey, msgType, content)
 	req := larkim.NewCreateMessageReqBuilder().ReceiveIdType("chat_id").Body(body).Build()
 	return api.Im.Message.Create(ctx, req)
+}
+
+func createMessageBody(chat, uuidKey, msgType, content string) *larkim.CreateMessageReqBody {
+	digest := sha256.Sum256([]byte(uuidKey))
+	return larkim.NewCreateMessageReqBodyBuilder().ReceiveId(chat).MsgType(msgType).Content(content).
+		Uuid(hex.EncodeToString(digest[:16])).Build()
 }
 
 func createMessage(ctx context.Context, api *lark.Client, chat, uuidKey, msgType, content string) (string, string, error) {

@@ -1,6 +1,7 @@
 package feishu
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -10,9 +11,12 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"unicode/utf8"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
+	"go.uber.org/zap"
 )
 
 var (
@@ -166,7 +170,7 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 		if content == "" {
 			return report()
 		}
-		received, err := publishArtifact(ctx, b.artifactAPI, in.chat, key+"\x00artifact_post", "post", content)
+		received, err := publishArtifact(ctx, b.artifactAPI, b.artifactReceiptLogger(in), in.chat, key+"\x00artifact_post", "post", content)
 		if !errors.Is(err, errArtifactPostFormat) {
 			acknowledged := artifactImageReceipts(received)
 			expected := make(map[string]int)
@@ -183,6 +187,9 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 					file.status = artifactSendStatus(nil)
 				default:
 					allConfirmed = false
+					b.artifactReceiptLogger(in).Debug("Feishu artifact post missing image receipt",
+						zap.String("image_key", file.key), zap.Int("expected_count", expected[file.key]),
+						zap.Int("received_count", acknowledged[file.key]))
 					file.status = artifactSendStatus(errArtifactUnconfirmed)
 				}
 			}
@@ -206,7 +213,7 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 			return report()
 		}
 		content, _ := json.Marshal(map[string]string{file.kind + "_key": file.key})
-		_, err := publishArtifact(ctx, b.artifactAPI, in.chat, fmt.Sprintf("%s\x00artifact\x00%d", key, i), file.kind, string(content))
+		_, err := publishArtifact(ctx, b.artifactAPI, b.artifactReceiptLogger(in), in.chat, fmt.Sprintf("%s\x00artifact\x00%d", key, i), file.kind, string(content))
 		file.status = artifactSendStatus(err)
 		if err != nil {
 			return report()
@@ -252,54 +259,191 @@ func artifactSendStatus(err error) string {
 	}
 }
 
-func publishArtifact(ctx context.Context, api *lark.Client, chat, uuidKey, kind, content string) (string, error) {
-	if ctx.Err() != nil {
+func (b bot) artifactReceiptLogger(in incoming) *zap.Logger {
+	if b.logger == nil {
+		return zap.NewNop()
+	}
+	return b.logger.With(zap.String("source_message_id", in.id))
+}
+
+func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, chat, uuidKey, kind, content string) (string, error) {
+	body := createMessageBody(chat, uuidKey, kind, content)
+	request, err := json.Marshal(body)
+	if err != nil {
+		logger.Debug("Feishu artifact publish not attempted", zap.Error(err))
 		return "", errArtifactRejected
 	}
+	logger = logger.With(zap.String("request_uuid", value(body.Uuid)))
+	if err := ctx.Err(); err != nil {
+		logger.Debug("Feishu artifact publish not attempted", zap.Error(err))
+		return "", errArtifactRejected
+	}
+	logger.Debug("Feishu artifact publish request", zap.String("receive_id_type", "chat_id"), zap.String("request_json", string(request)))
+	capture := &artifactResponseCapture{logger: logger}
+	ctx = context.WithValue(ctx, artifactResponseKey{}, capture)
 	resp, err := requestMessage(context.WithValue(ctx, artifactRequestKey{}, true), api, chat, uuidKey, kind, content)
+	if capture.seen {
+		logger = logger.With(zap.Int("http_status", capture.status), zap.String("platform_request_id", capture.id))
+	}
 	if err != nil || resp == nil || resp.ApiResp == nil {
+		outcome := "no_response"
+		switch {
+		case capture.readErr != nil:
+			outcome = "response_read_error"
+		case capture.seen && !strings.Contains(capture.contentType, "application/json"):
+			outcome = "unexpected_content_type"
+		case capture.seen && capture.invalidJSON:
+			outcome = "invalid_response_json"
+		case capture.seen && err != nil:
+			outcome = "sdk_request_error"
+		case capture.seen:
+			outcome = "missing_response"
+		}
+		logger.Debug("Feishu artifact publish result", zap.String("outcome", outcome), zap.Error(err))
 		return "", errArtifactUnconfirmed
 	}
+	logger = logger.With(zap.Int("platform_code", resp.Code), zap.String("platform_message", resp.Msg))
 	noReceipt := resp.Data == nil || value(resp.Data.MessageId) == ""
 	rejection := noReceipt && (resp.StatusCode == http.StatusOK || resp.StatusCode == http.StatusBadRequest ||
 		resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests)
 	if rejection && kind == "post" {
 		if resp.Code == 230025 {
+			logger.Debug("Feishu artifact publish result", zap.String("outcome", "post_format_rejected"))
 			return "", errArtifactPostFormat
 		}
 		if resp.Code == 230001 {
-			// 230001 also covers invalid receivers and other parameters. Only a
-			// content-specific rejection licenses sending a different representation.
+			// Only a content-specific rejection licenses another representation.
 			switch strings.ToLower(strings.TrimSpace(resp.Msg)) {
 			case "invalid post content", "your request contains an invalid request parameter, ext=invalid post content":
+				logger.Debug("Feishu artifact publish result", zap.String("outcome", "post_format_rejected"))
 				return "", errArtifactPostFormat
 			}
-		}
-	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 && resp.Success() &&
-		resp.Data != nil && messageID.MatchString(value(resp.Data.MessageId)) &&
-		value(resp.Data.ChatId) == chat && value(resp.Data.MsgType) == kind &&
-		resp.Data.Body != nil {
-		received := value(resp.Data.Body.Content)
-		if kind == "post" || matchesArtifactKey(kind, content, received) {
-			return received, nil
 		}
 	}
 	if rejection {
 		switch resp.Code {
 		case 230001, 230002, 230006, 230013, 230017, 230018, 230020, 230022, 230025, 230027,
 			230028, 230029, 230034, 230035, 230053, 230054, 230055, 232009, 99991672:
+			logger.Debug("Feishu artifact publish result", zap.String("outcome", "rejected"))
 			return "", errArtifactRejected
 		}
 	}
+	reason, received := artifactReceipt(resp, chat, kind, content, logger)
+	if reason == "" {
+		logger.Debug("Feishu artifact publish result", zap.String("outcome", "receipt_valid"), zap.String("message_id", value(resp.Data.MessageId)))
+		return received, nil
+	}
+	logger.Debug("Feishu artifact publish result", zap.String("outcome", "unconfirmed"), zap.String("reason", reason))
 	return "", errArtifactUnconfirmed
 }
 
-func matchesArtifactKey(kind, sent, received string) bool {
+// Capture at the HTTP boundary because the SDK discards the response on decode
+// failure. Only the JSON message publish path installs this capture, not uploads.
+type artifactResponseKey struct{}
+
+type artifactResponseCapture struct {
+	logger      *zap.Logger
+	seen        bool
+	status      int
+	id          string
+	contentType string
+	readErr     error
+	invalidJSON bool
+}
+
+func captureArtifactResponse(req *http.Request, resp *http.Response) {
+	capture, _ := req.Context().Value(artifactResponseKey{}).(*artifactResponseCapture)
+	if capture == nil || resp == nil || resp.Body == nil || req.Method != http.MethodPost || req.URL.Path != "/open-apis/im/v1/messages" {
+		return
+	}
+	resp.Body = &artifactResponseBody{ReadCloser: resp.Body, capture: capture,
+		status: resp.StatusCode, id: (larkcore.ApiResp{Header: resp.Header}).RequestId(), contentType: resp.Header.Get("Content-Type")}
+}
+
+type artifactResponseBody struct {
+	io.ReadCloser
+	capture         *artifactResponseCapture
+	body            bytes.Buffer
+	status          int
+	id, contentType string
+	readErr         error
+}
+
+func (r *artifactResponseBody) Read(p []byte) (int, error) {
+	n, err := r.ReadCloser.Read(p)
+	_, _ = r.body.Write(p[:n])
+	if err != nil && err != io.EOF {
+		r.readErr = err
+	}
+	return n, err
+}
+
+func (r *artifactResponseBody) Close() error {
+	c := r.capture
+	c.seen, c.status, c.id, c.contentType, c.readErr = true, r.status, r.id, r.contentType, r.readErr
+	data := r.body.Bytes()
+	c.invalidJSON = !json.Valid(data)
+	fields := []zap.Field{zap.Int("http_status", r.status), zap.String("platform_request_id", r.id),
+		zap.String("content_type", r.contentType), zap.Error(r.readErr)}
+	if !c.invalidJSON || (utf8.Valid(data) && (strings.Contains(r.contentType, "json") || strings.HasPrefix(r.contentType, "text/"))) {
+		fields = append(fields, zap.String("response_body", r.body.String()))
+	} else {
+		fields = append(fields, zap.Int("omitted_body_bytes", len(data)))
+	}
+	c.logger.Debug("Feishu artifact publish response", fields...)
+	return r.ReadCloser.Close()
+}
+
+func artifactReceipt(resp *larkim.CreateMessageResp, chat, kind, content string, logger *zap.Logger) (reason, received string) {
+	switch {
+	case resp.StatusCode < 200 || resp.StatusCode >= 300:
+		return "unexpected_http_status", ""
+	case !resp.Success():
+		return "platform_error", ""
+	case resp.Data == nil:
+		return "missing_receipt_data", ""
+	}
+	data := resp.Data
+	switch {
+	case value(data.MessageId) == "":
+		return "missing_message_id", ""
+	case !messageID.MatchString(value(data.MessageId)):
+		logger.Debug("Feishu artifact receipt mismatch", zap.String("field", "message_id"),
+			zap.String("expected_pattern", messageID.String()), zap.String("actual", value(data.MessageId)))
+		return "invalid_message_id", ""
+	case value(data.ChatId) != chat:
+		logArtifactMismatch(logger, "chat_id", chat, value(data.ChatId))
+		return "chat_id_mismatch", ""
+	case value(data.MsgType) != kind:
+		logArtifactMismatch(logger, "msg_type", kind, value(data.MsgType))
+		return "msg_type_mismatch", ""
+	case data.Body == nil:
+		return "missing_receipt_body", ""
+	}
+	received = value(data.Body.Content)
+	if kind == "post" {
+		return "", received
+	}
 	var want, got map[string]string
-	key := kind + "_key"
-	return json.Unmarshal([]byte(sent), &want) == nil && json.Unmarshal([]byte(received), &got) == nil &&
-		want[key] != "" && want[key] == got[key]
+	if err := json.Unmarshal([]byte(content), &want); err != nil {
+		logger.Debug("Feishu artifact content decode failed", zap.String("side", "request"), zap.Error(err))
+		return "invalid_request_content", ""
+	}
+	if err := json.Unmarshal([]byte(received), &got); err != nil {
+		logger.Debug("Feishu artifact content decode failed", zap.String("side", "receipt"), zap.Error(err))
+		return "invalid_receipt_content", ""
+	}
+	field := kind + "_key"
+	if want[field] == "" || want[field] != got[field] {
+		logArtifactMismatch(logger, field, want[field], got[field])
+		return "artifact_key_mismatch", ""
+	}
+	return "", received
+}
+
+func logArtifactMismatch(logger *zap.Logger, field, expected, actual string) {
+	logger.Debug("Feishu artifact receipt mismatch", zap.String("field", field),
+		zap.String("expected", expected), zap.String("actual", actual))
 }
 
 // Feishu can reserialize post content. Count confirmed native image nodes
