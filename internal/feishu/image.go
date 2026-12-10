@@ -159,9 +159,7 @@ func (c *imageBoundHTTPClient) Do(req *http.Request) (*http.Response, error) {
 		client := c.ordinary
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 		resp, err := client.Do(req)
-		if err == nil {
-			captureArtifactResponse(req, resp)
-		}
+		captureArtifactResponse(req, resp, err)
 		return resp, err
 	}
 	limit, unavailable, tooLarge := int64(maxImageDownload), errImageUnavailable, errImageDownloadLimit
