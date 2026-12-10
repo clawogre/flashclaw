@@ -25,10 +25,16 @@ import (
 func TestFeishuNotificationAcknowledgments(t *testing.T) {
 	var business, cards atomic.Int32
 	core, records := observer.New(zap.InfoLevel)
+	logger := zap.New(core)
+	raw := func() *observer.ObservedLogs { return records.FilterMessage("Feishu raw callback") }
 	handler := dispatcher.NewEventDispatcher("", "")
 	handler.InitConfig(larkevent.WithLogger(quietSDK{}))
 	handler.OnP2MessageReceiveV1(func(_ context.Context, event *larkim.P2MessageReceiveV1) error {
 		business.Add(1)
+		logs := raw().All()
+		if assert.NotEmpty(t, logs, "log the callback before invoking the message handler") {
+			assert.Equal(t, string(event.EventReq.Body), logs[len(logs)-1].ContextMap()["payload"])
+		}
 		if event.EventV2Base.Header.EventID == "business-error" {
 			return errors.New("synthetic business failure")
 		}
@@ -38,7 +44,7 @@ func TestFeishuNotificationAcknowledgments(t *testing.T) {
 		cards.Add(1)
 		return &callback.CardActionTriggerResponse{Toast: &callback.Toast{Type: "info", Content: "synthetic card result"}}, nil
 	})
-	registerIgnoredNotifications(handler, zap.New(core))
+	registerIgnoredNotifications(handler, logger)
 
 	sockets := make(chan *websocket.Conn, 1)
 	upgrader := websocket.Upgrader{}
@@ -59,7 +65,7 @@ func TestFeishuNotificationAcknowledgments(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	client := larkws.NewClient("cli_notificationfixture", "fixture", larkws.WithDomain(server.URL),
-		larkws.WithHttpClient(server.Client()), larkws.WithAutoReconnect(false), larkws.WithLogger(quietSDK{}), larkws.WithEventHandler(handler))
+		larkws.WithHttpClient(server.Client()), larkws.WithAutoReconnect(false), larkws.WithLogger(callbackSDKLogger{logger: logger}), larkws.WithEventHandler(handler))
 	done := make(chan error, 1)
 	go func() { done <- client.Start(ctx) }()
 	var conn *websocket.Conn
@@ -86,7 +92,10 @@ func TestFeishuNotificationAcknowledgments(t *testing.T) {
 		status      int
 		interactive bool
 	}{
-		{"read", `{"schema":"2.0","header":{"event_id":"read","event_type":"im.message.message_read_v1"},"event":{"type":42}}`, 200, false},
+		{"read", ` {
+  "schema":"2.0", "unknown_field":{"nested":["回调原文, payload: 保持原样", {"value": 42}]},
+  "header":{"event_id":"read","event_type":"im.message.message_read_v1"}, "event":{"type":42}
+} `, 200, false},
 		{"reaction", `{"schema":"2.0","header":{"event_id":"reaction","event_type":"im.message.reaction.created_v1"},"event":{}}`, 200, false},
 		{"legacy", `{"uuid":"legacy","type":"event_callback","event":{"type":"message_read"}}`, 200, false},
 		{"not-registered", `{"schema":"2.0","header":{"event_type":"future.notification"},"event":{}}`, 500, false},
@@ -99,6 +108,7 @@ func TestFeishuNotificationAcknowledgments(t *testing.T) {
 		{"app-ticket", `{"type":"event_callback","event":{"type":"app_ticket","app_id":"cli_synthetic_notification_app_ticket","app_ticket":"synthetic"}}`, 200, false},
 	} {
 		t.Run(tc.id, func(t *testing.T) {
+			before := raw().Len()
 			deadline := time.Now().Add(5 * time.Second)
 			require.NoError(t, conn.SetReadDeadline(deadline))
 			require.NoError(t, conn.SetWriteDeadline(deadline))
@@ -129,6 +139,8 @@ func TestFeishuNotificationAcknowledgments(t *testing.T) {
 				}
 				break
 			}
+			require.Equal(t, before+1, raw().Len(), "log each callback once, even if it fails to parse or dispatch")
+			assert.Equal(t, tc.payload, raw().All()[before].ContextMap()["payload"])
 		})
 	}
 	assert.Equal(t, int32(2), business.Load())
