@@ -113,7 +113,7 @@ func TestDailyLog(t *testing.T) {
 
 	for _, openNextDay := range []bool{false, true} {
 		t.Run(fmt.Sprintf("fatal active log failure, midnight=%t", openNextDay), func(t *testing.T) {
-			dir := t.TempDir()
+			dir := filepath.Join(t.TempDir(), "log")
 			var current atomic.Pointer[time.Time]
 			current.Store(&lastMinute)
 			stderr, messages := observer.New(zap.InfoLevel)
@@ -136,8 +136,8 @@ func TestDailyLog(t *testing.T) {
 			var failure *ActiveError
 			require.ErrorAs(t, err, &failure)
 			assert.Equal(t, path, failure.Path)
-			assert.ErrorIs(t, context.Cause(ctx), failure)
 			assert.ErrorIs(t, d.Close(), failure)
+			assert.ErrorIs(t, context.Cause(ctx), failure)
 			logs := messages.FilterMessage("Active service log unavailable; stopping FlashClaw").All()
 			require.Len(t, logs, 1)
 			assert.Contains(t, logs[0].ContextMap()["error"], path)
@@ -145,9 +145,9 @@ func TestDailyLog(t *testing.T) {
 	}
 
 	t.Run("startup does not ignore blocked current file", func(t *testing.T) {
-		dir := t.TempDir()
+		dir := filepath.Join(t.TempDir(), "log")
 		path := filepath.Join(dir, "261210.log")
-		require.NoError(t, os.Mkdir(path, 0700))
+		require.NoError(t, os.MkdirAll(path, 0700))
 		ctx, fatal := context.WithCancelCause(t.Context())
 		defer fatal(nil)
 		d, err := open(ctx, dir, zap.NewNop(), fatal, func() time.Time { return lastMinute })
