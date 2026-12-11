@@ -430,9 +430,9 @@ func TestFeishuLongSummarySegmentsAreNotDroppedByCardBudget(t *testing.T) {
 
 	var cards []string
 	for {
-		_, content, sealed := history.next()
-		if content != "" {
-			cards = append(cards, content)
+		_, card, sealed := history.next()
+		if card.content != "" {
+			cards = append(cards, card.content)
 		}
 		if !sealed {
 			break
@@ -466,9 +466,9 @@ func TestFeishuHeaderCardLaysSummaryOutOfBodyBudget(t *testing.T) {
 
 	var cards []string
 	for {
-		_, content, sealed := history.next()
-		if content != "" {
-			cards = append(cards, content)
+		_, card, sealed := history.next()
+		if card.content != "" {
+			cards = append(cards, card.content)
 		}
 		if !sealed {
 			break
