@@ -13,8 +13,10 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-func TestChatReasoningProgressUsesArkContract(t *testing.T) {
+func TestChatReasoningProgressIgnoresUnconfirmedProviderFields(t *testing.T) {
 	const key = "synthetic-inference-key"
+	// A long reasoning_content proves the field is ignored wholesale rather than
+	// truncated: neither backend has a confirmed user-displayable summary contract.
 	line := strings.Repeat("界", 99) + "🙂"
 	for _, backend := range []string{"ark-agent-plan", "openai-compatible"} {
 		t.Run(backend, func(t *testing.T) {
@@ -33,11 +35,8 @@ func TestChatReasoningProgressUsesArkContract(t *testing.T) {
 					}
 					_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":%q,"summary":"unverified","content":"round text","tool_calls":[{"type":"function","id":"fixture","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "\n \r\n"+line+"多\nsecond")
 				case 2:
-					want := []string{"round text"}
-					if backend == "ark-agent-plan" {
-						want = []string{line, "round text"}
-					}
-					assert.Equal(t, want, progress)
+					// Only the tool round text is public; no reasoning entry yet.
+					assert.Equal(t, []string{"round text"}, progress)
 					_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":" \n\t","reasoning":"unverified","encrypted_content":"opaque","content":"final answer"},"finish_reason":"stop"}]}`)
 				default:
 					t.Error("unexpected request")
@@ -59,11 +58,10 @@ func TestChatReasoningProgressUsesArkContract(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "final answer", reply)
 			assert.Equal(t, []string{"{}"}, tool.calls)
-			want := []string{"round text"}
-			if backend == "ark-agent-plan" {
-				want = []string{line, "round text"}
-			}
-			assert.Equal(t, want, progress)
+			// reasoning_content/summary are not a confirmed public contract for
+			// either endpoint, so only the tool round text reaches the display.
+			assert.Equal(t, []string{"round text"}, progress)
+			assert.NotContains(t, strings.Join(progress, ""), line)
 		})
 	}
 }

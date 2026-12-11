@@ -17,6 +17,10 @@ const (
 	MaxSummaryLines = 24
 	FinishTimeout   = 4 * time.Second
 	timestampLayout = "15:04:05 "
+	// TimestampWidth is the UTF-16 width every timestamped progress line reserves
+	// for its leading "HH:MM:SS " marker. Channels that reserve extra framing
+	// (for example a card header) subtract it when computing their body budget.
+	TimestampWidth = len(timestampLayout)
 )
 
 // Observe connects the shared public events to the current turn's progress.
@@ -57,17 +61,33 @@ func SummaryEntry(text string) string {
 }
 
 // SummaryEntries preserves a complete public summary across one or more
-// physical progress entries. The first entry keeps as many whole lines as fit
-// in one channel message, retaining their line breaks. Overflow lines start a
-// new entry that channels publish as a separate message or card. A single line
-// longer than the budget is hard-split on UTF-16 units. Every entry, once the
-// channel prepends its timestamp, stays within MaxUTF16.
+// physical progress entries, sized for a channel message with no extra framing
+// beyond its timestamp. Channels that reserve additional framing (for example
+// a Feishu card header) use SummaryEntriesWithin with the reduced budget so the
+// final serialization never clips an entry.
 func SummaryEntries(text string) []string {
+	return SummaryEntriesWithin(text, MaxUTF16)
+}
+
+// SummaryEntriesWithin is SummaryEntries with an explicit total per-message
+// UTF-16 budget; the timestamp width is subtracted internally. The first entry
+// keeps as many whole lines as fit, retaining line breaks including internal
+// blank paragraph breaks. Overflow lines start a new entry. A single line
+// longer than the budget is hard-split on UTF-16 units without dropping
+// boundary whitespace. Every entry, once the channel prepends its timestamp
+// and any framing covered by the budget, stays within that budget.
+func SummaryEntriesWithin(text string, budget int) []string {
 	text = strings.TrimSpace(conversation.NormalizeReasoningLines(text))
 	if text == "" {
 		return nil
 	}
-	const entryBudget = MaxUTF16 - len(timestampLayout)
+	// budget is the total UTF-16 width of the finished line including the
+	// timestamp the channel prepends; entries exclude that timestamp, so reserve
+	// its width here. Feishu passes the budget left after its card header.
+	if budget < TimestampWidth+UTF16Units(summaryPrefix)+1 {
+		return nil
+	}
+	entryBudget := budget - TimestampWidth
 	var entries []string
 	var cur strings.Builder
 	curUnits := 0
@@ -78,24 +98,27 @@ func SummaryEntries(text string) []string {
 			curUnits = 0
 		}
 	}
-	for line := range strings.SplitSeq(text, "\n") {
-		if strings.TrimSpace(line) == "" {
-			continue
+	appendLine := func(line string) {
+		if cur.Len() == 0 {
+			cur.WriteString(summaryPrefix)
+			curUnits += UTF16Units(summaryPrefix)
+		} else {
+			cur.WriteByte('\n')
+			curUnits++
 		}
-		for line != "" {
-			overhead := 1 // separator before a continued line in this entry
+		cur.WriteString(line)
+		curUnits += UTF16Units(line)
+	}
+	// Only the wholly blank input is ignored above. Every internal line, even
+	// an empty or whitespace-only paragraph break, is retained verbatim.
+	for line := range strings.SplitSeq(text, "\n") {
+		for {
+			overhead := 1 // newline before a continued line in this entry
 			if cur.Len() == 0 {
 				overhead = UTF16Units(summaryPrefix)
 			}
 			if curUnits+overhead+UTF16Units(line) <= entryBudget {
-				if cur.Len() == 0 {
-					cur.WriteString(summaryPrefix)
-				} else {
-					cur.WriteByte('\n')
-				}
-				curUnits += overhead
-				cur.WriteString(line)
-				curUnits += UTF16Units(line)
+				appendLine(line)
 				break
 			}
 			if cur.Len() != 0 {
@@ -109,10 +132,7 @@ func SummaryEntries(text string) []string {
 				flush()
 				return entries
 			}
-			cur.WriteString(summaryPrefix)
-			curUnits = UTF16Units(summaryPrefix)
-			cur.WriteString(chunk)
-			curUnits += UTF16Units(chunk)
+			appendLine(chunk)
 			flush()
 			line = rest
 		}
@@ -140,7 +160,9 @@ func splitUTF16Line(line string, budget int) (chunk, rest string) {
 	if cut == 0 {
 		return "", line
 	}
-	return line[:cut], strings.TrimSpace(line[cut:])
+	// Keep the boundary whitespace on the continuation chunk instead of
+	// trimming it, so a hard split never rewrites the source text.
+	return line[:cut], line[cut:]
 }
 
 func ToolRoundTextLine(text string) string {

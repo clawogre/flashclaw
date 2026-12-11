@@ -30,6 +30,10 @@ const (
 
 // OpenAI runs the shared completion and tool loop for Chat Completions and its provider adapters.
 type OpenAI struct {
+	// The Agent Plan dedicated endpoint's reasoning_content semantics are only
+	// inferred from the generic Ark Chat API, not a confirmed user-displayable
+	// summary contract. Like the local proxy, it is never surfaced as a public
+	// reasoning entry until the endpoint documents such a field.
 	arkPlan          bool
 	gemini           *Gemini
 	copilot          *CopilotSession
@@ -918,21 +922,6 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
-		if p.arkPlan && operation == "model.complete" && conversation.HasReasoningSummarySink(ctx) {
-			var detail struct {
-				Choices []struct {
-					Message struct {
-						Reasoning string `json:"reasoning_content"`
-					} `json:"message"`
-				} `json:"choices"`
-			}
-			if jsonv2.Unmarshal(b, &detail) == nil && len(detail.Choices) != 0 {
-				reasoning := detail.Choices[0].Message.Reasoning
-				if !strings.Contains(reasoning, p.key) {
-					choice.reasoningText = reasoning
-				}
-			}
-		}
 	}
 	phase = "validate_response"
 	if err := requestCtx.Err(); err != nil {

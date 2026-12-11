@@ -420,7 +420,6 @@ func readCopilotResponse(data []byte, token string) (openAIChoice, error) {
 	if jsonv2.Unmarshal(data, &event) != nil || event.Response.Status != "completed" {
 		return openAIChoice{}, errCopilotStream
 	}
-	const maxSummaryBytes = 16 << 10
 	var text, summary strings.Builder
 	var calls []openAIToolCall
 	var reasoning []copilotObject
@@ -433,8 +432,12 @@ func readCopilotResponse(data []byte, token string) (openAIChoice, error) {
 					Text string `json:"text"`
 				}
 				if jsonv2.Unmarshal(item.Summary, &parts) == nil {
+					// Keep every verified public summary_text part. The whole stream is
+					// already bounded by streamLimit, so a per-summary byte cap would only
+					// drop a legal long part (or every later part) before the display layer
+					// can split it. Credential filtering and the public type gate stay.
 					for _, part := range parts {
-						if part.Type != "summary_text" || strings.TrimSpace(part.Text) == "" || strings.Contains(part.Text, token) || summary.Len()+len(part.Text)+1 > maxSummaryBytes {
+						if part.Type != "summary_text" || strings.TrimSpace(part.Text) == "" || strings.Contains(part.Text, token) {
 							continue
 						}
 						if summary.Len() != 0 {

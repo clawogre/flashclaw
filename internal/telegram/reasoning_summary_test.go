@@ -542,3 +542,61 @@ func TestShellProgressShortNames(t *testing.T) {
 		})
 	}
 }
+
+func TestReasoningSummaryDrainPublishesOverflowAsSeparateMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		// Block the worker on a prior segment so both split entries are buffered
+		// and only reach publishing through the finishing drain path.
+		previous := make(chan struct{})
+		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "", false)
+
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		progress.reportSummary(summary)
+		noReasoningSummaryCall(t, calls)
+
+		close(previous)
+		progress.finish()
+
+		// The drain must honor the segment boundary: two distinct messages, each
+		// retaining its own marker instead of one trimmed message.
+		first := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
+		second := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
+		require.Contains(t, first, "HEAD标记")
+		require.NotContains(t, first, "TAIL标记")
+		require.Contains(t, second, "TAIL标记")
+		require.NotContains(t, second, "HEAD标记")
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestReasoningSummaryEditDrainPublishesOverflowAsSeparateMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
+		defer progress.finish()
+
+		// Establish the first physical message so later overflow must open another.
+		progress.reportSummary("opening step")
+		firstID := nextReasoningSummaryCall(t, calls, "sendRichMessage").Get("message_id")
+		require.Empty(t, firstID)
+
+		// Queue an over-long summary, then let the edit timer's drain flush it.
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		progress.reportSummary(summary)
+		time.Sleep(reasoningSummaryEditInterval + 100*time.Millisecond)
+
+		// First entry coalesces into the existing message via edit.
+		edited := nextReasoningSummaryCall(t, calls, "editMessageText")
+		require.Equal(t, "815", edited.Get("message_id"))
+		require.Contains(t, testProgressText(t, edited), "HEAD标记")
+
+		// The overflow entry is a distinct new message and keeps its tail marker.
+		second := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Contains(t, testProgressText(t, second), "TAIL标记")
+		require.NotContains(t, testProgressText(t, second), "HEAD标记")
+		noReasoningSummaryCall(t, calls)
+	})
+}

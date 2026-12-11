@@ -147,7 +147,7 @@ Telegram 和飞书都以 🧠 标记思考。每次对话推理请求最多展�
 | --- | --- |
 | `codex-oauth` | 接收已完成的 `summary_text`。本仓库的 OAuth 协议夹具覆盖摘要事件和完成响应，OpenAI 公开契约定义 `reasoning.summary`。 [OpenAI 推理摘要](https://developers.openai.com/api/docs/guides/reasoning#reasoning-summaries) |
 | `google-gemini` | 对已知思考模型请求 `includeThoughts`，拼接流中标记 `thought: true` 的文本。模型按可用性返回。 [Gemini 思考摘要](https://ai.google.dev/gemini-api/docs/generate-content/thinking#summaries) |
-| `ark-agent-plan` | 在套餐的 Chat Completions 路径读取方舟 Chat API 定义的 `choices[0].message.reasoning_content`，作为首行回退。专属端点沿用该字段语义是根据两份方舟文档作出的推断，模型是否返回该字段取决于上游。 [Agent Plan Chat 路径](https://docs.volcengine.com/docs/ark/agent-plan-personal-opencode?lang=en) [方舟 Chat API 字段](https://console.volcengine.com/ark/region%3Acn-beijing/docs/agent-model-invocation-practice) |
+| `ark-agent-plan` | 专属端点沿用通用方舟 Chat API 的 `reasoning_content` 语义仅为推断，并非已确认的面向用户公开摘要契约；与本地代理一致默认不展示该字段，待该端点明确提供公开摘要后再接入。 [Agent Plan Chat 路径](https://docs.volcengine.com/docs/ark/agent-plan-personal-opencode?lang=en) [方舟 Chat API 字段](https://console.volcengine.com/docs/ark/region%3Acn-beijing/docs/agent-model-invocation-practice) |
 | `x-proxy` | 本地代理协议无法证明标准事件来自供应商公开摘要而非改名后的私有过程文本，因此不展示；不读取代理自定义字段。 |
 | `openai-compatible` | 通用 Chat Completions 没有统一的公开思考文本扩展契约。 |
 | `github-copilot` | Responses 路由被动读取完成响应中标准类型的 `summary_text`，不新增请求参数。Messages 路由及网关自定义字段的可展示性未确认，不展示。 [Anthropic Messages 思考字段](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) |

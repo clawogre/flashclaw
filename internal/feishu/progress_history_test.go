@@ -422,12 +422,11 @@ func TestFeishuLongSummarySegmentsAreNotDroppedByCardBudget(t *testing.T) {
 	head := strings.Repeat("甲", 100)
 	tail := strings.Repeat("乙", 5000) + "末尾"
 	summary := head + "\n" + tail
-	entries := turnprogress.SummaryEntries(summary)
-	require.GreaterOrEqual(t, len(entries), 2)
+	require.GreaterOrEqual(t, len(turnprogress.SummaryEntries(summary)), 2)
 
 	// Use the same sink path as a live turn: overflow entries are sealed into
 	// separate cards instead of being dropped from the bounded current card.
-	history.appendSummary(time.Unix(0, 0), entries)
+	history.appendSummary(time.Unix(0, 0), summary)
 
 	var cards []string
 	for {
@@ -451,4 +450,59 @@ func TestFeishuLongSummarySegmentsAreNotDroppedByCardBudget(t *testing.T) {
 		}
 	}
 	require.Equal(t, head+tail, visible.String())
+}
+
+func TestFeishuHeaderCardLaysSummaryOutOfBodyBudget(t *testing.T) {
+	var history progressHistory
+	at := time.Unix(0, 0)
+	history.append(at, "🧠 prior turn line", true)
+	// rotate seals the prior card and installs the follow-up header, which
+	// reserves part of the 4096 budget and must shrink the summary body budget.
+	history.rotate(at)
+
+	summary := "HEAD标记" + strings.Repeat("甲", 4100) + "TAIL标记"
+	require.GreaterOrEqual(t, len(turnprogress.SummaryEntriesWithin(summary, history.bodyBudget())), 2)
+	history.appendSummary(at, summary)
+
+	var cards []string
+	for {
+		_, content, sealed := history.next()
+		if content != "" {
+			cards = append(cards, content)
+		}
+		if !sealed {
+			break
+		}
+	}
+	// First card is the sealed prior turn; the split summary fills later cards.
+	require.GreaterOrEqual(t, len(cards), 3)
+
+	headCard, tailCard := -1, -1
+	var body strings.Builder
+	for i, card := range cards {
+		require.LessOrEqual(t, turnprogress.UTF16Units(card), turnprogress.MaxUTF16)
+		if strings.Contains(card, "HEAD标记") {
+			headCard = i
+		}
+		if strings.Contains(card, "TAIL标记") {
+			tailCard = i
+		}
+		for line := range strings.SplitSeq(card, "\n") {
+			if !strings.Contains(line, "🧠") {
+				continue
+			}
+			line = strings.TrimPrefix(line, "08:00:00 ")
+			line = strings.TrimPrefix(line, "🧠 ")
+			body.WriteString(line)
+		}
+	}
+	// The markers on both sides of the split boundary survive on distinct cards.
+	require.GreaterOrEqual(t, headCard, 1)
+	require.NotEqual(t, headCard, tailCard)
+	// Every source rune is retained: the old serialization-time LimitLine clip
+	// would drop the tail of the budget-filling segment and lose runes/markers.
+	rebuilt := body.String()
+	require.Equal(t, 4100, strings.Count(rebuilt, "甲"))
+	require.Contains(t, rebuilt, "HEAD标记")
+	require.Contains(t, rebuilt, "TAIL标记")
 }

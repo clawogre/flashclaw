@@ -56,15 +56,31 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
 }
 
+// bodyBudget is the UTF-16 width available for timestamped body lines in the
+// current card. A follow-up header reserves its own width and its separating
+// newline, so summary entries must be laid out against this smaller budget up
+// front instead of being clipped again during final serialization.
+func (h *progressHistory) bodyBudget() int {
+	budget := turnprogress.MaxUTF16
+	if h.header != "" {
+		budget -= turnprogress.UTF16Units(h.header) + 1
+	}
+	return budget
+}
+
 // appendSummary preserves a complete source summary across physical progress
-// cards when a bounded card cannot hold the next split entry.
-func (h *progressHistory) appendSummary(at time.Time, entries []string) {
+// cards. Splitting happens here, under the lock, because only the current card
+// knows whether a follow-up header reduces its body budget. Each timestamped
+// entry fits the current body budget, so sealing never relies on serialization
+// trimming to make room.
+func (h *progressHistory) appendSummary(at time.Time, text string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	for _, entry := range entries {
+	budget := h.bodyBudget()
+	for _, entry := range turnprogress.SummaryEntriesWithin(text, budget) {
 		line := turnprogress.Timestamp(at, entry)
 		units := turnprogress.UTF16Units(line)
-		if len(h.lines) != 0 && h.units+1+units > turnprogress.MaxUTF16 {
+		if len(h.lines) != 0 && h.units+1+units > budget {
 			h.sealed = append(h.sealed, h.contentLocked())
 			h.receipt = conversation.RecoveryProgress{}
 			h.lines, h.units = nil, 0
@@ -177,7 +193,7 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 			}
 			history.summaries++
 			history.mu.Unlock()
-			history.appendSummary(at, turnprogress.SummaryEntries(text))
+			history.appendSummary(at, text)
 		},
 		func(text string) {
 			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)

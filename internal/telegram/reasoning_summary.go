@@ -295,15 +295,35 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		batch = batch[:0]
 		return true
 	}
-	drain := func() {
+	// ingest applies the same segment boundary for both live receives and the
+	// finishing/refresh bulk drain: an overflow summary entry first publishes the
+	// message already being edited, then starts a fresh physical message so the
+	// earlier segment cannot be trimmed away by AppendVisible's budget.
+	ingest := func(line progressLine) bool {
+		if line.newSegment {
+			// Publish what is queued so far (a no-op when empty), even when the
+			// first segment is still unsent during a bulk drain, then start a fresh
+			// message so AppendVisible cannot trim the earlier segment.
+			if !publish() {
+				return false
+			}
+			message, current = new(progressMessage), progressMessage{}
+		}
+		queue(line)
+		return true
+	}
+	drain := func() bool {
 		for range turnProgressQueueLines {
 			select {
 			case line := <-reports:
-				queue(line)
+				if !ingest(line) {
+					return false
+				}
 			default:
-				return
+				return true
 			}
 		}
+		return true
 	}
 
 	var timer *time.Timer
@@ -318,7 +338,9 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		case <-ctx.Done():
 			return
 		case <-finishing:
-			drain()
+			if !drain() {
+				return
+			}
 			select {
 			case line := <-silentCompletion:
 				queue(line)
@@ -328,18 +350,16 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			return
 		case <-edit:
 			edit = nil
-			drain()
+			if !drain() {
+				return
+			}
 			if !publish() {
 				return
 			}
 		case line := <-reports:
-			if line.newSegment && current.id != 0 {
-				if !publish() {
-					return
-				}
-				message, current = new(progressMessage), progressMessage{}
+			if !ingest(line) {
+				return
 			}
-			queue(line)
 			if current.id == 0 {
 				if !publish() {
 					return
