@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -119,7 +120,15 @@ func TestArtifactReceiptFileLog(t *testing.T) {
 				assert.Equal(t, float64(200), response["http_status"])
 				assert.Equal(t, "receipt-fixture", response["platform_request_id"])
 			} else {
-				assert.NotContains(t, entries, "Feishu artifact publish response")
+				// A no-response transport failure is still logged per attempt, with
+				// no status code or body, before the final summary.
+				noResponse := entries["Feishu artifact publish response"]
+				require.NotNil(t, noResponse)
+				assert.Equal(t, "no_response", noResponse["outcome"])
+				assert.Equal(t, float64(1), noResponse["http_attempt"])
+				assert.NotContains(t, noResponse, "http_status")
+				assert.NotContains(t, noResponse, "response_body")
+				assert.Contains(t, noResponse["error"], "context deadline exceeded")
 				assert.Contains(t, result["error"], "context deadline exceeded")
 			}
 		})
@@ -285,12 +294,19 @@ func TestArtifactReceiptDistinguishesTokenFailureAndMessageRetries(t *testing.T)
 				results = append(results, entry)
 			}
 		}
-		require.Len(t, responses, 1)
+		require.Len(t, responses, 2)
 		require.Len(t, results, 1)
 		assert.Equal(t, float64(1), responses[0]["http_attempt"])
 		assert.Equal(t, float64(200), responses[0]["http_status"])
 		assert.Equal(t, "first-message-id", responses[0]["platform_request_id"])
 		assert.JSONEq(t, `{"code":99991663,"msg":"synthetic tenant token invalid"}`, responses[0]["response_body"].(string))
+		// The second attempt failed before any response; its real error is logged
+		// as its own no_response record instead of being visible only in the summary.
+		assert.Equal(t, float64(2), responses[1]["http_attempt"])
+		assert.Equal(t, "no_response", responses[1]["outcome"])
+		assert.NotContains(t, responses[1], "http_status")
+		assert.NotContains(t, responses[1], "platform_request_id")
+		assert.Contains(t, responses[1]["error"], "context deadline exceeded")
 		assert.Equal(t, float64(2), results[0]["http_attempts"])
 		assert.Equal(t, float64(2), results[0]["http_attempt"])
 		assert.Equal(t, float64(0), results[0]["http_status"])
@@ -340,4 +356,157 @@ func TestArtifactReceiptLogsGatewayTimeoutBody(t *testing.T) {
 	assert.Equal(t, float64(123456789), result["platform_code"])
 	assert.Equal(t, "server_timeout", result["outcome"])
 	assert.Equal(t, "http_504_gateway_timeout", result["reason"])
+}
+
+func TestArtifactReceiptLongValidBodyIsDeliveredAndLogTruncated(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	logDir := filepath.Join(t.TempDir(), "log")
+	logs, err := servicelog.Open(ctx, logDir, zap.NewNop(), cancel)
+	require.NoError(t, err)
+	var messageCalls int
+	// A legal success receipt whose unknown padding pushes the whole body past
+	// the 32 KiB diagnostic cap. The SDK must still receive every byte.
+	padding := strings.Repeat("x", 40*1024)
+	receipt := fmt.Sprintf(
+		`{"code":0,"msg":"ok","data":{"message_id":"om_long","chat_id":"oc_fixture","msg_type":"file","body":{"content":%q}},"padding":%q}`,
+		`{"file_key":"file_fixture"}`, padding)
+	client := artifactReceiptClient(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+			body := `{"code":0,"tenant_access_token":"synthetic","expire_in":7200}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		require.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+		messageCalls++
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{
+			"Content-Type": {"application/json"}, "X-Tt-Logid": {"long-receipt-id"},
+		}, Body: io.NopCloser(strings.NewReader(receipt))}, nil
+	}, &artifactTokenCache{})
+	received, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "long-receipt", "file", `{"file_key":"file_fixture"}`)
+	require.NoError(t, publishErr)
+	assert.Equal(t, `{"file_key":"file_fixture"}`, received)
+	require.NoError(t, logs.Close())
+	require.Equal(t, 1, messageCalls)
+
+	var response, result map[string]any
+	for _, entry := range readArtifactLogEntries(t, logDir) {
+		switch entry["msg"] {
+		case "Feishu artifact publish response":
+			response = entry
+		case "Feishu artifact publish result":
+			result = entry
+		}
+	}
+	require.NotNil(t, response)
+	require.NotNil(t, result)
+	// The full receipt parsed successfully, proving the SDK was not handed a
+	// capped body; only the diagnostic prefix is bounded and marked truncated.
+	assert.Equal(t, "receipt_valid", result["outcome"])
+	assert.Equal(t, true, response["response_truncated"])
+	assert.LessOrEqual(t, len(response["response_body"].(string)), maxMessageBody)
+	assert.Equal(t, "long-receipt-id", response["platform_request_id"])
+}
+
+func TestArtifactReceiptLogsEachNoResponseAttemptBeforeRetrySuccess(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(t.Context())
+	logDir := filepath.Join(t.TempDir(), "log")
+	logs, err := servicelog.Open(ctx, logDir, zap.NewNop(), cancel)
+	require.NoError(t, err)
+	dialErr := &net.OpError{Op: "dial", Net: "tcp",
+		Addr: &net.TCPAddr{IP: net.ParseIP("203.0.113.7"), Port: 443},
+		Err:  errors.New("synthetic connection refused")}
+	var messageCalls int
+	client := artifactReceiptClient(t, func(req *http.Request) (*http.Response, error) {
+		if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+			body := `{"code":0,"tenant_access_token":"synthetic","expire_in":7200}`
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+		}
+		require.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+		messageCalls++
+		if messageCalls == 1 {
+			// A bare dial OpError is wrapped once by http.Client into *url.Error,
+			// which the pinned SDK recognizes as DialFailedError and retries once.
+			return nil, dialErr
+		}
+		body := `{"code":0,"msg":"ok","data":{"message_id":"om_retry","chat_id":"oc_fixture","msg_type":"file","body":{"content":"{\"file_key\":\"file_fixture\"}"}}}`
+		return &http.Response{StatusCode: http.StatusOK, Header: http.Header{
+			"Content-Type": {"application/json"}, "X-Tt-Logid": {"retry-success-id"},
+		}, Body: io.NopCloser(strings.NewReader(body))}, nil
+	}, &artifactTokenCache{})
+	received, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "retry-delivery", "file", `{"file_key":"file_fixture"}`)
+	require.NoError(t, publishErr)
+	assert.Equal(t, `{"file_key":"file_fixture"}`, received)
+	require.NoError(t, logs.Close())
+	assert.Equal(t, 2, messageCalls)
+
+	var responses, results []map[string]any
+	for _, entry := range readArtifactLogEntries(t, logDir) {
+		switch entry["msg"] {
+		case "Feishu artifact publish response":
+			responses = append(responses, entry)
+		case "Feishu artifact publish result":
+			results = append(results, entry)
+		}
+	}
+	require.Len(t, responses, 2)
+	require.Len(t, results, 1)
+	// The first dial failure is recorded on its own before the successful retry.
+	assert.Equal(t, float64(1), responses[0]["http_attempt"])
+	assert.Equal(t, "no_response", responses[0]["outcome"])
+	assert.NotContains(t, responses[0], "http_status")
+	assert.NotContains(t, responses[0], "platform_request_id")
+	assert.NotContains(t, responses[0], "response_body")
+	assert.Contains(t, responses[0]["error"], "synthetic connection refused")
+	assert.Equal(t, float64(2), responses[1]["http_attempt"])
+	assert.Equal(t, float64(200), responses[1]["http_status"])
+	assert.Equal(t, "retry-success-id", responses[1]["platform_request_id"])
+	assert.Equal(t, "receipt_valid", results[0]["outcome"])
+}
+
+func TestArtifactReceiptOmitsPlatformCodeWhen504BodyHasNoCode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+	}{
+		{name: "code absent", body: `{"error":"upstream timeout"}`},
+		{name: "code wrong type", body: `{"code":"not-a-number","error":"upstream timeout"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancelCause(t.Context())
+			logDir := filepath.Join(t.TempDir(), "log")
+			logs, err := servicelog.Open(ctx, logDir, zap.NewNop(), cancel)
+			require.NoError(t, err)
+			client := artifactReceiptClient(t, func(req *http.Request) (*http.Response, error) {
+				if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+					body := `{"code":0,"tenant_access_token":"synthetic","expire_in":7200}`
+					return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(body))}, nil
+				}
+				return &http.Response{StatusCode: http.StatusGatewayTimeout, Header: http.Header{
+					"Content-Type": {"application/json"}, "X-Tt-Logid": {"no-code-id"},
+				}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			}, &artifactTokenCache{})
+			_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "no-code-504", "file", `{"file_key":"file_fixture"}`)
+			require.ErrorIs(t, publishErr, errArtifactUnconfirmed)
+			require.NoError(t, logs.Close())
+
+			var response, result map[string]any
+			for _, entry := range readArtifactLogEntries(t, logDir) {
+				switch entry["msg"] {
+				case "Feishu artifact publish response":
+					response = entry
+				case "Feishu artifact publish result":
+					result = entry
+				}
+			}
+			require.NotNil(t, response)
+			require.NotNil(t, result)
+			assert.Equal(t, float64(504), response["http_status"])
+			assert.Equal(t, "no-code-id", response["platform_request_id"])
+			assert.Equal(t, tc.body, response["response_body"])
+			assert.Equal(t, float64(504), result["http_status"])
+			assert.Equal(t, "no-code-id", result["platform_request_id"])
+			assert.NotContains(t, result, "platform_code")
+			assert.Equal(t, "server_timeout", result["outcome"])
+			assert.Equal(t, "http_504_gateway_timeout", result["reason"])
+		})
+	}
 }

@@ -353,15 +353,24 @@ type artifactHTTPAttempt struct {
 	readErr     error
 	truncated   bool
 	validJSON   bool
-	code        int
+	code        *int
 	msg         string
 	logFields   []zap.Field
 }
 
 func (c *artifactResponseCapture) transportError(err error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.attempts = append(c.attempts, &artifactHTTPAttempt{index: len(c.attempts) + 1, readErr: err})
+	attempt := &artifactHTTPAttempt{index: len(c.attempts) + 1, readErr: err}
+	c.attempts = append(c.attempts, attempt)
+	logger := c.logger
+	c.mu.Unlock()
+	// A dial/transport failure yields no status code or receipt id. Log every
+	// attempt at the HTTP boundary so a later successful retry cannot hide the
+	// real first failure; the final summary is still emitted separately.
+	logger.Debug("Feishu artifact publish response",
+		zap.Int("http_attempt", attempt.index),
+		zap.String("outcome", "no_response"),
+		zap.Error(err))
 }
 
 func (c *artifactResponseCapture) beginResponse(resp *http.Response) *artifactHTTPAttempt {
@@ -392,12 +401,15 @@ func (a *artifactHTTPAttempt) finish(body []byte, truncated bool, readErr error)
 	if readErr == nil {
 		a.validJSON = json.Valid(body)
 		if a.validJSON {
+			// A pointer distinguishes an absent or wrongly typed business code from
+			// a real zero; only a decoded number is eligible for platform_code.
 			var result struct {
-				Code int    `json:"code"`
+				Code *int   `json:"code"`
 				Msg  string `json:"msg"`
 			}
-			_ = json.Unmarshal(body, &result)
-			a.code, a.msg = result.Code, result.Msg
+			if json.Unmarshal(body, &result) == nil && result.Code != nil {
+				a.code, a.msg = result.Code, result.Msg
+			}
 		}
 	}
 	fields := []zap.Field{
@@ -458,8 +470,8 @@ func artifactAttemptFields(attempt *artifactHTTPAttempt, reason string) []zap.Fi
 		zap.Int("http_status", attempt.status), zap.String("platform_request_id", attempt.id),
 		zap.String("content_type", attempt.contentType),
 	}
-	if attempt.validJSON {
-		fields = append(fields, zap.Int("platform_code", attempt.code), zap.String("platform_message", attempt.msg))
+	if attempt.validJSON && attempt.code != nil {
+		fields = append(fields, zap.Int("platform_code", *attempt.code), zap.String("platform_message", attempt.msg))
 	}
 	return fields
 }
@@ -493,8 +505,7 @@ func captureArtifactResponse(req *http.Request, resp *http.Response, err error) 
 		attempt.logResponse(capture.logger)
 		return
 	}
-	resp.Body = &artifactResponseBody{ReadCloser: resp.Body, attempt: attempt, logger: capture.logger,
-		remaining: maxMessageBody + 1}
+	resp.Body = &artifactResponseBody{ReadCloser: resp.Body, attempt: attempt, logger: capture.logger}
 }
 
 type artifactResponseBody struct {
@@ -502,22 +513,24 @@ type artifactResponseBody struct {
 	attempt   *artifactHTTPAttempt
 	logger    *zap.Logger
 	body      bytes.Buffer
-	remaining int64
+	readTotal int64
 	truncated bool
 }
 
 func (r *artifactResponseBody) Read(p []byte) (int, error) {
-	if r.remaining <= 0 {
-		return 0, io.EOF
-	}
-	if int64(len(p)) > r.remaining {
-		p = p[:r.remaining]
-	}
+	// Hand the caller's full buffer and the underlying n/err back unchanged so a
+	// receipt larger than the diagnostic cap is still delivered intact to the
+	// SDK. Only the in-memory log prefix is bounded; truncation never fakes EOF.
 	n, err := r.ReadCloser.Read(p)
-	r.remaining -= int64(n)
-	_, _ = r.body.Write(p[:n])
-	if r.remaining == 0 {
-		r.truncated = true
+	if n > 0 {
+		r.readTotal += int64(n)
+		if room := maxMessageBody - r.body.Len(); room > 0 {
+			keep := min(n, room)
+			_, _ = r.body.Write(p[:keep])
+		}
+		if r.readTotal > maxMessageBody {
+			r.truncated = true
+		}
 	}
 	if err != nil && err != io.EOF {
 		r.attempt.readErr = err
@@ -526,11 +539,7 @@ func (r *artifactResponseBody) Read(p []byte) (int, error) {
 }
 
 func (r *artifactResponseBody) Close() error {
-	data := r.body.Bytes()
-	if r.truncated && len(data) > maxMessageBody {
-		data = data[:maxMessageBody]
-	}
-	r.attempt.finish(data, r.truncated, r.attempt.readErr)
+	r.attempt.finish(r.body.Bytes(), r.truncated, r.attempt.readErr)
 	r.attempt.logResponse(r.logger)
 	return r.ReadCloser.Close()
 }
