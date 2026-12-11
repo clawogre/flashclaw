@@ -575,23 +575,50 @@ func testProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
 }
 
 func TestTimerProgressBudgetDoesNotCancelFollowUpNotice(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
-		defer cancel()
-		b := bot{logger: zap.NewNop(), cards: &progressCards{
-			create: func(ctx context.Context, _, _ string, _ int, content string) (string, error) {
-				assert.Contains(t, content, "↪️ 已接入补充")
-				return slowProgressCreate(ctx, 1500*time.Millisecond)
-			},
-		}}
-		history := new(progressHistory)
-		_, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_fixture", history, true)
-		start := time.Now()
-		history.rotate(start)
-		var postedAt time.Time
-		receipt := finish(func() { postedAt = time.Now() })
-		assert.Equal(t, time.Second, postedAt.Sub(start))
-		assert.Equal(t, 1500*time.Millisecond, time.Since(start))
-		assert.Equal(t, "om_fixturecard", receipt.MessageID)
-	})
+	const perCard = 1500 * time.Millisecond
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		batches int
+		postAt  time.Duration
+	}{
+		{name: "short deadline", timeout: 2 * time.Second, batches: 1, postAt: time.Second},
+		{name: "no deadline", batches: 4, postAt: turnprogress.FinishTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.timeout != 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+					defer cancel()
+				}
+				var completed []string
+				b := bot{logger: zap.NewNop(), cards: &progressCards{
+					create: func(ctx context.Context, _, _ string, _ int, content string) (string, error) {
+						id, err := slowProgressCreate(ctx, perCard)
+						if err == nil {
+							completed = append(completed, content)
+						}
+						return id, err
+					},
+				}}
+				history := new(progressHistory)
+				_, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_fixture", history, true)
+				start := time.Now()
+				expected := make([]string, 0, tc.batches)
+				for i := range tc.batches {
+					at := start.Add(time.Duration(i) * time.Second)
+					history.rotate(at)
+					expected = append(expected, turnprogress.Timestamp(at, "↪️ 已接入补充"))
+				}
+				var postedAt time.Time
+				receipt := finish(func() { postedAt = time.Now() })
+				assert.Equal(t, tc.postAt, postedAt.Sub(start))
+				assert.Equal(t, time.Duration(tc.batches)*perCard, time.Since(start))
+				assert.Equal(t, expected, completed)
+				assert.Equal(t, "om_fixturecard", receipt.MessageID)
+			})
+		})
+	}
 }

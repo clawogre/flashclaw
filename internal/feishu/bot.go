@@ -28,6 +28,7 @@ import (
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
@@ -535,10 +536,8 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			queueTurn.recovery.progress = receipt
 		}
 	}
-	if questionDelivered || err != nil || silentReason != "" || b.timerPost == nil {
-		finish(nil)
-	}
 	if questionDelivered {
+		finish(nil)
 		completed = err == nil
 		outcome = err
 		if err != nil {
@@ -549,19 +548,26 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	if err != nil {
 		outcome = err
 		if conversation.IsTickerModelFailure(err) {
-			b.reportTimerFailure(ctx, wake.mapping, id, err, turnID)
-		} else if id != 0 {
+			report := func() { b.reportTimerFailure(ctx, wake.mapping, id, err, turnID) }
+			if b.timerPost != nil && !errors.Is(err, context.Canceled) && turnprogress.CanDeliverTurn(ctx, err) {
+				finish(report)
+			} else {
+				finish(nil)
+				report() // retain the diagnostic log even when no notice can be sent
+			}
+			return
+		}
+		finish(nil)
+		if id != 0 {
 			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")
 		} else if ctx.Err() == nil && !errors.Is(err, conversation.ErrTickerNoEvents) {
 			b.logger.Warn("Feishu timer turn failed before dispatch")
 		}
 		return
 	}
-	if silentReason != "" {
-		completed = true
-		return
-	}
-	if b.timerPost == nil {
+	if silentReason != "" || b.timerPost == nil {
+		finish(nil)
+		completed = silentReason != ""
 		return
 	}
 	finish(func() {

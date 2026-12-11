@@ -28,9 +28,10 @@ func TestFeishuDoNothing(t *testing.T) {
 		group, earlier, invalid bool
 		noCards, unauthorized   bool
 		waitForFollowUp         bool
-		overflow                bool
+		overflow, fullCard      bool
 	}{
 		{name: "private creates card"},
+		{name: "silent completion preserves a full summary card", fullCard: true},
 		{name: "silent completion survives skipped summary overflow", overflow: true},
 		{name: "group creates card", group: true},
 		{name: "private updates card", earlier: true},
@@ -175,6 +176,11 @@ func TestFeishuDoNothing(t *testing.T) {
 						if scenario.overflow {
 							conversation.ReportReasoningSummary(ctx, strings.Repeat("甲", 9_999)+"TAIL_MARKER")
 						}
+						if scenario.fullCard {
+							budget := turnprogress.MaxUTF16 - turnprogress.TimestampWidth - turnprogress.UTF16Units("🧠 ")
+							const first, last = "FIRST_MARKER", "LAST_MARKER"
+							conversation.ReportReasoningSummary(ctx, first+strings.Repeat("a", budget-len(first)-len(last))+last)
+						}
 						if scenario.earlier {
 							conversation.ReportReasoningSummary(ctx, "working")
 							select {
@@ -256,6 +262,15 @@ func TestFeishuDoNothing(t *testing.T) {
 				}
 				terminal := " 💤 **Already done** <ready> No action"
 				switch {
+				case scenario.fullCard:
+					require.Len(t, creates, 2)
+					assert.Empty(t, patches)
+					markdown, ok := checkProgressCardBody(t, creates[0])
+					require.True(t, ok)
+					assert.True(t, strings.HasPrefix(markdown, "`08:00:00` 🧠 FIRST_MARKER"))
+					assert.True(t, strings.HasSuffix(markdown, "LAST_MARKER"))
+					assert.NotContains(t, markdown, "💤")
+					checkCard(creates[1], "`08:00:00`"+terminal)
 				case scenario.overflow:
 					require.Len(t, creates, 3)
 					assert.Empty(t, patches)

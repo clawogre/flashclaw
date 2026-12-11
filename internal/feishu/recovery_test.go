@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -569,62 +570,84 @@ func TestFeishuRestartIgnoresIdleAndUnfinishedHistory(t *testing.T) {
 	assert.Empty(t, candidates)
 }
 
-func TestFeishuTimerFinalPostKeepsTimeAfterSlowProgress(t *testing.T) {
-	store, channels := storetest.Open(t, t.TempDir())
-	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
-	mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
-	fireHandoffFixture(t, store, mapping)
+func TestFeishuTimerPostKeepsTimeAfterSlowProgress(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		quotaError bool
+	}{
+		{name: "final reply"},
+		{name: "model quota notice", quotaError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store, channels := storetest.Open(t, t.TempDir())
+			scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+			mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
+			fireHandoffFixture(t, store, mapping)
 
-	synctest.Test(t, func(t *testing.T) {
-		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
-		defer cancel()
-		progressStarted := make(chan struct{})
-		var progressEnded, postedAt time.Time
-		start := time.Now()
-		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
-			cards: &progressCards{
-				createTimer: func(ctx context.Context, _, _, text string) (string, error) {
-					assert.Contains(t, text, "⏱️ 定时器 reminder 触发")
-					close(progressStarted)
-					select {
-					case <-ctx.Done():
-						time.Sleep(250 * time.Millisecond) // let the canceled transport unwind
-						progressEnded = time.Now()
-						return "", ctx.Err()
-					case <-time.After(2500 * time.Millisecond):
-						progressEnded = time.Now()
-						return "om_progress", nil
-					}
-				},
-			},
-			model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-				encode := func() ([]byte, error) { return []byte("{}"), nil }
-				_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
-				if err != nil {
-					return "", err
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+				defer cancel()
+				progressStarted := make(chan struct{})
+				var progressEnded, postedAt time.Time
+				var posts int
+				start := time.Now()
+				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
+					cards: &progressCards{
+						createTimer: func(ctx context.Context, _, _, text string) (string, error) {
+							assert.Contains(t, text, "⏱️ 定时器 reminder 触发")
+							close(progressStarted)
+							select {
+							case <-ctx.Done():
+								time.Sleep(250 * time.Millisecond) // let the canceled transport unwind
+								progressEnded = time.Now()
+								return "", ctx.Err()
+							case <-time.After(2500 * time.Millisecond):
+								progressEnded = time.Now()
+								return "om_progress", nil
+							}
+						},
+					},
+					model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+						encode := func() ([]byte, error) { return []byte("{}"), nil }
+						_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func([]string) {}, encode, encode)
+						if err != nil {
+							return "", err
+						}
+						_, release, err := conversation.DispatchModelRequest(ctx)
+						if err != nil {
+							return "", err
+						}
+						defer release()
+						select {
+						case <-progressStarted:
+							if tc.quotaError {
+								return "", codex.ErrQuota
+							}
+							conversation.MarkValidatedFinal(ctx)
+							return "synthetic timer answer", nil
+						case <-ctx.Done():
+							return "", ctx.Err()
+						}
+					}),
+					timerPost: func(ctx context.Context, _, key, content string) error {
+						assert.NoError(t, ctx.Err())
+						posts++
+						if tc.quotaError {
+							assert.True(t, strings.HasSuffix(key, "\x00turn_error"))
+							assert.Contains(t, content, "codex_quota")
+						} else {
+							assert.NotContains(t, key, "\x00turn_error")
+							assert.Contains(t, content, "synthetic timer answer")
+						}
+						postedAt = time.Now()
+						return nil
+					},
 				}
-				_, release, err := conversation.DispatchModelRequest(ctx)
-				if err != nil {
-					return "", err
-				}
-				defer release()
-				select {
-				case <-progressStarted:
-					conversation.MarkValidatedFinal(ctx)
-					return "synthetic timer answer", nil
-				case <-ctx.Done():
-					return "", ctx.Err()
-				}
-			}),
-			timerPost: func(ctx context.Context, _, _, content string) error {
-				assert.NoError(t, ctx.Err())
-				assert.Contains(t, content, "synthetic timer answer")
-				postedAt = time.Now()
-				return nil
-			},
-		}
-		b.timerTurn(ctx, tickerWake{mapping: mapping})
-		assert.Equal(t, 2*time.Second, postedAt.Sub(start), "finish gives half the remaining two seconds to the final post")
-		assert.Equal(t, 2250*time.Millisecond, progressEnded.Sub(start), "timerTurn must join the canceled write before handing the lane back")
-	})
+				b.timerTurn(ctx, tickerWake{mapping: mapping})
+				assert.Equal(t, 1, posts)
+				assert.Equal(t, 2*time.Second, postedAt.Sub(start), "finish gives half the remaining two seconds to the post")
+				assert.Equal(t, 2250*time.Millisecond, progressEnded.Sub(start), "timerTurn must join the canceled write before handing the lane back")
+			})
+		})
+	}
 }

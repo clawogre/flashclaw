@@ -93,10 +93,8 @@ func (h *progressHistory) appendSummary(at time.Time, text string) {
 		line := turnprogress.Timestamp(at, entry)
 		units := turnprogress.UTF16Units(line)
 		if len(h.lines) != 0 && h.units+1+units > budget {
-			h.sealed = append(h.sealed, h.currentCardLocked())
+			h.sealLocked()
 			h.overflow = true
-			h.receipt = conversation.RecoveryProgress{}
-			h.lines, h.units = nil, 0
 		}
 		h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
 	}
@@ -141,10 +139,9 @@ func (h *progressHistory) rotate(at time.Time) {
 	if h.waitingForClaim {
 		return
 	}
-	h.sealed = append(h.sealed, h.currentCardLocked())
-	h.receipt = conversation.RecoveryProgress{}
+	h.sealLocked()
 	h.header = turnprogress.Timestamp(at, "↪️ 已接入补充")
-	h.lines, h.units, h.summaries = nil, 0, 0
+	h.summaries = 0
 	h.overflow = false
 }
 
@@ -155,8 +152,25 @@ func (h *progressHistory) completeSilently(at time.Time, reason string) {
 		return
 	}
 	line := turnprogress.Timestamp(at, turnprogress.SilentCompletionLine(reason))
+	units := turnprogress.UTF16Units(line)
+	if len(h.lines) != 0 {
+		units += h.units + 1
+	}
+	if units > h.bodyBudget() {
+		// Keep the current content intact. A separate terminal card is not
+		// optional, even when the preceding card is summary overflow.
+		h.sealLocked()
+		h.header = ""
+		h.overflow = false
+	}
 	h.terminal = line
 	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
+}
+
+func (h *progressHistory) sealLocked() {
+	h.sealed = append(h.sealed, h.currentCardLocked())
+	h.receipt = conversation.RecoveryProgress{}
+	h.lines, h.units, h.terminal = nil, 0, ""
 }
 
 func (h *progressHistory) currentCardLocked() progressCard {
@@ -230,14 +244,13 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 		}, func(deliverFinal func()) conversation.RecoveryProgress {
 			defer cancelTimerWrites()
 			budget := turnprogress.FinishTimeout
-			deadline, hasDeadline := ctx.Deadline()
-			if hasDeadline {
+			if deadline, ok := ctx.Deadline(); ok {
 				budget = min(budget, time.Until(deadline)/2)
 			}
 			finishBy <- time.Now().Add(budget)
-			if timer && hasDeadline && deliverFinal != nil {
-				// Preserve time for the final post even if a progress request
-				// is still in flight. Follow-up notices can finish independently.
+			if timer && deliverFinal != nil {
+				// Start the pending post within the budget even if a progress
+				// write is still in flight. Follow-up notices can finish independently.
 				wait := time.NewTimer(budget)
 				defer wait.Stop()
 				select {
