@@ -32,14 +32,15 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 		{name: "no public event"},
 		{name: "blank event", summary: " \n\t"},
 		{name: "public event", summary: "检查已完成"},
+		{name: "public event whitespace", summary: "    第一行\n\n    第二行\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Signal completion before the first refresh to exercise the fast path
 			// without depending on SQLite or the scheduling of a real timer.
 			history := new(progressHistory)
 			history.append(time.Unix(0, 0), turnprogress.SummaryEntry(tc.summary), true)
-			finished := make(chan struct{})
-			close(finished)
+			finishBy := make(chan time.Time, 1)
+			finishBy <- time.Now().Add(turnprogress.FinishTimeout)
 			var creates []string
 			b := bot{logger: zap.NewNop(), cards: &progressCards{
 				create: func(_ context.Context, _, source string, _ int, content string) (string, error) {
@@ -52,7 +53,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 					return nil
 				},
 			}}
-			b.runProgress(t.Context(), "oc_fast", "om_fast", history, finished, false)
+			b.runProgress(t.Context(), t.Context(), "oc_fast", "om_fast", history, finishBy, false)
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
@@ -68,8 +69,8 @@ func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 	history.append(first, "🧠 first step", true)
 	history.append(first.Add(5*time.Second), "🧠 second step", true)
 
-	finished := make(chan struct{})
-	close(finished)
+	finishBy := make(chan time.Time, 1)
+	finishBy <- time.Now().Add(turnprogress.FinishTimeout)
 	var creates []string
 	b := bot{logger: zap.NewNop(), cards: &progressCards{
 		create: func(_ context.Context, _, _ string, _ int, content string) (string, error) {
@@ -77,7 +78,7 @@ func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 			return "om_card", nil
 		},
 	}}
-	b.runProgress(t.Context(), "oc_source", "om_source", &history, finished, false)
+	b.runProgress(t.Context(), t.Context(), "oc_source", "om_source", &history, finishBy, false)
 	assert.Equal(t, []string{"21:43:07 🧠 first step\n21:43:12 🧠 second step"}, creates)
 }
 
@@ -91,7 +92,7 @@ func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
 		}}
 		_, _, finish := b.startProgressHistory(t.Context(), "oc_empty", "om_empty", new(progressHistory), false)
 		time.Sleep(3 * progressInterval)
-		finish()
+		finish(nil)
 	})
 }
 
@@ -415,4 +416,94 @@ func TestFeishuProgressCardMarkdownExtensionsStayLiteral(t *testing.T) {
 	content, ok := checkProgressCardBody(t, progressContent("17:54:01 💬 **最新提交** `CI` <person id='ou_fixture'></person> &lt;link url='fixture'&gt;cap&lt;/link&gt;"))
 	require.True(t, ok)
 	assert.Equal(t, "`17:54:01` 💬 **最新提交** `CI` \\<person id='ou_fixture'>\\</person> \\<link url='fixture'&gt;cap\\</link&gt;", content)
+}
+
+func TestFeishuLongSummarySegmentsAreNotDroppedByCardBudget(t *testing.T) {
+	var history progressHistory
+	head := strings.Repeat("甲", 100)
+	tail := strings.Repeat("乙", 5000) + "末尾"
+	summary := head + "\n" + tail
+	require.GreaterOrEqual(t, len(turnprogress.SummaryEntries(summary)), 2)
+
+	// Use the same sink path as a live turn: overflow entries are sealed into
+	// separate cards instead of being dropped from the bounded current card.
+	history.appendSummary(time.Unix(0, 0), summary)
+
+	var cards []string
+	for {
+		_, card, sealed := history.next()
+		if card.content != "" {
+			cards = append(cards, card.content)
+		}
+		if !sealed {
+			break
+		}
+	}
+	require.GreaterOrEqual(t, len(cards), 2)
+	require.Contains(t, cards[0], head)
+
+	var visible strings.Builder
+	for _, card := range cards {
+		for line := range strings.SplitSeq(card, "\n") {
+			line = strings.TrimPrefix(line, "08:00:00 ")
+			line = strings.TrimPrefix(line, "🧠 ")
+			visible.WriteString(line)
+		}
+	}
+	require.Equal(t, head+tail, visible.String())
+}
+
+func TestFeishuHeaderCardLaysSummaryOutOfBodyBudget(t *testing.T) {
+	var history progressHistory
+	at := time.Unix(0, 0)
+	history.append(at, "🧠 prior turn line", true)
+	// rotate seals the prior card and installs the follow-up header, which
+	// reserves part of the 4096 budget and must shrink the summary body budget.
+	history.rotate(at)
+
+	summary := "HEAD标记" + strings.Repeat("甲", 4100) + "TAIL标记"
+	require.GreaterOrEqual(t, len(turnprogress.SummaryEntriesWithin(summary, history.bodyBudget())), 2)
+	history.appendSummary(at, summary)
+
+	var cards []string
+	for {
+		_, card, sealed := history.next()
+		if card.content != "" {
+			cards = append(cards, card.content)
+		}
+		if !sealed {
+			break
+		}
+	}
+	// First card is the sealed prior turn; the split summary fills later cards.
+	require.GreaterOrEqual(t, len(cards), 3)
+
+	headCard, tailCard := -1, -1
+	var body strings.Builder
+	for i, card := range cards {
+		require.LessOrEqual(t, turnprogress.UTF16Units(card), turnprogress.MaxUTF16)
+		if strings.Contains(card, "HEAD标记") {
+			headCard = i
+		}
+		if strings.Contains(card, "TAIL标记") {
+			tailCard = i
+		}
+		for line := range strings.SplitSeq(card, "\n") {
+			if !strings.Contains(line, "🧠") {
+				continue
+			}
+			line = strings.TrimPrefix(line, "08:00:00 ")
+			line = strings.TrimPrefix(line, "🧠 ")
+			body.WriteString(line)
+		}
+	}
+	// The markers on both sides of the split boundary survive on distinct cards.
+	require.GreaterOrEqual(t, headCard, 1)
+	require.NotEqual(t, headCard, tailCard)
+	// Every source rune is retained: the old serialization-time LimitLine clip
+	// would drop the tail of the budget-filling segment and lose runes/markers.
+	rebuilt := body.String()
+	require.Equal(t, 4100, strings.Count(rebuilt, "甲"))
+	require.Contains(t, rebuilt, "HEAD标记")
+	require.Contains(t, rebuilt, "TAIL标记")
 }

@@ -28,6 +28,7 @@ import (
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
@@ -246,7 +247,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, scope.ChatID, sourceID, progress, false)
 	finish := sync.OnceFunc(func() {
-		receipt := finishProgress()
+		receipt := finishProgress(nil)
 		if queueTurn.recovery != nil && receipt.MessageID != "" {
 			queueTurn.recovery.progress = receipt
 		}
@@ -529,11 +530,14 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
 	}
-	receipt := finishProgress()
-	if claimedID.Load() > 0 && queueTurn.recovery != nil && receipt.MessageID != "" {
-		queueTurn.recovery.progress = receipt
+	finish := func(deliverFinal func()) {
+		receipt := finishProgress(deliverFinal)
+		if claimedID.Load() > 0 && queueTurn.recovery != nil && receipt.MessageID != "" {
+			queueTurn.recovery.progress = receipt
+		}
 	}
 	if questionDelivered {
+		finish(nil)
 		completed = err == nil
 		outcome = err
 		if err != nil {
@@ -544,35 +548,47 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	if err != nil {
 		outcome = err
 		if conversation.IsTickerModelFailure(err) {
-			b.reportTimerFailure(ctx, wake.mapping, id, err, turnID)
-		} else if id != 0 {
+			report := func() { b.reportTimerFailure(ctx, wake.mapping, id, err, turnID) }
+			if b.timerPost != nil && !errors.Is(err, context.Canceled) && turnprogress.CanDeliverTurn(ctx, err) {
+				finish(report)
+			} else {
+				finish(nil)
+				report() // retain the diagnostic log even when no notice can be sent
+			}
+			return
+		}
+		finish(nil)
+		if id != 0 {
 			b.logger.Warn("Feishu timer turn interrupted after durable dispatch intent")
 		} else if ctx.Err() == nil && !errors.Is(err, conversation.ErrTickerNoEvents) {
 			b.logger.Warn("Feishu timer turn failed before dispatch")
 		}
 		return
 	}
-	if silentReason != "" {
-		completed = true
+	if silentReason != "" || b.timerPost == nil {
+		finish(nil)
+		completed = silentReason != ""
 		return
 	}
-	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
-	defer releaseDelivery()
-	if delivery.Err() != nil || b.timerPost == nil {
-		return
-	}
-	// The persisted turn ID and exact owner identify this post independently of
-	// inbound message IDs. A send with an uncertain outcome is never retried.
-	if _, err := b.bindTickers(delivery, key, scope); err != nil {
-		outcome = err
-		return
-	}
-	tracker.SetPhase(busyturn.Send)
-	outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(stripArtifactDirectives(reply)))
-	completed = outcome == nil
-	if outcome != nil {
-		b.reportFinalFailure(outcome)
-	}
+	finish(func() {
+		delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
+		defer releaseDelivery()
+		if delivery.Err() != nil {
+			return
+		}
+		// The persisted turn ID and exact owner identify this post independently of
+		// inbound message IDs. A send with an uncertain outcome is never retried.
+		if _, err := b.bindTickers(delivery, key, scope); err != nil {
+			outcome = err
+			return
+		}
+		tracker.SetPhase(busyturn.Send)
+		outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(stripArtifactDirectives(reply)))
+		completed = outcome == nil
+		if outcome != nil {
+			b.reportFinalFailure(outcome)
+		}
+	})
 }
 
 func tickerPostKey(mapping feishuMapping, id int64) string {

@@ -43,12 +43,12 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 			{name: "photo and caption with continuation", caption: "Describe this fixture.", status: 200, calls: 2},
 			{name: "photo only", status: 200, calls: 1},
 			{name: "endpoint rejects vision", caption: "This is a fixture.", status: 400, calls: 1},
-			{name: "blocks assistant echo", status: 200, calls: 1, echo: "text"},
-			{name: "blocks escaped tool echo", status: 200, calls: 1, echo: "tool"},
+			{name: "accepts assistant echo", status: 200, calls: 1, echo: "text"},
+			{name: "accepts escaped tool echo", status: 200, calls: 2, echo: "tool"},
 		} {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
 				ctx, recorder, sink := tracedContext(t, true)
-				// An echoed image stays in the trace while provider diagnostics and replies apply their own filters.
+				// The trace retains the wire response independently of diagnostics.
 				const derived = "synthetic description of the image"
 				var sent []string
 				workspace := t.TempDir()
@@ -61,6 +61,12 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 						io.Reader
 						io.Closer
 					}{io.TeeReader(r.Body, &wire), r.Body}
+					if backend == "codex" && tc.echo == "" && tc.calls == 2 {
+						request, err := io.ReadAll(r.Body)
+						assert.NoError(t, err)
+						assert.Contains(t, string(request), `"summary":"auto"`)
+						r.Body = io.NopCloser(bytes.NewReader(request))
+					}
 					checkVisionRequest(t, r, backend, tc.caption, wantURL, attempt)
 					_, _ = io.Copy(io.Discard, r.Body)
 					sent = append(sent, wire.String())
@@ -71,7 +77,7 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 						}
 						return
 					}
-					if tc.echo != "" {
+					if tc.echo != "" && attempt == 1 {
 						writeVisionEcho(t, w, backend, tc.echo, wantURL)
 						return
 					}
@@ -111,14 +117,16 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 					}
 					provider = p
 				}
+				if backend == "codex" && tc.echo == "" && tc.calls == 2 {
+					ctx = conversation.WithReasoningSummarySink(ctx, func(string) {})
+				}
 				reply, err := provider.Complete(conversation.WithModelImage(ctx, img), []conversation.Message{
 					{Role: "user", Content: "old request"}, {Role: "assistant", Content: "old answer"}, {Role: "user", Content: tc.caption},
 				})
 				switch {
-				case tc.echo != "":
-					if err == nil || err.Error() != "model response included image input data" || reply != "" || runner.invocations.Load() != 0 {
-						t.Fatal("model echo reached downstream processing or diagnostic error")
-					}
+				case tc.echo == "text":
+					require.NoError(t, err)
+					require.Equal(t, wantURL, reply)
 				case tc.status == http.StatusOK:
 					if err != nil || reply != derived {
 						t.Fatal("unexpected result for valid visual response")
@@ -127,6 +135,9 @@ func TestVisionRequestAndTraceIsolation(t *testing.T) {
 					if err == nil || reply != "" || strings.Contains(err.Error(), wantURL) {
 						t.Fatal("unexpected visual rejection or raw diagnostic output")
 					}
+				}
+				if tc.echo == "tool" && backend == "codex" {
+					require.EqualValues(t, 1, runner.invocations.Load())
 				}
 				if attempt != tc.calls {
 					t.Fatalf("got %d requests, want %d", attempt, tc.calls)
@@ -162,8 +173,7 @@ func writeVisionEcho(t *testing.T, w http.ResponseWriter, backend, kind, url str
 	if !ok || len(data) == 0 {
 		t.Fatal("empty image fixture payload")
 	}
-	// Use a bare base64 value with a nested JSON escape to exercise detection
-	// on decoded arguments as well as direct assistant text.
+	// Use a bare base64 value with a nested JSON escape in the tool arguments.
 	args := fmt.Sprintf(`{"path":"\u%04x%s"}`, data[0], data[1:])
 	if backend == "codex" {
 		if kind == "tool" {
@@ -275,7 +285,8 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			var calls, size, toolOnCall int
-			var reject bool
+			var reject, reportVision bool
+			var progress []string
 			core, logs := observer.New(zap.WarnLevel)
 			logger := zap.New(core)
 			handler := func(w http.ResponseWriter, r *http.Request) {
@@ -285,6 +296,15 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					t.Fatal(err)
 				}
 				size = len(data)
+				if reportVision {
+					assert.Contains(t, string(data), `"summary":"auto"`)
+					if calls == toolOnCall {
+						assert.Empty(t, progress)
+					} else {
+						assert.Equal(t, []string{"before image tool", "get_image"}, progress)
+						assert.Contains(t, string(data), "data:image/png;base64,")
+					}
+				}
 				if reject {
 					w.WriteHeader(http.StatusRequestEntityTooLarge)
 					return
@@ -292,7 +312,11 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 				if calls == toolOnCall {
 					args := fmt.Sprintf(`{"image_id":%q}`, id)
 					if backend == "codex" {
-						emitCompletion(w, functionCall("lookup", "get_image", args))
+						if reportVision {
+							responseEvent(w, map[string]any{"type": "reasoning", "id": "first", "summary": []map[string]string{{"type": "summary_text", "text": "before image tool"}}}, functionCall("lookup", "get_image", args))
+						} else {
+							emitCompletion(w, functionCall("lookup", "get_image", args))
+						}
 					} else {
 						if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"lookup","type":"function","function":{"name":"get_image","arguments":%q}}]},"finish_reason":"tool_calls"}]}`, args); err != nil {
 							t.Errorf("write fixture response: %v", err)
@@ -301,7 +325,11 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					return
 				}
 				if backend == "codex" {
-					emitCompletion(w, followUpTestAnswer("fixture response"))
+					if reportVision {
+						responseEvent(w, map[string]any{"type": "reasoning", "id": "second", "summary": []map[string]string{{"type": "summary_text", "text": "after image tool\nsecond line"}}}, followUpTestAnswer("fixture response"))
+					} else {
+						emitCompletion(w, followUpTestAnswer("fixture response"))
+					}
 				} else {
 					if _, err := fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture response"},"finish_reason":"stop"}]}`); err != nil {
 						t.Errorf("write fixture response: %v", err)
@@ -382,6 +410,19 @@ func TestVisionRequestStopsAtEncodedBudget(t *testing.T) {
 					t.Fatalf("combined budget changed text-only provider behavior: %v", err)
 				}
 			})
+			if backend == "codex" {
+				t.Run("reasoning around retrieved image", func(t *testing.T) {
+					reportVision = true
+					defer func() { reportVision = false }()
+					setLimit(0)
+					toolOnCall = calls + 1
+					ctx := conversation.WithReasoningSummarySink(summaryCtx, func(text string) { progress = append(progress, text) })
+					ctx = tools.WithActivitySink(ctx, func(name, _ string) { progress = append(progress, name) })
+					_, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "Retrieve the fixture."}})
+					require.NoError(t, err)
+					assert.Equal(t, []string{"before image tool", "get_image", "after image tool\nsecond line"}, progress)
+				})
+			}
 			t.Run("continuation", func(t *testing.T) {
 				call := func() error {
 					toolOnCall = calls + 1
@@ -504,6 +545,9 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				handler := func(w http.ResponseWriter, _ *http.Request) {
 					calls++
 					payload := fmt.Sprintf(`{%s, "private": %q, %s }`, tc.fields, marker+" "+img.DataURL()+suffix, credentialField)
+					// A valid equivalent JSON spelling can escape any slash in
+					// the URL. Neither HTTP nor SSE diagnostics may expose it.
+					payload = strings.Replace(payload, img.DataURL(), strings.ReplaceAll(img.DataURL(), "/", `\/`), 1)
 					if tc.event != "" {
 						w.Header().Set("Content-Type", "text/event-stream")
 						if tc.event == "error" {
@@ -560,16 +604,11 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				var refusal *model.ImageInputUnsupportedError
 				if requestErr == nil || reply != "" || errors.As(requestErr, &refusal) != tc.want ||
 					(tc.want && refusal.Summary != tc.summary) || calls != 1 ||
-					(!tc.text && strings.Contains(requestErr.Error(), marker)) || strings.Contains(requestErr.Error(), img.DataURL()) {
+					strings.Contains(requestErr.Error(), img.DataURL()) {
 					t.Fatalf("wrong refusal handling: %v, requests %d", requestErr, calls)
 				}
-				if tc.text {
-					want := fmt.Sprintf(`{"error":{%s, "private": %q, %s }}`, tc.fields, marker+" [inline image omitted]"+suffix, credentialField)
-					require.ErrorContains(t, requestErr, want)
-				} else {
-					require.ErrorContains(t, requestErr, "provider diagnostic omitted (model response included image input data)")
-					require.NotContains(t, requestErr.Error(), credentialField)
-				}
+				want := fmt.Sprintf(`"private": %q, %s`, marker+" [inline image omitted]"+suffix, credentialField)
+				require.ErrorContains(t, requestErr, want)
 				if backend == "codex" && tc.name == "quota stream priority" && !errors.Is(requestErr, ErrQuota) {
 					t.Fatal("image refusal displaced quota classification")
 				}

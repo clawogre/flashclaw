@@ -402,13 +402,14 @@ func readCopilotResponse(data []byte, token string) (openAIChoice, error) {
 		Response struct {
 			Status string `json:"status"`
 			Output []struct {
-				Type      string `json:"type"`
-				Role      string `json:"role"`
-				Status    string `json:"status"`
-				ID        string `json:"call_id"`
-				Name      string `json:"name"`
-				Args      string `json:"arguments"`
-				Encrypted string `json:"encrypted_content"`
+				Type      string          `json:"type"`
+				Role      string          `json:"role"`
+				Status    string          `json:"status"`
+				ID        string          `json:"call_id"`
+				Name      string          `json:"name"`
+				Args      string          `json:"arguments"`
+				Encrypted string          `json:"encrypted_content"`
+				Summary   json.RawMessage `json:"summary"`
 				Content   []struct {
 					Type string `json:"type"`
 					Text string `json:"text"`
@@ -419,12 +420,33 @@ func readCopilotResponse(data []byte, token string) (openAIChoice, error) {
 	if jsonv2.Unmarshal(data, &event) != nil || event.Response.Status != "completed" {
 		return openAIChoice{}, errCopilotStream
 	}
-	var text strings.Builder
+	var text, summary strings.Builder
 	var calls []openAIToolCall
 	var reasoning []copilotObject
 	for _, item := range event.Response.Output {
 		switch item.Type {
 		case "reasoning":
+			if item.Status == "" || item.Status == "completed" {
+				var parts []struct {
+					Type string `json:"type"`
+					Text string `json:"text"`
+				}
+				if jsonv2.Unmarshal(item.Summary, &parts) == nil {
+					// Keep every verified public summary_text part. The whole stream is
+					// already bounded by streamLimit, so a per-summary byte cap would only
+					// drop a legal long part (or every later part) before the display layer
+					// can split it. Credential filtering and the public type gate stay.
+					for _, part := range parts {
+						if part.Type != "summary_text" || strings.TrimSpace(part.Text) == "" || strings.Contains(part.Text, token) {
+							continue
+						}
+						if summary.Len() != 0 {
+							summary.WriteByte('\n')
+						}
+						summary.WriteString(part.Text)
+					}
+				}
+			}
 			// Keep only opaque state produced by this turn for its own tool
 			// rounds. Replay uses no Responses item IDs or stored response ID.
 			if item.Encrypted != "" && (item.Status == "" || item.Status == "completed") {
@@ -453,6 +475,9 @@ func readCopilotResponse(data []byte, token string) (openAIChoice, error) {
 		}
 	}
 	choice, err := copilotChoice(text.String(), calls)
+	if !strings.Contains(summary.String(), token) {
+		choice.publicSummary = summary.String()
+	}
 	if len(calls) > 0 {
 		choice.copilotReasoning = reasoning
 	}

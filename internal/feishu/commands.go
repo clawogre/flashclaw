@@ -45,7 +45,7 @@ func (b bot) serveCommand(ctx context.Context, in incoming, key conversation.Key
 		b.warnImageReplay(imageErr)
 		progressCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(progressCtx, images))
 		result, err = session.Compact(progressCtx)
-		receipt := finish()
+		receipt := finish(nil)
 		if err == nil {
 			notice = chatcommands.CompactionReceipt(result)
 			if result.Outcome == conversation.CompactionApplied && strings.Contains(receipt.Text, notice) {

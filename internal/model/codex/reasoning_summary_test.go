@@ -68,14 +68,13 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":0,"part":{"type":"reasoning_text","text":"private under misleading event type"}}`,
 			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":0,"status":"incomplete","part":{"type":"summary_text","text":"interrupted part"}}`,
 			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":0,"part":{"type":"summary_text","text":123}}`,
-			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":0,"text":" public A ","encrypted_content":"opaque"}`,
+			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":0,"text":"    public A\n\n    continued\n","encrypted_content":"opaque"}`,
 			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":0,"part":{"type":"summary_text","text":"duplicate of A"}}`,
 		)
 		if err := http.NewResponseController(w).Flush(); err != nil {
 			t.Errorf("flush: %v", err)
 			return
 		}
-		// The model cannot see completion until the test receives a summary.
 		select {
 		case <-allowTerminal:
 		case <-r.Context().Done():
@@ -103,11 +102,7 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 		err  error
 	}
 	finished := make(chan result, 1)
-	go func() {
-		text, err := summaryTestComplete(ctx, m)
-		finished <- result{text, err}
-	}()
-
+	go func() { text, err := summaryTestComplete(ctx, m); finished <- result{text, err} }()
 	var got []string
 	select {
 	case first := <-reported:
@@ -123,7 +118,7 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 	for text := range reported {
 		got = append(got, text)
 	}
-	if want := []string{"public A", "public B", "end-only", "public A"}; !slices.Equal(got, want) {
+	if want := []string{"    public A\n\n    continued\n", "public B", "end-only", "public A"}; !slices.Equal(got, want) {
 		t.Errorf("summaries = %q, want %q", got, want)
 	}
 	if r.err != nil || r.text != "final answer" {

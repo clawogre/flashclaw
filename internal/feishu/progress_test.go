@@ -8,13 +8,16 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 func TestProgressCardsStayWithTheirTurns(t *testing.T) {
@@ -428,4 +431,236 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 	cancel()
 	receive(t, done)
 	assert.Equal(t, 2, patches)
+}
+
+// slowProgressCreate simulates an acknowledged request delayed by Feishu.
+func slowProgressCreate(ctx context.Context, delay time.Duration) (string, error) {
+	select {
+	case <-time.After(delay):
+		return "om_fixturecard", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
+func TestProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
+	synctest.Test(t, testProgressFinalReplyDoesNotWaitForEveryOverflowCard)
+}
+
+func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
+	const perCard = 1500 * time.Millisecond
+	b := bot{logger: zap.NewNop(), cards: &progressCards{
+		create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
+			return slowProgressCreate(ctx, perCard)
+		},
+	}}
+	run := func(units int) time.Duration {
+		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
+		conversation.ReportReasoningSummary(observed, strings.Repeat("甲", units))
+		start := time.Now()
+		finish(nil)
+		return time.Since(start)
+	}
+
+	// Two cards finish within budget. Eight would take 12s, but the budget
+	// expires during the third write. The worker joins that write, then skips
+	// the rest before handing over the receipt.
+	assert.Equal(t, 2*perCard, run(6_000))
+	assert.Equal(t, 3*perCard, run(30_000))
+}
+
+func TestProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
+	synctest.Test(t, testProgressAbandonedCardsCountThoseNeverStarted)
+}
+
+func testProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
+	// With three cards at 2.5s each, the second is in flight at the 4s
+	// deadline. The only abandoned card is the still-open third segment.
+	core, logs := observer.New(zap.WarnLevel)
+	var created int
+	b := bot{logger: zap.New(core), cards: &progressCards{
+		create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
+			created++
+			return slowProgressCreate(ctx, 2500*time.Millisecond)
+		},
+	}}
+	observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
+	conversation.ReportReasoningSummary(observed, strings.Repeat("甲", 10_000))
+	finish(nil)
+
+	assert.Equal(t, 2, created)
+	warnings := logs.FilterMessage("Feishu progress cards abandoned after the flush budget").All()
+	require.Len(t, warnings, 1)
+	assert.Equal(t, int64(1), warnings[0].ContextMap()["unsent_cards"])
+}
+
+func TestProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
+	synctest.Test(t, testProgressFlushBudgetKeepsFollowUpNoticeCards)
+}
+
+func testProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
+	// The fourth batch has not started at the 4s mark. It must still be
+	// shown even without a body, rather than dropped as summary overflow.
+	const perCard = 1500 * time.Millisecond
+	var created []string
+	b := bot{logger: zap.NewNop(), cards: &progressCards{
+		create: func(ctx context.Context, _, _ string, _ int, content string) (string, error) {
+			created = append(created, content)
+			return slowProgressCreate(ctx, perCard)
+		},
+	}}
+	history := new(progressHistory)
+	_, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
+	start := time.Now()
+	var expected []string
+	for i := range 4 {
+		at := start.Add(time.Duration(i) * time.Second)
+		history.rotate(at)
+		expected = append(expected, turnprogress.Timestamp(at, "↪️ 已接入补充"))
+	}
+	finish(nil)
+
+	assert.Equal(t, expected, created)
+	assert.Equal(t, 4*perCard, time.Since(start))
+}
+
+func TestProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
+	synctest.Test(t, testProgressReceiptIsHandedOverAfterTheWorkerStops)
+}
+
+func testProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
+	started := make(chan struct{})
+	release := make(chan struct{})
+	b := bot{logger: zap.NewNop(), cards: &progressCards{
+		create: func(context.Context, string, string, int, string) (string, error) {
+			return "om_fixturecard", nil
+		},
+		update: func(ctx context.Context, _, _ string) error {
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}}
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+	history := new(progressHistory)
+	observed, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_fixture", history, false)
+	conversation.ReportReasoningSummary(observed, "first")
+	time.Sleep(progressInterval)
+	synctest.Wait()
+	first := history.acknowledged()
+	require.Equal(t, "om_fixturecard", first.MessageID)
+
+	conversation.ReportReasoningSummary(observed, "second")
+	handedOver := make(chan conversation.RecoveryProgress, 1)
+	go func() { handedOver <- finish(nil) }()
+	select {
+	case <-started:
+	case <-handedOver:
+		t.Fatal("finish returned without attempting the final update")
+	}
+	cancel(conversation.ErrShutdown)
+	synctest.Wait()
+	assert.Zero(t, len(handedOver), "shutdown must wait for the in-flight update")
+	close(release)
+
+	receipt := <-handedOver
+	assert.Equal(t, first.MessageID, receipt.MessageID, "recovery can reuse the same card")
+	assert.Contains(t, receipt.Text, "second", "recovery gets the acknowledged final update")
+	assert.Equal(t, receipt, history.acknowledged())
+}
+
+func TestTimerProgressBudgetDoesNotCancelFollowUpNotice(t *testing.T) {
+	const perCard = 1500 * time.Millisecond
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		batches int
+		postAt  time.Duration
+	}{
+		{name: "short deadline", timeout: 2 * time.Second, batches: 1, postAt: time.Second},
+		{name: "no deadline", batches: 4, postAt: turnprogress.FinishTimeout},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx := t.Context()
+				if tc.timeout != 0 {
+					var cancel context.CancelFunc
+					ctx, cancel = context.WithTimeout(ctx, tc.timeout)
+					defer cancel()
+				}
+				var completed []string
+				b := bot{logger: zap.NewNop(), cards: &progressCards{
+					create: func(ctx context.Context, _, _ string, _ int, content string) (string, error) {
+						id, err := slowProgressCreate(ctx, perCard)
+						if err == nil {
+							completed = append(completed, content)
+						}
+						return id, err
+					},
+				}}
+				history := new(progressHistory)
+				_, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_fixture", history, true)
+				start := time.Now()
+				expected := make([]string, 0, tc.batches)
+				for i := range tc.batches {
+					at := start.Add(time.Duration(i) * time.Second)
+					history.rotate(at)
+					expected = append(expected, turnprogress.Timestamp(at, "↪️ 已接入补充"))
+				}
+				var postedAt time.Time
+				receipt := finish(func() { postedAt = time.Now() })
+				assert.Equal(t, tc.postAt, postedAt.Sub(start))
+				assert.Equal(t, time.Duration(tc.batches)*perCard, time.Since(start))
+				assert.Equal(t, expected, completed)
+				assert.Equal(t, "om_fixturecard", receipt.MessageID)
+			})
+		})
+	}
+}
+
+func TestProgressKeepsFullSummaryBeforeToolActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		alreadyPublished bool
+	}{{name: "batched"}, {name: "visible", alreadyPublished: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var creates []string
+				b := bot{logger: zap.NewNop(), cards: &progressCards{
+					create: func(_ context.Context, _, _ string, segment int, text string) (string, error) {
+						assert.Equal(t, len(creates), segment)
+						creates = append(creates, text)
+						return "om_progress", nil
+					},
+					update: func(context.Context, string, string) error {
+						t.Error("overwrote previously published summary")
+						return nil
+					},
+				}}
+				history := new(progressHistory)
+				observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
+				first, last := "HEAD_MARKER", "TAIL_MARKER"
+				budget := turnprogress.MaxUTF16 - turnprogress.TimestampWidth - turnprogress.UTF16Units("🧠 ")
+				conversation.ReportReasoningSummary(observed, first+strings.Repeat("a", budget-len(first)-len(last))+last)
+				if tc.alreadyPublished {
+					time.Sleep(progressInterval + time.Millisecond)
+					synctest.Wait()
+					require.Len(t, creates, 1)
+				}
+				history.append(time.Now(), turnprogress.ToolActivityLine("read_file", "fixture.go"), false)
+				conversation.ReportReasoningSummary(observed, "next summary")
+				finish(nil)
+				require.Len(t, creates, 2)
+				assert.Contains(t, creates[0], first)
+				assert.True(t, strings.HasSuffix(creates[0], last))
+				assert.Contains(t, creates[1], "🔍 查看 fixture.go\n")
+				assert.True(t, strings.HasSuffix(creates[1], "🧠 next summary"))
+			})
+		})
+	}
 }

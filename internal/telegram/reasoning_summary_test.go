@@ -111,23 +111,6 @@ func progressTextWithoutTimestamps(t *testing.T, text string) string {
 	return strings.Join(lines, "\n")
 }
 
-func TestReasoningSummaryFirstLineLength(t *testing.T) {
-	under := strings.Repeat("界", 99)
-	exact := under + "🙂"
-	for _, tc := range []struct{ name, input, want string }{
-		{"short multiline", "Searching for another source\nExtra details", "Searching for another source"},
-		{"99 characters", under, under},
-		{"100 characters with Markdown", "**" + exact + "**\nSecond line", exact},
-		{"101 characters", exact + "字", exact + "…"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := reasoningSummaryLine(tc.input); got != tc.want {
-				t.Errorf("reasoningSummaryLine() = %q, want %q", got, tc.want)
-			}
-		})
-	}
-}
-
 func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 	serverLocal := time.Local
 	time.Local = time.FixedZone("test server", -7*60*60)
@@ -141,9 +124,9 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		report("\r\n \t\n　")
 		noReasoningSummaryCall(t, calls)
 
-		const first = "🧠 先看 **输入** " + "`source.go` 🙂"
+		const first = "🧠     先看 **输入** `source.go` 🙂  "
 		const second = "🧠 🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
-		report(" \n \t\r\n　先看 **输入** `source.go` 🙂  \r\n  忽略第二行 ")
+		report("    先看 **输入** `source.go` 🙂  \r\n    保留第二行\n")
 		sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		require.Equal(t, "42", sent.Get("message_thread_id"))
 		require.False(t, sent.Has("message_id"))
@@ -153,13 +136,13 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 			require.Equal(t, strconv.FormatInt(reasoningSummaryTestTopic.ChatID, 10), form.Get("chat_id"))
 			require.False(t, form.Has("reply_parameters"))
 		}
-		checkText(sent, "> `08:00:00` "+first)
+		checkText(sent, "> `08:00:00` "+first+"  \n>     保留第二行  \n> ")
 
 		// Start the edit window just before midnight in Beijing.
 		time.Sleep(16*time.Hour - reasoningSummaryEditInterval/2)
 		report("🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十")
 		time.Sleep(reasoningSummaryEditInterval / 2)
-		report(" 检查边界 \n\n \t")
+		report("检查边界")
 		time.Sleep(reasoningSummaryEditInterval/2 - time.Millisecond)
 		noReasoningSummaryCall(t, calls)
 		edit := nextReasoningSummaryCall(t, calls, "editMessageText")
@@ -170,16 +153,16 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 				t.Errorf("edit routing = %v", form)
 			}
 		}
-		want := "> `08:00:00` " + first + "  \n> `23:59:59` " + second + "  \n> `00:00:00` 🧠 检查边界"
+		want := "> `08:00:00` " + first + "  \n>     保留第二行  \n>   \n> `23:59:59` " + second + "  \n> `00:00:00` 🧠 检查边界"
 		checkEdit(edit, want)
 
-		report("末行\u2028不显示")
+		report("末行\u2028继续显示")
 		began := time.Now()
 		finish()
 		if time.Since(began) != 0 {
 			t.Error("finish waited for the edit coalescing window")
 		}
-		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"  \n> `00:00:00` 🧠 末行")
+		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"  \n> `00:00:00` 🧠 末行  \n> 继续显示")
 		report("after finish")
 		noReasoningSummaryCall(t, calls)
 	})
@@ -558,4 +541,218 @@ func TestShellProgressShortNames(t *testing.T) {
 			}, conversation.ShellCompletion{ID: "synthetic-job-id", State: conversation.ShellExited, Name: tc.description})
 		})
 	}
+}
+
+func TestReasoningSummaryDrainPublishesOverflowAsSeparateMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		// Block the worker on a prior segment so both split entries are buffered
+		// and only reach publishing through the finishing drain path.
+		previous := make(chan struct{})
+		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "", false)
+
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		progress.reportSummary(summary)
+		noReasoningSummaryCall(t, calls)
+
+		close(previous)
+		progress.finish()
+
+		// The drain must honor the segment boundary: two distinct messages, each
+		// retaining its own marker instead of one trimmed message.
+		first := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
+		second := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
+		require.Contains(t, first, "HEAD标记")
+		require.NotContains(t, first, "TAIL标记")
+		require.Contains(t, second, "TAIL标记")
+		require.NotContains(t, second, "HEAD标记")
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestReasoningSummaryEditDrainPublishesOverflowAsSeparateMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
+		defer progress.finish()
+
+		// Establish the first physical message so later overflow must open another.
+		progress.reportSummary("opening step")
+		firstID := nextReasoningSummaryCall(t, calls, "sendRichMessage").Get("message_id")
+		require.Empty(t, firstID)
+
+		// Queue an over-long summary, then let the edit timer's drain flush it.
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		progress.reportSummary(summary)
+		time.Sleep(reasoningSummaryEditInterval + 100*time.Millisecond)
+
+		// The first entry is full and cannot evict the opening summary.
+		head := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Contains(t, testProgressText(t, head), "HEAD标记")
+
+		// The overflow entry is a distinct new message and keeps its tail marker.
+		second := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Contains(t, testProgressText(t, second), "TAIL标记")
+		require.NotContains(t, testProgressText(t, second), "HEAD标记")
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestReasoningSummaryOverflowOpensNewMessageAfterTickerProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		key := reasoningSummaryTestTopic
+		ctx := withTopicTickers(t.Context(), nil, key, time.Now)
+		tickers := tickersIn(ctx)
+		progress := startTurnProgress(ctx, b, key)
+		defer progress.finish()
+
+		// A ticker event makes this turn track the latest visible progress
+		// message, so later publishes resume it instead of sending a new one.
+		progress.reportSummary("opening step")
+		tickers.start(&tickerNotice{event: conversation.TickerEvent{Name: "fixture", Last: true}})
+		// Establish the tracked message: a send followed by a ticker edit.
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		edited := nextReasoningSummaryCall(t, calls, "editMessageText")
+		require.NotEmpty(t, edited.Get("message_id"))
+
+		// The overflow segment must not be merged back into that message: the
+		// explicit segment change forces a new message even while tracking.
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		// Expanding the second segment publishes the first one immediately.
+		progress.reportSummary(summary)
+
+		// The full head cannot evict the opening summary. Both segments are
+		// new messages even when the worker tracks the latest ticker display.
+		second := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Contains(t, testProgressText(t, second), "HEAD标记")
+		require.NotContains(t, testProgressText(t, second), "TAIL标记")
+		overflow := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Contains(t, testProgressText(t, overflow), "TAIL标记")
+		require.NotContains(t, testProgressText(t, overflow), "HEAD标记")
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestReasoningSummaryQueuePressureDropsWholeSummaryOrNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		// Block the worker so the queue only drains after everything is queued.
+		previous := make(chan struct{})
+		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "", false)
+
+		// Leave exactly one queue slot free: a summary split into two segments
+		// queued piece by piece would keep only its head and look complete.
+		for i := range turnProgressQueueLines - 1 {
+			progress.reportToolRoundText(fmt.Sprintf("step %d", i))
+		}
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		progress.reportSummary(summary)
+
+		close(previous)
+		progress.finish()
+
+		// Every delivered line is retained in order. The summary is either fully
+		// delivered with both markers or dropped as a whole; it never shows up
+		// as a head-only fragment.
+		var delivered []string
+		for len(calls) > 0 {
+			delivered = append(delivered, progressTextWithoutTimestamps(t, testProgressText(t, (<-calls).form)))
+		}
+		joined := strings.Join(delivered, "\n")
+		head, tail := strings.Contains(joined, "HEAD标记"), strings.Contains(joined, "TAIL标记")
+		require.Equal(t, head, tail, "summary must be delivered whole or not at all")
+	})
+}
+
+func TestFullProgressSummaryStaysVisibleWhenMoreProgressArrives(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		alreadyPublished, silent bool
+	}{
+		{name: "batched tool and next summary"},
+		{name: "batched silent completion", silent: true},
+		{name: "published tool and next summary", alreadyPublished: true},
+		{name: "published silent completion", alreadyPublished: true, silent: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				id := 810
+				b, calls := newReasoningSummaryTestBot(t, func(_ context.Context, method string) (int, string, error) {
+					if method == "sendRichMessage" {
+						id++
+					}
+					return http.StatusOK, fmt.Sprintf(`{"ok":true,"result":{"message_id":%d}}`, id), nil
+				})
+				prior := make(chan struct{})
+				progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, prior, "", false)
+				first, last := "HEAD_MARKER", "TAIL_MARKER"
+				budget := turnprogress.MaxUTF16 - turnprogress.TimestampWidth - turnprogress.UTF16Units("🧠 ")
+				progress.reportSummary(first + strings.Repeat("a", budget-len(first)-len(last)) + last)
+				if tc.alreadyPublished {
+					close(prior)
+					synctest.Wait()
+					require.Len(t, calls, 1)
+				}
+				if tc.silent {
+					progress.reportSilentCompletion("done")
+				} else {
+					progress.reportActivity("read_file", "fixture.go")
+					progress.reportSummary("next summary")
+				}
+				if !tc.alreadyPublished {
+					close(prior)
+				}
+				progress.finish()
+
+				// Model the final chat state: edits replace the acknowledged ID.
+				nextID := 811
+				var order []int
+				visible := make(map[int]string)
+				for len(calls) != 0 {
+					call := <-calls
+					target := nextID
+					if call.method == "sendRichMessage" {
+						order = append(order, target)
+						nextID++
+					} else {
+						var err error
+						target, err = strconv.Atoi(call.form.Get("message_id"))
+						require.NoError(t, err)
+						require.Contains(t, visible, target)
+					}
+					visible[target] = testProgressMarkdown(t, call.form)
+				}
+				require.Len(t, order, 2)
+				require.Contains(t, visible[order[0]], first)
+				require.True(t, strings.HasSuffix(visible[order[0]], last))
+				if tc.silent {
+					require.Contains(t, visible[order[1]], "💤 done")
+				} else {
+					later := visible[order[1]]
+					require.Contains(t, later, "🔍 查看 fixture.go")
+					require.Greater(t, strings.Index(later, "🧠 next summary"), strings.Index(later, "🔍 查看"))
+				}
+			})
+		})
+	}
+}
+
+func TestProgressSummaryHardSplitKeepsBoundarySpacesOnWire(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
+		capacity := turnprogress.MaxUTF16 - turnprogress.TimestampWidth - turnprogress.UTF16Units("🧠 ")
+		progress.reportSummary(strings.Repeat("a", capacity-2) + "    continued")
+		progress.finish()
+		first := testProgressMarkdown(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
+		second := testProgressMarkdown(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
+		require.True(t, strings.HasSuffix(first, "aa  "))
+		require.True(t, strings.HasSuffix(second, "🧠   continued"))
+		noReasoningSummaryCall(t, calls)
+	})
 }

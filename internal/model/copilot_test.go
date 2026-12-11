@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -139,7 +140,7 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 	responses := fixture{
 		id: "gpt-fixture", path: copilotResponsesPath,
 		firstStream: `{"type":"response.output_text.delta","delta":"working"}
-{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-fixture","status":"completed"},{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}]}}`,
+{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-fixture","thinking":"unverified proxy text","summary":[{"type":"summary_text","text":"fixture summary\nsecond line"},{"type":"other","text":"unverified summary type"}],"status":"completed"},{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}]}}`,
 		finalStream: `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"fixture answer"}]}]}}`,
 		toolResult:  "function_call_output",
 	}
@@ -153,10 +154,13 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 {"type":"message_delta","delta":{"stop_reason":"tool_use"}}
 {"type":"message_stop"}`,
 		finalStream: `{"type":"message_start","message":{"role":"assistant"}}
-{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}
-{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"fixture "}}
-{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"answer"}}
+{"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"unverified proxy text"}}
 {"type":"content_block_stop","index":0}
+{"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
+{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"fixture "}}
+{"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"answer"}}
+{"type":"content_block_stop","index":1}
 {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
 {"type":"message_stop"}`,
 		toolResult: "tool_result",
@@ -217,7 +221,11 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			stub := &openAIToolStub{}
 			model.tools = stub
 			earlierResult := "earlier tool result"
-			reply, err := model.Complete(t.Context(), []conversation.Message{
+			var summaries []string
+			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) {
+				summaries = append(summaries, text)
+			})
+			reply, err := model.Complete(ctx, []conversation.Message{
 				{Role: "user", Content: "earlier question"},
 				{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
 					{ID: "prior_call", Name: "lookup", Arguments: "{}", Result: &earlierResult},
@@ -228,6 +236,11 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "fixture answer", reply)
 			assert.Equal(t, []string{"{}"}, stub.calls)
+			if fx.path == copilotResponsesPath {
+				assert.Equal(t, []string{"fixture summary\nsecond line"}, summaries)
+			} else {
+				assert.Empty(t, summaries)
+			}
 			available = false
 			_, err = model.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "retry selected model"}})
 			require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
@@ -262,4 +275,32 @@ func TestCopilotRejectsRedirectAndUntrustedAccountEndpoint(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestCopilotKeepsLongPublicSummaryPart(t *testing.T) {
+	// A single verified public summary_text part beyond the old 16 KiB cap must
+	// survive in full; the 16 MiB stream limit is the real safety bound, and the
+	// display layer does the bounded splitting.
+	body := "HEAD标记" + strings.Repeat("甲", 18*1024) + "TAIL标记"
+	require.Greater(t, len(body), 16<<10)
+	event := `{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":` +
+		strconv.Quote(body) +
+		`}]},{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"final answer"}]}]}}`
+	wire := copilotSSE(event)
+	backend := &copilotInference{endpoint: copilotResponsesPath, token: fixtureCopilotToken}
+	choice, err := backend.readStream(strings.NewReader(wire), nil, false)
+	require.NoError(t, err)
+	require.NotEmpty(t, choice.publicSummary)
+	assert.Equal(t, body, choice.publicSummary, "long public summary must not be dropped or clipped")
+	assert.True(t, strings.HasPrefix(choice.publicSummary, "HEAD标记"))
+	assert.True(t, strings.HasSuffix(choice.publicSummary, "TAIL标记"))
+	assert.Equal(t, 18*1024, strings.Count(choice.publicSummary, "甲"))
+
+	// Credential filtering still gates an otherwise valid long part.
+	leak := `{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":` +
+		strconv.Quote(strings.Repeat("x", 17*1024)+fixtureCopilotToken) +
+		`}]},{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"final answer"}]}]}}`
+	blocked, err := backend.readStream(strings.NewReader(copilotSSE(leak)), nil, false)
+	require.NoError(t, err)
+	assert.NotContains(t, blocked.publicSummary, fixtureCopilotToken)
 }

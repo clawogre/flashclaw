@@ -139,7 +139,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if err != nil {
 		return "", err
 	}
-	var retiredImages map[int][]vision.ModelImage
 	originalMessages := messages
 	replacePrefix := func(messages []conversation.Message) error {
 		_, urls, err := conversation.TakeModelImages(ctx, messages)
@@ -151,7 +150,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return err
 		}
 		input = append(prefix, input[wireBoundary:]...)
-		retiredImages = model.PrefixImages(imageParts, wireBoundary)
 		imageParts = model.ReplaceImageIndexes(imageParts, wireImages, wireBoundary, newBoundary)
 		if boundary < len(originalMessages) && originalMessages[boundary].ImageGroupID != "" {
 			current := originalMessages[boundary]
@@ -190,9 +188,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	if m.reasoningEffort != "" {
 		reasoning["effort"] = m.reasoningEffort
 	}
-	// Do not stream partial reasoning from a visual request to Telegram before
-	// the completed response has been validated.
-	if m.local == nil && len(imageParts) == 0 && conversation.HasReasoningSummarySink(ctx) {
+	if m.local == nil && conversation.HasReasoningSummarySink(ctx) {
 		reasoning["summary"] = "auto"
 	}
 	if len(reasoning) != 0 {
@@ -259,26 +255,15 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		var followUps []string
-		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts), rejectEcho: func(body string) error {
-			if err := vision.RejectModelImageEcho(imageParts, true, body); err != nil {
-				return err
-			}
-			return vision.RejectModelImageEcho(retiredImages, true, body)
-		}}
+		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts)}
+		// Only the OAuth contract explicitly requests public summaries. A local
+		// proxy may rename private reasoning into similarly named events, and the
+		// loopback protocol gives no trustworthy source marker to distinguish it.
 		if reasoning["summary"] != "" {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
-			for _, byIndex := range [...]map[int][]vision.ModelImage{imageParts, retiredImages} {
-				for _, urls := range byIndex {
-					for _, url := range urls {
-						if err := completed.rejectImageEcho(url.DataURL()); err != nil {
-							return err
-						}
-					}
-				}
-			}
 			var err error
 			if ctx.Err() == nil {
 				followUps, err = conversation.TakeFollowUps(ctx)
@@ -417,12 +402,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			urls := []vision.ModelImage{image.Image.ForModel()}
 			imageParts[len(input)] = urls
 			input = append(input, userInputWithImages(image.Label(), urls))
-		}
-		if len(retrieved) != 0 {
-			delete(reasoning, "summary")
-			if len(reasoning) == 0 {
-				delete(req, "reasoning")
-			}
 		}
 		appendFollowUps(followUps)
 	}
@@ -773,28 +752,6 @@ type completion struct {
 	completed bool
 }
 
-func (c completion) rejectImageEcho(url string) error {
-	if err := vision.RejectEcho(url, c.text); err != nil {
-		return err
-	}
-	for _, item := range c.output {
-		if err := vision.RejectEcho(url, item.Type, item.ID, item.Status, item.Role, item.Phase, item.CallID, item.Name, item.EncryptedContent); err != nil {
-			return err
-		}
-		for _, raw := range []json.RawMessage{item.Content, item.Summary} {
-			if err := vision.RejectJSONEcho(url, string(raw)); err != nil {
-				return err
-			}
-		}
-		if item.Arguments != nil {
-			if err := vision.RejectJSONEcho(url, *item.Arguments); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
 func (c completion) finalAssistantText() string {
 	if !c.completed {
 		return ""
@@ -897,14 +854,13 @@ type responseOptions struct {
 	reportSummary func(string)
 	compaction    bool
 	generation    *tracing.Generation
-	rejectEcho    func(string) error
 }
 
 func (o responseOptions) diagnostic(cause error, data string, readErr error, limit int) error {
 	if o.local {
 		return cause
 	}
-	return model.WithProviderDiagnostic(cause, data, readErr, limit, o.rejectEcho)
+	return model.WithProviderDiagnostic(cause, data, readErr, limit)
 }
 
 func (o responseOptions) classifyError(status int, codes ...string) error {
@@ -951,7 +907,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			cause := &model.ImageInputUnsupportedError{Summary: options.compaction}
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", cause, resp.StatusCode))
 		}
-		if options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
+		if !options.local && options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
@@ -1011,8 +967,7 @@ func (s *summaryRound) publish(itemID string, index int, text string) {
 		return
 	}
 	key := summaryKey{itemID, index}
-	text = strings.TrimSpace(text)
-	if _, duplicate := s.seen[key]; duplicate || text == "" || len(text) > maxReasoningSummaryBytes-s.bytes {
+	if _, duplicate := s.seen[key]; duplicate || strings.TrimSpace(text) == "" || len(text) > maxReasoningSummaryBytes-s.bytes {
 		return
 	}
 	if s.seen == nil {
@@ -1033,7 +988,7 @@ func (s *summaryRound) readDoneEvent(typ, data string) {
 		Text, Status string
 		Part         summaryPart
 	}
-	if json.Unmarshal([]byte(data), &event) != nil || event.SummaryIndex == nil ||
+	if !jsontext.Value(data).IsValid() || json.Unmarshal([]byte(data), &event) != nil || event.SummaryIndex == nil ||
 		(event.Status != "" && event.Status != "completed") {
 		return
 	}
@@ -1178,7 +1133,9 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			if strings.TrimSpace(result.text) == "" && len(result.calls()) == 0 {
 				return completion{}, sseEmptyCompletion
 			}
-			summaries.readCompletedOutput(result.output)
+			if jsontext.Value(data).IsValid() {
+				summaries.readCompletedOutput(result.output)
+			}
 			return result, nil
 		case "response.failed", "response.incomplete", "response.cancelled", "error":
 			if options.compaction && ev.contextOverflow() {

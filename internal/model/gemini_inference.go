@@ -33,9 +33,10 @@ type geminiDeclaration struct {
 }
 
 type geminiRequest struct {
-	System   *geminiContent  `json:"systemInstruction,omitempty"`
-	Contents []geminiContent `json:"contents"`
-	Tools    []geminiTool    `json:"tools,omitempty"`
+	GenerationConfig map[string]any  `json:"generationConfig,omitempty"`
+	System           *geminiContent  `json:"systemInstruction,omitempty"`
+	Contents         []geminiContent `json:"contents"`
+	Tools            []geminiTool    `json:"tools,omitempty"`
 }
 
 type geminiPart map[string]any
@@ -61,8 +62,16 @@ type geminiRound struct {
 	calls []geminiFunction
 }
 
+// Request thought summaries only from known thinking model families.
+func geminiThoughtSummaries(name string) bool {
+	return strings.HasPrefix(name, "gemini-2.5-") || strings.HasPrefix(name, "gemini-3") || strings.HasPrefix(name, "gemini-4-hydrogen")
+}
+
 func (r openAIRequest) geminiWire(pixels bool) geminiRequest {
 	var wire geminiRequest
+	if r.geminiThoughts {
+		wire.GenerationConfig = map[string]any{"thinkingConfig": map[string]bool{"includeThoughts": true}}
+	}
 	var calls map[string]geminiFunction
 	var system []any
 	if prompt := copilotText(r.Messages[0]); prompt != "" {
@@ -148,7 +157,7 @@ var (
 	errGeminiRequestTooLarge = errors.New("Gemini request exceeds size limit")
 )
 
-func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, name string, rejectEcho func(string) error,
+func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, name string,
 	validate func(openAIChoice) error) (choice openAIChoice, err error) {
 	generation := tracing.StartGeneration(ctx, "google-gemini", operation, name, nil)
 	generation.OmitRequest("gemini_opaque_state")
@@ -196,9 +205,13 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 	if media != "text/event-stream" {
 		return choice, errGeminiStream
 	}
-	choice, err = g.readStream(resp.Body, name, generation, rejectEcho, IsBackgroundMemory(operation))
+	choice, err = g.readStream(resp.Body, name, generation,
+		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation))
 	if requestCtx.Err() != nil {
 		return openAIChoice{}, requestCtx.Err()
+	}
+	if dispatch.Err() != nil {
+		return openAIChoice{}, dispatch.Err()
 	}
 	if err != nil {
 		return choice, err
@@ -246,7 +259,7 @@ func (u geminiUsage) trace(generation *tracing.Generation) {
 	generation.ResponseDetails("", raw)
 }
 
-func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Generation, rejectEcho func(string) error, unbounded bool) (openAIChoice, error) {
+func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool) (openAIChoice, error) {
 	const limit = 16 << 20
 	limited := &io.LimitedReader{R: body, N: limit + 1}
 	if !unbounded {
@@ -255,7 +268,7 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 	scanner := NewInferenceLines(body, 4096, maxResponseBytes, unbounded)
 	var data bytes.Buffer
 	hasData := false
-	var text strings.Builder
+	var text, summary strings.Builder
 	round := &geminiRound{}
 	finished := false
 	requiresSignature := strings.HasPrefix(name, "gemini-3")
@@ -296,9 +309,6 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 		requiresSignature = requiresSignature || strings.HasPrefix(event.ModelVersion, "gemini-3")
 		if event.Usage != (geminiUsage{}) {
 			event.Usage.trace(generation)
-		}
-		if err := rejectEcho(string(raw)); err != nil {
-			return openAIChoice{}, err
 		}
 		data.Reset()
 		hasData = false
@@ -348,7 +358,11 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 				call.Function.Name, call.Function.Arguments = f.Name, string(f.Args)
 				calls = append(calls, call)
 			case part.Text != nil:
-				if !part.Thought {
+				if part.Thought {
+					if includeThoughts {
+						summary.WriteString(*part.Text)
+					}
+				} else {
 					if !unbounded && text.Len()+len(*part.Text) > maxResponseBytes {
 						return openAIChoice{}, errGeminiStream
 					}
@@ -376,10 +390,11 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 	if requiresSignature && len(calls) > 0 && !firstSigned {
 		return openAIChoice{}, errInvalidOpenAIToolCall
 	}
-	if strings.Contains(text.String(), g.key) {
+	if strings.Contains(text.String(), g.key) || strings.Contains(summary.String(), g.key) {
 		return openAIChoice{}, errGeminiStream
 	}
 	var choice openAIChoice
+	choice.publicSummary = summary.String()
 	choice.gemini = round
 	choice.Message.Role, choice.Message.Content = "assistant", text.String()
 	choice.FinishReason = json.RawMessage(`"stop"`)

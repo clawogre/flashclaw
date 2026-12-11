@@ -26,12 +26,12 @@ type topicShutdown struct {
 	progress    acknowledgedProgress
 }
 
-// Keep the acknowledged raw text and the zero-based lines rendered literally.
+// Keep the acknowledged raw text and its zero-based rendering metadata.
 type acknowledgedProgress struct {
-	MessageID    int
-	Text         string
-	literalLines []int
-	version      uint64
+	MessageID  int
+	Text       string
+	formatting progressFormatting
+	version    uint64
 }
 
 func markTopicInterrupted(ctx context.Context) {
@@ -87,7 +87,7 @@ func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.
 			previous = acknowledgedProgress{}
 			continue
 		}
-		progress, err := sendProgressSnapshot(ctx, b, k, previous.MessageID, text, version, previous.literalLines...)
+		progress, err := sendProgressSnapshot(ctx, b, k, previous.MessageID, text, version, previous.formatting)
 		if err != nil {
 			if previous.MessageID != 0 && canFallbackProgressEdit(err) {
 				previous = acknowledgedProgress{}
@@ -109,15 +109,15 @@ func canFallbackProgressEdit(err error) bool {
 	return errors.Is(err, bot.ErrorBadRequest) || errors.Is(err, bot.ErrorNotFound)
 }
 
-func sendShutdownProgress(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string, literalLines ...int) (acknowledgedProgress, error) {
+func sendShutdownProgress(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string, formatting progressFormatting) (acknowledgedProgress, error) {
 	version, release := reserveProgressVersion(ctx, k.ChatID)
 	version.messageID = id
 	defer release()
-	return sendProgressSnapshot(ctx, b, k, id, text, version, literalLines...)
+	return sendProgressSnapshot(ctx, b, k, id, text, version, formatting)
 }
 
-func sendProgressSnapshot(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string, version progressVersion, literalLines ...int) (acknowledgedProgress, error) {
-	rich := richProgress(text, literalLines...)
+func sendProgressSnapshot(ctx context.Context, b *bot.Bot, k conversation.Key, id int, text string, version progressVersion, formatting progressFormatting) (acknowledgedProgress, error) {
+	rich := richProgress(text, formatting)
 	kind := outboxSendProgress
 	if id != 0 {
 		kind = outboxEditProgress
@@ -134,7 +134,7 @@ func sendProgressSnapshot(ctx context.Context, b *bot.Bot, k conversation.Key, i
 	if !acknowledgesTopic(message, k) || (id != 0 && message.ID != id) {
 		return acknowledgedProgress{}, errTelegramUnconfirmed
 	}
-	return acknowledgedProgress{MessageID: message.ID, Text: text, literalLines: literalLines, version: version.number}, nil
+	return acknowledgedProgress{MessageID: message.ID, Text: text, formatting: formatting, version: version.number}, nil
 }
 
 func (item incoming) isUserInput() bool {

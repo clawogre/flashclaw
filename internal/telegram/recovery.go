@@ -42,57 +42,69 @@ const restartProgressLine = conversation.RestartProgressLine
 // Version the optional line metadata within the Telegram recovery receipt.
 const progressReceiptPrefix = "\x1eTelegramProgress/"
 const progressReceiptV1 = progressReceiptPrefix + "1 "
+const progressReceiptV2 = progressReceiptPrefix + "2 "
 
 func recoveryReceipt(progress acknowledgedProgress) conversation.RecoveryProgress {
 	if progress.MessageID <= 0 {
 		return conversation.RecoveryProgress{}
 	}
 	text := progress.Text
-	if len(progress.literalLines) != 0 {
-		lines, _ := json.Marshal(progress.literalLines)
+	if len(progress.formatting.Summary) > 0 {
+		data, _ := json.Marshal(progress.formatting)
+		text = progressReceiptV2 + string(data) + "\n" + text
+	} else if len(progress.formatting.Literal) > 0 {
+		lines, _ := json.Marshal(progress.formatting.Literal)
 		text = progressReceiptV1 + string(lines) + "\n" + text
 	}
 	return conversation.RecoveryProgress{MessageID: strconv.Itoa(progress.MessageID), Text: text}
 }
 
 // Older receipts contain only raw display text.
-func decodeProgressReceipt(previous conversation.RecoveryProgress) (conversation.RecoveryProgress, []int) {
+func decodeProgressReceipt(previous conversation.RecoveryProgress) (conversation.RecoveryProgress, progressFormatting) {
 	if !strings.HasPrefix(previous.Text, progressReceiptPrefix) {
-		return previous, nil
+		return previous, progressFormatting{}
 	}
 	header, text, ok := strings.Cut(previous.Text, "\n")
-	data, versionOK := strings.CutPrefix(header, progressReceiptV1)
-	var literalLines []int
-	if !ok || !versionOK || json.Unmarshal([]byte(data), &literalLines) != nil {
-		return conversation.RecoveryProgress{}, nil
+	if !ok {
+		return conversation.RecoveryProgress{}, progressFormatting{}
 	}
-	last, maxLine := -1, strings.Count(text, "\n")
-	for _, line := range literalLines {
-		if line <= last || line > maxLine {
-			return conversation.RecoveryProgress{}, nil
+	var formatting progressFormatting
+	dataV1, v1 := strings.CutPrefix(header, progressReceiptV1)
+	dataV2, v2 := strings.CutPrefix(header, progressReceiptV2)
+	if v1 && json.Unmarshal([]byte(dataV1), &formatting.Literal) != nil ||
+		v2 && json.Unmarshal([]byte(dataV2), &formatting) != nil || !v1 && !v2 {
+		return conversation.RecoveryProgress{}, progressFormatting{}
+	}
+	maxLine := strings.Count(text, "\n")
+	for _, lines := range [][]int{formatting.Literal, formatting.Summary} {
+		last := -1
+		for _, line := range lines {
+			if line <= last || line > maxLine {
+				return conversation.RecoveryProgress{}, progressFormatting{}
+			}
+			last = line
 		}
-		last = line
 	}
 	previous.Text = text
-	return previous, literalLines
+	return previous, formatting
 }
 
 func announceRestart(ctx context.Context, b *bot.Bot, key conversation.Key, previous conversation.RecoveryProgress) (acknowledgedProgress, error) {
 	var progress acknowledgedProgress
-	previous, literalLines := decodeProgressReceipt(previous)
+	previous, formatting := decodeProgressReceipt(previous)
 	_, err := conversation.PublishRecoveryProgress(ctx, previous, timestampProgressLine(restartProgressLine),
 		func(ctx context.Context, messageID, text string) (conversation.RecoveryProgress, error) {
 			id := 0
-			var lines []int
+			var style progressFormatting
 			if messageID != "" {
 				var err error
 				id, err = strconv.Atoi(messageID)
 				if err != nil || id <= 0 || utf16Units(text) > turnProgressMaxUTF16 {
 					return conversation.RecoveryProgress{}, conversation.ErrProgressUnavailable
 				}
-				lines = literalLines
+				style = formatting
 			}
-			receipt, err := sendShutdownProgress(ctx, b, key, id, text, lines...)
+			receipt, err := sendShutdownProgress(ctx, b, key, id, text, style)
 			progress = receipt
 			return recoveryReceipt(receipt), err
 		}, func(err error) bool {

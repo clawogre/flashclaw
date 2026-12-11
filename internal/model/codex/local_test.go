@@ -113,7 +113,7 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 		return "fixture result"
 	})
 	ctx := conversation.WithReasoningSummarySink(t.Context(), func(string) {
-		t.Error("unexpected reasoning summary")
+		t.Error("local proxy must not publish unverified reasoning as a public summary")
 	})
 	previous := "previous result"
 	reply, err := m.Complete(ctx, []conversation.Message{

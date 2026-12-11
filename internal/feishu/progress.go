@@ -13,6 +13,7 @@ import (
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
@@ -29,16 +30,28 @@ type progressCards struct {
 	createTimer func(context.Context, string, string, string) (string, error)
 }
 
+// A card is optional only if it was opened to continue a summary after an
+// overflow. The first card of a turn or follow-up batch is not optional.
+type progressCard struct {
+	content  string
+	overflow bool
+	followUp bool
+	terminal string
+}
+
 type progressHistory struct {
 	mu              sync.Mutex
 	lines           []string
 	header          string
-	sealed          []string
+	sealed          []progressCard
 	segment         int
 	units           int
 	summaries       int
 	waitingForClaim bool
 	receipt         conversation.RecoveryProgress
+	overflow        bool // whether the open card was created by a summary split
+	terminal        string
+	hasSummary      bool
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -50,13 +63,58 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	if h.waitingForClaim {
 		return
 	}
-	if summary {
-		if h.summaries == turnprogress.MaxSummaryLines {
-			return
-		}
-		h.summaries++
+	if !summary {
+		line = turnprogress.SingleLine(line)
 	}
-	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, turnprogress.SingleLine(line)))
+	h.appendLocked(turnprogress.Timestamp(at, line), summary, false)
+}
+
+// bodyBudget is the UTF-16 width available for timestamped body lines in the
+// current card. A follow-up header reserves its own width and its separating
+// newline, so summary entries must be laid out against this smaller budget up
+// front instead of being clipped again during final serialization.
+func (h *progressHistory) bodyBudget() int {
+	budget := turnprogress.MaxUTF16
+	if h.header != "" {
+		budget -= turnprogress.UTF16Units(h.header) + 1
+	}
+	return budget
+}
+
+// appendSummary preserves a complete source summary across physical progress
+// cards. Splitting happens here, under the lock, because only the current card
+// knows whether a follow-up header reduces its body budget. Each timestamped
+// entry fits the current body budget, so sealing never relies on serialization
+// trimming to make room.
+func (h *progressHistory) appendSummary(at time.Time, text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	budget := h.bodyBudget()
+	for _, entry := range turnprogress.SummaryEntriesWithin(text, budget) {
+		h.appendLocked(turnprogress.Timestamp(at, entry), true, false)
+	}
+}
+
+// The ordinary progress window may roll, but never roll a summary out of its
+// page. The terminal line also must not clip when a follow-up header is present.
+func (h *progressHistory) appendLocked(line string, summary, terminal bool) {
+	units := turnprogress.UTF16Units(line)
+	if len(h.lines) != 0 {
+		units += h.units + 1
+	}
+	if units > h.bodyBudget() && (summary || h.hasSummary || terminal) {
+		h.sealLocked()
+		h.overflow = summary
+		if !summary {
+			// Only summary continuation pages retain their previous framing.
+			h.header = ""
+		}
+	}
+	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
+	h.hasSummary = h.hasSummary || summary
+	if terminal {
+		h.terminal = line
+	}
 }
 
 func (h *progressHistory) appendTickers(at time.Time, events []conversation.TickerEvent) {
@@ -64,22 +122,22 @@ func (h *progressHistory) appendTickers(at time.Time, events []conversation.Tick
 	defer h.mu.Unlock()
 	for _, event := range events {
 		h.waitingForClaim = false
-		h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.TickerEntry(at, event, event.Announced, true))
+		h.appendLocked(turnprogress.TickerEntry(at, event, event.Announced, true), false, false)
 	}
 }
 
 func (h *progressHistory) snapshot() string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.content()
+	return h.contentLocked()
 }
 
-func (h *progressHistory) content() string {
+func (h *progressHistory) contentLocked() string {
 	if h.header == "" {
 		return strings.Join(h.lines, "\n")
 	}
 	lines, units := h.lines, h.units
-	budget := turnprogress.MaxUTF16 - turnprogress.UTF16Units(h.header) - 1
+	budget := h.bodyBudget()
 	for units > budget && len(lines) > 1 {
 		units -= turnprogress.UTF16Units(lines[0]) + 1
 		lines = lines[1:]
@@ -98,23 +156,42 @@ func (h *progressHistory) rotate(at time.Time) {
 	if h.waitingForClaim {
 		return
 	}
-	h.sealed = append(h.sealed, h.content())
-	h.receipt = conversation.RecoveryProgress{}
+	h.sealLocked()
 	h.header = turnprogress.Timestamp(at, "↪️ 已接入补充")
-	h.lines, h.units, h.summaries = nil, 0, 0
+	h.summaries = 0
+	h.overflow = false
 }
 
-func (h *progressHistory) next() (segment int, content string, sealed bool) {
+func (h *progressHistory) completeSilently(at time.Time, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.waitingForClaim {
+		return
+	}
+	h.appendLocked(turnprogress.Timestamp(at, turnprogress.SilentCompletionLine(reason)), false, true)
+}
+
+func (h *progressHistory) sealLocked() {
+	h.sealed = append(h.sealed, h.currentCardLocked())
+	h.receipt = conversation.RecoveryProgress{}
+	h.lines, h.units, h.terminal, h.hasSummary = nil, 0, "", false
+}
+
+func (h *progressHistory) currentCardLocked() progressCard {
+	return progressCard{content: h.contentLocked(), overflow: h.overflow, followUp: h.header != "" && !h.overflow, terminal: h.terminal}
+}
+
+func (h *progressHistory) next() (segment int, card progressCard, sealed bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.sealed) == 0 {
-		return h.segment, h.content(), false
+		return h.segment, h.currentCardLocked(), false
 	}
-	segment, content = h.segment, h.sealed[0]
-	h.sealed[0] = ""
+	segment, card = h.segment, h.sealed[0]
+	h.sealed[0] = progressCard{}
 	h.sealed = h.sealed[1:]
 	h.segment++
-	return segment, content, true
+	return segment, card, true
 }
 
 func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
@@ -123,22 +200,36 @@ func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
 	return h.receipt
 }
 
-func (b bot) startProgressHistory(ctx context.Context, chat, key string, history *progressHistory, timer bool) (context.Context, func(string), func() conversation.RecoveryProgress) {
+func (b bot) startProgressHistory(ctx context.Context, chat, key string, history *progressHistory, timer bool) (context.Context, func(string), func(func()) conversation.RecoveryProgress) {
 	if b.cards == nil {
-		return ctx, func(string) {}, func() conversation.RecoveryProgress { return conversation.RecoveryProgress{} }
+		return ctx, func(string) {}, func(deliverFinal func()) conversation.RecoveryProgress {
+			if deliverFinal != nil {
+				deliverFinal()
+			}
+			return conversation.RecoveryProgress{}
+		}
 	}
 
-	workerCtx, cancel := context.WithCancel(ctx)
-	finished := make(chan struct{})
+	timerWrites, cancelTimerWrites := context.WithCancel(ctx)
+	finishBy := make(chan time.Time, 1)
 	done := make(chan struct{})
+	var abandoned int
 	go func() {
 		defer close(done)
-		b.runProgress(workerCtx, chat, key, history, finished, timer)
+		abandoned = b.runProgress(ctx, timerWrites, chat, key, history, finishBy, timer)
 	}()
 
 	observed := turnprogress.Observe(ctx,
 		func(text string) {
-			history.append(time.Now(), turnprogress.SummaryMarkdownEntry(text), true)
+			at := time.Now()
+			history.mu.Lock()
+			if history.summaries == turnprogress.MaxSummaryLines {
+				history.mu.Unlock()
+				return
+			}
+			history.summaries++
+			history.mu.Unlock()
+			history.appendSummary(at, text)
 		},
 		func(text string) {
 			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)
@@ -152,48 +243,58 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 	)
 	return observed, func(reason string) {
 			if ctx.Err() == nil {
-				history.append(time.Now(), turnprogress.SilentCompletionLine(reason), false)
+				history.completeSilently(time.Now(), reason)
 			}
-		}, func() conversation.RecoveryProgress {
-			close(finished)
-			if !timer {
-				defer cancel()
-				<-done
-				return history.acknowledged()
-			}
+		}, func(deliverFinal func()) conversation.RecoveryProgress {
+			defer cancelTimerWrites()
 			budget := turnprogress.FinishTimeout
 			if deadline, ok := ctx.Deadline(); ok {
-				// Leave time for the final send even if the card request stalls.
 				budget = min(budget, time.Until(deadline)/2)
 			}
-			wait := time.NewTimer(budget)
-			defer wait.Stop()
-			select {
-			case <-done:
-			case <-ctx.Done():
-			case <-wait.C:
+			finishBy <- time.Now().Add(budget)
+			if timer && deliverFinal != nil {
+				// Start the pending post within the budget even if a progress
+				// write is still in flight. Follow-up notices can finish independently.
+				wait := time.NewTimer(budget)
+				defer wait.Stop()
+				select {
+				case <-done:
+				case <-wait.C:
+					cancelTimerWrites()
+				case <-ctx.Done():
+				}
+				deliverFinal()
+				deliverFinal = nil
 			}
-			// Stop timer writes before handing the last acknowledgment to the lane.
-			cancel()
+			// Join every in-flight write before recovery can reuse its receipt.
+			<-done
+			if deliverFinal != nil {
+				deliverFinal()
+			}
+			if abandoned != 0 {
+				b.logger.Warn("Feishu progress cards abandoned after the flush budget",
+					zap.Int("unsent_cards", abandoned), zap.Duration("budget", budget))
+			}
 			return history.acknowledged()
 		}
 }
 
-func (b bot) runProgress(ctx context.Context, chat, key string, history *progressHistory, finished <-chan struct{}, timer bool) {
-	// Use one worker per turn. Reports only update the bounded history in memory.
+func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, history *progressHistory, finishBy <-chan time.Time, timer bool) (unsent int) {
+	// Use one worker per turn. Reports only update the in-memory history.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
 	var active int
-	var failed bool
-	publish := func(parent context.Context, content string) error {
+	var attempted, failed bool
+	var deadline time.Time
+	publish := func(parent context.Context, segment int, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
 		if err := request.Err(); err != nil {
 			return err
 		}
 		if id == "" {
-			created, err := b.cards.create(request, chat, key, active, content)
+			created, err := b.cards.create(request, chat, key, segment, content)
 			if err != nil {
 				return err
 			}
@@ -212,43 +313,65 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 	}
 
 	for {
-		finishing := true
 		select {
-		case <-finished:
+		case deadline = <-finishBy:
 		case <-ctx.Done():
 		case <-tick.C:
-			finishing = false
-		}
-		// Prefer the final snapshot to a refresh when both are ready.
-		select {
-		case <-finished:
-			finishing = true
-		default:
 		}
 		for {
-			segment, content, sealed := history.next()
-			if active != segment {
-				active, id, shown, failed = segment, "", "", false
+			// Finish may arrive while a refresh is already delivering cards.
+			// Check it before each new snapshot and the budget before each send.
+			select {
+			case deadline = <-finishBy:
+			default:
+			}
+			if conversation.IsShutdown(ctx) {
+				return unsent
 			}
 			canceled := ctx.Err() != nil
-			if !failed && content != "" && content != shown && (!canceled || (!timer && id != "")) {
+			finishing := !deadline.IsZero() || canceled
+			segment, card, sealed := history.next()
+			if active != segment {
+				active, id, shown, attempted, failed = segment, "", "", false, false
+			}
+			deliverySegment := segment
+			if card.overflow && !deadline.IsZero() && !time.Now().Before(deadline) {
+				if !attempted && card.content != "" && !canceled {
+					unsent++
+				}
+				// If the terminal line is already visible, leave the card alone.
+				// Otherwise send just that line, with its own message key.
+				card.content = ""
+				if card.terminal != "" && !strings.HasSuffix(shown, card.terminal) {
+					card.content = card.terminal
+					deliverySegment++
+					id, shown, failed = "", "", false
+				}
+			}
+			if !failed && card.content != "" && card.content != shown && (!canceled || (!timer && id != "")) {
 				request := ctx
-				if (finishing || canceled) && !timer {
+				optionalTimerWrite := timer && !card.followUp && card.terminal == ""
+				if optionalTimerWrite {
+					request = timerWrites
+				}
+				if finishing && !timer {
 					if conversation.IsShutdown(ctx) {
-						return
+						return unsent
 					}
 					request = context.WithoutCancel(ctx)
 				}
-				if err := publish(request, content); err != nil {
-					if finishing || id == "" || ctx.Err() == nil {
+				attempted = true
+				if err := publish(request, deliverySegment, card.content); err != nil {
+					budgetCanceled := optionalTimerWrite && timerWrites.Err() != nil && ctx.Err() == nil
+					if !budgetCanceled && (finishing || id == "" || ctx.Err() == nil) {
 						b.logger.Warn("Feishu progress card delivery failed")
 						failed = true
 					}
 				}
 			}
 			if !sealed {
-				if finishing || canceled {
-					return
+				if finishing {
+					return unsent
 				}
 				break
 			}

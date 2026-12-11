@@ -103,7 +103,7 @@ func TestRichProgressKeepsInlineCodeAndEscapesStructuralSyntax(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, richProgress(tc.text).Markdown)
+			assert.Equal(t, tc.want, richProgress(tc.text, progressFormatting{}).Markdown)
 		})
 	}
 }

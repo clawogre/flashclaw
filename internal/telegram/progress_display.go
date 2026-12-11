@@ -12,20 +12,33 @@ import (
 )
 
 type progressLine struct {
-	text               string
+	text string
+	// segments holds one logical summary split into physical entries. All of
+	// them travel as a single queue item so a full queue drops the whole
+	// summary instead of only its tail; the worker expands them in order.
+	segments           []string
 	literal            bool
+	summary            bool
 	ticker             *tickerNotice
 	at                 time.Time
 	resume             bool
 	compactionComplete bool
 }
 
+type progressStyle uint8
+
+const (
+	progressPlain progressStyle = iota
+	progressLiteral
+	progressSummary
+)
+
 // A progress message can outlive its segment. Keep its acknowledged text for
 // a later trigger or completion while it remains the latest visible message.
 type progressMessage struct {
 	id      int
 	lines   []string
-	literal []bool
+	styles  []progressStyle
 	units   int
 	version uint64
 }
@@ -52,7 +65,7 @@ func (d *topicDisplay) published(target *progressMessage, next progressMessage, 
 		return
 	}
 	next.lines = slices.Clone(next.lines)
-	next.literal = slices.Clone(next.literal)
+	next.styles = slices.Clone(next.styles)
 	next.version = version
 	*target = next
 	if sent && next.id >= d.latestID {

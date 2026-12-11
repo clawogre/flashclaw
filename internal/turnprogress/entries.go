@@ -3,7 +3,6 @@ package turnprogress
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -17,8 +16,11 @@ const (
 	MaxUTF16        = 4096
 	MaxSummaryLines = 24
 	FinishTimeout   = 4 * time.Second
-	summaryMaxRunes = 100
 	timestampLayout = "15:04:05 "
+	// TimestampWidth is the UTF-16 width every timestamped progress line reserves
+	// for its leading "HH:MM:SS " marker. Channels that reserve extra framing
+	// (for example a card header) subtract it when computing their body budget.
+	TimestampWidth = len(timestampLayout)
 )
 
 // Observe connects the shared public events to the current turn's progress.
@@ -43,65 +45,149 @@ func Timestamp(at time.Time, text string) string {
 }
 
 func SingleLine(text string) string {
-	return strings.ReplaceAll(summaryLineBreaks.Replace(text), "\n", " ")
+	return strings.ReplaceAll(conversation.NormalizeReasoningLines(text), "\n", " ")
 }
 
-// Use the plain form to skip decoration-only lines and for plain-text progress.
-var (
-	summaryLineBreaks  = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\v", "\n", "\f", "\n", "\u0085", "\n", "\u2028", "\n", "\u2029", "\n")
-	summaryLinks       = regexp.MustCompile(`!?\[([^]\[]+)\]\([^)]*\)`)
-	summaryEmphasis    = regexp.MustCompile(`\*([^*]+)\*`)
-	summaryDecorations = strings.NewReplacer("**", "", "__", "", "~~", "", "\x60", "")
-)
-
+// SummaryEntry returns the first physical entry for a provider summary. Short
+// summaries, including multi-line ones, stay in one entry and keep their line
+// breaks; only summaries beyond one channel message overflow into the extra
+// entries produced by SummaryEntries.
 func SummaryEntry(text string) string {
-	if line := SummaryLine(text); line != "" {
-		return "🧠 " + line
+	entries := SummaryEntries(text)
+	if len(entries) == 0 {
+		return ""
 	}
-	return ""
+	return entries[0]
 }
 
-// SummaryMarkdownEntry keeps inline markup in the first visible summary line.
-func SummaryMarkdownEntry(text string) string {
-	if line := summaryLine(text, true); line != "" {
-		return "🧠 " + line
+// SummaryEntries preserves a complete public summary across one or more
+// physical progress entries, sized for a channel message with no extra framing
+// beyond its timestamp. Channels that reserve additional framing (for example
+// a Feishu card header) use SummaryEntriesWithin with the reduced budget so the
+// final serialization never clips an entry.
+func SummaryEntries(text string) []string {
+	return SummaryEntriesWithin(text, MaxUTF16)
+}
+
+// SummaryEntriesWithin is SummaryEntries with an explicit total per-message
+// UTF-16 budget; the timestamp width is subtracted internally. The first entry
+// keeps as many whole lines as fit, retaining line breaks including internal
+// blank paragraph breaks. Overflow lines start a new entry. A single line
+// longer than the budget is hard-split on UTF-16 units without dropping
+// boundary whitespace. Every entry, once the channel prepends its timestamp
+// and any framing covered by the budget, stays within that budget.
+func SummaryEntriesWithin(text string, budget int) []string {
+	text = conversation.NormalizeReasoningLines(text)
+	if strings.TrimSpace(text) == "" {
+		return nil
 	}
-	return ""
-}
-
-func SummaryLine(text string) string {
-	return summaryLine(text, false)
-}
-
-func summaryLine(text string, markdown bool) string {
-	text = summaryLineBreaks.Replace(strings.TrimSpace(text))
-	for text != "" {
-		raw, rest, _ := strings.Cut(text, "\n")
-		text = rest
-		line := strings.TrimSpace(raw)
-		if mark, rest, ok := strings.Cut(line, " "); ok && (mark == ">" || mark == "-" || mark == "*" || (mark != "" && strings.Trim(mark, "#") == "")) {
-			line = rest
+	// budget is the total UTF-16 width of the finished line including the
+	// timestamp the channel prepends; entries exclude that timestamp, so reserve
+	// its width here. Feishu passes the budget left after its card header.
+	if budget < TimestampWidth+UTF16Units(summaryPrefix)+1 {
+		return nil
+	}
+	entryBudget := budget - TimestampWidth
+	var entries []string
+	var cur strings.Builder
+	curUnits := 0
+	flush := func() {
+		if cur.Len() != 0 {
+			entries = append(entries, cur.String())
+			cur.Reset()
+			curUnits = 0
 		}
-		plain := summaryLinks.ReplaceAllString(line, "$1")
-		plain = summaryDecorations.Replace(plain)
-		plain = strings.TrimSpace(summaryEmphasis.ReplaceAllString(plain, "$1"))
-		if plain == "" {
+	}
+	appendLine := func(line string, units int) {
+		if cur.Len() == 0 {
+			cur.WriteString(summaryPrefix)
+			curUnits += prefixUnits
+		} else {
+			cur.WriteByte('\n')
+			curUnits++
+		}
+		cur.WriteString(line)
+		curUnits += units
+	}
+	// Each physical source line is measured exactly once. An over-long line is
+	// sliced in one forward pass and all of its pieces are consumed before the
+	// next line, so total work stays linear in the summary length instead of
+	// rescanning the remaining text for every piece.
+	// Only the wholly blank input is ignored above. Every internal line, even
+	// an empty or whitespace-only paragraph break, is retained verbatim.
+	for line := range strings.SplitSeq(text, "\n") {
+		units, pieces, ok := splitUTF16LineAll(line, entryBudget-prefixUnits)
+		if !ok {
+			// The budget cannot hold the first character; entryBudget is at
+			// least prefixUnits+1 here, so this is unreachable today. Keep the
+			// content rather than dropping it silently.
+			units, pieces = UTF16Units(line), nil
+		}
+		if pieces == nil {
+			// The whole line fits one entry: append it, or seal the current
+			// entry and retry it alone on a fresh one.
+			if cur.Len() != 0 && curUnits+1+units > entryBudget {
+				flush()
+			}
+			appendLine(line, units)
 			continue
 		}
-		if !markdown {
-			line = plain
+		// A line longer than one entry: seal what is queued so far, then emit
+		// each piece as its own entry.
+		flush()
+		for _, piece := range pieces {
+			appendLine(piece.text, piece.units)
+			flush()
 		}
-		line = strings.TrimSpace(line)
-		count := 0
-		for i := range line {
-			if count == summaryMaxRunes {
-				return strings.TrimSpace(line[:i]) + "…"
-			}
-			count++
-		}
-		return strings.Clone(line)
 	}
-	return ""
+	flush()
+	return entries
+}
+
+const summaryPrefix = "🧠 "
+
+var prefixUnits = UTF16Units(summaryPrefix)
+
+type utf16Piece struct {
+	text  string
+	units int
+}
+
+// splitUTF16LineAll measures line in UTF-16 units. When line fits in budget it
+// returns the measurement and no pieces. Otherwise it slices line in a single
+// forward pass into pieces that each fit budget, never splitting inside a
+// surrogate pair and never trimming whitespace at a cut. The pieces joined
+// back together equal line byte for byte.
+// It reports ok=false when the budget cannot hold even the first character.
+func splitUTF16LineAll(line string, budget int) (units int, pieces []utf16Piece, ok bool) {
+	start := 0 // byte offset of the current piece
+	for i, r := range line {
+		size := utf16.RuneLen(r)
+		if units+size > budget {
+			if i == start {
+				return 0, nil, false
+			}
+			pieces = append(pieces, utf16Piece{line[start:i], units})
+			start, units = i, 0
+		}
+		units += size
+	}
+	if pieces == nil {
+		return units, nil, true
+	}
+	return 0, append(pieces, utf16Piece{line[start:], units}), true
+}
+
+// splitUTF16Line returns the first piece that fits budget and the rest of line.
+func splitUTF16Line(line string, budget int) (chunk, rest string) {
+	_, pieces, ok := splitUTF16LineAll(line, budget)
+	switch {
+	case !ok:
+		return "", line
+	case pieces == nil:
+		return line, ""
+	}
+	return pieces[0].text, line[len(pieces[0].text):]
 }
 
 func ToolRoundTextLine(text string) string {
