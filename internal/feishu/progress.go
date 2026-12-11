@@ -13,6 +13,7 @@ import (
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
+	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
@@ -164,6 +165,13 @@ func (h *progressHistory) next() (segment int, content string, sealed bool) {
 	return segment, content, true
 }
 
+// unsentCards counts sealed cards the worker has not started to send.
+func (h *progressHistory) unsentCards() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return len(h.sealed)
+}
+
 func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -211,11 +219,13 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 			}
 		}, func() conversation.RecoveryProgress {
 			close(finished)
-			if !timer {
-				defer cancel()
-				<-done
-				return history.acknowledged()
-			}
+			defer cancel()
+			// Optional progress delivery must not hold the final reply hostage.
+			// A long summary can seal many cards and each card request has its own
+			// timeout, so waiting for every card would grow the delay with the
+			// number of cards. Bound the whole flush with one budget instead;
+			// the final reply is sent once it expires, and cards not yet sent
+			// are abandoned rather than retried.
 			budget := turnprogress.FinishTimeout
 			if deadline, ok := ctx.Deadline(); ok {
 				// Leave time for the final send even if the card request stalls.
@@ -227,6 +237,10 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 			case <-done:
 			case <-ctx.Done():
 			case <-wait.C:
+				if unsent := history.unsentCards(); unsent != 0 {
+					b.logger.Warn("Feishu progress cards abandoned after the flush budget",
+						zap.Int("unsent_cards", unsent), zap.Duration("budget", budget))
+				}
 			}
 			// Stop timer writes before handing the last acknowledgment to the lane.
 			cancel()

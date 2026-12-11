@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 	"testing/synctest"
+	"time"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
@@ -15,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 func TestProgressCardsStayWithTheirTurns(t *testing.T) {
@@ -428,4 +430,62 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 	cancel()
 	receive(t, done)
 	assert.Equal(t, 2, patches)
+}
+
+func TestProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
+	synctest.Test(t, testProgressFinalReplyDoesNotWaitForEveryOverflowCard)
+}
+
+func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
+	// A blocked card API must delay the final reply by one fixed budget at
+	// most, however many overflow cards the summary sealed. Run two summaries
+	// that seal a different number of cards and compare the delays.
+	run := func(summary string) (delay time.Duration, creates int) {
+		created := make(chan struct{}, 64)
+		b := bot{
+			cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
+			cards: &progressCards{
+				// Every card request stalls until its context ends.
+				create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
+					created <- struct{}{}
+					<-ctx.Done()
+					return "", ctx.Err()
+				},
+				update: func(ctx context.Context, _, _ string) error {
+					<-ctx.Done()
+					return ctx.Err()
+				},
+			},
+			model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+				conversation.ReportReasoningSummary(ctx, summary)
+				return "synthetic answer", nil
+			}),
+			reply: func(context.Context, incoming, string) error { return nil },
+		}
+		start := time.Now()
+		b.turn(t.Context(), incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
+		delay = time.Since(start)
+		// The worker may still be inside one card request when the budget
+		// expires; let that request time out so no goroutine outlives the run.
+		synctest.Wait()
+		close(created)
+		for range created {
+			creates++
+		}
+		return delay, creates
+	}
+
+	// Each card body holds roughly MaxUTF16 units; 30k units seal far more
+	// cards than 6k units do.
+	fewDelay, fewCards := run(strings.Repeat("甲", 6_000))
+	manyDelay, manyCards := run(strings.Repeat("甲", 30_000))
+	assert.Greater(t, manyCards, fewCards, "the longer summary must seal more cards")
+
+	// The reply wait is bounded by the flush budget plus at most one in-flight
+	// card request, and does not scale with the number of cards. The bound is
+	// strict: the request already started is canceled by its own timeout, not
+	// restarted for each remaining card.
+	const inFlight = progressTimeout // for the single request already started
+	assert.Less(t, manyDelay, turnprogress.FinishTimeout+inFlight, "reply waited for every card")
+	assert.Less(t, manyDelay-fewDelay, inFlight, "reply delay grows with the card count")
 }

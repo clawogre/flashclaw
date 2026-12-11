@@ -12,10 +12,13 @@ import (
 )
 
 type progressLine struct {
-	text               string
+	text string
+	// segments holds one logical summary split into physical entries. All of
+	// them travel as a single queue item so a full queue drops the whole
+	// summary instead of only its tail; the worker expands them in order.
+	segments           []string
 	literal            bool
 	multiline          bool
-	newSegment         bool
 	ticker             *tickerNotice
 	at                 time.Time
 	resume             bool

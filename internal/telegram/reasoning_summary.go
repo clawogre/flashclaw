@@ -70,6 +70,9 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 				line.text = turnprogress.SingleLine(line.text)
 			}
 			line.text = turnprogress.Timestamp(at, line.text)
+			for i, segment := range line.segments {
+				line.segments[i] = turnprogress.Timestamp(at, segment)
+			}
 		} else {
 			line.at = at
 		}
@@ -111,12 +114,14 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		if telemetry.receive(false) > reasoningSummaryMaxLines {
 			return
 		}
-		for i, line := range entries {
-			// The first entry, including its internal line breaks, is coalesced
-			// into the message already being edited. Only an overflow entry from
-			// a summary longer than one message opens a new physical message.
-			queueAt(at, progressLine{text: line, multiline: true, newSegment: i > 0})
+		if len(entries) == 0 {
+			return
 		}
+		// The first entry, including its internal line breaks, is coalesced into
+		// the message already being edited. Only an overflow entry from a summary
+		// longer than one message opens a new physical message. All entries share
+		// one queue slot so queue pressure drops the whole summary, never a tail.
+		queueAt(at, progressLine{segments: entries, multiline: true})
 	}
 	reportToolRoundText := func(text string) {
 		at := time.Now()
@@ -196,6 +201,11 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	var current progressMessage
 	var batch []progressLine
 	trackLatest := false
+	// freshMessage forces the next publish to send a new message instead of
+	// resuming the ticker display's latest one. It is set when a summary
+	// explicitly opens a new segment; otherwise trackLatest would hand back the
+	// message that was just published and merge the overflow into it.
+	freshMessage := false
 	queue := func(line progressLine) {
 		batch = append(batch, line)
 		trackLatest = trackLatest || line.ticker != nil
@@ -236,7 +246,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		}
 		version, release := reserveProgressVersion(ctx, k.ChatID)
 		defer release()
-		if trackLatest {
+		if trackLatest && !freshMessage {
 			latest, snapshot := tickers.display.latestProgress()
 			if latest != nil {
 				message, current = latest, snapshot
@@ -291,6 +301,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		snapshot.MessageID = next.id
 		noteShutdownProgress(ctx, snapshot)
 		current = next
+		freshMessage = false
 		clear(batch)
 		batch = batch[:0]
 		return true
@@ -298,18 +309,23 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	// ingest applies the same segment boundary for both live receives and the
 	// finishing/refresh bulk drain: an overflow summary entry first publishes the
 	// message already being edited, then starts a fresh physical message so the
-	// earlier segment cannot be trimmed away by AppendVisible's budget.
+	// earlier segment cannot be trimmed away by AppendVisible's budget, and so
+	// the ticker display cannot hand that message back for an edit.
 	ingest := func(line progressLine) bool {
-		if line.newSegment {
-			// Publish what is queued so far (a no-op when empty), even when the
-			// first segment is still unsent during a bulk drain, then start a fresh
-			// message so AppendVisible cannot trim the earlier segment.
-			if !publish() {
-				return false
-			}
-			message, current = new(progressMessage), progressMessage{}
+		if len(line.segments) == 0 {
+			queue(line)
+			return true
 		}
-		queue(line)
+		for i, segment := range line.segments {
+			if i > 0 {
+				if !publish() {
+					return false
+				}
+				message, current = new(progressMessage), progressMessage{}
+				freshMessage = true
+			}
+			queue(progressLine{text: segment, multiline: true})
+		}
 		return true
 	}
 	drain := func() bool {

@@ -1,6 +1,7 @@
 package turnprogress
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -104,4 +105,23 @@ func TestSummaryEntriesPreservesLongTextAcrossOverflowEntries(t *testing.T) {
 		rest.WriteString(strings.TrimPrefix(entry, summaryPrefix))
 	}
 	require.Equal(t, tail, rest.String())
+}
+
+// BenchmarkSummaryEntriesSingleLongLine checks that splitting one over-long
+// physical line stays linear in its length. Rescanning the remaining text for
+// every piece would make the per-byte cost grow with the number of pieces.
+func BenchmarkSummaryEntriesSingleLongLine(b *testing.B) {
+	for _, units := range []int{64 << 10, 256 << 10, 1 << 20} {
+		line := strings.Repeat("甲", units)
+		b.Run(fmt.Sprintf("units=%dK", units>>10), func(b *testing.B) {
+			b.SetBytes(int64(len(line)))
+			b.ReportAllocs()
+			for range b.N {
+				entries := SummaryEntries(line)
+				if last := entries[len(entries)-1]; UTF16Units(last) > MaxUTF16 {
+					b.Fatalf("entry exceeds the budget: %d units", UTF16Units(last))
+				}
+			}
+		})
+	}
 }

@@ -600,3 +600,73 @@ func TestReasoningSummaryEditDrainPublishesOverflowAsSeparateMessage(t *testing.
 		noReasoningSummaryCall(t, calls)
 	})
 }
+
+func TestReasoningSummaryOverflowOpensNewMessageAfterTickerProgress(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		key := reasoningSummaryTestTopic
+		ctx := withTopicTickers(t.Context(), nil, key, time.Now)
+		tickers := tickersIn(ctx)
+		progress := startTurnProgress(ctx, b, key)
+		defer progress.finish()
+
+		// A ticker event makes this turn track the latest visible progress
+		// message, so later publishes resume it instead of sending a new one.
+		progress.reportSummary("opening step")
+		tickers.start(&tickerNotice{event: conversation.TickerEvent{Name: "fixture", Last: true}})
+		first := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		edited := nextReasoningSummaryCall(t, calls, "editMessageText")
+		require.Equal(t, first.Get("message_id"), edited.Get("message_id"))
+
+		// The overflow segment must not be merged back into that message: the
+		// explicit segment change forces a new message even while tracking.
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		// Expanding the second segment publishes the first one immediately.
+		progress.reportSummary(summary)
+
+		// The head segment joins the tracked message through an edit and the
+		// overflow is sent as a new message; the fixture API returns one fixed
+		// message ID, so the wire method is what tells the two apart.
+		second := nextReasoningSummaryCall(t, calls, "editMessageText")
+		require.Equal(t, first.Get("message_id"), second.Get("message_id"))
+		require.Contains(t, testProgressText(t, second), "HEAD标记")
+		require.NotContains(t, testProgressText(t, second), "TAIL标记")
+		overflow := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		require.Contains(t, testProgressText(t, overflow), "TAIL标记")
+		require.NotContains(t, testProgressText(t, overflow), "HEAD标记")
+		noReasoningSummaryCall(t, calls)
+	})
+}
+
+func TestReasoningSummaryQueuePressureDropsWholeSummaryOrNothing(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		// Block the worker so the queue only drains after everything is queued.
+		previous := make(chan struct{})
+		progress := startProgressSegment(t.Context(), b, reasoningSummaryTestTopic, previous, "", false)
+
+		// Leave exactly one queue slot free: a summary split into two segments
+		// queued piece by piece would keep only its head and look complete.
+		for i := range turnProgressQueueLines - 1 {
+			progress.reportToolRoundText(fmt.Sprintf("step %d", i))
+		}
+		summary := "HEAD标记" + strings.Repeat("甲", 5000) + "TAIL标记"
+		require.Len(t, turnprogress.SummaryEntries(summary), 2)
+		progress.reportSummary(summary)
+
+		close(previous)
+		progress.finish()
+
+		// Every delivered line is retained in order. The summary is either fully
+		// delivered with both markers or dropped as a whole; it never shows up
+		// as a head-only fragment.
+		var delivered []string
+		for len(calls) > 0 {
+			delivered = append(delivered, progressTextWithoutTimestamps(t, testProgressText(t, (<-calls).form)))
+		}
+		joined := strings.Join(delivered, "\n")
+		head, tail := strings.Contains(joined, "HEAD标记"), strings.Contains(joined, "TAIL标记")
+		require.Equal(t, head, tail, "summary must be delivered whole or not at all")
+	})
+}

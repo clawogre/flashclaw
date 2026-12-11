@@ -98,43 +98,46 @@ func SummaryEntriesWithin(text string, budget int) []string {
 			curUnits = 0
 		}
 	}
-	appendLine := func(line string) {
+	appendLine := func(line string, units int) {
 		if cur.Len() == 0 {
 			cur.WriteString(summaryPrefix)
-			curUnits += UTF16Units(summaryPrefix)
+			curUnits += prefixUnits
 		} else {
 			cur.WriteByte('\n')
 			curUnits++
 		}
 		cur.WriteString(line)
-		curUnits += UTF16Units(line)
+		curUnits += units
 	}
+	// Each physical source line is measured exactly once. An over-long line is
+	// sliced in one forward pass and all of its pieces are consumed before the
+	// next line, so total work stays linear in the summary length instead of
+	// rescanning the remaining text for every piece.
 	// Only the wholly blank input is ignored above. Every internal line, even
 	// an empty or whitespace-only paragraph break, is retained verbatim.
 	for line := range strings.SplitSeq(text, "\n") {
-		for {
-			overhead := 1 // newline before a continued line in this entry
-			if cur.Len() == 0 {
-				overhead = UTF16Units(summaryPrefix)
-			}
-			if curUnits+overhead+UTF16Units(line) <= entryBudget {
-				appendLine(line)
-				break
-			}
-			if cur.Len() != 0 {
-				// Seal the current entry and retry the whole line on a fresh one.
+		units, pieces, ok := splitUTF16LineAll(line, entryBudget-prefixUnits)
+		if !ok {
+			// The budget cannot hold the first character; entryBudget is at
+			// least prefixUnits+1 here, so this is unreachable today. Keep the
+			// content rather than dropping it silently.
+			units, pieces = UTF16Units(line), nil
+		}
+		if pieces == nil {
+			// The whole line fits one entry: append it, or seal the current
+			// entry and retry it alone on a fresh one.
+			if cur.Len() != 0 && curUnits+1+units > entryBudget {
 				flush()
-				continue
 			}
-			// A single line exceeds one entry: hard-split on UTF-16 units.
-			chunk, rest := splitUTF16Line(line, entryBudget-UTF16Units(summaryPrefix))
-			if chunk == "" {
-				flush()
-				return entries
-			}
-			appendLine(chunk)
+			appendLine(line, units)
+			continue
+		}
+		// A line longer than one entry: seal what is queued so far, then emit
+		// each piece as its own entry.
+		flush()
+		for _, piece := range pieces {
+			appendLine(piece.text, piece.units)
 			flush()
-			line = rest
 		}
 	}
 	flush()
@@ -143,26 +146,46 @@ func SummaryEntriesWithin(text string, budget int) []string {
 
 const summaryPrefix = "🧠 "
 
-func splitUTF16Line(line string, budget int) (chunk, rest string) {
-	if UTF16Units(line) <= budget {
-		return line, ""
-	}
-	units := 0
-	cut := 0
+var prefixUnits = UTF16Units(summaryPrefix)
+
+type utf16Piece struct {
+	text  string
+	units int
+}
+
+// splitUTF16LineAll measures line in UTF-16 units. When line fits in budget it
+// returns the measurement and no pieces. Otherwise it slices line in a single
+// forward pass into pieces that each fit budget, never splitting inside a
+// surrogate pair and never trimming whitespace at a cut. The pieces joined
+// back together equal line byte for byte.
+// It reports ok=false when the budget cannot hold even the first character.
+func splitUTF16LineAll(line string, budget int) (units int, pieces []utf16Piece, ok bool) {
+	start := 0 // byte offset of the current piece
 	for i, r := range line {
 		size := utf16.RuneLen(r)
 		if units+size > budget {
-			cut = i
-			break
+			if i == start {
+				return 0, nil, false
+			}
+			pieces = append(pieces, utf16Piece{line[start:i], units})
+			start, units = i, 0
 		}
 		units += size
 	}
-	if cut == 0 {
-		return "", line
+	if pieces == nil {
+		return units, nil, true
 	}
-	// Keep the boundary whitespace on the continuation chunk instead of
-	// trimming it, so a hard split never rewrites the source text.
-	return line[:cut], line[cut:]
+	return 0, append(pieces, utf16Piece{line[start:], units}), true
+}
+
+// splitUTF16Line returns the first piece that fits budget and the rest of line.
+func splitUTF16Line(line string, budget int) (chunk, rest string) {
+	if _, pieces, ok := splitUTF16LineAll(line, budget); !ok {
+		return "", line
+	} else if pieces == nil {
+		return line, ""
+	}
+	return pieces[0].text, line[len(pieces[0].text):]
 }
 
 func ToolRoundTextLine(text string) string {
