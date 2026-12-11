@@ -25,14 +25,24 @@ var (
 	progressBlockStart = regexp.MustCompile(`^(?:([0-9]{1,9})[.)]|[#>~+:-]|\*(?:[ \t]|$)|(?:[* \t]{3,}|[_ \t]{3,})$)`)
 )
 
-func richProgress(text string, literalLines ...int) models.InputRichMessage {
+type progressFormatting struct {
+	Literal []int `json:"literal,omitempty"`
+	Summary []int `json:"summary,omitempty"`
+}
+
+func richProgress(text string, formatting progressFormatting) models.InputRichMessage {
+	literalLines, summaryLines := formatting.Literal, formatting.Summary
 	var markdown strings.Builder
 	for i, line := range strings.Split(text, "\n") {
 		if i > 0 {
 			markdown.WriteString("  \n")
 		}
 		markdown.WriteString("> ")
-		line = strings.TrimSpace(turnprogress.SingleLine(line))
+		if len(summaryLines) != 0 && summaryLines[0] == i {
+			summaryLines = summaryLines[1:]
+		} else {
+			line = strings.TrimSpace(turnprogress.SingleLine(line))
+		}
 		if stamp := progressTimestamp.FindString(line); stamp != "" {
 			markdown.WriteByte('`')
 			markdown.WriteString(stamp[:len(stamp)-1])

@@ -66,7 +66,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		default:
 		}
 		if line.ticker == nil {
-			if !line.multiline {
+			if !line.summary {
 				line.text = turnprogress.SingleLine(line.text)
 			}
 			line.text = turnprogress.Timestamp(at, line.text)
@@ -114,14 +114,10 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		if telemetry.receive(false) > reasoningSummaryMaxLines {
 			return
 		}
-		if len(entries) == 0 {
-			return
-		}
-		// The first entry, including its internal line breaks, is coalesced into
-		// the message already being edited. Only an overflow entry from a summary
-		// longer than one message opens a new physical message. All entries share
-		// one queue slot so queue pressure drops the whole summary, never a tail.
-		queueAt(at, progressLine{segments: entries, multiline: true})
+		// All entries share one queue slot so queue pressure drops the whole
+		// summary, never a tail. The first can join the current message if it
+		// won't evict an earlier summary; later entries force new messages.
+		queueAt(at, progressLine{segments: entries, summary: true})
 	}
 	reportToolRoundText := func(text string) {
 		at := time.Now()
@@ -210,34 +206,47 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		batch = append(batch, line)
 		trackLatest = trackLatest || line.ticker != nil
 	}
-	prepare := func() (progressMessage, map[*tickerNotice]bool, bool) {
+	freshPage := func() {
+		message, current = new(progressMessage), progressMessage{}
+		freshMessage = true
+	}
+	prepare := func() (progressMessage, map[*tickerNotice]bool, int, bool) {
 		next := current
 		next.lines = slices.Clone(current.lines)
-		next.literal = slices.Clone(current.literal)
+		next.styles = slices.Clone(current.styles)
 		var notices map[*tickerNotice]bool
 		changed := false
-		for _, line := range batch {
-			if line.ticker != nil {
+		for i, line := range batch {
+			text, style := line.text, progressPlain
+			switch {
+			case line.ticker != nil:
 				if line.resume && (line.ticker.display.Load() == message || notices[line.ticker]) {
 					continue
 				}
+				event := line.ticker.event
+				event.Name = turnprogress.SingleLine(event.Name)
+				text = turnprogress.TickerEntry(line.at, event, line.resume, line.ticker.display.Load() == nil)
+				style = progressLiteral
+			case line.literal:
+				style = progressLiteral
+			case line.summary:
+				style = progressSummary
+			}
+			if next.wouldEvictSummary(text) {
+				return next, notices, i, changed
+			}
+			if line.ticker != nil {
 				if notices == nil {
 					notices = make(map[*tickerNotice]bool)
 				}
 				notices[line.ticker] = true
 			}
-			text := line.text
-			if line.ticker != nil {
-				event := line.ticker.event
-				event.Name = turnprogress.SingleLine(event.Name)
-				text = turnprogress.TickerEntry(line.at, event, line.resume, line.ticker.display.Load() == nil)
-			}
-			next.append(text, line.literal || line.ticker != nil)
+			next.append(text, style)
 			changed = true
 		}
-		return next, notices, changed
+		return next, notices, len(batch), changed
 	}
-	publish := func() bool {
+	publishPage := func() bool {
 		if ctx.Err() != nil {
 			return false
 		}
@@ -255,15 +264,21 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			}
 		}
 		version.messageID = current.id
-		next, notices, changed := prepare()
+		next, notices, consumed, changed := prepare()
+		advance := func() {
+			clear(batch[:consumed])
+			batch = batch[consumed:]
+			if len(batch) != 0 {
+				freshPage()
+			}
+		}
 		if !changed {
-			clear(batch)
-			batch = batch[:0]
+			advance()
 			return true
 		}
 		snapshot := next.snapshot(version.number)
-		rich := richProgress(snapshot.Text, snapshot.literalLines...)
-		completion := slices.ContainsFunc(batch, func(line progressLine) bool { return line.compactionComplete })
+		rich := richProgress(snapshot.Text, snapshot.formatting)
+		completion := slices.ContainsFunc(batch[:consumed], func(line progressLine) bool { return line.compactionComplete })
 		sent := next.id == 0
 		if sent {
 			telemetry.submitted(&telemetry.delivery.send)
@@ -302,8 +317,15 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		noteShutdownProgress(ctx, snapshot)
 		current = next
 		freshMessage = false
-		clear(batch)
-		batch = batch[:0]
+		advance()
+		return true
+	}
+	publish := func() bool {
+		for len(batch) != 0 {
+			if !publishPage() {
+				return false
+			}
+		}
 		return true
 	}
 	// ingest applies the same segment boundary for both live receives and the
@@ -321,10 +343,9 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				if !publish() {
 					return false
 				}
-				message, current = new(progressMessage), progressMessage{}
-				freshMessage = true
+				freshPage()
 			}
-			queue(progressLine{text: segment, multiline: true})
+			queue(progressLine{text: segment, summary: true})
 		}
 		return true
 	}
@@ -392,10 +413,27 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	}
 }
 
-func (p *progressMessage) append(line string, literal bool) {
+// Check the exact eviction order before mutating a candidate page. Ordinary
+// entries still roll off the front, but an acknowledged or pending summary
+// gets its own page rather than disappearing from the chat.
+func (p *progressMessage) wouldEvictSummary(line string) bool {
+	if len(p.lines) == 0 {
+		return false
+	}
+	units := p.units + 1 + utf16Units(line)
+	for i := 0; units > turnProgressMaxUTF16 && i < len(p.lines); i++ {
+		if p.styles[i] == progressSummary {
+			return true
+		}
+		units -= utf16Units(p.lines[i]) + 1
+	}
+	return false
+}
+
+func (p *progressMessage) append(line string, style progressStyle) {
 	p.lines, p.units = turnprogress.AppendVisible(p.lines, p.units, line)
-	p.literal = append(p.literal, literal)
-	p.literal = p.literal[len(p.literal)-len(p.lines):]
+	p.styles = append(p.styles, style)
+	p.styles = p.styles[len(p.styles)-len(p.lines):]
 }
 
 func (p *progressMessage) snapshot(version uint64) acknowledgedProgress {
@@ -403,9 +441,14 @@ func (p *progressMessage) snapshot(version uint64) acknowledgedProgress {
 	line := 0
 	for i, entry := range p.lines {
 		count := strings.Count(entry, "\n") + 1
-		if p.literal[i] {
+		switch p.styles[i] {
+		case progressLiteral:
 			for offset := range count {
-				snapshot.literalLines = append(snapshot.literalLines, line+offset)
+				snapshot.formatting.Literal = append(snapshot.formatting.Literal, line+offset)
+			}
+		case progressSummary:
+			for offset := range count {
+				snapshot.formatting.Summary = append(snapshot.formatting.Summary, line+offset)
 			}
 		}
 		line += count

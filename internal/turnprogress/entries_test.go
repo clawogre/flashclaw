@@ -31,7 +31,7 @@ func TestSummaryEntriesKeepsShortMultiLineTextInOneEntry(t *testing.T) {
 	summary := " \n \t\r\n　先看 **输入** `source.go` 🙂  \r\n  保留第二行 "
 	entries := SummaryEntries(summary)
 	require.Len(t, entries, 1)
-	require.Equal(t, "🧠 先看 **输入** `source.go` 🙂  \n  保留第二行", entries[0])
+	require.Equal(t, "🧠  \n \t\n　先看 **输入** `source.go` 🙂  \n  保留第二行 ", entries[0])
 	require.Equal(t, entries[0], SummaryEntry(summary))
 
 	// A wholly blank or whitespace-only input yields nothing.

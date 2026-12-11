@@ -545,6 +545,9 @@ func TestExplicitImageInputRefusal(t *testing.T) {
 				handler := func(w http.ResponseWriter, _ *http.Request) {
 					calls++
 					payload := fmt.Sprintf(`{%s, "private": %q, %s }`, tc.fields, marker+" "+img.DataURL()+suffix, credentialField)
+					// A valid equivalent JSON spelling can escape any slash in
+					// the URL. Neither HTTP nor SSE diagnostics may expose it.
+					payload = strings.Replace(payload, img.DataURL(), strings.ReplaceAll(img.DataURL(), "/", `\/`), 1)
 					if tc.event != "" {
 						w.Header().Set("Content-Type", "text/event-stream")
 						if tc.event == "error" {

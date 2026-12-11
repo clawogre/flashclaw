@@ -50,7 +50,7 @@ func TestSendShutdownProgressRejectsUnconfirmedReceipts(t *testing.T) {
 			})...)
 			require.NoError(t, err)
 
-			progress, err := sendShutdownProgress(t.Context(), b, key, tc.id, "08:12:34 "+shutdownProgressLine)
+			progress, err := sendShutdownProgress(t.Context(), b, key, tc.id, "08:12:34 "+shutdownProgressLine, progressFormatting{})
 			require.ErrorIs(t, err, errTelegramUnconfirmed)
 			assert.Equal(t, acknowledgedProgress{}, progress)
 		})

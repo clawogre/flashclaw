@@ -622,3 +622,45 @@ func TestTimerProgressBudgetDoesNotCancelFollowUpNotice(t *testing.T) {
 		})
 	}
 }
+
+func TestProgressKeepsFullSummaryBeforeToolActivity(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		alreadyPublished bool
+	}{{name: "batched"}, {name: "visible", alreadyPublished: true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				var creates []string
+				b := bot{logger: zap.NewNop(), cards: &progressCards{
+					create: func(_ context.Context, _, _ string, segment int, text string) (string, error) {
+						assert.Equal(t, len(creates), segment)
+						creates = append(creates, text)
+						return "om_progress", nil
+					},
+					update: func(context.Context, string, string) error {
+						t.Error("overwrote previously published summary")
+						return nil
+					},
+				}}
+				history := new(progressHistory)
+				observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
+				first, last := "HEAD_MARKER", "TAIL_MARKER"
+				budget := turnprogress.MaxUTF16 - turnprogress.TimestampWidth - turnprogress.UTF16Units("🧠 ")
+				conversation.ReportReasoningSummary(observed, first+strings.Repeat("a", budget-len(first)-len(last))+last)
+				if tc.alreadyPublished {
+					time.Sleep(progressInterval + time.Millisecond)
+					synctest.Wait()
+					require.Len(t, creates, 1)
+				}
+				history.append(time.Now(), turnprogress.ToolActivityLine("read_file", "fixture.go"), false)
+				conversation.ReportReasoningSummary(observed, "next summary")
+				finish(nil)
+				require.Len(t, creates, 2)
+				assert.Contains(t, creates[0], first)
+				assert.True(t, strings.HasSuffix(creates[0], last))
+				assert.Contains(t, creates[1], "🔍 查看 fixture.go\n")
+				assert.True(t, strings.HasSuffix(creates[1], "🧠 next summary"))
+			})
+		})
+	}
+}

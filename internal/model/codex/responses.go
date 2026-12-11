@@ -967,8 +967,7 @@ func (s *summaryRound) publish(itemID string, index int, text string) {
 		return
 	}
 	key := summaryKey{itemID, index}
-	text = strings.TrimSpace(text)
-	if _, duplicate := s.seen[key]; duplicate || text == "" || len(text) > maxReasoningSummaryBytes-s.bytes {
+	if _, duplicate := s.seen[key]; duplicate || strings.TrimSpace(text) == "" || len(text) > maxReasoningSummaryBytes-s.bytes {
 		return
 	}
 	if s.seen == nil {

@@ -40,8 +40,8 @@ func ReportReasoning(ctx context.Context, summary, reasoning string) {
 	if !HasReasoningSummarySink(ctx) || ctx.Err() != nil {
 		return
 	}
-	text := strings.TrimSpace(summary)
-	if text == "" {
+	text := summary
+	if strings.TrimSpace(text) == "" {
 		text, _, _ = strings.Cut(NormalizeReasoningLines(strings.TrimSpace(reasoning)), "\n")
 		text = strings.TrimSpace(text)
 		count := 0

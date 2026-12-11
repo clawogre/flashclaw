@@ -32,6 +32,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 		{name: "no public event"},
 		{name: "blank event", summary: " \n\t"},
 		{name: "public event", summary: "检查已完成"},
+		{name: "public event whitespace", summary: "    第一行\n\n    第二行\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// Signal completion before the first refresh to exercise the fast path

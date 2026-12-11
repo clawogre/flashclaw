@@ -33,7 +33,7 @@ func TestReasoningSummarySinkIsTurnLocal(t *testing.T) {
 
 func TestReportReasoningChoosesOncePerRequest(t *testing.T) {
 	long := strings.Repeat("雪", 99) + "🙂"
-	summary := long + "全文\n第二行"
+	summary := "    " + long + "全文\n\n第二行\n"
 	var got []string
 	ctx := WithReasoningSummarySink(t.Context(), func(text string) { got = append(got, text) })
 

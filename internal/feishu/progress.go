@@ -51,6 +51,7 @@ type progressHistory struct {
 	receipt         conversation.RecoveryProgress
 	overflow        bool // whether the open card was created by a summary split
 	terminal        string
+	hasSummary      bool
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -65,7 +66,7 @@ func (h *progressHistory) append(at time.Time, line string, summary bool) {
 	if !summary {
 		line = turnprogress.SingleLine(line)
 	}
-	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.Timestamp(at, line))
+	h.appendLocked(turnprogress.Timestamp(at, line), summary, false)
 }
 
 // bodyBudget is the UTF-16 width available for timestamped body lines in the
@@ -90,13 +91,29 @@ func (h *progressHistory) appendSummary(at time.Time, text string) {
 	defer h.mu.Unlock()
 	budget := h.bodyBudget()
 	for _, entry := range turnprogress.SummaryEntriesWithin(text, budget) {
-		line := turnprogress.Timestamp(at, entry)
-		units := turnprogress.UTF16Units(line)
-		if len(h.lines) != 0 && h.units+1+units > budget {
-			h.sealLocked()
-			h.overflow = true
+		h.appendLocked(turnprogress.Timestamp(at, entry), true, false)
+	}
+}
+
+// The ordinary progress window may roll, but never roll a summary out of its
+// page. The terminal line also must not clip when a follow-up header is present.
+func (h *progressHistory) appendLocked(line string, summary, terminal bool) {
+	units := turnprogress.UTF16Units(line)
+	if len(h.lines) != 0 {
+		units += h.units + 1
+	}
+	if units > h.bodyBudget() && (summary || h.hasSummary || terminal) {
+		h.sealLocked()
+		h.overflow = summary
+		if !summary {
+			// Only summary continuation pages retain their previous framing.
+			h.header = ""
 		}
-		h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
+	}
+	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
+	h.hasSummary = h.hasSummary || summary
+	if terminal {
+		h.terminal = line
 	}
 }
 
@@ -105,7 +122,7 @@ func (h *progressHistory) appendTickers(at time.Time, events []conversation.Tick
 	defer h.mu.Unlock()
 	for _, event := range events {
 		h.waitingForClaim = false
-		h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, turnprogress.TickerEntry(at, event, event.Announced, true))
+		h.appendLocked(turnprogress.TickerEntry(at, event, event.Announced, true), false, false)
 	}
 }
 
@@ -151,26 +168,13 @@ func (h *progressHistory) completeSilently(at time.Time, reason string) {
 	if h.waitingForClaim {
 		return
 	}
-	line := turnprogress.Timestamp(at, turnprogress.SilentCompletionLine(reason))
-	units := turnprogress.UTF16Units(line)
-	if len(h.lines) != 0 {
-		units += h.units + 1
-	}
-	if units > h.bodyBudget() {
-		// Keep the current content intact. A separate terminal card is not
-		// optional, even when the preceding card is summary overflow.
-		h.sealLocked()
-		h.header = ""
-		h.overflow = false
-	}
-	h.terminal = line
-	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
+	h.appendLocked(turnprogress.Timestamp(at, turnprogress.SilentCompletionLine(reason)), false, true)
 }
 
 func (h *progressHistory) sealLocked() {
 	h.sealed = append(h.sealed, h.currentCardLocked())
 	h.receipt = conversation.RecoveryProgress{}
-	h.lines, h.units, h.terminal = nil, 0, ""
+	h.lines, h.units, h.terminal, h.hasSummary = nil, 0, "", false
 }
 
 func (h *progressHistory) currentCardLocked() progressCard {

@@ -77,8 +77,8 @@ func SummaryEntries(text string) []string {
 // boundary whitespace. Every entry, once the channel prepends its timestamp
 // and any framing covered by the budget, stays within that budget.
 func SummaryEntriesWithin(text string, budget int) []string {
-	text = strings.TrimSpace(conversation.NormalizeReasoningLines(text))
-	if text == "" {
+	text = conversation.NormalizeReasoningLines(text)
+	if strings.TrimSpace(text) == "" {
 		return nil
 	}
 	// budget is the total UTF-16 width of the finished line including the
