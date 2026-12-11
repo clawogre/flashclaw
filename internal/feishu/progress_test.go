@@ -437,24 +437,25 @@ func TestProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 }
 
 func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
-	// A blocked card API must delay the final reply by one fixed budget at
-	// most, however many overflow cards the summary sealed. Run two summaries
-	// that seal a different number of cards and compare the delays.
-	run := func(summary string) (delay time.Duration, creates int) {
-		created := make(chan struct{}, 64)
+	// Each card request takes a fixed time to succeed, as it would against a
+	// slow Feishu. Without one budget for the whole flush the final reply would
+	// wait for every overflow card, so a longer summary would delay it longer.
+	const perCard = 1500 * time.Millisecond
+	run := func(summary string) (delay time.Duration, created int) {
+		creates := make(chan struct{}, 64)
 		b := bot{
 			cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 			cards: &progressCards{
-				// Every card request stalls until its context ends.
 				create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
-					created <- struct{}{}
-					<-ctx.Done()
-					return "", ctx.Err()
+					creates <- struct{}{}
+					select {
+					case <-time.After(perCard):
+						return "om_fixturecard", nil
+					case <-ctx.Done():
+						return "", ctx.Err()
+					}
 				},
-				update: func(ctx context.Context, _, _ string) error {
-					<-ctx.Done()
-					return ctx.Err()
-				},
+				update: func(context.Context, string, string) error { return nil },
 			},
 			model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
 				conversation.ReportReasoningSummary(ctx, summary)
@@ -465,27 +466,32 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 		start := time.Now()
 		b.turn(t.Context(), incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
 		delay = time.Since(start)
-		// The worker may still be inside one card request when the budget
-		// expires; let that request time out so no goroutine outlives the run.
+		// The request in flight when the budget expired is not canceled; let
+		// it finish so no goroutine outlives the run.
 		synctest.Wait()
-		close(created)
-		for range created {
-			creates++
+		close(creates)
+		for range creates {
+			created++
 		}
-		return delay, creates
+		return delay, created
 	}
 
-	// Each card body holds roughly MaxUTF16 units; 30k units seal far more
-	// cards than 6k units do.
+	// A card holds about MaxUTF16 units, so 6k units seal two cards and 30k
+	// units seal eight. Every card costs perCard.
 	fewDelay, fewCards := run(strings.Repeat("甲", 6_000))
 	manyDelay, manyCards := run(strings.Repeat("甲", 30_000))
-	assert.Greater(t, manyCards, fewCards, "the longer summary must seal more cards")
+	assert.Equal(t, 2, fewCards)
+	assert.Equal(t, 8, manyCards)
 
-	// The reply wait is bounded by the flush budget plus at most one in-flight
-	// card request, and does not scale with the number of cards. The bound is
-	// strict: the request already started is canceled by its own timeout, not
-	// restarted for each remaining card.
-	const inFlight = progressTimeout // for the single request already started
-	assert.Less(t, manyDelay, turnprogress.FinishTimeout+inFlight, "reply waited for every card")
-	assert.Less(t, manyDelay-fewDelay, inFlight, "reply delay grows with the card count")
+	// Two cards take three seconds and finish inside the flush budget, so the
+	// reply waits for both.
+	assert.GreaterOrEqual(t, fewDelay, 2*perCard)
+	assert.Less(t, fewDelay, turnprogress.FinishTimeout)
+	// Eight cards would take twelve seconds. The budget ends the wait at about
+	// four seconds, far short of delivering every card, so the longer summary
+	// does not delay the reply in proportion to its card count.
+	const slack = 100 * time.Millisecond // scheduling around the budget timer
+	assert.GreaterOrEqual(t, manyDelay, turnprogress.FinishTimeout-slack)
+	assert.Less(t, manyDelay, turnprogress.FinishTimeout+slack)
+	assert.Less(t, manyDelay, 6*perCard, "reply waited for every overflow card")
 }

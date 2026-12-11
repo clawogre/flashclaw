@@ -614,9 +614,10 @@ func TestReasoningSummaryOverflowOpensNewMessageAfterTickerProgress(t *testing.T
 		// message, so later publishes resume it instead of sending a new one.
 		progress.reportSummary("opening step")
 		tickers.start(&tickerNotice{event: conversation.TickerEvent{Name: "fixture", Last: true}})
-		first := nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		// Establish the tracked message: a send followed by a ticker edit.
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		edited := nextReasoningSummaryCall(t, calls, "editMessageText")
-		require.Equal(t, first.Get("message_id"), edited.Get("message_id"))
+		require.NotEmpty(t, edited.Get("message_id"))
 
 		// The overflow segment must not be merged back into that message: the
 		// explicit segment change forces a new message even while tracking.
@@ -626,10 +627,10 @@ func TestReasoningSummaryOverflowOpensNewMessageAfterTickerProgress(t *testing.T
 		progress.reportSummary(summary)
 
 		// The head segment joins the tracked message through an edit and the
-		// overflow is sent as a new message; the fixture API returns one fixed
-		// message ID, so the wire method is what tells the two apart.
+		// overflow is sent as a new message. A send request carries no
+		// message_id in its form, so the wire method is what tells them apart;
+		// nextReasoningSummaryCall already fails on a different method.
 		second := nextReasoningSummaryCall(t, calls, "editMessageText")
-		require.Equal(t, first.Get("message_id"), second.Get("message_id"))
 		require.Contains(t, testProgressText(t, second), "HEAD标记")
 		require.NotContains(t, testProgressText(t, second), "TAIL标记")
 		overflow := nextReasoningSummaryCall(t, calls, "sendRichMessage")
