@@ -456,10 +456,15 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 		history := new(progressHistory)
 		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
 		conversation.ReportReasoningSummary(observed, summary)
-		// The sealed count is plain history state, set synchronously by the
-		// report above; it does not depend on the worker's timing.
+		// The card count is plain history state, set synchronously by the
+		// report above; it does not depend on the worker's timing. A card is
+		// sealed only once the next one does not fit, so the last card is
+		// still the open current segment and must be counted as well.
 		history.mu.Lock()
 		sealed = len(history.sealed)
+		if len(history.lines) != 0 {
+			sealed++
+		}
 		history.mu.Unlock()
 
 		start := time.Now()
