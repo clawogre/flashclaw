@@ -442,10 +442,12 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	// after every overflow card, so a longer summary must not wait longer.
 	const perCard = 1500 * time.Millisecond
 	run := func(summary string) (waited time.Duration, created int) {
-		creates := make(chan struct{}, 64)
+		started := make(chan struct{}, 64)
+		ended := make(chan struct{}, 64)
 		b := bot{logger: zap.NewNop(), cards: &progressCards{
 			create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
-				creates <- struct{}{}
+				started <- struct{}{}
+				defer func() { ended <- struct{}{} }()
 				select {
 				case <-time.After(perCard):
 					return "om_fixturecard", nil
@@ -457,18 +459,21 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 		}}
 		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
 		conversation.ReportReasoningSummary(observed, summary)
-		// Give the worker the summary before asking it to flush; the report is
-		// applied synchronously to the history, so only scheduling is needed.
-		synctest.Wait()
 		start := time.Now()
 		finish()
 		waited = time.Since(start)
-		// The request in flight when the budget expired is not canceled; wait
-		// for the worker to complete it and observe the cancellation. Only the
-		// worker runs in the background, so a blocked fake clock advances once
-		// this goroutine blocks in synctest.Wait.
+		// finish returns when the flush budget expires even if a card request
+		// is still in flight; that request is not canceled and ends by itself.
+		// Receiving its completion blocks this goroutine, which is what lets
+		// the fake clock advance for the worker (synctest.Wait would return
+		// immediately, since the worker is already blocked).
+		for len(ended) < len(started) {
+			<-ended
+		}
+		// Every started request has ended, so the worker has nothing left to
+		// wait for; it observes the cancellation and exits.
 		synctest.Wait()
-		created = len(creates)
+		created = len(started)
 		return waited, created
 	}
 
