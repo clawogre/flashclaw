@@ -442,12 +442,14 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	// wait for every overflow card, so a longer summary would delay it longer.
 	const perCard = 1500 * time.Millisecond
 	run := func(summary string) (delay time.Duration, created int) {
-		creates := make(chan struct{}, 64)
+		started := make(chan struct{}, 64)
+		finishedRequest := make(chan struct{}, 64)
 		b := bot{
 			cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 			cards: &progressCards{
 				create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
-					creates <- struct{}{}
+					started <- struct{}{}
+					defer func() { finishedRequest <- struct{}{} }()
 					select {
 					case <-time.After(perCard):
 						return "om_fixturecard", nil
@@ -466,13 +468,18 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 		start := time.Now()
 		b.turn(t.Context(), incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
 		delay = time.Since(start)
-		// The request in flight when the budget expired is not canceled; let
-		// it finish so no goroutine outlives the run.
-		synctest.Wait()
-		close(creates)
-		for range creates {
-			created++
+		// The request in flight when the budget expired is not canceled, so
+		// wait until every request that started has also finished. Nothing is
+		// received from these channels, so their buffered lengths are the
+		// running counts. Polling pairs with synctest.Wait: a single Wait is
+		// not enough, because it can return before the worker has reached its
+		// next blocking call, which would leave it running after the test.
+		for len(finishedRequest) != len(started) {
+			synctest.Wait()
 		}
+		// The worker has left its last request; let it see the end and return.
+		synctest.Wait()
+		created = len(started)
 		return delay, created
 	}
 
