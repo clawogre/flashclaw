@@ -246,7 +246,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	modelCtx, reportSilentCompletion, finishProgress := progressBot.startProgressHistory(ctx, scope.ChatID, sourceID, progress, false)
 	finish := sync.OnceFunc(func() {
-		receipt := finishProgress()
+		receipt := finishProgress(nil)
 		if queueTurn.recovery != nil && receipt.MessageID != "" {
 			queueTurn.recovery.progress = receipt
 		}
@@ -529,9 +529,14 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
 	}
-	receipt := finishProgress()
-	if claimedID.Load() > 0 && queueTurn.recovery != nil && receipt.MessageID != "" {
-		queueTurn.recovery.progress = receipt
+	finish := func(deliverFinal func()) {
+		receipt := finishProgress(deliverFinal)
+		if claimedID.Load() > 0 && queueTurn.recovery != nil && receipt.MessageID != "" {
+			queueTurn.recovery.progress = receipt
+		}
+	}
+	if questionDelivered || err != nil || silentReason != "" || b.timerPost == nil {
+		finish(nil)
 	}
 	if questionDelivered {
 		completed = err == nil
@@ -556,23 +561,28 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		completed = true
 		return
 	}
-	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
-	defer releaseDelivery()
-	if delivery.Err() != nil || b.timerPost == nil {
+	if b.timerPost == nil {
 		return
 	}
-	// The persisted turn ID and exact owner identify this post independently of
-	// inbound message IDs. A send with an uncertain outcome is never retried.
-	if _, err := b.bindTickers(delivery, key, scope); err != nil {
-		outcome = err
-		return
-	}
-	tracker.SetPhase(busyturn.Send)
-	outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(stripArtifactDirectives(reply)))
-	completed = outcome == nil
-	if outcome != nil {
-		b.reportFinalFailure(outcome)
-	}
+	finish(func() {
+		delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
+		defer releaseDelivery()
+		if delivery.Err() != nil {
+			return
+		}
+		// The persisted turn ID and exact owner identify this post independently of
+		// inbound message IDs. A send with an uncertain outcome is never retried.
+		if _, err := b.bindTickers(delivery, key, scope); err != nil {
+			outcome = err
+			return
+		}
+		tracker.SetPhase(busyturn.Send)
+		outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(stripArtifactDirectives(reply)))
+		completed = outcome == nil
+		if outcome != nil {
+			b.reportFinalFailure(outcome)
+		}
+	})
 }
 
 func tickerPostKey(mapping feishuMapping, id int64) string {

@@ -35,6 +35,8 @@ type progressCards struct {
 type progressCard struct {
 	content  string
 	overflow bool
+	followUp bool
+	terminal string
 }
 
 type progressHistory struct {
@@ -48,6 +50,7 @@ type progressHistory struct {
 	waitingForClaim bool
 	receipt         conversation.RecoveryProgress
 	overflow        bool // whether the open card was created by a summary split
+	terminal        string
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -145,8 +148,19 @@ func (h *progressHistory) rotate(at time.Time) {
 	h.overflow = false
 }
 
+func (h *progressHistory) completeSilently(at time.Time, reason string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.waitingForClaim {
+		return
+	}
+	line := turnprogress.Timestamp(at, turnprogress.SilentCompletionLine(reason))
+	h.terminal = line
+	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
+}
+
 func (h *progressHistory) currentCardLocked() progressCard {
-	return progressCard{content: h.contentLocked(), overflow: h.overflow}
+	return progressCard{content: h.contentLocked(), overflow: h.overflow, followUp: h.header != "" && !h.overflow, terminal: h.terminal}
 }
 
 func (h *progressHistory) next() (segment int, card progressCard, sealed bool) {
@@ -168,17 +182,23 @@ func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
 	return h.receipt
 }
 
-func (b bot) startProgressHistory(ctx context.Context, chat, key string, history *progressHistory, timer bool) (context.Context, func(string), func() conversation.RecoveryProgress) {
+func (b bot) startProgressHistory(ctx context.Context, chat, key string, history *progressHistory, timer bool) (context.Context, func(string), func(func()) conversation.RecoveryProgress) {
 	if b.cards == nil {
-		return ctx, func(string) {}, func() conversation.RecoveryProgress { return conversation.RecoveryProgress{} }
+		return ctx, func(string) {}, func(deliverFinal func()) conversation.RecoveryProgress {
+			if deliverFinal != nil {
+				deliverFinal()
+			}
+			return conversation.RecoveryProgress{}
+		}
 	}
 
+	timerWrites, cancelTimerWrites := context.WithCancel(ctx)
 	finishBy := make(chan time.Time, 1)
 	done := make(chan struct{})
 	var abandoned int
 	go func() {
 		defer close(done)
-		abandoned = b.runProgress(ctx, chat, key, history, finishBy, timer)
+		abandoned = b.runProgress(ctx, timerWrites, chat, key, history, finishBy, timer)
 	}()
 
 	observed := turnprogress.Observe(ctx,
@@ -205,18 +225,35 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 	)
 	return observed, func(reason string) {
 			if ctx.Err() == nil {
-				history.append(time.Now(), turnprogress.SilentCompletionLine(reason), false)
+				history.completeSilently(time.Now(), reason)
 			}
-		}, func() conversation.RecoveryProgress {
+		}, func(deliverFinal func()) conversation.RecoveryProgress {
+			defer cancelTimerWrites()
 			budget := turnprogress.FinishTimeout
-			if deadline, ok := ctx.Deadline(); ok {
+			deadline, hasDeadline := ctx.Deadline()
+			if hasDeadline {
 				budget = min(budget, time.Until(deadline)/2)
 			}
-			// Only optional summary overflow stops at this deadline. Wait for
-			// the last in-flight write and any follow-up notices before passing
-			// the receipt to recovery, which may immediately reuse the card.
 			finishBy <- time.Now().Add(budget)
+			if timer && hasDeadline && deliverFinal != nil {
+				// Preserve time for the final post even if a progress request
+				// is still in flight. Follow-up notices can finish independently.
+				wait := time.NewTimer(budget)
+				defer wait.Stop()
+				select {
+				case <-done:
+				case <-wait.C:
+					cancelTimerWrites()
+				case <-ctx.Done():
+				}
+				deliverFinal()
+				deliverFinal = nil
+			}
+			// Join every in-flight write before recovery can reuse its receipt.
 			<-done
+			if deliverFinal != nil {
+				deliverFinal()
+			}
 			if abandoned != 0 {
 				b.logger.Warn("Feishu progress cards abandoned after the flush budget",
 					zap.Int("unsent_cards", abandoned), zap.Duration("budget", budget))
@@ -225,7 +262,7 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 		}
 }
 
-func (b bot) runProgress(ctx context.Context, chat, key string, history *progressHistory, finishBy <-chan time.Time, timer bool) (unsent int) {
+func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, history *progressHistory, finishBy <-chan time.Time, timer bool) (unsent int) {
 	// Use one worker per turn. Reports only update the in-memory history.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
@@ -233,14 +270,14 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 	var active int
 	var attempted, failed bool
 	var deadline time.Time
-	publish := func(parent context.Context, content string) error {
+	publish := func(parent context.Context, segment int, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
 		if err := request.Err(); err != nil {
 			return err
 		}
 		if id == "" {
-			created, err := b.cards.create(request, chat, key, active, content)
+			created, err := b.cards.create(request, chat, key, segment, content)
 			if err != nil {
 				return err
 			}
@@ -280,12 +317,26 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 			if active != segment {
 				active, id, shown, attempted, failed = segment, "", "", false, false
 			}
+			deliverySegment := segment
 			if card.overflow && !deadline.IsZero() && !time.Now().Before(deadline) {
 				if !attempted && card.content != "" && !canceled {
 					unsent++
 				}
-			} else if !failed && card.content != "" && card.content != shown && (!canceled || (!timer && id != "")) {
+				// If the terminal line is already visible, leave the card alone.
+				// Otherwise send just that line, with its own message key.
+				card.content = ""
+				if card.terminal != "" && !strings.HasSuffix(shown, card.terminal) {
+					card.content = card.terminal
+					deliverySegment++
+					id, shown, failed = "", "", false
+				}
+			}
+			if !failed && card.content != "" && card.content != shown && (!canceled || (!timer && id != "")) {
 				request := ctx
+				optionalTimerWrite := timer && !card.followUp && card.terminal == ""
+				if optionalTimerWrite {
+					request = timerWrites
+				}
 				if finishing && !timer {
 					if conversation.IsShutdown(ctx) {
 						return unsent
@@ -293,8 +344,9 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 					request = context.WithoutCancel(ctx)
 				}
 				attempted = true
-				if err := publish(request, card.content); err != nil {
-					if finishing || id == "" || ctx.Err() == nil {
+				if err := publish(request, deliverySegment, card.content); err != nil {
+					budgetCanceled := optionalTimerWrite && timerWrites.Err() != nil && ctx.Err() == nil
+					if !budgetCanceled && (finishing || id == "" || ctx.Err() == nil) {
 						b.logger.Warn("Feishu progress card delivery failed")
 						failed = true
 					}

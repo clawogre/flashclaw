@@ -52,7 +52,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 					return nil
 				},
 			}}
-			b.runProgress(t.Context(), "oc_fast", "om_fast", history, finishBy, false)
+			b.runProgress(t.Context(), t.Context(), "oc_fast", "om_fast", history, finishBy, false)
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
@@ -77,7 +77,7 @@ func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 			return "om_card", nil
 		},
 	}}
-	b.runProgress(t.Context(), "oc_source", "om_source", &history, finishBy, false)
+	b.runProgress(t.Context(), t.Context(), "oc_source", "om_source", &history, finishBy, false)
 	assert.Equal(t, []string{"21:43:07 🧠 first step\n21:43:12 🧠 second step"}, creates)
 }
 
@@ -91,7 +91,7 @@ func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
 		}}
 		_, _, finish := b.startProgressHistory(t.Context(), "oc_empty", "om_empty", new(progressHistory), false)
 		time.Sleep(3 * progressInterval)
-		finish()
+		finish(nil)
 	})
 }
 

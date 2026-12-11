@@ -458,7 +458,7 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
 		conversation.ReportReasoningSummary(observed, strings.Repeat("甲", units))
 		start := time.Now()
-		finish()
+		finish(nil)
 		return time.Since(start)
 	}
 
@@ -486,7 +486,7 @@ func testProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
 	}}
 	observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
 	conversation.ReportReasoningSummary(observed, strings.Repeat("甲", 10_000))
-	finish()
+	finish(nil)
 
 	assert.Equal(t, 2, created)
 	warnings := logs.FilterMessage("Feishu progress cards abandoned after the flush budget").All()
@@ -518,7 +518,7 @@ func testProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
 		history.rotate(at)
 		expected = append(expected, turnprogress.Timestamp(at, "↪️ 已接入补充"))
 	}
-	finish()
+	finish(nil)
 
 	assert.Equal(t, expected, created)
 	assert.Equal(t, 4*perCard, time.Since(start))
@@ -557,7 +557,7 @@ func testProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
 
 	conversation.ReportReasoningSummary(observed, "second")
 	handedOver := make(chan conversation.RecoveryProgress, 1)
-	go func() { handedOver <- finish() }()
+	go func() { handedOver <- finish(nil) }()
 	select {
 	case <-started:
 	case <-handedOver:
@@ -572,4 +572,26 @@ func testProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
 	assert.Equal(t, first.MessageID, receipt.MessageID, "recovery can reuse the same card")
 	assert.Contains(t, receipt.Text, "second", "recovery gets the acknowledged final update")
 	assert.Equal(t, receipt, history.acknowledged())
+}
+
+func TestTimerProgressBudgetDoesNotCancelFollowUpNotice(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+		defer cancel()
+		b := bot{logger: zap.NewNop(), cards: &progressCards{
+			create: func(ctx context.Context, _, _ string, _ int, content string) (string, error) {
+				assert.Contains(t, content, "↪️ 已接入补充")
+				return slowProgressCreate(ctx, 1500*time.Millisecond)
+			},
+		}}
+		history := new(progressHistory)
+		_, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_fixture", history, true)
+		start := time.Now()
+		history.rotate(start)
+		var postedAt time.Time
+		receipt := finish(func() { postedAt = time.Now() })
+		assert.Equal(t, time.Second, postedAt.Sub(start))
+		assert.Equal(t, 1500*time.Millisecond, time.Since(start))
+		assert.Equal(t, "om_fixturecard", receipt.MessageID)
+	})
 }
