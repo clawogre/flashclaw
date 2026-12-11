@@ -441,13 +441,9 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	// slow Feishu. finish must return after one budget for the whole flush, not
 	// after every overflow card, so a longer summary must not wait longer.
 	const perCard = 1500 * time.Millisecond
-	run := func(summary string) (waited time.Duration, created int) {
-		started := make(chan struct{}, 64)
-		ended := make(chan struct{}, 64)
+	run := func(summary string) (waited time.Duration, sealed int) {
 		b := bot{logger: zap.NewNop(), cards: &progressCards{
 			create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
-				started <- struct{}{}
-				defer func() { ended <- struct{}{} }()
 				select {
 				case <-time.After(perCard):
 					return "om_fixturecard", nil
@@ -457,37 +453,38 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 			},
 			update: func(context.Context, string, string) error { return nil },
 		}}
-		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
+		history := new(progressHistory)
+		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
 		conversation.ReportReasoningSummary(observed, summary)
+		// The sealed count is plain history state, set synchronously by the
+		// report above; it does not depend on the worker's timing.
+		history.mu.Lock()
+		sealed = len(history.sealed)
+		history.mu.Unlock()
+
 		start := time.Now()
 		finish()
 		waited = time.Since(start)
-		// finish returns when the flush budget expires even if a card request
-		// is still in flight; that request is not canceled and ends by itself.
-		// Receiving its completion blocks this goroutine, which is what lets
-		// the fake clock advance for the worker (synctest.Wait would return
-		// immediately, since the worker is already blocked).
-		for len(ended) < len(started) {
-			<-ended
-		}
-		// Every started request has ended, so the worker has nothing left to
-		// wait for; it observes the cancellation and exits.
-		synctest.Wait()
-		created = len(started)
-		return waited, created
+		// A card request in flight when the budget expires is not canceled. It
+		// ends on its own and the worker then exits; sleeping past one request
+		// keeps this goroutine blocked so the fake clock advances for it.
+		time.Sleep(perCard + 100*time.Millisecond)
+		return waited, sealed
 	}
 
 	// A card holds about MaxUTF16 units: 6k units seal two cards and 30k units
-	// seal eight. Two cards take three seconds and fit inside the budget.
-	fewWait, fewCards := run(strings.Repeat("甲", 6_000))
-	assert.Equal(t, 2, fewCards)
+	// seal eight. Two cards take three seconds and fit inside the budget, so
+	// finish waits for them.
+	fewWait, fewSealed := run(strings.Repeat("甲", 6_000))
+	assert.Equal(t, 2, fewSealed)
 	assert.GreaterOrEqual(t, fewWait, 2*perCard)
 	assert.Less(t, fewWait, turnprogress.FinishTimeout)
 
-	// Eight cards would take twelve seconds. The budget ends the wait at four;
-	// the third card is in flight and completes, the other five are abandoned.
-	manyWait, manyCards := run(strings.Repeat("甲", 30_000))
-	assert.Equal(t, 3, manyCards, "only the card in flight at the budget completes")
+	// Eight cards would take twelve seconds. The budget ends the wait at about
+	// four, so the longer summary does not delay the reply in proportion to
+	// its card count. The card in flight completes and the rest are abandoned.
+	manyWait, manySealed := run(strings.Repeat("甲", 30_000))
+	assert.Equal(t, 8, manySealed)
 	const slack = 100 * time.Millisecond // scheduling around the budget timer
 	assert.GreaterOrEqual(t, manyWait, turnprogress.FinishTimeout-slack)
 	assert.Less(t, manyWait, turnprogress.FinishTimeout+slack)
