@@ -172,7 +172,8 @@ func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
 		const cardID = "om_timerprogress"
 		var shown, shutdownEdit string
 		refreshStarted := make(chan struct{})
-		releaseRefresh := make(chan struct{})
+		shutdownObserved := make(chan struct{})
+		releaseRefresh := make(chan struct{}, 1)
 		defer close(releaseRefresh)
 		b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 			cards: &progressCards{
@@ -194,7 +195,8 @@ func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
 					}
 					assert.Contains(t, text, "unconfirmed timer refresh")
 					close(refreshStarted)
-					// Keep the worker busy so bounded finish must take cancellation.
+					// Model a canceled request whose transport is still unwinding.
+					<-ctx.Done()
 					<-releaseRefresh
 					return ctx.Err()
 				},
@@ -224,12 +226,17 @@ func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
 				}
 				stop()
 				observe()
+				close(shutdownObserved)
 				return "", conversation.ErrShutdown
 			})}
 		q := newInbox(work, b.cfg, b.turn)
 		q.intake, q.observeStop, q.restartBot, q.handleTimer = intake, observe, &b, b.timerTurn
 		defer q.close()
 		require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+		receive(t, shutdownObserved)
+		synctest.Wait()
+		assert.Empty(t, shutdownEdit, "recovery must wait for the refresh to return")
+		releaseRefresh <- struct{}{}
 		q.workers.Wait()
 		require.NotEmpty(t, shown)
 		assert.Regexp(t, `^[0-9:]{8} `+conversation.ShutdownProgressLine+`$`, strings.TrimPrefix(shutdownEdit, shown+"\n"))
