@@ -537,10 +537,7 @@ func testProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
 	}
 	entry := logs.All()[0]
 	assert.Equal(t, "Feishu progress cards abandoned after the flush budget", entry.Message)
-	unsent, ok := entry.Context["unsent_cards"].(int)
-	if assert.True(t, ok, "unsent_cards is recorded as an int") {
-		assert.Equal(t, 1, unsent)
-	}
+	assert.Equal(t, map[string]any{"unsent_cards": int64(1)}, entry.ContextMap())
 }
 
 func TestProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
@@ -571,7 +568,7 @@ func testProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
 	for range 3 {
 		history.rotate(time.Now())
 		// Later progress fills the card opened by rotate, as a tool line would.
-		history.append(time.Now(), "21:43:07 🔧 tool", false)
+		history.append(time.Now(), "🔧 tool", false)
 	}
 	history.mu.Lock()
 	sealed := len(history.sealed)
