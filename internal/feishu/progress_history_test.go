@@ -38,8 +38,8 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			// without depending on SQLite or the scheduling of a real timer.
 			history := new(progressHistory)
 			history.append(time.Unix(0, 0), turnprogress.SummaryEntry(tc.summary), true)
-			finished := make(chan struct{})
-			close(finished)
+			finishBy := make(chan time.Time, 1)
+			finishBy <- time.Now().Add(turnprogress.FinishTimeout)
 			var creates []string
 			b := bot{logger: zap.NewNop(), cards: &progressCards{
 				create: func(_ context.Context, _, source string, _ int, content string) (string, error) {
@@ -52,7 +52,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 					return nil
 				},
 			}}
-			b.runProgress(t.Context(), "oc_fast", "om_fast", history, finished, make(chan struct{}), make(chan struct{}), make(chan int, 1), false)
+			b.runProgress(t.Context(), "oc_fast", "om_fast", history, finishBy, false)
 			if strings.TrimSpace(tc.summary) == "" {
 				assert.Empty(t, creates)
 			} else {
@@ -68,8 +68,8 @@ func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 	history.append(first, "🧠 first step", true)
 	history.append(first.Add(5*time.Second), "🧠 second step", true)
 
-	finished := make(chan struct{})
-	close(finished)
+	finishBy := make(chan time.Time, 1)
+	finishBy <- time.Now().Add(turnprogress.FinishTimeout)
 	var creates []string
 	b := bot{logger: zap.NewNop(), cards: &progressCards{
 		create: func(_ context.Context, _, _ string, _ int, content string) (string, error) {
@@ -77,7 +77,7 @@ func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 			return "om_card", nil
 		},
 	}}
-	b.runProgress(t.Context(), "oc_source", "om_source", &history, finished, make(chan struct{}), make(chan struct{}), make(chan int, 1), false)
+	b.runProgress(t.Context(), "oc_source", "om_source", &history, finishBy, false)
 	assert.Equal(t, []string{"21:43:07 🧠 first step\n21:43:12 🧠 second step"}, creates)
 }
 

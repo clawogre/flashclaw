@@ -433,68 +433,40 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 	assert.Equal(t, 2, patches)
 }
 
+// slowProgressCreate simulates an acknowledged request delayed by Feishu.
+func slowProgressCreate(ctx context.Context, delay time.Duration) (string, error) {
+	select {
+	case <-time.After(delay):
+		return "om_fixturecard", nil
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
 func TestProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	synctest.Test(t, testProgressFinalReplyDoesNotWaitForEveryOverflowCard)
 }
 
 func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
-	// Each card request takes a fixed time to succeed, as it would against a
-	// slow Feishu. finish must return after one budget for the whole flush, not
-	// after every overflow card, so a longer summary must not wait longer.
 	const perCard = 1500 * time.Millisecond
-	run := func(summary string) (waited time.Duration, sealed int) {
-		b := bot{logger: zap.NewNop(), cards: &progressCards{
-			create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
-				select {
-				case <-time.After(perCard):
-					return "om_fixturecard", nil
-				case <-ctx.Done():
-					return "", ctx.Err()
-				}
-			},
-			update: func(context.Context, string, string) error { return nil },
-		}}
-		history := new(progressHistory)
-		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
-		conversation.ReportReasoningSummary(observed, summary)
-		// The card count is plain history state, set synchronously by the
-		// report above; it does not depend on the worker's timing. A card is
-		// sealed only once the next one does not fit, so the last card is
-		// still the open current segment and must be counted as well.
-		history.mu.Lock()
-		sealed = len(history.sealed)
-		if len(history.lines) != 0 {
-			sealed++
-		}
-		history.mu.Unlock()
-
+	b := bot{logger: zap.NewNop(), cards: &progressCards{
+		create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
+			return slowProgressCreate(ctx, perCard)
+		},
+	}}
+	run := func(units int) time.Duration {
+		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
+		conversation.ReportReasoningSummary(observed, strings.Repeat("甲", units))
 		start := time.Now()
 		finish()
-		waited = time.Since(start)
-		// A card request in flight when the budget expires is not canceled. It
-		// ends on its own and the worker then exits; sleeping past one request
-		// keeps this goroutine blocked so the fake clock advances for it.
-		time.Sleep(perCard + 100*time.Millisecond)
-		return waited, sealed
+		return time.Since(start)
 	}
 
-	// A card holds about MaxUTF16 units: 6k units seal two cards and 30k units
-	// seal eight. Two cards take three seconds and fit inside the budget, so
-	// finish waits for them.
-	fewWait, fewSealed := run(strings.Repeat("甲", 6_000))
-	assert.Equal(t, 2, fewSealed)
-	assert.GreaterOrEqual(t, fewWait, 2*perCard)
-	assert.Less(t, fewWait, turnprogress.FinishTimeout)
-
-	// Eight cards would take twelve seconds. The budget ends the wait at about
-	// four, so the longer summary does not delay the reply in proportion to
-	// its card count. The card in flight completes and the rest are abandoned.
-	manyWait, manySealed := run(strings.Repeat("甲", 30_000))
-	assert.Equal(t, 8, manySealed)
-	const slack = 100 * time.Millisecond // scheduling around the budget timer
-	assert.GreaterOrEqual(t, manyWait, turnprogress.FinishTimeout-slack)
-	assert.Less(t, manyWait, turnprogress.FinishTimeout+slack)
-	assert.Less(t, manyWait, 4*perCard, "finish waited for every overflow card")
+	// Two cards finish within budget. Eight would take 12s, but the budget
+	// expires during the third write. The worker joins that write, then skips
+	// the rest before handing over the receipt.
+	assert.Equal(t, 2*perCard, run(6_000))
+	assert.Equal(t, 3*perCard, run(30_000))
 }
 
 func TestProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
@@ -502,42 +474,24 @@ func TestProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
 }
 
 func testProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
-	// Three cards at 2.5s each: when the 4s budget expires the second card is
-	// in flight and the third has not started. The abandoned count must be 1:
-	// the card in flight is neither abandoned nor counted, and the third card
-	// is still the open segment rather than a sealed one.
-	const perCard = 2500 * time.Millisecond
+	// With three cards at 2.5s each, the second is in flight at the 4s
+	// deadline. The only abandoned card is the still-open third segment.
 	core, logs := observer.New(zap.WarnLevel)
-	logger := zap.New(core)
-
 	var created int
-	b := bot{logger: logger, cards: &progressCards{
+	b := bot{logger: zap.New(core), cards: &progressCards{
 		create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
 			created++
-			select {
-			case <-time.After(perCard):
-				return "om_fixturecard", nil
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
+			return slowProgressCreate(ctx, 2500*time.Millisecond)
 		},
-		update: func(context.Context, string, string) error { return nil },
 	}}
 	observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
-	conversation.ReportReasoningSummary(observed, strings.Repeat("甲", 3*turnprogress.MaxUTF16))
-	synctest.Wait()
+	conversation.ReportReasoningSummary(observed, strings.Repeat("甲", 10_000))
 	finish()
-	time.Sleep(perCard + 100*time.Millisecond)
-	synctest.Wait()
 
-	assert.Equal(t, 2, created, "only the cards started before the budget")
-	assert.Equal(t, 1, logs.Len(), "exactly one warning")
-	if logs.Len() != 1 {
-		return
-	}
-	entry := logs.All()[0]
-	assert.Equal(t, "Feishu progress cards abandoned after the flush budget", entry.Message)
-	assert.Equal(t, map[string]any{"unsent_cards": int64(1)}, entry.ContextMap())
+	assert.Equal(t, 2, created)
+	warnings := logs.FilterMessage("Feishu progress cards abandoned after the flush budget").All()
+	require.Len(t, warnings, 1)
+	assert.Equal(t, int64(1), warnings[0].ContextMap()["unsent_cards"])
 }
 
 func TestProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
@@ -545,44 +499,29 @@ func TestProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
 }
 
 func testProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
-	// Three follow-up batches arrive in one ordinary turn and no long summary
-	// is reported. At 1.5s per card the flush budget expires while the third
-	// notice card is in flight. Notice cards are not summary overflow, so all
-	// three must still be created and finish must wait for them.
+	// The fourth batch has not started at the 4s mark. It must still be
+	// shown even without a body, rather than dropped as summary overflow.
 	const perCard = 1500 * time.Millisecond
-	var created int
+	var created []string
 	b := bot{logger: zap.NewNop(), cards: &progressCards{
 		create: func(ctx context.Context, _, _ string, _ int, content string) (string, error) {
-			created++
-			select {
-			case <-time.After(perCard):
-				return "om_fixturecard", nil
-			case <-ctx.Done():
-				return "", ctx.Err()
-			}
+			created = append(created, content)
+			return slowProgressCreate(ctx, perCard)
 		},
-		update: func(context.Context, string, string) error { return nil },
 	}}
 	history := new(progressHistory)
-	observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
-	for range 3 {
-		history.rotate(time.Now())
-		// Later progress fills the card opened by rotate, as a tool line would.
-		history.append(time.Now(), "🔧 tool", false)
-	}
-	history.mu.Lock()
-	sealed := len(history.sealed)
-	history.mu.Unlock()
-	assert.Equal(t, 3, sealed, "three notice cards are sealed")
-
+	_, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
 	start := time.Now()
+	var expected []string
+	for i := range 4 {
+		at := start.Add(time.Duration(i) * time.Second)
+		history.rotate(at)
+		expected = append(expected, turnprogress.Timestamp(at, "↪️ 已接入补充"))
+	}
 	finish()
-	waited := time.Since(start)
-	time.Sleep(100 * time.Millisecond)
-	synctest.Wait()
 
-	assert.Equal(t, 3, created, "every notice card is created")
-	assert.GreaterOrEqual(t, waited, 3*perCard, "finish waits for the notice cards")
+	assert.Equal(t, expected, created)
+	assert.Equal(t, 4*perCard, time.Since(start))
 }
 
 func TestProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
@@ -590,56 +529,47 @@ func TestProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
 }
 
 func testProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
-	// A card write that has started uses a context that shutdown cannot
-	// cancel, so it may complete after finish would otherwise return. The
-	// receipt must not be handed over before such a write has ended: a late
-	// update could replace the receipt the lane is about to persist, or edit
-	// a card that shutdown has already reused for its own notice.
+	started := make(chan struct{})
 	release := make(chan struct{})
-	started := make(chan struct{}, 1)
-	var writes int
-	var writeEnded time.Time
 	b := bot{logger: zap.NewNop(), cards: &progressCards{
 		create: func(context.Context, string, string, int, string) (string, error) {
 			return "om_fixturecard", nil
 		},
 		update: func(ctx context.Context, _, _ string) error {
-			writes++
-			if writes == 2 {
-				started <- struct{}{}
-				<-release
-				writeEnded = time.Now()
+			close(started)
+			select {
+			case <-release:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
 			}
-			return nil
 		},
 	}}
-	ctx, cancel := context.WithCancel(t.Context())
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
 	history := new(progressHistory)
 	observed, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_fixture", history, false)
 	conversation.ReportReasoningSummary(observed, "first")
+	time.Sleep(progressInterval)
 	synctest.Wait()
-	// Second write starts and blocks; the turn then ends and the parent context
-	// is canceled, as it is when the process shuts down.
+	first := history.acknowledged()
+	require.Equal(t, "om_fixturecard", first.MessageID)
+
 	conversation.ReportReasoningSummary(observed, "second")
-	<-started
-	cancel()
-	handedOver := make(chan time.Time, 1)
-	go func() {
-		finish()
-		handedOver <- time.Now()
-	}()
-	// finish must still be waiting: the blocked write has not ended.
-	synctest.Wait()
+	handedOver := make(chan conversation.RecoveryProgress, 1)
+	go func() { handedOver <- finish() }()
 	select {
-	case at := <-handedOver:
-		t.Fatalf("receipt handed over at %v while a card write was still in flight", at)
-	default:
+	case <-started:
+	case <-handedOver:
+		t.Fatal("finish returned without attempting the final update")
 	}
-	// Once the write is released it ends, and only then is the receipt handed
-	// over: the handover time is not earlier than the time the write ended.
-	close(release)
+	cancel(conversation.ErrShutdown)
 	synctest.Wait()
-	at := <-handedOver
-	assert.False(t, writeEnded.IsZero(), "the blocked write completed")
-	assert.False(t, at.Before(writeEnded), "handover waits for the in-flight write")
+	assert.Zero(t, len(handedOver), "shutdown must wait for the in-flight update")
+	close(release)
+
+	receipt := <-handedOver
+	assert.Equal(t, first.MessageID, receipt.MessageID, "recovery can reuse the same card")
+	assert.Contains(t, receipt.Text, "second", "recovery gets the acknowledged final update")
+	assert.Equal(t, receipt, history.acknowledged())
 }
