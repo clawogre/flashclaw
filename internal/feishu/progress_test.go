@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
@@ -494,4 +495,154 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	assert.GreaterOrEqual(t, manyWait, turnprogress.FinishTimeout-slack)
 	assert.Less(t, manyWait, turnprogress.FinishTimeout+slack)
 	assert.Less(t, manyWait, 4*perCard, "finish waited for every overflow card")
+}
+
+func TestProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
+	synctest.Test(t, testProgressAbandonedCardsCountThoseNeverStarted)
+}
+
+func testProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
+	// Three cards at 2.5s each: when the 4s budget expires the second card is
+	// in flight and the third has not started. The abandoned count must be 1:
+	// the card in flight is neither abandoned nor counted, and the third card
+	// is still the open segment rather than a sealed one.
+	const perCard = 2500 * time.Millisecond
+	core, logs := observer.New(zap.WarnLevel)
+	logger := zap.New(core)
+
+	var created int
+	b := bot{logger: logger, cards: &progressCards{
+		create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
+			created++
+			select {
+			case <-time.After(perCard):
+				return "om_fixturecard", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		},
+		update: func(context.Context, string, string) error { return nil },
+	}}
+	observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
+	conversation.ReportReasoningSummary(observed, strings.Repeat("甲", 3*turnprogress.MaxUTF16))
+	synctest.Wait()
+	finish()
+	time.Sleep(perCard + 100*time.Millisecond)
+	synctest.Wait()
+
+	assert.Equal(t, 2, created, "only the cards started before the budget")
+	assert.Equal(t, 1, logs.Len(), "exactly one warning")
+	if logs.Len() != 1 {
+		return
+	}
+	entry := logs.All()[0]
+	assert.Equal(t, "Feishu progress cards abandoned after the flush budget", entry.Message)
+	unsent, ok := entry.Context["unsent_cards"].(int)
+	if assert.True(t, ok, "unsent_cards is recorded as an int") {
+		assert.Equal(t, 1, unsent)
+	}
+}
+
+func TestProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
+	synctest.Test(t, testProgressFlushBudgetKeepsFollowUpNoticeCards)
+}
+
+func testProgressFlushBudgetKeepsFollowUpNoticeCards(t *testing.T) {
+	// Three follow-up batches arrive in one ordinary turn and no long summary
+	// is reported. At 1.5s per card the flush budget expires while the third
+	// notice card is in flight. Notice cards are not summary overflow, so all
+	// three must still be created and finish must wait for them.
+	const perCard = 1500 * time.Millisecond
+	var created int
+	b := bot{logger: zap.NewNop(), cards: &progressCards{
+		create: func(ctx context.Context, _, _ string, _ int, content string) (string, error) {
+			created++
+			select {
+			case <-time.After(perCard):
+				return "om_fixturecard", nil
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+		},
+		update: func(context.Context, string, string) error { return nil },
+	}}
+	history := new(progressHistory)
+	observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
+	for range 3 {
+		history.rotate(time.Now())
+		// Later progress fills the card opened by rotate, as a tool line would.
+		history.append(time.Now(), "21:43:07 🔧 tool", false)
+	}
+	history.mu.Lock()
+	sealed := len(history.sealed)
+	history.mu.Unlock()
+	assert.Equal(t, 3, sealed, "three notice cards are sealed")
+
+	start := time.Now()
+	finish()
+	waited := time.Since(start)
+	time.Sleep(100 * time.Millisecond)
+	synctest.Wait()
+
+	assert.Equal(t, 3, created, "every notice card is created")
+	assert.GreaterOrEqual(t, waited, 3*perCard, "finish waits for the notice cards")
+}
+
+func TestProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
+	synctest.Test(t, testProgressReceiptIsHandedOverAfterTheWorkerStops)
+}
+
+func testProgressReceiptIsHandedOverAfterTheWorkerStops(t *testing.T) {
+	// A card write that has started uses a context that shutdown cannot
+	// cancel, so it may complete after finish would otherwise return. The
+	// receipt must not be handed over before such a write has ended: a late
+	// update could replace the receipt the lane is about to persist, or edit
+	// a card that shutdown has already reused for its own notice.
+	release := make(chan struct{})
+	started := make(chan struct{}, 1)
+	var writes int
+	var writeEnded time.Time
+	b := bot{logger: zap.NewNop(), cards: &progressCards{
+		create: func(context.Context, string, string, int, string) (string, error) {
+			return "om_fixturecard", nil
+		},
+		update: func(ctx context.Context, _, _ string) error {
+			writes++
+			if writes == 2 {
+				started <- struct{}{}
+				<-release
+				writeEnded = time.Now()
+			}
+			return nil
+		},
+	}}
+	ctx, cancel := context.WithCancel(t.Context())
+	history := new(progressHistory)
+	observed, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_fixture", history, false)
+	conversation.ReportReasoningSummary(observed, "first")
+	synctest.Wait()
+	// Second write starts and blocks; the turn then ends and the parent context
+	// is canceled, as it is when the process shuts down.
+	conversation.ReportReasoningSummary(observed, "second")
+	<-started
+	cancel()
+	handedOver := make(chan time.Time, 1)
+	go func() {
+		finish()
+		handedOver <- time.Now()
+	}()
+	// finish must still be waiting: the blocked write has not ended.
+	synctest.Wait()
+	select {
+	case at := <-handedOver:
+		t.Fatalf("receipt handed over at %v while a card write was still in flight", at)
+	default:
+	}
+	// Once the write is released it ends, and only then is the receipt handed
+	// over: the handover time is not earlier than the time the write ended.
+	close(release)
+	synctest.Wait()
+	at := <-handedOver
+	assert.False(t, writeEnded.IsZero(), "the blocked write completed")
+	assert.False(t, at.Before(writeEnded), "handover waits for the in-flight write")
 }

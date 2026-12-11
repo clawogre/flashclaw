@@ -30,16 +30,27 @@ type progressCards struct {
 	createTimer func(context.Context, string, string, string) (string, error)
 }
 
+// sealedCard is a full card waiting for its own message. A required card is
+// a follow-up notice the user must see; the others are overflow segments of a
+// reasoning summary, which may be abandoned once the flush budget expires.
+type sealedCard struct {
+	content  string
+	required bool
+}
+
 type progressHistory struct {
 	mu              sync.Mutex
 	lines           []string
 	header          string
-	sealed          []string
+	sealed          []sealedCard
 	segment         int
 	units           int
 	summaries       int
 	waitingForClaim bool
 	receipt         conversation.RecoveryProgress
+	// required marks the open card: rotate turns it into a required sealed
+	// card, so a follow-up notice is never confused with summary overflow.
+	required bool
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -82,7 +93,8 @@ func (h *progressHistory) appendSummary(at time.Time, text string) {
 		line := turnprogress.Timestamp(at, entry)
 		units := turnprogress.UTF16Units(line)
 		if len(h.lines) != 0 && h.units+1+units > budget {
-			h.sealed = append(h.sealed, h.contentLocked())
+			h.sealed = append(h.sealed, sealedCard{content: h.contentLocked(), required: h.required})
+			h.required = false
 			h.receipt = conversation.RecoveryProgress{}
 			h.lines, h.units = nil, 0
 		}
@@ -146,30 +158,26 @@ func (h *progressHistory) rotate(at time.Time) {
 	if h.waitingForClaim {
 		return
 	}
-	h.sealed = append(h.sealed, h.content())
+	// The card being sealed carries the follow-up notice so far; the card
+	// opened below only carries later progress and stays abandonable.
+	h.sealed = append(h.sealed, sealedCard{content: h.content(), required: true})
+	h.required = false
 	h.receipt = conversation.RecoveryProgress{}
 	h.header = turnprogress.Timestamp(at, "↪️ 已接入补充")
 	h.lines, h.units, h.summaries = nil, 0, 0
 }
 
-func (h *progressHistory) next() (segment int, content string, sealed bool) {
+func (h *progressHistory) next() (segment int, card sealedCard, sealed bool) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if len(h.sealed) == 0 {
-		return h.segment, h.content(), false
+		return h.segment, sealedCard{content: h.content(), required: h.required}, false
 	}
-	segment, content = h.segment, h.sealed[0]
-	h.sealed[0] = ""
+	segment, card = h.segment, h.sealed[0]
+	h.sealed[0] = sealedCard{}
 	h.sealed = h.sealed[1:]
 	h.segment++
-	return segment, content, true
-}
-
-// unsentCards counts sealed cards the worker has not started to send.
-func (h *progressHistory) unsentCards() int {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return len(h.sealed)
+	return segment, card, true
 }
 
 func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
@@ -186,9 +194,14 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 	workerCtx, cancel := context.WithCancel(ctx)
 	finished := make(chan struct{})
 	done := make(chan struct{})
+	// stopAbandonable ends dispatch of summary overflow cards; required cards
+	// are still delivered. drained is closed once no overflow card is left.
+	stopAbandonable := make(chan struct{})
+	drained := make(chan struct{})
+	abandoned := make(chan int, 1)
 	go func() {
 		defer close(done)
-		b.runProgress(workerCtx, chat, key, history, finished, timer)
+		b.runProgress(workerCtx, chat, key, history, finished, stopAbandonable, drained, abandoned, timer)
 	}()
 
 	observed := turnprogress.Observe(ctx,
@@ -220,15 +233,14 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 		}, func() conversation.RecoveryProgress {
 			close(finished)
 			defer cancel()
-			// Optional progress delivery must not hold the final reply hostage.
-			// A long summary can seal many cards and each card request has its own
-			// timeout, so waiting for every card would grow the delay with the
-			// number of cards. Bound the whole flush with one budget instead;
-			// the final reply is sent once it expires, and cards not yet sent
-			// are abandoned rather than retried.
+			// A long summary can seal many overflow cards and each card request
+			// has its own timeout. Waiting for all of them would delay the final
+			// reply in proportion to the summary length, so their dispatch is
+			// stopped after one budget. Follow-up notice cards are not overflow
+			// and are still delivered, as they were before the budget existed.
 			budget := turnprogress.FinishTimeout
 			if deadline, ok := ctx.Deadline(); ok {
-				// Leave time for the final send even if the card request stalls.
+				// Leave time for the final send even if a card request stalls.
 				budget = min(budget, time.Until(deadline)/2)
 			}
 			wait := time.NewTimer(budget)
@@ -237,10 +249,16 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 			case <-done:
 			case <-ctx.Done():
 			case <-wait.C:
-				if unsent := history.unsentCards(); unsent != 0 {
-					b.logger.Warn("Feishu progress cards abandoned after the flush budget",
-						zap.Int("unsent_cards", unsent), zap.Duration("budget", budget))
-				}
+				close(stopAbandonable)
+			}
+			// The worker must stop before the acknowledgment is handed over:
+			// a card write that completes afterwards could replace the receipt
+			// the lane is about to persist, or edit a card that shutdown has
+			// already reused for its own notice.
+			<-done
+			if unsent := <-abandoned; unsent != 0 {
+				b.logger.Warn("Feishu progress cards abandoned after the flush budget",
+					zap.Int("unsent_cards", unsent), zap.Duration("budget", budget))
 			}
 			// Stop timer writes before handing the last acknowledgment to the lane.
 			cancel()
@@ -248,13 +266,21 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 		}
 }
 
-func (b bot) runProgress(ctx context.Context, chat, key string, history *progressHistory, finished <-chan struct{}, timer bool) {
+// runProgress delivers the history's cards until the turn finishes. When
+// stopAbandonable is closed it stops dispatching summary overflow cards,
+// counts the ones it skipped, and closes drained. Follow-up notice cards are
+// delivered regardless. It sends the abandoned count to abandoned before
+// returning.
+func (b bot) runProgress(ctx context.Context, chat, key string, history *progressHistory, finished <-chan struct{}, stopAbandonable <-chan struct{}, drained chan<- struct{}, abandoned chan<- int, timer bool) {
 	// Use one worker per turn. Reports only update the bounded history in memory.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
 	var active int
 	var failed bool
+	var unsent int
+	drainReported := false
+	defer func() { abandoned <- unsent }()
 	publish := func(parent context.Context, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
@@ -294,10 +320,30 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 			finishing = true
 		default:
 		}
+		// Stopping overflow dispatch applies from the next card on; a card
+		// whose request already started is allowed to complete.
+		stopOverflow := false
+		select {
+		case <-stopAbandonable:
+			stopOverflow = true
+		default:
+		}
 		for {
-			segment, content, sealed := history.next()
+			segment, card, sealed := history.next()
+			content := card.content
 			if active != segment {
 				active, id, shown, failed = segment, "", "", false
+			}
+			if stopOverflow && !card.required && id == "" {
+				// Never started: count it as abandoned instead of sending it.
+				if content != "" {
+					unsent++
+				}
+				if !sealed {
+					reportDrained(drained, &drainReported)
+					return
+				}
+				continue
 			}
 			canceled := ctx.Err() != nil
 			if !failed && content != "" && content != shown && (!canceled || (!timer && id != "")) {
@@ -316,6 +362,7 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 				}
 			}
 			if !sealed {
+				reportDrained(drained, &drainReported)
 				if finishing || canceled {
 					return
 				}
@@ -323,6 +370,15 @@ func (b bot) runProgress(ctx context.Context, chat, key string, history *progres
 			}
 		}
 		tick.Reset(progressInterval)
+	}
+}
+
+// reportDrained closes drained once. It is called when no unsent overflow card
+// is left, whether because every card was delivered or dispatch was stopped.
+func reportDrained(drained chan<- struct{}, reported *bool) {
+	if !*reported {
+		*reported = true
+		close(drained)
 	}
 }
 
