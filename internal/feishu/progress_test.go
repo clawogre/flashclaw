@@ -438,70 +438,53 @@ func TestProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 
 func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	// Each card request takes a fixed time to succeed, as it would against a
-	// slow Feishu. Without one budget for the whole flush the final reply would
-	// wait for every overflow card, so a longer summary would delay it longer.
+	// slow Feishu. finish must return after one budget for the whole flush, not
+	// after every overflow card, so a longer summary must not wait longer.
 	const perCard = 1500 * time.Millisecond
-	run := func(summary string) (delay time.Duration, created int) {
-		started := make(chan struct{}, 64)
-		finishedRequest := make(chan struct{}, 64)
-		b := bot{
-			cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
-			cards: &progressCards{
-				create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
-					started <- struct{}{}
-					defer func() { finishedRequest <- struct{}{} }()
-					select {
-					case <-time.After(perCard):
-						return "om_fixturecard", nil
-					case <-ctx.Done():
-						return "", ctx.Err()
-					}
-				},
-				update: func(context.Context, string, string) error { return nil },
+	run := func(summary string) (waited time.Duration, created int) {
+		creates := make(chan struct{}, 64)
+		b := bot{logger: zap.NewNop(), cards: &progressCards{
+			create: func(ctx context.Context, _, _ string, _ int, _ string) (string, error) {
+				creates <- struct{}{}
+				select {
+				case <-time.After(perCard):
+					return "om_fixturecard", nil
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
 			},
-			model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-				conversation.ReportReasoningSummary(ctx, summary)
-				return "synthetic answer", nil
-			}),
-			reply: func(context.Context, incoming, string) error { return nil },
-		}
-		start := time.Now()
-		b.turn(t.Context(), incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
-		delay = time.Since(start)
-		// The request in flight when the budget expired is not canceled, so
-		// wait until every request that started has also finished. Nothing is
-		// received from these channels, so their buffered lengths are the
-		// running counts. Polling pairs with synctest.Wait: a single Wait is
-		// not enough, because it can return before the worker has reached its
-		// next blocking call, which would leave it running after the test.
-		for len(finishedRequest) != len(started) {
-			synctest.Wait()
-		}
-		// The worker has left its last request; let it see the end and return.
+			update: func(context.Context, string, string) error { return nil },
+		}}
+		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
+		conversation.ReportReasoningSummary(observed, summary)
+		// Give the worker the summary before asking it to flush; the report is
+		// applied synchronously to the history, so only scheduling is needed.
 		synctest.Wait()
-		created = len(started)
-		return delay, created
+		start := time.Now()
+		finish()
+		waited = time.Since(start)
+		// The request in flight when the budget expired is not canceled; wait
+		// for the worker to complete it and observe the cancellation. Only the
+		// worker runs in the background, so a blocked fake clock advances once
+		// this goroutine blocks in synctest.Wait.
+		synctest.Wait()
+		created = len(creates)
+		return waited, created
 	}
 
-	// A card holds about MaxUTF16 units, so 6k units seal two cards and 30k
-	// units seal eight. Every card costs perCard.
-	fewDelay, fewCards := run(strings.Repeat("甲", 6_000))
-	manyDelay, manyCards := run(strings.Repeat("甲", 30_000))
-	assert.Equal(t, 2, fewCards, "the short summary fits its cards in the budget")
-	// Two cards finish before the budget ends and the third is still in flight
-	// when it expires; that one completes because its request is not canceled,
-	// and the five remaining cards are abandoned instead of delaying the reply.
-	assert.Equal(t, 3, manyCards, "cards attempted for the long summary")
+	// A card holds about MaxUTF16 units: 6k units seal two cards and 30k units
+	// seal eight. Two cards take three seconds and fit inside the budget.
+	fewWait, fewCards := run(strings.Repeat("甲", 6_000))
+	assert.Equal(t, 2, fewCards)
+	assert.GreaterOrEqual(t, fewWait, 2*perCard)
+	assert.Less(t, fewWait, turnprogress.FinishTimeout)
 
-	// Two cards take three seconds and finish inside the flush budget, so the
-	// reply waits for both.
-	assert.GreaterOrEqual(t, fewDelay, 2*perCard)
-	assert.Less(t, fewDelay, turnprogress.FinishTimeout)
-	// Eight cards would take twelve seconds. The budget ends the wait at about
-	// four seconds, far short of delivering every card, so the longer summary
-	// does not delay the reply in proportion to its card count.
+	// Eight cards would take twelve seconds. The budget ends the wait at four;
+	// the third card is in flight and completes, the other five are abandoned.
+	manyWait, manyCards := run(strings.Repeat("甲", 30_000))
+	assert.Equal(t, 3, manyCards, "only the card in flight at the budget completes")
 	const slack = 100 * time.Millisecond // scheduling around the budget timer
-	assert.GreaterOrEqual(t, manyDelay, turnprogress.FinishTimeout-slack)
-	assert.Less(t, manyDelay, turnprogress.FinishTimeout+slack)
-	assert.Less(t, manyDelay, 4*perCard, "reply waited for every overflow card")
+	assert.GreaterOrEqual(t, manyWait, turnprogress.FinishTimeout-slack)
+	assert.Less(t, manyWait, turnprogress.FinishTimeout+slack)
+	assert.Less(t, manyWait, 4*perCard, "finish waited for every overflow card")
 }
