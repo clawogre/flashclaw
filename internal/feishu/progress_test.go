@@ -480,8 +480,11 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	// units seal eight. Every card costs perCard.
 	fewDelay, fewCards := run(strings.Repeat("甲", 6_000))
 	manyDelay, manyCards := run(strings.Repeat("甲", 30_000))
-	assert.Equal(t, 2, fewCards)
-	assert.Equal(t, 8, manyCards)
+	assert.Equal(t, 2, fewCards, "the short summary fits its cards in the budget")
+	// Two cards finish before the budget ends and the third is still in flight
+	// when it expires; that one completes because its request is not canceled,
+	// and the five remaining cards are abandoned instead of delaying the reply.
+	assert.Equal(t, 3, manyCards, "cards attempted for the long summary")
 
 	// Two cards take three seconds and finish inside the flush budget, so the
 	// reply waits for both.
@@ -493,5 +496,5 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	const slack = 100 * time.Millisecond // scheduling around the budget timer
 	assert.GreaterOrEqual(t, manyDelay, turnprogress.FinishTimeout-slack)
 	assert.Less(t, manyDelay, turnprogress.FinishTimeout+slack)
-	assert.Less(t, manyDelay, 6*perCard, "reply waited for every overflow card")
+	assert.Less(t, manyDelay, 4*perCard, "reply waited for every overflow card")
 }
