@@ -89,18 +89,19 @@ func TestSummaryEntriesPreservesLongTextAcrossOverflowEntries(t *testing.T) {
 	require.Contains(t, entries[0], head)
 	require.True(t, strings.HasSuffix(entries[len(entries)-1], "末尾"))
 
-	// Strip each entry's prefix and rejoin on the entry boundary. The split
-	// only ever breaks at a source line break or hard-splits one physical line,
-	// and a hard split restores its separating "\n" here, so the result must be
-	// the source text exactly. Comparing without deleting newlines proves both
-	// that every rune survives in order and that the internal blank line
-	// between head and tail was not dropped.
-	var visible strings.Builder
-	for i, entry := range entries {
-		if i > 0 {
-			visible.WriteByte('\n')
-		}
-		visible.WriteString(strings.TrimPrefix(entry, summaryPrefix))
+	// The first entry is sealed only when tail no longer fits, so it ends
+	// with head and the blank line that follows it: the paragraph break
+	// survives in the overflow case instead of being dropped.
+	require.Equal(t, summaryPrefix+head+"\n", entries[0])
+
+	// tail is one physical line, so it is hard-split into several entries and
+	// no entry boundary corresponds to a source line break. Rejoining with
+	// newlines would therefore invent characters; concatenate the remainder
+	// instead and it must reproduce tail byte for byte, proving that no part
+	// of the over-long line is clipped or reordered by the split.
+	var rest strings.Builder
+	for _, entry := range entries[1:] {
+		rest.WriteString(strings.TrimPrefix(entry, summaryPrefix))
 	}
-	require.Equal(t, summary, visible.String())
+	require.Equal(t, tail, rest.String())
 }
