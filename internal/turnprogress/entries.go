@@ -180,9 +180,11 @@ func splitUTF16LineAll(line string, budget int) (units int, pieces []utf16Piece,
 
 // splitUTF16Line returns the first piece that fits budget and the rest of line.
 func splitUTF16Line(line string, budget int) (chunk, rest string) {
-	if _, pieces, ok := splitUTF16LineAll(line, budget); !ok {
+	_, pieces, ok := splitUTF16LineAll(line, budget)
+	switch {
+	case !ok:
 		return "", line
-	} else if pieces == nil {
+	case pieces == nil:
 		return line, ""
 	}
 	return pieces[0].text, line[len(pieces[0].text):]
