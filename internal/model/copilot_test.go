@@ -288,7 +288,7 @@ func TestCopilotKeepsLongPublicSummaryPart(t *testing.T) {
 		`}]},{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"final answer"}]}]}}`
 	wire := copilotSSE(event)
 	backend := &copilotInference{endpoint: copilotResponsesPath, token: fixtureCopilotToken}
-	choice, err := backend.readStream(strings.NewReader(wire), nil, false)
+	choice, err := backend.readStream(strings.NewReader(wire), nil, false, nil)
 	require.NoError(t, err)
 	require.NotEmpty(t, choice.publicSummary)
 	assert.Equal(t, body, choice.publicSummary, "long public summary must not be dropped or clipped")
@@ -300,7 +300,7 @@ func TestCopilotKeepsLongPublicSummaryPart(t *testing.T) {
 	leak := `{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":` +
 		strconv.Quote(strings.Repeat("x", 17*1024)+fixtureCopilotToken) +
 		`}]},{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"final answer"}]}]}}`
-	blocked, err := backend.readStream(strings.NewReader(copilotSSE(leak)), nil, false)
+	blocked, err := backend.readStream(strings.NewReader(copilotSSE(leak)), nil, false, nil)
 	require.NoError(t, err)
 	assert.NotContains(t, blocked.publicSummary, fixtureCopilotToken)
 }

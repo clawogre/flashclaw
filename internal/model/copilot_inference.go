@@ -11,8 +11,10 @@ import (
 	"mime"
 	"net/http"
 	"strings"
+	"time"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tracing"
 )
@@ -197,6 +199,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 	if strings.Contains(name, c.token) {
 		name = ""
 	}
+	var attempt *servicelog.InferenceAttempt
 	generation := tracing.StartGeneration(ctx, "github-copilot", operation, name, nil)
 	// Leave room for the wire encoding without dropping the whole span on
 	// oversized input. Inspect decoded strings before supplying trace content.
@@ -218,6 +221,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		}
 		generation.Interrupted(err)
 		generation.OmitWireResponse(loss, preview)
+		attempt.Finish(phase, "", err)
 		generation.End(phase, "")
 	}()
 	dispatch, release, err := conversation.DispatchModelRequest(ctx)
@@ -226,6 +230,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		return openAIChoice{}, err
 	}
 	defer release()
+	attempt = servicelog.StartInference(dispatch, "github-copilot", operation, name, len(body), imageCount)
 	inference := c.session.inferenceSession()
 	resp, err := inference.doRequest(dispatch, http.MethodPost, c.origin+c.endpoint, "Bearer "+c.token,
 		"text/event-stream", "application/json", bytes.NewReader(body), headers)
@@ -233,6 +238,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		return openAIChoice{}, err
 	}
 	defer resp.Body.Close()
+	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		phase, loss = "http_status", "untrusted_error_body"
@@ -253,7 +259,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 	// arguments. Raw SSE may contain credentials anywhere, including in fields
 	// deliberately ignored by both protocol parsers.
 	loss = "untrusted_sse_wire"
-	choice, err := c.readStream(resp.Body, generation, IsBackgroundMemory(operation))
+	choice, err := c.readStream(resp.Body, generation, IsBackgroundMemory(operation), attempt)
 	if err != nil {
 		if dispatch.Err() != nil {
 			return openAIChoice{}, dispatch.Err()
@@ -321,7 +327,7 @@ func safeCopilotTraceJSON(raw []byte, token string) bool {
 }
 
 // Consume only completed output. Partial calls must never reach the tool loop.
-func (c *copilotInference) readStream(body io.Reader, generation *tracing.Generation, unbounded bool) (openAIChoice, error) {
+func (c *copilotInference) readStream(body io.Reader, generation *tracing.Generation, unbounded bool, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
 	const streamLimit = 16 << 20
 	if !unbounded {
 		body = io.LimitReader(body, streamLimit+1)
@@ -348,11 +354,30 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		if len(line) != 0 || data.Len() == 0 {
 			continue
 		}
+		arrived := time.Now()
 		var envelope struct {
 			Type string `json:"type"`
 		}
 		if !jsontext.Value(data.Bytes()).IsValid() || jsonv2.Unmarshal(data.Bytes(), &envelope) != nil {
+			attempt.StreamFrame(arrived, "malformed", data.Len())
 			break
+		}
+		attempt.StreamFrame(arrived, envelope.Type, data.Len())
+		if attempt != nil {
+			var usage struct {
+				Usage   json.RawMessage `json:"usage"`
+				Message struct {
+					Usage json.RawMessage `json:"usage"`
+				} `json:"message"`
+				Response struct {
+					Usage json.RawMessage `json:"usage"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(data.Bytes(), &usage) == nil {
+				attempt.Usage(usage.Usage)
+				attempt.Usage(usage.Message.Usage)
+				attempt.Usage(usage.Response.Usage)
+			}
 		}
 		generation.FirstEvent()
 		switch envelope.Type {

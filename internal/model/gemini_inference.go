@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tracing"
 )
 
@@ -157,8 +158,9 @@ var (
 	errGeminiRequestTooLarge = errors.New("Gemini request exceeds size limit")
 )
 
-func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, name string,
+func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, name string, imageCount int,
 	validate func(openAIChoice) error) (choice openAIChoice, err error) {
+	var attempt *servicelog.InferenceAttempt
 	generation := tracing.StartGeneration(ctx, "google-gemini", operation, name, nil)
 	generation.OmitRequest("gemini_opaque_state")
 	generation.OmitWireResponse("gemini_opaque_state", nil)
@@ -168,6 +170,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 			phase = ""
 		}
 		generation.Interrupted(err)
+		attempt.Finish(phase, "", err)
 		generation.End(phase, "")
 	}()
 	// Do not echo the configured credential even if it entered session history.
@@ -183,11 +186,13 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 	defer release()
 	requestCtx, cancel := context.WithTimeout(dispatch, InferenceRequestTimeout)
 	defer cancel()
+	attempt = servicelog.StartInference(dispatch, "google-gemini", operation, name, len(body), imageCount)
 	resp, err := g.request(requestCtx, http.MethodPost, "/models/"+name+":streamGenerateContent?alt=sse", body)
 	if err != nil {
 		return choice, err
 	}
 	defer resp.Body.Close()
+	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	if resp.StatusCode != http.StatusOK {
 		phase = "http_status"
@@ -206,7 +211,7 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 		return choice, errGeminiStream
 	}
 	choice, err = g.readStream(resp.Body, name, generation,
-		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation))
+		operation == "model.complete" && conversation.HasReasoningSummarySink(ctx), IsBackgroundMemory(operation), attempt)
 	if requestCtx.Err() != nil {
 		return openAIChoice{}, requestCtx.Err()
 	}
@@ -259,7 +264,7 @@ func (u geminiUsage) trace(generation *tracing.Generation) {
 	generation.ResponseDetails("", raw)
 }
 
-func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool) (openAIChoice, error) {
+func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Generation, includeThoughts, unbounded bool, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
 	const limit = 16 << 20
 	limited := &io.LimitedReader{R: body, N: limit + 1}
 	if !unbounded {
@@ -282,6 +287,7 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 		field, value, _ := bytes.Cut(line, []byte(":"))
 		value = bytes.TrimPrefix(value, []byte(" "))
 		if string(field) == "event" && string(value) == "error" {
+			attempt.StreamFrame(time.Now(), "error", 0)
 			return openAIChoice{}, errGeminiStream
 		}
 		if string(field) == "data" {
@@ -298,17 +304,28 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 		if len(line) != 0 || !hasData {
 			continue
 		}
+		arrived := time.Now()
 		generation.FirstEvent()
 		raw := data.Bytes()
 		var event geminiEvent
 		var decoded any
 		if jsonv2.Unmarshal(raw, &event) != nil || jsonv2.Unmarshal(raw, &decoded) != nil ||
 			len(event.Error) != 0 || copilotValueContains(decoded, g.key, false) {
+			attempt.StreamFrame(arrived, "malformed", len(raw))
 			return openAIChoice{}, errGeminiStream
 		}
 		requiresSignature = requiresSignature || strings.HasPrefix(event.ModelVersion, "gemini-3")
 		if event.Usage != (geminiUsage{}) {
 			event.Usage.trace(generation)
+		}
+		kind := "gemini_data"
+		if len(event.Candidates) == 0 && event.Usage != (geminiUsage{}) {
+			kind = "gemini_usage"
+		}
+		attempt.StreamFrame(arrived, kind, len(raw))
+		if attempt != nil && event.Usage != (geminiUsage{}) {
+			usage, _ := json.Marshal(event.Usage)
+			attempt.Usage(usage)
 		}
 		data.Reset()
 		hasData = false

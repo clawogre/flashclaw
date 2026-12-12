@@ -18,6 +18,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -536,6 +537,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	options.generation = generation
 	phase := "request"
 	var requestReason string
+	var attempt *servicelog.InferenceAttempt
 	if options.local {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
@@ -544,9 +546,6 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		}()
 	}
 	defer func() {
-		if generation == nil {
-			return
-		}
 		if err == nil {
 			phase = ""
 		} else {
@@ -567,6 +566,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		case errors.Is(err, ErrLoginRequired):
 			reason = "login_required"
 		}
+		attempt.Finish(phase, reason, err)
 		generation.End(phase, reason)
 	}()
 
@@ -581,6 +581,8 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		return completion{}, err
 	}
 	defer release()
+	attempt = servicelog.StartInference(dispatch, m.provider(), operation, m.name, len(b), options.imageCount)
+	options.attempt = attempt
 	var resp *http.Response
 	if options.local {
 		requestCtx, cancel := localInferenceRequestContext(dispatch)
@@ -605,6 +607,7 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 		}
 	}
 	defer resp.Body.Close()
+	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	generation.CaptureResponse(resp)
 	phase = "stream"
@@ -851,6 +854,7 @@ type responseOptions struct {
 	imageCount    int
 	operation     string
 	reportSummary func(string)
+	attempt       *servicelog.InferenceAttempt
 	compaction    bool
 	generation    *tracing.Generation
 }
@@ -1058,16 +1062,21 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 		if frame.Len() == 0 {
 			continue
 		}
+		arrived := time.Now()
 		data := frame.String()
 		frame.Reset()
 		options.generation.FirstEvent()
 		if data == "[DONE]" {
+			options.attempt.StreamFrame(arrived, "done", len(data))
 			continue
 		}
 		var ev streamEvent
 		if json.Unmarshal([]byte(data), &ev) != nil || ev.Type == "" {
+			options.attempt.StreamFrame(arrived, "malformed", len(data))
 			return completion{}, sseInvalidEvent
 		}
+		options.attempt.StreamFrame(arrived, ev.Type, len(data))
+		options.attempt.Usage(ev.Response.Usage)
 		capture.event(ev.Type, data)
 		options.generation.ResponseDetails(ev.Response.Model, ev.Response.Usage)
 		switch ev.Type {

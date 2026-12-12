@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -802,7 +803,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	if p.gemini != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
-		return p.gemini.chat(ctx, body, strict, operation, p.name, validate)
+		return p.gemini.chat(ctx, body, strict, operation, p.name, imageCount, validate)
 	}
 	if p.copilotInference != nil {
 		p.imageBudget.WarnOutbound(operation, len(body), imageCount)
@@ -819,6 +820,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	if p.arkPlan {
 		backend = "ark-agent-plan"
 	}
+	var attempt *servicelog.InferenceAttempt
 	generation := tracing.StartGeneration(ctx, backend, operation, p.name, body)
 	phase := "request"
 	defer func() {
@@ -827,6 +829,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		} else {
 			generation.Interrupted(err)
 		}
+		attempt.Finish(phase, "", err)
 		generation.End(phase, "")
 	}()
 	p.imageBudget.WarnOutbound(operation, len(body), imageCount)
@@ -838,6 +841,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	defer release()
 	requestCtx, cancel := context.WithCancelCause(dispatch)
 	defer cancel(nil)
+	attempt = servicelog.StartInference(dispatch, backend, operation, p.name, len(body), imageCount)
 	req = req.WithContext(requestCtx)
 	resp, err := p.http.Do(req)
 	if err != nil {
@@ -848,6 +852,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		return choice, errors.New("model request failed")
 	}
 	defer resp.Body.Close()
+	attempt.HTTP(resp.StatusCode)
 	generation.HTTPStatus(resp.StatusCode)
 	generation.CaptureResponse(resp)
 	if resp.StatusCode != http.StatusOK {
@@ -908,7 +913,8 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	phase = "decode_response"
 	var result struct {
-		Choices []openAIChoice `json:"choices"`
+		Choices []openAIChoice  `json:"choices"`
+		Usage   json.RawMessage `json:"usage"`
 	}
 	if strict {
 		// Duplicate fields could affect tool execution or a compaction commit.
@@ -920,6 +926,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	if err != nil {
 		return choice, errors.New("invalid model response")
 	}
+	attempt.Usage(result.Usage)
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
 	}
