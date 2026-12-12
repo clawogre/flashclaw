@@ -16,10 +16,11 @@ import (
 type logContextKey struct{}
 type turnLogKey struct{}
 
-type attemptSeries struct {
-	turnID string
-	series string
-	next   atomic.Uint64
+type requestLogKey struct{}
+
+type requestAttempts struct {
+	id   string
+	next atomic.Uint64
 }
 
 func WithLogger(ctx context.Context, logger *zap.Logger) context.Context {
@@ -32,22 +33,40 @@ func Debug(ctx context.Context, message string, fields ...zap.Field) {
 	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
 		return
 	}
-	if turn, _ := ctx.Value(turnLogKey{}).(*attemptSeries); turn != nil {
-		fields = append(fields, zap.String("turn_id", turn.turnID), zap.String("request_series", turn.series))
+	if id, _ := ctx.Value(turnLogKey{}).(string); id != "" {
+		fields = append(fields, zap.String("turn_id", id))
 	}
 	logger.Debug(message, fields...)
 }
 
-// WithTurn preserves the series through nested work, without requiring tracing.
+// InheritLogger restores only the service logger across a context boundary.
+func InheritLogger(dst, src context.Context) context.Context {
+	if logger, _ := src.Value(logContextKey{}).(*zap.Logger); logger != nil {
+		return WithLogger(dst, logger)
+	}
+	return dst
+}
+
+// WithTurn preserves the turn ID through nested work without requiring tracing.
 func WithTurn(ctx context.Context, id string) context.Context {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
 	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
 		return ctx
 	}
-	if existing, _ := ctx.Value(turnLogKey{}).(*attemptSeries); existing != nil && (id == "" || id == existing.turnID) {
+	if id == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, turnLogKey{}, &attemptSeries{turnID: id, series: rand.Text()})
+	return context.WithValue(ctx, turnLogKey{}, id)
+}
+
+// WithRequest assigns one ID to a logical request. Only a retry of the same
+// request may reuse the returned context; a new tool round uses a new ID.
+func WithRequest(ctx context.Context) context.Context {
+	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
+	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+		return ctx
+	}
+	return context.WithValue(ctx, requestLogKey{}, &requestAttempts{id: rand.Text()})
 }
 
 // InferenceAttempt describes a single dispatch, including its protocol frames.
@@ -64,9 +83,13 @@ func StartInference(ctx context.Context, backend, operation, model string, bodyB
 	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
 		return nil
 	}
-	series, _ := WithTurn(ctx, "").Value(turnLogKey{}).(*attemptSeries)
-	log := logger.With(zap.String("turn_id", series.turnID), zap.String("request_series", series.series),
-		zap.Uint64("attempt", series.next.Add(1)), zap.String("backend", backend), zap.String("operation", operation), zap.String("model", model))
+	request, _ := ctx.Value(requestLogKey{}).(*requestAttempts)
+	if request == nil {
+		request = &requestAttempts{id: rand.Text()}
+	}
+	turnID, _ := ctx.Value(turnLogKey{}).(string)
+	log := logger.With(zap.String("turn_id", turnID), zap.String("request_id", request.id),
+		zap.Uint64("attempt", request.next.Add(1)), zap.String("backend", backend), zap.String("operation", operation), zap.String("model", model))
 	start := time.Now()
 	log.Debug("model request dispatch", zap.Time("event_at", start), zap.Int("request_bytes", bodyBytes), zap.Int("image_count", images))
 	return &InferenceAttempt{log: log, started: start}
@@ -86,7 +109,7 @@ func (a *InferenceAttempt) StreamFrame(at time.Time, kind string, bytes int) {
 		return
 	}
 	switch {
-	case kind == "done" || kind == "error" || kind == "malformed" || kind == "gemini_data" || kind == "gemini_usage" || kind == "ping":
+	case kind == "done" || kind == "error" || kind == "malformed" || kind == "rejected" || kind == "gemini_data" || kind == "gemini_usage" || kind == "ping":
 	case len(kind) <= 64 && (strings.HasPrefix(kind, "response.") || strings.HasPrefix(kind, "message_") || strings.HasPrefix(kind, "content_block_")) &&
 		!strings.ContainsFunc(kind, func(r rune) bool { return (r < 'a' || r > 'z') && r != '_' && r != '.' }):
 	default:
