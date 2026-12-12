@@ -22,7 +22,7 @@ func TestCompactionBudgetCanBeExplainedFromFileLog(t *testing.T) {
 		budget int64
 	}{
 		{name: "normal", budget: 250_000},
-		{name: "history below threshold but input takes it above", budget: 180_000},
+		{name: "history below threshold but input takes it above", budget: 162_000},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancelCause(t.Context())
@@ -36,7 +36,7 @@ func TestCompactionBudgetCanBeExplainedFromFileLog(t *testing.T) {
 			previous := Turn{User: strings.Repeat("雪", 160_000), Assistant: "historical answer"}
 			history.seed(previous)
 			previousID := history.state.LastID
-			current := strings.Repeat("雨", 25_000)
+			current := strings.Repeat("雨", 4_000)
 			m := summarizingModel{
 				modelFunc: func(context.Context, []Message) (string, error) { return "answer", nil },
 				summarize: func(context.Context, string) (string, error) { return "short summary", nil },
