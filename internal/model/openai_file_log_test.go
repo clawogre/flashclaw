@@ -220,12 +220,12 @@ func TestOpenAIToolRoundFileLogOmitsNestedAttachments(t *testing.T) {
 		assert.Equal(t, result, toolResult, "wire result is unchanged")
 		return finalOpenAIResponse
 	})
-	provider.WithTools(&openAIToolStub{execute: func(_ context.Context, _, arg string) string {
+	provider.tools = &openAIToolStub{execute: func(_ context.Context, _, arg string) string {
 		if arg == args {
 			return result
 		}
 		return "ordinary text result"
-	}})
+	}}
 	reply, err := provider.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
 	require.NoError(t, err)
 	assert.Equal(t, "plain answer", reply)
