@@ -25,7 +25,7 @@ func TestWorkspaceMigrations(t *testing.T) {
 		sql, err := workspaceMigrations.ReadFile(baseline)
 		require.NoError(t, err)
 		old := fstest.MapFS{baseline: {Data: sql}}
-		require.NoError(t, prepareSchema(ctx, writer, old, true))
+		require.NoError(t, prepareSchema(ctx, writer, old, path, true))
 		_, err = writer.ExecContext(ctx, `INSERT INTO channel_chats
 			(channel,connector_key,principal_key,external_chat_key,chat_kind,display_name)
 			VALUES ('telegram','bot:1','2','3','private','before upgrade')`)
@@ -37,16 +37,16 @@ ALTER TABLE channel_chats ADD COLUMN migrated_name TEXT;
 UPDATE channel_chats SET migrated_name = display_name;
 `
 		future := fstest.MapFS{baseline: {Data: sql}, next: {Data: []byte(change + "INSERT INTO missing_table VALUES (1);\n")}}
-		require.ErrorContains(t, prepareSchema(ctx, writer, future, false), "missing_table")
-		require.NoError(t, prepareSchema(ctx, writer, old, false))
+		require.ErrorContains(t, prepareSchema(ctx, writer, future, path, false), "missing_table")
+		require.NoError(t, prepareSchema(ctx, writer, old, path, false))
 		var columns int
 		require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM pragma_table_info('channel_chats') WHERE name='migrated_name'`).Scan(&columns))
 		assert.Zero(t, columns)
 
 		future[next] = &fstest.MapFile{Data: []byte(change)}
-		require.NoError(t, prepareSchema(ctx, writer, future, false))
-		require.NoError(t, prepareSchema(ctx, writer, future, false))
-		require.ErrorContains(t, prepareSchema(ctx, writer, old, false), "unsupported workspace schema version 2")
+		require.NoError(t, prepareSchema(ctx, writer, future, path, false))
+		require.NoError(t, prepareSchema(ctx, writer, future, path, false))
+		require.ErrorContains(t, prepareSchema(ctx, writer, old, path, false), "unsupported workspace schema version 2")
 		var preserved string
 		require.NoError(t, writer.QueryRowContext(ctx, `SELECT migrated_name FROM channel_chats WHERE id=1`).Scan(&preserved))
 		assert.Equal(t, "before upgrade", preserved)
@@ -61,7 +61,7 @@ UPDATE channel_chats SET migrated_name = display_name;
 		const baseline = "migrations/00001_workspace.sql"
 		sql, err := workspaceMigrations.ReadFile(baseline)
 		require.NoError(t, err)
-		require.NoError(t, prepareSchema(ctx, writer, fstest.MapFS{baseline: {Data: sql}}, true))
+		require.NoError(t, prepareSchema(ctx, writer, fstest.MapFS{baseline: {Data: sql}}, path, true))
 		const legacyID = "rte_ABCDEFGHIJKLMNOP"
 		_, err = writer.ExecContext(ctx, `
 			INSERT INTO channel_chats (id,channel,connector_key,principal_key,external_chat_key,chat_kind)

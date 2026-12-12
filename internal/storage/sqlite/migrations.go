@@ -7,8 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"time"
 
 	"github.com/pressly/goose/v3"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 )
 
 const workspaceApplicationID = 0x46434c57 // FCLW, set by the baseline migration.
@@ -16,7 +20,16 @@ const workspaceApplicationID = 0x46434c57 // FCLW, set by the baseline migration
 //go:embed migrations/*.sql
 var workspaceMigrations embed.FS
 
-func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, create bool) error {
+func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, path string, create bool) (result error) {
+	start := time.Now()
+	outcome, stage := "failed", "identify"
+	pathField := zap.String("db_path", path)
+	var versions []zap.Field
+	defer func() {
+		fields := []zap.Field{pathField, zap.String("stage", stage), zap.String("outcome", outcome),
+			zap.Duration("elapsed", time.Since(start)), zap.Error(result)}
+		servicelog.Debug(ctx, "workspace schema preparation finished", append(fields, versions...)...)
+	}()
 	var appID int
 	if err := writer.QueryRowContext(ctx, "PRAGMA application_id").Scan(&appID); err != nil {
 		return fmt.Errorf("identify workspace database: %w", err)
@@ -48,6 +61,7 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, create boo
 	default:
 		return errors.New("not a FlashClaw single database")
 	}
+	stage = "load_migrations"
 	migrations, err := fs.Sub(source, "migrations")
 	if err != nil {
 		return err
@@ -56,17 +70,53 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, create boo
 	if err != nil {
 		return fmt.Errorf("load workspace migrations: %w", err)
 	}
-	if !fresh {
-		current, target, err := provider.GetVersions(ctx)
+	stage = "read_versions"
+	var current, target int64
+	if fresh {
+		// A fresh database has no published schema yet. Derive the target
+		// from loaded sources without initializing Goose metadata early.
+		sources := provider.ListSources()
+		target = sources[len(sources)-1].Version
+	} else {
+		var err error
+		current, target, err = provider.GetVersions(ctx)
 		if err != nil {
+			if target > 0 {
+				versions = append(versions, zap.Int64("target_version", target))
+			}
 			return fmt.Errorf("read workspace migration version: %w", err)
 		}
-		if current == 0 || current > target {
-			return fmt.Errorf("unsupported workspace schema version %d (binary supports up to %d)", current, target)
-		}
 	}
-	if _, err := provider.Up(ctx); err != nil {
+	versions = append(versions, zap.Int64("previous_version", current), zap.Int64("target_version", target))
+	if !fresh && (current == 0 || current > target) {
+		stage = "check_versions"
+		return fmt.Errorf("unsupported workspace schema version %d (binary supports up to %d)", current, target)
+	}
+	stage = "apply_migrations"
+	servicelog.Debug(ctx, "workspace schema migration check", pathField,
+		zap.Int64("previous_version", current), zap.Int64("target_version", target), zap.Bool("fresh", fresh))
+	applied, err := provider.Up(ctx)
+	if partial, ok := errors.AsType[*goose.PartialError](err); ok {
+		applied = partial.Applied
+		versions = append(versions, zap.Int64("failed_migration_version", partial.Failed.Source.Version))
+	}
+	if len(applied) > 0 {
+		ids := make([]int64, 0, len(applied))
+		for _, migration := range applied {
+			ids = append(ids, migration.Source.Version)
+		}
+		versions = append(versions, zap.Int64s("applied_versions", ids))
+	}
+	if err != nil {
 		return fmt.Errorf("apply workspace migrations: %w", err)
+	}
+	switch {
+	case fresh:
+		outcome = "initialized"
+	case len(applied) != 0:
+		outcome = "migrated"
+	default:
+		outcome = "already_current"
 	}
 	return nil
 }

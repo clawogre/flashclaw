@@ -424,7 +424,7 @@ func TestTickerCommandMigrationKeepsOlderPlansAndEvents(t *testing.T) {
 	writer, _, err := openWriter(path, true)
 	require.NoError(t, err)
 	defer writer.Close()
-	require.NoError(t, prepareSchema(ctx, writer, before, true))
+	require.NoError(t, prepareSchema(ctx, writer, before, path, true))
 	for _, setup := range []string{
 		`INSERT INTO channel_chats (id,channel,connector_key,principal_key,external_chat_key,chat_kind)
 		 VALUES (1,'telegram','connector','user','chat','private')`,

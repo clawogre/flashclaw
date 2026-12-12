@@ -29,20 +29,23 @@ type Store struct {
 }
 
 func Open(ctx context.Context, path string) (*Store, error) {
-	return open(ctx, path, true)
+	return open(ctx, path, "", true)
 }
 
 // OpenExisting opens an initialized database and applies pending migrations.
 func OpenExisting(ctx context.Context, path string) (*Store, error) {
-	return open(ctx, path, false)
+	return open(ctx, path, "", false)
 }
 
-func open(ctx context.Context, path string, create bool) (*Store, error) {
+func open(ctx context.Context, path, publishedPath string, create bool) (*Store, error) {
 	writer, dsn, err := openWriter(path, create)
 	if err != nil {
 		return nil, err
 	}
-	if err := prepareSchema(ctx, writer, workspaceMigrations, create); err != nil {
+	if publishedPath == "" {
+		publishedPath = dsn.Path
+	}
+	if err := prepareSchema(ctx, writer, workspaceMigrations, publishedPath, create); err != nil {
 		_ = writer.Close()
 		return nil, err
 	}
@@ -200,7 +203,7 @@ func CreateFresh(ctx context.Context, path string) error {
 	}
 	defer os.RemoveAll(temp)
 	staged := filepath.Join(temp, Filename)
-	store, err := Open(ctx, staged)
+	store, err := open(ctx, staged, path, true)
 	if err != nil {
 		return err
 	}
