@@ -217,7 +217,7 @@ func TestCopilotStreamAllowsUnknownFields(t *testing.T) {
 	backend := &copilotInference{endpoint: copilotResponsesPath, token: fixtureCopilotToken}
 	wire := copilotSSE(`{"type":"new.event","unknown":{"n":1}}`,
 		strings.Replace(copilotResponsesText(`"fixture output"`), `"status":`, `"extra":{"field":true},"status":`, 1))
-	choice, err := backend.readStream(strings.NewReader(wire), nil, false)
+	choice, err := backend.readStream(strings.NewReader(wire), nil, false, nil)
 	require.NoError(t, err)
 	assert.Equal(t, "fixture output", choice.Message.Content)
 }

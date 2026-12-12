@@ -96,7 +96,8 @@ func dispatchWithDefaultDataDir(ctx context.Context, logger *zap.Logger, args []
 		if err != nil {
 			return err
 		}
-		ctx, logger = logCtx, daily.Logger()
+		logger = daily.Logger()
+		ctx = servicelog.WithLogger(logCtx, logger)
 		defer func() {
 			if result != nil && context.Cause(logCtx) == nil {
 				logger.Error("FlashClaw service failed", zap.Error(result))

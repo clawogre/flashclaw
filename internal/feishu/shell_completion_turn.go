@@ -10,6 +10,7 @@ import (
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
 
@@ -39,7 +40,7 @@ func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping 
 
 func (b bot) shellCompletionTurn(ctx context.Context, mapping feishuMapping) {
 	queueTurn, _ := ctx.(queuedTurnContext)
-	ctx = conversation.WithFeishuShellCompletionHistory(conversation.InheritShutdown(turnContext{ctx}, ctx))
+	ctx = conversation.WithFeishuShellCompletionHistory(servicelog.InheritLogger(conversation.InheritShutdown(turnContext{ctx}, ctx), ctx))
 	b.logger = b.logger.With(zap.String("version", b.telemetry.BuildVersion))
 	var claimed bool
 	err := b.deliverScopedShellCompletion(ctx, mapping, queueTurn, &claimed)
@@ -73,6 +74,7 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	}
 	*claimed = true
 	turnID := generatedid.New(generatedid.Turn)
+	ctx = servicelog.WithTurn(ctx, turnID)
 	b.logger = b.logger.With(zap.String("turn_id", turnID))
 	tracker := queueTurn.debugTracker()
 	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)

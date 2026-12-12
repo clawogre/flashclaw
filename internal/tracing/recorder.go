@@ -22,6 +22,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/config"
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -226,6 +227,7 @@ func StartTurn(ctx context.Context, kind, id string) (context.Context, *Turn) {
 // StartTurnWithNameSuffix overrides the Langfuse trace label without renaming the root span.
 // It reserves space for a trusted ASCII suffix in the trace label.
 func StartTurnWithNameSuffix(ctx context.Context, kind, id, name, suffix string) (context.Context, *Turn) {
+	ctx = servicelog.WithTurn(ctx, id)
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
 	if recorder == nil || ctx.Value(turnKey{}) != nil {
 		return ctx, nil

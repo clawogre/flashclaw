@@ -22,10 +22,12 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	collector "go.opentelemetry.io/proto/otlp/collector/trace/v1"
+	"go.uber.org/zap"
 	"google.golang.org/protobuf/proto"
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
@@ -136,7 +138,7 @@ func TestGeminiCatalogAndInferenceRequestTimeouts(t *testing.T) {
 
 	_, err := g.catalogPage(t.Context(), "")
 	require.NoError(t, err)
-	_, err = g.chat(t.Context(), []byte(`{}`), true, "model.complete", "gemini-2.5-flash",
+	_, err = g.chat(t.Context(), []byte(`{}`), true, "model.complete", "gemini-2.5-flash", 0,
 		func(openAIChoice) error { return nil })
 	require.NoError(t, err)
 	require.Len(t, observed, 2)
@@ -563,4 +565,36 @@ func TestGeminiAliasReportsReturnedThoughtWithoutRequestingIt(t *testing.T) {
 	assert.NotContains(t, requestBody, "includeThoughts")
 	assert.NotContains(t, requestBody, "thinkingConfig")
 	assert.Equal(t, []string{"Public thought from alias"}, progress)
+}
+
+func TestGeminiStreamFailureFileLog(t *testing.T) {
+	for _, tc := range []struct{ name, frame, kind, reason string }{
+		{"valid provider error", `{"error":{"code":503,"message":"synthetic-marker"}}`, "error", "provider_error_frame"},
+		{"malformed JSON", `{"synthetic-marker":`, "malformed", "malformed_frame"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, daily.Close()) }()
+			g := geminiFixtureTransport(t, func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "data: "+tc.frame+"\n\n")
+				return w.Result(), nil
+			})
+			provider, err := g.NewModel("gemini-3-flash", "")
+			require.NoError(t, err)
+			_, err = provider.Complete(servicelog.WithLogger(t.Context(), daily.Logger()), []conversation.Message{{Role: "user", Content: "fixture"}})
+			require.ErrorIs(t, err, errGeminiStream)
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			require.Len(t, paths, 1)
+			log, err := os.ReadFile(paths[0])
+			require.NoError(t, err)
+			assert.Contains(t, string(log), `"frame_type":"`+tc.kind+`"`)
+			assert.Contains(t, string(log), `"reason":"`+tc.reason+`"`)
+			assert.NotContains(t, string(log), "synthetic-marker")
+		})
+	}
 }

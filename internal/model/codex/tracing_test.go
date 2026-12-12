@@ -31,6 +31,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -268,6 +269,11 @@ func TestTraceCodexAttempts(t *testing.T) {
 	temp := t.TempDir()
 	t.Setenv("TMPDIR", temp)
 	ctx, recorder, sink := tracedContextWithRaw(t, true, false, "local", "langfuse")
+	logDir := filepath.Join(temp, "service-log")
+	daily, err := servicelog.Open(ctx, logDir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	ctx = servicelog.WithLogger(ctx, daily.Logger())
 	const compacted = "fixture saved summary"
 	const failedState = "routing-token-on-http-error"
 	const turnState = "routing-token-from-successful-sse"
@@ -368,6 +374,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 	if err != nil || reply != "fixture final answer" || stub.arguments != toolArgs || combinedRequests != 5 {
 		t.Fatalf("unexpected reply or request count (%d), err=%v", combinedRequests, err)
 	}
+	assertCodexRequestLog(t, logDir)
 	recorder.Close()
 	spans := sink.snapshot()
 	for _, span := range spans {
@@ -866,4 +873,56 @@ func TestTraceCodexStructuredOutputSizeLimit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func assertCodexRequestLog(t *testing.T, dir string) {
+	t.Helper()
+	type row struct {
+		Message   string `json:"msg"`
+		TurnID    string `json:"turn_id"`
+		RequestID string `json:"request_id"`
+		Attempt   int    `json:"attempt"`
+		Sequence  int    `json:"sequence"`
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	require.NotEmpty(t, paths)
+	var requests []row
+	var sequence int
+	for _, path := range paths {
+		body, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for line := range bytes.SplitSeq(bytes.TrimSpace(body), []byte("\n")) {
+			var entry row
+			require.NoError(t, json.Unmarshal(line, &entry))
+			if entry.TurnID != "synthetic-turn-id" {
+				continue
+			}
+			switch entry.Message {
+			case "model request dispatch":
+				switch len(requests) {
+				case 1:
+					assert.Zero(t, sequence, "parameter rejection must precede a stream")
+				case 2:
+					assert.Positive(t, sequence, "fallback returned a tool call")
+				}
+				requests = append(requests, entry)
+				sequence = 0
+			case "model stream frame":
+				require.NotEmpty(t, requests)
+				request := requests[len(requests)-1]
+				assert.Equal(t, request.RequestID, entry.RequestID)
+				assert.Equal(t, request.Attempt, entry.Attempt)
+				sequence++
+				assert.Equal(t, sequence, entry.Sequence)
+			}
+		}
+	}
+	require.Len(t, requests, 3)
+	assert.Positive(t, sequence, "tool continuation also streamed")
+	assert.NotEmpty(t, requests[0].RequestID)
+	assert.NotEmpty(t, requests[2].RequestID)
+	assert.Equal(t, requests[0].RequestID, requests[1].RequestID)
+	assert.NotEqual(t, requests[0].RequestID, requests[2].RequestID)
+	assert.Equal(t, []int{1, 2, 1}, []int{requests[0].Attempt, requests[1].Attempt, requests[2].Attempt})
 }
