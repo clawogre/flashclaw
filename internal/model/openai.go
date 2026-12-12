@@ -232,7 +232,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return nil
 	}
 	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
-		return EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
+		return EncodeWithPrefixRecovery(ctx, serialize, &recoverPrefix, replacePrefix)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)

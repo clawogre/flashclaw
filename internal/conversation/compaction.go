@@ -6,8 +6,12 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
 )
@@ -178,10 +182,39 @@ func (s *Session) Compact(ctx context.Context) (result CompactionResult, err err
 	if err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "load context to compact", err}
 	}
-	return s.compact(ctx, state, false)
+	return s.compact(ctx, state, false, "manual")
 }
 
-func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixOnly bool) (CompactionResult, error) {
+func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixOnly bool, trigger string) (result CompactionResult, err error) {
+	start := time.Now()
+	var before, candidateAfter int64
+	var measuredBefore, measuredAfter bool
+	save := "not_attempted"
+	servicelog.Debug(ctx, "history compaction selected", zap.String("trigger", trigger),
+		zap.Int64("history_after_id", state.ThroughID), zap.Int64("history_through_id", state.LastID), zap.Bool("oldest_prefix_only", oldestPrefixOnly))
+	defer func() {
+		outcome := "failed"
+		switch result.Outcome {
+		case CompactionApplied:
+			outcome = "applied"
+		case CompactionNoRawTurns:
+			outcome = "no_raw_turns"
+		case CompactionNoSavings:
+			outcome = "no_savings"
+		}
+		fields := []zap.Field{zap.String("trigger", trigger), zap.String("outcome", outcome),
+			zap.String("save", save), zap.Duration("elapsed", time.Since(start)), zap.Error(err)}
+		if measuredBefore {
+			fields = append(fields, zap.Int64("before_history_tokens", before))
+		}
+		if measuredAfter {
+			fields = append(fields, zap.Int64("candidate_history_tokens", candidateAfter))
+		}
+		if result.Outcome != 0 {
+			fields = append(fields, zap.Int64("after_history_tokens", result.AfterTokens))
+		}
+		servicelog.Debug(ctx, "history compaction finished", fields...)
+	}()
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
@@ -194,8 +227,9 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 			return CompactionResult{}, &sessionError{ErrCompaction, "select oldest history prefix", err}
 		}
 	}
-	before := estimate.summary(state.Summary) + suffixTokens
+	before = estimate.summary(state.Summary) + suffixTokens
 	if lastID <= state.ThroughID {
+		measuredBefore = true
 		return CompactionResult{CompactionNoRawTurns, before, before}, nil
 	}
 	summarizer, ok := s.model.(Summarizer)
@@ -207,7 +241,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 	imageSummarizer, supportsImages := s.model.(ImageSummarizer)
 	var imageIDs []string
 	throughID := state.ThroughID
-	err := s.walkTurns(ctx, state.ThroughID, lastID, func(turn StoredTurn) error {
+	err = s.walkTurns(ctx, state.ThroughID, lastID, func(turn StoredTurn) error {
 		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
 			return err
 		}
@@ -237,6 +271,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 	if err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "scan history to compact", err}
 	}
+	measuredBefore = true
 	if throughID == state.ThroughID {
 		return CompactionResult{CompactionNoRawTurns, before, before}, nil
 	}
@@ -250,6 +285,10 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
 	}
+	servicelog.Debug(ctx, "history compaction summarizing", zap.String("trigger", trigger),
+		zap.Int64("compact_after_id", state.ThroughID), zap.Int64("compact_through_id", throughID),
+		zap.Int64("retain_through_id", state.LastID), zap.Int64("retained_history_tokens", suffixTokens),
+		zap.Int64("before_history_tokens", before), zap.Int("images", len(imageIDs)))
 	reportCompaction(ctx, CompactionProgress{Phase: CompactionStarted, Result: CompactionResult{BeforeTokens: before}})
 	if err := ctx.Err(); err != nil {
 		return CompactionResult{}, &sessionError{ErrCompaction, "interrupted", err}
@@ -274,6 +313,7 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 		return CompactionResult{}, &sessionError{ErrCompaction, "validate summary", err}
 	}
 	after := estimate.summary(summary) + suffixTokens
+	candidateAfter, measuredAfter = after, true
 	// Removing raw attachments is useful independently of text savings.
 	if len(imageIDs) == 0 && after >= before {
 		return CompactionResult{CompactionNoSavings, before, before}, nil
@@ -282,17 +322,20 @@ func (s *Session) compact(ctx context.Context, state ContextState, oldestPrefixO
 	saved, err := s.store.SaveCompaction(ctx, s.key, state, throughID, summary)
 	endSave()
 	if err != nil {
+		save = "failed"
 		tracing.Persistence(ctx, "history.compaction", "failed")
 		historyErr := &sessionError{ErrHistory, "save summary", err}
 		return CompactionResult{}, &sessionError{ErrCompaction, "save summary", historyErr}
 	}
 	if !saved {
+		save = "conflict"
 		tracing.Persistence(ctx, "history.compaction", "conflict")
 		return CompactionResult{}, &sessionError{ErrCompaction, errCompactionConflict.Error(), errCompactionConflict}
 	}
+	save = "saved"
 	tracing.Persistence(ctx, "history.compaction", "saved")
 
-	result := CompactionResult{CompactionApplied, before, after}
+	result = CompactionResult{CompactionApplied, before, after}
 	reportCompaction(ctx, CompactionProgress{Phase: CompactionCompleted, Result: result})
 	return result, nil
 }
@@ -313,6 +356,9 @@ func (s *Session) compactionPrefix(ctx context.Context, state ContextState, esti
 		}
 		return nil
 	})
+	servicelog.Debug(ctx, "history compaction prefix checked", zap.Int64("prefix_tokens", prefixTokens),
+		zap.Int64("threshold_tokens", threshold), zap.Int64("selected_through_id", lastID),
+		zap.Bool("threshold_crossed", prefixTokens > threshold), zap.Error(err))
 	if err != nil {
 		return 0, 0, err
 	}

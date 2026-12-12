@@ -26,6 +26,18 @@ func WithLogger(ctx context.Context, logger *zap.Logger) context.Context {
 	return context.WithValue(ctx, logContextKey{}, logger)
 }
 
+// Debug records a local diagnostic with the existing log turn, if available.
+func Debug(ctx context.Context, message string, fields ...zap.Field) {
+	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
+	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+		return
+	}
+	if turn, _ := ctx.Value(turnLogKey{}).(*attemptSeries); turn != nil {
+		fields = append(fields, zap.String("turn_id", turn.turnID), zap.String("request_series", turn.series))
+	}
+	logger.Debug(message, fields...)
+}
+
 // WithTurn preserves the series through nested work, without requiring tracing.
 func WithTurn(ctx context.Context, id string) context.Context {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)

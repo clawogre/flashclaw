@@ -232,7 +232,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		req["instructions"] = prompt
 		recoverRoom := func(serialize func() ([]byte, error)) ([]byte, error) {
-			return model.EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
+			return model.EncodeWithPrefixRecovery(ctx, serialize, &recoverPrefix, replacePrefix)
 		}
 		requestCtx := conversation.WithTickerRequestProbe(ctx, func(text string) error {
 			candidate := append(input, userInput(text))

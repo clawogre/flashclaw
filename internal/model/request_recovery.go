@@ -1,19 +1,28 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"maps"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 )
 
 // EncodeWithPrefixRecovery retries serialization after replacing only the
 // prior-history prefix. It never retries a transport error.
-func EncodeWithPrefixRecovery(encode func() ([]byte, error), recoverPrefix *func() ([]conversation.Message, error), replace func([]conversation.Message) error) ([]byte, error) {
+func EncodeWithPrefixRecovery(ctx context.Context, encode func() ([]byte, error), recoverPrefix *func() ([]conversation.Message, error), replace func([]conversation.Message) error) ([]byte, error) {
 	body, err := encode()
 	if *recoverPrefix == nil || (!IsLocalImageOverflow(err) && !errors.Is(err, conversation.ErrTickerRequestRoom)) {
 		return body, err
 	}
+	reason := "image_request_over_budget"
+	if errors.Is(err, conversation.ErrTickerRequestRoom) {
+		reason = "timer_event_request_room"
+	}
+	servicelog.Debug(ctx, "model request prefix recovery started", zap.String("reason", reason), zap.Error(err))
 	recover := *recoverPrefix
 	*recoverPrefix = nil
 	prefix, recoveryErr := recover()
@@ -21,6 +30,7 @@ func EncodeWithPrefixRecovery(encode func() ([]byte, error), recoverPrefix *func
 		recoveryErr = replace(prefix)
 	}
 	if recoveryErr != nil {
+		servicelog.Debug(ctx, "model request prefix recovery finished", zap.String("reason", reason), zap.Bool("success", false), zap.Error(recoveryErr))
 		if errors.Is(err, conversation.ErrTickerRequestRoom) {
 			if errors.Is(recoveryErr, conversation.ErrRequestPrefixUnchanged) {
 				return body, err
@@ -29,7 +39,10 @@ func EncodeWithPrefixRecovery(encode func() ([]byte, error), recoverPrefix *func
 		}
 		return nil, errors.Join(err, recoveryErr)
 	}
-	return encode()
+	body, err = encode()
+	servicelog.Debug(ctx, "model request prefix recovery finished", zap.String("reason", reason),
+		zap.Bool("success", err == nil), zap.Int("rebuilt_bytes", len(body)), zap.Error(err))
+	return body, err
 }
 
 // ReplaceImageIndexes keeps image parts attached to their retained wire items.
