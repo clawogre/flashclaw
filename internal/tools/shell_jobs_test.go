@@ -26,6 +26,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 )
@@ -1509,4 +1510,66 @@ func TestShellQueryTimeoutReturnsLatestSnapshot(t *testing.T) {
 		require.Equal(t, conversation.ShellRunning, job.State)
 		require.Equal(t, "2", job.Stdout)
 	})
+}
+
+type failedExitFixture struct{ *shellTestStore }
+
+func (*failedExitFixture) RecordShellExit(context.Context, conversation.ShellJobScope, conversation.ShellJob) (bool, error) {
+	return false, errors.New("synthetic final write failure")
+}
+
+func TestBackgroundShellFileLogDistinguishesExecutionFromFailedPersistence(t *testing.T) {
+	workspace := shellTestWorkspace(t)
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, daily.Close()) }()
+	ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+	store := &failedExitFixture{openShellTestStore(t, t.TempDir())}
+	shells := NewScopedBackgroundShells(WithShellHandoffDelayForTest(ctx, 0), store, []int64{shellTestScope.ChatID}, false, workspace, daily.Logger(), func(conversation.Key) {
+		t.Error("failed persistence must not wake the transport")
+	})
+	defer shells.Close()
+	turn := store.sessionContext(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, func() bool { return true }), shellTestScope.Key)
+	job := shellToolCall[shellStartResult](t, turn, ForTurn(turn, nil), "exec_shell", ShellArgs{
+		Command: `while [[ ! -e release ]]; do sleep .01; done; exit 23`, Description: "Synthetic write failure",
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	var log []byte
+	shellFixtureWait(t, func() bool {
+		log, err = os.ReadFile(paths[0])
+		require.NoError(t, err)
+		return strings.Contains(string(log), `"msg":"background shell result persistence finished"`)
+	})
+	var stages []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
+		var row struct {
+			Message  string `json:"msg"`
+			ID       string `json:"job_id"`
+			Outcome  string `json:"outcome"`
+			ExitCode *int   `json:"exit_code"`
+			Error    string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		if row.ID != job.ID {
+			continue
+		}
+		switch row.Message {
+		case "shell process started", "shell job handed to background":
+			stages = append(stages, row.Message)
+		case "background shell process finished", "background shell result persistence finished":
+			stages = append(stages, row.Message)
+			require.NotNil(t, row.ExitCode)
+			require.Equal(t, 23, *row.ExitCode)
+			if row.Message == "background shell result persistence finished" {
+				require.Equal(t, "failed", row.Outcome)
+				require.Equal(t, "synthetic final write failure", row.Error)
+			}
+		}
+	}
+	require.Equal(t, []string{"shell process started", "shell job handed to background", "background shell process finished", "background shell result persistence finished"}, stages)
+	require.NotContains(t, string(log), "shell completion delivery acknowledged")
 }

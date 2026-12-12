@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +24,7 @@ import (
 
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
@@ -46,7 +49,11 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 		{name: "formal reply does not wait for card receipt", slowCard: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, daily.Close()) }()
+			ctx := servicelog.WithLogger(t.Context(), daily.Logger())
 			store, channels := storetest.Open(t, t.TempDir())
 			evt := fixtureEvent(t)
 			if tc.group {
@@ -225,6 +232,22 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			assert.Equal(t, wantPosts, posts.Load())
 			assert.Equal(t, cardCount, cards.Load())
 			assert.Equal(t, turns, handoffFixtureTurns(t, store, mapping))
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			require.Len(t, paths, 1)
+			log, err := os.ReadFile(paths[0])
+			require.NoError(t, err)
+			assert.Contains(t, string(log), `"job_id":"completed"`)
+			assert.Contains(t, string(log), `"msg":"background shell exit claim finished"`)
+			if tc.uncertain {
+				assert.Contains(t, string(log), `"msg":"shell completion delivery unconfirmed"`)
+				assert.NotContains(t, string(log), `"msg":"shell completion delivery acknowledged"`)
+			} else if wantPosts == 1 {
+				assert.Contains(t, string(log), `"msg":"shell completion delivery acknowledged"`)
+				assert.Contains(t, string(log), `"message_id":"om_fixture"`)
+			} else {
+				assert.NotContains(t, string(log), `"msg":"shell completion delivery acknowledged"`)
+			}
 		})
 	}
 }

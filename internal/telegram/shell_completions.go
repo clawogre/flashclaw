@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
@@ -119,6 +120,8 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	logger = logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, notice.scope.Key, "telegram.shell_completion", turnID)
 	queue.debugTrace(ctx)
+	jobLog := logger.With(zap.String("job_id", notice.event.ID), zap.Int64("sqlite_turn_id", notice.turnID),
+		zap.Int64("chat_id", notice.scope.ChatID), zap.Int("thread_id", notice.scope.ThreadID))
 	var err error
 	savedFinal, completed := false, false
 	defer func() {
@@ -175,6 +178,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	}
 	progress.finish().log(logger)
 	if err != nil {
+		jobLog.Debug("shell completion delivery skipped", zap.String("reason", "completion_model_failed"), zap.Error(err))
 		if ctx.Err() == nil {
 			reason, _ := turnErrorDetails(err)
 			logTurnError(logger, "Shell completion turn failed", err, reason, time.Now())
@@ -182,15 +186,28 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		return
 	}
 	if silentReason != "" {
+		jobLog.Debug("shell completion delivery skipped", zap.String("reason", "model_silent"))
 		completed = true
 		return
 	}
 	queue.debugPhase(debugSend)
+	delivery := ctx
 	if savedFinal {
-		completed = deliverTurn(conversation.ShutdownGrace(ctx), b, notice.scope.Key, "answer", reply, nil, turnID, logger)
-		return
+		delivery = conversation.ShutdownGrace(ctx)
 	}
-	completed = deliverTurn(ctx, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
+	var attempted bool
+	reply.onSendResult = func(message *models.Message, err error) {
+		attempted = true
+		if err != nil || message == nil {
+			jobLog.Debug("shell completion delivery unconfirmed", zap.Error(err))
+			return
+		}
+		jobLog.Debug("shell completion delivery acknowledged", zap.Int("message_id", message.ID))
+	}
+	completed = deliverTurn(delivery, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
+	if !attempted {
+		jobLog.Debug("shell completion delivery skipped", zap.String("reason", "delivery_not_started"), zap.Error(delivery.Err()))
+	}
 }
 
 func quoteEventInput(text string) (string, bool) {

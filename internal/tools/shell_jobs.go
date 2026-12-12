@@ -12,6 +12,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -49,6 +50,7 @@ type backgroundProcess interface {
 }
 
 type activeShellJob struct {
+	id          string
 	scope       conversation.ShellJobScope
 	process     backgroundProcess
 	name        string
@@ -266,7 +268,9 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 			ID string `json:"id"`
 		}
 		return TurnResult{Output: invoke(args, func(a input) (any, error) {
+			servicelog.Debug(ctx, "shell job query started", zap.String("job_id", a.ID))
 			job, err := read(ctx, a.ID)
+			servicelog.Debug(ctx, "shell job query finished", shellJobFields(a.ID, job, err)...)
 			if err == nil {
 				reportActivity(ctx, queryShell.Name, conversation.ShellJobProgressName(job.Name))
 			}
@@ -275,7 +279,13 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 	}})
 }
 
-func (m *BackgroundShells) execute(ctx context.Context, scope conversation.ShellJobScope, allowed func() bool, a ShellArgs) (any, error) {
+func (m *BackgroundShells) execute(ctx context.Context, scope conversation.ShellJobScope, allowed func() bool, a ShellArgs) (result any, err error) {
+	ctx = servicelog.WithLogger(ctx, m.logger)
+	defer func() {
+		if err != nil {
+			servicelog.Debug(ctx, "shell execution returned error", zap.Error(err))
+		}
+	}()
 	description, err := a.activityDescription()
 	if err != nil {
 		return nil, err
@@ -291,6 +301,8 @@ func (m *BackgroundShells) execute(ctx context.Context, scope conversation.Shell
 	if err != nil {
 		return nil, err
 	}
+	servicelog.Debug(ctx, "shell process started", zap.String("job_id", job.id), zap.String("description", job.name),
+		zap.Int64("chat_id", scope.ChatID), zap.Int("thread_id", scope.ThreadID), zap.Int64("generation", scope.Generation))
 	timer := time.NewTimer(m.handoffDelay)
 	defer timer.Stop()
 	return m.awaitHandoff(ctx, allowed, job, changed, timer.C)
@@ -394,7 +406,7 @@ func (m *BackgroundShells) launchAllowed(ctx context.Context, key conversation.K
 // manage registers the process and starts its sole waiter with m.mu held.
 func (m *BackgroundShells) manage(scope conversation.ShellJobScope, name string, process backgroundProcess) *activeShellJob {
 	job := &activeShellJob{
-		scope: scope, name: name, process: process, done: make(chan struct{}),
+		id: generatedid.New(generatedid.Job), scope: scope, name: name, process: process, done: make(chan struct{}),
 		cleaned: make(chan struct{}),
 	}
 	m.foreground[job] = struct{}{}
@@ -429,6 +441,7 @@ func (m *BackgroundShells) awaitHandoff(ctx context.Context, canHandoff func() b
 	case <-threshold:
 		id, err := m.admit(ctx, canHandoff, job)
 		if id != "" {
+			servicelog.Debug(ctx, "shell job handed to background", zap.String("job_id", id))
 			// Startup is enqueued before any completion can be persisted or
 			// wake the topic. It is still best-effort Telegram progress.
 			reportCommittedActivity(ctx, activityShellHandoff, conversation.ShellJobProgressName(job.name))
@@ -438,6 +451,7 @@ func (m *BackgroundShells) awaitHandoff(ctx context.Context, canHandoff func() b
 		if err != nil {
 			m.stopForeground(job)
 			<-job.cleaned
+			servicelog.Debug(ctx, "shell process finished without handoff", shellJobFields(job.id, job.result.job, job.result.err)...)
 			return nil, err
 		}
 		// If the command already exited, wait for its result.
@@ -457,6 +471,7 @@ func (m *BackgroundShells) stopForeground(job *activeShellJob) {
 }
 
 func (m *BackgroundShells) syncResult(ctx context.Context, job *activeShellJob) (any, error) {
+	servicelog.Debug(ctx, "shell process completed in foreground", shellJobFields(job.id, job.result.job, job.result.err)...)
 	m.mu.Lock()
 	interrupted, closed := job.interrupted, m.closed
 	m.mu.Unlock()
@@ -495,12 +510,13 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 	job.handoff = true
 	m.mu.Unlock()
 
-	id := generatedid.New(generatedid.Job)
+	id := job.id
 	// Give a committed reservation a terminal state even when the tool or
 	// service is canceled during the write.
 	reservation, cancel := context.WithTimeout(context.WithoutCancel(ctx), shellJobWriteTimeout)
 	created, err := m.store.CreateShellJob(reservation, job.scope, id, job.name)
 	cancel()
+	servicelog.Debug(ctx, "shell job reservation finished", zap.String("job_id", id), zap.Bool("saved", created && err == nil), zap.Error(err))
 	eligible = canHandoff()
 	m.mu.Lock()
 	if m.feishu {
@@ -533,7 +549,7 @@ func (m *BackgroundShells) admit(ctx context.Context, canHandoff func() bool, jo
 		}
 	}
 	if err := m.save(job.scope, conversation.ShellJob{ID: id, State: state}); err != nil {
-		m.logger.Warn("Background shell reservation state write failed")
+		m.logger.Warn("Background shell reservation state write failed", zap.String("job_id", id), zap.Error(err))
 	}
 	return "", errors.New("shell handoff canceled")
 }
@@ -712,7 +728,7 @@ func (m *BackgroundShells) track(id string, job *activeShellJob, changed <-chan 
 		case <-changed:
 			result := conversation.ShellJob{ID: id, State: conversation.ShellRunning, ShellJobOutput: job.process.output()}
 			if err := m.save(job.scope, result); err != nil && !reported {
-				m.logger.Warn("Background shell output write failed")
+				m.logger.Warn("Background shell output write failed", zap.String("job_id", id), zap.Error(err))
 				reported = true
 			}
 		case <-job.cleaned:
@@ -722,7 +738,12 @@ func (m *BackgroundShells) track(id string, job *activeShellJob, changed <-chan 
 	}
 }
 
+func shellJobFields(id string, job conversation.ShellJob, err error) []zap.Field {
+	return []zap.Field{zap.String("job_id", id), zap.String("state", string(job.State)), zap.Intp("exit_code", job.ExitCode), zap.Error(err)}
+}
+
 func (m *BackgroundShells) finish(id string, job *activeShellJob, result conversation.ShellJob) {
+	m.logger.Debug("background shell process finished", shellJobFields(id, result, job.result.err)...)
 	m.mu.Lock()
 	job.finished = true
 	if job.interrupted != "" {
@@ -739,16 +760,32 @@ func (m *BackgroundShells) finish(id string, job *activeShellJob, result convers
 	} else {
 		err = m.save(job.scope, result)
 	}
-	if err != nil {
-		m.logger.Warn("Background shell final state write failed")
+	outcome := "saved"
+	switch {
+	case err != nil:
+		outcome = "failed"
+		m.logger.Warn("Background shell final state write failed", shellJobFields(id, result, err)...)
+	case signalExit && !queued:
+		outcome = "no_exit_queued"
+	case result.State == conversation.ShellInterruptedReset:
+		outcome = "already_reset"
 	}
+	m.logger.Debug("background shell result persistence finished", append(shellJobFields(id, result, err),
+		zap.String("outcome", outcome), zap.Bool("exit_queued", queued))...)
 	if queued && err == nil && m.wake != nil && m.lifetime.Err() == nil {
 		// Queries can read the saved state while the transport is notified.
 		m.mu.Lock()
 		m.signalShellExits(job.scope)
 		m.mu.Unlock()
+		m.logger.Debug("background shell wake requested", zap.String("job_id", id), zap.String("route", "immediate"))
 		m.wake(job.scope.Key)
 		signalExit = false
+	} else if queued && err == nil {
+		reason := "scheduled_poll"
+		if m.lifetime.Err() != nil {
+			reason = "service_stopping"
+		}
+		m.logger.Debug("background shell wake deferred", zap.String("job_id", id), zap.String("reason", reason))
 	}
 	m.mu.Lock()
 	delete(m.active, id)
@@ -773,7 +810,7 @@ func (m *BackgroundShells) recordExit(scope conversation.ShellJobScope, job conv
 	}); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), shellJobWriteTimeout)
 		defer cancel()
-		return store.RecordShellExit(ctx, scope, job)
+		return store.RecordShellExit(servicelog.WithLogger(ctx, m.logger), scope, job)
 	}
 	return false, m.save(scope, job)
 }
