@@ -58,7 +58,7 @@ func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key,
 	fits := func(size int) error {
 		return probe(h.renderTicker(toTickerEvents(events[:size])))
 	}
-	var lastBudgetErr error = conversation.ErrTickerRequestRoom
+	lastBudgetErr := conversation.ErrTickerRequestRoom
 	for i := range events {
 		event := &events[i]
 		if event.Command == nil || event.Result != nil {
