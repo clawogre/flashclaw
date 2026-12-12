@@ -914,7 +914,7 @@ func TestShellExitPreviewMatchesStartAndQueryOnWire(t *testing.T) {
 			progress.reportActivity("shell_handoff", name)
 			progress.reportActivity("query_shell", name)
 			reportShellCompletion(progress.reportLine, conversation.ShellCompletion{Name: input, State: conversation.ShellRunning})
-			reportShellCompletion(progress.reportLine, conversation.ShellCompletion{Name: input, State: conversation.ShellExited, ExitCode: new(2)})
+			reportShellCompletion(progress.reportLine, conversation.ShellCompletion{Name: input, State: conversation.ShellExited, ExitCode: 2})
 		}
 		progress.finish()
 		var visible string
