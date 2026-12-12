@@ -122,6 +122,8 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
 	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
 	if err != nil {
+		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID),
+			zap.String("stage", "bind_tickers"), zap.String("reason", "scope_authorization_failed"), zap.Error(err))
 		return err
 	}
 	modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {

@@ -732,11 +732,17 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	}
 	require.NoError(t, previous.Close())
 	_, current := storetest.Open(t, dir)
-	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, key, workspace, zap.NewNop())
+	logDir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(ctx, logDir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, key, workspace, daily.Logger())
+	defer stopBot()
 	req := waitTicker(t, ctx, requests)
 	checkTelegramToolCatalog(t, req)
 	checkLiveShellEvents(t, req, shellEvent(completed, 9), shellEvent(older, 11))
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
+	req.reply <- tickerTestResponse{text: "Shared fixture reply"}
+	waitShellFixtureAnswer(t, ctx, outputs, scope.ThreadID, "Shared fixture reply")
 	batches <- []models.Update{update(1, 1, scope.ThreadID, scope.ChatID, 710, "Check the interrupted jobs")}
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req)
@@ -749,6 +755,25 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	req.reply <- tickerTestResponse{text: "Status checked"}
 	waitShellFixtureAnswer(t, ctx, outputs, scope.ThreadID, "Status checked")
 	stopBot()
+	paths, err := filepath.Glob(filepath.Join(logDir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	log, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	acks := make(map[string]int)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
+		var row struct {
+			Message   string `json:"msg"`
+			JobID     string `json:"job_id"`
+			MessageID int    `json:"message_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		if row.Message == "shell completion delivery acknowledged" {
+			require.NotContains(t, acks, row.JobID)
+			acks[row.JobID] = row.MessageID
+		}
+	}
+	assert.Equal(t, map[string]int{completed: 801, older: 801}, acks)
 	if data, err := os.ReadFile(filepath.Join(workspace, "launch-count")); err != nil || string(data) != "once" {
 		t.Fatalf("fixture launch count = %q, %v", data, err)
 	}

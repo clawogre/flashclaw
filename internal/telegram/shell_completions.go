@@ -120,8 +120,14 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	logger = logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, notice.scope.Key, "telegram.shell_completion", turnID)
 	queue.debugTrace(ctx)
-	jobLog := logger.With(zap.String("job_id", notice.event.ID), zap.Int64("sqlite_turn_id", notice.turnID),
+	jobLog := logger.With(zap.Int64("sqlite_turn_id", notice.turnID),
 		zap.Int64("chat_id", notice.scope.ChatID), zap.Int("thread_id", notice.scope.ThreadID))
+	jobIDs := []string{notice.event.ID}
+	logOutcome := func(message string, fields ...zap.Field) {
+		for _, id := range jobIDs {
+			jobLog.With(zap.String("job_id", id)).Debug(message, fields...)
+		}
+	}
 	var err error
 	savedFinal, completed := false, false
 	defer func() {
@@ -164,6 +170,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	}
 	modelCtx = completions.withSource(modelCtx, queue, notice.scope, func(events []conversation.ShellCompletion) {
 		for _, event := range events {
+			jobIDs = append(jobIDs, event.ID)
 			reportShellCompletion(progress.reportLine, event)
 		}
 	})
@@ -178,7 +185,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	}
 	progress.finish().log(logger)
 	if err != nil {
-		jobLog.Debug("shell completion delivery skipped", zap.String("reason", "completion_model_failed"), zap.Error(err))
+		logOutcome("shell completion delivery skipped", zap.String("reason", "completion_model_failed"), zap.Error(err))
 		if ctx.Err() == nil {
 			reason, _ := turnErrorDetails(err)
 			logTurnError(logger, "Shell completion turn failed", err, reason, time.Now())
@@ -186,7 +193,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		return
 	}
 	if silentReason != "" {
-		jobLog.Debug("shell completion delivery skipped", zap.String("reason", "model_silent"))
+		logOutcome("shell completion delivery skipped", zap.String("reason", "model_silent"))
 		completed = true
 		return
 	}
@@ -199,14 +206,14 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	reply.onSendResult = func(message *models.Message, err error) {
 		attempted = true
 		if err != nil || message == nil {
-			jobLog.Debug("shell completion delivery unconfirmed", zap.Error(err))
+			logOutcome("shell completion delivery unconfirmed", zap.Error(err))
 			return
 		}
-		jobLog.Debug("shell completion delivery acknowledged", zap.Int("message_id", message.ID))
+		logOutcome("shell completion delivery acknowledged", zap.Int("message_id", message.ID))
 	}
 	completed = deliverTurn(delivery, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
 	if !attempted {
-		jobLog.Debug("shell completion delivery skipped", zap.String("reason", "delivery_not_started"), zap.Error(delivery.Err()))
+		logOutcome("shell completion delivery skipped", zap.String("reason", "delivery_not_started"), zap.Error(delivery.Err()))
 	}
 }
 

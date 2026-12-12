@@ -27,14 +27,14 @@ type guardedShell struct {
 }
 
 func startGuardedShell(workspace, command, sessionID string, changed chan<- struct{}, check func() error) (backgroundProcess, error) {
-	process, err := openGuardedShell(workspace, command, sessionID, changed, check, 0)
+	process, err := openGuardedShell(workspace, command, sessionID, changed, check, 0, true)
 	if err != nil {
 		return nil, err
 	}
 	return process, nil
 }
 
-func openGuardedShell(workspace, command, sessionID string, changed chan<- struct{}, check func() error, lookahead int) (*guardedShell, error) {
+func openGuardedShell(workspace, command, sessionID string, changed chan<- struct{}, check func() error, lookahead int, captureLastLines bool) (*guardedShell, error) {
 	var readers, writers [2]*os.File
 	started := false
 	defer func() {
@@ -86,6 +86,9 @@ func openGuardedShell(workspace, command, sessionID string, changed chan<- struc
 	}
 	p.stdout.changed, p.stderr.changed = changed, changed
 	p.stdout.lookahead, p.stderr.lookahead = lookahead, lookahead
+	if captureLastLines {
+		p.stdout.tail, p.stderr.tail = new(shellLastLine), new(shellLastLine)
+	}
 	cmd.Stdout, cmd.Stderr = writers[0], writers[1]
 	if err := check(); err != nil {
 		p.reapGuard(true)
@@ -155,6 +158,13 @@ func (p *guardedShell) output() conversation.ShellJobOutput {
 	return conversation.ShellJobOutput{Stdout: stdout, Stderr: stderr, Truncated: outTruncated || errTruncated}
 }
 
+func (p *guardedShell) liveOutput() (conversation.ShellJobOutput, *conversation.ShellJobLastLines) {
+	stdout, outTruncated, outLine := p.stdout.liveSnapshot()
+	stderr, errTruncated, errLine := p.stderr.liveSnapshot()
+	return conversation.ShellJobOutput{Stdout: stdout, Stderr: stderr, Truncated: outTruncated || errTruncated},
+		&conversation.ShellJobLastLines{StdoutLastLine: outLine, StderrLastLine: errLine}
+}
+
 // reapGuard is called by the owner after the command waiter returns.
 func (p *guardedShell) reapGuard(kill bool) {
 	if kill {
@@ -169,6 +179,7 @@ func (p *guardedShell) reapGuard(kill bool) {
 
 func (p *guardedShell) wait() shellWaitResult {
 	err := p.cmd.Wait()
+	exitObservedAt := time.Now()
 	// Wait observes process exit independently of inherited output pipes.
 	close(p.exit)
 	drainErr := p.drain()
@@ -179,10 +190,10 @@ func (p *guardedShell) wait() shellWaitResult {
 	}
 	if err != nil && !errors.As(err, &exitErr) {
 		job.Truncated = true
-		return shellWaitResult{job: job, err: fmt.Errorf("wait for shell: %w", err)}
+		return shellWaitResult{job: job, exitObservedAt: exitObservedAt, err: fmt.Errorf("wait for shell: %w", err)}
 	}
 	code := p.cmd.ProcessState.ExitCode()
 	job.ExitCode, job.State = &code, conversation.ShellExited
 	job.Truncated = job.Truncated || errors.Is(drainErr, exec.ErrWaitDelay)
-	return shellWaitResult{job: job}
+	return shellWaitResult{job: job, exitObservedAt: exitObservedAt}
 }
