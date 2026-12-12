@@ -26,7 +26,7 @@ func TestMigrationFileLogDistinguishesPartialFailureFromRetry(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, writer.Close()) })
 	require.NoError(t, prepareSchema(t.Context(), writer, fstest.MapFS{base: {Data: baseSQL}}, path, true))
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "log")
 	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, daily.Close()) })

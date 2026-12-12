@@ -18,7 +18,7 @@ import (
 )
 
 func TestDatabaseStartupCanBeReconstructedFromInstanceFile(t *testing.T) {
-	dir, logDir := t.TempDir(), t.TempDir()
+	dir, logDir := t.TempDir(), filepath.Join(t.TempDir(), "log")
 	daily, err := servicelog.Open(t.Context(), logDir, zap.NewNop(), nil)
 	require.NoError(t, err)
 	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
