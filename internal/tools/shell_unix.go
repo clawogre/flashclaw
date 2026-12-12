@@ -78,11 +78,15 @@ type shellOutput struct {
 	truncated bool
 	changed   chan<- struct{}
 	lookahead int
+	tail      *shellLastLine
 }
 
 func (o *shellOutput) Write(p []byte) (int, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
+	if o.tail != nil {
+		o.tail.write(p)
+	}
 	n := min(len(p), maxShellOutputBytes+o.lookahead-o.buf.Len())
 	overflow := n < len(p)
 	if n != 0 || (overflow && !o.truncated) {
@@ -101,4 +105,14 @@ func (o *shellOutput) snapshot() (string, bool) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return o.buf.String(), o.truncated
+}
+
+func (o *shellOutput) liveSnapshot() (string, bool, *string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	var line *string
+	if o.tail != nil {
+		line = o.tail.snapshot()
+	}
+	return o.buf.String(), o.truncated, line
 }

@@ -42,6 +42,7 @@ type shellStartResult struct {
 
 type backgroundProcess interface {
 	output() conversation.ShellJobOutput
+	liveOutput() (conversation.ShellJobOutput, *conversation.ShellJobLastLines)
 	exited() <-chan struct{}
 	wait() shellWaitResult
 	reapGuard(kill bool)
@@ -269,6 +270,16 @@ func withShellQuery(ctx context.Context, def Definition, read func(context.Conte
 			job, err := read(ctx, a.ID)
 			if err == nil {
 				reportActivity(ctx, queryShell.Name, conversation.ShellJobProgressName(job.Name))
+				if job.State == conversation.ShellRunning {
+					lines := job.LastLines
+					if lines == nil {
+						lines = new(conversation.ShellJobLastLines)
+					}
+					return struct {
+						conversation.ShellJob
+						*conversation.ShellJobLastLines
+					}{job, lines}, nil
+				}
 			}
 			return job, err
 		})}
@@ -699,7 +710,7 @@ func (m *BackgroundShells) statusWithRead(ctx context.Context, scope conversatio
 		if !tracked {
 			return conversation.ShellJob{}, nil, errShellJobsUnavailable
 		}
-		job.ShellJobOutput = active.process.output()
+		job.ShellJobOutput, job.LastLines = active.process.liveOutput()
 		return job, active.done, nil
 	}
 	return job, nil, nil

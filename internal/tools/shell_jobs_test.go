@@ -385,6 +385,10 @@ func (p *handoffFixtureProcess) exited() <-chan struct{} {
 	return p.exit
 }
 
+func (p *handoffFixtureProcess) liveOutput() (conversation.ShellJobOutput, *conversation.ShellJobLastLines) {
+	return p.output(), nil
+}
+
 func (p *handoffFixtureProcess) output() conversation.ShellJobOutput {
 	if p.onOutput != nil {
 		p.onOutput()
@@ -1509,4 +1513,83 @@ func TestShellQueryTimeoutReturnsLatestSnapshot(t *testing.T) {
 		require.Equal(t, conversation.ShellRunning, job.State)
 		require.Equal(t, "2", job.Stdout)
 	})
+}
+
+func TestQueryShellLatestLinesOnBothChannels(t *testing.T) {
+	for _, channel := range []string{"telegram", "feishu"} {
+		t.Run(channel, func(t *testing.T) {
+			ctx := WithShellQueryWaitForTest(t.Context(), 0)
+			workspace := shellTestWorkspace(t)
+			store := openShellTestStore(t, t.TempDir())
+			scope := shellTestScope
+			var chats []int64
+			feishu := channel == "feishu"
+			if feishu {
+				scope = conversation.ShellJobScope{ThreadID: -42}
+				store.bind(t, scope.Key)
+			} else {
+				chats = []int64{scope.ChatID}
+			}
+			shells := NewScopedBackgroundShells(WithShellHandoffDelayForTest(ctx, 0), store, chats, feishu, workspace, zap.NewNop(), nil)
+			defer shells.Close()
+			allowed := func() bool { return true }
+			turn := store.sessionContext(ctx, scope.Key)
+			if feishu {
+				turn = shells.WithFeishuExecution(turn, scope, allowed, func(context.Context) error { return nil })
+				turn = shells.WithFeishuLiveShellQuery(turn, scope, func(context.Context) bool { return true },
+					func(ctx context.Context, id string) (conversation.ShellJob, error) {
+						return store.ReadShellJob(ctx, scope, id)
+					})
+			} else {
+				turn = shells.WithTools(WithTelegramTurn(turn), scope, allowed)
+			}
+			set := ForTurn(turn, nil)
+			started := shellToolCall[shellStartResult](t, turn, set, "exec_shell", ShellArgs{
+				Description: "Synthetic latest lines", Command: fmt.Sprintf(`
+				while [[ ! -e stdout ]]; do sleep .02; done
+				printf '%%0*d\n已完成 92%%%%' %d 0
+				while [[ ! -e stderr ]]; do sleep .02; done
+				printf '10%%%%\r20%%%%\r30%%%%\r\n\r\n' >&2
+				while [[ ! -e exit ]]; do sleep .02; done
+				`, maxShellOutputBytes+1),
+			})
+			require.Equal(t, conversation.ShellRunning, started.State)
+			query := func() map[string]json.RawMessage {
+				return shellToolCall[map[string]json.RawMessage](t, turn, set, "query_shell", map[string]string{"id": started.ID})
+			}
+			initial := query()
+			require.Equal(t, `"running"`, string(initial["state"]))
+			require.Equal(t, `null`, string(initial["stdout_last_line"]))
+			require.Equal(t, `null`, string(initial["stderr_last_line"]))
+			require.NoError(t, os.WriteFile(filepath.Join(workspace, "stdout"), nil, 0600))
+			shellFixtureWait(t, func() bool {
+				got := query()
+				if string(got["stdout_last_line"]) != `"已完成 92%"` {
+					return false
+				}
+				require.Equal(t, `"running"`, string(got["state"]))
+				require.Equal(t, `null`, string(got["stderr_last_line"]))
+				require.Equal(t, "true", string(got["truncated"]))
+				require.Equal(t, `"`+strings.Repeat("0", maxShellOutputBytes)+`"`, string(got["stdout"]))
+				return true
+			})
+			require.NoError(t, os.WriteFile(filepath.Join(workspace, "stderr"), nil, 0600))
+			shellFixtureWait(t, func() bool { return string(query()["stderr_last_line"]) == `"30%"` })
+			last := query()
+			require.Equal(t, `"已完成 92%"`, string(last["stdout_last_line"]))
+			require.Equal(t, `"30%"`, string(last["stderr_last_line"]))
+			require.Equal(t, last, query())
+			require.NoError(t, os.WriteFile(filepath.Join(workspace, "exit"), nil, 0600))
+			shellFixtureWait(t, func() bool {
+				got := query()
+				if string(got["state"]) == `"running"` {
+					return false
+				}
+				require.Equal(t, `"exited"`, string(got["state"]))
+				require.NotContains(t, got, "stdout_last_line")
+				require.NotContains(t, got, "stderr_last_line")
+				return true
+			})
+		})
+	}
 }
