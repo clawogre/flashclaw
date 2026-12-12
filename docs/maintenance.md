@@ -18,7 +18,7 @@
 | 状态 | SQLite `/root/flashclaw-beta/workspace/data/flashclaw/history.sqlite3`（WAL）；Codex OAuth `/var/lib/flashclaw-beta/codex`。不要把旧库 `/var/lib/flashclaw-beta/history.sqlite3` 当成当前库 |
 | 执行限制 | 同一宿主机还有 OpenClaw。Beta 虽以 root 运行，但 `ProtectSystem=strict`、`PrivateTmp=yes`、`NoNewPrivileges=yes`、`KillMode=control-group`；实测服务内 `/opt/flashclaw-beta/releases` 只读，但 `/root` 仍有可写挂载；不要把 `ReadWritePaths` 当成完整写入白名单，也不要假定 root 访问 systemd 管理接口已受限 |
 
-先只读检查，不主动重启。不要 dump unit 的环境、配置、凭据或完整日志到群聊，只摘录无敏感字段。
+先只读检查，不主动重启。无论在授权私聊还是群聊，都只提供当前排查所需的诊断摘录，不主动发送完整的服务环境、配置、凭据或日志；分享摘录前去除凭据。不要仅因聊天是群聊，就省略本可向同一授权用户展示的排查信息。
 
 ~~~bash
 svc=flashclaw-beta.service
@@ -90,6 +90,19 @@ fi
 
 工作流进入默认分支后，也可以在 GitHub Actions 中用 **Run workflow** 手动运行
 `synthetic-tests`，使用所选分支的代码和模拟数据。只有原仓库的定时运行会执行实际巡检。
+
+## 授权聊天的信息展示规则
+
+在相同授权、请求和当前聊天数据下，Telegram 私聊、Telegram 群聊、飞书私聊和飞书群聊都适用同一原则：不因群里有其他成员而隐藏字段、减少细节或另设长度上限。群里能看到机器人回复的成员也能看到这些信息。按原聊天授权和投递，不读取或转发其他聊天的历史、快照或后台任务结果。
+
+| 核对项 | Telegram 私聊与群聊 | 飞书私聊与群聊 |
+| --- | --- | --- |
+| 默认提示词 | 同一渠道模型使用同一默认提示词及 Telegram 渠道说明，不按聊天类型替换。 | 同一渠道模型使用同一默认提示词及飞书渠道说明，不按聊天类型替换。 |
+| 进度条目 | 共用摘要、工具进度和分页规则，以富消息显示在原聊天或话题。 | 共用摘要、工具进度和分页规则，以卡片显示在原聊天。 |
+| 错误详情 | 同一错误分类、排障编号及正文长度规则；提示回到原聊天或话题。 | 同一错误分类、排障编号及正文长度规则；提示回到原聊天。 |
+| `/debug` | 只采样当前聊天或话题；成功授权后，不按聊天类型删字段。 | 只采样当前聊天；成功授权后，不按聊天类型删字段。 |
+
+摘要、首行、字数和分页是控制展示长度的规则，并非群聊特有的保密措施。平台的命令入口、渲染和回执格式可以不同；原有授权、群内提及规则、凭据处理和日志范围不变。
 
 ## 用 Telegram `/debug` 排查话题
 
