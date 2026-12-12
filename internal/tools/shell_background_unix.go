@@ -179,6 +179,7 @@ func (p *guardedShell) reapGuard(kill bool) {
 
 func (p *guardedShell) wait() shellWaitResult {
 	err := p.cmd.Wait()
+	exitObservedAt := time.Now()
 	// Wait observes process exit independently of inherited output pipes.
 	close(p.exit)
 	drainErr := p.drain()
@@ -189,10 +190,10 @@ func (p *guardedShell) wait() shellWaitResult {
 	}
 	if err != nil && !errors.As(err, &exitErr) {
 		job.Truncated = true
-		return shellWaitResult{job: job, err: fmt.Errorf("wait for shell: %w", err)}
+		return shellWaitResult{job: job, exitObservedAt: exitObservedAt, err: fmt.Errorf("wait for shell: %w", err)}
 	}
 	code := p.cmd.ProcessState.ExitCode()
 	job.ExitCode, job.State = &code, conversation.ShellExited
 	job.Truncated = job.Truncated || errors.Is(drainErr, exec.ErrWaitDelay)
-	return shellWaitResult{job: job}
+	return shellWaitResult{job: job, exitObservedAt: exitObservedAt}
 }

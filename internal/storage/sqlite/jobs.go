@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -130,6 +133,11 @@ func (s *Store) ClaimJobExits(ctx context.Context, scope Scope, target EventTarg
 		}
 		return nil
 	})
+	for _, event := range events {
+		servicelog.Debug(ctx, "background shell exit claim finished", zap.String("job_id", event.ID),
+			zap.Int64("conversation_id", scope.id), zap.Int64("sqlite_turn_id", turnID), zap.Int("exit_code", event.ExitCode),
+			zap.Bool("claimed", err == nil), zap.Error(err))
+	}
 	if err != nil {
 		return 0, nil, fmt.Errorf("claim shell exits: %w", err)
 	}

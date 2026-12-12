@@ -15,6 +15,8 @@ import (
 	"flashclaw/internal/turnprogress"
 )
 
+const shellCompletionPostPrefix = "shell_completion\x00"
+
 // Keep the wake pinned so any events beyond the request budget can still be
 // delivered independently. Claiming and recording in the current turn is atomic.
 func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping feishuMapping, b bot, claimed *bool, progress *progressHistory) context.Context {
@@ -120,6 +122,8 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
 	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
 	if err != nil {
+		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID),
+			zap.String("stage", "bind_tickers"), zap.String("reason", "scope_authorization_failed"), zap.Error(err))
 		return err
 	}
 	modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
@@ -139,6 +143,11 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
 	if err != nil || silent {
+		reason := "model_silent"
+		if err != nil {
+			reason = "completion_model_failed"
+		}
+		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID), zap.String("reason", reason), zap.Error(err))
 		return err
 	}
 
@@ -146,13 +155,16 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	defer releaseDelivery()
 	content := richText(stripArtifactDirectives(reply))
 	if err := b.scoped.Authorize(delivery, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
+		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID), zap.String("reason", "scope_authorization_failed"), zap.Error(err))
 		return err
 	}
 	if err := delivery.Err(); err != nil {
+		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID), zap.String("reason", "delivery_context_ended"), zap.Error(err))
 		return err
 	}
 	// Job IDs are durable and unique in the store. Keep their send keys
 	// independent of inbound message IDs and timer turn IDs.
 	debugTracker(ctx).SetPhase(busyturn.Send)
-	return b.shellPost(delivery, mapping.Scope.ChatID, "shell_completion\x00"+event.ID, content)
+	servicelog.Debug(ctx, "shell completion delivery started", zap.String("job_id", event.ID), zap.String("chat_id", mapping.Scope.ChatID))
+	return b.shellPost(delivery, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, content)
 }

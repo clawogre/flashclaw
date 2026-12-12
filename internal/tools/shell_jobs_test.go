@@ -26,6 +26,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 )
@@ -1515,6 +1516,68 @@ func TestShellQueryTimeoutReturnsLatestSnapshot(t *testing.T) {
 	})
 }
 
+type failedExitFixture struct{ *shellTestStore }
+
+func (*failedExitFixture) RecordShellExit(context.Context, conversation.ShellJobScope, conversation.ShellJob) (bool, error) {
+	return false, errors.New("synthetic final write failure")
+}
+
+func TestBackgroundShellFileLogDistinguishesExecutionFromFailedPersistence(t *testing.T) {
+	workspace := shellTestWorkspace(t)
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, daily.Close()) }()
+	ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+	store := &failedExitFixture{openShellTestStore(t, t.TempDir())}
+	shells := NewScopedBackgroundShells(WithShellHandoffDelayForTest(ctx, 0), store, []int64{shellTestScope.ChatID}, false, workspace, daily.Logger(), func(conversation.Key) {
+		t.Error("failed persistence must not wake the transport")
+	})
+	defer shells.Close()
+	turn := store.sessionContext(shells.WithTools(WithTelegramTurn(ctx), shellTestScope, func() bool { return true }), shellTestScope.Key)
+	job := shellToolCall[shellStartResult](t, turn, ForTurn(turn, nil), "exec_shell", ShellArgs{
+		Command: `while [[ ! -e release ]]; do sleep .01; done; exit 23`, Description: "Synthetic write failure",
+	})
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	var log []byte
+	shellFixtureWait(t, func() bool {
+		log, err = os.ReadFile(paths[0])
+		require.NoError(t, err)
+		return strings.Contains(string(log), `"msg":"background shell result persistence finished"`)
+	})
+	var stages []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
+		var row struct {
+			Message  string `json:"msg"`
+			ID       string `json:"job_id"`
+			Outcome  string `json:"outcome"`
+			ExitCode *int   `json:"exit_code"`
+			Error    string `json:"error"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		if row.ID != job.ID {
+			continue
+		}
+		switch row.Message {
+		case "shell process started", "shell job handed to background":
+			stages = append(stages, row.Message)
+		case "background shell process finished", "background shell result persistence finished":
+			stages = append(stages, row.Message)
+			require.NotNil(t, row.ExitCode)
+			require.Equal(t, 23, *row.ExitCode)
+			if row.Message == "background shell result persistence finished" {
+				require.Equal(t, "failed", row.Outcome)
+				require.Equal(t, "synthetic final write failure", row.Error)
+			}
+		}
+	}
+	require.Equal(t, []string{"shell process started", "shell job handed to background", "background shell process finished", "background shell result persistence finished"}, stages)
+	require.NotContains(t, string(log), "shell completion delivery acknowledged")
+}
+
 func TestQueryShellLatestLinesOnBothChannels(t *testing.T) {
 	for _, channel := range []string{"telegram", "feishu"} {
 		t.Run(channel, func(t *testing.T) {
@@ -1592,4 +1655,82 @@ func TestQueryShellLatestLinesOnBothChannels(t *testing.T) {
 			})
 		})
 	}
+}
+
+type blockedShellOutputStore struct {
+	*shellTestStore
+	release     <-chan struct{}
+	markWriting func()
+}
+
+func (s *blockedShellOutputStore) SaveShellJob(ctx context.Context, scope conversation.ShellJobScope, job conversation.ShellJob) error {
+	if job.State == conversation.ShellRunning {
+		s.markWriting()
+		select {
+		case <-s.release:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return s.shellTestStore.SaveShellJob(ctx, scope, job)
+}
+
+func TestBackgroundShellExitObservedBeforeBlockedOutputWrite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+	defer cancel()
+	workspace := shellTestWorkspace(t)
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(ctx, dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { require.NoError(t, daily.Close()) }()
+	writing, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	store := &blockedShellOutputStore{shellTestStore: openShellTestStore(t, t.TempDir()), release: release,
+		markWriting: sync.OnceFunc(func() { close(writing) })}
+	shells := NewScopedBackgroundShells(ctx, store, []int64{shellTestScope.ChatID}, false, workspace, daily.Logger(), nil)
+	defer shells.Close()
+	defer unblock()
+	changed := make(chan struct{}, 1)
+	allowed := func() bool { return true }
+	job, err := shells.launch(store.sessionContext(ctx, shellTestScope.Key), shellTestScope, allowed,
+		`printf fixture; while [[ ! -e release ]]; do sleep .01; done; exit 23`, "Synthetic delayed write", changed)
+	require.NoError(t, err)
+	threshold := make(chan time.Time)
+	close(threshold)
+	_, err = shells.awaitHandoff(ctx, allowed, job, changed, threshold)
+	require.NoError(t, err)
+	waitShellTest(t, ctx, writing)
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "release"), nil, 0600))
+	waitShellTest(t, ctx, job.process.exited())
+	beforeWriteRelease := time.Now()
+	unblock()
+	waitShellTest(t, ctx, job.done)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	log, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	var observed, persisted time.Time
+	for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
+		var row struct {
+			Message        string    `json:"msg"`
+			ID             string    `json:"job_id"`
+			ExitObservedAt time.Time `json:"exit_observed_at"`
+			Time           time.Time `json:"ts"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		if row.ID != job.id {
+			continue
+		}
+		switch row.Message {
+		case "background shell process finished":
+			observed = row.ExitObservedAt
+		case "background shell result persistence finished":
+			persisted = row.Time
+		}
+	}
+	require.False(t, observed.IsZero())
+	require.False(t, persisted.IsZero())
+	require.True(t, observed.Before(beforeWriteRelease) || observed.Equal(beforeWriteRelease))
+	require.True(t, persisted.After(beforeWriteRelease) || persisted.Equal(beforeWriteRelease))
 }
