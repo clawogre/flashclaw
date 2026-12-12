@@ -209,8 +209,8 @@ func (gate *tickerFirstRequestGate) prepareRequest(ctx context.Context, maxBytes
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxBytes() {
-		return nil, ErrTickerRequestRoom
+	if limit := maxBytes(); len(body) > limit {
+		return nil, &RequestBudgetExceeded{Cause: ErrTickerRequestRoom, Check: "ticker_request_wire", Unit: "bytes", Value: int64(len(body)), Limit: int64(limit)}
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err

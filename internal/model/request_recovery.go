@@ -22,7 +22,8 @@ func EncodeWithPrefixRecovery(ctx context.Context, encode func() ([]byte, error)
 	if errors.Is(err, conversation.ErrTickerRequestRoom) {
 		reason = "timer_event_request_room"
 	}
-	servicelog.Debug(ctx, "model request prefix recovery started", zap.String("reason", reason), zap.Error(err))
+	fields := []zap.Field{zap.String("reason", reason), zap.Error(err)}
+	servicelog.Debug(ctx, "model request prefix recovery started", append(fields, conversation.RequestBudgetLogFields(err)...)...)
 	recover := *recoverPrefix
 	*recoverPrefix = nil
 	prefix, recoveryErr := recover()
@@ -40,8 +41,8 @@ func EncodeWithPrefixRecovery(ctx context.Context, encode func() ([]byte, error)
 		return nil, errors.Join(err, recoveryErr)
 	}
 	body, err = encode()
-	servicelog.Debug(ctx, "model request prefix recovery finished", zap.String("reason", reason),
-		zap.Bool("success", err == nil), zap.Int("rebuilt_bytes", len(body)), zap.Error(err))
+	fields = []zap.Field{zap.String("reason", reason), zap.Bool("success", err == nil), zap.Int("rebuilt_bytes", len(body)), zap.Error(err)}
+	servicelog.Debug(ctx, "model request prefix recovery finished", append(fields, conversation.RequestBudgetLogFields(err)...)...)
 	return body, err
 }
 
