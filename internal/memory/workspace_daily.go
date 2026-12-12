@@ -11,6 +11,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/storage/sqlite"
 )
 
@@ -20,20 +22,42 @@ func workspaceDailyMarker(epoch, version int64) string {
 
 // RecoverWorkspaceDaily reconciles the exact prepared commit for an authorized epoch.
 // A nil root means the anchored parent was checked and the memory directory is absent.
-func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch) error {
+func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch) (result error) {
+	stage, outcome := "read_pending", "failed"
+	var fields []zap.Field
+	if epoch.PendingDay != nil {
+		fields = append(fields, zap.String("day", *epoch.PendingDay))
+	}
+	if epoch.PendingThrough != nil {
+		fields = append(fields, zap.Int64("target_through", *epoch.PendingThrough))
+	}
+	defer func() {
+		workspaceDailyLog(ctx, scope, epoch.ID, "recover", stage, outcome, append(fields, zap.Error(result))...)
+	}()
 	if epoch.PendingDay == nil && epoch.PendingThrough == nil {
+		outcome = "no_pending_checkpoint"
 		return nil
 	}
 	if epoch.PendingDay == nil || epoch.PendingThrough == nil {
 		return errors.New("incomplete workspace daily checkpoint")
 	}
-	name := *epoch.PendingDay + ".md"
+	day, through := *epoch.PendingDay, *epoch.PendingThrough
+	name := day + ".md"
 	if _, ok := dayFromName(name, time.UTC); !ok {
 		return errors.New("invalid workspace daily checkpoint date")
 	}
-	if files == nil {
-		return store.ClearDaily(ctx, scope, epoch.ID, *epoch.PendingThrough, *epoch.PendingDay)
+	clear := func(reason string) error {
+		stage = "clear_preparation"
+		err := store.ClearDaily(ctx, scope, epoch.ID, through, day)
+		if err == nil {
+			outcome = "ready_to_retry"
+		}
+		return workspaceDailyCheckpoint(ctx, scope, epoch, day, through, "recover", reason, false, err)
 	}
+	if files == nil {
+		return clear("memory_directory_absent")
+	}
+	stage = "read_markdown"
 	content, file, err := openWorkspaceMarkdown(files, name)
 	if err != nil {
 		return err
@@ -41,33 +65,53 @@ func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.St
 	if file != nil {
 		defer file.Close()
 	}
-	found, err := workspaceMarker(content, workspaceDailyMarker(epoch.ID, *epoch.PendingThrough))
+	stage = "check_marker"
+	found, err := workspaceMarker(content, workspaceDailyMarker(epoch.ID, through))
 	if err != nil {
 		return err
 	}
 	if !found {
-		return store.ClearDaily(ctx, scope, epoch.ID, *epoch.PendingThrough, *epoch.PendingDay)
+		return clear("exact_marker_absent")
 	}
+	stage = "sync_markdown"
 	if err := syncMemoryFile(files, file); err != nil {
 		return fmt.Errorf("sync recovered workspace daily marker: %w", err)
 	}
-	return store.ConfirmDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, *epoch.PendingThrough, *epoch.PendingDay)
+	stage = "confirm_existing_publication"
+	err = store.ConfirmDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, through, day)
+	if err == nil {
+		outcome = "reused_publication"
+	}
+	return workspaceDailyCheckpoint(ctx, scope, epoch, day, through, "recover", "exact_marker_present", true, err)
 }
 
 // PublishWorkspaceDaily completes computation against expected Markdown. The caller
 // serializes note publication and supplies the same snapshot given to the model.
 func PublishWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch, day, expected, addition string) error {
 	if addition == "" {
-		return store.MemorizeNoChange(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough)
+		return memorizeWorkspaceNoChange(ctx, store, scope, epoch, day, "no_addition")
 	}
-	if err := store.PrepareDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough, day); err != nil {
+	fields := workspaceDailyFields(day, epoch, epoch.StableThrough)
+	logStep := func(stage, success string, err error) {
+		if err != nil {
+			workspaceDailyLog(ctx, scope, epoch.ID, "extract", stage, "failed", append(fields, zap.Error(err))...)
+		} else {
+			workspaceDailyLog(ctx, scope, epoch.ID, "extract", stage, success, fields...)
+		}
+	}
+	err := store.PrepareDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough, day)
+	logStep("prepare_checkpoint", "saved", err)
+	if err != nil {
 		return err
 	}
 	marker := workspaceDailyMarker(epoch.ID, epoch.StableThrough)
-	if err := publishWorkspaceBlock(files, day+".md", marker, expected, addition); err != nil {
+	err = publishWorkspaceBlock(files, day+".md", marker, expected, addition)
+	logStep("publish_markdown", "published", err)
+	if err != nil {
 		return err
 	}
-	return store.ConfirmDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough, day)
+	err = store.ConfirmDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough, day)
+	return workspaceDailyCheckpoint(ctx, scope, epoch, day, epoch.StableThrough, "extract", "confirm_publication", true, err)
 }
 
 func openWorkspaceMarkdown(root *os.Root, name string) ([]byte, *os.File, error) {
