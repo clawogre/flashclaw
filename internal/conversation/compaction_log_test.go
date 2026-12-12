@@ -35,6 +35,7 @@ func TestCompactionBudgetCanBeExplainedFromFileLog(t *testing.T) {
 			history := &fakeHistory{}
 			previous := Turn{User: strings.Repeat("雪", 160_000), Assistant: "historical answer"}
 			history.seed(previous)
+			previousID := history.state.LastID
 			current := strings.Repeat("雨", 25_000)
 			m := summarizingModel{
 				modelFunc: func(context.Context, []Message) (string, error) { return "answer", nil },
@@ -88,7 +89,7 @@ func TestCompactionBudgetCanBeExplainedFromFileLog(t *testing.T) {
 			assert.False(t, checks[1].Over)
 			selected := rows["history compaction summarizing"]
 			require.Len(t, selected, 1)
-			assert.Equal(t, int64(1), selected[0].CompactEnd)
+			assert.Equal(t, previousID, selected[0].CompactEnd)
 			finished := rows["history compaction finished"]
 			require.Len(t, finished, 1)
 			assert.Equal(t, "history_budget", finished[0].Trigger)
