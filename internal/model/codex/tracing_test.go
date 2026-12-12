@@ -892,7 +892,7 @@ func assertCodexRequestLog(t *testing.T, dir string) {
 	for _, path := range paths {
 		body, err := os.ReadFile(path)
 		require.NoError(t, err)
-		for _, line := range bytes.Split(bytes.TrimSpace(body), []byte("\n")) {
+		for line := range bytes.SplitSeq(bytes.TrimSpace(body), []byte("\n")) {
 			var entry row
 			require.NoError(t, json.Unmarshal(line, &entry))
 			if entry.TurnID != "synthetic-turn-id" {
