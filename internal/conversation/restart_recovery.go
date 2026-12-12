@@ -8,7 +8,23 @@ import (
 )
 
 const RestartProgressLine = "🟢 服务已经重启"
-const ShutdownProgressLine = "🔴 服务正在退出…"
+const shutdownProgressPrefix = "🔴 服务正在退出"
+const ShutdownProgressLine = shutdownProgressPrefix + "…"
+
+func versionSuffix(version string) string {
+	if version == "" {
+		return ""
+	}
+	return "（" + version + "）"
+}
+
+func RestartProgressWithVersion(version string) string {
+	return RestartProgressLine + versionSuffix(version)
+}
+
+func ShutdownProgressWithVersion(version string) string {
+	return shutdownProgressPrefix + versionSuffix(version) + "…"
+}
 
 type RecoveryProgress struct {
 	MessageID string
@@ -71,13 +87,13 @@ func (r *Recovery) Resume(ctx context.Context, logger *zap.Logger, authorized fu
 // Stop persists intent before attempting best-effort progress under the shared
 // output budget. The local SQLite write also records requests that time out
 // at the end of that budget.
-func (r *Recovery) Stop(ctx context.Context, dropped []string, logger *zap.Logger,
+func (r *Recovery) Stop(ctx context.Context, dropped []string, version string, logger *zap.Logger,
 	publish func(context.Context, []string) RecoveryProgress) {
 	if !IsShutdown(ctx) {
 		return
 	}
 	if r.Interrupted {
-		dropped = append([]string{ShutdownProgressLine}, dropped...)
+		dropped = append([]string{ShutdownProgressWithVersion(version)}, dropped...)
 	}
 	if len(dropped) == 0 && !r.pendingDispatch {
 		return

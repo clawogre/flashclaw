@@ -11,6 +11,7 @@ import (
 	"github.com/go-telegram/bot"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/turnprogress"
 )
 
 type recoveryWorkKey struct{}
@@ -92,7 +93,7 @@ func decodeProgressReceipt(previous conversation.RecoveryProgress) (conversation
 func announceRestart(ctx context.Context, b *bot.Bot, key conversation.Key, previous conversation.RecoveryProgress) (acknowledgedProgress, error) {
 	var progress acknowledgedProgress
 	previous, formatting := decodeProgressReceipt(previous)
-	_, err := conversation.PublishRecoveryProgress(ctx, previous, timestampProgressLine(restartProgressLine),
+	_, err := conversation.PublishRecoveryProgress(ctx, previous, timestampProgressLine(conversation.RestartProgressWithVersion(turnprogress.BuildVersion(ctx))),
 		func(ctx context.Context, messageID, text string) (conversation.RecoveryProgress, error) {
 			id := 0
 			var style progressFormatting

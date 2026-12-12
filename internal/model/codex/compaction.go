@@ -66,7 +66,7 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 			return "", err
 		}
 		var ids conversation.ToolCallIDs
-		input, imageParts, _, err = encodeInput(messages, &ids, imageParts, len(messages), false)
+		input, imageParts, _, err = encodeInput(messages, &ids, imageParts, len(messages), "")
 		if err != nil {
 			return "", err
 		}

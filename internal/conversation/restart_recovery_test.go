@@ -58,7 +58,7 @@ func TestRecoveryHandoff(t *testing.T) {
 				return previous, nil
 			}, func(context.Context) { calls = append(calls, "turn") })
 			stop(ErrShutdown)
-			recovery.Stop(work, nil, zap.NewNop(), func(context.Context, []string) RecoveryProgress {
+			recovery.Stop(work, nil, "", zap.NewNop(), func(context.Context, []string) RecoveryProgress {
 				t.Error("no new shutdown progress expected")
 				return RecoveryProgress{}
 			})

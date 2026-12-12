@@ -81,15 +81,24 @@ type restartEventKey struct{}
 
 // IsRestartTurn reports whether ReplyAfterRestart created this turn.
 func IsRestartTurn(ctx context.Context) bool {
-	restart, _ := ctx.Value(restartEventKey{}).(bool)
-	return restart
+	return ActiveRestartEvent(ctx) != ""
+}
+
+// ActiveRestartEvent is the exact trusted recovery input for this turn only.
+func ActiveRestartEvent(ctx context.Context) string {
+	text, _ := ctx.Value(restartEventKey{}).(string)
+	return text
 }
 
 // ReplyAfterRestart generates a platform event. Its archival text is plain
 // history and cannot become a system instruction on later turns.
-func (s *Session) ReplyAfterRestart(ctx context.Context) (string, error) {
-	ctx = context.WithValue(ctx, restartEventKey{}, true)
-	return s.reply(ctx, RestartEvent, "Historical FlashClaw restart (platform event).", nil, nil)
+func (s *Session) ReplyAfterRestart(ctx context.Context, version string) (string, error) {
+	text := RestartEvent
+	if version != "" {
+		text += "。当前 FlashClaw 进程版本：" + version
+	}
+	ctx = context.WithValue(ctx, restartEventKey{}, text)
+	return s.reply(ctx, text, "Historical FlashClaw restart (platform event).", nil, nil)
 }
 
 type initialUserInputKey struct{}
