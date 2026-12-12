@@ -256,10 +256,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		var followUps []string
 		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts)}
-		// Only the OAuth contract explicitly requests public summaries. A local
-		// proxy may rename private reasoning into similarly named events, and the
-		// loopback protocol gives no trustworthy source marker to distinguish it.
-		if reasoning["summary"] != "" {
+		// X-Proxy is a passive consumer of the standard Responses summary
+		// fields. Do not request summaries from the proxy or read raw reasoning.
+		if reasoning["summary"] != "" || (m.local != nil && conversation.HasReasoningSummarySink(ctx)) {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem

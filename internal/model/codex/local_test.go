@@ -67,6 +67,9 @@ func TestLocalProxyURL(t *testing.T) {
 func TestLocalProxyExplicitToolReplay(t *testing.T) {
 	const callID = "Call[Exact]"
 	const historyID = "History[Exact]"
+	const firstSummary = "    Checking the fixture\n\n  Before the tool\n"
+	const nextSummary = "Checked the tool result"
+	var timeline []string
 	requests := 0
 	m := mockLocalModel(t, func(w http.ResponseWriter, r *http.Request) {
 		requests++
@@ -89,9 +92,12 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 		if requests == 1 {
 			require.Len(t, input, 3)
 			w.Header().Set("Content-Type", "text/event-stream")
-			_, err := fmt.Fprint(w, `data: {"type":"response.reasoning_summary_text.done","item_id":"rs_1","summary_index":0,"text":"Fixture reasoning"}`+"\n\n")
-			assert.NoError(t, err)
-			emitCompletion(w, map[string]any{"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque"},
+			summaryTestEvents(w,
+				fmt.Sprintf(`{"type":"response.reasoning_summary_text.done","item_id":"rs_1","summary_index":0,"text":%q}`, firstSummary),
+				`{"type":"response.reasoning_summary_part.done","item_id":"rs_1","summary_index":0,"part":{"type":"summary_text","text":"duplicate event"}}`,
+			)
+			emitCompletion(w, map[string]any{"type": "reasoning", "id": "rs_1", "encrypted_content": "opaque",
+				"summary": []map[string]string{{"type": "summary_text", "text": "duplicate completion part"}}},
 				followUpTestAnswer("Checking"), functionCall(callID, "read_file", `{"path":"fixture.txt"}`))
 			return
 		}
@@ -104,16 +110,20 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 		w.Header().Set("Content-Type", "text/event-stream")
 		_, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Final reply\"}\n\n")
 		assert.NoError(t, err)
-		emitCompletion(w)
+		// The proxy may supply a part only in the completed output. Reusing
+		// the same item ID in another request must not suppress that part.
+		emitCompletion(w, map[string]any{"type": "reasoning", "id": "rs_1",
+			"summary": []map[string]string{{"type": "summary_text", "text": nextSummary}}})
 	})
 	m.reasoningEffort = "low"
 	m.tools = followUpTestTool(func(_ context.Context, name, args string) string {
+		timeline = append(timeline, "tool:"+name)
 		assert.Equal(t, "read_file", name)
 		assert.JSONEq(t, `{"path":"fixture.txt"}`, args)
 		return "fixture result"
 	})
-	ctx := conversation.WithReasoningSummarySink(t.Context(), func(string) {
-		t.Error("local proxy must not publish unverified reasoning as a public summary")
+	ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) {
+		timeline = append(timeline, text)
 	})
 	previous := "previous result"
 	reply, err := m.Complete(ctx, []conversation.Message{
@@ -126,6 +136,34 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "Final reply", reply)
 	assert.Equal(t, 2, requests)
+	assert.Equal(t, []string{firstSummary, "tool:read_file", nextSummary}, timeline)
+}
+
+func TestLocalProxyDoesNotShowNonSummaryText(t *testing.T) {
+	m := mockLocalModel(t, func(w http.ResponseWriter, r *http.Request) {
+		var req map[string]json.RawMessage
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		assert.NotContains(t, req, "reasoning")
+		w.Header().Set("Content-Type", "text/event-stream")
+		summaryTestEvents(w,
+			`{"type":"response.reasoning_summary_text.delta","item_id":"rs","summary_index":0,"delta":"unfinished"}`,
+			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":0,"text":" \n\t"}`,
+			`{"type":"response.reasoning_text.done","item_id":"rs","text":"raw reasoning"}`,
+			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":1,"part":{"type":"reasoning_text","text":"not public"}}`,
+			`{"type":"response.function_call_arguments.done","item_id":"tool","arguments":"not a summary"}`,
+		)
+		emitCompletion(w,
+			map[string]any{"type": "reasoning", "id": "rs", "encrypted_content": "opaque",
+				"reasoning_content": "unverified alias",
+				"summary":           []map[string]string{{"type": "reasoning_text", "text": "not public"}}},
+			followUpTestAnswer("Final reply"))
+	})
+	var summaries []string
+	ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { summaries = append(summaries, text) })
+	reply, err := summaryTestComplete(ctx, m)
+	require.NoError(t, err)
+	assert.Equal(t, "Final reply", reply)
+	assert.Empty(t, summaries)
 }
 
 func TestLocalProxyStreamRequiresCompletion(t *testing.T) {
