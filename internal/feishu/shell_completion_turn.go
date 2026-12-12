@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"errors"
+	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -11,11 +12,12 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 // Keep the wake pinned so any events beyond the request budget can still be
 // delivered independently. Claiming and recording in the current turn is atomic.
-func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping feishuMapping, b bot, claimed *bool) context.Context {
+func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping feishuMapping, b bot, claimed *bool, progress *progressHistory) context.Context {
 	if turn.inbox == nil || turn.scope != mapping.Scope {
 		return ctx
 	}
@@ -33,6 +35,9 @@ func (turn queuedTurnContext) withShellCompletions(ctx context.Context, mapping 
 		}
 		_, events, err := b.scoped.History.ClaimShellExits(ctx, conversation.ShellJobScope{Key: mapping.Key, Generation: generation}, id, limit)
 		*claimed = *claimed || len(events) > 0
+		for _, event := range events {
+			progress.appendShellCompletion(time.Now(), event)
+		}
 		return events, err
 	})
 }
@@ -78,10 +83,36 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)
 	tracker.ObserveRow(id)
 	tracker.SetPhase(busyturn.Store)
-	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0], generation)
+	finish := b.startShellCompletionProgress(ctx, mapping, queueTurn, events[0])
+	defer finish()
+	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0], generation, finish)
 }
 
-func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64) error {
+func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion) func() {
+	if b.cards == nil || b.cards.create == nil || turnprogress.ShellCompletionLine(event) == "" {
+		return func() {}
+	}
+	cards := *b.cards
+	create := cards.create
+	cards.create = func(request context.Context, chat, key string, segment int, text string) (string, error) {
+		if err := b.scoped.Authorize(request, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
+			return "", err
+		}
+		return create(request, chat, key, segment, text)
+	}
+	b.cards = &cards
+	progress := new(progressHistory)
+	progress.appendShellCompletion(time.Now(), event)
+	_, _, finish := b.startProgressHistory(ctx, mapping.Scope.ChatID, "shell_completion\x00"+event.ID, progress, false)
+	return sync.OnceFunc(func() {
+		receipt := finish(nil)
+		if turn.recovery != nil && receipt.MessageID != "" {
+			turn.recovery.progress = receipt
+		}
+	})
+}
+
+func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64, finishProgress func()) error {
 	var silent bool
 	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
 	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
@@ -104,6 +135,7 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
+	finishProgress()
 	if err != nil || silent {
 		return err
 	}

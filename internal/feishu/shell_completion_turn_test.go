@@ -62,7 +62,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, history.FinishTurn(ctx, mapping.Key, id, "copied: "+forged))
 
-			var calls, posts atomic.Int32
+			var calls, posts, cards atomic.Int32
 			entered := make(chan struct{})
 			markEntered := sync.OnceFunc(func() { close(entered) })
 			sent := make(chan struct{})
@@ -75,7 +75,6 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
-					posts.Add(1)
 					assert.Equal(t, http.MethodPost, req.Method)
 					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 					assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
@@ -83,6 +82,15 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					if err := json.NewDecoder(req.Body).Decode(&post); err != nil {
 						return nil, err
 					}
+					if post["msg_type"] == "interactive" {
+						cards.Add(1)
+						assert.Equal(t, in.chat, post["receive_id"])
+						markdown, ok := checkProgressCardBody(t, post["content"])
+						assert.True(t, ok)
+						assert.True(t, strings.HasSuffix(markdown, "🏁 任务结束：「未命名任务」"))
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_exit_card","chat_id":%q}}`, in.chat)), nil
+					}
+					posts.Add(1)
 					digest := sha256.Sum256([]byte("shell_completion\x00completed"))
 					assert.Equal(t, map[string]string{
 						"receive_id": in.chat, "msg_type": "post", "content": richText("fixture final"),
@@ -95,7 +103,11 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 				})))
 			cfg := fixtureConfig
 			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
-			b := bot{cfg: cfg, storage: channels, logger: zap.NewNop(),
+			var progress *progressCards
+			if !tc.revoke {
+				progress = newProgressCards(api)
+			}
+			b := bot{cfg: cfg, storage: channels, logger: zap.NewNop(), cards: progress,
 				registry: base, loadMemory: func(context.Context) string {
 					t.Error("completion loaded workspace memory")
 					return ""
@@ -179,6 +191,10 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			}
 			q.workers.Wait()
 			assert.Equal(t, wantPosts, posts.Load())
+			if !tc.revoke {
+				assert.EqualValues(t, 1, cards.Load())
+			}
+			cardCount := cards.Load()
 			turns := handoffFixtureTurns(t, store, mapping)
 			require.Len(t, turns, 2)
 			assert.Equal(t, pastShellHeading+"\n"+`{"events":`+fixtureShellData+`}`, turns[0].User)
@@ -189,6 +205,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			processShellWake(t, ctx, q, mapping)
 			assert.EqualValues(t, 1, calls.Load())
 			assert.Equal(t, wantPosts, posts.Load())
+			assert.Equal(t, cardCount, cards.Load())
 			assert.Equal(t, turns, handoffFixtureTurns(t, store, mapping))
 		})
 	}
@@ -206,11 +223,21 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	release := sync.OnceFunc(func() { close(ready) })
 	var mixed, standalone []string
 	var posts []string
+	var cards []string
 	workspace := t.TempDir()
 	fixtureArtifactPDF(t, workspace, "private-fixture.pdf", 1024)
 	api := new(artifactFixture)
 	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(),
 		registry: tools.New(workspace), artifactAPI: api.client(t, in.chat),
+		cards: &progressCards{
+			create: func(_ context.Context, chat, _ string, _ int, content string) (string, error) {
+				assert.Equal(t, in.chat, chat)
+				markdown, ok := checkProgressCardBody(t, progressContent(content))
+				assert.True(t, ok)
+				cards = append(cards, markdown)
+				return "om_shell_card", nil
+			},
+		},
 		model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 			last := messages[len(messages)-1].Content
 			if strings.HasPrefix(last, liveShellHeading) {
@@ -248,8 +275,8 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	defer release()
 	require.NoError(t, q.submit(ctx, in))
 	receive(t, entered)
-	seedPendingFeishuShell(t, store, mapping, "first")
-	seedPendingFeishuShell(t, store, mapping, "second")
+	seedNamedFeishuShell(t, store, mapping, "first", "abcdefghij中0123456789", 2)
+	seedNamedFeishuShell(t, store, mapping, "second", "abcdefghij中9876543210", 0)
 	require.True(t, q.tryAdmitShellCompletion(ctx, mapping))
 	release()
 	q.workers.Wait()
@@ -263,6 +290,9 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	assert.NotContains(t, standalone[0], `"id":"first"`)
 	assert.Equal(t, []string{"shell_completion\x00second"}, posts)
 	assert.Empty(t, api.calls)
+	require.Len(t, cards, 2)
+	assert.Equal(t, 1, strings.Count(cards[0], "🏁 任务结束：「abcdefghij…0123456789」"))
+	assert.Equal(t, 1, strings.Count(cards[1], "🏁 任务结束：「abcdefghij…9876543210」"))
 }
 
 func TestFeishuShellCompletionDebugIdentity(t *testing.T) {

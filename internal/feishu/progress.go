@@ -51,7 +51,7 @@ type progressHistory struct {
 	receipt         conversation.RecoveryProgress
 	overflow        bool // whether the open card was created by a summary split
 	terminal        string
-	hasSummary      bool
+	hasProtected    bool
 }
 
 func (h *progressHistory) append(at time.Time, line string, summary bool) {
@@ -95,14 +95,14 @@ func (h *progressHistory) appendSummary(at time.Time, text string) {
 	}
 }
 
-// The ordinary progress window may roll, but never roll a summary out of its
-// page. The terminal line also must not clip when a follow-up header is present.
+// The ordinary progress window may roll, but never roll a summary or an
+// exit notice out of its page. The terminal line also must not clip when a follow-up header is present.
 func (h *progressHistory) appendLocked(line string, summary, terminal bool) {
 	units := turnprogress.UTF16Units(line)
 	if len(h.lines) != 0 {
 		units += h.units + 1
 	}
-	if units > h.bodyBudget() && (summary || h.hasSummary || terminal) {
+	if units > h.bodyBudget() && (summary || h.hasProtected || terminal) {
 		h.sealLocked()
 		h.overflow = summary
 		if !summary {
@@ -111,10 +111,24 @@ func (h *progressHistory) appendLocked(line string, summary, terminal bool) {
 		}
 	}
 	h.lines, h.units = turnprogress.AppendVisible(h.lines, h.units, line)
-	h.hasSummary = h.hasSummary || summary
+	h.hasProtected = h.hasProtected || summary
 	if terminal {
 		h.terminal = line
 	}
+}
+
+func (h *progressHistory) appendShellCompletion(at time.Time, event conversation.ShellCompletion) {
+	line := turnprogress.ShellCompletionLine(event)
+	if line == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.appendLocked(turnprogress.Timestamp(at, line), false, false)
+	// Keep an exit visible even if later tool activity or a terminal reason
+	// would otherwise roll it out of the current card.
+	h.hasProtected = true
+	h.overflow = false // a page carrying an exit is not optional summary overflow
 }
 
 func (h *progressHistory) appendTickers(at time.Time, events []conversation.TickerEvent) {
@@ -174,7 +188,7 @@ func (h *progressHistory) completeSilently(at time.Time, reason string) {
 func (h *progressHistory) sealLocked() {
 	h.sealed = append(h.sealed, h.currentCardLocked())
 	h.receipt = conversation.RecoveryProgress{}
-	h.lines, h.units, h.terminal, h.hasSummary = nil, 0, "", false
+	h.lines, h.units, h.terminal, h.hasProtected = nil, 0, "", false
 }
 
 func (h *progressHistory) currentCardLocked() progressCard {

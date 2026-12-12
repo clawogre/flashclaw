@@ -218,6 +218,14 @@ func LimitLine(prefix, line string, maxUnits int) string {
 	return prefix + line
 }
 
+// ShellCompletionLine describes a process exit, not a completed query or wait.
+func ShellCompletionLine(event conversation.ShellCompletion) string {
+	if event.State != conversation.ShellExited {
+		return ""
+	}
+	return "🏁 任务结束：「" + conversation.ShellJobProgressName(event.Name) + "」"
+}
+
 // Tool activity details are already bounded display labels, not tool payloads.
 func ToolActivityLine(name, detail string) string {
 	var label string

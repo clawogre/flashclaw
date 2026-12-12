@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-telegram/bot/models"
@@ -902,4 +903,28 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	for _, want := range []incoming{blocked, text, command} {
 		require.Equal(t, want, primary.next())
 	}
+}
+
+func TestShellExitPreviewMatchesStartAndQueryOnWire(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		b, calls := newReasoningSummaryTestBot(t, nil)
+		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
+		for _, input := range []string{"abcdefghij0123456789", "abcdefghij中0123456789", "abcdefghij中9876543210", ""} {
+			name := conversation.ShellJobProgressName(input)
+			progress.reportActivity("shell_handoff", name)
+			progress.reportActivity("query_shell", name)
+			reportShellCompletion(progress.reportLine, conversation.ShellCompletion{Name: input, State: conversation.ShellRunning})
+			reportShellCompletion(progress.reportLine, conversation.ShellCompletion{Name: input, State: conversation.ShellExited, ExitCode: new(2)})
+		}
+		progress.finish()
+		var visible string
+		for len(calls) > 0 {
+			visible = testProgressText(t, (<-calls).form)
+		}
+		for _, name := range []string{"abcdefghij0123456789", "abcdefghij…0123456789", "abcdefghij…9876543210", "未命名任务"} {
+			for _, prefix := range []string{"🚀 启动任务", "🔎 查询任务", "🏁 任务结束"} {
+				require.Equal(t, 1, strings.Count(visible, prefix+"：「"+name+"」"))
+			}
+		}
+	})
 }
