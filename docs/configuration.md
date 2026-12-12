@@ -143,14 +143,14 @@ Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在
 
 Telegram 和飞书都以 🧠 标记思考。优先展示供应商公开摘要，保留缩进、空行和换行。摘要缺失或全白时，只有供应商明确提供可展示的思考文本才取首个非空行，最多 100 个 Unicode 字符。带图请求和取图后的续接适用同样规则。
 
-一次推理请求不等于一条摘要：Codex OAuth 可以随流发布多个已完成的公开 part，每次请求最多接收 32 个 part、合计 16 KiB 的摘要文本；超过剩余字节预算的 part 整段跳过。Gemini 和 Copilot Responses 会先汇合符合规则的摘要，再上报。每段回合进度最多接受 24 条逻辑摘要，长摘要可拆成多个物理消息或卡片；每页原始正文最多 4096 个 UTF-16 单元，时间戳和飞书补充标题占用这份额度。进度是尽力投递：Telegram 队列满时可能跳过整条摘要，发送失败或收尾超时也可能留下未投递的续页；飞书收尾超时可能跳过尚未发出的摘要续页。
+一次推理请求不等于一条摘要：Codex OAuth 和 X-Proxy 可以随流发布多个已完成的公开 part，每次请求最多接收 32 个 part、合计 16 KiB 的摘要文本；超过剩余字节预算的 part 整段跳过。Gemini 和 Copilot Responses 会先汇合符合规则的摘要，再上报。每段回合进度最多接受 24 条逻辑摘要，长摘要可拆成多个物理消息或卡片；每页原始正文最多 4096 个 UTF-16 单元，时间戳和飞书补充标题占用这份额度。进度是尽力投递：Telegram 队列满时可能跳过整条摘要，发送失败或收尾超时也可能留下未投递的续页；飞书收尾超时可能跳过尚未发出的摘要续页。
 
 | 后端 | 思考条目来源 |
 | --- | --- |
 | `codex-oauth` | 可在模型请求结束前发布已完成的 `summary_text` part，并对重复事件去重。本仓库的 OAuth 协议夹具覆盖摘要事件和完成响应，OpenAI 公开契约定义 `reasoning.summary`。 [OpenAI 推理摘要](https://developers.openai.com/api/docs/guides/reasoning#reasoning-summaries) |
 | `google-gemini` | 对已知思考模型请求 `includeThoughts`；无论是否主动请求，均拼接返回流中标记 `thought: true` 的文本。模型按可用性返回。 [Gemini 思考摘要](https://ai.google.dev/gemini-api/docs/generate-content/thinking#summaries) |
-| `ark-agent-plan` | 专属端点沿用通用方舟 Chat API 的 `reasoning_content` 语义仅为推断，并非已确认的面向用户公开摘要契约；与本地代理一致默认不展示该字段，待该端点明确提供公开摘要后再接入。 [Agent Plan Chat 路径](https://docs.volcengine.com/docs/ark/agent-plan-personal-opencode?lang=en) [方舟 Chat API 字段](https://console.volcengine.com/docs/ark/region%3Acn-beijing/docs/agent-model-invocation-practice) |
-| `x-proxy` | 本地代理协议无法证明标准事件来自供应商公开摘要而非改名后的私有过程文本，因此不展示；不读取代理自定义字段。 |
+| `ark-agent-plan` | 专属端点沿用通用方舟 Chat API 的 `reasoning_content` 语义仅为推断，并非已确认的面向用户公开摘要契约；默认不展示该字段，待该端点明确提供公开摘要后再接入。 [Agent Plan Chat 路径](https://docs.volcengine.com/docs/ark/agent-plan-personal-opencode?lang=en) [方舟 Chat API 字段](https://console.volcengine.com/docs/ark/region%3Acn-beijing/docs/agent-model-invocation-practice) |
+| `x-proxy` | 被动读取标准 Responses 已完成的摘要事件与完成响应的 `reasoning.summary` 中的 `summary_text`，不改变请求参数。同一请求按条目和 part 索引去重。没有标准公开摘要就不展示；不读取原始推理或代理自定义字段。已用合成流验证，未验证生产代理版本是否返回这些事件。 |
 | `openai-compatible` | 通用 Chat Completions 没有统一的公开思考文本扩展契约。 |
 | `github-copilot` | Responses 路由被动读取完成响应中标准类型的 `summary_text`，不新增请求参数。Messages 路由及网关自定义字段的可展示性未确认，不展示。 [Anthropic Messages 思考字段](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) |
 
