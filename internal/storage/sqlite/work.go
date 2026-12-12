@@ -13,7 +13,10 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -24,7 +27,12 @@ func tickerTimeInRange(at time.Time) bool {
 	return !at.Before(time.Unix(0, math.MinInt64)) && !at.After(time.Unix(0, math.MaxInt64))
 }
 
-func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ticker) error {
+func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ticker) (err error) {
+	defer func() {
+		servicelog.Debug(ctx, "ticker plan upsert finished", zap.Int64("conversation_id", scope.id), zap.String("name", plan.Name),
+			zap.String("description", plan.Description), zap.Time("next_at", plan.NextAt), zap.Int("interval_minutes", plan.IntervalMinutes),
+			zap.Any("expires_at", plan.ExpiresAt), zap.Any("command", plan.Command), zap.Bool("saved", err == nil), zap.Error(err))
+	}()
 	if err := s.check(scope); err != nil {
 		return err
 	}
@@ -62,7 +70,11 @@ func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ti
 	})
 }
 
-func (s *Store) RemoveTicker(ctx context.Context, scope Scope, name string) (bool, error) {
+func (s *Store) RemoveTicker(ctx context.Context, scope Scope, name string) (removed bool, err error) {
+	defer func() {
+		servicelog.Debug(ctx, "ticker plan removal finished", zap.Int64("conversation_id", scope.id), zap.String("name", name),
+			zap.Bool("removed", removed), zap.Error(err))
+	}()
 	if err := s.check(scope); err != nil {
 		return false, err
 	}
@@ -103,49 +115,64 @@ func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, lim
 	if limit < 1 || limit > maxPendingEvents {
 		return 0, errors.New("invalid ticker batch size")
 	}
-	fired := 0
+	var events []firedTicker
 	err := s.write(ctx, func(q *db.Queries) error {
 		count, err := q.CountTickerEvents(ctx, scope.id)
 		if err != nil {
 			return err
 		}
-		for int64(fired) < min(int64(limit), maxPendingEvents-count) {
-			ok, err := fireTicker(ctx, q, scope.id, now.UnixNano())
+		for int64(len(events)) < min(int64(limit), maxPendingEvents-count) {
+			event, ok, err := fireTicker(ctx, q, scope.id, now.UnixNano())
+			if ok {
+				events = append(events, event)
+			}
 			if err != nil || !ok {
 				return err
 			}
-			fired++
 		}
 		return nil
 	})
+	for _, event := range events {
+		servicelog.Debug(ctx, "ticker due occurrence processed", zap.Int64("conversation_id", scope.id),
+			zap.String("name", event.name), zap.Time("scheduled_at", time.Unix(0, event.scheduledAt)), zap.Time("processed_at", event.processedAt),
+			zap.Bool("last", event.last), zap.Bool("has_command", event.hasCommand), zap.Bool("queued", err == nil), zap.Error(err))
+	}
 	if err != nil {
 		return 0, fmt.Errorf("enqueue due ticker events: %w", err)
 	}
-	return fired, nil
+	return len(events), nil
 }
 
-func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (bool, error) {
+type firedTicker struct {
+	name             string
+	scheduledAt      int64
+	processedAt      time.Time
+	last, hasCommand bool
+}
+
+func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (firedTicker, bool, error) {
 	plan, err := q.GetDueTicker(ctx, db.GetDueTickerParams{ConversationID: conversationID, NowAt: now})
 	if errors.Is(err, sql.ErrNoRows) {
-		return false, nil
+		return firedTicker{}, false, nil
 	}
 	if err != nil {
-		return false, err
+		return firedTicker{}, false, err
 	}
 	next, interval := plan.NextAt, plan.IntervalNs
 	last := next > math.MaxInt64-interval || (plan.ExpiresAt.Valid && next+interval > plan.ExpiresAt.Int64)
+	event := firedTicker{plan.Name, next, time.Now(), last, plan.Command.Valid}
 	if err := q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
 		ConversationID: conversationID, TickerName: plan.Name, Description: plan.Description,
 		ScheduledAt: next, IsLastTrigger: sqliteBool(last), Command: plan.Command,
 	}); err != nil {
-		return false, err
+		return event, true, err
 	}
 	if last {
 		err = q.DeleteScheduledTicker(ctx, db.DeleteScheduledTickerParams{ConversationID: conversationID, Name: plan.Name})
 	} else {
 		err = q.AdvanceTicker(ctx, db.AdvanceTickerParams{NextAt: next + interval, ConversationID: conversationID, Name: plan.Name})
 	}
-	return true, err
+	return event, true, err
 }
 
 type TimerEvent struct {

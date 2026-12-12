@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -255,11 +257,16 @@ func Recover(ctx context.Context, ops Operations, cutoff time.Time, wake func(co
 // Poll fires a bounded batch and retries every listed pending wake, including
 // when firing fails. A wake does not consume persisted work.
 func Poll(ctx context.Context, ops Operations, at time.Time, wake func(context.Context, int)) error {
+	var fired int
 	var fireErr error
 	if ops.Fire != nil {
-		_, fireErr = ops.Fire(ctx, at, BatchSize)
+		fired, fireErr = ops.Fire(ctx, at, BatchSize)
 	}
 	lanes, err := ops.Pending(ctx)
+	if fireErr != nil || err != nil || fired != 0 || len(lanes) != 0 {
+		servicelog.Debug(ctx, "scheduled work poll evaluated", zap.Time("scanned_at", at), zap.Int("fired", fired),
+			zap.Ints("pending_lanes", lanes), zap.NamedError("fire_error", fireErr), zap.NamedError("pending_error", err))
+	}
 	if err == nil {
 		wakePending(ctx, lanes, wake)
 	}
