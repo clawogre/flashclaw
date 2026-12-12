@@ -35,14 +35,15 @@ const (
 
 func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name                             string
-		group, uncertain, revoke, silent bool
+		name                                       string
+		group, uncertain, revoke, silent, slowCard bool
 	}{
 		{name: "authorized private chat"},
 		{name: "authorized group", group: true},
 		{name: "unconfirmed receipt", uncertain: true},
 		{name: "revoked before post", group: true, revoke: true},
 		{name: "silent completion", silent: true},
+		{name: "formal reply does not wait for card receipt", slowCard: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -68,6 +69,9 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			sent := make(chan struct{})
 			markSent := sync.OnceFunc(func() { close(sent) })
 			release := make(chan struct{})
+			cardStarted, cardReceipt := make(chan struct{}), make(chan struct{})
+			markCardStarted := sync.OnceFunc(func() { close(cardStarted) })
+			releaseCardReceipt := sync.OnceFunc(func() { close(cardReceipt) })
 			base := tools.New(t.TempDir())
 			api := lark.NewClient(fixtureConfig.AppID, fixtureConfig.AppSecret,
 				lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
@@ -88,6 +92,15 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						markdown, ok := checkProgressCardBody(t, post["content"])
 						assert.True(t, ok)
 						assert.True(t, strings.HasSuffix(markdown, "🏁 任务结束：「未命名任务」"))
+						if tc.slowCard {
+							markCardStarted()
+							select {
+							case <-cardReceipt:
+							case <-req.Context().Done():
+								t.Error("card timed out before the formal reply could be delivered")
+								return nil, req.Context().Err()
+							}
+						}
 						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_exit_card","chat_id":%q}}`, in.chat)), nil
 					}
 					posts.Add(1)
@@ -167,7 +180,11 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			// In production both inherit cancellation from the service.
 			q, shutdown := b.startInbox(context.WithoutCancel(clock))
 			defer shutdown()
+			defer releaseCardReceipt()
 			receive(t, entered)
+			if tc.slowCard {
+				receive(t, cardStarted)
+			}
 			stop()
 			require.EqualValues(t, 1, calls.Load())
 			// The live wake is pinned until its handler returns.
@@ -187,6 +204,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			wantPosts := int32(0)
 			if !tc.revoke && !tc.silent {
 				receive(t, sent)
+				releaseCardReceipt()
 				wantPosts = 1
 			}
 			q.workers.Wait()

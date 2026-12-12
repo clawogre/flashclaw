@@ -3,7 +3,6 @@ package feishu
 import (
 	"context"
 	"errors"
-	"sync"
 	"time"
 
 	"go.uber.org/zap"
@@ -85,7 +84,9 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	tracker.SetPhase(busyturn.Store)
 	finish := b.startShellCompletionProgress(ctx, mapping, queueTurn, events[0])
 	defer finish()
-	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0], generation, finish)
+	// Finish the best-effort card after the formal delivery attempt, or on
+	// silent/error completion. A slow card must not consume its send budget.
+	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0], generation)
 }
 
 func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion) func() {
@@ -104,15 +105,15 @@ func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMap
 	progress := new(progressHistory)
 	progress.appendShellCompletion(time.Now(), event)
 	_, _, finish := b.startProgressHistory(ctx, mapping.Scope.ChatID, "shell_completion\x00"+event.ID, progress, false)
-	return sync.OnceFunc(func() {
+	return func() {
 		receipt := finish(nil)
 		if turn.recovery != nil && receipt.MessageID != "" {
 			turn.recovery.progress = receipt
 		}
-	})
+	}
 }
 
-func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64, finishProgress func()) error {
+func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64) error {
 	var silent bool
 	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
 	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
@@ -135,7 +136,6 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
-	finishProgress()
 	if err != nil || silent {
 		return err
 	}
