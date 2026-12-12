@@ -57,8 +57,7 @@ func logOpenAIDecodeFailure(attempt *servicelog.InferenceAttempt, body []byte, e
 		attempt.JSONFailure("decode_response", "invalid_json", json.Unmarshal(body, &raw))
 		return
 	}
-	var fieldType *json.UnmarshalTypeError
-	if errors.As(err, &fieldType) {
+	if fieldType, ok := errors.AsType[*json.UnmarshalTypeError](err); ok {
 		attempt.JSONFailure("decode_response", "invalid_response_structure", fieldType)
 		return
 	}
