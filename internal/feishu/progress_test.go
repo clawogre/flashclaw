@@ -443,6 +443,16 @@ func slowProgressCreate(ctx context.Context, delay time.Duration) (string, error
 	}
 }
 
+// Drive the worker with already laid-out full pages independently of the
+// current preview size/cap. The public report path is covered separately.
+func seedFullSummaryPages(history *progressHistory, count int) {
+	const prefix = "🧠 "
+	body := prefix + strings.Repeat("甲", turnprogress.MaxUTF16-turnprogress.TimestampWidth-turnprogress.UTF16Units(prefix))
+	for range count {
+		history.append(time.Now(), body, true)
+	}
+}
+
 func TestProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	synctest.Test(t, testProgressFinalReplyDoesNotWaitForEveryOverflowCard)
 }
@@ -454,9 +464,10 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 			return slowProgressCreate(ctx, perCard)
 		},
 	}}
-	run := func(units int) time.Duration {
-		observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
-		conversation.ReportReasoningSummary(observed, strings.Repeat("甲", units))
+	run := func(pages int) time.Duration {
+		history := new(progressHistory)
+		_, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
+		seedFullSummaryPages(history, pages)
 		start := time.Now()
 		finish(nil)
 		return time.Since(start)
@@ -465,8 +476,8 @@ func testProgressFinalReplyDoesNotWaitForEveryOverflowCard(t *testing.T) {
 	// Two cards finish within budget. Eight would take 12s, but the budget
 	// expires during the third write. The worker joins that write, then skips
 	// the rest before handing over the receipt.
-	assert.Equal(t, 2*perCard, run(6_000))
-	assert.Equal(t, 3*perCard, run(30_000))
+	assert.Equal(t, 2*perCard, run(2))
+	assert.Equal(t, 3*perCard, run(8))
 }
 
 func TestProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
@@ -484,8 +495,9 @@ func testProgressAbandonedCardsCountThoseNeverStarted(t *testing.T) {
 			return slowProgressCreate(ctx, 2500*time.Millisecond)
 		},
 	}}
-	observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", new(progressHistory), false)
-	conversation.ReportReasoningSummary(observed, strings.Repeat("甲", 10_000))
+	history := new(progressHistory)
+	_, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
+	seedFullSummaryPages(history, 3)
 	finish(nil)
 
 	assert.Equal(t, 2, created)
@@ -644,9 +656,12 @@ func TestProgressKeepsFullSummaryBeforeToolActivity(t *testing.T) {
 				}}
 				history := new(progressHistory)
 				observed, _, finish := b.startProgressHistory(t.Context(), "oc_fixture", "om_fixture", history, false)
-				first, last := "HEAD_MARKER", "TAIL_MARKER"
-				budget := turnprogress.MaxUTF16 - turnprogress.TimestampWidth - turnprogress.UTF16Units("🧠 ")
-				conversation.ReportReasoningSummary(observed, first+strings.Repeat("a", budget-len(first)-len(last))+last)
+				first, last := "首", "尾"
+				for range 19 {
+					conversation.ReportReasoningSummary(observed, first+strings.Repeat("🙂", 98)+last)
+				}
+				// Fill exactly the 88 UTF-16 units still available on page one.
+				conversation.ReportReasoningSummary(observed, strings.Repeat("a", 74)+last)
 				if tc.alreadyPublished {
 					time.Sleep(progressInterval + time.Millisecond)
 					synctest.Wait()
