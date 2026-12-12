@@ -2,9 +2,12 @@ package model
 
 import (
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"mime"
+	"reflect"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -18,7 +21,9 @@ var (
 	fileLogDataStart = regexp.MustCompile(`(?i)\bdata:(?:[a-z0-9!#$%&*+.^_|~=-]+/|[;,])`)
 	// RFC 2397 permits a default media type, MIME parameters before the
 	// optional base64 flag, and percent escapes in both metadata and data.
-	fileLogDataURL = regexp.MustCompile(`(?i)^(data:(?:[a-z0-9!#$%&*+.^_|~=-]+/[a-z0-9!#$%&*+.^_|~=-]+)?(?:;[^\s,;"\\<>{}\[\]]+)*,)[^\s"'\\<>{}\[\]]*`)
+	fileLogDataHeader    = regexp.MustCompile(`(?i)^(data:(?:[a-z0-9!#$%&*+.^_|~=-]+/[a-z0-9!#$%&*+.^_|~=-]+)?(?:;[^\s,;"\\<>{}\[\]]+)*,)`)
+	fileLogBase64Payload = regexp.MustCompile(`(?i)^(?:[a-z0-9+/=_-]|%[0-9a-f]{2})*`)
+	fileLogTextPayload   = regexp.MustCompile(`(?i)^(?:[a-z0-9$_.+!*'(),;:@=&~/?#-]|%[0-9a-f]{2})*`)
 )
 
 func logOpenAIJSONBody(attempt *servicelog.InferenceAttempt, direction, contentType string, body []byte, readErr error, oversized bool) {
@@ -41,7 +46,7 @@ func logOpenAIJSONBody(attempt *servicelog.InferenceAttempt, direction, contentT
 	case ambiguousAttachmentText(string(body)):
 		outcome = "attachment_format_unverified"
 	default:
-		text = redactFileLogDataURLs(string(body))
+		text = redactFileLogDataURLs(string(body), false)
 	}
 	attempt.JSONBody(direction, contentType, text, outcome, len(body), readErr)
 }
@@ -61,9 +66,68 @@ func logOpenAIDecodeFailure(attempt *servicelog.InferenceAttempt, body []byte, e
 		attempt.JSONFailure("decode_response", "invalid_response_structure", fieldType)
 		return
 	}
-	// Strict v2 decoding also rejects duplicate names and invalid values
-	// that v1 accepts. Don't copy opaque values from its error text.
+	// Strict decoder errors may carry unfiltered JSON values and property
+	// names. Log only type metadata and fixed schema path components.
+	if syntax, ok := errors.AsType[*jsontext.SyntacticError](err); ok && errors.Is(syntax, jsontext.ErrDuplicateName) {
+		attempt.JSONFailure("decode_response", "invalid_response_structure", fmt.Errorf("duplicate JSON field at %s (byte %d)", openAISchemaPath(syntax.JSONPointer), syntax.ByteOffset))
+		return
+	}
+	if semantic, ok := errors.AsType[*jsonv2.SemanticError](err); ok {
+		attempt.JSONFailure("decode_response", "invalid_response_structure", fmt.Errorf("strict JSON field %s: expected %s, got %s (byte %d)",
+			openAISchemaPath(semantic.JSONPointer), openAIExpectedJSONKind(semantic.GoType), openAIActualJSONKind(semantic.JSONKind), semantic.ByteOffset))
+		return
+	}
 	attempt.JSONFailure("decode_response", "invalid_response_structure", fmt.Errorf("response rejected by strict schema decoder (%T)", err))
+}
+
+func openAISchemaPath(pointer jsontext.Pointer) string {
+	if pointer == "" {
+		return "/ (root)"
+	}
+	var path strings.Builder
+	for token := range pointer.Tokens() {
+		path.WriteByte('/')
+		switch token {
+		case "choices", "usage", "message", "role", "phase", "content", "tool_calls", "function_call", "refusal", "finish_reason":
+			path.WriteString(token)
+		default:
+			if token == "" || len(token) > 6 || strings.ContainsFunc(token, func(r rune) bool { return r < '0' || r > '9' }) {
+				path.WriteString("[unknown field]")
+				return path.String()
+			}
+			path.WriteString(token)
+		}
+	}
+	return path.String()
+}
+
+func openAIExpectedJSONKind(t reflect.Type) string {
+	if t == nil {
+		return "schema-compatible value"
+	}
+	switch t.Kind() {
+	case reflect.Slice, reflect.Array:
+		return "array"
+	case reflect.Struct, reflect.Map:
+		return "object"
+	default:
+		return t.Kind().String()
+	}
+}
+
+func openAIActualJSONKind(kind jsontext.Kind) string {
+	switch kind {
+	case '[':
+		return "array"
+	case '{':
+		return "object"
+	case 'f', 't':
+		return "boolean"
+	case 0:
+		return "unknown kind"
+	default:
+		return kind.String()
+	}
 }
 
 func isJSONLogMedia(contentType string) bool {
@@ -80,7 +144,7 @@ func ambiguousAttachmentText(body string) bool {
 		strings.Contains(body, `"input_audio"`) || strings.Contains(body, `"audio"`)
 }
 
-func redactFileLogDataURLs(text string) string {
+func redactFileLogDataURLs(text string, urlField bool) string {
 	var out strings.Builder
 	start := 0
 	for {
@@ -94,16 +158,29 @@ func redactFileLogDataURLs(text string) string {
 		}
 		url := start + next[0]
 		part := text[url:]
-		match := fileLogDataURL.FindStringSubmatchIndex(part)
-		// If the header or an escape obscures the payload boundary, omit the
-		// entire value rather than record a fragment of the attachment.
-		if match == nil || match[1] < len(part) && part[match[1]] == '\\' {
+		header := fileLogDataHeader.FindStringIndex(part)
+		if header == nil {
 			return fileLogAttachmentOmitted
 		}
-		out.WriteString(text[start:url])
-		out.WriteString(part[:match[3]])
+		end := header[1]
+		if urlField && strings.TrimSpace(text[:url]) == "" {
+			// The decoded field is the URL: punctuation can be part of the
+			// payload, not a delimiter in surrounding prose.
+			return text[:url+end] + fileLogAttachmentOmitted
+		}
+		payload := fileLogTextPayload
+		if strings.HasSuffix(strings.ToLower(part[:end-1]), ";base64") {
+			payload = fileLogBase64Payload
+		}
+		payloadEnd := end + payload.FindStringIndex(part[end:])[1]
+		// An incomplete percent or backslash escape leaves the boundary
+		// uncertain. Do not keep a fragment of the attachment.
+		if payloadEnd < len(part) && (part[payloadEnd] == '\\' || part[payloadEnd] == '%') {
+			return fileLogAttachmentOmitted
+		}
+		out.WriteString(text[start : url+end])
 		out.WriteString(fileLogAttachmentOmitted)
-		start = url + match[1]
+		start = url + payloadEnd
 	}
 }
 
@@ -189,5 +266,10 @@ func redactOpenAIString(value, key string, depth int) string {
 			}
 		}
 	}
-	return redactFileLogDataURLs(value)
+	switch key {
+	case "url", "image_url", "file_url", "audio_url":
+		return redactFileLogDataURLs(value, true)
+	default:
+		return redactFileLogDataURLs(value, false)
+	}
 }

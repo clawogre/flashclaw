@@ -37,6 +37,10 @@ func TestOpenAIJSONFileLog(t *testing.T) {
 			`{"choices":[],"extension":"before data:;charset=UTF-8,[attachment omitted] after"}`, "", 200},
 		{"ambiguous data URL boundary", `{"choices":[],"extension":"data:text/plain;charset=not a safe header;base64,AMBIGUOUS_ATTACHMENT"}`,
 			`{"choices":[],"extension":"[attachment omitted]"}`, "", 200},
+		{"apostrophe in full text attachment URL", `{"choices":[],"file_url":"data:text/plain,editor's%20PRIVATE_TEXT_TAIL"}`,
+			`{"choices":[],"file_url":"data:text/plain,[attachment omitted]"}`, "", 200},
+		{"Markdown Base64 image with adjacent text", `{"choices":[],"extension":"![icon](data:image/png;base64,TUFSSw==)Keep this text"}`,
+			`{"choices":[],"extension":"![icon](data:image/png;base64,[attachment omitted])Keep this text"}`, "", 200},
 		{"malformed JSON", `{"choices":`, `{"choices":`, "invalid_json", 200},
 		{"no response", "", "", "no_response", 0},
 	} {
@@ -65,7 +69,7 @@ func TestOpenAIJSONFileLog(t *testing.T) {
 				require.Error(t, err)
 			}
 			file := readLog()
-			for _, marker := range []string{"synthetic-auth-header", "YXR0YWNobWVudA", "SGVsbG8", "c2Vjb25k", "YXVkaW8", "plain%20attachment", "AMBIGUOUS_ATTACHMENT"} {
+			for _, marker := range []string{"synthetic-auth-header", "YXR0YWNobWVudA", "SGVsbG8", "c2Vjb25k", "YXVkaW8", "plain%20attachment", "AMBIGUOUS_ATTACHMENT", "PRIVATE_TEXT_TAIL", "TUFSSw=="} {
 				assert.NotContains(t, string(file), marker)
 			}
 			var id, failure, diagnostic string
@@ -132,12 +136,17 @@ func openAIFileLogFixture(t *testing.T) (context.Context, func() string) {
 func TestOpenAIResponseFileLogAtComplete(t *testing.T) {
 	for _, tc := range []struct {
 		name, body, contentType, bodyOutcome, phase, outcome, detail, userError string
+		strict                                                                  bool
 	}{
 		{name: "valid JSON mislabeled as binary", body: finalOpenAIResponse, contentType: "application/octet-stream", bodyOutcome: "complete"},
 		{name: "actual binary", body: "\x00\xffBIN_SENTINEL", contentType: "application/octet-stream", bodyOutcome: "non_text",
 			phase: "decode_response", outcome: "invalid_json", detail: "invalid character", userError: "invalid model response"},
 		{name: "valid JSON wrong field type", body: `{"choices":true}`, contentType: "application/json", bodyOutcome: "complete",
 			phase: "decode_response", outcome: "invalid_response_structure", detail: "choices", userError: "invalid model response"},
+		{name: "strict JSON wrong field type", body: `{"choices":true}`, contentType: "application/json", bodyOutcome: "complete", strict: true,
+			phase: "decode_response", outcome: "invalid_response_structure", detail: "/choices: expected array, got boolean", userError: "invalid model response"},
+		{name: "strict JSON duplicate unknown key", body: `{"DUPLICATE_PRIVATE_KEY":1,"DUPLICATE_PRIVATE_KEY":2}`, contentType: "application/json", bodyOutcome: "complete", strict: true,
+			phase: "decode_response", outcome: "invalid_response_structure", detail: "duplicate JSON field at /[unknown field]", userError: "invalid model response"},
 		{name: "valid response structure no answer", body: `{"choices":[{"message":{"role":"assistant","content":" "},"finish_reason":"stop"}]}`,
 			contentType: "application/json", bodyOutcome: "complete", phase: "validate_response", outcome: "response_rejected",
 			detail: "model returned no text", userError: "model returned no text"},
@@ -153,6 +162,9 @@ func TestOpenAIResponseFileLogAtComplete(t *testing.T) {
 					assert.NoError(t, err)
 					return w.Result(), nil
 				})}}
+			if tc.strict {
+				p.tools = &openAIToolStub{}
+			}
 			reply, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
 			if tc.userError == "" {
 				require.NoError(t, err)
@@ -180,6 +192,7 @@ func TestOpenAIResponseFileLogAtComplete(t *testing.T) {
 					assert.Equal(t, tc.phase, row["phase"])
 					assert.Equal(t, tc.outcome, row["outcome"])
 					assert.Contains(t, row["error"], tc.detail)
+					assert.NotContains(t, row["error"], "DUPLICATE_PRIVATE_KEY")
 				}
 			}
 			assert.Equal(t, 1, responses)
