@@ -8,6 +8,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -37,6 +39,7 @@ type Target struct {
 // idle. Discover selects due or pending destinations and may return a cursor
 // to continue discovery on the next tick.
 type Source struct {
+	Name     string
 	Initial  []Target
 	Discover func(context.Context, time.Time, int64) ([]Target, int64, error)
 }
@@ -165,7 +168,7 @@ func runSource(ctx context.Context, cutoff time.Time, logger *zap.Logger, source
 		workers.Go(func() {
 			for {
 				if ctx.Err() == nil {
-					recovered = runPass(ctx, cutoff, logger, work, recovered)
+					recovered = runPass(ctx, cutoff, logger, source.Name, work, recovered)
 				}
 				mu.Lock()
 				state.recovered = recovered
@@ -209,9 +212,10 @@ func runSource(ctx context.Context, cutoff time.Time, logger *zap.Logger, source
 	}
 }
 
-func runPass(ctx context.Context, cutoff time.Time, logger *zap.Logger, work pass, recovered bool) bool {
+func runPass(ctx context.Context, cutoff time.Time, logger *zap.Logger, source string, work pass, recovered bool) bool {
 	storeCtx, cancel := context.WithTimeout(ctx, storeTimeout)
 	defer cancel()
+	fields := []zap.Field{zap.Int64("target_id", work.target.ID), zap.String("work_source", source)}
 	ops, err := work.target.Open(storeCtx)
 	if err == nil && !recovered {
 		if work.active && ops.Recover != nil {
@@ -223,10 +227,10 @@ func runPass(ctx context.Context, cutoff time.Time, logger *zap.Logger, work pas
 		recovered = err == nil
 	}
 	if err == nil && work.active && storeCtx.Err() == nil {
-		err = Poll(storeCtx, ops, time.Now(), work.target.Wake)
+		err = poll(storeCtx, ops, time.Now(), work.target.Wake, fields...)
 	}
 	if err != nil && ctx.Err() == nil {
-		logger.Warn("session timer poll failed", zap.Error(err))
+		logger.Warn("session timer poll failed", append(fields, zap.Error(err))...)
 	}
 	return recovered
 }
@@ -255,11 +259,20 @@ func Recover(ctx context.Context, ops Operations, cutoff time.Time, wake func(co
 // Poll fires a bounded batch and retries every listed pending wake, including
 // when firing fails. A wake does not consume persisted work.
 func Poll(ctx context.Context, ops Operations, at time.Time, wake func(context.Context, int)) error {
+	return poll(ctx, ops, at, wake)
+}
+
+func poll(ctx context.Context, ops Operations, at time.Time, wake func(context.Context, int), scope ...zap.Field) error {
+	var fired int
 	var fireErr error
 	if ops.Fire != nil {
-		_, fireErr = ops.Fire(ctx, at, BatchSize)
+		fired, fireErr = ops.Fire(ctx, at, BatchSize)
 	}
 	lanes, err := ops.Pending(ctx)
+	if fireErr != nil || err != nil || fired != 0 || len(lanes) != 0 {
+		servicelog.Debug(ctx, "scheduled work poll evaluated", append(scope, zap.Time("scanned_at", at), zap.Int("fired", fired),
+			zap.Ints("pending_lanes", lanes), zap.NamedError("fire_error", fireErr), zap.NamedError("pending_error", err))...)
+	}
 	if err == nil {
 		wakePending(ctx, lanes, wake)
 	}

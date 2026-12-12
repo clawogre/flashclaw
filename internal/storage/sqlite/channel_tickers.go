@@ -8,7 +8,10 @@ import (
 	"slices"
 	"time"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/db"
 	"flashclaw/internal/timers"
 )
@@ -174,7 +177,7 @@ func (h *TextHistory) claimTickerBatch(ctx context.Context, key conversation.Key
 			if err := h.check(ctx, key); err != nil {
 				return err
 			}
-			return h.store.write(ctx, func(q *db.Queries) error {
+			err := h.store.write(ctx, func(q *db.Queries) error {
 				current, err := q.GetGeneration(ctx, h.scope.id)
 				if err != nil {
 					return err
@@ -184,15 +187,27 @@ func (h *TextHistory) claimTickerBatch(ctx context.Context, key conversation.Key
 				}
 				return deleteTickerEvents(ctx, q, h.scope.id, events)
 			})
+			for _, event := range events {
+				servicelog.Debug(ctx, "dispatched ticker event cleanup finished", zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
+					zap.Bool("removed", err == nil), zap.Error(err))
+			}
+			return err
 		})
 	}
-	return h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
+	id, committed, err := h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
+	for _, event := range events {
+		servicelog.Debug(ctx, "ticker event claim finished", zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
+			zap.String("name", event.Name), zap.Time("scheduled_at", time.Unix(0, event.ScheduledAt)), zap.Int64("sqlite_turn_id", id),
+			zap.Int64("generation", target.Generation), zap.Bool("claimed", err == nil && slices.ContainsFunc(committed, func(got TimerEvent) bool { return got.ID == event.ID })),
+			zap.Bool("retain_until_ack", target.RetainUntilAck), zap.Error(err))
+	}
+	return id, committed, err
 }
 
 // WorkSource gives the scheduler authorized native identities. Target IDs
 // are scheduler bookkeeping and confer no authority to open a conversation.
 func (c *Channels) WorkSource(channel, connector, principal string, authorize Authorize, wake func(context.Context, ScopedIdentity, bool)) timers.Source {
-	return timers.Source{Discover: func(ctx context.Context, now time.Time, cursor int64) ([]timers.Target, int64, error) {
+	return timers.Source{Name: channel, Discover: func(ctx context.Context, now time.Time, cursor int64) ([]timers.Target, int64, error) {
 		page, next, err := c.store.AuthorizedPage(ctx, channel, connector, principal, cursor, 32, authorize)
 		if err != nil {
 			return nil, cursor, err
