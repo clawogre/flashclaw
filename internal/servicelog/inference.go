@@ -70,8 +70,8 @@ func WithRequest(ctx context.Context) context.Context {
 }
 
 // InferenceAttempt describes a single dispatch, including its protocol frames.
-// It is owned by the dispatch goroutine. No wire contents or headers enter this
-// metadata logger: attachment bytes and opaque provider fields are not logged.
+// It is owned by the dispatch goroutine. Stream events carry metadata only.
+// JSON body records accept text already checked by the provider boundary.
 type InferenceAttempt struct {
 	log     *zap.Logger
 	frames  int
@@ -159,4 +159,26 @@ func (a *InferenceAttempt) Finish(phase, reason string, err error) {
 	}
 	a.log.Debug("model request finished", zap.Time("event_at", at), zap.String("outcome", outcome), zap.String("phase", phase),
 		zap.String("reason", reason), zap.String("error_type", fmt.Sprintf("%T", err)), zap.Int("frames", a.frames), zap.Duration("elapsed", at.Sub(a.started)))
+}
+
+// JSONBody records a JSON endpoint's body as text so malformed responses and
+// exact formatting survive. Only call it with attachment bodies removed.
+func (a *InferenceAttempt) JSONBody(direction, contentType, body, outcome string, size int, err error) {
+	if a == nil {
+		return
+	}
+	fields := []zap.Field{zap.String("direction", direction), zap.String("content_type", contentType),
+		zap.String("outcome", outcome), zap.Int("body_bytes", size), zap.Error(err)}
+	if outcome == "complete" {
+		fields = append(fields, zap.String("body", body))
+	}
+	a.log.Debug("model JSON body", fields...)
+}
+
+// JSONFailure logs the original transport or parse error before it is mapped
+// to an error intended for a chat. No request headers are recorded.
+func (a *InferenceAttempt) JSONFailure(phase, outcome string, err error) {
+	if a != nil {
+		a.log.Debug("model JSON failure", zap.String("phase", phase), zap.String("outcome", outcome), zap.Error(err))
+	}
 }
