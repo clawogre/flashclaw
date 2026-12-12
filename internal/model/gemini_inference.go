@@ -156,6 +156,9 @@ func (r *openAIRequest) appendGeminiHistory(message conversation.Message) {
 
 var (
 	errGeminiStream          = errors.New("invalid or incomplete Gemini stream")
+	errGeminiMalformedFrame  = fmt.Errorf("%w: malformed JSON frame", errGeminiStream)
+	errGeminiProviderFrame   = fmt.Errorf("%w: provider error frame", errGeminiStream)
+	errGeminiRejectedFrame   = fmt.Errorf("%w: rejected frame", errGeminiStream)
 	errGeminiRequestTooLarge = errors.New("Gemini request exceeds size limit")
 )
 
@@ -171,7 +174,18 @@ func (g *Gemini) chat(ctx context.Context, body []byte, strict bool, operation, 
 			phase = ""
 		}
 		generation.Interrupted(err)
-		attempt.Finish(phase, "", err)
+		reason := ""
+		switch {
+		case errors.Is(err, errGeminiMalformedFrame):
+			reason = "malformed_frame"
+		case errors.Is(err, errGeminiProviderFrame):
+			reason = "provider_error_frame"
+		case errors.Is(err, errGeminiRejectedFrame):
+			reason = "rejected_frame"
+		case errors.Is(err, errGeminiStream):
+			reason = "invalid_stream"
+		}
+		attempt.Finish(phase, reason, err)
 		generation.End(phase, "")
 	}()
 	// Do not echo the configured credential even if it entered session history.
@@ -289,7 +303,7 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 		value = bytes.TrimPrefix(value, []byte(" "))
 		if string(field) == "event" && string(value) == "error" {
 			attempt.StreamFrame(time.Now(), "error", 0)
-			return openAIChoice{}, errGeminiStream
+			return openAIChoice{}, errGeminiProviderFrame
 		}
 		if string(field) == "data" {
 			if hasData {
@@ -310,10 +324,17 @@ func (g *Gemini) readStream(body io.Reader, name string, generation *tracing.Gen
 		raw := data.Bytes()
 		var event geminiEvent
 		var decoded any
-		if jsonv2.Unmarshal(raw, &event) != nil || jsonv2.Unmarshal(raw, &decoded) != nil ||
-			len(event.Error) != 0 || copilotValueContains(decoded, g.key, false) {
+		if jsonv2.Unmarshal(raw, &event) != nil || jsonv2.Unmarshal(raw, &decoded) != nil {
 			attempt.StreamFrame(arrived, "malformed", len(raw))
-			return openAIChoice{}, errGeminiStream
+			return openAIChoice{}, errGeminiMalformedFrame
+		}
+		if len(event.Error) != 0 {
+			attempt.StreamFrame(arrived, "error", len(raw))
+			return openAIChoice{}, errGeminiProviderFrame
+		}
+		if copilotValueContains(decoded, g.key, false) {
+			attempt.StreamFrame(arrived, "rejected", len(raw))
+			return openAIChoice{}, errGeminiRejectedFrame
 		}
 		requiresSignature = requiresSignature || strings.HasPrefix(event.ModelVersion, "gemini-3")
 		if event.Usage != (geminiUsage{}) {

@@ -116,6 +116,8 @@ func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, lim
 		return 0, errors.New("invalid ticker batch size")
 	}
 	var events []firedTicker
+	var deferred *db.GetDueTickerRow
+	var pending int64
 	err := s.write(ctx, func(q *db.Queries) error {
 		count, err := q.CountTickerEvents(ctx, scope.id)
 		if err != nil {
@@ -130,8 +132,26 @@ func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, lim
 				return err
 			}
 		}
+		pending = count + int64(len(events))
+		if pending >= maxPendingEvents {
+			plan, err := q.GetDueTicker(ctx, db.GetDueTickerParams{ConversationID: scope.id, NowAt: now.UnixNano()})
+			switch {
+			case err == nil:
+				deferred = &plan
+			case errors.Is(err, sql.ErrNoRows):
+			default:
+				// This is an observability-only lookup. It must not roll back
+				// otherwise successful scheduling or change which events fire.
+				servicelog.Debug(ctx, "ticker deferred occurrence lookup failed", zap.Int64("conversation_id", scope.id), zap.Error(err))
+			}
+		}
 		return nil
 	})
+	if err == nil && deferred != nil {
+		servicelog.Debug(ctx, "ticker due occurrence deferred", zap.Int64("conversation_id", scope.id),
+			zap.String("name", deferred.Name), zap.Time("scheduled_at", time.Unix(0, deferred.NextAt)),
+			zap.String("reason", "pending_queue_full"), zap.Int64("pending_events", pending), zap.Int64("pending_limit", maxPendingEvents))
+	}
 	for _, event := range events {
 		servicelog.Debug(ctx, "ticker due occurrence processed", zap.Int64("conversation_id", scope.id),
 			zap.String("name", event.name), zap.Time("scheduled_at", time.Unix(0, event.scheduledAt)), zap.Time("processed_at", event.processedAt),

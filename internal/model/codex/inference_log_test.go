@@ -46,7 +46,7 @@ func TestInferenceLogSeparatesInterruptedAndCompletedStreams(t *testing.T) {
 		daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
 		require.NoError(t, err)
 		defer func() { assert.NoError(t, daily.Close()) }()
-		ctx := servicelog.WithTurn(servicelog.WithLogger(t.Context(), daily.Logger()), "fixture-turn")
+		ctx := servicelog.WithRequest(servicelog.WithTurn(servicelog.WithLogger(t.Context(), daily.Logger()), "fixture-turn"))
 		read := func(body io.Reader) error {
 			attempt := servicelog.StartInference(ctx, "x-proxy", "model.complete", "fixture-model", 123, 0)
 			attempt.HTTP(200)
@@ -72,7 +72,7 @@ func TestInferenceLogSeparatesInterruptedAndCompletedStreams(t *testing.T) {
 		type row struct {
 			Message  string    `json:"msg"`
 			TurnID   string    `json:"turn_id"`
-			Series   string    `json:"request_series"`
+			Series   string    `json:"request_id"`
 			Attempt  int       `json:"attempt"`
 			Sequence int       `json:"sequence"`
 			Kind     string    `json:"frame_type"`

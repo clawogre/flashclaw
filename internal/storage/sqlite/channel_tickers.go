@@ -207,7 +207,7 @@ func (h *TextHistory) claimTickerBatch(ctx context.Context, key conversation.Key
 // WorkSource gives the scheduler authorized native identities. Target IDs
 // are scheduler bookkeeping and confer no authority to open a conversation.
 func (c *Channels) WorkSource(channel, connector, principal string, authorize Authorize, wake func(context.Context, ScopedIdentity, bool)) timers.Source {
-	return timers.Source{Discover: func(ctx context.Context, now time.Time, cursor int64) ([]timers.Target, int64, error) {
+	return timers.Source{Name: channel, Discover: func(ctx context.Context, now time.Time, cursor int64) ([]timers.Target, int64, error) {
 		page, next, err := c.store.AuthorizedPage(ctx, channel, connector, principal, cursor, 32, authorize)
 		if err != nil {
 			return nil, cursor, err

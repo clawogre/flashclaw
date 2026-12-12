@@ -42,8 +42,9 @@ func (h *TextHistory) prepareTickerEvents(ctx context.Context, key conversation.
 	for i := range events {
 		event := &events[i]
 		if needed := tickerEventWireSize(toTickerEvent(*event)) + 1; bounded && room < needed {
-			h.logTickerEventDeferred(ctx, events[i:], "request_budget_before_command", room, needed)
-			return tickerBatchPrefix(events, i)
+			reason := tickerWireBudget(needed, room)
+			h.logTickerDeferralAndFollowers(ctx, events[i:], "request_budget_before_command", reason)
+			return tickerBatchPrefix(events, i, reason)
 		}
 		if event.Command != nil && event.Result != nil {
 			h.logTickerCommandReuse(ctx, *event, target)
@@ -53,11 +54,13 @@ func (h *TextHistory) prepareTickerEvents(ctx context.Context, key conversation.
 				return nil, err
 			}
 		}
-		room -= tickerEventWireSize(toTickerEvent(*event)) + 1
-		if bounded && room < 0 {
-			h.logTickerEventDeferred(ctx, events[i:], "request_budget_after_command", room, 0)
-			return tickerBatchPrefix(events, i)
+		needed := tickerEventWireSize(toTickerEvent(*event)) + 1
+		if bounded && room < needed {
+			reason := tickerWireBudget(needed, room)
+			h.logTickerDeferralAndFollowers(ctx, events[i:], "request_budget_after_command", reason)
+			return tickerBatchPrefix(events, i, reason)
 		}
+		room -= needed
 	}
 	return events, nil
 }
@@ -67,6 +70,7 @@ func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key,
 		return probe(h.renderTicker(toTickerEvents(events[:size])))
 	}
 	cached := make([]bool, len(events))
+	lastBudgetErr := conversation.ErrTickerRequestRoom
 	for i := range events {
 		event := &events[i]
 		cached[i] = event.Command != nil && event.Result != nil
@@ -79,7 +83,8 @@ func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key,
 			if !errors.Is(err, conversation.ErrTickerRequestRoom) {
 				return nil, err
 			}
-			h.logTickerEventDeferred(ctx, events[i:], "provider_request_probe_before_command", 0, 0)
+			h.logTickerDeferralAndFollowers(ctx, events[i:], "provider_request_probe_before_command", err)
+			lastBudgetErr = err
 			events = events[:i]
 			break
 		}
@@ -100,17 +105,24 @@ func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key,
 		if !errors.Is(err, conversation.ErrTickerRequestRoom) {
 			return nil, err
 		}
-		h.logTickerEventDeferred(ctx, events[size-1:size], "provider_request_probe_after_command", 0, 0)
+		h.logTickerEventDeferred(ctx, events[size-1], "provider_request_probe_after_command", conversation.RequestBudgetLogFields(err)...)
+		lastBudgetErr = err
 	}
-	return nil, conversation.ErrTickerRequestRoom
+	return nil, lastBudgetErr
 }
 
-func (h *TextHistory) logTickerEventDeferred(ctx context.Context, events []TimerEvent, reason string, room, needed int) {
-	for _, event := range events {
-		servicelog.Debug(ctx, "ticker event deferred", zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
-			zap.Time("scheduled_at", time.Unix(0, event.ScheduledAt)), zap.String("reason", reason),
-			zap.Int("request_room_bytes", room), zap.Int("needed_bytes", needed))
+func (h *TextHistory) logTickerDeferralAndFollowers(ctx context.Context, events []TimerEvent, reason string, err error) {
+	first := events[0]
+	h.logTickerEventDeferred(ctx, first, reason, conversation.RequestBudgetLogFields(err)...)
+	for _, event := range events[1:] {
+		h.logTickerEventDeferred(ctx, event, "prior_event_deferred", zap.Int64("blocking_event_id", first.ID))
 	}
+}
+
+func (h *TextHistory) logTickerEventDeferred(ctx context.Context, event TimerEvent, reason string, details ...zap.Field) {
+	fields := []zap.Field{zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
+		zap.Time("scheduled_at", time.Unix(0, event.ScheduledAt)), zap.String("reason", reason)}
+	servicelog.Debug(ctx, "ticker event deferred", append(fields, details...)...)
 }
 
 func (h *TextHistory) logTickerCommandReuse(ctx context.Context, event TimerEvent, target EventTarget) {
@@ -119,9 +131,14 @@ func (h *TextHistory) logTickerCommandReuse(ctx context.Context, event TimerEven
 		zap.Time("originally_started_at", event.Result.StartedAt), zap.String("status", event.Result.Status))
 }
 
-func tickerBatchPrefix(events []TimerEvent, size int) ([]TimerEvent, error) {
+func tickerWireBudget(needed, room int) error {
+	return &conversation.RequestBudgetExceeded{Cause: conversation.ErrTickerRequestRoom,
+		Check: "ticker_event_wire_estimate", Unit: "estimated_bytes", Value: int64(needed), Limit: int64(room)}
+}
+
+func tickerBatchPrefix(events []TimerEvent, size int, budgetErr error) ([]TimerEvent, error) {
 	if size == 0 {
-		return nil, conversation.ErrTickerRequestRoom
+		return nil, budgetErr
 	}
 	return events[:size], nil
 }

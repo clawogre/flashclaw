@@ -226,6 +226,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		return m.encodeInference(req, "model.complete", input, imageParts)
 	}
 	firstRequest := true
+	requestLogCtx := servicelog.WithRequest(ctx)
 	for ctx.Err() == nil {
 		prompt, err := turnTools.WithSkillCatalog(m.prompt)
 		if err != nil {
@@ -241,7 +242,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			request["input"] = candidate
 			_, err := m.encodeInference(request, "model.complete", candidate, imageParts)
 			if model.IsLocalImageOverflow(err) || errors.Is(err, errCodexRequestTooLarge) {
-				return conversation.ErrTickerRequestRoom
+				return conversation.TickerRequestOverBudget(err)
 			}
 			return err
 		})
@@ -264,7 +265,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 		}
 		var calls []responseItem
-		completed, err := m.completeRound(ctx, body, options, func(completed completion) error {
+		completed, err := m.completeRound(requestLogCtx, body, options, func(completed completion) error {
 			var err error
 			if ctx.Err() == nil {
 				followUps, err = conversation.TakeFollowUps(ctx)
@@ -308,6 +309,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if err != nil {
 			return "", err
 		}
+		requestLogCtx = servicelog.WithRequest(ctx)
 		if err := conversation.AcknowledgeTickerRequest(ctx); err != nil {
 			return "", err
 		}
@@ -510,7 +512,7 @@ func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error
 			return nil, err
 		}
 	} else if len(b) > maxCodexRequestBytes {
-		return nil, errCodexRequestTooLarge
+		return nil, &conversation.RequestBudgetExceeded{Cause: errCodexRequestTooLarge, Check: "codex_request_wire", Unit: "bytes", Value: int64(len(b)), Limit: maxCodexRequestBytes}
 	}
 	return b, nil
 }
