@@ -26,6 +26,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
@@ -89,7 +90,7 @@ func shellCompletionWorkspace(t *testing.T) string {
 	return t.TempDir()
 }
 
-func startShellBotFixture(t *testing.T, ctx context.Context, provider conversation.Model, channels *sqlite.Channels, key conversation.Key, workspace string) (chan<- []models.Update, <-chan contextTestOutput, func()) {
+func startShellBotFixture(t *testing.T, ctx context.Context, provider conversation.Model, channels *sqlite.Channels, key conversation.Key, workspace string, logger *zap.Logger) (chan<- []models.Update, <-chan contextTestOutput, func()) {
 	t.Helper()
 	batches := make(chan []models.Update, 4)
 	outputs := make(chan contextTestOutput, 32)
@@ -111,7 +112,7 @@ func startShellBotFixture(t *testing.T, ctx context.Context, provider conversati
 	ctx, cancel := context.WithCancel(tools.WithShellHandoffDelayForTest(ctx, 0))
 	done := make(chan error, 1)
 	go func() {
-		done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, 710, provider, channels, zap.NewNop(), workspace, "", opts...)
+		done <- RunScoped(ctx, contextTestToken, []int64{key.ChatID}, 710, provider, channels, logger, workspace, "", opts...)
 	}()
 	stop := sync.OnceFunc(func() {
 		cancel()
@@ -388,7 +389,7 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			workspace := shellCompletionWorkspace(t)
 			_, channels := storetest.Open(t, t.TempDir())
 			key := conversation.Key{ChatID: -40, ThreadID: tickerTestKey.ThreadID}
-			batches, outputs, _ := startShellBotFixture(t, ctx, provider, channels, key, workspace)
+			batches, outputs, _ := startShellBotFixture(t, ctx, provider, channels, key, workspace, zap.NewNop())
 			send := func(id int64, thread int, text string) {
 				batches <- []models.Update{update(id, int(id), thread, key.ChatID, 710, text)}
 			}
@@ -731,11 +732,17 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	}
 	require.NoError(t, previous.Close())
 	_, current := storetest.Open(t, dir)
-	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, key, workspace)
+	logDir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(ctx, logDir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	batches, outputs, stopBot := startShellBotFixture(t, ctx, provider, current, key, workspace, daily.Logger())
+	defer stopBot()
 	req := waitTicker(t, ctx, requests)
 	checkTelegramToolCatalog(t, req)
 	checkLiveShellEvents(t, req, shellEvent(completed, 9), shellEvent(older, 11))
-	req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
+	req.reply <- tickerTestResponse{text: "Shared fixture reply"}
+	waitShellFixtureAnswer(t, ctx, outputs, scope.ThreadID, "Shared fixture reply")
 	batches <- []models.Update{update(1, 1, scope.ThreadID, scope.ChatID, 710, "Check the interrupted jobs")}
 	req = waitTicker(t, ctx, requests)
 	checkLiveShellEvents(t, req)
@@ -748,6 +755,25 @@ func TestTelegramShellCompletionStartupRecovery(t *testing.T) {
 	req.reply <- tickerTestResponse{text: "Status checked"}
 	waitShellFixtureAnswer(t, ctx, outputs, scope.ThreadID, "Status checked")
 	stopBot()
+	paths, err := filepath.Glob(filepath.Join(logDir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	log, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	acks := make(map[string]int)
+	for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
+		var row struct {
+			Message   string `json:"msg"`
+			JobID     string `json:"job_id"`
+			MessageID int    `json:"message_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		if row.Message == "shell completion delivery acknowledged" {
+			require.NotContains(t, acks, row.JobID)
+			acks[row.JobID] = row.MessageID
+		}
+	}
+	assert.Equal(t, map[string]int{completed: 801, older: 801}, acks)
 	if data, err := os.ReadFile(filepath.Join(workspace, "launch-count")); err != nil || string(data) != "once" {
 		t.Fatalf("fixture launch count = %q, %v", data, err)
 	}
@@ -927,4 +953,77 @@ func TestShellExitPreviewMatchesStartAndQueryOnWire(t *testing.T) {
 			}
 		}
 	})
+}
+
+func TestTelegramShellLifecycleIsReconstructibleFromFile(t *testing.T) {
+	ctx, requests, provider := tickerTestModel(t, "openai")
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(ctx, dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	logger := daily.Logger()
+	ctx = servicelog.WithLogger(ctx, logger)
+	workspace := shellCompletionWorkspace(t)
+	_, channels := storetest.Open(t, t.TempDir())
+	key := conversation.Key{ChatID: -40, ThreadID: tickerTestKey.ThreadID}
+	batches, outputs, stop := startShellBotFixture(t, ctx, provider, channels, key, workspace, logger)
+	defer stop()
+	batches <- []models.Update{update(1, 1, key.ThreadID, key.ChatID, 710, "Run a synthetic task")}
+	req := waitTicker(t, ctx, requests)
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{startShellFixtureCall("release", 7)}}
+	req = waitTicker(t, ctx, requests)
+	id := shellFixtureJob(t, req, "release", conversation.ShellRunning).ID
+	req.reply <- tickerTestResponse{text: "Fixture started"}
+	waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "Fixture started")
+	releaseShellFixture(t, workspace, "release")
+	req = waitTicker(t, ctx, requests)
+	checkLiveShellEvents(t, req, shellEvent(id, 7))
+	req.reply <- tickerTestResponse{calls: []tickerTestCall{shellStatusCall("status", id)}}
+	req = waitTicker(t, ctx, requests)
+	req.reply <- tickerTestResponse{text: "Fixture completed"}
+	waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "Fixture completed")
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	var log []byte
+	require.Eventually(t, func() bool {
+		body, readErr := os.ReadFile(paths[0])
+		if readErr != nil || !strings.Contains(string(body), `"msg":"shell completion delivery acknowledged"`) {
+			return false
+		}
+		log = body
+		return true
+	}, 5*time.Second, 10*time.Millisecond)
+	stop()
+	want := []string{"shell process started", "shell job handed to background", "background shell process finished",
+		"background shell result persistence finished", "background shell exit claim finished",
+		"shell job query finished", "shell completion delivery acknowledged"}
+	var got []string
+	for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
+		var row struct {
+			Message   string `json:"msg"`
+			JobID     string `json:"job_id"`
+			ExitCode  *int   `json:"exit_code"`
+			MessageID int    `json:"message_id"`
+			Thread    int    `json:"thread_id"`
+			Queued    bool   `json:"exit_queued"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		if row.JobID != id || !slices.Contains(want, row.Message) {
+			continue
+		}
+		got = append(got, row.Message)
+		switch row.Message {
+		case "background shell process finished", "shell job query finished":
+			require.NotNil(t, row.ExitCode)
+			assert.Equal(t, 7, *row.ExitCode)
+		case "background shell result persistence finished":
+			assert.True(t, row.Queued)
+		case "shell completion delivery acknowledged":
+			assert.Equal(t, 801, row.MessageID)
+			assert.Equal(t, key.ThreadID, row.Thread)
+		}
+	}
+	assert.Equal(t, want, got)
+	assert.Contains(t, string(log), `"msg":"background shell wake requested","job_id":"`+id+`"`)
 }

@@ -741,7 +741,27 @@ func sendNoticePost(ctx context.Context, api *lark.Client, in incoming, content 
 }
 
 func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content string) error {
-	_, _, err := createMessage(ctx, api, chat, uuidKey, "post", content)
+	id, actualChat, err := createMessage(ctx, api, chat, uuidKey, "post", content)
+	if jobID, ok := strings.CutPrefix(uuidKey, shellCompletionPostPrefix); ok {
+		fields := []zap.Field{zap.String("job_id", jobID), zap.String("chat_id", chat), zap.Error(err)}
+		fields = append(fields, zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))
+		var reason string
+		switch {
+		case err != nil:
+			reason = "receipt_unconfirmed"
+		case !messageID.MatchString(id):
+			reason = "invalid_message_id"
+		case actualChat == "":
+			reason = "receipt_chat_missing"
+		case actualChat != chat:
+			reason = "receipt_chat_mismatch"
+		}
+		if reason != "" {
+			servicelog.Debug(ctx, "shell completion delivery unconfirmed", append(fields, zap.String("reason", reason))...)
+		} else {
+			servicelog.Debug(ctx, "shell completion delivery acknowledged", fields...)
+		}
+	}
 	return err
 }
 

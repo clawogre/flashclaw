@@ -5,8 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -22,6 +25,8 @@ import (
 
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
@@ -35,18 +40,25 @@ const (
 
 func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name                                       string
+		name, badReceipt                           string
 		group, uncertain, revoke, silent, slowCard bool
 	}{
 		{name: "authorized private chat"},
 		{name: "authorized group", group: true},
 		{name: "unconfirmed receipt", uncertain: true},
+		{name: "invalid receipt message ID", badReceipt: "invalid_message_id"},
+		{name: "missing receipt chat", badReceipt: "receipt_chat_missing"},
+		{name: "wrong receipt chat", badReceipt: "receipt_chat_mismatch"},
 		{name: "revoked before post", group: true, revoke: true},
 		{name: "silent completion", silent: true},
 		{name: "formal reply does not wait for card receipt", slowCard: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, daily.Close()) }()
+			ctx := servicelog.WithLogger(t.Context(), daily.Logger())
 			store, channels := storetest.Open(t, t.TempDir())
 			evt := fixtureEvent(t)
 			if tc.group {
@@ -112,7 +124,20 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					if tc.uncertain {
 						return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 					}
-					return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_fixture"}}`), nil
+					receipt := map[string]string{"message_id": "om_fixture", "chat_id": in.chat}
+					switch tc.badReceipt {
+					case "invalid_message_id":
+						receipt["message_id"] = "bad-id"
+					case "receipt_chat_missing":
+						delete(receipt, "chat_id")
+					case "receipt_chat_mismatch":
+						receipt["chat_id"] = "oc_other"
+					}
+					body, err := json.Marshal(map[string]any{"code": 0, "data": receipt})
+					if err != nil {
+						return nil, err
+					}
+					return tickerFixtureResponse(string(body)), nil
 				})))
 			cfg := fixtureConfig
 			cfg.GroupChatIDs = slices.Clone(cfg.GroupChatIDs)
@@ -225,6 +250,25 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			assert.Equal(t, wantPosts, posts.Load())
 			assert.Equal(t, cardCount, cards.Load())
 			assert.Equal(t, turns, handoffFixtureTurns(t, store, mapping))
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			require.Len(t, paths, 1)
+			log, err := os.ReadFile(paths[0])
+			require.NoError(t, err)
+			assert.Contains(t, string(log), `"job_id":"completed"`)
+			assert.Contains(t, string(log), `"msg":"background shell exit claim finished"`)
+			if tc.uncertain || tc.badReceipt != "" {
+				if tc.badReceipt != "" {
+					assert.Contains(t, string(log), `"reason":"`+tc.badReceipt+`"`)
+				}
+				assert.Contains(t, string(log), `"msg":"shell completion delivery unconfirmed"`)
+				assert.NotContains(t, string(log), `"msg":"shell completion delivery acknowledged"`)
+			} else if wantPosts == 1 {
+				assert.Contains(t, string(log), `"msg":"shell completion delivery acknowledged"`)
+				assert.Contains(t, string(log), `"message_id":"om_fixture"`)
+			} else {
+				assert.NotContains(t, string(log), `"msg":"shell completion delivery acknowledged"`)
+			}
 		})
 	}
 }
@@ -603,4 +647,42 @@ func processShellWake(t *testing.T, ctx context.Context, q *inbox, mapping feish
 	require.Equal(t, mapping, receive(t, done))
 	q.workers.Wait()
 	q.handleShell = handle
+}
+
+func TestFeishuClaimedShellLogsPreparationFailure(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(ctx, dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	ctx = servicelog.WithLogger(ctx, daily.Logger())
+	store, channels := storetest.Open(t, t.TempDir())
+	mapping := seedShellRecoveryMapping(t, store, "oc_fixture", false)
+	seedPendingFeishuShell(t, store, mapping, "completed")
+	var revoked bool
+	denied := errors.New("synthetic authorization revoked")
+	lane, err := channels.BindExisting(ctx, feishuIdentity(mapping.Scope), mapping.Key, nil, func(context.Context, sqlite.Identity) error {
+		if revoked {
+			return denied
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, lane.Close()) }()
+	generation, err := lane.History.ShellGeneration(ctx, mapping.Key)
+	require.NoError(t, err)
+	row, events, err := lane.History.ClaimShellExits(ctx, conversation.ShellJobScope{Key: mapping.Key, Generation: generation}, 0, 1)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	revoked = true
+	b := bot{scoped: lane}
+	require.ErrorIs(t, b.replyToClaimedShellCompletion(ctx, mapping, lane.Session, row, events[0], generation), denied)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	require.Len(t, paths, 1)
+	body, err := os.ReadFile(paths[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(body), `"msg":"shell completion delivery skipped","job_id":"completed","stage":"bind_tickers","reason":"scope_authorization_failed"`)
+	assert.Contains(t, string(body), denied.Error())
+	assert.NotContains(t, string(body), `"msg":"shell completion delivery acknowledged"`)
 }

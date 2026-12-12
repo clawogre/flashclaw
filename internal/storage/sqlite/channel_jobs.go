@@ -7,7 +7,10 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -96,6 +99,8 @@ func (j *ChannelJobs) RecordShellExit(ctx context.Context, scope conversation.Sh
 	if errors.Is(err, ErrConflict) {
 		generation, readErr := j.ShellGeneration(ctx, scope.Key)
 		if readErr == nil && scope.Generation != generation {
+			servicelog.Debug(ctx, "background shell result persistence skipped", zap.String("job_id", job.ID),
+				zap.String("reason", "generation_changed"), zap.Int64("job_generation", scope.Generation), zap.Int64("current_generation", generation))
 			return false, nil
 		}
 	}

@@ -31,8 +31,9 @@ type shellResult struct {
 }
 
 type shellWaitResult struct {
-	job conversation.ShellJob
-	err error
+	exitObservedAt time.Time
+	job            conversation.ShellJob
+	err            error
 }
 
 func (r shellWaitResult) syncResult() (any, error) {
