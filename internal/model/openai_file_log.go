@@ -24,12 +24,17 @@ func logOpenAIJSONBody(attempt *servicelog.InferenceAttempt, direction, contentT
 		outcome = "size_limit"
 	case !isJSONLogMedia(contentType) || !isDiagnosticText(string(body)):
 		outcome = "non_text"
-	case !json.Valid(body) && ambiguousAttachmentText(string(body)):
-		// A malformed quoted string may hide an escaped attachment boundary.
-		outcome = "attachment_format_unverified"
 	default:
+		valid := json.Valid(body)
+		if !valid && ambiguousAttachmentText(string(body)) {
+			// A malformed string may hide an escaped attachment boundary.
+			outcome = "attachment_format_unverified"
+			break
+		}
 		text = redactInlineData(string(body), fileLogDataURL, "${1}[attachment omitted]")
-		text = redactOpenAIFileFields(text)
+		if valid {
+			text = redactOpenAIFileFields(text)
+		}
 	}
 	attempt.JSONBody(direction, contentType, text, outcome, len(body), readErr)
 }
@@ -48,30 +53,55 @@ func ambiguousAttachmentText(body string) bool {
 		strings.Contains(body, `"input_audio"`) || strings.Contains(body, `"audio"`)
 }
 
-// Copy the original text apart from known inline attachment fields. Read
-// complete quoted tokens rather than searching inside a prompt or tool output.
+// Splice only the known attachment values in valid JSON, without remarshal.
+// In particular, ordinary text fields named "data" must remain intact.
 func redactOpenAIFileFields(body string) string {
+	if !strings.Contains(body, `\`) && !ambiguousAttachmentText(body) {
+		return body
+	}
+	type scope struct {
+		object, nextKey, audio bool
+		key                    string
+	}
+	dec := json.NewDecoder(strings.NewReader(body))
+	dec.UseNumber()
+	var stack []scope
 	var out strings.Builder
 	start := 0
-	tokens := diagnosticJSONString.FindAllStringIndex(body, -1)
-	for i := 0; i+1 < len(tokens); i++ {
-		key, value := tokens[i], tokens[i+1]
-		if strings.TrimSpace(body[key[1]:value[0]]) != ":" {
+	for {
+		before := int(dec.InputOffset())
+		token, err := dec.Token()
+		if err != nil {
+			break // The caller established that the JSON is valid.
+		}
+		if token == json.Delim('}') || token == json.Delim(']') {
+			stack = stack[:len(stack)-1]
 			continue
 		}
-		raw := body[key[0]:key[1]]
-		field := raw[1 : len(raw)-1]
-		if strings.Contains(field, `\`) {
-			if json.Unmarshal([]byte(raw), &field) != nil {
+		key := ""
+		if len(stack) > 0 && stack[len(stack)-1].object {
+			parent := &stack[len(stack)-1]
+			if parent.nextKey {
+				parent.key, _ = token.(string)
+				parent.nextKey = false
 				continue
 			}
+			parent.nextKey = true
+			key = parent.key
+			_, isString := token.(string)
+			if isString && (key == "b64_json" || key == "file_data" || key == "data" && parent.audio) {
+				end := int(dec.InputOffset())
+				quote := before + strings.IndexByte(body[before:end], '"')
+				out.WriteString(body[start:quote])
+				out.WriteString(`"[attachment omitted]"`)
+				start = end
+			}
 		}
-		switch field {
-		case "file_data", "b64_json":
-			out.WriteString(body[start:value[0]])
-			out.WriteString(`"[attachment omitted]"`)
-			start = value[1]
-			i++
+		switch token {
+		case json.Delim('{'):
+			stack = append(stack, scope{object: true, nextKey: true, audio: key == "audio" || key == "input_audio"})
+		case json.Delim('['):
+			stack = append(stack, scope{})
 		}
 	}
 	if start == 0 {
