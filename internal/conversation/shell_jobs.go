@@ -50,10 +50,17 @@ type ShellJobOutput struct {
 	Truncated bool   `json:"truncated"`
 }
 
+// ShellJobLastLines is a live-only snapshot; it is not stored with the job.
+type ShellJobLastLines struct {
+	StdoutLastLine *string `json:"stdout_last_line"`
+	StderrLastLine *string `json:"stderr_last_line"`
+}
+
 type ShellJob struct {
-	ID       string        `json:"id"`
-	Name     string        `json:"-"`
-	State    ShellJobState `json:"state"`
-	ExitCode *int          `json:"exit_code,omitempty"`
+	LastLines *ShellJobLastLines `json:"-"`
+	ID        string             `json:"id"`
+	Name      string             `json:"-"`
+	State     ShellJobState      `json:"state"`
+	ExitCode  *int               `json:"exit_code,omitempty"`
 	ShellJobOutput
 }

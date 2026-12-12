@@ -17,7 +17,7 @@ func runTickerCommand(parent context.Context, workspace, command string, timeout
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	p, err := openGuardedShell(workspace, command, "", nil, ctx.Err, utf8.UTFMax-1)
+	p, err := openGuardedShell(workspace, command, "", nil, ctx.Err, utf8.UTFMax-1, false)
 	if err != nil {
 		result.Status = string(conversation.ShellLaunchFailed)
 	} else {
