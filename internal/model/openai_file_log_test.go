@@ -27,7 +27,7 @@ func TestOpenAIJSONFileLog(t *testing.T) {
 		status                      int
 	}{
 		{"success", `{"choices":[], "extension":{"keep":true}}`, `{"choices":[], "extension":{"keep":true}}`, "", 200},
-		{"HTTP error", `{"error":{"message":"data:image\/png;base64,SGVsbG8\/PQ=="},"file":{"filename":"synthetic.txt","file_\u0064ata":"c2Vjb25k", "YXVkaW8"}}`,
+		{"HTTP error", `{"error":{"message":"data:image\/png;base64,SGVsbG8\/PQ=="},"file":{"filename":"synthetic.txt","file_\u0064ata":"c2Vjb25k"}}`,
 			`{"error":{"message":"data:image/png;base64,[attachment omitted]"},"file":{"filename":"synthetic.txt","file_\u0064ata":"[attachment omitted]"}}`, "", 400},
 		{"audio response", `{"choices":[{"message":{"audio":{"id":"fixture-audio","data":"YXVkaW8=","transcript":"keep"}}}],"data":"ordinary text"}`,
 			`{"choices":[{"message":{"audio":{"id":"fixture-audio","data":"[attachment omitted]","transcript":"keep"}}}],"data":"ordinary text"}`, "", 200},
@@ -67,7 +67,7 @@ func TestOpenAIJSONFileLog(t *testing.T) {
 			require.Len(t, paths, 1)
 			file, err := os.ReadFile(paths[0])
 			require.NoError(t, err)
-			for _, marker := range []string{"synthetic-auth-header", "YXR0YWNobWVudA", "SGVsbG8", "c2Vjb25k"} {
+			for _, marker := range []string{"synthetic-auth-header", "YXR0YWNobWVudA", "SGVsbG8", "c2Vjb25k", "YXVkaW8"} {
 				assert.NotContains(t, string(file), marker)
 			}
 			var id, failure, diagnostic string
