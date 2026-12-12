@@ -9,7 +9,10 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/config"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/workspace"
 )
@@ -50,18 +53,46 @@ func createStorage(ctx context.Context, path string) error {
 	return sqlite.CreateFresh(ctx, path)
 }
 
-func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) (*sqlite.Store, *os.Root, string, error) {
+func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) (_ *sqlite.Store, _ *os.Root, _ string, result error) {
 	path, err := serviceDatabasePath(cfg, layout)
 	if err != nil {
+		fields := []zap.Field{zap.String("stage", "resolve_path"), zap.String("outcome", "failed"), zap.Error(err)}
+		if configured := strings.TrimSpace(cfg.DBPath); configured != "" {
+			fields = append(fields, zap.String("configured_db_path", configured))
+		}
+		servicelog.Debug(ctx, "workspace database startup finished", fields...)
 		return nil, nil, "", err
 	}
-	if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+	started := time.Now()
+	stage := "database_open"
+	defer func() {
+		outcome := "ready"
+		if result != nil {
+			outcome = "failed"
+		}
+		servicelog.Debug(ctx, "workspace database startup finished", zap.String("db_path", path),
+			zap.String("stage", stage), zap.String("outcome", outcome), zap.Duration("elapsed", time.Since(started)), zap.Error(result))
+	}()
+	_, inspectErr := os.Lstat(path)
+	source := "existing"
+	switch {
+	case errors.Is(inspectErr, os.ErrNotExist):
+		source = "initialize_missing"
+	case inspectErr != nil:
+		source = "inspection_failed"
+	}
+	servicelog.Debug(ctx, "workspace database startup selected", zap.String("db_path", path),
+		zap.String("source", source), zap.Error(inspectErr))
+	if source == "initialize_missing" {
+		stage = "initialize"
 		startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 		err := createStorage(startup, path)
 		cancel()
 		if err != nil {
 			return nil, nil, "", fmt.Errorf("initialize workspace database: %w (see docs/sqlite-cutover.md)", err)
 		}
+		servicelog.Debug(ctx, "workspace database initialization published", zap.String("db_path", path))
+		stage = "database_open"
 	}
 	// Upgrading an existing database can take longer than a startup probe.
 	// Keep the service context so an explicit stop can still cancel migration.
@@ -69,15 +100,18 @@ func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layou
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("open workspace database: %w (see docs/sqlite-cutover.md)", err)
 	}
+	stage = "media_root"
 	mediaPath := path + ".media"
 	root, err := openPrivateDirectory(mediaPath)
 	if errors.Is(err, os.ErrNotExist) {
+		stage = "complete"
 		return store, nil, path, nil
 	}
 	if err != nil {
 		_ = store.Close()
 		return nil, nil, "", fmt.Errorf("open workspace media root: %w", err)
 	}
+	stage = "complete"
 	return store, root, path, nil
 }
 

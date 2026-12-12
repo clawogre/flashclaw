@@ -31,7 +31,7 @@ func TestRestartRecoveryStorage(t *testing.T) {
 				}
 				writer, _, err := openWriter(path, true)
 				require.NoError(t, err)
-				require.NoError(t, prepareSchema(ctx, writer, prior, true))
+				require.NoError(t, prepareSchema(ctx, writer, prior, path, true))
 				_, err = writer.ExecContext(ctx, `INSERT INTO channel_chats
 					(channel,connector_key,principal_key,external_chat_key,chat_kind,display_name)
 					VALUES ('telegram','bot:1','2','-3','group','preserved group')`)
