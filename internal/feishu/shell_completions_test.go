@@ -38,13 +38,18 @@ func seedShellRecoveryMapping(t *testing.T, store *sqlite.Store, chat string, gr
 
 func seedPendingFeishuShell(t *testing.T, store *sqlite.Store, mapping feishuMapping, id string) {
 	t.Helper()
+	seedNamedFeishuShell(t, store, mapping, id, "", 0)
+}
+
+func seedNamedFeishuShell(t *testing.T, store *sqlite.Store, mapping feishuMapping, id, name string, exit int) {
+	t.Helper()
 	ctx := t.Context()
 	scope := resolveFixtureScope(t, store, mapping.Scope)
 	settings, err := store.Settings(ctx, scope)
 	require.NoError(t, err)
-	require.NoError(t, store.StartJob(ctx, scope, settings.Generation, id, ""))
+	require.NoError(t, store.StartJob(ctx, scope, settings.Generation, id, name))
 	require.NoError(t, store.FinishJob(ctx, scope, settings.Generation,
-		conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: new(0)}))
+		conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: &exit}))
 }
 
 func TestQueuedShellCompletionRechecksGenerationAndAccess(t *testing.T) {

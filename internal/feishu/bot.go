@@ -325,7 +325,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		reply, err = session.ReplyAfterRestart(modelCtx)
 	} else {
-		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell)
+		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 		if len(inboundFiles) != 0 {
 			input := conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}

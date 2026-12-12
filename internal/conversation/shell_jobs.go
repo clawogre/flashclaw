@@ -32,17 +32,7 @@ func validShellJobName(name string) bool {
 		})
 }
 
-func ShellJobDisplayName(name string) string {
-	if !validShellJobName(name) {
-		return "未命名任务"
-	}
-	if runes := []rune(name); len(runes) > 10 {
-		return string(runes[:10]) + "…"
-	}
-	return name
-}
-
-// ShellJobProgressName abbreviates only the start and query progress lines.
+// ShellJobProgressName formats the common start, query, and exit preview.
 func ShellJobProgressName(name string) string {
 	if !validShellJobName(name) {
 		return "未命名任务"

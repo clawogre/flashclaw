@@ -11,6 +11,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 const (
@@ -106,10 +107,9 @@ func (c *topicShellCompletions) withSource(ctx context.Context, queue *topicInbo
 }
 
 func reportShellCompletion(report func(progressLine), event conversation.ShellCompletion) {
-	if event.State != conversation.ShellExited {
-		return
+	if line := turnprogress.ShellCompletionLine(event); line != "" {
+		report(progressLine{text: line, literal: true})
 	}
-	report(progressLine{text: "🏁 任务结束：「" + conversation.ShellJobDisplayName(event.Name) + "」", literal: true})
 }
 
 func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, active *pendingQuestion, logger *zap.Logger) {
