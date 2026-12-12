@@ -234,7 +234,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		req["instructions"] = prompt
 		recoverRoom := func(serialize func() ([]byte, error)) ([]byte, error) {
-			return model.EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
+			return model.EncodeWithPrefixRecovery(ctx, serialize, &recoverPrefix, replacePrefix)
 		}
 		requestCtx := conversation.WithTickerRequestProbe(ctx, func(text string) error {
 			candidate := append(input, userInput(text))
@@ -242,7 +242,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			request["input"] = candidate
 			_, err := m.encodeInference(request, "model.complete", candidate, imageParts)
 			if model.IsLocalImageOverflow(err) || errors.Is(err, errCodexRequestTooLarge) {
-				return conversation.ErrTickerRequestRoom
+				return conversation.TickerRequestOverBudget(err)
 			}
 			return err
 		})
@@ -512,7 +512,7 @@ func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error
 			return nil, err
 		}
 	} else if len(b) > maxCodexRequestBytes {
-		return nil, errCodexRequestTooLarge
+		return nil, &conversation.RequestBudgetExceeded{Cause: errCodexRequestTooLarge, Check: "codex_request_wire", Unit: "bytes", Value: int64(len(b)), Limit: maxCodexRequestBytes}
 	}
 	return b, nil
 }

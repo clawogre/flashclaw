@@ -27,6 +27,18 @@ func WithLogger(ctx context.Context, logger *zap.Logger) context.Context {
 	return context.WithValue(ctx, logContextKey{}, logger)
 }
 
+// Debug records a local diagnostic with the existing log turn, if available.
+func Debug(ctx context.Context, message string, fields ...zap.Field) {
+	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
+	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+		return
+	}
+	if id, _ := ctx.Value(turnLogKey{}).(string); id != "" {
+		fields = append(fields, zap.String("turn_id", id))
+	}
+	logger.Debug(message, fields...)
+}
+
 // InheritLogger restores only the service logger across a context boundary.
 func InheritLogger(dst, src context.Context) context.Context {
 	if logger, _ := src.Value(logContextKey{}).(*zap.Logger); logger != nil {

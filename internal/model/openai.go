@@ -232,7 +232,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return nil
 	}
 	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
-		return EncodeWithPrefixRecovery(serialize, &recoverPrefix, replacePrefix)
+		return EncodeWithPrefixRecovery(ctx, serialize, &recoverPrefix, replacePrefix)
 	}
 	allowed := make(map[string]bool)
 	turnTools := tools.ForTurn(ctx, p.tools)
@@ -262,7 +262,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			candidate.Messages = append(candidate.Messages, openAIMessage{Role: "user", Content: &text})
 			_, err := candidate.encodeInference("model.complete", imageParts)
 			if IsLocalImageOverflow(err) || errors.Is(err, errOpenAIToolRequestTooLarge) || errors.Is(err, errGeminiRequestTooLarge) {
-				return conversation.ErrTickerRequestRoom
+				return conversation.TickerRequestOverBudget(err)
 			}
 			return err
 		})
@@ -646,13 +646,14 @@ func (r openAIRequest) encodeForBudget(hasImages bool) ([]byte, error) {
 			return nil, err
 		}
 		if r.gemini && len(body) > geminiInlineLimit {
-			return nil, &LocalImageRequestOverflow{}
+			return nil, &conversation.RequestBudgetExceeded{Cause: &LocalImageRequestOverflow{}, Check: "gemini_inline_wire", Unit: "bytes", Value: int64(len(body)), Limit: geminiInlineLimit}
 		}
-	} else if (r.gemini || len(r.Tools) > 0) && len(body) > r.requestLimit(false) {
+	} else if limit := r.requestLimit(false); (r.gemini || len(r.Tools) > 0) && len(body) > limit {
+		cause := errOpenAIToolRequestTooLarge
 		if r.gemini {
-			return nil, errGeminiRequestTooLarge
+			cause = errGeminiRequestTooLarge
 		}
-		return nil, errOpenAIToolRequestTooLarge
+		return nil, &conversation.RequestBudgetExceeded{Cause: cause, Check: "text_request_wire", Unit: "bytes", Value: int64(len(body)), Limit: int64(limit)}
 	}
 	return body, nil
 }

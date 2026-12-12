@@ -37,18 +37,19 @@ func (h *TextHistory) prepareTickerEvents(ctx context.Context, key conversation.
 	room -= tickerBatchWireOverhead
 	for i := range events {
 		event := &events[i]
-		if bounded && room < tickerEventWireSize(toTickerEvent(*event))+1 {
-			return tickerBatchPrefix(events, i)
+		if needed := tickerEventWireSize(toTickerEvent(*event)) + 1; bounded && room < needed {
+			return tickerBatchPrefix(events, i, tickerWireBudget(needed, room))
 		}
 		if event.Command != nil && event.Result == nil {
 			if err := h.prepareTickerCommand(ctx, key, target, event); err != nil {
 				return nil, err
 			}
 		}
-		room -= tickerEventWireSize(toTickerEvent(*event)) + 1
-		if bounded && room < 0 {
-			return tickerBatchPrefix(events, i)
+		needed := tickerEventWireSize(toTickerEvent(*event)) + 1
+		if bounded && room < needed {
+			return tickerBatchPrefix(events, i, tickerWireBudget(needed, room))
 		}
+		room -= needed
 	}
 	return events, nil
 }
@@ -57,6 +58,7 @@ func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key,
 	fits := func(size int) error {
 		return probe(h.renderTicker(toTickerEvents(events[:size])))
 	}
+	lastBudgetErr := conversation.ErrTickerRequestRoom
 	for i := range events {
 		event := &events[i]
 		if event.Command == nil || event.Result != nil {
@@ -68,6 +70,7 @@ func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key,
 			if !errors.Is(err, conversation.ErrTickerRequestRoom) {
 				return nil, err
 			}
+			lastBudgetErr = err
 			events = events[:i]
 			break
 		}
@@ -83,13 +86,19 @@ func (h *TextHistory) fitTickerEvents(ctx context.Context, key conversation.Key,
 		if !errors.Is(err, conversation.ErrTickerRequestRoom) {
 			return nil, err
 		}
+		lastBudgetErr = err
 	}
-	return nil, conversation.ErrTickerRequestRoom
+	return nil, lastBudgetErr
 }
 
-func tickerBatchPrefix(events []TimerEvent, size int) ([]TimerEvent, error) {
+func tickerWireBudget(needed, room int) error {
+	return &conversation.RequestBudgetExceeded{Cause: conversation.ErrTickerRequestRoom,
+		Check: "ticker_event_wire_estimate", Unit: "estimated_bytes", Value: int64(needed), Limit: int64(room)}
+}
+
+func tickerBatchPrefix(events []TimerEvent, size int, budgetErr error) ([]TimerEvent, error) {
 	if size == 0 {
-		return nil, conversation.ErrTickerRequestRoom
+		return nil, budgetErr
 	}
 	return events[:size], nil
 }

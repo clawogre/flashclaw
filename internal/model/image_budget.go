@@ -3,6 +3,7 @@ package model
 import (
 	"go.uber.org/zap"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/vision"
 )
 
@@ -32,8 +33,8 @@ func (b ImageRequestBudget) Limit() int {
 }
 
 func (b ImageRequestBudget) Check(size int) error {
-	if size > b.Limit() {
-		return &LocalImageRequestOverflow{}
+	if limit := b.Limit(); size > limit {
+		return &conversation.RequestBudgetExceeded{Cause: &LocalImageRequestOverflow{}, Check: "image_request_wire", Unit: "bytes", Value: int64(size), Limit: int64(limit)}
 	}
 	return nil
 }

@@ -4,6 +4,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+
+	"flashclaw/internal/conversation"
 
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/vision"
@@ -41,7 +44,16 @@ func IsBackgroundMemory(operation string) bool {
 // CheckImageTokens estimates the visible JSON structure and text with native
 // image bytes omitted. Each typed image occurrence is charged at auto detail.
 func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]vision.ModelImage, textRequest any, count texttokens.Counter) error {
-	remaining := texttokens.ChatBudget(budget.ChatTokenBudget)
+	limit := texttokens.ChatBudget(budget.ChatTokenBudget)
+	var estimated int64
+	var saturated bool
+	add := func(n int64) {
+		if n > math.MaxInt64-estimated {
+			estimated, saturated = math.MaxInt64, true
+			return
+		}
+		estimated += n
+	}
 	for _, images := range parts {
 		for _, img := range images {
 			w, h := img.Dimensions()
@@ -56,20 +68,18 @@ func (budget ImageRequestBudget) CheckImageTokens(name string, parts map[int][]v
 			if err != nil {
 				return fmt.Errorf("local image token estimate: %w", err)
 			}
-			// Saturate above the limit while still validating every part.
-			if int64(n) > remaining {
-				remaining = -1
-			} else {
-				remaining -= int64(n)
-			}
+			// Saturate only at the numeric limit; keep the measured total
+			// available even after crossing the configured budget.
+			add(int64(n))
 		}
 	}
 	body, err := json.Marshal(textRequest)
 	if err != nil {
 		return errors.New("encode request for token estimation")
 	}
-	if texttokens.Estimate(count, string(body)) > remaining {
-		return &LocalImageTokenOverflow{}
+	add(texttokens.Estimate(count, string(body)))
+	if saturated || estimated > limit {
+		return &conversation.RequestBudgetExceeded{Cause: &LocalImageTokenOverflow{}, Check: "image_request_estimate", Unit: "estimated_tokens", Value: estimated, Limit: limit}
 	}
 	return nil
 }

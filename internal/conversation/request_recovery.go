@@ -33,7 +33,7 @@ func (s *Session) withRequestRecovery(ctx context.Context, id int64, text string
 			if err != nil {
 				return nil, err
 			}
-			result, err := s.compact(ctx, state, false)
+			result, err := s.compact(ctx, state, false, "request_prefix_recovery")
 			if err != nil {
 				return nil, err
 			}

@@ -7,6 +7,9 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
 )
 
@@ -104,7 +107,7 @@ func (s *Session) replyMessages(ctx context.Context, currentID int64, text strin
 		return messages, err
 	}
 
-	result, err := s.compact(ctx, state, true)
+	result, err := s.compact(ctx, state, true, "history_budget")
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +118,11 @@ func (s *Session) replyMessages(ctx context.Context, currentID int64, text strin
 }
 
 // Rebuild with the saved summary and the same upper bound on history.
-func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, text string) ([]Message, error) {
+func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, text string) (rebuilt []Message, err error) {
+	defer func() {
+		servicelog.Debug(ctx, "compaction context rebuild", zap.Int64("sqlite_turn_id", currentID),
+			zap.Int("messages", len(rebuilt)), zap.Bool("success", err == nil), zap.Error(err))
+	}()
 	state, err := s.loadPriorContext(ctx, currentID)
 	if err != nil {
 		return nil, &sessionError{ErrCompaction, "reload active context", errors.Join(ErrCompactionRebuild, err)}
@@ -127,11 +134,24 @@ func (s *Session) rebuildReplyMessages(ctx context.Context, currentID int64, tex
 	return messages, nil
 }
 
-func (s *Session) activeMessages(ctx context.Context, state ContextState, text string) ([]Message, error) {
+func (s *Session) activeMessages(ctx context.Context, state ContextState, text string) (_ []Message, err error) {
 	estimate := s.historyEstimator()
 	limit := s.chatTokenBudget
 	summary := quoteStoredShellCompletionInput(ctx, state.Summary)
-	tokens := estimate.message(text) + estimate.summary(summary)
+	inputTokens, historyTokens := estimate.message(text), estimate.summary(summary)
+	var targetTokens int64
+	tokens := inputTokens + historyTokens
+	stage := "summary_and_input"
+	defer func() {
+		// This is the actual amount evaluated at the decision, which may be
+		// only a prefix if the scan stopped at its first threshold crossing.
+		servicelog.Debug(ctx, "active history budget checked",
+			zap.Int64("history_after_id", state.ThroughID), zap.Int64("history_through_id", state.LastID),
+			zap.Int64("history_tokens_checked", historyTokens), zap.Int64("current_input_tokens", inputTokens),
+			zap.Int64("reply_target_tokens", targetTokens), zap.Int64("compared_tokens", tokens),
+			zap.Int64("threshold_tokens", limit), zap.String("check_stage", stage),
+			zap.Bool("over_budget", errors.Is(err, errContextOverBudget)), zap.Error(err))
+	}()
 	if tokens > limit {
 		return nil, errContextOverBudget
 	}
@@ -139,6 +159,7 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	if summary != "" {
 		messages = append(messages, Message{Role: "assistant", Content: summaryHistoryHeading + summary})
 	}
+	stage = "history_scan"
 	if err := s.walkTurns(ctx, state.ThroughID, state.LastID, func(turn StoredTurn) error {
 		if err := ValidateImageIDs(turn.ImageIDs); err != nil {
 			return err
@@ -149,7 +170,8 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 			if imageReplayOnly(ctx) {
 				message.LabelImageIDs = false
 			}
-			tokens += estimate.historyMessage(message)
+			historyTokens += estimate.historyMessage(message)
+			tokens = inputTokens + historyTokens
 			if tokens > limit {
 				return errContextOverBudget
 			}
@@ -162,7 +184,10 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	if replyTo, _ := ctx.Value(replyTargetKey{}).(string); replyTo != "" {
 		target := Message{Role: "assistant", Content: replyTo}
 		if len(messages) == 0 || !matchesReplyTarget(messages[len(messages)-1], target) {
-			if tokens+estimate.message(replyTo) > limit {
+			stage = "reply_target"
+			targetTokens = estimate.message(replyTo)
+			tokens += targetTokens
+			if tokens > limit {
 				return nil, errContextOverBudget
 			}
 			messages = append(messages, target)
