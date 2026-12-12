@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"time"
 
 	"github.com/pressly/goose/v3"
@@ -25,9 +26,13 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, path strin
 	outcome, stage := "failed", "identify"
 	pathField := zap.String("db_path", path)
 	var versions []zap.Field
+	var appliedVersions []int64
 	defer func() {
 		fields := []zap.Field{pathField, zap.String("stage", stage), zap.String("outcome", outcome),
 			zap.Duration("elapsed", time.Since(start)), zap.Error(result)}
+		if len(appliedVersions) != 0 {
+			versions = append(versions, zap.Int64s("applied_versions", appliedVersions))
+		}
 		servicelog.Debug(ctx, "workspace schema preparation finished", append(fields, versions...)...)
 	}()
 	var appID int
@@ -66,7 +71,10 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, path strin
 	if err != nil {
 		return err
 	}
-	provider, err := goose.NewProvider(goose.DialectSQLite3, writer, migrations, goose.WithDisableGlobalRegistry(true))
+	provider, err := goose.NewProvider(goose.DialectSQLite3, writer, migrations, goose.WithDisableGlobalRegistry(true),
+		goose.WithVerbose(true), goose.WithSlog(slog.New(migrationLog{path: path, recordVersion: func(version int64) {
+			appliedVersions = append(appliedVersions, version)
+		}})))
 	if err != nil {
 		return fmt.Errorf("load workspace migrations: %w", err)
 	}
@@ -97,15 +105,7 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, path strin
 		zap.Int64("previous_version", current), zap.Int64("target_version", target), zap.Bool("fresh", fresh))
 	applied, err := provider.Up(ctx)
 	if partial, ok := errors.AsType[*goose.PartialError](err); ok {
-		applied = partial.Applied
 		versions = append(versions, zap.Int64("failed_migration_version", partial.Failed.Source.Version))
-	}
-	if len(applied) > 0 {
-		ids := make([]int64, 0, len(applied))
-		for _, migration := range applied {
-			ids = append(ids, migration.Source.Version)
-		}
-		versions = append(versions, zap.Int64s("applied_versions", ids))
 	}
 	if err != nil {
 		return fmt.Errorf("apply workspace migrations: %w", err)
@@ -120,3 +120,41 @@ func prepareSchema(ctx context.Context, writer *sql.DB, source fs.FS, path strin
 	}
 	return nil
 }
+
+// Goose emits each completion synchronously after applying the migration,
+// before it runs the next step or checks the final schema version. Do not
+// forward free-form Goose messages or include SQL in these per-version rows.
+type migrationLog struct {
+	path          string
+	recordVersion func(int64)
+}
+
+func (h migrationLog) Enabled(_ context.Context, level slog.Level) bool {
+	return level == slog.LevelInfo
+}
+
+func (h migrationLog) Handle(ctx context.Context, record slog.Record) error {
+	if record.Message != "migration completed" {
+		return nil
+	}
+	var version int64
+	var direction string
+	record.Attrs(func(attr slog.Attr) bool {
+		switch attr.Key {
+		case "version":
+			version = attr.Value.Int64()
+		case "direction":
+			direction = attr.Value.String()
+		}
+		return true
+	})
+	if direction == "up" && version > 0 {
+		h.recordVersion(version)
+		servicelog.Debug(ctx, "workspace schema migration applied", zap.String("db_path", h.path), zap.Int64("version", version))
+	}
+	return nil
+}
+
+// This handler only consumes the attributes on Goose's per-step records.
+func (h migrationLog) WithAttrs([]slog.Attr) slog.Handler { return h }
+func (h migrationLog) WithGroup(string) slog.Handler      { return h }

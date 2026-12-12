@@ -39,6 +39,11 @@ func TestDatabaseStartupCanBeReconstructedFromInstanceFile(t *testing.T) {
 	_, _, _, err = openStorage(ctx, config.Storage{DBPath: badPath}, layout)
 	require.ErrorContains(t, err, "was not initialized")
 
+	wrongName := filepath.Join(t.TempDir(), "another.sqlite3")
+	_, _, _, err = openStorage(ctx, config.Storage{DBPath: wrongName}, layout)
+	require.ErrorContains(t, err, sqlite.Filename)
+	require.NoFileExists(t, wrongName)
+
 	paths, err := filepath.Glob(filepath.Join(logDir, "*.log"))
 	require.NoError(t, err)
 	require.Len(t, paths, 1)
@@ -49,18 +54,26 @@ func TestDatabaseStartupCanBeReconstructedFromInstanceFile(t *testing.T) {
 	var initializedVersion int64
 	for line := range strings.SplitSeq(strings.TrimSpace(string(file)), "\n") {
 		var row struct {
-			Message  string  `json:"msg"`
-			Path     string  `json:"db_path"`
-			Source   string  `json:"source"`
-			Outcome  string  `json:"outcome"`
-			Stage    string  `json:"stage"`
-			Previous *int64  `json:"previous_version"`
-			Target   int64   `json:"target_version"`
-			Applied  []int64 `json:"applied_versions"`
-			Error    string  `json:"error"`
+			Message    string  `json:"msg"`
+			Path       string  `json:"db_path"`
+			Configured string  `json:"configured_db_path"`
+			Source     string  `json:"source"`
+			Outcome    string  `json:"outcome"`
+			Stage      string  `json:"stage"`
+			Previous   *int64  `json:"previous_version"`
+			Target     int64   `json:"target_version"`
+			Applied    []int64 `json:"applied_versions"`
+			Error      string  `json:"error"`
 		}
 		require.NoError(t, json.Unmarshal([]byte(line), &row))
-		assert.True(t, row.Path == path || row.Path == badPath)
+		if row.Stage == "resolve_path" {
+			assert.Empty(t, row.Path)
+			assert.Equal(t, wrongName, row.Configured)
+			assert.Contains(t, row.Error, sqlite.Filename)
+		} else {
+			assert.True(t, row.Path == path || row.Path == badPath)
+			assert.Empty(t, row.Configured)
+		}
 		switch row.Message {
 		case "workspace database startup selected":
 			events = append(events, row.Source)
@@ -94,6 +107,6 @@ func TestDatabaseStartupCanBeReconstructedFromInstanceFile(t *testing.T) {
 	assert.Equal(t, []string{
 		"initialize_missing", "initialized", "published", "already_current", "complete:ready",
 		"existing", "already_current", "complete:ready",
-		"existing", "failed", "database_open:failed",
+		"existing", "failed", "database_open:failed", "resolve_path:failed",
 	}, events)
 }

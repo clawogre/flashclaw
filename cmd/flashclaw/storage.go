@@ -56,8 +56,11 @@ func createStorage(ctx context.Context, path string) error {
 func openStorage(ctx context.Context, cfg config.Storage, layout workspace.Layout) (_ *sqlite.Store, _ *os.Root, _ string, result error) {
 	path, err := serviceDatabasePath(cfg, layout)
 	if err != nil {
-		servicelog.Debug(ctx, "workspace database startup finished", zap.String("stage", "resolve_path"),
-			zap.String("outcome", "failed"), zap.Error(err))
+		fields := []zap.Field{zap.String("stage", "resolve_path"), zap.String("outcome", "failed"), zap.Error(err)}
+		if configured := strings.TrimSpace(cfg.DBPath); configured != "" {
+			fields = append(fields, zap.String("configured_db_path", configured))
+		}
+		servicelog.Debug(ctx, "workspace database startup finished", fields...)
 		return nil, nil, "", err
 	}
 	started := time.Now()
