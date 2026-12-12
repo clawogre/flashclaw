@@ -943,7 +943,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	}
 	if err != nil {
 		if !p.arkPlan {
-			attempt.JSONFailure("decode_response", "invalid_json", err)
+			logOpenAIDecodeFailure(attempt, b, err)
 		}
 		return choice, errors.New("invalid model response")
 	}
@@ -955,5 +955,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	if err := requestCtx.Err(); err != nil {
 		return choice, err
 	}
-	return choice, validate(choice)
+	err = validate(choice)
+	if err != nil && !p.arkPlan {
+		attempt.JSONFailure("validate_response", "response_rejected", errors.New(redactOpenAIString(err.Error(), "content", 0)))
+	}
+	return choice, err
 }

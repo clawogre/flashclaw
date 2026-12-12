@@ -35,32 +35,28 @@ var (
 const inlineImageOmitted = "[inline image omitted]"
 
 func redactDiagnosticImages(body string) string {
-	return redactInlineData(body, inlineImageDataURL, inlineImageOmitted)
-}
-
-func redactInlineData(body string, pattern *regexp.Regexp, replacement string) string {
 	if !strings.Contains(body, `\`) {
-		return pattern.ReplaceAllString(body, replacement)
+		return inlineImageDataURL.ReplaceAllString(body, inlineImageOmitted)
 	}
 	var out strings.Builder
 	start := 0
 	for _, span := range diagnosticJSONString.FindAllStringIndex(body, -1) {
-		out.WriteString(pattern.ReplaceAllString(body[start:span[0]], replacement))
+		out.WriteString(inlineImageDataURL.ReplaceAllString(body[start:span[0]], inlineImageOmitted))
 		out.WriteByte('"')
-		writeRedactedInlineString(&out, body[span[0]+1:span[1]-1], pattern, replacement)
+		writeRedactedImageString(&out, body[span[0]+1:span[1]-1])
 		out.WriteByte('"')
 		start = span[1]
 	}
-	out.WriteString(pattern.ReplaceAllString(body[start:], replacement))
+	out.WriteString(inlineImageDataURL.ReplaceAllString(body[start:], inlineImageOmitted))
 	return out.String()
 }
 
 // Match on decoded string contents, but splice only the image span in the
 // original bytes. The URL pattern uses only ASCII: non-ASCII code units and
 // non-URL escapes can be represented by a non-word delimiter in this view.
-func writeRedactedInlineString(out *strings.Builder, raw string, pattern *regexp.Regexp, replacement string) {
+func writeRedactedImageString(out *strings.Builder, raw string) {
 	if !strings.Contains(raw, `\`) {
-		out.WriteString(pattern.ReplaceAllString(raw, replacement))
+		out.WriteString(inlineImageDataURL.ReplaceAllString(raw, inlineImageOmitted))
 		return
 	}
 	var view strings.Builder
@@ -91,11 +87,9 @@ func writeRedactedInlineString(out *strings.Builder, raw string, pattern *regexp
 	}
 	offsets = append(offsets, len(raw))
 	start := 0
-	decoded := view.String()
-	for _, match := range pattern.FindAllStringSubmatchIndex(decoded, -1) {
+	for _, match := range inlineImageDataURL.FindAllStringIndex(view.String(), -1) {
 		out.WriteString(raw[start:offsets[match[0]]])
-		expanded := pattern.ExpandString(nil, replacement, decoded, match)
-		out.Write(expanded)
+		out.WriteString(inlineImageOmitted)
 		start = offsets[match[1]]
 	}
 	out.WriteString(raw[start:])
