@@ -844,8 +844,19 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	defer cancel(nil)
 	attempt = servicelog.StartInference(dispatch, backend, operation, p.name, len(body), imageCount)
 	req = req.WithContext(requestCtx)
+	if !p.arkPlan {
+		logOpenAIJSONBody(attempt, "request", req.Header.Get("Content-Type"), body, nil, false)
+	}
 	resp, err := p.http.Do(req)
 	if err != nil {
+		if !p.arkPlan {
+			outcome := "no_response"
+			if resp != nil {
+				attempt.HTTP(resp.StatusCode)
+				outcome = "response_unavailable"
+			}
+			attempt.JSONFailure("transport", outcome, err)
+		}
 		generation.Interrupted(err)
 		if requestCtx.Err() != nil {
 			return choice, requestCtx.Err()
@@ -864,6 +875,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
 		b, readErr := ReadProviderErrorBody(resp, maxResponseBytes)
 		timer.Stop()
+		if !p.arkPlan {
+			logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, readErr, len(b) > maxResponseBytes)
+		}
 		if readErr != nil {
 			generation.Interrupted(readErr)
 			generation.Interrupted(context.Cause(req.Context()))
@@ -904,6 +918,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		response = io.LimitReader(response, maxResponseBytes+1)
 	}
 	b, err := io.ReadAll(response)
+	if !p.arkPlan {
+		logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, err, !unbounded && len(b) > maxResponseBytes)
+	}
 	if err != nil {
 		generation.Interrupted(err)
 		generation.Interrupted(requestCtx.Err())
@@ -925,6 +942,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		err = json.Unmarshal(b, &result)
 	}
 	if err != nil {
+		if !p.arkPlan {
+			attempt.JSONFailure("decode_response", "invalid_json", err)
+		}
 		return choice, errors.New("invalid model response")
 	}
 	attempt.Usage(result.Usage)
