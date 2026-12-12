@@ -249,9 +249,10 @@ func TestOpenAIToolRoundFileLogOmitsNestedAttachments(t *testing.T) {
 		encodedPlain, _ := json.Marshal(plain.Function.Arguments)
 		assert.Contains(t, entry.Body, string(encodedArgs))
 		assert.Contains(t, entry.Body, string(encodedPlain))
-		if entry.Direction == "response" {
+		switch entry.Direction {
+		case "response":
 			response = true
-		} else if entry.Direction == "request" {
+		case "request":
 			followUp = true
 			encodedResult, _ := json.Marshal(cleanResult)
 			assert.Contains(t, entry.Body, string(encodedResult))
