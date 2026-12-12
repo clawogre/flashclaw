@@ -39,25 +39,30 @@ func recoveryFixture(progress conversation.RecoveryProgress) (*conversation.Reco
 }
 
 func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
-	for _, backend := range []string{"openai", "codex"} {
-		t.Run(backend, func(t *testing.T) {
+	for _, tc := range []struct{ backend, version string }{
+		{backend: "openai", version: "v26.12.43"}, // Same-version restart.
+		{backend: "codex", version: "v26.12.44"},  // Cross-version upgrade.
+	} {
+		t.Run(tc.backend, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				key := tickerTestKey
 				store := openTestTopic(t, key).History
 				id, err := store.BeginTurn(t.Context(), key, conversation.RestartEvent)
 				require.NoError(t, err)
 				require.NoError(t, store.FinishTurn(t.Context(), key, id, "prior answer"))
-				ctx, requests, provider := tickerTestModel(t, backend)
-				ctx, cancel := context.WithCancel(ctx)
+				ctx, requests, provider := tickerTestModel(t, tc.backend)
+				ctx, cancel := context.WithCancel(WithBuildVersion(ctx, tc.version))
 				ctx = withTopicTickers(ctx, store, key, func() time.Time { return tickerTestStart })
-				state, _ := recoveryFixture(conversation.RecoveryProgress{MessageID: "505", Text: "earlier progress"})
+				const earlier = "08:00:00 🔴 服务正在退出（v26.12.43）…"
+				greenLine := "08:00:00 🟢 服务已经重启（" + tc.version + "）"
+				state, _ := recoveryFixture(conversation.RecoveryProgress{MessageID: "505", Text: earlier})
 				ready := make(chan struct{})
 				ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: state, ready: ready, authorized: func(context.Context) bool { return true }})
 				outputs := make(chan contextTestOutput, 12)
 				edits := make(chan string, 1)
 				opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 					if method == "editMessageText" && r.FormValue("message_id") == "505" {
-						edits <- testProgressMarkdown(t, r.MultipartForm.Value)
+						edits <- testProgressText(t, r.MultipartForm.Value)
 						w.WriteHeader(http.StatusBadRequest)
 						_, _ = w.Write([]byte(`{"ok":false,"error_code":400,"description":"message to edit not found"}`))
 						return
@@ -77,21 +82,21 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				assert.Empty(t, requests)
 				assert.Empty(t, outputs)
 				close(ready)
-				assert.Equal(t, "> earlier progress  \n> `08:00:00` "+restartProgressLine, waitTicker(t, ctx, edits))
+				assert.Equal(t, earlier+"\n"+greenLine, waitTicker(t, ctx, edits))
 				green := waitTicker(t, ctx, outputs)
 				assert.Equal(t, "sendRichMessage", green.method)
-				assert.Equal(t, "> `08:00:00` "+restartProgressLine, testProgressMarkdown(t, green.form))
+				assert.Equal(t, greenLine, testProgressText(t, green.form))
 				assert.Equal(t, strconv.Itoa(key.ThreadID), green.form.Get("message_thread_id"))
 
 				first := waitTicker(t, ctx, requests)
 				restartRole := "system"
-				if backend == "codex" {
+				if tc.backend == "codex" {
 					restartRole = "developer"
 				}
 				want := []tickerTestItem{
 					{kind: "user", text: conversation.RestartEvent},
 					{kind: "assistant", text: "prior answer"},
-					{kind: restartRole, text: conversation.RestartEvent},
+					{kind: restartRole, text: "FlashClaw 发生重启，请继续未完成的任务。当前 FlashClaw 进程版本：" + tc.version},
 				}
 				require.Equal(t, want, first.items)
 				startWaitFor(t, first, "supplement", "{}")

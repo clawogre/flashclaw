@@ -137,7 +137,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
 	var ids conversation.ToolCallIDs
-	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary, conversation.IsRestartTurn(ctx))
+	input, imageParts, wireBoundary, err := encodeInput(messages, &ids, messageImages, boundary, conversation.ActiveRestartEvent(ctx))
 	if err != nil {
 		return "", err
 	}
@@ -147,7 +147,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if err != nil {
 			return err
 		}
-		prefix, wireImages, newBoundary, err := encodeInput(messages, &ids, urls, len(messages), false)
+		prefix, wireImages, newBoundary, err := encodeInput(messages, &ids, urls, len(messages), "")
 		if err != nil {
 			return err
 		}
@@ -652,7 +652,7 @@ type inputItem struct {
 	Content []map[string]any `json:"content"`
 }
 
-func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage, boundary int, restartTurn bool) ([]any, map[int][]vision.ModelImage, int, error) {
+func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs, imageParts map[int][]vision.ModelImage, boundary int, restartEvent string) ([]any, map[int][]vision.ModelImage, int, error) {
 	wireImages := make(map[int][]vision.ModelImage)
 	wireBoundary := 0
 	out := make([]any, 0, len(messages))
@@ -685,8 +685,8 @@ func encodeInput(messages []conversation.Message, ids *conversation.ToolCallIDs,
 			}
 			out = append(out, userInputWithImages(msg.Content, urls, conversation.ImageReferenceLabel(msg)))
 		case "system":
-			if !restartTurn || index != boundary || index != len(messages)-1 ||
-				msg.Content != conversation.RestartEvent || msg.ToolRound != nil {
+			if restartEvent == "" || index != boundary || index != len(messages)-1 ||
+				msg.Content != restartEvent || msg.ToolRound != nil {
 				return nil, nil, 0, errors.New("unsupported Codex system input")
 			}
 			item := userInput(msg.Content)

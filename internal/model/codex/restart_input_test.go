@@ -26,7 +26,7 @@ func TestRestartInputWire(t *testing.T) {
 	input, _, boundary, err := encodeInput([]conversation.Message{
 		{Role: "user", Content: restartWireText},
 		{Role: "system", Content: conversation.RestartEvent},
-	}, &ids, nil, 1, true)
+	}, &ids, nil, 1, restartWireText)
 	require.NoError(t, err)
 	require.Equal(t, 1, boundary)
 	wire, err := json.Marshal(input)
@@ -39,12 +39,12 @@ func TestRestartInputWire(t *testing.T) {
 	_, _, _, err = encodeInput([]conversation.Message{
 		{Role: "system", Content: conversation.RestartEvent},
 		{Role: "system", Content: conversation.RestartEvent},
-	}, &ids, nil, 1, true)
+	}, &ids, nil, 1, restartWireText)
 	require.ErrorContains(t, err, "unsupported Codex system input")
 
 	_, _, _, err = encodeInput([]conversation.Message{
 		{Role: "system", Content: "other event"},
-	}, &ids, nil, 0, true)
+	}, &ids, nil, 0, restartWireText)
 	require.ErrorContains(t, err, "unsupported Codex system input")
 }
 
@@ -211,7 +211,7 @@ func TestCodexRestartRequests(t *testing.T) {
 				waits++
 				return tools.WaitCommand
 			})
-			reply, err := session.ReplyAfterRestart(restartCtx)
+			reply, err := session.ReplyAfterRestart(restartCtx, "")
 			require.NoError(t, err)
 			require.Equal(t, "done", reply)
 			reply, err = session.Reply(ctx, restartWireText)

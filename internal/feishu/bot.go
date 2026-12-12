@@ -323,7 +323,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		if !queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
 			return
 		}
-		reply, err = session.ReplyAfterRestart(modelCtx)
+		reply, err = session.ReplyAfterRestart(modelCtx, b.telemetry.BuildVersion)
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)

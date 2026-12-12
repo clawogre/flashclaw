@@ -38,7 +38,7 @@ func (b bot) loadRestartWork(ctx context.Context, q *inbox) {
 }
 
 func (b bot) restartNotice(ctx context.Context, scope feishuScope, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
-	return b.publishRecovery(ctx, scope, previous, conversation.RestartProgressLine)
+	return b.publishRecovery(ctx, scope, previous, conversation.RestartProgressWithVersion(b.telemetry.BuildVersion))
 }
 
 func (b bot) publishRecovery(ctx context.Context, scope feishuScope, previous conversation.RecoveryProgress, text string) (conversation.RecoveryProgress, error) {
@@ -73,7 +73,7 @@ func (b bot) publishRecovery(ctx context.Context, scope feishuScope, previous co
 }
 
 func (b bot) stopLane(ctx context.Context, scope feishuScope, recovery *conversation.Recovery, previous conversation.RecoveryProgress, dropped []string) {
-	recovery.Stop(ctx, dropped, b.logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
+	recovery.Stop(ctx, dropped, b.telemetry.BuildVersion, b.logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
 		receipt, err := b.publishRecovery(ctx, scope, previous, strings.Join(lines, "\n"))
 		if err != nil {
 			b.logger.Warn("Feishu shutdown progress was not acknowledged")

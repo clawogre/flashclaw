@@ -201,7 +201,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			if err != nil {
 				logger.Warn("Telegram conversation unavailable", zap.Error(err))
 				if conversation.IsShutdown(topicCtx) {
-					recovery.state.Stop(topicCtx, worker.queue.discardStopped(incoming{}), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
+					recovery.state.Stop(topicCtx, worker.queue.discardStopped(incoming{}), turnprogress.BuildVersion(topicCtx), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
 						return recoveryReceipt(new(topicShutdown).publish(ctx, b, k, lines, logger))
 					})
 				}
@@ -569,7 +569,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 	defer func() {
 		if conversation.IsShutdown(ctx) {
 			recovery.state.Interrupted = shutdown.interrupted
-			recovery.state.Stop(ctx, queue.discardStopped(selected), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
+			recovery.state.Stop(ctx, queue.discardStopped(selected), turnprogress.BuildVersion(ctx), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
 				return recoveryReceipt(shutdown.publish(ctx, b, k, lines, logger))
 			})
 		}
@@ -990,7 +990,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				return prepare(ctx, key, min(limit, 1))
 			})
 		} else if item.restart {
-			reply.text, err = session.ReplyAfterRestart(modelCtx)
+			reply.text, err = session.ReplyAfterRestart(modelCtx, turnprogress.BuildVersion(ctx))
 		} else if videoMetadata {
 			reply.text, err = session.ReplyWithTelegramMediaGroup(modelCtx, item.text, imageIDs, imageGroupID, media.images)
 			if err != nil && len(imageIDs) != 0 {

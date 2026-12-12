@@ -329,9 +329,11 @@ func TestFeishuShutdownUsesAcknowledgedOrdinaryProgress(t *testing.T) {
 func TestFeishuShutdownAndRestart(t *testing.T) {
 	for _, tc := range []struct {
 		name                                                       string
+		sameVersion                                                bool
 		group, complete, queued, rejectedEdit, revoked, failCreate bool
 	}{
 		{name: "private interrupted and edited"},
+		{name: "private interrupted and restarted on same version", sameVersion: true},
 		{name: "group interrupted and fallback", group: true, rejectedEdit: true},
 		{name: "queued work dropped after final", group: true, complete: true, queued: true},
 		{name: "final without dropped work", complete: true},
@@ -339,6 +341,13 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 		{name: "no acknowledged shutdown or restart progress", failCreate: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			const oldVersion = "v26.12.43"
+			newVersion := "v26.12.44"
+			if tc.sameVersion {
+				newVersion = oldVersion
+			}
+			const red = "🔴 服务正在退出（v26.12.43）…"
+			green := "🟢 服务已经重启（" + newVersion + "）"
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			_, channels := storetest.Open(t, t.TempDir())
@@ -393,7 +402,8 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 					return w.Result(), nil
 				}))))
 			b := bot{cfg: cfg, logger: zap.NewNop(), storage: channels, cards: newProgressCards(api),
-				reply: func(ctx context.Context, in incoming, content string) error { return sendPost(ctx, api, in, content) },
+				telemetry: Telemetry{BuildVersion: oldVersion},
+				reply:     func(ctx context.Context, in incoming, content string) error { return sendPost(ctx, api, in, content) },
 				timerPost: func(ctx context.Context, chat, key, content string) error {
 					return createPost(ctx, api, chat, key, content)
 				},
@@ -450,7 +460,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				if tc.queued {
 					assert.Contains(t, progress.content, "已丢弃消息")
 				} else {
-					assert.Contains(t, progress.content, "服务正在退出")
+					assert.Contains(t, progress.content, red)
 				}
 			}
 			assert.Empty(t, outputs)
@@ -465,6 +475,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			if tc.revoked {
 				b.cfg.GroupChatIDs = nil
 			}
+			b.telemetry.BuildVersion = newVersion
 			calls := make(chan []conversation.Message, 2)
 			var restarted *inbox
 			followUp := fixtureEvent(t)
@@ -511,12 +522,15 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			messages := <-calls
 			require.NotEmpty(t, messages)
 			assert.Equal(t, "system", messages[len(messages)-1].Role)
-			assert.Equal(t, conversation.RestartEvent, messages[len(messages)-1].Content)
+			assert.Equal(t, "FlashClaw 发生重启，请继续未完成的任务。当前 FlashClaw 进程版本："+newVersion, messages[len(messages)-1].Content)
 			for _, message := range messages {
 				assert.NotContains(t, message.Content, "drop this text")
 			}
 			notice := receive(t, outputs)
-			assert.Contains(t, notice.content, "服务已经重启")
+			assert.Contains(t, notice.content, green)
+			if !tc.complete && !tc.failCreate {
+				assert.Contains(t, notice.content, red)
+			}
 			if tc.failCreate {
 				assert.Equal(t, http.MethodPost, notice.method)
 			} else {
@@ -525,7 +539,8 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			if tc.rejectedEdit {
 				fallback := receive(t, outputs)
 				assert.Equal(t, http.MethodPost, fallback.method)
-				assert.Contains(t, fallback.content, "服务已经重启")
+				assert.Contains(t, fallback.content, green)
+				assert.NotContains(t, fallback.content, red)
 			}
 			first, second := receive(t, outputs), receive(t, outputs)
 			if first.kind == "interactive" {

@@ -195,7 +195,8 @@ func TestShutdownDiscardOrdersSelectedHandoffAndAlbumMembers(t *testing.T) {
 }
 
 func TestShutdownMarksInterruptedTopicInSQLite(t *testing.T) {
-	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	const red = "🔴 服务正在退出（v26.12.43）…"
+	ctx, cancel := context.WithTimeout(WithBuildVersion(t.Context(), "v26.12.43"), 5*time.Second)
 	defer cancel()
 	_, channels := storetest.Open(t, t.TempDir())
 	key := conversation.Key{ChatID: -200, ThreadID: 42}
@@ -218,7 +219,7 @@ func TestShutdownMarksInterruptedTopicInSQLite(t *testing.T) {
 	})
 	b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
 		if method == "sendRichMessage" {
-			assert.Equal(t, shutdownProgressLine, progressTextWithoutTimestamps(t, testProgressText(t, r.MultipartForm.Value)))
+			assert.Equal(t, red, progressTextWithoutTimestamps(t, testProgressText(t, r.MultipartForm.Value)))
 			telegramOK(w, map[string]int{"message_id": 505})
 			return
 		}
@@ -247,5 +248,5 @@ func TestShutdownMarksInterruptedTopicInSQLite(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, claimed)
 	assert.Equal(t, "505", receipt.MessageID)
-	assert.Equal(t, shutdownProgressLine, progressTextWithoutTimestamps(t, receipt.Text))
+	assert.Equal(t, red, progressTextWithoutTimestamps(t, receipt.Text))
 }
