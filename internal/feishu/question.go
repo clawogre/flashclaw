@@ -208,15 +208,19 @@ func (qs *questions) close(ctx context.Context, scope feishuScope) {
 	qs.renderClosed(ctx, q, 0)
 }
 
-func (q *question) logReceipt(ctx context.Context, operation, outcome, id string) {
-	servicelog.Debug(ctx, "Feishu question card", zap.String("question_id", q.id), zap.String("chat_id", q.scope.ChatID),
-		zap.String("message_id", id), zap.String("operation", operation), zap.String("outcome", outcome))
+func (q *question) logReceipt(ctx context.Context, operation, outcome, id string, details ...zap.Field) {
+	fields := []zap.Field{zap.String("question_id", q.id), zap.String("chat_id", q.scope.ChatID),
+		zap.String("message_id", id), zap.String("operation", operation), zap.String("outcome", outcome)}
+	servicelog.Debug(ctx, "Feishu question card", append(fields, details...)...)
 }
 
 func (qs *questions) edit(ctx context.Context, q *question, content string) error {
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
 	defer cancel()
 	q.logReceipt(ctx, "edit", "attempted", q.message)
+	request = withCardPatchObserver(request, func(attempt int, outcome string, status int, apiCode *int) {
+		q.logReceipt(ctx, "edit_patch", outcome, q.message, cardPatchFields(attempt, status, apiCode)...)
+	})
 	err := qs.update(request, q.message, content)
 	outcome := "acknowledged"
 	if err != nil {

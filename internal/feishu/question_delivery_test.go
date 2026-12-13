@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -161,6 +163,78 @@ func TestQuestionFileLogDistinguishesPartialFeishuDelivery(t *testing.T) {
 			}
 			assert.Equal(t, tc.id, receipts[1]["message_id"])
 			assert.Equal(t, tc.chat, receipts[1]["receipt_chat_id"])
+		})
+	}
+}
+
+func TestFeishuQuestionEditFileLogRecordsEveryPatch(t *testing.T) {
+	for name, retry := range map[string]bool{"first try": false, "rate limited then accepted": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			synctest.Test(t, func(t *testing.T) {
+				daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, daily.Close()) }()
+				ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+				patches := 0
+				api := lark.NewClient("cli_questionpatch", "fixture-secret",
+					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+						if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+							return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+						}
+						assert.Equal(t, http.MethodPatch, req.Method)
+						assert.Equal(t, "/open-apis/im/v1/messages/om_card", req.URL.Path)
+						patches++
+						resp := tickerFixtureResponse(`{"code":0}`)
+						if retry && patches == 1 {
+							resp = tickerFixtureResponse(`{"code":230020}`)
+							resp.StatusCode = http.StatusTooManyRequests
+						}
+						return resp, nil
+					})))
+				qs := &questions{update: func(ctx context.Context, id, content string) error { return updateCard(ctx, api, id, content) }}
+				q := &question{id: "fixture-question", message: "om_card", scope: feishuScope{ChatID: "oc_fixture"}}
+				require.NoError(t, qs.edit(ctx, q, "private fixture edit"))
+				if retry {
+					assert.Equal(t, 2, patches)
+				} else {
+					assert.Equal(t, 1, patches)
+				}
+			})
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			var results []map[string]any
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.NotContains(t, string(data), "private fixture edit")
+				for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+					if line == "" {
+						continue
+					}
+					var row map[string]any
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row["msg"] == "Feishu question card" && row["operation"] == "edit_patch" {
+						results = append(results, row)
+					}
+				}
+			}
+			if retry {
+				require.Len(t, results, 2)
+				assert.Equal(t, "rate_limited", results[0]["outcome"])
+				assert.EqualValues(t, http.StatusTooManyRequests, results[0]["http_status"])
+				assert.EqualValues(t, 230020, results[0]["api_code"])
+			} else {
+				require.Len(t, results, 1)
+			}
+			for i, row := range results {
+				assert.Equal(t, "fixture-question", row["question_id"])
+				assert.Equal(t, "om_card", row["message_id"])
+				assert.EqualValues(t, i+1, row["delivery_attempt"])
+			}
+			assert.Equal(t, "acknowledged", results[len(results)-1]["outcome"])
+			assert.EqualValues(t, http.StatusOK, results[len(results)-1]["http_status"])
 		})
 	}
 }
