@@ -234,7 +234,10 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 }
 
 func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err error) (string, int, error) {
-	if err != nil {
+	// sendRichReply already runs confirmSend and retains the returned message
+	// when that validation fails. Classify that receipt before treating it
+	// like a transport failure.
+	if err != nil && !errors.Is(err, errTelegramUnconfirmed) {
 		return "request_failed", 0, err
 	}
 	if !acknowledgesTopic(msg, k) {
@@ -248,6 +251,9 @@ func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err e
 			reason = "receipt_chat_mismatch"
 		}
 		return reason, 0, errTelegramUnconfirmed
+	}
+	if err != nil {
+		return "receipt_unconfirmed", 0, err
 	}
 	// The generated photo references are the last blocks of the rich reply.
 	unconfirmed := errors.New("rich photo blocks not acknowledged by Telegram")
