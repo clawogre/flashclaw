@@ -82,10 +82,10 @@ func TestFeishuPublicSummaryFileLogRequiresMessageID(t *testing.T) {
 
 func TestFeishuPublicSummaryFileLogClosesUnattemptedSegmentsOnFailedPage(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "log")
-	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
 	synctest.Test(t, func(t *testing.T) {
+		daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, daily.Close()) }()
 		ctx := servicelog.WithLogger(t.Context(), daily.Logger())
 		attempted := make(chan struct{}, 1)
 		b := bot{logger: zap.NewNop(), cards: &progressCards{create: func(context.Context, string, string, int, string) (string, error) {
@@ -145,10 +145,10 @@ func TestFeishuPublicSummaryFileLogClosesPendingOnCancellation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "log")
-			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
 			synctest.Test(t, func(t *testing.T) {
+				daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, daily.Close()) }()
 				ctx, cancel := context.WithCancelCause(servicelog.WithLogger(t.Context(), daily.Logger()))
 				defer cancel(nil)
 				b := bot{logger: zap.NewNop(), cards: &progressCards{create: func(context.Context, string, string, int, string) (string, error) {

@@ -26,11 +26,12 @@ func TestTelegramPublicSummaryFileLogDelivery(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "log")
-			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
-			require.NoError(t, err)
-			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
 			key := reasoningSummaryTestTopic
 			synctest.Test(t, func(t *testing.T) {
+				// The file sink and its maintenance goroutine must share the test clock.
+				daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, daily.Close()) }()
 				ctx := servicelog.WithLogger(t.Context(), daily.Logger())
 				release := make(chan struct{})
 				b, calls := newReasoningSummaryTestBot(t, func(ctx context.Context, method string) (int, string, error) {
