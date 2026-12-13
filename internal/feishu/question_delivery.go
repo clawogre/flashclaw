@@ -5,6 +5,9 @@ import (
 	"errors"
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 )
 
 func questionSender(api *lark.Client) func(context.Context, incoming, int, string, string) (string, error) {
@@ -28,23 +31,56 @@ func directQuestionSender(api *lark.Client) func(context.Context, string, string
 	}
 }
 
+type questionDeliveryIDKey struct{}
+
 func sendQuestionMessages(ctx context.Context, chat, source, key, post, card string,
 	send func(context.Context, string, string, string) (string, string, error)) (string, error) {
 	// A successful post must not consume the card's request budget.
-	deliver := func(key, kind, content string) (string, string, error) {
+	deliver := func(key, kind, content string) (string, string, bool, error) {
 		if err := ctx.Err(); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		request, cancel := context.WithTimeout(ctx, progressTimeout)
 		defer cancel()
-		return send(request, key, kind, content)
+		id, chat, err := send(request, key, kind, content)
+		return id, chat, true, err
 	}
-	postID, deliveredChat, err := deliver(key+":post", "post", post)
-	if err != nil || !messageID.MatchString(postID) || postID == source || deliveredChat != chat {
+	deliverConfirmed := func(key, kind, content, priorID string) (string, bool) {
+		id, actualChat, attempted, err := deliver(key, kind, content)
+		var reason string
+		switch {
+		case !attempted:
+			reason = "context_ended"
+		case err != nil:
+			reason = "receipt_unavailable"
+		case !messageID.MatchString(id):
+			reason = "invalid_message_id"
+		case id == source || id == priorID:
+			reason = "reused_message_id"
+		case actualChat == "":
+			reason = "receipt_chat_missing"
+		case actualChat != chat:
+			reason = "receipt_chat_mismatch"
+		}
+		outcome := "acknowledged"
+		if !attempted {
+			outcome = "not_attempted"
+		} else if reason != "" {
+			outcome = "unconfirmed"
+		}
+		if questionID, _ := ctx.Value(questionDeliveryIDKey{}).(string); questionID != "" {
+			servicelog.Debug(ctx, "Feishu question message receipt", zap.String("question_id", questionID),
+				zap.String("delivery_operation", kind), zap.Bool("attempted", attempted), zap.String("outcome", outcome), zap.String("reason", reason),
+				zap.String("expected_chat_id", chat), zap.String("receipt_chat_id", actualChat), zap.String("message_id", id))
+		}
+		return id, reason == ""
+	}
+	postID, confirmed := deliverConfirmed(key+":post", "post", post, "")
+	if !confirmed {
 		return "", errors.New("the Feishu question post has no confirmed receipt")
 	}
-	id, deliveredChat, err := deliver(key, "interactive", card)
-	if err != nil || !messageID.MatchString(id) || id == source || id == postID || deliveredChat != chat {
+	id, confirmed := deliverConfirmed(key, "interactive", card, postID)
+	if !confirmed {
 		return "", errors.New("the Feishu question card has no confirmed receipt")
 	}
 	return id, nil
