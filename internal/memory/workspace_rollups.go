@@ -3,7 +3,9 @@ package memory
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
+	"syscall"
 	"time"
 
 	"go.uber.org/zap"
@@ -44,7 +46,11 @@ func (w *Worker) activateWorkspaceRollups(ctx context.Context, store *sqlite.Sto
 	return nil
 }
 
-func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target string) (retErr error) {
+func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target string) error {
+	return w.workspaceRollupWithSync(ctx, kind, source, target, syncDir)
+}
+
+func (w *Worker) workspaceRollupWithSync(ctx context.Context, kind, source, target string, syncDirectory func(*os.Root) error) (retErr error) {
 	log := w.log.With(zap.String("rollup_kind", kind), zap.String("source", source), zap.String("target", target))
 	defer func() {
 		if retErr != nil {
@@ -114,11 +120,23 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 		}
 		outcome = "no_change"
 		if addition != "" {
-			visible, err := writeWorkspaceBlock(files, target, marker, string(body), addition, syncDir)
+			visible, err := writeWorkspaceBlock(files, target, marker, string(body), addition, syncDirectory)
 			if err != nil {
-				if visible {
-					log.Debug("memory rollup", zap.String("stage", "publication"), zap.String("outcome", "durability_unconfirmed"))
+				outcome, reason := "not_published", "write_failed"
+				switch {
+				case visible:
+					outcome, reason = "durability_unconfirmed", "directory_sync_failed"
+				case errors.Is(err, errWorkspaceMarkdownChanged), errors.Is(err, errWorkspaceMarkdownReplaced):
+					reason = "target_changed"
+				case errors.Is(err, errWorkspaceTempWrite):
+					reason = "temporary_file_write_failed"
 				}
+				fields := []zap.Field{zap.String("stage", "publication"), zap.String("outcome", outcome), zap.String("reason", reason)}
+				// An OS error may embed paths; retain only the system error code.
+				if code, ok := errors.AsType[syscall.Errno](err); ok {
+					fields = append(fields, zap.Uint64("errno", uint64(code)))
+				}
+				log.Debug("memory rollup", fields...)
 				return errors.New("append_period")
 			}
 			outcome = "appended"

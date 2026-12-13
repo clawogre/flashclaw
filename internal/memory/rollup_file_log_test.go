@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -77,4 +78,69 @@ func TestRollupFileLogShowsFailurePublicationAndExistingCheckpoint(t *testing.T)
 		recovered: {"checkpoint:pending:", "publication:reused_existing_marker:", "checkpoint:advanced:appended"},
 		week:      {"checkpoint:pending:", "summarize:started:", "publication:no_change:", "checkpoint:advanced:no_change"},
 	}, bySource)
+}
+
+func TestRollupFileLogSeparatesConflictFromUnconfirmedDurability(t *testing.T) {
+	for _, tc := range []struct {
+		name, outcome, reason string
+		conflict              bool
+	}{
+		{"target changed", "not_published", "target_changed", true},
+		{"directory sync failed", "durability_unconfirmed", "directory_sync_failed", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const source, target = "2026-12-02.md", "2026-11-w49.md"
+			const private = "synthetic private note"
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+			var w *Worker
+			w, err = Open(t.TempDir(), "", func(context.Context, string, string) (string, error) {
+				if tc.conflict {
+					require.NoError(t, w.files.WriteFile(target, []byte(private), 0600))
+				}
+				return private, nil
+			}, daily.Logger())
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, w.Close()) })
+			activateTestRollups(t, w, "2026-12-01")
+			require.NoError(t, w.files.WriteFile(source, []byte(private), 0600))
+			synced := false
+			err = w.workspaceRollupWithSync(t.Context(), "week", source, target, func(root *os.Root) error {
+				synced = true
+				body, err := root.ReadFile(target)
+				require.NoError(t, err)
+				assert.Contains(t, string(body), markerLine("week "+source))
+				return &os.PathError{Op: "sync", Path: private, Err: syscall.EIO}
+			})
+			require.ErrorContains(t, err, "append_period")
+			assert.Equal(t, !tc.conflict, synced)
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			var publishes []map[string]any
+			for _, path := range paths {
+				body, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.NotContains(t, string(body), private)
+				assert.NotContains(t, string(body), `"outcome":"advanced"`)
+				for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
+					if line == "" {
+						continue
+					}
+					var row map[string]any
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row["msg"] == "memory rollup" && row["stage"] == "publication" {
+						publishes = append(publishes, row)
+					}
+				}
+			}
+			require.Len(t, publishes, 1)
+			assert.Equal(t, tc.outcome, publishes[0]["outcome"])
+			assert.Equal(t, tc.reason, publishes[0]["reason"])
+			if synced {
+				assert.Equal(t, float64(syscall.EIO), publishes[0]["errno"])
+			}
+		})
+	}
 }

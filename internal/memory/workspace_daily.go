@@ -160,6 +160,10 @@ func publishWorkspaceBlock(root *os.Root, name, marker, expected, addition strin
 	return err
 }
 
+var errWorkspaceMarkdownChanged = errors.New("workspace Markdown changed before publication")
+var errWorkspaceMarkdownReplaced = errors.New("workspace Markdown changed during publication")
+var errWorkspaceTempWrite = errors.New("write temporary workspace Markdown")
+
 // writeWorkspaceBlock reports whether the final name was installed, even if
 // the directory sync needed for crash durability failed afterward.
 func writeWorkspaceBlock(root *os.Root, name, marker, expected, addition string, syncDirectory func(*os.Root) error) (visible bool, err error) {
@@ -185,12 +189,12 @@ func writeWorkspaceBlock(root *os.Root, name, marker, expected, addition string,
 		return false, err
 	}
 	if found || string(prior) != expected {
-		return false, errors.New("workspace Markdown changed before publication")
+		return false, errWorkspaceMarkdownChanged
 	}
 	tempName := ".memory-" + rand.Text()
 	temp, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
-		return false, err
+		return false, fmt.Errorf("%w: %w", errWorkspaceTempWrite, err)
 	}
 	defer root.Remove(tempName)
 	_, err = temp.WriteString(expected + "\n\n" + strings.TrimSpace(addition) + "\n" + markerLine(marker) + "\n")
@@ -201,7 +205,7 @@ func writeWorkspaceBlock(root *os.Root, name, marker, expected, addition string,
 		err = closeErr
 	}
 	if err != nil {
-		return false, fmt.Errorf("write temporary workspace Markdown: %w", err)
+		return false, fmt.Errorf("%w: %w", errWorkspaceTempWrite, err)
 	}
 	if original == nil {
 		if err := root.Link(tempName, name); err != nil {
@@ -211,7 +215,7 @@ func writeWorkspaceBlock(root *os.Root, name, marker, expected, addition string,
 		current, err := root.Lstat(name)
 		if err != nil || !os.SameFile(original, current) || original.Size() != current.Size() ||
 			!original.ModTime().Equal(current.ModTime()) {
-			return false, errors.New("workspace Markdown changed during publication")
+			return false, errWorkspaceMarkdownReplaced
 		}
 		if err := root.Rename(tempName, name); err != nil {
 			return false, fmt.Errorf("replace workspace Markdown: %w", err)
