@@ -966,7 +966,7 @@ type summaryRound struct {
 	report       func(string)
 	reportPublic func(string, servicelog.PublicSummary)
 	attempt      *servicelog.InferenceAttempt
-	seen         map[summaryKey]struct{}
+	seen         map[summaryKey]servicelog.PublicSummary
 	bytes        int
 }
 
@@ -978,10 +978,12 @@ func (s *summaryRound) publish(itemID string, index int, text string) {
 	if s.report == nil {
 		return
 	}
-	ref := s.attempt.PublicSummary(index)
-	ref.Log("provider", "received", zap.Int("segment_bytes", len(text)))
 	key := summaryKey{itemID, index}
-	_, duplicate := s.seen[key]
+	ref, duplicate := s.seen[key]
+	if !duplicate {
+		ref = s.attempt.PublicSummary(index)
+	}
+	ref.Log("provider", "received", zap.Int("segment_bytes", len(text)))
 	var reason string
 	switch {
 	case itemID == "" || len(itemID) > 256 || index < 0:
@@ -999,9 +1001,9 @@ func (s *summaryRound) publish(itemID string, index int, text string) {
 		return
 	}
 	if s.seen == nil {
-		s.seen = make(map[summaryKey]struct{})
+		s.seen = make(map[summaryKey]servicelog.PublicSummary)
 	}
-	s.seen[key] = struct{}{}
+	s.seen[key] = ref
 	s.bytes += len(text)
 	ref.Log("provider", "accepted")
 	if s.reportPublic != nil {

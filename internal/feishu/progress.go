@@ -321,7 +321,7 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
-	var active, confirmedSummaries int
+	var active, confirmedSummaries, settledSummaries int
 	var attempted, failed bool
 	var deadline time.Time
 	publish := func(parent context.Context, segment int, content string) error {
@@ -370,14 +370,19 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 			segment, card, sealed := history.next()
 			if active != segment {
 				active, id, shown, attempted, failed = segment, "", "", false, false
-				confirmedSummaries = 0
+				confirmedSummaries, settledSummaries = 0, 0
 			}
 			deliverySegment := segment
-			logDelivery := func(outcome, operation string) {
-				for _, ref := range card.summaryRefs[min(confirmedSummaries, len(card.summaryRefs)):] {
+			logDelivery := func(from int, outcome, operation, reason string) {
+				for _, ref := range card.summaryRefs[min(from, len(card.summaryRefs)):] {
 					ref.Log("delivery", outcome, zap.String("channel", "feishu"), zap.Int("page", segment),
-						zap.Bool("overflow_page", card.overflow), zap.String("operation", operation), zap.String("message_id", id))
+						zap.Bool("overflow_page", card.overflow), zap.String("delivery_operation", operation),
+						zap.String("reason", reason), zap.String("message_id", id))
 				}
+			}
+			if failed {
+				logDelivery(settledSummaries, "skipped", "", "page_delivery_failed")
+				settledSummaries = len(card.summaryRefs)
 			}
 			if card.overflow && !deadline.IsZero() && !time.Now().Before(deadline) {
 				if !attempted && card.content != "" && !canceled {
@@ -385,7 +390,8 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 				}
 				// If the terminal line is already visible, leave the card alone.
 				// Otherwise send just that line, with its own message key.
-				logDelivery("skipped", "finish_budget_expired")
+				logDelivery(settledSummaries, "skipped", "", "finish_budget_expired")
+				settledSummaries = len(card.summaryRefs)
 				card.summaryRefs = card.summaryRefs[:min(confirmedSummaries, len(card.summaryRefs))]
 				card.content = ""
 				if card.terminal != "" && !strings.HasSuffix(shown, card.terminal) {
@@ -411,18 +417,19 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 				if id != "" {
 					operation = "edit"
 				}
-				logDelivery("attempted", operation)
+				logDelivery(confirmedSummaries, "attempted", operation, "")
+				settledSummaries = max(settledSummaries, len(card.summaryRefs))
 				if err := publish(request, deliverySegment, card.content); err != nil {
-					logDelivery("unconfirmed", operation)
+					logDelivery(confirmedSummaries, "unconfirmed", operation, "")
 					budgetCanceled := optionalTimerWrite && timerWrites.Err() != nil && ctx.Err() == nil
 					if !budgetCanceled && (finishing || id == "" || ctx.Err() == nil) {
 						b.logger.Warn("Feishu progress card delivery failed")
 						failed = true
 					}
 				} else if id == "" {
-					logDelivery("unconfirmed", operation)
+					logDelivery(confirmedSummaries, "unconfirmed", operation, "")
 				} else {
-					logDelivery("acknowledged", operation)
+					logDelivery(confirmedSummaries, "acknowledged", operation, "")
 					confirmedSummaries = len(card.summaryRefs)
 				}
 			}

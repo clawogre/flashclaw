@@ -299,7 +299,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		logDelivery := func(outcome string, messageID int) {
 			for _, line := range batch[:consumed] {
 				line.summaryRef.Log("delivery", outcome, zap.String("channel", "telegram"), zap.Int("page", page),
-					zap.String("operation", operation), zap.Int("message_id", messageID))
+					zap.String("delivery_operation", operation), zap.Int("message_id", messageID))
 			}
 		}
 		logDelivery("attempted", next.id)

@@ -3,10 +3,12 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -33,7 +35,10 @@ func TestFeishuPublicSummaryFileLogRequiresMessageID(t *testing.T) {
 			}}
 			modelCtx, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_source", new(progressHistory), false)
 			const body = "synthetic public summary body"
-			conversation.ReportReasoningSummary(modelCtx, body)
+			attempt := servicelog.StartInference(servicelog.WithRequest(ctx), "codex", "model.complete", "fixture", 1, 0)
+			ref := attempt.PublicSummary(0)
+			ref.Log("provider", "accepted")
+			conversation.ReportPublicSummary(modelCtx, body, ref)
 			finish(nil)
 			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 			require.NoError(t, err)
@@ -57,6 +62,10 @@ func TestFeishuPublicSummaryFileLogRequiresMessageID(t *testing.T) {
 					stage, _ := row["stage"].(string)
 					outcome, _ := row["outcome"].(string)
 					steps = append(steps, stage+":"+outcome)
+					if stage == "delivery" {
+						assert.Equal(t, "model.complete", row["operation"])
+						assert.Equal(t, "send", row["delivery_operation"])
+					}
 					if outcome == "acknowledged" {
 						assert.Equal(t, id, row["message_id"])
 					}
@@ -69,4 +78,59 @@ func TestFeishuPublicSummaryFileLogRequiresMessageID(t *testing.T) {
 			assert.Equal(t, []string{"provider:accepted", "presentation:queued", "delivery:attempted", last}, steps)
 		})
 	}
+}
+
+func TestFeishuPublicSummaryFileLogClosesUnattemptedSegmentsOnFailedPage(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+	synctest.Test(t, func(t *testing.T) {
+		ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+		attempted := make(chan struct{}, 1)
+		b := bot{logger: zap.NewNop(), cards: &progressCards{create: func(context.Context, string, string, int, string) (string, error) {
+			select {
+			case attempted <- struct{}{}:
+			default:
+				t.Error("failed page was retried")
+			}
+			return "", errors.New("synthetic progress rejection")
+		}}}
+		modelCtx, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_source", new(progressHistory), false)
+		conversation.ReportReasoningSummary(modelCtx, "summary first")
+		<-attempted
+		synctest.Wait()
+		conversation.ReportReasoningSummary(modelCtx, "summary later")
+		finish(nil)
+	})
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	var ids []string
+	deliveries := make(map[string][]string)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var metadata struct {
+				Msg, Stage, Outcome, Reason string
+				ID                          string `json:"summary_id"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &metadata))
+			if metadata.Msg != "public summary" {
+				continue
+			}
+			if metadata.Stage == "presentation" && metadata.Outcome == "queued" {
+				ids = append(ids, metadata.ID)
+			}
+			if metadata.Stage == "delivery" {
+				deliveries[metadata.ID] = append(deliveries[metadata.ID], metadata.Outcome+":"+metadata.Reason)
+			}
+		}
+	}
+	require.Len(t, ids, 2)
+	assert.Equal(t, []string{"attempted:", "unconfirmed:"}, deliveries[ids[0]])
+	assert.Equal(t, []string{"skipped:page_delivery_failed"}, deliveries[ids[1]])
 }
