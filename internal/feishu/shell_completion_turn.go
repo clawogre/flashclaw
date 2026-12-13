@@ -80,6 +80,9 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	}
 	*claimed = true
 	turnID := generatedid.New(generatedid.Turn)
+	if queueTurn.recovery != nil {
+		queueTurn.recovery.turnID = turnID
+	}
 	ctx = servicelog.WithTurn(ctx, turnID)
 	b.logger = b.logger.With(zap.String("turn_id", turnID))
 	tracker := queueTurn.debugTracker()

@@ -22,6 +22,7 @@ type topicShutdownKey struct{}
 
 type topicShutdown struct {
 	interrupted bool // owned by the topic worker
+	turnID      string
 	mu          sync.Mutex
 	progress    acknowledgedProgress
 }
@@ -34,9 +35,9 @@ type acknowledgedProgress struct {
 	version    uint64
 }
 
-func markTopicInterrupted(ctx context.Context) {
+func markTopicInterrupted(ctx context.Context, turnID string) {
 	if state, _ := ctx.Value(topicShutdownKey{}).(*topicShutdown); state != nil {
-		state.interrupted = true
+		state.interrupted, state.turnID = true, turnID
 	}
 }
 
@@ -56,7 +57,7 @@ func (s *topicShutdown) acknowledged() acknowledgedProgress {
 	return s.progress
 }
 
-func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.Key, lines []string, logger *zap.Logger) acknowledgedProgress {
+func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.Key, lines []string, logger *zap.Logger) conversation.ShutdownNoticeResult {
 	ctx = conversation.ShutdownGrace(ctx)
 	version, release := reserveProgressVersion(ctx, k.ChatID)
 	defer release()
@@ -67,6 +68,7 @@ func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.
 		lines[i] = turnprogress.Timestamp(at, turnprogress.SingleLine(line))
 	}
 	var last acknowledgedProgress
+	total := len(lines)
 	for len(lines) != 0 && ctx.Err() == nil {
 		version.messageID = previous.MessageID
 		count := 0
@@ -96,13 +98,13 @@ func (s *topicShutdown) publish(ctx context.Context, b *bot.Bot, k conversation.
 			if ctx.Err() == nil {
 				logger.Warn("Telegram shutdown progress was not acknowledged")
 			}
-			return last
+			break
 		}
 		last = progress
 		lines = lines[count:]
 		previous = acknowledgedProgress{}
 	}
-	return last
+	return conversation.ShutdownNoticeResult{Receipt: recoveryReceipt(last), ConfirmedLines: total - len(lines)}
 }
 
 func canFallbackProgressEdit(err error) bool {

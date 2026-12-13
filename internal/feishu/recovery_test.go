@@ -350,6 +350,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			green := "🟢 服务已经重启（" + newVersion + "）"
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
+			ctx, readRecovery := restartFileLogFixture(t, ctx)
 			_, channels := storetest.Open(t, t.TempDir())
 			cfg := fixtureConfig
 			initial := fixtureEvent(t)
@@ -513,6 +514,18 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			defer closeRestarted()
 			b.loadRestartWork(ctx, restarted)
 			restarted.workers.Wait()
+			rows := readRecovery()
+			switch {
+			case tc.complete && !tc.queued:
+				assert.Empty(t, rows)
+			case tc.revoked:
+				require.Len(t, rows, 2)
+				assert.Equal(t, "save_marker:saved", rows[0].event())
+			case tc.failCreate:
+				assertRestartFileLog(t, rows, identity, !tc.complete, "unconfirmed")
+			default:
+				assertRestartFileLog(t, rows, identity, !tc.complete, "acknowledged")
+			}
 			if tc.revoked || tc.complete && !tc.queued {
 				assert.Empty(t, calls)
 				assert.Empty(t, outputs)

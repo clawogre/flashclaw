@@ -90,14 +90,21 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(servicelog.InheritLogger(conversation.InheritShutdown(turnContext{ctx}, ctx), ctx))
 	scope := scopeFor(b.cfg, in)
+	var handoff *conversation.Recovery
 	if restart != nil {
 		scope = *restart
+		if queueTurn.recovery != nil {
+			handoff = queueTurn.recovery.handoff
+		}
 	}
 	if ctx.Err() != nil {
 		if restart == nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
 			queueTurn.recovery.dropped = []string{feishuDropped(in)}
 		} else if restart != nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
 			queueTurn.recovery.interrupted = true
+		}
+		if handoff != nil {
+			handoff.LogResumeTurnSkipped(ctx, "", "channel_entry", "context_canceled")
 		}
 		return
 	}
@@ -107,9 +114,15 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	if !b.authorizes(scope) || (restart == nil && !in.group && !in.privateAuthorized) ||
 		(restart != nil && !queueTurn.owns(ctx, scope)) {
+		if handoff != nil {
+			handoff.LogResumeTurnSkipped(ctx, "", "channel_entry", "not_authorized_or_not_owner")
+		}
 		return
 	}
 	turnID := generatedid.New(generatedid.Turn)
+	if queueTurn.recovery != nil {
+		queueTurn.recovery.turnID = turnID
+	}
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	name := "feishu.turn"
 	if in.command != "" {
@@ -127,6 +140,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	session, key, release, err := b.bindSession(ctx, scope, restart != nil)
 	if err != nil {
 		b.logger.Warn("Feishu history unavailable", zap.Error(err))
+		if handoff != nil {
+			handoff.LogResumeTurnSkipped(ctx, turnID, "bind_session", "session_unavailable")
+		}
 		if in.hasFileCandidate() {
 			b.reportFileFailure(ctx, in, true)
 		}
@@ -138,6 +154,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return
 	}
 	if restart != nil && (!queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope)) {
+		if handoff != nil {
+			handoff.LogResumeTurnSkipped(ctx, turnID, "after_bind", "not_authorized_or_not_owner")
+		}
 		return
 	}
 	tracker.SetPhase(busyturn.Input)
@@ -321,7 +340,13 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	var reply string
 	if restart != nil {
 		if !queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
+			if handoff != nil {
+				handoff.LogResumeTurnSkipped(ctx, turnID, "before_reply", "not_authorized_or_not_owner")
+			}
 			return
+		}
+		if handoff != nil {
+			handoff.LogResumeTurn(ctx, turnID)
 		}
 		reply, err = session.ReplyAfterRestart(modelCtx, b.telemetry.BuildVersion)
 	} else {
@@ -484,6 +509,9 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		}
 	}()
 	turnID := generatedid.New(generatedid.Turn)
+	if queueTurn.recovery != nil {
+		queueTurn.recovery.turnID = turnID
+	}
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	ctx = withDebugTracker(tracker.Begin(b.telemetry.Recorder.Context(ctx), "", turnID), tracker)
 	ctx, turn := tracing.StartTurn(ctx, "feishu.timer", turnID)
