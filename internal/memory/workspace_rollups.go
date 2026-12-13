@@ -3,8 +3,12 @@ package memory
 import (
 	"context"
 	"errors"
+	"os"
 	"strings"
+	"syscall"
 	"time"
+
+	"go.uber.org/zap"
 
 	"flashclaw/internal/storage/sqlite"
 )
@@ -43,6 +47,16 @@ func (w *Worker) activateWorkspaceRollups(ctx context.Context, store *sqlite.Sto
 }
 
 func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target string) error {
+	return w.workspaceRollupWithSync(ctx, kind, source, target, syncDir)
+}
+
+func (w *Worker) workspaceRollupWithSync(ctx context.Context, kind, source, target string, syncDirectory func(*os.Root) error) (retErr error) {
+	log := w.log.With(zap.String("rollup_kind", kind), zap.String("source", source), zap.String("target", target))
+	defer func() {
+		if retErr != nil {
+			log.Debug("memory rollup", memoryFailureFields(retErr, zap.String("stage_status", "failed"))...)
+		}
+	}()
 	key := "day_to_week"
 	date, valid := dayFromName(source, w.loc)
 	if kind == "month" {
@@ -59,8 +73,10 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 		return errors.New("read_period_checkpoint")
 	}
 	if outcome != "" {
+		log.Debug("memory rollup", zap.String("stage", "checkpoint"), zap.String("outcome", "already_complete"), zap.String("checkpoint_result", outcome))
 		return nil
 	}
+	log.Debug("memory rollup", zap.String("stage", "checkpoint"), zap.String("outcome", "pending"))
 	files, err := w.openPeriods(false)
 	if err != nil {
 		return errors.New("open_period_directory")
@@ -86,6 +102,7 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 			return errors.New("sync_period_target")
 		}
 		outcome = "appended"
+		log.Debug("memory rollup", zap.String("stage", "publication"), zap.String("outcome", "reused_existing_marker"))
 	} else {
 		notes, err := readText(files, source)
 		if err != nil {
@@ -93,21 +110,43 @@ func (w *Worker) workspaceRollup(ctx context.Context, kind, source, target strin
 		}
 		var addition string
 		if strings.TrimSpace(notes) != "" {
+			log.Debug("memory rollup", zap.String("stage", "summarize"), zap.String("outcome", "started"))
 			addition, err = w.request(ctx, kind, rollupInput{Source: source, Target: target, NewNotes: notes, Existing: string(body)})
 			if err != nil {
 				return err
 			}
+		} else {
+			log.Debug("memory rollup", zap.String("stage", "summarize"), zap.String("outcome", "skipped"), zap.String("reason", "empty_or_missing_source"))
 		}
 		outcome = "no_change"
 		if addition != "" {
-			if err := publishWorkspaceBlock(files, target, marker, string(body), addition); err != nil {
+			visible, err := writeWorkspaceBlock(files, target, marker, string(body), addition, syncDirectory)
+			if err != nil {
+				outcome, reason := "not_published", "write_failed"
+				switch {
+				case visible:
+					outcome, reason = "durability_unconfirmed", "directory_sync_failed"
+				case errors.Is(err, errWorkspaceMarkdownChanged), errors.Is(err, errWorkspaceMarkdownReplaced):
+					reason = "target_changed"
+				case errors.Is(err, errWorkspaceTempWrite):
+					reason = "temporary_file_write_failed"
+				}
+				fields := []zap.Field{zap.String("stage", "publication"), zap.String("outcome", outcome), zap.String("reason", reason)}
+				// An OS error may embed paths; retain only the system error code.
+				if code, ok := errors.AsType[syscall.Errno](err); ok {
+					fields = append(fields, zap.Uint64("errno", uint64(code)))
+				}
+				log.Debug("memory rollup", fields...)
 				return errors.New("append_period")
 			}
 			outcome = "appended"
 		}
+		log.Debug("memory rollup", zap.String("stage", "publication"), zap.String("outcome", outcome))
 	}
 	if err := store.CompleteRollup(ctx, key, day, outcome); err != nil {
 		return errors.New("save_period_checkpoint")
 	}
+	log.Debug("memory rollup", zap.String("stage", "checkpoint"), zap.String("outcome", "advanced"),
+		zap.String("previous_result", ""), zap.String("checkpoint_result", outcome))
 	return nil
 }
