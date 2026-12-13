@@ -16,9 +16,12 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
 
@@ -218,11 +221,29 @@ type stagedFeishuFile struct {
 	release   func()
 }
 
-func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int) (stagedFeishuFile, error) {
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int) (_ stagedFeishuFile, retErr error) {
+	fields := []zap.Field{zap.String("chat_id", scope.ChatID), zap.String("message_id", in.id), zap.Int("part", part)}
+	stage, reason := "validate", ""
+	servicelog.Debug(ctx, "Feishu file ingress", append(fields, zap.String("outcome", "started"))...)
+	defer func() {
+		outcome := "staged"
+		switch {
+		case errors.Is(retErr, errFileAlreadyReceived):
+			outcome = "duplicate_skipped"
+		case retErr != nil:
+			outcome = "failed"
+		}
+		servicelog.Debug(ctx, "Feishu file ingress", append(fields, zap.String("stage", stage), zap.String("outcome", outcome), zap.String("reason", reason))...)
+	}()
 	if in.fileErr != nil {
+		stage, reason = "candidate", "candidate_unavailable"
+		if errors.Is(in.fileErr, errFileAlreadyReceived) {
+			stage, reason = "dedupe", "already_received"
+		}
 		return stagedFeishuFile{}, in.fileErr
 	}
 	if b.files == nil || !b.matchesAuthorizedScope(ctx, key, scope) {
+		stage, reason = "authorize", "scope_or_transport_unavailable"
 		return stagedFeishuFile{}, errFileUnavailable
 	}
 	request, cancel := context.WithTimeout(ctx, fileRequestLimit)
@@ -231,39 +252,56 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if in.fileParent != "" {
 		source = in.fileParent
 	} else if err := b.checkFileReplay(request, in.id); err != nil {
+		stage, reason = "dedupe", "receipt_lookup_failed"
+		if errors.Is(err, errFileAlreadyReceived) {
+			reason = "already_received"
+		}
 		return stagedFeishuFile{}, err
 	}
+	stage = "wait_slot"
 	select {
 	case b.files.slots <- struct{}{}:
 		defer func() { <-b.files.slots }()
 	case <-request.Done():
+		reason = "context_canceled"
+		if errors.Is(request.Err(), context.DeadlineExceeded) {
+			reason = "deadline_exceeded"
+		}
 		return stagedFeishuFile{}, request.Err()
 	}
+	stage = "validate"
 	var body struct {
 		Key  string `json:"file_key"`
 		Name string `json:"file_name"`
 	}
 	if len(*raw) > maxMessageBody || json.Unmarshal([]byte(*raw), &body) != nil ||
 		!fileKeyPattern.MatchString(body.Key) || !tools.ValidFeishuInboundName(body.Name) {
+		reason = "invalid_metadata"
 		return stagedFeishuFile{}, errFileUnavailable
 	}
 
+	stage = "open_data_root"
 	root, err := b.scoped.FeishuDataRoot(request)
 	if err != nil {
+		reason = "data_root_unavailable"
 		return stagedFeishuFile{}, err
 	}
+	stage = "download"
 	resp, err := b.files.openFile(request, source, body.Key)
 	if err != nil {
+		reason = "download_failed"
 		return stagedFeishuFile{}, err
 	}
 	defer resp.Body.Close()
 	if err := request.Err(); err != nil {
+		reason = "request_ended"
 		return stagedFeishuFile{}, err
 	}
 	storedName := body.Name
 	if in.hasPostFiles() {
 		storedName = postFileStoredName(scope, in.id, part, body.Name)
 	}
+	stage = "stage_file"
 	var staged stagedFeishuFile
 	path, err := tools.SaveFeishuInbound(root, time.Now(), storedName, resp.Body, maxFileDownload, func(ref string) error {
 		var err error
@@ -274,6 +312,7 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 		return request.Err()
 	})
 	if err != nil {
+		reason = "staging_failed"
 		if staged.release != nil {
 			staged.release()
 		}
