@@ -12,14 +12,17 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 type restartFileLogRow struct {
 	Message     string `json:"msg"`
 	Stage       string `json:"stage"`
 	Outcome     string `json:"outcome"`
+	Reason      string `json:"reason"`
 	Channel     string `json:"channel"`
 	Connector   string `json:"connector_id"`
 	Principal   string `json:"principal_id"`
@@ -94,5 +97,39 @@ func assertRestartFileLog(t *testing.T, rows []restartFileLogRow, identity sqlit
 		assert.Empty(t, rows[1].MessageID)
 		assert.Empty(t, rows[2].Previous)
 		assert.Empty(t, rows[3].MessageID)
+	}
+}
+
+func TestRestartFileLogDistinguishesNoMarkerFromLostAuthorization(t *testing.T) {
+	ctx, read := restartFileLogFixture(t, t.Context())
+	store, channels := storetest.Open(t, t.TempDir())
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private", privateAuthorized: true})
+	resolveFixtureScope(t, store, scope)
+	b := bot{cfg: fixtureConfig}
+	identity := feishuIdentity(scope)
+	logger := zap.NewNop()
+	announce := func(context.Context, conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
+		t.Fatal("notice should not run without a marker or after authorization is lost")
+		return conversation.RecoveryProgress{}, nil
+	}
+	turn := func(context.Context) { t.Fatal("restart turn should not run") }
+	channels.RestartRecovery(identity, b.authorizeIdentity).Resume(ctx, logger, func(context.Context) bool { return true }, announce, turn)
+	require.NoError(t, channels.RestartRecovery(identity, b.authorizeIdentity).Save(ctx, conversation.RecoveryProgress{}))
+	checks := 0
+	channels.RestartRecovery(identity, b.authorizeIdentity).Resume(ctx, logger, func(context.Context) bool {
+		checks++
+		return checks == 1
+	}, announce, turn)
+
+	rows := read()
+	require.Len(t, rows, 3)
+	assert.Equal(t, "claim:no_marker", rows[0].event())
+	assert.Equal(t, "claim:claimed", rows[1].event())
+	assert.Equal(t, "restart_notice:skipped", rows[2].event())
+	assert.Equal(t, "not_authorized_or_not_owner", rows[2].Reason)
+	for _, row := range rows {
+		assert.Equal(t, identity.Chat, row.Chat)
+		assert.Equal(t, identity.Thread, row.Thread)
+		assert.Empty(t, row.MessageID)
 	}
 }
