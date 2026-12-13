@@ -429,7 +429,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	completed = true
 	outcome = nil
-	b.logger.Info("Feishu reply acknowledged")
+	b.logger.Info("Feishu reply workflow completed")
 }
 
 func (b bot) reactToMessage(ctx context.Context, reactions *sync.WaitGroup, id string) {

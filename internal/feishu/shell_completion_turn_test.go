@@ -480,7 +480,7 @@ func TestFeishuShellCompletionDebugIdentity(t *testing.T) {
 	require.Len(t, before, 1)
 	require.Equal(t, "ordinary result", before[0].Assistant)
 	require.Contains(t, before[0].User, `"id":"absorbed"`)
-	ordinaryLogs := logs.FilterMessage("Feishu reply acknowledged").All()
+	ordinaryLogs := logs.FilterMessage("Feishu reply workflow completed").All()
 	require.Len(t, ordinaryLogs, 1)
 	ordinaryID, ok := ordinaryLogs[0].ContextMap()["turn_id"].(string)
 	require.True(t, ok)
@@ -710,4 +710,58 @@ func TestFeishuClaimedShellLogsPreparationFailure(t *testing.T) {
 	assert.Contains(t, string(body), `"msg":"shell completion delivery skipped","job_id":"completed","stage":"bind_tickers","reason":"scope_authorization_failed"`)
 	assert.Contains(t, string(body), denied.Error())
 	assert.NotContains(t, string(body), `"msg":"shell completion delivery acknowledged"`)
+}
+
+func TestFeishuOrdinaryReplyDoesNotAcknowledgeMissingChat(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+	ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+	_, channels := storetest.Open(t, t.TempDir())
+	in, ok := accept(fixtureConfig, fixtureEvent(t))
+	require.True(t, ok)
+	var posts int
+	api := lark.NewClient(fixtureConfig.AppID, fixtureConfig.AppSecret,
+		lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+		lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+			if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+				return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+			}
+			assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+			posts++
+			return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_reply"}}`), nil
+		})))
+	b := bot{cfg: fixtureConfig, storage: channels, logger: daily.Logger(),
+		model: modelFunc(func(context.Context, []conversation.Message) (string, error) { return "fixture reply", nil }),
+		reply: func(ctx context.Context, in incoming, content string) error { return sendPost(ctx, api, in, content) },
+	}
+	b.turn(ctx, in)
+	require.Equal(t, 1, posts)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	var verdict, completion map[string]any
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var row map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			assert.NotEqual(t, "Feishu reply acknowledged", row["msg"])
+			if row["msg"] == "Feishu reply workflow completed" {
+				completion = row
+			}
+			if row["msg"] == "Feishu post delivery" && row["outcome"] != "attempted" {
+				verdict = row
+			}
+		}
+	}
+	require.NotEmpty(t, completion["turn_id"])
+	assert.Equal(t, completion["turn_id"], verdict["turn_id"])
+	assert.Equal(t, "unconfirmed", verdict["outcome"])
+	assert.Equal(t, "receipt_chat_missing", verdict["reason"])
+	assert.Equal(t, "om_reply", verdict["message_id"])
 }
