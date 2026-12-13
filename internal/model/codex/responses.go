@@ -326,7 +326,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			return conversation.NormalizeReplyWhitespace(ctx, text), nil
 		}
-		record, err := conversation.RecordToolRound(ctx, completed.text, codexHistoryCalls(calls))
+		historyCalls := codexHistoryCalls(calls)
+		record, err := conversation.RecordToolRound(ctx, completed.text, historyCalls)
 		if err != nil {
 			return "", err
 		}
@@ -376,11 +377,18 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 					}
 				}
 				if len(followUps) == 0 {
+					conversation.LogToolExecution(ctx, historyCalls[i], i, "started", "")
 					result = turnTools.Execute(ctx, call.Name, *call.Arguments)
+					conversation.LogToolExecution(ctx, historyCalls[i], i, "returned", "")
 					output, terminal = result.Output, result.Terminal
+				} else {
+					conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "newer_user_input")
 				}
+			} else {
+				conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "terminal_peer")
 			}
 			if err := record(i, output); err != nil {
+				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
 				return "", err
 			}
 			if err := ctx.Err(); err != nil {
