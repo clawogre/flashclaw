@@ -85,10 +85,14 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 			return
 		}
 		d, ok := dayFromName(f.Name(), w.loc)
-		if !ok || d.Before(w.firstDay) || !d.Before(today) || blocked[d.Format(time.DateOnly)] {
+		if !ok || d.Before(w.firstDay) || !d.Before(today) {
 			continue
 		}
 		target := weekName(d)
+		if blocked[d.Format(time.DateOnly)] {
+			w.logRollupDeferred("week", f.Name(), target, "daily_publication_pending")
+			continue
+		}
 		if err := w.workspaceRollup(ctx, "week", f.Name(), target); err != nil {
 			pending[target] = true
 			w.log.Error("Memory weekly rollup failed", memoryFailureFields(err, zap.String("period", f.Name()))...)
@@ -104,13 +108,23 @@ func (w *Worker) rollups(ctx context.Context, today time.Time) {
 			return
 		}
 		start, ok := weekFromName(f.Name(), w.loc)
-		if !ok || start.Before(w.firstWeek) || start.AddDate(0, 0, 7).After(today) || pending[f.Name()] {
+		if !ok || start.Before(w.firstWeek) || start.AddDate(0, 0, 7).After(today) {
 			continue
 		}
-		if err := w.workspaceRollup(ctx, "month", f.Name(), start.Format("2006-01")+".md"); err != nil {
+		target := start.Format("2006-01") + ".md"
+		if pending[f.Name()] {
+			w.logRollupDeferred("month", f.Name(), target, "weekly_inputs_incomplete")
+			continue
+		}
+		if err := w.workspaceRollup(ctx, "month", f.Name(), target); err != nil {
 			w.log.Error("Memory monthly rollup failed", memoryFailureFields(err, zap.String("period", f.Name()))...)
 		}
 	}
+}
+
+func (w *Worker) logRollupDeferred(kind, source, target, reason string) {
+	w.log.Debug("memory rollup", zap.String("rollup_kind", kind), zap.String("source", source), zap.String("target", target),
+		zap.String("stage", "selection"), zap.String("outcome", "deferred"), zap.String("reason", reason))
 }
 
 type rollupInput struct {
