@@ -1,0 +1,115 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
+)
+
+func TestTelegramPublicSummaryFileLogDelivery(t *testing.T) {
+	for _, edit := range []bool{false, true} {
+		name := "queued summary after failed send"
+		if edit {
+			name = "edit receipt with wrong message ID"
+		}
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+			key := reasoningSummaryTestTopic
+			synctest.Test(t, func(t *testing.T) {
+				ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+				release := make(chan struct{})
+				b, calls := newReasoningSummaryTestBot(t, func(ctx context.Context, method string) (int, string, error) {
+					if edit {
+						id := 10
+						if method == "editMessageText" {
+							id = 11
+						}
+						return http.StatusOK, fmt.Sprintf(`{"ok":true,"result":{"message_id":%d,"message_thread_id":%d,"chat":{"id":%d}}}`, id, key.ThreadID, key.ChatID), nil
+					}
+					select {
+					case <-release:
+					case <-ctx.Done():
+						return 0, "", ctx.Err()
+					}
+					return http.StatusBadRequest, `{"ok":false,"error_code":400,"description":"synthetic rejection"}`, nil
+				})
+				progress := startTurnProgress(ctx, b, key)
+				progress.reportSummary("synthetic first summary body")
+				nextReasoningSummaryCall(t, calls, "sendRichMessage")
+				progress.reportSummary("synthetic second summary body")
+				close(release)
+				if edit {
+					form := nextReasoningSummaryCall(t, calls, "editMessageText")
+					assert.Equal(t, "10", form.Get("message_id"))
+				}
+				synctest.Wait()
+				progress.finish()
+				noReasoningSummaryCall(t, calls)
+			})
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			var ids []string
+			deliveries := make(map[string][]map[string]any)
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.NotContains(t, string(data), "summary body")
+				for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+					if line == "" {
+						continue
+					}
+					var row map[string]any
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row["msg"] != "public summary" {
+						continue
+					}
+					id, _ := row["summary_id"].(string)
+					require.NotEmpty(t, id)
+					if row["stage"] == "presentation" && row["outcome"] == "queued" {
+						ids = append(ids, id)
+					} else if row["stage"] == "delivery" {
+						deliveries[id] = append(deliveries[id], row)
+					}
+				}
+			}
+			require.Len(t, ids, 2)
+			require.NotEqual(t, ids[0], ids[1])
+			first, second := deliveries[ids[0]], deliveries[ids[1]]
+			require.Len(t, first, 2)
+			assert.Equal(t, "attempted", first[0]["outcome"])
+			if !edit {
+				assert.Equal(t, "unconfirmed", first[1]["outcome"])
+				assert.NotContains(t, first[1], "receipt_message_id")
+				require.Len(t, second, 1)
+				assert.Equal(t, "skipped", second[0]["outcome"])
+				assert.Equal(t, "page_delivery_failed", second[0]["reason"])
+				return
+			}
+			assert.Equal(t, "acknowledged", first[1]["outcome"])
+			require.Len(t, second, 2)
+			assert.Equal(t, "attempted", second[0]["outcome"])
+			assert.Equal(t, "edit", second[1]["delivery_operation"])
+			assert.Equal(t, "unconfirmed", second[1]["outcome"])
+			assert.Equal(t, "receipt_message_mismatch", second[1]["reason"])
+			assert.EqualValues(t, 10, second[1]["expected_message_id"])
+			assert.EqualValues(t, 11, second[1]["receipt_message_id"])
+			assert.EqualValues(t, key.ChatID, second[1]["receipt_chat_id"])
+			assert.EqualValues(t, key.ThreadID, second[1]["receipt_thread_id"])
+		})
+	}
+}

@@ -134,3 +134,57 @@ func TestFeishuPublicSummaryFileLogClosesUnattemptedSegmentsOnFailedPage(t *test
 	assert.Equal(t, []string{"attempted:", "unconfirmed:"}, deliveries[ids[0]])
 	assert.Equal(t, []string{"skipped:page_delivery_failed"}, deliveries[ids[1]])
 }
+
+func TestFeishuPublicSummaryFileLogClosesPendingOnCancellation(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		cause        error
+	}{
+		{"turn canceled", "context_ended", context.Canceled},
+		{"service stopping", "service_shutdown", conversation.ErrShutdown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithCancelCause(servicelog.WithLogger(t.Context(), daily.Logger()))
+				defer cancel(nil)
+				b := bot{logger: zap.NewNop(), cards: &progressCards{create: func(context.Context, string, string, int, string) (string, error) {
+					t.Error("summary should not be sent after cancellation")
+					return "", errors.New("unexpected progress send")
+				}}}
+				modelCtx, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_source", new(progressHistory), false)
+				conversation.ReportPublicSummary(modelCtx, "synthetic queued preview", servicelog.NewPublicSummary(ctx))
+				cancel(tc.cause)
+				finish(nil)
+			})
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			var rows []map[string]any
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+					if line == "" {
+						continue
+					}
+					var row map[string]any
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row["msg"] == "public summary" {
+						rows = append(rows, row)
+					}
+				}
+			}
+			require.Len(t, rows, 2)
+			assert.NotEmpty(t, rows[0]["summary_id"])
+			assert.Equal(t, rows[0]["summary_id"], rows[1]["summary_id"])
+			assert.Equal(t, "presentation", rows[0]["stage"])
+			assert.Equal(t, "queued", rows[0]["outcome"])
+			assert.Equal(t, "delivery", rows[1]["stage"])
+			assert.Equal(t, "skipped", rows[1]["outcome"])
+			assert.Equal(t, tc.reason, rows[1]["reason"])
+		})
+	}
+}

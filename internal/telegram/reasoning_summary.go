@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -60,16 +61,9 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	finishing := make(chan struct{})
 	done := make(chan struct{})
 	telemetry := newSummaryTelemetry()
+	var queueMu sync.Mutex
+	stopped := false
 	queueAt := func(at time.Time, line progressLine) {
-		select {
-		case <-workerCtx.Done():
-			line.summaryRef.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "worker_stopped"))
-			return
-		case <-finishing:
-			line.summaryRef.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "finishing"))
-			return
-		default:
-		}
 		if line.ticker == nil {
 			if !line.summary {
 				line.text = turnprogress.SingleLine(line.text)
@@ -81,12 +75,33 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		} else {
 			line.at = at
 		}
-		select {
-		case lines <- line:
-			line.summaryRef.Log("presentation", "queued", zap.String("channel", "telegram"), zap.Time("event_at", at))
+		// Serialize admission with finishing and the worker's final drain.
+		// Never hold the queue lock while writing file logs.
+		queueMu.Lock()
+		var reason string
+		switch {
+		case stopped || workerCtx.Err() != nil:
+			reason = "worker_stopped"
 		default:
-			line.summaryRef.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "queue_full"))
-			telemetry.dropLine() // A slow publisher must never stall a tool call.
+			select {
+			case <-finishing:
+				reason = "finishing"
+			default:
+				select {
+				case lines <- line:
+				default:
+					reason = "queue_full"
+				}
+			}
+		}
+		queueMu.Unlock()
+		if reason == "" {
+			line.summaryRef.Log("presentation", "queued", zap.String("channel", "telegram"), zap.Time("event_at", at))
+		} else {
+			line.summaryRef.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", reason))
+			if reason == "queue_full" {
+				telemetry.dropLine() // A slow publisher must never stall a tool call.
+			}
 		}
 	}
 	queueLine := func(line progressLine) { queueAt(time.Now(), line) }
@@ -96,6 +111,15 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	go func() {
 		defer close(done)
 		defer cancel()
+		reason := "context_ended"
+		defer func() {
+			queueMu.Lock()
+			stopped = true
+			queueMu.Unlock()
+			for len(lines) != 0 {
+				logSkippedProgressSummary(<-lines, reason)
+			}
+		}()
 		if previous != nil {
 			select {
 			case <-previous:
@@ -103,7 +127,7 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 				return
 			}
 		}
-		runTurnProgress(workerCtx, b, k, lines, silentCompletion, finishing, telemetry)
+		reason = runTurnProgress(workerCtx, b, k, lines, silentCompletion, finishing, telemetry)
 	}()
 
 	var detach func()
@@ -154,7 +178,9 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 			if detach != nil {
 				detach()
 			}
+			queueMu.Lock()
 			close(finishing)
+			queueMu.Unlock()
 		})
 		timer := time.NewTimer(reasoningSummaryFinishTimeout)
 		defer timer.Stop()
@@ -198,7 +224,8 @@ func timestampProgressLine(text string) string {
 	return turnprogress.Timestamp(time.Now(), text)
 }
 
-func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports, silentCompletion <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) {
+func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, reports, silentCompletion <-chan progressLine, finishing <-chan struct{}, telemetry *summaryTelemetry) (exitReason string) {
+	exitReason = "worker_stopped"
 	tickers := tickersIn(ctx)
 	if tickers != nil && tickers.key != k {
 		tickers = nil
@@ -206,6 +233,11 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	message := new(progressMessage)
 	var current progressMessage
 	var batch []progressLine
+	defer func() {
+		for _, line := range batch {
+			logSkippedProgressSummary(line, exitReason)
+		}
+	}()
 	trackLatest := false
 	// freshMessage forces the next publish to send a new message instead of
 	// resuming the ticker display's latest one. It is set when a summary
@@ -260,6 +292,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	}
 	publishPage := func() bool {
 		if ctx.Err() != nil {
+			exitReason = "context_ended"
 			return false
 		}
 		if len(batch) == 0 {
@@ -296,29 +329,40 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		if sent {
 			operation = "send"
 		}
-		logDelivery := func(outcome string, messageID int) {
+		logDelivery := func(outcome, reason string, receipt *models.Message) {
+			fields := []zap.Field{zap.String("channel", "telegram"), zap.Int("page", page),
+				zap.String("delivery_operation", operation), zap.Int64("expected_chat_id", k.ChatID), zap.Int("expected_thread_id", k.ThreadID)}
+			if !sent {
+				fields = append(fields, zap.Int("expected_message_id", current.id))
+			}
+			if receipt != nil {
+				fields = append(fields, zap.Int("receipt_message_id", receipt.ID), zap.Int64("receipt_chat_id", receipt.Chat.ID),
+					zap.Int("receipt_thread_id", receipt.MessageThreadID))
+				if outcome == "acknowledged" {
+					fields = append(fields, zap.Int("message_id", receipt.ID))
+				}
+			}
+			if reason != "" {
+				fields = append(fields, zap.String("reason", reason))
+			}
 			for _, line := range batch[:consumed] {
-				line.summaryRef.Log("delivery", outcome, zap.String("channel", "telegram"), zap.Int("page", page),
-					zap.String("delivery_operation", operation), zap.Int("message_id", messageID))
+				line.summaryRef.Log("delivery", outcome, fields...)
 			}
 		}
-		logDelivery("attempted", next.id)
+		logDelivery("attempted", "", nil)
+		var receipt *models.Message
+		var err error
 		if sent {
 			telemetry.submitted(&telemetry.delivery.send)
-			m, err := queueTelegramMessage(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
+			receipt, err = queueTelegramMessage(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.send, completion)()
 				m, err := sendRichProgress(request, b, k, rich)
 				return m, confirmSend(k, m, err)
 			})
 			telemetry.finishOperation(&telemetry.delivery.send, err, "sent")
-			if err != nil {
-				logDelivery("unconfirmed", 0)
-				return false
-			}
-			next.id = m.ID
 		} else {
 			telemetry.submitted(&telemetry.delivery.edit)
-			_, err := queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
+			receipt, err = queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.edit, completion)()
 				m, err := editRichProgress(request, b, k, version.messageID, rich)
 				if err == nil && (!acknowledgesTopic(m, k) || m.ID != version.messageID) {
@@ -327,12 +371,15 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				return m, err
 			})
 			telemetry.finishOperation(&telemetry.delivery.edit, err, "edited")
-			if err != nil {
-				logDelivery("unconfirmed", next.id)
-				return false
-			}
 		}
-		logDelivery("acknowledged", next.id)
+		if err != nil {
+			logDelivery("unconfirmed", progressReceiptReason(k, next.id, receipt, err), receipt)
+			advance() // Only the remaining, unattempted summaries should be skipped.
+			exitReason = "page_delivery_failed"
+			return false
+		}
+		next.id = receipt.ID
+		logDelivery("acknowledged", "", receipt)
 		if tickers != nil {
 			tickers.display.published(message, next, sent, version.number)
 			for notice := range notices {
@@ -367,6 +414,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		for i, segment := range line.segments {
 			if i > 0 {
 				if !publish() {
+					logSkippedProgressSummary(line, exitReason)
 					return false
 				}
 				freshPage()
@@ -399,6 +447,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 	for {
 		select {
 		case <-ctx.Done():
+			exitReason = "context_ended"
 			return
 		case <-finishing:
 			if !drain() {
@@ -409,7 +458,9 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				queue(line)
 			default:
 			}
-			publish()
+			if publish() {
+				exitReason = "finishing"
+			}
 			return
 		case <-edit:
 			edit = nil
@@ -436,6 +487,30 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				edit = timer.C
 			}
 		}
+	}
+}
+
+func logSkippedProgressSummary(line progressLine, reason string) {
+	line.summaryRef.Log("delivery", "skipped", zap.String("channel", "telegram"), zap.String("reason", reason))
+}
+
+func progressReceiptReason(k conversation.Key, expectedID int, receipt *models.Message, err error) string {
+	if !errors.Is(err, errTelegramUnconfirmed) {
+		return telegramRequestOutcome(err, false, "")
+	}
+	switch {
+	case receipt == nil:
+		return "receipt_missing"
+	case receipt.ID <= 0:
+		return "invalid_message_id"
+	case receipt.Chat.ID != 0 && receipt.Chat.ID != k.ChatID:
+		return "receipt_chat_mismatch"
+	case !acknowledgesTopic(receipt, k):
+		return "receipt_thread_mismatch"
+	case expectedID != 0 && receipt.ID != expectedID:
+		return "receipt_message_mismatch"
+	default:
+		return "receipt_unconfirmed"
 	}
 }
 

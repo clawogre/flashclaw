@@ -44,6 +44,7 @@ type progressCard struct {
 
 type progressHistory struct {
 	summaryRefs     []servicelog.PublicSummary
+	summaryStopped  bool
 	mu              sync.Mutex
 	lines           []string
 	header          string
@@ -94,6 +95,9 @@ func (h *progressHistory) appendSummary(at time.Time, text string, ref servicelo
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	budget = h.bodyBudget()
+	if h.summaryStopped {
+		return 0, budget, "worker_stopped"
+	}
 	entries := turnprogress.SummaryEntriesWithin(text, budget)
 	if len(entries) == 0 {
 		if turnprogress.SummaryEntry(text) == "" {
@@ -224,6 +228,25 @@ func (h *progressHistory) next() (segment int, card progressCard, sealed bool) {
 	return segment, card, true
 }
 
+// Stop accepting summary reports and take the pending page metadata without
+// altering message content or recovery receipts. Log after releasing the lock.
+func (h *progressHistory) stopSummaryReports() (int, []progressCard) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.summaryStopped = true
+	pages := slices.Clone(h.sealed)
+	pages = append(pages, progressCard{summaryRefs: h.summaryRefs, overflow: h.overflow})
+	return h.segment, pages
+}
+
+func logProgressSummaryDelivery(card progressCard, segment, from int, outcome, operation, reason, id string) {
+	for _, ref := range card.summaryRefs[min(from, len(card.summaryRefs)):] {
+		ref.Log("delivery", outcome, zap.String("channel", "feishu"), zap.Int("page", segment),
+			zap.Bool("overflow_page", card.overflow), zap.String("delivery_operation", operation),
+			zap.String("reason", reason), zap.String("message_id", id))
+	}
+}
+
 func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -324,6 +347,32 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 	var active, confirmedSummaries, settledSummaries int
 	var attempted, failed bool
 	var deadline time.Time
+	var detached progressCard
+	var hasDetached bool
+	exitReason := func() string {
+		switch {
+		case conversation.IsShutdown(ctx):
+			return "service_shutdown"
+		case ctx.Err() != nil:
+			return "context_ended"
+		default:
+			return "progress_finished"
+		}
+	}
+	defer func() {
+		segment, pages := history.stopSummaryReports()
+		reason := exitReason()
+		if hasDetached {
+			logProgressSummaryDelivery(detached, active, settledSummaries, "skipped", "", reason, id)
+		}
+		for i, page := range pages {
+			if segment+i == active {
+				logProgressSummaryDelivery(page, active, settledSummaries, "skipped", "", reason, id)
+			} else {
+				logProgressSummaryDelivery(page, segment+i, 0, "skipped", "", reason, "")
+			}
+		}
+	}()
 	publish := func(parent context.Context, segment int, content string) error {
 		request, cancel := context.WithTimeout(parent, progressTimeout)
 		defer cancel()
@@ -372,13 +421,10 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 				active, id, shown, attempted, failed = segment, "", "", false, false
 				confirmedSummaries, settledSummaries = 0, 0
 			}
+			detached, hasDetached = card, sealed
 			deliverySegment := segment
 			logDelivery := func(from int, outcome, operation, reason string) {
-				for _, ref := range card.summaryRefs[min(from, len(card.summaryRefs)):] {
-					ref.Log("delivery", outcome, zap.String("channel", "feishu"), zap.Int("page", segment),
-						zap.Bool("overflow_page", card.overflow), zap.String("delivery_operation", operation),
-						zap.String("reason", reason), zap.String("message_id", id))
-				}
+				logProgressSummaryDelivery(card, segment, from, outcome, operation, reason, id)
 			}
 			if failed {
 				logDelivery(settledSummaries, "skipped", "", "page_delivery_failed")
@@ -439,6 +485,10 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 				}
 				break
 			}
+			// next removed this sealed page; settle anything it could not send
+			// before moving to the next page (for example during cancellation).
+			logProgressSummaryDelivery(detached, segment, settledSummaries, "skipped", "", exitReason(), id)
+			hasDetached = false
 		}
 		tick.Reset(progressInterval)
 	}
