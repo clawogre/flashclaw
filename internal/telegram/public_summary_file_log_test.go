@@ -95,7 +95,10 @@ func TestTelegramPublicSummaryFileLogDelivery(t *testing.T) {
 			assert.Equal(t, "attempted", first[0]["outcome"])
 			if !edit {
 				assert.Equal(t, "unconfirmed", first[1]["outcome"])
-				assert.NotContains(t, first[1], "receipt_message_id")
+				assert.Equal(t, "api_error", first[1]["reason"])
+				for _, field := range []string{"receipt_message_id", "receipt_chat_id", "receipt_thread_id"} {
+					assert.NotContains(t, first[1], field)
+				}
 				require.Len(t, second, 1)
 				assert.Equal(t, "skipped", second[0]["outcome"])
 				assert.Equal(t, "page_delivery_failed", second[0]["reason"])

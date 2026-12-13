@@ -336,8 +336,17 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				fields = append(fields, zap.Int("expected_message_id", current.id))
 			}
 			if receipt != nil {
-				fields = append(fields, zap.Int("receipt_message_id", receipt.ID), zap.Int64("receipt_chat_id", receipt.Chat.ID),
-					zap.Int("receipt_thread_id", receipt.MessageThreadID))
+				// On request failure the SDK may return a zero-value Message,
+				// which is not a platform receipt. Omit unreported IDs.
+				if receipt.ID != 0 {
+					fields = append(fields, zap.Int("receipt_message_id", receipt.ID))
+				}
+				if receipt.Chat.ID != 0 {
+					fields = append(fields, zap.Int64("receipt_chat_id", receipt.Chat.ID))
+				}
+				if receipt.MessageThreadID != 0 {
+					fields = append(fields, zap.Int("receipt_thread_id", receipt.MessageThreadID))
+				}
 				if outcome == "acknowledged" {
 					fields = append(fields, zap.Int("message_id", receipt.ID))
 				}
