@@ -110,6 +110,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return
 	}
 	turnID := generatedid.New(generatedid.Turn)
+	if queueTurn.recovery != nil {
+		queueTurn.recovery.turnID = turnID
+	}
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	name := "feishu.turn"
 	if in.command != "" {
@@ -323,6 +326,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		if !queueTurn.owns(ctx, scope) || !b.matchesAuthorizedScope(ctx, key, scope) {
 			return
 		}
+		if state := queueTurn.recovery; state != nil && state.handoff != nil {
+			state.handoff.LogResumeTurn(ctx, turnID)
+		}
 		reply, err = session.ReplyAfterRestart(modelCtx, b.telemetry.BuildVersion)
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
@@ -484,6 +490,9 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		}
 	}()
 	turnID := generatedid.New(generatedid.Turn)
+	if queueTurn.recovery != nil {
+		queueTurn.recovery.turnID = turnID
+	}
 	b.logger = b.logger.With(zap.String("turn_id", turnID), zap.String("version", b.telemetry.BuildVersion))
 	ctx = withDebugTracker(tracker.Begin(b.telemetry.Recorder.Context(ctx), "", turnID), tracker)
 	ctx, turn := tracing.StartTurn(ctx, "feishu.timer", turnID)

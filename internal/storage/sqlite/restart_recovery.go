@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/db"
 )
@@ -42,6 +44,9 @@ func (c *Channels) RestartCandidates(ctx context.Context, connection Identity, a
 // its worker could bind a session.
 func (c *Channels) RestartRecovery(identity Identity, authorize Authorize) *conversation.Recovery {
 	return &conversation.Recovery{
+		LogScope: []zap.Field{zap.String("channel", identity.Channel), zap.String("connector_id", identity.Connector),
+			zap.String("principal_id", identity.Principal), zap.String("chat_kind", identity.ChatKind),
+			zap.String("chat_id", identity.Chat), zap.String("thread_id", identity.Thread)},
 		Save: func(ctx context.Context, progress conversation.RecoveryProgress) error {
 			scope, err := c.store.Lookup(ctx, identity, authorize)
 			if errors.Is(err, ErrNotFound) {

@@ -569,6 +569,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 	defer func() {
 		if conversation.IsShutdown(ctx) {
 			recovery.state.Interrupted = shutdown.interrupted
+			recovery.state.InterruptedTurnID = shutdown.turnID
 			recovery.state.Stop(ctx, queue.discardStopped(selected), turnprogress.BuildVersion(ctx), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
 				return recoveryReceipt(shutdown.publish(ctx, b, k, lines, logger))
 			})
@@ -723,7 +724,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				queue.pending = item
 				queue.mu.Unlock()
 			} else {
-				markTopicInterrupted(ctx)
+				markTopicInterrupted(ctx, turnID)
 			}
 		}
 		return nil, active
@@ -736,7 +737,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	defer func() {
 		if conversation.IsShutdown(ctx) && !completed {
 			err = conversation.ErrShutdown
-			markTopicInterrupted(ctx)
+			markTopicInterrupted(ctx, turnID)
 		}
 		turn.End(err)
 	}()
@@ -990,6 +991,10 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				return prepare(ctx, key, min(limit, 1))
 			})
 		} else if item.restart {
+			recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
+			if recovery.state != nil {
+				recovery.state.LogResumeTurn(ctx, turnID)
+			}
 			reply.text, err = session.ReplyAfterRestart(modelCtx, turnprogress.BuildVersion(ctx))
 		} else if videoMetadata {
 			reply.text, err = session.ReplyWithTelegramMediaGroup(modelCtx, item.text, imageIDs, imageGroupID, media.images)

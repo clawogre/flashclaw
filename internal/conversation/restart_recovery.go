@@ -5,6 +5,8 @@ import (
 	"errors"
 
 	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 )
 
 const RestartProgressLine = "🟢 服务已经重启"
@@ -37,51 +39,93 @@ type Recovery struct {
 	RecordProgress func(context.Context, RecoveryProgress) error
 	Claim          func(context.Context) (RecoveryProgress, bool, error)
 
-	Interrupted     bool
-	pendingDispatch bool
-	progress        RecoveryProgress
+	// LogScope identifies the storage slot (one marker per conversation).
+	LogScope          []zap.Field
+	InterruptedTurnID string
+	Interrupted       bool
+	pendingDispatch   bool
+	progress          RecoveryProgress
+}
+
+func (r *Recovery) log(ctx context.Context, stage, outcome string, fields ...zap.Field) {
+	// Keep reusable scope fields immutable across events.
+	entry := []zap.Field{zap.String("stage", stage), zap.String("outcome", outcome)}
+	servicelog.Debug(ctx, "restart recovery", append(append(entry, r.LogScope...), fields...)...)
+}
+
+// LogResumeTurn records entry into the restart turn after the channel's final
+// ownership checks. Dispatching the worker alone does not reach this boundary.
+func (r *Recovery) LogResumeTurn(ctx context.Context, turnID string) {
+	r.log(ctx, "resume_turn", "started", zap.String("resume_turn_id", turnID))
 }
 
 // Resume claims before notifying, and checks the current owner at each handoff.
 func (r *Recovery) Resume(ctx context.Context, logger *zap.Logger, authorized func(context.Context) bool,
 	announce func(context.Context, RecoveryProgress) (RecoveryProgress, error), turn func(context.Context)) {
 	if ctx.Err() != nil || !authorized(ctx) {
+		r.logResumeSkipped(ctx, "claim")
 		return
 	}
 	progress, claimed, err := r.Claim(ctx)
 	if err != nil {
+		r.log(ctx, "claim", "failed", zap.Error(err))
 		logger.Warn("Claim restart recovery failed", zap.Error(err))
 		return
 	}
 	if !claimed {
+		r.log(ctx, "claim", "no_marker")
 		return
 	}
 	r.pendingDispatch, r.progress = true, progress
+	r.log(ctx, "claim", "claimed", zap.String("previous_notice_message_id", progress.MessageID))
 	if ctx.Err() != nil {
+		r.logResumeSkipped(ctx, "restart_notice")
 		return
 	}
 	if !authorized(ctx) {
 		if ctx.Err() == nil {
 			r.pendingDispatch = false
 		}
+		r.logResumeSkipped(ctx, "restart_notice")
 		return
 	}
-	if receipt, err := announce(ctx, progress); err == nil {
+	receipt, err := announce(ctx, progress)
+	if err == nil {
 		r.progress = receipt
 	} else if ctx.Err() == nil {
 		logger.Warn("Restart progress was not acknowledged")
 	}
+	switch {
+	case err == nil && receipt.MessageID != "":
+		r.log(ctx, "restart_notice", "acknowledged", zap.String("message_id", receipt.MessageID))
+	case err != nil:
+		// Transport errors may embed the authenticated Bot API URL.
+		r.log(ctx, "restart_notice", "unconfirmed", zap.String("reason", "delivery_error"))
+	default:
+		r.log(ctx, "restart_notice", "unconfirmed", zap.String("reason", "missing_receipt"))
+	}
 	if ctx.Err() != nil {
+		r.logResumeSkipped(ctx, "resume_dispatch")
 		return
 	}
 	if !authorized(ctx) {
 		if ctx.Err() == nil {
 			r.pendingDispatch = false
 		}
+		r.logResumeSkipped(ctx, "resume_dispatch")
 		return
 	}
 	r.pendingDispatch = false
+	r.log(ctx, "resume_dispatch", "dispatched")
 	turn(ctx)
+}
+
+func (r *Recovery) logResumeSkipped(ctx context.Context, stage string) {
+	reason := "not_authorized_or_not_owner"
+	if ctx.Err() != nil {
+		reason = "context_canceled"
+	}
+	r.log(ctx, stage, "skipped", zap.String("reason", reason))
 }
 
 // Stop persists intent before attempting best-effort progress under the shared
@@ -100,15 +144,27 @@ func (r *Recovery) Stop(ctx context.Context, dropped []string, version string, l
 	}
 	local := context.WithoutCancel(ctx)
 	if r.Save != nil {
+		fields := []zap.Field{zap.Bool("interrupted", r.Interrupted), zap.Bool("requeued_before_dispatch", r.pendingDispatch)}
+		if r.Interrupted && r.InterruptedTurnID != "" {
+			fields = append(fields, zap.String("interrupted_turn_id", r.InterruptedTurnID))
+		}
 		if err := r.Save(local, r.progress); err != nil {
+			r.log(local, "save_marker", "failed", append(fields, zap.Error(err))...)
 			logger.Warn("Save shutdown recovery failed", zap.Error(err))
 			return
 		}
+		r.log(local, "save_marker", "saved", fields...)
 	}
 	if len(dropped) == 0 || ShutdownGrace(ctx).Err() != nil {
 		return
 	}
-	if progress := publish(ShutdownGrace(ctx), dropped); progress.MessageID != "" && r.RecordProgress != nil {
+	progress := publish(ShutdownGrace(ctx), dropped)
+	if progress.MessageID == "" {
+		r.log(local, "shutdown_notice", "unconfirmed")
+		return
+	}
+	r.log(local, "shutdown_notice", "acknowledged", zap.String("message_id", progress.MessageID))
+	if r.RecordProgress != nil {
 		if err := r.RecordProgress(local, progress); err != nil {
 			logger.Warn("Save shutdown progress receipt failed", zap.Error(err))
 		}

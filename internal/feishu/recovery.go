@@ -105,6 +105,8 @@ func feishuDropped(in incoming) string {
 }
 
 type laneRecovery struct {
+	handoff     *conversation.Recovery
+	turnID      string
 	interrupted bool
 	progress    conversation.RecoveryProgress
 	dropped     []string

@@ -237,7 +237,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		if q.restartBot != nil {
 			recovery = q.restartBot.storage.RestartRecovery(feishuIdentity(scope), q.restartBot.authorizeIdentity)
 		}
-		state := new(laneRecovery)
+		state := &laneRecovery{handoff: recovery}
 		if q.observeStop != nil {
 			q.observeStop()
 		}
@@ -306,6 +306,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			q.mu.Unlock()
 			// Keep ownership while persisting and publishing the stopped lane.
 			recovery.Interrupted = state.interrupted
+			recovery.InterruptedTurnID = state.turnID
 			q.restartBot.stopLane(q.ctx, scope, recovery, state.progress, dropped)
 			q.mu.Lock()
 			delete(q.lanes, scope)

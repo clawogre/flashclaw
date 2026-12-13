@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -24,6 +25,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/vision"
 )
@@ -249,6 +251,11 @@ func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	dir := t.TempDir()
+	logDir := filepath.Join(dir, "log")
+	daily, err := servicelog.Open(ctx, logDir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer daily.Close()
+	ctx = servicelog.WithLogger(ctx, daily.Logger())
 	path := filepath.Join(dir, sqlite.Filename)
 	store, err := sqlite.Open(ctx, path)
 	require.NoError(t, err)
@@ -370,4 +377,32 @@ func checkScopedPollingRestart(t *testing.T, key conversation.Key) {
 	assert.Equal(t, []sqlite.Identity{foreign}, remaining)
 	assert.FileExists(t, legacyMarker)
 	assert.NoDirExists(t, path+".telegram-recovery")
+	paths, err := filepath.Glob(filepath.Join(logDir, "*.log"))
+	require.NoError(t, err)
+	var steps []string
+	for _, logPath := range paths {
+		data, err := os.ReadFile(logPath)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var row map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			if row["msg"] != "restart recovery" {
+				continue
+			}
+			assert.Equal(t, "telegram", row["channel"])
+			assert.Equal(t, identity.Chat, row["chat_id"])
+			assert.Equal(t, identity.Thread, row["thread_id"])
+			steps = append(steps, fmt.Sprintf("%s:%s", row["stage"], row["outcome"]))
+			if row["stage"] == "restart_notice" {
+				assert.Equal(t, "321", row["message_id"])
+			}
+			if row["stage"] == "resume_turn" {
+				assert.NotEmpty(t, row["resume_turn_id"])
+			}
+		}
+	}
+	assert.Equal(t, []string{"claim:claimed", "restart_notice:acknowledged", "resume_dispatch:dispatched", "resume_turn:started"}, steps)
 }
