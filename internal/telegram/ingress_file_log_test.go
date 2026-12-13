@@ -64,6 +64,9 @@ func TestTelegramUpdateFileLogDistinguishesDuplicateUpdatesAndCallbacks(t *testi
 			data, err := os.ReadFile(path)
 			require.NoError(t, err)
 			for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+				if line == "" { // The synctest clock can rotate past an empty log file.
+					continue
+				}
 				var event row
 				require.NoError(t, json.Unmarshal([]byte(line), &event))
 				if event.Msg != "Telegram update" || event.Stage == "ingress" {
