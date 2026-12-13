@@ -19,12 +19,12 @@ func TestModelChoiceFileLogShowsCommittedRefAndSaveFailure(t *testing.T) {
 	store, _ := fixtureStore(t)
 	ctx := t.Context()
 	scope := fixtureScope(t, store, "telegram", "topic:7")
-	require.NoError(t, store.SetModel(ctx, scope, new("fixture/A")))
 	dir := filepath.Join(t.TempDir(), "log")
 	daily, err := servicelog.Open(ctx, dir, zap.NewNop(), nil)
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, daily.Close()) }()
 	ctx = conversation.WithModelChoiceDefault(servicelog.WithLogger(ctx, daily.Logger()), "fixture/default")
+	require.NoError(t, store.SetModel(ctx, scope, new("fixture/A")))
 	require.NoError(t, store.SetModel(ctx, scope, new("fixture/B")))
 	_, err = store.db.ExecContext(ctx, `CREATE TRIGGER reject_model BEFORE UPDATE OF model_ref ON conversations
 		WHEN NEW.model_ref = 'fixture/C' BEGIN SELECT RAISE(ABORT, 'fixture save rejected'); END`)
@@ -38,6 +38,9 @@ func TestModelChoiceFileLogShowsCommittedRefAndSaveFailure(t *testing.T) {
 		body, err := os.ReadFile(path)
 		require.NoError(t, err)
 		for line := range strings.SplitSeq(strings.TrimSpace(string(body)), "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
 			var row map[string]any
 			require.NoError(t, json.Unmarshal([]byte(line), &row))
 			if row["msg"] == "topic model selection" {
@@ -46,9 +49,18 @@ func TestModelChoiceFileLogShowsCommittedRefAndSaveFailure(t *testing.T) {
 			}
 		}
 	}
-	require.Len(t, rows, 3)
+	require.Len(t, rows, 4)
+	assert.Equal(t, "committed", rows[0]["outcome"])
+	assert.Empty(t, rows[0]["previous_model_ref"])
+	assert.Equal(t, "follow_default", rows[0]["previous_selection_mode"])
+	assert.Equal(t, "fixture/default", rows[0]["previous_effective_model_ref"])
+	assert.Equal(t, "fixed", rows[0]["selection_mode"])
+	assert.Equal(t, "fixture/A", rows[0]["effective_model_ref"])
+	rows = rows[1:]
 	assert.Equal(t, "committed", rows[0]["outcome"])
 	assert.Equal(t, "fixture/A", rows[0]["previous_model_ref"])
+	assert.Equal(t, "fixed", rows[0]["previous_selection_mode"])
+	assert.Equal(t, "fixture/A", rows[0]["previous_effective_model_ref"])
 	assert.Equal(t, "fixed", rows[0]["selection_mode"])
 	assert.Equal(t, "fixture/B", rows[0]["saved_model_ref"])
 	assert.Equal(t, "fixture/B", rows[0]["effective_model_ref"])

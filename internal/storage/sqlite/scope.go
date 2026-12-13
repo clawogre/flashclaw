@@ -153,12 +153,17 @@ func (s *Store) SetModel(ctx context.Context, scope Scope, model *string) error 
 		servicelog.Debug(ctx, "topic model selection", append(fields, zap.String("stage", stage), zap.String("outcome", outcome), zap.Error(err))...)
 		return err
 	}
-	modelRef, mode := nullString(model).String, "fixed"
-	if modelRef == "" {
-		mode = "follow_default"
+	modelRef := nullString(model).String
+	selectionMode := func(ref string) string {
+		if ref == "" {
+			return "follow_default"
+		}
+		return "fixed"
 	}
 	servicelog.Debug(ctx, "topic model selection", append(fields, zap.String("outcome", "committed"),
-		zap.String("previous_model_ref", previous.String), zap.String("selection_mode", mode),
+		zap.String("previous_model_ref", previous.String), zap.String("previous_selection_mode", selectionMode(previous.String)),
+		zap.String("previous_effective_model_ref", conversation.DisplayModelRef(ctx, previous.String)),
+		zap.String("selection_mode", selectionMode(modelRef)),
 		zap.String("saved_model_ref", modelRef), zap.String("effective_model_ref", conversation.DisplayModelRef(ctx, modelRef)))...)
 	return nil
 }
