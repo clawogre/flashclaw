@@ -69,22 +69,28 @@ func (q *Queries) CountTickerEvents(ctx context.Context, conversationID int64) (
 	return count, err
 }
 
-const deleteConversationTickerEvents = `-- name: DeleteConversationTickerEvents :exec
+const deleteConversationTickerEvents = `-- name: DeleteConversationTickerEvents :execrows
 DELETE FROM ticker_events WHERE conversation_id=?1
 `
 
-func (q *Queries) DeleteConversationTickerEvents(ctx context.Context, conversationID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteConversationTickerEvents, conversationID)
-	return err
+func (q *Queries) DeleteConversationTickerEvents(ctx context.Context, conversationID int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteConversationTickerEvents, conversationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
-const deleteConversationTickers = `-- name: DeleteConversationTickers :exec
+const deleteConversationTickers = `-- name: DeleteConversationTickers :execrows
 DELETE FROM session_tickers WHERE conversation_id=?1
 `
 
-func (q *Queries) DeleteConversationTickers(ctx context.Context, conversationID int64) error {
-	_, err := q.db.ExecContext(ctx, deleteConversationTickers, conversationID)
-	return err
+func (q *Queries) DeleteConversationTickers(ctx context.Context, conversationID int64) (int64, error) {
+	result, err := q.db.ExecContext(ctx, deleteConversationTickers, conversationID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
 }
 
 const deleteScheduledTicker = `-- name: DeleteScheduledTicker :exec

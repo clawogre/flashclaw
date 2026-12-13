@@ -210,22 +210,26 @@ func (s *Store) Recover(ctx context.Context, scope Scope, now time.Time) error {
 		return err
 	}
 	return s.write(ctx, func(q *db.Queries) error {
-		if err := finishRunning(ctx, q, scope.id, now); err != nil {
+		if _, err := finishRunning(ctx, q, scope.id, now); err != nil {
 			return err
 		}
 		return q.InterruptRunningJobs(ctx, scope.id)
 	})
 }
 
-func finishRunning(ctx context.Context, q *db.Queries, conversationID int64, now time.Time) error {
+// finishRunning returns zero when there was no running turn to finish.
+func finishRunning(ctx context.Context, q *db.Queries, conversationID int64, now time.Time) (int64, error) {
 	id, err := q.GetRunningTurnID(ctx, conversationID)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return 0, nil
 	}
 	if err != nil {
-		return err
+		return 0, err
 	}
-	return finishTurn(ctx, q, conversationID, id, "unfinished", nil, now)
+	if err := finishTurn(ctx, q, conversationID, id, "unfinished", nil, now); err != nil {
+		return 0, err
+	}
+	return id, nil
 }
 
 // History reads an ascending, inclusive-through page after the cursor.

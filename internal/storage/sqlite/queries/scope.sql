@@ -41,8 +41,8 @@ SELECT session_id FROM conversations WHERE id=sqlc.arg(conversation_id);
 -- name: SetSessionID :exec
 UPDATE conversations SET session_id=sqlc.narg(session_id) WHERE id=sqlc.arg(conversation_id);
 
--- name: ResetConversation :exec
-UPDATE conversations SET generation=generation+1, session_id=NULL WHERE id=sqlc.arg(conversation_id);
+-- name: ResetConversation :one
+UPDATE conversations SET generation=generation+1, session_id=NULL WHERE id=sqlc.arg(conversation_id) RETURNING generation;
 
 -- name: GetGeneration :one
 SELECT generation FROM conversations WHERE id=sqlc.arg(conversation_id);

@@ -241,13 +241,15 @@ func (q *Queries) PruneTelegramGroupTickers(ctx context.Context, arg PruneTelegr
 	return err
 }
 
-const resetConversation = `-- name: ResetConversation :exec
-UPDATE conversations SET generation=generation+1, session_id=NULL WHERE id=?1
+const resetConversation = `-- name: ResetConversation :one
+UPDATE conversations SET generation=generation+1, session_id=NULL WHERE id=?1 RETURNING generation
 `
 
-func (q *Queries) ResetConversation(ctx context.Context, conversationID int64) error {
-	_, err := q.db.ExecContext(ctx, resetConversation, conversationID)
-	return err
+func (q *Queries) ResetConversation(ctx context.Context, conversationID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, resetConversation, conversationID)
+	var generation int64
+	err := row.Scan(&generation)
+	return generation, err
 }
 
 const saveGroupDisplayName = `-- name: SaveGroupDisplayName :exec
