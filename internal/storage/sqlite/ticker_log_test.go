@@ -169,13 +169,14 @@ func TestTickerFileLogLinksDueOccurrenceToTimeoutReuseAndClaim(t *testing.T) {
 		if row.Message == "ticker plan upsert finished" {
 			continue
 		}
-		if row.Message == "ticker due occurrence processed" {
+		switch row.Message {
+		case "ticker due occurrence processed":
 			id = row.ID
 			assert.True(t, fixtureTime.Equal(row.Scheduled))
 			assert.NotZero(t, row.Processed)
-		} else if row.Message == "ticker command returned" || row.Message == "ticker command reused stored result" {
+		case "ticker command returned", "ticker command reused stored result":
 			assert.Equal(t, "timeout", row.Status)
-		} else if row.Message == "ticker event claim finished" {
+		case "ticker event claim finished":
 			assert.True(t, row.Claimed)
 			assert.Equal(t, turn, row.Turn)
 		}
