@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,9 @@ type dailyLogRecord struct {
 	Before       *int64 `json:"memorized_before"`
 	Target       *int64 `json:"target_through"`
 	After        *int64 `json:"memorized_after"`
-	Excluded     int    `json:"excluded_turns"`
+	FailedStep   string `json:"failed_step"`
+	Included     *int   `json:"included_turns"`
+	Excluded     *int   `json:"excluded_turns"`
 }
 
 func openDailyLogFixture(t *testing.T) (context.Context, func() []dailyLogRecord) {
@@ -66,10 +69,10 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 		name, decision string
 		steps          []string
 	}{
-		{"publish", "confirm_publication", []string{"select_range:selected", "summarize:started", "summarize:addition_ready", "prepare_checkpoint:saved", "publish_markdown:published", "checkpoint:saved", "select_range:already_current"}},
-		{"no change", "model_no_change", []string{"select_range:selected", "summarize:started", "summarize:no_change", "checkpoint:saved"}},
-		{"excluded", "no_new_eligible_turns", []string{"select_range:selected", "summarize:skipped_no_new_eligible_turns", "checkpoint:saved"}},
-		{"publication conflict", "", []string{"select_range:selected", "summarize:started", "summarize:addition_ready", "prepare_checkpoint:saved", "publish_markdown:failed", "finish:failed"}},
+		{"publish", "confirm_publication", []string{"select_range:selected", "select_turns:completed", "summarize:started", "summarize:addition_ready", "prepare_checkpoint:saved", "publish_markdown:published", "checkpoint:saved", "select_range:already_current"}},
+		{"no change", "model_no_change", []string{"select_range:selected", "select_turns:completed", "summarize:started", "summarize:no_change", "checkpoint:saved"}},
+		{"excluded", "no_new_eligible_turns", []string{"select_range:selected", "select_turns:completed", "summarize:skipped_no_new_eligible_turns", "checkpoint:saved"}},
+		{"publication conflict", "", []string{"select_range:selected", "select_turns:completed", "summarize:started", "summarize:addition_ready", "prepare_checkpoint:saved", "publish_markdown:not_published", "finish:failed"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, read := openDailyLogFixture(t)
@@ -122,7 +125,7 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 				} else {
 					assert.Nil(t, row.After)
 				}
-				if row.Stage == "publish_markdown" && row.Outcome == "failed" {
+				if row.Stage == "publish_markdown" && row.Outcome == "not_published" {
 					assert.Contains(t, row.Error, "Markdown changed before publication")
 				}
 			}
@@ -130,9 +133,12 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 			assert.Equal(t, &zero, rows[0].Base)
 			assert.Equal(t, &zero, rows[0].Before)
 			assert.Equal(t, &first, rows[0].Target)
+			included, excluded := 1, 0
 			if tc.name == "excluded" {
-				assert.Equal(t, 1, rows[1].Excluded)
+				included, excluded = 0, 1
 			}
+			assert.Equal(t, &included, rows[1].Included)
+			assert.Equal(t, &excluded, rows[1].Excluded)
 		})
 	}
 }
@@ -218,6 +224,112 @@ func TestWorkspaceDailyRecoveryFileLog(t *testing.T) {
 					assert.Equal(t, "ready_to_retry", rows[1].Outcome)
 				}
 			}
+		})
+	}
+}
+
+func TestWorkspaceDailyFileLogKeepsSelectionWhenReadingNoteFails(t *testing.T) {
+	ctx, read := openDailyLogFixture(t)
+	dir, store, _, scope := openTestWorkspace(t, "telegram")
+	day := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+	finishTestTurn(t, store, scope, sqlite.Input{Body: "fixture-user-message"}, "silent", day)
+	excluded, err := store.StartTurn(ctx, scope, sqlite.Input{Body: "fixture-user-message"}, true, day)
+	require.NoError(t, err)
+	require.NoError(t, store.FinishTurn(ctx, scope, excluded, "silent", nil, day))
+	epoch, err := store.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	worker, err := Open(dir, "", func(context.Context, string, string) (string, error) {
+		t.Fatal("summary should not start when reading the daily note fails")
+		return "", nil
+	}, zap.NewNop())
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, worker.Close()) })
+	worker.loc = time.UTC
+	require.NoError(t, worker.files.WriteFile("2026-12-07.md", []byte{0xff}, 0600))
+	require.EqualError(t, worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil), "read_workspace_daily")
+
+	rows := read()
+	require.Len(t, rows, 3)
+	assert.Equal(t, "select_range", rows[0].Stage)
+	selection := rows[1]
+	assert.Equal(t, "select_turns", selection.Stage)
+	assert.Equal(t, "completed", selection.Outcome)
+	one := 1
+	assert.Equal(t, &one, selection.Included)
+	assert.Equal(t, &one, selection.Excluded)
+	assert.Equal(t, &excluded, selection.Target)
+	failure := rows[2]
+	assert.Equal(t, "finish", failure.Stage)
+	assert.Equal(t, "failed", failure.Outcome)
+	assert.Equal(t, "read_daily_markdown", failure.FailedStep)
+	assert.Contains(t, failure.Error, "not UTF-8")
+	for _, row := range rows {
+		assert.Equal(t, scope.ID(), row.Conversation)
+		assert.Equal(t, epoch.ID, row.Epoch)
+		assert.Nil(t, row.After)
+	}
+	current, err := store.ActiveEpoch(ctx, scope)
+	require.NoError(t, err)
+	assert.Equal(t, epoch.MemorizedThrough, current.MemorizedThrough)
+	assert.Nil(t, current.PendingThrough)
+}
+
+func TestWorkspaceDailyFileLogShowsVisiblePublicationWhenDirectorySyncFails(t *testing.T) {
+	for _, expected := range []string{"", "existing note"} {
+		name := "new note"
+		if expected != "" {
+			name = "existing note"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx, read := openDailyLogFixture(t)
+			dir, store, _, scope := openTestWorkspace(t, "feishu")
+			day := time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC)
+			first := finishTestTurn(t, store, scope, sqlite.Input{Body: "fixture-user-message"}, "silent", day)
+			epoch, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
+			worker, err := Open(dir, "", nil, zap.NewNop())
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, worker.Close()) })
+			const date = "2026-12-07"
+			const filename = date + ".md"
+			if expected != "" {
+				require.NoError(t, worker.files.WriteFile(filename, []byte(expected), 0600))
+			}
+			marker := markerLine(workspaceDailyMarker(epoch.ID, first))
+			syncErr := errors.New("synthetic directory sync failure")
+			err = publishWorkspaceDaily(ctx, worker.files, store, scope, epoch, date, expected, "fixture-daily-addition", func(root *os.Root) error {
+				body, err := root.ReadFile(filename)
+				require.NoError(t, err)
+				require.Contains(t, string(body), marker, "the final file must be visible before directory sync")
+				return syncErr
+			})
+			require.ErrorIs(t, err, syncErr)
+			before, err := worker.files.ReadFile(filename)
+			require.NoError(t, err)
+			prepared, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
+			assert.Zero(t, prepared.MemorizedThrough)
+			require.Equal(t, &first, prepared.PendingThrough)
+
+			rows := read()
+			require.Len(t, rows, 2)
+			assert.Equal(t, "prepare_checkpoint", rows[0].Stage)
+			assert.Equal(t, "saved", rows[0].Outcome)
+			assert.Equal(t, "publish_markdown", rows[1].Stage)
+			assert.Equal(t, "visible_durability_unconfirmed", rows[1].Outcome)
+			assert.Equal(t, syncErr.Error(), rows[1].Error)
+			assert.Equal(t, &first, rows[1].Target)
+			assert.Nil(t, rows[1].After)
+
+			require.NoError(t, RecoverWorkspaceDaily(ctx, worker.files, store, scope, prepared))
+			after, err := worker.files.ReadFile(filename)
+			require.NoError(t, err)
+			assert.Equal(t, before, after, "recover the visible note without appending again")
+			rows = read()
+			require.Len(t, rows, 4)
+			assert.Equal(t, "exact_marker_present", rows[2].Decision)
+			assert.Equal(t, &first, rows[2].After)
+			assert.Equal(t, "reused_publication", rows[3].Outcome)
 		})
 	}
 }

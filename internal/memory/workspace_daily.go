@@ -88,28 +88,31 @@ func RecoverWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.St
 // PublishWorkspaceDaily completes computation against expected Markdown. The caller
 // serializes note publication and supplies the same snapshot given to the model.
 func PublishWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch, day, expected, addition string) error {
+	return publishWorkspaceDaily(ctx, files, store, scope, epoch, day, expected, addition, syncDir)
+}
+
+func publishWorkspaceDaily(ctx context.Context, files *os.Root, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch, day, expected, addition string, syncDirectory func(*os.Root) error) error {
 	if addition == "" {
 		return memorizeWorkspaceNoChange(ctx, store, scope, epoch, day, "no_addition")
 	}
 	fields := workspaceDailyFields(day, epoch, epoch.StableThrough)
-	logStep := func(stage, success string, err error) {
-		if err != nil {
-			workspaceDailyLog(ctx, scope, epoch.ID, "extract", stage, "failed", append(fields, zap.Error(err))...)
-		} else {
-			workspaceDailyLog(ctx, scope, epoch.ID, "extract", stage, success, fields...)
-		}
-	}
 	err := store.PrepareDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough, day)
-	logStep("prepare_checkpoint", "saved", err)
 	if err != nil {
+		workspaceDailyLog(ctx, scope, epoch.ID, "extract", "prepare_checkpoint", "failed", append(fields, zap.Error(err))...)
 		return err
 	}
+	workspaceDailyLog(ctx, scope, epoch.ID, "extract", "prepare_checkpoint", "saved", fields...)
 	marker := workspaceDailyMarker(epoch.ID, epoch.StableThrough)
-	err = publishWorkspaceBlock(files, day+".md", marker, expected, addition)
-	logStep("publish_markdown", "published", err)
+	visible, err := writeWorkspaceBlock(files, day+".md", marker, expected, addition, syncDirectory)
 	if err != nil {
+		outcome := "not_published"
+		if visible {
+			outcome = "visible_durability_unconfirmed"
+		}
+		workspaceDailyLog(ctx, scope, epoch.ID, "extract", "publish_markdown", outcome, append(fields, zap.Error(err))...)
 		return err
 	}
+	workspaceDailyLog(ctx, scope, epoch.ID, "extract", "publish_markdown", "published", fields...)
 	err = store.ConfirmDaily(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough, day)
 	return workspaceDailyCheckpoint(ctx, scope, epoch, day, epoch.StableThrough, "extract", "confirm_publication", true, err)
 }
@@ -153,12 +156,19 @@ func workspaceMarker(content []byte, marker string) (bool, error) {
 }
 
 func publishWorkspaceBlock(root *os.Root, name, marker, expected, addition string) error {
+	_, err := writeWorkspaceBlock(root, name, marker, expected, addition, syncDir)
+	return err
+}
+
+// writeWorkspaceBlock reports whether the final name was installed, even if
+// the directory sync needed for crash durability failed afterward.
+func writeWorkspaceBlock(root *os.Root, name, marker, expected, addition string, syncDirectory func(*os.Root) error) (visible bool, err error) {
 	if strings.TrimSpace(addition) == "" || strings.Contains(addition, blockPrefix) || !utf8.ValidString(addition) || strings.ContainsRune(addition, 0) {
-		return errors.New("invalid workspace memory addition")
+		return false, errors.New("invalid workspace memory addition")
 	}
 	prior, file, err := openWorkspaceMarkdown(root, name)
 	if err != nil {
-		return err
+		return false, err
 	}
 	mode := os.FileMode(0600)
 	var original os.FileInfo
@@ -166,21 +176,21 @@ func publishWorkspaceBlock(root *os.Root, name, marker, expected, addition strin
 		defer file.Close()
 		original, err = file.Stat()
 		if err != nil {
-			return err
+			return false, err
 		}
 		mode = original.Mode().Perm()
 	}
 	found, err := workspaceMarker(prior, marker)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if found || string(prior) != expected {
-		return errors.New("workspace Markdown changed before publication")
+		return false, errors.New("workspace Markdown changed before publication")
 	}
 	tempName := ".memory-" + rand.Text()
 	temp, err := root.OpenFile(tempName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, mode)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer root.Remove(tempName)
 	_, err = temp.WriteString(expected + "\n\n" + strings.TrimSpace(addition) + "\n" + markerLine(marker) + "\n")
@@ -191,21 +201,21 @@ func publishWorkspaceBlock(root *os.Root, name, marker, expected, addition strin
 		err = closeErr
 	}
 	if err != nil {
-		return fmt.Errorf("write temporary workspace Markdown: %w", err)
+		return false, fmt.Errorf("write temporary workspace Markdown: %w", err)
 	}
 	if original == nil {
 		if err := root.Link(tempName, name); err != nil {
-			return fmt.Errorf("publish new workspace Markdown: %w", err)
+			return false, fmt.Errorf("publish new workspace Markdown: %w", err)
 		}
 	} else {
 		current, err := root.Lstat(name)
 		if err != nil || !os.SameFile(original, current) || original.Size() != current.Size() ||
 			!original.ModTime().Equal(current.ModTime()) {
-			return errors.New("workspace Markdown changed during publication")
+			return false, errors.New("workspace Markdown changed during publication")
 		}
 		if err := root.Rename(tempName, name); err != nil {
-			return fmt.Errorf("replace workspace Markdown: %w", err)
+			return false, fmt.Errorf("replace workspace Markdown: %w", err)
 		}
 	}
-	return syncDir(root)
+	return true, syncDirectory(root)
 }

@@ -94,6 +94,7 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	}
 	cancel()
 	fields = append(fields, zap.Int("included_turns", len(input.Turns)), zap.Int("excluded_turns", excluded), zap.Int("image_references", len(images)))
+	workspaceDailyLog(ctx, scope, id, "extract", "select_turns", "completed", fields...)
 	if !newContent {
 		workspaceDailyLog(ctx, scope, id, "extract", "summarize", "skipped_no_new_eligible_turns", fields...)
 		stage = "checkpoint"
