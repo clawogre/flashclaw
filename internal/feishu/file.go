@@ -16,9 +16,12 @@ import (
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
 
@@ -218,7 +221,20 @@ type stagedFeishuFile struct {
 	release   func()
 }
 
-func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int) (stagedFeishuFile, error) {
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int) (_ stagedFeishuFile, retErr error) {
+	fields := []zap.Field{zap.String("chat_id", scope.ChatID), zap.String("message_id", in.id), zap.Int("part", part)}
+	stage := "validate"
+	servicelog.Debug(ctx, "Feishu file ingress", append(fields, zap.String("outcome", "started"))...)
+	defer func() {
+		outcome := "staged"
+		switch {
+		case errors.Is(retErr, errFileAlreadyReceived):
+			outcome = "duplicate_skipped"
+		case retErr != nil:
+			outcome = "failed"
+		}
+		servicelog.Debug(ctx, "Feishu file ingress", append(fields, zap.String("stage", stage), zap.String("outcome", outcome))...)
+	}()
 	if in.fileErr != nil {
 		return stagedFeishuFile{}, in.fileErr
 	}
@@ -252,6 +268,7 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if err != nil {
 		return stagedFeishuFile{}, err
 	}
+	stage = "download"
 	resp, err := b.files.openFile(request, source, body.Key)
 	if err != nil {
 		return stagedFeishuFile{}, err
@@ -264,6 +281,7 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if in.hasPostFiles() {
 		storedName = postFileStoredName(scope, in.id, part, body.Name)
 	}
+	stage = "stage_file"
 	var staged stagedFeishuFile
 	path, err := tools.SaveFeishuInbound(root, time.Now(), storedName, resp.Body, maxFileDownload, func(ref string) error {
 		var err error

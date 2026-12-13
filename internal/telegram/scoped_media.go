@@ -7,8 +7,10 @@ import (
 	"strings"
 
 	"github.com/go-telegram/bot"
+	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 )
 
@@ -132,7 +134,16 @@ func (s scopedMediaGroups) claimInbound(ctx context.Context) (func(string) error
 		}
 }
 
-func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, media *mediaTransport, key conversation.Key, item incoming) (string, error) {
+func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, media *mediaTransport, key conversation.Key, item incoming) (_ string, retErr error) {
+	fields := []zap.Field{zap.Int64("chat_id", key.ChatID), zap.Int("thread_id", key.ThreadID), zap.Int("message_id", item.messageID), zap.String("kind", item.attachment.kind)}
+	stage, outcome := "lookup", "reused"
+	servicelog.Debug(ctx, "Telegram attachment ingress", append(fields, zap.String("outcome", "started"))...)
+	defer func() {
+		if retErr != nil {
+			outcome = "failed"
+		}
+		servicelog.Debug(ctx, "Telegram attachment ingress", append(fields, zap.String("outcome", outcome), zap.String("stage", stage))...)
+	}()
 	group, err := s.LoadTelegramMediaGroup(ctx, key, item.mediaSenderID, "", item.messageID)
 	if err != nil {
 		return "", errReceiveMedia
@@ -148,6 +159,7 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 		defer release()
 		var staged stagedAttachments
 		defer staged.finish()
+		stage = "download_and_stage"
 		path, err := media.stage(ctx, b, item.attachment, admit, &staged)
 		if err != nil {
 			return "", err
@@ -157,6 +169,7 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 			return "", errReceiveMedia
 		}
 		caption, _ := quoteEventInput(item.attachment.caption)
+		stage = "save_receipt"
 		err = s.SaveTelegramMediaGroup(ctx, key, conversation.MediaGroup{
 			ID: standaloneVideoPrefix + strconv.Itoa(item.messageID), Kind: item.attachment.kind, UserID: item.mediaSenderID,
 			Members: []conversation.MediaGroupMember{{MessageID: item.messageID, Kind: item.attachment.kind, Reference: path, Caption: caption}},
@@ -165,6 +178,7 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 			return "", errReceiveMedia
 		}
 		staged.committed = true
+		outcome = "saved"
 	}
 	if text == "" {
 		return "", errReceiveMedia
