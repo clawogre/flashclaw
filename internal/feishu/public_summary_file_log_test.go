@@ -4,18 +4,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestFeishuPublicSummaryFileLogRequiresMessageID(t *testing.T) {
@@ -131,7 +134,7 @@ func TestFeishuPublicSummaryFileLogClosesUnattemptedSegmentsOnFailedPage(t *test
 		}
 	}
 	require.Len(t, ids, 2)
-	assert.Equal(t, []string{"attempted:", "unconfirmed:"}, deliveries[ids[0]])
+	assert.Equal(t, []string{"attempted:", "unconfirmed:receipt_unavailable"}, deliveries[ids[0]])
 	assert.Equal(t, []string{"skipped:page_delivery_failed"}, deliveries[ids[1]])
 }
 
@@ -185,6 +188,106 @@ func TestFeishuPublicSummaryFileLogClosesPendingOnCancellation(t *testing.T) {
 			assert.Equal(t, "delivery", rows[1]["stage"])
 			assert.Equal(t, "skipped", rows[1]["outcome"])
 			assert.Equal(t, tc.reason, rows[1]["reason"])
+		})
+	}
+}
+
+func feishuSummaryDeliveryEvents(t *testing.T, dir string) []map[string]any {
+	t.Helper()
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	var rows []map[string]any
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), "private fixture summary")
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var row map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			if row["msg"] == "public summary" && row["stage"] == "delivery" {
+				assert.NotEmpty(t, row["summary_id"])
+				rows = append(rows, row)
+			}
+		}
+	}
+	return rows
+}
+
+func TestFeishuSummaryFileLogDistinguishesTimerPreflightFromDelivery(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+	_, channels := storetest.Open(t, t.TempDir())
+	owner := feishuScope{AppID: fixtureConfig.AppID, UserOpenID: fixtureConfig.UserOpenID, ChatID: "oc_owner"}
+	lane := storetest.Bind(t, channels, feishuIdentity(owner), conversation.Key{})
+	other := owner
+	other.ChatID = "oc_other"
+	var creates int
+	b := bot{scoped: lane, logger: zap.NewNop(), cards: &progressCards{
+		createTimer: func(context.Context, string, string, string) (string, error) {
+			creates++
+			return "om_card", nil
+		},
+	}}
+	b.cards = b.timerProgressCards(feishuMapping{Key: lane.Key, Scope: other}, "fake-turn")
+	modelCtx, _, finish := b.startProgressHistory(ctx, other.ChatID, "fake-turn", new(progressHistory), true)
+	conversation.ReportPublicSummary(modelCtx, "private fixture summary", servicelog.NewPublicSummary(ctx))
+	finish(nil)
+	assert.Zero(t, creates)
+	rows := feishuSummaryDeliveryEvents(t, dir)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "not_attempted", rows[0]["outcome"])
+	assert.Equal(t, "timer_scope_unavailable", rows[0]["reason"])
+	assert.Equal(t, other.ChatID, rows[0]["expected_chat_id"])
+}
+
+func TestFeishuSummaryFileLogRetainsMismatchedReceipt(t *testing.T) {
+	for name, mismatch := range map[string]bool{"wrong chat": true, "no response": false} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, daily.Close()) }()
+			ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+			var creates int
+			api := lark.NewClient("cli_progressfixture", "fixture-secret",
+				lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+					}
+					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+					creates++
+					if mismatch {
+						return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_received","chat_id":"oc_other"}}`), nil
+					}
+					return nil, errors.New("synthetic transport failure")
+				})))
+			b := bot{logger: zap.NewNop(), cards: newProgressCards(api)}
+			modelCtx, _, finish := b.startProgressHistory(ctx, "oc_expected", "om_source", new(progressHistory), false)
+			conversation.ReportPublicSummary(modelCtx, "private fixture summary", servicelog.NewPublicSummary(ctx))
+			finish(nil)
+			assert.Equal(t, 1, creates)
+			rows := feishuSummaryDeliveryEvents(t, dir)
+			require.Len(t, rows, 2)
+			assert.Equal(t, "attempted", rows[0]["outcome"])
+			assert.Equal(t, "unconfirmed", rows[1]["outcome"])
+			assert.Equal(t, rows[0]["summary_id"], rows[1]["summary_id"])
+			assert.Equal(t, "oc_expected", rows[1]["expected_chat_id"])
+			if mismatch {
+				assert.Equal(t, "receipt_chat_mismatch", rows[1]["reason"])
+				assert.Equal(t, "om_received", rows[1]["receipt_message_id"])
+				assert.Equal(t, "oc_other", rows[1]["receipt_chat_id"])
+			} else {
+				assert.Equal(t, "receipt_unavailable", rows[1]["reason"])
+				assert.NotContains(t, rows[1], "receipt_message_id")
+				assert.NotContains(t, rows[1], "receipt_chat_id")
+			}
 		})
 	}
 }

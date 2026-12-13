@@ -11,6 +11,7 @@ import (
 	"testing"
 	"testing/synctest"
 
+	"github.com/go-telegram/bot"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -91,29 +92,91 @@ func TestTelegramPublicSummaryFileLogDelivery(t *testing.T) {
 			require.Len(t, ids, 2)
 			require.NotEqual(t, ids[0], ids[1])
 			first, second := deliveries[ids[0]], deliveries[ids[1]]
-			require.Len(t, first, 2)
-			assert.Equal(t, "attempted", first[0]["outcome"])
+			require.Len(t, first, 3)
+			assert.Equal(t, "submitted", first[0]["outcome"])
+			assert.Equal(t, "attempted", first[1]["outcome"])
 			if !edit {
-				assert.Equal(t, "unconfirmed", first[1]["outcome"])
-				assert.Equal(t, "api_error", first[1]["reason"])
+				assert.Equal(t, "unconfirmed", first[2]["outcome"])
+				assert.Equal(t, "api_error", first[2]["reason"])
 				for _, field := range []string{"receipt_message_id", "receipt_chat_id", "receipt_thread_id"} {
-					assert.NotContains(t, first[1], field)
+					assert.NotContains(t, first[2], field)
 				}
 				require.Len(t, second, 1)
 				assert.Equal(t, "skipped", second[0]["outcome"])
 				assert.Equal(t, "page_delivery_failed", second[0]["reason"])
 				return
 			}
-			assert.Equal(t, "acknowledged", first[1]["outcome"])
-			require.Len(t, second, 2)
-			assert.Equal(t, "attempted", second[0]["outcome"])
-			assert.Equal(t, "edit", second[1]["delivery_operation"])
-			assert.Equal(t, "unconfirmed", second[1]["outcome"])
-			assert.Equal(t, "receipt_message_mismatch", second[1]["reason"])
-			assert.EqualValues(t, 10, second[1]["expected_message_id"])
-			assert.EqualValues(t, 11, second[1]["receipt_message_id"])
-			assert.EqualValues(t, key.ChatID, second[1]["receipt_chat_id"])
-			assert.EqualValues(t, key.ThreadID, second[1]["receipt_thread_id"])
+			assert.Equal(t, "acknowledged", first[2]["outcome"])
+			require.Len(t, second, 3)
+			assert.Equal(t, "attempted", second[1]["outcome"])
+			assert.Equal(t, "edit", second[2]["delivery_operation"])
+			assert.Equal(t, "unconfirmed", second[2]["outcome"])
+			assert.Equal(t, "receipt_message_mismatch", second[2]["reason"])
+			assert.EqualValues(t, 10, second[2]["expected_message_id"])
+			assert.EqualValues(t, 11, second[2]["receipt_message_id"])
+			assert.EqualValues(t, key.ChatID, second[2]["receipt_chat_id"])
+			assert.EqualValues(t, key.ThreadID, second[2]["receipt_thread_id"])
 		})
 	}
+}
+
+func TestTelegramSummaryFileLogDistinguishesQueueAndRequestCancellation(t *testing.T) {
+	for name, queued := range map[string]bool{"queued": true, "at SDK": false} {
+		t.Run(name, func(t *testing.T) {
+			key := reasoningSummaryTestTopic
+			rows := canceledTelegramFileEvents(t, queued, key.ChatID, "public summary", "sendRichMessage", func(ctx context.Context, b *bot.Bot) error {
+				previous := make(chan struct{})
+				progress := startProgressSegment(ctx, b, key, previous, "", false)
+				progress.reportSummary("synthetic summary")
+				close(previous)
+				<-ctx.Done()
+				return ctx.Err()
+			})
+			var delivery []map[string]any
+			for _, row := range rows {
+				if row["stage"] == "delivery" {
+					delivery = append(delivery, row)
+				}
+			}
+			assertCanceledTelegramFileEvents(t, queued, "unconfirmed", delivery)
+		})
+	}
+}
+
+func TestTelegramSummaryFileLogNumbersActualRetryAttempts(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	synctest.Test(t, func(t *testing.T) {
+		daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, daily.Close()) }()
+		ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+		var requests int
+		b, calls := newReasoningSummaryTestBot(t, func(context.Context, string) (int, string, error) {
+			requests++
+			if requests == 1 {
+				return http.StatusTooManyRequests, `{"ok":false,"error_code":429,"parameters":{"retry_after":1}}`, nil
+			}
+			return http.StatusOK, reasoningSummaryTestOK, nil
+		})
+		progress := startTurnProgress(ctx, b, reasoningSummaryTestTopic)
+		progress.reportSummary("fixture summary")
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		nextReasoningSummaryCall(t, calls, "sendRichMessage")
+		progress.finish()
+		noReasoningSummaryCall(t, calls)
+	})
+	var delivery []map[string]any
+	for _, row := range telegramFileEvents(t, dir, "public summary") {
+		if row["stage"] == "delivery" {
+			delivery = append(delivery, row)
+		}
+	}
+	require.Len(t, delivery, 4)
+	assert.Equal(t, "submitted", delivery[0]["outcome"])
+	assert.Equal(t, "attempted", delivery[1]["outcome"])
+	assert.EqualValues(t, 1, delivery[1]["attempt"])
+	assert.Equal(t, "attempted", delivery[2]["outcome"])
+	assert.EqualValues(t, 2, delivery[2]["attempt"])
+	assert.Equal(t, "acknowledged", delivery[3]["outcome"])
+	assert.EqualValues(t, 2, delivery[3]["attempt_count"])
 }

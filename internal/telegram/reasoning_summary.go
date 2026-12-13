@@ -329,7 +329,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		if sent {
 			operation = "send"
 		}
-		logDelivery := func(outcome, reason string, receipt *models.Message) {
+		logDelivery := func(outcome, reason string, receipt *models.Message, details ...zap.Field) {
 			fields := []zap.Field{zap.String("channel", "telegram"), zap.Int("page", page),
 				zap.String("delivery_operation", operation), zap.Int64("expected_chat_id", k.ChatID), zap.Int("expected_thread_id", k.ThreadID)}
 			if !sent {
@@ -355,15 +355,18 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				fields = append(fields, zap.String("reason", reason))
 			}
 			for _, line := range batch[:consumed] {
-				line.summaryRef.Log("delivery", outcome, fields...)
+				line.summaryRef.Log("delivery", outcome, append(fields, details...)...)
 			}
 		}
-		logDelivery("attempted", "", nil)
+		logDelivery("submitted", "", nil)
+		request, observation := observeTelegramRequest(ctx, func(attempt int) {
+			logDelivery("attempted", "", nil, zap.Int("attempt", attempt))
+		})
 		var receipt *models.Message
 		var err error
 		if sent {
 			telemetry.submitted(&telemetry.delivery.send)
-			receipt, err = queueTelegramMessage(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
+			receipt, err = queueTelegramMessage(request, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.send, completion)()
 				m, err := sendRichProgress(request, b, k, rich)
 				return m, confirmSend(k, m, err)
@@ -371,7 +374,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			telemetry.finishOperation(&telemetry.delivery.send, err, "sent")
 		} else {
 			telemetry.submitted(&telemetry.delivery.edit)
-			receipt, err = queueTelegramMessage(ctx, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
+			receipt, err = queueTelegramMessage(request, k.ChatID, outboxEditProgress, reasoningSummaryRequestTimeout, version, func(request context.Context) (*models.Message, error) {
 				defer telemetry.begin(&telemetry.delivery.edit, completion)()
 				m, err := editRichProgress(request, b, k, version.messageID, rich)
 				if err == nil && (!acknowledgesTopic(m, k) || m.ID != version.messageID) {
@@ -382,13 +385,17 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			telemetry.finishOperation(&telemetry.delivery.edit, err, "edited")
 		}
 		if err != nil {
-			logDelivery("unconfirmed", progressReceiptReason(k, next.id, receipt, err), receipt)
+			outcome := "unconfirmed"
+			if observation.count() == 0 {
+				outcome = "not_attempted"
+			}
+			logDelivery(outcome, progressReceiptReason(k, next.id, receipt, err), receipt, zap.Int("attempt_count", observation.count()))
 			advance() // Only the remaining, unattempted summaries should be skipped.
 			exitReason = "page_delivery_failed"
 			return false
 		}
 		next.id = receipt.ID
-		logDelivery("acknowledged", "", receipt)
+		logDelivery("acknowledged", "", receipt, zap.Int("attempt_count", observation.count()))
 		if tickers != nil {
 			tickers.display.published(message, next, sent, version.number)
 			for notice := range notices {

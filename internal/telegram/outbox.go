@@ -136,6 +136,18 @@ func reserveProgressVersion(ctx context.Context, chatID int64) (progressVersion,
 }
 
 func queueTelegramMessage(ctx context.Context, chatID int64, kind outboxOperationKind, timeout time.Duration, progress progressVersion, attempt func(context.Context) (*models.Message, error)) (*models.Message, error) {
+	if observation, _ := ctx.Value(telegramRequestObservationKey{}).(*telegramRequestObservation); observation != nil {
+		defer observation.seal()
+		send := attempt
+		attempt = func(request context.Context) (*models.Message, error) {
+			if !observation.begin() {
+				// The caller already returned on cancellation. If it won the
+				// race to the attempt boundary, don't enter the SDK late.
+				return nil, context.Canceled
+			}
+			return send(request)
+		}
+	}
 	o, _ := ctx.Value(outboxKey{}).(*telegramOutbox)
 	if o == nil {
 		// Standalone handlers have no shared service lifecycle.
