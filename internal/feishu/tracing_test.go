@@ -176,7 +176,7 @@ func TestFeishuTurnTracing(t *testing.T) {
 			q.close()
 			require.Empty(t, q.seen)
 			require.Len(t, sent, 2)
-			entries := logs.FilterMessage("Feishu reply acknowledged").All()
+			entries := logs.FilterMessage("Feishu reply workflow completed").All()
 			require.Len(t, entries, 2)
 			first, ok := entries[0].ContextMap()["turn_id"].(string)
 			require.True(t, ok)

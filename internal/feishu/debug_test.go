@@ -189,10 +189,10 @@ func TestFeishuDebugDuringConcurrentTurns(t *testing.T) {
 		for len(posts) != 0 {
 			<-posts
 		}
-		acknowledged := logs.FilterMessage("Feishu reply acknowledged").All()
-		require.Len(t, acknowledged, 2)
+		completed := logs.FilterMessage("Feishu reply workflow completed").All()
+		require.Len(t, completed, 2)
 		assert.ElementsMatch(t, []any{privateFields["turn_id"], groupFields["turn_id"]},
-			[]any{acknowledged[0].ContextMap()["turn_id"], acknowledged[1].ContextMap()["turn_id"]})
+			[]any{completed[0].ContextMap()["turn_id"], completed[1].ContextMap()["turn_id"]})
 
 		idle, _ = sample(false, "oc_private", "om_recent")
 		assert.Contains(t, idle, "回合关联：最近回合")
