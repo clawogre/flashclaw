@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
@@ -57,12 +58,27 @@ func TestQuestionFileLogRequiresMatchingReplyAndEdit(t *testing.T) {
 			}
 		}
 	}
-	require.Len(t, rows, 4)
+	require.Len(t, rows, 6)
 	assert.Equal(t, "send", rows[0]["operation"])
-	assert.Equal(t, "attempted", rows[0]["outcome"])
-	assert.Equal(t, "acknowledged", rows[1]["outcome"])
-	assert.Equal(t, "edit_keyboard", rows[2]["operation"])
-	assert.Equal(t, "invalid_response", rows[3]["outcome"])
-	assert.EqualValues(t, 501, rows[3]["expected_message_id"])
-	assert.EqualValues(t, 502, rows[3]["message_id"])
+	assert.Equal(t, "submitted", rows[0]["outcome"])
+	assert.Equal(t, "attempted", rows[1]["outcome"])
+	assert.Equal(t, "acknowledged", rows[2]["outcome"])
+	assert.Equal(t, "edit_keyboard", rows[3]["operation"])
+	assert.Equal(t, "attempted", rows[4]["outcome"])
+	assert.Equal(t, "invalid_response", rows[5]["outcome"])
+	assert.EqualValues(t, 501, rows[5]["expected_message_id"])
+	assert.EqualValues(t, 502, rows[5]["message_id"])
+}
+
+func TestQuestionFileLogDistinguishesQueueAndRequestCancellation(t *testing.T) {
+	for name, queued := range map[string]bool{"queued": true, "at SDK": false} {
+		t.Run(name, func(t *testing.T) {
+			key := conversation.Key{ChatID: -200, ThreadID: 42}
+			q := newPendingQuestion(key, tools.TelegramQuestion{Text: "fixture"})
+			rows := canceledTelegramFileEvents(t, queued, key.ChatID, "Telegram question card", "sendMessage", func(ctx context.Context, b *bot.Bot) error {
+				return q.send(ctx, b)
+			})
+			assertCanceledTelegramFileEvents(t, queued, "canceled", rows)
+		})
+	}
 }
