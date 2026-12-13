@@ -72,15 +72,17 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 			}
 			_, err = sendPlainReply(ctx, b, k, reply)
 		} else {
-			var receiptID int
+			reason, photos, receiptErr := confirmRichPhotos(k, msg, len(files), err)
+			fields := []zap.Field{zap.String("batch_id", batch), zap.Int("expected_photo_blocks", len(files))}
 			if msg != nil {
-				receiptID = msg.ID
+				fields = append(fields, zap.Int("message_id", msg.ID), zap.Int64("receipt_chat_id", msg.Chat.ID),
+					zap.Int("receipt_thread_id", msg.MessageThreadID), zap.Int("confirmed_photo_blocks", photos))
 			}
-			if err := confirmRichPhotos(k, msg, len(files), err); err != nil {
-				logBatch("rich_photo_upload", "unconfirmed", zap.String("batch_id", batch), zap.Int("message_id", receiptID))
-				return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", err)
+			if receiptErr != nil {
+				logBatch("rich_photo_upload", "unconfirmed", append(fields, zap.String("reason", reason))...)
+				return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", receiptErr)
 			}
-			logBatch("rich_photo_upload", "acknowledged", zap.String("batch_id", batch), zap.Int("message_id", receiptID))
+			logBatch("rich_photo_upload", "acknowledged", fields...)
 			return "", nil
 		}
 	} else {
@@ -231,21 +233,37 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 	return err
 }
 
-func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err error) error {
-	if err := confirmSend(k, msg, err); err != nil {
-		return err
+func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err error) (string, int, error) {
+	if err != nil {
+		return "request_failed", 0, err
 	}
-	// A successful text-only result does not confirm the uploaded photos.
+	if !acknowledgesTopic(msg, k) {
+		reason := "receipt_thread_mismatch"
+		switch {
+		case msg == nil:
+			reason = "receipt_missing"
+		case msg.ID <= 0:
+			reason = "invalid_message_id"
+		case msg.Chat.ID != 0 && msg.Chat.ID != k.ChatID:
+			reason = "receipt_chat_mismatch"
+		}
+		return reason, 0, errTelegramUnconfirmed
+	}
 	// The generated photo references are the last blocks of the rich reply.
 	unconfirmed := errors.New("rich photo blocks not acknowledged by Telegram")
-	if msg.RichMessage == nil || len(msg.RichMessage.Blocks) < count {
-		return unconfirmed
+	if msg.RichMessage == nil {
+		return "photo_blocks_missing", 0, unconfirmed
 	}
-	for _, block := range msg.RichMessage.Blocks[len(msg.RichMessage.Blocks)-count:] {
+	blocks := msg.RichMessage.Blocks
+	var photos int
+	for _, block := range blocks[max(0, len(blocks)-count):] {
 		photo := block.RichBlockPhoto
-		if photo == nil || !slices.ContainsFunc(photo.Photo, func(p models.PhotoSize) bool { return p.FileID != "" }) {
-			return unconfirmed
+		if photo != nil && slices.ContainsFunc(photo.Photo, func(p models.PhotoSize) bool { return p.FileID != "" }) {
+			photos++
 		}
 	}
-	return nil
+	if photos != count {
+		return "photo_blocks_insufficient", photos, unconfirmed
+	}
+	return "", photos, nil
 }

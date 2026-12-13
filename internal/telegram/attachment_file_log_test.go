@@ -77,3 +77,60 @@ func TestAttachmentFileLogSeparatesPartialDelivery(t *testing.T) {
 	assert.Equal(t, "unconfirmed", rows[6]["outcome"])
 	assert.EqualValues(t, 1, rows[6]["confirmed_files"])
 }
+
+func TestRichPhotoFileLogExplainsReceiptMismatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		thread       int
+	}{
+		{"wrong topic", "receipt_thread_mismatch", 43},
+		{"text-only result", "photo_blocks_missing", 42},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, png := testAttachmentPhotos(t)
+			media := attachmentTestWorkspace(t, map[string]string{"fixture.png": png})
+			key := conversation.Key{ChatID: -100, ThreadID: 42}
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+			ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+				assert.Equal(t, "sendRichMessage", method)
+				checkAttachmentTopic(t, method, r, key)
+				w := httptest.NewRecorder()
+				telegramOK(w, models.Message{ID: 81, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: tc.thread, Text: "text-only receipt"})
+				return w.Result(), nil
+			})
+			_, err = media.sendFinalAttachments(ctx, b, key, "fixture reply", []outboundAttachment{{"photo", "media/outbound/fixture.png", ""}}, zap.NewNop())
+			require.Error(t, err)
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			var receipts []map[string]any
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.NotContains(t, string(data), "text-only receipt")
+				for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+					if line == "" {
+						continue
+					}
+					var row map[string]any
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row["stage"] == "rich_photo_upload" && row["outcome"] == "unconfirmed" {
+						receipts = append(receipts, row)
+					}
+				}
+			}
+			require.Len(t, receipts, 1)
+			row := receipts[0]
+			assert.Equal(t, tc.reason, row["reason"])
+			assert.Equal(t, float64(key.ChatID), row["chat_id"])
+			assert.Equal(t, float64(key.ChatID), row["receipt_chat_id"])
+			assert.Equal(t, float64(key.ThreadID), row["thread_id"])
+			assert.Equal(t, float64(tc.thread), row["receipt_thread_id"])
+			assert.Equal(t, float64(1), row["expected_photo_blocks"])
+			assert.Equal(t, float64(0), row["confirmed_photo_blocks"])
+		})
+	}
+}
