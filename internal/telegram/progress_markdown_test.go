@@ -161,7 +161,7 @@ func TestProgressInlineMarkdownOnWire(t *testing.T) {
 				shutdown := state.publish(ctx, b, key, []string{shutdownProgressLine}, zap.NewNop())
 				want += "  \n> `08:00:00` " + shutdownProgressLine
 				checkEdit(want)
-				_, err := announceRestart(ctx, b, key, recoveryReceipt(shutdown))
+				_, err := announceRestart(ctx, b, key, shutdown.Receipt)
 				require.NoError(t, err)
 				checkEdit(want + "  \n> `08:00:00` " + restartProgressLine)
 			})

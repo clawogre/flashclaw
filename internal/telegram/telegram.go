@@ -201,8 +201,8 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			if err != nil {
 				logger.Warn("Telegram conversation unavailable", zap.Error(err))
 				if conversation.IsShutdown(topicCtx) {
-					recovery.state.Stop(topicCtx, worker.queue.discardStopped(incoming{}), turnprogress.BuildVersion(topicCtx), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
-						return recoveryReceipt(new(topicShutdown).publish(ctx, b, k, lines, logger))
+					recovery.state.Stop(topicCtx, worker.queue.discardStopped(incoming{}), turnprogress.BuildVersion(topicCtx), logger, func(ctx context.Context, lines []string) conversation.ShutdownNoticeResult {
+						return new(topicShutdown).publish(ctx, b, k, lines, logger)
 					})
 				}
 				topicsMu.Lock()
@@ -570,8 +570,8 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 		if conversation.IsShutdown(ctx) {
 			recovery.state.Interrupted = shutdown.interrupted
 			recovery.state.InterruptedTurnID = shutdown.turnID
-			recovery.state.Stop(ctx, queue.discardStopped(selected), turnprogress.BuildVersion(ctx), logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
-				return recoveryReceipt(shutdown.publish(ctx, b, k, lines, logger))
+			recovery.state.Stop(ctx, queue.discardStopped(selected), turnprogress.BuildVersion(ctx), logger, func(ctx context.Context, lines []string) conversation.ShutdownNoticeResult {
+				return shutdown.publish(ctx, b, k, lines, logger)
 			})
 		}
 	}()
@@ -714,6 +714,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 
 func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue *topicInbox, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) (sent, remaining *pendingQuestion) {
 	turnID := generatedid.New(generatedid.Turn)
+	recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
 	ctx = queue.beginDebugTurn(ctx, item.messageID, turnID)
 	defer queue.finishDebugTurn()
 	allowTyping := item.messageID == 0 || markReceived(ctx, b, k, item.messageID)
@@ -726,6 +727,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			} else {
 				markTopicInterrupted(ctx, turnID)
 			}
+		}
+		if item.restart && recovery.state != nil {
+			recovery.state.LogResumeTurnSkipped(ctx, turnID, "channel_entry", "context_canceled")
 		}
 		return nil, active
 	}
@@ -941,8 +945,10 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		item.text, _ = quoteEventInput(item.text)
 	}
 	if item.restart {
-		recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
 		if recovery.authorized == nil || !recovery.authorized(ctx) {
+			if recovery.state != nil {
+				recovery.state.LogResumeTurnSkipped(ctx, turnID, "before_reply", "not_authorized_or_not_owner")
+			}
 			finishWork()
 			return nil, active
 		}
@@ -991,7 +997,6 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				return prepare(ctx, key, min(limit, 1))
 			})
 		} else if item.restart {
-			recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
 			if recovery.state != nil {
 				recovery.state.LogResumeTurn(ctx, turnID)
 			}

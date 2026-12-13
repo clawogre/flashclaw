@@ -33,6 +33,14 @@ type RecoveryProgress struct {
 	Text      string
 }
 
+// ShutdownNoticeResult counts only new lines that received a valid platform
+// acknowledgement. Receipt is the last confirmed page and can be reused even
+// when a later page was not confirmed.
+type ShutdownNoticeResult struct {
+	Receipt        RecoveryProgress
+	ConfirmedLines int
+}
+
 // Recovery owns the restart handoff for one serial conversation worker.
 type Recovery struct {
 	Save           func(context.Context, RecoveryProgress) error
@@ -57,6 +65,19 @@ func (r *Recovery) log(ctx context.Context, stage, outcome string, fields ...zap
 // ownership checks. Dispatching the worker alone does not reach this boundary.
 func (r *Recovery) LogResumeTurn(ctx context.Context, turnID string) {
 	r.log(ctx, "resume_turn", "started", zap.String("resume_turn_id", turnID))
+}
+
+// LogResumeTurnSkipped records a channel decision after the shared handoff
+// has dispatched work but before the channel enters ReplyAfterRestart.
+func (r *Recovery) LogResumeTurnSkipped(ctx context.Context, turnID, checkpoint, reason string) {
+	if ctx.Err() != nil {
+		reason = "context_canceled"
+	}
+	fields := []zap.Field{zap.String("checkpoint", checkpoint), zap.String("reason", reason)}
+	if turnID != "" {
+		fields = append(fields, zap.String("resume_turn_id", turnID))
+	}
+	r.log(ctx, "resume_turn", "skipped", fields...)
 }
 
 // Resume claims before notifying, and checks the current owner at each handoff.
@@ -132,7 +153,7 @@ func (r *Recovery) logResumeSkipped(ctx context.Context, stage string) {
 // output budget. The local SQLite write also records requests that time out
 // at the end of that budget.
 func (r *Recovery) Stop(ctx context.Context, dropped []string, version string, logger *zap.Logger,
-	publish func(context.Context, []string) RecoveryProgress) {
+	publish func(context.Context, []string) ShutdownNoticeResult) {
 	if !IsShutdown(ctx) {
 		return
 	}
@@ -155,15 +176,27 @@ func (r *Recovery) Stop(ctx context.Context, dropped []string, version string, l
 		}
 		r.log(local, "save_marker", "saved", fields...)
 	}
-	if len(dropped) == 0 || ShutdownGrace(ctx).Err() != nil {
+	if len(dropped) == 0 {
 		return
 	}
-	progress := publish(ShutdownGrace(ctx), dropped)
+	output := ShutdownGrace(ctx)
+	if output.Err() != nil {
+		r.log(local, "shutdown_notice", "unconfirmed", zap.String("reason", "shutdown_output_ended"),
+			zap.Int("confirmed_lines", 0), zap.Int("unconfirmed_lines", len(dropped)))
+		return
+	}
+	result := publish(output, dropped)
+	progress := result.Receipt
 	if progress.MessageID == "" {
-		r.log(local, "shutdown_notice", "unconfirmed")
+		r.log(local, "shutdown_notice", "unconfirmed", zap.Int("confirmed_lines", 0), zap.Int("unconfirmed_lines", len(dropped)))
 		return
 	}
-	r.log(local, "shutdown_notice", "acknowledged", zap.String("message_id", progress.MessageID))
+	outcome := "acknowledged"
+	if result.ConfirmedLines < len(dropped) {
+		outcome = "partially_acknowledged"
+	}
+	r.log(local, "shutdown_notice", outcome, zap.String("message_id", progress.MessageID),
+		zap.Int("confirmed_lines", result.ConfirmedLines), zap.Int("unconfirmed_lines", len(dropped)-result.ConfirmedLines))
 	if r.RecordProgress != nil {
 		if err := r.RecordProgress(local, progress); err != nil {
 			logger.Warn("Save shutdown progress receipt failed", zap.Error(err))

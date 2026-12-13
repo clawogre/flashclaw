@@ -73,13 +73,13 @@ func (b bot) publishRecovery(ctx context.Context, scope feishuScope, previous co
 }
 
 func (b bot) stopLane(ctx context.Context, scope feishuScope, recovery *conversation.Recovery, previous conversation.RecoveryProgress, dropped []string) {
-	recovery.Stop(ctx, dropped, b.telemetry.BuildVersion, b.logger, func(ctx context.Context, lines []string) conversation.RecoveryProgress {
+	recovery.Stop(ctx, dropped, b.telemetry.BuildVersion, b.logger, func(ctx context.Context, lines []string) conversation.ShutdownNoticeResult {
 		receipt, err := b.publishRecovery(ctx, scope, previous, strings.Join(lines, "\n"))
 		if err != nil {
 			b.logger.Warn("Feishu shutdown progress was not acknowledged")
-			return conversation.RecoveryProgress{}
+			return conversation.ShutdownNoticeResult{}
 		}
-		return receipt
+		return conversation.ShutdownNoticeResult{Receipt: receipt, ConfirmedLines: len(lines)}
 	})
 }
 
