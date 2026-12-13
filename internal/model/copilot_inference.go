@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
@@ -230,7 +232,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		return openAIChoice{}, err
 	}
 	defer release()
-	attempt = servicelog.StartInference(dispatch, "github-copilot", operation, name, len(body), imageCount)
+	attempt = servicelog.StartInference(dispatch, "github-copilot", operation, name, len(body), imageCount, zap.String("protocol", c.endpoint))
 	inference := c.session.inferenceSession()
 	resp, err := inference.doRequest(dispatch, http.MethodPost, c.origin+c.endpoint, "Bearer "+c.token,
 		"text/event-stream", "application/json", bytes.NewReader(body), headers)
