@@ -732,7 +732,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	}
 	var bounded []boundedResult
 	var terminal *tools.TerminalReply
-	for i, call := range calls {
+	for i := range calls {
 		if terminalIndex >= 0 && i != terminalIndex {
 			conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "terminal_peer")
 			if err := record(i, skippedForTerminal); err != nil {
@@ -744,6 +744,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		if len(batch) == 0 {
 			batch, err = conversation.TakeFollowUps(ctx)
 			if err != nil {
+				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "follow_up_claim_failed")
 				return nil, nil, err
 			}
 		}
@@ -756,17 +757,17 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			input.Messages[firstResult+i].Content = &skipped
 			continue
 		}
-		conversation.LogToolExecution(ctx, historyCalls[i], i, "started", "")
-		result := turnTools.Execute(ctx, call.Function.Name, call.Function.Arguments)
-		conversation.LogToolExecution(ctx, historyCalls[i], i, "returned", "")
+		result := turnTools.ExecuteLogged(ctx, historyCalls[i], i)
 		if err := record(i, result.Output); err != nil {
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
 			return nil, nil, err
 		}
 		if err := ctx.Err(); err != nil {
+			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "context_ended")
 			return nil, nil, err
 		}
 		if result.Err != nil {
+			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_execution_failed")
 			return nil, nil, result.Err
 		}
 		if result.Terminal != nil {
