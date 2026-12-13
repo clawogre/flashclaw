@@ -19,6 +19,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
@@ -35,6 +36,7 @@ const (
 )
 
 type incoming struct {
+	update            updateIdentity
 	chatName          *string
 	messageID         int
 	restart           bool
@@ -75,6 +77,15 @@ func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
 type updateIdentity struct {
 	updateID   int64
 	callbackID string
+}
+
+func logTelegramUpdate(ctx context.Context, k conversation.Key, id updateIdentity, messageID int, stage, outcome string) {
+	if id == (updateIdentity{}) {
+		return
+	}
+	servicelog.Debug(ctx, "Telegram update", zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID),
+		zap.Int64("update_id", id.updateID), zap.String("callback_id", id.callbackID), zap.Int("message_id", messageID),
+		zap.String("stage", stage), zap.String("outcome", outcome))
 }
 
 type topicWorker struct {
@@ -238,30 +249,42 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	var ids [dedupeWindow]updateIdentity
 	nextID := 0
 	enqueue := func(b *bot.Bot, k conversation.Key, item incoming, id updateIdentity) {
+		admit := func(outcome string) { logTelegramUpdate(ctx, k, id, item.messageID, "admission", outcome) }
 		if intake.Err() != nil {
+			admit("intake_stopped")
 			return
 		}
 		if _, seen := recent[id.updateID]; seen {
+			admit("duplicate_update")
 			return
 		}
 		if _, seen := recentCallbacks[id.callbackID]; seen {
+			admit("duplicate_callback")
 			return
 		}
 		// A callback requires a menu or question owned by an existing worker.
 		worker := topic(b, k, item.callback == nil && item.menuClick == nil && (!item.replyTo.marked || item.command != ""), item.chatName)
 		if worker == nil {
+			admit("topic_unavailable")
 			return
 		}
 		if worker.tickers != nil {
 			worker.tickers.display.noteMessage(item.messageID)
 		}
+		item.update = id
+		outcome := "enqueued"
 		switch worker.queue.admit(item, time.Now()) {
 		case inboxStopped:
+			admit("inbox_stopped")
 			return
+		case inboxDuplicate:
+			outcome = "duplicate_album_member"
 		case inboxFull:
+			admit("queue_full")
 			logger.Warn("topic queue full; update skipped")
 			return
 		case inboxLateAlbum:
+			admit("late_album_member")
 			logger.Warn("late Telegram media group member skipped")
 			return
 		}
@@ -273,6 +296,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			recentCallbacks[id.callbackID] = struct{}{}
 		}
 		nextID = (nextID + 1) % dedupeWindow
+		admit(outcome)
 	}
 	// Discovery traffic must not evict authorized message deduplication entries.
 	var noticed [dedupeWindow]int64
@@ -294,15 +318,19 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		if m == nil {
 			return
 		}
+		id := updateIdentity{updateID: u.ID}
+		logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "received")
 		// Addressed commands for another bot, including replies to an active
 		// question, must never fall through to the normal input path.
 		if text := strings.TrimSpace(m.Text); strings.HasPrefix(text, "/"+commandDebug) {
 			name, _, _ := strings.Cut(strings.Fields(text)[0], "@")
 			if name == "/"+commandDebug {
+				logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "debug_handled_separately")
 				return
 			}
 		}
 		if !allowedChats[m.Chat.ID] || !humanSender(m) || m.From.ID != userID {
+			logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "not_authorized")
 			if notice, ok := newAccessNotice(m); ok && intake.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
 				select {
 				case notices <- notice:
@@ -319,8 +347,10 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
 			item.dropPreview = previewInput(m.Text, m.Caption, item)
-			enqueue(b, k, item, updateIdentity{updateID: u.ID})
+			logTelegramUpdate(ctx, k, id, m.ID, "ingress", "routed")
+			enqueue(b, k, item, id)
 		} else {
+			logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "not_routable")
 			noteVisible(b, m)
 		}
 	}
@@ -364,6 +394,10 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		default:
 			logger.Warn("Telegram callback acknowledgment limit reached")
 		}
+		id := updateIdentity{updateID: u.ID, callbackID: q.ID}
+		if m != nil {
+			logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "callback_received")
+		}
 		if allowed {
 			if label := traceNames[k.ChatID]; label != nil {
 				label.observeUser(ctx, &q.From)
@@ -372,7 +406,10 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			if menuCommand != "" {
 				item = incoming{command: menuCommand, menuClick: &click, messageID: click.messageID}
 			}
-			enqueue(b, k, item, updateIdentity{updateID: u.ID, callbackID: q.ID})
+			logTelegramUpdate(ctx, k, id, click.messageID, "ingress", "callback_routed")
+			enqueue(b, k, item, id)
+		} else if m != nil {
+			logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "callback_not_routable")
 		}
 	}
 	opts = append([]bot.Option{bot.WithHTTPClient(50*time.Second, pollingClient)}, opts...)
@@ -628,6 +665,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			return
 		}
 		selected = incoming{}
+		logTelegramUpdate(ctx, k, item.update, item.messageID, "dispatch", "dequeued")
 		if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
 			if err := scopedHistory.UpdateDisplayName(ctx, k, *item.chatName); err != nil {
 				logger.Warn("Telegram group name update failed", zap.Error(err))
@@ -735,6 +773,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	turnLogger := logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, k, "telegram.turn", turnID)
+	logTelegramUpdate(ctx, k, item.update, item.messageID, "dispatch", "turn_started")
 	queue.debugTrace(ctx)
 	var err error
 	savedFinal, completed := false, false

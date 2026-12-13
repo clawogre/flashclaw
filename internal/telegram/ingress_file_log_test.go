@@ -1,0 +1,86 @@
+package telegram
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/synctest"
+
+	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
+	"flashclaw/internal/storage/sqlite/storetest"
+)
+
+func TestTelegramUpdateFileLogDistinguishesDuplicateUpdatesAndCallbacks(t *testing.T) {
+	_, channels := storetest.Open(t, t.TempDir())
+	dir, workspace := filepath.Join(t.TempDir(), "log"), t.TempDir()
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+	synctest.Test(t, func(t *testing.T) {
+		f := startQuestionFixture(t, questionTestKey, nil, func(ctx context.Context, backend conversation.Model, opts []bot.Option, _ <-chan []models.Update) error {
+			return RunScoped(servicelog.WithLogger(ctx, daily.Logger()), contextTestToken, []int64{questionTestKey.ChatID}, questionTestUser,
+				backend, channels, zap.NewNop(), workspace, "", opts...)
+		})
+		defer f.stop()
+		msg := f.msg("synthetic update payload", nil)
+		f.push(msg)
+		f.request("synthetic update payload")
+		f.expect("sendRichMessage")
+		// Reuse the update ID but submit in a separate poll response.
+		f.push(msg)
+		q := f.ask("single", "fixture button")
+		click := f.click(q, 0)
+		duplicate := click
+		f.updateID++
+		duplicate.ID = f.updateID
+		f.push(click, duplicate)
+		f.ack(click, duplicate)
+		f.answered(q, "通过 Telegram 按钮选择了第 1 项。", true, false)
+		f.quiet()
+		f.stop()
+
+		paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+		require.NoError(t, err)
+		type row struct {
+			Msg      string `json:"msg"`
+			Update   int64  `json:"update_id"`
+			Callback string `json:"callback_id"`
+			Stage    string `json:"stage"`
+			Outcome  string `json:"outcome"`
+			Turn     string `json:"turn_id"`
+		}
+		rows := make(map[int64][]string)
+		for _, path := range paths {
+			data, err := os.ReadFile(path)
+			require.NoError(t, err)
+			for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+				var event row
+				require.NoError(t, json.Unmarshal([]byte(line), &event))
+				if event.Msg != "Telegram update" || event.Stage == "ingress" {
+					continue
+				}
+				assert.NotContains(t, line, "synthetic update payload")
+				if event.Update == click.ID || event.Update == duplicate.ID {
+					assert.Equal(t, click.CallbackQuery.ID, event.Callback)
+				}
+				if event.Outcome == "turn_started" {
+					assert.NotEmpty(t, event.Turn)
+				}
+				rows[event.Update] = append(rows[event.Update], event.Outcome)
+			}
+		}
+		assert.ElementsMatch(t, []string{"enqueued", "duplicate_update", "dequeued", "turn_started"}, rows[msg.ID])
+		assert.ElementsMatch(t, []string{"enqueued", "dequeued", "turn_started"}, rows[click.ID])
+		assert.Equal(t, []string{"duplicate_callback"}, rows[duplicate.ID])
+	})
+}
