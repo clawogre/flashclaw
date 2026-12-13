@@ -7,10 +7,13 @@ import (
 	"sync"
 	"time"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -92,32 +95,49 @@ func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Contex
 		recent: make(map[feishuScope]laneDebug), debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
+// logMessage joins admission decisions to a later lane action without
+// recording the message text, files, or other event contents.
+func (q *inbox) logMessage(scope feishuScope, id, stage, outcome string, details ...zap.Field) {
+	if id == "" {
+		return
+	}
+	fields := []zap.Field{zap.String("app_id", scope.AppID), zap.String("chat_id", scope.ChatID),
+		zap.String("chat_kind", scope.ChatKind), zap.String("message_id", id), zap.String("stage", stage), zap.String("outcome", outcome)}
+	servicelog.Debug(q.ctx, "Feishu message queue", append(fields, details...)...)
+}
+
 func (q *inbox) submit(ctx context.Context, in incoming) error {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	scope := scopeFor(q.cfg, in)
 	if err := q.intake.Err(); err != nil {
+		q.logMessage(scope, in.id, "admission", "rejected", zap.String("reason", "intake_stopped"), zap.Error(err))
 		return err
 	}
 	if err := q.ctx.Err(); err != nil {
+		q.logMessage(scope, in.id, "admission", "rejected", zap.String("reason", "worker_stopped"), zap.Error(err))
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		q.logMessage(scope, in.id, "admission", "rejected", zap.String("reason", "request_ended"), zap.Error(err))
 		return err
 	}
 	q.pruneCompleted(time.Now())
-	scope := scopeFor(q.cfg, in)
 	key := admissionKey{scope: scope, id: in.id}
 	if _, duplicate := q.seen[key]; duplicate {
+		q.logMessage(scope, in.id, "admission", "duplicate_skipped")
 		return nil
 	}
 	if in.command == chatcommands.Debug && q.debug != nil {
 		return q.submitDebug(in, key)
 	}
 	if q.full(q.lanes[scope]) {
+		q.logMessage(scope, in.id, "admission", "rejected", zap.String("reason", "queue_full"))
 		return errBusy
 	}
 	q.seen[key] = struct{}{} // Keep every queued or running ID pinned.
 	q.enqueue(scope, laneWork{message: in})
+	q.logMessage(scope, in.id, "admission", "enqueued")
 	return nil
 }
 
@@ -268,10 +288,15 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 				in := work.message
 				if q.questions == nil || in.command != "" ||
 					q.questions.route(turn, scope, &in) {
+					q.logMessage(scope, in.id, "dispatch", "handler_started")
 					q.handle(turn, in)
+				} else {
+					q.logMessage(scope, in.id, "dispatch", "routed_without_handler")
 				}
 			}
 			cancel()
+		} else {
+			q.logMessage(scope, work.message.id, "dispatch", "skipped", zap.String("reason", "intake_or_worker_stopped"))
 		}
 		q.mu.Lock()
 		l.debug.tracker.Finish()

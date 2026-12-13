@@ -162,6 +162,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			in := l.pop().message
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
+			q.logMessage(scope, in.id, "dispatch", "selected_for_follow_up")
 			batchIDs = append(batchIDs, in.id)
 			if opts.observeFollowUp != nil {
 				opts.observeFollowUp(in)
