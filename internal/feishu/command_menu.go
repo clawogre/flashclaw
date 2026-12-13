@@ -11,11 +11,14 @@ import (
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -128,6 +131,10 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 	}
 	if click := in.menu; click != nil {
 		if !b.menus.take(click) {
+			if in.command == chatcommands.Models {
+				servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "feishu"), zap.String("chat_id", in.chat),
+					zap.String("reason", "invalid_or_stale_menu"))
+			}
 			return nil
 		}
 		menu.source = click.menu.source
@@ -154,6 +161,8 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 	case "fixed", "follow", "providers":
 		if action.Kind == "fixed" {
 			if err := chatcommands.ValidateFixed(ctx, source, action.Value); err != nil {
+				servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "feishu"), zap.String("chat_id", in.chat),
+					zap.String("reason", "model_validation_failed"), zap.String("requested_model_ref", action.Value))
 				_, detail := turnprogress.ModelTurnErrorDetails(err)
 				if detail == "" {
 					detail = "所选模型不可用，请使用 /models 重选。"
@@ -163,7 +172,7 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 		}
 		store := b.scoped.History
 		if action.Kind != "providers" {
-			if err := store.SetTopicModel(ctx, key, action.Value); err != nil {
+			if err := store.SetTopicModel(conversation.WithModelChoiceDefault(ctx, source.DefaultModelRef()), key, action.Value); err != nil {
 				return b.commandReply(ctx, in, "无法保存此聊天的模型选择。")
 			}
 		}

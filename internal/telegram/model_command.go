@@ -14,6 +14,7 @@ import (
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -57,6 +58,8 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 	}
 	action, ok := m.action(*click)
 	if !ok {
+		servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "telegram"), zap.Int64("chat_id", m.key.ChatID),
+			zap.Int("thread_id", m.key.ThreadID), zap.String("reason", "invalid_or_stale_menu"))
 		return
 	}
 	switch action.kind {
@@ -69,6 +72,8 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 	case "fixed", "follow":
 		if action.kind == "fixed" {
 			if err := chatcommands.ValidateFixed(ctx, m.source, action.value); err != nil {
+				servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "telegram"), zap.Int64("chat_id", m.key.ChatID),
+					zap.Int("thread_id", m.key.ThreadID), zap.String("reason", "model_validation_failed"), zap.String("requested_model_ref", action.value))
 				_, detail := turnErrorDetails(err)
 				if errors.Is(err, chatcommands.ErrResolveChoice) {
 					detail = "所选模型不可用，请使用 /models 重选。"
@@ -77,7 +82,7 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 				return
 			}
 		}
-		if err := m.store.SetTopicModel(ctx, m.key, action.value); err != nil {
+		if err := m.store.SetTopicModel(conversation.WithModelChoiceDefault(ctx, m.source.DefaultModelRef()), m.key, action.value); err != nil {
 			logger.Warn("Save Telegram topic model failed", zap.Error(err))
 			m.send(ctx, b, "无法保存此话题的模型选择。", nil, logger)
 			return

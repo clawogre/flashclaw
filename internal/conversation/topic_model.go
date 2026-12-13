@@ -9,6 +9,22 @@ import (
 // ErrTopicModelUnavailable identifies a fixed selection that requires user action.
 var ErrTopicModelUnavailable = errors.New("所选模型不可用，请使用 /models 重选")
 
+type modelChoiceDefaultKey struct{}
+
+// WithModelChoiceDefault carries the configured default for diagnostics only;
+// it does not select or resolve a model.
+func WithModelChoiceDefault(ctx context.Context, ref string) context.Context {
+	return context.WithValue(ctx, modelChoiceDefaultKey{}, ref)
+}
+
+func DisplayModelRef(ctx context.Context, fixed string) string {
+	if fixed != "" {
+		return fixed
+	}
+	ref, _ := ctx.Value(modelChoiceDefaultKey{}).(string)
+	return ref
+}
+
 type TopicModelStore interface {
 	TopicModel(context.Context, Key) (string, error)
 	SetTopicModel(context.Context, Key, string) error
