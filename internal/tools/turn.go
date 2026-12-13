@@ -205,11 +205,28 @@ func WithExecutionObserver(ctx context.Context, start func(name, args string) fu
 }
 
 func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
+	return t.execute(ctx, name, args, nil)
+}
+
+// ExecuteLogged ties dispatch decisions to the provider's original call ID.
+func (t *TurnTools) ExecuteLogged(ctx context.Context, call conversation.ToolCall, position int) TurnResult {
+	return t.execute(ctx, call.Name, call.Arguments, func(outcome, reason string) {
+		conversation.LogToolExecution(ctx, call, position, outcome, reason)
+	})
+}
+
+func (t *TurnTools) execute(ctx context.Context, name, args string, log func(string, string)) TurnResult {
+	skip := func(reason string, err error) TurnResult {
+		if log != nil {
+			log("skipped", reason)
+		}
+		return TurnResult{Output: resultJSON(nil, err)}
+	}
 	if ctx.Err() != nil || t.ctx.Err() != nil {
-		return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
+		return skip("context_ended", errors.New("tool call canceled"))
 	}
 	if t.shellDisabled && name == ExecShellName {
-		return TurnResult{Output: resultJSON(nil, errors.New("shell execution is unavailable for this turn because its persistent session ID could not be resolved"))}
+		return skip("shell_session_unavailable", errors.New("shell execution is unavailable for this turn because its persistent session ID could not be resolved"))
 	}
 	start, _ := t.ctx.Value(executionObserverKey{}).(func(string, string) func())
 	for _, tool := range t.bound {
@@ -217,7 +234,7 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 			continue
 		}
 		if tool.ctx.Err() != nil {
-			return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
+			return skip("context_ended", errors.New("tool call canceled"))
 		}
 		// Even a caller with an unrelated context cannot outlive the turn.
 		boundCtx := tool.ctx
@@ -236,7 +253,14 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 		if start != nil {
 			defer start(name, args)()
 		}
-		return tool.execute(callCtx, args)
+		if log != nil {
+			log("started", "")
+		}
+		result := tool.execute(callCtx, args)
+		if log != nil {
+			log("returned", "")
+		}
+		return result
 	}
 	if t.base != nil && (!t.telegram || t.HasBaseTool(name)) {
 		callCtx, cancel := context.WithCancel(ctx)
@@ -244,15 +268,22 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 		stop := context.AfterFunc(t.ctx, cancel)
 		defer stop()
 		if t.ctx.Err() != nil {
-			return TurnResult{Output: resultJSON(nil, errors.New("tool call canceled"))}
+			return skip("context_ended", errors.New("tool call canceled"))
 		}
 		if start != nil {
 			defer start(name, args)()
 		}
-		return TurnResult{Output: t.base.Execute(callCtx, name, args)}
+		if log != nil {
+			log("started", "")
+		}
+		output := t.base.Execute(callCtx, name, args)
+		if log != nil {
+			log("returned", "")
+		}
+		return TurnResult{Output: output}
 	}
 	if t.telegram && hasDefinition(telegramDefinitions, name) {
-		return TurnResult{Output: resultJSON(nil, errors.New(name+" is unavailable in this Telegram turn; use an available tool or continue without it"))}
+		return skip("tool_unavailable", errors.New(name+" is unavailable in this Telegram turn; use an available tool or continue without it"))
 	}
-	return TurnResult{Output: resultJSON(nil, errors.New("unknown tool"))}
+	return skip("unknown_tool", errors.New("unknown tool"))
 }

@@ -326,7 +326,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			return conversation.NormalizeReplyWhitespace(ctx, text), nil
 		}
-		record, err := conversation.RecordToolRound(ctx, completed.text, codexHistoryCalls(calls))
+		historyCalls := codexHistoryCalls(calls)
+		record, err := conversation.RecordToolRound(ctx, completed.text, historyCalls)
 		if err != nil {
 			return "", err
 		}
@@ -361,8 +362,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		var terminal *tools.TerminalReply
 		var retrieved []*tools.RetrievedImage
-		for i, call := range calls {
+		for i := range calls {
 			if err := ctx.Err(); err != nil {
+				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "context_ended")
 				return "", err
 			}
 			output := skippedForTerminal
@@ -372,21 +374,29 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				if len(followUps) == 0 {
 					followUps, err = conversation.TakeFollowUps(ctx)
 					if err != nil {
+						conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "follow_up_claim_failed")
 						return "", err
 					}
 				}
 				if len(followUps) == 0 {
-					result = turnTools.Execute(ctx, call.Name, *call.Arguments)
+					result = turnTools.ExecuteLogged(ctx, historyCalls[i], i)
 					output, terminal = result.Output, result.Terminal
+				} else {
+					conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "newer_user_input")
 				}
+			} else {
+				conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "terminal_peer")
 			}
 			if err := record(i, output); err != nil {
+				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
 				return "", err
 			}
 			if err := ctx.Err(); err != nil {
+				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "context_ended")
 				return "", err
 			}
 			if result.Err != nil {
+				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_execution_failed")
 				return "", result.Err
 			}
 			if result.Image != nil {
