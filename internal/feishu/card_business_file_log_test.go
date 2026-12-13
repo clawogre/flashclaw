@@ -1,7 +1,6 @@
 package feishu
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"os"
