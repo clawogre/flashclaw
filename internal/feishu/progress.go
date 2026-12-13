@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -16,6 +17,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -33,13 +35,15 @@ type progressCards struct {
 // A card is optional only if it was opened to continue a summary after an
 // overflow. The first card of a turn or follow-up batch is not optional.
 type progressCard struct {
-	content  string
-	overflow bool
-	followUp bool
-	terminal string
+	summaryRefs []servicelog.PublicSummary
+	content     string
+	overflow    bool
+	followUp    bool
+	terminal    string
 }
 
 type progressHistory struct {
+	summaryRefs     []servicelog.PublicSummary
 	mu              sync.Mutex
 	lines           []string
 	header          string
@@ -86,13 +90,24 @@ func (h *progressHistory) bodyBudget() int {
 // knows whether a follow-up header reduces its body budget. Each timestamped
 // entry fits the current body budget, so sealing never relies on serialization
 // trimming to make room.
-func (h *progressHistory) appendSummary(at time.Time, text string) {
+func (h *progressHistory) appendSummary(at time.Time, text string, ref servicelog.PublicSummary) (segment, budget int, reason string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	budget := h.bodyBudget()
-	for _, entry := range turnprogress.SummaryEntriesWithin(text, budget) {
-		h.appendLocked(turnprogress.Timestamp(at, entry), true, false)
+	budget = h.bodyBudget()
+	entries := turnprogress.SummaryEntriesWithin(text, budget)
+	if len(entries) == 0 {
+		if turnprogress.SummaryEntry(text) == "" {
+			return 0, budget, "empty_preview"
+		}
+		return 0, budget, "page_budget"
 	}
+	for _, entry := range entries {
+		h.appendLocked(turnprogress.Timestamp(at, entry), true, false)
+		if ref.Enabled() {
+			h.summaryRefs = append(h.summaryRefs, ref)
+		}
+	}
+	return h.segment + len(h.sealed), budget, ""
 }
 
 // The ordinary progress window may roll, but never roll a summary or an
@@ -189,10 +204,11 @@ func (h *progressHistory) sealLocked() {
 	h.sealed = append(h.sealed, h.currentCardLocked())
 	h.receipt = conversation.RecoveryProgress{}
 	h.lines, h.units, h.terminal, h.hasProtected = nil, 0, "", false
+	h.summaryRefs = nil
 }
 
 func (h *progressHistory) currentCardLocked() progressCard {
-	return progressCard{content: h.contentLocked(), overflow: h.overflow, followUp: h.header != "" && !h.overflow, terminal: h.terminal}
+	return progressCard{summaryRefs: slices.Clone(h.summaryRefs), content: h.contentLocked(), overflow: h.overflow, followUp: h.header != "" && !h.overflow, terminal: h.terminal}
 }
 
 func (h *progressHistory) next() (segment int, card progressCard, sealed bool) {
@@ -233,18 +249,7 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 		abandoned = b.runProgress(ctx, timerWrites, chat, key, history, finishBy, timer)
 	}()
 
-	observed := turnprogress.Observe(ctx,
-		func(text string) {
-			at := time.Now()
-			history.mu.Lock()
-			if history.summaries == turnprogress.MaxSummaryLines {
-				history.mu.Unlock()
-				return
-			}
-			history.summaries++
-			history.mu.Unlock()
-			history.appendSummary(at, text)
-		},
+	observed := turnprogress.Observe(ctx, nil,
 		func(text string) {
 			history.append(time.Now(), turnprogress.ToolRoundTextLine(text), false)
 		},
@@ -255,6 +260,24 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 			history.append(time.Now(), turnprogress.CompactionLine(event), false)
 		},
 	)
+	observed = conversation.WithPublicSummarySink(observed, func(text string, ref servicelog.PublicSummary) {
+		at := time.Now()
+		history.mu.Lock()
+		if history.summaries == turnprogress.MaxSummaryLines {
+			history.mu.Unlock()
+			ref.Log("presentation", "skipped", zap.String("channel", "feishu"), zap.String("reason", "summary_line_cap"), zap.Int("limit", turnprogress.MaxSummaryLines))
+			return
+		}
+		history.summaries++
+		history.mu.Unlock()
+		segment, budget, reason := history.appendSummary(at, text, ref)
+		if reason != "" {
+			ref.Log("presentation", "skipped", zap.String("channel", "feishu"), zap.String("reason", reason), zap.Int("budget_utf16", budget))
+			return
+		}
+		ref.Log("presentation", "queued", zap.String("channel", "feishu"), zap.Int("page", segment), zap.Time("event_at", at))
+	})
+
 	return observed, func(reason string) {
 			if ctx.Err() == nil {
 				history.completeSilently(time.Now(), reason)
@@ -298,7 +321,7 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
 	var id, shown string
-	var active int
+	var active, confirmedSummaries int
 	var attempted, failed bool
 	var deadline time.Time
 	publish := func(parent context.Context, segment int, content string) error {
@@ -347,14 +370,23 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 			segment, card, sealed := history.next()
 			if active != segment {
 				active, id, shown, attempted, failed = segment, "", "", false, false
+				confirmedSummaries = 0
 			}
 			deliverySegment := segment
+			logDelivery := func(outcome, operation string) {
+				for _, ref := range card.summaryRefs[min(confirmedSummaries, len(card.summaryRefs)):] {
+					ref.Log("delivery", outcome, zap.String("channel", "feishu"), zap.Int("page", segment),
+						zap.Bool("overflow_page", card.overflow), zap.String("operation", operation), zap.String("message_id", id))
+				}
+			}
 			if card.overflow && !deadline.IsZero() && !time.Now().Before(deadline) {
 				if !attempted && card.content != "" && !canceled {
 					unsent++
 				}
 				// If the terminal line is already visible, leave the card alone.
 				// Otherwise send just that line, with its own message key.
+				logDelivery("skipped", "finish_budget_expired")
+				card.summaryRefs = card.summaryRefs[:min(confirmedSummaries, len(card.summaryRefs))]
 				card.content = ""
 				if card.terminal != "" && !strings.HasSuffix(shown, card.terminal) {
 					card.content = card.terminal
@@ -375,12 +407,23 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 					request = context.WithoutCancel(ctx)
 				}
 				attempted = true
+				operation := "send"
+				if id != "" {
+					operation = "edit"
+				}
+				logDelivery("attempted", operation)
 				if err := publish(request, deliverySegment, card.content); err != nil {
+					logDelivery("unconfirmed", operation)
 					budgetCanceled := optionalTimerWrite && timerWrites.Err() != nil && ctx.Err() == nil
 					if !budgetCanceled && (finishing || id == "" || ctx.Err() == nil) {
 						b.logger.Warn("Feishu progress card delivery failed")
 						failed = true
 					}
+				} else if id == "" {
+					logDelivery("unconfirmed", operation)
+				} else {
+					logDelivery("acknowledged", operation)
+					confirmedSummaries = len(card.summaryRefs)
 				}
 			}
 			if !sealed {

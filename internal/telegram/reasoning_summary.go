@@ -9,8 +9,10 @@ import (
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
+	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -26,6 +28,7 @@ const (
 type progressSegment struct {
 	reportLine             func(progressLine)
 	reportSummary          func(string)
+	reportPublicSummary    func(string, servicelog.PublicSummary)
 	reportToolRoundText    func(string)
 	reportActivity         func(string, string)
 	reportSilentCompletion func(string)
@@ -36,12 +39,12 @@ type progressSegment struct {
 func (p *progressSegment) observe(ctx context.Context) context.Context {
 	// Follow-ups replace the active segment while the model keeps this context.
 	// Resolve model and tool reports at delivery, keeping compaction on the initial segment.
-	return turnprogress.Observe(ctx,
-		func(text string) { p.reportSummary(text) },
+	observed := turnprogress.Observe(ctx, nil,
 		func(text string) { p.reportToolRoundText(text) },
 		func(name, detail string) { p.reportActivity(name, detail) },
 		p.reportCompaction,
 	)
+	return conversation.WithPublicSummarySink(observed, func(text string, ref servicelog.PublicSummary) { p.reportPublicSummary(text, ref) })
 }
 
 // startTurnProgress coalesces progress for a turn. Its context outlives
@@ -60,8 +63,10 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	queueAt := func(at time.Time, line progressLine) {
 		select {
 		case <-workerCtx.Done():
+			line.summaryRef.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "worker_stopped"))
 			return
 		case <-finishing:
+			line.summaryRef.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "finishing"))
 			return
 		default:
 		}
@@ -78,7 +83,9 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 		}
 		select {
 		case lines <- line:
+			line.summaryRef.Log("presentation", "queued", zap.String("channel", "telegram"), zap.Time("event_at", at))
 		default:
+			line.summaryRef.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "queue_full"))
 			telemetry.dropLine() // A slow publisher must never stall a tool call.
 		}
 	}
@@ -103,21 +110,23 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	if tickers := tickersIn(ctx); attachTickers && tickers != nil && tickers.key == k {
 		detach = tickers.setProgress(queueLine)
 	}
-	reportSummary := func(summary string) {
+	reportPublicSummary := func(summary string, ref servicelog.PublicSummary) {
 		at := time.Now()
 		entries := turnprogress.SummaryEntries(summary)
 		if len(entries) == 0 {
+			ref.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "empty_or_oversized_preview"))
 			return
 		}
 		// Count each non-empty logical summary once, including reports beyond
 		// the display cap, before deciding whether to publish its entries.
 		if telemetry.receive(false) > reasoningSummaryMaxLines {
+			ref.Log("presentation", "skipped", zap.String("channel", "telegram"), zap.String("reason", "summary_line_cap"), zap.Int("limit", reasoningSummaryMaxLines))
 			return
 		}
 		// All entries share one queue slot so queue pressure drops the whole
 		// summary, never a tail. The first can join the current message if it
 		// won't evict an earlier summary; later entries force new messages.
-		queueAt(at, progressLine{segments: entries, summary: true})
+		queueAt(at, progressLine{segments: entries, summary: true, summaryRef: ref})
 	}
 	reportToolRoundText := func(text string) {
 		at := time.Now()
@@ -161,7 +170,8 @@ func startProgressSegment(ctx context.Context, b *bot.Bot, k conversation.Key, p
 	}
 	return progressSegment{
 		reportLine:          queueLine,
-		reportSummary:       reportSummary,
+		reportSummary:       func(text string) { reportPublicSummary(text, servicelog.NewPublicSummary(ctx)) },
+		reportPublicSummary: reportPublicSummary,
 		reportToolRoundText: reportToolRoundText,
 		reportActivity:      reportActivity,
 		reportCompaction:    reportCompaction,
@@ -206,7 +216,9 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		batch = append(batch, line)
 		trackLatest = trackLatest || line.ticker != nil
 	}
+	page := 0
 	freshPage := func() {
+		page++
 		message, current = new(progressMessage), progressMessage{}
 		freshMessage = true
 	}
@@ -280,6 +292,17 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		rich := richProgress(snapshot.Text, snapshot.formatting)
 		completion := slices.ContainsFunc(batch[:consumed], func(line progressLine) bool { return line.compactionComplete })
 		sent := next.id == 0
+		operation := "edit"
+		if sent {
+			operation = "send"
+		}
+		logDelivery := func(outcome string, messageID int) {
+			for _, line := range batch[:consumed] {
+				line.summaryRef.Log("delivery", outcome, zap.String("channel", "telegram"), zap.Int("page", page),
+					zap.String("operation", operation), zap.Int("message_id", messageID))
+			}
+		}
+		logDelivery("attempted", next.id)
 		if sent {
 			telemetry.submitted(&telemetry.delivery.send)
 			m, err := queueTelegramMessage(ctx, k.ChatID, outboxSendProgress, reasoningSummaryRequestTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
@@ -289,6 +312,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			})
 			telemetry.finishOperation(&telemetry.delivery.send, err, "sent")
 			if err != nil {
+				logDelivery("unconfirmed", 0)
 				return false
 			}
 			next.id = m.ID
@@ -304,9 +328,11 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			})
 			telemetry.finishOperation(&telemetry.delivery.edit, err, "edited")
 			if err != nil {
+				logDelivery("unconfirmed", next.id)
 				return false
 			}
 		}
+		logDelivery("acknowledged", next.id)
 		if tickers != nil {
 			tickers.display.published(message, next, sent, version.number)
 			for notice := range notices {
@@ -345,7 +371,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 				}
 				freshPage()
 			}
-			queue(progressLine{text: segment, summary: true})
+			queue(progressLine{text: segment, summary: true, summaryRef: line.summaryRef})
 		}
 		return true
 	}
