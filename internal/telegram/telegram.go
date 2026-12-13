@@ -88,6 +88,18 @@ func logTelegramUpdate(ctx context.Context, k conversation.Key, id updateIdentit
 		zap.String("stage", stage), zap.String("outcome", outcome))
 }
 
+// The album reservation's message ID is replaced for reply anchoring. Log the
+// original pairs from the sealed album rather than the synthetic queue item.
+func logTelegramItem(ctx context.Context, key conversation.Key, item incoming, stage, outcome string) {
+	if item.album == nil {
+		logTelegramUpdate(ctx, key, item.update, item.messageID, stage, outcome)
+		return
+	}
+	for _, member := range item.album.members {
+		logTelegramUpdate(ctx, key, member.update, member.messageID, stage, outcome)
+	}
+}
+
 type topicWorker struct {
 	queue       *topicInbox
 	tickers     *topicTickers
@@ -665,7 +677,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			return
 		}
 		selected = incoming{}
-		logTelegramUpdate(ctx, k, item.update, item.messageID, "dispatch", "dequeued")
+		logTelegramItem(ctx, k, item, "dispatch", "dequeued")
 		if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
 			if err := scopedHistory.UpdateDisplayName(ctx, k, *item.chatName); err != nil {
 				logger.Warn("Telegram group name update failed", zap.Error(err))
@@ -773,7 +785,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	turnLogger := logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, k, "telegram.turn", turnID)
-	logTelegramUpdate(ctx, k, item.update, item.messageID, "dispatch", "turn_started")
+	logTelegramItem(ctx, k, item, "dispatch", "turn_started")
 	queue.debugTrace(ctx)
 	var err error
 	savedFinal, completed := false, false
@@ -848,17 +860,18 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return tickers.manage(ctx, cmd)
 		})
 	}
-	var followUpMessageIDs []int
+	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
 		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
 		accepted += len(followUps)
-		followUpMessageIDs = followUpMessageIDs[:0]
+		persistableFollowUps = persistableFollowUps[:0]
 		var batch []conversation.UserInput
 		for _, followUp := range followUps {
+			logTelegramItem(ctx, k, followUp, "follow_up", "selected")
 			text, quoted := quoteEventInput(followUp.text)
 			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID})
-			if followUp.messageID != 0 && strings.TrimSpace(text) != "" {
-				followUpMessageIDs = append(followUpMessageIDs, followUp.messageID)
+			if strings.TrimSpace(text) != "" {
+				persistableFollowUps = append(persistableFollowUps, followUp)
 			}
 			allowStandaloneShell = allowStandaloneShell && !quoted && !followUp.indirect
 			canAttach = canAttach && followUp.directText && !quoted
@@ -869,8 +882,11 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		return batch, nil
 	})
 	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
-		for _, messageID := range followUpMessageIDs {
-			markReceived(turnCtx, b, k, messageID)
+		for _, followUp := range persistableFollowUps {
+			logTelegramItem(ctx, k, followUp, "follow_up", "saved")
+			if followUp.messageID != 0 {
+				markReceived(turnCtx, b, k, followUp.messageID)
+			}
 		}
 		// Finalize the old segment asynchronously. The next segment can
 		// collect progress immediately and publishes after the prior segment.

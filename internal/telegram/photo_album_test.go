@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha1"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -23,6 +24,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 )
 
@@ -93,6 +95,11 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx, requests, provider := tickerTestModel(t, backend)
+			logDir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(ctx, logDir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+			ctx = servicelog.WithLogger(ctx, daily.Logger())
 			key := conversation.Key{ChatID: -40, ThreadID: 42}
 			const user = 710
 			workspace := t.TempDir()
@@ -131,6 +138,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			wantCaption := strings.Join(labeled[:], "\n\n")
 			q := newTopicInbox()
 			now := time.Now().Add(-time.Second)
+			wantIDs := make(map[int64]int)
 			for i, index := range []int{2, 0, 4, 1, 3} {
 				// Simulate separate deliveries with an interleaved, out-of-order batch.
 				m := update(int64(i+1), 20+index, key.ThreadID, key.ChatID, user, "").Message
@@ -138,6 +146,8 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 				m.Photo = []models.PhotoSize{{FileID: fmt.Sprint(index), Width: 8 + index, Height: 8}}
 				m.Caption = captions[index]
 				_, item, ok := route(m, key.ChatID, user, 100, "", nil)
+				item.update = updateIdentity{updateID: int64(i + 1)}
+				wantIDs[item.update.updateID] = m.ID
 				if !ok || q.admit(item, now.Add(time.Duration(i)*50*time.Millisecond)) != inboxAccepted {
 					t.Fatal("photo update was not grouped")
 				}
@@ -202,6 +212,7 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			sess := conversation.New(provider, history, key)
 			go func() {
 				defer close(done)
+				logTelegramItem(ctx, key, album, "dispatch", "dequeued")
 				serveTurn(ctx, b, key, sess, q, album, zap.NewNop(), media, nil)
 			}()
 			req := waitTicker(t, ctx, requests)
@@ -235,6 +246,44 @@ func TestPhotoAlbumUsesOneOrderedUserMessageAndReply(t *testing.T) {
 			require.Len(t, rows, 1, "stored album turns")
 			require.Equal(t, conversation.Turn{User: wantCaption, Assistant: answer}, rows[0].Turn)
 			require.Equal(t, ids[:5], rows[0].ImageIDs, "stored image order")
+			paths, err := filepath.Glob(filepath.Join(logDir, "*.log"))
+			require.NoError(t, err)
+			gotTurns, gotDequeues := make(map[int64]int), make(map[int64]int)
+			var turnID string
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+					if line == "" {
+						continue
+					}
+					var row struct {
+						Msg, Outcome string
+						Update       int64  `json:"update_id"`
+						Message      int    `json:"message_id"`
+						Turn         string `json:"turn_id"`
+					}
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row.Msg != "Telegram update" {
+						continue
+					}
+					switch row.Outcome {
+					case "dequeued":
+						assert.NotContains(t, gotDequeues, row.Update)
+						gotDequeues[row.Update] = row.Message
+					case "turn_started":
+						assert.NotContains(t, gotTurns, row.Update)
+						gotTurns[row.Update] = row.Message
+						assert.NotEmpty(t, row.Turn)
+						if turnID == "" {
+							turnID = row.Turn
+						}
+						assert.Equal(t, turnID, row.Turn)
+					}
+				}
+			}
+			assert.Equal(t, wantIDs, gotDequeues)
+			assert.Equal(t, wantIDs, gotTurns)
 			result := make(chan error, 1)
 			ctx = conversation.WithImageStore(ctx, media.images)
 			go func() { _, err := sess.Reply(ctx, "Next text"); result <- err }()

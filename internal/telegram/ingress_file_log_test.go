@@ -87,3 +87,88 @@ func TestTelegramUpdateFileLogDistinguishesDuplicateUpdatesAndCallbacks(t *testi
 		assert.Equal(t, []string{"duplicate_callback"}, rows[duplicate.ID])
 	})
 }
+
+func TestTelegramFollowUpFileLogKeepsReceivingTurnOnRetransmit(t *testing.T) {
+	_, channels := storetest.Open(t, t.TempDir())
+	dir, workspace := filepath.Join(t.TempDir(), "log"), t.TempDir()
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+	var original, supplement models.Update
+	synctest.Test(t, func(t *testing.T) {
+		entered, released := make(chan struct{}, 1), make(chan struct{})
+		attempts := 0
+		backend := modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+			attempts++
+			if attempts != 1 {
+				t.Error("supplement started a second model turn")
+				return "extra", nil
+			}
+			entered <- struct{}{}
+			select {
+			case <-released:
+			case <-ctx.Done():
+				return "", ctx.Err()
+			}
+			items, err := conversation.TakeFollowUps(ctx)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{"synthetic supplement"}, items)
+			return "synthetic reply", err
+		})
+		f := startQuestionFixture(t, questionTestKey, backend, func(ctx context.Context, backend conversation.Model, opts []bot.Option, _ <-chan []models.Update) error {
+			return RunScoped(servicelog.WithLogger(ctx, daily.Logger()), contextTestToken, []int64{questionTestKey.ChatID}, questionTestUser,
+				backend, channels, zap.NewNop(), workspace, "", opts...)
+		})
+		defer f.stop()
+		original = f.msg("synthetic original", nil)
+		f.push(original)
+		select {
+		case <-entered:
+		case <-f.ctx.Done():
+			t.Fatal("model was not entered")
+		}
+		supplement = f.msg("synthetic supplement", nil)
+		f.push(supplement)
+		f.push(supplement)
+		close(released)
+		synctest.Wait()
+		f.stop()
+		assert.Equal(t, 1, attempts)
+	})
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	var receivingTurn string
+	var outcomes, followUpTurns []string
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			if line == "" {
+				continue
+			}
+			var row struct {
+				Msg, Stage, Outcome string
+				Update              int64  `json:"update_id"`
+				Message             int    `json:"message_id"`
+				Turn                string `json:"turn_id"`
+			}
+			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			if row.Msg != "Telegram update" {
+				continue
+			}
+			if row.Update == original.ID && row.Outcome == "turn_started" {
+				receivingTurn = row.Turn
+			}
+			if row.Update == supplement.ID && row.Stage != "ingress" {
+				assert.Equal(t, supplement.Message.ID, row.Message)
+				outcomes = append(outcomes, row.Outcome)
+				if row.Stage == "follow_up" {
+					followUpTurns = append(followUpTurns, row.Turn)
+				}
+			}
+		}
+	}
+	require.NotEmpty(t, receivingTurn)
+	assert.Equal(t, []string{"enqueued", "duplicate_update", "selected", "saved"}, outcomes)
+	assert.Equal(t, []string{receivingTurn, receivingTurn}, followUpTurns)
+}
