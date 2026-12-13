@@ -484,21 +484,27 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 					}
 					request = context.WithoutCancel(ctx)
 				}
+				logCardDelivery := func(outcome, operation, reason string, details ...zap.Field) {
+					fields := []zap.Field{zap.String("expected_chat_id", chat), zap.String("source_message_id", key), zap.Int("page", deliverySegment),
+						zap.String("message_id", id), zap.String("delivery_operation", operation), zap.String("outcome", outcome), zap.String("reason", reason)}
+					servicelog.Debug(ctx, "Feishu progress card delivery", append(fields, details...)...)
+					logDelivery(confirmedSummaries, outcome, operation, reason, details...)
+				}
 				attempted = true
 				operation := "send"
 				if id != "" {
 					operation = "edit"
 					request = withCardPatchObserver(request, func(attempt int, outcome string, status int, apiCode *int) {
-						logDelivery(confirmedSummaries, outcome, "edit_patch", "", cardPatchFields(attempt, status, apiCode)...)
+						logCardDelivery(outcome, "edit_patch", "", cardPatchFields(attempt, status, apiCode)...)
 					})
 				}
 				settledSummaries = max(settledSummaries, len(card.summaryRefs))
 				skipReason, err := publish(request, deliverySegment, card.content, func() {
-					logDelivery(confirmedSummaries, "attempted", operation, "")
+					logCardDelivery("attempted", operation, "")
 				})
 				if err != nil {
 					if skipReason != "" {
-						logDelivery(confirmedSummaries, "not_attempted", operation, skipReason)
+						logCardDelivery("not_attempted", operation, skipReason)
 					} else {
 						reason := "receipt_unavailable"
 						var fields []zap.Field
@@ -511,7 +517,7 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 								fields = append(fields, zap.String("receipt_chat_id", receipt.chat))
 							}
 						}
-						logDelivery(confirmedSummaries, "unconfirmed", operation, reason, fields...)
+						logCardDelivery("unconfirmed", operation, reason, fields...)
 					}
 					budgetCanceled := optionalTimerWrite && timerWrites.Err() != nil && ctx.Err() == nil
 					if !budgetCanceled && (finishing || id == "" || ctx.Err() == nil) {
@@ -519,9 +525,9 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 						failed = true
 					}
 				} else if id == "" {
-					logDelivery(confirmedSummaries, "unconfirmed", operation, "receipt_unavailable")
+					logCardDelivery("unconfirmed", operation, "receipt_unavailable")
 				} else {
-					logDelivery(confirmedSummaries, "acknowledged", operation, "")
+					logCardDelivery("acknowledged", operation, "")
 					confirmedSummaries = len(card.summaryRefs)
 				}
 			}

@@ -85,25 +85,52 @@ func (qs *questions) accept(ctx context.Context, inbox *inbox, evt *callback.Car
 	if !validCardAction(qs.cfg, evt) {
 		return false
 	}
+	// The SDK callback context does not carry the service file logger.
+	logCtx := servicelog.InheritLogger(ctx, inbox.ctx)
 	e := evt.Event
 	id, _ := e.Action.Value["question"].(string)
 	revision, _ := e.Action.Value["revision"].(string)
 	action, _ := e.Action.Value["choice"].(string)
+	logDecision := func(outcome, reason, questionID string) {
+		servicelog.Debug(logCtx, "Feishu question click admission", zap.String("event_id", evt.EventV2Base.Header.EventID),
+			zap.String("chat_id", e.Context.OpenChatID), zap.String("message_id", e.Context.OpenMessageID),
+			zap.String("question_id", questionID), zap.String("outcome", outcome), zap.String("reason", reason))
+	}
 	inbox.mu.Lock()
 	defer inbox.mu.Unlock()
 	if ctx.Err() != nil || inbox.ctx.Err() != nil {
+		logDecision("ignored", "context_ended", "")
 		return false
 	}
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
 	q := qs.active[e.Context.OpenChatID]
-	if q == nil || q.pending || q.message != e.Context.OpenMessageID ||
-		q.id != id || strconv.Itoa(q.revision) != revision ||
-		!allowsScope(inbox.cfg, q.scope) || inbox.full(inbox.lanes[q.scope]) {
+	var reason string
+	switch {
+	case q == nil:
+		reason = "no_active_question"
+	case q.message != e.Context.OpenMessageID || q.id != id:
+		reason = "card_mismatch"
+	case q.pending:
+		reason = "click_pending"
+	case strconv.Itoa(q.revision) != revision:
+		reason = "stale_revision"
+	case !allowsScope(inbox.cfg, q.scope):
+		reason = "scope_not_allowed"
+	case inbox.full(inbox.lanes[q.scope]):
+		reason = "queue_full"
+	}
+	if reason != "" {
+		var questionID string
+		if q != nil && q.message == e.Context.OpenMessageID && q.id == id {
+			questionID = q.id
+		}
+		logDecision("ignored", reason, questionID)
 		return false
 	}
 	choice := tools.QuestionChoice(action, len(q.spec.Options))
 	if choice == 0 && (action != "submit" || q.spec.Mode != tools.QuestionMulti || q.selected == 0) {
+		logDecision("ignored", "invalid_choice", q.id)
 		return false
 	}
 	// The operator and receipt above authorize an input in the card's own scope.
@@ -111,6 +138,7 @@ func (qs *questions) accept(ctx context.Context, inbox *inbox, evt *callback.Car
 		privateAuthorized: q.scope.ChatKind == "p2p", questionClick: &questionClick{question: q, choice: choice}}
 	q.pending = true
 	inbox.enqueue(q.scope, laneWork{message: in})
+	logDecision("queued", "", q.id)
 	return true
 }
 
