@@ -1,0 +1,36 @@
+package servicelog
+
+import (
+	"context"
+	"crypto/rand"
+
+	"go.uber.org/zap"
+)
+
+// PublicSummary is metadata only. It can follow an accepted segment into a
+// channel queue without retaining its text or its model context.
+type PublicSummary struct{ log *zap.Logger }
+
+func NewPublicSummary(ctx context.Context) PublicSummary {
+	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
+	turn, _ := ctx.Value(turnLogKey{}).(string)
+	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+		return PublicSummary{}
+	}
+	return PublicSummary{logger.With(zap.String("turn_id", turn), zap.String("summary_id", rand.Text()))}
+}
+
+func (a *InferenceAttempt) PublicSummary(index int) PublicSummary {
+	if a == nil {
+		return PublicSummary{}
+	}
+	return PublicSummary{a.log.With(zap.String("summary_id", rand.Text()), zap.Int("summary_index", index))}
+}
+
+func (s PublicSummary) Enabled() bool { return s.log != nil }
+
+func (s PublicSummary) Log(stage, outcome string, fields ...zap.Field) {
+	if s.log != nil {
+		s.log.Debug("public summary", append([]zap.Field{zap.String("stage", stage), zap.String("outcome", outcome)}, fields...)...)
+	}
+}

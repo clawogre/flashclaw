@@ -19,6 +19,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/turnprogress/progresstest"
@@ -37,7 +38,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			// Signal completion before the first refresh to exercise the fast path
 			// without depending on SQLite or the scheduling of a real timer.
 			history := new(progressHistory)
-			history.appendSummary(time.Unix(0, 0), tc.summary)
+			history.appendSummary(time.Unix(0, 0), tc.summary, servicelog.PublicSummary{})
 			finishBy := make(chan time.Time, 1)
 			finishBy <- time.Now().Add(turnprogress.FinishTimeout)
 			var creates []string
@@ -422,8 +423,8 @@ func TestFeishuSummaryPreviewRuneBoundaryOnWire(t *testing.T) {
 	history := new(progressHistory)
 	at := time.Unix(0, 0)
 	history.rotate(at)
-	history.appendSummary(at, " \r\n　\u2028"+exact+"\n不可见的后文")
-	history.appendSummary(at, exact+"雪\n不可见的后文")
+	history.appendSummary(at, " \r\n　\u2028"+exact+"\n不可见的后文", servicelog.PublicSummary{})
+	history.appendSummary(at, exact+"雪\n不可见的后文", servicelog.PublicSummary{})
 	_, _, sealed := history.next()
 	require.True(t, sealed)
 	_, card, sealed := history.next()

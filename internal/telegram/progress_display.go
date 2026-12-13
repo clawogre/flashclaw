@@ -9,10 +9,12 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 )
 
 type progressLine struct {
-	text string
+	summaryRef servicelog.PublicSummary
+	text       string
 	// segments holds one logical summary split into physical entries. All of
 	// them travel as a single queue item so a full queue drops the whole
 	// summary instead of only its tail; the worker expands them in order.

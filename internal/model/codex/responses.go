@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"go.uber.org/zap"
+
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
@@ -263,6 +265,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		// fields. Do not request summaries from the proxy or read raw reasoning.
 		if reasoning["summary"] != "" || (m.local != nil && conversation.HasReasoningSummarySink(ctx)) {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
+			options.reportPublicSummary = func(text string, ref servicelog.PublicSummary) { conversation.ReportPublicSummary(ctx, text, ref) }
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(requestLogCtx, body, options, func(completed completion) error {
@@ -862,14 +865,15 @@ type turnRouting struct {
 }
 
 type responseOptions struct {
-	local         bool
-	routing       *turnRouting
-	imageCount    int
-	operation     string
-	reportSummary func(string)
-	attempt       *servicelog.InferenceAttempt
-	compaction    bool
-	generation    *tracing.Generation
+	local               bool
+	routing             *turnRouting
+	imageCount          int
+	operation           string
+	reportSummary       func(string)
+	reportPublicSummary func(string, servicelog.PublicSummary)
+	attempt             *servicelog.InferenceAttempt
+	compaction          bool
+	generation          *tracing.Generation
 }
 
 func (o responseOptions) diagnostic(cause error, data string, readErr error, limit int) error {
@@ -969,9 +973,11 @@ type summaryKey struct {
 // summaryRound only publishes provider-designated, completed summary parts.
 // Its deduplication and byte budgets are independent of reply text and tools.
 type summaryRound struct {
-	report func(string)
-	seen   map[summaryKey]struct{}
-	bytes  int
+	report       func(string)
+	reportPublic func(string, servicelog.PublicSummary)
+	attempt      *servicelog.InferenceAttempt
+	seen         map[summaryKey]servicelog.PublicSummary
+	bytes        int
 }
 
 func (s *summaryRound) enabled() bool {
@@ -979,23 +985,46 @@ func (s *summaryRound) enabled() bool {
 }
 
 func (s *summaryRound) publish(itemID string, index int, text string) {
-	if !s.enabled() || itemID == "" || len(itemID) > 256 || index < 0 {
+	if s.report == nil {
 		return
 	}
 	key := summaryKey{itemID, index}
-	if _, duplicate := s.seen[key]; duplicate || strings.TrimSpace(text) == "" || len(text) > maxReasoningSummaryBytes-s.bytes {
+	ref, duplicate := s.seen[key]
+	if !duplicate {
+		ref = s.attempt.PublicSummary(index)
+	}
+	ref.Log("provider", "received", zap.Int("segment_bytes", len(text)))
+	var reason string
+	switch {
+	case itemID == "" || len(itemID) > 256 || index < 0:
+		reason = "invalid_segment_identity"
+	case duplicate:
+		reason = "duplicate"
+	case strings.TrimSpace(text) == "":
+		reason = "empty"
+	case !s.enabled() || len(text) > maxReasoningSummaryBytes-s.bytes:
+		reason = "budget_exceeded"
+	}
+	if reason != "" {
+		ref.Log("provider", "skipped", zap.String("reason", reason), zap.Int("used_parts", len(s.seen)),
+			zap.Int("used_bytes", s.bytes), zap.Int("max_parts", maxReasoningSummaryParts), zap.Int("max_bytes", maxReasoningSummaryBytes))
 		return
 	}
 	if s.seen == nil {
-		s.seen = make(map[summaryKey]struct{})
+		s.seen = make(map[summaryKey]servicelog.PublicSummary)
 	}
-	s.seen[key] = struct{}{}
+	s.seen[key] = ref
 	s.bytes += len(text)
-	s.report(text)
+	ref.Log("provider", "accepted")
+	if s.reportPublic != nil {
+		s.reportPublic(text, ref)
+	} else {
+		s.report(text)
+	}
 }
 
 func (s *summaryRound) readDoneEvent(typ, data string) {
-	if !s.enabled() {
+	if s.report == nil || (!s.enabled() && s.attempt == nil) {
 		return
 	}
 	var event struct {
@@ -1022,7 +1051,7 @@ func (s *summaryRound) readDoneEvent(typ, data string) {
 
 func (s *summaryRound) readCompletedOutput(output []responseItem) {
 	for _, item := range output {
-		if !s.enabled() {
+		if s.report == nil || (!s.enabled() && s.attempt == nil) {
 			return
 		}
 		if item.Type != "reasoning" || item.ID == "" || (item.Status != "" && item.Status != "completed") {
@@ -1033,7 +1062,7 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 			continue
 		}
 		for index, raw := range parts {
-			if !s.enabled() {
+			if s.report == nil || (!s.enabled() && s.attempt == nil) {
 				return
 			}
 			var part summaryPart
@@ -1047,7 +1076,7 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 const maxSSEEventBytes = 512 << 10
 
 func readCompletion(body io.Reader, options responseOptions) (completion, error) {
-	summaries := summaryRound{report: options.reportSummary}
+	summaries := summaryRound{report: options.reportSummary, reportPublic: options.reportPublicSummary, attempt: options.attempt}
 	capture := newStreamCapture(options.generation)
 	defer capture.finish()
 	limited := &io.LimitedReader{R: body, N: 8 << 20}
