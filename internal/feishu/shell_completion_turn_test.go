@@ -257,6 +257,31 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			require.NoError(t, err)
 			assert.Contains(t, string(log), `"job_id":"completed"`)
 			assert.Contains(t, string(log), `"msg":"background shell exit claim finished"`)
+			if wantPosts == 1 {
+				var receipts []map[string]any
+				for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
+					var row map[string]any
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row["msg"] == "Feishu post delivery" && row["outcome"] != "attempted" {
+						receipts = append(receipts, row)
+					}
+				}
+				require.Len(t, receipts, 1)
+				reason := tc.badReceipt
+				if tc.uncertain {
+					reason = "receipt_unconfirmed"
+				}
+				assert.Equal(t, reason, receipts[0]["reason"])
+				if reason == "" {
+					assert.Equal(t, "acknowledged", receipts[0]["outcome"])
+				} else {
+					assert.Equal(t, "unconfirmed", receipts[0]["outcome"])
+				}
+				if reason == "receipt_chat_missing" {
+					assert.Equal(t, "om_fixture", receipts[0]["message_id"])
+					assert.Equal(t, "", receipts[0]["receipt_chat_id"])
+				}
+			}
 			if tc.uncertain || tc.badReceipt != "" {
 				if tc.badReceipt != "" {
 					assert.Contains(t, string(log), `"reason":"`+tc.badReceipt+`"`)

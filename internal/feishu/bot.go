@@ -773,31 +773,26 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 	fields := []zap.Field{zap.String("chat_id", chat), zap.String("request_uuid", hex.EncodeToString(digest[:16]))}
 	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", "attempted"))...)
 	id, actualChat, err := createMessage(ctx, api, chat, uuidKey, "post", content)
-	outcome := "acknowledged"
+	var reason string
 	switch {
 	case err != nil:
-		outcome = "unconfirmed"
+		reason = "receipt_unconfirmed"
 	case !messageID.MatchString(id):
-		outcome = "invalid_message_id"
-	case actualChat != "" && actualChat != chat:
-		outcome = "receipt_chat_mismatch"
+		reason = "invalid_message_id"
+	case actualChat == "":
+		reason = "receipt_chat_missing"
+	case actualChat != chat:
+		reason = "receipt_chat_mismatch"
 	}
-	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", outcome),
+	outcome := "acknowledged"
+	if reason != "" {
+		outcome = "unconfirmed"
+	}
+	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", outcome), zap.String("reason", reason),
 		zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))...)
 	if jobID, ok := strings.CutPrefix(uuidKey, shellCompletionPostPrefix); ok {
-		fields := []zap.Field{zap.String("job_id", jobID), zap.String("chat_id", chat), zap.Error(err)}
-		fields = append(fields, zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))
-		var reason string
-		switch {
-		case err != nil:
-			reason = "receipt_unconfirmed"
-		case !messageID.MatchString(id):
-			reason = "invalid_message_id"
-		case actualChat == "":
-			reason = "receipt_chat_missing"
-		case actualChat != chat:
-			reason = "receipt_chat_mismatch"
-		}
+		fields := []zap.Field{zap.String("job_id", jobID), zap.String("chat_id", chat), zap.Error(err),
+			zap.String("message_id", id), zap.String("receipt_chat_id", actualChat)}
 		if reason != "" {
 			servicelog.Debug(ctx, "shell completion delivery unconfirmed", append(fields, zap.String("reason", reason))...)
 		} else {
