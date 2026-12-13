@@ -136,9 +136,16 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		return separate(work.message) || (work.followUpText() && canTake())
 	}
 	var batchIDs []string
+	logCtx := ctx // Includes the model turn ID, unlike the lane's base context.
 	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
+		var selected []queuedMessageEvent
 		q.mu.Lock()
-		defer q.mu.Unlock()
+		defer func() {
+			q.mu.Unlock()
+			for _, event := range selected {
+				event.write(logCtx)
+			}
+		}()
 		if err := turn.Err(); err != nil {
 			return nil, err
 		}
@@ -162,7 +169,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			in := l.pop().message
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
-			logQueuedMessage(turn.Context, scope, in.id, "dispatch", "selected_for_follow_up")
+			selected = append(selected, q.messageEvent(scope, in.id, "dispatch", "selected_for_follow_up"))
 			batchIDs = append(batchIDs, in.id)
 			if opts.observeFollowUp != nil {
 				opts.observeFollowUp(in)
