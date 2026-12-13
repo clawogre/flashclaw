@@ -118,7 +118,10 @@ func (w *Worker) openPeriods(create bool) (*os.Root, error) {
 }
 
 func memoryFailureFields(err error, fields ...zap.Field) []zap.Field {
-	fields = append(fields, zap.String("stage", err.Error()))
+	return memoryFailureDetails(err, append(fields, zap.String("stage", err.Error()))...)
+}
+
+func memoryFailureDetails(err error, fields ...zap.Field) []zap.Field {
 	var page *epochPageError
 	var summary *summaryRequestError
 	var invalid *invalidSummaryError
