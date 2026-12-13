@@ -5,12 +5,16 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"go.uber.org/zap"
 
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -84,6 +88,7 @@ type inbox struct {
 	seen        map[admissionKey]struct{}
 	completed   list.List
 	pending     int
+	logSequence atomic.Uint64
 }
 
 func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
@@ -92,32 +97,70 @@ func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Contex
 		recent: make(map[feishuScope]laneDebug), debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
+type queuedMessageEvent struct {
+	scope              feishuScope
+	id, stage, outcome string
+	at                 time.Time
+	seq                uint64
+	details            []zap.Field
+}
+
+// messageEvent snapshots the decision without calling the log sink. The
+// sequence preserves inbox order when workers write concurrently after unlock.
+func (q *inbox) messageEvent(scope feishuScope, id, stage, outcome string, details ...zap.Field) queuedMessageEvent {
+	if id == "" {
+		return queuedMessageEvent{}
+	}
+	return queuedMessageEvent{scope: scope, id: id, stage: stage, outcome: outcome,
+		at: time.Now(), seq: q.logSequence.Add(1), details: details}
+}
+
+func (e queuedMessageEvent) write(ctx context.Context) {
+	if e.id == "" {
+		return
+	}
+	fields := []zap.Field{zap.String("app_id", e.scope.AppID), zap.String("chat_id", e.scope.ChatID),
+		zap.String("chat_kind", e.scope.ChatKind), zap.String("message_id", e.id), zap.String("stage", e.stage), zap.String("outcome", e.outcome),
+		zap.Time("event_at", e.at), zap.Uint64("queue_seq", e.seq)}
+	servicelog.Debug(ctx, "Feishu message queue", append(fields, e.details...)...)
+}
+
 func (q *inbox) submit(ctx context.Context, in incoming) error {
+	var event queuedMessageEvent
 	q.mu.Lock()
-	defer q.mu.Unlock()
+	defer func() {
+		q.mu.Unlock()
+		event.write(q.ctx)
+	}()
+	scope := scopeFor(q.cfg, in)
 	if err := q.intake.Err(); err != nil {
+		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "intake_stopped"), zap.Error(err))
 		return err
 	}
 	if err := q.ctx.Err(); err != nil {
+		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "worker_stopped"), zap.Error(err))
 		return err
 	}
 	if err := ctx.Err(); err != nil {
+		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "request_ended"), zap.Error(err))
 		return err
 	}
 	q.pruneCompleted(time.Now())
-	scope := scopeFor(q.cfg, in)
 	key := admissionKey{scope: scope, id: in.id}
 	if _, duplicate := q.seen[key]; duplicate {
+		event = q.messageEvent(scope, in.id, "admission", "duplicate_skipped")
 		return nil
 	}
 	if in.command == chatcommands.Debug && q.debug != nil {
 		return q.submitDebug(in, key)
 	}
 	if q.full(q.lanes[scope]) {
+		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "queue_full"))
 		return errBusy
 	}
 	q.seen[key] = struct{}{} // Keep every queued or running ID pinned.
 	q.enqueue(scope, laneWork{message: in})
+	event = q.messageEvent(scope, in.id, "admission", "enqueued")
 	return nil
 }
 
@@ -268,10 +311,15 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 				in := work.message
 				if q.questions == nil || in.command != "" ||
 					q.questions.route(turn, scope, &in) {
+					q.messageEvent(scope, in.id, "dispatch", "handler_started").write(q.ctx)
 					q.handle(turn, in)
+				} else {
+					q.messageEvent(scope, in.id, "dispatch", "routed_without_handler").write(q.ctx)
 				}
 			}
 			cancel()
+		} else {
+			q.messageEvent(scope, work.message.id, "dispatch", "skipped", zap.String("reason", "intake_or_worker_stopped")).write(q.ctx)
 		}
 		q.mu.Lock()
 		l.debug.tracker.Finish()
@@ -296,10 +344,12 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			if !handled && work.message.id != "" {
 				dropped = append(dropped, feishuDropped(work.message))
 			}
+			var skipped []queuedMessageEvent
 			for _, next := range l.waiting {
 				if next.message.id != "" {
 					dropped = append(dropped, feishuDropped(next.message))
 					delete(q.seen, admissionKey{scope: scope, id: next.message.id})
+					skipped = append(skipped, q.messageEvent(scope, next.message.id, "dispatch", "skipped", zap.String("reason", "service_shutdown_while_queued")))
 				}
 			}
 			q.pending -= l.waitCount()
@@ -310,6 +360,9 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			q.mu.Lock()
 			delete(q.lanes, scope)
 			q.mu.Unlock()
+			for _, event := range skipped {
+				event.write(q.ctx)
+			}
 			return
 		}
 		if recovery != nil {
