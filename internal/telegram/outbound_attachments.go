@@ -92,13 +92,26 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		logBatch("delivery", "not_started", zap.String("reason", "preceding_text_unconfirmed"))
 		return attachmentNotStartedNotice, fmt.Errorf("send text before attachments: %w", err)
 	}
+	var confirmedFiles int
+	logDelivery := func(outcome string, attempted int) {
+		logBatch("delivery", outcome, zap.Int("confirmed_files", confirmedFiles),
+			zap.Int("unconfirmed_files", attempted-confirmedFiles), zap.Int("not_attempted_files", len(files)-attempted))
+	}
 	for i, file := range files {
-		if err := sendSeparateAttachment(ctx, b, k, file); err != nil {
-			logBatch("delivery", "unconfirmed", zap.Int("confirmed_files", i), zap.Int("not_attempted_files", len(files)-i-1))
+		confirmed, err := sendSeparateAttachment(ctx, b, k, file)
+		if err != nil {
+			logDelivery("unconfirmed", i+1)
 			return attachmentUnconfirmedNotice, fmt.Errorf("send separate attachment: %w", err)
 		}
+		if confirmed {
+			confirmedFiles++
+		}
 	}
-	logBatch("delivery", "acknowledged", zap.Int("confirmed_files", len(files)))
+	outcome := "acknowledged"
+	if confirmedFiles != len(files) {
+		outcome = "unconfirmed"
+	}
+	logDelivery(outcome, len(files))
 	return "", nil
 }
 
@@ -210,7 +223,7 @@ func richPhotoReply(reply string, files []preparedAttachment, batch string) mode
 	return rich
 }
 
-func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key, file preparedAttachment) error {
+func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key, file preparedAttachment) (mediaConfirmed bool, err error) {
 	kind := outboxSendDocument
 	if file.kind == "photo" {
 		kind = outboxSendPhoto
@@ -229,8 +242,24 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 	if msg != nil {
 		fields = append(fields, zap.Int("message_id", msg.ID), zap.Int64("receipt_chat_id", msg.Chat.ID), zap.Int("receipt_thread_id", msg.MessageThreadID))
 	}
-	servicelog.Debug(ctx, "Telegram attachment upload", append(fields, zap.String("outcome", telegramRequestOutcome(err, err == nil, "acknowledged")))...)
-	return err
+	messageOutcome := telegramRequestOutcome(err, err == nil, "acknowledged")
+	outcome := messageOutcome
+	var reason string
+	if err == nil {
+		if file.kind == "photo" {
+			mediaConfirmed = slices.ContainsFunc(msg.Photo, func(p models.PhotoSize) bool { return p.FileID != "" })
+		} else {
+			mediaConfirmed = msg.Document != nil && msg.Document.FileID != ""
+		}
+		if !mediaConfirmed {
+			outcome, reason = "unconfirmed", "media_receipt_missing"
+		}
+	}
+	servicelog.Debug(ctx, "Telegram attachment upload", append(fields, zap.String("outcome", outcome),
+		zap.String("message_outcome", messageOutcome), zap.Bool("media_confirmed", mediaConfirmed), zap.String("reason", reason))...)
+	// A missing media receipt affects diagnostics only. Do not retry or stop
+	// later uploads if the original message receipt passed validation.
+	return mediaConfirmed, err
 }
 
 func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err error) (string, int, error) {

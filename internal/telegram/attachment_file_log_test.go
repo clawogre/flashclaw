@@ -20,7 +20,7 @@ import (
 
 func TestAttachmentFileLogSeparatesPartialDelivery(t *testing.T) {
 	const body = "synthetic bytes excluded from file logs"
-	media := attachmentTestWorkspace(t, map[string]string{"fixture-one.txt": body, "fixture-two.txt": body})
+	media := attachmentTestWorkspace(t, map[string]string{"fixture-one.txt": body, "fixture-two.txt": body, "fixture-three.txt": body})
 	key := conversation.Key{ChatID: -100, ThreadID: 42}
 	dir := filepath.Join(t.TempDir(), "log")
 	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
@@ -35,7 +35,11 @@ func TestAttachmentFileLogSeparatesPartialDelivery(t *testing.T) {
 		if method == "sendDocument" {
 			sends++
 			receipt.ID = 100 + sends
-			if sends == 2 {
+			receipt.Chat.ID = key.ChatID
+			if sends != 2 {
+				receipt.Document = &models.Document{FileID: "fixture-file-id"}
+			}
+			if sends == 3 {
 				receipt.IsTopicMessage, receipt.MessageThreadID = true, key.ThreadID+1
 			}
 		}
@@ -44,9 +48,10 @@ func TestAttachmentFileLogSeparatesPartialDelivery(t *testing.T) {
 	})
 	_, err = media.sendFinalAttachments(ctx, b, key, "fixture reply", []outboundAttachment{
 		{"document", "media/outbound/fixture-one.txt", ""}, {"document", "media/outbound/fixture-two.txt", ""},
+		{"document", "media/outbound/fixture-three.txt", ""},
 	}, zap.NewNop())
 	require.ErrorIs(t, err, errTelegramUnconfirmed)
-	assert.Equal(t, 2, sends)
+	assert.Equal(t, 3, sends)
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 	require.NoError(t, err)
 	var rows []map[string]any
@@ -68,14 +73,22 @@ func TestAttachmentFileLogSeparatesPartialDelivery(t *testing.T) {
 			}
 		}
 	}
-	require.Len(t, rows, 7)
+	require.Len(t, rows, 9)
 	assert.Equal(t, "ready", rows[1]["outcome"])
 	assert.Equal(t, "acknowledged", rows[3]["outcome"])
 	assert.EqualValues(t, 101, rows[3]["message_id"])
-	assert.Equal(t, "invalid_response", rows[5]["outcome"])
-	assert.EqualValues(t, 43, rows[5]["receipt_thread_id"])
-	assert.Equal(t, "unconfirmed", rows[6]["outcome"])
-	assert.EqualValues(t, 1, rows[6]["confirmed_files"])
+	assert.Equal(t, true, rows[3]["media_confirmed"])
+	assert.Equal(t, "unconfirmed", rows[5]["outcome"])
+	assert.Equal(t, "acknowledged", rows[5]["message_outcome"])
+	assert.Equal(t, false, rows[5]["media_confirmed"])
+	assert.Equal(t, "media_receipt_missing", rows[5]["reason"])
+	assert.EqualValues(t, 102, rows[5]["message_id"])
+	assert.Equal(t, "invalid_response", rows[7]["outcome"])
+	assert.EqualValues(t, 43, rows[7]["receipt_thread_id"])
+	assert.Equal(t, "unconfirmed", rows[8]["outcome"])
+	assert.EqualValues(t, 1, rows[8]["confirmed_files"])
+	assert.EqualValues(t, 2, rows[8]["unconfirmed_files"])
+	assert.EqualValues(t, 0, rows[8]["not_attempted_files"])
 }
 
 func TestRichPhotoFileLogExplainsReceiptMismatch(t *testing.T) {
