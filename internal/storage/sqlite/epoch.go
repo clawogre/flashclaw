@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"time"
 
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -95,29 +98,76 @@ func (s *Store) Reset(ctx context.Context, scope Scope, now time.Time) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return s.write(ctx, func(q *db.Queries) error {
-		if err := finishRunning(ctx, q, scope.id, now); err != nil {
+	var finishedTurn, archivedEpoch, through, generation, tickers, events int64
+	var runningJobs, pendingExits int
+	var clearedSession bool
+	stage := "begin_transaction"
+	err := s.write(ctx, func(q *db.Queries) error {
+		var err error
+		stage = "finish_running_turn"
+		if finishedTurn, err = finishRunning(ctx, q, scope.id, now); err != nil {
 			return err
 		}
+		stage = "archive_context"
 		row, err := q.GetActiveEpoch(ctx, scope.id)
 		if err != nil {
 			return err
 		}
-		e := epochFromRow(row)
-		if err := replaceEpoch(ctx, q, scope.id, e.ID, e.StableThrough, e.StableThrough, "", true, now); err != nil {
+		archivedEpoch, through = row.ID, row.StableThroughTurnID
+		if err := replaceEpoch(ctx, q, scope.id, archivedEpoch, through, through, "", true, now); err != nil {
 			return err
 		}
-		if err := q.ResetConversation(ctx, scope.id); err != nil {
+		stage = "reset_generation"
+		previousSession, err := q.GetSessionID(ctx, scope.id)
+		if err != nil {
 			return err
 		}
-		if err := q.DeleteConversationTickers(ctx, scope.id); err != nil {
+		clearedSession = previousSession.Valid
+		if generation, err = q.ResetConversation(ctx, scope.id); err != nil {
 			return err
 		}
-		if err := q.DeleteConversationTickerEvents(ctx, scope.id); err != nil {
+		stage = "delete_tickers"
+		if tickers, err = q.DeleteConversationTickers(ctx, scope.id); err != nil {
 			return err
 		}
-		return q.ResetJobs(ctx, scope.id)
+		stage = "delete_ticker_events"
+		if events, err = q.DeleteConversationTickerEvents(ctx, scope.id); err != nil {
+			return err
+		}
+		stage = "reset_shell_jobs"
+		states, err := q.ResetJobs(ctx, scope.id)
+		if err != nil {
+			return err
+		}
+		// Running and pending exit are disjoint by the shell_jobs constraints.
+		// Every returned row is either newly marked interrupted or an exited job
+		// whose pending completion was cleared.
+		for _, state := range states {
+			if state == "interrupted_by_reset" {
+				runningJobs++
+			} else {
+				pendingExits++
+			}
+		}
+		stage = "commit"
+		return nil
 	})
+	fields := []zap.Field{zap.Int64("conversation_id", scope.id)}
+	if err != nil {
+		outcome := "failed"
+		if stage == "commit" {
+			outcome = "commit_unconfirmed"
+		}
+		servicelog.Debug(ctx, "conversation reset", append(fields, zap.String("outcome", outcome), zap.String("stage", stage), zap.Error(err))...)
+		return err
+	}
+	servicelog.Debug(ctx, "conversation reset", append(fields, zap.String("outcome", "committed"),
+		zap.Int64("previous_generation", generation-1), zap.Int64("generation", generation),
+		zap.Int64("archived_epoch_id", archivedEpoch), zap.Int64("through_turn_id", through),
+		zap.Int64("finished_running_turn_id", finishedTurn), zap.Bool("cleared_session_id", clearedSession),
+		zap.Int64("deleted_tickers", tickers), zap.Int64("deleted_ticker_events", events),
+		zap.Int("interrupted_shell_jobs", runningJobs), zap.Int("cleared_shell_completions", pendingExits))...)
+	return nil
 }
 
 func replaceEpoch(ctx context.Context, q *db.Queries, conversationID, epochID, covered, stable int64, summary string, safe bool, now time.Time) error {

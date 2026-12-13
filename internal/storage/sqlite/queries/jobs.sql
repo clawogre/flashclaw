@@ -39,9 +39,10 @@ SELECT CAST(EXISTS(
     WHERE j.conversation_id=sqlc.arg(conversation_id) AND j.completion_pending=1
 ) AS INTEGER);
 
--- name: ResetJobs :exec
+-- name: ResetJobs :many
 UPDATE shell_jobs SET state=CASE WHEN state='running' THEN 'interrupted_by_reset' ELSE state END, completion_pending=0
-WHERE conversation_id=sqlc.arg(conversation_id) AND (state='running' OR completion_pending=1);
+WHERE conversation_id=sqlc.arg(conversation_id) AND (state='running' OR completion_pending=1)
+RETURNING state;
 
 -- name: InterruptRunningJobs :exec
 UPDATE shell_jobs SET state='interrupted_by_restart' WHERE conversation_id=sqlc.arg(conversation_id) AND state='running';

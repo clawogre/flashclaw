@@ -54,10 +54,10 @@ SELECT CAST(EXISTS(
       WHERE j.conversation_id=sqlc.arg(conversation_id) AND j.completion_pending=1
 ) AS INTEGER);
 
--- name: DeleteConversationTickers :exec
+-- name: DeleteConversationTickers :execrows
 DELETE FROM session_tickers WHERE conversation_id=sqlc.arg(conversation_id);
 
--- name: DeleteConversationTickerEvents :exec
+-- name: DeleteConversationTickerEvents :execrows
 DELETE FROM ticker_events WHERE conversation_id=sqlc.arg(conversation_id);
 
 -- name: DeleteScheduledTicker :exec

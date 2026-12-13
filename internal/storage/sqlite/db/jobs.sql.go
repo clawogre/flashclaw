@@ -178,14 +178,33 @@ func (q *Queries) ListShellEvents(ctx context.Context, arg ListShellEventsParams
 	return items, nil
 }
 
-const resetJobs = `-- name: ResetJobs :exec
+const resetJobs = `-- name: ResetJobs :many
 UPDATE shell_jobs SET state=CASE WHEN state='running' THEN 'interrupted_by_reset' ELSE state END, completion_pending=0
 WHERE conversation_id=?1 AND (state='running' OR completion_pending=1)
+RETURNING state
 `
 
-func (q *Queries) ResetJobs(ctx context.Context, conversationID int64) error {
-	_, err := q.db.ExecContext(ctx, resetJobs, conversationID)
-	return err
+func (q *Queries) ResetJobs(ctx context.Context, conversationID int64) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, resetJobs, conversationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var state string
+		if err := rows.Scan(&state); err != nil {
+			return nil, err
+		}
+		items = append(items, state)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const saveRunningJobOutput = `-- name: SaveRunningJobOutput :exec
