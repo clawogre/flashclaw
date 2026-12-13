@@ -190,7 +190,7 @@ func (s *Session) ReplyToTicker(ctx context.Context, prepare PrepareTickerBatch)
 }
 
 func (s *Session) runReply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string, prepare PrepareTickerBatch) (reply string, err error) {
-	ctx = withoutModelImage(ctx)
+	ctx = servicelog.WithTickerDispatch(withoutModelImage(ctx))
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
 	defer func() {
 		err = WorkInterruption(ctx, err)

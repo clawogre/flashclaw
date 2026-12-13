@@ -196,10 +196,14 @@ func (h *TextHistory) claimTickerBatch(ctx context.Context, key conversation.Key
 	}
 	id, committed, err := h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
 	for _, event := range events {
+		claimed := err == nil && slices.ContainsFunc(committed, func(got TimerEvent) bool { return got.ID == event.ID })
 		servicelog.Debug(ctx, "ticker event claim finished", zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
 			zap.String("name", event.Name), zap.Time("scheduled_at", time.Unix(0, event.ScheduledAt)), zap.Int64("sqlite_turn_id", id),
-			zap.Int64("generation", target.Generation), zap.Bool("claimed", err == nil && slices.ContainsFunc(committed, func(got TimerEvent) bool { return got.ID == event.ID })),
+			zap.Int64("generation", target.Generation), zap.Bool("claimed", claimed),
 			zap.Bool("retain_until_ack", target.RetainUntilAck), zap.Error(err))
+		if claimed {
+			servicelog.RecordTickerDispatch(ctx, event.ID)
+		}
 	}
 	return id, committed, err
 }

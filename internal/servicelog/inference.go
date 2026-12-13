@@ -92,6 +92,11 @@ func StartInference(ctx context.Context, backend, operation, model string, bodyB
 		zap.Uint64("attempt", request.next.Add(1)), zap.String("backend", backend), zap.String("operation", operation), zap.String("model", model))
 	start := time.Now()
 	log.Debug("model request dispatch", zap.Time("event_at", start), zap.Int("request_bytes", bodyBytes), zap.Int("image_count", images))
+	if operation == "model.complete" {
+		for _, eventID := range takeTickerDispatch(ctx) {
+			log.Debug("ticker event model handoff", zap.Int64("event_id", eventID), zap.Time("event_at", start))
+		}
+	}
 	return &InferenceAttempt{log: log, started: start}
 }
 
