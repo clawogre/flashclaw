@@ -8,6 +8,9 @@ import (
 	"time"
 	"unicode/utf16"
 
+	"go.uber.org/zap"
+
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tracing"
 	"flashclaw/internal/vision"
@@ -255,6 +258,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 			id, err = s.store.BeginTurn(ctx, s.key, storedInput)
 		}
 		endBegin()
+		logTurnPersistence(ctx, id, "input", err)
 		if err != nil {
 			tracing.Persistence(ctx, "history.begin", "failed")
 			return "", &sessionError{ErrHistory, "begin turn", err}
@@ -358,6 +362,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 			endFinalize := observeTurnPersistence(ctx)
 			err := silent.FinishSilentTurn(writeCtx, s.key, id)
 			endFinalize()
+			logTurnPersistence(ctx, id, "silent_completion", err)
 			if err != nil {
 				return "", &sessionError{ErrHistory, "finalize silent turn", err}
 			}
@@ -365,6 +370,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 			endFinalize := observeTurnPersistence(ctx)
 			err := lifecycle.FinalizeUnfinishedEpochTurn(ctx, s.key, id)
 			endFinalize()
+			logTurnPersistence(ctx, id, "silent_completion", err)
 			if err != nil {
 				tracing.Persistence(ctx, "history.epoch_finalize", "failed")
 				return "", &sessionError{ErrHistory, "finalize silent turn", err}
@@ -383,6 +389,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 	endFinish := observeTurnPersistence(ctx)
 	err = s.store.FinishTurn(writeCtx, s.key, id, reply)
 	endFinish()
+	logTurnPersistence(ctx, id, "final_reply", err)
 	if err != nil {
 		tracing.Persistence(ctx, "history.finish", "failed")
 		return "", &sessionError{ErrHistory, "finish turn", err}
@@ -392,6 +399,15 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		saved()
 	}
 	return reply, nil
+}
+
+func logTurnPersistence(ctx context.Context, id int64, stage string, err error) {
+	outcome := "saved"
+	if err != nil {
+		outcome = "failed"
+	}
+	servicelog.Debug(ctx, "turn persistence", zap.Int64("sqlite_turn_id", id), zap.String("stage", stage),
+		zap.String("outcome", outcome), zap.Error(err))
 }
 
 func limit(text string) string {

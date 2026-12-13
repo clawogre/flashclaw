@@ -10,6 +10,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 )
 
 type finalReply struct {
@@ -50,7 +51,9 @@ func (reply finalReply) send(ctx context.Context, b *bot.Bot, k conversation.Key
 }
 
 func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, logger *zap.Logger) (*models.Message, error) {
+	logTelegramReplyReceipt(ctx, k, "rich", "attempted", nil)
 	m, err := sendRichReply(ctx, b, k, func() models.InputRichMessage { return models.InputRichMessage{Markdown: reply} })
+	logTelegramReplyReceipt(ctx, k, "rich", telegramRequestOutcome(err, err == nil, "acknowledged"), m)
 	reason := finalReplyFallbackReason(err)
 	if reason == "" || ctx.Err() != nil {
 		return m, err
@@ -58,7 +61,19 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	if logger != nil {
 		logger.Warn("Telegram rich reply rejected; falling back to plain text", zap.String("reason", reason))
 	}
-	return sendPlainReply(ctx, b, k, reply)
+	servicelog.Debug(ctx, "Telegram final reply fallback", zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.String("reason", reason))
+	logTelegramReplyReceipt(ctx, k, "plain", "attempted", nil)
+	m, err = sendPlainReply(ctx, b, k, reply)
+	logTelegramReplyReceipt(ctx, k, "plain", telegramRequestOutcome(err, err == nil, "acknowledged"), m)
+	return m, err
+}
+
+func logTelegramReplyReceipt(ctx context.Context, key conversation.Key, format, outcome string, receipt *models.Message) {
+	fields := []zap.Field{zap.Int64("chat_id", key.ChatID), zap.Int("thread_id", key.ThreadID), zap.String("format", format), zap.String("outcome", outcome)}
+	if receipt != nil {
+		fields = append(fields, zap.Int("message_id", receipt.ID), zap.Int64("receipt_chat_id", receipt.Chat.ID), zap.Int("receipt_thread_id", receipt.MessageThreadID))
+	}
+	servicelog.Debug(ctx, "Telegram final reply delivery", fields...)
 }
 
 func sendRichReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply func() models.InputRichMessage) (*models.Message, error) {

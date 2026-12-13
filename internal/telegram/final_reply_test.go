@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -20,6 +22,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 )
 
 type finalReplyTransport func(*http.Request) (*http.Response, error)
@@ -199,4 +202,55 @@ func TestDeliverTurnRequiresTelegramReceipt(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFinalReplyFileLogSeparatesFallbackAndReceiptMismatch(t *testing.T) {
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(ctx, dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+	ctx = servicelog.WithTurn(servicelog.WithLogger(ctx, daily.Logger()), "final-fixture")
+	key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+	const payload = "private synthetic final reply"
+	b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
+		if method == "sendRichMessage" {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"bad request"}`)
+			return
+		}
+		assert.Equal(t, "sendMessage", method)
+		telegramOK(w, json.RawMessage(`{"message_id":900,"message_thread_id":43,"is_topic_message":true,"text":"private receipt contents"}`))
+	})...)
+	require.NoError(t, err)
+	_, err = sendFinalReply(ctx, b, key, payload, zap.NewNop())
+	require.ErrorIs(t, err, errTelegramUnconfirmed)
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	var rows []map[string]any
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), payload)
+		assert.NotContains(t, string(data), "private receipt contents")
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			var row map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			msg, _ := row["msg"].(string)
+			if strings.HasPrefix(msg, "Telegram final reply ") {
+				assert.Equal(t, "final-fixture", row["turn_id"])
+				rows = append(rows, row)
+			}
+		}
+	}
+	require.Len(t, rows, 5)
+	assert.Equal(t, "attempted", rows[0]["outcome"])
+	assert.Equal(t, "api_error", rows[1]["outcome"])
+	assert.Equal(t, "bad_request", rows[2]["reason"])
+	assert.Equal(t, "attempted", rows[3]["outcome"])
+	assert.Equal(t, "plain", rows[3]["format"])
+	assert.Equal(t, "invalid_response", rows[4]["outcome"])
+	assert.Equal(t, float64(42), rows[4]["thread_id"])
+	assert.Equal(t, float64(43), rows[4]["receipt_thread_id"])
+	assert.Equal(t, float64(900), rows[4]["message_id"])
 }

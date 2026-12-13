@@ -769,7 +769,21 @@ func sendNoticePost(ctx context.Context, api *lark.Client, in incoming, content 
 }
 
 func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content string) error {
+	digest := sha256.Sum256([]byte(uuidKey))
+	fields := []zap.Field{zap.String("chat_id", chat), zap.String("request_uuid", hex.EncodeToString(digest[:16]))}
+	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", "attempted"))...)
 	id, actualChat, err := createMessage(ctx, api, chat, uuidKey, "post", content)
+	outcome := "acknowledged"
+	switch {
+	case err != nil:
+		outcome = "unconfirmed"
+	case !messageID.MatchString(id):
+		outcome = "invalid_message_id"
+	case actualChat != "" && actualChat != chat:
+		outcome = "receipt_chat_mismatch"
+	}
+	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", outcome),
+		zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))...)
 	if jobID, ok := strings.CutPrefix(uuidKey, shellCompletionPostPrefix); ok {
 		fields := []zap.Field{zap.String("job_id", jobID), zap.String("chat_id", chat), zap.Error(err)}
 		fields = append(fields, zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))
