@@ -1,6 +1,7 @@
 package telegram
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
@@ -73,22 +76,22 @@ func TestAttachmentFileLogSeparatesPartialDelivery(t *testing.T) {
 			}
 		}
 	}
-	require.Len(t, rows, 9)
+	require.Len(t, rows, 12)
 	assert.Equal(t, "ready", rows[1]["outcome"])
-	assert.Equal(t, "acknowledged", rows[3]["outcome"])
-	assert.EqualValues(t, 101, rows[3]["message_id"])
-	assert.Equal(t, true, rows[3]["media_confirmed"])
-	assert.Equal(t, "unconfirmed", rows[5]["outcome"])
-	assert.Equal(t, "acknowledged", rows[5]["message_outcome"])
-	assert.Equal(t, false, rows[5]["media_confirmed"])
-	assert.Equal(t, "media_receipt_missing", rows[5]["reason"])
-	assert.EqualValues(t, 102, rows[5]["message_id"])
-	assert.Equal(t, "invalid_response", rows[7]["outcome"])
-	assert.EqualValues(t, 43, rows[7]["receipt_thread_id"])
-	assert.Equal(t, "unconfirmed", rows[8]["outcome"])
-	assert.EqualValues(t, 1, rows[8]["confirmed_files"])
-	assert.EqualValues(t, 2, rows[8]["unconfirmed_files"])
-	assert.EqualValues(t, 0, rows[8]["not_attempted_files"])
+	assert.Equal(t, "acknowledged", rows[4]["outcome"])
+	assert.EqualValues(t, 101, rows[4]["message_id"])
+	assert.Equal(t, true, rows[4]["media_confirmed"])
+	assert.Equal(t, "unconfirmed", rows[7]["outcome"])
+	assert.Equal(t, "acknowledged", rows[7]["message_outcome"])
+	assert.Equal(t, false, rows[7]["media_confirmed"])
+	assert.Equal(t, "media_receipt_missing", rows[7]["reason"])
+	assert.EqualValues(t, 102, rows[7]["message_id"])
+	assert.Equal(t, "invalid_response", rows[10]["outcome"])
+	assert.EqualValues(t, 43, rows[10]["receipt_thread_id"])
+	assert.Equal(t, "unconfirmed", rows[11]["outcome"])
+	assert.EqualValues(t, 1, rows[11]["confirmed_files"])
+	assert.EqualValues(t, 2, rows[11]["unconfirmed_files"])
+	assert.EqualValues(t, 0, rows[11]["not_attempted_files"])
 }
 
 func TestRichPhotoFileLogExplainsReceiptMismatch(t *testing.T) {
@@ -146,4 +149,79 @@ func TestRichPhotoFileLogExplainsReceiptMismatch(t *testing.T) {
 			assert.Equal(t, float64(0), row["confirmed_photo_blocks"])
 		})
 	}
+}
+
+func TestAttachmentFileLogCountsOutboxRejectionAsNotAttempted(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	media := attachmentTestWorkspace(t, map[string]string{"fixture.txt": "synthetic"})
+	key := conversation.Key{ChatID: -100, ThreadID: 42}
+	synctest.Test(t, func(t *testing.T) {
+		daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, daily.Close()) }()
+		o := newTelegramOutbox(t.Context(), zap.NewNop())
+		defer o.close()
+		ctx := servicelog.WithLogger(context.WithValue(t.Context(), outboxKey{}, o), daily.Logger())
+		var methods []string
+		b := attachmentTestBot(t, func(method string, _ *http.Request) (*http.Response, error) {
+			methods = append(methods, method)
+			if method == "sendRichMessage" {
+				// While the preceding text is in-flight, fill the chat's queue
+				// and keep it in cooldown so it cannot pop an item first.
+				o.mu.Lock()
+				o.chats[key.ChatID].blockedUntil = time.Now().Add(time.Minute)
+				o.mu.Unlock()
+				for range outboxCapacity {
+					op := testOutboxOperation(ctx, func(context.Context) (*models.Message, error) {
+						t.Error("queued fixture must not start during the cooldown")
+						return nil, nil
+					})
+					assert.NoError(t, o.enqueue(key.ChatID, op))
+				}
+			}
+			w := httptest.NewRecorder()
+			telegramOK(w, models.Message{ID: 99, Chat: models.Chat{ID: key.ChatID}, MessageThreadID: key.ThreadID})
+			return w.Result(), nil
+		})
+		_, err = media.sendFinalAttachments(ctx, b, key, "fixture", []outboundAttachment{{"document", "media/outbound/fixture.txt", ""}}, zap.NewNop())
+		require.ErrorIs(t, err, errTelegramOutboxFull)
+		assert.Equal(t, []string{"sendRichMessage"}, methods)
+	})
+	files := telegramFileEvents(t, dir, "Telegram attachment upload")
+	require.Len(t, files, 2)
+	assert.Equal(t, "submitted", files[0]["outcome"])
+	assert.Equal(t, "not_attempted", files[1]["outcome"])
+	assert.Equal(t, "queue_full", files[1]["reason"])
+	assert.EqualValues(t, 0, files[1]["attempt_count"])
+	batches := telegramFileEvents(t, dir, "Telegram attachment batch")
+	require.Len(t, batches, 3)
+	assert.EqualValues(t, 0, batches[2]["confirmed_files"])
+	assert.EqualValues(t, 0, batches[2]["unconfirmed_files"])
+	assert.EqualValues(t, 1, batches[2]["not_attempted_files"])
+}
+
+func TestDeliverTurnDoesNotAcknowledgeTextOnlyAttachmentReceipt(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+	key := conversation.Key{ChatID: -100, ThreadID: 42}
+	media := attachmentTestWorkspace(t, map[string]string{"fixture.txt": "synthetic"})
+	var methods []string
+	b := attachmentTestBot(t, func(method string, _ *http.Request) (*http.Response, error) {
+		methods = append(methods, method)
+		w := httptest.NewRecorder()
+		telegramOK(w, models.Message{ID: 90 + len(methods), Chat: models.Chat{ID: key.ChatID}, MessageThreadID: key.ThreadID})
+		return w.Result(), nil
+	})
+	reply := finalReply{text: "fixture", media: media, attachments: []outboundAttachment{{"document", "media/outbound/fixture.txt", ""}}}
+	require.True(t, deliverTurn(ctx, b, key, "answer", reply, nil, "fixture", daily.Logger()))
+	assert.Equal(t, []string{"sendRichMessage", "sendDocument"}, methods)
+	assert.Empty(t, telegramFileEvents(t, dir, "Telegram reply acknowledged"))
+	assert.Len(t, telegramFileEvents(t, dir, "Telegram reply workflow completed"), 1)
+	batches := telegramFileEvents(t, dir, "Telegram attachment batch")
+	require.Len(t, batches, 3)
+	assert.Equal(t, "unconfirmed", batches[2]["outcome"])
+	assert.EqualValues(t, 1, batches[2]["unconfirmed_files"])
 }

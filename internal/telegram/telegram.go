@@ -1065,7 +1065,13 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	}
 	duration := zap.Int64("elapsed_ms", time.Since(sendStarted).Milliseconds())
 	if err == nil {
-		turnLogger.Info("Telegram reply acknowledged", zap.String("kind", deliveryKind), duration)
+		message := "Telegram reply acknowledged"
+		if deliveryKind == "answer" && len(reply.attachments) != 0 {
+			// The attachment workflow may complete with an unconfirmed media
+			// receipt. Its file-level logs carry the actual delivery verdict.
+			message = "Telegram reply workflow completed"
+		}
+		turnLogger.Info(message, zap.String("kind", deliveryKind), duration)
 	} else if ctx.Err() == nil {
 		message := "Telegram reply failed"
 		if errors.Is(err, errTelegramUnconfirmed) {
