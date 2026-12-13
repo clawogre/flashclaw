@@ -488,6 +488,9 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 				operation := "send"
 				if id != "" {
 					operation = "edit"
+					request = withCardPatchObserver(request, func(attempt int, outcome string, status int, apiCode *int) {
+						logDelivery(confirmedSummaries, outcome, "edit_patch", "", cardPatchFields(attempt, status, apiCode)...)
+					})
 				}
 				settledSummaries = max(settledSummaries, len(card.summaryRefs))
 				skipReason, err := publish(request, deliverySegment, card.content, func() {
@@ -613,6 +616,7 @@ func updateCard(ctx context.Context, api *lark.Client, id, content string) error
 	}
 	path := "/open-apis/im/v1/messages/" + id
 	body := map[string]string{"content": content}
+	observe, _ := ctx.Value(cardPatchObserverKey{}).(cardPatchObserver)
 	for attempt := range 2 {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -620,6 +624,9 @@ func updateCard(ctx context.Context, api *lark.Client, id, content string) error
 		// Use the raw response so a text/plain 429 retains its status and headers.
 		resp, err := api.Patch(ctx, path, body, larkcore.AccessTokenTypeTenant)
 		if resp == nil {
+			if observe != nil {
+				observe(attempt+1, "no_response", 0, nil)
+			}
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
@@ -629,11 +636,26 @@ func updateCard(ctx context.Context, api *lark.Client, id, content string) error
 			Code *int `json:"code"`
 		}
 		hasCode := json.Unmarshal(resp.RawBody, &result) == nil && result.Code != nil
-		if err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && hasCode && *result.Code == 0 {
-			return nil
-		}
+		confirmed := err == nil && resp.StatusCode >= 200 && resp.StatusCode < 300 && hasCode && *result.Code == 0
 		rateLimited := resp.StatusCode == http.StatusTooManyRequests ||
 			(hasCode && (*result.Code == 230020 || *result.Code == 99991400))
+		if observe != nil {
+			outcome := "unconfirmed"
+			switch {
+			case confirmed:
+				outcome = "acknowledged"
+			case rateLimited:
+				outcome = "rate_limited"
+			}
+			var code *int
+			if hasCode {
+				code = result.Code
+			}
+			observe(attempt+1, outcome, resp.StatusCode, code)
+		}
+		if confirmed {
+			return nil
+		}
 		if attempt > 0 || !rateLimited {
 			break
 		}

@@ -16,6 +16,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
 )
 
@@ -138,7 +139,19 @@ func TestTelegramSummaryFileLogDistinguishesQueueAndRequestCancellation(t *testi
 					delivery = append(delivery, row)
 				}
 			}
-			assertCanceledTelegramFileEvents(t, queued, "unconfirmed", delivery)
+			if queued {
+				require.Len(t, delivery, 2)
+				assert.Equal(t, "not_attempted", delivery[1]["outcome"])
+				assert.Equal(t, "canceled", delivery[1]["reason"])
+				assert.EqualValues(t, 0, delivery[1]["delivery_attempt_count"])
+			} else {
+				require.Len(t, delivery, 3)
+				assert.Equal(t, "attempted", delivery[1]["outcome"])
+				assert.EqualValues(t, 1, delivery[1]["delivery_attempt"])
+				assert.Equal(t, "unconfirmed", delivery[2]["outcome"])
+				assert.EqualValues(t, 1, delivery[2]["delivery_attempt_count"])
+			}
+			assert.Equal(t, "submitted", delivery[0]["outcome"])
 		})
 	}
 }
@@ -159,7 +172,11 @@ func TestTelegramSummaryFileLogNumbersActualRetryAttempts(t *testing.T) {
 			return http.StatusOK, reasoningSummaryTestOK, nil
 		})
 		progress := startTurnProgress(ctx, b, reasoningSummaryTestTopic)
-		progress.reportSummary("fixture summary")
+		modelCtx := servicelog.WithRequest(progress.observe(ctx))
+		require.NotNil(t, servicelog.StartInference(modelCtx, "codex", "responses", "fixture", 0, 0))
+		inference := servicelog.StartInference(modelCtx, "codex", "responses", "fixture", 0, 0)
+		require.NotNil(t, inference)
+		conversation.ReportPublicSummary(modelCtx, "fixture summary", inference.PublicSummary(0))
 		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		progress.finish()
@@ -174,9 +191,27 @@ func TestTelegramSummaryFileLogNumbersActualRetryAttempts(t *testing.T) {
 	require.Len(t, delivery, 4)
 	assert.Equal(t, "submitted", delivery[0]["outcome"])
 	assert.Equal(t, "attempted", delivery[1]["outcome"])
-	assert.EqualValues(t, 1, delivery[1]["attempt"])
+	assert.EqualValues(t, 1, delivery[1]["delivery_attempt"])
 	assert.Equal(t, "attempted", delivery[2]["outcome"])
-	assert.EqualValues(t, 2, delivery[2]["attempt"])
+	assert.EqualValues(t, 2, delivery[2]["delivery_attempt"])
 	assert.Equal(t, "acknowledged", delivery[3]["outcome"])
-	assert.EqualValues(t, 2, delivery[3]["attempt_count"])
+	assert.EqualValues(t, 2, delivery[3]["delivery_attempt_count"])
+	for _, row := range delivery {
+		assert.EqualValues(t, 2, row["attempt"])
+	}
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	var attemptLines int
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(string(data), "\n") {
+			if strings.Contains(line, `"delivery_attempt":`) && strings.Contains(line, `"msg":"public summary"`) {
+				attemptLines++
+				assert.Equal(t, 1, strings.Count(line, `"attempt":`))
+				assert.Equal(t, 1, strings.Count(line, `"delivery_attempt":`))
+			}
+		}
+	}
+	assert.Equal(t, 2, attemptLines)
 }

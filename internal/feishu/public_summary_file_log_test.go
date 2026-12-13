@@ -291,3 +291,83 @@ func TestFeishuSummaryFileLogRetainsMismatchedReceipt(t *testing.T) {
 		})
 	}
 }
+
+func TestFeishuSummaryEditFileLogRecordsEveryPatch(t *testing.T) {
+	for name, retry := range map[string]bool{"first try": false, "rate limited then accepted": true} {
+		t.Run(name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			synctest.Test(t, func(t *testing.T) {
+				daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+				require.NoError(t, err)
+				defer func() { assert.NoError(t, daily.Close()) }()
+				ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+				created := make(chan struct{}, 1)
+				patches := 0
+				api := lark.NewClient("cli_summarypatch", "fixture-secret",
+					lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+					lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+						switch req.URL.Path {
+						case "/open-apis/auth/v3/tenant_access_token/internal":
+							return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+						case "/open-apis/im/v1/messages":
+							select {
+							case created <- struct{}{}:
+							default:
+								t.Error("expected only one card creation")
+							}
+							return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_card","chat_id":"oc_fixture"}}`), nil
+						default:
+							assert.Equal(t, http.MethodPatch, req.Method)
+							assert.Equal(t, "/open-apis/im/v1/messages/om_card", req.URL.Path)
+							patches++
+							resp := tickerFixtureResponse(`{"code":0}`)
+							if retry && patches == 1 {
+								resp = tickerFixtureResponse(`{"code":230020}`)
+								resp.StatusCode = http.StatusTooManyRequests
+							}
+							return resp, nil
+						}
+					})))
+				b := bot{logger: zap.NewNop(), cards: newProgressCards(api)}
+				modelCtx, _, finish := b.startProgressHistory(ctx, "oc_fixture", "om_source", new(progressHistory), false)
+				conversation.ReportReasoningSummary(modelCtx, "first synthetic summary")
+				<-created
+				synctest.Wait()
+				conversation.ReportPublicSummary(modelCtx, "private fixture summary", servicelog.NewPublicSummary(ctx))
+				finish(nil)
+				if retry {
+					assert.Equal(t, 2, patches)
+				} else {
+					assert.Equal(t, 1, patches)
+				}
+			})
+			var results []map[string]any
+			var editID any
+			for _, row := range feishuSummaryDeliveryEvents(t, dir) {
+				if row["delivery_operation"] == "edit" && row["outcome"] == "acknowledged" {
+					editID = row["summary_id"]
+				}
+				if row["delivery_operation"] == "edit_patch" {
+					results = append(results, row)
+				}
+			}
+			require.NotEmpty(t, editID)
+			if retry {
+				require.Len(t, results, 2)
+				assert.Equal(t, "rate_limited", results[0]["outcome"])
+				assert.EqualValues(t, http.StatusTooManyRequests, results[0]["http_status"])
+				assert.EqualValues(t, 230020, results[0]["api_code"])
+			} else {
+				require.Len(t, results, 1)
+			}
+			for i, row := range results {
+				assert.Equal(t, editID, row["summary_id"])
+				assert.Equal(t, "om_card", row["message_id"])
+				assert.EqualValues(t, 0, row["page"])
+				assert.EqualValues(t, i+1, row["delivery_attempt"])
+			}
+			assert.Equal(t, "acknowledged", results[len(results)-1]["outcome"])
+			assert.EqualValues(t, http.StatusOK, results[len(results)-1]["http_status"])
+		})
+	}
+}

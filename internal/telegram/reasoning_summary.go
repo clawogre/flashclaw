@@ -360,7 +360,7 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 		}
 		logDelivery("submitted", "", nil)
 		request, observation := observeTelegramRequest(ctx, func(attempt int) {
-			logDelivery("attempted", "", nil, zap.Int("attempt", attempt))
+			logDelivery("attempted", "", nil, zap.Int("delivery_attempt", attempt))
 		})
 		var receipt *models.Message
 		var err error
@@ -389,13 +389,13 @@ func runTurnProgress(ctx context.Context, b *bot.Bot, k conversation.Key, report
 			if observation.count() == 0 {
 				outcome = "not_attempted"
 			}
-			logDelivery(outcome, progressReceiptReason(k, next.id, receipt, err), receipt, zap.Int("attempt_count", observation.count()))
+			logDelivery(outcome, progressReceiptReason(k, next.id, receipt, err), receipt, zap.Int("delivery_attempt_count", observation.count()))
 			advance() // Only the remaining, unattempted summaries should be skipped.
 			exitReason = "page_delivery_failed"
 			return false
 		}
 		next.id = receipt.ID
-		logDelivery("acknowledged", "", receipt, zap.Int("attempt_count", observation.count()))
+		logDelivery("acknowledged", "", receipt, zap.Int("delivery_attempt_count", observation.count()))
 		if tickers != nil {
 			tickers.display.published(message, next, sent, version.number)
 			for notice := range notices {
