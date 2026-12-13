@@ -177,7 +177,7 @@ func (qs *questions) askCard(ctx context.Context, scope feishuScope, spec tools.
 	send func(context.Context, string, string) (string, error)) error {
 	q := &question{id: generatedid.New(generatedid.Question), spec: spec, scope: scope}
 	q.logReceipt(ctx, "send", "attempted", "")
-	id, err := send(ctx, questionPost(spec), questionContent(q, 0, 0, false))
+	id, err := send(context.WithValue(ctx, questionDeliveryIDKey{}, q.id), questionPost(spec), questionContent(q, 0, 0, false))
 	if err != nil {
 		q.logReceipt(ctx, "send", "unconfirmed", id)
 		return err
