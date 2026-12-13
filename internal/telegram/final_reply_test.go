@@ -243,14 +243,29 @@ func TestFinalReplyFileLogSeparatesFallbackAndReceiptMismatch(t *testing.T) {
 			}
 		}
 	}
-	require.Len(t, rows, 5)
-	assert.Equal(t, "attempted", rows[0]["outcome"])
-	assert.Equal(t, "api_error", rows[1]["outcome"])
-	assert.Equal(t, "bad_request", rows[2]["reason"])
-	assert.Equal(t, "attempted", rows[3]["outcome"])
-	assert.Equal(t, "plain", rows[3]["format"])
-	assert.Equal(t, "invalid_response", rows[4]["outcome"])
-	assert.Equal(t, float64(42), rows[4]["thread_id"])
-	assert.Equal(t, float64(43), rows[4]["receipt_thread_id"])
-	assert.Equal(t, float64(900), rows[4]["message_id"])
+	require.Len(t, rows, 7)
+	assert.Equal(t, "submitted", rows[0]["outcome"])
+	assert.Equal(t, "attempted", rows[1]["outcome"])
+	assert.Equal(t, "api_error", rows[2]["outcome"])
+	assert.Equal(t, "bad_request", rows[3]["reason"])
+	assert.Equal(t, "submitted", rows[4]["outcome"])
+	assert.Equal(t, "attempted", rows[5]["outcome"])
+	assert.Equal(t, "plain", rows[5]["format"])
+	assert.Equal(t, "invalid_response", rows[6]["outcome"])
+	assert.Equal(t, float64(42), rows[6]["thread_id"])
+	assert.Equal(t, float64(43), rows[6]["receipt_thread_id"])
+	assert.Equal(t, float64(900), rows[6]["message_id"])
+}
+
+func TestFinalReplyFileLogDistinguishesQueueAndRequestCancellation(t *testing.T) {
+	for name, queued := range map[string]bool{"queued": true, "at SDK": false} {
+		t.Run(name, func(t *testing.T) {
+			key := conversation.Key{ChatID: -100, ThreadID: 42}
+			rows := canceledTelegramFileEvents(t, queued, key.ChatID, "Telegram final reply delivery", "sendRichMessage", func(ctx context.Context, b *bot.Bot) error {
+				_, err := sendFinalReply(ctx, b, key, "fixture", zap.NewNop())
+				return err
+			})
+			assertCanceledTelegramFileEvents(t, queued, "canceled", rows)
+		})
+	}
 }

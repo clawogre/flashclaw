@@ -51,9 +51,25 @@ func (reply finalReply) send(ctx context.Context, b *bot.Bot, k conversation.Key
 }
 
 func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, logger *zap.Logger) (*models.Message, error) {
-	logTelegramReplyReceipt(ctx, k, "rich", "attempted", nil)
-	m, err := sendRichReply(ctx, b, k, func() models.InputRichMessage { return models.InputRichMessage{Markdown: reply} })
-	logTelegramReplyReceipt(ctx, k, "rich", telegramRequestOutcome(err, err == nil, "acknowledged"), m)
+	send := func(format string, deliver func(context.Context) (*models.Message, error)) (*models.Message, error) {
+		logTelegramReplyReceipt(ctx, k, format, "submitted", nil)
+		request, observation := observeTelegramRequest(ctx, func(attempt int) {
+			logTelegramReplyReceipt(ctx, k, format, "attempted", nil, zap.Int("attempt", attempt))
+		})
+		m, err := deliver(request)
+		attempts := observation.count()
+		outcome := telegramRequestOutcome(err, err == nil, "acknowledged")
+		fields := []zap.Field{zap.Int("attempt_count", attempts)}
+		if attempts == 0 {
+			fields = append(fields, zap.String("reason", outcome))
+			outcome = "not_attempted"
+		}
+		logTelegramReplyReceipt(ctx, k, format, outcome, m, fields...)
+		return m, err
+	}
+	m, err := send("rich", func(ctx context.Context) (*models.Message, error) {
+		return sendRichReply(ctx, b, k, func() models.InputRichMessage { return models.InputRichMessage{Markdown: reply} })
+	})
 	reason := finalReplyFallbackReason(err)
 	if reason == "" || ctx.Err() != nil {
 		return m, err
@@ -62,18 +78,17 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 		logger.Warn("Telegram rich reply rejected; falling back to plain text", zap.String("reason", reason))
 	}
 	servicelog.Debug(ctx, "Telegram final reply fallback", zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.String("reason", reason))
-	logTelegramReplyReceipt(ctx, k, "plain", "attempted", nil)
-	m, err = sendPlainReply(ctx, b, k, reply)
-	logTelegramReplyReceipt(ctx, k, "plain", telegramRequestOutcome(err, err == nil, "acknowledged"), m)
-	return m, err
+	return send("plain", func(ctx context.Context) (*models.Message, error) {
+		return sendPlainReply(ctx, b, k, reply)
+	})
 }
 
-func logTelegramReplyReceipt(ctx context.Context, key conversation.Key, format, outcome string, receipt *models.Message) {
+func logTelegramReplyReceipt(ctx context.Context, key conversation.Key, format, outcome string, receipt *models.Message, details ...zap.Field) {
 	fields := []zap.Field{zap.Int64("chat_id", key.ChatID), zap.Int("thread_id", key.ThreadID), zap.String("format", format), zap.String("outcome", outcome)}
 	if receipt != nil {
 		fields = append(fields, zap.Int("message_id", receipt.ID), zap.Int64("receipt_chat_id", receipt.Chat.ID), zap.Int("receipt_thread_id", receipt.MessageThreadID))
 	}
-	servicelog.Debug(ctx, "Telegram final reply delivery", fields...)
+	servicelog.Debug(ctx, "Telegram final reply delivery", append(fields, details...)...)
 }
 
 func sendRichReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply func() models.InputRichMessage) (*models.Message, error) {
