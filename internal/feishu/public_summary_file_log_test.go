@@ -223,7 +223,7 @@ func TestFeishuSummaryFileLogDistinguishesTimerPreflightFromDelivery(t *testing.
 	defer func() { assert.NoError(t, daily.Close()) }()
 	ctx := servicelog.WithLogger(t.Context(), daily.Logger())
 	_, channels := storetest.Open(t, t.TempDir())
-	owner := feishuScope{AppID: fixtureConfig.AppID, UserOpenID: fixtureConfig.UserOpenID, ChatID: "oc_owner"}
+	owner := feishuScope{AppID: fixtureConfig.AppID, UserOpenID: fixtureConfig.UserOpenID, ChatID: "oc_owner", ChatKind: "p2p"}
 	lane := storetest.Bind(t, channels, feishuIdentity(owner), conversation.Key{})
 	other := owner
 	other.ChatID = "oc_other"
