@@ -205,9 +205,9 @@ func (q *Queries) HasChannelWork(ctx context.Context, arg HasChannelWorkParams) 
 	return column_1, err
 }
 
-const insertTickerEvent = `-- name: InsertTickerEvent :exec
+const insertTickerEvent = `-- name: InsertTickerEvent :one
 INSERT INTO ticker_events (conversation_id,ticker_name,description,scheduled_at,is_last_trigger,command)
-VALUES (?1,?2,?3,?4,?5,?6)
+VALUES (?1,?2,?3,?4,?5,?6) RETURNING id
 `
 
 type InsertTickerEventParams struct {
@@ -219,8 +219,8 @@ type InsertTickerEventParams struct {
 	Command        sql.NullString
 }
 
-func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventParams) error {
-	_, err := q.db.ExecContext(ctx, insertTickerEvent,
+func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, insertTickerEvent,
 		arg.ConversationID,
 		arg.TickerName,
 		arg.Description,
@@ -228,7 +228,9 @@ func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventPa
 		arg.IsLastTrigger,
 		arg.Command,
 	)
-	return err
+	var id int64
+	err := row.Scan(&id)
+	return id, err
 }
 
 const listStaleTickers = `-- name: ListStaleTickers :many

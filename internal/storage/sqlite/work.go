@@ -153,8 +153,12 @@ func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, lim
 			zap.String("reason", "pending_queue_full"), zap.Int64("pending_events", pending), zap.Int64("pending_limit", maxPendingEvents))
 	}
 	for _, event := range events {
+		// A rolled-back insert's tentative ID can later be reused by SQLite.
+		if err != nil {
+			event.id = 0
+		}
 		servicelog.Debug(ctx, "ticker due occurrence processed", zap.Int64("conversation_id", scope.id),
-			zap.String("name", event.name), zap.Time("scheduled_at", time.Unix(0, event.scheduledAt)), zap.Time("processed_at", event.processedAt),
+			zap.Int64("event_id", event.id), zap.String("name", event.name), zap.Time("scheduled_at", time.Unix(0, event.scheduledAt)), zap.Time("processed_at", event.processedAt),
 			zap.Bool("last", event.last), zap.Bool("has_command", event.hasCommand), zap.Bool("queued", err == nil), zap.Error(err))
 	}
 	if err != nil {
@@ -164,6 +168,7 @@ func (s *Store) FireTickers(ctx context.Context, scope Scope, now time.Time, lim
 }
 
 type firedTicker struct {
+	id               int64
 	name             string
 	scheduledAt      int64
 	processedAt      time.Time
@@ -180,8 +185,8 @@ func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (
 	}
 	next, interval := plan.NextAt, plan.IntervalNs
 	last := next > math.MaxInt64-interval || (plan.ExpiresAt.Valid && next+interval > plan.ExpiresAt.Int64)
-	event := firedTicker{plan.Name, next, time.Now(), last, plan.Command.Valid}
-	if err := q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
+	event := firedTicker{name: plan.Name, scheduledAt: next, processedAt: time.Now(), last: last, hasCommand: plan.Command.Valid}
+	if event.id, err = q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
 		ConversationID: conversationID, TickerName: plan.Name, Description: plan.Description,
 		ScheduledAt: next, IsLastTrigger: sqliteBool(last), Command: plan.Command,
 	}); err != nil {

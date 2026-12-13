@@ -23,9 +23,9 @@ WHERE conversation_id=sqlc.arg(conversation_id) AND next_at<=sqlc.arg(now_at)
   AND (expires_at IS NULL OR next_at<=expires_at)
 ORDER BY next_at,name LIMIT 1;
 
--- name: InsertTickerEvent :exec
+-- name: InsertTickerEvent :one
 INSERT INTO ticker_events (conversation_id,ticker_name,description,scheduled_at,is_last_trigger,command)
-VALUES (sqlc.arg(conversation_id),sqlc.arg(ticker_name),sqlc.arg(description),sqlc.arg(scheduled_at),sqlc.arg(is_last_trigger),sqlc.narg(command));
+VALUES (sqlc.arg(conversation_id),sqlc.arg(ticker_name),sqlc.arg(description),sqlc.arg(scheduled_at),sqlc.arg(is_last_trigger),sqlc.narg(command)) RETURNING id;
 
 -- name: AdvanceTicker :exec
 UPDATE session_tickers SET next_at=sqlc.arg(next_at) WHERE conversation_id=sqlc.arg(conversation_id) AND name=sqlc.arg(name);

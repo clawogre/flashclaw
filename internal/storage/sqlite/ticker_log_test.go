@@ -121,3 +121,69 @@ func TestTickerDeferralDoesNotCopyAComparisonToLaterEvents(t *testing.T) {
 		})
 	}
 }
+
+func TestTickerFileLogLinksDueOccurrenceToTimeoutReuseAndClaim(t *testing.T) {
+	ctx, read := tickerLog(t)
+	store, _ := fixtureStore(t)
+	key := conversation.Key{ChatID: -100, ThreadID: 7}
+	h, err := store.BindTextHistory(ctx, Identity{
+		Channel: "telegram", Connector: "fixture", Principal: "owner", ChatKind: "group", Chat: "chat", Thread: "topic:7",
+	}, nil, key, allowFixture, false)
+	require.NoError(t, err)
+	calls := 0
+	h.runTickerCommand = func(context.Context, string) (conversation.TickerCommandResult, error) {
+		calls++
+		return conversation.TickerCommandResult{Status: "timeout", StartedAt: fixtureTime.Add(time.Second), Stdout: "fixture command output"}, nil
+	}
+	require.NoError(t, h.SetTicker(ctx, key, conversation.Ticker{Name: "fixture", Description: "fixture schedule",
+		IntervalMinutes: 3, NextAt: fixtureTime, Command: new("fixture-command")}))
+	count, err := store.FireTickers(ctx, h.scope, fixtureTime.Add(time.Second), 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, count)
+	prepare := h.PrepareTickerTurn(nil)
+	_, _, err = prepare(ctx, key, 1)
+	require.NoError(t, err)
+	_, commit, err := prepare(ctx, key, 1)
+	require.NoError(t, err)
+	require.NotNil(t, commit)
+	turn, err := commit(ctx)
+	require.NoError(t, err)
+	assert.Positive(t, turn)
+	assert.Equal(t, 1, calls)
+
+	var steps []string
+	var id int64
+	raw := read()
+	assert.NotContains(t, string(raw), "fixture command output")
+	for line := range strings.SplitSeq(strings.TrimSpace(string(raw)), "\n") {
+		var row struct {
+			Message   string    `json:"msg"`
+			ID        int64     `json:"event_id"`
+			Scheduled time.Time `json:"scheduled_at"`
+			Processed time.Time `json:"processed_at"`
+			Status    string    `json:"status"`
+			Claimed   bool      `json:"claimed"`
+			Turn      int64     `json:"sqlite_turn_id"`
+		}
+		require.NoError(t, json.Unmarshal([]byte(line), &row))
+		if row.Message == "ticker plan upsert finished" {
+			continue
+		}
+		switch row.Message {
+		case "ticker due occurrence processed":
+			id = row.ID
+			assert.True(t, fixtureTime.Equal(row.Scheduled))
+			assert.NotZero(t, row.Processed)
+		case "ticker command returned", "ticker command reused stored result":
+			assert.Equal(t, "timeout", row.Status)
+		case "ticker event claim finished":
+			assert.True(t, row.Claimed)
+			assert.Equal(t, turn, row.Turn)
+		}
+		assert.Positive(t, id)
+		assert.Equal(t, id, row.ID, "event ID must remain stable across stages")
+		steps = append(steps, row.Message)
+	}
+	assert.Equal(t, []string{"ticker due occurrence processed", "ticker command started", "ticker command returned", "ticker command result saved",
+		"ticker command reused stored result", "ticker event claim finished"}, steps)
+}
