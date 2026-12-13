@@ -36,18 +36,21 @@ type questionDeliveryIDKey struct{}
 func sendQuestionMessages(ctx context.Context, chat, source, key, post, card string,
 	send func(context.Context, string, string, string) (string, string, error)) (string, error) {
 	// A successful post must not consume the card's request budget.
-	deliver := func(key, kind, content string) (string, string, error) {
+	deliver := func(key, kind, content string) (string, string, bool, error) {
 		if err := ctx.Err(); err != nil {
-			return "", "", err
+			return "", "", false, err
 		}
 		request, cancel := context.WithTimeout(ctx, progressTimeout)
 		defer cancel()
-		return send(request, key, kind, content)
+		id, chat, err := send(request, key, kind, content)
+		return id, chat, true, err
 	}
 	deliverConfirmed := func(key, kind, content, priorID string) (string, bool) {
-		id, actualChat, err := deliver(key, kind, content)
+		id, actualChat, attempted, err := deliver(key, kind, content)
 		var reason string
 		switch {
+		case !attempted:
+			reason = "context_ended"
 		case err != nil:
 			reason = "receipt_unavailable"
 		case !messageID.MatchString(id):
@@ -60,12 +63,14 @@ func sendQuestionMessages(ctx context.Context, chat, source, key, post, card str
 			reason = "receipt_chat_mismatch"
 		}
 		outcome := "acknowledged"
-		if reason != "" {
+		if !attempted {
+			outcome = "not_attempted"
+		} else if reason != "" {
 			outcome = "unconfirmed"
 		}
 		if questionID, _ := ctx.Value(questionDeliveryIDKey{}).(string); questionID != "" {
 			servicelog.Debug(ctx, "Feishu question message receipt", zap.String("question_id", questionID),
-				zap.String("delivery_operation", kind), zap.String("outcome", outcome), zap.String("reason", reason),
+				zap.String("delivery_operation", kind), zap.Bool("attempted", attempted), zap.String("outcome", outcome), zap.String("reason", reason),
 				zap.String("expected_chat_id", chat), zap.String("receipt_chat_id", actualChat), zap.String("message_id", id))
 		}
 		return id, reason == ""

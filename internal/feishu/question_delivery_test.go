@@ -82,57 +82,85 @@ func TestQuestionMessagesUseSeparateDeadlines(t *testing.T) {
 }
 
 func TestQuestionFileLogDistinguishesPartialFeishuDelivery(t *testing.T) {
-	dir := filepath.Join(t.TempDir(), "log")
-	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
-	ctx := servicelog.WithLogger(t.Context(), daily.Logger())
-	qs := newQuestions(fixtureConfig, nil, nil, zap.NewNop())
-	err = qs.askCard(ctx, feishuScope{ChatID: "oc_expected"}, tools.TelegramQuestion{Text: "private fixture question"},
-		func(ctx context.Context, post, card string) (string, error) {
-			return sendQuestionMessages(ctx, "oc_expected", "om_source", "key", post, card,
-				func(_ context.Context, _, kind, _ string) (string, string, error) {
-					if kind == "post" {
-						return "om_post", "oc_expected", nil
-					}
-					return "om_card", "oc_other", nil
+	for _, tc := range []struct {
+		name, outcome, reason, id, chat string
+		cancel, timeout                 bool
+	}{
+		{name: "wrong target", outcome: "unconfirmed", reason: "receipt_chat_mismatch", id: "om_card", chat: "oc_other"},
+		{name: "canceled before card", outcome: "not_attempted", reason: "context_ended", cancel: true},
+		{name: "card requested but timed out", outcome: "unconfirmed", reason: "receipt_unavailable", timeout: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			t.Cleanup(func() { assert.NoError(t, daily.Close()) })
+			ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+			qs := newQuestions(fixtureConfig, nil, nil, zap.NewNop())
+			var sent []string
+			err = qs.askCard(ctx, feishuScope{ChatID: "oc_expected"}, tools.TelegramQuestion{Text: "private fixture question"},
+				func(ctx context.Context, post, card string) (string, error) {
+					ctx, cancel := context.WithCancel(ctx)
+					defer cancel()
+					return sendQuestionMessages(ctx, "oc_expected", "om_source", "key", post, card,
+						func(_ context.Context, _, kind, _ string) (string, string, error) {
+							sent = append(sent, kind)
+							if kind == "post" {
+								if tc.cancel {
+									cancel()
+								}
+								return "om_post", "oc_expected", nil
+							}
+							if tc.timeout {
+								return "", "", context.DeadlineExceeded
+							}
+							return "om_card", "oc_other", nil
+						})
 				})
+			require.ErrorContains(t, err, "card has no confirmed receipt")
+			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+			require.NoError(t, err)
+			var receipts []map[string]any
+			var questionID any
+			for _, path := range paths {
+				data, err := os.ReadFile(path)
+				require.NoError(t, err)
+				assert.NotContains(t, string(data), "private fixture question")
+				for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+					if line == "" {
+						continue
+					}
+					var row map[string]any
+					require.NoError(t, json.Unmarshal([]byte(line), &row))
+					if row["msg"] == "Feishu question message receipt" {
+						receipts = append(receipts, row)
+					} else if row["msg"] == "Feishu question card" && row["outcome"] == "attempted" {
+						questionID = row["question_id"]
+					}
+				}
+			}
+			require.NotEmpty(t, questionID)
+			require.Len(t, receipts, 2)
+			for _, row := range receipts {
+				assert.Equal(t, questionID, row["question_id"])
+				assert.Equal(t, "oc_expected", row["expected_chat_id"])
+			}
+			assert.Equal(t, "post", receipts[0]["delivery_operation"])
+			assert.Equal(t, "acknowledged", receipts[0]["outcome"])
+			assert.Equal(t, "om_post", receipts[0]["message_id"])
+			assert.Equal(t, "oc_expected", receipts[0]["receipt_chat_id"])
+			assert.Equal(t, true, receipts[0]["attempted"])
+			assert.Equal(t, "interactive", receipts[1]["delivery_operation"])
+			assert.Equal(t, tc.outcome, receipts[1]["outcome"])
+			assert.Equal(t, tc.reason, receipts[1]["reason"])
+			assert.Equal(t, !tc.cancel, receipts[1]["attempted"])
+			if tc.cancel {
+				assert.Equal(t, []string{"post"}, sent)
+			} else {
+				assert.Equal(t, []string{"post", "interactive"}, sent)
+			}
+			assert.Equal(t, tc.id, receipts[1]["message_id"])
+			assert.Equal(t, tc.chat, receipts[1]["receipt_chat_id"])
 		})
-	require.ErrorContains(t, err, "card has no confirmed receipt")
-	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
-	require.NoError(t, err)
-	var receipts []map[string]any
-	var questionID any
-	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		require.NoError(t, err)
-		assert.NotContains(t, string(data), "private fixture question")
-		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
-			if line == "" {
-				continue
-			}
-			var row map[string]any
-			require.NoError(t, json.Unmarshal([]byte(line), &row))
-			if row["msg"] == "Feishu question message receipt" {
-				receipts = append(receipts, row)
-			} else if row["msg"] == "Feishu question card" && row["outcome"] == "attempted" {
-				questionID = row["question_id"]
-			}
-		}
 	}
-	require.NotEmpty(t, questionID)
-	require.Len(t, receipts, 2)
-	for _, row := range receipts {
-		assert.Equal(t, questionID, row["question_id"])
-		assert.Equal(t, "oc_expected", row["expected_chat_id"])
-	}
-	assert.Equal(t, "post", receipts[0]["delivery_operation"])
-	assert.Equal(t, "acknowledged", receipts[0]["outcome"])
-	assert.Equal(t, "om_post", receipts[0]["message_id"])
-	assert.Equal(t, "oc_expected", receipts[0]["receipt_chat_id"])
-	assert.Equal(t, "interactive", receipts[1]["delivery_operation"])
-	assert.Equal(t, "unconfirmed", receipts[1]["outcome"])
-	assert.Equal(t, "receipt_chat_mismatch", receipts[1]["reason"])
-	assert.Equal(t, "om_card", receipts[1]["message_id"])
-	assert.Equal(t, "oc_other", receipts[1]["receipt_chat_id"])
 }
