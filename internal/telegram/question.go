@@ -16,6 +16,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
 
@@ -67,7 +68,17 @@ func (q *pendingQuestion) keyboard() models.InlineKeyboardMarkup {
 	return models.InlineKeyboardMarkup{InlineKeyboard: rows}
 }
 
+func (q *pendingQuestion) logReceipt(ctx context.Context, operation, outcome string, receipt *models.Message) {
+	fields := []zap.Field{zap.String("question_id", q.id), zap.Int64("chat_id", q.key.ChatID), zap.Int("thread_id", q.key.ThreadID),
+		zap.Int("expected_message_id", q.messageID), zap.String("operation", operation), zap.String("outcome", outcome)}
+	if receipt != nil {
+		fields = append(fields, zap.Int("message_id", receipt.ID), zap.Int64("receipt_chat_id", receipt.Chat.ID), zap.Int("receipt_thread_id", receipt.MessageThreadID))
+	}
+	servicelog.Debug(ctx, "Telegram question card", fields...)
+}
+
 func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
+	q.logReceipt(ctx, "send", "attempted", nil)
 	m, err := sendTelegram(ctx, q.key.ChatID, outboxSendText, sendTimeout, b.SendMessage, &bot.SendMessageParams{
 		ChatID:             q.key.ChatID,
 		MessageThreadID:    q.key.ThreadID,
@@ -76,10 +87,12 @@ func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
 		ReplyMarkup:        q.keyboard(),
 	})
 	noteBotMessage(ctx, m, err)
+	valid := m != nil && m.ID > 0 && messageKey(m) == q.key
+	q.logReceipt(ctx, "send", telegramRequestOutcome(err, valid, "acknowledged"), m)
 	if err != nil {
 		return err
 	}
-	if m == nil || m.ID <= 0 || messageKey(m) != q.key {
+	if !valid {
 		return errors.New("question message not confirmed by Telegram")
 	}
 	q.messageID = m.ID
@@ -87,10 +100,12 @@ func (q *pendingQuestion) send(ctx context.Context, b *bot.Bot) error {
 }
 
 func (q *pendingQuestion) editKeyboard(ctx context.Context, b *bot.Bot, markup models.InlineKeyboardMarkup, logger *zap.Logger) bool {
+	q.logReceipt(ctx, "edit_keyboard", "attempted", nil)
 	m, err := sendTelegram(ctx, q.key.ChatID, outboxEditKeyboard, questionEditTimeout, b.EditMessageReplyMarkup, &bot.EditMessageReplyMarkupParams{
 		ChatID: q.key.ChatID, MessageID: q.messageID, ReplyMarkup: markup,
 	})
 	confirmed := err == nil && m != nil && m.ID == q.messageID && messageKey(m) == q.key
+	q.logReceipt(ctx, "edit_keyboard", telegramRequestOutcome(err, confirmed, "acknowledged"), m)
 	if !confirmed && ctx.Err() == nil {
 		logger.Warn("Telegram question keyboard edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
 	}
@@ -106,15 +121,22 @@ func (q *pendingQuestion) close(ctx context.Context, b *bot.Bot, selected uint8,
 		RichMessage: q.richResult(selected),
 		ReplyMarkup: models.InlineKeyboardMarkup{InlineKeyboard: [][]models.InlineKeyboardButton{}},
 	}
+	operation := "close_rich"
+	q.logReceipt(ctx, operation, "attempted", nil)
 	m, err := sendTelegram(ctx, q.key.ChatID, outboxEditText, questionEditTimeout, b.EditMessageText, params)
 	if ctx.Err() == nil && richQuestionEditUnsupported(err) {
+		q.logReceipt(ctx, operation, "fallback", m)
+		operation = "close_plain"
+		q.logReceipt(ctx, operation, "attempted", nil)
 		params.RichMessage = nil
 		params.Text = q.spec.ClosedText(selected)
 		params.Entities = q.resultEntities(selected)
 		params.LinkPreviewOptions = &models.LinkPreviewOptions{IsDisabled: new(true)}
 		m, err = sendTelegram(ctx, q.key.ChatID, outboxEditText, questionEditTimeout, b.EditMessageText, params)
 	}
-	if ctx.Err() == nil && (err != nil || m == nil || m.ID != q.messageID || messageKey(m) != q.key) {
+	confirmed := err == nil && m != nil && m.ID == q.messageID && messageKey(m) == q.key
+	q.logReceipt(ctx, operation, telegramRequestOutcome(err, confirmed, "acknowledged"), m)
+	if ctx.Err() == nil && !confirmed {
 		logger.Warn("Telegram question result edit failed", zap.String("outcome", telegramRequestOutcome(err, false, "edited")))
 	}
 }

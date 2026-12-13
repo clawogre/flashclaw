@@ -14,6 +14,7 @@ import (
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
 
@@ -175,13 +176,17 @@ func (qs *questions) ask(ctx context.Context, in incoming, number int, spec tool
 func (qs *questions) askCard(ctx context.Context, scope feishuScope, spec tools.TelegramQuestion,
 	send func(context.Context, string, string) (string, error)) error {
 	q := &question{id: generatedid.New(generatedid.Question), spec: spec, scope: scope}
+	q.logReceipt(ctx, "send", "attempted", "")
 	id, err := send(ctx, questionPost(spec), questionContent(q, 0, 0, false))
 	if err != nil {
+		q.logReceipt(ctx, "send", "unconfirmed", id)
 		return err
 	}
 	if !messageID.MatchString(id) {
+		q.logReceipt(ctx, "send", "invalid_message_id", id)
 		return errors.New("the Feishu question card has no confirmed message ID")
 	}
+	q.logReceipt(ctx, "send", "acknowledged", id)
 	q.message = id
 	qs.mu.Lock()
 	old := qs.active[scope.ChatID]
@@ -203,10 +208,22 @@ func (qs *questions) close(ctx context.Context, scope feishuScope) {
 	qs.renderClosed(ctx, q, 0)
 }
 
+func (q *question) logReceipt(ctx context.Context, operation, outcome, id string) {
+	servicelog.Debug(ctx, "Feishu question card", zap.String("question_id", q.id), zap.String("chat_id", q.scope.ChatID),
+		zap.String("message_id", id), zap.String("operation", operation), zap.String("outcome", outcome))
+}
+
 func (qs *questions) edit(ctx context.Context, q *question, content string) error {
 	request, cancel := context.WithTimeout(ctx, progressTimeout)
 	defer cancel()
-	return qs.update(request, q.message, content)
+	q.logReceipt(ctx, "edit", "attempted", q.message)
+	err := qs.update(request, q.message, content)
+	outcome := "acknowledged"
+	if err != nil {
+		outcome = "unconfirmed"
+	}
+	q.logReceipt(ctx, "edit", outcome, q.message)
+	return err
 }
 
 func (qs *questions) renderClosed(ctx context.Context, q *question, selected uint8) {
