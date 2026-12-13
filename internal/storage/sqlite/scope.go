@@ -8,7 +8,11 @@ import (
 	"strings"
 	"unicode"
 
+	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/db"
 )
 
@@ -124,7 +128,39 @@ func (s *Store) SetModel(ctx context.Context, scope Scope, model *string) error 
 	if err := s.check(scope); err != nil {
 		return err
 	}
-	return s.queries.SetModel(ctx, db.SetModelParams{ModelRef: nullString(model), ConversationID: scope.id})
+	var previous sql.NullString
+	stage := "begin_transaction"
+	err := s.write(ctx, func(q *db.Queries) error {
+		stage = "read_previous"
+		settings, err := q.GetSettings(ctx, scope.id)
+		if err != nil {
+			return err
+		}
+		previous = settings.ModelRef
+		stage = "write_selection"
+		if err := q.SetModel(ctx, db.SetModelParams{ModelRef: nullString(model), ConversationID: scope.id}); err != nil {
+			return err
+		}
+		stage = "commit"
+		return nil
+	})
+	fields := []zap.Field{zap.Int64("conversation_id", scope.id), zap.String("requested_model_ref", nullString(model).String)}
+	if err != nil {
+		outcome := "failed"
+		if stage == "commit" {
+			outcome = "commit_unconfirmed"
+		}
+		servicelog.Debug(ctx, "topic model selection", append(fields, zap.String("stage", stage), zap.String("outcome", outcome), zap.Error(err))...)
+		return err
+	}
+	modelRef, mode := nullString(model).String, "fixed"
+	if modelRef == "" {
+		mode = "follow_default"
+	}
+	servicelog.Debug(ctx, "topic model selection", append(fields, zap.String("outcome", "committed"),
+		zap.String("previous_model_ref", previous.String), zap.String("selection_mode", mode),
+		zap.String("saved_model_ref", modelRef), zap.String("effective_model_ref", conversation.DisplayModelRef(ctx, modelRef)))...)
+	return nil
 }
 
 // AuthorizedPage reads a bounded page of candidate conversations for one
