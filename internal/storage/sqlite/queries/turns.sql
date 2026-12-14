@@ -1,6 +1,7 @@
 -- name: StartTurn :one
-INSERT INTO turns (conversation_id,state,memory_excluded,started_at)
-VALUES (sqlc.arg(conversation_id),'running',sqlc.arg(memory_excluded),sqlc.arg(started_at)) RETURNING id;
+INSERT INTO turns (conversation_id,state,memory_excluded,started_at,generation)
+SELECT c.id,'running',sqlc.arg(memory_excluded),sqlc.arg(started_at),c.generation
+FROM conversations c WHERE c.id=sqlc.arg(conversation_id) RETURNING id;
 
 -- name: AppendInput :exec
 INSERT INTO turn_steps (turn_id,seq,kind,input_source,body,input_metadata,image_ids)
