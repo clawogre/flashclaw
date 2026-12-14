@@ -106,3 +106,79 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 		})
 	}
 }
+
+func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
+	for _, tc := range []struct {
+		name               string
+		hold, reset, tried bool
+	}{
+		{name: "original topic"},
+		{name: "hold admitted during restart", hold: true},
+		{name: "reset before restart", reset: true},
+		{name: "uncertain previous send", tried: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := tickerTestKey
+			lane := openTestLane(t, key)
+			store := lane.History
+			ctx := withTopicShellCompletions(t.Context(), store, key)
+			input := conversation.UserInput{Text: "Prepare today's report.", Authored: &conversation.AuthoredInput{MessageID: "17", Text: "Prepare today's report."}}
+			origin, err := store.BeginUserTurn(ctx, key, input, "")
+			require.NoError(t, err)
+			generation, err := store.ShellGeneration(ctx, key)
+			require.NoError(t, err)
+			if tc.reset {
+				require.NoError(t, store.ResetContext(ctx, key))
+			}
+			if tc.tried {
+				require.NoError(t, store.ClaimTelegramArtifactAttempt(ctx, conversation.ShellJobScope{Key: key, Generation: generation}, []int64{17}))
+			}
+			marker := &conversation.Recovery{Claim: func(context.Context) (conversation.RecoveryProgress, bool, error) {
+				return conversation.RecoveryProgress{InterruptedTurnRowID: origin, InterruptedGeneration: generation}, true, nil
+			}}
+			owns := func(context.Context) bool { return true }
+			ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: marker, authorized: owns})
+			queue := newTopicInbox()
+			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "original bytes"})
+			var sent atomic.Int32
+			bot := attachmentTestBot(t, func(method string, req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				receipt := models.Message{ID: 50, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: key.ThreadID > 0, MessageThreadID: key.ThreadID}
+				if method == "sendDocument" {
+					checkAttachmentTopic(t, method, req, key)
+					assert.Equal(t, "original bytes", testMultipartFile(t, req, "document").content)
+					receipt.Document = &models.Document{FileID: "document_fixture"}
+					sent.Add(1)
+				}
+				telegramOK(w, receipt)
+				return w.Result(), nil
+			})
+			model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
+				last := messages[len(messages)-1]
+				assert.Equal(t, "system", last.Role)
+				assert.Equal(t, conversation.ActiveRestartEvent(ctx), last.Content)
+				if !tc.reset {
+					prior := messages[len(messages)-2]
+					assert.Equal(t, "user", prior.Role)
+					assert.Contains(t, prior.Content, "Original texts (JSON):")
+				}
+				if tc.hold {
+					require.True(t, queue.enqueue(incoming{messageID: 18, text: "Hold the delivery."}))
+				}
+				conversation.MarkValidatedFinal(ctx)
+				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+			}}
+			logger := zap.NewNop()
+			marker.Resume(ctx, logger, owns, func(context.Context, conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
+				return conversation.RecoveryProgress{}, nil
+			}, func(ctx context.Context) {
+				serveTurn(ctx, bot, key, conversation.New(model, store, key), queue, incoming{restart: true}, logger, media, nil)
+			})
+			var want int32
+			if !tc.hold && !tc.reset && !tc.tried {
+				want = 1
+			}
+			assert.Equal(t, want, sent.Load())
+		})
+	}
+}

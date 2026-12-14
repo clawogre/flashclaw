@@ -16,7 +16,6 @@ type attachmentAttemptStore interface {
 
 type resumedAttachmentStore interface {
 	attachmentAttemptStore
-	ClaimedShellOrigin(context.Context, conversation.ShellJobScope, string) (int64, error)
 	HasNewerAuthoredInput(context.Context, conversation.Key, int64) (bool, error)
 	AuthoredInputsForTurn(context.Context, conversation.ShellJobScope, int64) ([]conversation.AuthoredInput, error)
 }
@@ -52,7 +51,10 @@ func completionAttachments(ctx context.Context, queue *topicInbox, notice *shell
 	if completions == nil || !owns(ctx) {
 		return nil, nil
 	}
-	store, ok := completions.store.(resumedAttachmentStore)
+	store, ok := completions.store.(interface {
+		resumedAttachmentStore
+		ClaimedShellOrigin(context.Context, conversation.ShellJobScope, string) (int64, error)
+	})
 	if !ok {
 		return nil, nil
 	}
@@ -60,21 +62,44 @@ func completionAttachments(ctx context.Context, queue *topicInbox, notice *shell
 	if err != nil || origin == 0 {
 		return nil, nil
 	}
-	verify := func(request context.Context) bool {
-		if !owns(request) || queue.hasPendingUserInput() {
+	return originalAttachments(ctx, queue, store, notice.scope, origin, func(request context.Context) bool {
+		if !owns(request) {
 			return false
 		}
 		current, err := store.ClaimedShellOrigin(request, notice.scope, notice.event.ID)
-		if err != nil || current != origin {
+		return err == nil && current == origin
+	})
+}
+
+func restartAttachments(ctx context.Context, queue *topicInbox, key conversation.Key, recovery recoveryWork) ([]conversation.AuthoredInput, *attachmentSendGuard) {
+	origin, generation := recovery.state.ClaimedOrigin()
+	completions := shellCompletionsIn(ctx)
+	if origin == 0 || completions == nil || completions.key != key || recovery.authorized == nil {
+		return nil, nil
+	}
+	store, ok := completions.store.(resumedAttachmentStore)
+	if !ok {
+		return nil, nil
+	}
+	return originalAttachments(ctx, queue, store, conversation.ShellJobScope{Key: key, Generation: generation}, origin, recovery.authorized)
+}
+
+func originalAttachments(ctx context.Context, queue *topicInbox, store resumedAttachmentStore, scope conversation.ShellJobScope, origin int64, authorize func(context.Context) bool) ([]conversation.AuthoredInput, *attachmentSendGuard) {
+	verify := func(request context.Context) bool {
+		if request.Err() != nil || !authorize(request) || queue.hasPendingUserInput() {
 			return false
 		}
-		newer, err := store.HasNewerAuthoredInput(request, notice.scope.Key, origin)
+		current, err := store.ShellGeneration(request, scope.Key)
+		if err != nil || current != scope.Generation {
+			return false
+		}
+		newer, err := store.HasNewerAuthoredInput(request, scope.Key, origin)
 		return err == nil && !newer
 	}
 	if !verify(ctx) {
 		return nil, nil
 	}
-	inputs, err := store.AuthoredInputsForTurn(ctx, notice.scope, origin)
+	inputs, err := store.AuthoredInputsForTurn(ctx, scope, origin)
 	if err != nil || len(inputs) == 0 {
 		return nil, nil
 	}
@@ -90,7 +115,7 @@ func completionAttachments(ctx context.Context, queue *topicInbox, notice *shell
 		if !verify(ctx) {
 			return sqlite.ErrNotFound
 		}
-		return store.ClaimTelegramArtifactAttempt(ctx, notice.scope, ids)
+		return store.ClaimTelegramArtifactAttempt(ctx, scope, ids)
 	}}
 }
 

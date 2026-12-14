@@ -111,6 +111,7 @@ func (c *Channels) RestartRecovery(identity Identity, authorize Authorize) *conv
 					})
 					if err == nil && generation == row.InterruptedGeneration {
 						progress.InterruptedTurnRowID = row.InterruptedTurnRowID
+						progress.InterruptedGeneration = generation
 					} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 						return err
 					}

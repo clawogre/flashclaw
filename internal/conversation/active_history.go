@@ -139,6 +139,13 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	limit := s.chatTokenBudget
 	summary := quoteStoredShellCompletionInput(ctx, state.Summary)
 	inputTokens, historyTokens := estimate.message(text), estimate.summary(summary)
+	var restartDelivery string
+	if IsRestartTurn(ctx) {
+		restartDelivery = resumedDeliveryEvidence(ctx)
+		if restartDelivery != "" {
+			inputTokens += estimate.message(restartDelivery)
+		}
+	}
 	var targetTokens int64
 	tokens := inputTokens + historyTokens
 	stage := "summary_and_input"
@@ -196,6 +203,10 @@ func (s *Session) activeMessages(ctx context.Context, state ContextState, text s
 	role := "user"
 	if IsRestartTurn(ctx) {
 		role = "system"
+		if restartDelivery != "" {
+			// Native user text must not acquire the system role of the restart event.
+			messages = append(messages, Message{Role: "user", Content: restartDelivery})
+		}
 	}
 	return append(messages, Message{Role: role, Content: text}), nil
 }

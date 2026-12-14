@@ -10,8 +10,7 @@ import (
 type resumedArtifactQueueKey struct{}
 
 func (b bot) resumedShellArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, jobID string) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
-	workspace := b.imageImportWorkspace(mapping.Scope)
-	if b.scoped == nil || b.artifactAPI == nil || workspace == "" {
+	if b.scoped == nil {
 		return nil, incoming{}, nil, nil
 	}
 	history := b.scoped.History
@@ -19,15 +18,27 @@ func (b bot) resumedShellArtifacts(ctx context.Context, mapping feishuMapping, j
 	if err != nil || origin == 0 {
 		return nil, incoming{}, nil, nil
 	}
-	stillCurrent := func(request context.Context) bool {
-		if !b.matchesAuthorizedScope(request, mapping.Key, mapping.Scope) {
-			return false
-		}
+	queue, _ := ctx.Value(resumedArtifactQueueKey{}).(queuedTurnContext)
+	return b.resumedArtifacts(ctx, mapping, jobScope, origin, "\x00shell_completion\x00"+jobID, queue, func(request context.Context) bool {
 		current, err := history.ClaimedShellOrigin(request, jobScope, jobID)
-		if err != nil || current != origin {
+		return err == nil && current == origin
+	})
+}
+
+func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
+	workspace := b.imageImportWorkspace(mapping.Scope)
+	if origin == 0 || b.scoped == nil || b.artifactAPI == nil || workspace == "" {
+		return nil, incoming{}, nil, nil
+	}
+	history := b.scoped.History
+	stillCurrent := func(request context.Context) bool {
+		if request.Err() != nil || !b.matchesAuthorizedScope(request, mapping.Key, mapping.Scope) || !authorize(request) {
 			return false
 		}
-		queue, _ := ctx.Value(resumedArtifactQueueKey{}).(queuedTurnContext)
+		generation, err := history.ShellGeneration(request, jobScope.Key)
+		if err != nil || generation != jobScope.Generation {
+			return false
+		}
 		if queue.inbox != nil && queue.scope == mapping.Scope {
 			queue.inbox.mu.Lock()
 			pending := false
@@ -69,7 +80,7 @@ func (b bot) resumedShellArtifacts(ctx context.Context, mapping feishuMapping, j
 	}
 	// Use the same dedupe keys as the original foreground turn, including
 	// when its receipt was inconclusive. Keep the original message ID for logs.
-	in := incoming{chat: mapping.Scope.ChatID, id: sourceIDs[0], replyUUIDSuffix: "\x00shell_completion\x00" + jobID}
+	in := incoming{chat: mapping.Scope.ChatID, id: sourceIDs[0], replyUUIDSuffix: suffix}
 	turn := newArtifactTurn(workspace, dataRoot, mapping.Scope, incoming{})
 	for _, id := range sourceIDs {
 		turn.observeSource(id)

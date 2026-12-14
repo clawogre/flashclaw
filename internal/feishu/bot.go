@@ -313,6 +313,18 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 	}
 	var attachments *artifactTurn
+	var artifactSource incoming
+	var artifactCurrent func(context.Context) bool
+	if restart != nil && b.timerPost != nil {
+		var authored []conversation.AuthoredInput
+		origin, generation := handoff.ClaimedOrigin()
+		attachments, artifactSource, authored, artifactCurrent = b.resumedArtifacts(ctx,
+			feishuMapping{Key: key, Scope: scope}, conversation.ShellJobScope{Key: key, Generation: generation},
+			origin, "\x00restart\x00"+turnID, queueTurn, func(request context.Context) bool {
+				return queueTurn.owns(request, scope)
+			})
+		modelCtx = conversation.WithResumedDelivery(modelCtx, authored)
+	}
 	if restart == nil && b.artifactAPI != nil && workspace != "" {
 		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
 		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
@@ -328,7 +340,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 		observeFollowUp: func(in incoming) {
-			if attachments != nil {
+			if restart == nil && attachments != nil {
 				attachments.observe(in)
 			}
 		},
@@ -413,7 +425,23 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	reply = stripArtifactDirectives(reply)
 	if restart != nil && b.timerPost != nil {
 		tracker.SetPhase(busyturn.Send)
-		err = b.timerPost(delivery, scope.ChatID, "restart:"+turnID, richText(reply))
+		sendText := func(request context.Context, content string) error {
+			if !queueTurn.owns(request, scope) || !b.matchesAuthorizedScope(request, key, scope) {
+				return errArtifactRejected
+			}
+			return b.timerPost(request, scope.ChatID, "restart:"+turnID, content)
+		}
+		if attachments != nil && len(attachments.files) != 0 && savedFinal && artifactCurrent(delivery) {
+			finish()
+			sender := b
+			sender.reply = func(request context.Context, _ incoming, content string) error { return sendText(request, content) }
+			err = sender.deliverArtifacts(delivery, artifactSource, reply, attachments, func() bool { return artifactCurrent(delivery) })
+		} else {
+			if attachments != nil && len(attachments.files) != 0 {
+				reply = appendResumedArtifactHold(reply)
+			}
+			err = sendText(delivery, richText(reply))
+		}
 	} else if restart == nil && attachments != nil && len(attachments.files) != 0 {
 		finish()
 		tracker.SetPhase(busyturn.Send)

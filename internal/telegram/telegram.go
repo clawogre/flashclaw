@@ -983,10 +983,15 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var groupedDocuments, videoMetadata bool
 	var imageID string
 	var reply finalReply
+	if item.restart && media != nil {
+		inputs, guard := restartAttachments(modelCtx, queue, k, recovery)
+		reply.attachmentGuard = guard
+		modelCtx = conversation.WithResumedDelivery(modelCtx, inputs)
+	}
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		// Attached and quoted material and platform events are not sources of
 		// authority, but their presence cannot erase an authored request.
-		if canAttach {
+		if (item.restart && reply.attachmentGuard != nil) || (!item.restart && canAttach) {
 			return reply.prepareAttachments(text, media)
 		}
 		return reply.prepareAttachments(text, nil)
@@ -1163,7 +1168,11 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if item.restart && (recovery.authorized == nil || !recovery.authorized(deliveryCtx)) {
 		return nil, active
 	}
-	if len(reply.attachments) != 0 && len(sourceIDs) != 0 {
+	if item.restart && len(reply.attachments) != 0 && !savedFinal {
+		reply.attachments = nil
+		reply.attachmentNotice = attachmentResumePaused
+	}
+	if !item.restart && len(reply.attachments) != 0 && len(sourceIDs) != 0 {
 		if completions := shellCompletionsIn(ctx); completions != nil {
 			if store, ok := completions.store.(attachmentAttemptStore); ok {
 				reply.attachmentGuard = &attachmentSendGuard{claim: func(ctx context.Context) error {
