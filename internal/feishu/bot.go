@@ -306,10 +306,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if restart == nil && b.timerPost != nil {
 		timerSource = bound
 	}
-	var claimedShell, claimedTimer bool
+	var claimedShell bool
 	if bound != nil {
 		bound.claimed = func(_ int64, events []conversation.TickerEvent) {
-			claimedTimer = claimedTimer || len(events) != 0
 			progress.appendTickers(time.Now(), events)
 		}
 	}
@@ -319,7 +318,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
 	}
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		if attachments == nil || claimedShell || claimedTimer {
+		if attachments == nil {
 			return stripArtifactDirectives(text)
 		}
 		return attachments.filter(text)
@@ -411,7 +410,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if restart != nil && b.timerPost != nil {
 		tracker.SetPhase(busyturn.Send)
 		err = b.timerPost(delivery, scope.ChatID, "restart:"+turnID, richText(reply))
-	} else if restart == nil && !claimedTimer && !claimedShell && attachments != nil && len(attachments.files) != 0 {
+	} else if restart == nil && attachments != nil && len(attachments.files) != 0 {
 		finish()
 		tracker.SetPhase(busyturn.Send)
 		err = b.deliverArtifacts(delivery, in, reply, attachments, func() bool {

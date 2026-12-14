@@ -231,8 +231,10 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				switch {
 				case tc.silent:
 					want = nil
-				case tc.event != "":
+				case tc.only:
 					want = append(want, "notice")
+				case tc.event != "":
+					want = append(want, "file")
 				case tc.name == "dry checkpoints":
 					want = append(want, "file")
 				}
