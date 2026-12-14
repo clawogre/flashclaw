@@ -7,6 +7,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 )
 
@@ -20,21 +21,27 @@ func (b bot) bindTickerShell(ctx context.Context, key conversation.Key, scope fe
 	}
 	jobScope := conversation.ShellJobScope{Key: key, Generation: generation}
 	verify := func(ctx context.Context) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if claimed() == 0 {
-			return errors.New("timer turn has not been claimed")
+			return conversation.ErrShellJobNotFound
 		}
 		current, err := b.scoped.History.ShellGeneration(ctx, key)
 		if err != nil {
 			return err
 		}
 		if current != generation {
-			return errors.New("timer shell session has changed")
+			return conversation.ErrShellJobNotFound
 		}
 		return nil
 	}
 	read := func(ctx context.Context, id string) (conversation.ShellJob, error) {
-		if verify(ctx) != nil {
-			return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+		if err := verify(ctx); err != nil {
+			if errors.Is(err, sqlite.ErrNotFound) {
+				return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+			}
+			return conversation.ShellJob{}, err
 		}
 		return b.scoped.History.ReadShellJob(ctx, jobScope, id)
 	}
