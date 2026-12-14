@@ -257,7 +257,14 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			database, channels := storetest.Open(t, t.TempDir())
 			lane := bindTestLane(t, database, channels, tickerTestKey)
 			probe := newShellCompletionProbe(lane.ChannelSession)
-			queue, outputs, tickers := startShellTopicFixture(t, ctx, provider, probe, probe, workspace)
+			model := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+				text, err := provider.Complete(ctx, messages)
+				if err != nil && ctx.Err() == nil {
+					t.Errorf("fixture provider ended before next request: %v", err)
+				}
+				return text, err
+			})
+			queue, outputs, tickers := startShellTopicFixture(t, ctx, model, probe, probe, workspace)
 			key := tickerTestKey
 			other := conversation.Key{ChatID: key.ChatID, ThreadID: key.ThreadID + 1}
 
@@ -332,17 +339,21 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 				{"unsupported-question", "ask_question", `{"question":"Fixture?","options":["A","B"],"mode":"single"}`},
 				{"completion-read", "read_file", fmt.Sprintf(`{"path":%q}`, secretPath)},
 				{"completion-write", "write_file", fmt.Sprintf(`{"path":%q,"content":"fixture","create":true}`, writePath)},
-				shellStatusCall("supported-status", timerJob.ID),
-				{"completion-list", "manage_ticker", `{"action":"list"}`},
-				{"completion-launch", "exec_shell", `{"command":"while [[ ! -e completion-launch ]]; do sleep .01; done; printf '%s' \"$FLASHCLAW_SESSION_ID\"","description":"构建 RPM"}`},
 			}}
 			req = waitTicker(t, ctx, requests)
 			checkTelegramCompletionTools(t, req)
 			require.Contains(t, shellFixtureToolResult(t, req, "unsupported-question"), "is unavailable in this Telegram turn")
 			require.Contains(t, shellFixtureToolResult(t, req, "completion-read"), "synthetic read sentinel")
 			written, err := os.ReadFile(writePath)
-			require.NoError(t, err)
+			require.NoError(t, err, shellFixtureToolResult(t, req, "completion-write"))
 			require.Equal(t, "fixture", string(written))
+			req.reply <- tickerTestResponse{calls: []tickerTestCall{
+				shellStatusCall("supported-status", timerJob.ID),
+				{"completion-list", "manage_ticker", `{"action":"list"}`},
+				{"completion-launch", "exec_shell", `{"command":"while [[ ! -e completion-launch ]]; do sleep .01; done; printf '%s' \"$FLASHCLAW_SESSION_ID\"","description":"构建 RPM"}`},
+			}}
+			req = waitTicker(t, ctx, requests)
+			checkTelegramCompletionTools(t, req)
 			observed := shellFixtureJob(t, req, "supported-status", conversation.ShellExited)
 			require.Equal(t, "fixture stdout", observed.Stdout)
 			require.NotContains(t, shellFixtureToolResult(t, req, "supported-status"), "构建 RPM")
