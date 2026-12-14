@@ -52,7 +52,7 @@ func (in incoming) authoredInput() *conversation.AuthoredInput {
 	} else {
 		body = *in.artifactPostBody
 	}
-	return (&conversation.AuthoredInput{MessageID: in.id, Text: body}).Bounded()
+	return (&conversation.AuthoredInput{MessageID: in.id, Text: body}).Provenance()
 }
 
 const maxMessageBody = 32 << 10

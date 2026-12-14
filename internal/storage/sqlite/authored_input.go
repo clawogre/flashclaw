@@ -25,7 +25,13 @@ func (h *TextHistory) AuthoredInputsForTurn(ctx context.Context, scope conversat
 	var out []conversation.AuthoredInput
 	for _, row := range rows {
 		var source conversation.AuthoredInput
-		if err := json.Unmarshal([]byte(row), &source); err != nil || source.Bounded() == nil {
+		if err := json.Unmarshal([]byte(row), &source); err != nil {
+			return nil, fmt.Errorf("decode stored authored input: %w", err)
+		}
+		if source.Incomplete {
+			return nil, ErrConflict
+		}
+		if source.Bounded() == nil {
 			return nil, fmt.Errorf("invalid stored authored input")
 		}
 		out = append(out, source)

@@ -368,7 +368,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			}
 		},
 		observeSavedInput: func(in incoming) {
-			if restart != nil && scopeFor(b.cfg, in) == scope && in.authoredInput() != nil {
+			if restart != nil && scopeFor(b.cfg, in) == scope && in.authoredInput().Bounded() != nil {
 				restartSavedSources = append(restartSavedSources, in.id)
 			}
 		},
@@ -630,7 +630,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			if attachments != nil {
 				attachments.observe(in)
 			}
-			if in.authoredInput() != nil {
+			if in.authoredInput().Bounded() != nil {
 				savedSources = append(savedSources, in.id)
 			}
 		},

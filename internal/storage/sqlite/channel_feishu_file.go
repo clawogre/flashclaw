@@ -76,7 +76,7 @@ func (s *ChannelSession) BeginFeishuMediaTurn(ctx context.Context, key conversat
 		if err != nil {
 			return err
 		}
-		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Bounded()}
+		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}
 		if metadata.Authored == nil {
 			metadata.Authored = conversation.InitialAuthoredInput(ctx)
 		}

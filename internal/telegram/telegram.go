@@ -696,8 +696,12 @@ func (item incoming) authoredInput() *conversation.AuthoredInput {
 		for _, member := range item.album.members {
 			if member.artifactBody != "" {
 				candidate := member.authoredInput()
-				if source != nil || candidate == nil {
-					return nil // Multiple captions require preserving each source independently.
+				if candidate == nil {
+					continue
+				}
+				if source != nil {
+					// Multiple native captions cannot be represented by one source.
+					return &conversation.AuthoredInput{Incomplete: true}
 				}
 				source = candidate
 			}
@@ -707,7 +711,7 @@ func (item incoming) authoredInput() *conversation.AuthoredInput {
 	if item.messageID <= 0 || item.artifactBody == "" || item.indirect || item.callback != nil || item.menuClick != nil || item.command != "" || item.ticker != nil || item.completion != nil || item.restart {
 		return nil
 	}
-	return (&conversation.AuthoredInput{MessageID: strconv.Itoa(item.messageID), Text: item.artifactBody}).Bounded()
+	return (&conversation.AuthoredInput{MessageID: strconv.Itoa(item.messageID), Text: item.artifactBody}).Provenance()
 }
 
 func messageKey(m *models.Message) conversation.Key {
@@ -1018,7 +1022,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
 		for _, followUp := range persistableFollowUps {
 			sourceIDs = append(sourceIDs, followUp.attachmentSourceIDs()...)
-			if platformTurn && followUp.authoredInput() != nil {
+			if platformTurn && followUp.authoredInput().Bounded() != nil {
 				resumedSavedSources = append(resumedSavedSources, int64(followUp.messageID))
 			}
 			logTelegramItem(ctx, k, followUp, "follow_up", "saved")

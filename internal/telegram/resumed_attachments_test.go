@@ -26,8 +26,12 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 		name, newer                                       string
 		pendingHold, priorAttempt, referenceOnly, revoked bool
 		reviewedUnrelated                                 bool
+		originFollowUp                                    string
+		incompleteOrigin                                  bool
 	}{
 		{name: "delivery without new message"},
+		{name: "reference beside original request does not withdraw it", originFollowUp: "> 先别发（引用）"},
+		{name: "original turn long native hold", originFollowUp: strings.Repeat("补充 ", 3000) + "先别发。", incompleteOrigin: true},
 		{name: "unrelated completed message", newer: "现在是什么版本？", reviewedUnrelated: true},
 		{name: "queued hold overrides reviewed unrelated message", newer: "现在是什么版本？", reviewedUnrelated: true, pendingHold: true},
 		{name: "receipt unknown despite reviewed unrelated message", newer: "现在是什么版本？", reviewedUnrelated: true, priorAttempt: true},
@@ -57,6 +61,15 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 				created, err := jobs.CreateShellJob(ctx, scope, jobID, "synthetic fixture")
 				require.NoError(t, err)
 				require.True(t, created)
+				if tc.originFollowUp != "" {
+					row := conversation.PersistedToolTurn(ctx, key)
+					require.Positive(t, row)
+					in := conversation.UserInput{Text: tc.originFollowUp}
+					if tc.incompleteOrigin {
+						in.Authored = &conversation.AuthoredInput{MessageID: "19", Text: tc.originFollowUp}
+					}
+					require.NoError(t, store.AddUserInputs(ctx, key, row, []conversation.UserInput{in}))
+				}
 				return "Started", nil
 			}}, store, key)
 			_, err = session.ReplyWithInput(ctx, initial)
@@ -93,7 +106,7 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 			})
 			model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 				evidence := messages[len(messages)-1].Content
-				assert.Equal(t, !tc.referenceOnly, strings.Contains(evidence, "Original texts (JSON):"))
+				assert.Equal(t, !tc.referenceOnly && !tc.incompleteOrigin, strings.Contains(evidence, "Original texts (JSON):"))
 				_, control, hasReview := strings.Cut(evidence, "\n<!-- flashclaw:delivery-review ")
 				assert.Equal(t, tc.newer != "", hasReview)
 				if hasReview {
@@ -116,7 +129,7 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 			}}
 			serveShellCompletion(ctx, bot, conversation.New(model, store, key), queue, notice, nil, zap.NewNop(), media)
 			var want int32
-			if (tc.newer == "" || tc.reviewedUnrelated) && !tc.pendingHold && !tc.priorAttempt && !tc.referenceOnly && !tc.revoked {
+			if (tc.newer == "" || tc.reviewedUnrelated) && !tc.pendingHold && !tc.priorAttempt && !tc.referenceOnly && !tc.revoked && !tc.incompleteOrigin {
 				want = 1
 				require.ErrorIs(t, store.ClaimTelegramArtifactAttempt(ctx, scope, []int64{17}), sqlite.ErrTelegramArtifactAttemptExists)
 			}

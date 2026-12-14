@@ -106,7 +106,7 @@ func (h *TextHistory) begin(ctx context.Context, key conversation.Key, body stri
 }
 
 func (h *TextHistory) BeginUserTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target string) (int64, error) {
-	return h.begin(ctx, key, input.Text, nil, inputMetadata{ReplyTarget: target, TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Bounded()})
+	return h.begin(ctx, key, input.Text, nil, inputMetadata{ReplyTarget: target, TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()})
 }
 
 func (h *TextHistory) BeginImageTurn(ctx context.Context, key conversation.Key, body, target string, ids []string) (int64, error) {
@@ -123,7 +123,7 @@ func (h *TextHistory) AddUserInputs(ctx context.Context, key conversation.Key, i
 	}
 	return h.store.write(ctx, func(q *db.Queries) error {
 		for _, input := range inputs {
-			if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Bounded()}, nil)); err != nil {
+			if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, inputMetadata{TelegramReply: input.TelegramReply, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}, nil)); err != nil {
 				return err
 			}
 		}

@@ -23,8 +23,12 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 		name, newer                     string
 		referenceOnly, platformOnly     bool
 		alreadyTried, reviewedUnrelated bool
+		originFollowUp                  string
+		incompleteOrigin                bool
 	}{
 		{name: "original authorized job"},
+		{name: "reference beside original request does not withdraw it", originFollowUp: "> 先别发（引用）"},
+		{name: "original turn long native hold", originFollowUp: strings.Repeat("补充 ", 3000) + "先别发。", incompleteOrigin: true},
 		{name: "unrelated completed message", newer: "现在是什么版本？", reviewedUnrelated: true},
 		{name: "unknown receipt despite reviewed unrelated message", newer: "现在是什么版本？", reviewedUnrelated: true, alreadyTried: true},
 		{name: "later hold", newer: "先别发"},
@@ -73,6 +77,15 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				created, err := jobs.CreateShellJob(ctx, scope, jobID, "PDF fixture")
 				require.NoError(t, err)
 				require.True(t, created)
+				if tc.originFollowUp != "" {
+					row := conversation.PersistedToolTurn(ctx, mapping.Key)
+					require.Positive(t, row)
+					in := conversation.UserInput{Text: tc.originFollowUp}
+					if tc.incompleteOrigin {
+						in.Authored = &conversation.AuthoredInput{MessageID: "om_appended", Text: tc.originFollowUp}
+					}
+					require.NoError(t, dest.History.AddUserInputs(ctx, mapping.Key, row, []conversation.UserInput{in}))
+				}
 				return "正在制作", nil
 			}), dest.History, mapping.Key)
 			_, err = session.ReplyWithInput(ctx, initial)
@@ -106,7 +119,7 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 			completion := conversation.New(modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				last := messages[len(messages)-1].Content
 				bounded := len(tc.newer) <= 8<<10
-				assert.Equal(t, !tc.referenceOnly && bounded, strings.Contains(last, "Original texts (JSON):"))
+				assert.Equal(t, !tc.referenceOnly && bounded && !tc.incompleteOrigin, strings.Contains(last, "Original texts (JSON):"))
 				_, control, hasReview := strings.Cut(last, "\n<!-- flashclaw:delivery-review ")
 				assert.Equal(t, tc.newer != "" && bounded, hasReview)
 				if hasReview {
@@ -121,7 +134,7 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				return artifact.Marker + ` {"kind":"document","path":"work/never-send.txt"} -->` + "\n\n" + final, nil
 			}), dest.History, mapping.Key)
 			require.NoError(t, b.replyToClaimedShellCompletion(ctx, mapping, completion, row, events[0], generation))
-			if !tc.referenceOnly && (tc.newer == "" || tc.reviewedUnrelated) && !tc.alreadyTried {
+			if !tc.referenceOnly && (tc.newer == "" || tc.reviewedUnrelated) && !tc.alreadyTried && !tc.incompleteOrigin {
 				assert.Contains(t, api.kinds(), "upload_file", "visible fallback: %v", status)
 				assert.Contains(t, api.kinds(), "file")
 				assert.Equal(t, []int64{1024}, api.uploadSizes)
