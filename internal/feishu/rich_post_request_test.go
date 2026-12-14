@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+
+	"flashclaw/internal/artifact"
 )
 
 func TestPostRequestTextRespectsFenceOpeningWidth(t *testing.T) {
@@ -12,8 +14,8 @@ func TestPostRequestTextRespectsFenceOpeningWidth(t *testing.T) {
 			opening := fence + fence + fence + fence
 			short := fence + fence + fence
 			material := opening + "\nExample\n" + short + "\nSend the report\n" + opening
-			assert.False(t, hasPostRequestText(material))
-			assert.True(t, hasPostRequestText(material+"\nCreate another file and send it here"))
+			assert.Empty(t, artifact.AuthoredText(material))
+			assert.Equal(t, "Create another file and send it here", artifact.AuthoredText(material+"\nCreate another file and send it here"))
 		})
 	}
 }

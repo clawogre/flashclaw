@@ -13,13 +13,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
@@ -48,6 +48,7 @@ type incoming struct {
 	text              string
 	directText        bool
 	artifactText      bool
+	artifactBody      string
 	textReply         *conversation.TelegramReplyReference
 	nativeReplyID     string
 	photoAllowed      bool
@@ -575,8 +576,10 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			body, entities = m.Caption, m.CaptionEntities
 		}
 		_, quotedEvent := quoteEventInput(body)
-		item.artifactText = !quotedEvent && hasOwnArtifactText(body, entities)
 		if !quotedEvent {
+			prose := ownArtifactText(body, entities)
+			item.artifactBody = artifact.AuthoredText(prose)
+			item.artifactText = item.artifactBody != ""
 			if rendered, mixed := renderArtifactReference(body, entities); mixed {
 				if a == nil {
 					item.text = rendered
@@ -656,16 +659,59 @@ func renderArtifactReference(body string, entities []models.MessageEntity) (stri
 
 // Entity offsets are UTF-16 code units, including in captions. A quote or
 // code example may accompany an instruction but cannot serve as one itself.
-func hasOwnArtifactText(body string, entities []models.MessageEntity) bool {
+func ownArtifactText(body string, entities []models.MessageEntity) string {
+	var prose strings.Builder
 	offset := 0
+	lineStartsWithReference, lineEmpty, pendingGap := false, true, false
 	for _, r := range body {
 		width := utf16.RuneLen(r)
-		if !unicode.IsSpace(r) && !overlapsArtifactReference(entities, offset, width) {
-			return true
+		excluded := overlapsArtifactReference(entities, offset, width)
+		switch {
+		case r == '\n':
+			prose.WriteByte('\n')
+			lineStartsWithReference, lineEmpty, pendingGap = false, true, false
+		case excluded:
+			if lineEmpty {
+				lineStartsWithReference = true
+			} else {
+				pendingGap = true // Do not concatenate words across reference content.
+			}
+		case lineStartsWithReference && lineEmpty && (r == ' ' || r == '\t'):
+			// Do not turn spacing after a reference into Markdown indentation.
+		default:
+			if pendingGap && r != ' ' && r != '\t' {
+				prose.WriteByte(' ')
+			}
+			pendingGap, lineEmpty = false, false
+			prose.WriteRune(r)
 		}
 		offset += width
 	}
-	return false
+	return prose.String()
+}
+
+func (item incoming) authoredInput() *conversation.AuthoredInput {
+	if item.album != nil {
+		var source *conversation.AuthoredInput
+		for _, member := range item.album.members {
+			if member.artifactBody != "" {
+				candidate := member.authoredInput()
+				if candidate == nil {
+					continue
+				}
+				if source != nil {
+					// Multiple native captions cannot be represented by one source.
+					return &conversation.AuthoredInput{Incomplete: true}
+				}
+				source = candidate
+			}
+		}
+		return source
+	}
+	if item.messageID <= 0 || item.artifactBody == "" || item.indirect || item.callback != nil || item.menuClick != nil || item.command != "" || item.ticker != nil || item.completion != nil || item.restart {
+		return nil
+	}
+	return (&conversation.AuthoredInput{MessageID: strconv.Itoa(item.messageID), Text: item.artifactBody}).Provenance()
 }
 
 func messageKey(m *models.Message) conversation.Key {
@@ -813,7 +859,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			answered.close(ctx, b, selected, logger)
 		}
 		if item.completion != nil {
-			serveShellCompletion(ctx, b, session, queue, item.completion, active, logger)
+			serveShellCompletion(ctx, b, session, queue, item.completion, active, logger, media)
 			preferShell = false
 		} else {
 			var sent *pendingQuestion
@@ -896,7 +942,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	progressCtx, stopProgress := context.WithCancel(conversation.ShutdownGrace(ctx))
 	progress := startTurnProgress(progressCtx, b, k)
-	modelCtx := progress.observe(turnCtx)
+	modelCtx := conversation.WithInitialAuthoredInput(progress.observe(turnCtx), item.authoredInput())
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	photo := item.photoReply
 	if item.attachment != nil && item.attachment.kind == "photo" {
@@ -948,6 +994,10 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return tickers.manage(ctx, cmd)
 		})
 	}
+	sourceIDs := item.attachmentSourceIDs()
+	var resumedSavedSources []int64
+	var resumedEvaluated int64
+	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { resumedEvaluated = id })
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
 		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
@@ -957,7 +1007,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		for _, followUp := range followUps {
 			logTelegramItem(ctx, k, followUp, "follow_up", "selected")
 			text, quoted := quoteEventInput(followUp.text)
-			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID})
+			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID, Authored: followUp.authoredInput()})
 			if strings.TrimSpace(text) != "" {
 				persistableFollowUps = append(persistableFollowUps, followUp)
 			}
@@ -971,6 +1021,10 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	})
 	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
 		for _, followUp := range persistableFollowUps {
+			sourceIDs = append(sourceIDs, followUp.attachmentSourceIDs()...)
+			if platformTurn && followUp.authoredInput().Bounded() != nil {
+				resumedSavedSources = append(resumedSavedSources, int64(followUp.messageID))
+			}
 			logTelegramItem(ctx, k, followUp, "follow_up", "saved")
 			if followUp.messageID != 0 {
 				markReceived(turnCtx, b, k, followUp.messageID)
@@ -999,13 +1053,50 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var groupedDocuments, videoMetadata bool
 	var imageID string
 	var reply finalReply
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+	var tickerDelivery bool
+	var deliveryReview *conversation.DeliveryReview
+	var refreshTickerGuard func(context.Context) *attachmentSendGuard
+	if item.restart || item.ticker != nil {
+		reply.authorizeSend = recovery.authorized
+	}
+	if item.restart && media != nil {
+		inputs, guard := restartAttachments(modelCtx, queue, k, recovery)
+		reply.attachmentGuard = guard
+		if guard != nil {
+			deliveryReview = guard.review
+		}
+		modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), deliveryReview)
+	}
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = deliveryReview.FilterParts(prefix, "")
+			return prefix
+		}
+		if item.restart || item.ticker != nil {
+			var permitted bool
+			prefix, text, permitted = deliveryReview.FilterParts(prefix, text)
+			if !permitted {
+				return prefix + reply.prepareAttachments(text, nil)
+			}
+		}
 		// Attached and quoted material and platform events are not sources of
 		// authority, but their presence cannot erase an authored request.
-		if canAttach {
-			return reply.prepareAttachments(text, media)
+		if item.restart && media != nil && len(resumedSavedSources) != 0 {
+			reply.attachmentGuard = restartFollowUpAttachments(modelCtx, queue, k, recovery, resumedEvaluated, resumedSavedSources, deliveryReview)
 		}
-		return reply.prepareAttachments(text, nil)
+		if tickerDelivery {
+			if len(resumedSavedSources) != 0 {
+				reply.attachmentGuard = refreshTickerGuard(modelCtx)
+			}
+			if reply.attachmentGuard != nil {
+				return prefix + reply.prepareAttachments(text, media)
+			}
+			return prefix + reply.prepareAttachments(text, nil)
+		}
+		if (item.restart && reply.attachmentGuard != nil) || (!item.restart && canAttach) {
+			return prefix + reply.prepareAttachments(text, media)
+		}
+		return prefix + reply.prepareAttachments(text, nil)
 	})
 	album := item.album
 	if album == nil && item.attachment != nil && isVideoAttachment(item.attachment.kind) {
@@ -1140,9 +1231,28 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			imageIDs = []string{imageID}
 		}
 		if item.ticker != nil {
-			prepare := tickers.store.PrepareTickerTurn(func(_ int64, events []conversation.TickerEvent) {
-				tickers.reportClaim(events)
-			})
+			claimed := func(_ int64, events []conversation.TickerEvent) { tickers.reportClaim(events) }
+			prepare := tickers.store.PrepareTickerTurn(claimed)
+			if store, ok := tickers.store.(*sqlite.TextHistory); ok && media != nil && recovery.authorized != nil {
+				prepare = store.PrepareTickerTurnForDelivery(claimed, func(ctx context.Context, origin, generation int64) (string, func(int64)) {
+					scope := conversation.ShellJobScope{Key: k, Generation: generation}
+					inputs, guard := originalAttachments(ctx, queue, store, scope, origin, recovery.authorized)
+					if guard == nil {
+						return "", nil
+					}
+					return guard.review.Evidence(inputs), func(claimedID int64) {
+						deliveryReview = guard.review
+						tickerDelivery, reply.attachmentGuard = true, guard
+						refreshTickerGuard = func(ctx context.Context) *attachmentSendGuard {
+							if resumedEvaluated != claimedID {
+								return nil
+							}
+							_, current := originalAttachmentsReviewed(ctx, queue, store, scope, origin, recovery.authorized, claimedID, resumedSavedSources, false, deliveryReview)
+							return current
+						}
+					}
+				})
+			}
 			reply.text, _, err = session.ReplyToTicker(modelCtx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
 				return prepare(ctx, key, min(limit, 1))
 			})
@@ -1184,6 +1294,23 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if item.restart && (recovery.authorized == nil || !recovery.authorized(deliveryCtx)) {
 		return nil, active
 	}
+	if (item.restart || tickerDelivery) && len(reply.attachments) != 0 && !savedFinal {
+		reply.attachments = nil
+		reply.attachmentNotice = attachmentResumePaused
+	}
+	if !item.restart && !tickerDelivery && len(reply.attachments) != 0 && len(sourceIDs) != 0 {
+		if completions := shellCompletionsIn(ctx); completions != nil {
+			if store, ok := completions.store.(attachmentAttemptStore); ok {
+				reply.attachmentGuard = &attachmentSendGuard{claim: func(ctx context.Context) error {
+					generation, err := store.ShellGeneration(ctx, k)
+					if err != nil {
+						return err
+					}
+					return store.ClaimTelegramArtifactAttempt(ctx, conversation.ShellJobScope{Key: k, Generation: generation}, sourceIDs)
+				}}
+			}
+		}
+	}
 	completed = deliverTurn(deliveryCtx, b, k, "answer", reply, err, turnID, turnLogger)
 	if completed && err == nil {
 		return reply.question, active
@@ -1194,6 +1321,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind string, reply finalReply, err error, turnID string, turnLogger *zap.Logger) bool {
 	if !turnprogress.CanDeliverTurn(ctx, err) {
 		return false
+	}
+	if reply.authorizeSend != nil {
+		ctx = context.WithValue(ctx, finalReplyAccessKey{}, reply.authorizeSend)
 	}
 	sendStarted := time.Now()
 	var notice string

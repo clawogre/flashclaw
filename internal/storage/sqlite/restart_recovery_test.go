@@ -12,6 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 )
 
 func TestRestartRecoveryStorage(t *testing.T) {
@@ -170,6 +171,78 @@ func TestRestartOriginIsScopedAndInvalidatedByReset(t *testing.T) {
 			require.True(t, claimed)
 			receipt.InterruptedTurnRowID = tc.want
 			assert.Equal(t, receipt, got)
+		})
+	}
+}
+
+func TestRestartRecoveryFollowsOnlyUnambiguousClaimedShellOrigins(t *testing.T) {
+	for _, tc := range []struct {
+		name                     string
+		origins                  []int
+		ordinary, reset, follows bool
+	}{
+		{name: "one job", origins: []int{0}, follows: true},
+		{name: "two jobs for one task", origins: []int{0, 0}, follows: true},
+		{name: "two different tasks", origins: []int{0, 1}},
+		{name: "unattributed old job", origins: []int{0, -1}},
+		{name: "event consumed in ordinary turn", origins: []int{0}, ordinary: true},
+		{name: "reset before restarting", origins: []int{0}, reset: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, path := fixtureStore(t)
+			identity := Identity{Channel: "telegram", Connector: "bot:1", Principal: "2", ChatKind: "group", Chat: "-3", Thread: "topic:4"}
+			scope, err := store.Resolve(ctx, identity, nil, allowFixture)
+			require.NoError(t, err)
+			var original [2]int64
+			completeJob := func(origin int64) {
+				t.Helper()
+				id := generatedid.New(generatedid.Job)
+				require.NoError(t, store.startJob(ctx, scope, 0, id, "fixture", origin))
+				require.NoError(t, store.FinishJob(ctx, scope, 0, conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: new(0)}))
+			}
+			for i := range original {
+				original[i], err = store.StartTurn(ctx, scope, Input{Body: "make fixture result"}, false, time.Now())
+				require.NoError(t, err)
+				for _, task := range tc.origins {
+					if task == i {
+						completeJob(original[i])
+					}
+				}
+				require.NoError(t, store.FinishTurn(ctx, scope, original[i], "unfinished", nil, time.Now()))
+			}
+			for _, task := range tc.origins {
+				if task < 0 {
+					completeJob(0)
+				}
+			}
+			target := EventTarget{Now: time.Now()}
+			if tc.ordinary {
+				target.TurnID, err = store.StartTurn(ctx, scope, Input{Body: "new ordinary input"}, false, time.Now())
+				require.NoError(t, err)
+			}
+			interrupted, events, err := store.ClaimJobExits(ctx, scope, target, len(tc.origins))
+			require.NoError(t, err)
+			require.Len(t, events, len(tc.origins))
+			require.Positive(t, interrupted)
+			marker := NewChannels(store, MediaRoots{}).RestartRecovery(identity, allowFixture)
+			require.NoError(t, marker.Save(ctx, conversation.RecoveryProgress{InterruptedTurnRowID: interrupted}))
+			if tc.reset {
+				require.NoError(t, store.Reset(ctx, scope, time.Now()))
+			}
+			reopened, err := OpenExisting(ctx, path)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, reopened.Close()) }()
+			progress, claimed, err := NewChannels(reopened, MediaRoots{}).RestartRecovery(identity, allowFixture).Claim(ctx)
+			require.NoError(t, err)
+			require.True(t, claimed)
+			want := interrupted
+			if tc.follows {
+				want = original[0]
+			} else if tc.reset {
+				want = 0
+			}
+			assert.Equal(t, want, progress.InterruptedTurnRowID)
 		})
 	}
 }

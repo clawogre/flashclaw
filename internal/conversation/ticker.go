@@ -50,14 +50,16 @@ func ValidTickerName(name string) bool {
 }
 
 type TickerEvent struct {
-	ID          int64                `json:"-"`
-	Announced   bool                 `json:"-"`
-	Last        bool                 `json:"-"`
-	Name        string               `json:"name"`
-	Description string               `json:"description"`
-	ScheduledAt time.Time            `json:"scheduled_at"`
-	Command     *string              `json:"command,omitempty"`
-	Result      *TickerCommandResult `json:"result,omitempty"`
+	// OriginTurnID is native storage provenance only, not event text or authority.
+	OriginTurnID int64                `json:"-"`
+	ID           int64                `json:"-"`
+	Announced    bool                 `json:"-"`
+	Last         bool                 `json:"-"`
+	Name         string               `json:"name"`
+	Description  string               `json:"description"`
+	ScheduledAt  time.Time            `json:"scheduled_at"`
+	Command      *string              `json:"command,omitempty"`
+	Result       *TickerCommandResult `json:"result,omitempty"`
 }
 
 // TickerCommandStore provides the schedule operations used by TickerCommand.

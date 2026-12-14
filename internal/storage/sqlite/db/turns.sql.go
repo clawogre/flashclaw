@@ -51,6 +51,28 @@ func (q *Queries) AppendToolRound(ctx context.Context, arg AppendToolRoundParams
 	return err
 }
 
+const claimTelegramArtifactAttempt = `-- name: ClaimTelegramArtifactAttempt :execrows
+INSERT INTO telegram_artifact_attempts (conversation_id,source_message_id)
+SELECT c.id,CAST(?1 AS INTEGER)
+FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
+WHERE h.channel='telegram' AND c.id=?2 AND c.generation=?3
+ON CONFLICT DO NOTHING
+`
+
+type ClaimTelegramArtifactAttemptParams struct {
+	SourceMessageID int64
+	ConversationID  int64
+	Generation      int64
+}
+
+func (q *Queries) ClaimTelegramArtifactAttempt(ctx context.Context, arg ClaimTelegramArtifactAttemptParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimTelegramArtifactAttempt, arg.SourceMessageID, arg.ConversationID, arg.Generation)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const finishTurn = `-- name: FinishTurn :execrows
 UPDATE turns SET state=?1, final_text=?2, ended_at=?3
 WHERE id=?4 AND conversation_id=?5 AND state='running'
@@ -89,6 +111,49 @@ func (q *Queries) GetRunningTurnID(ctx context.Context, conversationID int64) (i
 	return id, err
 }
 
+const hasNewerAuthoredInput = `-- name: HasNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=?1 AND t.id>?2
+      AND i.input_source='user'
+      AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
+) AS INTEGER)
+`
+
+type HasNewerAuthoredInputParams struct {
+	ConversationID int64
+	OriginTurnID   int64
+}
+
+func (q *Queries) HasNewerAuthoredInput(ctx context.Context, arg HasNewerAuthoredInputParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasNewerAuthoredInput, arg.ConversationID, arg.OriginTurnID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const hasOtherNewerAuthoredInput = `-- name: HasOtherNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=?1 AND t.id>?2
+      AND t.id<>?3 AND i.input_source='user'
+      AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
+) AS INTEGER)
+`
+
+type HasOtherNewerAuthoredInputParams struct {
+	ConversationID  int64
+	OriginTurnID    int64
+	EvaluatedTurnID int64
+}
+
+func (q *Queries) HasOtherNewerAuthoredInput(ctx context.Context, arg HasOtherNewerAuthoredInputParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasOtherNewerAuthoredInput, arg.ConversationID, arg.OriginTurnID, arg.EvaluatedTurnID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertToolCall = `-- name: InsertToolCall :exec
 INSERT INTO tool_calls (turn_id,step_seq,position,provider_call_id,tool_name,arguments)
 VALUES (?1,?2,?3,?4,?5,?6)
@@ -113,6 +178,45 @@ func (q *Queries) InsertToolCall(ctx context.Context, arg InsertToolCallParams) 
 		arg.Arguments,
 	)
 	return err
+}
+
+const listAuthoredTurnInputs = `-- name: ListAuthoredTurnInputs :many
+SELECT CAST(json_extract(i.input_metadata, '$.authored') AS TEXT) AS authored
+FROM turn_steps i JOIN turns t ON t.id=i.turn_id
+JOIN conversations c ON c.id=t.conversation_id
+WHERE t.conversation_id=?1 AND t.id=?2
+  AND t.generation=c.generation AND c.generation=?3 AND i.input_source='user'
+  AND json_type(i.input_metadata, '$.authored')='object'
+ORDER BY i.seq
+`
+
+type ListAuthoredTurnInputsParams struct {
+	ConversationID int64
+	TurnID         int64
+	Generation     int64
+}
+
+func (q *Queries) ListAuthoredTurnInputs(ctx context.Context, arg ListAuthoredTurnInputsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAuthoredTurnInputs, arg.ConversationID, arg.TurnID, arg.Generation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var authored string
+		if err := rows.Scan(&authored); err != nil {
+			return nil, err
+		}
+		items = append(items, authored)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const listHistory = `-- name: ListHistory :many
@@ -151,6 +255,68 @@ func (q *Queries) ListHistory(ctx context.Context, arg ListHistoryParams) ([]Tur
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.Generation,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listLaterDeliveryInputs = `-- name: ListLaterDeliveryInputs :many
+SELECT t.id AS turn_id, i.seq, t.state, CAST(COALESCE(t.generation, -1) AS INTEGER) AS generation,
+    CAST(COALESCE(json_extract(i.input_metadata, '$.authored'), '') AS TEXT) AS authored
+FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+JOIN conversations c ON c.id=t.conversation_id
+WHERE t.conversation_id=?1 AND c.generation=?2
+  AND t.id>?3 AND t.id<>?4 AND i.input_source='user'
+  AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
+ORDER BY t.id, i.seq LIMIT ?5
+`
+
+type ListLaterDeliveryInputsParams struct {
+	ConversationID  int64
+	Generation      int64
+	OriginTurnID    int64
+	EvaluatedTurnID int64
+	MaxRows         int64
+}
+
+type ListLaterDeliveryInputsRow struct {
+	TurnID     int64
+	Seq        int64
+	State      string
+	Generation int64
+	Authored   string
+}
+
+func (q *Queries) ListLaterDeliveryInputs(ctx context.Context, arg ListLaterDeliveryInputsParams) ([]ListLaterDeliveryInputsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLaterDeliveryInputs,
+		arg.ConversationID,
+		arg.Generation,
+		arg.OriginTurnID,
+		arg.EvaluatedTurnID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLaterDeliveryInputsRow
+	for rows.Next() {
+		var i ListLaterDeliveryInputsRow
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.Seq,
+			&i.State,
+			&i.Generation,
+			&i.Authored,
 		); err != nil {
 			return nil, err
 		}

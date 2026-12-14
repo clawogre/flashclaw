@@ -4,7 +4,9 @@ import (
 	"context"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -115,6 +117,100 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 			if assert.Equal(t, tc.want, fixture.kinds()) && tc.priorAttempt {
 				assert.Contains(t, fixture.calls[0].content, "已登记过附件投递尝试")
 			}
+		})
+	}
+}
+
+func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
+	for _, tc := range []struct {
+		name, followUp, later  string
+		priorAttempt, reviewed bool
+	}{
+		{name: "original request"},
+		{name: "latest message says hold", later: "先别发"},
+		{name: "unrelated saved message", later: "现在是什么版本？", reviewed: true},
+		{name: "continue with same reviewed snapshot", later: "现在是什么版本？", reviewed: true, followUp: "Please still send the report here."},
+		{name: "processed continuation", followUp: "Please still send the report here."},
+		{name: "processed correction", followUp: "先别发"},
+		{name: "processed continuation cannot replay unknown receipt", followUp: "Please still send the report here.", priorAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			store, channels := storetest.Open(t, t.TempDir())
+			mapping := seedShellRecoveryMapping(t, store, "oc_private", false)
+			bound := bindFeishuFixture(t, channels, mapping.Scope)
+			origin := conversation.UserInput{Text: "Create and send the report", Authored: &conversation.AuthoredInput{MessageID: "om_origin", Text: "Create and send the report"}}
+			setup := modelFunc(func(request context.Context, _ []conversation.Message) (string, error) {
+				_, err := (conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check report", Interval: "3m", ExpiresIn: "3m"}).Execute(request, bound.History, mapping.Key, tickerHandoffDue.Add(-3*time.Minute))
+				return "scheduled", err
+			})
+			_, err := conversation.New(setup, bound.History, mapping.Key).ReplyWithInput(ctx, origin)
+			require.NoError(t, err)
+			if tc.later != "" {
+				id, err := bound.History.BeginUserTurn(ctx, mapping.Key, conversation.UserInput{Text: tc.later, Authored: &conversation.AuthoredInput{MessageID: "om_later", Text: tc.later}}, "")
+				require.NoError(t, err)
+				require.NoError(t, bound.History.FinishTurn(ctx, mapping.Key, id, "收到"))
+			}
+			fireHandoffFixture(t, store, mapping)
+			workspace := t.TempDir()
+			fixtureArtifactPDF(t, workspace, "report.pdf", 1024)
+			if tc.priorAttempt {
+				turn := newArtifactTurn(workspace, nil, mapping.Scope, incoming{})
+				turn.observeSource("om_origin")
+				require.NoError(t, turn.claimDelivery())
+			}
+			var q *inbox
+			fixture := new(artifactFixture)
+			api := fixture.client(t, mapping.Scope.ChatID)
+			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(), artifactAPI: api,
+				timerPost: func(ctx context.Context, chat, id, content string) error {
+					return createPost(ctx, api, chat, id, content)
+				},
+				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+					var inputs []string
+					encode := func() ([]byte, error) { return []byte("{}"), nil }
+					_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { inputs = append(inputs, batch...) }, encode, encode)
+					if err != nil {
+						return "", err
+					}
+					require.Len(t, inputs, 1)
+					assert.Contains(t, inputs[0], "Original texts (JSON):")
+					_, control, hasReview := strings.Cut(inputs[0], "\n<!-- flashclaw:delivery-review ")
+					assert.Equal(t, tc.later != "", hasReview)
+					work, release, err := conversation.DispatchModelRequest(ctx)
+					if err != nil {
+						return "", err
+					}
+					defer release()
+					if tc.followUp != "" {
+						q.mu.Lock()
+						q.enqueue(mapping.Scope, laneWork{message: incoming{chat: mapping.Scope.ChatID, id: "om_continue", text: tc.followUp, artifactText: true, privateAuthorized: true}})
+						q.mu.Unlock()
+						batch, err := conversation.TakeFollowUps(work)
+						require.NoError(t, err)
+						require.Equal(t, []string{tc.followUp}, batch)
+					}
+					conversation.MarkValidatedFinal(work)
+					if tc.followUp == "先别发" {
+						return conversation.FilterFinalReply(work, "收到，先不发。"), nil
+					}
+					text := artifactFinal("document", "report.pdf")
+					if tc.reviewed {
+						text = "<!-- flashclaw:delivery-review " + control + "\n" + text
+					}
+					return conversation.FilterFinalReply(work, text), nil
+				}),
+			}
+			q = newInbox(ctx, b.cfg, b.turn)
+			q.handleTimer = b.timerTurn
+			defer q.close()
+			require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+			q.workers.Wait()
+			want := []string{"post"}
+			if (tc.later == "" || tc.reviewed) && !tc.priorAttempt && tc.followUp != "先别发" {
+				want = append(want, "upload_file", "file")
+			}
+			assert.Equal(t, want, fixture.kinds())
 		})
 	}
 }

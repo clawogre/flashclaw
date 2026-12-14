@@ -96,6 +96,7 @@ type SessionTicker struct {
 	NextAt         int64
 	ExpiresAt      sql.NullInt64
 	Command        sql.NullString
+	OriginTurnID   int64
 }
 
 type ShellJob struct {
@@ -112,6 +113,11 @@ type ShellJob struct {
 	OriginTurnID      int64
 }
 
+type TelegramArtifactAttempt struct {
+	ConversationID  int64
+	SourceMessageID int64
+}
+
 type TickerEvent struct {
 	ID                int64
 	ConversationID    int64
@@ -122,6 +128,7 @@ type TickerEvent struct {
 	AnnounceAttempted int64
 	Command           sql.NullString
 	CommandResult     sql.NullString
+	OriginTurnID      int64
 }
 
 type ToolCall struct {

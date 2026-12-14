@@ -131,7 +131,7 @@ func TestScopedPollingBindsAuthorizedNativeTopic(t *testing.T) {
 	require.Len(t, history, 2)
 	require.Len(t, history[1].Steps, 1)
 	assert.Equal(t, "second", history[1].Steps[0].Body)
-	assert.JSONEq(t, `{"native_reply_id":"10","telegram_reply":{"Text":"first"}}`, string(history[1].Steps[0].Metadata))
+	assert.JSONEq(t, `{"native_reply_id":"10","telegram_reply":{"Text":"first"},"authored":{"message_id":"12","text":"second"}}`, string(history[1].Steps[0].Metadata))
 	key.ThreadID = 8
 	_, err = store.Lookup(ctx, topicIdentity(botID, actor, key), authorize)
 	assert.ErrorIs(t, err, sqlite.ErrNotFound)

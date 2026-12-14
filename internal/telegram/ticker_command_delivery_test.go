@@ -27,7 +27,8 @@ func TestTelegramTickerCommandAuthorityAndDelivery(t *testing.T) {
 	lane := bindTestLane(t, database, channels, tickerTestKey)
 	ctx, requests, provider := tickerTestModel(t, "openai")
 	queue, outputs, tickers := startTickerTopic(t, ctx, provider, lane.History, lane.History)
-	require.True(t, queue.enqueue(incoming{messageID: 1, directText: true, text: "Run the synthetic command in three minutes"}))
+	const request = "Run the synthetic command in three minutes"
+	require.True(t, queue.enqueue(incoming{messageID: 1, directText: true, text: request, artifactBody: request}))
 	first := waitTicker(t, ctx, requests)
 	const args = `{"action":"set","name":"shell","interval":"3m","expires_in":"3m","description":"synthetic fixture","command":"  synthetic-telegram-command\n# *fixture*  "}`
 	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"set", "manage_ticker", args}}}
@@ -50,7 +51,12 @@ func TestTelegramTickerCommandAuthorityAndDelivery(t *testing.T) {
 	require.Equal(t, "sendMessage", list.method)
 	require.Empty(t, list.form.Get("parse_mode"))
 	require.Contains(t, list.form.Get("text"), *saved.Command)
-	pollTestTicker(t, ctx, lane, tickers, tickerTestStart.Add(3*time.Minute))
+	lane.fire(t, ctx, tickerTestStart.Add(3*time.Minute), 1, 1)
+	events, err := database.TickerEvents(ctx, lane.scope, 1, false)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, history[0].ID, events[0].OriginTurnID, "native timer dispatch must retain its authored origin")
+	tickers.notify()
 	timer := waitTicker(t, ctx, requests)
 	require.Equal(t, *saved.Command, waitTicker(t, ctx, runs))
 	require.Contains(t, timer.items[len(timer.items)-1].text, stdout)

@@ -11,6 +11,7 @@ import (
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/config"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
@@ -60,10 +61,11 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	}
 	mentioned, unsupported := false, false
 	var media postMediaBatch
+	authored := []string{body.Title}
 	ownText := strings.TrimSpace(body.Title) != ""
 	lines := []string{body.Title}
 	for _, paragraph := range body.Content {
-		var line strings.Builder
+		var line, ownLine strings.Builder
 		for _, node := range paragraph {
 			switch node.Tag {
 			case "at":
@@ -86,10 +88,11 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 					media.isImage = append(media.isImage, false)
 				}
 			case "text", "a", "md":
-				// A code fence or blockquote in a markdown node is material,
-				// not itself a delivery request.
-				if node.Tag == "text" && strings.TrimSpace(node.Text) != "" || node.Tag == "md" && hasPostRequestText(node.Text) {
+				if node.Tag == "text" && strings.TrimSpace(node.Text) != "" || node.Tag == "md" && artifact.AuthoredText(node.Text) != "" {
 					ownText = true
+				}
+				if node.Tag != "a" {
+					ownLine.WriteString(node.Text)
 				}
 				line.WriteString(node.Text)
 			case "":
@@ -98,6 +101,7 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 			}
 		}
 		lines = append(lines, line.String())
+		authored = append(authored, ownLine.String())
 	}
 	if in.group && !mentioned && !slices.Contains(cfg.GroupNoMentionChatIDs, in.chat) {
 		return incoming{}
@@ -125,7 +129,11 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	}
 	original := in.text
 	in.quoteText()
-	in.artifactText = ownText && in.text == original
+	in.artifactPostBody = new("")
+	if in.text == original {
+		*in.artifactPostBody = artifact.AuthoredText(strings.Join(authored, "\n"))
+		in.artifactText = ownText
+	}
 	if !withinTextLimit(in.text) {
 		return incoming{}
 	}
@@ -135,28 +143,6 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 		}
 	}
 	return in
-}
-
-func hasPostRequestText(markdown string) bool {
-	var fence byte
-	var fenceWidth int
-	for line := range strings.SplitSeq(markdown, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
-			marker := trimmed[0]
-			width := len(trimmed) - len(strings.TrimLeft(trimmed, string(marker)))
-			if fence == 0 {
-				fence, fenceWidth = marker, width
-			} else if fence == marker && width >= fenceWidth && width == len(trimmed) {
-				fence = 0
-			}
-			continue
-		}
-		if fence == 0 && trimmed != "" && !strings.HasPrefix(trimmed, ">") && !strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "\t") {
-			return true
-		}
-	}
-	return false
 }
 
 func richPostFileBody(node richPostNode) *string {

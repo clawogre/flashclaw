@@ -111,6 +111,44 @@ func (q *Queries) ListRestartRecovery(ctx context.Context, arg ListRestartRecove
 	return items, nil
 }
 
+const listRestartShellEventSnapshots = `-- name: ListRestartShellEventSnapshots :many
+SELECT CAST(COALESCE(i.input_metadata,'') AS TEXT) AS snapshot
+FROM turn_steps i JOIN turns t ON t.id=i.turn_id
+WHERE t.conversation_id=?1 AND t.id=?2
+    AND i.input_source='shell_completion'
+    AND EXISTS (SELECT 1 FROM turn_steps head WHERE head.turn_id=t.id AND head.seq=0 AND head.input_source='shell_completion')
+    AND NOT EXISTS (SELECT 1 FROM turn_steps inp WHERE inp.turn_id=t.id AND inp.input_source IN ('user','ticker'))
+ORDER BY i.seq
+`
+
+type ListRestartShellEventSnapshotsParams struct {
+	ConversationID int64
+	TurnRowID      int64
+}
+
+func (q *Queries) ListRestartShellEventSnapshots(ctx context.Context, arg ListRestartShellEventSnapshotsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRestartShellEventSnapshots, arg.ConversationID, arg.TurnRowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, snapshot)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordRestartProgress = `-- name: RecordRestartProgress :exec
 UPDATE restart_recovery SET message_id = ?, displayed_text = ?
 WHERE conversation_id = ?
