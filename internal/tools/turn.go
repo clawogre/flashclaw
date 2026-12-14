@@ -77,8 +77,17 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 		})
 		return &TurnTools{ctx: ctx, bound: active}
 	}
+	telegram, _ := ctx.Value(telegramTurnKey{}).(bool)
 	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
-	if completionOnly {
+	completionOwner, _ := ctx.Value(completionOwnerKey{}).(func(context.Context) bool)
+	if telegram && completionOnly && completionOwner != nil {
+		// A completion gets scoped workspace tools only while its claimed
+		// conversation still owns this generation, as on restart.
+		recoveryOwner = completionOwner
+		if !recoveryOwner(ctx) {
+			return nil
+		}
+	} else if completionOnly {
 		base = nil
 	}
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
@@ -98,7 +107,6 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 			return importImageResult(ctx, store, base, nil, args)
 		}})
 	}
-	telegram, _ := ctx.Value(telegramTurnKey{}).(bool)
 	if recoveryOwner != nil && !telegram {
 		// Feishu exposes only tools explicitly wrapped for its native mapping.
 		base = nil
@@ -129,6 +137,13 @@ type shellCompletionTurnKey struct{}
 // WithShellCompletion restricts execution to the capabilities of a completion-only turn.
 func WithShellCompletion(ctx context.Context) context.Context {
 	return WithShellCompletionOnly(WithTelegramTurn(ctx))
+}
+
+type completionOwnerKey struct{}
+
+// WithScopedShellCompletion uses the verified conversation's actual bindings.
+func WithScopedShellCompletion(ctx context.Context, owns func(context.Context) bool) context.Context {
+	return context.WithValue(WithShellCompletion(ctx), completionOwnerKey{}, owns)
 }
 
 // WithShellCompletionOnly disables the workspace tool set for a completion turn.
@@ -265,7 +280,7 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 		return skip("context_ended", errors.New("tool call canceled"))
 	}
 	if t.recoveryOwner != nil && !t.recoveryOwner(t.ctx) {
-		return skip("recovery_scope_unavailable", errors.New("the original recovery scope is no longer available"))
+		return skip("recovery_scope_unavailable", errors.New("the original conversation scope is no longer available"))
 	}
 	if t.shellDisabled && name == ExecShellName {
 		return skip("shell_session_unavailable", errors.New("shell execution is unavailable for this turn because its persistent session ID could not be resolved"))
