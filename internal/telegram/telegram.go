@@ -1017,7 +1017,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			})
 			if hasVideo(group) {
 				videoMetadata, imageGroupID = true, group.ID
-				item.text, imageIDs = videoGroupText(group, "")
+				item.text, imageIDs = videoGroupText(group, album, "")
 			} else if group.Kind == "photo" {
 				imageIDs, imageGroupID = groupReferences(group), group.ID
 				item.text = album.caption()
@@ -1031,7 +1031,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		err = restoreErr
 		if err == nil && hasVideo(group) {
 			videoMetadata, imageGroupID = true, group.ID
-			item.text, imageIDs = videoGroupText(group, item.text)
+			item.text, imageIDs = videoGroupText(group, nil, item.text)
 		} else if err == nil {
 			switch group.Kind {
 			case "photo":
