@@ -106,7 +106,8 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 							assert.Contains(t, last.Content, "synthetic timer task")
 							return tickerFixtureResponse(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"timer set"}}]}`), nil
 						case 3:
-							for _, name := range []string{"query_shell", "read_file", "write_file", "import_image"} {
+							assert.Contains(t, names, "query_shell")
+							for _, name := range []string{"exec_shell", "read_file", "write_file", "import_image"} {
 								assert.NotContains(t, names, name)
 							}
 							assert.Equal(t, "user", last.Role)

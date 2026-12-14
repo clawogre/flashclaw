@@ -17,28 +17,29 @@ import (
 )
 
 type incoming struct {
-	command           chatcommands.Name
-	menu              *menuClick
-	chat              string
-	id                string
-	text              string
-	image             bool
-	imageKey          string
-	postMedia         *postMediaBatch
-	postNotice        string
-	fileBody          *string
-	fileParent        string
-	fileErr           error
-	receiptChecked    bool
-	replyUUIDSuffix   string
-	group             bool
-	privateAuthorized bool
-	artifactText      bool
-	artifactPostBody  *string
-	quotedTimer       bool
-	questionClick     *questionClick
-	questionContext   string
-	nativeReplyID     string
+	command             chatcommands.Name
+	menu                *menuClick
+	chat                string
+	id                  string
+	text                string
+	image               bool
+	imageKey            string
+	postMedia           *postMediaBatch
+	postNotice          string
+	fileBody            *string
+	fileParent          string
+	fileErr             error
+	receiptChecked      bool
+	replyUUIDSuffix     string
+	artifactTimerTurnID int64
+	group               bool
+	privateAuthorized   bool
+	artifactText        bool
+	artifactPostBody    *string
+	quotedTimer         bool
+	questionClick       *questionClick
+	questionContext     string
+	nativeReplyID       string
 }
 
 func (in incoming) authoredInput() *conversation.AuthoredInput {

@@ -28,3 +28,25 @@ func TestNativeArtifactAuthorshipUsesEntityRangesAndAlbumMember(t *testing.T) {
 	require.True(t, ok)
 	assert.Nil(t, item.authoredInput())
 }
+
+func TestNativeArtifactAuthorshipKeepsProseAroundReferences(t *testing.T) {
+	for _, tc := range []struct {
+		body, want string
+		kind       models.MessageEntityType
+		start, n   int
+	}{
+		{"Example      Send my report", "Send my report", models.MessageEntityTypePre, 0, 7},
+		{"Send my report Example", "Send my report", models.MessageEntityTypeBlockquote, 15, 7},
+		{"Example", "", models.MessageEntityTypeCode, 0, 7},
+		{"Send😀draft report", "Send report", models.MessageEntityTypeCode, 4, 7},
+	} {
+		t.Run(tc.body, func(t *testing.T) {
+			m := &models.Message{ID: 15, From: &models.User{ID: 1}, Chat: models.Chat{ID: -3, Type: models.ChatTypeSupergroup},
+				Text: tc.body, Entities: []models.MessageEntity{{Type: tc.kind, Offset: tc.start, Length: tc.n}}}
+			_, item, ok := route(m, -3, 1, 4, "", nil)
+			require.True(t, ok)
+			assert.Equal(t, tc.want, item.artifactBody)
+			assert.Equal(t, tc.want != "", item.artifactText)
+		})
+	}
+}
