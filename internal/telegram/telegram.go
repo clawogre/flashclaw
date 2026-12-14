@@ -12,6 +12,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
+	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -44,6 +46,7 @@ type incoming struct {
 	dropPreview       string
 	text              string
 	directText        bool
+	artifactText      bool
 	textReply         *conversation.TelegramReplyReference
 	nativeReplyID     string
 	photoAllowed      bool
@@ -571,6 +574,14 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			}
 			return false
 		})
+	if item.command == "" && m.ForwardOrigin == nil && !m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline {
+		body, entities := m.Text, m.Entities
+		if a != nil {
+			body, entities = m.Caption, m.CaptionEntities
+		}
+		_, quotedEvent := quoteEventInput(body)
+		item.artifactText = !quotedEvent && hasOwnArtifactText(body, entities)
+	}
 	key := messageKey(m)
 	if a == nil && item.command == "" && item.text != "" {
 		if item.directText {
@@ -587,6 +598,26 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 		}
 	}
 	return key, item, true
+}
+
+// Entity offsets are UTF-16 code units, including in captions. A quote or
+// code example may accompany an instruction but cannot serve as one itself.
+func hasOwnArtifactText(body string, entities []models.MessageEntity) bool {
+	offset := 0
+	for _, r := range body {
+		width := utf16.RuneLen(r)
+		if !unicode.IsSpace(r) && !slices.ContainsFunc(entities, func(e models.MessageEntity) bool {
+			switch e.Type {
+			case models.MessageEntityTypeBlockquote, models.MessageEntityTypeExpandableBlockquote, models.MessageEntityTypePre:
+				return e.Offset < offset+width && e.Offset+e.Length > offset
+			}
+			return false
+		}) {
+			return true
+		}
+		offset += width
+	}
+	return false
 }
 
 func messageKey(m *models.Message) conversation.Key {
@@ -843,7 +874,6 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if !platformTurn {
 			standaloneShell.Store(false)
 		}
-		canAttach = false
 	}
 	if item.ticker != nil {
 		allowStandaloneShell = true
@@ -852,7 +882,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
 		allowStandaloneShell = !quoted && !item.indirect && item.attachment == nil && item.album == nil
-		canAttach = item.directText && !quoted
+		canAttach = (item.directText || item.artifactText) && !quoted
 		standaloneShell.Store(allowStandaloneShell && item.callback == nil)
 	}
 	if tickers != nil && tickers.key == k {
@@ -874,7 +904,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				persistableFollowUps = append(persistableFollowUps, followUp)
 			}
 			allowStandaloneShell = allowStandaloneShell && !quoted && !followUp.indirect
-			canAttach = canAttach && followUp.directText && !quoted
+			canAttach = canAttach || (followUp.directText || followUp.artifactText) && !quoted
 			if !allowStandaloneShell {
 				standaloneShell.Store(false)
 			}
@@ -912,8 +942,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var imageID string
 	var reply finalReply
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		// This gate tracks origin only. The model decides which files
-		// are appropriate to deliver for the current direct user request.
+		// Attached and quoted material and platform events are not sources of
+		// authority, but their presence cannot erase an authored request.
 		if canAttach {
 			return reply.prepareAttachments(text, media)
 		}

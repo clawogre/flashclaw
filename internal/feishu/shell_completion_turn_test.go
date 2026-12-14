@@ -376,7 +376,7 @@ func TestFeishuShellCompletionPartialRequestBudget(t *testing.T) {
 	assert.Contains(t, standalone[0], `"id":"second"`)
 	assert.NotContains(t, standalone[0], `"id":"first"`)
 	assert.Equal(t, []string{"shell_completion\x00second"}, posts)
-	assert.Empty(t, api.calls)
+	assert.Equal(t, []string{"upload_file", "file"}, api.kinds())
 	require.Len(t, cards, 2)
 	assert.Equal(t, 1, strings.Count(cards[0], "🏁 任务结束：「abcdefghij…0123456789」"))
 	assert.Equal(t, 1, strings.Count(cards[1], "🏁 任务结束：「abcdefghij…9876543210」"))

@@ -165,7 +165,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if !unlisted {
 		original := in.text
 		in.quoteText()
-		in.artifactText = original != "" && in.text == original && value(msg.ParentId) == "" && value(msg.RootId) == ""
+		in.artifactText = original != "" && in.text == original
 	}
 	if (in.text == "" && in.fileParent == "") || !withinTextLimit(in.text) {
 		return incoming{}, messageKey{}

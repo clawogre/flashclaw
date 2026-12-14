@@ -60,6 +60,7 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	}
 	mentioned, unsupported := false, false
 	var media postMediaBatch
+	ownText := strings.TrimSpace(body.Title) != ""
 	lines := []string{body.Title}
 	for _, paragraph := range body.Content {
 		var line strings.Builder
@@ -85,6 +86,11 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 					media.isImage = append(media.isImage, false)
 				}
 			case "text", "a", "md":
+				// A code fence or blockquote in a markdown node is material,
+				// not itself a delivery request.
+				if node.Tag == "text" && strings.TrimSpace(node.Text) != "" || node.Tag == "md" && hasPostRequestText(node.Text) {
+					ownText = true
+				}
 				line.WriteString(node.Text)
 			case "":
 			default:
@@ -117,7 +123,9 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	if (in.text == "" && !in.image && !in.hasFileCandidate() && in.postNotice == "") || !withinTextLimit(in.text) {
 		return incoming{}
 	}
+	original := in.text
 	in.quoteText()
+	in.artifactText = ownText && in.text == original
 	if !withinTextLimit(in.text) {
 		return incoming{}
 	}
@@ -127,6 +135,25 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 		}
 	}
 	return in
+}
+
+func hasPostRequestText(markdown string) bool {
+	var fence byte
+	for line := range strings.SplitSeq(markdown, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			if fence == 0 {
+				fence = trimmed[0]
+			} else if fence == trimmed[0] && strings.Trim(trimmed, string(fence)) == "" {
+				fence = 0
+			}
+			continue
+		}
+		if fence == 0 && trimmed != "" && !strings.HasPrefix(trimmed, ">") && !strings.HasPrefix(line, "    ") && !strings.HasPrefix(line, "\t") {
+			return true
+		}
+	}
+	return false
 }
 
 func richPostFileBody(node richPostNode) *string {
