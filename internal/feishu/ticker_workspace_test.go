@@ -24,7 +24,9 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/model"
+	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/vision"
@@ -52,6 +54,18 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			bindFeishuFixture(t, channels, scope)
 			root := filepath.Join(data, "image")
 			workspace := t.TempDir()
+			jobs := new(sqlite.ChannelJobs)
+			executor := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, workspace, zap.NewNop(), nil)
+			defer executor.Close()
+			owned := generatedid.New(generatedid.Job)
+			seedNamedFeishuShell(t, store, mapping, owned, "timer fixture job", 17)
+			other := seedShellRecoveryMapping(t, store, "oc_another", false)
+			foreign := generatedid.New(generatedid.Job)
+			seedNamedFeishuShell(t, store, other, foreign, "not this timer's job", 4)
+			query := func(ctx context.Context, id string) string {
+				return tools.ForTurn(ctx, nil).Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
+			}
+			shell := shellFixtureArgs(t, "printf 'authorized fixture'")
 			const read = `{"path":"media/inbound/fixture.txt"}`
 			const imageArgs = `{"path":"media/inbound/fixture.png"}`
 			const blockedWrite = `{"path":"blocked.txt","content":"blocked","create":true}`
@@ -87,7 +101,7 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					for _, tool := range wire.Tools {
 						names = append(names, tool.Function.Name)
 					}
-					assert.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "get_image", "import_image", "manage_ticker"}, names)
+					assert.ElementsMatch(t, []string{"load_skill", "read_file", "write_file", "do_nothing", "get_image", "import_image", "manage_ticker", "query_shell", "exec_shell"}, names)
 					if !assert.NotEmpty(t, wire.Messages) {
 						return nil, errors.New("missing fixture messages")
 					}
@@ -108,11 +122,16 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 						if tc.revoke {
 							cfg.GroupChatIDs[0] = "oc_revoked"
 							turn := tools.ForTurn(turnCtx, nil)
+							assert.Contains(t, query(turnCtx, owned), "shell job not found")
+							assert.Contains(t, turn.Execute(turnCtx, "exec_shell", shell).Output, "unavailable")
 							assert.Contains(t, turn.Execute(turnCtx, "read_file", read).Output, "authorization unavailable")
 							assert.Contains(t, turn.Execute(turnCtx, "write_file", blockedWrite).Output, "authorization unavailable")
 							assert.JSONEq(t, `{"error":"image_store_unavailable"}`, turn.Execute(turnCtx, "import_image", imageArgs).Output)
 							return finish()
 						}
+						assert.Contains(t, query(turnCtx, owned), `"exit_code":17`)
+						assert.Contains(t, query(turnCtx, foreign), "shell job not found")
+						assert.Contains(t, tools.ForTurn(turnCtx, nil).Execute(turnCtx, "exec_shell", shell).Output, `"stdout":"authorized fixture"`)
 						return call("read_file", read)
 					}
 
@@ -174,11 +193,13 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 					return nil, errors.New("unexpected Feishu request")
 				})))
 			b := bot{
-				cfg: cfg, storage: channels, logger: zap.NewNop(),
+				cfg: cfg, storage: channels, logger: zap.NewNop(), scopedJobs: jobs, scopedShells: executor,
 				registry: tools.NewWithData(workspace, t.TempDir()),
 				images:   &imageIngress{api: api, slots: make(chan struct{}, 1)},
 				model: modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 					turn := tools.ForTurn(ctx, nil)
+					assert.Contains(t, query(ctx, owned), "shell job not found")
+					assert.Contains(t, turn.Execute(ctx, "exec_shell", shell).Output, "unavailable")
 					assert.Contains(t, turn.Execute(ctx, "read_file", read).Output, "authorization unavailable")
 					assert.Contains(t, turn.Execute(ctx, "write_file", blockedWrite).Output, "authorization unavailable")
 					assert.JSONEq(t, `{"error":"image_store_unavailable"}`, turn.Execute(ctx, "import_image", imageArgs).Output)
