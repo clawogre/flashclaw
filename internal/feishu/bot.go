@@ -540,6 +540,11 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound)
+	var attachments *artifactTurn
+	if b.artifactAPI != nil && workspace != "" {
+		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
+		attachments = newArtifactTurn(workspace, dataRoot, scope, incoming{})
+	}
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
@@ -549,11 +554,21 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		},
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
+		observeSavedInput: func(in incoming) {
+			if attachments != nil && in.id != "" && scopeFor(b.cfg, in) == scope {
+				attachments.observe(in)
+			}
+		},
 	})
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
+	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		if attachments == nil || !attachments.direct || claimedID.Load() == 0 {
+			return stripArtifactDirectives(text)
+		}
+		return attachments.filter(text)
+	})
 	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
@@ -611,7 +626,21 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			return
 		}
 		tracker.SetPhase(busyturn.Send)
-		outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(stripArtifactDirectives(reply)))
+		postKey := tickerPostKey(wake.mapping, id)
+		if attachments != nil && len(attachments.files) != 0 && savedFinal && id > 0 && claimedID.Load() == id {
+			// No reply to a guessed inbound message: both content and uploads
+			// are routed by the claimed timer's original scope.
+			sender := b
+			sender.reply = func(ctx context.Context, _ incoming, content string) error {
+				return b.timerPost(ctx, scope.ChatID, postKey, content)
+			}
+			target := incoming{chat: scope.ChatID, id: postKey, group: scope.ChatKind == "group"}
+			outcome = sender.deliverArtifacts(delivery, target, reply, attachments, func() bool {
+				return delivery.Err() == nil && b.matchesAuthorizedScope(delivery, key, scope)
+			})
+		} else {
+			outcome = b.timerPost(delivery, scope.ChatID, postKey, richText(stripArtifactDirectives(reply)))
+		}
 		completed = outcome == nil
 		if outcome != nil {
 			b.reportFinalFailure(outcome)
