@@ -1,6 +1,7 @@
 -- name: StartTurn :one
-INSERT INTO turns (conversation_id,state,memory_excluded,started_at)
-VALUES (sqlc.arg(conversation_id),'running',sqlc.arg(memory_excluded),sqlc.arg(started_at)) RETURNING id;
+INSERT INTO turns (conversation_id,state,memory_excluded,started_at,generation)
+SELECT c.id,'running',sqlc.arg(memory_excluded),sqlc.arg(started_at),c.generation
+FROM conversations c WHERE c.id=sqlc.arg(conversation_id) RETURNING id;
 
 -- name: AppendInput :exec
 INSERT INTO turn_steps (turn_id,seq,kind,input_source,body,input_metadata,image_ids)
@@ -47,3 +48,45 @@ FROM turn_steps WHERE turn_id=sqlc.arg(turn_id) ORDER BY seq;
 -- name: ListToolCalls :many
 SELECT provider_call_id,tool_name,arguments,result,image_ids
 FROM tool_calls WHERE turn_id=sqlc.arg(turn_id) AND step_seq=sqlc.arg(step_seq) ORDER BY position;
+
+-- name: ListAuthoredTurnInputs :many
+SELECT CAST(json_extract(i.input_metadata, '$.authored') AS TEXT) AS authored
+FROM turn_steps i JOIN turns t ON t.id=i.turn_id
+JOIN conversations c ON c.id=t.conversation_id
+WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id=sqlc.arg(turn_id)
+  AND t.generation=c.generation AND c.generation=sqlc.arg(generation) AND i.input_source='user'
+  AND json_type(i.input_metadata, '$.authored')='object'
+ORDER BY i.seq;
+
+-- name: HasNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id>sqlc.arg(origin_turn_id)
+      AND i.input_source='user'
+      AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
+) AS INTEGER);
+
+-- name: HasOtherNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id>sqlc.arg(origin_turn_id)
+      AND t.id<>sqlc.arg(evaluated_turn_id) AND i.input_source='user'
+      AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
+) AS INTEGER);
+
+-- name: ListLaterDeliveryInputs :many
+SELECT t.id AS turn_id, i.seq, t.state, CAST(COALESCE(t.generation, -1) AS INTEGER) AS generation,
+    CAST(COALESCE(json_extract(i.input_metadata, '$.authored'), '') AS TEXT) AS authored
+FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+JOIN conversations c ON c.id=t.conversation_id
+WHERE t.conversation_id=sqlc.arg(conversation_id) AND c.generation=sqlc.arg(generation)
+  AND t.id>sqlc.arg(origin_turn_id) AND t.id<>sqlc.arg(evaluated_turn_id) AND i.input_source='user'
+  AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
+ORDER BY t.id, i.seq LIMIT sqlc.arg(max_rows);
+
+-- name: ClaimTelegramArtifactAttempt :execrows
+INSERT INTO telegram_artifact_attempts (conversation_id,source_message_id)
+SELECT c.id,CAST(sqlc.arg(source_message_id) AS INTEGER)
+FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
+WHERE h.channel='telegram' AND c.id=sqlc.arg(conversation_id) AND c.generation=sqlc.arg(generation)
+ON CONFLICT DO NOTHING;

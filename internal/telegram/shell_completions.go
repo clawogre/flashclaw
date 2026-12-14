@@ -113,7 +113,7 @@ func reportShellCompletion(report func(progressLine), event conversation.ShellCo
 	}
 }
 
-func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, active *pendingQuestion, logger *zap.Logger) {
+func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, active *pendingQuestion, logger *zap.Logger, media *mediaTransport) {
 	turnID := generatedid.New(generatedid.Turn)
 	ctx = queue.beginDebugTurn(ctx, 0, turnID)
 	defer queue.finishDebugTurn()
@@ -133,7 +133,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	defer func() {
 		if conversation.IsShutdown(ctx) && !completed {
 			err = conversation.ErrShutdown
-			markTopicInterrupted(ctx, turnID)
+			markTopicInterrupted(ctx, turnID, notice.turnID)
 		}
 		turn.End(err)
 	}()
@@ -145,7 +145,17 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	modelCtx, cancel := context.WithCancel(ctx)
 	modelCtx = tools.WithActivitySink(modelCtx, progress.reportActivity)
 	var silentReason string
-	modelCtx = tools.WithShellCompletion(modelCtx)
+	completions := shellCompletionsIn(ctx)
+	recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
+	owns := func(request context.Context) bool {
+		if completions == nil || completions.store == nil || completions.key != notice.scope.Key ||
+			(recovery.authorized != nil && !recovery.authorized(request)) {
+			return false
+		}
+		generation, err := completions.store.ShellGeneration(request, notice.scope.Key)
+		return err == nil && generation == notice.scope.Generation
+	}
+	modelCtx = tools.WithScopedShellCompletion(modelCtx, owns)
 	tickers := tickersIn(ctx)
 	if tickers != nil && tickers.key != notice.scope.Key {
 		tickers = nil
@@ -158,11 +168,9 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	if shells := backgroundShellsIn(ctx); shells != nil {
 		modelCtx = shells.WithTools(modelCtx, notice.scope, func() bool { return true })
 	}
-	completions := shellCompletionsIn(ctx)
 	if tickers != nil && completions != nil && completions.key == notice.scope.Key {
 		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
-			generation, err := completions.store.ShellGeneration(ctx, notice.scope.Key)
-			if err != nil || generation != notice.scope.Generation {
+			if !owns(ctx) {
 				return conversation.TickerResult{}, errors.New("shell session is unavailable or has changed; continue without changing timers")
 			}
 			return tickers.manage(ctx, cmd)
@@ -174,9 +182,28 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 			reportShellCompletion(progress.reportLine, event)
 		}
 	})
-	var reply finalReply
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		return reply.prepareAttachments(text, nil)
+	reply := finalReply{authorizeSend: owns}
+	var attachments *mediaTransport
+	var review *conversation.DeliveryReview
+	if media != nil {
+		inputs, guard := completionAttachments(modelCtx, queue, notice, completions, owns)
+		if guard != nil {
+			attachments, reply.attachmentGuard = media, guard
+			review = guard.review
+			modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), review)
+		}
+	}
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = review.FilterParts(prefix, "")
+			return prefix
+		}
+		// A newly claimed unrelated event cannot authorize delivery.
+		prefix, text, permitted := review.FilterParts(prefix, text)
+		if !permitted || len(jobIDs) != 1 {
+			return prefix + reply.prepareAttachments(text, nil)
+		}
+		return prefix + reply.prepareAttachments(text, attachments)
 	})
 	reply.text, err = session.ReplyToClaimedShellCompletion(modelCtx, notice.turnID, notice.event)
 	cancel()
@@ -202,6 +229,14 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	if savedFinal {
 		delivery = conversation.ShutdownGrace(ctx)
 	}
+	if !owns(delivery) {
+		logOutcome("shell completion delivery skipped", zap.String("reason", "scope_authorization_failed"))
+		return
+	}
+	if len(reply.attachments) != 0 && !savedFinal {
+		reply.attachments = nil
+		reply.attachmentNotice = attachmentResumePaused
+	}
 	var attempted bool
 	reply.onSendResult = func(message *models.Message, err error) {
 		attempted = true
@@ -212,7 +247,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		logOutcome("shell completion delivery acknowledged", zap.Int("message_id", message.ID))
 	}
 	completed = deliverTurn(delivery, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
-	if !attempted {
+	if !attempted && len(reply.attachments) == 0 {
 		logOutcome("shell completion delivery skipped", zap.String("reason", "delivery_not_started"), zap.Error(delivery.Err()))
 	}
 }

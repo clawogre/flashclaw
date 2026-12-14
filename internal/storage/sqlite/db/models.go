@@ -81,9 +81,11 @@ type MemoryRollupSetting struct {
 }
 
 type RestartRecovery struct {
-	ConversationID int64
-	MessageID      string
-	DisplayedText  string
+	ConversationID        int64
+	MessageID             string
+	DisplayedText         string
+	InterruptedTurnRowID  int64
+	InterruptedGeneration int64
 }
 
 type SessionTicker struct {
@@ -94,6 +96,7 @@ type SessionTicker struct {
 	NextAt         int64
 	ExpiresAt      sql.NullInt64
 	Command        sql.NullString
+	OriginTurnID   int64
 }
 
 type ShellJob struct {
@@ -107,6 +110,12 @@ type ShellJob struct {
 	Stderr            []byte
 	Truncated         int64
 	CompletionPending int64
+	OriginTurnID      int64
+}
+
+type TelegramArtifactAttempt struct {
+	ConversationID  int64
+	SourceMessageID int64
 }
 
 type TickerEvent struct {
@@ -119,6 +128,7 @@ type TickerEvent struct {
 	AnnounceAttempted int64
 	Command           sql.NullString
 	CommandResult     sql.NullString
+	OriginTurnID      int64
 }
 
 type ToolCall struct {
@@ -140,6 +150,7 @@ type Turn struct {
 	MemoryExcluded int64
 	StartedAt      int64
 	EndedAt        sql.NullInt64
+	Generation     sql.NullInt64
 }
 
 type TurnStep struct {

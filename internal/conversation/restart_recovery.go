@@ -31,6 +31,10 @@ func ShutdownProgressWithVersion(version string) string {
 type RecoveryProgress struct {
 	MessageID string
 	Text      string
+	// InterruptedTurnRowID identifies a persisted input turn, not an
+	// authorization or evidence that a side effect succeeded.
+	InterruptedTurnRowID  int64
+	InterruptedGeneration int64
 }
 
 // ShutdownNoticeResult counts only new lines that received a valid platform
@@ -48,11 +52,14 @@ type Recovery struct {
 	Claim          func(context.Context) (RecoveryProgress, bool, error)
 
 	// LogScope identifies the storage slot (one marker per conversation).
-	LogScope          []zap.Field
-	InterruptedTurnID string
-	Interrupted       bool
-	pendingDispatch   bool
-	progress          RecoveryProgress
+	LogScope             []zap.Field
+	InterruptedTurnID    string
+	InterruptedTurnRowID int64
+	Interrupted          bool
+	pendingDispatch      bool
+	claimedTurnRowID     int64
+	claimedGeneration    int64
+	progress             RecoveryProgress
 }
 
 func (r *Recovery) log(ctx context.Context, stage, outcome string, fields ...zap.Field) {
@@ -80,6 +87,21 @@ func (r *Recovery) LogResumeTurnSkipped(ctx context.Context, turnID, checkpoint,
 	r.log(ctx, "resume_turn", "skipped", fields...)
 }
 
+// ClaimedTurnRowID reports the original turn from the current restart marker.
+// Old and notice-only markers have no original row.
+func (r *Recovery) ClaimedTurnRowID() int64 {
+	return r.claimedTurnRowID
+}
+
+// ClaimedOrigin returns the persisted origin and the generation verified by
+// storage at marker claim time. Callers must still verify current ownership.
+func (r *Recovery) ClaimedOrigin() (rowID, generation int64) {
+	if r == nil {
+		return 0, 0
+	}
+	return r.claimedTurnRowID, r.claimedGeneration
+}
+
 // Resume claims before notifying, and checks the current owner at each handoff.
 func (r *Recovery) Resume(ctx context.Context, logger *zap.Logger, authorized func(context.Context) bool,
 	announce func(context.Context, RecoveryProgress) (RecoveryProgress, error), turn func(context.Context)) {
@@ -98,6 +120,8 @@ func (r *Recovery) Resume(ctx context.Context, logger *zap.Logger, authorized fu
 		return
 	}
 	r.pendingDispatch, r.progress = true, progress
+	r.claimedTurnRowID = progress.InterruptedTurnRowID
+	r.claimedGeneration = progress.InterruptedGeneration
 	r.log(ctx, "claim", "claimed", zap.String("previous_notice_message_id", progress.MessageID))
 	if ctx.Err() != nil {
 		r.logResumeSkipped(ctx, "restart_notice")
@@ -169,7 +193,16 @@ func (r *Recovery) Stop(ctx context.Context, dropped []string, version string, l
 		if r.Interrupted && r.InterruptedTurnID != "" {
 			fields = append(fields, zap.String("interrupted_turn_id", r.InterruptedTurnID))
 		}
-		if err := r.Save(local, r.progress); err != nil {
+		marker := r.progress
+		switch {
+		case r.Interrupted:
+			marker.InterruptedTurnRowID = r.InterruptedTurnRowID
+		case r.pendingDispatch:
+			marker.InterruptedTurnRowID = r.claimedTurnRowID
+		default:
+			marker.InterruptedTurnRowID = 0
+		}
+		if err := r.Save(local, marker); err != nil {
 			r.log(local, "save_marker", "failed", append(fields, zap.Error(err))...)
 			logger.Warn("Save shutdown recovery failed", zap.Error(err))
 			return

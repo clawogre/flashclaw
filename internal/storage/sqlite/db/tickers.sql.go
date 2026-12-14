@@ -125,7 +125,7 @@ func (q *Queries) DeleteTicker(ctx context.Context, arg DeleteTickerParams) (int
 }
 
 const getDueTicker = `-- name: GetDueTicker :one
-SELECT name,description,next_at,interval_ns,expires_at,command FROM session_tickers
+SELECT name,description,next_at,interval_ns,expires_at,command,origin_turn_id FROM session_tickers
 WHERE conversation_id=?1 AND next_at<=?2
   AND (expires_at IS NULL OR next_at<=expires_at)
 ORDER BY next_at,name LIMIT 1
@@ -137,12 +137,13 @@ type GetDueTickerParams struct {
 }
 
 type GetDueTickerRow struct {
-	Name        string
-	Description string
-	NextAt      int64
-	IntervalNs  int64
-	ExpiresAt   sql.NullInt64
-	Command     sql.NullString
+	Name         string
+	Description  string
+	NextAt       int64
+	IntervalNs   int64
+	ExpiresAt    sql.NullInt64
+	Command      sql.NullString
+	OriginTurnID int64
 }
 
 func (q *Queries) GetDueTicker(ctx context.Context, arg GetDueTickerParams) (GetDueTickerRow, error) {
@@ -155,6 +156,7 @@ func (q *Queries) GetDueTicker(ctx context.Context, arg GetDueTickerParams) (Get
 		&i.IntervalNs,
 		&i.ExpiresAt,
 		&i.Command,
+		&i.OriginTurnID,
 	)
 	return i, err
 }
@@ -206,8 +208,8 @@ func (q *Queries) HasChannelWork(ctx context.Context, arg HasChannelWorkParams) 
 }
 
 const insertTickerEvent = `-- name: InsertTickerEvent :one
-INSERT INTO ticker_events (conversation_id,ticker_name,description,scheduled_at,is_last_trigger,command)
-VALUES (?1,?2,?3,?4,?5,?6) RETURNING id
+INSERT INTO ticker_events (conversation_id,ticker_name,description,scheduled_at,is_last_trigger,command,origin_turn_id)
+VALUES (?1,?2,?3,?4,?5,?6,CAST(?7 AS INTEGER)) RETURNING id
 `
 
 type InsertTickerEventParams struct {
@@ -217,6 +219,7 @@ type InsertTickerEventParams struct {
 	ScheduledAt    int64
 	IsLastTrigger  int64
 	Command        sql.NullString
+	OriginTurnID   int64
 }
 
 func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventParams) (int64, error) {
@@ -227,6 +230,7 @@ func (q *Queries) InsertTickerEvent(ctx context.Context, arg InsertTickerEventPa
 		arg.ScheduledAt,
 		arg.IsLastTrigger,
 		arg.Command,
+		arg.OriginTurnID,
 	)
 	var id int64
 	err := row.Scan(&id)
@@ -279,7 +283,7 @@ func (q *Queries) ListStaleTickers(ctx context.Context, arg ListStaleTickersPara
 }
 
 const listTickerEvents = `-- name: ListTickerEvents :many
-SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted,command,command_result
+SELECT id,ticker_name,description,scheduled_at,is_last_trigger,announce_attempted,command,command_result,origin_turn_id
 FROM ticker_events WHERE conversation_id=?1
   AND (CAST(?2 AS INTEGER)=0 OR announce_attempted=0)
 ORDER BY scheduled_at,id LIMIT ?3
@@ -300,6 +304,7 @@ type ListTickerEventsRow struct {
 	AnnounceAttempted int64
 	Command           sql.NullString
 	CommandResult     sql.NullString
+	OriginTurnID      int64
 }
 
 func (q *Queries) ListTickerEvents(ctx context.Context, arg ListTickerEventsParams) ([]ListTickerEventsRow, error) {
@@ -320,6 +325,7 @@ func (q *Queries) ListTickerEvents(ctx context.Context, arg ListTickerEventsPara
 			&i.AnnounceAttempted,
 			&i.Command,
 			&i.CommandResult,
+			&i.OriginTurnID,
 		); err != nil {
 			return nil, err
 		}
@@ -423,10 +429,14 @@ func (q *Queries) SaveTickerCommandResult(ctx context.Context, arg SaveTickerCom
 }
 
 const upsertTicker = `-- name: UpsertTicker :exec
-INSERT INTO session_tickers (conversation_id,name,description,interval_ns,next_at,expires_at,command)
-VALUES (?1,?2,?3,?4,?5,?6,?7)
+INSERT INTO session_tickers (conversation_id,name,description,interval_ns,next_at,expires_at,command,origin_turn_id)
+VALUES (?1,?2,?3,?4,?5,?6,?7,
+    COALESCE((SELECT t.id FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+      WHERE t.id=CAST(?8 AS INTEGER) AND t.conversation_id=?1
+        AND t.state='running' AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
+      LIMIT 1), 0))
 ON CONFLICT(conversation_id,name) DO UPDATE SET description=excluded.description,
-    interval_ns=excluded.interval_ns,next_at=excluded.next_at,expires_at=excluded.expires_at,command=excluded.command
+    interval_ns=excluded.interval_ns,next_at=excluded.next_at,expires_at=excluded.expires_at,command=excluded.command,origin_turn_id=excluded.origin_turn_id
 `
 
 type UpsertTickerParams struct {
@@ -437,6 +447,7 @@ type UpsertTickerParams struct {
 	NextAt         int64
 	ExpiresAt      sql.NullInt64
 	Command        sql.NullString
+	OriginTurnID   int64
 }
 
 func (q *Queries) UpsertTicker(ctx context.Context, arg UpsertTickerParams) error {
@@ -448,6 +459,7 @@ func (q *Queries) UpsertTicker(ctx context.Context, arg UpsertTickerParams) erro
 		arg.NextAt,
 		arg.ExpiresAt,
 		arg.Command,
+		arg.OriginTurnID,
 	)
 	return err
 }

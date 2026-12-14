@@ -40,18 +40,21 @@ type artifactTurn struct {
 
 func newArtifactTurn(workspace string, dataRoot *os.Root, scope feishuScope, in incoming) *artifactTurn {
 	hash := sha256.Sum256([]byte(strings.Join([]string{scope.AppID, scope.UserOpenID, scope.ChatKind, scope.ChatID}, "\x00")))
-	turn := &artifactTurn{workspace: workspace, dataRoot: dataRoot, scopeHash: hex.EncodeToString(hash[:]), direct: true}
+	turn := &artifactTurn{workspace: workspace, dataRoot: dataRoot, scopeHash: hex.EncodeToString(hash[:])}
 	turn.observe(in)
 	return turn
 }
 
 func (turn *artifactTurn) observe(in incoming) {
-	turn.direct = turn.direct && in.artifactText && !in.image && !in.hasFileCandidate() &&
-		in.questionClick == nil && in.questionContext == ""
-	if turn.direct {
-		digest := sha256.Sum256([]byte(in.id))
-		turn.sources = append(turn.sources, ".attempt-"+hex.EncodeToString(digest[:]))
+	if in.artifactText && in.questionClick == nil {
+		turn.observeSource(in.id)
 	}
+}
+
+func (turn *artifactTurn) observeSource(messageID string) {
+	turn.direct = true
+	digest := sha256.Sum256([]byte(messageID))
+	turn.sources = append(turn.sources, ".attempt-"+hex.EncodeToString(digest[:]))
 }
 
 // claimDelivery commits all source IDs in one rename before any network send.

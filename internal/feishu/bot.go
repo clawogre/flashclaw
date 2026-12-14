@@ -278,7 +278,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
-	if restart == nil && !in.image && !in.quotedTimer {
+	if restart != nil || !in.image && !in.quotedTimer {
 		modelCtx = b.bindScopedShellExecution(modelCtx, key, scope)
 	}
 	modelCtx = bindShellQuery(modelCtx)
@@ -306,31 +306,70 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if restart == nil && b.timerPost != nil {
 		timerSource = bound
 	}
-	var claimedShell, claimedTimer bool
+	var claimedShell bool
 	if bound != nil {
 		bound.claimed = func(_ int64, events []conversation.TickerEvent) {
-			claimedTimer = claimedTimer || len(events) != 0
 			progress.appendTickers(time.Now(), events)
 		}
 	}
 	var attachments *artifactTurn
+	var artifactSource incoming
+	var artifactCurrent func(context.Context) bool
+	var restartReview *conversation.DeliveryReview
+	var restartSavedSources []string
+	var restartEvaluated int64
+	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { restartEvaluated = id })
+	if restart != nil && b.timerPost != nil {
+		var authored []conversation.AuthoredInput
+		origin, generation := handoff.ClaimedOrigin()
+		attachments, artifactSource, authored, artifactCurrent = b.resumedArtifacts(ctx,
+			feishuMapping{Key: key, Scope: scope}, conversation.ShellJobScope{Key: key, Generation: generation},
+			origin, "\x00restart\x00"+turnID, queueTurn, func(request context.Context) bool {
+				return queueTurn.owns(request, scope)
+			}, &restartReview)
+		modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, authored), restartReview)
+	}
 	if restart == nil && b.artifactAPI != nil && workspace != "" {
 		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
 		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
 	}
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		if attachments == nil || claimedShell || claimedTimer {
-			return stripArtifactDirectives(text)
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = restartReview.FilterParts(prefix, "")
+			return prefix
 		}
-		return attachments.filter(text)
+		if restart != nil {
+			var permitted bool
+			prefix, text, permitted = restartReview.FilterParts(prefix, text)
+			if !permitted {
+				return prefix + stripArtifactDirectives(text)
+			}
+		}
+		if restart != nil && b.timerPost != nil && len(restartSavedSources) != 0 {
+			origin, generation := handoff.ClaimedOrigin()
+			attachments, artifactSource, _, artifactCurrent = b.resumedArtifactsReviewed(ctx,
+				feishuMapping{Key: key, Scope: scope}, conversation.ShellJobScope{Key: key, Generation: generation},
+				origin, "\x00restart\x00"+turnID, queueTurn, func(request context.Context) bool {
+					return queueTurn.owns(request, scope)
+				}, restartEvaluated, restartSavedSources, nil, restartReview)
+		}
+		if attachments == nil {
+			return prefix + stripArtifactDirectives(text)
+		}
+		return prefix + attachments.filter(text)
 	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		bound: timerSource, inspectFile: inspectFile,
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 		observeFollowUp: func(in incoming) {
-			if attachments != nil {
+			if restart == nil && attachments != nil {
 				attachments.observe(in)
+			}
+		},
+		observeSavedInput: func(in incoming) {
+			if restart != nil && scopeFor(b.cfg, in) == scope && in.authoredInput().Bounded() != nil {
+				restartSavedSources = append(restartSavedSources, in.id)
 			}
 		},
 	})
@@ -348,10 +387,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		if handoff != nil {
 			handoff.LogResumeTurn(ctx, turnID)
 		}
+		modelCtx = tools.WithRecoveryTools(modelCtx, func(ctx context.Context) bool {
+			return queueTurn.owns(ctx, scope) && b.matchesAuthorizedScope(ctx, key, scope)
+		})
 		reply, err = session.ReplyAfterRestart(modelCtx, b.telemetry.BuildVersion)
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
+		modelCtx = conversation.WithInitialAuthoredInput(modelCtx, in.authoredInput())
 		if len(inboundFiles) != 0 {
 			input := conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}
 			var notes []string
@@ -410,8 +453,24 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	reply = stripArtifactDirectives(reply)
 	if restart != nil && b.timerPost != nil {
 		tracker.SetPhase(busyturn.Send)
-		err = b.timerPost(delivery, scope.ChatID, "restart:"+turnID, richText(reply))
-	} else if restart == nil && !claimedTimer && !claimedShell && attachments != nil && len(attachments.files) != 0 {
+		sendText := func(request context.Context, content string) error {
+			if !queueTurn.owns(request, scope) || !b.matchesAuthorizedScope(request, key, scope) {
+				return errArtifactRejected
+			}
+			return b.timerPost(request, scope.ChatID, "restart:"+turnID, content)
+		}
+		if attachments != nil && len(attachments.files) != 0 && savedFinal && artifactCurrent(delivery) {
+			finish()
+			sender := b
+			sender.reply = func(request context.Context, _ incoming, content string) error { return sendText(request, content) }
+			err = sender.deliverArtifacts(delivery, artifactSource, reply, attachments, func() bool { return artifactCurrent(delivery) })
+		} else {
+			if attachments != nil && len(attachments.files) != 0 {
+				reply = appendResumedArtifactHold(reply)
+			}
+			err = sendText(delivery, richText(reply))
+		}
+	} else if restart == nil && attachments != nil && len(attachments.files) != 0 {
 		finish()
 		tracker.SetPhase(busyturn.Send)
 		err = b.deliverArtifacts(delivery, in, reply, attachments, func() bool {
@@ -522,6 +581,18 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	workspace := b.imageImportWorkspace(scope)
 	images, imageErr := b.turnImages(ctx, key, scope, workspace != "")
 	b.warnImageReplay(imageErr)
+	var attachments *artifactTurn
+	if b.artifactAPI != nil && workspace != "" {
+		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
+		attachments = newArtifactTurn(workspace, dataRoot, scope, incoming{})
+	}
+	var originalAttachmentTurn *artifactTurn
+	var originalAttachmentSource incoming
+	var originalCurrent func(context.Context) bool
+	var refreshOriginal func(context.Context, int64)
+	var originalReview *conversation.DeliveryReview
+	var savedSources []string
+	var evaluated int64
 	var silentReason string
 	progress := &progressHistory{waitingForClaim: true}
 	progressBot := b
@@ -541,6 +612,8 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound)
+	modelCtx = b.bindTickerShell(modelCtx, key, scope, claimedID.Load)
+	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { evaluated = id })
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
@@ -550,12 +623,67 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		},
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
+		observeSavedInput: func(in incoming) {
+			if in.id == "" || scopeFor(b.cfg, in) != scope {
+				return
+			}
+			if attachments != nil {
+				attachments.observe(in)
+			}
+			if in.authoredInput().Bounded() != nil {
+				savedSources = append(savedSources, in.id)
+			}
+		},
 	})
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
-	reply, id, err := session.ReplyToTicker(modelCtx, bound.PrepareTickerTurn)
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = originalReview.FilterParts(prefix, "")
+			return prefix
+		}
+		prefix, text, permitted := originalReview.FilterParts(prefix, text)
+		if claimedID.Load() == 0 || !permitted {
+			return prefix + stripArtifactDirectives(text)
+		}
+		if refreshOriginal != nil {
+			if len(savedSources) != 0 {
+				refreshOriginal(modelCtx, evaluated)
+			}
+			if originalAttachmentTurn == nil {
+				return prefix + stripArtifactDirectives(text)
+			}
+			return prefix + originalAttachmentTurn.filter(text)
+		}
+		if attachments == nil || !attachments.direct {
+			return prefix + stripArtifactDirectives(text)
+		}
+		return prefix + attachments.filter(text)
+	})
+	prepare := bound.PrepareTickerTurnForDelivery(bound.claimed, func(ctx context.Context, origin, generation int64) (string, func(int64)) {
+		task := conversation.ShellJobScope{Key: key, Generation: generation}
+		suffix := "\x00ticker\x00" + turnID
+		owns := func(request context.Context) bool { return queueTurn.owns(request, scope) }
+		var review *conversation.DeliveryReview
+		turn, source, inputs, current := b.resumedArtifacts(ctx, wake.mapping, task, origin, suffix, queueTurn, owns, &review)
+		if turn == nil {
+			return "", nil
+		}
+		return review.Evidence(inputs), func(id int64) {
+			originalReview = review
+			originalAttachmentTurn, originalAttachmentSource, originalCurrent = turn, source, current
+			refreshOriginal = func(ctx context.Context, evaluated int64) {
+				if evaluated != id {
+					originalAttachmentTurn = nil
+					return
+				}
+				originalAttachmentTurn, originalAttachmentSource, _, originalCurrent = b.resumedArtifactsReviewed(ctx,
+					wake.mapping, task, origin, suffix, queueTurn, owns, evaluated, savedSources, nil, originalReview)
+			}
+		}
+	})
+	reply, id, err := session.ReplyToTicker(modelCtx, prepare)
 	if err == nil && silentReason != "" {
 		reportSilentCompletion(silentReason)
 	}
@@ -612,7 +740,33 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			return
 		}
 		tracker.SetPhase(busyturn.Send)
-		outcome = b.timerPost(delivery, scope.ChatID, tickerPostKey(wake.mapping, id), richText(stripArtifactDirectives(reply)))
+		postKey := tickerPostKey(wake.mapping, id)
+		reply = stripArtifactDirectives(reply)
+		target := incoming{chat: scope.ChatID, replyUUIDSuffix: postKey, artifactTimerTurnID: id, group: scope.ChatKind == "group"}
+		authorize := func() bool { return delivery.Err() == nil && b.matchesAuthorizedScope(delivery, key, scope) }
+		if refreshOriginal != nil {
+			attachments = originalAttachmentTurn
+		}
+		if originalAttachmentTurn != nil {
+			target = originalAttachmentSource
+			target.artifactTimerTurnID = id
+			authorize = func() bool { return originalCurrent(delivery) }
+			if len(attachments.files) != 0 && (!savedFinal || !authorize()) {
+				reply = appendResumedArtifactHold(reply)
+				attachments = nil
+			}
+		}
+		if attachments != nil && len(attachments.files) != 0 && savedFinal && id > 0 && claimedID.Load() == id {
+			// No reply to a guessed inbound message: both content and uploads
+			// are routed by the claimed timer's original scope.
+			sender := b
+			sender.reply = func(ctx context.Context, _ incoming, content string) error {
+				return b.timerPost(ctx, scope.ChatID, postKey, content)
+			}
+			outcome = sender.deliverArtifacts(delivery, target, reply, attachments, authorize)
+		} else {
+			outcome = b.timerPost(delivery, scope.ChatID, postKey, richText(reply))
+		}
 		completed = outcome == nil
 		if outcome != nil {
 			b.reportFinalFailure(outcome)

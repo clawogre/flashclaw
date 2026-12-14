@@ -11,6 +11,7 @@ import (
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/config"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
@@ -60,9 +61,11 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	}
 	mentioned, unsupported := false, false
 	var media postMediaBatch
+	authored := []string{body.Title}
+	ownText := strings.TrimSpace(body.Title) != ""
 	lines := []string{body.Title}
 	for _, paragraph := range body.Content {
-		var line strings.Builder
+		var line, ownLine strings.Builder
 		for _, node := range paragraph {
 			switch node.Tag {
 			case "at":
@@ -85,6 +88,12 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 					media.isImage = append(media.isImage, false)
 				}
 			case "text", "a", "md":
+				if node.Tag == "text" && strings.TrimSpace(node.Text) != "" || node.Tag == "md" && artifact.AuthoredText(node.Text) != "" {
+					ownText = true
+				}
+				if node.Tag != "a" {
+					ownLine.WriteString(node.Text)
+				}
 				line.WriteString(node.Text)
 			case "":
 			default:
@@ -92,6 +101,7 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 			}
 		}
 		lines = append(lines, line.String())
+		authored = append(authored, ownLine.String())
 	}
 	if in.group && !mentioned && !slices.Contains(cfg.GroupNoMentionChatIDs, in.chat) {
 		return incoming{}
@@ -117,7 +127,13 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	if (in.text == "" && !in.image && !in.hasFileCandidate() && in.postNotice == "") || !withinTextLimit(in.text) {
 		return incoming{}
 	}
+	original := in.text
 	in.quoteText()
+	in.artifactPostBody = new("")
+	if in.text == original {
+		*in.artifactPostBody = artifact.AuthoredText(strings.Join(authored, "\n"))
+		in.artifactText = ownText
+	}
 	if !withinTextLimit(in.text) {
 		return incoming{}
 	}

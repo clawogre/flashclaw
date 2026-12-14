@@ -2,6 +2,7 @@ package sqlite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
@@ -20,7 +21,7 @@ func (h *TextHistory) SetTicker(ctx context.Context, key conversation.Key, plan 
 	if err := h.check(ctx, key); err != nil {
 		return err
 	}
-	return h.store.SetTicker(ctx, h.scope, plan)
+	return h.store.setTicker(ctx, h.scope, plan, conversation.PersistedToolTurn(ctx, key))
 }
 
 func (h *TextHistory) RemoveTicker(ctx context.Context, key conversation.Key, name string) (bool, error) {
@@ -65,7 +66,7 @@ func toTickerEvents(events []TimerEvent) []conversation.TickerEvent {
 
 func toTickerEvent(event TimerEvent) conversation.TickerEvent {
 	return conversation.TickerEvent{
-		ID: event.ID, Last: event.Last, Announced: event.AnnounceAttempted,
+		ID: event.ID, Last: event.Last, Announced: event.AnnounceAttempted, OriginTurnID: event.OriginTurnID,
 		Name: event.Name, Description: event.Description, ScheduledAt: time.Unix(0, event.ScheduledAt).UTC(), Command: event.Command, Result: event.Result,
 	}
 }
@@ -140,6 +141,12 @@ func (h *TextHistory) ClaimTickerInputs(ctx context.Context, key conversation.Ke
 }
 
 func (h *TextHistory) PrepareTickerTurn(claimed func(int64, []conversation.TickerEvent)) conversation.PrepareTickerBatch {
+	return h.PrepareTickerTurnForDelivery(claimed, nil)
+}
+
+// PrepareTickerTurnForDelivery presents bounded native user evidence from one
+// original task. The adapter is notified only once that exact batch commits.
+func (h *TextHistory) PrepareTickerTurnForDelivery(claimed func(int64, []conversation.TickerEvent), preview func(context.Context, int64, int64) (string, func(int64))) conversation.PrepareTickerBatch {
 	return func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
 		if err := h.check(ctx, key); err != nil {
 			return "", nil, err
@@ -154,18 +161,46 @@ func (h *TextHistory) PrepareTickerTurn(claimed func(int64, []conversation.Ticke
 			return "", nil, err
 		}
 		batch := toTickerEvents(events)
-		return h.renderTicker(batch), func(ctx context.Context) (int64, error) {
+		text := h.renderTicker(batch)
+		var bindDelivery func(int64)
+		origin := batch[0].OriginTurnID
+		if preview != nil && origin > 0 && !slices.ContainsFunc(batch, func(event conversation.TickerEvent) bool { return event.OriginTurnID != origin }) {
+			evidence, bind := preview(ctx, origin, target.Generation)
+			if evidence != "" && bind != nil {
+				candidate := text + "\n\n" + evidence
+				if tickerEvidenceFits(ctx, candidate) {
+					text, bindDelivery = candidate, bind
+				}
+			}
+		}
+		return text, func(ctx context.Context) (int64, error) {
 			if err := h.check(ctx, key); err != nil {
 				return 0, err
 			}
 			target.Now = time.Now()
 			id, committed, err := h.claimTickerBatch(ctx, key, target, events)
-			if err == nil && claimed != nil {
-				claimed(id, toTickerEvents(committed))
+			if err == nil {
+				if bindDelivery != nil && id > 0 && !slices.ContainsFunc(committed, func(event TimerEvent) bool { return event.OriginTurnID != origin }) {
+					bindDelivery(id)
+				}
+				if claimed != nil {
+					claimed(id, toTickerEvents(committed))
+				}
 			}
 			return id, err
 		}, nil
 	}
+}
+
+func tickerEvidenceFits(ctx context.Context, candidate string) bool {
+	if probe := conversation.TickerRequestProbe(ctx); probe != nil {
+		return probe(candidate) == nil
+	}
+	if room, bounded := conversation.TickerRequestRoom(ctx); bounded {
+		wire, err := json.Marshal(candidate)
+		return err == nil && len(wire)+tickerBatchWireOverhead <= room
+	}
+	return false
 }
 
 // Keep command batches in the queue until the provider has accepted the

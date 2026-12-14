@@ -23,6 +23,7 @@ type topicShutdownKey struct{}
 type topicShutdown struct {
 	interrupted bool // owned by the topic worker
 	turnID      string
+	turnRowID   int64
 	mu          sync.Mutex
 	progress    acknowledgedProgress
 }
@@ -35,9 +36,9 @@ type acknowledgedProgress struct {
 	version    uint64
 }
 
-func markTopicInterrupted(ctx context.Context, turnID string) {
+func markTopicInterrupted(ctx context.Context, turnID string, rowID int64) {
 	if state, _ := ctx.Value(topicShutdownKey{}).(*topicShutdown); state != nil {
-		state.interrupted, state.turnID = true, turnID
+		state.interrupted, state.turnID, state.turnRowID = true, turnID, rowID
 	}
 }
 

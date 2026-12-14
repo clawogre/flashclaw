@@ -10,33 +10,49 @@ import (
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 )
 
 type incoming struct {
-	command           chatcommands.Name
-	menu              *menuClick
-	chat              string
-	id                string
-	text              string
-	image             bool
-	imageKey          string
-	postMedia         *postMediaBatch
-	postNotice        string
-	fileBody          *string
-	fileParent        string
-	fileErr           error
-	receiptChecked    bool
-	replyUUIDSuffix   string
-	group             bool
-	privateAuthorized bool
-	artifactText      bool
-	quotedTimer       bool
-	questionClick     *questionClick
-	questionContext   string
-	nativeReplyID     string
+	command             chatcommands.Name
+	menu                *menuClick
+	chat                string
+	id                  string
+	text                string
+	image               bool
+	imageKey            string
+	postMedia           *postMediaBatch
+	postNotice          string
+	fileBody            *string
+	fileParent          string
+	fileErr             error
+	receiptChecked      bool
+	replyUUIDSuffix     string
+	artifactTimerTurnID int64
+	group               bool
+	privateAuthorized   bool
+	artifactText        bool
+	artifactPostBody    *string
+	quotedTimer         bool
+	questionClick       *questionClick
+	questionContext     string
+	nativeReplyID       string
+}
+
+func (in incoming) authoredInput() *conversation.AuthoredInput {
+	if !in.artifactText || !messageID.MatchString(in.id) || in.command != "" || in.menu != nil || in.questionClick != nil || in.postNotice != "" {
+		return nil
+	}
+	body := ""
+	if in.artifactPostBody == nil {
+		body = artifact.AuthoredText(in.text)
+	} else {
+		body = *in.artifactPostBody
+	}
+	return (&conversation.AuthoredInput{MessageID: in.id, Text: body}).Provenance()
 }
 
 const maxMessageBody = 32 << 10
@@ -165,7 +181,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if !unlisted {
 		original := in.text
 		in.quoteText()
-		in.artifactText = original != "" && in.text == original && value(msg.ParentId) == "" && value(msg.RootId) == ""
+		in.artifactText = original != "" && in.text == original
 	}
 	if (in.text == "" && in.fileParent == "") || !withinTextLimit(in.text) {
 		return incoming{}, messageKey{}

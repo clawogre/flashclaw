@@ -136,14 +136,33 @@ func reserveProgressVersion(ctx context.Context, chatID int64) (progressVersion,
 }
 
 func queueTelegramMessage(ctx context.Context, chatID int64, kind outboxOperationKind, timeout time.Duration, progress progressVersion, attempt func(context.Context) (*models.Message, error)) (*models.Message, error) {
-	if observation, _ := ctx.Value(telegramRequestObservationKey{}).(*telegramRequestObservation); observation != nil {
+	observation, _ := ctx.Value(telegramRequestObservationKey{}).(*telegramRequestObservation)
+	if observation != nil {
 		defer observation.seal()
+	}
+	guard, _ := ctx.Value(attachmentSendGuardKey{}).(*attachmentSendGuard)
+	authorize, _ := ctx.Value(finalReplyAccessKey{}).(func(context.Context) bool)
+	upload := kind == outboxSendPhoto || kind == outboxSendDocument || kind == outboxSendRich && ctx.Value(richPhotoUploadKey{}) != nil
+	if observation != nil || authorize != nil || guard != nil && upload {
 		send := attempt
 		attempt = func(request context.Context) (*models.Message, error) {
-			if !observation.begin() {
-				// The caller already returned on cancellation. If it won the
-				// race to the attempt boundary, don't enter the SDK late.
-				return nil, context.Canceled
+			preflight := func() error {
+				if authorize != nil && !authorize(request) {
+					return errTelegramReplyAccessChanged
+				}
+				if upload && guard != nil {
+					return guard.beforeUpload(request)
+				}
+				return request.Err()
+			}
+			var err error
+			if observation != nil {
+				err = observation.beginAfter(preflight)
+			} else {
+				err = preflight()
+			}
+			if err != nil {
+				return nil, err
 			}
 			return send(request)
 		}

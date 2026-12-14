@@ -11,19 +11,46 @@ import (
 
 const claimRestartRecovery = `-- name: ClaimRestartRecovery :one
 DELETE FROM restart_recovery WHERE conversation_id = ?
-RETURNING message_id, displayed_text
+RETURNING message_id, displayed_text, interrupted_turn_row_id, interrupted_generation
 `
 
 type ClaimRestartRecoveryRow struct {
-	MessageID     string
-	DisplayedText string
+	MessageID             string
+	DisplayedText         string
+	InterruptedTurnRowID  int64
+	InterruptedGeneration int64
 }
 
 func (q *Queries) ClaimRestartRecovery(ctx context.Context, conversationID int64) (ClaimRestartRecoveryRow, error) {
 	row := q.db.QueryRowContext(ctx, claimRestartRecovery, conversationID)
 	var i ClaimRestartRecoveryRow
-	err := row.Scan(&i.MessageID, &i.DisplayedText)
+	err := row.Scan(
+		&i.MessageID,
+		&i.DisplayedText,
+		&i.InterruptedTurnRowID,
+		&i.InterruptedGeneration,
+	)
 	return i, err
+}
+
+const findRestartOrigin = `-- name: FindRestartOrigin :one
+SELECT c.generation
+FROM turns t
+JOIN conversations c ON c.id = t.conversation_id
+WHERE c.id = ?1 AND t.id = ?2
+    AND t.generation = c.generation
+`
+
+type FindRestartOriginParams struct {
+	ConversationID int64
+	TurnRowID      int64
+}
+
+func (q *Queries) FindRestartOrigin(ctx context.Context, arg FindRestartOriginParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, findRestartOrigin, arg.ConversationID, arg.TurnRowID)
+	var generation int64
+	err := row.Scan(&generation)
+	return generation, err
 }
 
 const listRestartRecovery = `-- name: ListRestartRecovery :many
@@ -84,6 +111,44 @@ func (q *Queries) ListRestartRecovery(ctx context.Context, arg ListRestartRecove
 	return items, nil
 }
 
+const listRestartShellEventSnapshots = `-- name: ListRestartShellEventSnapshots :many
+SELECT CAST(COALESCE(i.input_metadata,'') AS TEXT) AS snapshot
+FROM turn_steps i JOIN turns t ON t.id=i.turn_id
+WHERE t.conversation_id=?1 AND t.id=?2
+    AND i.input_source='shell_completion'
+    AND EXISTS (SELECT 1 FROM turn_steps head WHERE head.turn_id=t.id AND head.seq=0 AND head.input_source='shell_completion')
+    AND NOT EXISTS (SELECT 1 FROM turn_steps inp WHERE inp.turn_id=t.id AND inp.input_source IN ('user','ticker'))
+ORDER BY i.seq
+`
+
+type ListRestartShellEventSnapshotsParams struct {
+	ConversationID int64
+	TurnRowID      int64
+}
+
+func (q *Queries) ListRestartShellEventSnapshots(ctx context.Context, arg ListRestartShellEventSnapshotsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listRestartShellEventSnapshots, arg.ConversationID, arg.TurnRowID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var snapshot string
+		if err := rows.Scan(&snapshot); err != nil {
+			return nil, err
+		}
+		items = append(items, snapshot)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const recordRestartProgress = `-- name: RecordRestartProgress :exec
 UPDATE restart_recovery SET message_id = ?, displayed_text = ?
 WHERE conversation_id = ?
@@ -101,21 +166,30 @@ func (q *Queries) RecordRestartProgress(ctx context.Context, arg RecordRestartPr
 }
 
 const saveRestartRecovery = `-- name: SaveRestartRecovery :exec
-INSERT INTO restart_recovery (conversation_id, message_id, displayed_text)
-VALUES (?, ?, ?)
+INSERT INTO restart_recovery (conversation_id, message_id, displayed_text, interrupted_turn_row_id, interrupted_generation)
+VALUES (?, ?, ?, ?, ?)
 ON CONFLICT (conversation_id) DO UPDATE SET
-    message_id = excluded.message_id,
-    displayed_text = excluded.displayed_text
-WHERE excluded.message_id <> ''
+    message_id = CASE WHEN excluded.message_id <> '' THEN excluded.message_id ELSE restart_recovery.message_id END,
+    displayed_text = CASE WHEN excluded.message_id <> '' THEN excluded.displayed_text ELSE restart_recovery.displayed_text END,
+    interrupted_turn_row_id = excluded.interrupted_turn_row_id,
+    interrupted_generation = excluded.interrupted_generation
 `
 
 type SaveRestartRecoveryParams struct {
-	ConversationID int64
-	MessageID      string
-	DisplayedText  string
+	ConversationID        int64
+	MessageID             string
+	DisplayedText         string
+	InterruptedTurnRowID  int64
+	InterruptedGeneration int64
 }
 
 func (q *Queries) SaveRestartRecovery(ctx context.Context, arg SaveRestartRecoveryParams) error {
-	_, err := q.db.ExecContext(ctx, saveRestartRecovery, arg.ConversationID, arg.MessageID, arg.DisplayedText)
+	_, err := q.db.ExecContext(ctx, saveRestartRecovery,
+		arg.ConversationID,
+		arg.MessageID,
+		arg.DisplayedText,
+		arg.InterruptedTurnRowID,
+		arg.InterruptedGeneration,
+	)
 	return err
 }

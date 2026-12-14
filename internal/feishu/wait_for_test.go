@@ -270,7 +270,8 @@ func TestFeishuWaitProviderFollowUp(t *testing.T) {
 							metadata = append(metadata, string(step.Metadata))
 						}
 					}
-					assert.Equal(t, []string{`{"native_reply_id":"om_parent"}`}, metadata)
+					require.Len(t, metadata, 1)
+					assert.JSONEq(t, `{"native_reply_id":"om_parent","authored":{"message_id":"om_next","text":"The answer is violet"}}`, metadata[0])
 				}
 				assert.Equal(t, wantUser, turns[0].User)
 				assert.Equal(t, "fixture answer", turns[0].Assistant)

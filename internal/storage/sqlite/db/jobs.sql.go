@@ -69,6 +69,26 @@ func (q *Queries) FinishJob(ctx context.Context, arg FinishJobParams) (int64, er
 	return result.RowsAffected()
 }
 
+const getClaimedShellOrigin = `-- name: GetClaimedShellOrigin :one
+SELECT j.origin_turn_id
+FROM shell_jobs j JOIN conversations c ON c.id=j.conversation_id AND c.generation=j.generation
+WHERE j.conversation_id=?1 AND j.generation=?2
+  AND j.job_id=?3 AND j.state='exited' AND j.completion_pending=0
+`
+
+type GetClaimedShellOriginParams struct {
+	ConversationID int64
+	Generation     int64
+	JobID          string
+}
+
+func (q *Queries) GetClaimedShellOrigin(ctx context.Context, arg GetClaimedShellOriginParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, getClaimedShellOrigin, arg.ConversationID, arg.Generation, arg.JobID)
+	var origin_turn_id int64
+	err := row.Scan(&origin_turn_id)
+	return origin_turn_id, err
+}
+
 const getJob = `-- name: GetJob :one
 SELECT j.job_id,j.name,j.state,j.exit_code,j.stdout,j.stderr,j.truncated
 FROM shell_jobs j JOIN conversations c ON c.id=j.conversation_id AND c.generation=j.generation
@@ -235,14 +255,18 @@ func (q *Queries) SaveRunningJobOutput(ctx context.Context, arg SaveRunningJobOu
 }
 
 const startJob = `-- name: StartJob :execrows
-INSERT INTO shell_jobs (job_id,conversation_id,generation,name,state)
-SELECT CAST(?1 AS TEXT),c.id,c.generation,CAST(?2 AS TEXT),'running'
-FROM conversations c WHERE c.id=?3 AND c.generation=?4
+INSERT INTO shell_jobs (job_id,conversation_id,generation,name,state,origin_turn_id)
+SELECT CAST(?1 AS TEXT),c.id,c.generation,CAST(?2 AS TEXT),'running',CAST(?3 AS INTEGER)
+FROM conversations c WHERE c.id=?4 AND c.generation=?5
+  AND (?3=0 OR EXISTS (
+    SELECT 1 FROM turns t WHERE t.id=?3 AND t.conversation_id=c.id AND t.state='running'
+  ))
 `
 
 type StartJobParams struct {
 	JobID          string
 	Name           string
+	OriginTurnID   int64
 	ConversationID int64
 	Generation     int64
 }
@@ -251,6 +275,7 @@ func (q *Queries) StartJob(ctx context.Context, arg StartJobParams) (int64, erro
 	result, err := q.db.ExecContext(ctx, startJob,
 		arg.JobID,
 		arg.Name,
+		arg.OriginTurnID,
 		arg.ConversationID,
 		arg.Generation,
 	)

@@ -148,7 +148,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				go func() {
 					defer close(done)
 					if item.completion != nil {
-						serveShellCompletion(ctx, b, session, queue, item.completion, nil, logger)
+						serveShellCompletion(ctx, b, session, queue, item.completion, nil, logger, media)
 					} else {
 						serveTurn(ctx, b, key, session, queue, item, logger, media, nil)
 					}
@@ -164,7 +164,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 						t.Errorf("foreground tools changed: %v", req.tools)
 					}
 					if tc.only && tc.event == "shell" {
-						checkTelegramToolCatalog(t, req)
+						checkTelegramCompletionTools(t, req)
 					}
 					var timerInputs []string
 					for _, item := range req.items {
@@ -231,8 +231,10 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				switch {
 				case tc.silent:
 					want = nil
-				case tc.event != "":
+				case tc.only:
 					want = append(want, "notice")
+				case tc.event != "":
+					want = append(want, "file")
 				case tc.name == "dry checkpoints":
 					want = append(want, "file")
 				}

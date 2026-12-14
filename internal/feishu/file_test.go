@@ -344,7 +344,11 @@ func TestFeishuFileIngress(t *testing.T) {
 					assert.True(t, strings.HasPrefix(inputs[0], "review\n\n"))
 				}
 				require.NotEmpty(t, history[0].Steps)
-				assert.JSONEq(t, `{"native_reply_id":"om_parent"}`, string(history[0].Steps[0].Metadata))
+				wantMetadata := `{"native_reply_id":"om_parent"}`
+				if !tc.onlyMention {
+					wantMetadata = `{"native_reply_id":"om_parent","authored":{"message_id":"om_first","text":"review"}}`
+				}
+				assert.JSONEq(t, wantMetadata, string(history[0].Steps[0].Metadata))
 			}
 			current := bindFeishuFixture(t, b.storage, scopeFor(b.cfg, in))
 			require.NoError(t, current.CheckAttachment(ctx, "om_first", 0))

@@ -14,6 +14,8 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/tools"
 )
 
 func recoveryFixture(progress conversation.RecoveryProgress) (*conversation.Recovery, *conversation.RecoveryProgress) {
@@ -141,6 +143,44 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestRecoveryWorkerExecutesManagedShellInOriginalTopic(t *testing.T) {
+	key := tickerTestKey
+	lane := openTestTopic(t, key)
+	ctx, requests, provider := tickerTestModel(t, "openai")
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var jobs sqlite.ChannelJobs
+	jobs.Bind(lane)
+	shells := tools.NewScopedBackgroundShells(ctx, &jobs, []int64{key.ChatID}, false, t.TempDir(), zap.NewNop(), nil)
+	defer shells.Close()
+	ctx = context.WithValue(ctx, backgroundShellsKey{}, shells)
+	state, _ := recoveryFixture(conversation.RecoveryProgress{MessageID: "505", Text: "fixture shutdown"})
+	ready := make(chan struct{})
+	close(ready)
+	ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: state, ready: ready, authorized: func(context.Context) bool { return true }})
+	outputs := make(chan contextTestOutput, 12)
+	opts := contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+		contextTestReply(t, w, r, method, outputs)
+	})
+	b, err := bot.New(contextTestToken, opts...)
+	require.NoError(t, err)
+	queue := newTopicInbox()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		serve(ctx, b, key, queue, provider, lane.History, zap.NewNop(), nil, nil)
+	}()
+	defer func() { cancel(); <-done }()
+	first := waitTicker(t, ctx, requests)
+	require.True(t, first.tools["exec_shell"])
+	const command = `{"description":"Verify restart fixture","command":"printf 'scoped Telegram restart'"}`
+	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"recovery-shell", "exec_shell", command}}}
+	next := waitTicker(t, ctx, requests)
+	assert.Contains(t, shellFixtureToolResult(t, next, "recovery-shell"), `"stdout":"scoped Telegram restart"`)
+	next.reply <- tickerTestResponse{text: "recovered answer"}
+	waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "recovered answer")
 }
 
 func TestRecoveryWorkerPreservesMarkerAcrossStopBeforeDispatch(t *testing.T) {
