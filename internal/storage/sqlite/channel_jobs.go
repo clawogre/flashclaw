@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -54,7 +55,8 @@ func (j *ChannelJobs) CreateShellJob(ctx context.Context, scope conversation.She
 	if err != nil {
 		return false, err
 	}
-	err = h.store.StartJob(ctx, h.scope, scope.Generation, id, name)
+	origin := conversation.PersistedToolTurn(ctx, scope.Key)
+	err = h.store.startJob(ctx, h.scope, scope.Generation, id, name, origin)
 	if errors.Is(err, ErrConflict) {
 		return false, nil
 	}
@@ -124,6 +126,24 @@ func (h *TextHistory) ClaimShellExits(ctx context.Context, scope conversation.Sh
 	return h.store.ClaimJobExits(ctx, h.scope, EventTarget{
 		TurnID: id, Generation: scope.Generation, MemoryExcluded: h.excluded, Now: time.Now(),
 	}, limit)
+}
+
+// ClaimedShellOrigin resolves a claimed job back to the turn which started it.
+// Old jobs and jobs started outside a persisted turn have no source row.
+func (h *TextHistory) ClaimedShellOrigin(ctx context.Context, scope conversation.ShellJobScope, jobID string) (int64, error) {
+	if err := h.check(ctx, scope.Key); err != nil {
+		return 0, err
+	}
+	id, err := h.store.readQueries.GetClaimedShellOrigin(ctx, db.GetClaimedShellOriginParams{
+		ConversationID: h.scope.id, Generation: scope.Generation, JobID: jobID,
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, conversation.ErrShellJobNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read claimed shell origin: %w", err)
+	}
+	return id, nil
 }
 
 func (s *Store) hasJobExits(ctx context.Context, scope Scope) (bool, error) {
