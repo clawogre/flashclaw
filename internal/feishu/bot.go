@@ -697,10 +697,12 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		}
 		tracker.SetPhase(busyturn.Send)
 		postKey := tickerPostKey(wake.mapping, id)
-		target := incoming{chat: scope.ChatID, id: postKey, group: scope.ChatKind == "group"}
+		reply = stripArtifactDirectives(reply)
+		target := incoming{chat: scope.ChatID, replyUUIDSuffix: postKey, artifactTimerTurnID: id, group: scope.ChatKind == "group"}
 		authorize := func() bool { return delivery.Err() == nil && b.matchesAuthorizedScope(delivery, key, scope) }
 		if originalAttachmentTurn != nil {
 			attachments, target = originalAttachmentTurn, originalAttachmentSource
+			target.artifactTimerTurnID = id
 			authorize = func() bool { return originalCurrent(delivery) }
 			if len(attachments.files) != 0 && (!savedFinal || !authorize()) {
 				reply = appendResumedArtifactHold(reply)
@@ -716,7 +718,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			}
 			outcome = sender.deliverArtifacts(delivery, target, reply, attachments, authorize)
 		} else {
-			outcome = b.timerPost(delivery, scope.ChatID, postKey, richText(stripArtifactDirectives(reply)))
+			outcome = b.timerPost(delivery, scope.ChatID, postKey, richText(reply))
 		}
 		completed = outcome == nil
 		if outcome != nil {
