@@ -121,8 +121,20 @@ func PlanModelTurnError(err error, detail, localDiagnostic, timestamp, turnID, r
 	if text, ok := codex.LocalProxyFailureText(err); ok {
 		return PlanTurnError(detail, text, timestamp, turnID, reason, version, fits)
 	}
-	if text, ok := model.ProviderOriginal(err); ok {
+	text, state := model.ProviderOriginal(err)
+	var unavailable string
+	switch state {
+	case model.ProviderOriginalAbsent, model.ProviderOriginalComplete:
 		return PlanTurnError(detail, text, timestamp, turnID, reason, version, fits)
+	case model.ProviderOriginalIncomplete:
+		unavailable = "读取中断"
+	case model.ProviderOriginalTooLarge:
+		unavailable = "超出原文读取上限"
+	case model.ProviderOriginalNotText:
+		unavailable = "上游响应不是有效的 UTF-8 文本"
+	}
+	if unavailable != "" {
+		return PlanTurnError(detail+"\n未能取得完整原始错误（"+unavailable+"），未发送不完整内容。", "", timestamp, turnID, reason, version, fits)
 	}
 	if errors.Is(err, codex.ErrLocalProxyProtocol) {
 		localDiagnostic = ""

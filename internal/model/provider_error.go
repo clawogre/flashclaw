@@ -95,39 +95,81 @@ func writeRedactedImageString(out *strings.Builder, raw string) {
 	out.WriteString(raw[start:])
 }
 
+// ProviderOriginalState distinguishes absent text from an incomplete response.
+type ProviderOriginalState uint8
+
+const (
+	ProviderOriginalUnknown ProviderOriginalState = iota // not a provider response
+	ProviderOriginalAbsent
+	ProviderOriginalComplete
+	ProviderOriginalIncomplete
+	ProviderOriginalTooLarge
+	ProviderOriginalNotText
+)
+
 type providerFailure struct {
 	cause    error
 	original string
+	state    ProviderOriginalState
 }
 
 func (e *providerFailure) Error() string { return e.cause.Error() }
 func (e *providerFailure) Unwrap() error { return e.cause }
 
-// ProviderOriginal returns the complete provider text, if received. The bool
-// distinguishes an upstream response without usable text from a local error.
-// Use only on the display path, not for diagnostics, logs or traces.
-func ProviderOriginal(err error) (string, bool) {
+// ProviderOriginal is display-only. Never use it for logs or traces.
+func ProviderOriginal(err error) (string, ProviderOriginalState) {
 	if failure, ok := errors.AsType[*providerFailure](err); ok {
-		return failure.original, true
+		return failure.original, failure.state
 	}
-	return "", false
+	return "", ProviderOriginalUnknown
 }
 
 // WithProviderDiagnostic preserves the existing log diagnostic and the
 // classification, with the exact response carried separately for display.
 func WithProviderDiagnostic(cause error, body string, readErr error, limit int) error {
+	return withProviderOriginal(providerLogDiagnostic(cause, body, readErr, limit), body, readErr, limit)
+}
+
+// WithProviderEventDiagnostic uses only the decoded error message for display;
+// the event envelope retains its existing diagnostic behavior.
+func WithProviderEventDiagnostic(cause error, event, message string, limit int) error {
+	cause = providerLogDiagnostic(cause, event, nil, limit)
+	if len(event) > limit {
+		return &providerFailure{cause: cause, state: ProviderOriginalTooLarge}
+	}
+	return withProviderOriginal(cause, message, nil, limit)
+}
+
+func providerLogDiagnostic(cause error, body string, readErr error, limit int) error {
 	switch {
 	case readErr != nil:
-		return &providerFailure{cause: fmt.Errorf("%w: provider diagnostic omitted (incomplete read)", cause)}
+		return fmt.Errorf("%w: provider diagnostic omitted (incomplete read)", cause)
 	case len(body) > limit:
-		return &providerFailure{cause: fmt.Errorf("%w: provider diagnostic omitted (size limit)", cause)}
+		return fmt.Errorf("%w: provider diagnostic omitted (size limit)", cause)
 	case !isDiagnosticText(body):
-		return &providerFailure{cause: fmt.Errorf("%w: provider diagnostic omitted (invalid UTF-8 or binary data)", cause)}
+		return fmt.Errorf("%w: provider diagnostic omitted (invalid UTF-8 or binary data)", cause)
 	case body == "":
-		return &providerFailure{cause: cause}
+		return cause
 	default:
-		return &providerFailure{cause: fmt.Errorf("%w: %s", cause, redactDiagnosticImages(body)), original: body}
+		return fmt.Errorf("%w: %s", cause, redactDiagnosticImages(body))
 	}
+}
+
+func withProviderOriginal(cause error, body string, readErr error, limit int) error {
+	failure := &providerFailure{cause: cause}
+	switch {
+	case len(body) > limit:
+		failure.state = ProviderOriginalTooLarge
+	case readErr != nil:
+		failure.state = ProviderOriginalIncomplete
+	case body == "":
+		failure.state = ProviderOriginalAbsent
+	case !isDiagnosticText(body):
+		failure.state = ProviderOriginalNotText
+	default:
+		failure.state, failure.original = ProviderOriginalComplete, body
+	}
+	return failure
 }
 
 func isDiagnosticText(value string) bool {

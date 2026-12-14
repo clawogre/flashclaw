@@ -902,7 +902,10 @@ func (o responseOptions) classifyError(status int, codes ...string) error {
 
 func (o responseOptions) streamFailure(cause error, data string, ev streamEvent) error {
 	if len(data) > maxSSEEventBytes {
-		return o.diagnostic(cause, data, nil, maxSSEEventBytes)
+		if o.local {
+			return cause
+		}
+		return model.WithProviderEventDiagnostic(cause, data, "", maxSSEEventBytes)
 	}
 	if !jsontext.Value(data).IsValid() {
 		return fmt.Errorf("%w: provider diagnostic omitted (invalid or ambiguous event JSON)", cause)
@@ -910,7 +913,7 @@ func (o responseOptions) streamFailure(cause error, data string, ev streamEvent)
 	if o.local {
 		return localProxyFailed(cause, ev)
 	}
-	return o.diagnostic(cause, data, nil, maxSSEEventBytes)
+	return model.WithProviderEventDiagnostic(cause, data, streamFailureMessage(ev), maxSSEEventBytes)
 }
 
 func readResponse(resp *http.Response, options responseOptions) (completion, error) {

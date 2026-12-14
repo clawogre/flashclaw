@@ -24,8 +24,8 @@ func TestProviderDiagnosticOmitsOnlyInlineImageURLs(t *testing.T) {
 			err := WithProviderDiagnostic(cause, tc.input, nil, len(tc.input))
 			require.ErrorIs(t, err, cause)
 			require.EqualError(t, err, "fixture classification: "+tc.want)
-			original, ok := ProviderOriginal(fmt.Errorf("outer: %w", err))
-			require.True(t, ok)
+			original, state := ProviderOriginal(fmt.Errorf("outer: %w", err))
+			require.Equal(t, ProviderOriginalComplete, state)
 			require.Equal(t, tc.input, original)
 		})
 	}
@@ -37,17 +37,18 @@ func TestProviderDiagnosticDoesNotExposeIncompleteText(t *testing.T) {
 		name, body string
 		readErr    error
 		limit      int
+		want       ProviderOriginalState
 	}{
-		{"empty", "", nil, 16},
-		{"interrupted", "partial", io.ErrUnexpectedEOF, 16},
-		{"too large", "oversized", nil, 4},
-		{"binary", "text\x00", nil, 16},
+		{"empty", "", nil, 16, ProviderOriginalAbsent},
+		{"interrupted", "partial", io.ErrUnexpectedEOF, 16, ProviderOriginalIncomplete},
+		{"too large", "oversized", nil, 4, ProviderOriginalTooLarge},
+		{"binary", "text\x00", nil, 16, ProviderOriginalNotText},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := WithProviderDiagnostic(cause, tc.body, tc.readErr, tc.limit)
 			require.ErrorIs(t, err, cause)
-			original, upstream := ProviderOriginal(err)
-			require.True(t, upstream)
+			original, state := ProviderOriginal(err)
+			require.Equal(t, tc.want, state)
 			require.Empty(t, original)
 		})
 	}

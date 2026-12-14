@@ -406,16 +406,27 @@ func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
 
 func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 	for _, timer := range []bool{false, true} {
-		for _, long := range []bool{false, true} {
-			t.Run(fmt.Sprintf("timer=%t/long=%t", timer, long), func(t *testing.T) {
+		for _, tc := range []struct {
+			name              string
+			long, interrupted bool
+		}{
+			{name: "inline"},
+			{name: "complete beyond old provider limit", long: true},
+			{name: "interrupted beyond old provider limit", long: true, interrupted: true},
+		} {
+			t.Run(fmt.Sprintf("timer=%t/%s", timer, tc.name), func(t *testing.T) {
 				prefix := "  上游 🧪 <tag> & Authorization: Bearer fixture\r\ndata:image/png;base64,AA+/BB==\n"
-				if long {
-					prefix += strings.Repeat("🧪", turnProgressMaxUTF16)
+				if tc.long {
+					prefix += strings.Repeat("🧪", 290_000)
 				}
 				original := prefix + "  \t\n "
 				provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-only", "Fixture", &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 					assert.Equal(t, "/chat/completions", r.URL.Path)
-					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(original)), ContentLength: int64(len(original))}, nil
+					length := int64(len(original))
+					if tc.interrupted {
+						length++
+					}
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(original)), ContentLength: length}, nil
 				})})
 				require.NoError(t, err)
 				key := tickerTestKey
@@ -444,10 +455,14 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 					case isNotice:
 						assertFullNoticePre(t, r.FormValue("entities"), text)
 						assert.NotContains(t, text, "model HTTP status 502")
-						if long {
+						switch {
+						case tc.interrupted:
+							assert.Contains(t, text, "未能取得完整原始错误（读取中断）")
+							assert.NotContains(t, text, "上游 🧪 <tag>")
+						case tc.long:
 							assert.Contains(t, text, "原始错误见附件：flashclaw-error.txt")
 							assert.NotContains(t, text, "上游 🧪 <tag>")
-						} else {
+						default:
 							assert.Contains(t, text, "原始错误：\n"+original+"\n\n发生时间：")
 						}
 					}
@@ -461,7 +476,7 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 					item = incoming{ticker: lane.seedTimerTurn(t, "reminder", "fixture timer", tickerTestStart)}
 				}
 				serveTurn(ctx, b, key, conversation.New(provider, lane.History, key), newTopicInbox(), item, zap.New(core), nil, nil)
-				if long {
+				if tc.long && !tc.interrupted {
 					require.Equal(t, []string{"sendDocument", "sendMessage"}, delivery)
 				} else {
 					require.Equal(t, []string{"sendMessage"}, delivery)
@@ -470,7 +485,11 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 				require.Len(t, entries, 1)
 				diagnostic, _ := entries[0].ContextMap()["error"].(string)
 				require.Contains(t, diagnostic, "model HTTP status 502")
-				require.Contains(t, diagnostic, "[inline image omitted]")
+				if tc.long {
+					require.Contains(t, diagnostic, "provider diagnostic omitted (size limit)")
+				} else {
+					require.Contains(t, diagnostic, "[inline image omitted]")
+				}
 				require.NotContains(t, diagnostic, "data:image/png;base64,AA+/BB==")
 			})
 		}

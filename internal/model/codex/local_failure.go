@@ -42,7 +42,7 @@ func LocalProxyFailureText(err error) (string, bool) {
 	return "", false
 }
 
-func localProxyFailed(cause error, event streamEvent) error {
+func streamFailureMessage(event streamEvent) string {
 	text := event.Response.Error.Message
 	if text == "" {
 		text = event.Error.Message
@@ -50,6 +50,11 @@ func localProxyFailed(cause error, event streamEvent) error {
 	if text == "" {
 		text = event.Message
 	}
+	return text
+}
+
+func localProxyFailed(cause error, event streamEvent) error {
+	text := streamFailureMessage(event)
 	if text == "" {
 		return cause
 	}

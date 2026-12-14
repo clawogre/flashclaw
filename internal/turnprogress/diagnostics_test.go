@@ -17,6 +17,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
 )
 
@@ -59,6 +60,23 @@ func TestPlanTurnErrorKeepsExactOriginal(t *testing.T) {
 	local := PlanModelTurnError(errors.New(original), "解释", original, "time", "fixture", "reason", "version", func(string) bool { return true })
 	require.Contains(t, local.Text, "本地诊断：\n"+original)
 	require.NotContains(t, local.Text, marker)
+}
+
+func TestPlanModelTurnErrorKeepsEventEnvelopeOutOfNoticeAndFile(t *testing.T) {
+	const message = "  上游失败🧪\r\n第二行 \t "
+	const envelope = `{"type":"response.failed","response":{"error":{"message":"fixture"},"encrypted_content":"sibling-fixture"}}`
+	err := model.WithProviderEventDiagnostic(codex.ErrRateLimited, envelope, message, len(envelope))
+	require.ErrorIs(t, err, codex.ErrRateLimited)
+	require.Contains(t, err.Error(), "sibling-fixture")
+	plan := func(fits bool) TurnErrorNotice {
+		return PlanModelTurnError(err, "解释", err.Error(), "time", "fixture", "reason", "version", func(string) bool { return fits })
+	}
+	inline := plan(true)
+	require.Contains(t, inline.Text, "原始错误：\n"+message+"\n\n发生时间：")
+	require.NotContains(t, inline.Text, "sibling-fixture")
+	file := plan(false)
+	require.Equal(t, message, file.Attachment)
+	require.NotContains(t, file.Text, "sibling-fixture")
 }
 
 func TestBuildVersionContextScope(t *testing.T) {

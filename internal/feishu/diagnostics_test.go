@@ -44,11 +44,13 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 		name                         string
 		timer, long, group           bool
 		unconfirmed, revokeAfterFile bool
+		interrupted                  bool
 	}{
 		{name: "private ordinary inline"},
 		{name: "group ordinary original file", long: true, group: true},
 		{name: "group timer inline", timer: true, group: true},
 		{name: "private timer original file", timer: true, long: true},
+		{name: "group HTTP response interrupted", group: true, long: true, interrupted: true},
 		{name: "file receipt is for another chat", timer: true, long: true, group: true, unconfirmed: true},
 		{name: "group revoked during upload", timer: true, long: true, group: true, revokeAfterFile: true},
 	} {
@@ -66,13 +68,16 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 			store, channels := storetest.Open(t, t.TempDir())
 			original := "  上游: 🧪\r\n第二行 `<at user_id=\"all\"> & ![img](img_fixture)` Authorization: Bearer synthetic\n"
 			if tc.long {
-				original += strings.Repeat("🧪", turnErrorPostBytes/2)
+				original += strings.Repeat("🧪", 290_000)
 			}
 			original += "  \t\n "
 			provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "fixture-only", "Fixture",
 				&http.Client{Transport: traceTransport(func(_ *http.Request) (*http.Response, error) {
 					resp := fixtureResponse(http.StatusBadGateway, original)
 					resp.ContentLength = int64(len(original))
+					if tc.interrupted {
+						resp.ContentLength++
+					}
 					return resp, nil
 				})})
 			require.NoError(t, err)
@@ -108,7 +113,7 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 				b.turn(ctx, in)
 			}
 			want := []string{"post"}
-			if tc.long {
+			if tc.long && !tc.interrupted {
 				want = []string{"upload_file", "file", "post"}
 				require.Equal(t, []string{turnprogress.TurnErrorFilename}, fixture.fileNames)
 				require.Equal(t, []byte(original), fixture.uploadBytes.Bytes())
@@ -125,7 +130,11 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 			notice := nodes[0].Text
 			require.Contains(t, notice, "FlashClaw：fixture-version")
 			require.NotContains(t, notice, "model HTTP status 502")
-			if tc.long {
+			switch {
+			case tc.interrupted:
+				require.Contains(t, notice, "未能取得完整原始错误（读取中断）")
+				require.NotContains(t, notice, "Authorization: Bearer synthetic")
+			case tc.long:
 				require.NotContains(t, notice, "Authorization: Bearer synthetic")
 				if tc.unconfirmed {
 					require.Contains(t, notice, "未能确认原始错误附件已送达")
@@ -133,7 +142,7 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 				} else {
 					require.Contains(t, notice, "原始错误见附件："+turnprogress.TurnErrorFilename)
 				}
-			} else {
+			default:
 				require.Contains(t, notice, "原始错误：\n"+original+"\n\n发生时间：")
 			}
 			for _, entry := range logs.All() {
