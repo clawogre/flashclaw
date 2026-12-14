@@ -28,7 +28,7 @@ const attachmentResumePaused = "⚠️ 附件未发送：无法核实原交付�
 var (
 	errTelegramAttachmentScopeChanged = errors.New("attachment source changed before Telegram dispatch")
 	errTelegramAttachmentClaim        = errors.New("attachment delivery not registered for Telegram dispatch")
-	errTelegramReplyAccessChanged     = errors.New("Telegram reply access changed before dispatch")
+	errTelegramReplyAccessChanged     = errors.New("reply access changed before Telegram dispatch")
 )
 
 type attachmentSendGuardKey struct{}
