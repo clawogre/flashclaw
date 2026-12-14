@@ -26,7 +26,7 @@ func TestRecoveryHandoff(t *testing.T) {
 			work, stop := context.WithCancelCause(t.Context())
 			defer stop(nil)
 			work = WithShutdownGrace(work, t.Context())
-			previous := RecoveryProgress{MessageID: "ok", Text: "previous"}
+			previous := RecoveryProgress{MessageID: "ok", Text: "previous", InterruptedTurnRowID: 71}
 			var calls []string
 			allowed := true
 			recovery := &Recovery{
@@ -55,8 +55,11 @@ func TestRecoveryHandoff(t *testing.T) {
 				if tc.noticeFails {
 					return RecoveryProgress{}, errors.New("synthetic delivery failure")
 				}
-				return previous, nil
-			}, func(context.Context) { calls = append(calls, "turn") })
+				return RecoveryProgress{MessageID: previous.MessageID, Text: previous.Text}, nil
+			}, func(context.Context) {
+				assert.EqualValues(t, 71, recovery.ClaimedTurnRowID())
+				calls = append(calls, "turn")
+			})
 			stop(ErrShutdown)
 			recovery.Stop(work, nil, "", zap.NewNop(), func(context.Context, []string) ShutdownNoticeResult {
 				t.Error("no new shutdown progress expected")
