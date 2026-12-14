@@ -143,6 +143,14 @@ func (a *InferenceAttempt) Usage(raw []byte) {
 	}
 }
 
+// UpstreamCompletion records protocol completion independently of local validation.
+// field and value must be protocol metadata, not raw response text.
+func (a *InferenceAttempt) UpstreamCompletion(at time.Time, field, value string) {
+	if a != nil {
+		a.log.Debug("model upstream completion", zap.Time("event_at", at), zap.String("field", field), zap.String("value", value))
+	}
+}
+
 func (a *InferenceAttempt) Finish(phase, reason string, err error) {
 	if a == nil {
 		return

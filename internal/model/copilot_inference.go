@@ -389,14 +389,20 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		}
 		if c.endpoint == copilotMessagesPath {
 			choice, done, err := claude.consume(envelope.Type, data.Bytes())
+			if done {
+				switch claude.stop {
+				case "end_turn", "tool_use", "max_tokens", "stop_sequence", "pause_turn", "refusal", "model_context_window_exceeded":
+					attempt.UpstreamCompletion(arrived, "stop_reason", claude.stop)
+				}
+			}
 			if done || err != nil {
 				return choice, err
 			}
 		} else {
 			switch envelope.Type {
-			case "response.completed":
-				return readCopilotResponse(data.Bytes(), c.token)
-			case "error", "response.failed", "response.incomplete", "response.cancelled":
+			case "response.completed", "response.failed", "response.incomplete", "response.cancelled":
+				return readCopilotResponse(data.Bytes(), c.token, envelope.Type, arrived, attempt)
+			case "error":
 				return openAIChoice{}, errCopilotStream
 			}
 		}
@@ -424,7 +430,7 @@ func copilotCall(id, name, args string) openAIToolCall {
 	return call
 }
 
-func readCopilotResponse(data []byte, token string) (openAIChoice, error) {
+func readCopilotResponse(data []byte, token, kind string, arrived time.Time, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -444,7 +450,14 @@ func readCopilotResponse(data []byte, token string) (openAIChoice, error) {
 			} `json:"output"`
 		} `json:"response"`
 	}
-	if jsonv2.Unmarshal(data, &event) != nil || event.Response.Status != "completed" {
+	if jsonv2.Unmarshal(data, &event) != nil {
+		return openAIChoice{}, errCopilotStream
+	}
+	switch status := event.Response.Status; status {
+	case "completed", "failed", "incomplete", "cancelled":
+		attempt.UpstreamCompletion(arrived, "response_status", status)
+	}
+	if kind != "response.completed" || event.Response.Status != "completed" {
 		return openAIChoice{}, errCopilotStream
 	}
 	var text, summary strings.Builder

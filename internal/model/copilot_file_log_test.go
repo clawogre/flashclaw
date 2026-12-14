@@ -24,7 +24,15 @@ func TestCopilotFileLogAssociatesProtocolUsageAndCompletion(t *testing.T) {
 {"type":"content_block_stop","index":0}
 {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":7}}
 {"type":"message_stop"}`
-	for _, fixture := range []struct{ id, path, stream string }{{"gpt-fixture", copilotResponsesPath, responses}, {"claude-fixture", copilotMessagesPath, messages}} {
+	const toolUse = `{"type":"message_start","message":{"role":"assistant"}}
+{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_fixture","name":"lookup","input":{}}}
+{"type":"content_block_stop","index":0}
+{"type":"message_delta","delta":{"stop_reason":"tool_use"}}
+{"type":"message_stop"}`
+	for _, fixture := range []struct{ id, path, stream, field, value string }{
+		{"gpt-fixture", copilotResponsesPath, responses, "response_status", "completed"},
+		{"claude-fixture", copilotMessagesPath, messages, "stop_reason", "end_turn"},
+	} {
 		t.Run(fixture.id, func(t *testing.T) {
 			dir := filepath.Join(t.TempDir(), "log")
 			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
@@ -42,6 +50,9 @@ func TestCopilotFileLogAssociatesProtocolUsageAndCompletion(t *testing.T) {
 					return copilotFixtureResponse(200, "application/json", fixtureCopilotCatalog), nil
 				case fixtureCopilotOrigin + fixture.path:
 					calls++
+					if calls == 3 && fixture.path == copilotMessagesPath {
+						return copilotFixtureResponse(200, "text/event-stream", "data: "+strings.ReplaceAll(toolUse, "\n", "\n\ndata: ")+"\n\n"), nil
+					}
 					if calls == 2 {
 						return copilotFixtureResponse(http.StatusNotFound, "application/json", `{"error":"synthetic"}`), nil
 					}
@@ -58,7 +69,17 @@ func TestCopilotFileLogAssociatesProtocolUsageAndCompletion(t *testing.T) {
 			assert.Equal(t, "fixture", reply)
 			_, err = m.Complete(ctx, input)
 			require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
-			assert.Equal(t, 2, calls)
+			wantRequests := 2
+			if fixture.path == copilotMessagesPath {
+				stub := new(openAIToolStub)
+				m.tools = stub
+				reply, err := m.Complete(ctx, input)
+				require.NoError(t, err)
+				assert.Equal(t, "fixture", reply)
+				assert.Equal(t, []string{"{}"}, stub.calls)
+				wantRequests = 4
+			}
+			assert.Equal(t, wantRequests, calls)
 
 			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 			require.NoError(t, err)
@@ -81,8 +102,28 @@ func TestCopilotFileLogAssociatesProtocolUsageAndCompletion(t *testing.T) {
 				}
 			}
 			dispatch, finish, usage := byMessage["model request dispatch"], byMessage["model request finished"], byMessage["model usage received"]
-			require.Len(t, dispatch, 2)
-			require.Len(t, finish, 2)
+			require.Len(t, dispatch, wantRequests)
+			require.Len(t, finish, wantRequests)
+			completion := byMessage["model upstream completion"]
+			wantCompletion := 1
+			if fixture.path == copilotMessagesPath {
+				wantCompletion = 3
+			}
+			require.Len(t, completion, wantCompletion)
+			assert.Equal(t, fixture.field, completion[0]["field"])
+			assert.Equal(t, fixture.value, completion[0]["value"])
+			assert.Equal(t, dispatch[0]["request_id"], completion[0]["request_id"])
+			for _, row := range completion {
+				assert.NotEqual(t, dispatch[1]["request_id"], row["request_id"])
+				assert.EqualValues(t, 1, row["attempt"])
+			}
+			if fixture.path == copilotMessagesPath {
+				assert.Equal(t, "stop_reason", completion[1]["field"])
+				assert.Equal(t, "tool_use", completion[1]["value"])
+				assert.Equal(t, dispatch[2]["request_id"], completion[1]["request_id"])
+				assert.Equal(t, "end_turn", completion[2]["value"])
+				assert.Equal(t, dispatch[3]["request_id"], completion[2]["request_id"])
+			}
 			require.NotEqual(t, dispatch[0]["request_id"], dispatch[1]["request_id"])
 			for i, row := range finish {
 				require.NotEmpty(t, row["request_id"])
@@ -94,8 +135,13 @@ func TestCopilotFileLogAssociatesProtocolUsageAndCompletion(t *testing.T) {
 			assert.Equal(t, "http_status", finish[1]["phase"])
 			var actualInput, actualOutput float64
 			for _, row := range usage {
-				assert.Equal(t, dispatch[0]["request_id"], row["request_id"])
+				assert.NotEqual(t, dispatch[1]["request_id"], row["request_id"])
 				assert.EqualValues(t, 1, row["attempt"])
+				if row["request_id"] != dispatch[0]["request_id"] {
+					require.Equal(t, copilotMessagesPath, fixture.path)
+					assert.Equal(t, dispatch[3]["request_id"], row["request_id"])
+					continue
+				}
 				i, _ := row["input_tokens"].(float64)
 				o, _ := row["output_tokens"].(float64)
 				actualInput += i
