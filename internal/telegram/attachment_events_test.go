@@ -164,7 +164,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 						t.Errorf("foreground tools changed: %v", req.tools)
 					}
 					if tc.only && tc.event == "shell" {
-						checkTelegramToolCatalog(t, req)
+						checkTelegramCompletionTools(t, req)
 					}
 					var timerInputs []string
 					for _, item := range req.items {

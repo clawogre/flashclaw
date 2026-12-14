@@ -845,6 +845,11 @@ func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {
 	require.Equal(t, telegramToolCatalogNames, req.toolOrder)
 }
 
+func checkTelegramCompletionTools(t *testing.T, req tickerTestRequest) {
+	t.Helper()
+	require.ElementsMatch(t, []string{"read_file", "write_file", "exec_shell", "load_skill", "query_shell", "do_nothing", "manage_ticker"}, req.toolOrder)
+}
+
 func tickerTestModel(t *testing.T, backend string) (context.Context, <-chan tickerTestRequest, conversation.Model) {
 	t.Helper()
 	return tickerTestModelWithPrompt(t, backend, "test prompt")

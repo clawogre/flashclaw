@@ -49,3 +49,18 @@ func TestRestartMarkerTextDoesNotEnableRecoveryOwner(t *testing.T) {
 	require.False(t, conversation.IsRestartTurn(ctx))
 	assert.Nil(t, ForTurn(ctx, nil).recoveryOwner)
 }
+
+func TestTelegramCompletionNeedsLiveScopeAndCannotUseBareShell(t *testing.T) {
+	valid := true
+	base := New(t.TempDir())
+	ctx := WithShellCompletion(t.Context(), func(context.Context) bool { return valid })
+	set := ForTurn(ctx, base)
+	require.NotNil(t, set)
+	assert.True(t, hasDefinition(set.Definitions(), readFileDefinition.Name))
+	assert.False(t, hasDefinition(set.Definitions(), execShellDefinition.Name))
+	assert.False(t, hasDefinition(set.Definitions(), "ask_question"))
+	assert.Contains(t, set.Execute(ctx, execShellDefinition.Name, `{}`).Output, "unavailable")
+	valid = false
+	assert.Nil(t, ForTurn(ctx, base))
+	assert.Contains(t, set.Execute(ctx, readFileDefinition.Name, `{"path":"fixture.txt"}`).Output, "scope is no longer available")
+}
