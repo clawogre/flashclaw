@@ -15,11 +15,15 @@ import (
 )
 
 func (s *Store) StartJob(ctx context.Context, scope Scope, generation int64, id, name string) error {
+	return s.startJob(ctx, scope, generation, id, name, 0)
+}
+
+func (s *Store) startJob(ctx context.Context, scope Scope, generation int64, id, name string, originTurnID int64) error {
 	if err := s.check(scope); err != nil {
 		return err
 	}
 	return changed(s.queries.StartJob(ctx, db.StartJobParams{
-		JobID: id, Name: name, ConversationID: scope.id, Generation: generation,
+		JobID: id, Name: name, ConversationID: scope.id, Generation: generation, OriginTurnID: originTurnID,
 	}))
 }
 

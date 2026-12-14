@@ -1,7 +1,16 @@
 -- name: StartJob :execrows
-INSERT INTO shell_jobs (job_id,conversation_id,generation,name,state)
-SELECT CAST(sqlc.arg(job_id) AS TEXT),c.id,c.generation,CAST(sqlc.arg(name) AS TEXT),'running'
-FROM conversations c WHERE c.id=sqlc.arg(conversation_id) AND c.generation=sqlc.arg(generation);
+INSERT INTO shell_jobs (job_id,conversation_id,generation,name,state,origin_turn_id)
+SELECT CAST(sqlc.arg(job_id) AS TEXT),c.id,c.generation,CAST(sqlc.arg(name) AS TEXT),'running',CAST(sqlc.arg(origin_turn_id) AS INTEGER)
+FROM conversations c WHERE c.id=sqlc.arg(conversation_id) AND c.generation=sqlc.arg(generation)
+  AND (sqlc.arg(origin_turn_id)=0 OR EXISTS (
+    SELECT 1 FROM turns t WHERE t.id=sqlc.arg(origin_turn_id) AND t.conversation_id=c.id AND t.state='running'
+  ));
+
+-- name: GetClaimedShellOrigin :one
+SELECT j.origin_turn_id
+FROM shell_jobs j JOIN conversations c ON c.id=j.conversation_id AND c.generation=j.generation
+WHERE j.conversation_id=sqlc.arg(conversation_id) AND j.generation=sqlc.arg(generation)
+  AND j.job_id=sqlc.arg(job_id) AND j.state='exited' AND j.completion_pending=0;
 
 -- name: GetJob :one
 SELECT j.job_id,j.name,j.state,j.exit_code,j.stdout,j.stderr,j.truncated

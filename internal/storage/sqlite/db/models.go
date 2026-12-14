@@ -109,6 +109,7 @@ type ShellJob struct {
 	Stderr            []byte
 	Truncated         int64
 	CompletionPending int64
+	OriginTurnID      int64
 }
 
 type TickerEvent struct {

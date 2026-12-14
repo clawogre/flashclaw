@@ -63,6 +63,16 @@ func (s *Session) withToolHistory(ctx context.Context, turnID *int64) context.Co
 	return context.WithValue(ctx, toolHistoryKey{}, toolHistory{s, turnID})
 }
 
+// PersistedToolTurn returns the current session's saved turn for a native
+// tool dispatch. The row is not supplied by the model or by event text.
+func PersistedToolTurn(ctx context.Context, key Key) int64 {
+	h, ok := ctx.Value(toolHistoryKey{}).(toolHistory)
+	if !ok || h.session.key != key {
+		return 0
+	}
+	return *h.turnID
+}
+
 // LogToolExecution distinguishes provider dispatch from synthetic outputs for
 // skipped calls. Tool arguments and output never belong in these events.
 func LogToolExecution(ctx context.Context, call ToolCall, position int, outcome, reason string) {
