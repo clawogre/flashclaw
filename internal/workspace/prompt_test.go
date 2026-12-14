@@ -90,7 +90,7 @@ func TestSharedPromptAuthorityAndAttachmentBoundaries(t *testing.T) {
 	const shellCommands = "查询任务、管理已授权任务的定时器、执行已授权的后续命令"
 	assert.Contains(t, TelegramPrompt("fixture"), shellCommands)
 	assert.NotContains(t, FeishuPrompt("fixture"), shellCommands)
-	assert.Contains(t, telegramPromptSource, "单个不超过 8 MiB，合计不超过 16 MiB")
+	assert.Contains(t, telegramPromptSource, "附件不设本地件数或总量限制")
 }
 
 func TestReadDefaultPromptRejectsInvalidFiles(t *testing.T) {
