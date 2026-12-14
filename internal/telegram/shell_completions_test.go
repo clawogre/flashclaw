@@ -360,8 +360,8 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
 			checkShellSilentProgress(t, ctx, outputs,
 				"🏁 任务结束：「构建 RPM」",
-				"🔍 查看 read-fixture",
-				"✏️ 编辑 write-fixture",
+				"🔍 查看 "+secretPath,
+				"✏️ 编辑 "+writePath,
 				"🔎 查询任务：「构建 RPM」",
 				"🗓️ 查询定时器",
 				"🛠️ 构建 RPM",
