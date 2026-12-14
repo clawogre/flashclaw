@@ -1187,6 +1187,9 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	if !turnprogress.CanDeliverTurn(ctx, err) {
 		return false
 	}
+	if reply.authorizeSend != nil {
+		ctx = context.WithValue(ctx, finalReplyAccessKey{}, reply.authorizeSend)
+	}
 	sendStarted := time.Now()
 	var notice string
 	if err != nil {

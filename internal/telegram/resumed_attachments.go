@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"strconv"
+	"sync"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
@@ -25,13 +26,37 @@ const attachmentResumePartial = "⚠️ 已停止发送剩余附件：原交付�
 
 const attachmentResumePaused = "⚠️ 附件未发送：无法核实原交付条件，或同一任务已有投递尝试。若此前回执不明，请先检查原话题。"
 
-var errTelegramAttachmentScopeChanged = errors.New("attachment source changed before Telegram dispatch")
+var (
+	errTelegramAttachmentScopeChanged = errors.New("attachment source changed before Telegram dispatch")
+	errTelegramAttachmentClaim        = errors.New("attachment delivery not registered for Telegram dispatch")
+	errTelegramReplyAccessChanged     = errors.New("Telegram reply access changed before dispatch")
+)
 
 type attachmentSendGuardKey struct{}
 
 type attachmentSendGuard struct {
-	verify func(context.Context) bool
-	claim  func(context.Context) error
+	verify   func(context.Context) bool
+	claim    func(context.Context) error
+	once     sync.Once
+	claimErr error
+}
+
+type finalReplyAccessKey struct{}
+
+// The first upload worker, not a caller still waiting in the outbox, claims
+// the batch. Once the SDK is invoked, an inconclusive result cannot be replayed.
+func (g *attachmentSendGuard) beforeUpload(ctx context.Context) error {
+	if g.verify != nil && !g.verify(ctx) {
+		return errTelegramAttachmentScopeChanged
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	g.once.Do(func() { g.claimErr = g.claim(ctx) })
+	if g.claimErr != nil {
+		return errors.Join(errTelegramAttachmentClaim, g.claimErr)
+	}
+	return nil
 }
 
 func (q *topicInbox) hasPendingUserInput() bool {

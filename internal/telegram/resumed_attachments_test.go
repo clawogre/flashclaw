@@ -2,11 +2,14 @@ package telegram
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
@@ -105,4 +108,85 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 			assert.Equal(t, want, sent.Load())
 		})
 	}
+}
+
+func TestTelegramQueuedUploadClaimsOnlyAtDispatch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const chatID = -3
+		o := newTelegramOutbox(t.Context(), zap.NewNop())
+		defer o.close()
+		ctx := context.WithValue(t.Context(), outboxKey{}, o)
+		release := make(chan struct{})
+		blocker := testOutboxOperation(ctx, func(context.Context) (*models.Message, error) { <-release; return nil, nil })
+		require.NoError(t, o.enqueue(chatID, blocker))
+		synctest.Wait()
+		var registered atomic.Bool
+		var sends atomic.Int32
+		guard := func() *attachmentSendGuard {
+			return &attachmentSendGuard{claim: func(context.Context) error {
+				if !registered.CompareAndSwap(false, true) {
+					return sqlite.ErrTelegramArtifactAttemptExists
+				}
+				return nil
+			}}
+		}
+		submit := func(ctx context.Context, g *attachmentSendGuard) (*models.Message, error) {
+			ctx = context.WithValue(ctx, attachmentSendGuardKey{}, g)
+			ctx, obs := observeTelegramRequest(ctx, nil)
+			response, err := queueTelegramMessage(ctx, chatID, outboxSendDocument, time.Second, progressVersion{}, func(context.Context) (*models.Message, error) {
+				sends.Add(1)
+				return nil, errTelegramUnconfirmed
+			})
+			if !errors.Is(err, errTelegramUnconfirmed) {
+				assert.Zero(t, obs.count())
+			}
+			return response, err
+		}
+		pending, cancel := context.WithCancel(ctx)
+		defer cancel()
+		exited := make(chan error, 1)
+		go func() { _, err := submit(pending, guard()); exited <- err }()
+		synctest.Wait()
+		cancel()
+		require.ErrorIs(t, <-exited, context.Canceled)
+		assert.False(t, registered.Load(), "no request reached the upload worker")
+		close(release)
+		_, err := submit(ctx, guard())
+		require.ErrorIs(t, err, errTelegramUnconfirmed)
+		_, err = submit(ctx, guard())
+		require.ErrorIs(t, err, sqlite.ErrTelegramArtifactAttemptExists)
+		assert.EqualValues(t, 1, sends.Load(), "unknown receipt must not trigger a replay")
+	})
+}
+
+func TestTelegramQueuedFinalReplyAndNoticesRecheckAccess(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := tickerTestKey
+		o := newTelegramOutbox(t.Context(), zap.NewNop())
+		defer o.close()
+		ctx := context.WithValue(t.Context(), outboxKey{}, o)
+		release := make(chan struct{})
+		blocker := testOutboxOperation(ctx, func(context.Context) (*models.Message, error) { <-release; return nil, nil })
+		require.NoError(t, o.enqueue(key.ChatID, blocker))
+		synctest.Wait()
+		var sent atomic.Int32
+		allowed := new(atomic.Bool)
+		allowed.Store(true)
+		bot := attachmentTestBot(t, func(_ string, _ *http.Request) (*http.Response, error) {
+			sent.Add(1)
+			w := httptest.NewRecorder()
+			telegramOK(w, models.Message{ID: 21, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID})
+			return w.Result(), nil
+		})
+		result := make(chan bool, 1)
+		go func() {
+			reply := finalReply{text: "Previous result", attachmentNotice: attachmentResumePaused, authorizeSend: func(context.Context) bool { return allowed.Load() }}
+			result <- deliverTurn(ctx, bot, key, "answer", reply, nil, "fixture", zap.NewNop())
+		}()
+		synctest.Wait()
+		allowed.Store(false)
+		close(release)
+		assert.False(t, <-result)
+		assert.Zero(t, sent.Load(), "neither old text nor attachment notices reach the API")
+	})
 }

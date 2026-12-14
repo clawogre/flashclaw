@@ -182,7 +182,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 			reportShellCompletion(progress.reportLine, event)
 		}
 	})
-	var reply finalReply
+	reply := finalReply{authorizeSend: owns}
 	var attachments *mediaTransport
 	if media != nil {
 		inputs, guard := completionAttachments(modelCtx, queue, notice, completions, owns)

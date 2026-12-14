@@ -71,19 +71,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 	logBatch("prepare", "ready")
 	guard, _ := ctx.Value(attachmentSendGuardKey{}).(*attachmentSendGuard)
 	checked := func() bool { return guard == nil || guard.verify == nil || guard.verify(ctx) }
-	if guard != nil {
-		var claimErr error
-		if !checked() {
-			claimErr = errTelegramAttachmentScopeChanged
-		} else {
-			claimErr = guard.claim(ctx)
-		}
-		if claimErr != nil {
-			logBatch("delivery", "not_started", zap.String("reason", "source_unavailable_or_already_registered"), zap.Error(claimErr))
-			_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
-			return attachmentResumePaused, replyErr
-		}
-	}
+
 	if !checked() {
 		logBatch("delivery", "not_started", zap.String("reason", "source_changed"))
 		_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
@@ -100,6 +88,11 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 			logBatch("rich_photo_upload", "attempted", zap.Int("attempt", attempt))
 		})
 		msg, err = sendRichPhotoReply(uploadCtx, b, k, reply, files, batch)
+		if errors.Is(err, errTelegramAttachmentClaim) {
+			logBatch("rich_photo_upload", "not_attempted", zap.String("reason", "source_unavailable_or_already_registered"), zap.Error(err))
+			_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
+			return attachmentResumePaused, replyErr
+		}
 		if errors.Is(err, errTelegramAttachmentScopeChanged) {
 			logBatch("rich_photo_upload", "not_attempted", zap.String("reason", "source_changed"))
 			return attachmentResumePaused, nil
@@ -175,7 +168,11 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 			return pause(), nil
 		}
 		confirmed, attempted, err := sendSeparateAttachment(ctx, b, k, file)
-		if errors.Is(err, errTelegramAttachmentScopeChanged) && !attempted {
+		if !attempted && errors.Is(err, errTelegramAttachmentClaim) {
+			logBatch("delivery", "not_started", zap.String("reason", "source_unavailable_or_already_registered"), zap.Error(err))
+			return attachmentResumePaused, nil
+		}
+		if !attempted && errors.Is(err, errTelegramAttachmentScopeChanged) {
 			logDelivery("source_changed")
 			return pause(), nil
 		}
