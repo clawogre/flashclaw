@@ -59,6 +59,7 @@ func TestTelegramCompletionNeedsLiveScopeAndCannotUseBareShell(t *testing.T) {
 	assert.True(t, hasDefinition(set.Definitions(), readFileDefinition.Name))
 	assert.False(t, hasDefinition(set.Definitions(), execShellDefinition.Name))
 	assert.False(t, hasDefinition(set.Definitions(), "ask_question"))
+	assert.Contains(t, set.Execute(ctx, "ask_question", `{}`).Output, "unavailable")
 	assert.Contains(t, set.Execute(ctx, execShellDefinition.Name, `{}`).Output, "unavailable")
 	valid = false
 	assert.Nil(t, ForTurn(ctx, base))

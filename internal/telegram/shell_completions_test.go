@@ -336,13 +336,11 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			require.Contains(t, req.prompt, "Workspace skill catalog")
 			checkLiveShellEvents(t, req, shellEvent(timerJob.ID, 0))
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{
-				{"unsupported-question", "ask_question", `{"question":"Fixture?","options":["A","B"],"mode":"single"}`},
 				{"completion-read", "read_file", fmt.Sprintf(`{"path":%q}`, secretPath)},
 				{"completion-write", "write_file", fmt.Sprintf(`{"path":%q,"content":"fixture","create":true}`, writePath)},
 			}}
 			req = waitTicker(t, ctx, requests)
 			checkTelegramCompletionTools(t, req)
-			require.Contains(t, shellFixtureToolResult(t, req, "unsupported-question"), "is unavailable in this Telegram turn")
 			require.Contains(t, shellFixtureToolResult(t, req, "completion-read"), "synthetic read sentinel")
 			written, err := os.ReadFile(writePath)
 			require.NoError(t, err, shellFixtureToolResult(t, req, "completion-write"))
@@ -368,7 +366,7 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 				"🗓️ 查询定时器",
 				"🛠️ 构建 RPM",
 				"🚀 启动任务：「构建 RPM」")
-			require.Empty(t, outputs, "question and file tools produced no separate Telegram delivery")
+			require.Empty(t, outputs, "file tools produced no separate Telegram delivery")
 
 			releaseShellFixture(t, workspace, "completion-launch")
 			chainedExit := waitTicker(t, ctx, probe.exits)
