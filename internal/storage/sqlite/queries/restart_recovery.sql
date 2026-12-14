@@ -2,9 +2,8 @@
 SELECT c.generation
 FROM turns t
 JOIN conversations c ON c.id = t.conversation_id
-JOIN context_epochs e ON e.conversation_id = c.id AND e.closed_at IS NULL
 WHERE c.id = sqlc.arg(conversation_id) AND t.id = sqlc.arg(turn_row_id)
-    AND t.id > e.owned_after_turn_id;
+    AND t.generation = c.generation;
 
 -- name: SaveRestartRecovery :exec
 INSERT INTO restart_recovery (conversation_id, message_id, displayed_text, interrupted_turn_row_id, interrupted_generation)

@@ -181,7 +181,7 @@ func (m *BackgroundShells) WithFeishuExecution(ctx context.Context, scope conver
 		return ctx
 	}
 	def := execShellDefinition
-	def.Description = "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if the command is still running after 8 seconds. If capacity is full, the command is not started. Report the ID and use query_shell to check the job in this Feishu session."
+	def.Description = execShellBaseDescription + " Report the ID and use query_shell to check the job in this Feishu session."
 	return withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
 		return TurnResult{Output: invoke(args, func(a ShellArgs) (any, error) {
 			if !authorized() {

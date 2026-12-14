@@ -1607,6 +1607,15 @@ func TestQueryShellLatestLinesOnBothChannels(t *testing.T) {
 				turn = shells.WithTools(WithTelegramTurn(turn), scope, allowed)
 			}
 			set := ForTurn(turn, nil)
+			var shellDescription string
+			for _, def := range set.Definitions() {
+				if def.Name == "exec_shell" {
+					shellDescription = def.Description
+				}
+			}
+			require.Contains(t, shellDescription, "requested by the user or needed to complete an already authorized task")
+			require.Contains(t, shellDescription, "query_shell")
+			require.Equal(t, feishu, strings.Contains(shellDescription, "in this Feishu session"))
 			started := shellToolCall[shellStartResult](t, turn, set, "exec_shell", ShellArgs{
 				Description: "Synthetic latest lines", Command: fmt.Sprintf(`
 				while [[ ! -e stdout ]]; do sleep .02; done
