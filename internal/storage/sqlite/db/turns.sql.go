@@ -116,7 +116,7 @@ func (q *Queries) InsertToolCall(ctx context.Context, arg InsertToolCallParams) 
 }
 
 const listHistory = `-- name: ListHistory :many
-SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at
+SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at, generation
 FROM turns WHERE conversation_id=?1 AND id>?2 AND id<=?3
 ORDER BY id ASC LIMIT ?4
 `
@@ -150,6 +150,7 @@ func (q *Queries) ListHistory(ctx context.Context, arg ListHistoryParams) ([]Tur
 			&i.MemoryExcluded,
 			&i.StartedAt,
 			&i.EndedAt,
+			&i.Generation,
 		); err != nil {
 			return nil, err
 		}
@@ -165,7 +166,7 @@ func (q *Queries) ListHistory(ctx context.Context, arg ListHistoryParams) ([]Tur
 }
 
 const listRecentHistory = `-- name: ListRecentHistory :many
-SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at
+SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at, generation
 FROM turns WHERE conversation_id=?1 AND id>?2 AND id<=?3
 ORDER BY id DESC LIMIT ?4
 `
@@ -199,6 +200,7 @@ func (q *Queries) ListRecentHistory(ctx context.Context, arg ListRecentHistoryPa
 			&i.MemoryExcluded,
 			&i.StartedAt,
 			&i.EndedAt,
+			&i.Generation,
 		); err != nil {
 			return nil, err
 		}
@@ -353,18 +355,19 @@ func (q *Queries) RecordToolResult(ctx context.Context, arg RecordToolResultPara
 }
 
 const startTurn = `-- name: StartTurn :one
-INSERT INTO turns (conversation_id,state,memory_excluded,started_at)
-VALUES (?1,'running',?2,?3) RETURNING id
+INSERT INTO turns (conversation_id,state,memory_excluded,started_at,generation)
+SELECT c.id,'running',?1,?2,c.generation
+FROM conversations c WHERE c.id=?3 RETURNING id
 `
 
 type StartTurnParams struct {
-	ConversationID int64
 	MemoryExcluded int64
 	StartedAt      int64
+	ConversationID int64
 }
 
 func (q *Queries) StartTurn(ctx context.Context, arg StartTurnParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, startTurn, arg.ConversationID, arg.MemoryExcluded, arg.StartedAt)
+	row := q.db.QueryRowContext(ctx, startTurn, arg.MemoryExcluded, arg.StartedAt, arg.ConversationID)
 	var id int64
 	err := row.Scan(&id)
 	return id, err
