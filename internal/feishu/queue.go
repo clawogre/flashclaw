@@ -322,6 +322,16 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			q.messageEvent(scope, work.message.id, "dispatch", "skipped", zap.String("reason", "intake_or_worker_stopped")).write(q.ctx)
 		}
 		q.mu.Lock()
+		var interruptedRowID int64
+		if state.interrupted {
+			// A second restart belongs to the same original task, not to the
+			// synthetic restart input just recorded by the resumed turn.
+			if work.restart && recovery != nil {
+				interruptedRowID = recovery.ClaimedTurnRowID()
+			} else if snapshot := l.debug.tracker.Read(); snapshot.Turn.LogID == state.turnID {
+				interruptedRowID = snapshot.Turn.RowID
+			}
+		}
 		l.debug.tracker.Finish()
 		q.pending--
 		if work.timer != nil {
@@ -357,6 +367,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			// Keep ownership while persisting and publishing the stopped lane.
 			recovery.Interrupted = state.interrupted
 			recovery.InterruptedTurnID = state.turnID
+			recovery.InterruptedTurnRowID = interruptedRowID
 			q.restartBot.stopLane(q.ctx, scope, recovery, state.progress, dropped)
 			q.mu.Lock()
 			delete(q.lanes, scope)

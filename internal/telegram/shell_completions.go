@@ -133,7 +133,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	defer func() {
 		if conversation.IsShutdown(ctx) && !completed {
 			err = conversation.ErrShutdown
-			markTopicInterrupted(ctx, turnID)
+			markTopicInterrupted(ctx, turnID, notice.turnID)
 		}
 		turn.End(err)
 	}()
