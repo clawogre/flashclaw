@@ -85,6 +85,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			markCardStarted := sync.OnceFunc(func() { close(cardStarted) })
 			releaseCardReceipt := sync.OnceFunc(func() { close(cardReceipt) })
 			base := tools.New(t.TempDir())
+			assert.NoError(t, os.WriteFile(filepath.Join(base.Workspace(), "fixture.txt"), []byte("resumed work fixture"), 0600))
 			api := lark.NewClient(fixtureConfig.AppID, fixtureConfig.AppSecret,
 				lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
 				lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
@@ -180,10 +181,19 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					case <-ctx.Done():
 						return "", ctx.Err()
 					}
-					if assert.NotNil(t, bound) && assert.Len(t, bound.Definitions(), 3) {
+					if assert.NotNil(t, bound) && assert.Len(t, bound.Definitions(), 5) {
 						assert.Equal(t, "do_nothing", bound.Definitions()[0].Name)
 						assert.Equal(t, "manage_ticker", bound.Definitions()[1].Name)
 						assert.Equal(t, "query_shell", bound.Definitions()[2].Name)
+						assert.Equal(t, "read_file", bound.Definitions()[3].Name)
+						assert.Equal(t, "write_file", bound.Definitions()[4].Name)
+						read := bound.Execute(ctx, "read_file", `{"path":"fixture.txt"}`).Output
+						if tc.revoke {
+							assert.Contains(t, read, "authorization unavailable")
+							assert.NotContains(t, read, "resumed work fixture")
+						} else {
+							assert.Contains(t, read, "resumed work fixture")
+						}
 						result := bound.Execute(ctx, "manage_ticker", `{"action":"list"}`)
 						if tc.revoke {
 							assert.JSONEq(t, `{"error":"shell session is unavailable or has changed"}`, result.Output)

@@ -63,7 +63,8 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 		return &TurnTools{ctx: ctx, bound: active}
 	}
 	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
-	if completionOnly {
+	bindingsOnly, _ := ctx.Value(nativeBindingsOnlyKey{}).(bool)
+	if completionOnly || bindingsOnly {
 		base = nil
 	}
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
@@ -92,6 +93,14 @@ type telegramTurnKey struct{}
 // WithTelegramTurn advertises the Telegram catalog independently of its bindings.
 func WithTelegramTurn(ctx context.Context) context.Context {
 	return context.WithValue(ctx, telegramTurnKey{}, true)
+}
+
+type nativeBindingsOnlyKey struct{}
+
+// WithNativeBindingsOnly disables the provider's base registry while keeping
+// tools explicitly bound for a validated native conversation.
+func WithNativeBindingsOnly(ctx context.Context) context.Context {
+	return context.WithValue(ctx, nativeBindingsOnlyKey{}, true)
 }
 
 type shellCompletionTurnKey struct{}
