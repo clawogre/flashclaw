@@ -22,7 +22,9 @@ func TestNativeArtifactAuthorshipUsesEntityRangesAndAlbumMember(t *testing.T) {
 	album := incoming{messageID: 16, album: &photoAlbum{members: []incoming{item, {messageID: 16}}}}
 	assert.Equal(t, got, album.authoredInput())
 	album.album.members[1].artifactBody = "Only the path"
-	assert.Nil(t, album.authoredInput())
+	require.NotNil(t, album.authoredInput())
+	assert.True(t, album.authoredInput().Incomplete)
+	assert.Nil(t, album.authoredInput().Bounded())
 	m.Text, m.Entities = "```\nCreate report\n```", nil
 	_, item, ok = route(m, -3, 1, 4, "", nil)
 	require.True(t, ok)

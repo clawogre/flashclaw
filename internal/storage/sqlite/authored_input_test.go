@@ -44,7 +44,6 @@ func TestAuthoredTurnInputsAreSeparateAndScoped(t *testing.T) {
 	require.NoError(t, history.AddUserInputs(ctx, key, id, []conversation.UserInput{
 		{Text: followUp.Text, Authored: &followUp},
 		{Text: spoof},
-		{Text: "oversized authorship is omitted without rejecting text", Authored: &conversation.AuthoredInput{MessageID: "3", Text: strings.Repeat("x", 8193)}},
 	}))
 	scope := conversation.ShellJobScope{Key: key}
 	got, err := history.AuthoredInputsForTurn(ctx, scope, id)
@@ -77,4 +76,29 @@ func TestAuthoredTurnInputsAreSeparateAndScoped(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got, "a current scope may not read a previous generation's row")
 
+}
+
+func TestIncompleteNativeFollowUpFencesOriginalDelivery(t *testing.T) {
+	ctx := t.Context()
+	store, _ := fixtureStore(t)
+	key := conversation.Key{ChatID: -3, ThreadID: 4}
+	identity := Identity{Channel: "telegram", Connector: "bot:1", Principal: "2", ChatKind: "group", Chat: "-3", Thread: "topic:4"}
+	history, err := store.BindTextHistory(ctx, identity, nil, key, allowFixture, false)
+	require.NoError(t, err)
+	original := conversation.AuthoredInput{MessageID: "17", Text: "Make and send the report."}
+	row, err := history.BeginUserTurn(ctx, key, conversation.UserInput{Text: original.Text, Authored: &original}, "")
+	require.NoError(t, err)
+	require.NoError(t, history.AddUserInputs(ctx, key, row, []conversation.UserInput{{Text: "> do not send (quoted text)"}}))
+	scope := conversation.ShellJobScope{Key: key}
+	got, err := history.AuthoredInputsForTurn(ctx, scope, row)
+	require.NoError(t, err)
+	require.Equal(t, []conversation.AuthoredInput{original}, got)
+
+	long := strings.Repeat("补充 ", 3000) + "先别发。"
+	require.NoError(t, history.AddUserInputs(ctx, key, row, []conversation.UserInput{{Text: long,
+		Authored: &conversation.AuthoredInput{MessageID: "18", Text: long}}}))
+	require.NoError(t, history.FinishTurn(ctx, key, row, "收到。"))
+	got, err = history.AuthoredInputsForTurn(ctx, scope, row)
+	require.ErrorIs(t, err, ErrConflict)
+	require.Nil(t, got, "never return partial authorization for the original row")
 }
