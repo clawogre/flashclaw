@@ -557,7 +557,12 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if options.local {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
-				err = fmt.Errorf("%w: %s", ErrLocalProxyProtocol, reason)
+				wrapped := fmt.Errorf("%w: %s", ErrLocalProxyProtocol, reason)
+				if failure, ok := errors.AsType[*localProxyFailure](err); ok {
+					err = &localProxyFailure{cause: wrapped, text: failure.text, limited: failure.limited}
+				} else {
+					err = wrapped
+				}
 			}
 		}()
 	}
@@ -1212,6 +1217,9 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 			switch ev.Type {
 			case "response.failed":
+				if options.local && jsontext.Value(data).IsValid() {
+					return completion{}, localProxyFailed(sseResponseFailed, ev)
+				}
 				return completion{}, options.streamFailure(sseResponseFailed, data)
 			case "response.incomplete":
 				return completion{}, options.streamFailure(sseResponseIncomplete, data)

@@ -278,3 +278,43 @@ func TestLocalProxyImageAndSummaries(t *testing.T) {
 		})
 	}
 }
+
+func TestLocalProxyFailureRetainsOriginalTextAndRequiresNestedRateLimitEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, text string
+		limited    bool
+	}{
+		{name: "nested rate limit", text: "上游 HTTP 429\r\n{\"code\":-2004,\"message\":\"model QPM/TPM rate limited\"}\nfixture-key=not-a-secret  ", limited: true},
+		{name: "missing nested status", text: "业务码 -2004: model QPM/TPM rate limited"},
+		{name: "missing business code", text: "HTTP 429: model QPM/TPM rate limited"},
+		{name: "different upstream reason", text: "HTTP Status 429: -2004: failed to connect"},
+		{name: "no upstream text"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := mockLocalModel(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "text/event-stream")
+				w.WriteHeader(http.StatusOK)
+				data, err := json.Marshal(map[string]any{"type": "response.failed", "response": map[string]any{
+					"status": "failed", "error": map[string]string{"message": tc.text},
+				}})
+				require.NoError(t, err)
+				_, err = fmt.Fprintf(w, "data: %s\n\n", data)
+				assert.NoError(t, err)
+			})
+			reply, err := summaryTestComplete(t.Context(), m)
+			require.ErrorIs(t, err, ErrLocalProxyProtocol)
+			assert.Empty(t, reply)
+			if tc.limited {
+				assert.ErrorIs(t, err, ErrLocalProxyUpstreamModelRateLimited)
+			} else {
+				assert.NotErrorIs(t, err, ErrLocalProxyUpstreamModelRateLimited)
+			}
+			original, supplied := LocalProxyFailureText(err)
+			assert.Equal(t, tc.text != "", supplied)
+			assert.Equal(t, tc.text, original)
+			if supplied {
+				assert.NotContains(t, err.Error(), tc.text)
+			}
+		})
+	}
+}
