@@ -81,9 +81,11 @@ type MemoryRollupSetting struct {
 }
 
 type RestartRecovery struct {
-	ConversationID int64
-	MessageID      string
-	DisplayedText  string
+	ConversationID        int64
+	MessageID             string
+	DisplayedText         string
+	InterruptedTurnRowID  int64
+	InterruptedGeneration int64
 }
 
 type SessionTicker struct {

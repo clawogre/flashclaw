@@ -55,9 +55,24 @@ func (c *Channels) RestartRecovery(identity Identity, authorize Authorize) *conv
 			if err != nil {
 				return err
 			}
-			if err := c.store.queries.SaveRestartRecovery(ctx, db.SaveRestartRecoveryParams{
-				ConversationID: scope.id, MessageID: progress.MessageID, DisplayedText: progress.Text,
-			}); err != nil {
+			err = c.store.write(ctx, func(q *db.Queries) error {
+				params := db.SaveRestartRecoveryParams{
+					ConversationID: scope.id, MessageID: progress.MessageID, DisplayedText: progress.Text,
+				}
+				if progress.InterruptedTurnRowID > 0 {
+					generation, err := q.FindRestartOrigin(ctx, db.FindRestartOriginParams{
+						ConversationID: scope.id, TurnRowID: progress.InterruptedTurnRowID,
+					})
+					if err == nil {
+						params.InterruptedTurnRowID = progress.InterruptedTurnRowID
+						params.InterruptedGeneration = generation
+					} else if !errors.Is(err, sql.ErrNoRows) {
+						return err
+					}
+				}
+				return q.SaveRestartRecovery(ctx, params)
+			})
+			if err != nil {
 				return fmt.Errorf("save restart recovery: %w", err)
 			}
 			return nil
@@ -90,6 +105,16 @@ func (c *Channels) RestartRecovery(identity Identity, authorize Authorize) *conv
 					return err
 				}
 				progress = conversation.RecoveryProgress{MessageID: row.MessageID, Text: row.DisplayedText}
+				if row.InterruptedTurnRowID > 0 {
+					generation, err := q.FindRestartOrigin(ctx, db.FindRestartOriginParams{
+						ConversationID: scope.id, TurnRowID: row.InterruptedTurnRowID,
+					})
+					if err == nil && generation == row.InterruptedGeneration {
+						progress.InterruptedTurnRowID = row.InterruptedTurnRowID
+					} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
+						return err
+					}
+				}
 				claimed = true
 				return nil
 			})
