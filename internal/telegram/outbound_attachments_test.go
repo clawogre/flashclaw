@@ -410,9 +410,10 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 	}
 	const maxFile = tools.MaxTelegramUploadBytes
 	large("oversized", maxFile+1)
-	large("full-1", maxFile)
-	large("full-2", maxFile)
+	large("full-1", (8<<20)+1)
+	large("full-2", (8<<20)+1)
 	large("extra", 1)
+	large("fourth", 2)
 	fixtures := []struct{ name, kind, path string }{
 		{"URL", "document", "https://example.invalid/file"},
 		{"absolute traversal", "document", filepath.ToSlash(out) + "/../outbound/ok.txt"},
@@ -472,12 +473,26 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 			{"document", filepath.ToSlash(filepath.Join(out, "ok.txt")), ""},
 		})
 	})
-	t.Run("aggregate", func(t *testing.T) {
-		files := []outboundAttachment{{"document", "media/outbound/full-1", ""}, {"document", "media/outbound/full-2", ""}}
-		if loaded, err := media.readOutboundAttachments(t.Context(), files); len(loaded) != 2 || err != nil {
-			t.Fatalf("exact byte limit: loaded %d files, %v", len(loaded), err)
-		}
-		reject(t, append(files, outboundAttachment{"document", "media/outbound/extra", ""}))
+	t.Run("above old count and byte limits", func(t *testing.T) {
+		files := []outboundAttachment{{"document", "media/outbound/full-1", ""}, {"document", "media/outbound/full-2", ""},
+			{"document", "media/outbound/extra", ""}, {"document", "media/outbound/fourth", ""}}
+		k := conversation.Key{ChatID: 100, ThreadID: 42}
+		var uploaded []int64
+		b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+			checkAttachmentTopic(t, method, r, k)
+			w := httptest.NewRecorder()
+			msg := models.Message{ID: 50}
+			if method == "sendDocument" {
+				if headers := r.MultipartForm.File["document"]; assert.Len(t, headers, 1) {
+					uploaded = append(uploaded, headers[0].Size)
+				}
+				msg.Document = &models.Document{FileID: "fixture"}
+			}
+			telegramOK(w, msg)
+			return w.Result(), nil
+		})
+		assert.True(t, deliverTurn(t.Context(), b, k, "answer", finalReply{text: "fixture", media: media, attachments: files}, nil, "", zap.NewNop()))
+		assert.Equal(t, []int64{(8 << 20) + 1, (8 << 20) + 1, 1, 2}, uploaded)
 	})
 }
 

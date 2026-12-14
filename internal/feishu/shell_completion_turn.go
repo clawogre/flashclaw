@@ -118,21 +118,40 @@ func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMap
 
 func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64) error {
 	var silent bool
-	modelCtx := tools.WithDoNothing(tools.WithShellCompletionOnly(ctx), func(string) { silent = true })
+	modelCtx := tools.WithDoNothing(tools.WithNativeBindingsOnly(ctx), func(string) { silent = true })
 	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
 	if err != nil {
 		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID),
 			zap.String("stage", "bind_tickers"), zap.String("reason", "scope_authorization_failed"), zap.Error(err))
 		return err
 	}
-	modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+	jobScope := conversation.ShellJobScope{Key: mapping.Key, Generation: generation}
+	verifyScope := func(ctx context.Context) error {
 		current, err := bound.ShellGeneration(ctx, mapping.Key)
-		if err != nil || current != generation {
+		if err != nil {
+			return err
+		}
+		if current != generation {
+			return errors.New("shell session has changed")
+		}
+		return nil
+	}
+	modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+		if err := verifyScope(ctx); err != nil {
 			return conversation.TickerResult{}, errors.New("shell session is unavailable or has changed")
 		}
 		return cmd.Execute(ctx, bound, mapping.Key, time.Now())
 	})
-	// Preserve typed history replay without exposing image or file tools.
+	modelCtx = b.bindShellQuery(modelCtx, jobScope, mapping.Scope)
+	modelCtx = tools.WithFeishuFileTools(modelCtx, b.registry, func(ctx context.Context) bool {
+		return verifyScope(ctx) == nil
+	})
+	if b.scopedShells != nil {
+		modelCtx = b.scopedShells.WithFeishuExecution(modelCtx, jobScope, func() bool {
+			return b.authorizes(mapping.Scope)
+		}, verifyScope)
+	}
+	// Keep typed image replay without implicitly binding image tools.
 	images, err := b.scopedImages(ctx, mapping.Key, mapping.Scope)
 	b.warnImageReplay(err)
 	modelCtx = conversation.WithImageReplayOnly(conversation.WithImageStore(modelCtx, images))
@@ -153,7 +172,7 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
 	defer releaseDelivery()
 	content := richText(stripArtifactDirectives(reply))
-	if err := b.scoped.Authorize(delivery, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
+	if err := verifyScope(delivery); err != nil {
 		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID), zap.String("reason", "scope_authorization_failed"), zap.Error(err))
 		return err
 	}

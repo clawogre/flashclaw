@@ -18,15 +18,31 @@ func (b bot) prepareShellQuery(ctx context.Context, key conversation.Key, scope 
 		return func(modelCtx context.Context) context.Context { return modelCtx }
 	}
 	jobScope := conversation.ShellJobScope{Key: key, Generation: generation}
-	read := func(ctx context.Context, id string) (conversation.ShellJob, error) {
-		return b.scoped.History.ReadShellJob(ctx, jobScope, id)
-	}
 	return func(modelCtx context.Context) context.Context {
-		if b.scopedShells == nil {
-			return tools.WithFeishuShellQuery(modelCtx, read)
-		}
-		return b.scopedShells.WithFeishuLiveShellQuery(modelCtx, jobScope, func(ctx context.Context) bool {
-			return b.matchesAuthorizedScope(ctx, key, scope)
-		}, read)
+		return b.bindShellQuery(modelCtx, jobScope, scope)
 	}
+}
+
+// bindShellQuery keeps queries in the mapping and generation captured for this turn.
+func (b bot) bindShellQuery(ctx context.Context, jobScope conversation.ShellJobScope, scope feishuScope) context.Context {
+	authorized := func(ctx context.Context) bool {
+		return b.matchesAuthorizedScope(ctx, jobScope.Key, scope)
+	}
+	if !authorized(ctx) {
+		return ctx
+	}
+	read := func(ctx context.Context, id string) (conversation.ShellJob, error) {
+		if !authorized(ctx) {
+			return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+		}
+		job, err := b.scoped.History.ReadShellJob(ctx, jobScope, id)
+		if !authorized(ctx) {
+			return conversation.ShellJob{}, conversation.ErrShellJobNotFound
+		}
+		return job, err
+	}
+	if b.scopedShells == nil {
+		return tools.WithFeishuShellQuery(ctx, read)
+	}
+	return b.scopedShells.WithFeishuLiveShellQuery(ctx, jobScope, authorized, read)
 }

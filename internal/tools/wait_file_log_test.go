@@ -19,8 +19,8 @@ import (
 func TestWaitFileLogDistinguishesWakeTimeoutAndCancel(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "log")
 	synctest.Test(t, func(t *testing.T) {
-		// Keep the writer and retention loop on the same simulated clock as
-		// the tool; a real-clock retention pass can remove its synthetic day.
+		// The logger's maintenance and writes must use the same clock. Opening
+		// it outside the bubble lets real-time maintenance prune virtual-date logs.
 		daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
 		require.NoError(t, err)
 		defer func() { assert.NoError(t, daily.Close()) }()
