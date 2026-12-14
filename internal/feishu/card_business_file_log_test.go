@@ -225,7 +225,7 @@ func TestFeishuShellProgressFileLogSeparatesPreflightAndReceipt(t *testing.T) {
 					}
 					creates.Add(1)
 					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
-					return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_shell_card","chat_id":"oc_fixture"}}`), nil
+					return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_shellcard","chat_id":"oc_fixture"}}`), nil
 				})))
 			b := bot{scoped: session, cards: newProgressCards(api), logger: zap.NewNop()}
 			finish := b.startShellCompletionProgress(ctx, mapping, queuedTurnContext{}, conversation.ShellCompletion{ID: "job-fixture", Name: "fixture", State: conversation.ShellExited})
@@ -236,7 +236,7 @@ func TestFeishuShellProgressFileLogSeparatesPreflightAndReceipt(t *testing.T) {
 				require.Len(t, rows, 2)
 				assert.Equal(t, "attempted", rows[0]["outcome"])
 				assert.Equal(t, "acknowledged", rows[1]["outcome"])
-				assert.Equal(t, "om_shell_card", rows[1]["message_id"])
+				assert.Equal(t, "om_shellcard", rows[1]["message_id"])
 			} else {
 				assert.Zero(t, creates.Load())
 				require.Len(t, rows, 1)
