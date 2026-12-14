@@ -261,7 +261,12 @@ func TestDocumentAlbumDeliveryUsesOnlyAuthoredStagedCaptions(t *testing.T) {
 				calls++
 				body := messages[len(messages)-1].Content
 				require.Contains(t, body, caption)
-				require.Equal(t, tc.quoted, strings.Contains(body, "reference_only"))
+				if tc.quoted {
+					require.Contains(t, body, `"caption_source":"reference_only"`)
+					require.NotContains(t, body, `"caption_source":"current_user"`)
+				} else {
+					require.Contains(t, body, `"caption_source":"current_user"`)
+				}
 				return conversation.FilterFinalReply(ctx, "Done\n\n"+testAttachmentMarker("document", "report.txt", "")), nil
 			})
 			serveTurn(t.Context(), b, key, conversation.New(provider, scoped.History, key), queue, queue.pop(), zap.NewNop(), media, nil)
