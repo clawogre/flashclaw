@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
@@ -22,6 +23,7 @@ type turnInputOptions struct {
 	inspectFile       func(context.Context, incoming) incoming
 	reportFileFailure func(incoming)
 	observeFollowUp   func(incoming)
+	observeSavedInput func(incoming)
 }
 
 func (work laneWork) followUpText() bool {
@@ -136,6 +138,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		return separate(work.message) || (work.followUpText() && canTake())
 	}
 	var batchIDs []string
+	var savedCandidates []incoming
 	logCtx := ctx // Includes the model turn ID, unlike the lane's base context.
 	ctx = conversation.WithUserInputFollowUpSource(ctx, func() ([]conversation.UserInput, error) {
 		var selected []queuedMessageEvent
@@ -150,6 +153,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			return nil, err
 		}
 		batchIDs = batchIDs[:0]
+		savedCandidates = savedCandidates[:0]
 		var batch []conversation.UserInput
 		for turn.Err() == nil {
 			select {
@@ -174,12 +178,22 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			if opts.observeFollowUp != nil {
 				opts.observeFollowUp(in)
 			}
+			if opts.observeSavedInput != nil && strings.TrimSpace(in.text) != "" {
+				savedCandidates = append(savedCandidates, in)
+			}
 			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID})
 		}
 		return batch, nil
 	})
-	if opts.report != nil {
-		ctx = conversation.WithFollowUpObserver(ctx, func() { opts.report(batchIDs) })
+	if opts.report != nil || opts.observeSavedInput != nil {
+		ctx = conversation.WithFollowUpObserver(ctx, func() {
+			for _, in := range savedCandidates {
+				opts.observeSavedInput(in)
+			}
+			if opts.report != nil {
+				opts.report(batchIDs)
+			}
+		})
 	}
 	waitForInput := func(waitCtx context.Context, explicit bool) tools.WaitReason {
 		for waitCtx.Err() == nil && turn.Err() == nil {
