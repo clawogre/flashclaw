@@ -984,6 +984,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var imageID string
 	var reply finalReply
 	var tickerDelivery bool
+	if item.restart || item.ticker != nil {
+		reply.authorizeSend = recovery.authorized
+	}
 	if item.restart && media != nil {
 		inputs, guard := restartAttachments(modelCtx, queue, k, recovery)
 		reply.attachmentGuard = guard
@@ -1207,6 +1210,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKind string, reply finalReply, err error, turnID string, turnLogger *zap.Logger) bool {
 	if !turnprogress.CanDeliverTurn(ctx, err) {
 		return false
+	}
+	if reply.authorizeSend != nil {
+		ctx = context.WithValue(ctx, finalReplyAccessKey{}, reply.authorizeSend)
 	}
 	sendStarted := time.Now()
 	var notice string

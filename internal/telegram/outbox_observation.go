@@ -23,17 +23,22 @@ func observeTelegramRequest(ctx context.Context, onAttempt func(int)) (context.C
 	return context.WithValue(ctx, telegramRequestObservationKey{}, observation), observation
 }
 
-func (o *telegramRequestObservation) begin() bool {
+// beginAfter serializes cancellation with the final local preflight, so a
+// canceled queued request cannot perform a durable upload claim.
+func (o *telegramRequestObservation) beginAfter(preflight func() error) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if o.sealed {
-		return false
+		return context.Canceled
+	}
+	if err := preflight(); err != nil {
+		return err
 	}
 	o.attempts++
 	if o.onAttempt != nil {
 		o.onAttempt(o.attempts)
 	}
-	return true
+	return nil
 }
 
 func (o *telegramRequestObservation) seal() {
