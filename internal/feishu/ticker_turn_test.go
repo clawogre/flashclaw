@@ -51,6 +51,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				type observations struct {
 					requests, reactions, replies, postAttempts int
 					post                                       map[string]string
+					claimedOrigin                              int64
 				}
 				var observed observations
 				snapshot := func() observations {
@@ -159,7 +160,14 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 					close(messageDone)
 				})
 				defer q.close()
+				storageScope := resolveFixtureScope(t, store, scope)
 				q.handleTimer = func(ctx context.Context, wake tickerWake) {
+					events, err := store.TickerEvents(ctx, storageScope, 1, false)
+					if assert.NoError(t, err) && len(events) == 1 {
+						mu.Lock()
+						observed.claimedOrigin = events[0].OriginTurnID
+						mu.Unlock()
+					}
 					b.timerTurn(ctx, wake)
 					markTimerDone()
 				}
@@ -204,6 +212,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				assert.Empty(t, readTickerFixtureEvents(t, store, mapping))
 				turns := handoffFixtureTurns(t, store, mapping)
 				require.Len(t, turns, 2)
+				assert.Equal(t, turns[1].ID, fired.claimedOrigin, "native timer dispatch must retain its authored origin")
 				assert.Contains(t, turns[0].User, storedTickerHeading)
 				assert.Equal(t, "timer fired", turns[0].Assistant)
 				assert.Empty(t, handoffFixtureTurns(t, store, feishuMapping{Key: otherKey, Scope: other}))
