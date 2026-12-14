@@ -63,9 +63,34 @@ func (s *Session) withToolHistory(ctx context.Context, turnID *int64) context.Co
 	return context.WithValue(ctx, toolHistoryKey{}, toolHistory{s, turnID})
 }
 
+type boundToolOriginKey struct{}
+
+type boundToolOrigin struct {
+	key Key
+	id  int64
+}
+
+// WithBoundToolOrigin transfers only the trusted native row and scope into
+// a dispatch context. The channel's cancellation and grants remain bound
+// to that context, and the live turn-history writer is not transferred.
+func WithBoundToolOrigin(ctx, turn context.Context) context.Context {
+	h, ok := turn.Value(toolHistoryKey{}).(toolHistory)
+	var origin boundToolOrigin
+	if ok {
+		origin = boundToolOrigin{key: h.session.key, id: *h.turnID}
+	}
+	return context.WithValue(ctx, boundToolOriginKey{}, origin)
+}
+
 // PersistedToolTurn returns the current session's saved turn for a native
 // tool dispatch. The row is not supplied by the model or by event text.
 func PersistedToolTurn(ctx context.Context, key Key) int64 {
+	if origin, bound := ctx.Value(boundToolOriginKey{}).(boundToolOrigin); bound {
+		if origin.key != key {
+			return 0
+		}
+		return origin.id
+	}
 	h, ok := ctx.Value(toolHistoryKey{}).(toolHistory)
 	if !ok || h.session.key != key {
 		return 0

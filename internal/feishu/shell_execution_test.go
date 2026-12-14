@@ -261,12 +261,22 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	const command = `printf 'start\n' >> start-marker; while [[ ! -f release-marker ]]; do sleep 0.05; done; printf 'fixture done'`
 	boundCtx := b.bindScopedShellExecution(ctx, key, scope)
 	require.True(t, offeredShell(boundCtx))
-	bound := tools.ForTurn(session.Session.WithSessionID(boundCtx), nil)
-	launch := bound.Execute(boundCtx, "exec_shell", shellFixtureArgs(t, command)).Output
 	var started conversation.ShellJob
-	require.NoError(t, json.Unmarshal([]byte(launch), &started))
-	require.NotEmpty(t, started.ID, launch)
-	assert.Equal(t, conversation.ShellRunning, started.State)
+	var original int64
+	model := modelFunc(func(modelCtx context.Context, _ []conversation.Message) (string, error) {
+		original = conversation.PersistedToolTurn(modelCtx, key)
+		require.Positive(t, original)
+		round, err := conversation.RecordToolRound(modelCtx, "", []conversation.ToolCall{{ID: "fixture", Name: "exec_shell", Arguments: shellFixtureArgs(t, command)}})
+		require.NoError(t, err)
+		launch := tools.ForTurn(modelCtx, nil).Execute(modelCtx, "exec_shell", shellFixtureArgs(t, command)).Output
+		require.NoError(t, json.Unmarshal([]byte(launch), &started))
+		require.NotEmpty(t, started.ID, launch)
+		assert.Equal(t, conversation.ShellRunning, started.State)
+		require.NoError(t, round(0, launch))
+		return "fixture started", nil
+	})
+	_, err := conversation.New(model, session.History, key).ReplyWithInput(boundCtx, conversation.UserInput{Text: "Run the background fixture"})
+	require.NoError(t, err)
 	owned := conversation.ShellJobScope{Key: key}
 	got, err := jobs.ReadShellJob(ctx, owned, started.ID)
 	require.NoError(t, err)
@@ -311,6 +321,14 @@ func checkFeishuShellHandoff(t *testing.T, kind string) {
 	assert.Equal(t, "fixture done", finished.Stdout)
 	require.NotNil(t, finished.ExitCode)
 	assert.Zero(t, *finished.ExitCode)
+	completionRow, events, err := session.History.ClaimShellExits(ctx, owned, 0, 1)
+	require.NoError(t, err)
+	require.Len(t, events, 1)
+	require.Equal(t, started.ID, events[0].ID)
+	require.NotEqual(t, original, completionRow)
+	gotOrigin, err := session.History.ClaimedShellOrigin(ctx, owned, started.ID)
+	require.NoError(t, err)
+	assert.Equal(t, original, gotOrigin)
 	require.NoError(t, session.History.ResetContext(ctx, key))
 	assert.JSONEq(t, notFound, query.Execute(queryCtx, "query_shell", string(args)).Output)
 	starts, err := os.ReadFile(filepath.Join(workspace, "start-marker"))
