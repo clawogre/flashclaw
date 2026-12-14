@@ -18,10 +18,13 @@ import (
 
 func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 	for _, tc := range []struct {
-		name, later                   string
+		name, later, followUp         string
 		reset, tried, unrelatedOrigin bool
 	}{
 		{name: "original task"},
+		{name: "processed explicit continuation", followUp: "请继续把报告发到这里"},
+		{name: "processed hold", followUp: "先别发"},
+		{name: "explicit continuation cannot replay unknown receipt", followUp: "请继续把报告发到这里", tried: true},
 		{name: "later hold", later: "先别发"},
 		{name: "later recipient change", later: "发给别的聊天"},
 		{name: "reset", reset: true},
@@ -39,6 +42,7 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 			api := new(artifactFixture)
 			wantContext := !tc.reset && !tc.unrelatedOrigin && tc.later == ""
 			modelCalls := 0
+			var q *inbox
 			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), registry: registry, artifactAPI: api.client(t, chat),
 				timerPost: func(_ context.Context, recipient, key, reply string) error {
 					assert.Equal(t, chat, recipient)
@@ -59,7 +63,18 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 					if wantContext {
 						assert.Equal(t, "user", prior.Role)
 					}
+					if tc.followUp != "" {
+						q.mu.Lock()
+						q.enqueue(mapping.Scope, laneWork{message: incoming{chat: chat, id: "om_fresh", text: tc.followUp, artifactText: true, privateAuthorized: true}})
+						q.mu.Unlock()
+						batch, err := conversation.TakeFollowUps(ctx)
+						require.NoError(t, err)
+						require.Equal(t, []string{tc.followUp}, batch)
+					}
 					conversation.MarkValidatedFinal(ctx)
+					if tc.followUp == "先别发" {
+						return conversation.FilterFinalReply(ctx, "收到，先不发。"), nil
+					}
 					return conversation.FilterFinalReply(ctx, artifactFinalText("报告已就绪", "document", "work/report.pdf")), nil
 				}),
 			}
@@ -91,12 +106,13 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 				turn.observeSource("om_request")
 				require.NoError(t, turn.claimDelivery())
 			}
-			q, closeInbox := b.startInbox(ctx)
+			var closeInbox func()
+			q, closeInbox = b.startInbox(ctx)
 			defer closeInbox()
 			b.loadRestartWork(ctx, q)
 			q.workers.Wait()
 			assert.Equal(t, 1, modelCalls, "the claimed restart must actually resume")
-			if wantContext && !tc.tried {
+			if wantContext && !tc.tried && tc.followUp != "先别发" {
 				assert.Contains(t, api.kinds(), "upload_file")
 				assert.Contains(t, api.kinds(), "file")
 				assert.Equal(t, []int64{1024}, api.uploadSizes)

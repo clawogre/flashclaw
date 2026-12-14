@@ -42,3 +42,15 @@ func (h *TextHistory) HasNewerAuthoredInput(ctx context.Context, key conversatio
 	found, err := h.store.readQueries.HasNewerAuthoredInput(ctx, db.HasNewerAuthoredInputParams{ConversationID: h.scope.id, OriginTurnID: origin})
 	return found != 0, err
 }
+
+// HasOtherNewerAuthoredInput ignores only the active turn that saved a user
+// batch for this provider. All other later user messages still fence delivery.
+func (h *TextHistory) HasOtherNewerAuthoredInput(ctx context.Context, key conversation.Key, origin, evaluated int64) (bool, error) {
+	if err := h.check(ctx, key); err != nil {
+		return false, err
+	}
+	found, err := h.store.readQueries.HasOtherNewerAuthoredInput(ctx, db.HasOtherNewerAuthoredInputParams{
+		ConversationID: h.scope.id, OriginTurnID: origin, EvaluatedTurnID: evaluated,
+	})
+	return found != 0, err
+}

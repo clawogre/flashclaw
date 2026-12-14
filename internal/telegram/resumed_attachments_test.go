@@ -112,10 +112,13 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 
 func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 	for _, tc := range []struct {
-		name               string
+		name, followUp     string
 		hold, reset, tried bool
 	}{
 		{name: "original topic"},
+		{name: "already queued explicit continuation", followUp: "Please still send the report here."},
+		{name: "processed hold", followUp: "先别发"},
+		{name: "explicit continuation cannot replay unknown receipt", followUp: "Please still send the report here.", tried: true},
 		{name: "hold admitted during restart", hold: true},
 		{name: "reset before restart", reset: true},
 		{name: "uncertain previous send", tried: true},
@@ -143,6 +146,9 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 			owns := func(context.Context) bool { return true }
 			ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{state: marker, authorized: owns})
 			queue := newTopicInbox()
+			if tc.followUp != "" {
+				require.True(t, queue.enqueue(incoming{messageID: 18, text: tc.followUp, artifactBody: tc.followUp, directText: true}))
+			}
 			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "original bytes"})
 			var sent atomic.Int32
 			bot := attachmentTestBot(t, func(method string, req *http.Request) (*http.Response, error) {
@@ -161,7 +167,7 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 				last := messages[len(messages)-1]
 				assert.Equal(t, "system", last.Role)
 				assert.Equal(t, conversation.ActiveRestartEvent(ctx), last.Content)
-				if !tc.reset {
+				if !tc.reset && tc.followUp == "" {
 					prior := messages[len(messages)-2]
 					assert.Equal(t, "user", prior.Role)
 					assert.Contains(t, prior.Content, "Original texts (JSON):")
@@ -169,7 +175,15 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 				if tc.hold {
 					require.True(t, queue.enqueue(incoming{messageID: 18, text: "Hold the delivery."}))
 				}
+				if tc.followUp != "" {
+					batch, err := conversation.TakeFollowUps(ctx)
+					require.NoError(t, err)
+					require.Equal(t, []string{tc.followUp}, batch)
+				}
 				conversation.MarkValidatedFinal(ctx)
+				if tc.followUp == "先别发" {
+					return conversation.FilterFinalReply(ctx, "收到，先不发。"), nil
+				}
 				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
 			}}
 			logger := zap.NewNop()
@@ -179,7 +193,7 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 				serveTurn(ctx, bot, key, conversation.New(model, store, key), queue, incoming{restart: true}, logger, media, nil)
 			})
 			var want int32
-			if !tc.hold && !tc.reset && !tc.tried {
+			if !tc.hold && !tc.reset && !tc.tried && tc.followUp != "先别发" {
 				want = 1
 			}
 			assert.Equal(t, want, sent.Load())
