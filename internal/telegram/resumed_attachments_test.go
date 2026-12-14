@@ -229,22 +229,11 @@ func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T)
 		telegramOK(w, receipt)
 		return w.Result(), nil
 	})
-	model := testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
-		var inputs []string
-		encode := func() ([]byte, error) { return []byte("{}"), nil }
-		_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { inputs = append(inputs, batch...) }, encode, encode)
-		if err != nil {
-			return "", err
-		}
-		require.Len(t, inputs, 1)
-		assert.Contains(t, inputs[0], "Original texts (JSON):")
-		work, release, err := conversation.DispatchModelRequest(ctx)
-		if err != nil {
-			return "", err
-		}
-		defer release()
-		conversation.MarkValidatedFinal(work)
-		return conversation.FilterFinalReply(work, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+	model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
+		require.NotEmpty(t, messages)
+		assert.Contains(t, messages[len(messages)-1].Content, "Original texts (JSON):")
+		conversation.MarkValidatedFinal(ctx)
+		return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
 	}}
 	serveTurn(ctx, bot, key, conversation.New(model, store, key), newTopicInbox(), incoming{ticker: &tickerNotice{}}, zap.NewNop(), media, nil)
 	assert.EqualValues(t, 1, sent.Load())
