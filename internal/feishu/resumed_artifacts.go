@@ -26,6 +26,10 @@ func (b bot) resumedShellArtifacts(ctx context.Context, mapping feishuMapping, j
 }
 
 func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
+	return b.resumedArtifactsWithFollowUps(ctx, mapping, jobScope, origin, suffix, queue, authorize, 0, nil)
+}
+
+func (b bot) resumedArtifactsWithFollowUps(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool, evaluated int64, saved []string) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
 	workspace := b.imageImportWorkspace(mapping.Scope)
 	if origin == 0 || b.scoped == nil || b.artifactAPI == nil || workspace == "" {
 		return nil, incoming{}, nil, nil
@@ -53,7 +57,7 @@ func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobSco
 				return false
 			}
 		}
-		newer, err := history.HasNewerAuthoredInput(request, mapping.Key, origin)
+		newer, err := history.HasOtherNewerAuthoredInput(request, mapping.Key, origin, evaluated)
 		return err == nil && !newer
 	}
 	if !stillCurrent(ctx) {
@@ -72,6 +76,15 @@ func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobSco
 		if !seen[input.MessageID] {
 			sourceIDs = append(sourceIDs, input.MessageID)
 			seen[input.MessageID] = true
+		}
+	}
+	for _, id := range saved {
+		if !messageID.MatchString(id) {
+			return nil, incoming{}, nil, nil
+		}
+		if !seen[id] {
+			sourceIDs = append(sourceIDs, id)
+			seen[id] = true
 		}
 	}
 	dataRoot, err := b.scoped.FeishuDataRoot(ctx)

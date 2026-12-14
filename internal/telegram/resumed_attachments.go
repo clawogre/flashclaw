@@ -17,7 +17,7 @@ type attachmentAttemptStore interface {
 
 type resumedAttachmentStore interface {
 	attachmentAttemptStore
-	HasNewerAuthoredInput(context.Context, conversation.Key, int64) (bool, error)
+	HasOtherNewerAuthoredInput(context.Context, conversation.Key, int64, int64) (bool, error)
 	AuthoredInputsForTurn(context.Context, conversation.ShellJobScope, int64) ([]conversation.AuthoredInput, error)
 }
 
@@ -110,6 +110,27 @@ func restartAttachments(ctx context.Context, queue *topicInbox, key conversation
 }
 
 func originalAttachments(ctx context.Context, queue *topicInbox, store resumedAttachmentStore, scope conversation.ShellJobScope, origin int64, authorize func(context.Context) bool) ([]conversation.AuthoredInput, *attachmentSendGuard) {
+	return originalAttachmentsWithFollowUps(ctx, queue, store, scope, origin, authorize, 0, nil)
+}
+
+func restartFollowUpAttachments(ctx context.Context, queue *topicInbox, key conversation.Key, recovery recoveryWork, evaluated int64, saved []int64) *attachmentSendGuard {
+	origin, generation := recovery.state.ClaimedOrigin()
+	completions := shellCompletionsIn(ctx)
+	if origin == 0 || evaluated <= origin || completions == nil || completions.key != key || recovery.authorized == nil {
+		return nil
+	}
+	store, ok := completions.store.(resumedAttachmentStore)
+	if !ok {
+		return nil
+	}
+	_, guard := originalAttachmentsWithFollowUps(ctx, queue, store, conversation.ShellJobScope{Key: key, Generation: generation}, origin, recovery.authorized, evaluated, saved)
+	return guard
+}
+
+// A persisted follow-up handled by this turn can authorize its own delivery.
+// Keep the original IDs in the batch claim so a previous uncertain send is
+// never replayed just because the same task received another message.
+func originalAttachmentsWithFollowUps(ctx context.Context, queue *topicInbox, store resumedAttachmentStore, scope conversation.ShellJobScope, origin int64, authorize func(context.Context) bool, evaluated int64, saved []int64) ([]conversation.AuthoredInput, *attachmentSendGuard) {
 	verify := func(request context.Context) bool {
 		if request.Err() != nil || !authorize(request) || queue.hasPendingUserInput() {
 			return false
@@ -118,7 +139,7 @@ func originalAttachments(ctx context.Context, queue *topicInbox, store resumedAt
 		if err != nil || current != scope.Generation {
 			return false
 		}
-		newer, err := store.HasNewerAuthoredInput(request, scope.Key, origin)
+		newer, err := store.HasOtherNewerAuthoredInput(request, scope.Key, origin, evaluated)
 		return err == nil && !newer
 	}
 	if !verify(ctx) {
@@ -136,6 +157,7 @@ func originalAttachments(ctx context.Context, queue *topicInbox, store resumedAt
 		}
 		ids = append(ids, id)
 	}
+	ids = append(ids, saved...)
 	return inputs, &attachmentSendGuard{verify: verify, claim: func(ctx context.Context) error {
 		if !verify(ctx) {
 			return sqlite.ErrNotFound
