@@ -278,7 +278,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
-	if restart == nil && !in.image && !in.quotedTimer {
+	if restart != nil || !in.image && !in.quotedTimer {
 		modelCtx = b.bindScopedShellExecution(modelCtx, key, scope)
 	}
 	modelCtx = bindShellQuery(modelCtx)
@@ -348,6 +348,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		if handoff != nil {
 			handoff.LogResumeTurn(ctx, turnID)
 		}
+		modelCtx = tools.WithRecoveryTools(modelCtx, func(ctx context.Context) bool {
+			return queueTurn.owns(ctx, scope) && b.matchesAuthorizedScope(ctx, key, scope)
+		})
 		reply, err = session.ReplyAfterRestart(modelCtx, b.telemetry.BuildVersion)
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)

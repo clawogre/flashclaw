@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -491,12 +493,20 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			require.NoError(t, err)
 			followUp.Event.Message.MessageId = new("om_fresh")
 			followUp.Event.Message.Content = new(string(content))
+			b.registry = tools.New(t.TempDir())
+			require.NoError(t, os.WriteFile(filepath.Join(b.registry.Workspace(), "continuation.txt"), []byte("synthetic continuation"), 0600))
 			b.model = modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				assert.True(t, conversation.IsRestartTurn(ctx))
 				bound := tools.ForTurn(ctx, nil)
+				var names []string
 				for _, def := range bound.Definitions() {
-					assert.Contains(t, []string{"wait_for", "do_nothing", "manage_ticker"}, def.Name)
+					names = append(names, def.Name)
 				}
+				for _, name := range []string{"read_file", "write_file", "query_shell", "load_skill", "manage_ticker"} {
+					assert.Contains(t, names, name)
+				}
+				assert.NotContains(t, names, "exec_shell", "fixture has no scoped executor")
+				assert.Contains(t, bound.Execute(ctx, "read_file", `{"path":"continuation.txt"}`).Output, "synthetic continuation")
 				assert.Contains(t, bound.Execute(ctx, "manage_ticker", `{"action":"remove","name":"invalid timer name"}`).Output, "name must be")
 				if err := b.receiver(restarted)(ctx, followUp); err != nil {
 					return "", err

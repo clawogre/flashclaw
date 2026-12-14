@@ -845,10 +845,10 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		canAttach = false
 	}
-	if item.ticker != nil {
+	if platformTurn {
 		allowStandaloneShell = true
 		standaloneShell.Store(true)
-	} else if !item.restart {
+	} else {
 		text, quoted := quoteEventInput(item.text)
 		item.text = text
 		allowStandaloneShell = !quoted && !item.indirect && item.attachment == nil && item.album == nil
@@ -1012,16 +1012,18 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if item.messageID > 0 && item.ticker == nil && !item.isQuestionInteraction(active) {
 			closePendingQuestion()
 		}
-		if shells := backgroundShellsIn(ctx); shells != nil && !item.restart {
+		if shells := backgroundShellsIn(ctx); shells != nil {
 			if scope, ok := shells.Scope(turnCtx, k); ok {
 				modelCtx = shells.WithTools(modelCtx, scope, standaloneShell.Load)
-				modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func(events []conversation.ShellCompletion) {
-					onLiveEvent()
-					for _, event := range events {
-						reportShellCompletion(progress.reportLine, event)
-					}
-				})
-			} else {
+				if !item.restart {
+					modelCtx = shellCompletionsIn(ctx).withSource(modelCtx, queue, scope, func(events []conversation.ShellCompletion) {
+						onLiveEvent()
+						for _, event := range events {
+							reportShellCompletion(progress.reportLine, event)
+						}
+					})
+				}
+			} else if !item.restart {
 				modelCtx = tools.WithUnavailableShellScope(modelCtx)
 			}
 		}
@@ -1055,6 +1057,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			if recovery.state != nil {
 				recovery.state.LogResumeTurn(ctx, turnID)
 			}
+			modelCtx = tools.WithRecoveryTools(modelCtx, recovery.authorized)
 			reply.text, err = session.ReplyAfterRestart(modelCtx, turnprogress.BuildVersion(ctx))
 		} else if videoMetadata {
 			reply.text, err = session.ReplyWithTelegramMediaGroup(modelCtx, item.text, imageIDs, imageGroupID, media.images)
@@ -1084,6 +1087,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	deliveryCtx := ctx
 	if err == nil && savedFinal {
 		deliveryCtx = conversation.ShutdownGrace(ctx)
+	}
+	if item.restart && (recovery.authorized == nil || !recovery.authorized(deliveryCtx)) {
+		return nil, active
 	}
 	completed = deliverTurn(deliveryCtx, b, k, "answer", reply, err, turnID, turnLogger)
 	if completed && err == nil {
