@@ -209,7 +209,10 @@ func TestDocumentAlbumDeliveryUsesOnlyAuthoredStagedCaptions(t *testing.T) {
 			const user, chat, topic = 11, -34, 56
 			const caption = "Create and send my report here"
 			key := conversation.Key{ChatID: chat, ThreadID: topic}
-			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "made for this task"})
+			media := newMediaTransport(t.TempDir(), nil)
+			// A generated workspace file is not under the legacy media/outbound
+			// path, which resolves in the separate channel data directory.
+			require.NoError(t, os.WriteFile(filepath.Join(media.workspace, "report.txt"), []byte("made for this task"), 0600))
 			media.http = &http.Client{Transport: finalReplyTransport(func(*http.Request) (*http.Response, error) {
 				w := httptest.NewRecorder()
 				_, _ = w.WriteString("fixture")
@@ -259,7 +262,7 @@ func TestDocumentAlbumDeliveryUsesOnlyAuthoredStagedCaptions(t *testing.T) {
 				body := messages[len(messages)-1].Content
 				require.Contains(t, body, caption)
 				require.Equal(t, tc.quoted, strings.Contains(body, "reference_only"))
-				return conversation.FilterFinalReply(ctx, "Done\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+				return conversation.FilterFinalReply(ctx, "Done\n\n"+testAttachmentMarker("document", "report.txt", "")), nil
 			})
 			serveTurn(t.Context(), b, key, conversation.New(provider, scoped.History, key), queue, queue.pop(), zap.NewNop(), media, nil)
 			require.Equal(t, 1, calls)
