@@ -202,41 +202,80 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 }
 
 func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T) {
-	key := tickerTestKey
-	lane := openTestLane(t, key)
-	store := lane.History
-	ctx := withTopicTickers(t.Context(), store, key, func() time.Time { return tickerTestStart })
-	ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{authorized: func(context.Context) bool { return true }})
-	setup := testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
-		_, err := (conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check report", Interval: "3m", ExpiresIn: "3m"}).Execute(ctx, store, key, tickerTestStart)
-		return "Scheduled", err
-	}}
-	initial := conversation.UserInput{Text: "Make my report", Authored: &conversation.AuthoredInput{MessageID: "17", Text: "Make my report"}}
-	_, err := conversation.New(setup, store, key).ReplyWithInput(ctx, initial)
-	require.NoError(t, err)
-	lane.fire(t, ctx, tickerTestStart.Add(3*time.Minute), 1, 1)
-	media := attachmentTestWorkspace(t, map[string]string{"report.txt": "original bytes"})
-	var sent atomic.Int32
-	bot := attachmentTestBot(t, func(method string, req *http.Request) (*http.Response, error) {
-		w := httptest.NewRecorder()
-		receipt := models.Message{ID: 50, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID}
-		if method == "sendDocument" {
-			checkAttachmentTopic(t, method, req, key)
-			assert.Equal(t, "original bytes", testMultipartFile(t, req, "document").content)
-			receipt.Document = &models.Document{FileID: "document_fixture"}
-			sent.Add(1)
-		}
-		telegramOK(w, receipt)
-		return w.Result(), nil
-	})
-	model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
-		require.NotEmpty(t, messages)
-		assert.Contains(t, messages[len(messages)-1].Content, "Original texts (JSON):")
-		conversation.MarkValidatedFinal(ctx)
-		return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
-	}}
-	serveTurn(ctx, bot, key, conversation.New(model, store, key), newTopicInbox(), incoming{ticker: &tickerNotice{}}, zap.NewNop(), media, nil)
-	assert.EqualValues(t, 1, sent.Load())
+	for _, tc := range []struct {
+		name, newer                         string
+		referenceOnly, priorAttempt, revoke bool
+	}{
+		{name: "original request"},
+		{name: "later hold", newer: "先别发"},
+		{name: "later path only", newer: "只给路径"},
+		{name: "later recipient change", newer: "改发到另一个话题"},
+		{name: "no verified user request", referenceOnly: true},
+		{name: "previous uncertain upload", priorAttempt: true},
+		{name: "revoked after reading the original request", revoke: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := tickerTestKey
+			lane := openTestLane(t, key)
+			store := lane.History
+			ctx := withTopicTickers(t.Context(), store, key, func() time.Time { return tickerTestStart })
+			var allowed atomic.Bool
+			allowed.Store(true)
+			ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{authorized: func(context.Context) bool { return allowed.Load() }})
+			setup := testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
+				_, err := (conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check report", Interval: "3m", ExpiresIn: "3m"}).Execute(ctx, store, key, tickerTestStart)
+				return "Scheduled", err
+			}}
+			initial := conversation.UserInput{Text: "Make my report"}
+			if !tc.referenceOnly {
+				initial.Authored = &conversation.AuthoredInput{MessageID: "17", Text: initial.Text}
+			}
+			_, err := conversation.New(setup, store, key).ReplyWithInput(ctx, initial)
+			require.NoError(t, err)
+			if tc.newer != "" {
+				row, err := store.BeginUserTurn(ctx, key, conversation.UserInput{Text: tc.newer,
+					Authored: &conversation.AuthoredInput{MessageID: "18", Text: tc.newer}}, "")
+				require.NoError(t, err)
+				require.NoError(t, store.FinishTurn(ctx, key, row, "收到"))
+			}
+			if tc.priorAttempt {
+				generation, err := store.ShellGeneration(ctx, key)
+				require.NoError(t, err)
+				require.NoError(t, store.ClaimTelegramArtifactAttempt(ctx, conversation.ShellJobScope{Key: key, Generation: generation}, []int64{17}))
+			}
+			lane.fire(t, ctx, tickerTestStart.Add(3*time.Minute), 1, 1)
+			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "original bytes"})
+			var sent atomic.Int32
+			bot := attachmentTestBot(t, func(method string, req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				receipt := models.Message{ID: 50, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID}
+				if method == "sendDocument" {
+					checkAttachmentTopic(t, method, req, key)
+					assert.Equal(t, "original bytes", testMultipartFile(t, req, "document").content)
+					receipt.Document = &models.Document{FileID: "document_fixture"}
+					sent.Add(1)
+				}
+				telegramOK(w, receipt)
+				return w.Result(), nil
+			})
+			model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
+				require.NotEmpty(t, messages)
+				assert.Equal(t, tc.newer == "" && !tc.referenceOnly,
+					strings.Contains(messages[len(messages)-1].Content, "Original texts (JSON):"))
+				if tc.revoke {
+					allowed.Store(false)
+				}
+				conversation.MarkValidatedFinal(ctx)
+				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+			}}
+			serveTurn(ctx, bot, key, conversation.New(model, store, key), newTopicInbox(), incoming{ticker: &tickerNotice{}}, zap.NewNop(), media, nil)
+			var want int32
+			if tc.newer == "" && !tc.referenceOnly && !tc.priorAttempt && !tc.revoke {
+				want = 1
+			}
+			assert.Equal(t, want, sent.Load())
+		})
+	}
 }
 
 func TestTelegramQueuedUploadClaimsOnlyAtDispatch(t *testing.T) {
