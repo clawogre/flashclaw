@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/model"
 	"flashclaw/internal/vision"
 )
 
@@ -281,10 +282,16 @@ func TestLocalProxyImageAndSummaries(t *testing.T) {
 
 func TestLocalProxyFailureRetainsOriginalTextAndRequiresNestedRateLimitEvidence(t *testing.T) {
 	for _, tc := range []struct {
-		name, text string
-		limited    bool
+		name, text, code string
+		limited          bool
 	}{
 		{name: "nested rate limit", text: "上游 HTTP 429\r\n{\"code\":-2004,\"message\":\"model QPM/TPM rate limited\"}\nfixture-key=not-a-secret  ", limited: true},
+		{name: "structured nested record", text: `{"upstream":{"status":429,"code":-2004,"message":"model QPM/TPM rate limited"}}`, limited: true},
+		{name: "different records cannot complete a match", text: `[{"status":429,"message":"gateway busy"},{"code":-2004,"message":"model QPM/TPM rate limited"}]`},
+		{name: "separate JSON lines cannot complete a match", text: "{\"status\":429,\"message\":\"gateway busy\"}\n{\"code\":-2004,\"message\":\"model QPM/TPM rate limited\"}"},
+		{name: "different lines of text cannot complete a match", text: "HTTP 429 gateway busy\n-2004: model QPM/TPM rate limited"},
+		{name: "same-line HTTP and structured body", text: `HTTP 429: {"code":-2004,"message":"model TPM rate limited"}`, limited: true},
+		{name: "earlier classification keeps original", code: "model_not_found", text: "未知模型\r\nfixture-key=synthetic  "},
 		{name: "missing nested status", text: "业务码 -2004: model QPM/TPM rate limited"},
 		{name: "missing business code", text: "HTTP 429: model QPM/TPM rate limited"},
 		{name: "different upstream reason", text: "HTTP Status 429: -2004: failed to connect"},
@@ -295,14 +302,18 @@ func TestLocalProxyFailureRetainsOriginalTextAndRequiresNestedRateLimitEvidence(
 				w.Header().Set("Content-Type", "text/event-stream")
 				w.WriteHeader(http.StatusOK)
 				data, err := json.Marshal(map[string]any{"type": "response.failed", "response": map[string]any{
-					"status": "failed", "error": map[string]string{"message": tc.text},
+					"status": "failed", "error": map[string]string{"message": tc.text, "code": tc.code},
 				}})
 				require.NoError(t, err)
 				_, err = fmt.Fprintf(w, "data: %s\n\n", data)
 				assert.NoError(t, err)
 			})
 			reply, err := summaryTestComplete(t.Context(), m)
-			require.ErrorIs(t, err, ErrLocalProxyProtocol)
+			if tc.code == "model_not_found" {
+				require.ErrorIs(t, err, model.ErrModelNotFound)
+			} else {
+				require.ErrorIs(t, err, ErrLocalProxyProtocol)
+			}
 			assert.Empty(t, reply)
 			if tc.limited {
 				assert.ErrorIs(t, err, ErrLocalProxyUpstreamModelRateLimited)
