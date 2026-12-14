@@ -611,7 +611,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		}
 		return attachments.filter(text)
 	})
-	prepare := bound.TextHistory.PrepareTickerTurnForDelivery(bound.claimed, func(ctx context.Context, origin, generation int64) (string, func(int64)) {
+	prepare := bound.PrepareTickerTurnForDelivery(bound.claimed, func(ctx context.Context, origin, generation int64) (string, func(int64)) {
 		task := conversation.ShellJobScope{Key: key, Generation: generation}
 		turn, source, inputs, current := b.resumedArtifacts(ctx, wake.mapping, task, origin, "\x00ticker\x00"+turnID, queueTurn, func(request context.Context) bool {
 			return queueTurn.owns(request, scope)
