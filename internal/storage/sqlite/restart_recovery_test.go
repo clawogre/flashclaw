@@ -132,6 +132,21 @@ func TestRestartOriginIsScopedAndInvalidatedByReset(t *testing.T) {
 	otherRowID, err := store.StartTurn(ctx, otherScope, Input{Body: "separate fixture"}, false, time.Now())
 	require.NoError(t, err)
 	marker := NewChannels(store, MediaRoots{}).RestartRecovery(identity, authorize)
+	// Simulate a first restart, then a compaction during that resumed work.
+	// The second interruption still refers to the original turn, not the
+	// current epoch's ownership boundary.
+	require.NoError(t, marker.Save(ctx, conversation.RecoveryProgress{InterruptedTurnRowID: rowID}))
+	first, claimed, err := marker.Claim(ctx)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.Equal(t, rowID, first.InterruptedTurnRowID)
+	require.NoError(t, store.FinishTurn(ctx, origin, rowID, "unfinished", nil, time.Now()))
+	epoch, err := store.ActiveEpoch(ctx, origin)
+	require.NoError(t, err)
+	require.NoError(t, store.Compact(ctx, origin, epoch.ID, epoch.StableThrough, rowID, "fixture summary", false, time.Now()))
+	active, err := store.ActiveEpoch(ctx, origin)
+	require.NoError(t, err)
+	require.Equal(t, rowID, active.OwnedAfter)
 	for _, tc := range []struct {
 		name      string
 		row, want int64

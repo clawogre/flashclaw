@@ -264,7 +264,14 @@ func (b bot) artifactReceiptLogger(in incoming) *zap.Logger {
 	if b.logger == nil {
 		return zap.NewNop()
 	}
-	return b.logger.With(zap.String("source_message_id", in.id))
+	logger := b.logger
+	if messageID.MatchString(in.id) {
+		logger = logger.With(zap.String("source_message_id", in.id))
+	}
+	if in.artifactTimerTurnID != 0 {
+		logger = logger.With(zap.Int64("timer_turn_id", in.artifactTimerTurnID))
+	}
+	return logger
 }
 
 func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, chat, uuidKey, kind, content string) (string, error) {
