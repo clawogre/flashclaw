@@ -74,6 +74,8 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 			require.NoError(t, err)
 			marker := channels.RestartRecovery(identity, b.authorizeIdentity)
 			require.NoError(t, marker.Save(ctx, conversation.RecoveryProgress{InterruptedTurnRowID: origin}))
+			// A stopped model finalizes its interrupted row before the next turn.
+			require.NoError(t, bound.History.FinalizeUnfinishedEpochTurn(ctx, bound.Key, origin))
 			if tc.reset {
 				require.NoError(t, bound.History.ResetContext(ctx, bound.Key))
 			}

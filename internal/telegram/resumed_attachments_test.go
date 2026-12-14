@@ -125,6 +125,7 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 			input := conversation.UserInput{Text: "Prepare today's report.", Authored: &conversation.AuthoredInput{MessageID: "17", Text: "Prepare today's report."}}
 			origin, err := store.BeginUserTurn(ctx, key, input, "")
 			require.NoError(t, err)
+			require.NoError(t, store.FinalizeUnfinishedEpochTurn(ctx, key, origin))
 			generation, err := store.ShellGeneration(ctx, key)
 			require.NoError(t, err)
 			if tc.reset {
