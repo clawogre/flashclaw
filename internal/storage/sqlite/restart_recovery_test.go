@@ -180,18 +180,26 @@ func TestRestartRecoveryFollowsOnlyUnambiguousClaimedShellOrigins(t *testing.T) 
 			scope, err := store.Resolve(ctx, identity, nil, allowFixture)
 			require.NoError(t, err)
 			var original [2]int64
-			for i := range original {
-				original[i], err = store.StartTurn(ctx, scope, Input{Body: "make fixture result"}, false, time.Now())
-				require.NoError(t, err)
-			}
-			for _, task := range tc.origins {
-				var origin int64
-				if task >= 0 {
-					origin = original[task]
-				}
+			completeJob := func(origin int64) {
+				t.Helper()
 				id := generatedid.New(generatedid.Job)
 				require.NoError(t, store.startJob(ctx, scope, 0, id, "fixture", origin))
 				require.NoError(t, store.FinishJob(ctx, scope, 0, conversation.ShellJob{ID: id, State: conversation.ShellExited, ExitCode: new(0)}))
+			}
+			for i := range original {
+				original[i], err = store.StartTurn(ctx, scope, Input{Body: "make fixture result"}, false, time.Now())
+				require.NoError(t, err)
+				for _, task := range tc.origins {
+					if task == i {
+						completeJob(original[i])
+					}
+				}
+				require.NoError(t, store.FinishTurn(ctx, scope, original[i], "unfinished", nil, time.Now()))
+			}
+			for _, task := range tc.origins {
+				if task < 0 {
+					completeJob(0)
+				}
 			}
 			target := EventTarget{Now: time.Now()}
 			if tc.ordinary {
