@@ -13,7 +13,9 @@ import (
 	"unicode"
 )
 
-const MaxTelegramUploadBytes = 8 << 20
+// MaxTelegramUploadBytes is the hosted Bot API sendDocument limit.
+// https://core.telegram.org/bots/api#senddocument
+const MaxTelegramUploadBytes = 50_000_000
 
 const inboundDocumentFallback = "document.bin"
 
@@ -85,7 +87,7 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbac
 func OpenTelegramOutbound(base, path string) (*os.File, os.FileInfo, error) {
 	f, info, err := OpenOutboundOriginal(base, path, MaxTelegramUploadBytes)
 	if errors.Is(err, errOutboundOriginalUnavailable) || errors.Is(err, ErrOutboundOriginalTooLarge) {
-		return nil, nil, errors.New("outbound file is unavailable, unsafe, empty or larger than 8 MiB")
+		return nil, nil, errors.New("outbound file is unavailable, unsafe, empty or larger than 50 MB")
 	}
 	return f, info, err
 }
