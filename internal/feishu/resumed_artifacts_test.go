@@ -90,11 +90,11 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				last := messages[len(messages)-1].Content
 				assert.Equal(t, !tc.referenceOnly && tc.newer == "", strings.Contains(last, "Original texts (JSON):"))
 				conversation.MarkValidatedFinal(ctx)
-				return "报告已准备好\n\n" + artifact.Marker + ` {"kind":"document","path":"work/report.pdf"} -->`, nil
+				return conversation.FilterFinalReply(ctx, "报告已准备好\n\n"+artifact.Marker+` {"kind":"document","path":"work/report.pdf"} -->`), nil
 			}), dest.History, mapping.Key)
 			require.NoError(t, b.replyToClaimedShellCompletion(ctx, mapping, completion, row, events[0], generation))
 			if !tc.referenceOnly && tc.newer == "" && !tc.alreadyTried {
-				assert.Contains(t, api.kinds(), "upload_file")
+				assert.Contains(t, api.kinds(), "upload_file", "visible fallback: %v", status)
 				assert.Contains(t, api.kinds(), "file")
 				assert.Equal(t, []int64{1024}, api.uploadSizes)
 			} else {
