@@ -190,6 +190,7 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	// independent of inbound message IDs and timer turn IDs.
 	debugTracker(ctx).SetPhase(busyturn.Send)
 	servicelog.Debug(ctx, "shell completion delivery started", zap.String("job_id", event.ID), zap.String("chat_id", mapping.Scope.ChatID))
+	reply = stripArtifactDirectives(reply)
 	if attachments != nil && len(attachments.files) != 0 {
 		if savedFinal && stillCurrent(delivery) {
 			sender := b
@@ -205,5 +206,5 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 		}
 		reply = appendResumedArtifactHold(reply)
 	}
-	return b.shellPost(delivery, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, richText(stripArtifactDirectives(reply)))
+	return b.shellPost(delivery, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, richText(reply))
 }
