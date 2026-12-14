@@ -20,7 +20,7 @@ func (h *TextHistory) SetTicker(ctx context.Context, key conversation.Key, plan 
 	if err := h.check(ctx, key); err != nil {
 		return err
 	}
-	return h.store.SetTicker(ctx, h.scope, plan)
+	return h.store.setTicker(ctx, h.scope, plan, conversation.PersistedToolTurn(ctx, key))
 }
 
 func (h *TextHistory) RemoveTicker(ctx context.Context, key conversation.Key, name string) (bool, error) {
@@ -65,7 +65,7 @@ func toTickerEvents(events []TimerEvent) []conversation.TickerEvent {
 
 func toTickerEvent(event TimerEvent) conversation.TickerEvent {
 	return conversation.TickerEvent{
-		ID: event.ID, Last: event.Last, Announced: event.AnnounceAttempted,
+		ID: event.ID, Last: event.Last, Announced: event.AnnounceAttempted, OriginTurnID: event.OriginTurnID,
 		Name: event.Name, Description: event.Description, ScheduledAt: time.Unix(0, event.ScheduledAt).UTC(), Command: event.Command, Result: event.Result,
 	}
 }

@@ -96,6 +96,7 @@ type SessionTicker struct {
 	NextAt         int64
 	ExpiresAt      sql.NullInt64
 	Command        sql.NullString
+	OriginTurnID   int64
 }
 
 type ShellJob struct {
@@ -127,6 +128,7 @@ type TickerEvent struct {
 	AnnounceAttempted int64
 	Command           sql.NullString
 	CommandResult     sql.NullString
+	OriginTurnID      int64
 }
 
 type ToolCall struct {

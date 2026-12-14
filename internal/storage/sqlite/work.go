@@ -27,7 +27,11 @@ func tickerTimeInRange(at time.Time) bool {
 	return !at.Before(time.Unix(0, math.MinInt64)) && !at.After(time.Unix(0, math.MaxInt64))
 }
 
-func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ticker) (err error) {
+func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ticker) error {
+	return s.setTicker(ctx, scope, plan, 0)
+}
+
+func (s *Store) setTicker(ctx context.Context, scope Scope, plan conversation.Ticker, origin int64) (err error) {
 	defer func() {
 		servicelog.Debug(ctx, "ticker plan upsert finished", zap.Int64("conversation_id", scope.id), zap.String("name", plan.Name),
 			zap.String("description", plan.Description), zap.Time("next_at", plan.NextAt), zap.Int("interval_minutes", plan.IntervalMinutes),
@@ -65,7 +69,7 @@ func (s *Store) SetTicker(ctx context.Context, scope Scope, plan conversation.Ti
 		}
 		return q.UpsertTicker(ctx, db.UpsertTickerParams{
 			ConversationID: scope.id, Name: plan.Name, Description: plan.Description,
-			IntervalNs: int64(plan.IntervalMinutes) * int64(time.Minute), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry), Command: nullString(plan.Command),
+			IntervalNs: int64(plan.IntervalMinutes) * int64(time.Minute), NextAt: plan.NextAt.UnixNano(), ExpiresAt: nullInt64(expiry), Command: nullString(plan.Command), OriginTurnID: origin,
 		})
 	})
 }
@@ -188,7 +192,7 @@ func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (
 	event := firedTicker{name: plan.Name, scheduledAt: next, processedAt: time.Now(), last: last, hasCommand: plan.Command.Valid}
 	if event.id, err = q.InsertTickerEvent(ctx, db.InsertTickerEventParams{
 		ConversationID: conversationID, TickerName: plan.Name, Description: plan.Description,
-		ScheduledAt: next, IsLastTrigger: sqliteBool(last), Command: plan.Command,
+		ScheduledAt: next, IsLastTrigger: sqliteBool(last), Command: plan.Command, OriginTurnID: plan.OriginTurnID,
 	}); err != nil {
 		return event, true, err
 	}
@@ -202,6 +206,7 @@ func fireTicker(ctx context.Context, q *db.Queries, conversationID, now int64) (
 
 type TimerEvent struct {
 	ID, ScheduledAt         int64
+	OriginTurnID            int64 `json:"-"`
 	Name, Description       string
 	Last, AnnounceAttempted bool
 	Result                  *conversation.TickerCommandResult `json:"result,omitempty"`
@@ -218,7 +223,7 @@ func tickerEvents(ctx context.Context, q *db.Queries, conversationID int64, limi
 	var out []TimerEvent
 	for _, row := range rows {
 		event := TimerEvent{
-			ID: row.ID, Name: row.TickerName, Description: row.Description, ScheduledAt: row.ScheduledAt,
+			ID: row.ID, Name: row.TickerName, Description: row.Description, ScheduledAt: row.ScheduledAt, OriginTurnID: row.OriginTurnID,
 			Last: row.IsLastTrigger != 0, AnnounceAttempted: row.AnnounceAttempted != 0,
 		}
 		if row.Command.Valid {
