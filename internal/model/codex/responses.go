@@ -325,7 +325,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			text := completed.text
 			if final := completed.finalAssistantText(); final != "" {
 				conversation.MarkValidatedFinal(ctx)
-				text = strings.TrimSuffix(text, final) + conversation.FilterFinalReply(ctx, final)
+				text = conversation.FilterFinalReplyParts(ctx, strings.TrimSuffix(text, final), final)
+			} else {
+				text = conversation.FilterFinalReplyParts(ctx, text, "")
 			}
 			return conversation.NormalizeReplyWhitespace(ctx, text), nil
 		}

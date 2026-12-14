@@ -6,12 +6,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 )
 
 func TestCodexFiltersOnlyAcceptedFinalAssistantReply(t *testing.T) {
@@ -81,4 +83,75 @@ func finalReplyTestModel(t *testing.T, transport http.RoundTripper) *Model {
 	m, err := NewModel(session, "test-model", "System prompt", "")
 	require.NoError(t, err)
 	return m
+}
+
+func TestCodexDeliveryReviewNeverUsesOrPersistsControlFromCommentary(t *testing.T) {
+	for _, tc := range []struct {
+		name                         string
+		commentControl, finalControl bool
+		commentOnly, permit          bool
+	}{
+		{name: "exact final control", finalControl: true, permit: true},
+		{name: "commentary cannot approve", commentControl: true},
+		{name: "commentary duplicates final decision", commentControl: true, finalControl: true},
+		{name: "no final assistant segment", commentControl: true, commentOnly: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			key := conversation.Key{ChatID: 97}
+			_, channels := storetest.Open(t, t.TempDir())
+			history := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
+			review := conversation.NewDeliveryReview([]conversation.LaterDeliveryInput{{
+				TurnID: 2, Authored: conversation.AuthoredInput{MessageID: "17", Text: "What is the version?"},
+			}})
+			evidence := review.Evidence([]conversation.AuthoredInput{{MessageID: "16", Text: "Make a report."}})
+			_, line, ok := strings.Cut(evidence, "\n<!-- flashclaw:delivery-review ")
+			require.True(t, ok)
+			line = "<!-- flashclaw:delivery-review " + line + "\n"
+			m := finalReplyTestModel(t, summaryTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				w := httptest.NewRecorder()
+				w.Header().Set("Content-Type", "text/event-stream")
+				comment := "Report checked.\n\n"
+				if tc.commentControl {
+					comment = line + comment
+				}
+				item := followUpTestAnswer(comment)
+				item["phase"] = "commentary"
+				if tc.commentOnly {
+					emitCompletion(w, item)
+					return w.Result(), nil
+				}
+				final := "Report ready."
+				if tc.finalControl {
+					final = line + final
+				}
+				last := followUpTestAnswer(final)
+				last["phase"] = "final_answer"
+				emitCompletion(w, item, last)
+				return w.Result(), nil
+			}))
+			calls, allowed := 0, false
+			ctx = conversation.WithFinalReplyPartsFilter(ctx, func(prefix, final string) string {
+				calls++
+				prefix, final, allowed = review.FilterParts(prefix, final)
+				return prefix + final
+			})
+			reply, err := conversation.New(m, history, key).ReplyWithInput(ctx, conversation.UserInput{Text: "Fixture"})
+			require.NoError(t, err)
+			require.Equal(t, 1, calls)
+			require.Equal(t, tc.permit, allowed)
+			want := "Report checked."
+			if !tc.commentOnly {
+				want += "\n\nReport ready."
+			}
+			require.Equal(t, want, reply, "visible delivery body must not contain internal control lines")
+			state, err := history.LoadContext(ctx, key)
+			require.NoError(t, err)
+			turns, err := history.OldestTurns(ctx, key, 0, state.LastID, 1)
+			require.NoError(t, err)
+			require.Len(t, turns, 1)
+			require.Equal(t, want, turns[0].Assistant, "stored response must match the clean delivery body")
+		})
+	}
 }

@@ -32,9 +32,34 @@ func TestDeliveryReviewRequiresCurrentSnapshotAndExactPrivateDecision(t *testing
 		{name: "not first", input: reply + "\n" + review.line},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			visible, allow := review.FilterReply(tc.input)
+			_, visible, allow := review.FilterParts("", tc.input)
 			assert.Equal(t, tc.allow, allow)
 			assert.Equal(t, reply, visible)
+		})
+	}
+}
+
+func TestDeliveryReviewEvidenceUsesLatestApplicableNativeInstruction(t *testing.T) {
+	const hold, resume = "先别发。", "现在继续把同一份报告发到这里。"
+	start := []AuthoredInput{{MessageID: "9", Text: "制作并发送报告。"}}
+	for _, tc := range []struct {
+		name, first, last string
+	}{
+		{name: "later explicit recovery", first: hold, last: resume},
+		{name: "later hold", first: resume, last: hold},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			review := NewDeliveryReview([]LaterDeliveryInput{
+				{TurnID: 2, Authored: AuthoredInput{MessageID: "10", Text: tc.first}},
+				{TurnID: 3, Authored: AuthoredInput{MessageID: "11", Text: tc.last}},
+			})
+			evidence := review.Evidence(start)
+			assert.Contains(t, evidence, `["`+tc.first+`","`+tc.last+`"]`)
+			assert.Contains(t, evidence, "apply the latest applicable instruction to the original task")
+			assert.Contains(t, evidence, "resume sending the same artifact to this same original recipient can supersede an earlier hold; an unrelated message cannot")
+			assert.Contains(t, evidence, "A later hold supersedes an earlier continuation")
+			assert.Contains(t, evidence, "Never retry a previous unconfirmed delivery")
+			assert.Empty(t, review.Evidence(nil), "later messages do not establish the original task")
 		})
 	}
 }

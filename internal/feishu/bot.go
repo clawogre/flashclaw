@@ -333,12 +333,16 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
 		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
 	}
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = restartReview.FilterParts(prefix, "")
+			return prefix
+		}
 		if restart != nil {
 			var permitted bool
-			text, permitted = restartReview.FilterReply(text)
+			prefix, text, permitted = restartReview.FilterParts(prefix, text)
 			if !permitted {
-				return stripArtifactDirectives(text)
+				return prefix + stripArtifactDirectives(text)
 			}
 		}
 		if restart != nil && b.timerPost != nil && len(restartSavedSources) != 0 {
@@ -350,9 +354,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 				}, restartEvaluated, restartSavedSources, nil, restartReview)
 		}
 		if attachments == nil {
-			return stripArtifactDirectives(text)
+			return prefix + stripArtifactDirectives(text)
 		}
-		return attachments.filter(text)
+		return prefix + attachments.filter(text)
 	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		bound: timerSource, inspectFile: inspectFile,
@@ -634,24 +638,28 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		text, permitted := originalReview.FilterReply(text)
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = originalReview.FilterParts(prefix, "")
+			return prefix
+		}
+		prefix, text, permitted := originalReview.FilterParts(prefix, text)
 		if claimedID.Load() == 0 || !permitted {
-			return stripArtifactDirectives(text)
+			return prefix + stripArtifactDirectives(text)
 		}
 		if refreshOriginal != nil {
 			if len(savedSources) != 0 {
 				refreshOriginal(modelCtx, evaluated)
 			}
 			if originalAttachmentTurn == nil {
-				return stripArtifactDirectives(text)
+				return prefix + stripArtifactDirectives(text)
 			}
-			return originalAttachmentTurn.filter(text)
+			return prefix + originalAttachmentTurn.filter(text)
 		}
 		if attachments == nil || !attachments.direct {
-			return stripArtifactDirectives(text)
+			return prefix + stripArtifactDirectives(text)
 		}
-		return attachments.filter(text)
+		return prefix + attachments.filter(text)
 	})
 	prepare := bound.PrepareTickerTurnForDelivery(bound.claimed, func(ctx context.Context, origin, generation int64) (string, func(int64)) {
 		task := conversation.ShellJobScope{Key: key, Generation: generation}

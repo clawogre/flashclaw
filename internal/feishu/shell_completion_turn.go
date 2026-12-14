@@ -160,12 +160,16 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	attachments, source, inputs, stillCurrent, review := b.resumedShellArtifacts(ctx, mapping, jobScope, event.ID)
 	modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), review)
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		text, permitted := review.FilterReply(text)
-		if attachments == nil || !permitted {
-			return stripArtifactDirectives(text)
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = review.FilterParts(prefix, "")
+			return prefix
 		}
-		return attachments.filter(text)
+		prefix, text, permitted := review.FilterParts(prefix, text)
+		if attachments == nil || !permitted {
+			return prefix + stripArtifactDirectives(text)
+		}
+		return prefix + attachments.filter(text)
 	})
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
 	if err != nil || silent {

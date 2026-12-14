@@ -193,13 +193,17 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 			modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), review)
 		}
 	}
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		// A newly claimed unrelated event cannot authorize delivery.
-		text, permitted := review.FilterReply(text)
-		if !permitted || len(jobIDs) != 1 {
-			return reply.prepareAttachments(text, nil)
+	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
+		if text == "" {
+			prefix, _, _ = review.FilterParts(prefix, "")
+			return prefix
 		}
-		return reply.prepareAttachments(text, attachments)
+		// A newly claimed unrelated event cannot authorize delivery.
+		prefix, text, permitted := review.FilterParts(prefix, text)
+		if !permitted || len(jobIDs) != 1 {
+			return prefix + reply.prepareAttachments(text, nil)
+		}
+		return prefix + reply.prepareAttachments(text, attachments)
 	})
 	reply.text, err = session.ReplyToClaimedShellCompletion(modelCtx, notice.turnID, notice.event)
 	cancel()
