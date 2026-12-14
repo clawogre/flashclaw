@@ -64,6 +64,13 @@ SELECT CAST(EXISTS (
       AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
 ) AS INTEGER);
 
+-- name: HasOtherNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id>sqlc.arg(origin_turn_id)
+      AND t.id<>sqlc.arg(evaluated_turn_id) AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
+) AS INTEGER);
+
 -- name: ClaimTelegramArtifactAttempt :execrows
 INSERT INTO telegram_artifact_attempts (conversation_id,source_message_id)
 SELECT c.id,CAST(sqlc.arg(source_message_id) AS INTEGER)

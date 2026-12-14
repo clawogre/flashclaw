@@ -931,6 +931,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		})
 	}
 	sourceIDs := item.attachmentSourceIDs()
+	var restartSavedSources []int64
+	var restartEvaluated int64
+	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { restartEvaluated = id })
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
 		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
@@ -955,6 +958,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
 		for _, followUp := range persistableFollowUps {
 			sourceIDs = append(sourceIDs, followUp.attachmentSourceIDs()...)
+			if item.restart && followUp.authoredInput() != nil {
+				restartSavedSources = append(restartSavedSources, int64(followUp.messageID))
+			}
 			logTelegramItem(ctx, k, followUp, "follow_up", "saved")
 			if followUp.messageID != 0 {
 				markReceived(turnCtx, b, k, followUp.messageID)
@@ -994,6 +1000,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		// Attached and quoted material and platform events are not sources of
 		// authority, but their presence cannot erase an authored request.
+		if item.restart && media != nil && len(restartSavedSources) != 0 {
+			reply.attachmentGuard = restartFollowUpAttachments(modelCtx, queue, k, recovery, restartEvaluated, restartSavedSources)
+		}
 		if (item.restart && reply.attachmentGuard != nil) || (!item.restart && canAttach) {
 			return reply.prepareAttachments(text, media)
 		}

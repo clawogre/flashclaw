@@ -131,6 +131,27 @@ func (q *Queries) HasNewerAuthoredInput(ctx context.Context, arg HasNewerAuthore
 	return column_1, err
 }
 
+const hasOtherNewerAuthoredInput = `-- name: HasOtherNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=?1 AND t.id>?2
+      AND t.id<>?3 AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
+) AS INTEGER)
+`
+
+type HasOtherNewerAuthoredInputParams struct {
+	ConversationID  int64
+	OriginTurnID    int64
+	EvaluatedTurnID int64
+}
+
+func (q *Queries) HasOtherNewerAuthoredInput(ctx context.Context, arg HasOtherNewerAuthoredInputParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasOtherNewerAuthoredInput, arg.ConversationID, arg.OriginTurnID, arg.EvaluatedTurnID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertToolCall = `-- name: InsertToolCall :exec
 INSERT INTO tool_calls (turn_id,step_seq,position,provider_call_id,tool_name,arguments)
 VALUES (?1,?2,?3,?4,?5,?6)
