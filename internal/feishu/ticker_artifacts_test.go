@@ -87,6 +87,7 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 							}
 						}
 					}
+					conversation.MarkValidatedFinal(work)
 					return conversation.FilterFinalReply(work, artifactFinal("document", "report.pdf")), nil
 				}),
 			}
