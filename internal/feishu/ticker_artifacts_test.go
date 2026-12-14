@@ -2,12 +2,16 @@ package feishu
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	"flashclaw/internal/artifact"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
@@ -59,12 +63,15 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 			}
 			fixture := new(artifactFixture)
 			api := fixture.client(t, scope.ChatID)
-			b := bot{cfg: cfg, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(), artifactAPI: api,
+			core, logs := observer.New(zap.DebugLevel)
+			var noticeKey string
+			b := bot{cfg: cfg, storage: channels, registry: tools.New(workspace), logger: zap.New(core), artifactAPI: api,
 				reply: func(context.Context, incoming, string) error {
 					t.Error("independent turn unexpectedly used the inbound reply path")
 					return nil
 				},
 				timerPost: func(ctx context.Context, chat, id, content string) error {
+					noticeKey = id
 					return createPost(ctx, api, chat, id, content)
 				},
 				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
@@ -88,10 +95,23 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 						}
 					}
 					conversation.MarkValidatedFinal(work)
-					return conversation.FilterFinalReply(work, artifactFinal("document", "report.pdf")), nil
+					final := conversation.FilterFinalReply(work, artifactFinal("document", "report.pdf"))
+					return artifact.Marker + ` {"kind":"document","path":"work/never-send.txt"} -->` + "\n\n" + final, nil
 				}),
 			}
 			b.timerTurn(queued, wake)
+			for _, call := range fixture.calls {
+				assert.NotContains(t, call.content, "work/never-send.txt")
+			}
+			if len(tc.want) == 3 && assert.Len(t, fixture.calls, 3) {
+				publish := logs.FilterMessage("Feishu artifact publish request").All()
+				require.Len(t, publish, 1)
+				fields := publish[0].ContextMap()
+				assert.NotContains(t, fields, "source_message_id")
+				assert.Positive(t, fields["timer_turn_id"])
+				expected := createMessageBody(scope.ChatID, fmt.Sprintf("%s\x00artifact\x00%d", noticeKey, 0), "file", fixture.calls[2].content)
+				assert.Equal(t, value(expected.Uuid), fixture.calls[2].uuid)
+			}
 			if assert.Equal(t, tc.want, fixture.kinds()) && tc.priorAttempt {
 				assert.Contains(t, fixture.calls[0].content, "已登记过附件投递尝试")
 			}
