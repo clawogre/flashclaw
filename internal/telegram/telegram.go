@@ -991,9 +991,9 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		})
 	}
 	sourceIDs := item.attachmentSourceIDs()
-	var restartSavedSources []int64
-	var restartEvaluated int64
-	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { restartEvaluated = id })
+	var resumedSavedSources []int64
+	var resumedEvaluated int64
+	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { resumedEvaluated = id })
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
 		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
@@ -1018,8 +1018,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
 		for _, followUp := range persistableFollowUps {
 			sourceIDs = append(sourceIDs, followUp.attachmentSourceIDs()...)
-			if item.restart && followUp.authoredInput() != nil {
-				restartSavedSources = append(restartSavedSources, int64(followUp.messageID))
+			if platformTurn && followUp.authoredInput() != nil {
+				resumedSavedSources = append(resumedSavedSources, int64(followUp.messageID))
 			}
 			logTelegramItem(ctx, k, followUp, "follow_up", "saved")
 			if followUp.messageID != 0 {
@@ -1050,6 +1050,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var imageID string
 	var reply finalReply
 	var tickerDelivery bool
+	var refreshTickerGuard func(context.Context) *attachmentSendGuard
 	if item.restart || item.ticker != nil {
 		reply.authorizeSend = recovery.authorized
 	}
@@ -1061,10 +1062,19 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		// Attached and quoted material and platform events are not sources of
 		// authority, but their presence cannot erase an authored request.
-		if item.restart && media != nil && len(restartSavedSources) != 0 {
-			reply.attachmentGuard = restartFollowUpAttachments(modelCtx, queue, k, recovery, restartEvaluated, restartSavedSources)
+		if item.restart && media != nil && len(resumedSavedSources) != 0 {
+			reply.attachmentGuard = restartFollowUpAttachments(modelCtx, queue, k, recovery, resumedEvaluated, resumedSavedSources)
 		}
-		if (item.restart && reply.attachmentGuard != nil) || tickerDelivery || (!item.restart && canAttach) {
+		if tickerDelivery {
+			if len(resumedSavedSources) != 0 {
+				reply.attachmentGuard = refreshTickerGuard(modelCtx)
+			}
+			if reply.attachmentGuard != nil {
+				return reply.prepareAttachments(text, media)
+			}
+			return reply.prepareAttachments(text, nil)
+		}
+		if (item.restart && reply.attachmentGuard != nil) || (!item.restart && canAttach) {
 			return reply.prepareAttachments(text, media)
 		}
 		return reply.prepareAttachments(text, nil)
@@ -1211,8 +1221,15 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 					if guard == nil {
 						return "", nil
 					}
-					return conversation.ResumedDeliveryEvidence(inputs), func(_ int64) {
+					return conversation.ResumedDeliveryEvidence(inputs), func(claimedID int64) {
 						tickerDelivery, reply.attachmentGuard = true, guard
+						refreshTickerGuard = func(ctx context.Context) *attachmentSendGuard {
+							if resumedEvaluated != claimedID {
+								return nil
+							}
+							_, current := originalAttachmentsWithFollowUps(ctx, queue, store, scope, origin, recovery.authorized, claimedID, resumedSavedSources)
+							return current
+						}
 					}
 				})
 			}

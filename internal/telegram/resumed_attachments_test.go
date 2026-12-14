@@ -203,10 +203,13 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 
 func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T) {
 	for _, tc := range []struct {
-		name, newer                         string
+		name, newer, followUp               string
 		referenceOnly, priorAttempt, revoke bool
 	}{
 		{name: "original request"},
+		{name: "processed continuation", followUp: "Please still send the report here."},
+		{name: "processed correction", followUp: "先别发"},
+		{name: "processed continuation cannot replay unknown receipt", followUp: "Please still send the report here.", priorAttempt: true},
 		{name: "later hold", newer: "先别发"},
 		{name: "later path only", newer: "只给路径"},
 		{name: "later recipient change", newer: "改发到另一个话题"},
@@ -258,6 +261,7 @@ func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T)
 				telegramOK(w, receipt)
 				return w.Result(), nil
 			})
+			queue := newTopicInbox()
 			model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 				require.NotEmpty(t, messages)
 				assert.Equal(t, tc.newer == "" && !tc.referenceOnly,
@@ -265,12 +269,21 @@ func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T)
 				if tc.revoke {
 					allowed.Store(false)
 				}
+				if tc.followUp != "" {
+					require.True(t, queue.enqueue(incoming{messageID: 19, text: tc.followUp, artifactBody: tc.followUp, directText: true}))
+					batch, err := conversation.TakeFollowUps(ctx)
+					require.NoError(t, err)
+					require.Equal(t, []string{tc.followUp}, batch)
+				}
 				conversation.MarkValidatedFinal(ctx)
+				if tc.followUp == "先别发" {
+					return conversation.FilterFinalReply(ctx, "收到，先不发。"), nil
+				}
 				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
 			}}
-			serveTurn(ctx, bot, key, conversation.New(model, store, key), newTopicInbox(), incoming{ticker: &tickerNotice{}}, zap.NewNop(), media, nil)
+			serveTurn(ctx, bot, key, conversation.New(model, store, key), queue, incoming{ticker: &tickerNotice{}}, zap.NewNop(), media, nil)
 			var want int32
-			if tc.newer == "" && !tc.referenceOnly && !tc.priorAttempt && !tc.revoke {
+			if tc.newer == "" && !tc.referenceOnly && !tc.priorAttempt && !tc.revoke && tc.followUp != "先别发" {
 				want = 1
 			}
 			assert.Equal(t, want, sent.Load())

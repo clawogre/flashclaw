@@ -577,6 +577,9 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	var originalAttachmentTurn *artifactTurn
 	var originalAttachmentSource incoming
 	var originalCurrent func(context.Context) bool
+	var refreshOriginal func(context.Context, int64)
+	var savedSources []string
+	var evaluated int64
 	var silentReason string
 	progress := &progressHistory{waitingForClaim: true}
 	progressBot := b
@@ -597,6 +600,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound)
 	modelCtx = b.bindTickerShell(modelCtx, key, scope, claimedID.Load)
+	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { evaluated = id })
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
@@ -607,8 +611,14 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
 		observeSavedInput: func(in incoming) {
-			if attachments != nil && in.id != "" && scopeFor(b.cfg, in) == scope {
+			if in.id == "" || scopeFor(b.cfg, in) != scope {
+				return
+			}
+			if attachments != nil {
 				attachments.observe(in)
+			}
+			if in.authoredInput() != nil {
+				savedSources = append(savedSources, in.id)
 			}
 		},
 	})
@@ -619,7 +629,13 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		if claimedID.Load() == 0 {
 			return stripArtifactDirectives(text)
 		}
-		if originalAttachmentTurn != nil {
+		if refreshOriginal != nil {
+			if len(savedSources) != 0 {
+				refreshOriginal(modelCtx, evaluated)
+			}
+			if originalAttachmentTurn == nil {
+				return stripArtifactDirectives(text)
+			}
 			return originalAttachmentTurn.filter(text)
 		}
 		if attachments == nil || !attachments.direct {
@@ -629,14 +645,22 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	})
 	prepare := bound.PrepareTickerTurnForDelivery(bound.claimed, func(ctx context.Context, origin, generation int64) (string, func(int64)) {
 		task := conversation.ShellJobScope{Key: key, Generation: generation}
-		turn, source, inputs, current := b.resumedArtifacts(ctx, wake.mapping, task, origin, "\x00ticker\x00"+turnID, queueTurn, func(request context.Context) bool {
-			return queueTurn.owns(request, scope)
-		})
+		suffix := "\x00ticker\x00" + turnID
+		owns := func(request context.Context) bool { return queueTurn.owns(request, scope) }
+		turn, source, inputs, current := b.resumedArtifacts(ctx, wake.mapping, task, origin, suffix, queueTurn, owns)
 		if turn == nil {
 			return "", nil
 		}
-		return conversation.ResumedDeliveryEvidence(inputs), func(_ int64) {
+		return conversation.ResumedDeliveryEvidence(inputs), func(id int64) {
 			originalAttachmentTurn, originalAttachmentSource, originalCurrent = turn, source, current
+			refreshOriginal = func(ctx context.Context, evaluated int64) {
+				if evaluated != id {
+					originalAttachmentTurn = nil
+					return
+				}
+				originalAttachmentTurn, originalAttachmentSource, _, originalCurrent = b.resumedArtifactsWithFollowUps(ctx,
+					wake.mapping, task, origin, suffix, queueTurn, owns, evaluated, savedSources)
+			}
 		}
 	})
 	reply, id, err := session.ReplyToTicker(modelCtx, prepare)
@@ -700,8 +724,11 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		reply = stripArtifactDirectives(reply)
 		target := incoming{chat: scope.ChatID, replyUUIDSuffix: postKey, artifactTimerTurnID: id, group: scope.ChatKind == "group"}
 		authorize := func() bool { return delivery.Err() == nil && b.matchesAuthorizedScope(delivery, key, scope) }
+		if refreshOriginal != nil {
+			attachments = originalAttachmentTurn
+		}
 		if originalAttachmentTurn != nil {
-			attachments, target = originalAttachmentTurn, originalAttachmentSource
+			target = originalAttachmentSource
 			target.artifactTimerTurnID = id
 			authorize = func() bool { return originalCurrent(delivery) }
 			if len(attachments.files) != 0 && (!savedFinal || !authorize()) {

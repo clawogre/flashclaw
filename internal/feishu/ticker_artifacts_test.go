@@ -122,12 +122,17 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 }
 
 func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
-	for _, held := range []bool{false, true} {
-		name := "original request"
-		if held {
-			name = "latest message says hold"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, tc := range []struct {
+		name, followUp     string
+		held, priorAttempt bool
+	}{
+		{name: "original request"},
+		{name: "latest message says hold", held: true},
+		{name: "processed continuation", followUp: "Please still send the report here."},
+		{name: "processed correction", followUp: "先别发"},
+		{name: "processed continuation cannot replay unknown receipt", followUp: "Please still send the report here.", priorAttempt: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			store, channels := storetest.Open(t, t.TempDir())
 			mapping := seedShellRecoveryMapping(t, store, "oc_private", false)
@@ -139,7 +144,7 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 			})
 			_, err := conversation.New(setup, bound.History, mapping.Key).ReplyWithInput(ctx, origin)
 			require.NoError(t, err)
-			if held {
+			if tc.held {
 				id, err := bound.History.BeginUserTurn(ctx, mapping.Key, conversation.UserInput{Text: "先别发", Authored: &conversation.AuthoredInput{MessageID: "om_hold", Text: "先别发"}}, "")
 				require.NoError(t, err)
 				require.NoError(t, bound.History.FinishTurn(ctx, mapping.Key, id, "收到"))
@@ -147,6 +152,12 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 			fireHandoffFixture(t, store, mapping)
 			workspace := t.TempDir()
 			fixtureArtifactPDF(t, workspace, "report.pdf", 1024)
+			if tc.priorAttempt {
+				turn := newArtifactTurn(workspace, nil, mapping.Scope, incoming{})
+				turn.observeSource("om_origin")
+				require.NoError(t, turn.claimDelivery())
+			}
+			var q *inbox
 			fixture := new(artifactFixture)
 			api := fixture.client(t, mapping.Scope.ChatID)
 			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(), artifactAPI: api,
@@ -161,23 +172,34 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 						return "", err
 					}
 					require.Len(t, inputs, 1)
-					assert.Equal(t, !held, strings.Contains(inputs[0], "Original texts (JSON):"))
+					assert.Equal(t, !tc.held, strings.Contains(inputs[0], "Original texts (JSON):"))
 					work, release, err := conversation.DispatchModelRequest(ctx)
 					if err != nil {
 						return "", err
 					}
 					defer release()
+					if tc.followUp != "" {
+						q.mu.Lock()
+						q.enqueue(mapping.Scope, laneWork{message: incoming{chat: mapping.Scope.ChatID, id: "om_continue", text: tc.followUp, artifactText: true, privateAuthorized: true}})
+						q.mu.Unlock()
+						batch, err := conversation.TakeFollowUps(work)
+						require.NoError(t, err)
+						require.Equal(t, []string{tc.followUp}, batch)
+					}
 					conversation.MarkValidatedFinal(work)
+					if tc.followUp == "先别发" {
+						return conversation.FilterFinalReply(work, "收到，先不发。"), nil
+					}
 					return conversation.FilterFinalReply(work, artifactFinal("document", "report.pdf")), nil
 				}),
 			}
-			q := newInbox(ctx, b.cfg, b.turn)
+			q = newInbox(ctx, b.cfg, b.turn)
 			q.handleTimer = b.timerTurn
 			defer q.close()
 			require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
 			q.workers.Wait()
 			want := []string{"post"}
-			if !held {
+			if !tc.held && !tc.priorAttempt && tc.followUp != "先别发" {
 				want = append(want, "upload_file", "file")
 			}
 			assert.Equal(t, want, fixture.kinds())
