@@ -278,7 +278,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = tools.WithSkillLoading(modelCtx, b.registry)
 	modelCtx = b.withFileTools(modelCtx, key, scope)
-	if restart == nil && !in.image && !in.quotedTimer {
+	if restart != nil || !in.image && !in.quotedTimer {
 		modelCtx = b.bindScopedShellExecution(modelCtx, key, scope)
 	}
 	modelCtx = bindShellQuery(modelCtx)
@@ -347,6 +347,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		if handoff != nil {
 			handoff.LogResumeTurn(ctx, turnID)
 		}
+		modelCtx = tools.WithRecoveryTools(modelCtx, func(ctx context.Context) bool {
+			return queueTurn.owns(ctx, scope) && b.matchesAuthorizedScope(ctx, key, scope)
+		})
 		reply, err = session.ReplyAfterRestart(modelCtx, b.telemetry.BuildVersion)
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
@@ -546,6 +549,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound)
+	modelCtx = b.bindTickerShell(modelCtx, key, scope, claimedID.Load)
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
@@ -628,6 +632,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		}
 		tracker.SetPhase(busyturn.Send)
 		postKey := tickerPostKey(wake.mapping, id)
+		reply = stripArtifactDirectives(reply)
 		if attachments != nil && len(attachments.files) != 0 && savedFinal && id > 0 && claimedID.Load() == id {
 			// No reply to a guessed inbound message: both content and uploads
 			// are routed by the claimed timer's original scope.
@@ -635,12 +640,12 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 			sender.reply = func(ctx context.Context, _ incoming, content string) error {
 				return b.timerPost(ctx, scope.ChatID, postKey, content)
 			}
-			target := incoming{chat: scope.ChatID, id: postKey, group: scope.ChatKind == "group"}
+			target := incoming{chat: scope.ChatID, replyUUIDSuffix: postKey, artifactTimerTurnID: id, group: scope.ChatKind == "group"}
 			outcome = sender.deliverArtifacts(delivery, target, reply, attachments, func() bool {
 				return delivery.Err() == nil && b.matchesAuthorizedScope(delivery, key, scope)
 			})
 		} else {
-			outcome = b.timerPost(delivery, scope.ChatID, postKey, richText(stripArtifactDirectives(reply)))
+			outcome = b.timerPost(delivery, scope.ChatID, postKey, richText(reply))
 		}
 		completed = outcome == nil
 		if outcome != nil {

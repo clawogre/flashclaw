@@ -145,7 +145,17 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	modelCtx, cancel := context.WithCancel(ctx)
 	modelCtx = tools.WithActivitySink(modelCtx, progress.reportActivity)
 	var silentReason string
-	modelCtx = tools.WithShellCompletion(modelCtx)
+	completions := shellCompletionsIn(ctx)
+	recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
+	owns := func(request context.Context) bool {
+		if completions == nil || completions.store == nil || completions.key != notice.scope.Key ||
+			(recovery.authorized != nil && !recovery.authorized(request)) {
+			return false
+		}
+		generation, err := completions.store.ShellGeneration(request, notice.scope.Key)
+		return err == nil && generation == notice.scope.Generation
+	}
+	modelCtx = tools.WithScopedShellCompletion(modelCtx, owns)
 	tickers := tickersIn(ctx)
 	if tickers != nil && tickers.key != notice.scope.Key {
 		tickers = nil
@@ -158,11 +168,9 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	if shells := backgroundShellsIn(ctx); shells != nil {
 		modelCtx = shells.WithTools(modelCtx, notice.scope, func() bool { return true })
 	}
-	completions := shellCompletionsIn(ctx)
 	if tickers != nil && completions != nil && completions.key == notice.scope.Key {
 		modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
-			generation, err := completions.store.ShellGeneration(ctx, notice.scope.Key)
-			if err != nil || generation != notice.scope.Generation {
+			if !owns(ctx) {
 				return conversation.TickerResult{}, errors.New("shell session is unavailable or has changed; continue without changing timers")
 			}
 			return tickers.manage(ctx, cmd)
@@ -201,6 +209,10 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	delivery := ctx
 	if savedFinal {
 		delivery = conversation.ShutdownGrace(ctx)
+	}
+	if !owns(delivery) {
+		logOutcome("shell completion delivery skipped", zap.String("reason", "scope_authorization_failed"))
+		return
 	}
 	var attempted bool
 	reply.onSendResult = func(message *models.Message, err error) {

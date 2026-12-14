@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -49,6 +50,14 @@ func TestAuthoredTurnInputsAreSeparateAndScoped(t *testing.T) {
 	got, err := history.AuthoredInputsForTurn(ctx, scope, id)
 	require.NoError(t, err)
 	assert.Equal(t, []conversation.AuthoredInput{initial, followUp}, got)
+	require.NoError(t, history.FinishTurn(ctx, key, id, "fixture reply"))
+	epoch, err := store.ActiveEpoch(ctx, history.scope)
+	require.NoError(t, err)
+	require.NoError(t, store.Compact(ctx, history.scope, epoch.ID, epoch.StableThrough, id, "fixture summary", false, time.Now()))
+	got, err = history.AuthoredInputsForTurn(ctx, scope, id)
+	require.NoError(t, err)
+	assert.Equal(t, []conversation.AuthoredInput{initial, followUp}, got)
+
 	foreign, err := otherHistory.AuthoredInputsForTurn(ctx, conversation.ShellJobScope{Key: otherKey}, id)
 	require.NoError(t, err)
 	assert.Empty(t, foreign)
@@ -60,6 +69,14 @@ func TestAuthoredTurnInputsAreSeparateAndScoped(t *testing.T) {
 	got, err = history.AuthoredInputsForTurn(ctx, scope, id)
 	require.NoError(t, err)
 	assert.Empty(t, got)
+	generation, err := history.ShellGeneration(ctx, key)
+	require.NoError(t, err)
+	require.Greater(t, generation, scope.Generation)
+	scope.Generation = generation
+	got, err = history.AuthoredInputsForTurn(ctx, scope, id)
+	require.NoError(t, err)
+	assert.Empty(t, got, "a current scope may not read a previous generation's row")
+
 }
 
 func TestNewerUserInputFencesDeliveryButPlatformRestartDoesNot(t *testing.T) {

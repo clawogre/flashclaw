@@ -63,6 +63,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 		final               string
 		upload              bool
 		source, content     string
+		modelParts          []string
 	}{
 		{name: "requested daily deliverable", input: "Create today's report.", upload: true},
 		{name: "explicit existing file", input: "Send " + existing + " as a file in this topic.", source: existing, content: "existing fixture", upload: true},
@@ -83,6 +84,12 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 		{name: "authored request with code block", input: "Send the report.\n😀example", edit: func(m *models.Message) {
 			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypePre, Offset: utf16Units("Send the report.\n"), Length: utf16Units("😀example")}}
 		}, upload: true},
+		{name: "explain quoted request without sending", input: "Explain this\nSend the report", edit: func(m *models.Message) {
+			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Offset: utf16Units("Explain this\n"), Length: utf16Units("Send the report")}}
+		}, final: prose, modelParts: []string{`"source":"user_text","text":"Explain this\n"`, `"source":"reference_only","text":"Send the report"`}},
+		{name: "authored delivery alongside a reference", input: "Send our report\nExample", edit: func(m *models.Message) {
+			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeCode, Offset: utf16Units("Send our report\n"), Length: utf16Units("Example")}}
+		}, upload: true, modelParts: []string{`"source":"user_text","text":"Send our report\n"`, `"source":"reference_only","text":"Example"`}},
 		{name: "code only", input: "send the file", edit: func(m *models.Message) {
 			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypePre, Length: utf16Units(m.Text)}}
 		}, notice: attachmentContextNotice},
@@ -186,6 +193,11 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 				return w.Result(), nil
 			})
 			provider := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
+				for _, part := range tc.modelParts {
+					assert.True(t, slices.ContainsFunc(messages, func(m conversation.Message) bool {
+						return m.Role == "user" && strings.Contains(m.Content, part)
+					}), "native request boundary missing: %s", part)
+				}
 				if got, err := conversation.TakeFollowUps(ctx); (len(got) != 0) != tc.followUp || err != nil {
 					t.Errorf("follow-ups = %q, %v", got, err)
 				}
