@@ -316,6 +316,9 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 					default:
 						t.Errorf("unexpected Telegram message %q", text)
 					}
+				case "sendDocument":
+					assert.Equal(t, attachmentTestFile{"report.txt", "synthetic report"}, testMultipartFile(t, r, "document"))
+					deliveries = append(deliveries, "file")
 				default:
 					t.Errorf("unexpected Telegram method %s", method)
 				}
@@ -378,7 +381,7 @@ func TestVisualPhotoKeepsNormalToolsAndEventGates(t *testing.T) {
 			trailer := testAttachmentMarker("document", "media/outbound/report.txt", "")
 			third.reply <- tickerTestResponse{text: answer + "\n\n" + trailer}
 			waitTicker(t, ctx, done)
-			if !slices.Equal(deliveries, []string{"text", "attachment blocked"}) {
+			if !slices.Equal(deliveries, []string{"text", "file"}) {
 				t.Fatalf("unexpected visual delivery: %v", deliveries)
 			}
 			if pending, err := store.HasPendingTickerEvents(ctx, key); pending || err != nil {

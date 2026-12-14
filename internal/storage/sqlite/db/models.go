@@ -143,6 +143,7 @@ type Turn struct {
 	MemoryExcluded int64
 	StartedAt      int64
 	EndedAt        sql.NullInt64
+	Generation     sql.NullInt64
 }
 
 type TurnStep struct {

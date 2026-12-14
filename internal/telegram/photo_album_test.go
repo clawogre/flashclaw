@@ -488,7 +488,7 @@ func TestAlbumReplyRestoresImagesAfterBudgetRecovery(t *testing.T) {
 								{Kind: "photo", Reference: id},
 								{Kind: "video", Reference: "media/inbound/fixture/video.mp4"},
 								{Kind: "photo", Reference: id},
-							}}, text)
+							}}, nil, text)
 							_, err := session.ReplyWithTelegramMediaGroup(ctx, metadata, selected, group, images)
 							done <- err
 							return

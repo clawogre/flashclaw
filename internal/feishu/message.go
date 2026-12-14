@@ -16,27 +16,28 @@ import (
 )
 
 type incoming struct {
-	command           chatcommands.Name
-	menu              *menuClick
-	chat              string
-	id                string
-	text              string
-	image             bool
-	imageKey          string
-	postMedia         *postMediaBatch
-	postNotice        string
-	fileBody          *string
-	fileParent        string
-	fileErr           error
-	receiptChecked    bool
-	replyUUIDSuffix   string
-	group             bool
-	privateAuthorized bool
-	artifactText      bool
-	quotedTimer       bool
-	questionClick     *questionClick
-	questionContext   string
-	nativeReplyID     string
+	command             chatcommands.Name
+	menu                *menuClick
+	chat                string
+	id                  string
+	text                string
+	image               bool
+	imageKey            string
+	postMedia           *postMediaBatch
+	postNotice          string
+	fileBody            *string
+	fileParent          string
+	fileErr             error
+	receiptChecked      bool
+	replyUUIDSuffix     string
+	artifactTimerTurnID int64
+	group               bool
+	privateAuthorized   bool
+	artifactText        bool
+	quotedTimer         bool
+	questionClick       *questionClick
+	questionContext     string
+	nativeReplyID       string
 }
 
 const maxMessageBody = 32 << 10
@@ -165,7 +166,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if !unlisted {
 		original := in.text
 		in.quoteText()
-		in.artifactText = original != "" && in.text == original && value(msg.ParentId) == "" && value(msg.RootId) == ""
+		in.artifactText = original != "" && in.text == original
 	}
 	if (in.text == "" && in.fileParent == "") || !withinTextLimit(in.text) {
 		return incoming{}, messageKey{}
