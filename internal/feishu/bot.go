@@ -315,6 +315,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	var attachments *artifactTurn
 	var artifactSource incoming
 	var artifactCurrent func(context.Context) bool
+	var restartSavedSources []string
+	var restartEvaluated int64
+	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { restartEvaluated = id })
 	if restart != nil && b.timerPost != nil {
 		var authored []conversation.AuthoredInput
 		origin, generation := handoff.ClaimedOrigin()
@@ -330,6 +333,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
 	}
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		if restart != nil && b.timerPost != nil && len(restartSavedSources) != 0 {
+			origin, generation := handoff.ClaimedOrigin()
+			attachments, artifactSource, _, artifactCurrent = b.resumedArtifactsWithFollowUps(ctx,
+				feishuMapping{Key: key, Scope: scope}, conversation.ShellJobScope{Key: key, Generation: generation},
+				origin, "\x00restart\x00"+turnID, queueTurn, func(request context.Context) bool {
+					return queueTurn.owns(request, scope)
+				}, restartEvaluated, restartSavedSources)
+		}
 		if attachments == nil {
 			return stripArtifactDirectives(text)
 		}
@@ -342,6 +353,11 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		observeFollowUp: func(in incoming) {
 			if restart == nil && attachments != nil {
 				attachments.observe(in)
+			}
+		},
+		observeSavedInput: func(in incoming) {
+			if restart != nil && scopeFor(b.cfg, in) == scope && in.authoredInput() != nil {
+				restartSavedSources = append(restartSavedSources, in.id)
 			}
 		},
 	})

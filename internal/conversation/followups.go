@@ -85,6 +85,13 @@ func WithFollowUpObserver(ctx context.Context, report func()) context.Context {
 	return context.WithValue(ctx, followUpObserverKey{}, report)
 }
 
+type savedFollowUpTurnObserverKey struct{}
+
+// WithSavedFollowUpTurnObserver reports the native row only after the batch saves.
+func WithSavedFollowUpTurnObserver(ctx context.Context, report func(int64)) context.Context {
+	return context.WithValue(ctx, savedFollowUpTurnObserverKey{}, report)
+}
+
 func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context.Context {
 	source, _ := ctx.Value(followUpKey{}).(followUpSource)
 	if source.take == nil && source.inputs == nil {
@@ -115,6 +122,9 @@ func (s *Session) withPersistedFollowUps(ctx context.Context, id *int64) context
 			return nil, &sessionError{ErrHistory, "add turn inputs", err}
 		}
 		tracing.Persistence(ctx, "history.add_inputs", "saved")
+		if report, _ := ctx.Value(savedFollowUpTurnObserverKey{}).(func(int64)); report != nil {
+			report(*id)
+		}
 		if report, _ := ctx.Value(followUpObserverKey{}).(func()); report != nil {
 			report()
 		}
