@@ -351,6 +351,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	} else {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
+		modelCtx = conversation.WithInitialAuthoredInput(modelCtx, in.authoredInput())
 		if len(inboundFiles) != 0 {
 			input := conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}
 			var notes []string

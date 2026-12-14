@@ -1,6 +1,7 @@
 package conversation
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 )
@@ -10,6 +11,41 @@ type UserInput struct {
 	Text          string
 	TelegramReply *TelegramReplyReference
 	NativeReplyID string
+	Authored      *AuthoredInput
+}
+
+// AuthoredInput is populated by an authorized native message ingress and
+// stored separately from attachment metadata, captions of forwarded media,
+// quoted messages, and event text. It is not rendered by ModelText.
+type AuthoredInput struct {
+	MessageID string `json:"message_id"`
+	Text      string `json:"text"`
+}
+
+// Bounded rejects sources that cannot fit without clipping any instructions.
+func (source *AuthoredInput) Bounded() *AuthoredInput {
+	if source == nil || source.MessageID == "" || len(source.MessageID) > 132 || len(source.Text) > 8<<10 {
+		return nil
+	}
+	// Omit rather than truncate decision text (for example a trailing hold).
+	if strings.TrimSpace(source.Text) == "" || limit(source.Text) != source.Text {
+		return nil
+	}
+	return source
+}
+
+type initialAuthoredInputKey struct{}
+
+// WithInitialAuthoredInput carries provenance for an initial native message
+// when the channel uses a typed image or file reply path.
+func WithInitialAuthoredInput(ctx context.Context, source *AuthoredInput) context.Context {
+	return context.WithValue(ctx, initialAuthoredInputKey{}, source.Bounded())
+}
+
+// InitialAuthoredInput reads the optional source set by native ingress.
+func InitialAuthoredInput(ctx context.Context) *AuthoredInput {
+	source, _ := ctx.Value(initialAuthoredInputKey{}).(*AuthoredInput)
+	return source
 }
 
 // TelegramReplyReference contains only text from the receiving Telegram update.

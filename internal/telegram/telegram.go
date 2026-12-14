@@ -12,13 +12,13 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-	"unicode"
 	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
@@ -47,6 +47,7 @@ type incoming struct {
 	text              string
 	directText        bool
 	artifactText      bool
+	artifactBody      string
 	textReply         *conversation.TelegramReplyReference
 	nativeReplyID     string
 	photoAllowed      bool
@@ -580,7 +581,11 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			body, entities = m.Caption, m.CaptionEntities
 		}
 		_, quotedEvent := quoteEventInput(body)
-		item.artifactText = !quotedEvent && hasOwnArtifactText(body, entities)
+		if !quotedEvent {
+			prose := ownArtifactText(body, entities)
+			item.artifactText = strings.TrimSpace(prose) != ""
+			item.artifactBody = artifact.AuthoredText(prose)
+		}
 	}
 	key := messageKey(m)
 	if a == nil && item.command == "" && item.text != "" {
@@ -602,22 +607,47 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 
 // Entity offsets are UTF-16 code units, including in captions. A quote or
 // code example may accompany an instruction but cannot serve as one itself.
-func hasOwnArtifactText(body string, entities []models.MessageEntity) bool {
+func ownArtifactText(body string, entities []models.MessageEntity) string {
+	var prose strings.Builder
 	offset := 0
 	for _, r := range body {
 		width := utf16.RuneLen(r)
-		if !unicode.IsSpace(r) && !slices.ContainsFunc(entities, func(e models.MessageEntity) bool {
+		if !slices.ContainsFunc(entities, func(e models.MessageEntity) bool {
 			switch e.Type {
 			case models.MessageEntityTypeBlockquote, models.MessageEntityTypeExpandableBlockquote, models.MessageEntityTypePre:
 				return e.Offset < offset+width && e.Offset+e.Length > offset
 			}
 			return false
 		}) {
-			return true
+			prose.WriteRune(r)
+		} else if r == '\n' {
+			prose.WriteByte('\n')
+		} else {
+			prose.WriteByte(' ')
 		}
 		offset += width
 	}
-	return false
+	return prose.String()
+}
+
+func (item incoming) authoredInput() *conversation.AuthoredInput {
+	if item.album != nil {
+		var source *conversation.AuthoredInput
+		for _, member := range item.album.members {
+			if member.artifactBody != "" {
+				candidate := member.authoredInput()
+				if source != nil || candidate == nil {
+					return nil // Multiple captions require preserving each source independently.
+				}
+				source = candidate
+			}
+		}
+		return source
+	}
+	if item.messageID <= 0 || item.artifactBody == "" || item.indirect || item.callback != nil || item.menuClick != nil || item.command != "" || item.ticker != nil || item.completion != nil || item.restart {
+		return nil
+	}
+	return (&conversation.AuthoredInput{MessageID: strconv.Itoa(item.messageID), Text: item.artifactBody}).Bounded()
 }
 
 func messageKey(m *models.Message) conversation.Key {
@@ -838,7 +868,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	progressCtx, stopProgress := context.WithCancel(conversation.ShutdownGrace(ctx))
 	progress := startTurnProgress(progressCtx, b, k)
-	modelCtx := progress.observe(turnCtx)
+	modelCtx := conversation.WithInitialAuthoredInput(progress.observe(turnCtx), item.authoredInput())
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	photo := item.photoReply
 	if item.attachment != nil && item.attachment.kind == "photo" {
@@ -899,7 +929,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		for _, followUp := range followUps {
 			logTelegramItem(ctx, k, followUp, "follow_up", "selected")
 			text, quoted := quoteEventInput(followUp.text)
-			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID})
+			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID, Authored: followUp.authoredInput()})
 			if strings.TrimSpace(text) != "" {
 				persistableFollowUps = append(persistableFollowUps, followUp)
 			}

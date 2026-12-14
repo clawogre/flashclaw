@@ -47,3 +47,12 @@ FROM turn_steps WHERE turn_id=sqlc.arg(turn_id) ORDER BY seq;
 -- name: ListToolCalls :many
 SELECT provider_call_id,tool_name,arguments,result,image_ids
 FROM tool_calls WHERE turn_id=sqlc.arg(turn_id) AND step_seq=sqlc.arg(step_seq) ORDER BY position;
+
+-- name: ListAuthoredTurnInputs :many
+SELECT CAST(json_extract(i.input_metadata, '$.authored') AS TEXT) AS authored
+FROM turn_steps i JOIN turns t ON t.id=i.turn_id
+JOIN conversations c ON c.id=t.conversation_id
+WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id=sqlc.arg(turn_id)
+  AND c.generation=sqlc.arg(generation) AND i.input_source='user'
+  AND json_type(i.input_metadata, '$.authored')='object'
+ORDER BY i.seq;

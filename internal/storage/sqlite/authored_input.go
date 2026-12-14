@@ -1,0 +1,34 @@
+package sqlite
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/db"
+)
+
+// AuthoredInputsForTurn reads only the provenance recorded by native ingress
+// for the given row, never references or rendered text from the transcript.
+// The caller must independently establish that the row is the task's origin.
+func (h *TextHistory) AuthoredInputsForTurn(ctx context.Context, scope conversation.ShellJobScope, id int64) ([]conversation.AuthoredInput, error) {
+	if err := h.check(ctx, scope.Key); err != nil {
+		return nil, err
+	}
+	rows, err := h.store.readQueries.ListAuthoredTurnInputs(ctx, db.ListAuthoredTurnInputsParams{
+		ConversationID: h.scope.id, TurnID: id, Generation: scope.Generation,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read authored turn inputs: %w", err)
+	}
+	var out []conversation.AuthoredInput
+	for _, row := range rows {
+		var source conversation.AuthoredInput
+		if err := json.Unmarshal([]byte(row), &source); err != nil || source.Bounded() == nil {
+			return nil, fmt.Errorf("invalid stored authored input")
+		}
+		out = append(out, source)
+	}
+	return out, nil
+}

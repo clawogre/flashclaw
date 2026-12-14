@@ -115,6 +115,45 @@ func (q *Queries) InsertToolCall(ctx context.Context, arg InsertToolCallParams) 
 	return err
 }
 
+const listAuthoredTurnInputs = `-- name: ListAuthoredTurnInputs :many
+SELECT CAST(json_extract(i.input_metadata, '$.authored') AS TEXT) AS authored
+FROM turn_steps i JOIN turns t ON t.id=i.turn_id
+JOIN conversations c ON c.id=t.conversation_id
+WHERE t.conversation_id=?1 AND t.id=?2
+  AND c.generation=?3 AND i.input_source='user'
+  AND json_type(i.input_metadata, '$.authored')='object'
+ORDER BY i.seq
+`
+
+type ListAuthoredTurnInputsParams struct {
+	ConversationID int64
+	TurnID         int64
+	Generation     int64
+}
+
+func (q *Queries) ListAuthoredTurnInputs(ctx context.Context, arg ListAuthoredTurnInputsParams) ([]string, error) {
+	rows, err := q.db.QueryContext(ctx, listAuthoredTurnInputs, arg.ConversationID, arg.TurnID, arg.Generation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []string
+	for rows.Next() {
+		var authored string
+		if err := rows.Scan(&authored); err != nil {
+			return nil, err
+		}
+		items = append(items, authored)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listHistory = `-- name: ListHistory :many
 SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at
 FROM turns WHERE conversation_id=?1 AND id>?2 AND id<=?3

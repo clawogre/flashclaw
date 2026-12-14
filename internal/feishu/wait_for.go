@@ -181,7 +181,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			if opts.observeSavedInput != nil && strings.TrimSpace(in.text) != "" {
 				savedCandidates = append(savedCandidates, in)
 			}
-			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID})
+			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
 		}
 		return batch, nil
 	})

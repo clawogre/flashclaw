@@ -76,7 +76,13 @@ func (s *ChannelSession) BeginFeishuMediaTurn(ctx context.Context, key conversat
 		if err != nil {
 			return err
 		}
-		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID}
+		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Bounded()}
+		if metadata.Authored == nil {
+			metadata.Authored = conversation.InitialAuthoredInput(ctx)
+		}
+		if metadata.Authored != nil && metadata.Authored.MessageID != message {
+			return fmt.Errorf("media and authored input came from different messages")
+		}
 		if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, metadata, ids)); err != nil {
 			return err
 		}

@@ -10,6 +10,7 @@ import (
 
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
+	"flashclaw/internal/artifact"
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
@@ -33,10 +34,24 @@ type incoming struct {
 	group             bool
 	privateAuthorized bool
 	artifactText      bool
+	artifactPostBody  *string
 	quotedTimer       bool
 	questionClick     *questionClick
 	questionContext   string
 	nativeReplyID     string
+}
+
+func (in incoming) authoredInput() *conversation.AuthoredInput {
+	if !in.artifactText || !messageID.MatchString(in.id) || in.command != "" || in.menu != nil || in.questionClick != nil || in.postNotice != "" {
+		return nil
+	}
+	body := ""
+	if in.artifactPostBody == nil {
+		body = artifact.AuthoredText(in.text)
+	} else {
+		body = *in.artifactPostBody
+	}
+	return (&conversation.AuthoredInput{MessageID: in.id, Text: body}).Bounded()
 }
 
 const maxMessageBody = 32 << 10
