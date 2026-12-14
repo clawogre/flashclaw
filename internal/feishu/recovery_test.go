@@ -578,9 +578,10 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				assert.NotContains(t, fallback.content, red)
 			}
 			var deliveries []string
-			// Reading a file in the resumed segment now produces real progress
-			// before the follow-up starts its own card. Post/card order may vary.
-			for range 3 {
+			// The real Shell and file read may be batched in the same card or
+			// become separate updates. All workers above have finished; check
+			// the required outputs independently of progress card batching.
+			for range len(outputs) {
 				out := receive(t, outputs)
 				switch {
 				case out.kind == "post" && strings.Contains(out.content, "resumed answer"):
@@ -589,6 +590,8 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 					deliveries = append(deliveries, "resumed file activity")
 				case out.kind == "interactive" && strings.Contains(out.content, "已接入补充"):
 					deliveries = append(deliveries, "follow-up progress")
+				case out.kind == "interactive" && !tc.sameVersion && strings.Contains(out.content, "Verify restart fixture"):
+					// The separate Shell progress card is optional.
 				default:
 					t.Errorf("unexpected restart delivery: %+v", out)
 				}
