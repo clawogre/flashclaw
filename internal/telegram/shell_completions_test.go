@@ -179,7 +179,8 @@ func checkLiveShellEvents(t *testing.T, req tickerTestRequest, want ...conversat
 			continue
 		}
 		envelope = item.text
-		_, data, _ := strings.Cut(item.text, "\n")
+		_, body, _ := strings.Cut(item.text, "\n")
+		data, _, _ := strings.Cut(body, "\n\n")
 		var events []conversation.ShellCompletion
 		if err := json.Unmarshal([]byte(data), &events); err != nil {
 			t.Fatalf("invalid completion data %q: %v", data, err)
@@ -422,6 +423,8 @@ func TestTelegramShellCompletionIdleAndReplay(t *testing.T) {
 			completion := waitTicker(t, ctx, requests)
 			checkTelegramCompletionTools(t, completion)
 			envelope := checkLiveShellEvents(t, completion, shellEvent(id, 0))
+			require.Contains(t, envelope, `Original texts (JSON):`+"\n\n"+`["Run a local fixture in the background"]`)
+			require.NotContains(t, envelope, "Request in another topic")
 			joined := rand.Text()
 			scope := conversation.ShellJobScope{Key: key}
 			lane := bindTestTopic(t, channels, 710, key)
@@ -988,7 +991,8 @@ func TestTelegramShellLifecycleIsReconstructibleFromFile(t *testing.T) {
 	waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "Fixture started")
 	releaseShellFixture(t, workspace, "release")
 	req = waitTicker(t, ctx, requests)
-	checkLiveShellEvents(t, req, shellEvent(id, 7))
+	envelope := checkLiveShellEvents(t, req, shellEvent(id, 7))
+	require.Contains(t, envelope, `Original texts (JSON):`+"\n\n"+`["Run a synthetic task"]`)
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{shellStatusCall("status", id)}}
 	req = waitTicker(t, ctx, requests)
 	req.reply <- tickerTestResponse{text: "Fixture completed"}
