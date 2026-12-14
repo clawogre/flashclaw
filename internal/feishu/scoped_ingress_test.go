@@ -94,7 +94,7 @@ func TestScopedReceiverPersistsFollowUpsAndReplays(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, history, 2)
 	require.Len(t, history[0].Steps, 2)
-	assert.JSONEq(t, `{"native_reply_id":"om_first"}`, string(history[0].Steps[1].Metadata))
+	assert.JSONEq(t, `{"native_reply_id":"om_first","authored":{"message_id":"om_followup","text":"supplement"}}`, string(history[0].Steps[1].Metadata))
 }
 
 func TestScopedFeishuImageIngressAndReplay(t *testing.T) {
