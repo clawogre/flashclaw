@@ -540,6 +540,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound)
+	modelCtx = b.bindTickerShell(modelCtx, key, scope, claimedID.Load)
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
