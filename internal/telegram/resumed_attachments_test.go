@@ -25,8 +25,12 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 	for _, tc := range []struct {
 		name, newer                                       string
 		pendingHold, priorAttempt, referenceOnly, revoked bool
+		reviewedUnrelated                                 bool
 	}{
 		{name: "delivery without new message"},
+		{name: "unrelated completed message", newer: "现在是什么版本？", reviewedUnrelated: true},
+		{name: "queued hold overrides reviewed unrelated message", newer: "现在是什么版本？", reviewedUnrelated: true, pendingHold: true},
+		{name: "receipt unknown despite reviewed unrelated message", newer: "现在是什么版本？", reviewedUnrelated: true, priorAttempt: true},
 		{name: "saved path only instruction", newer: "只给路径"},
 		{name: "saved recipient change", newer: "发到另一个话题"},
 		{name: "queued hold", pendingHold: true},
@@ -88,8 +92,13 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 				return w.Result(), nil
 			})
 			model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
-				assert.Equal(t, tc.newer == "" && !tc.referenceOnly,
-					strings.Contains(messages[len(messages)-1].Content, "Original texts (JSON):"))
+				evidence := messages[len(messages)-1].Content
+				assert.Equal(t, !tc.referenceOnly, strings.Contains(evidence, "Original texts (JSON):"))
+				_, control, hasReview := strings.Cut(evidence, "\n<!-- flashclaw:delivery-review ")
+				assert.Equal(t, tc.newer != "", hasReview)
+				if hasReview {
+					assert.Contains(t, evidence, tc.newer)
+				}
 				if tc.pendingHold {
 					require.True(t, queue.enqueue(incoming{messageID: 18, text: "先别发"}))
 				}
@@ -97,11 +106,17 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 					allowed = false
 				}
 				conversation.MarkValidatedFinal(ctx)
-				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+				text := "Report ready.\n\n" + testAttachmentMarker("document", "media/outbound/report.txt", "")
+				if tc.reviewedUnrelated {
+					text = "<!-- flashclaw:delivery-review " + control + "\n" + text
+				}
+				final := conversation.FilterFinalReply(ctx, text)
+				assert.NotContains(t, final, "flashclaw:delivery-review")
+				return final, nil
 			}}
 			serveShellCompletion(ctx, bot, conversation.New(model, store, key), queue, notice, nil, zap.NewNop(), media)
 			var want int32
-			if tc.newer == "" && !tc.pendingHold && !tc.priorAttempt && !tc.referenceOnly && !tc.revoked {
+			if (tc.newer == "" || tc.reviewedUnrelated) && !tc.pendingHold && !tc.priorAttempt && !tc.referenceOnly && !tc.revoked {
 				want = 1
 				require.ErrorIs(t, store.ClaimTelegramArtifactAttempt(ctx, scope, []int64{17}), sqlite.ErrTelegramArtifactAttemptExists)
 			}

@@ -184,16 +184,19 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 	})
 	reply := finalReply{authorizeSend: owns}
 	var attachments *mediaTransport
+	var review *conversation.DeliveryReview
 	if media != nil {
 		inputs, guard := completionAttachments(modelCtx, queue, notice, completions, owns)
 		if guard != nil {
 			attachments, reply.attachmentGuard = media, guard
-			modelCtx = conversation.WithResumedDelivery(modelCtx, inputs)
+			review = guard.review
+			modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), review)
 		}
 	}
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		// A newly claimed unrelated event cannot authorize delivery.
-		if len(jobIDs) != 1 {
+		text, permitted := review.FilterReply(text)
+		if !permitted || len(jobIDs) != 1 {
 			return reply.prepareAttachments(text, nil)
 		}
 		return reply.prepareAttachments(text, attachments)

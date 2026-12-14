@@ -20,11 +20,13 @@ import (
 
 func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) {
 	for _, tc := range []struct {
-		name, newer                 string
-		referenceOnly, platformOnly bool
-		alreadyTried                bool
+		name, newer                     string
+		referenceOnly, platformOnly     bool
+		alreadyTried, reviewedUnrelated bool
 	}{
 		{name: "original authorized job"},
+		{name: "unrelated completed message", newer: "现在是什么版本？", reviewedUnrelated: true},
+		{name: "unknown receipt despite reviewed unrelated message", newer: "现在是什么版本？", reviewedUnrelated: true, alreadyTried: true},
 		{name: "later hold", newer: "先别发"},
 		{name: "later path only", newer: "只给路径，不要附件"},
 		{name: "oversized user correction without bounded provenance", newer: strings.Repeat("补充 ", 3000) + "只要路径，不要附件"},
@@ -48,6 +50,7 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				shellPost: func(_ context.Context, recipient, _, content string) error {
 					assert.Equal(t, chat, recipient)
 					assert.NotContains(t, content, artifact.Marker)
+					assert.NotContains(t, content, "flashclaw:delivery-review")
 					assert.NotContains(t, content, "work/never-send.txt")
 					status = append(status, content)
 					return nil
@@ -102,13 +105,23 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 			require.Len(t, events, 1)
 			completion := conversation.New(modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				last := messages[len(messages)-1].Content
-				assert.Equal(t, !tc.referenceOnly && tc.newer == "", strings.Contains(last, "Original texts (JSON):"))
+				bounded := len(tc.newer) <= 8<<10
+				assert.Equal(t, !tc.referenceOnly && bounded, strings.Contains(last, "Original texts (JSON):"))
+				_, control, hasReview := strings.Cut(last, "\n<!-- flashclaw:delivery-review ")
+				assert.Equal(t, tc.newer != "" && bounded, hasReview)
+				if hasReview {
+					assert.Contains(t, last, tc.newer)
+				}
 				conversation.MarkValidatedFinal(ctx)
-				final := conversation.FilterFinalReply(ctx, "报告已准备好\n\n"+artifact.Marker+` {"kind":"document","path":"work/report.pdf"} -->`)
+				text := "报告已准备好\n\n" + artifact.Marker + ` {"kind":"document","path":"work/report.pdf"} -->`
+				if tc.reviewedUnrelated {
+					text = "<!-- flashclaw:delivery-review " + control + "\n" + text
+				}
+				final := conversation.FilterFinalReply(ctx, text)
 				return artifact.Marker + ` {"kind":"document","path":"work/never-send.txt"} -->` + "\n\n" + final, nil
 			}), dest.History, mapping.Key)
 			require.NoError(t, b.replyToClaimedShellCompletion(ctx, mapping, completion, row, events[0], generation))
-			if !tc.referenceOnly && tc.newer == "" && !tc.alreadyTried {
+			if !tc.referenceOnly && (tc.newer == "" || tc.reviewedUnrelated) && !tc.alreadyTried {
 				assert.Contains(t, api.kinds(), "upload_file", "visible fallback: %v", status)
 				assert.Contains(t, api.kinds(), "file")
 				assert.Equal(t, []int64{1024}, api.uploadSizes)

@@ -158,10 +158,11 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
-	attachments, source, inputs, stillCurrent := b.resumedShellArtifacts(ctx, mapping, jobScope, event.ID)
-	modelCtx = conversation.WithResumedDelivery(modelCtx, inputs)
+	attachments, source, inputs, stillCurrent, review := b.resumedShellArtifacts(ctx, mapping, jobScope, event.ID)
+	modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), review)
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		if attachments == nil {
+		text, permitted := review.FilterReply(text)
+		if attachments == nil || !permitted {
 			return stripArtifactDirectives(text)
 		}
 		return attachments.filter(text)

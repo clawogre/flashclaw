@@ -9,20 +9,22 @@ import (
 
 type resumedArtifactQueueKey struct{}
 
-func (b bot) resumedShellArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, jobID string) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
+func (b bot) resumedShellArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, jobID string) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool, *conversation.DeliveryReview) {
 	if b.scoped == nil {
-		return nil, incoming{}, nil, nil
+		return nil, incoming{}, nil, nil, nil
 	}
 	history := b.scoped.History
 	origin, err := history.ClaimedShellOrigin(ctx, jobScope, jobID)
 	if err != nil || origin == 0 {
-		return nil, incoming{}, nil, nil
+		return nil, incoming{}, nil, nil, nil
 	}
 	queue, _ := ctx.Value(resumedArtifactQueueKey{}).(queuedTurnContext)
-	return b.resumedArtifacts(ctx, mapping, jobScope, origin, "\x00shell_completion\x00"+jobID, queue, func(request context.Context) bool {
+	var review *conversation.DeliveryReview
+	turn, in, inputs, current := b.resumedArtifactsReviewed(ctx, mapping, jobScope, origin, "\x00shell_completion\x00"+jobID, queue, func(request context.Context) bool {
 		current, err := history.ClaimedShellOrigin(request, jobScope, jobID)
 		return err == nil && current == origin
-	})
+	}, 0, nil, &review)
+	return turn, in, inputs, current, review
 }
 
 func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
@@ -30,11 +32,26 @@ func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobSco
 }
 
 func (b bot) resumedArtifactsWithFollowUps(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool, evaluated int64, saved []string) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
+	return b.resumedArtifactsReviewed(ctx, mapping, jobScope, origin, suffix, queue, authorize, evaluated, saved, nil)
+}
+
+func (b bot) resumedArtifactsReviewed(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool, evaluated int64, saved []string, review **conversation.DeliveryReview) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
 	workspace := b.imageImportWorkspace(mapping.Scope)
 	if origin == 0 || b.scoped == nil || b.artifactAPI == nil || workspace == "" {
 		return nil, incoming{}, nil, nil
 	}
 	history := b.scoped.History
+	var reviewed *conversation.DeliveryReview
+	if review != nil {
+		if !b.matchesAuthorizedScope(ctx, mapping.Key, mapping.Scope) || !authorize(ctx) {
+			return nil, incoming{}, nil, nil
+		}
+		later, err := history.LaterDeliveryInputs(ctx, jobScope, origin, evaluated)
+		if err != nil {
+			return nil, incoming{}, nil, nil
+		}
+		reviewed = conversation.NewDeliveryReview(later)
+	}
 	stillCurrent := func(request context.Context) bool {
 		if request.Err() != nil || !b.matchesAuthorizedScope(request, mapping.Key, mapping.Scope) || !authorize(request) {
 			return false
@@ -56,6 +73,10 @@ func (b bot) resumedArtifactsWithFollowUps(ctx context.Context, mapping feishuMa
 			if pending {
 				return false
 			}
+		}
+		if review != nil {
+			later, err := history.LaterDeliveryInputs(request, jobScope, origin, evaluated)
+			return err == nil && reviewed.Matches(later)
 		}
 		newer, err := history.HasOtherNewerAuthoredInput(request, mapping.Key, origin, evaluated)
 		return err == nil && !newer
@@ -97,6 +118,9 @@ func (b bot) resumedArtifactsWithFollowUps(ctx context.Context, mapping feishuMa
 	turn := newArtifactTurn(workspace, dataRoot, mapping.Scope, incoming{})
 	for _, id := range sourceIDs {
 		turn.observeSource(id)
+	}
+	if review != nil {
+		*review = reviewed
 	}
 	return turn, in, inputs, stillCurrent
 }
