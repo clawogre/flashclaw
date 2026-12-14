@@ -20,13 +20,15 @@ import (
 
 func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) {
 	for _, tc := range []struct {
-		name, newer   string
-		referenceOnly bool
-		alreadyTried  bool
+		name, newer                 string
+		referenceOnly, platformOnly bool
+		alreadyTried                bool
 	}{
 		{name: "original authorized job"},
 		{name: "later hold", newer: "先别发"},
 		{name: "later path only", newer: "只给路径，不要附件"},
+		{name: "oversized user correction without bounded provenance", newer: strings.Repeat("补充 ", 3000) + "只要路径，不要附件"},
+		{name: "shell event is not user input", platformOnly: true},
 		{name: "later recipient", newer: "发给另一个聊天，不要发这里"},
 		{name: "reference only", referenceOnly: true},
 		{name: "prior unconfirmed attempt", alreadyTried: true},
@@ -46,6 +48,7 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				shellPost: func(_ context.Context, recipient, _, content string) error {
 					assert.Equal(t, chat, recipient)
 					assert.NotContains(t, content, artifact.Marker)
+					assert.NotContains(t, content, "work/never-send.txt")
 					status = append(status, content)
 					return nil
 				}}
@@ -77,6 +80,17 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				require.NoError(t, err)
 				require.NoError(t, dest.History.FinishTurn(ctx, mapping.Key, later, "收到"))
 			}
+			if tc.platformOnly {
+				earlierJobID := generatedid.New(generatedid.Job)
+				created, err := jobs.CreateShellJob(ctx, scope, earlierJobID, "independent fixture")
+				require.NoError(t, err)
+				require.True(t, created)
+				require.NoError(t, jobs.SaveShellJob(ctx, scope, conversation.ShellJob{ID: earlierJobID, State: conversation.ShellExited, ExitCode: new(0)}))
+				row, events, err := dest.History.ClaimShellExits(ctx, scope, 0, 1)
+				require.NoError(t, err)
+				require.Len(t, events, 1)
+				require.NoError(t, dest.History.FinishTurn(ctx, mapping.Key, row, "平台事件已处理"))
+			}
 			if tc.alreadyTried {
 				turn := newArtifactTurn(registry.Workspace(), nil, mapping.Scope, incoming{})
 				turn.observeSource("om_request")
@@ -90,7 +104,8 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				last := messages[len(messages)-1].Content
 				assert.Equal(t, !tc.referenceOnly && tc.newer == "", strings.Contains(last, "Original texts (JSON):"))
 				conversation.MarkValidatedFinal(ctx)
-				return conversation.FilterFinalReply(ctx, "报告已准备好\n\n"+artifact.Marker+` {"kind":"document","path":"work/report.pdf"} -->`), nil
+				final := conversation.FilterFinalReply(ctx, "报告已准备好\n\n"+artifact.Marker+` {"kind":"document","path":"work/report.pdf"} -->`)
+				return artifact.Marker + ` {"kind":"document","path":"work/never-send.txt"} -->` + "\n\n" + final, nil
 			}), dest.History, mapping.Key)
 			require.NoError(t, b.replyToClaimedShellCompletion(ctx, mapping, completion, row, events[0], generation))
 			if !tc.referenceOnly && tc.newer == "" && !tc.alreadyTried {

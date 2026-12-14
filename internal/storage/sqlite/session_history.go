@@ -75,11 +75,12 @@ func (h *TextHistory) BeginTurnWithReplyTarget(ctx context.Context, key conversa
 }
 
 type inputMetadata struct {
-	Authored      *conversation.AuthoredInput          `json:"authored,omitempty"`
-	ReplyTarget   string                               `json:"reply_target,omitempty"`
-	ImageGroup    string                               `json:"image_group,omitempty"`
-	NativeReplyID string                               `json:"native_reply_id,omitempty"`
-	TelegramReply *conversation.TelegramReplyReference `json:"telegram_reply,omitempty"`
+	PlatformRestart bool                                 `json:"platform_restart,omitempty"`
+	Authored        *conversation.AuthoredInput          `json:"authored,omitempty"`
+	ReplyTarget     string                               `json:"reply_target,omitempty"`
+	ImageGroup      string                               `json:"image_group,omitempty"`
+	NativeReplyID   string                               `json:"native_reply_id,omitempty"`
+	TelegramReply   *conversation.TelegramReplyReference `json:"telegram_reply,omitempty"`
 }
 
 func sessionInput(body string, metadata inputMetadata, ids []string) Input {
@@ -96,6 +97,7 @@ func (h *TextHistory) begin(ctx context.Context, key conversation.Key, body stri
 	}
 	if conversation.IsRestartTurn(ctx) {
 		metadata.Authored = nil
+		metadata.PlatformRestart = true
 	} else if metadata.Authored == nil {
 		metadata.Authored = conversation.InitialAuthoredInput(ctx)
 	}

@@ -61,3 +61,32 @@ func TestAuthoredTurnInputsAreSeparateAndScoped(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
+
+func TestNewerUserInputFencesDeliveryButPlatformRestartDoesNot(t *testing.T) {
+	ctx := t.Context()
+	store, _ := fixtureStore(t)
+	key := conversation.Key{ChatID: -3, ThreadID: 4}
+	identity := Identity{Channel: "telegram", Connector: "bot:1", Principal: "2", ChatKind: "group", Chat: "-3", Thread: "topic:4"}
+	history, err := store.BindTextHistory(ctx, identity, nil, key, allowFixture, false)
+	require.NoError(t, err)
+	original, err := history.BeginTurn(ctx, key, "Make a report.")
+	require.NoError(t, err)
+	require.NoError(t, history.FinishTurn(ctx, key, original, "Preparing."))
+	model := sessionHistoryModel{complete: func(context.Context, []conversation.Message) (string, error) { return "Resumed.", nil }}
+	_, err = conversation.New(model, history, key).ReplyAfterRestart(ctx, "fixture")
+	require.NoError(t, err)
+	blocked, err := history.HasNewerAuthoredInput(ctx, key, original)
+	require.NoError(t, err)
+	assert.False(t, blocked, "platform notices are not user corrections")
+
+	long := "先别发。" + strings.Repeat("x", 8193)
+	row, err := history.BeginUserTurn(ctx, key, conversation.UserInput{Text: long,
+		Authored: &conversation.AuthoredInput{MessageID: "17", Text: long}}, "")
+	require.NoError(t, err)
+	sources, err := history.AuthoredInputsForTurn(ctx, conversation.ShellJobScope{Key: key}, row)
+	require.NoError(t, err)
+	assert.Empty(t, sources, "fixture must lack bounded provenance")
+	blocked, err = history.HasNewerAuthoredInput(ctx, key, original)
+	require.NoError(t, err)
+	assert.True(t, blocked, "newer native input still fences delivery without bounded provenance")
+}
