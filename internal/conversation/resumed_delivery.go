@@ -16,6 +16,12 @@ func WithResumedDelivery(ctx context.Context, inputs []AuthoredInput) context.Co
 
 func resumedDeliveryEvidence(ctx context.Context) string {
 	inputs, _ := ctx.Value(resumedDeliveryKey{}).([]AuthoredInput)
+	return ResumedDeliveryEvidence(inputs)
+}
+
+// ResumedDeliveryEvidence describes previously verified native user input for
+// a platform dispatch. It must travel as user input, never a system message.
+func ResumedDeliveryEvidence(inputs []AuthoredInput) string {
 	if len(inputs) == 0 {
 		return ""
 	}

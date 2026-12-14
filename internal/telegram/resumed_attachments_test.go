@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
@@ -182,4 +183,53 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 			assert.Equal(t, want, sent.Load())
 		})
 	}
+}
+
+func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T) {
+	key := tickerTestKey
+	lane := openTestLane(t, key)
+	store := lane.History
+	ctx := withTopicTickers(t.Context(), store, key, func() time.Time { return tickerTestStart })
+	ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{authorized: func(context.Context) bool { return true }})
+	setup := testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
+		_, err := (conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check report", Interval: "3m", ExpiresIn: "3m"}).Execute(ctx, store, key, tickerTestStart)
+		return "Scheduled", err
+	}}
+	initial := conversation.UserInput{Text: "Make my report", Authored: &conversation.AuthoredInput{MessageID: "17", Text: "Make my report"}}
+	_, err := conversation.New(setup, store, key).ReplyWithInput(ctx, initial)
+	require.NoError(t, err)
+	lane.fire(t, ctx, tickerTestStart.Add(3*time.Minute), 1, 1)
+	media := attachmentTestWorkspace(t, map[string]string{"report.txt": "original bytes"})
+	var sent atomic.Int32
+	bot := attachmentTestBot(t, func(method string, req *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		receipt := models.Message{ID: 50, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: true, MessageThreadID: key.ThreadID}
+		if method == "sendDocument" {
+			checkAttachmentTopic(t, method, req, key)
+			assert.Equal(t, "original bytes", testMultipartFile(t, req, "document").content)
+			receipt.Document = &models.Document{FileID: "document_fixture"}
+			sent.Add(1)
+		}
+		telegramOK(w, receipt)
+		return w.Result(), nil
+	})
+	model := testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
+		var inputs []string
+		encode := func() ([]byte, error) { return []byte("{}"), nil }
+		_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { inputs = append(inputs, batch...) }, encode, encode)
+		if err != nil {
+			return "", err
+		}
+		require.Len(t, inputs, 1)
+		assert.Contains(t, inputs[0], "Original texts (JSON):")
+		work, release, err := conversation.DispatchModelRequest(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+		conversation.MarkValidatedFinal(work)
+		return conversation.FilterFinalReply(work, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+	}}
+	serveTurn(ctx, bot, key, conversation.New(model, store, key), newTopicInbox(), incoming{ticker: &tickerNotice{}}, zap.NewNop(), media, nil)
+	assert.EqualValues(t, 1, sent.Load())
 }

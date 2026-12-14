@@ -983,6 +983,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var groupedDocuments, videoMetadata bool
 	var imageID string
 	var reply finalReply
+	var tickerDelivery bool
 	if item.restart && media != nil {
 		inputs, guard := restartAttachments(modelCtx, queue, k, recovery)
 		reply.attachmentGuard = guard
@@ -991,7 +992,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
 		// Attached and quoted material and platform events are not sources of
 		// authority, but their presence cannot erase an authored request.
-		if (item.restart && reply.attachmentGuard != nil) || (!item.restart && canAttach) {
+		if (item.restart && reply.attachmentGuard != nil) || tickerDelivery || (!item.restart && canAttach) {
 			return reply.prepareAttachments(text, media)
 		}
 		return reply.prepareAttachments(text, nil)
@@ -1124,9 +1125,20 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			imageIDs = []string{imageID}
 		}
 		if item.ticker != nil {
-			prepare := tickers.store.PrepareTickerTurn(func(_ int64, events []conversation.TickerEvent) {
-				tickers.reportClaim(events)
-			})
+			claimed := func(_ int64, events []conversation.TickerEvent) { tickers.reportClaim(events) }
+			prepare := tickers.store.PrepareTickerTurn(claimed)
+			if store, ok := tickers.store.(*sqlite.TextHistory); ok && media != nil && recovery.authorized != nil {
+				prepare = store.PrepareTickerTurnForDelivery(claimed, func(ctx context.Context, origin, generation int64) (string, func(int64)) {
+					scope := conversation.ShellJobScope{Key: k, Generation: generation}
+					inputs, guard := originalAttachments(ctx, queue, store, scope, origin, recovery.authorized)
+					if guard == nil {
+						return "", nil
+					}
+					return conversation.ResumedDeliveryEvidence(inputs), func(_ int64) {
+						tickerDelivery, reply.attachmentGuard = true, guard
+					}
+				})
+			}
 			reply.text, _, err = session.ReplyToTicker(modelCtx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
 				return prepare(ctx, key, min(limit, 1))
 			})
@@ -1168,11 +1180,11 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if item.restart && (recovery.authorized == nil || !recovery.authorized(deliveryCtx)) {
 		return nil, active
 	}
-	if item.restart && len(reply.attachments) != 0 && !savedFinal {
+	if (item.restart || tickerDelivery) && len(reply.attachments) != 0 && !savedFinal {
 		reply.attachments = nil
 		reply.attachmentNotice = attachmentResumePaused
 	}
-	if !item.restart && len(reply.attachments) != 0 && len(sourceIDs) != 0 {
+	if !item.restart && !tickerDelivery && len(reply.attachments) != 0 && len(sourceIDs) != 0 {
 		if completions := shellCompletionsIn(ctx); completions != nil {
 			if store, ok := completions.store.(attachmentAttemptStore); ok {
 				reply.attachmentGuard = &attachmentSendGuard{claim: func(ctx context.Context) error {

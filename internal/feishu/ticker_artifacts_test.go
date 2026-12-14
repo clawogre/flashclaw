@@ -3,7 +3,9 @@ package feishu
 import (
 	"context"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -95,6 +97,70 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 			if assert.Equal(t, tc.want, fixture.kinds()) && tc.priorAttempt {
 				assert.Contains(t, fixture.calls[0].content, "已登记过附件投递尝试")
 			}
+		})
+	}
+}
+
+func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		name := "original request"
+		if held {
+			name = "latest message says hold"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			store, channels := storetest.Open(t, t.TempDir())
+			mapping := seedShellRecoveryMapping(t, store, "oc_private", false)
+			bound := bindFeishuFixture(t, channels, mapping.Scope)
+			origin := conversation.UserInput{Text: "Create and send the report", Authored: &conversation.AuthoredInput{MessageID: "om_origin", Text: "Create and send the report"}}
+			setup := modelFunc(func(request context.Context, _ []conversation.Message) (string, error) {
+				_, err := (conversation.TickerCommand{Action: "set", Name: "fixture", Description: "check report", Interval: "3m", ExpiresIn: "3m"}).Execute(request, bound.History, mapping.Key, tickerHandoffDue.Add(-3*time.Minute))
+				return "scheduled", err
+			})
+			_, err := conversation.New(setup, bound.History, mapping.Key).ReplyWithInput(ctx, origin)
+			require.NoError(t, err)
+			if held {
+				id, err := bound.History.BeginUserTurn(ctx, mapping.Key, conversation.UserInput{Text: "先别发", Authored: &conversation.AuthoredInput{MessageID: "om_hold", Text: "先别发"}}, "")
+				require.NoError(t, err)
+				require.NoError(t, bound.History.FinishTurn(ctx, mapping.Key, id, "收到"))
+			}
+			fireHandoffFixture(t, store, mapping)
+			workspace := t.TempDir()
+			fixtureArtifactPDF(t, workspace, "report.pdf", 1024)
+			fixture := new(artifactFixture)
+			api := fixture.client(t, mapping.Scope.ChatID)
+			b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(), artifactAPI: api,
+				timerPost: func(ctx context.Context, chat, id, content string) error {
+					return createPost(ctx, api, chat, id, content)
+				},
+				model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+					var inputs []string
+					encode := func() ([]byte, error) { return []byte("{}"), nil }
+					_, err := conversation.PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { inputs = append(inputs, batch...) }, encode, encode)
+					if err != nil {
+						return "", err
+					}
+					require.Len(t, inputs, 1)
+					assert.Equal(t, !held, strings.Contains(inputs[0], "Original texts (JSON):"))
+					work, release, err := conversation.DispatchModelRequest(ctx)
+					if err != nil {
+						return "", err
+					}
+					defer release()
+					conversation.MarkValidatedFinal(work)
+					return conversation.FilterFinalReply(work, artifactFinal("document", "report.pdf")), nil
+				}),
+			}
+			q := newInbox(ctx, b.cfg, b.turn)
+			q.handleTimer = b.timerTurn
+			defer q.close()
+			require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+			q.workers.Wait()
+			want := []string{"post"}
+			if !held {
+				want = append(want, "upload_file", "file")
+			}
+			assert.Equal(t, want, fixture.kinds())
 		})
 	}
 }
