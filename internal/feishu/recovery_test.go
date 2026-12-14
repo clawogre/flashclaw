@@ -494,6 +494,11 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			followUp.Event.Message.MessageId = new("om_fresh")
 			followUp.Event.Message.Content = new(string(content))
 			b.registry = tools.New(t.TempDir())
+			if !tc.sameVersion {
+				b.scopedJobs = new(sqlite.ChannelJobs)
+				b.scopedShells = tools.NewScopedBackgroundShells(ctx, b.scopedJobs, nil, true, b.registry.Workspace(), b.logger, nil)
+				defer b.scopedShells.Close()
+			}
 			require.NoError(t, os.WriteFile(filepath.Join(b.registry.Workspace(), "continuation.txt"), []byte("synthetic continuation"), 0600))
 			b.model = modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
 				assert.True(t, conversation.IsRestartTurn(ctx))
@@ -505,7 +510,14 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				for _, name := range []string{"read_file", "write_file", "query_shell", "load_skill", "manage_ticker"} {
 					assert.Contains(t, names, name)
 				}
-				assert.NotContains(t, names, "exec_shell", "fixture has no scoped executor")
+				if tc.sameVersion {
+					assert.NotContains(t, names, "exec_shell", "fixture has no scoped executor")
+				} else {
+					assert.Contains(t, names, "exec_shell")
+					const command = `{"description":"Verify restart fixture","command":"printf 'scoped Feishu restart'"}`
+					output := bound.Execute(ctx, "exec_shell", command).Output
+					assert.Contains(t, output, `"stdout":"scoped Feishu restart"`)
+				}
 				assert.Contains(t, bound.Execute(ctx, "read_file", `{"path":"continuation.txt"}`).Output, "synthetic continuation")
 				assert.Contains(t, bound.Execute(ctx, "manage_ticker", `{"action":"remove","name":"invalid timer name"}`).Output, "name must be")
 				if err := b.receiver(restarted)(ctx, followUp); err != nil {
