@@ -1,9 +1,11 @@
 package sqlite
 
 import (
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"testing/fstest"
 
@@ -150,4 +152,59 @@ UPDATE channel_chats SET migrated_name = display_name;
 		require.NoError(t, err)
 		require.NoError(t, store.Close())
 	})
+}
+
+// Exercise the actual embedded sequence, not a synthetic jump from an empty
+// database. Version 6 can be shipped before later, independent migrations.
+func TestWorkspaceMigrationsKeepRestartUpgradeContiguous(t *testing.T) {
+	ctx := t.Context()
+	entries, err := workspaceMigrations.ReadDir("migrations")
+	require.NoError(t, err)
+	require.GreaterOrEqual(t, len(entries), 6)
+	prior := fstest.MapFS{}
+	for i, entry := range entries {
+		require.True(t, strings.HasPrefix(entry.Name(), fmt.Sprintf("%05d_", i+1)), "noncontiguous migration: %s", entry.Name())
+		if i < 5 {
+			name := "migrations/" + entry.Name()
+			sql, err := workspaceMigrations.ReadFile(name)
+			require.NoError(t, err)
+			prior[name] = &fstest.MapFile{Data: sql}
+		}
+	}
+	path := filepath.Join(t.TempDir(), Filename)
+	writer, _, err := openWriter(path, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = writer.Close() })
+	require.NoError(t, prepareSchema(ctx, writer, prior, path, true))
+	_, err = writer.ExecContext(ctx, `
+		INSERT INTO channel_chats (id,channel,connector_key,principal_key,external_chat_key,chat_kind)
+		VALUES (1,'telegram','bot:1','2','3','private');
+		INSERT INTO conversations (id,chat_id,external_thread_key,generation) VALUES (1,1,'root',3);
+		INSERT INTO context_epochs (conversation_id,base_summary) VALUES (1,'retained summary');
+		INSERT INTO turns (id,conversation_id,state,final_text,memory_excluded,started_at,ended_at)
+		VALUES (1,1,'answered','retained answer',0,1,2);
+		INSERT INTO restart_recovery (conversation_id,message_id,displayed_text) VALUES (1,'23','retained progress');`)
+	require.NoError(t, err)
+	name := "migrations/" + entries[5].Name()
+	sql, err := workspaceMigrations.ReadFile(name)
+	require.NoError(t, err)
+	prior[name] = &fstest.MapFile{Data: sql}
+	require.NoError(t, prepareSchema(ctx, writer, prior, path, false))
+	checkRetained := func() {
+		var generation, origin int64
+		var answer, progress string
+		require.NoError(t, writer.QueryRowContext(ctx, `SELECT generation,final_text FROM turns WHERE id=1`).Scan(&generation, &answer))
+		require.NoError(t, writer.QueryRowContext(ctx, `SELECT interrupted_turn_row_id,displayed_text FROM restart_recovery WHERE conversation_id=1`).Scan(&origin, &progress))
+		assert.EqualValues(t, 3, generation)
+		assert.Equal(t, "retained answer", answer)
+		assert.Zero(t, origin, "existing markers do not acquire an unverified origin")
+		assert.Equal(t, "retained progress", progress)
+	}
+	checkRetained()
+	require.NoError(t, prepareSchema(ctx, writer, workspaceMigrations, path, false))
+	require.NoError(t, prepareSchema(ctx, writer, workspaceMigrations, path, false))
+	checkRetained()
+	var applied int
+	require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM goose_db_version WHERE is_applied AND version_id>0`).Scan(&applied))
+	assert.Equal(t, len(entries), applied)
 }

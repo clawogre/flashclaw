@@ -698,6 +698,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 		if conversation.IsShutdown(ctx) {
 			recovery.state.Interrupted = shutdown.interrupted
 			recovery.state.InterruptedTurnID = shutdown.turnID
+			recovery.state.InterruptedTurnRowID = shutdown.turnRowID
 			recovery.state.Stop(ctx, queue.discardStopped(selected), turnprogress.BuildVersion(ctx), logger, func(ctx context.Context, lines []string) conversation.ShutdownNoticeResult {
 				return shutdown.publish(ctx, b, k, lines, logger)
 			})
@@ -845,6 +846,15 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	turnID := generatedid.New(generatedid.Turn)
 	recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
 	ctx = queue.beginDebugTurn(ctx, item.messageID, turnID)
+	interruptedRowID := func() int64 {
+		if item.restart && recovery.state != nil {
+			return recovery.state.ClaimedTurnRowID()
+		}
+		if snapshot := queue.debugTracker().Read(); snapshot.Turn.LogID == turnID {
+			return snapshot.Turn.RowID
+		}
+		return 0
+	}
 	defer queue.finishDebugTurn()
 	allowTyping := item.messageID == 0 || markReceived(ctx, b, k, item.messageID)
 	if ctx.Err() != nil {
@@ -854,7 +864,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				queue.pending = item
 				queue.mu.Unlock()
 			} else {
-				markTopicInterrupted(ctx, turnID)
+				markTopicInterrupted(ctx, turnID, interruptedRowID())
 			}
 		}
 		if item.restart && recovery.state != nil {
@@ -871,7 +881,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	defer func() {
 		if conversation.IsShutdown(ctx) && !completed {
 			err = conversation.ErrShutdown
-			markTopicInterrupted(ctx, turnID)
+			markTopicInterrupted(ctx, turnID, interruptedRowID())
 		}
 		turn.End(err)
 	}()
