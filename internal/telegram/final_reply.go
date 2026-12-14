@@ -21,6 +21,7 @@ type finalReply struct {
 	attachments      []outboundAttachment
 	attachmentNotice string
 	attachmentGuard  *attachmentSendGuard
+	authorizeSend    func(context.Context) bool
 	onSendResult     func(*models.Message, error)
 }
 
