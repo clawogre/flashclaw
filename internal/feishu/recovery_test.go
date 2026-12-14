@@ -565,14 +565,23 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 				assert.Contains(t, fallback.content, green)
 				assert.NotContains(t, fallback.content, red)
 			}
-			first, second := receive(t, outputs), receive(t, outputs)
-			if first.kind == "interactive" {
-				first, second = second, first
+			var deliveries []string
+			// Reading a file in the resumed segment now produces real progress
+			// before the follow-up starts its own card. Post/card order may vary.
+			for range 3 {
+				out := receive(t, outputs)
+				switch {
+				case out.kind == "post" && strings.Contains(out.content, "resumed answer"):
+					deliveries = append(deliveries, "final reply")
+				case out.kind == "interactive" && strings.Contains(out.content, "查看 continuation.txt"):
+					deliveries = append(deliveries, "resumed file activity")
+				case out.kind == "interactive" && strings.Contains(out.content, "已接入补充"):
+					deliveries = append(deliveries, "follow-up progress")
+				default:
+					t.Errorf("unexpected restart delivery: %+v", out)
+				}
 			}
-			assert.Equal(t, "post", first.kind)
-			assert.Contains(t, first.content, "resumed answer")
-			assert.Equal(t, "interactive", second.kind)
-			assert.Contains(t, second.content, "已接入补充")
+			assert.ElementsMatch(t, []string{"final reply", "resumed file activity", "follow-up progress"}, deliveries)
 			b.loadRestartWork(ctx, restarted)
 			restarted.workers.Wait()
 			assert.Empty(t, calls)
