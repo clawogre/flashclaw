@@ -139,12 +139,15 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 
 func hasPostRequestText(markdown string) bool {
 	var fence byte
+	var fenceWidth int
 	for line := range strings.SplitSeq(markdown, "\n") {
 		trimmed := strings.TrimSpace(line)
 		if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
+			marker := trimmed[0]
+			width := len(trimmed) - len(strings.TrimLeft(trimmed, string(marker)))
 			if fence == 0 {
-				fence = trimmed[0]
-			} else if fence == trimmed[0] && strings.Trim(trimmed, string(fence)) == "" {
+				fence, fenceWidth = marker, width
+			} else if fence == marker && width >= fenceWidth && width == len(trimmed) {
 				fence = 0
 			}
 			continue
