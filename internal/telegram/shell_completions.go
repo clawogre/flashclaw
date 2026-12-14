@@ -155,7 +155,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		generation, err := completions.store.ShellGeneration(request, notice.scope.Key)
 		return err == nil && generation == notice.scope.Generation
 	}
-	modelCtx = tools.WithShellCompletion(modelCtx, owns)
+	modelCtx = tools.WithScopedShellCompletion(modelCtx, owns)
 	tickers := tickersIn(ctx)
 	if tickers != nil && tickers.key != notice.scope.Key {
 		tickers = nil

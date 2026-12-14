@@ -53,7 +53,7 @@ func TestRestartMarkerTextDoesNotEnableRecoveryOwner(t *testing.T) {
 func TestTelegramCompletionNeedsLiveScopeAndCannotUseBareShell(t *testing.T) {
 	valid := true
 	base := New(t.TempDir())
-	ctx := WithShellCompletion(t.Context(), func(context.Context) bool { return valid })
+	ctx := WithScopedShellCompletion(t.Context(), func(context.Context) bool { return valid })
 	set := ForTurn(ctx, base)
 	require.NotNil(t, set)
 	assert.True(t, hasDefinition(set.Definitions(), readFileDefinition.Name))

@@ -79,11 +79,12 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 	}
 	telegram, _ := ctx.Value(telegramTurnKey{}).(bool)
 	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
-	if telegram && completionOnly {
+	completionOwner, _ := ctx.Value(completionOwnerKey{}).(func(context.Context) bool)
+	if telegram && completionOnly && completionOwner != nil {
 		// A completion gets scoped workspace tools only while its claimed
 		// conversation still owns this generation, as on restart.
-		recoveryOwner, _ = ctx.Value(recoveryToolsKey{}).(func(context.Context) bool)
-		if recoveryOwner == nil || !recoveryOwner(ctx) {
+		recoveryOwner = completionOwner
+		if !recoveryOwner(ctx) {
 			return nil
 		}
 	} else if completionOnly {
@@ -123,8 +124,15 @@ func WithTelegramTurn(ctx context.Context) context.Context {
 type shellCompletionTurnKey struct{}
 
 // WithShellCompletion restricts execution to the capabilities of a completion-only turn.
-func WithShellCompletion(ctx context.Context, owns func(context.Context) bool) context.Context {
-	return WithRecoveryTools(WithShellCompletionOnly(WithTelegramTurn(ctx)), owns)
+func WithShellCompletion(ctx context.Context) context.Context {
+	return WithShellCompletionOnly(WithTelegramTurn(ctx))
+}
+
+type completionOwnerKey struct{}
+
+// WithScopedShellCompletion uses the verified conversation's actual bindings.
+func WithScopedShellCompletion(ctx context.Context, owns func(context.Context) bool) context.Context {
+	return context.WithValue(WithShellCompletion(ctx), completionOwnerKey{}, owns)
 }
 
 // WithShellCompletionOnly disables the workspace tool set for a completion turn.
