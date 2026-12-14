@@ -18,10 +18,12 @@ import (
 
 func TestWaitFileLogDistinguishesWakeTimeoutAndCancel(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "log")
-	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
-	require.NoError(t, err)
-	t.Cleanup(func() { assert.NoError(t, daily.Close()) })
 	synctest.Test(t, func(t *testing.T) {
+		// Keep the writer and retention loop on the same simulated clock as
+		// the tool; a real-clock retention pass can remove its synthetic day.
+		daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+		require.NoError(t, err)
+		defer func() { assert.NoError(t, daily.Close()) }()
 		ctx := servicelog.WithTurn(servicelog.WithLogger(t.Context(), daily.Logger()), "fixture-wait-turn")
 		for _, reason := range []WaitReason{WaitFollowUp, WaitCommand, WaitTicker, WaitQueuedTurn, "timeout", "canceled"} {
 			wait := func(ctx context.Context) WaitReason {
