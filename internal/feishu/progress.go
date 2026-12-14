@@ -266,7 +266,23 @@ func (h *progressHistory) acknowledged() conversation.RecoveryProgress {
 	return h.receipt
 }
 
+type progressSource struct {
+	messageID  string
+	shellJobID string
+}
+
+func (s progressSource) key() string {
+	if s.shellJobID != "" {
+		return "shell_completion\x00" + s.shellJobID
+	}
+	return s.messageID
+}
+
 func (b bot) startProgressHistory(ctx context.Context, chat, key string, history *progressHistory, timer bool) (context.Context, func(string), func(func()) conversation.RecoveryProgress) {
+	return b.startProgressHistoryFor(ctx, chat, progressSource{messageID: key}, history, timer)
+}
+
+func (b bot) startProgressHistoryFor(ctx context.Context, chat string, source progressSource, history *progressHistory, timer bool) (context.Context, func(string), func(func()) conversation.RecoveryProgress) {
 	if b.cards == nil {
 		return ctx, func(string) {}, func(deliverFinal func()) conversation.RecoveryProgress {
 			if deliverFinal != nil {
@@ -282,7 +298,7 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 	var abandoned int
 	go func() {
 		defer close(done)
-		abandoned = b.runProgress(ctx, timerWrites, chat, key, history, finishBy, timer)
+		abandoned = b.runProgress(ctx, timerWrites, chat, source, history, finishBy, timer)
 	}()
 
 	observed := turnprogress.Observe(ctx, nil,
@@ -352,7 +368,7 @@ func (b bot) startProgressHistory(ctx context.Context, chat, key string, history
 		}
 }
 
-func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, history *progressHistory, finishBy <-chan time.Time, timer bool) (unsent int) {
+func (b bot) runProgress(ctx, timerWrites context.Context, chat string, source progressSource, history *progressHistory, finishBy <-chan time.Time, timer bool) (unsent int) {
 	// Use one worker per turn. Reports only update the in-memory history.
 	tick := time.NewTicker(progressInterval)
 	defer tick.Stop()
@@ -401,12 +417,15 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 				if request.Err() != nil {
 					return "context_ended", err
 				}
-				return "timer_scope_unavailable", err
+				if timer {
+					return "timer_scope_unavailable", err
+				}
+				return "scope_authorization_failed", err
 			}
 		}
 		start()
 		if id == "" {
-			created, err := b.cards.create(request, chat, key, segment, content)
+			created, err := b.cards.create(request, chat, source.key(), segment, content)
 			if err != nil {
 				return "", err
 			}
@@ -484,21 +503,33 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 					}
 					request = context.WithoutCancel(ctx)
 				}
+				logCardDelivery := func(outcome, operation, reason string, details ...zap.Field) {
+					fields := []zap.Field{zap.String("expected_chat_id", chat), zap.Int("page", deliverySegment),
+						zap.String("message_id", id), zap.String("delivery_operation", operation), zap.String("outcome", outcome), zap.String("reason", reason)}
+					if source.messageID != "" {
+						fields = append(fields, zap.String("source_message_id", source.messageID))
+					}
+					if source.shellJobID != "" {
+						fields = append(fields, zap.String("job_id", source.shellJobID))
+					}
+					servicelog.Debug(ctx, "Feishu progress card delivery", append(fields, details...)...)
+					logDelivery(confirmedSummaries, outcome, operation, reason, details...)
+				}
 				attempted = true
 				operation := "send"
 				if id != "" {
 					operation = "edit"
 					request = withCardPatchObserver(request, func(attempt int, outcome string, status int, apiCode *int) {
-						logDelivery(confirmedSummaries, outcome, "edit_patch", "", cardPatchFields(attempt, status, apiCode)...)
+						logCardDelivery(outcome, "edit_patch", "", cardPatchFields(attempt, status, apiCode)...)
 					})
 				}
 				settledSummaries = max(settledSummaries, len(card.summaryRefs))
 				skipReason, err := publish(request, deliverySegment, card.content, func() {
-					logDelivery(confirmedSummaries, "attempted", operation, "")
+					logCardDelivery("attempted", operation, "")
 				})
 				if err != nil {
 					if skipReason != "" {
-						logDelivery(confirmedSummaries, "not_attempted", operation, skipReason)
+						logCardDelivery("not_attempted", operation, skipReason)
 					} else {
 						reason := "receipt_unavailable"
 						var fields []zap.Field
@@ -511,7 +542,7 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 								fields = append(fields, zap.String("receipt_chat_id", receipt.chat))
 							}
 						}
-						logDelivery(confirmedSummaries, "unconfirmed", operation, reason, fields...)
+						logCardDelivery("unconfirmed", operation, reason, fields...)
 					}
 					budgetCanceled := optionalTimerWrite && timerWrites.Err() != nil && ctx.Err() == nil
 					if !budgetCanceled && (finishing || id == "" || ctx.Err() == nil) {
@@ -519,9 +550,9 @@ func (b bot) runProgress(ctx, timerWrites context.Context, chat, key string, his
 						failed = true
 					}
 				} else if id == "" {
-					logDelivery(confirmedSummaries, "unconfirmed", operation, "receipt_unavailable")
+					logCardDelivery("unconfirmed", operation, "receipt_unavailable")
 				} else {
-					logDelivery(confirmedSummaries, "acknowledged", operation, "")
+					logCardDelivery("acknowledged", operation, "")
 					confirmedSummaries = len(card.summaryRefs)
 				}
 			}

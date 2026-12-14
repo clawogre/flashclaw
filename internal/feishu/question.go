@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
@@ -85,33 +86,65 @@ func (qs *questions) accept(ctx context.Context, inbox *inbox, evt *callback.Car
 	if !validCardAction(qs.cfg, evt) {
 		return false
 	}
+	// The SDK callback context does not carry the service file logger.
+	logCtx := servicelog.InheritLogger(ctx, inbox.ctx)
 	e := evt.Event
 	id, _ := e.Action.Value["question"].(string)
 	revision, _ := e.Action.Value["revision"].(string)
 	action, _ := e.Action.Value["choice"].(string)
+	chatID, messageID, eventID := e.Context.OpenChatID, e.Context.OpenMessageID, evt.EventV2Base.Header.EventID
+	questionID, reason, at := qs.admitClick(ctx, inbox, chatID, messageID, id, revision, action)
+	outcome := "queued"
+	if reason != "" {
+		outcome = "ignored"
+	}
+	servicelog.Debug(logCtx, "Feishu question click admission", zap.String("event_id", eventID),
+		zap.String("chat_id", chatID), zap.String("message_id", messageID), zap.String("question_id", questionID),
+		zap.String("outcome", outcome), zap.String("reason", reason), zap.Time("event_at", at))
+	return reason == ""
+}
+
+func (qs *questions) admitClick(ctx context.Context, inbox *inbox, chatID, messageID, id, revision, action string) (string, string, time.Time) {
 	inbox.mu.Lock()
 	defer inbox.mu.Unlock()
 	if ctx.Err() != nil || inbox.ctx.Err() != nil {
-		return false
+		return "", "context_ended", time.Now()
 	}
 	qs.mu.Lock()
 	defer qs.mu.Unlock()
-	q := qs.active[e.Context.OpenChatID]
-	if q == nil || q.pending || q.message != e.Context.OpenMessageID ||
-		q.id != id || strconv.Itoa(q.revision) != revision ||
-		!allowsScope(inbox.cfg, q.scope) || inbox.full(inbox.lanes[q.scope]) {
-		return false
+	q := qs.active[chatID]
+	var reason string
+	switch {
+	case q == nil:
+		reason = "no_active_question"
+	case q.message != messageID || q.id != id:
+		reason = "card_mismatch"
+	case q.pending:
+		reason = "click_pending"
+	case strconv.Itoa(q.revision) != revision:
+		reason = "stale_revision"
+	case !allowsScope(inbox.cfg, q.scope):
+		reason = "scope_not_allowed"
+	case inbox.full(inbox.lanes[q.scope]):
+		reason = "queue_full"
+	}
+	if reason != "" {
+		var questionID string
+		if q != nil && q.message == messageID && q.id == id {
+			questionID = q.id
+		}
+		return questionID, reason, time.Now()
 	}
 	choice := tools.QuestionChoice(action, len(q.spec.Options))
 	if choice == 0 && (action != "submit" || q.spec.Mode != tools.QuestionMulti || q.selected == 0) {
-		return false
+		return q.id, "invalid_choice", time.Now()
 	}
 	// The operator and receipt above authorize an input in the card's own scope.
 	in := incoming{chat: q.scope.ChatID, id: q.message, group: q.scope.ChatKind == "group",
 		privateAuthorized: q.scope.ChatKind == "p2p", questionClick: &questionClick{question: q, choice: choice}}
 	q.pending = true
 	inbox.enqueue(q.scope, laneWork{message: in})
-	return true
+	return q.id, "", time.Now()
 }
 
 // route applies callbacks on the chat lane after earlier input and delivery.
