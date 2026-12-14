@@ -101,17 +101,13 @@ func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMap
 		return func() {}
 	}
 	cards := *b.cards
-	create := cards.create
-	cards.create = func(request context.Context, chat, key string, segment int, text string) (string, error) {
-		if err := b.scoped.Authorize(request, feishuIdentity(mapping.Scope), mapping.Key); err != nil {
-			return "", err
-		}
-		return create(request, chat, key, segment, text)
+	cards.beforeCreate = func(request context.Context) error {
+		return b.scoped.Authorize(request, feishuIdentity(mapping.Scope), mapping.Key)
 	}
 	b.cards = &cards
 	progress := new(progressHistory)
 	progress.appendShellCompletion(time.Now(), event)
-	_, _, finish := b.startProgressHistory(ctx, mapping.Scope.ChatID, "shell_completion\x00"+event.ID, progress, false)
+	_, _, finish := b.startProgressHistoryFor(ctx, mapping.Scope.ChatID, progressSource{shellJobID: event.ID}, progress, false)
 	return func() {
 		receipt := finish(nil)
 		if turn.recovery != nil && receipt.MessageID != "" {

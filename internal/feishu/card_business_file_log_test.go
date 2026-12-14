@@ -1,11 +1,16 @@
 package feishu
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -14,6 +19,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
 
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
@@ -141,6 +150,102 @@ func TestFeishuProgressCardFileLogWithoutSummary(t *testing.T) {
 				assert.Equal(t, "om_card", row["message_id"])
 				assert.Equal(t, "oc_fixture", row["expected_chat_id"])
 				assert.Equal(t, "om_source", row["source_message_id"])
+			}
+		})
+	}
+}
+
+type questionLogGate queueLogGate
+
+func (g questionLogGate) Write(line []byte) (int, error) {
+	if bytes.Contains(line, []byte(`"event_id":"blocked_click"`)) {
+		g.entered <- struct{}{}
+		<-g.release
+	}
+	return len(line), nil
+}
+
+func (questionLogGate) Sync() error { return nil }
+
+func TestFeishuQuestionClickLogDoesNotHoldAdmissionLocks(t *testing.T) {
+	gate := questionLogGate{entered: make(chan struct{}, 1), release: make(chan struct{})}
+	stopBlocking := sync.OnceFunc(func() { close(gate.release) })
+	logger := zap.New(zapcore.NewCore(zapcore.NewJSONEncoder(zap.NewProductionEncoderConfig()), gate, zap.DebugLevel))
+	ctx := servicelog.WithLogger(t.Context(), logger)
+	qs := newQuestions(fixtureConfig, nil, nil, zap.NewNop())
+	card := testQuestionCard{chat: "oc_fixture", id: "om_card"}
+	scope := scopeFor(fixtureConfig, incoming{chat: card.chat})
+	qs.active[scope.ChatID] = &question{id: "fixture", message: card.id, scope: scope, revision: 1,
+		spec: tools.TelegramQuestion{Mode: tools.QuestionSingle, Options: []tools.QuestionOption{{Text: "first"}}}}
+	handled := make(chan string, 4)
+	q := newInbox(ctx, fixtureConfig, func(_ context.Context, in incoming) { handled <- in.id })
+	defer q.close()
+	defer stopBlocking()
+	click := func(eventID string) bool {
+		event := actionEvent(card, map[string]any{"question": "fixture", "revision": "1", "choice": "1"})
+		event.EventV2Base.Header.EventID = eventID
+		return qs.accept(ctx, q, event)
+	}
+	accepted := make(chan bool, 1)
+	go func() { accepted <- click("blocked_click") }()
+	receive(t, gate.entered)
+	other := make(chan error, 1)
+	go func() { other <- q.submit(ctx, incoming{chat: "oc_other", id: "om_other", privateAuthorized: true}) }()
+	require.NoError(t, receive(t, other))
+	duplicate := make(chan bool, 1)
+	go func() { duplicate <- click("duplicate") }()
+	require.False(t, receive(t, duplicate))
+	assert.ElementsMatch(t, []string{card.id, "om_other"}, []string{receive(t, handled), receive(t, handled)})
+	stopBlocking()
+	require.True(t, receive(t, accepted))
+	q.workers.Wait()
+	assert.Empty(t, handled)
+}
+
+func TestFeishuShellProgressFileLogSeparatesPreflightAndReceipt(t *testing.T) {
+	for _, allowed := range []bool{false, true} {
+		t.Run(strconv.FormatBool(allowed), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "log")
+			daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+			require.NoError(t, err)
+			defer func() { assert.NoError(t, daily.Close()) }()
+			ctx := servicelog.WithLogger(t.Context(), daily.Logger())
+			_, channels := storetest.Open(t, t.TempDir())
+			scope := scopeFor(fixtureConfig, incoming{chat: "oc_fixture"})
+			session := bindFeishuFixture(t, channels, scope)
+			mapping := feishuMapping{Key: session.Key, Scope: scope}
+			if !allowed {
+				mapping.Scope.ChatID = "oc_unauthorized"
+			}
+			var creates atomic.Int32
+			api := lark.NewClient("cli_shellprogressfile", "synthetic", lark.WithOpenBaseUrl("https://feishu.example.invalid"), lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(sdkHTTPFunc(func(req *http.Request) (*http.Response, error) {
+					if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
+						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+					}
+					creates.Add(1)
+					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
+					return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_shell_card","chat_id":"oc_fixture"}}`), nil
+				})))
+			b := bot{scoped: session, cards: newProgressCards(api), logger: zap.NewNop()}
+			finish := b.startShellCompletionProgress(ctx, mapping, queuedTurnContext{}, conversation.ShellCompletion{ID: "job-fixture", Name: "fixture", State: conversation.ShellExited})
+			finish()
+			rows := readCardBusinessEvents(t, dir, "Feishu progress card delivery")
+			if allowed {
+				assert.EqualValues(t, 1, creates.Load())
+				require.Len(t, rows, 2)
+				assert.Equal(t, "attempted", rows[0]["outcome"])
+				assert.Equal(t, "acknowledged", rows[1]["outcome"])
+				assert.Equal(t, "om_shell_card", rows[1]["message_id"])
+			} else {
+				assert.Zero(t, creates.Load())
+				require.Len(t, rows, 1)
+				assert.Equal(t, "not_attempted", rows[0]["outcome"])
+				assert.Equal(t, "scope_authorization_failed", rows[0]["reason"])
+			}
+			for _, row := range rows {
+				assert.Equal(t, "job-fixture", row["job_id"])
+				assert.NotContains(t, row, "source_message_id")
 			}
 		})
 	}
