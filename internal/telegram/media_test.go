@@ -247,9 +247,12 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 			defer r.MultipartForm.RemoveAll()
 			thread := r.FormValue("message_thread_id")
 			if strings.HasSuffix(r.URL.Path, "/sendRichMessage") {
-				text := testRichMarkdown(t, r.FormValue("rich_message"))
+				var wire struct {
+					Markdown string `json:"markdown"`
+				}
+				assert.NoError(t, json.Unmarshal([]byte(r.FormValue("rich_message")), &wire))
 				if thread == "42" {
-					assert.True(t, strings.HasPrefix(text, "received\n\n![Photo](tg://photo?id="))
+					assert.True(t, strings.HasPrefix(wire.Markdown, "received\n\n![Photo](tg://photo?id="))
 					if assert.Len(t, r.MultipartForm.File, 1) {
 						for field := range r.MultipartForm.File {
 							assert.Equal(t, testJPEG, testMultipartFile(t, r, field).content)
@@ -260,7 +263,7 @@ func TestPollingTelegramMediaTransport(t *testing.T) {
 					replies <- thread
 					return
 				}
-				assert.Equal(t, "received", text)
+				assert.Equal(t, "received", wire.Markdown)
 				assert.Empty(t, r.MultipartForm.File)
 				replies <- thread
 			} else if got := r.FormValue("text"); got == attachmentContextNotice {
