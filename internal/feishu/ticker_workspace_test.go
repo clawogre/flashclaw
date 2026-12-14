@@ -284,3 +284,25 @@ func checkTickerLookupPixel(t *testing.T, role string, content json.RawMessage, 
 	}
 	t.Error("missing image lookup pixels")
 }
+
+func TestFeishuClaimedTickerShellQueryDistinguishesStorageFailure(t *testing.T) {
+	ctx := t.Context()
+	store, channels, closeStore := openTestStore(t, t.TempDir())
+	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
+	mapping := setTickerFixture(t, store, scope, tickerHandoffDue)
+	session := bindFeishuFixture(t, channels, scope)
+	owned := generatedid.New(generatedid.Job)
+	seedNamedFeishuShell(t, store, mapping, owned, "timer fixture job", 17)
+	b := bot{cfg: fixtureConfig, scoped: session, logger: zap.NewNop()}
+	var claimed int64
+	bound := b.bindTickerShell(ctx, session.Key, scope, func() int64 { return claimed })
+	query := func(id string) string {
+		return tools.ForTurn(bound, nil).Execute(bound, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
+	}
+	assert.Contains(t, query(owned), "shell job not found")
+	claimed = 1
+	assert.Contains(t, query(owned), `"exit_code":17`)
+	assert.Contains(t, query(generatedid.New(generatedid.Job)), "shell job not found")
+	closeStore()
+	assert.JSONEq(t, `{"error":"shell job state is unavailable"}`, query(owned))
+}

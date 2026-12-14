@@ -37,9 +37,8 @@ const findRestartOrigin = `-- name: FindRestartOrigin :one
 SELECT c.generation
 FROM turns t
 JOIN conversations c ON c.id = t.conversation_id
-JOIN context_epochs e ON e.conversation_id = c.id AND e.closed_at IS NULL
 WHERE c.id = ?1 AND t.id = ?2
-    AND t.id > e.owned_after_turn_id
+    AND t.generation = c.generation
 `
 
 type FindRestartOriginParams struct {

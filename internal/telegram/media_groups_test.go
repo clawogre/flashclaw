@@ -196,3 +196,86 @@ func TestDocumentGroupStagesAndRestoresThroughTelegramTurn(t *testing.T) {
 	}
 
 }
+
+func TestDocumentAlbumDeliveryUsesOnlyAuthoredStagedCaptions(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		quoted bool
+	}{
+		{name: "request on later member"},
+		{name: "reference only on later member", quoted: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const user, chat, topic = 11, -34, 56
+			const caption = "Create and send my report here"
+			key := conversation.Key{ChatID: chat, ThreadID: topic}
+			media := newMediaTransport(t.TempDir(), nil)
+			// A generated workspace file is not under the legacy media/outbound
+			// path, which resolves in the separate channel data directory.
+			require.NoError(t, os.WriteFile(filepath.Join(media.workspace, "report.txt"), []byte("made for this task"), 0600))
+			media.http = &http.Client{Transport: finalReplyTransport(func(*http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				_, _ = w.WriteString("fixture")
+				return w.Result(), nil
+			})}
+			_, channels := storetest.Open(t, t.TempDir())
+			scoped := bindTestTopic(t, channels, user, key)
+			media.dataDir = scoped.DataDirectory()
+			media.groups = scopedMediaGroups{session: scoped, userID: user}
+			queue := newTopicInbox()
+			now := time.Now().Add(-time.Second)
+			for i := range 2 {
+				msg := update(int64(i+1), 20+i, topic, chat, user, "").Message
+				msg.MediaGroupID = "caption-fixture"
+				msg.Document = &models.Document{FileID: fmt.Sprint(i), FileName: fmt.Sprintf("fixture%d.txt", i)}
+				if i == 1 {
+					msg.Caption = caption
+					if tc.quoted {
+						msg.CaptionEntities = []models.MessageEntity{{Type: models.MessageEntityTypeBlockquote, Length: utf16Units(caption)}}
+					}
+				}
+				_, item, ok := route(msg, chat, user, 100, "", nil)
+				require.True(t, ok)
+				require.Equal(t, inboxAccepted, queue.admit(item, now))
+			}
+			uploads := 0
+			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				switch method {
+				case "getFile":
+					telegramOK(w, models.File{FilePath: "documents/fixture", FileSize: 7})
+					return w.Result(), nil
+				case "setMessageReaction", "sendChatAction":
+					telegramOK(w, true)
+					return w.Result(), nil
+				case "sendDocument":
+					uploads++
+					checkAttachmentTopic(t, method, r, key)
+					require.Equal(t, attachmentTestFile{"report.txt", "made for this task"}, testMultipartFile(t, r, "document"))
+				}
+				telegramOK(w, models.Message{ID: 70})
+				return w.Result(), nil
+			})
+			calls := 0
+			provider := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+				calls++
+				body := messages[len(messages)-1].Content
+				require.Contains(t, body, caption)
+				if tc.quoted {
+					require.Contains(t, body, `"caption_source":"reference_only"`)
+					require.NotContains(t, body, `"caption_source":"current_user"`)
+				} else {
+					require.Contains(t, body, `"caption_source":"current_user"`)
+				}
+				return conversation.FilterFinalReply(ctx, "Done\n\n"+testAttachmentMarker("document", "report.txt", "")), nil
+			})
+			serveTurn(t.Context(), b, key, conversation.New(provider, scoped.History, key), queue, queue.pop(), zap.NewNop(), media, nil)
+			require.Equal(t, 1, calls)
+			if tc.quoted {
+				require.Zero(t, uploads)
+			} else {
+				require.Equal(t, 1, uploads)
+			}
+		})
+	}
+}
