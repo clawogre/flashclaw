@@ -54,8 +54,11 @@ func TestPlanTurnErrorKeepsExactOriginal(t *testing.T) {
 	require.Contains(t, out.AfterUpload(true), "原始错误见附件："+TurnErrorFilename)
 	require.NotContains(t, out.AfterUpload(false), "原始错误见附件")
 	require.NotContains(t, plan("", MaxUTF16).Text, marker)
-	require.Empty(t, TurnErrorOriginal(codex.ErrLocalProxyProtocol))
-	require.Equal(t, original, TurnErrorOriginal(errors.New(original)))
+	noOriginal := PlanModelTurnError(codex.ErrLocalProxyProtocol, "解释", original, "time", "fixture", "reason", "version", func(string) bool { return true })
+	require.NotContains(t, noOriginal.Text, original)
+	local := PlanModelTurnError(errors.New(original), "解释", original, "time", "fixture", "reason", "version", func(string) bool { return true })
+	require.Contains(t, local.Text, "本地诊断：\n"+original)
+	require.NotContains(t, local.Text, marker)
 }
 
 func TestBuildVersionContextScope(t *testing.T) {

@@ -115,15 +115,19 @@ func BuildVersion(ctx context.Context) string {
 	return version
 }
 
-// TurnErrorOriginal selects display text only. Do not use it for logs or traces.
-func TurnErrorOriginal(err error) string {
+// PlanModelTurnError selects the display-only provider text. Local errors
+// can still explain the failure but are never presented as an upstream original.
+func PlanModelTurnError(err error, detail, localDiagnostic, timestamp, turnID, reason, version string, fits func(string) bool) TurnErrorNotice {
 	if text, ok := codex.LocalProxyFailureText(err); ok {
-		return text
+		return PlanTurnError(detail, text, timestamp, turnID, reason, version, fits)
 	}
-	if err == nil || errors.Is(err, codex.ErrLocalProxyProtocol) {
-		return ""
+	if text, ok := model.ProviderOriginal(err); ok {
+		return PlanTurnError(detail, text, timestamp, turnID, reason, version, fits)
 	}
-	return err.Error()
+	if errors.Is(err, codex.ErrLocalProxyProtocol) {
+		localDiagnostic = ""
+	}
+	return planTurnError(detail, localDiagnostic, timestamp, turnID, reason, version, false, fits)
 }
 
 const TurnErrorFilename = "flashclaw-error.txt"
@@ -138,16 +142,27 @@ type TurnErrorNotice struct {
 // PlanTurnError keeps a short original intact and never truncates a long one.
 // The channel supplies the limit of its concrete sending API.
 func PlanTurnError(detail, original, timestamp, turnID, reason, version string, fits func(string) bool) TurnErrorNotice {
+	return planTurnError(detail, original, timestamp, turnID, reason, version, true, fits)
+}
+
+func planTurnError(detail, diagnostic, timestamp, turnID, reason, version string, original bool, fits func(string) bool) TurnErrorNotice {
 	explanation := "⚠️ FlashClaw 未完成本轮\n" + detail
 	metadata := "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw：" + version
-	if original == "" {
+	if diagnostic == "" {
 		return TurnErrorNotice{Text: explanation + metadata}
 	}
-	inline := explanation + "\n\n原始错误：\n" + original + metadata
+	heading := "\n\n本地诊断：\n"
+	if original {
+		heading = "\n\n原始错误：\n"
+	}
+	inline := explanation + heading + diagnostic + metadata
 	if fits(inline) {
 		return TurnErrorNotice{Text: inline}
 	}
-	return TurnErrorNotice{Text: explanation + metadata, Attachment: original}
+	if !original {
+		return TurnErrorNotice{Text: explanation + metadata}
+	}
+	return TurnErrorNotice{Text: explanation + metadata, Attachment: diagnostic}
 }
 
 func (n TurnErrorNotice) AfterUpload(confirmed bool) string {

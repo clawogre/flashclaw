@@ -2,6 +2,8 @@ package model
 
 import (
 	"errors"
+	"fmt"
+	"io"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -22,6 +24,31 @@ func TestProviderDiagnosticOmitsOnlyInlineImageURLs(t *testing.T) {
 			err := WithProviderDiagnostic(cause, tc.input, nil, len(tc.input))
 			require.ErrorIs(t, err, cause)
 			require.EqualError(t, err, "fixture classification: "+tc.want)
+			original, ok := ProviderOriginal(fmt.Errorf("outer: %w", err))
+			require.True(t, ok)
+			require.Equal(t, tc.input, original)
+		})
+	}
+}
+
+func TestProviderDiagnosticDoesNotExposeIncompleteText(t *testing.T) {
+	cause := errors.New("fixture classification")
+	for _, tc := range []struct {
+		name, body string
+		readErr    error
+		limit      int
+	}{
+		{"empty", "", nil, 16},
+		{"interrupted", "partial", io.ErrUnexpectedEOF, 16},
+		{"too large", "oversized", nil, 4},
+		{"binary", "text\x00", nil, 16},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := WithProviderDiagnostic(cause, tc.body, tc.readErr, tc.limit)
+			require.ErrorIs(t, err, cause)
+			original, upstream := ProviderOriginal(err)
+			require.True(t, upstream)
+			require.Empty(t, original)
 		})
 	}
 }

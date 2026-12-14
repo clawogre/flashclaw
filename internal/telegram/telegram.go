@@ -1330,9 +1330,9 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	if err != nil {
 		deliveryKind = "system_error"
 		reason, detail := turnErrorDetails(err)
-		_, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
+		diagnostic, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
 		version := turnprogress.BuildVersion(ctx)
-		notice := turnprogress.PlanTurnError(detail, turnprogress.TurnErrorOriginal(err), timestamp, turnID, reason, version,
+		notice := turnprogress.PlanModelTurnError(err, detail, diagnostic, timestamp, turnID, reason, version,
 			func(text string) bool { return utf16Units(text) <= turnProgressMaxUTF16 })
 		err = sendTurnErrorDiagnostic(ctx, b, k, notice)
 	} else if reply.question != nil {

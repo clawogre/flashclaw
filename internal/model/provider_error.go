@@ -95,20 +95,38 @@ func writeRedactedImageString(out *strings.Builder, raw string) {
 	out.WriteString(raw[start:])
 }
 
-// WithProviderDiagnostic preserves the classified failure and complete text,
-// with inline image data omitted. The read error may carry transport details.
+type providerFailure struct {
+	cause    error
+	original string
+}
+
+func (e *providerFailure) Error() string { return e.cause.Error() }
+func (e *providerFailure) Unwrap() error { return e.cause }
+
+// ProviderOriginal returns the complete provider text, if received. The bool
+// distinguishes an upstream response without usable text from a local error.
+// Use only on the display path, not for diagnostics, logs or traces.
+func ProviderOriginal(err error) (string, bool) {
+	if failure, ok := errors.AsType[*providerFailure](err); ok {
+		return failure.original, true
+	}
+	return "", false
+}
+
+// WithProviderDiagnostic preserves the existing log diagnostic and the
+// classification, with the exact response carried separately for display.
 func WithProviderDiagnostic(cause error, body string, readErr error, limit int) error {
 	switch {
 	case readErr != nil:
-		return fmt.Errorf("%w: provider diagnostic omitted (incomplete read)", cause)
+		return &providerFailure{cause: fmt.Errorf("%w: provider diagnostic omitted (incomplete read)", cause)}
 	case len(body) > limit:
-		return fmt.Errorf("%w: provider diagnostic omitted (size limit)", cause)
+		return &providerFailure{cause: fmt.Errorf("%w: provider diagnostic omitted (size limit)", cause)}
 	case !isDiagnosticText(body):
-		return fmt.Errorf("%w: provider diagnostic omitted (invalid UTF-8 or binary data)", cause)
+		return &providerFailure{cause: fmt.Errorf("%w: provider diagnostic omitted (invalid UTF-8 or binary data)", cause)}
 	case body == "":
-		return cause
+		return &providerFailure{cause: cause}
 	default:
-		return fmt.Errorf("%w: %s", cause, redactDiagnosticImages(body))
+		return &providerFailure{cause: fmt.Errorf("%w: %s", cause, redactDiagnosticImages(body)), original: body}
 	}
 }
 
