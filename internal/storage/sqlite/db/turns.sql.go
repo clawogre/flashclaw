@@ -89,6 +89,26 @@ func (q *Queries) GetRunningTurnID(ctx context.Context, conversationID int64) (i
 	return id, err
 }
 
+const hasNewerAuthoredInput = `-- name: HasNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=?1 AND t.id>?2
+      AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
+) AS INTEGER)
+`
+
+type HasNewerAuthoredInputParams struct {
+	ConversationID int64
+	OriginTurnID   int64
+}
+
+func (q *Queries) HasNewerAuthoredInput(ctx context.Context, arg HasNewerAuthoredInputParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, hasNewerAuthoredInput, arg.ConversationID, arg.OriginTurnID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const insertToolCall = `-- name: InsertToolCall :exec
 INSERT INTO tool_calls (turn_id,step_seq,position,provider_call_id,tool_name,arguments)
 VALUES (?1,?2,?3,?4,?5,?6)

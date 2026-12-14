@@ -47,10 +47,14 @@ func newArtifactTurn(workspace string, dataRoot *os.Root, scope feishuScope, in 
 
 func (turn *artifactTurn) observe(in incoming) {
 	if in.artifactText && in.questionClick == nil {
-		turn.direct = true
-		digest := sha256.Sum256([]byte(in.id))
-		turn.sources = append(turn.sources, ".attempt-"+hex.EncodeToString(digest[:]))
+		turn.observeSource(in.id)
 	}
+}
+
+func (turn *artifactTurn) observeSource(messageID string) {
+	turn.direct = true
+	digest := sha256.Sum256([]byte(messageID))
+	turn.sources = append(turn.sources, ".attempt-"+hex.EncodeToString(digest[:]))
 }
 
 // claimDelivery commits all source IDs in one rename before any network send.

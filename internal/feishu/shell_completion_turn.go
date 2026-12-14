@@ -93,7 +93,7 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	defer finish()
 	// Finish the best-effort card after the formal delivery attempt, or on
 	// silent/error completion. A slow card must not consume its send budget.
-	return b.replyToClaimedShellCompletion(ctx, mapping, session, id, events[0], generation)
+	return b.replyToClaimedShellCompletion(context.WithValue(ctx, resumedArtifactQueueKey{}, queueTurn), mapping, session, id, events[0], generation)
 }
 
 func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion) func() {
@@ -158,7 +158,14 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	savedFinal := false
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
-	modelCtx = conversation.WithFinalReplyFilter(modelCtx, stripArtifactDirectives)
+	attachments, source, inputs, stillCurrent := b.resumedShellArtifacts(ctx, mapping, jobScope, event.ID)
+	modelCtx = conversation.WithResumedDelivery(modelCtx, inputs)
+	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		if attachments == nil {
+			return stripArtifactDirectives(text)
+		}
+		return attachments.filter(text)
+	})
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
 	if err != nil || silent {
 		reason := "model_silent"
@@ -171,7 +178,6 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 
 	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
 	defer releaseDelivery()
-	content := richText(stripArtifactDirectives(reply))
 	if err := verifyScope(delivery); err != nil {
 		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID), zap.String("reason", "scope_authorization_failed"), zap.Error(err))
 		return err
@@ -184,5 +190,20 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	// independent of inbound message IDs and timer turn IDs.
 	debugTracker(ctx).SetPhase(busyturn.Send)
 	servicelog.Debug(ctx, "shell completion delivery started", zap.String("job_id", event.ID), zap.String("chat_id", mapping.Scope.ChatID))
-	return b.shellPost(delivery, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, content)
+	if attachments != nil && len(attachments.files) != 0 {
+		if savedFinal && stillCurrent(delivery) {
+			sender := b
+			sender.reply = func(request context.Context, _ incoming, content string) error {
+				if err := verifyScope(request); err != nil {
+					return err
+				}
+				return b.shellPost(request, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, content)
+			}
+			return sender.deliverArtifacts(delivery, source, reply, attachments, func() bool {
+				return stillCurrent(delivery) && verifyScope(delivery) == nil
+			})
+		}
+		reply = appendResumedArtifactHold(reply)
+	}
+	return b.shellPost(delivery, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, richText(stripArtifactDirectives(reply)))
 }

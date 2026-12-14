@@ -56,3 +56,10 @@ WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id=sqlc.arg(turn_id)
   AND c.generation=sqlc.arg(generation) AND i.input_source='user'
   AND json_type(i.input_metadata, '$.authored')='object'
 ORDER BY i.seq;
+
+-- name: HasNewerAuthoredInput :one
+SELECT CAST(EXISTS (
+    SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+    WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id>sqlc.arg(origin_turn_id)
+      AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
+) AS INTEGER);
