@@ -102,3 +102,46 @@ func TestCompactionBudgetCanBeExplainedFromFileLog(t *testing.T) {
 		})
 	}
 }
+
+func TestManualCompactionFileLogDistinguishesAppliedFromNoRawTurns(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "log")
+	daily, err := servicelog.Open(t.Context(), dir, zap.NewNop(), nil)
+	require.NoError(t, err)
+	defer func() { assert.NoError(t, daily.Close()) }()
+	ctx := servicelog.WithTurn(servicelog.WithLogger(t.Context(), daily.Logger()), "manual-fixture")
+	history := &fakeHistory{}
+	history.seed(Turn{User: strings.Repeat("雪", 2_000), Assistant: "historical answer"})
+	previousID := history.state.LastID
+	s := New(summarizingModel{summarize: func(context.Context, string) (string, error) { return "short summary", nil }}, history, Key{ChatID: 7})
+	_, err = s.Compact(ctx)
+	require.NoError(t, err)
+	_, err = s.Compact(ctx)
+	require.NoError(t, err)
+
+	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
+	require.NoError(t, err)
+	rows := make(map[string][]map[string]any)
+	for _, path := range paths {
+		data, err := os.ReadFile(path)
+		require.NoError(t, err)
+		for line := range strings.SplitSeq(strings.TrimSpace(string(data)), "\n") {
+			var row map[string]any
+			require.NoError(t, json.Unmarshal([]byte(line), &row))
+			msg, _ := row["msg"].(string)
+			rows[msg] = append(rows[msg], row)
+		}
+	}
+	selected, finished := rows["history compaction summarizing"], rows["history compaction finished"]
+	require.Len(t, selected, 1)
+	require.Len(t, finished, 2)
+	assert.EqualValues(t, previousID, selected[0]["compact_through_id"])
+	for _, row := range finished {
+		assert.Equal(t, "manual-fixture", row["turn_id"])
+		assert.Equal(t, "manual", row["trigger"])
+	}
+	assert.Equal(t, "applied", finished[0]["outcome"])
+	assert.Equal(t, "saved", finished[0]["save"])
+	assert.Greater(t, finished[0]["before_history_tokens"].(float64), finished[0]["after_history_tokens"].(float64))
+	assert.Equal(t, "no_raw_turns", finished[1]["outcome"])
+	assert.Equal(t, "not_attempted", finished[1]["save"])
+}
