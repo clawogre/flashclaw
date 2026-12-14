@@ -23,26 +23,21 @@ func (b bot) resumedShellArtifacts(ctx context.Context, mapping feishuMapping, j
 	turn, in, inputs, current := b.resumedArtifactsReviewed(ctx, mapping, jobScope, origin, "\x00shell_completion\x00"+jobID, queue, func(request context.Context) bool {
 		current, err := history.ClaimedShellOrigin(request, jobScope, jobID)
 		return err == nil && current == origin
-	}, 0, nil, &review)
+	}, 0, nil, &review, nil)
 	return turn, in, inputs, current, review
 }
 
-func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
-	return b.resumedArtifactsWithFollowUps(ctx, mapping, jobScope, origin, suffix, queue, authorize, 0, nil)
+func (b bot) resumedArtifacts(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool, capture **conversation.DeliveryReview) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
+	return b.resumedArtifactsReviewed(ctx, mapping, jobScope, origin, suffix, queue, authorize, 0, nil, capture, nil)
 }
 
-func (b bot) resumedArtifactsWithFollowUps(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool, evaluated int64, saved []string) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
-	return b.resumedArtifactsReviewed(ctx, mapping, jobScope, origin, suffix, queue, authorize, evaluated, saved, nil)
-}
-
-func (b bot) resumedArtifactsReviewed(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool, evaluated int64, saved []string, review **conversation.DeliveryReview) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
+func (b bot) resumedArtifactsReviewed(ctx context.Context, mapping feishuMapping, jobScope conversation.ShellJobScope, origin int64, suffix string, queue queuedTurnContext, authorize func(context.Context) bool, evaluated int64, saved []string, capture **conversation.DeliveryReview, reviewed *conversation.DeliveryReview) (*artifactTurn, incoming, []conversation.AuthoredInput, func(context.Context) bool) {
 	workspace := b.imageImportWorkspace(mapping.Scope)
 	if origin == 0 || b.scoped == nil || b.artifactAPI == nil || workspace == "" {
 		return nil, incoming{}, nil, nil
 	}
 	history := b.scoped.History
-	var reviewed *conversation.DeliveryReview
-	if review != nil {
+	if capture != nil {
 		if !b.matchesAuthorizedScope(ctx, mapping.Key, mapping.Scope) || !authorize(ctx) {
 			return nil, incoming{}, nil, nil
 		}
@@ -74,7 +69,7 @@ func (b bot) resumedArtifactsReviewed(ctx context.Context, mapping feishuMapping
 				return false
 			}
 		}
-		if review != nil {
+		if capture != nil || reviewed != nil {
 			later, err := history.LaterDeliveryInputs(request, jobScope, origin, evaluated)
 			return err == nil && reviewed.Matches(later)
 		}
@@ -119,8 +114,8 @@ func (b bot) resumedArtifactsReviewed(ctx context.Context, mapping feishuMapping
 	for _, id := range sourceIDs {
 		turn.observeSource(id)
 	}
-	if review != nil {
-		*review = reviewed
+	if capture != nil {
+		*capture = reviewed
 	}
 	return turn, in, inputs, stillCurrent
 }

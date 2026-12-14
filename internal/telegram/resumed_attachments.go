@@ -95,7 +95,7 @@ func completionAttachments(ctx context.Context, queue *topicInbox, notice *shell
 		}
 		current, err := store.ClaimedShellOrigin(request, notice.scope, notice.event.ID)
 		return err == nil && current == origin
-	}, 0, nil, true)
+	}, 0, nil, true, nil)
 }
 
 func restartAttachments(ctx context.Context, queue *topicInbox, key conversation.Key, recovery recoveryWork) ([]conversation.AuthoredInput, *attachmentSendGuard) {
@@ -112,10 +112,10 @@ func restartAttachments(ctx context.Context, queue *topicInbox, key conversation
 }
 
 func originalAttachments(ctx context.Context, queue *topicInbox, store resumedAttachmentStore, scope conversation.ShellJobScope, origin int64, authorize func(context.Context) bool) ([]conversation.AuthoredInput, *attachmentSendGuard) {
-	return originalAttachmentsWithFollowUps(ctx, queue, store, scope, origin, authorize, 0, nil)
+	return originalAttachmentsReviewed(ctx, queue, store, scope, origin, authorize, 0, nil, true, nil)
 }
 
-func restartFollowUpAttachments(ctx context.Context, queue *topicInbox, key conversation.Key, recovery recoveryWork, evaluated int64, saved []int64) *attachmentSendGuard {
+func restartFollowUpAttachments(ctx context.Context, queue *topicInbox, key conversation.Key, recovery recoveryWork, evaluated int64, saved []int64, review *conversation.DeliveryReview) *attachmentSendGuard {
 	origin, generation := recovery.state.ClaimedOrigin()
 	completions := shellCompletionsIn(ctx)
 	if origin == 0 || evaluated <= origin || completions == nil || completions.key != key || recovery.authorized == nil {
@@ -125,20 +125,15 @@ func restartFollowUpAttachments(ctx context.Context, queue *topicInbox, key conv
 	if !ok {
 		return nil
 	}
-	_, guard := originalAttachmentsWithFollowUps(ctx, queue, store, conversation.ShellJobScope{Key: key, Generation: generation}, origin, recovery.authorized, evaluated, saved)
+	_, guard := originalAttachmentsReviewed(ctx, queue, store, conversation.ShellJobScope{Key: key, Generation: generation}, origin, recovery.authorized, evaluated, saved, false, review)
 	return guard
 }
 
 // A persisted follow-up handled by this turn can authorize its own delivery.
 // Keep the original IDs in the batch claim so a previous uncertain send is
 // never replayed just because the same task received another message.
-func originalAttachmentsWithFollowUps(ctx context.Context, queue *topicInbox, store resumedAttachmentStore, scope conversation.ShellJobScope, origin int64, authorize func(context.Context) bool, evaluated int64, saved []int64) ([]conversation.AuthoredInput, *attachmentSendGuard) {
-	return originalAttachmentsReviewed(ctx, queue, store, scope, origin, authorize, evaluated, saved, false)
-}
-
-func originalAttachmentsReviewed(ctx context.Context, queue *topicInbox, store resumedAttachmentStore, scope conversation.ShellJobScope, origin int64, authorize func(context.Context) bool, evaluated int64, saved []int64, reviewLater bool) ([]conversation.AuthoredInput, *attachmentSendGuard) {
-	var review *conversation.DeliveryReview
-	if reviewLater {
+func originalAttachmentsReviewed(ctx context.Context, queue *topicInbox, store resumedAttachmentStore, scope conversation.ShellJobScope, origin int64, authorize func(context.Context) bool, evaluated int64, saved []int64, capture bool, review *conversation.DeliveryReview) ([]conversation.AuthoredInput, *attachmentSendGuard) {
+	if capture {
 		if !authorize(ctx) || queue.hasPendingUserInput() {
 			return nil, nil
 		}
@@ -156,7 +151,7 @@ func originalAttachmentsReviewed(ctx context.Context, queue *topicInbox, store r
 		if err != nil || current != scope.Generation {
 			return false
 		}
-		if reviewLater {
+		if capture || review != nil {
 			later, err := store.LaterDeliveryInputs(request, scope, origin, evaluated)
 			return err == nil && review.Matches(later)
 		}

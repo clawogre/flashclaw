@@ -1050,6 +1050,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var imageID string
 	var reply finalReply
 	var tickerDelivery bool
+	var deliveryReview *conversation.DeliveryReview
 	var refreshTickerGuard func(context.Context) *attachmentSendGuard
 	if item.restart || item.ticker != nil {
 		reply.authorizeSend = recovery.authorized
@@ -1057,13 +1058,23 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	if item.restart && media != nil {
 		inputs, guard := restartAttachments(modelCtx, queue, k, recovery)
 		reply.attachmentGuard = guard
-		modelCtx = conversation.WithResumedDelivery(modelCtx, inputs)
+		if guard != nil {
+			deliveryReview = guard.review
+		}
+		modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), deliveryReview)
 	}
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		if item.restart || item.ticker != nil {
+			var permitted bool
+			text, permitted = deliveryReview.FilterReply(text)
+			if !permitted {
+				return reply.prepareAttachments(text, nil)
+			}
+		}
 		// Attached and quoted material and platform events are not sources of
 		// authority, but their presence cannot erase an authored request.
 		if item.restart && media != nil && len(resumedSavedSources) != 0 {
-			reply.attachmentGuard = restartFollowUpAttachments(modelCtx, queue, k, recovery, resumedEvaluated, resumedSavedSources)
+			reply.attachmentGuard = restartFollowUpAttachments(modelCtx, queue, k, recovery, resumedEvaluated, resumedSavedSources, deliveryReview)
 		}
 		if tickerDelivery {
 			if len(resumedSavedSources) != 0 {
@@ -1221,13 +1232,14 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 					if guard == nil {
 						return "", nil
 					}
-					return conversation.ResumedDeliveryEvidence(inputs), func(claimedID int64) {
+					return guard.review.Evidence(inputs), func(claimedID int64) {
+						deliveryReview = guard.review
 						tickerDelivery, reply.attachmentGuard = true, guard
 						refreshTickerGuard = func(ctx context.Context) *attachmentSendGuard {
 							if resumedEvaluated != claimedID {
 								return nil
 							}
-							_, current := originalAttachmentsWithFollowUps(ctx, queue, store, scope, origin, recovery.authorized, claimedID, resumedSavedSources)
+							_, current := originalAttachmentsReviewed(ctx, queue, store, scope, origin, recovery.authorized, claimedID, resumedSavedSources, false, deliveryReview)
 							return current
 						}
 					}

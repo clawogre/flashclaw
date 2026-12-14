@@ -26,13 +26,8 @@ func WithResumedDelivery(ctx context.Context, inputs []AuthoredInput) context.Co
 
 func resumedDeliveryEvidence(ctx context.Context) string {
 	inputs, _ := ctx.Value(resumedDeliveryKey{}).([]AuthoredInput)
-	evidence := ResumedDeliveryEvidence(inputs)
-	if evidence != "" {
-		if review, _ := ctx.Value(deliveryReviewKey{}).(*DeliveryReview); review != nil {
-			evidence += review.evidence()
-		}
-	}
-	return evidence
+	review, _ := ctx.Value(deliveryReviewKey{}).(*DeliveryReview)
+	return review.Evidence(inputs)
 }
 
 // ResumedDeliveryEvidence describes previously verified native user input for
@@ -85,6 +80,16 @@ func (r *DeliveryReview) Matches(later []LaterDeliveryInput) bool {
 		return len(later) == 0
 	}
 	return slices.Equal(r.later, later)
+}
+
+// Evidence packages the original task and, when present, the exact later
+// snapshot. A later message alone is never sufficient to create evidence.
+func (r *DeliveryReview) Evidence(inputs []AuthoredInput) string {
+	evidence := ResumedDeliveryEvidence(inputs)
+	if evidence != "" && r != nil {
+		evidence += r.evidence()
+	}
+	return evidence
 }
 
 func (r *DeliveryReview) evidence() string {

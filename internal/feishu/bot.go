@@ -315,6 +315,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	var attachments *artifactTurn
 	var artifactSource incoming
 	var artifactCurrent func(context.Context) bool
+	var restartReview *conversation.DeliveryReview
 	var restartSavedSources []string
 	var restartEvaluated int64
 	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { restartEvaluated = id })
@@ -325,21 +326,28 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			feishuMapping{Key: key, Scope: scope}, conversation.ShellJobScope{Key: key, Generation: generation},
 			origin, "\x00restart\x00"+turnID, queueTurn, func(request context.Context) bool {
 				return queueTurn.owns(request, scope)
-			})
-		modelCtx = conversation.WithResumedDelivery(modelCtx, authored)
+			}, &restartReview)
+		modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, authored), restartReview)
 	}
 	if restart == nil && b.artifactAPI != nil && workspace != "" {
 		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
 		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
 	}
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
+		if restart != nil {
+			var permitted bool
+			text, permitted = restartReview.FilterReply(text)
+			if !permitted {
+				return stripArtifactDirectives(text)
+			}
+		}
 		if restart != nil && b.timerPost != nil && len(restartSavedSources) != 0 {
 			origin, generation := handoff.ClaimedOrigin()
-			attachments, artifactSource, _, artifactCurrent = b.resumedArtifactsWithFollowUps(ctx,
+			attachments, artifactSource, _, artifactCurrent = b.resumedArtifactsReviewed(ctx,
 				feishuMapping{Key: key, Scope: scope}, conversation.ShellJobScope{Key: key, Generation: generation},
 				origin, "\x00restart\x00"+turnID, queueTurn, func(request context.Context) bool {
 					return queueTurn.owns(request, scope)
-				}, restartEvaluated, restartSavedSources)
+				}, restartEvaluated, restartSavedSources, nil, restartReview)
 		}
 		if attachments == nil {
 			return stripArtifactDirectives(text)
@@ -578,6 +586,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	var originalAttachmentSource incoming
 	var originalCurrent func(context.Context) bool
 	var refreshOriginal func(context.Context, int64)
+	var originalReview *conversation.DeliveryReview
 	var savedSources []string
 	var evaluated int64
 	var silentReason string
@@ -626,7 +635,8 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	modelCtx = conversation.WithPreservedReplyWhitespace(modelCtx)
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		if claimedID.Load() == 0 {
+		text, permitted := originalReview.FilterReply(text)
+		if claimedID.Load() == 0 || !permitted {
 			return stripArtifactDirectives(text)
 		}
 		if refreshOriginal != nil {
@@ -647,19 +657,21 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		task := conversation.ShellJobScope{Key: key, Generation: generation}
 		suffix := "\x00ticker\x00" + turnID
 		owns := func(request context.Context) bool { return queueTurn.owns(request, scope) }
-		turn, source, inputs, current := b.resumedArtifacts(ctx, wake.mapping, task, origin, suffix, queueTurn, owns)
+		var review *conversation.DeliveryReview
+		turn, source, inputs, current := b.resumedArtifacts(ctx, wake.mapping, task, origin, suffix, queueTurn, owns, &review)
 		if turn == nil {
 			return "", nil
 		}
-		return conversation.ResumedDeliveryEvidence(inputs), func(id int64) {
+		return review.Evidence(inputs), func(id int64) {
+			originalReview = review
 			originalAttachmentTurn, originalAttachmentSource, originalCurrent = turn, source, current
 			refreshOriginal = func(ctx context.Context, evaluated int64) {
 				if evaluated != id {
 					originalAttachmentTurn = nil
 					return
 				}
-				originalAttachmentTurn, originalAttachmentSource, _, originalCurrent = b.resumedArtifactsWithFollowUps(ctx,
-					wake.mapping, task, origin, suffix, queueTurn, owns, evaluated, savedSources)
+				originalAttachmentTurn, originalAttachmentSource, _, originalCurrent = b.resumedArtifactsReviewed(ctx,
+					wake.mapping, task, origin, suffix, queueTurn, owns, evaluated, savedSources, nil, originalReview)
 			}
 		}
 	})

@@ -20,8 +20,11 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 	for _, tc := range []struct {
 		name, later, followUp         string
 		reset, tried, unrelatedOrigin bool
+		reviewed                      bool
 	}{
 		{name: "original task"},
+		{name: "unrelated saved message", later: "现在是什么版本？", reviewed: true},
+		{name: "continue with same reviewed snapshot", later: "现在是什么版本？", reviewed: true, followUp: "请继续把报告发到这里"},
 		{name: "processed explicit continuation", followUp: "请继续把报告发到这里"},
 		{name: "processed hold", followUp: "先别发"},
 		{name: "explicit continuation cannot replay unknown receipt", followUp: "请继续把报告发到这里", tried: true},
@@ -40,7 +43,7 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 			_, dir := fixtureArtifactTurn(t, registry.Workspace(), incoming{chat: chat})
 			fixtureArtifactPDF(t, registry.Workspace(), filepath.Join(dir, "report.pdf"), 1024)
 			api := new(artifactFixture)
-			wantContext := !tc.reset && !tc.unrelatedOrigin && tc.later == ""
+			wantContext := !tc.reset && !tc.unrelatedOrigin
 			modelCalls := 0
 			var q *inbox
 			b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), registry: registry, artifactAPI: api.client(t, chat),
@@ -60,6 +63,8 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 						prior = messages[len(messages)-2]
 					}
 					assert.Equal(t, wantContext, strings.Contains(prior.Content, "Original texts (JSON):"))
+					_, control, hasReview := strings.Cut(prior.Content, "\n<!-- flashclaw:delivery-review ")
+					assert.Equal(t, tc.later != "" && wantContext, hasReview)
 					if wantContext {
 						assert.Equal(t, "user", prior.Role)
 					}
@@ -75,7 +80,11 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 					if tc.followUp == "先别发" {
 						return conversation.FilterFinalReply(ctx, "收到，先不发。"), nil
 					}
-					return conversation.FilterFinalReply(ctx, artifactFinalText("报告已就绪", "document", "work/report.pdf")), nil
+					text := artifactFinalText("报告已就绪", "document", "work/report.pdf")
+					if tc.reviewed {
+						text = "<!-- flashclaw:delivery-review " + control + "\n" + text
+					}
+					return conversation.FilterFinalReply(ctx, text), nil
 				}),
 			}
 			identity := feishuIdentity(mapping.Scope)
@@ -112,7 +121,7 @@ func TestFeishuRestartDeliversOriginalArtifact(t *testing.T) {
 			b.loadRestartWork(ctx, q)
 			q.workers.Wait()
 			assert.Equal(t, 1, modelCalls, "the claimed restart must actually resume")
-			if wantContext && !tc.tried && tc.followUp != "先别发" {
+			if wantContext && (tc.later == "" || tc.reviewed) && !tc.tried && tc.followUp != "先别发" {
 				assert.Contains(t, api.kinds(), "upload_file")
 				assert.Contains(t, api.kinds(), "file")
 				assert.Equal(t, []int64{1024}, api.uploadSizes)

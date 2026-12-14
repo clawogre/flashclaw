@@ -127,10 +127,13 @@ func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T
 
 func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 	for _, tc := range []struct {
-		name, followUp     string
-		hold, reset, tried bool
+		name, followUp, later string
+		reviewed              bool
+		hold, reset, tried    bool
 	}{
 		{name: "original topic"},
+		{name: "unrelated saved message", later: "现在是什么版本？", reviewed: true},
+		{name: "saved hold is not unrelated", later: "先别发"},
 		{name: "already queued explicit continuation", followUp: "Please still send the report here."},
 		{name: "processed hold", followUp: "先别发"},
 		{name: "explicit continuation cannot replay unknown receipt", followUp: "Please still send the report here.", tried: true},
@@ -147,6 +150,12 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 			origin, err := store.BeginUserTurn(ctx, key, input, "")
 			require.NoError(t, err)
 			require.NoError(t, store.FinalizeUnfinishedEpochTurn(ctx, key, origin))
+			if tc.later != "" {
+				row, err := store.BeginUserTurn(ctx, key, conversation.UserInput{Text: tc.later,
+					Authored: &conversation.AuthoredInput{MessageID: "19", Text: tc.later}}, "")
+				require.NoError(t, err)
+				require.NoError(t, store.FinishTurn(ctx, key, row, "收到"))
+			}
 			generation, err := store.ShellGeneration(ctx, key)
 			require.NoError(t, err)
 			if tc.reset {
@@ -182,10 +191,14 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 				last := messages[len(messages)-1]
 				assert.Equal(t, "system", last.Role)
 				assert.Equal(t, conversation.ActiveRestartEvent(ctx), last.Content)
+				var control string
 				if !tc.reset && tc.followUp == "" {
 					prior := messages[len(messages)-2]
 					assert.Equal(t, "user", prior.Role)
 					assert.Contains(t, prior.Content, "Original texts (JSON):")
+					var hasReview bool
+					_, control, hasReview = strings.Cut(prior.Content, "\n<!-- flashclaw:delivery-review ")
+					assert.Equal(t, tc.later != "", hasReview)
 				}
 				if tc.hold {
 					require.True(t, queue.enqueue(incoming{messageID: 18, text: "Hold the delivery."}))
@@ -199,7 +212,11 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 				if tc.followUp == "先别发" {
 					return conversation.FilterFinalReply(ctx, "收到，先不发。"), nil
 				}
-				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+				text := "Report ready.\n\n" + testAttachmentMarker("document", "media/outbound/report.txt", "")
+				if tc.reviewed {
+					text = "<!-- flashclaw:delivery-review " + control + "\n" + text
+				}
+				return conversation.FilterFinalReply(ctx, text), nil
 			}}
 			logger := zap.NewNop()
 			marker.Resume(ctx, logger, owns, func(context.Context, conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
@@ -208,7 +225,7 @@ func TestTelegramRestartDeliversOriginalArtifact(t *testing.T) {
 				serveTurn(ctx, bot, key, conversation.New(model, store, key), queue, incoming{restart: true}, logger, media, nil)
 			})
 			var want int32
-			if !tc.hold && !tc.reset && !tc.tried && tc.followUp != "先别发" {
+			if (tc.later == "" || tc.reviewed) && !tc.hold && !tc.reset && !tc.tried && tc.followUp != "先别发" {
 				want = 1
 			}
 			assert.Equal(t, want, sent.Load())
@@ -220,8 +237,12 @@ func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T)
 	for _, tc := range []struct {
 		name, newer, followUp               string
 		referenceOnly, priorAttempt, revoke bool
+		reviewed                            bool
 	}{
 		{name: "original request"},
+		{name: "unrelated saved message", newer: "现在是什么版本？", reviewed: true},
+		{name: "continue with same reviewed snapshot", newer: "现在是什么版本？", reviewed: true, followUp: "Please still send the report here."},
+		{name: "review does not replay unknown receipt", newer: "现在是什么版本？", reviewed: true, priorAttempt: true},
 		{name: "processed continuation", followUp: "Please still send the report here."},
 		{name: "processed correction", followUp: "先别发"},
 		{name: "processed continuation cannot replay unknown receipt", followUp: "Please still send the report here.", priorAttempt: true},
@@ -279,8 +300,10 @@ func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T)
 			queue := newTopicInbox()
 			model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
 				require.NotEmpty(t, messages)
-				assert.Equal(t, tc.newer == "" && !tc.referenceOnly,
-					strings.Contains(messages[len(messages)-1].Content, "Original texts (JSON):"))
+				evidence := messages[len(messages)-1].Content
+				assert.Equal(t, !tc.referenceOnly, strings.Contains(evidence, "Original texts (JSON):"))
+				_, control, hasReview := strings.Cut(evidence, "\n<!-- flashclaw:delivery-review ")
+				assert.Equal(t, tc.newer != "", hasReview)
 				if tc.revoke {
 					allowed.Store(false)
 				}
@@ -294,11 +317,15 @@ func TestTelegramIndependentTickerDeliversAlreadyRequestedArtifact(t *testing.T)
 				if tc.followUp == "先别发" {
 					return conversation.FilterFinalReply(ctx, "收到，先不发。"), nil
 				}
-				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+				text := "Report ready.\n\n" + testAttachmentMarker("document", "media/outbound/report.txt", "")
+				if tc.reviewed {
+					text = "<!-- flashclaw:delivery-review " + control + "\n" + text
+				}
+				return conversation.FilterFinalReply(ctx, text), nil
 			}}
 			serveTurn(ctx, bot, key, conversation.New(model, store, key), queue, incoming{ticker: &tickerNotice{}}, zap.NewNop(), media, nil)
 			var want int32
-			if tc.newer == "" && !tc.referenceOnly && !tc.priorAttempt && !tc.revoke && tc.followUp != "先别发" {
+			if (tc.newer == "" || tc.reviewed) && !tc.referenceOnly && !tc.priorAttempt && !tc.revoke && tc.followUp != "先别发" {
 				want = 1
 			}
 			assert.Equal(t, want, sent.Load())

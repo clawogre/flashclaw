@@ -123,11 +123,13 @@ func TestFeishuIndependentTimerAttachmentNeedsSavedRequest(t *testing.T) {
 
 func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 	for _, tc := range []struct {
-		name, followUp     string
-		held, priorAttempt bool
+		name, followUp, later  string
+		priorAttempt, reviewed bool
 	}{
 		{name: "original request"},
-		{name: "latest message says hold", held: true},
+		{name: "latest message says hold", later: "先别发"},
+		{name: "unrelated saved message", later: "现在是什么版本？", reviewed: true},
+		{name: "continue with same reviewed snapshot", later: "现在是什么版本？", reviewed: true, followUp: "Please still send the report here."},
 		{name: "processed continuation", followUp: "Please still send the report here."},
 		{name: "processed correction", followUp: "先别发"},
 		{name: "processed continuation cannot replay unknown receipt", followUp: "Please still send the report here.", priorAttempt: true},
@@ -144,8 +146,8 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 			})
 			_, err := conversation.New(setup, bound.History, mapping.Key).ReplyWithInput(ctx, origin)
 			require.NoError(t, err)
-			if tc.held {
-				id, err := bound.History.BeginUserTurn(ctx, mapping.Key, conversation.UserInput{Text: "先别发", Authored: &conversation.AuthoredInput{MessageID: "om_hold", Text: "先别发"}}, "")
+			if tc.later != "" {
+				id, err := bound.History.BeginUserTurn(ctx, mapping.Key, conversation.UserInput{Text: tc.later, Authored: &conversation.AuthoredInput{MessageID: "om_later", Text: tc.later}}, "")
 				require.NoError(t, err)
 				require.NoError(t, bound.History.FinishTurn(ctx, mapping.Key, id, "收到"))
 			}
@@ -172,7 +174,9 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 						return "", err
 					}
 					require.Len(t, inputs, 1)
-					assert.Equal(t, !tc.held, strings.Contains(inputs[0], "Original texts (JSON):"))
+					assert.Contains(t, inputs[0], "Original texts (JSON):")
+					_, control, hasReview := strings.Cut(inputs[0], "\n<!-- flashclaw:delivery-review ")
+					assert.Equal(t, tc.later != "", hasReview)
 					work, release, err := conversation.DispatchModelRequest(ctx)
 					if err != nil {
 						return "", err
@@ -190,7 +194,11 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 					if tc.followUp == "先别发" {
 						return conversation.FilterFinalReply(work, "收到，先不发。"), nil
 					}
-					return conversation.FilterFinalReply(work, artifactFinal("document", "report.pdf")), nil
+					text := artifactFinal("document", "report.pdf")
+					if tc.reviewed {
+						text = "<!-- flashclaw:delivery-review " + control + "\n" + text
+					}
+					return conversation.FilterFinalReply(work, text), nil
 				}),
 			}
 			q = newInbox(ctx, b.cfg, b.turn)
@@ -199,7 +207,7 @@ func TestFeishuIndependentTimerDeliversAlreadyRequestedArtifact(t *testing.T) {
 			require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
 			q.workers.Wait()
 			want := []string{"post"}
-			if !tc.held && !tc.priorAttempt && tc.followUp != "先别发" {
+			if (tc.later == "" || tc.reviewed) && !tc.priorAttempt && tc.followUp != "先别发" {
 				want = append(want, "upload_file", "file")
 			}
 			assert.Equal(t, want, fixture.kinds())
