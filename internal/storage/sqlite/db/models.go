@@ -112,6 +112,11 @@ type ShellJob struct {
 	OriginTurnID      int64
 }
 
+type TelegramArtifactAttempt struct {
+	ConversationID  int64
+	SourceMessageID int64
+}
+
 type TickerEvent struct {
 	ID                int64
 	ConversationID    int64

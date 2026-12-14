@@ -69,6 +69,26 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 	}
 
 	logBatch("prepare", "ready")
+	guard, _ := ctx.Value(attachmentSendGuardKey{}).(*attachmentSendGuard)
+	checked := func() bool { return guard == nil || guard.verify == nil || guard.verify(ctx) }
+	if guard != nil {
+		var claimErr error
+		if !checked() {
+			claimErr = errTelegramAttachmentScopeChanged
+		} else {
+			claimErr = guard.claim(ctx)
+		}
+		if claimErr != nil {
+			logBatch("delivery", "not_started", zap.String("reason", "source_unavailable_or_already_registered"), zap.Error(claimErr))
+			_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
+			return attachmentResumePaused, replyErr
+		}
+	}
+	if !checked() {
+		logBatch("delivery", "not_started", zap.String("reason", "source_changed"))
+		_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
+		return attachmentResumePaused, replyErr
+	}
 	var msg *models.Message
 	// For a small photo set preserve the existing inline presentation. Larger
 	// sets use individual requests, so no batch count or size rejects delivery.
@@ -80,6 +100,10 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 			logBatch("rich_photo_upload", "attempted", zap.Int("attempt", attempt))
 		})
 		msg, err = sendRichPhotoReply(uploadCtx, b, k, reply, files, batch)
+		if errors.Is(err, errTelegramAttachmentScopeChanged) {
+			logBatch("rich_photo_upload", "not_attempted", zap.String("reason", "source_changed"))
+			return attachmentResumePaused, nil
+		}
 		if reason := finalReplyFallbackReason(err); reason != "" && ctx.Err() == nil {
 			logBatch("rich_photo_upload", "fallback", zap.String("reason", reason), zap.Int("attempt_count", observation.count()))
 			logger.Warn("Telegram rejected the rich photo reply", zap.String("reason", reason))
@@ -139,8 +163,22 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		logBatch("delivery", outcome, zap.Int("confirmed_files", confirmedFiles),
 			zap.Int("unconfirmed_files", attemptedFiles-confirmedFiles), zap.Int("not_attempted_files", len(files)-attemptedFiles))
 	}
+	pause := func() string {
+		if attemptedFiles != 0 {
+			return attachmentResumePartial
+		}
+		return attachmentResumePaused
+	}
 	for _, file := range files {
+		if !checked() {
+			logDelivery("source_changed")
+			return pause(), nil
+		}
 		confirmed, attempted, err := sendSeparateAttachment(ctx, b, k, file)
+		if errors.Is(err, errTelegramAttachmentScopeChanged) && !attempted {
+			logDelivery("source_changed")
+			return pause(), nil
+		}
 		if attempted {
 			attemptedFiles++
 		}

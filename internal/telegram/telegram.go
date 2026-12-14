@@ -795,7 +795,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			answered.close(ctx, b, selected, logger)
 		}
 		if item.completion != nil {
-			serveShellCompletion(ctx, b, session, queue, item.completion, active, logger)
+			serveShellCompletion(ctx, b, session, queue, item.completion, active, logger, media)
 			preferShell = false
 		} else {
 			var sent *pendingQuestion
@@ -930,6 +930,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			return tickers.manage(ctx, cmd)
 		})
 	}
+	sourceIDs := item.attachmentSourceIDs()
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
 		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
@@ -953,6 +954,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	})
 	modelCtx = conversation.WithFollowUpObserver(modelCtx, func() {
 		for _, followUp := range persistableFollowUps {
+			sourceIDs = append(sourceIDs, followUp.attachmentSourceIDs()...)
 			logTelegramItem(ctx, k, followUp, "follow_up", "saved")
 			if followUp.messageID != 0 {
 				markReceived(turnCtx, b, k, followUp.messageID)
@@ -1160,6 +1162,19 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	if item.restart && (recovery.authorized == nil || !recovery.authorized(deliveryCtx)) {
 		return nil, active
+	}
+	if len(reply.attachments) != 0 && len(sourceIDs) != 0 {
+		if completions := shellCompletionsIn(ctx); completions != nil {
+			if store, ok := completions.store.(attachmentAttemptStore); ok {
+				reply.attachmentGuard = &attachmentSendGuard{claim: func(ctx context.Context) error {
+					generation, err := store.ShellGeneration(ctx, k)
+					if err != nil {
+						return err
+					}
+					return store.ClaimTelegramArtifactAttempt(ctx, conversation.ShellJobScope{Key: k, Generation: generation}, sourceIDs)
+				}}
+			}
+		}
 	}
 	completed = deliverTurn(deliveryCtx, b, k, "answer", reply, err, turnID, turnLogger)
 	if completed && err == nil {

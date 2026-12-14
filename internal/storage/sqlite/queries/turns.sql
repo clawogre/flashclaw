@@ -63,3 +63,10 @@ SELECT CAST(EXISTS (
     WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id>sqlc.arg(origin_turn_id)
       AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
 ) AS INTEGER);
+
+-- name: ClaimTelegramArtifactAttempt :execrows
+INSERT INTO telegram_artifact_attempts (conversation_id,source_message_id)
+SELECT c.id,CAST(sqlc.arg(source_message_id) AS INTEGER)
+FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
+WHERE h.channel='telegram' AND c.id=sqlc.arg(conversation_id) AND c.generation=sqlc.arg(generation)
+ON CONFLICT DO NOTHING;

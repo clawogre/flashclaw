@@ -113,7 +113,7 @@ func reportShellCompletion(report func(progressLine), event conversation.ShellCo
 	}
 }
 
-func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, active *pendingQuestion, logger *zap.Logger) {
+func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation.Session, queue *topicInbox, notice *shellCompletionNotice, active *pendingQuestion, logger *zap.Logger, media *mediaTransport) {
 	turnID := generatedid.New(generatedid.Turn)
 	ctx = queue.beginDebugTurn(ctx, 0, turnID)
 	defer queue.finishDebugTurn()
@@ -183,8 +183,20 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		}
 	})
 	var reply finalReply
+	var attachments *mediaTransport
+	if media != nil {
+		inputs, guard := completionAttachments(modelCtx, queue, notice, completions, owns)
+		if guard != nil {
+			attachments, reply.attachmentGuard = media, guard
+			modelCtx = conversation.WithResumedDelivery(modelCtx, inputs)
+		}
+	}
 	modelCtx = conversation.WithFinalReplyFilter(modelCtx, func(text string) string {
-		return reply.prepareAttachments(text, nil)
+		// A newly claimed unrelated event cannot authorize delivery.
+		if len(jobIDs) != 1 {
+			return reply.prepareAttachments(text, nil)
+		}
+		return reply.prepareAttachments(text, attachments)
 	})
 	reply.text, err = session.ReplyToClaimedShellCompletion(modelCtx, notice.turnID, notice.event)
 	cancel()
@@ -214,6 +226,10 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		logOutcome("shell completion delivery skipped", zap.String("reason", "scope_authorization_failed"))
 		return
 	}
+	if len(reply.attachments) != 0 && !savedFinal {
+		reply.attachments = nil
+		reply.attachmentNotice = attachmentResumePaused
+	}
 	var attempted bool
 	reply.onSendResult = func(message *models.Message, err error) {
 		attempted = true
@@ -224,7 +240,7 @@ func serveShellCompletion(ctx context.Context, b *bot.Bot, session *conversation
 		logOutcome("shell completion delivery acknowledged", zap.Int("message_id", message.ID))
 	}
 	completed = deliverTurn(delivery, b, notice.scope.Key, "answer", reply, nil, turnID, logger)
-	if !attempted {
+	if !attempted && len(reply.attachments) == 0 {
 		logOutcome("shell completion delivery skipped", zap.String("reason", "delivery_not_started"), zap.Error(delivery.Err()))
 	}
 }

@@ -20,6 +20,7 @@ type finalReply struct {
 	media            *mediaTransport
 	attachments      []outboundAttachment
 	attachmentNotice string
+	attachmentGuard  *attachmentSendGuard
 	onSendResult     func(*models.Message, error)
 }
 
@@ -41,6 +42,9 @@ func (reply *finalReply) prepareAttachments(text string, media *mediaTransport) 
 
 func (reply finalReply) send(ctx context.Context, b *bot.Bot, k conversation.Key, logger *zap.Logger) (string, error) {
 	if len(reply.attachments) != 0 {
+		if reply.attachmentGuard != nil {
+			ctx = context.WithValue(ctx, attachmentSendGuardKey{}, reply.attachmentGuard)
+		}
 		return reply.media.sendFinalAttachments(ctx, b, k, reply.text, reply.attachments, logger)
 	}
 	message, err := sendFinalReply(ctx, b, k, reply.text, logger)

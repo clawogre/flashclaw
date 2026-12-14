@@ -51,6 +51,28 @@ func (q *Queries) AppendToolRound(ctx context.Context, arg AppendToolRoundParams
 	return err
 }
 
+const claimTelegramArtifactAttempt = `-- name: ClaimTelegramArtifactAttempt :execrows
+INSERT INTO telegram_artifact_attempts (conversation_id,source_message_id)
+SELECT c.id,CAST(?1 AS INTEGER)
+FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
+WHERE h.channel='telegram' AND c.id=?2 AND c.generation=?3
+ON CONFLICT DO NOTHING
+`
+
+type ClaimTelegramArtifactAttemptParams struct {
+	SourceMessageID int64
+	ConversationID  int64
+	Generation      int64
+}
+
+func (q *Queries) ClaimTelegramArtifactAttempt(ctx context.Context, arg ClaimTelegramArtifactAttemptParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, claimTelegramArtifactAttempt, arg.SourceMessageID, arg.ConversationID, arg.Generation)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected()
+}
+
 const finishTurn = `-- name: FinishTurn :execrows
 UPDATE turns SET state=?1, final_text=?2, ended_at=?3
 WHERE id=?4 AND conversation_id=?5 AND state='running'

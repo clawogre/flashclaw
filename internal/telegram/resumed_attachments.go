@@ -1,0 +1,109 @@
+package telegram
+
+import (
+	"context"
+	"errors"
+	"strconv"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+)
+
+type attachmentAttemptStore interface {
+	ShellGeneration(context.Context, conversation.Key) (int64, error)
+	ClaimTelegramArtifactAttempt(context.Context, conversation.ShellJobScope, []int64) error
+}
+
+type resumedAttachmentStore interface {
+	attachmentAttemptStore
+	ClaimedShellOrigin(context.Context, conversation.ShellJobScope, string) (int64, error)
+	HasNewerAuthoredInput(context.Context, conversation.Key, int64) (bool, error)
+	AuthoredInputsForTurn(context.Context, conversation.ShellJobScope, int64) ([]conversation.AuthoredInput, error)
+}
+
+const attachmentResumePartial = "⚠️ 已停止发送剩余附件：原交付条件发生变化。请以原话题已收到的文件为准。"
+
+const attachmentResumePaused = "⚠️ 附件未发送：无法核实原交付条件，或同一任务已有投递尝试。若此前回执不明，请先检查原话题。"
+
+var errTelegramAttachmentScopeChanged = errors.New("attachment source changed before Telegram dispatch")
+
+type attachmentSendGuardKey struct{}
+
+type attachmentSendGuard struct {
+	verify func(context.Context) bool
+	claim  func(context.Context) error
+}
+
+func (q *topicInbox) hasPendingUserInput() bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.pending.isUserInput() {
+		return true
+	}
+	for _, item := range q.items {
+		if item.isUserInput() {
+			return true
+		}
+	}
+	return false
+}
+
+func completionAttachments(ctx context.Context, queue *topicInbox, notice *shellCompletionNotice, completions *topicShellCompletions, owns func(context.Context) bool) ([]conversation.AuthoredInput, *attachmentSendGuard) {
+	if completions == nil || !owns(ctx) {
+		return nil, nil
+	}
+	store, ok := completions.store.(resumedAttachmentStore)
+	if !ok {
+		return nil, nil
+	}
+	origin, err := store.ClaimedShellOrigin(ctx, notice.scope, notice.event.ID)
+	if err != nil || origin == 0 {
+		return nil, nil
+	}
+	verify := func(request context.Context) bool {
+		if !owns(request) || queue.hasPendingUserInput() {
+			return false
+		}
+		current, err := store.ClaimedShellOrigin(request, notice.scope, notice.event.ID)
+		if err != nil || current != origin {
+			return false
+		}
+		newer, err := store.HasNewerAuthoredInput(request, notice.scope.Key, origin)
+		return err == nil && !newer
+	}
+	if !verify(ctx) {
+		return nil, nil
+	}
+	inputs, err := store.AuthoredInputsForTurn(ctx, notice.scope, origin)
+	if err != nil || len(inputs) == 0 {
+		return nil, nil
+	}
+	ids := make([]int64, 0, len(inputs))
+	for _, input := range inputs {
+		id, err := strconv.ParseInt(input.MessageID, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, nil
+		}
+		ids = append(ids, id)
+	}
+	return inputs, &attachmentSendGuard{verify: verify, claim: func(ctx context.Context) error {
+		if !verify(ctx) {
+			return sqlite.ErrNotFound
+		}
+		return store.ClaimTelegramArtifactAttempt(ctx, notice.scope, ids)
+	}}
+}
+
+func (item incoming) attachmentSourceIDs() []int64 {
+	if item.album != nil {
+		var ids []int64
+		for _, member := range item.album.members {
+			ids = append(ids, member.attachmentSourceIDs()...)
+		}
+		return ids
+	}
+	if item.messageID > 0 && (item.directText || item.artifactText) && item.isUserInput() && item.callback == nil && item.menuClick == nil {
+		return []int64{int64(item.messageID)}
+	}
+	return nil
+}

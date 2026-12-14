@@ -1,0 +1,108 @@
+package telegram
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/go-telegram/bot/models"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
+	"flashclaw/internal/storage/sqlite"
+)
+
+func TestTelegramIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) {
+	for _, tc := range []struct {
+		name, newer                                       string
+		pendingHold, priorAttempt, referenceOnly, revoked bool
+	}{
+		{name: "delivery without new message"},
+		{name: "saved path only instruction", newer: "只给路径"},
+		{name: "saved recipient change", newer: "发到另一个话题"},
+		{name: "queued hold", pendingHold: true},
+		{name: "earlier uncertain attempt", priorAttempt: true},
+		{name: "reference only", referenceOnly: true},
+		{name: "revoked during generation", revoked: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := tickerTestKey
+			lane := openTestLane(t, key)
+			store := lane.History
+			ctx := withTopicShellCompletions(t.Context(), store, key)
+			generation, err := store.ShellGeneration(ctx, key)
+			require.NoError(t, err)
+			scope := conversation.ShellJobScope{Key: key, Generation: generation}
+			var jobs sqlite.ChannelJobs
+			jobs.Bind(lane.ChannelSession)
+			jobID := generatedid.New(generatedid.Job)
+			initial := conversation.UserInput{Text: "Prepare a report."}
+			if !tc.referenceOnly {
+				initial.Authored = &conversation.AuthoredInput{MessageID: "17", Text: initial.Text}
+			}
+			session := conversation.New(testTimerModel{func(ctx context.Context, _ []conversation.Message) (string, error) {
+				created, err := jobs.CreateShellJob(ctx, scope, jobID, "synthetic fixture")
+				require.NoError(t, err)
+				require.True(t, created)
+				return "Started", nil
+			}}, store, key)
+			_, err = session.ReplyWithInput(ctx, initial)
+			require.NoError(t, err)
+			if tc.newer != "" {
+				row, err := store.BeginUserTurn(ctx, key, conversation.UserInput{Text: tc.newer,
+					Authored: &conversation.AuthoredInput{MessageID: "18", Text: tc.newer}}, "")
+				require.NoError(t, err)
+				require.NoError(t, store.FinishTurn(ctx, key, row, "收到"))
+			}
+			if tc.priorAttempt {
+				require.NoError(t, store.ClaimTelegramArtifactAttempt(ctx, scope, []int64{17}))
+			}
+			require.NoError(t, jobs.SaveShellJob(ctx, scope, conversation.ShellJob{ID: jobID, State: conversation.ShellExited, ExitCode: new(0)}))
+			notice, err := shellCompletionsIn(ctx).claimNext(ctx)
+			require.NoError(t, err)
+			require.NotNil(t, notice)
+			queue := newTopicInbox()
+			allowed := true
+			ctx = context.WithValue(ctx, recoveryWorkKey{}, recoveryWork{authorized: func(context.Context) bool { return allowed }})
+			media := attachmentTestWorkspace(t, map[string]string{"report.txt": "original bytes"})
+			var sent atomic.Int32
+			bot := attachmentTestBot(t, func(method string, req *http.Request) (*http.Response, error) {
+				w := httptest.NewRecorder()
+				receipt := models.Message{ID: 50, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: key.ThreadID > 0, MessageThreadID: key.ThreadID}
+				if method == "sendDocument" {
+					checkAttachmentTopic(t, method, req, key)
+					assert.Equal(t, "original bytes", testMultipartFile(t, req, "document").content)
+					sent.Add(1)
+					receipt.Document = &models.Document{FileID: "document_fixture"}
+				}
+				telegramOK(w, receipt)
+				return w.Result(), nil
+			})
+			model := testTimerModel{func(ctx context.Context, messages []conversation.Message) (string, error) {
+				assert.Equal(t, tc.newer == "" && !tc.referenceOnly,
+					strings.Contains(messages[len(messages)-1].Content, "Original texts (JSON):"))
+				if tc.pendingHold {
+					require.True(t, queue.enqueue(incoming{messageID: 18, text: "先别发"}))
+				}
+				if tc.revoked {
+					allowed = false
+				}
+				conversation.MarkValidatedFinal(ctx)
+				return conversation.FilterFinalReply(ctx, "Report ready.\n\n"+testAttachmentMarker("document", "media/outbound/report.txt", "")), nil
+			}}
+			serveShellCompletion(ctx, bot, conversation.New(model, store, key), queue, notice, nil, zap.NewNop(), media)
+			var want int32
+			if tc.newer == "" && !tc.pendingHold && !tc.priorAttempt && !tc.referenceOnly && !tc.revoked {
+				want = 1
+				require.ErrorIs(t, store.ClaimTelegramArtifactAttempt(ctx, scope, []int64{17}), sqlite.ErrTelegramArtifactAttemptExists)
+			}
+			assert.Equal(t, want, sent.Load())
+		})
+	}
+}

@@ -136,13 +136,20 @@ func reserveProgressVersion(ctx context.Context, chatID int64) (progressVersion,
 }
 
 func queueTelegramMessage(ctx context.Context, chatID int64, kind outboxOperationKind, timeout time.Duration, progress progressVersion, attempt func(context.Context) (*models.Message, error)) (*models.Message, error) {
-	if observation, _ := ctx.Value(telegramRequestObservationKey{}).(*telegramRequestObservation); observation != nil {
+	observation, _ := ctx.Value(telegramRequestObservationKey{}).(*telegramRequestObservation)
+	if observation != nil {
 		defer observation.seal()
+	}
+	guard, _ := ctx.Value(attachmentSendGuardKey{}).(*attachmentSendGuard)
+	upload := kind == outboxSendPhoto || kind == outboxSendDocument || kind == outboxSendRich && ctx.Value(richPhotoUploadKey{}) != nil
+	if observation != nil || guard != nil && upload {
 		send := attempt
 		attempt = func(request context.Context) (*models.Message, error) {
-			if !observation.begin() {
-				// The caller already returned on cancellation. If it won the
-				// race to the attempt boundary, don't enter the SDK late.
+			if upload && guard != nil && guard.verify != nil && !guard.verify(request) {
+				return nil, errTelegramAttachmentScopeChanged
+			}
+			if observation != nil && !observation.begin() {
+				// Cancellation won the race to the attempt boundary.
 				return nil, context.Canceled
 			}
 			return send(request)
