@@ -27,7 +27,8 @@ func TestTelegramTickerCommandAuthorityAndDelivery(t *testing.T) {
 	lane := bindTestLane(t, database, channels, tickerTestKey)
 	ctx, requests, provider := tickerTestModel(t, "openai")
 	queue, outputs, tickers := startTickerTopic(t, ctx, provider, lane.History, lane.History)
-	require.True(t, queue.enqueue(incoming{messageID: 1, directText: true, text: "Run the synthetic command in three minutes"}))
+	const request = "Run the synthetic command in three minutes"
+	require.True(t, queue.enqueue(incoming{messageID: 1, directText: true, text: request, artifactBody: request}))
 	first := waitTicker(t, ctx, requests)
 	const args = `{"action":"set","name":"shell","interval":"3m","expires_in":"3m","description":"synthetic fixture","command":"  synthetic-telegram-command\n# *fixture*  "}`
 	first.reply <- tickerTestResponse{calls: []tickerTestCall{{"set", "manage_ticker", args}}}
