@@ -125,13 +125,6 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 			zap.String("stage", "bind_tickers"), zap.String("reason", "scope_authorization_failed"), zap.Error(err))
 		return err
 	}
-	modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
-		current, err := bound.ShellGeneration(ctx, mapping.Key)
-		if err != nil || current != generation {
-			return conversation.TickerResult{}, errors.New("shell session is unavailable or has changed")
-		}
-		return cmd.Execute(ctx, bound, mapping.Key, time.Now())
-	})
 	jobScope := conversation.ShellJobScope{Key: mapping.Key, Generation: generation}
 	verifyScope := func(ctx context.Context) error {
 		current, err := bound.ShellGeneration(ctx, mapping.Key)
@@ -143,6 +136,12 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 		}
 		return nil
 	}
+	modelCtx = tools.WithTickerManager(modelCtx, func(ctx context.Context, cmd conversation.TickerCommand) (conversation.TickerResult, error) {
+		if err := verifyScope(ctx); err != nil {
+			return conversation.TickerResult{}, errors.New("shell session is unavailable or has changed")
+		}
+		return cmd.Execute(ctx, bound, mapping.Key, time.Now())
+	})
 	modelCtx = b.bindShellQuery(modelCtx, jobScope, mapping.Scope)
 	modelCtx = tools.WithFeishuFileTools(modelCtx, b.registry, func(ctx context.Context) bool {
 		return verifyScope(ctx) == nil
