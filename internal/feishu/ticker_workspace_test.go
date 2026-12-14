@@ -59,9 +59,9 @@ func TestFeishuTickerWorkspaceTools(t *testing.T) {
 			defer executor.Close()
 			owned := generatedid.New(generatedid.Job)
 			seedNamedFeishuShell(t, store, mapping, owned, "timer fixture job", 17)
-			other := seedShellRecoveryMapping(t, store, "oc_another", false)
+			foreignMapping := seedShellRecoveryMapping(t, store, "oc_another", false)
 			foreign := generatedid.New(generatedid.Job)
-			seedNamedFeishuShell(t, store, other, foreign, "not this timer's job", 4)
+			seedNamedFeishuShell(t, store, foreignMapping, foreign, "not this timer's job", 4)
 			query := func(ctx context.Context, id string) string {
 				return tools.ForTurn(ctx, nil).Execute(ctx, "query_shell", fmt.Sprintf(`{"id":%q}`, id)).Output
 			}
