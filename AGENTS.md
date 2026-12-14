@@ -28,4 +28,4 @@ Go 代码用制表符缩进，包名沿用简短小写风格。用 `goimportsrev
 
 ## 提交与 Pull Request
 
-提交标题用简短英文祈使句，例如 `Run shell commands through login Bash`。PR 通常合入 `main`，说明行为变化和验证结果，按需关联 issue。涉及 Telegram 展示的变更可附脱敏截图。代理提交、推送或改写历史前须获得明确授权。
+提交标题用简短英文祈使句，例如 `Run shell commands through login Bash`。PR 通常合入 `main`，说明行为变化和验证结果，按需关联 issue。涉及 Telegram 展示的变更可附脱敏截图。用户要求修复并提 PR 时，提交和推送本次改动是完成该任务的步骤，无须分别请示。只要求本地改动时不推送；不将提 PR 的授权扩大为改写历史、合并、发版或部署。

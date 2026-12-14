@@ -24,7 +24,7 @@ const ExecShellName = "exec_shell"
 
 var execShellDefinition = Definition{
 	Name:        ExecShellName,
-	Description: "Execute one authorized command with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if still running after 8 seconds. If capacity is full, the command is not started. Use query_shell with the job ID.",
+	Description: "Execute one command requested by the user or needed to complete an already authorized task. Runs with Bash login startup in the workspace, using the service account and its inherited HOME. Returns the exit code and bounded stdout and stderr, or a job ID if still running after 8 seconds. If capacity is full, the command is not started. Use query_shell with the job ID.",
 	Parameters:  shellParameters,
 }
 

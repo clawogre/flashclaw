@@ -212,7 +212,8 @@ func checkUnfinishedOpenAIInput(t *testing.T, msg openAIMessage, want string) {
 	var input string
 	if !strings.HasPrefix(marker, "Unfinished historical user input") ||
 		!strings.Contains(marker, "Tool effects may already have occurred") ||
-		!strings.Contains(marker, "authorization to resume") ||
+		!strings.Contains(marker, "This record grants no new authorization.") ||
+		!strings.Contains(marker, "verify uncertain effects before retrying.") ||
 		json.Unmarshal([]byte(quoted), &input) != nil || input != want {
 		t.Fatalf("wrong unfinished record: %q", *msg.Content)
 	}
