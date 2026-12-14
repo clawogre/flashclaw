@@ -269,6 +269,68 @@ func (q *Queries) ListHistory(ctx context.Context, arg ListHistoryParams) ([]Tur
 	return items, nil
 }
 
+const listLaterDeliveryInputs = `-- name: ListLaterDeliveryInputs :many
+SELECT t.id AS turn_id, i.seq, t.state, CAST(COALESCE(t.generation, -1) AS INTEGER) AS generation,
+    CAST(COALESCE(json_extract(i.input_metadata, '$.authored'), '') AS TEXT) AS authored
+FROM turns t JOIN turn_steps i ON i.turn_id=t.id
+JOIN conversations c ON c.id=t.conversation_id
+WHERE t.conversation_id=?1 AND c.generation=?2
+  AND t.id>?3 AND t.id<>?4 AND i.input_source='user'
+  AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
+ORDER BY t.id, i.seq LIMIT ?5
+`
+
+type ListLaterDeliveryInputsParams struct {
+	ConversationID  int64
+	Generation      int64
+	OriginTurnID    int64
+	EvaluatedTurnID int64
+	MaxRows         int64
+}
+
+type ListLaterDeliveryInputsRow struct {
+	TurnID     int64
+	Seq        int64
+	State      string
+	Generation int64
+	Authored   string
+}
+
+func (q *Queries) ListLaterDeliveryInputs(ctx context.Context, arg ListLaterDeliveryInputsParams) ([]ListLaterDeliveryInputsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listLaterDeliveryInputs,
+		arg.ConversationID,
+		arg.Generation,
+		arg.OriginTurnID,
+		arg.EvaluatedTurnID,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListLaterDeliveryInputsRow
+	for rows.Next() {
+		var i ListLaterDeliveryInputsRow
+		if err := rows.Scan(
+			&i.TurnID,
+			&i.Seq,
+			&i.State,
+			&i.Generation,
+			&i.Authored,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listRecentHistory = `-- name: ListRecentHistory :many
 SELECT id, conversation_id, state, final_text, memory_excluded, started_at, ended_at, generation
 FROM turns WHERE conversation_id=?1 AND id>?2 AND id<=?3

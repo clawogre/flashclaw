@@ -54,3 +54,46 @@ func (h *TextHistory) HasOtherNewerAuthoredInput(ctx context.Context, key conver
 	})
 	return found != 0, err
 }
+
+// LaterDeliveryInputs returns the full ordered batch after a verified origin.
+// Missing authorship, an unfinished turn, or a batch that cannot fit in the
+// evidence budget makes the entire review unavailable rather than returning
+// a partial view. The caller may exclude only its own already-evaluated row.
+func (h *TextHistory) LaterDeliveryInputs(ctx context.Context, scope conversation.ShellJobScope, origin, evaluated int64) ([]conversation.LaterDeliveryInput, error) {
+	if err := h.check(ctx, scope.Key); err != nil {
+		return nil, err
+	}
+	if origin <= 0 || (evaluated != 0 && evaluated <= origin) {
+		return nil, ErrNotFound
+	}
+	// These bound the evidence shown to the model, not attachments or uploads.
+	const maxRows, maxBytes = 16, 8 << 10
+	rows, err := h.store.readQueries.ListLaterDeliveryInputs(ctx, db.ListLaterDeliveryInputsParams{
+		ConversationID: h.scope.id, Generation: scope.Generation, OriginTurnID: origin, EvaluatedTurnID: evaluated, MaxRows: maxRows + 1,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read later delivery inputs: %w", err)
+	}
+	generation, err := h.store.readQueries.GetGeneration(ctx, h.scope.id)
+	if err != nil {
+		return nil, fmt.Errorf("read generation for delivery review: %w", err)
+	}
+	if generation != scope.Generation || len(rows) > maxRows {
+		return nil, ErrConflict
+	}
+	var out []conversation.LaterDeliveryInput
+	var size int
+	for _, row := range rows {
+		var source conversation.AuthoredInput
+		if row.Generation != scope.Generation || (row.State != "answered" && row.State != "silent") ||
+			json.Unmarshal([]byte(row.Authored), &source) != nil || source.Bounded() == nil {
+			return nil, ErrConflict
+		}
+		size += len(source.Text) + len(source.MessageID)
+		if size > maxBytes {
+			return nil, ErrConflict
+		}
+		out = append(out, conversation.LaterDeliveryInput{TurnID: row.TurnID, Step: row.Seq, Authored: source})
+	}
+	return out, nil
+}

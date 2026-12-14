@@ -6,6 +6,14 @@ import (
 	"strings"
 )
 
+// LaterDeliveryInput identifies a complete, newer native input in the same
+// conversation. Its turn and step identify the exact saved snapshot; they do
+// not themselves authorize delivery.
+type LaterDeliveryInput struct {
+	TurnID, Step int64
+	Authored     AuthoredInput
+}
+
 type resumedDeliveryKey struct{}
 
 // WithResumedDelivery attaches persisted, same-task native input. It must be
