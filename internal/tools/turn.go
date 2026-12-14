@@ -297,6 +297,8 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 		boundCtx := tool.ctx
 		if name == execShellDefinition.Name {
 			boundCtx = conversation.WithSessionIDFrom(boundCtx, t.ctx)
+		}
+		if name == execShellDefinition.Name || name == manageTicker.Name {
 			boundCtx = conversation.WithBoundToolOrigin(boundCtx, t.ctx)
 		}
 		if name == queryShell.Name {
