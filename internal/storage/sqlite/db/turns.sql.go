@@ -185,7 +185,7 @@ SELECT CAST(json_extract(i.input_metadata, '$.authored') AS TEXT) AS authored
 FROM turn_steps i JOIN turns t ON t.id=i.turn_id
 JOIN conversations c ON c.id=t.conversation_id
 WHERE t.conversation_id=?1 AND t.id=?2
-  AND c.generation=?3 AND i.input_source='user'
+  AND t.generation=c.generation AND c.generation=?3 AND i.input_source='user'
   AND json_type(i.input_metadata, '$.authored')='object'
 ORDER BY i.seq
 `
