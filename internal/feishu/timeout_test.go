@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"testing"
@@ -70,7 +71,12 @@ func TestFeishuUpstreamTimeoutNotice(t *testing.T) {
 						assert.Equal(t, "oc_private", post.Chat)
 						assert.Equal(t, "post", post.Type)
 						assert.NoError(t, req.Context().Err())
-						content = assertSingleMarkdownPost(t, post.Content)
+						nodes, err := decodePostNodes(post.Content)
+						if !assert.NoError(t, err) || !assert.Len(t, nodes, 1) {
+							return nil, errors.New("invalid diagnostic post")
+						}
+						assert.Equal(t, "text", nodes[0].Tag)
+						content = nodes[0].Text
 						deadline, ok := req.Context().Deadline()
 						assert.True(t, ok)
 						if tc.shutdownDuringNotice && attempts == 1 {
