@@ -521,6 +521,11 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	workspace := b.imageImportWorkspace(scope)
 	images, imageErr := b.turnImages(ctx, key, scope, workspace != "")
 	b.warnImageReplay(imageErr)
+	var attachments *artifactTurn
+	if b.artifactAPI != nil && workspace != "" {
+		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
+		attachments = newArtifactTurn(workspace, dataRoot, scope, incoming{})
+	}
 	var silentReason string
 	progress := &progressHistory{waitingForClaim: true}
 	progressBot := b
@@ -540,11 +545,6 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	modelCtx = b.turnTools(modelCtx, images, &silentReason)
 	modelCtx = b.bindImageImport(modelCtx, scope, key, images, workspace, func() bool { return claimedID.Load() > 0 })
 	modelCtx = bindTickerManager(modelCtx, key, bound)
-	var attachments *artifactTurn
-	if b.artifactAPI != nil && workspace != "" {
-		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
-		attachments = newArtifactTurn(workspace, dataRoot, scope, incoming{})
-	}
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
