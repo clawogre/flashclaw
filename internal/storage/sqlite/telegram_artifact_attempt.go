@@ -9,7 +9,7 @@ import (
 	"flashclaw/internal/storage/sqlite/db"
 )
 
-var ErrTelegramArtifactAttemptExists = errors.New("Telegram attachment delivery already registered or conversation changed")
+var ErrTelegramArtifactAttemptExists = errors.New("telegram attachment delivery already registered or conversation changed")
 
 // ClaimTelegramArtifactAttempt records all source messages atomically before
 // a Telegram upload. Even if the receipt is lost, they cannot trigger replay.
