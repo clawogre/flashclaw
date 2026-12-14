@@ -63,8 +63,7 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 		return &TurnTools{ctx: ctx, bound: active}
 	}
 	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
-	bindingsOnly, _ := ctx.Value(nativeBindingsOnlyKey{}).(bool)
-	if completionOnly || bindingsOnly {
+	if completionOnly {
 		base = nil
 	}
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
@@ -73,6 +72,9 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 		if tool.ctx.Err() == nil && (!completionOnly || tool.def.Name == queryShell.Name || tool.def.Name == doNothing.Name || tool.def.Name == execShellDefinition.Name || tool.def.Name == manageTicker.Name) {
 			active = append(active, tool)
 		}
+	}
+	if bindingsOnly, _ := ctx.Value(nativeBindingsOnlyKey{}).(bool); bindingsOnly {
+		base = nil
 	}
 	if store := conversation.ImageToolStore(ctx); !completionOnly && store != nil && ctx.Err() == nil {
 		active = append(active, turnTool{ctx: ctx, def: getImage, execute: func(ctx context.Context, args string) TurnResult {
