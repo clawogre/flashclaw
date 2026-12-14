@@ -78,7 +78,7 @@ type InferenceAttempt struct {
 	started time.Time
 }
 
-func StartInference(ctx context.Context, backend, operation, model string, bodyBytes, images int) *InferenceAttempt {
+func StartInference(ctx context.Context, backend, operation, model string, bodyBytes, images int, details ...zap.Field) *InferenceAttempt {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
 	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
 		return nil
@@ -89,7 +89,7 @@ func StartInference(ctx context.Context, backend, operation, model string, bodyB
 	}
 	turnID, _ := ctx.Value(turnLogKey{}).(string)
 	log := logger.With(zap.String("turn_id", turnID), zap.String("request_id", request.id),
-		zap.Uint64("attempt", request.next.Add(1)), zap.String("backend", backend), zap.String("operation", operation), zap.String("model", model))
+		zap.Uint64("attempt", request.next.Add(1)), zap.String("backend", backend), zap.String("operation", operation), zap.String("model", model)).With(details...)
 	start := time.Now()
 	log.Debug("model request dispatch", zap.Time("event_at", start), zap.Int("request_bytes", bodyBytes), zap.Int("image_count", images))
 	if operation == "model.complete" {
@@ -145,6 +145,14 @@ func (a *InferenceAttempt) Usage(raw []byte) {
 	}
 	if len(fields) > 1 {
 		a.log.Debug("model usage received", fields...)
+	}
+}
+
+// UpstreamCompletion records protocol completion independently of local validation.
+// field and value must be protocol metadata, not raw response text.
+func (a *InferenceAttempt) UpstreamCompletion(at time.Time, field, value string) {
+	if a != nil {
+		a.log.Debug("model upstream completion", zap.Time("event_at", at), zap.String("field", field), zap.String("value", value))
 	}
 }
 
