@@ -69,7 +69,8 @@ SELECT CAST(EXISTS (
 SELECT CAST(EXISTS (
     SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
     WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id>sqlc.arg(origin_turn_id)
-      AND t.id<>sqlc.arg(evaluated_turn_id) AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
+      AND t.id<>sqlc.arg(evaluated_turn_id) AND i.input_source='user'
+      AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
 ) AS INTEGER);
 
 -- name: ClaimTelegramArtifactAttempt :execrows

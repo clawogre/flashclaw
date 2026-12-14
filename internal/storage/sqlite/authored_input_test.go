@@ -78,6 +78,9 @@ func TestNewerUserInputFencesDeliveryButPlatformRestartDoesNot(t *testing.T) {
 	blocked, err := history.HasNewerAuthoredInput(ctx, key, original)
 	require.NoError(t, err)
 	assert.False(t, blocked, "platform notices are not user corrections")
+	blocked, err = history.HasOtherNewerAuthoredInput(ctx, key, original, 0)
+	require.NoError(t, err)
+	assert.False(t, blocked)
 
 	long := "先别发。" + strings.Repeat("x", 8193)
 	row, err := history.BeginUserTurn(ctx, key, conversation.UserInput{Text: long,
@@ -89,4 +92,11 @@ func TestNewerUserInputFencesDeliveryButPlatformRestartDoesNot(t *testing.T) {
 	blocked, err = history.HasNewerAuthoredInput(ctx, key, original)
 	require.NoError(t, err)
 	assert.True(t, blocked, "newer native input still fences delivery without bounded provenance")
+	blocked, err = history.HasOtherNewerAuthoredInput(ctx, key, original, 0)
+	require.NoError(t, err)
+	assert.True(t, blocked, "unprocessed input fences a resumed turn even without bounded provenance")
+	blocked, err = history.HasOtherNewerAuthoredInput(ctx, key, original, row)
+	require.NoError(t, err)
+	assert.False(t, blocked, "only the active, evaluated row is excluded")
+
 }
