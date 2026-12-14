@@ -431,7 +431,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	if err != nil {
 		outcome = err
 		if restart == nil {
-			b.reportModelFailure(ctx, in, err, turnID)
+			b.reportModelFailure(ctx, in, key, scope, err, turnID)
 		} else if ctx.Err() == nil {
 			b.logger.Warn("Feishu restart turn failed", zap.Error(err))
 		}

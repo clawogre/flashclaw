@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -166,7 +167,12 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						assert.NotEqual(t, progressUUID, body["uuid"])
 						if isNotice {
 							record("notice")
-							text := assertSingleMarkdownPost(t, body["content"])
+							nodes, err := decodePostNodes(body["content"])
+							if !assert.NoError(t, err) || !assert.Len(t, nodes, 1) {
+								return nil, errors.New("invalid diagnostic post")
+							}
+							assert.Equal(t, "text", nodes[0].Tag)
+							text := nodes[0].Text
 							assert.Contains(t, text, "排障编号："+loggedNoticeID(t)+" · "+reason)
 							assert.Contains(t, text, "fixture-version")
 							assert.NotContains(t, text, privateError)
