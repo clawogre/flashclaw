@@ -53,17 +53,41 @@ func withTurnTool(ctx context.Context, tool turnTool) context.Context {
 	return context.WithValue(ctx, turnToolKey{}, append(slices.Clone(bound), tool))
 }
 
+type recoveryToolsKey struct{}
+
+// WithRecoveryTools binds the transport's current ownership check to a trusted
+// recovery turn. The restart envelope alone never enables these tools.
+func WithRecoveryTools(ctx context.Context, owns func(context.Context) bool) context.Context {
+	return context.WithValue(ctx, recoveryToolsKey{}, owns)
+}
+
 func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
+	var recoveryOwner func(context.Context) bool
 	if conversation.IsRestartTurn(ctx) {
-		// A restart marker does not confer the original request's tool grants.
+		recoveryOwner, _ = ctx.Value(recoveryToolsKey{}).(func(context.Context) bool)
+		if recoveryOwner != nil && !recoveryOwner(ctx) {
+			return nil
+		}
+	}
+	if conversation.IsRestartTurn(ctx) && recoveryOwner == nil {
+		// A raw restart marker is not the transport's ownership check.
 		bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
 		active := slices.DeleteFunc(slices.Clone(bound), func(tool turnTool) bool {
 			return tool.ctx.Err() != nil || tool.def.Name != "wait_for" && tool.def.Name != doNothing.Name && tool.def.Name != manageTicker.Name
 		})
 		return &TurnTools{ctx: ctx, bound: active}
 	}
+	telegram, _ := ctx.Value(telegramTurnKey{}).(bool)
 	completionOnly, _ := ctx.Value(shellCompletionTurnKey{}).(bool)
-	if completionOnly {
+	completionOwner, _ := ctx.Value(completionOwnerKey{}).(func(context.Context) bool)
+	if telegram && completionOnly && completionOwner != nil {
+		// A completion gets scoped workspace tools only while its claimed
+		// conversation still owns this generation, as on restart.
+		recoveryOwner = completionOwner
+		if !recoveryOwner(ctx) {
+			return nil
+		}
+	} else if completionOnly {
 		base = nil
 	}
 	bound, _ := ctx.Value(turnToolKey{}).([]turnTool)
@@ -83,11 +107,14 @@ func ForTurn(ctx context.Context, base ToolSet) *TurnTools {
 			return importImageResult(ctx, store, base, nil, args)
 		}})
 	}
-	telegram, _ := ctx.Value(telegramTurnKey{}).(bool)
+	if recoveryOwner != nil && !telegram {
+		// Feishu exposes only tools explicitly wrapped for its native mapping.
+		base = nil
+	}
 	if !telegram && base == nil && len(active) == 0 {
 		return nil
 	}
-	return &TurnTools{ctx: ctx, base: base, bound: active, telegram: telegram}
+	return &TurnTools{ctx: ctx, base: base, bound: active, telegram: telegram, recoveryOwner: recoveryOwner}
 }
 
 type telegramTurnKey struct{}
@@ -110,6 +137,13 @@ type shellCompletionTurnKey struct{}
 // WithShellCompletion restricts execution to the capabilities of a completion-only turn.
 func WithShellCompletion(ctx context.Context) context.Context {
 	return WithShellCompletionOnly(WithTelegramTurn(ctx))
+}
+
+type completionOwnerKey struct{}
+
+// WithScopedShellCompletion uses the verified conversation's actual bindings.
+func WithScopedShellCompletion(ctx context.Context, owns func(context.Context) bool) context.Context {
+	return context.WithValue(WithShellCompletion(ctx), completionOwnerKey{}, owns)
 }
 
 // WithShellCompletionOnly disables the workspace tool set for a completion turn.
@@ -154,6 +188,7 @@ type TurnTools struct {
 	bound         []turnTool
 	telegram      bool
 	shellDisabled bool
+	recoveryOwner func(context.Context) bool
 }
 
 // WithoutShell disables shell advertisement and dispatch for this turn.
@@ -175,14 +210,22 @@ func (t *TurnTools) Definitions() []Definition {
 }
 
 func (t *TurnTools) definitions() []Definition {
-	if t.telegram {
+	if t.telegram && t.recoveryOwner == nil {
 		return slices.Clone(telegramDefinitions)
 	}
 	var defs []Definition
 	if t.base != nil {
 		defs = slices.Clone(t.base.Definitions())
 	}
+	if t.recoveryOwner != nil {
+		// Recovery Shell must be bound to a durable channel scope, not the
+		// bare workspace executor, even when a provider has a registry.
+		defs = slices.DeleteFunc(defs, func(def Definition) bool { return def.Name == ExecShellName })
+	}
 	for _, tool := range t.bound {
+		if t.recoveryOwner != nil && (tool.ctx.Err() != nil || tool.available != nil && !tool.available(t.HasBaseTool(tool.def.Name))) {
+			continue
+		}
 		if !hasDefinition(defs, tool.def.Name) {
 			defs = append(defs, tool.def)
 		}
@@ -236,6 +279,9 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 	if ctx.Err() != nil || t.ctx.Err() != nil {
 		return skip("context_ended", errors.New("tool call canceled"))
 	}
+	if t.recoveryOwner != nil && !t.recoveryOwner(t.ctx) {
+		return skip("recovery_scope_unavailable", errors.New("the original conversation scope is no longer available"))
+	}
 	if t.shellDisabled && name == ExecShellName {
 		return skip("shell_session_unavailable", errors.New("shell execution is unavailable for this turn because its persistent session ID could not be resolved"))
 	}
@@ -273,7 +319,7 @@ func (t *TurnTools) execute(ctx context.Context, name, args string, log func(str
 		}
 		return result
 	}
-	if t.base != nil && (!t.telegram || t.HasBaseTool(name)) {
+	if t.base != nil && (t.recoveryOwner == nil || name != ExecShellName) && (!t.telegram || t.HasBaseTool(name)) {
 		callCtx, cancel := context.WithCancel(ctx)
 		defer cancel()
 		stop := context.AfterFunc(t.ctx, cancel)
