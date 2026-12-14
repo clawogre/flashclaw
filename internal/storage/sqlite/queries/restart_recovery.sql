@@ -32,3 +32,12 @@ LIMIT 128;
 -- name: RecordRestartProgress :exec
 UPDATE restart_recovery SET message_id = ?, displayed_text = ?
 WHERE conversation_id = ?;
+
+-- name: ListRestartShellEventSnapshots :many
+SELECT CAST(COALESCE(i.input_metadata,'') AS TEXT) AS snapshot
+FROM turn_steps i JOIN turns t ON t.id=i.turn_id
+WHERE t.conversation_id=sqlc.arg(conversation_id) AND t.id=sqlc.arg(turn_row_id)
+    AND i.input_source='shell_completion'
+    AND EXISTS (SELECT 1 FROM turn_steps head WHERE head.turn_id=t.id AND head.seq=0 AND head.input_source='shell_completion')
+    AND NOT EXISTS (SELECT 1 FROM turn_steps inp WHERE inp.turn_id=t.id AND inp.input_source IN ('user','ticker'))
+ORDER BY i.seq;

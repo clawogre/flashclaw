@@ -3,6 +3,7 @@ package sqlite
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -112,6 +113,13 @@ func (c *Channels) RestartRecovery(identity Identity, authorize Authorize) *conv
 					if err == nil && generation == row.InterruptedGeneration {
 						progress.InterruptedTurnRowID = row.InterruptedTurnRowID
 						progress.InterruptedGeneration = generation
+						original, err := restartShellOrigin(ctx, q, scope.id, row.InterruptedTurnRowID, generation)
+						if err != nil {
+							return err
+						}
+						if original != 0 {
+							progress.InterruptedTurnRowID = original
+						}
 					} else if err != nil && !errors.Is(err, sql.ErrNoRows) {
 						return err
 					}
@@ -125,4 +133,48 @@ func (c *Channels) RestartRecovery(identity Identity, authorize Authorize) *conv
 			return progress, claimed, nil
 		},
 	}
+}
+
+// restartShellOrigin follows the original job only when all events in an
+// independent completion turn point to the same earlier, still-owned turn.
+// Native event snapshots, not user message bodies, carry the IDs.
+func restartShellOrigin(ctx context.Context, q *db.Queries, conversationID, interrupted, generation int64) (int64, error) {
+	snapshots, err := q.ListRestartShellEventSnapshots(ctx, db.ListRestartShellEventSnapshotsParams{
+		ConversationID: conversationID, TurnRowID: interrupted,
+	})
+	if err != nil {
+		return 0, err
+	}
+	var origin int64
+	for _, snapshot := range snapshots {
+		var claimed struct {
+			Events []conversation.ShellCompletion `json:"events"`
+		}
+		if json.Unmarshal([]byte(snapshot), &claimed) != nil || len(claimed.Events) == 0 {
+			return 0, nil
+		}
+		for _, event := range claimed.Events {
+			id, err := q.GetClaimedShellOrigin(ctx, db.GetClaimedShellOriginParams{
+				ConversationID: conversationID, Generation: generation, JobID: event.ID,
+			})
+			if errors.Is(err, sql.ErrNoRows) {
+				return 0, nil
+			}
+			if err != nil {
+				return 0, err
+			}
+			if id <= 0 || id >= interrupted || (origin != 0 && origin != id) {
+				return 0, nil
+			}
+			origin = id
+		}
+	}
+	if origin == 0 {
+		return 0, nil
+	}
+	verified, err := q.FindRestartOrigin(ctx, db.FindRestartOriginParams{ConversationID: conversationID, TurnRowID: origin})
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && verified != generation) {
+		return 0, nil
+	}
+	return origin, err
 }
