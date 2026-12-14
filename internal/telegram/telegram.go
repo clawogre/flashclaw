@@ -583,8 +583,8 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 		_, quotedEvent := quoteEventInput(body)
 		if !quotedEvent {
 			prose := ownArtifactText(body, entities)
-			item.artifactText = strings.TrimSpace(prose) != ""
 			item.artifactBody = artifact.AuthoredText(prose)
+			item.artifactText = item.artifactBody != ""
 		}
 	}
 	key := messageKey(m)
@@ -610,20 +610,35 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 func ownArtifactText(body string, entities []models.MessageEntity) string {
 	var prose strings.Builder
 	offset := 0
+	lineStartsWithReference, lineEmpty, pendingGap := false, true, false
 	for _, r := range body {
 		width := utf16.RuneLen(r)
-		if !slices.ContainsFunc(entities, func(e models.MessageEntity) bool {
+		excluded := slices.ContainsFunc(entities, func(e models.MessageEntity) bool {
 			switch e.Type {
-			case models.MessageEntityTypeBlockquote, models.MessageEntityTypeExpandableBlockquote, models.MessageEntityTypePre:
+			case models.MessageEntityTypeBlockquote, models.MessageEntityTypeExpandableBlockquote,
+				models.MessageEntityTypePre, models.MessageEntityTypeCode:
 				return e.Offset < offset+width && e.Offset+e.Length > offset
 			}
 			return false
-		}) {
-			prose.WriteRune(r)
-		} else if r == '\n' {
+		})
+		switch {
+		case r == '\n':
 			prose.WriteByte('\n')
-		} else {
-			prose.WriteByte(' ')
+			lineStartsWithReference, lineEmpty, pendingGap = false, true, false
+		case excluded:
+			if lineEmpty {
+				lineStartsWithReference = true
+			} else {
+				pendingGap = true // Do not concatenate words across reference content.
+			}
+		case lineStartsWithReference && lineEmpty && (r == ' ' || r == '\t'):
+			// Do not turn spacing after a reference into Markdown indentation.
+		default:
+			if pendingGap && r != ' ' && r != '\t' {
+				prose.WriteByte(' ')
+			}
+			pendingGap, lineEmpty = false, false
+			prose.WriteRune(r)
 		}
 		offset += width
 	}
