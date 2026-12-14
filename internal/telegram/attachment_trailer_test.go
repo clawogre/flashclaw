@@ -52,8 +52,8 @@ func TestAttachmentTrailer(t *testing.T) {
 		{name: "missing blank line", reply: body + "\n" + marker, want: body, invalid: true},
 		{name: "noncontiguous trailer", reply: body + "\n\n" + marker + "\n\n" + other, want: body, invalid: true},
 		{name: "duplicate path", reply: body + "\n\n" + marker + "\n" + testAttachmentMarker("photo", doc.path, ""), want: body, invalid: true},
-		{name: "too many files", reply: body + "\n\n" + marker + "\n" + other + "\n" +
-			testAttachmentMarker("document", "media/outbound/a", "") + "\n" + testAttachmentMarker("document", "media/outbound/b", ""), want: body, invalid: true},
+		{name: "more than the old count limit", reply: body + "\n\n" + marker + "\n" + other + "\n" +
+			testAttachmentMarker("document", "media/outbound/a", "") + "\n" + testAttachmentMarker("document", "media/outbound/b", ""), want: body, files: []outboundAttachment{doc, photo, {"document", "media/outbound/a", ""}, {"document", "media/outbound/b", ""}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			text, files, invalid := attachmentTrailer(tc.reply)

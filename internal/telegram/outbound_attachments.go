@@ -1,7 +1,6 @@
 package telegram
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -31,10 +30,13 @@ const (
 	attachmentUnconfirmedNotice = "⚠️ Telegram 未确认附件发送结果。部分或全部附件可能已送达，请先检查当前聊天或话题。"
 )
 
+// Hosted Bot API sendPhoto limit: https://core.telegram.org/bots/api#sendphoto
+const maxTelegramPhotoBytes = 10_000_000
+
 type preparedAttachment struct {
 	outboundAttachment
 	info      os.FileInfo
-	data      []byte
+	snapshot  string
 	extension string
 }
 
@@ -53,7 +55,12 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		logBatch("prepare", "slot_unavailable")
 		return attachmentNotStartedNotice, fmt.Errorf("start final attachment delivery: %w", err)
 	}
-	files, err := m.readOutboundAttachments(ctx, attachments)
+	dir, err := os.MkdirTemp("", "flashclaw-telegram-outbound-")
+	var files []preparedAttachment
+	if err == nil {
+		defer os.RemoveAll(dir)
+		files, err = m.readOutboundAttachments(ctx, dir, attachments)
+	}
 	<-m.slots
 	if err != nil {
 		logBatch("prepare", "validation_failed")
@@ -63,14 +70,16 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 
 	logBatch("prepare", "ready")
 	var msg *models.Message
-	if !slices.ContainsFunc(files, func(file preparedAttachment) bool { return file.kind != "photo" }) {
+	// For a small photo set preserve the existing inline presentation. Larger
+	// sets use individual requests, so no batch count or size rejects delivery.
+	if len(files) <= 3 && !slices.ContainsFunc(files, func(file preparedAttachment) bool { return file.kind != "photo" }) {
 		uploadCtx := context.WithValue(ctx, richPhotoUploadKey{}, true)
 		batch = generatedid.New(generatedid.AttachmentBatch)
 		logBatch("rich_photo_upload", "submitted")
 		uploadCtx, observation := observeTelegramRequest(uploadCtx, func(attempt int) {
 			logBatch("rich_photo_upload", "attempted", zap.Int("attempt", attempt))
 		})
-		msg, err = sendRichReply(uploadCtx, b, k, func() models.InputRichMessage { return richPhotoReply(reply, files, batch) })
+		msg, err = sendRichPhotoReply(uploadCtx, b, k, reply, files, batch)
 		if reason := finalReplyFallbackReason(err); reason != "" && ctx.Err() == nil {
 			logBatch("rich_photo_upload", "fallback", zap.String("reason", reason), zap.Int("attempt_count", observation.count()))
 			logger.Warn("Telegram rejected the rich photo reply", zap.String("reason", reason))
@@ -178,19 +187,15 @@ func appendPhotoFallbackNotice(reply, notice string) string {
 	return reply + suffix
 }
 
-func (m *mediaTransport) readOutboundAttachments(ctx context.Context, attachments []outboundAttachment) ([]preparedAttachment, error) {
-	if len(attachments) > maxAttachmentFiles {
-		return nil, errors.New("too many outbound attachments")
-	}
+func (m *mediaTransport) readOutboundAttachments(ctx context.Context, dir string, attachments []outboundAttachment) ([]preparedAttachment, error) {
 	files := make([]preparedAttachment, 0, len(attachments))
-	remaining := int64(maxAttachmentBytes)
-	for _, attachment := range attachments {
+	for i, attachment := range attachments {
 		base := m.workspace
 		// Preserve the old logical name for deployments with a separate data directory.
 		if strings.HasPrefix(attachment.path, "media/outbound/") {
 			base = m.mediaRoot()
 		}
-		file, err := readOutboundAttachment(ctx, base, attachment, remaining)
+		file, err := readOutboundAttachment(ctx, base, filepath.Join(dir, fmt.Sprint(i)), attachment)
 		if err != nil {
 			return nil, err
 		}
@@ -198,34 +203,43 @@ func (m *mediaTransport) readOutboundAttachments(ctx context.Context, attachment
 			return nil, errors.New("duplicate outbound file")
 		}
 		files = append(files, file)
-		remaining -= int64(len(file.data))
 	}
 	return files, nil
 }
 
-func readOutboundAttachment(ctx context.Context, base string, attachment outboundAttachment, remaining int64) (preparedAttachment, error) {
-	f, info, err := tools.OpenTelegramOutbound(base, attachment.path)
+func readOutboundAttachment(ctx context.Context, base, snapshot string, attachment outboundAttachment) (preparedAttachment, error) {
+	limit := int64(tools.MaxTelegramUploadBytes)
+	if attachment.kind == "photo" {
+		limit = maxTelegramPhotoBytes
+	}
+	f, info, err := tools.OpenOutboundOriginal(base, attachment.path, limit)
 	if err != nil {
 		return preparedAttachment{}, fmt.Errorf("open outbound attachment: %w", err)
 	}
 	defer f.Close()
-	if info.Size() > remaining {
-		return preparedAttachment{}, errors.New("outbound attachments exceed the total upload limit")
+	copyFile, err := os.OpenFile(snapshot, os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
+	if err != nil {
+		return preparedAttachment{}, fmt.Errorf("stage outbound attachment: %w", err)
 	}
-	// Use the checked descriptor and bound the actual bytes in case the
-	// file changes while reading. Both delivery paths use these same bytes.
-	data, err := io.ReadAll(io.LimitReader(contextReader{ctx, f}, min(remaining, tools.MaxTelegramUploadBytes)+1))
-	if err != nil || len(data) == 0 || int64(len(data)) != info.Size() {
+	defer copyFile.Close()
+	// Keep byte-identical originals for validation, upload and retry without
+	// retaining the entire batch in memory or reopening original paths.
+	n, err := io.Copy(copyFile, io.LimitReader(contextReader{ctx, f}, limit+1))
+	after, statErr := f.Stat()
+	if err != nil || statErr != nil || n != info.Size() || after.Size() != n || !after.ModTime().Equal(info.ModTime()) {
 		return preparedAttachment{}, errors.New("could not read a complete outbound attachment")
 	}
-	file := preparedAttachment{outboundAttachment: attachment, info: info, data: data}
+	file := preparedAttachment{outboundAttachment: attachment, info: info, snapshot: snapshot}
 	if attachment.kind == "photo" {
+		if _, err := copyFile.Seek(0, io.SeekStart); err != nil {
+			return preparedAttachment{}, err
+		}
 		switch strings.ToLower(filepath.Ext(info.Name())) {
 		case ".jpeg", ".jpg":
-			_, err = jpeg.DecodeConfig(bytes.NewReader(data))
+			_, err = jpeg.DecodeConfig(contextReader{ctx, copyFile})
 			file.extension = ".jpg"
 		case ".png":
-			_, err = png.DecodeConfig(bytes.NewReader(data))
+			_, err = png.DecodeConfig(contextReader{ctx, copyFile})
 			file.extension = ".png"
 		default:
 			return preparedAttachment{}, errors.New("outbound photo must have a JPEG or PNG extension")
@@ -237,7 +251,25 @@ func readOutboundAttachment(ctx context.Context, base string, attachment outboun
 	return file, nil
 }
 
-func richPhotoReply(reply string, files []preparedAttachment, batch string) models.InputRichMessage {
+func sendRichPhotoReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, files []preparedAttachment, batch string) (*models.Message, error) {
+	msg, err := queueTelegramMessage(ctx, k.ChatID, outboxSendRich, sendTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
+		var snapshots []*os.File
+		for _, file := range files {
+			snapshot, err := os.Open(file.snapshot)
+			if err != nil {
+				return nil, fmt.Errorf("open prepared photo: %w", err)
+			}
+			defer snapshot.Close()
+			snapshots = append(snapshots, snapshot)
+		}
+		return b.SendRichMessage(request, &bot.SendRichMessageParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID,
+			RichMessage: richPhotoReply(reply, files, snapshots, batch)})
+	})
+	noteBotMessage(ctx, msg, err)
+	return msg, confirmSend(k, msg, err)
+}
+
+func richPhotoReply(reply string, files []preparedAttachment, snapshots []*os.File, batch string) models.InputRichMessage {
 	var markdown strings.Builder
 	markdown.WriteString(reply)
 	rich := models.InputRichMessage{Media: make([]models.InputRichMessageMedia, 0, len(files))}
@@ -250,7 +282,7 @@ func richPhotoReply(reply string, files []preparedAttachment, batch string) mode
 			ID: id,
 			Media: &models.InputMediaPhoto{
 				Media:           "attach://" + id + file.extension,
-				MediaAttachment: bytes.NewReader(file.data),
+				MediaAttachment: io.NewSectionReader(snapshots[i], 0, file.info.Size()),
 				Caption:         file.caption,
 			},
 		})
@@ -264,13 +296,18 @@ func sendSeparateAttachment(ctx context.Context, b *bot.Bot, k conversation.Key,
 	if file.kind == "photo" {
 		kind = outboxSendPhoto
 	}
-	fields := []zap.Field{zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.String("kind", file.kind), zap.Int("bytes", len(file.data))}
+	fields := []zap.Field{zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.String("kind", file.kind), zap.Int64("bytes", file.info.Size())}
 	servicelog.Debug(ctx, "Telegram attachment upload", append(fields, zap.String("outcome", "submitted"))...)
 	request, observation := observeTelegramRequest(ctx, func(attempt int) {
 		servicelog.Debug(ctx, "Telegram attachment upload", append(fields, zap.String("outcome", "attempted"), zap.Int("attempt", attempt))...)
 	})
 	msg, err := queueTelegramMessage(request, k.ChatID, kind, sendTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
-		input := &models.InputFileUpload{Filename: file.info.Name(), Data: bytes.NewReader(file.data)}
+		snapshot, err := os.Open(file.snapshot)
+		if err != nil {
+			return nil, err
+		}
+		defer snapshot.Close()
+		input := &models.InputFileUpload{Filename: file.info.Name(), Data: snapshot}
 		if file.kind == "photo" {
 			return b.SendPhoto(request, &bot.SendPhotoParams{ChatID: k.ChatID, MessageThreadID: k.ThreadID, Photo: input, Caption: file.caption})
 		}
