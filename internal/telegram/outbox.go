@@ -141,16 +141,28 @@ func queueTelegramMessage(ctx context.Context, chatID int64, kind outboxOperatio
 		defer observation.seal()
 	}
 	guard, _ := ctx.Value(attachmentSendGuardKey{}).(*attachmentSendGuard)
+	authorize, _ := ctx.Value(finalReplyAccessKey{}).(func(context.Context) bool)
 	upload := kind == outboxSendPhoto || kind == outboxSendDocument || kind == outboxSendRich && ctx.Value(richPhotoUploadKey{}) != nil
-	if observation != nil || guard != nil && upload {
+	if observation != nil || authorize != nil || guard != nil && upload {
 		send := attempt
 		attempt = func(request context.Context) (*models.Message, error) {
-			if upload && guard != nil && guard.verify != nil && !guard.verify(request) {
-				return nil, errTelegramAttachmentScopeChanged
+			preflight := func() error {
+				if authorize != nil && !authorize(request) {
+					return errTelegramReplyAccessChanged
+				}
+				if upload && guard != nil {
+					return guard.beforeUpload(request)
+				}
+				return request.Err()
 			}
-			if observation != nil && !observation.begin() {
-				// Cancellation won the race to the attempt boundary.
-				return nil, context.Canceled
+			var err error
+			if observation != nil {
+				err = observation.beginAfter(preflight)
+			} else {
+				err = preflight()
+			}
+			if err != nil {
+				return nil, err
 			}
 			return send(request)
 		}
