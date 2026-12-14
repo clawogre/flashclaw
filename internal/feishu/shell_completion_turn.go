@@ -132,6 +132,7 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 		}
 		return cmd.Execute(ctx, bound, mapping.Key, time.Now())
 	})
+	modelCtx = b.bindShellQuery(modelCtx, conversation.ShellJobScope{Key: mapping.Key, Generation: generation}, mapping.Scope)
 	// Preserve typed history replay without exposing image or file tools.
 	images, err := b.scopedImages(ctx, mapping.Key, mapping.Scope)
 	b.warnImageReplay(err)
