@@ -5,6 +5,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -70,7 +71,7 @@ func explicitUpstreamRateLimit(eventType, text string) bool {
 		return structuredRateLimit(record)
 	}
 	var header bool
-	for _, line := range strings.Split(text, "\n") {
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if header {
 			// A dedicated upstream status line may label the immediately
@@ -126,11 +127,7 @@ func structuredRateLimit(record any) bool {
 			}
 		}
 	case []any:
-		for _, child := range record {
-			if structuredRateLimit(child) {
-				return true
-			}
-		}
+		return slices.ContainsFunc(record, structuredRateLimit)
 	}
 	return false
 }
