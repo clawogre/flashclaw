@@ -42,7 +42,7 @@ func TestFeishuShellCompletionQueriesOnlyItsAuthorizedGeneration(t *testing.T) {
 					for _, def := range bound.Definitions() {
 						names = append(names, def.Name)
 					}
-					assert.ElementsMatch(t, []string{"do_nothing", "manage_ticker", "query_shell"}, names)
+					assert.ElementsMatch(t, []string{"do_nothing", "manage_ticker", "query_shell", "read_file", "write_file"}, names)
 					query := func(id string) map[string]any {
 						args, _ := json.Marshal(map[string]string{"id": id})
 						out := bound.Execute(ctx, "query_shell", string(args))
