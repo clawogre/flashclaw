@@ -93,7 +93,7 @@ const hasNewerAuthoredInput = `-- name: HasNewerAuthoredInput :one
 SELECT CAST(EXISTS (
     SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
     WHERE t.conversation_id=?1 AND t.id>?2
-      AND i.input_source='user' AND json_type(i.input_metadata, '$.authored')='object'
+      AND i.input_source='user'
 ) AS INTEGER)
 `
 

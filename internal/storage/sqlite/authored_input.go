@@ -33,8 +33,8 @@ func (h *TextHistory) AuthoredInputsForTurn(ctx context.Context, scope conversat
 	return out, nil
 }
 
-// HasNewerAuthoredInput is used by autonomous delivery to avoid overriding a
-// later native message that the model did not evaluate as part of the task.
+// HasNewerAuthoredInput includes later user input with incomplete provenance.
+// Absence of a bounded request never proves there was no newer correction.
 func (h *TextHistory) HasNewerAuthoredInput(ctx context.Context, key conversation.Key, origin int64) (bool, error) {
 	if err := h.check(ctx, key); err != nil {
 		return false, err
