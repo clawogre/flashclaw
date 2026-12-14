@@ -94,6 +94,7 @@ SELECT CAST(EXISTS (
     SELECT 1 FROM turns t JOIN turn_steps i ON i.turn_id=t.id
     WHERE t.conversation_id=?1 AND t.id>?2
       AND i.input_source='user'
+      AND COALESCE(json_type(i.input_metadata, '$.platform_restart'), '') <> 'true'
 ) AS INTEGER)
 `
 
