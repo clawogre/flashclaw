@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/go-telegram/bot"
@@ -66,6 +67,26 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text str
 	noteBotMessage(ctx, m, err)
 	// This is already a native Telegram message; never resend an uncertain result.
 	return confirmSend(k, m, err)
+}
+
+func sendTurnErrorDiagnostic(ctx context.Context, b *bot.Bot, k conversation.Key, notice turnprogress.TurnErrorNotice) error {
+	if notice.Attachment == "" {
+		return sendTurnError(ctx, b, k, notice.Text)
+	}
+	// Make one upload attempt through the same topic outbox as normal files.
+	// Do not claim that the attachment was delivered without a file receipt.
+	msg, uploadErr := queueTelegramMessage(ctx, k.ChatID, outboxSendDocument, sendTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
+		return b.SendDocument(request, &bot.SendDocumentParams{
+			ChatID: k.ChatID, MessageThreadID: k.ThreadID,
+			Document: &models.InputFileUpload{Filename: turnprogress.TurnErrorFilename, Data: strings.NewReader(notice.Attachment)},
+		})
+	})
+	noteBotMessage(ctx, msg, uploadErr)
+	uploadErr = confirmSend(k, msg, uploadErr)
+	if uploadErr == nil && (msg.Document == nil || msg.Document.FileID == "") {
+		uploadErr = errTelegramUnconfirmed
+	}
+	return errors.Join(uploadErr, sendTurnError(ctx, b, k, notice.AfterUpload(uploadErr == nil)))
 }
 
 func logTurnError(logger *zap.Logger, message string, err error, reason string, now time.Time) (diagnostic, timestamp string) {

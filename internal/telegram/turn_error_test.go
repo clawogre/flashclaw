@@ -170,6 +170,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 		{name: "private", chat: owner},
 		{name: "group topic", chat: group, thread: 33},
 		{name: "rejected with details", chat: group, thread: 44, rejected: true},
+		{name: "oversized", chat: group, thread: 50, oversized: true},
 		{name: "oversized and rejected", chat: group, thread: 51, oversized: true, rejected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -196,9 +197,20 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				if tc.thread != 0 {
 					thread = strconv.Itoa(tc.thread)
 				}
-				assert.Equal(t, "sendMessage", method)
 				assert.Equal(t, strconv.FormatInt(tc.chat, 10), r.FormValue("chat_id"))
 				assert.Equal(t, thread, r.FormValue("message_thread_id"))
+				if method == "sendDocument" {
+					assert.True(t, tc.oversized)
+					assert.Equal(t, 1, calls, "upload must precede attachment status")
+					assert.Equal(t, attachmentTestFile{"flashclaw-error.txt", diagnostic}, testMultipartFile(t, r, "document"))
+					receipt := models.Message{ID: 49, Chat: models.Chat{ID: tc.chat}, IsTopicMessage: true, MessageThreadID: tc.thread}
+					if !tc.rejected {
+						receipt.Document = &models.Document{FileID: "diagnostic-fixture"}
+					}
+					telegramOK(w, receipt)
+					return
+				}
+				assert.Equal(t, "sendMessage", method)
 				entries := logs.FilterMessage("turn failed").All()
 				if !assert.Len(t, entries, 1, "failure logged before sending") {
 					http.Error(w, "fixture expected one failure log", http.StatusInternalServerError)
@@ -217,11 +229,18 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 					want += "\n\n原始错误：\n" + diagnostic
 				}
 				want += "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · deadline_exceeded\nFlashClaw：" + version
+				if tc.oversized {
+					if tc.rejected {
+						want += "\n\n未能确认原始错误附件已送达。请先检查当前聊天是否收到 flashclaw-error.txt。"
+					} else {
+						want += "\n\n原始错误见附件：flashclaw-error.txt"
+					}
+				}
 				text := r.FormValue("text")
 				assert.Equal(t, want, text, "system error notice")
 				assert.Nil(t, r.MultipartForm.Value["parse_mode"], "system error must not use parse_mode")
 				assertFullNoticePre(t, r.FormValue("entities"), text)
-				if tc.rejected {
+				if tc.rejected && !tc.oversized {
 					http.Error(w, "synthetic rejection", http.StatusForbidden)
 					return
 				}
@@ -231,7 +250,11 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 			ctx := WithBuildVersion(t.Context(), version)
 			logger := zap.New(core).With(zap.String("turn_id", turnID))
 			delivered := deliverTurn(ctx, b, key, "answer", finalReply{}, failure, turnID, logger)
-			require.Equal(t, 1, calls, "system error notice requests")
+			wantCalls := 1
+			if tc.oversized {
+				wantCalls++
+			}
+			require.Equal(t, wantCalls, calls, "system error notice requests")
 			require.Equal(t, !tc.rejected, delivered, "system error notice confirmed")
 		})
 	}

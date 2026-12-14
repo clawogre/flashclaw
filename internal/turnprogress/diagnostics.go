@@ -115,6 +115,48 @@ func BuildVersion(ctx context.Context) string {
 	return version
 }
 
+// TurnErrorOriginal selects display text only. Do not use it for logs or traces.
+func TurnErrorOriginal(err error) string {
+	if text, ok := codex.LocalProxyFailureText(err); ok {
+		return text
+	}
+	if err == nil || errors.Is(err, codex.ErrLocalProxyProtocol) {
+		return ""
+	}
+	return err.Error()
+}
+
+const TurnErrorFilename = "flashclaw-error.txt"
+
+// TurnErrorNotice keeps diagnostic text separate from the explanatory notice.
+// Attachment is the exact UTF-8 text to upload, or empty for an inline notice.
+type TurnErrorNotice struct {
+	Text       string
+	Attachment string
+}
+
+// PlanTurnError keeps a short original intact and never truncates a long one.
+// The channel supplies the limit of its concrete sending API.
+func PlanTurnError(detail, original, timestamp, turnID, reason, version string, fits func(string) bool) TurnErrorNotice {
+	explanation := "⚠️ FlashClaw 未完成本轮\n" + detail
+	metadata := "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw：" + version
+	if original == "" {
+		return TurnErrorNotice{Text: explanation + metadata}
+	}
+	inline := explanation + "\n\n原始错误：\n" + original + metadata
+	if fits(inline) {
+		return TurnErrorNotice{Text: inline}
+	}
+	return TurnErrorNotice{Text: explanation + metadata, Attachment: original}
+}
+
+func (n TurnErrorNotice) AfterUpload(confirmed bool) string {
+	if confirmed {
+		return n.Text + "\n\n原始错误见附件：" + TurnErrorFilename
+	}
+	return n.Text + "\n\n未能确认原始错误附件已送达。请先检查当前聊天是否收到 " + TurnErrorFilename + "。"
+}
+
 // FormatTurnError formats a copyable notice using diagnostic text selected by the
 // caller. It omits that text when the full notice would exceed maxUTF16.
 func FormatTurnError(detail, diagnostic, timestamp, turnID, reason, version string, maxUTF16 int) string {

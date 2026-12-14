@@ -36,6 +36,28 @@ func TestFormatTurnErrorUTF16Boundary(t *testing.T) {
 	assert.Equal(t, heading+metadata, format(diagnostic+"a"))
 }
 
+func TestPlanTurnErrorKeepsExactOriginal(t *testing.T) {
+	const original = "  upstream 🧪\r\n第二行 <example>& \t\n"
+	const marker = "\n\n原始错误：\n"
+	plan := func(text string, limit int) TurnErrorNotice {
+		return PlanTurnError("解释", text, "time", "fixture", "reason", "version", func(notice string) bool {
+			return UTF16Units(notice) <= limit
+		})
+	}
+	in := plan(original, MaxUTF16)
+	require.Contains(t, in.Text, marker+original+"\n\n发生时间：")
+	require.Empty(t, in.Attachment)
+	require.Equal(t, in, plan(original, UTF16Units(in.Text)))
+	out := plan(original, UTF16Units(in.Text)-1)
+	require.Equal(t, []byte(original), []byte(out.Attachment))
+	require.NotContains(t, out.Text, original)
+	require.Contains(t, out.AfterUpload(true), "原始错误见附件："+TurnErrorFilename)
+	require.NotContains(t, out.AfterUpload(false), "原始错误见附件")
+	require.NotContains(t, plan("", MaxUTF16).Text, marker)
+	require.Empty(t, TurnErrorOriginal(codex.ErrLocalProxyProtocol))
+	require.Equal(t, original, TurnErrorOriginal(errors.New(original)))
+}
+
 func TestBuildVersionContextScope(t *testing.T) {
 	base := t.Context()
 	first := WithBuildVersion(base, "first")
