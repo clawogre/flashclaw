@@ -35,7 +35,8 @@ func TestFeishuFileIngress(t *testing.T) {
 		wantLookup, wantDownload, wantFile, wantText         bool
 		wantNotice, deleted, stopBeforeInput                 bool
 		removeParent                                         string
-		jsonError                                            bool
+		jsonError, directThenQuote, removeOriginal           bool
+		wantReuse, wantFallback                              bool
 	}{
 		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
 		{name: "recreate media", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media"},
@@ -50,7 +51,19 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "media post does not accept a URL or image key as a file", chat: "oc_private", post: true, wantNotice: true,
 			body: `{"content":[[{"tag":"media","url":"https://example.invalid/video.mp4","image_key":"file_v3_fixture"}]]}`},
 		{name: "private foreign principal", chat: "oc_private", deny: true},
-		{name: "bare group file", chat: "oc_group", group: true, bareFile: true, noMention: true},
+		{name: "bare file in mention-required group", chat: "oc_group", group: true, bareFile: true, wantDownload: true, wantFile: true},
+		{name: "bare file in no-mention group", chat: "oc_group", group: true, bareFile: true, noMention: true, wantDownload: true, wantFile: true},
+		{name: "bare file download failure", chat: "oc_group", group: true, bareFile: true, downloadFail: true, wantDownload: true, wantNotice: true},
+		{name: "bare file in unlisted group", chat: "oc_unlisted", group: true, bareFile: true},
+		{name: "bare file from unauthorized group sender", chat: "oc_group", group: true, bareFile: true, deny: true},
+		{name: "quote after direct receive in the same second", chat: "oc_group", group: true, parent: "om_parent",
+			directThenQuote: true, wantReuse: true, wantLookup: true, wantDownload: true, wantFile: true},
+		{name: "quote falls back if registered original is missing", chat: "oc_group", group: true, parent: "om_parent",
+			directThenQuote: true, removeOriginal: true, wantFallback: true, wantLookup: true, wantDownload: true, wantFile: true},
+		{name: "registered file cannot bypass cross-chat rejection", chat: "oc_group", group: true, parent: "om_parent", parentChat: "oc_other",
+			directThenQuote: true, wantLookup: true, wantDownload: true, wantNotice: true, wantText: true},
+		{name: "registered file cannot bypass deleted-parent rejection", chat: "oc_group", group: true, parent: "om_parent", deleted: true,
+			directThenQuote: true, wantLookup: true, wantDownload: true, wantNotice: true, wantText: true},
 		{name: "group quote", chat: "oc_group", group: true, parent: "om_parent", wantLookup: true, wantDownload: true, wantFile: true},
 		{name: "redelivery after shutdown between staging and input", chat: "oc_group", group: true, parent: "om_parent",
 			stopBeforeInput: true, wantLookup: true, wantDownload: true, wantFile: true},
@@ -89,7 +102,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			const apiPrefix = "/open-apis/im/v1/messages/"
 			var lookups, downloads int
 			wantSource := "om_first"
-			if tc.group && !tc.post {
+			if tc.group && !tc.post && !tc.bareFile {
 				wantSource = tc.parent
 			}
 			var replies, replyUUIDs []string
@@ -172,6 +185,7 @@ func TestFeishuFileIngress(t *testing.T) {
 					return "fixture reply", nil
 				}),
 			}
+			files.now = func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) }
 			if tc.noMention {
 				b.cfg.GroupNoMentionChatIDs = []string{tc.chat}
 			}
@@ -185,7 +199,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			m.ChatId, m.ParentId = new(tc.chat), new(tc.parent)
 			if !tc.group || tc.bareFile {
-				m.MessageType, m.Content = new("file"), new(fileBody)
+				m.MessageType, m.Content, m.Mentions = new("file"), new(fileBody), nil
 			}
 			if tc.post {
 				m.MessageType = new("post")
@@ -244,6 +258,25 @@ func TestFeishuFileIngress(t *testing.T) {
 				assert.Empty(t, paths, "uncommitted bytes should be cleaned up on graceful shutdown")
 			}
 			deliver := b.receiver(q)
+			var originalPath string
+			if tc.directThenQuote {
+				parent := fixtureEvent(t)
+				pm := parent.Event.Message
+				fixtureGroup(pm)
+				pm.MessageId, pm.Content, pm.MessageType, pm.Mentions = new("om_parent"), new(fileBody), new("file"), nil
+				require.NoError(t, deliver(ctx, parent))
+				q.workers.Wait()
+				require.Equal(t, 1, downloads)
+				require.Len(t, inputs, 1)
+				original := pathLine.FindStringSubmatch(inputs[0])
+				require.Len(t, original, 2)
+				require.NoError(t, json.Unmarshal([]byte(original[1]), &originalPath))
+				require.FileExists(t, originalPath)
+				if tc.removeOriginal {
+					require.NoError(t, os.Remove(originalPath))
+				}
+				inputs, replies, replyUUIDs = nil, nil, nil
+			}
 			require.NoError(t, deliver(ctx, evt))
 			evt.EventV2Base.Header.EventID = "different_delivery"
 			require.NoError(t, deliver(ctx, evt))
@@ -262,6 +295,9 @@ func TestFeishuFileIngress(t *testing.T) {
 				wantLookups++
 			}
 			if tc.wantDownload {
+				wantDownloads++
+			}
+			if tc.wantFallback {
 				wantDownloads++
 			}
 			if tc.stopBeforeInput {
@@ -319,10 +355,15 @@ func TestFeishuFileIngress(t *testing.T) {
 			content, err := os.ReadFile(path)
 			require.NoError(t, err)
 			assert.Equal(t, payload, string(content))
+			if tc.wantReuse {
+				assert.Equal(t, originalPath, path)
+			} else if tc.wantFallback {
+				assert.NotEqual(t, originalPath, path)
+			}
 			ref, err := filepath.Rel(dir, path)
 			require.NoError(t, err)
 			stored := regexp.QuoteMeta(name)
-			if tc.post {
+			if tc.post || tc.wantFallback {
 				ext := filepath.Ext(name)
 				stored = regexp.QuoteMeta(strings.TrimSuffix(name, ext)) + `-[a-f0-9]{32}` + regexp.QuoteMeta(ext)
 			}
@@ -338,8 +379,12 @@ func TestFeishuFileIngress(t *testing.T) {
 			assert.Equal(t, filepath.ToSlash(ref), *parts[0].FileRef)
 			history, err := store.History(ctx, own, 0, 1<<63-1, 10)
 			require.NoError(t, err)
+			if tc.directThenQuote {
+				require.Len(t, history, 2)
+				history = history[1:]
+			}
 			require.Len(t, history, 1)
-			if tc.group && !tc.post {
+			if tc.group && !tc.post && !tc.bareFile {
 				if !tc.onlyMention {
 					assert.True(t, strings.HasPrefix(inputs[0], "review\n\n"))
 				}
