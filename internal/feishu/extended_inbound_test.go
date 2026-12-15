@@ -19,10 +19,18 @@ import (
 	"flashclaw/internal/conversation"
 )
 
+type syntheticRecording struct{}
+
+func (syntheticRecording) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
 func TestExtendedFeishuInbound(t *testing.T) {
 	const original = `{"file_key":"file_fixture","file_name":"original.mp4","future":{"key":"not-in-prompt"}}`
 	const merge = `{"title":"fixture-forward","future":{"key":"preserve-me"}}`
 	const bytes = "fixture-unmodified-file"
+	const recordingSize = 600_000_000
 	const api = "/open-apis/im/v1/messages/"
 	paths := regexp.MustCompile(`"([^"]+/media/inbound/[^"\n]+)"`)
 	for _, tc := range []struct {
@@ -109,6 +117,10 @@ func TestExtendedFeishuInbound(t *testing.T) {
 					}
 					fmt.Fprint(w, `]}}`)
 				default:
+					if !tc.incomplete && ((tc.name == "private video" && r.URL.Path == api+"om_first/resources/file_fixture") || r.URL.Path == api+"om_video/resources/file_fixture") {
+						return &http.Response{StatusCode: http.StatusOK, ContentLength: recordingSize,
+							Header: http.Header{"Content-Type": {"video/mp4"}}, Body: io.NopCloser(io.LimitReader(syntheticRecording{}, recordingSize))}, nil
+					}
 					if strings.HasSuffix(r.URL.Path, "/file_missing") {
 						w.WriteHeader(http.StatusForbidden)
 						return w.Result(), nil
@@ -177,7 +189,22 @@ func TestExtendedFeishuInbound(t *testing.T) {
 			} else {
 				require.Len(t, local, 1)
 			}
-			for _, entry := range local {
+			for i, entry := range local {
+				if tc.name == "private video" || (tc.kind == "merge_forward" && i == 2) {
+					f, err := os.Open(entry[1])
+					require.NoError(t, err)
+					defer f.Close()
+					info, err := f.Stat()
+					require.NoError(t, err)
+					require.EqualValues(t, recordingSize, info.Size())
+					for _, offset := range []int64{0, recordingSize / 2, recordingSize - 4} {
+						buf := []byte{1, 1, 1, 1}
+						_, err := f.ReadAt(buf, offset)
+						require.NoError(t, err)
+						assert.Equal(t, []byte{0, 0, 0, 0}, buf)
+					}
+					continue
+				}
 				data, err := os.ReadFile(entry[1])
 				require.NoError(t, err)
 				if tc.kind == "audio" || tc.kind == "media" || tc.kind == "merge_forward" {
