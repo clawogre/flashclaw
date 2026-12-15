@@ -51,6 +51,8 @@ func TestExtendedFeishuInbound(t *testing.T) {
 		{name: "mention-required group direct", kind: "media", body: original, group: true},
 		{name: "explicit quote of same group video", kind: "media", body: original, group: true, quote: true, wantModel: true,
 			wanted: []string{"/om_parent", "/om_parent/resources/file_fixture?type=file"}},
+		{name: "explicit quote of same group card with content", kind: "interactive", body: `{"action":{"tag":"button","value":{"cmd":"not-in-prompt"}},"unknown":true}`,
+			group: true, quote: true, wantModel: true, wanted: []string{"/om_parent"}},
 		{name: "mismatched quoted group", kind: "media", body: original, group: true, quote: true, wrongChat: true, wantModel: true,
 			wanted: []string{"/om_parent"}},
 		{name: "another sender", kind: "media", body: original, deny: true},
@@ -94,7 +96,7 @@ func TestExtendedFeishuInbound(t *testing.T) {
 						chat = "oc_other"
 					}
 					w.Header().Set("Content-Type", "application/json")
-					_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":"media","body":{"content":%q}}]}}`, chat, original)
+					_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":%q,"body":{"content":%q}}]}}`, chat, tc.kind, tc.body)
 				case api + "om_first":
 					w.Header().Set("Content-Type", "application/json")
 					_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_first","chat_id":"oc_private","msg_type":"merge_forward","body":{"content":%q}},`, merge)

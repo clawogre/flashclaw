@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -145,11 +146,21 @@ func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, *ex
 	if err != nil {
 		return nil, nil, err
 	}
-	if isExtendedInbound(value(parent.MsgType)) {
-		if parent.Body == nil || parent.Body.Content == nil {
+	kind := value(parent.MsgType)
+	if isExtendedInbound(kind) {
+		content := ""
+		if parent.Body != nil {
+			content = value(parent.Body.Content)
+		}
+		if kind == "interactive" && strings.TrimSpace(content) == "" {
+			// A verified card may have no readable body. Keep the native
+			// quote and the user's text, not a nonexistent attachment.
+			return nil, nil, nil
+		}
+		if content == "" {
 			return nil, nil, errFileUnavailable
 		}
-		return nil, &extendedInbound{kind: value(parent.MsgType), source: in.fileParent, content: value(parent.Body.Content), pack: resp}, nil
+		return nil, &extendedInbound{kind: kind, source: in.fileParent, content: content, pack: resp}, nil
 	}
 	if value(parent.MsgType) != "file" {
 		return nil, nil, nil
@@ -191,6 +202,12 @@ func (b bot) inspectFileCandidate(ctx context.Context, in incoming, key conversa
 		return in
 	}
 	if in.fileErr = replayErr; in.fileErr != nil {
+		return in
+	}
+	if b.questions.isActiveCard(scope, in.fileParent) {
+		// A reply to our current question is an answer, not an import of
+		// the card. Keep the native reply ID for the text turn.
+		in.fileParent = ""
 		return in
 	}
 	if b.files == nil {
