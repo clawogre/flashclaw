@@ -46,7 +46,8 @@ func boundTickerOutput(text string) (string, bool) {
 
 // TickerCommandRunner returns an error for an interrupted parent turn. Final
 // process outcomes, including a timeout, are results and can be persisted.
-type TickerCommandRunner func(context.Context, string) (TickerCommandResult, error)
+// sessionID comes from the authorized scope of the event being executed.
+type TickerCommandRunner func(ctx context.Context, command, sessionID string) (TickerCommandResult, error)
 
 func ValidTickerShellCommand(command string) bool {
 	return len(command) <= MaxTickerShellCommandBytes && utf8.ValidString(command) &&

@@ -31,12 +31,13 @@ func TestQueuedTickerCommands(t *testing.T) {
 				defer root.Close()
 				startedAt := fixtureTime.Add(time.Hour)
 				exitCode := 19
-				var runs []string
+				var runs, runSessions []string
 				interrupted, cancel := context.WithCancel(ctx)
 				defer cancel()
 				channels := NewChannels(store, MediaRoots{Images: root}, WithTickerCommandRunner(
-					func(runCtx context.Context, command string) (conversation.TickerCommandResult, error) {
+					func(runCtx context.Context, command, sessionID string) (conversation.TickerCommandResult, error) {
 						runs = append(runs, command)
+						runSessions = append(runSessions, sessionID)
 						result := conversation.TickerCommandResult{StartedAt: startedAt}
 						switch command {
 						case "fixture-first":
@@ -95,6 +96,11 @@ func TestQueuedTickerCommands(t *testing.T) {
 				other.Chat = "second-chat"
 				otherScope, err := store.Resolve(ctx, other, nil, allowFixture)
 				require.NoError(t, err)
+				otherID, err := store.sessionID(ctx, otherScope)
+				require.NoError(t, err)
+				before, err := store.readQueries.GetSessionID(ctx, h.scope.id)
+				require.NoError(t, err)
+				require.False(t, before.Valid, "no ordinary shell has resolved an ID yet")
 				_, err = store.queries.GetTickerCommand(ctx, db.GetTickerCommandParams{
 					ConversationID: otherScope.id, EventID: announced[0].ID,
 				})
@@ -140,6 +146,14 @@ func TestQueuedTickerCommands(t *testing.T) {
 					require.ErrorIs(t, err, ErrConflict)
 				}
 				require.Equal(t, []string{"fixture-first", "fixture-second", "fixture-second", "fixture-third"}, runs)
+				allocated, err := store.readQueries.GetSessionID(ctx, h.scope.id)
+				require.NoError(t, err)
+				require.True(t, allocated.Valid, "the first ticker command creates and persists its ID")
+				shellID, err := conversation.SessionIDFor(bound.Session.WithSessionID(ctx), key)
+				require.NoError(t, err)
+				require.Equal(t, allocated.String, shellID)
+				require.NotEqual(t, otherID, shellID)
+				require.Equal(t, []string{shellID, shellID, shellID, shellID}, runSessions)
 				assert.Contains(t, live, conversation.TickerCommandOutputMarker)
 				assert.Contains(t, live, `"scheduled_at":"`+fixtureTime.Format(time.RFC3339)+`"`)
 				assert.Contains(t, live, `"started_at":"`+startedAt.Format(time.RFC3339)+`"`)
@@ -201,7 +215,7 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 	require.Equal(t, 1, fired)
 
 	runs := 0
-	h.runTickerCommand = func(context.Context, string) (conversation.TickerCommandResult, error) {
+	h.runTickerCommand = func(context.Context, string, string) (conversation.TickerCommandResult, error) {
 		runs++
 		return conversation.TickerCommandResult{
 			StartedAt: fixtureTime.Add(time.Second), Status: string(conversation.ShellWaitFailed),
@@ -322,7 +336,7 @@ func TestBusyTickerRequestSelectsLongestFittingPrefix(t *testing.T) {
 	key := conversation.Key{ChatID: 83}
 	h := &TextHistory{store: store, scope: scope, key: key, authorize: allowFixture}
 	runs := 0
-	h.runTickerCommand = func(context.Context, string) (conversation.TickerCommandResult, error) {
+	h.runTickerCommand = func(context.Context, string, string) (conversation.TickerCommandResult, error) {
 		runs++
 		return conversation.TickerCommandResult{
 			StartedAt: fixtureTime.Add(time.Second), Status: string(conversation.ShellWaitFailed),
@@ -397,7 +411,15 @@ func TestTickerCommandResultCannotCrossReset(t *testing.T) {
 	fired, err := store.FireTickers(ctx, scope, fixtureTime, 1)
 	require.NoError(t, err)
 	require.Equal(t, 1, fired)
-	h.runTickerCommand = func(ctx context.Context, _ string) (conversation.TickerCommandResult, error) {
+	oldEvents, err := store.TickerEvents(ctx, scope, 1, false)
+	require.NoError(t, err)
+	require.Len(t, oldEvents, 1)
+	oldGeneration, err := store.readQueries.GetGeneration(ctx, scope.id)
+	require.NoError(t, err)
+	var oldID string
+	h.runTickerCommand = func(ctx context.Context, _, sessionID string) (conversation.TickerCommandResult, error) {
+		oldID = sessionID
+		require.NotEmpty(t, oldID)
 		require.NoError(t, h.ResetContext(ctx, key))
 		return conversation.TickerCommandResult{StartedAt: fixtureTime, Status: "timeout"}, nil
 	}
@@ -409,6 +431,24 @@ func TestTickerCommandResultCannotCrossReset(t *testing.T) {
 	tickers, err := h.ListTickers(ctx, key, fixtureTime)
 	require.NoError(t, err)
 	assert.Empty(t, tickers)
+	var newRuns []string
+	h.runTickerCommand = func(_ context.Context, _, sessionID string) (conversation.TickerCommandResult, error) {
+		newRuns = append(newRuns, sessionID)
+		return conversation.TickerCommandResult{StartedAt: fixtureTime, Status: "timeout"}, nil
+	}
+	require.ErrorIs(t, h.prepareTickerCommand(ctx, key, EventTarget{Generation: oldGeneration}, &oldEvents[0]), ErrConflict)
+	assert.Empty(t, newRuns, "a stale wake cannot rerun the old command under the new identity")
+	require.NoError(t, h.SetTicker(ctx, key, conversation.Ticker{Name: "fixture", Command: &command,
+		Description: "after reset", NextAt: fixtureTime, IntervalMinutes: 3}))
+	fired, err = store.FireTickers(ctx, scope, fixtureTime, 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, fired)
+	_, _, err = h.PrepareTickerTurn(nil)(ctx, key, 1)
+	require.NoError(t, err)
+	newID, err := h.SessionID(ctx, key)
+	require.NoError(t, err)
+	assert.NotEqual(t, oldID, newID)
+	assert.Equal(t, []string{newID}, newRuns)
 }
 
 func TestTickerCommandMigrationKeepsOlderPlansAndEvents(t *testing.T) {

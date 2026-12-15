@@ -199,10 +199,24 @@ func (h *TextHistory) prepareTickerCommand(ctx context.Context, key conversation
 	if h.runTickerCommand == nil {
 		return errors.New("ticker command runner unavailable")
 	}
+	stage = "resolve_session_id"
+	sessionID, err := h.SessionID(ctx, key)
+	if err != nil {
+		return fmt.Errorf("resolve ticker command session ID: %w", err)
+	}
+	// If the generation changed during resolution, the old event must not
+	// execute using the new session ID. Channel workers serialize resets.
+	generation, err := h.store.readQueries.GetGeneration(ctx, h.scope.id)
+	if err != nil {
+		return fmt.Errorf("check ticker command generation: %w", err)
+	}
+	if generation != target.Generation {
+		return ErrConflict
+	}
 	stage = "execute_command"
 	servicelog.Debug(ctx, "ticker command started", zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
 		zap.Int64("sqlite_turn_id", target.TurnID), zap.Time("scheduled_at", time.Unix(0, event.ScheduledAt)), zap.String("command", row.Command.String))
-	result, err := h.runTickerCommand(ctx, row.Command.String)
+	result, err := h.runTickerCommand(ctx, row.Command.String, sessionID)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
