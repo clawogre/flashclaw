@@ -158,7 +158,7 @@ func forwardResourceParts(items []*larkim.Message, root string) []extendedPart {
 			continue
 		}
 		parent := value(item.UpperMessageId)
-		for hops := 0; hops < len(items); hops++ {
+		for range items {
 			if parent == root {
 				parts = append(parts, resourceParts(value(item.MessageId), value(item.MsgType), value(item.Body.Content))...)
 				break

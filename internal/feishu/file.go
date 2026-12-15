@@ -126,11 +126,11 @@ func (in incoming) hasPostFiles() bool {
 }
 
 func (in incoming) pendingFileCheck() bool {
-	return in.unresolvedFileQuote() || (in.directFile() && !in.receiptChecked)
+	return in.unresolvedFileQuote() || ((in.extended != nil || in.directFile()) && !in.receiptChecked)
 }
 
 func (in incoming) directFile() bool {
-	return in.extended != nil || in.hasPostFiles() || (in.privateAuthorized && in.fileBody != nil && in.fileParent == "")
+	return in.hasPostFiles() || (in.privateAuthorized && in.fileBody != nil && in.fileParent == "")
 }
 
 func (in incoming) unresolvedFileQuote() bool {
@@ -181,7 +181,7 @@ func (b bot) inspectFileCandidate(ctx context.Context, in incoming, key conversa
 	} else {
 		replayErr = b.checkFileReplay(request, in.id)
 	}
-	if in.directFile() {
+	if in.extended != nil || in.directFile() {
 		// Only a positive receipt can change the queue. A fresh file or a
 		// failed check still belongs to its standalone turn, which rechecks.
 		in.receiptChecked = true
