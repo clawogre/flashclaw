@@ -412,6 +412,8 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 					if in.hasPostFiles() {
 						parts := in.postMedia.parts(in.id, inboundFiles, imageIDs)
 						id, err = b.scoped.BeginFeishuMediaTurn(ctx, key, input, target, parts)
+					} else if inboundFiles[0].reused {
+						id, err = b.scoped.BeginFeishuQuotedFileTurn(ctx, key, input, target, in.id, inboundFiles[0].ref)
 					} else {
 						id, err = b.scoped.BeginFeishuFileTurn(ctx, key, input, target, in.id, inboundFiles[0].ref)
 					}
