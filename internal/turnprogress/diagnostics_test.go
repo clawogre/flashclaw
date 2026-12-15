@@ -41,7 +41,7 @@ func TestPlanTurnErrorKeepsExactOriginal(t *testing.T) {
 	const original = "  upstream 🧪\r\n第二行 <example>& \t\n"
 	const marker = "\n\n原始错误：\n"
 	plan := func(text string, limit int) TurnErrorNotice {
-		return PlanTurnError("解释", text, "time", "fixture", "reason", "version", func(notice string) bool {
+		return PlanTurnError("解释", text, "time", "fixture", "reason", "version", MaxUTF16*3, func(notice string) bool {
 			return UTF16Units(notice) <= limit
 		})
 	}
@@ -55,9 +55,9 @@ func TestPlanTurnErrorKeepsExactOriginal(t *testing.T) {
 	require.Contains(t, out.AfterUpload(true), "原始错误见附件："+TurnErrorFilename)
 	require.NotContains(t, out.AfterUpload(false), "原始错误见附件")
 	require.NotContains(t, plan("", MaxUTF16).Text, marker)
-	noOriginal := PlanModelTurnError(codex.ErrLocalProxyProtocol, "解释", original, "time", "fixture", "reason", "version", func(string) bool { return true })
+	noOriginal := PlanModelTurnError(codex.ErrLocalProxyProtocol, "解释", original, "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return true })
 	require.NotContains(t, noOriginal.Text, original)
-	local := PlanModelTurnError(errors.New(original), "解释", original, "time", "fixture", "reason", "version", func(string) bool { return true })
+	local := PlanModelTurnError(errors.New(original), "解释", original, "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return true })
 	require.Contains(t, local.Text, "本地诊断：\n"+original)
 	require.NotContains(t, local.Text, marker)
 }
@@ -69,7 +69,7 @@ func TestPlanModelTurnErrorKeepsEventEnvelopeOutOfNoticeAndFile(t *testing.T) {
 	require.ErrorIs(t, err, codex.ErrRateLimited)
 	require.Contains(t, err.Error(), "sibling-fixture")
 	plan := func(fits bool) TurnErrorNotice {
-		return PlanModelTurnError(err, "解释", err.Error(), "time", "fixture", "reason", "version", func(string) bool { return fits })
+		return PlanModelTurnError(err, "解释", err.Error(), "time", "fixture", "reason", "version", MaxUTF16*3, func(string) bool { return fits })
 	}
 	inline := plan(true)
 	require.Contains(t, inline.Text, "原始错误：\n"+message+"\n\n发生时间：")

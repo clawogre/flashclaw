@@ -23,14 +23,11 @@ import (
 )
 
 const (
-	maxResponseBytes    = 1 << 20
-	maxToolRequestBytes = 1 << 20
-	maxToolResultBytes  = 256 << 10
-	errorBodyTimeout    = 250 * time.Millisecond
-	// The display-only continuation has its own deadline and stops at the
-	// smaller of the two supported chat platforms' upload limits (Feishu).
-	maxProviderOriginalBytes = 30_000_000
-	providerOriginalTimeout  = 15 * time.Second
+	maxResponseBytes        = 1 << 20
+	maxToolRequestBytes     = 1 << 20
+	maxToolResultBytes      = 256 << 10
+	errorBodyTimeout        = 250 * time.Millisecond
+	providerOriginalTimeout = 15 * time.Second
 )
 
 // OpenAI runs the shared completion and tool loop for Chat Completions and its provider adapters.
@@ -906,20 +903,25 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 			// Keep the previously consumed prefix as the log and trace limit.
 			// Subsequent reads are solely for the authorized error notice.
 			cause = providerLogDiagnostic(cause, string(b), nil, maxResponseBytes)
-			if resp.ContentLength > maxProviderOriginalBytes {
-				return &providerFailure{cause: cause, state: ProviderOriginalTooLarge}
+			limit := providerOriginalLimit(ctx)
+			if resp.ContentLength > int64(limit) {
+				return &providerFailure{cause: cause, state: ProviderOriginalExceedsDeliveryLimit}
 			}
 			timer := time.AfterFunc(providerOriginalTimeout, func() { cancel(context.DeadlineExceeded) })
 			defer timer.Stop()
-			original := bytes.NewBuffer(b)
-			_, err := original.ReadFrom(io.LimitReader(rawBody, int64(maxProviderOriginalBytes+1-len(b))))
-			if original.Len() > maxProviderOriginalBytes {
-				return &providerFailure{cause: cause, state: ProviderOriginalTooLarge}
+			var original strings.Builder
+			if resp.ContentLength > int64(len(b)) {
+				original.Grow(int(resp.ContentLength))
+			}
+			original.Write(b)
+			_, err := io.Copy(&original, io.LimitReader(rawBody, int64(limit+1-len(b))))
+			if original.Len() > limit {
+				return &providerFailure{cause: cause, state: ProviderOriginalExceedsDeliveryLimit}
 			}
 			if err == nil && resp.ContentLength > int64(original.Len()) {
 				err = io.ErrUnexpectedEOF
 			}
-			return withProviderOriginal(cause, original.String(), err, maxProviderOriginalBytes)
+			return withProviderOriginal(cause, original.String(), err, limit)
 		}
 		if readErr == nil && len(b) <= maxResponseBytes {
 			var payload struct {

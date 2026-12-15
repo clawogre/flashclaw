@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,10 +11,28 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"flashclaw/internal/tools"
 )
 
 // ErrModelNotFound identifies an explicit provider rejection of a model ID.
 var ErrModelNotFound = errors.New("provider does not offer the requested model")
+
+type providerOriginalLimitKey struct{}
+
+// WithProviderOriginalLimit supplies the byte limit of the destination's file
+// API. It affects only display-only reads, never classification or tracing.
+func WithProviderOriginalLimit(ctx context.Context, limit int) context.Context {
+	return context.WithValue(ctx, providerOriginalLimitKey{}, limit)
+}
+
+func providerOriginalLimit(ctx context.Context) int {
+	const defaultLimit = 30_000_000
+	if limit, ok := ctx.Value(providerOriginalLimitKey{}).(int); ok && limit > 0 {
+		return min(limit, tools.MaxTelegramUploadBytes)
+	}
+	return defaultLimit
+}
 
 // ReadProviderErrorBody reads at most one byte past the limit so callers can
 // distinguish a complete body from an oversized one.
@@ -104,6 +123,7 @@ const (
 	ProviderOriginalComplete
 	ProviderOriginalIncomplete
 	ProviderOriginalTooLarge
+	ProviderOriginalExceedsDeliveryLimit
 	ProviderOriginalNotText
 )
 

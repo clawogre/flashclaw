@@ -24,6 +24,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
@@ -89,6 +90,7 @@ func (b bot) turn(ctx context.Context, in incoming) {
 func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(servicelog.InheritLogger(conversation.InheritShutdown(turnContext{ctx}, ctx), ctx))
+	ctx = model.WithProviderOriginalLimit(ctx, maxArtifactFile)
 	scope := scopeFor(b.cfg, in)
 	var handoff *conversation.Recovery
 	if restart != nil {
@@ -531,6 +533,7 @@ func bindTickerManager(ctx context.Context, key conversation.Key, bound conversa
 func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	queueTurn, _ := ctx.(queuedTurnContext)
 	ctx = conversation.WithFeishuShellCompletionHistory(servicelog.InheritLogger(conversation.InheritShutdown(turnContext{ctx}, ctx), ctx))
+	ctx = model.WithProviderOriginalLimit(ctx, maxArtifactFile)
 	scope := wake.mapping.Scope
 	tracker := queueTurn.debugTracker()
 	tracker.SetPhase(busyturn.Store)

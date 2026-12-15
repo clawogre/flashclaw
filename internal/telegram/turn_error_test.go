@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -407,11 +408,12 @@ func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
 func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 	for _, timer := range []bool{false, true} {
 		for _, tc := range []struct {
-			name              string
-			long, interrupted bool
+			name                       string
+			long, interrupted, fortyMB bool
 		}{
 			{name: "inline"},
 			{name: "complete beyond old provider limit", long: true},
+			{name: "40 MB fits Telegram document limit", long: true, fortyMB: true},
 			{name: "interrupted beyond old provider limit", long: true, interrupted: true},
 		} {
 			t.Run(fmt.Sprintf("timer=%t/%s", timer, tc.name), func(t *testing.T) {
@@ -420,11 +422,20 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 					prefix += strings.Repeat("🧪", 290_000)
 				}
 				original := prefix + "  \t\n "
+				var expected [sha256.Size]byte
+				if tc.fortyMB {
+					const first, last = "  上游错误 🧪\r\n", "\n第二行 \t "
+					original = first + strings.Repeat("x", 40_000_000-len(first)-len(last)) + last
+					expected = sha256.Sum256([]byte(original))
+				}
 				provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-only", "Fixture", &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
 					assert.Equal(t, "/chat/completions", r.URL.Path)
 					length := int64(len(original))
 					if tc.interrupted {
 						length++
+					}
+					if tc.fortyMB && timer {
+						length = -1 // the same fixture without Content-Length
 					}
 					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(original)), ContentLength: length}, nil
 				})})
@@ -450,7 +461,21 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 					}
 					switch {
 					case method == "sendDocument":
-						assert.Equal(t, attachmentTestFile{"flashclaw-error.txt", original}, testMultipartFile(t, r, "document"))
+						if tc.fortyMB {
+							file, header, err := r.FormFile("document")
+							if !assert.NoError(t, err) {
+								return
+							}
+							defer file.Close()
+							assert.Equal(t, "flashclaw-error.txt", header.Filename)
+							digest := sha256.New()
+							n, err := io.Copy(digest, file)
+							assert.NoError(t, err)
+							assert.Equal(t, int64(40_000_000), n)
+							assert.Equal(t, expected[:], digest.Sum(nil))
+						} else {
+							assert.Equal(t, attachmentTestFile{"flashclaw-error.txt", original}, testMultipartFile(t, r, "document"))
+						}
 						receipt.Document = &models.Document{FileID: "fixture-file"}
 					case isNotice:
 						assertFullNoticePre(t, r.FormValue("entities"), text)
@@ -462,6 +487,7 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 						case tc.long:
 							assert.Contains(t, text, "原始错误见附件：flashclaw-error.txt")
 							assert.NotContains(t, text, "上游 🧪 <tag>")
+							assert.NotContains(t, text, "上游错误 🧪")
 						default:
 							assert.Contains(t, text, "原始错误：\n"+original+"\n\n发生时间：")
 						}

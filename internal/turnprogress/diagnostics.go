@@ -117,29 +117,32 @@ func BuildVersion(ctx context.Context) string {
 
 // PlanModelTurnError selects the display-only provider text. Local errors
 // can still explain the failure but are never presented as an upstream original.
-func PlanModelTurnError(err error, detail, localDiagnostic, timestamp, turnID, reason, version string, fits func(string) bool) TurnErrorNotice {
+// maxInlineBytes is a cheap upper bound; fits applies the exact wire limit.
+func PlanModelTurnError(err error, detail, localDiagnostic, timestamp, turnID, reason, version string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
 	if text, ok := codex.LocalProxyFailureText(err); ok {
-		return PlanTurnError(detail, text, timestamp, turnID, reason, version, fits)
+		return PlanTurnError(detail, text, timestamp, turnID, reason, version, maxInlineBytes, fits)
 	}
 	text, state := model.ProviderOriginal(err)
 	var unavailable string
 	switch state {
 	case model.ProviderOriginalAbsent, model.ProviderOriginalComplete:
-		return PlanTurnError(detail, text, timestamp, turnID, reason, version, fits)
+		return PlanTurnError(detail, text, timestamp, turnID, reason, version, maxInlineBytes, fits)
 	case model.ProviderOriginalIncomplete:
 		unavailable = "读取中断"
 	case model.ProviderOriginalTooLarge:
 		unavailable = "超出原文读取上限"
+	case model.ProviderOriginalExceedsDeliveryLimit:
+		unavailable = "超出本渠道可发送的原文大小上限"
 	case model.ProviderOriginalNotText:
 		unavailable = "上游响应不是有效的 UTF-8 文本"
 	}
 	if unavailable != "" {
-		return PlanTurnError(detail+"\n未能取得完整原始错误（"+unavailable+"），未发送不完整内容。", "", timestamp, turnID, reason, version, fits)
+		return PlanTurnError(detail+"\n未能取得完整原始错误（"+unavailable+"），未发送不完整内容。", "", timestamp, turnID, reason, version, maxInlineBytes, fits)
 	}
 	if errors.Is(err, codex.ErrLocalProxyProtocol) {
 		localDiagnostic = ""
 	}
-	return planTurnError(detail, localDiagnostic, timestamp, turnID, reason, version, false, fits)
+	return planTurnError(detail, localDiagnostic, timestamp, turnID, reason, version, false, maxInlineBytes, fits)
 }
 
 const TurnErrorFilename = "flashclaw-error.txt"
@@ -153,11 +156,11 @@ type TurnErrorNotice struct {
 
 // PlanTurnError keeps a short original intact and never truncates a long one.
 // The channel supplies the limit of its concrete sending API.
-func PlanTurnError(detail, original, timestamp, turnID, reason, version string, fits func(string) bool) TurnErrorNotice {
-	return planTurnError(detail, original, timestamp, turnID, reason, version, true, fits)
+func PlanTurnError(detail, original, timestamp, turnID, reason, version string, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
+	return planTurnError(detail, original, timestamp, turnID, reason, version, true, maxInlineBytes, fits)
 }
 
-func planTurnError(detail, diagnostic, timestamp, turnID, reason, version string, original bool, fits func(string) bool) TurnErrorNotice {
+func planTurnError(detail, diagnostic, timestamp, turnID, reason, version string, original bool, maxInlineBytes int, fits func(string) bool) TurnErrorNotice {
 	explanation := "⚠️ FlashClaw 未完成本轮\n" + detail
 	metadata := "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw：" + version
 	if diagnostic == "" {
@@ -167,9 +170,11 @@ func planTurnError(detail, diagnostic, timestamp, turnID, reason, version string
 	if original {
 		heading = "\n\n原始错误：\n"
 	}
-	inline := explanation + heading + diagnostic + metadata
-	if fits(inline) {
-		return TurnErrorNotice{Text: inline}
+	if len(explanation)+len(heading)+len(diagnostic)+len(metadata) <= maxInlineBytes {
+		inline := explanation + heading + diagnostic + metadata
+		if fits(inline) {
+			return TurnErrorNotice{Text: inline}
+		}
 	}
 	if !original {
 		return TurnErrorNotice{Text: explanation + metadata}

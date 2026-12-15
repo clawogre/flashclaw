@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"slices"
 	"strings"
@@ -23,7 +24,7 @@ func TestFeishuErrorPostBoundaryUsesSerializedRequest(t *testing.T) {
 	const chat, key = "oc_fixture", "om_fixture\x00turn_error"
 	const original = " 错误🧪 <at user_id=\"all\"> &\r\n\\n \t "
 	plan := func(source string, fits func(string) bool) turnprogress.TurnErrorNotice {
-		return turnprogress.PlanTurnError("解释", source, "time", "fixture", "reason", "version", fits)
+		return turnprogress.PlanTurnError("解释", source, "time", "fixture", "reason", "version", turnErrorPostBytes, fits)
 	}
 	always := func(string) bool { return true }
 	inline := plan(original, always)
@@ -44,13 +45,15 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 		name                         string
 		timer, long, group           bool
 		unconfirmed, revokeAfterFile bool
-		interrupted                  bool
+		interrupted, fortyMB         bool
 	}{
 		{name: "private ordinary inline"},
 		{name: "group ordinary original file", long: true, group: true},
 		{name: "group timer inline", timer: true, group: true},
 		{name: "private timer original file", timer: true, long: true},
 		{name: "group HTTP response interrupted", group: true, long: true, interrupted: true},
+		{name: "40 MB above Feishu upload limit", group: true, fortyMB: true},
+		{name: "40 MB above Feishu upload limit without length", timer: true, fortyMB: true},
 		{name: "file receipt is for another chat", timer: true, long: true, group: true, unconfirmed: true},
 		{name: "group revoked during upload", timer: true, long: true, group: true, revokeAfterFile: true},
 	} {
@@ -71,12 +74,21 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 				original += strings.Repeat("🧪", 290_000)
 			}
 			original += "  \t\n "
+			if tc.fortyMB {
+				const first, last = "  上游错误 🧪\r\n", "\n第二行 \t "
+				original = first + strings.Repeat("x", 40_000_000-len(first)-len(last)) + last
+			}
+			upstream := strings.NewReader(original)
 			provider, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", "fixture-only", "Fixture",
 				&http.Client{Transport: traceTransport(func(_ *http.Request) (*http.Response, error) {
-					resp := fixtureResponse(http.StatusBadGateway, original)
+					resp := fixtureResponse(http.StatusBadGateway, "")
+					resp.Body = io.NopCloser(upstream)
 					resp.ContentLength = int64(len(original))
 					if tc.interrupted {
 						resp.ContentLength++
+					}
+					if tc.fortyMB && tc.timer {
+						resp.ContentLength = -1
 					}
 					return resp, nil
 				})})
@@ -131,6 +143,16 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 			require.Contains(t, notice, "FlashClaw：fixture-version")
 			require.NotContains(t, notice, "model HTTP status 502")
 			switch {
+			case tc.fortyMB:
+				require.Contains(t, notice, "超出本渠道可发送的原文大小上限")
+				require.NotContains(t, notice, "上游错误 🧪")
+				require.NotContains(t, notice, "原始错误见附件")
+				require.Empty(t, fixture.uploadBytes.Bytes())
+				if tc.timer {
+					require.Equal(t, maxArtifactFile+1, len(original)-upstream.Len())
+				} else {
+					require.Less(t, len(original)-upstream.Len(), maxArtifactFile)
+				}
 			case tc.interrupted:
 				require.Contains(t, notice, "未能取得完整原始错误（读取中断）")
 				require.NotContains(t, notice, "Authorization: Bearer synthetic")

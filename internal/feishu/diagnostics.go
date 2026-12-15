@@ -70,7 +70,7 @@ func (b bot) sendTurnNotice(ctx context.Context, chat, uuidKey string, failure e
 		return
 	}
 	plan := turnprogress.PlanModelTurnError(failure, detail, "", timestamp, turnID, reason, b.telemetry.BuildVersion,
-		func(text string) bool { return turnErrorPostFits(chat, uuidKey, text) })
+		turnErrorPostBytes, func(text string) bool { return turnErrorPostFits(chat, uuidKey, text) })
 	debugTracker(ctx).SetPhase(busyturn.Send)
 	text := plan.Text
 	if plan.Attachment != "" {
