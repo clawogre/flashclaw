@@ -2,6 +2,8 @@ package sqlite
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"regexp"
@@ -31,9 +33,22 @@ func (s *ChannelSession) BeginFeishuFileTurn(ctx context.Context, key conversati
 	return s.BeginFeishuMediaTurn(ctx, key, input, target, []MediaPart{{MessageKey: message, Kind: "document", FileRef: &ref}})
 }
 
+// BeginFeishuQuotedFileTurn registers a new request against a file already
+// held by the verified parent message in this same conversation.
+func (s *ChannelSession) BeginFeishuQuotedFileTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target, message, ref string) (int64, error) {
+	if input.NativeReplyID == "" || input.NativeReplyID == message {
+		return 0, ErrNotFound
+	}
+	return s.beginFeishuMediaTurn(ctx, key, input, target, []MediaPart{{MessageKey: message, Kind: "document", FileRef: &ref}}, input.NativeReplyID)
+}
+
 // BeginFeishuMediaTurn persists a native post, all of its authorized media,
 // and its first user input together. The receipt covers the complete bundle.
 func (s *ChannelSession) BeginFeishuMediaTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target string, parts []MediaPart) (int64, error) {
+	return s.beginFeishuMediaTurn(ctx, key, input, target, parts, "")
+}
+
+func (s *ChannelSession) beginFeishuMediaTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target string, parts []MediaPart, reuseParent string) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -88,8 +103,20 @@ func (s *ChannelSession) BeginFeishuMediaTurn(ctx context.Context, key conversat
 		}
 		for i, part := range parts {
 			if part.FileRef != nil {
-				if err := checkSharedInboundRef(ctx, q, *part.FileRef); err != nil {
-					return err
+				if reuseParent == "" {
+					if err := checkSharedInboundRef(ctx, q, *part.FileRef); err != nil {
+						return err
+					}
+				} else {
+					ref, err := q.GetAttachmentRef(ctx, db.GetAttachmentRefParams{
+						ConversationID: h.scope.id, ExternalMessageKey: reuseParent, PartNo: i,
+					})
+					if errors.Is(err, sql.ErrNoRows) || (err == nil && ref != *part.FileRef) {
+						return ErrNotFound
+					}
+					if err != nil {
+						return err
+					}
 				}
 			}
 			if err := q.InsertMediaPart(ctx, db.InsertMediaPartParams{

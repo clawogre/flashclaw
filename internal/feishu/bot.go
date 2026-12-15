@@ -201,12 +201,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 				return
 			}
 			inboundFiles = append(inboundFiles, attachment)
-			defer attachment.release()
-			defer func() {
-				if !filesCommitted && attachment.root.Remove(attachment.ref) != nil {
-					b.logger.Warn("Feishu uncommitted file cleanup failed")
-				}
-			}()
+			if !attachment.reused {
+				defer attachment.release()
+				defer func() {
+					if !filesCommitted && attachment.root.Remove(attachment.ref) != nil {
+						b.logger.Warn("Feishu uncommitted file cleanup failed")
+					}
+				}()
+			}
 		}
 	}
 	if restart == nil && in.postNotice != "" {
