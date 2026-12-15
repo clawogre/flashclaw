@@ -22,6 +22,7 @@ import (
 	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
@@ -891,7 +892,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *conversation.Session, queue *topicInbox, item incoming, logger *zap.Logger, media *mediaTransport, active *pendingQuestion) (sent, remaining *pendingQuestion) {
 	turnID := generatedid.New(generatedid.Turn)
 	recovery, _ := ctx.Value(recoveryWorkKey{}).(recoveryWork)
-	ctx = queue.beginDebugTurn(ctx, item.messageID, turnID)
+	ctx = model.WithProviderOriginalLimit(queue.beginDebugTurn(ctx, item.messageID, turnID), tools.MaxTelegramUploadBytes)
 	interruptedRowID := func() int64 {
 		if item.restart && recovery.state != nil {
 			return recovery.state.ClaimedTurnRowID()
@@ -1332,7 +1333,9 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		reason, detail := turnErrorDetails(err)
 		diagnostic, timestamp := logTurnError(turnLogger, "turn failed", err, reason, sendStarted)
 		version := turnprogress.BuildVersion(ctx)
-		err = sendTurnError(ctx, b, k, turnprogress.FormatTurnError(detail, diagnostic, timestamp, turnID, reason, version, turnProgressMaxUTF16))
+		notice := turnprogress.PlanModelTurnError(err, detail, diagnostic, timestamp, turnID, reason, version,
+			turnProgressMaxUTF16*3, func(text string) bool { return utf16Units(text) <= turnProgressMaxUTF16 })
+		err = sendTurnErrorDiagnostic(ctx, b, k, notice)
 	} else if reply.question != nil {
 		deliveryKind = "question"
 		err = reply.question.send(ctx, b)

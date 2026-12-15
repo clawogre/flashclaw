@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -10,10 +11,28 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"flashclaw/internal/tools"
 )
 
 // ErrModelNotFound identifies an explicit provider rejection of a model ID.
 var ErrModelNotFound = errors.New("provider does not offer the requested model")
+
+type providerOriginalLimitKey struct{}
+
+// WithProviderOriginalLimit supplies the byte limit of the destination's file
+// API. It affects only display-only reads, never classification or tracing.
+func WithProviderOriginalLimit(ctx context.Context, limit int) context.Context {
+	return context.WithValue(ctx, providerOriginalLimitKey{}, limit)
+}
+
+func providerOriginalLimit(ctx context.Context) int {
+	const defaultLimit = 30_000_000
+	if limit, ok := ctx.Value(providerOriginalLimitKey{}).(int); ok && limit > 0 {
+		return min(limit, tools.MaxTelegramUploadBytes)
+	}
+	return defaultLimit
+}
 
 // ReadProviderErrorBody reads at most one byte past the limit so callers can
 // distinguish a complete body from an oversized one.
@@ -95,9 +114,53 @@ func writeRedactedImageString(out *strings.Builder, raw string) {
 	out.WriteString(raw[start:])
 }
 
-// WithProviderDiagnostic preserves the classified failure and complete text,
-// with inline image data omitted. The read error may carry transport details.
+// ProviderOriginalState distinguishes absent text from an incomplete response.
+type ProviderOriginalState uint8
+
+const (
+	ProviderOriginalUnknown ProviderOriginalState = iota // not a provider response
+	ProviderOriginalAbsent
+	ProviderOriginalComplete
+	ProviderOriginalIncomplete
+	ProviderOriginalTooLarge
+	ProviderOriginalExceedsDeliveryLimit
+	ProviderOriginalNotText
+)
+
+type providerFailure struct {
+	cause    error
+	original string
+	state    ProviderOriginalState
+}
+
+func (e *providerFailure) Error() string { return e.cause.Error() }
+func (e *providerFailure) Unwrap() error { return e.cause }
+
+// ProviderOriginal is display-only. Never use it for logs or traces.
+func ProviderOriginal(err error) (string, ProviderOriginalState) {
+	if failure, ok := errors.AsType[*providerFailure](err); ok {
+		return failure.original, failure.state
+	}
+	return "", ProviderOriginalUnknown
+}
+
+// WithProviderDiagnostic preserves the existing log diagnostic and the
+// classification, with the exact response carried separately for display.
 func WithProviderDiagnostic(cause error, body string, readErr error, limit int) error {
+	return withProviderOriginal(providerLogDiagnostic(cause, body, readErr, limit), body, readErr, limit)
+}
+
+// WithProviderEventDiagnostic uses only the decoded error message for display;
+// the event envelope retains its existing diagnostic behavior.
+func WithProviderEventDiagnostic(cause error, event, message string, limit int) error {
+	cause = providerLogDiagnostic(cause, event, nil, limit)
+	if len(event) > limit {
+		return &providerFailure{cause: cause, state: ProviderOriginalTooLarge}
+	}
+	return withProviderOriginal(cause, message, nil, limit)
+}
+
+func providerLogDiagnostic(cause error, body string, readErr error, limit int) error {
 	switch {
 	case readErr != nil:
 		return fmt.Errorf("%w: provider diagnostic omitted (incomplete read)", cause)
@@ -110,6 +173,23 @@ func WithProviderDiagnostic(cause error, body string, readErr error, limit int) 
 	default:
 		return fmt.Errorf("%w: %s", cause, redactDiagnosticImages(body))
 	}
+}
+
+func withProviderOriginal(cause error, body string, readErr error, limit int) error {
+	failure := &providerFailure{cause: cause}
+	switch {
+	case len(body) > limit:
+		failure.state = ProviderOriginalTooLarge
+	case readErr != nil:
+		failure.state = ProviderOriginalIncomplete
+	case body == "":
+		failure.state = ProviderOriginalAbsent
+	case !isDiagnosticText(body):
+		failure.state = ProviderOriginalNotText
+	default:
+		failure.state, failure.original = ProviderOriginalComplete, body
+	}
+	return failure
 }
 
 func isDiagnosticText(value string) bool {

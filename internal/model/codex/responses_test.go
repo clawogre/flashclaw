@@ -201,7 +201,7 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 			if tc.cause == ErrQuota {
 				code = "usage_limit_reached"
 			}
-			message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ")
+			message := "Human diagnostic 🧪 " + strings.Join([]string{configured, testAccess, testRefresh, testAccount, "sk-fixture-pattern", "https://upstream.invalid/responses"}, " ") + "\r\n第二行  \t\n "
 			provider := syntheticCodex(t, false, func(w http.ResponseWriter, _ *http.Request) {
 				if _, err := fmt.Fprint(w, "data: {\"type\":\"response.output_text.delta\",\"delta\":\"prior stream text\"}\n\n"); err != nil {
 					t.Errorf("write fixture response: %v", err)
@@ -225,7 +225,14 @@ func TestCodexStreamFailureStructuredDiagnostic(t *testing.T) {
 			assert.True(t, json.Valid([]byte(diagnostic)), "diagnostic must be valid JSON")
 			assert.Contains(t, diagnostic, rawMarker)
 			assert.Contains(t, diagnostic, code)
-			assert.Contains(t, diagnostic, message)
+			encoded, encodeErr := json.Marshal(message)
+			require.NoError(t, encodeErr)
+			assert.Contains(t, diagnostic, string(encoded))
+			original, state := model.ProviderOriginal(err)
+			assert.Equal(t, model.ProviderOriginalComplete, state)
+			assert.Equal(t, message, original)
+			assert.NotContains(t, original, "encrypted_content")
+			assert.NotContains(t, original, rawMarker)
 			assert.Contains(t, diagnostic, `"encrypted_content":"opaque reasoning fixture"`)
 			for _, omitted := range []string{"prior stream text", "prior reasoning fixture"} {
 				assert.NotContains(t, diagnostic, omitted)

@@ -65,12 +65,17 @@ func uploadArtifact(ctx context.Context, api *lark.Client, file preparedArtifact
 			}
 		}
 	} else {
-		body := larkim.NewCreateFileReqBodyBuilder().FileType("stream").FileName(file.info.Name()).File(data).Build()
-		resp, err := api.Im.File.Create(ctx, larkim.NewCreateFileReqBuilder().Body(body).Build())
-		if err == nil && resp != nil && resp.ApiResp != nil && resp.StatusCode == http.StatusOK && resp.Success() &&
-			resp.Data != nil && fileKeyPattern.MatchString(value(resp.Data.FileKey)) {
-			return value(resp.Data.FileKey), nil
-		}
+		return uploadArtifactFile(ctx, api, data)
+	}
+	return "", errArtifactUpload
+}
+
+func uploadArtifactFile(ctx context.Context, api *lark.Client, data artifactUploadReader) (string, error) {
+	body := larkim.NewCreateFileReqBodyBuilder().FileType("stream").FileName(data.Name()).File(data).Build()
+	resp, err := api.Im.File.Create(ctx, larkim.NewCreateFileReqBuilder().Body(body).Build())
+	if err == nil && resp != nil && resp.ApiResp != nil && resp.StatusCode == http.StatusOK && resp.Success() &&
+		resp.Data != nil && fileKeyPattern.MatchString(value(resp.Data.FileKey)) {
+		return value(resp.Data.FileKey), nil
 	}
 	return "", errArtifactUpload
 }

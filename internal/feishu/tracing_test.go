@@ -412,7 +412,7 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 				require.Len(t, notice.Zh.Content, 1)
 				require.Len(t, notice.Zh.Content[0], 1)
 				node := notice.Zh.Content[0][0]
-				assert.Equal(t, "md", node.Tag)
+				assert.Equal(t, "text", node.Tag)
 				assert.Contains(t, node.Text, "⚠️ FlashClaw 未完成本轮")
 				assert.Contains(t, node.Text, "排障编号："+id+" · "+tc.reason)
 				assert.Contains(t, node.Text, "发生时间："+timestamp)
@@ -444,6 +444,12 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 					assert.NotContains(t, fmt.Sprint(entry.ContextMap()), secret)
 				}
 				for _, p := range posts {
+					if tc.modelError && secret == body {
+						// This upstream fixture belongs in the authorized notice,
+						// but never in the turn log or trace.
+						assert.Contains(t, p.Content, body)
+						continue
+					}
 					assert.NotContains(t, p.Content, secret)
 				}
 			}

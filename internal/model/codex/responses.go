@@ -559,7 +559,12 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if options.local {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
-				err = fmt.Errorf("%w: %s", ErrLocalProxyProtocol, reason)
+				wrapped := fmt.Errorf("%w: %s", ErrLocalProxyProtocol, reason)
+				if failure, ok := errors.AsType[*localProxyFailure](err); ok {
+					err = &localProxyFailure{cause: wrapped, text: failure.text, limited: failure.limited}
+				} else {
+					err = wrapped
+				}
 			}
 		}()
 	}
@@ -895,14 +900,20 @@ func (o responseOptions) classifyError(status int, codes ...string) error {
 	return nil
 }
 
-func (o responseOptions) streamFailure(cause error, data string) error {
+func (o responseOptions) streamFailure(cause error, data string, ev streamEvent) error {
 	if len(data) > maxSSEEventBytes {
-		return o.diagnostic(cause, data, nil, maxSSEEventBytes)
+		if o.local {
+			return cause
+		}
+		return model.WithProviderEventDiagnostic(cause, data, "", maxSSEEventBytes)
 	}
 	if !jsontext.Value(data).IsValid() {
 		return fmt.Errorf("%w: provider diagnostic omitted (invalid or ambiguous event JSON)", cause)
 	}
-	return o.diagnostic(cause, data, nil, maxSSEEventBytes)
+	if o.local {
+		return localProxyFailed(cause, ev)
+	}
+	return model.WithProviderEventDiagnostic(cause, data, streamFailureMessage(ev), maxSSEEventBytes)
 }
 
 func readResponse(resp *http.Response, options responseOptions) (completion, error) {
@@ -1157,15 +1168,15 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 			if ev.Response.Status != "completed" && (options.local || options.compaction || ev.Response.Status != "") {
 				if options.compaction && ev.contextOverflow() {
-					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data)
+					return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data, ev)
 				}
 				if e := options.classifyError(0, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
-					return completion{}, options.streamFailure(e, data)
+					return completion{}, options.streamFailure(e, data, ev)
 				}
 				if options.imageCount != 0 && ev.Response.Status == "failed" && jsontext.Value(data).IsValid() && ev.Response.Error.RefusesImageInput() {
-					return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, data)
+					return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, data, ev)
 				}
-				return completion{}, options.streamFailure(sseTerminalStatus, data)
+				return completion{}, options.streamFailure(sseTerminalStatus, data, ev)
 			}
 			result := completion{
 				output:    ev.Response.Output,
@@ -1191,16 +1202,16 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			return result, nil
 		case "response.failed", "response.incomplete", "response.cancelled", "error":
 			if options.compaction && ev.contextOverflow() {
-				return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data)
+				return completion{}, options.streamFailure(conversation.ErrCompactionInputTooLarge, data, ev)
 			}
 			if e := options.classifyError(0, ev.Code, ev.Error.Code, ev.Error.Type, ev.Response.Error.Code, ev.Response.Error.Type); e != nil {
-				return completion{}, options.streamFailure(e, data)
+				return completion{}, options.streamFailure(e, data, ev)
 			}
 			if options.imageCount != 0 && jsontext.Value(data).IsValid() {
 				switch ev.Type {
 				case "response.failed":
 					if ev.Response.Error.RefusesImageInput() {
-						return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, data)
+						return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, data, ev)
 					}
 				case "error":
 					refusal := ev.Error
@@ -1208,19 +1219,19 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 						refusal = model.InferenceError{Code: ev.Code, Message: ev.Message}
 					}
 					if refusal.RefusesImageInput() {
-						return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, data)
+						return completion{}, options.streamFailure(&model.ImageInputUnsupportedError{Summary: options.compaction}, data, ev)
 					}
 				}
 			}
 			switch ev.Type {
 			case "response.failed":
-				return completion{}, options.streamFailure(sseResponseFailed, data)
+				return completion{}, options.streamFailure(sseResponseFailed, data, ev)
 			case "response.incomplete":
-				return completion{}, options.streamFailure(sseResponseIncomplete, data)
+				return completion{}, options.streamFailure(sseResponseIncomplete, data, ev)
 			case "response.cancelled":
-				return completion{}, options.streamFailure(sseResponseCancelled, data)
+				return completion{}, options.streamFailure(sseResponseCancelled, data, ev)
 			default:
-				return completion{}, options.streamFailure(sseErrorEvent, data)
+				return completion{}, options.streamFailure(sseErrorEvent, data, ev)
 			}
 		}
 	}

@@ -2,9 +2,11 @@ package telegram
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -44,7 +46,7 @@ func loggedTurnErrorNotice(t *testing.T, logs *observer.ObservedLogs, detail, re
 	require.NotEmpty(t, diagnostic, "failure diagnostic")
 	_, err := time.Parse(time.RFC3339, timestamp)
 	require.NoError(t, err, "failure time")
-	return "⚠️ FlashClaw 未完成本轮\n" + detail + "\n\n原始错误：\n" + diagnostic +
+	return "⚠️ FlashClaw 未完成本轮\n" + detail + "\n\n本地诊断：\n" + diagnostic +
 		"\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · " + reason + "\nFlashClaw："
 }
 
@@ -170,6 +172,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 		{name: "private", chat: owner},
 		{name: "group topic", chat: group, thread: 33},
 		{name: "rejected with details", chat: group, thread: 44, rejected: true},
+		{name: "oversized", chat: group, thread: 50, oversized: true},
 		{name: "oversized and rejected", chat: group, thread: 51, oversized: true, rejected: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -187,7 +190,7 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 			if tc.oversized {
 				source += strings.Repeat("🧪", 2100)
 			}
-			failure := fmt.Errorf("%s: %w", source, context.DeadlineExceeded)
+			failure := model.WithProviderDiagnostic(context.DeadlineExceeded, source, nil, len(source))
 			diagnostic := failure.Error()
 			calls := 0
 			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
@@ -196,9 +199,20 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				if tc.thread != 0 {
 					thread = strconv.Itoa(tc.thread)
 				}
-				assert.Equal(t, "sendMessage", method)
 				assert.Equal(t, strconv.FormatInt(tc.chat, 10), r.FormValue("chat_id"))
 				assert.Equal(t, thread, r.FormValue("message_thread_id"))
+				if method == "sendDocument" {
+					assert.True(t, tc.oversized)
+					assert.Equal(t, 1, calls, "upload must precede attachment status")
+					assert.Equal(t, attachmentTestFile{"flashclaw-error.txt", source}, testMultipartFile(t, r, "document"))
+					receipt := models.Message{ID: 49, Chat: models.Chat{ID: tc.chat}, IsTopicMessage: true, MessageThreadID: tc.thread}
+					if !tc.rejected {
+						receipt.Document = &models.Document{FileID: "diagnostic-fixture"}
+					}
+					telegramOK(w, receipt)
+					return
+				}
+				assert.Equal(t, "sendMessage", method)
 				entries := logs.FilterMessage("turn failed").All()
 				if !assert.Len(t, entries, 1, "failure logged before sending") {
 					http.Error(w, "fixture expected one failure log", http.StatusInternalServerError)
@@ -214,14 +228,21 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 				}
 				want := "⚠️ FlashClaw 未完成本轮\n处理超时。"
 				if !tc.oversized {
-					want += "\n\n原始错误：\n" + diagnostic
+					want += "\n\n原始错误：\n" + source
 				}
 				want += "\n\n发生时间：" + timestamp + "\n排障编号：" + turnID + " · deadline_exceeded\nFlashClaw：" + version
+				if tc.oversized {
+					if tc.rejected {
+						want += "\n\n未能确认原始错误附件已送达。请先检查当前聊天是否收到 flashclaw-error.txt。"
+					} else {
+						want += "\n\n原始错误见附件：flashclaw-error.txt"
+					}
+				}
 				text := r.FormValue("text")
 				assert.Equal(t, want, text, "system error notice")
 				assert.Nil(t, r.MultipartForm.Value["parse_mode"], "system error must not use parse_mode")
 				assertFullNoticePre(t, r.FormValue("entities"), text)
-				if tc.rejected {
+				if tc.rejected && !tc.oversized {
 					http.Error(w, "synthetic rejection", http.StatusForbidden)
 					return
 				}
@@ -231,7 +252,11 @@ func TestSystemErrorDeliveryDiagnostics(t *testing.T) {
 			ctx := WithBuildVersion(t.Context(), version)
 			logger := zap.New(core).With(zap.String("turn_id", turnID))
 			delivered := deliverTurn(ctx, b, key, "answer", finalReply{}, failure, turnID, logger)
-			require.Equal(t, 1, calls, "system error notice requests")
+			wantCalls := 1
+			if tc.oversized {
+				wantCalls++
+			}
+			require.Equal(t, wantCalls, calls, "system error notice requests")
 			require.Equal(t, !tc.rejected, delivered, "system error notice confirmed")
 		})
 	}
@@ -371,11 +396,128 @@ func TestTelegramTimerFailurePreservesDeliveryContract(t *testing.T) {
 			out := <-outputs
 			text := out.form.Get("text")
 			assert.Equal(t, "sendMessage", out.method)
-			assert.Contains(t, text, "原始错误：\n"+failure.Error())
+			assert.Contains(t, text, "本地诊断：\n"+failure.Error())
 			assert.Contains(t, text, "排障编号："+turnID+" · "+reason)
 			assert.Contains(t, text, "FlashClaw：fixture-version")
 			assertFullNoticePre(t, out.form.Get("entities"), text)
 			assert.Empty(t, outputs)
 		})
+	}
+}
+
+func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
+	for _, timer := range []bool{false, true} {
+		for _, tc := range []struct {
+			name                       string
+			long, interrupted, fortyMB bool
+		}{
+			{name: "inline"},
+			{name: "complete beyond old provider limit", long: true},
+			{name: "40 MB fits Telegram document limit", long: true, fortyMB: true},
+			{name: "interrupted beyond old provider limit", long: true, interrupted: true},
+		} {
+			t.Run(fmt.Sprintf("timer=%t/%s", timer, tc.name), func(t *testing.T) {
+				prefix := "  上游 🧪 <tag> & Authorization: Bearer fixture\r\ndata:image/png;base64,AA+/BB==\n"
+				if tc.long {
+					prefix += strings.Repeat("🧪", 290_000)
+				}
+				original := prefix + "  \t\n "
+				var expected [sha256.Size]byte
+				if tc.fortyMB {
+					const first, last = "  上游错误 🧪\r\n", "\n第二行 \t "
+					original = first + strings.Repeat("x", 40_000_000-len(first)-len(last)) + last
+					expected = sha256.Sum256([]byte(original))
+				}
+				provider, err := model.NewOpenAI("https://model.invalid", "fixture", "fixture-only", "Fixture", &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
+					assert.Equal(t, "/chat/completions", r.URL.Path)
+					length := int64(len(original))
+					if tc.interrupted {
+						length++
+					}
+					if tc.fortyMB && timer {
+						length = -1 // the same fixture without Content-Length
+					}
+					return &http.Response{StatusCode: http.StatusBadGateway, Body: io.NopCloser(strings.NewReader(original)), ContentLength: length}, nil
+				})})
+				require.NoError(t, err)
+				key := tickerTestKey
+				if !timer {
+					key.ThreadID = 0 // private-chat route
+				}
+				core, logs := observer.New(zap.InfoLevel)
+				var delivery []string
+				b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+					text := r.FormValue("text")
+					isNotice := method == "sendMessage" && strings.HasPrefix(text, turnErrorHeading)
+					receipt := models.Message{ID: 101, Chat: models.Chat{ID: key.ChatID}, IsTopicMessage: key.ThreadID != 0, MessageThreadID: key.ThreadID}
+					if isNotice || method == "sendDocument" {
+						delivery = append(delivery, method)
+						assert.Equal(t, strconv.FormatInt(key.ChatID, 10), r.FormValue("chat_id"))
+						thread := ""
+						if key.ThreadID != 0 {
+							thread = strconv.Itoa(key.ThreadID)
+						}
+						assert.Equal(t, thread, r.FormValue("message_thread_id"))
+					}
+					switch {
+					case method == "sendDocument":
+						if tc.fortyMB {
+							file, header, err := r.FormFile("document")
+							if !assert.NoError(t, err) {
+								return
+							}
+							defer file.Close()
+							assert.Equal(t, "flashclaw-error.txt", header.Filename)
+							digest := sha256.New()
+							n, err := io.Copy(digest, file)
+							assert.NoError(t, err)
+							assert.Equal(t, int64(40_000_000), n)
+							assert.Equal(t, expected[:], digest.Sum(nil))
+						} else {
+							assert.Equal(t, attachmentTestFile{"flashclaw-error.txt", original}, testMultipartFile(t, r, "document"))
+						}
+						receipt.Document = &models.Document{FileID: "fixture-file"}
+					case isNotice:
+						assertFullNoticePre(t, r.FormValue("entities"), text)
+						assert.NotContains(t, text, "model HTTP status 502")
+						switch {
+						case tc.interrupted:
+							assert.Contains(t, text, "未能取得完整原始错误（读取中断）")
+							assert.NotContains(t, text, "上游 🧪 <tag>")
+						case tc.long:
+							assert.Contains(t, text, "原始错误见附件：flashclaw-error.txt")
+							assert.NotContains(t, text, "上游 🧪 <tag>")
+							assert.NotContains(t, text, "上游错误 🧪")
+						default:
+							assert.Contains(t, text, "原始错误：\n"+original+"\n\n发生时间：")
+						}
+					}
+					telegramOK(w, receipt)
+				})...)
+				require.NoError(t, err)
+				lane := openTestLane(t, key)
+				ctx := withTopicTickers(t.Context(), lane.History, key, time.Now)
+				item := incoming{messageID: 1, directText: true, text: "Fixture request"}
+				if timer {
+					item = incoming{ticker: lane.seedTimerTurn(t, "reminder", "fixture timer", tickerTestStart)}
+				}
+				serveTurn(ctx, b, key, conversation.New(provider, lane.History, key), newTopicInbox(), item, zap.New(core), nil, nil)
+				if tc.long && !tc.interrupted {
+					require.Equal(t, []string{"sendDocument", "sendMessage"}, delivery)
+				} else {
+					require.Equal(t, []string{"sendMessage"}, delivery)
+				}
+				entries := logs.FilterMessage("turn failed").All()
+				require.Len(t, entries, 1)
+				diagnostic, _ := entries[0].ContextMap()["error"].(string)
+				require.Contains(t, diagnostic, "model HTTP status 502")
+				if tc.long {
+					require.Contains(t, diagnostic, "provider diagnostic omitted (size limit)")
+				} else {
+					require.Contains(t, diagnostic, "[inline image omitted]")
+				}
+				require.NotContains(t, diagnostic, "data:image/png;base64,AA+/BB==")
+			})
+		}
 	}
 }
