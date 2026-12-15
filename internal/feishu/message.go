@@ -17,6 +17,8 @@ import (
 )
 
 type incoming struct {
+	extended            *extendedInbound
+	sticker             bool
 	command             chatcommands.Name
 	menu                *menuClick
 	chat                string
@@ -90,6 +92,21 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	in.privateAuthorized = value(msg.ChatType) == "p2p"
 	if in.privateAuthorized && slices.Contains(cfg.GroupChatIDs, in.chat) {
 		return incoming{}, messageKey{}
+	}
+	if kind := value(msg.MessageType); isExtendedInbound(kind) || kind == "sticker" {
+		if kind == "sticker" {
+			if in.privateAuthorized {
+				in.sticker = true
+				return in, messageKey{}
+			}
+			return incoming{}, messageKey{}
+		}
+		in.group = value(msg.ChatType) == "group" && slices.Contains(cfg.GroupChatIDs, in.chat) && slices.Contains(cfg.GroupNoMentionChatIDs, in.chat)
+		if !in.privateAuthorized && !in.group {
+			return incoming{}, messageKey{}
+		}
+		in.extended = &extendedInbound{kind: kind, source: in.id, content: value(msg.Content)}
+		return in, messageKey{}
 	}
 	switch value(msg.MessageType) {
 	case "file":

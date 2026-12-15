@@ -155,6 +155,14 @@ func newImageBoundHTTPClient(transport http.RoundTripper) *imageBoundHTTPClient 
 }
 
 func (c *imageBoundHTTPClient) Do(req *http.Request) (*http.Response, error) {
+	if _, ok := req.Context().Value(extendedResourceKey{}).(bool); ok && req.Method == http.MethodGet &&
+		(messageResourcePath.MatchString(req.URL.EscapedPath()) || fileParentPath.MatchString(req.URL.EscapedPath())) {
+		// The authenticated Feishu response, not a legacy file/image cap,
+		// determines the size. Keep redirect handling and request-context limits.
+		client := c.image
+		client.Timeout = 0
+		return client.Do(req)
+	}
 	if artifact, _ := req.Context().Value(artifactRequestKey{}).(bool); artifact {
 		client := c.ordinary
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }

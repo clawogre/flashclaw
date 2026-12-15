@@ -75,18 +75,30 @@ func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.R
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := f.ensureFileToken(ctx); err != nil {
+		return nil, err
+	}
+	return f.openMessageResource(ctx, source, key, "file")
+}
+
+func (f *fileIngress) ensureFileToken(ctx context.Context) error {
 	if f.token == "" || !time.Now().Before(f.tokenExpiry) {
 		start := time.Now()
 		token, err := f.api.GetTenantAccessTokenBySelfBuiltApp(ctx, &f.identity)
 		if err != nil || token == nil || token.ApiResp == nil || token.StatusCode != http.StatusOK ||
 			!token.Success() || token.TenantAccessToken == "" || token.Expire <= 0 {
-			return nil, errFileUnavailable
+			return errFileUnavailable
 		}
 		f.token = token.TenantAccessToken
 		f.tokenExpiry = start.Add(fileTokenCacheTTL(token.Expire))
 	}
+	return nil
+}
+
+// openMessageResource requires the caller to hold the file slot and a valid tenant token.
+func (f *fileIngress) openMessageResource(ctx context.Context, source, key, kind string) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		f.baseURL+"/open-apis/im/v1/messages/"+source+"/resources/"+key+"?type=file", nil)
+		f.baseURL+"/open-apis/im/v1/messages/"+source+"/resources/"+key+"?type="+kind, nil)
 	if err != nil {
 		return nil, errFileUnavailable
 	}
@@ -107,7 +119,7 @@ func (f *fileIngress) openFile(ctx context.Context, source, key string) (*http.R
 }
 
 func (in incoming) hasFileCandidate() bool {
-	return in.fileBody != nil || in.fileParent != "" || in.hasPostFiles()
+	return in.extended != nil || in.fileBody != nil || in.fileParent != "" || in.hasPostFiles()
 }
 
 func (in incoming) hasPostFiles() bool {
@@ -119,39 +131,34 @@ func (in incoming) pendingFileCheck() bool {
 }
 
 func (in incoming) directFile() bool {
-	return in.hasPostFiles() || (in.privateAuthorized && in.fileBody != nil && in.fileParent == "")
+	return in.extended != nil || in.hasPostFiles() || (in.privateAuthorized && in.fileBody != nil && in.fileParent == "")
 }
 
 func (in incoming) unresolvedFileQuote() bool {
-	return in.fileParent != "" && in.fileBody == nil && in.fileErr == nil
+	return in.fileParent != "" && in.extended == nil && in.fileBody == nil && in.fileErr == nil
 }
 
-func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, error) {
+func (f *fileIngress) parentFile(ctx context.Context, in incoming) (*string, *extendedInbound, error) {
 	if !in.group || !messageID.MatchString(in.fileParent) || in.fileParent == in.id {
-		return nil, errFileParentUnverified
+		return nil, nil, errFileParentUnverified
 	}
-	req := larkim.NewGetMessageReqBuilder().MessageId(in.fileParent).Build()
-	resp, err := f.api.Im.Message.Get(ctx, req)
-	if err != nil || resp == nil || resp.ApiResp == nil || resp.StatusCode != http.StatusOK ||
-		!resp.Success() {
-		return nil, errFileParentUnverified
+	resp, parent, err := f.lookupInboundMessage(ctx, in.fileParent, in.chat, false)
+	if err != nil {
+		return nil, nil, err
 	}
-	if resp.Data == nil || len(resp.Data.Items) != 1 {
-		return nil, errFileParentUnverified
-	}
-	parent := resp.Data.Items[0]
-	if parent == nil || value(parent.MessageId) != in.fileParent || value(parent.ChatId) != in.chat ||
-		value(parent.ThreadId) != "" || value(parent.UpperMessageId) != "" ||
-		(parent.Deleted != nil && *parent.Deleted) || value(parent.MsgType) == "" {
-		return nil, errFileParentUnverified
+	if isExtendedInbound(value(parent.MsgType)) {
+		if parent.Body == nil || parent.Body.Content == nil {
+			return nil, nil, errFileUnavailable
+		}
+		return nil, &extendedInbound{kind: value(parent.MsgType), source: in.fileParent, content: value(parent.Body.Content), pack: resp}, nil
 	}
 	if value(parent.MsgType) != "file" {
-		return nil, nil
+		return nil, nil, nil
 	}
 	if parent.Body == nil || parent.Body.Content == nil {
-		return nil, errFileUnavailable
+		return nil, nil, errFileUnavailable
 	}
-	return parent.Body.Content, nil
+	return parent.Body.Content, nil, nil
 }
 
 func (b bot) checkFileReplay(ctx context.Context, id string) error {
@@ -198,7 +205,7 @@ func (b bot) inspectFileCandidate(ctx context.Context, in incoming, key conversa
 		in.fileErr = errFileParentUnverified
 		return in
 	}
-	in.fileBody, in.fileErr = b.files.parentFile(request, in)
+	in.fileBody, in.extended, in.fileErr = b.files.parentFile(request, in)
 	if in.fileBody == nil && in.fileErr == nil {
 		in.fileParent = ""
 	}

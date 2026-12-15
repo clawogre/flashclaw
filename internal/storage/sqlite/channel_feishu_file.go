@@ -34,11 +34,20 @@ func (s *ChannelSession) BeginFeishuFileTurn(ctx context.Context, key conversati
 // BeginFeishuMediaTurn persists a native post, all of its authorized media,
 // and its first user input together. The receipt covers the complete bundle.
 func (s *ChannelSession) BeginFeishuMediaTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target string, parts []MediaPart) (int64, error) {
+	if len(parts) > 10 {
+		return 0, ErrNotFound
+	}
+	return s.BeginFeishuExtendedMediaTurn(ctx, key, input, target, parts)
+}
+
+// BeginFeishuExtendedMediaTurn records a complete verified forward pack or an
+// extended inbound message without applying the rich-post attachment count.
+func (s *ChannelSession) BeginFeishuExtendedMediaTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target string, parts []MediaPart) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
 	h := s.History
-	if key != s.Key || len(parts) == 0 || len(parts) > 10 || parts[0].MessageKey == "" {
+	if key != s.Key || len(parts) == 0 || parts[0].MessageKey == "" {
 		return 0, ErrNotFound
 	}
 	root, err := s.FeishuDataRoot(ctx)
