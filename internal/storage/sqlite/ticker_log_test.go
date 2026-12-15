@@ -131,7 +131,7 @@ func TestTickerFileLogLinksDueOccurrenceToTimeoutReuseAndClaim(t *testing.T) {
 	}, nil, key, allowFixture, false)
 	require.NoError(t, err)
 	calls := 0
-	h.runTickerCommand = func(context.Context, string) (conversation.TickerCommandResult, error) {
+	h.runTickerCommand = func(context.Context, string, string) (conversation.TickerCommandResult, error) {
 		calls++
 		return conversation.TickerCommandResult{Status: "timeout", StartedAt: fixtureTime.Add(time.Second), Stdout: "fixture command output"}, nil
 	}

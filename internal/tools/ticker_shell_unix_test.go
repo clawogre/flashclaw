@@ -18,20 +18,20 @@ import (
 
 func TestTickerCommandShell(t *testing.T) {
 	workspace := shellTestWorkspace(t)
+	const sessionID = "ses_ticker_fixture"
 	t.Run("login shell and bounded output", func(t *testing.T) {
 		t.Setenv("FLASHCLAW_SESSION_ID", "synthetic")
 		result, err := TickerCommandRunner(workspace)(t.Context(),
 			`shopt -q login_shell || exit 99
-test -z "${FLASHCLAW_SESSION_ID+x}" || exit 98
-printf '%s\n' "$PWD"
+printf '%s\n' "$PWD" "$FLASHCLAW_SESSION_ID"
 printf '%020000d' 0
 printf '%020000d' 1 >&2
-exit 17`)
+exit 17`, sessionID)
 		require.NoError(t, err)
 		require.NotNil(t, result.ExitCode)
 		assert.Equal(t, 17, *result.ExitCode)
 		assert.Equal(t, string(conversation.ShellExited), result.Status)
-		assert.True(t, strings.HasPrefix(result.Stdout, workspace+"\n"))
+		assert.True(t, strings.HasPrefix(result.Stdout, workspace+"\n"+sessionID+"\n"))
 		assert.Len(t, result.Stdout, maxShellOutputBytes)
 		assert.Equal(t, strings.Repeat("0", maxShellOutputBytes), result.Stderr)
 		assert.True(t, result.Truncated)
@@ -40,7 +40,7 @@ exit 17`)
 		result, err := runTickerCommand(t.Context(), workspace,
 			`(sleep 1.2; printf late > late-marker) &
 printf 'fixture ready'
-wait`, 650*time.Millisecond)
+wait`, sessionID, 650*time.Millisecond)
 		require.NoError(t, err)
 		assert.Equal(t, "timeout", result.Status)
 		assert.Nil(t, result.ExitCode)
@@ -50,7 +50,7 @@ wait`, 650*time.Millisecond)
 		assert.ErrorIs(t, err, os.ErrNotExist)
 	})
 	t.Run("failed start", func(t *testing.T) {
-		result, err := TickerCommandRunner(filepath.Join(workspace, "absent"))(t.Context(), "exit 0")
+		result, err := TickerCommandRunner(filepath.Join(workspace, "absent"))(t.Context(), "exit 0", sessionID)
 		require.NoError(t, err)
 		assert.Equal(t, string(conversation.ShellLaunchFailed), result.Status)
 		assert.Nil(t, result.ExitCode)
@@ -58,7 +58,7 @@ wait`, 650*time.Millisecond)
 	t.Run("parent cancellation", func(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
-		_, err := TickerCommandRunner(workspace)(ctx, "exit 0")
+		_, err := TickerCommandRunner(workspace)(ctx, "exit 0", sessionID)
 		require.ErrorIs(t, err, context.Canceled)
 	})
 }

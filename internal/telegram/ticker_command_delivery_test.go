@@ -15,16 +15,25 @@ import (
 )
 
 func TestTelegramTickerCommandAuthorityAndDelivery(t *testing.T) {
-	runs := make(chan string, 2)
+	type invocation struct{ command, sessionID string }
+	runs := make(chan invocation, 2)
 	stdout := strings.Repeat("x", 6<<10)
 	database, channels := storetest.Open(t, t.TempDir(), sqlite.WithTickerCommandRunner(
-		func(_ context.Context, command string) (conversation.TickerCommandResult, error) {
-			runs <- command
+		func(_ context.Context, command, sessionID string) (conversation.TickerCommandResult, error) {
+			runs <- invocation{command: command, sessionID: sessionID}
 			code := 7
 			return conversation.TickerCommandResult{Status: string(conversation.ShellExited), StartedAt: time.Now().UTC(),
 				Stdout: stdout, ExitCode: &code}, nil
 		}))
 	lane := bindTestLane(t, database, channels, tickerTestKey)
+	expectedID, err := conversation.SessionIDFor(lane.Session.WithSessionID(t.Context()), lane.Key)
+	require.NoError(t, err)
+	otherKey := tickerTestKey
+	otherKey.ThreadID++
+	other := bindTestLane(t, database, channels, otherKey)
+	otherID, err := conversation.SessionIDFor(other.Session.WithSessionID(t.Context()), other.Key)
+	require.NoError(t, err)
+	require.NotEqual(t, expectedID, otherID)
 	ctx, requests, provider := tickerTestModel(t, "openai")
 	queue, outputs, tickers := startTickerTopic(t, ctx, provider, lane.History, lane.History)
 	const request = "Run the synthetic command in three minutes"
@@ -58,7 +67,7 @@ func TestTelegramTickerCommandAuthorityAndDelivery(t *testing.T) {
 	require.Equal(t, history[0].ID, events[0].OriginTurnID, "native timer dispatch must retain its authored origin")
 	tickers.notify()
 	timer := waitTicker(t, ctx, requests)
-	require.Equal(t, *saved.Command, waitTicker(t, ctx, runs))
+	require.Equal(t, invocation{command: *saved.Command, sessionID: expectedID}, waitTicker(t, ctx, runs))
 	require.Contains(t, timer.items[len(timer.items)-1].text, stdout)
 	require.Contains(t, timer.items[len(timer.items)-1].text, `"exit_code":7`)
 	timer.reply <- tickerTestResponse{calls: []tickerTestCall{{"repeat", "manage_ticker", args}}}

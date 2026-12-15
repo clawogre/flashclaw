@@ -10,14 +10,14 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-func runTickerCommand(parent context.Context, workspace, command string, timeout time.Duration) (conversation.TickerCommandResult, error) {
+func runTickerCommand(parent context.Context, workspace, command, sessionID string, timeout time.Duration) (conversation.TickerCommandResult, error) {
 	result := conversation.TickerCommandResult{StartedAt: time.Now().UTC()}
 	if err := parent.Err(); err != nil {
 		return result, err
 	}
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
-	p, err := openGuardedShell(workspace, command, "", nil, ctx.Err, utf8.UTFMax-1, false)
+	p, err := openGuardedShell(workspace, command, sessionID, nil, ctx.Err, utf8.UTFMax-1, false)
 	if err != nil {
 		result.Status = string(conversation.ShellLaunchFailed)
 	} else {

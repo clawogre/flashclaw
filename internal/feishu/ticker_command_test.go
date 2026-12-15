@@ -19,9 +19,12 @@ import (
 func TestFeishuTickerCommandAuthorityAndDelivery(t *testing.T) {
 	ctx := t.Context()
 	runs := 0
+	var directSessionID string
 	store, channels := storetest.Open(t, t.TempDir(), sqlite.WithTickerCommandRunner(
-		func(_ context.Context, command string) (conversation.TickerCommandResult, error) {
+		func(_ context.Context, command, sessionID string) (conversation.TickerCommandResult, error) {
 			assert.Equal(t, "synthetic-feishu-command", command)
+			assert.NotEmpty(t, directSessionID)
+			assert.Equal(t, directSessionID, sessionID)
 			runs++
 			code := 0
 			return conversation.TickerCommandResult{Status: string(conversation.ShellExited), StartedAt: time.Now().UTC(),
@@ -55,6 +58,9 @@ func TestFeishuTickerCommandAuthorityAndDelivery(t *testing.T) {
 			toolSet := tools.ForTurn(ctx, nil)
 			require.NotNil(t, toolSet)
 			if phase == "direct" {
+				id, err := conversation.SessionIDFor(ctx, bound.Key)
+				require.NoError(t, err)
+				directSessionID = id
 				result := toolSet.Execute(ctx, "manage_ticker", args)
 				assert.Contains(t, result.Output, `"interval_minutes":3`)
 				assert.Contains(t, result.Output, `"command":"synthetic-feishu-command"`)

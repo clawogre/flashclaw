@@ -18,7 +18,7 @@ func startGuardedShell(string, string, string, chan<- struct{}, func() error) (b
 	return nil, errors.New("shell execution requires Unix")
 }
 
-func runTickerCommand(ctx context.Context, _, _ string, _ time.Duration) (conversation.TickerCommandResult, error) {
+func runTickerCommand(ctx context.Context, _, _, _ string, _ time.Duration) (conversation.TickerCommandResult, error) {
 	return conversation.TickerCommandResult{
 		StartedAt: time.Now().UTC(), Status: string(conversation.ShellLaunchFailed),
 	}, ctx.Err()
