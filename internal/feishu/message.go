@@ -93,15 +93,16 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	}
 	switch value(msg.MessageType) {
 	case "file":
-		if in.privateAuthorized {
-			body := value(msg.Content)
-			if len(body) > maxMessageBody {
-				body = ""
-			}
-			in.fileBody = &body
-			return in, messageKey{}
+		in.group = value(msg.ChatType) == "group" && slices.Contains(cfg.GroupChatIDs, in.chat)
+		if !in.privateAuthorized && !in.group {
+			return incoming{}, messageKey{}
 		}
-		return incoming{}, messageKey{}
+		body := value(msg.Content)
+		if len(body) > maxMessageBody {
+			body = ""
+		}
+		in.fileBody = &body
+		return in, messageKey{}
 	case "image":
 		if !in.privateAuthorized {
 			if value(msg.ChatType) != "group" || !slices.Contains(cfg.GroupChatIDs, in.chat) ||

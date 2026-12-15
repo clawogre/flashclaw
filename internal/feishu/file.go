@@ -8,6 +8,7 @@ import (
 	"mime"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"sync"
 	"time"
@@ -45,6 +46,7 @@ type fileIngress struct {
 	baseURL  string
 	identity larkcore.SelfBuiltTenantAccessTokenReq
 	slots    chan struct{}
+	now      func() time.Time
 
 	// Only accessed while holding the file slot.
 	token       string
@@ -55,7 +57,7 @@ func newFileIngress(cfg config.Feishu, baseURL string, client *imageBoundHTTPCli
 	api := lark.NewClient(cfg.AppID, cfg.AppSecret, lark.WithOpenBaseUrl(baseURL),
 		lark.WithLogger(quietSDK{}), lark.WithHttpClient(client))
 	return &fileIngress{
-		api: api, http: client, baseURL: baseURL, slots: make(chan struct{}, 1),
+		api: api, http: client, baseURL: baseURL, slots: make(chan struct{}, 1), now: time.Now,
 		identity: larkcore.SelfBuiltTenantAccessTokenReq{AppID: cfg.AppID, AppSecret: cfg.AppSecret},
 	}
 }
@@ -119,7 +121,7 @@ func (in incoming) pendingFileCheck() bool {
 }
 
 func (in incoming) directFile() bool {
-	return in.hasPostFiles() || (in.privateAuthorized && in.fileBody != nil && in.fileParent == "")
+	return in.hasPostFiles() || (in.fileBody != nil && in.fileParent == "")
 }
 
 func (in incoming) unresolvedFileQuote() bool {
@@ -219,6 +221,7 @@ type stagedFeishuFile struct {
 	root      *os.Root
 	ref, text string
 	release   func()
+	reused    bool
 }
 
 func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int) (_ stagedFeishuFile, retErr error) {
@@ -258,23 +261,12 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 		}
 		return stagedFeishuFile{}, err
 	}
-	stage = "wait_slot"
-	select {
-	case b.files.slots <- struct{}{}:
-		defer func() { <-b.files.slots }()
-	case <-request.Done():
-		reason = "context_canceled"
-		if errors.Is(request.Err(), context.DeadlineExceeded) {
-			reason = "deadline_exceeded"
-		}
-		return stagedFeishuFile{}, request.Err()
-	}
 	stage = "validate"
 	var body struct {
 		Key  string `json:"file_key"`
 		Name string `json:"file_name"`
 	}
-	if len(*raw) > maxMessageBody || json.Unmarshal([]byte(*raw), &body) != nil ||
+	if raw == nil || len(*raw) > maxMessageBody || json.Unmarshal([]byte(*raw), &body) != nil ||
 		!fileKeyPattern.MatchString(body.Key) || !tools.ValidFeishuInboundName(body.Name) {
 		reason = "invalid_metadata"
 		return stagedFeishuFile{}, errFileUnavailable
@@ -285,6 +277,40 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	if err != nil {
 		reason = "data_root_unavailable"
 		return stagedFeishuFile{}, err
+	}
+	replaceMissing := false
+	if in.group && in.fileParent != "" {
+		stage = "lookup_parent_receipt"
+		_, parts, err := b.scoped.MediaBundle(request, in.fileParent, "")
+		if err != nil {
+			reason = "receipt_lookup_failed"
+			return stagedFeishuFile{}, err
+		}
+		if len(parts) == 1 && parts[0].Kind == "document" && parts[0].FileRef != nil {
+			ref := *parts[0].FileRef
+			if b.scoped.CheckAttachment(request, in.fileParent, parts[0].Part) == nil {
+				base, err := filepath.Abs(root.Name())
+				if err != nil {
+					reason = "data_root_unavailable"
+					return stagedFeishuFile{}, err
+				}
+				stage = "reuse_parent_file"
+				return stagedFeishuFile{ref: ref, reused: true, text: feishuInboundFileText(body.Name, filepath.Join(base, filepath.FromSlash(ref)))}, nil
+			}
+			// The old registration still owns its path, even when bytes are gone.
+			replaceMissing = true
+		}
+	}
+	stage = "wait_slot"
+	select {
+	case b.files.slots <- struct{}{}:
+		defer func() { <-b.files.slots }()
+	case <-request.Done():
+		reason = "context_canceled"
+		if errors.Is(request.Err(), context.DeadlineExceeded) {
+			reason = "deadline_exceeded"
+		}
+		return stagedFeishuFile{}, request.Err()
 	}
 	stage = "download"
 	resp, err := b.files.openFile(request, source, body.Key)
@@ -298,12 +324,12 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 		return stagedFeishuFile{}, err
 	}
 	storedName := body.Name
-	if in.hasPostFiles() {
+	if in.hasPostFiles() || replaceMissing {
 		storedName = postFileStoredName(scope, in.id, part, body.Name)
 	}
 	stage = "stage_file"
 	var staged stagedFeishuFile
-	path, err := tools.SaveFeishuInbound(root, time.Now(), storedName, resp.Body, maxFileDownload, func(ref string) error {
+	path, err := tools.SaveFeishuInbound(root, b.files.now(), storedName, resp.Body, maxFileDownload, func(ref string) error {
 		var err error
 		staged.release, err = b.scoped.ClaimInbound(request, ref)
 		return err
@@ -318,8 +344,12 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 		}
 		return stagedFeishuFile{}, err
 	}
-	staged.text = fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", body.Name, path)
+	staged.text = feishuInboundFileText(body.Name, path)
 	return staged, nil
+}
+
+func feishuInboundFileText(name, path string) string {
+	return fmt.Sprintf("飞书入站文件：\n文件名：%q\n本地路径：%q", name, path)
 }
 
 var errFileAlreadyReceived = errors.New("inbound file already registered")
