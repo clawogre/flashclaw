@@ -20,9 +20,9 @@ const (
 )
 
 var (
-	errResourceNeedsRange  = errors.New("Feishu resource requires ranged download (234037)")
-	errResourceUnsupported = errors.New("Feishu resource type unsupported (234043)")
-	errResourceIdle        = errors.New("Feishu resource transfer stalled")
+	errResourceNeedsRange  = errors.New("resource requires ranged download (234037)")
+	errResourceUnsupported = errors.New("unsupported resource type (234043)")
+	errResourceIdle        = errors.New("resource transfer stalled")
 	errResourceRange       = errors.New("invalid Feishu resource content range")
 	resourceContentRange   = regexp.MustCompile(`^bytes ([0-9]+)-([0-9]+)/([0-9]+)$`)
 )
