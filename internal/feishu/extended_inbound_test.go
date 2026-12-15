@@ -94,10 +94,10 @@ func TestExtendedFeishuInbound(t *testing.T) {
 						chat = "oc_other"
 					}
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":"media","body":{"content":%q}}]}}`, chat, original)
+					_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_parent","chat_id":%q,"msg_type":"media","body":{"content":%q}}]}}`, chat, original)
 				case api + "om_first":
 					w.Header().Set("Content-Type", "application/json")
-					fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_first","chat_id":"oc_private","msg_type":"merge_forward","body":{"content":%q}},`, merge)
+					_, _ = fmt.Fprintf(w, `{"code":0,"data":{"items":[{"message_id":"om_first","chat_id":"oc_private","msg_type":"merge_forward","body":{"content":%q}},`, merge)
 					for i, child := range []struct{ id, kind, body string }{
 						{"om_text", "text", `{"text":"never-inline-this-marker"}`},
 						{"om_image", "image", `{"image_key":"image_fixture"}`},
@@ -107,15 +107,15 @@ func TestExtendedFeishuInbound(t *testing.T) {
 						{"om_unrelated", "file", `{"file_key":"file_not_allowed"}`},
 					} {
 						if i != 0 {
-							fmt.Fprint(w, ",")
+							_, _ = fmt.Fprint(w, ",")
 						}
 						parent := "om_first"
 						if child.id == "om_unrelated" {
 							parent = "om_other"
 						}
-						fmt.Fprintf(w, `{"message_id":%q,"upper_message_id":%q,"chat_id":"oc_origin","msg_type":%q,"body":{"content":%q},"future":42}`, child.id, parent, child.kind, child.body)
+						_, _ = fmt.Fprintf(w, `{"message_id":%q,"upper_message_id":%q,"chat_id":"oc_origin","msg_type":%q,"body":{"content":%q},"future":42}`, child.id, parent, child.kind, child.body)
 					}
-					fmt.Fprint(w, `]}}`)
+					_, _ = fmt.Fprint(w, `]}}`)
 				default:
 					if !tc.incomplete && ((tc.name == "private video" && r.URL.Path == api+"om_first/resources/file_fixture") || r.URL.Path == api+"om_video/resources/file_fixture") {
 						return &http.Response{StatusCode: http.StatusOK, ContentLength: recordingSize,
