@@ -119,7 +119,7 @@ func (in incoming) pendingFileCheck() bool {
 }
 
 func (in incoming) directFile() bool {
-	return in.hasPostFiles() || (in.privateAuthorized && in.fileBody != nil && in.fileParent == "")
+	return in.hasPostFiles() || (in.fileBody != nil && in.fileParent == "")
 }
 
 func (in incoming) unresolvedFileQuote() bool {

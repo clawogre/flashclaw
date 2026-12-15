@@ -50,7 +50,11 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "media post does not accept a URL or image key as a file", chat: "oc_private", post: true, wantNotice: true,
 			body: `{"content":[[{"tag":"media","url":"https://example.invalid/video.mp4","image_key":"file_v3_fixture"}]]}`},
 		{name: "private foreign principal", chat: "oc_private", deny: true},
-		{name: "bare group file", chat: "oc_group", group: true, bareFile: true, noMention: true},
+		{name: "bare file in mention-required group", chat: "oc_group", group: true, bareFile: true, wantDownload: true, wantFile: true},
+		{name: "bare file in no-mention group", chat: "oc_group", group: true, bareFile: true, noMention: true, wantDownload: true, wantFile: true},
+		{name: "bare file download failure", chat: "oc_group", group: true, bareFile: true, downloadFail: true, wantDownload: true, wantNotice: true},
+		{name: "bare file in unlisted group", chat: "oc_unlisted", group: true, bareFile: true},
+		{name: "bare file from unauthorized group sender", chat: "oc_group", group: true, bareFile: true, deny: true},
 		{name: "group quote", chat: "oc_group", group: true, parent: "om_parent", wantLookup: true, wantDownload: true, wantFile: true},
 		{name: "redelivery after shutdown between staging and input", chat: "oc_group", group: true, parent: "om_parent",
 			stopBeforeInput: true, wantLookup: true, wantDownload: true, wantFile: true},
@@ -89,7 +93,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			const apiPrefix = "/open-apis/im/v1/messages/"
 			var lookups, downloads int
 			wantSource := "om_first"
-			if tc.group && !tc.post {
+			if tc.group && !tc.post && !tc.bareFile {
 				wantSource = tc.parent
 			}
 			var replies, replyUUIDs []string
@@ -185,7 +189,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			m.ChatId, m.ParentId = new(tc.chat), new(tc.parent)
 			if !tc.group || tc.bareFile {
-				m.MessageType, m.Content = new("file"), new(fileBody)
+				m.MessageType, m.Content, m.Mentions = new("file"), new(fileBody), nil
 			}
 			if tc.post {
 				m.MessageType = new("post")
@@ -339,7 +343,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			history, err := store.History(ctx, own, 0, 1<<63-1, 10)
 			require.NoError(t, err)
 			require.Len(t, history, 1)
-			if tc.group && !tc.post {
+			if tc.group && !tc.post && !tc.bareFile {
 				if !tc.onlyMention {
 					assert.True(t, strings.HasPrefix(inputs[0], "review\n\n"))
 				}
