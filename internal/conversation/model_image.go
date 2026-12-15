@@ -132,18 +132,16 @@ func WithModelImage(ctx context.Context, image vision.Image) context.Context {
 const imageHistoryMarker = "User provided an image in this turn; its pixels are not retained in conversation history."
 
 // Allow ten Telegram captions of up to 1024 UTF-16 units plus their labels.
-const maxAlbumCaptionUnits = 16 << 10
-
 // ReplyWithImage supplies an already authorized normalized image to the current
 // main model call. History stores only a marker and, when present, the caption.
 func (s *Session) ReplyWithImage(ctx context.Context, caption string, img vision.Image) (string, error) {
 	if !img.Valid() {
 		return "", vision.ErrInvalidImage
 	}
-	caption = limit(strings.TrimSpace(caption))
+	caption = strings.TrimSpace(caption)
 	stored := imageHistoryMarker
 	if caption != "" {
-		stored = limit(stored + "\n\n" + caption)
+		stored += "\n\n" + caption
 	}
 	return s.reply(ctx, caption, stored, func(context.Context) (vision.Image, error) { return img, nil }, nil)
 }
@@ -185,11 +183,7 @@ func (s *Session) ReplyWithImageIDs(ctx context.Context, caption string, ids []s
 	if images == nil {
 		return "", vision.ErrImageStoreUnavailable
 	}
-	maxUnits := MaxTextUnits
-	if len(ids) > 1 {
-		maxUnits = maxAlbumCaptionUnits
-	}
-	caption = limitUTF16(strings.TrimSpace(caption), maxUnits)
+	caption = strings.TrimSpace(caption)
 	return s.reply(WithImageStore(ctx, images), caption, caption, nil, slices.Clone(ids))
 }
 

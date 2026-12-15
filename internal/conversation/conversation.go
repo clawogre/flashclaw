@@ -16,7 +16,8 @@ import (
 	"flashclaw/internal/vision"
 )
 
-// MaxTextUnits is the UTF-16 text budget for user inputs and replies.
+// MaxTextUnits is the UTF-16 budget used by reply and display formatting.
+// It does not limit inbound message bodies.
 const MaxTextUnits = 4096
 
 type Message struct {
@@ -118,8 +119,8 @@ func (s *Session) ReplyWithInput(ctx context.Context, input UserInput) (string, 
 	return s.reply(ctx, text, text, nil, nil)
 }
 
-// ReplyWithAttachmentInput preserves generated file metadata alongside bounded
-// user text. The channel's begin function commits the file and input together.
+// ReplyWithAttachmentInput preserves generated file metadata alongside the
+// complete user text. The channel's begin function commits the file and input together.
 func (s *Session) ReplyWithAttachmentInput(ctx context.Context, input UserInput, attachment string,
 	begin func(context.Context, Key, UserInput, string) (int64, error)) (string, error) {
 	return s.ReplyWithMediaInput(ctx, input, attachment, nil, nil, begin)

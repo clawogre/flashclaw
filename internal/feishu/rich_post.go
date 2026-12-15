@@ -52,7 +52,7 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	}
 	// Ignore display metadata without accepting duplicate object keys or
 	// looking for resource keys or mentions inside arbitrary nested fields.
-	if len(raw) > maxMessageBody || json.Unmarshal([]byte(raw), &body) != nil {
+	if json.Unmarshal([]byte(raw), &body) != nil {
 		return incoming{}
 	}
 	mentions, ok := messageMentions(msg.Mentions)
@@ -124,7 +124,7 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 			in.text += "\n\n" + unsupportedPostPart
 		}
 	}
-	if (in.text == "" && !in.image && !in.hasFileCandidate() && in.postNotice == "") || !withinTextLimit(in.text) {
+	if in.text == "" && !in.image && !in.hasFileCandidate() && in.postNotice == "" {
 		return incoming{}
 	}
 	original := in.text
@@ -133,9 +133,6 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	if in.text == original {
 		*in.artifactPostBody = artifact.AuthoredText(strings.Join(authored, "\n"))
 		in.artifactText = ownText
-	}
-	if !withinTextLimit(in.text) {
-		return incoming{}
 	}
 	if !in.image && !in.hasFileCandidate() && in.postNotice == "" {
 		if parent := value(msg.ParentId); messageID.MatchString(parent) {

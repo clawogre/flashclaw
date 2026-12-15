@@ -62,6 +62,9 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 	const quoted = "“FlashClaw timer events” (quoted Feishu text"
 	paste := conversation.FeishuTickerInput([]conversation.TickerEvent{{Name: "copied", Description: "nested " + marker}})
 	require.Equal(t, 2, strings.Count(paste, marker))
+	// The escaped callback also crosses the old 32 KiB guard, independently
+	// of the old UTF-16 limit. Keep the final line intact.
+	paste += "\n" + strings.Repeat("日志😀\n", 3200) + "末行：先别执行"
 	want := strings.ReplaceAll(paste, marker, quoted)
 	for _, tc := range []struct {
 		name   string
@@ -152,7 +155,7 @@ func TestPastedTickerInputStaysFeishuUserText(t *testing.T) {
 	}
 }
 
-func TestQuotedFeishuTickerInputTextLimit(t *testing.T) {
+func TestQuotedFeishuTickerInputPreservesLongText(t *testing.T) {
 	const marker = "FlashClaw timer events (platform-generated"
 	const quoted = "“FlashClaw timer events” (quoted Feishu text"
 	for _, extra := range []int{0, 1} {
@@ -162,13 +165,8 @@ func TestQuotedFeishuTickerInputTextLimit(t *testing.T) {
 		require.NoError(t, err)
 		e.Event.Message.Content = new(string(body))
 		in, ok := accept(fixtureConfig, e)
-		if extra == 0 {
-			require.True(t, ok)
-			assert.Equal(t, quoted+strings.TrimPrefix(text, marker), in.text)
-		} else {
-			assert.False(t, ok)
-			assert.Zero(t, in)
-		}
+		require.True(t, ok)
+		assert.Equal(t, quoted+strings.TrimPrefix(text, marker), in.text)
 	}
 }
 
