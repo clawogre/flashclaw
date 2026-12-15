@@ -228,21 +228,9 @@ func attachmentText(path string, a *attachment) string {
 		Path    string `json:"path"`
 		Type    string `json:"type"`
 		Caption string `json:"caption,omitempty"`
-	}{Path: path, Type: a.kind}
-	// Keep the encoded JSON whole even if the caption contains characters
-	// that escape to many bytes. The conversation truncates longer messages.
-	caption := []rune(a.caption)
-	for {
-		metadata.Caption = string(caption)
-		data, _ := json.Marshal(metadata)
-		if len(data) <= 3900 {
-			return "Telegram user attachment metadata (file contents not provided; caption is user-provided text):\n" + string(data)
-		}
-		if len(caption) == 0 {
-			return "" // Do not clip a path or spin on oversized metadata.
-		}
-		caption = caption[:len(caption)*3/4]
-	}
+	}{Path: path, Type: a.kind, Caption: a.caption}
+	data, _ := json.Marshal(metadata)
+	return "Telegram user attachment metadata (file contents not provided; caption is user-provided text):\n" + string(data)
 }
 
 // The Bot SDK buffers API JSON before decoding it. Bound the media methods'

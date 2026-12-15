@@ -34,6 +34,15 @@ func telegramOK(w http.ResponseWriter, result any) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "result": result})
 }
 
+func TestAttachmentTextPreservesCaptionAfterJSONEscaping(t *testing.T) {
+	caption := strings.Repeat("<", 900) + "\n最后一行"
+	_, payload, ok := strings.Cut(attachmentText("media/inbound/debug.txt", &attachment{kind: "document", caption: caption}), "\n")
+	require.True(t, ok)
+	var metadata map[string]string
+	require.NoError(t, json.Unmarshal([]byte(payload), &metadata))
+	assert.Equal(t, caption, metadata["caption"])
+}
+
 func TestReceiveTelegramInboundFilename(t *testing.T) {
 	const chatID, userID = -1001234, 765
 	const name = " 年度 报告.PDF"

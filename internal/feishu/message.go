@@ -123,7 +123,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	var body struct {
 		Text string `json:"text"`
 	}
-	if len(raw) > maxMessageBody || json.Unmarshal([]byte(raw), &body) != nil {
+	// The SDK has already delivered the callback. Do not reject valid text
+	// based on the size of its JSON encoding.
+	if json.Unmarshal([]byte(raw), &body) != nil {
 		return incoming{}, messageKey{}
 	}
 	commandText := body.Text
@@ -183,7 +185,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		in.quoteText()
 		in.artifactText = original != "" && in.text == original
 	}
-	if (in.text == "" && in.fileParent == "") || !withinTextLimit(in.text) {
+	if in.text == "" && in.fileParent == "" {
 		return incoming{}, messageKey{}
 	}
 	if unlisted {
@@ -240,6 +242,7 @@ func (in *incoming) quoteText() {
 	in.text = conversation.QuoteFeishuShellCompletionInput(quoted)
 }
 
+// withinTextLimit bounds diagnostic output, not inbound messages.
 func withinTextLimit(text string) bool {
 	units := 0
 	for _, r := range text {

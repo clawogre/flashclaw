@@ -69,7 +69,7 @@ type TelegramReplyReference struct {
 }
 
 func (input UserInput) normalized() UserInput {
-	input.Text = limit(strings.TrimSpace(input.Text))
+	input.Text = strings.TrimSpace(input.Text)
 	return input
 }
 

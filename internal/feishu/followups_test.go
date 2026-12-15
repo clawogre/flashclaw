@@ -43,7 +43,13 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 		} {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
 				synctest.Test(t, func(t *testing.T) {
-					const supplement = "Use violet instead"
+					supplement := "Use violet instead"
+					if tc.group && !tc.shell && !tc.timer {
+						supplement = strings.Repeat("日志😀\n", 1700) + supplement
+					}
+					encoded, err := json.Marshal(supplement)
+					require.NoError(t, err)
+					wireText := string(encoded[1 : len(encoded)-1])
 					const answer = "The answer is violet"
 					ctx := t.Context()
 					store, channels := storetest.Open(t, t.TempDir())
@@ -79,7 +85,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 						requests++
 						switch requests {
 						case 1:
-							assert.NotContains(t, string(data), supplement)
+							assert.NotContains(t, string(data), wireText)
 							if tc.timer {
 								assert.Contains(t, string(data), "platform-generated")
 							}
@@ -112,7 +118,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 									}
 									last := items[len(items)-1]
 									assert.Equal(t, "user", last.Role)
-									assert.Contains(t, string(last.Content), supplement)
+									assert.Contains(t, string(last.Content), wireText)
 								}
 							}
 							if tc.wait {
@@ -243,7 +249,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					require.Len(t, creates, 2)
 					assert.Equal(t, 1, strings.Count(creates[1], followUpProgressLine))
 					assert.NotContains(t, creates[1], "existing progress")
-					assert.NotContains(t, creates[1], supplement)
+					assert.NotContains(t, creates[1], "Use violet instead")
 					for _, update := range updates {
 						assert.NotContains(t, update, followUpProgressLine)
 					}

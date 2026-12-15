@@ -71,8 +71,10 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	b, err := bot.New("100:followups", bot.WithSkipGetMe(), bot.WithServerURL(srv.URL), bot.WithHTTPClient(time.Second, mediaAPIClient{srv.Client()}))
 	require.NoError(t, err)
 	release := make(chan struct{})
+	original := strings.Repeat("原文😀\n", 2300) + "original tail"
+	firstFollowUp := strings.Repeat("补充😀\n", 2300) + "update one tail"
 	provider := modelFunc(func(ctx context.Context, req []conversation.Message) (string, error) {
-		if len(req) != 1 || req[0].Content != "original" {
+		if len(req) != 1 || req[0].Content != original {
 			t.Errorf("unexpected turn: %v", req)
 			return "unexpected", nil
 		}
@@ -87,7 +89,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 		if err != nil {
 			return "", err
 		}
-		if !slices.Equal(more, []string{"update one", "update two"}) {
+		if !slices.Equal(more, []string{firstFollowUp, "update two"}) {
 			t.Errorf("follow-ups: %v", more)
 		}
 		conversation.ReportReasoningSummary(ctx, "after")
@@ -96,7 +98,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	})
 	history := &summaryTurnHistory{saved: make(chan conversation.Turn, 2)}
 	queue := newTopicInbox()
-	queue.enqueue(incoming{messageID: 19, text: "original"})
+	queue.enqueue(incoming{messageID: 19, text: original})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -118,7 +120,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	}
 	require.Len(t, reactions, 1)
 	assert.Equal(t, "19", <-reactions)
-	queue.enqueue(incoming{messageID: 20, text: "update one"})
+	queue.enqueue(incoming{messageID: 20, text: firstFollowUp})
 	queue.enqueue(incoming{messageID: 21, text: "update two"})
 	assert.Empty(t, reactions)
 	close(release)
@@ -142,7 +144,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	}
 	select {
 	case got := <-history.saved:
-		if want := (conversation.Turn{User: "original\n\nupdate one\n\nupdate two", Assistant: "single final"}); got != want {
+		if want := (conversation.Turn{User: original + "\n\n" + firstFollowUp + "\n\nupdate two", Assistant: "single final"}); got != want {
 			t.Fatalf("saved: %+v, want %+v", got, want)
 		}
 	case <-ctx.Done():

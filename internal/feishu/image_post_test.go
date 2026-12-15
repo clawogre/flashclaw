@@ -57,6 +57,7 @@ func TestFeishuGroupImagePost(t *testing.T) {
 	var second bytes.Buffer
 	require.NoError(t, png.Encode(&second, img))
 
+	longCaption := "Read the center pixel\n" + strings.Repeat("说明😀\n", 3300) + "末行：不要截断"
 	clearMentions := func(_ *config.Feishu, e *larkim.P2MessageReceiveV1) {
 		e.Event.Message.Mentions = nil
 	}
@@ -166,8 +167,8 @@ func TestFeishuGroupImagePost(t *testing.T) {
 		}},
 		{name: "independent image with invalid key", imageBody: `{"image_key":"invalid/path"}`, noMention: true, failure: true},
 		{name: "canceled admission", canceled: true},
-		{name: "oversize body", nodes: []string{postAt, postImg, `{"tag":"text","text":"` + strings.Repeat("x", maxMessageBody) + `"}`}},
-		{name: "oversize caption", nodes: []string{postAt, postImg, `{"tag":"text","text":"` + strings.Repeat("x", conversation.MaxTextUnits) + `"}`}},
+		{name: "long caption and large JSON callback", fetch: 1, calls: 1,
+			nodes: []string{postAt, postImg, fmt.Sprintf(`{"tag":"text","text":%q}`, longCaption)}},
 		{name: "too many images", nodes: []string{postAt, strings.TrimSuffix(strings.Repeat(postImg+",", maxPostMedia+1), ",")}, failure: true},
 		{name: "invalid key", nodes: []string{postAt, `{"tag":"img","image_key":"https://example.invalid/image.png"}`}, failure: true},
 		{name: "non-string key", nodes: []string{postAt, `{"tag":"img","image_key":42,"width":3}`}, failure: true},
@@ -259,10 +260,20 @@ func TestFeishuGroupImagePost(t *testing.T) {
 						}
 						var parts []struct {
 							Type string
+							Text string
 							URL  struct{ URL string } `json:"image_url"`
 						}
 						if json.Unmarshal(message.Content, &parts) != nil {
 							continue
+						}
+						if tc.name == "long caption and large JSON callback" {
+							var textParts []string
+							for _, part := range parts {
+								if part.Type == "text" {
+									textParts = append(textParts, part.Text)
+								}
+							}
+							assert.Contains(t, strings.Join(textParts, "\n"), longCaption)
 						}
 						for _, part := range parts {
 							if part.Type != "image_url" {
@@ -362,6 +373,9 @@ func TestFeishuGroupImagePost(t *testing.T) {
 				require.NoError(t, err)
 				require.Len(t, turns, 1)
 				require.Len(t, turns[0].ImageIDs, tc.fetch)
+				if tc.name == "long caption and large JSON callback" {
+					assert.Contains(t, turns[0].User, longCaption)
+				}
 				_, parts, err := bound.MediaBundle(ctx, "om_first", "")
 				require.NoError(t, err)
 				require.Len(t, parts, tc.fetch)
