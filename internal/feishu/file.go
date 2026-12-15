@@ -41,12 +41,13 @@ var (
 )
 
 type fileIngress struct {
-	api      *lark.Client
-	http     *imageBoundHTTPClient
-	baseURL  string
-	identity larkcore.SelfBuiltTenantAccessTokenReq
-	slots    chan struct{}
-	now      func() time.Time
+	api          *lark.Client
+	http         *imageBoundHTTPClient
+	baseURL      string
+	identity     larkcore.SelfBuiltTenantAccessTokenReq
+	slots        chan struct{}
+	resourceIdle time.Duration // Zero uses the production idle timeout.
+	now          func() time.Time
 
 	// Only accessed while holding the file slot.
 	token       string
