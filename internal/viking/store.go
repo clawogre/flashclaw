@@ -67,7 +67,7 @@ func (s *Store) Read(ctx context.Context, uri string) (string, error) {
 // and default limit, and prefer the digest over the rendered context. Transport
 // errors are not an empty search result. Query text is never interpreted as flags.
 func (s *Store) Search(ctx context.Context, query string) (string, error) {
-	result, err := s.client.SearchContext(ctx, query, &ov.SearchContextOptions{Limit: ov.Int(10), Extra: map[string]any{"target_uri": ""}})
+	result, err := s.client.SearchContext(ctx, query, &ov.SearchContextOptions{Limit: new(10), Extra: map[string]any{"target_uri": ""}})
 	if err != nil {
 		return "", err
 	}
