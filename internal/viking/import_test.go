@@ -18,33 +18,19 @@ import (
 	"flashclaw/internal/servicelog"
 )
 
-func TestRootOnlyReceiptWaitsForAllFragments(t *testing.T) {
+func TestRootOnlyReceiptWaitsForFullFile(t *testing.T) {
 	const uri = Root + "/2612/261216/example.md"
-	var listings atomic.Int32
+	var reads atomic.Int32
 	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, uri, r.URL.Query().Get("uri"))
 		var result any
-		target := r.URL.Query().Get("uri")
 		switch r.URL.Path {
 		case "/api/v1/fs/stat":
-			assert.Equal(t, uri, target)
-			result = map[string]bool{"isDir": true}
-		case "/api/v1/fs/ls":
-			assert.Equal(t, uri, target)
-			rows := []map[string]any{{"name": "example_1.md", "isDir": false}}
-			if listings.Add(1) > 1 {
-				rows = append(rows, map[string]any{"name": "example_2.md", "isDir": false})
-			}
-			result = rows
+			result = map[string]bool{"isDir": false}
 		case "/api/v1/content/read":
-			switch target {
-			case uri + "/example_1.md":
-				result = "first"
-			case uri + "/example_2.md":
-				result = "last"
-			default:
-				t.Errorf("unexpected read %s", target)
-				http.NotFound(w, r)
-				return
+			result = "first"
+			if reads.Add(1) > 1 {
+				result = "first\n\nlast"
 			}
 		default:
 			t.Errorf("unexpected endpoint %s", r.URL.Path)
@@ -56,7 +42,7 @@ func TestRootOnlyReceiptWaitsForAllFragments(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	require.NoError(t, s.awaitImport(ctx, uri, "first\n\nlast", map[string]any{"root_uri": uri}, time.Now()))
-	require.EqualValues(t, 2, listings.Load(), "the first readable fragment must not advance extraction")
+	require.EqualValues(t, 2, reads.Load())
 }
 
 func TestAsyncMemoryImport(t *testing.T) {
@@ -68,6 +54,9 @@ func TestAsyncMemoryImport(t *testing.T) {
 		{"failed after partial visibility", "failed", "", "parser broke"},
 		{"cancelled after partial visibility", "cancelled", "", "cancelled"},
 		{"unexpected final destination", "completed", "", "unexpected import destination"},
+		{"unexpected directory", "running", "source", "expected a flat memory file"},
+		{"unnamed task later confirmed", "running", "processing_queue", ""},
+		{"unnamed task later renamed", "completed", "", "unexpected import destination"},
 		{"local cancellation", "running", "source", "context canceled"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -99,10 +88,13 @@ func TestAsyncMemoryImport(t *testing.T) {
 					result(map[string]string{"temp_file_id": "upload"})
 				case "/api/v1/resources":
 					var args struct {
-						To           string `json:"to"`
-						Wait         bool   `json:"wait"`
-						CreateParent bool   `json:"create_parent"`
-						Upload       string `json:"temp_file_id"`
+						To           *string        `json:"to"`
+						Parent       string         `json:"parent"`
+						Name         string         `json:"source_name"`
+						Args         map[string]any `json:"args"`
+						Wait         bool           `json:"wait"`
+						CreateParent bool           `json:"create_parent"`
+						Upload       string         `json:"temp_file_id"`
 					}
 					if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&args)) {
 						return
@@ -110,17 +102,27 @@ func TestAsyncMemoryImport(t *testing.T) {
 					assert.False(t, args.Wait)
 					assert.True(t, args.CreateParent)
 					assert.Equal(t, "upload", args.Upload)
-					dest.Store(args.To)
+					assert.Nil(t, args.To)
+					assert.Equal(t, Root+"/2612/261216", args.Parent)
+					assert.Equal(t, map[string]any{"parse_mode": "no_split"}, args.Args)
+					assert.Regexp(t, `^261216-091421-[0-9a-z]{2}\.md$`, args.Name)
+					dest.Store(args.Parent + "/" + args.Name)
 					posts.Add(1)
 					result(map[string]string{"task_id": "job"})
 				case "/api/v1/tasks/job":
 					n = polls.Add(1)
 					task := map[string]any{"status": "running", "resource_id": target}
+					if tc.name == "unnamed task later renamed" || tc.name == "unnamed task later confirmed" {
+						delete(task, "resource_id")
+					}
 					if n >= 2 {
 						task["status"] = tc.status
 						task["stage"] = tc.stage
 						task["error"] = "parser broke"
-						if tc.name == "unexpected final destination" {
+						if tc.name == "unnamed task later confirmed" {
+							task["result"] = map[string]string{"root_uri": target + "/"}
+						}
+						if tc.name == "unexpected final destination" || tc.name == "unnamed task later renamed" {
 							task["result"] = map[string]string{"root_uri": target + "-wrong"}
 						}
 					}
@@ -135,31 +137,20 @@ func TestAsyncMemoryImport(t *testing.T) {
 						missing()
 						return
 					}
-					result(map[string]bool{"isDir": true})
-				case "/api/v1/fs/ls":
+					result(map[string]bool{"isDir": tc.name == "unexpected directory"})
+				case "/api/v1/content/read":
 					assert.Equal(t, target, uri)
+					reads.Add(1)
 					if tc.name == "local cancellation" {
 						cancel()
 						return
 					}
-					entries := []map[string]any{{"name": "a_1.md", "isDir": false}}
-					if n >= 2 {
-						entries = append(entries, map[string]any{"name": "a_2.md", "isDir": false})
-					}
-					result(entries)
-				case "/api/v1/content/read":
-					reads.Add(1)
-					switch uri {
-					case target + "/a_1.md":
+					if n < 2 {
 						result("first")
-					case target + "/a_2.md":
-						if tc.stage == "processing_queue" {
-							result("last (parser rendering)")
-						} else {
-							result("last")
-						}
-					default:
-						t.Errorf("unexpected read %q", uri)
+					} else if tc.stage == "processing_queue" {
+						result(source + " (parser rendering)")
+					} else {
+						result(source)
 					}
 				default:
 					t.Errorf("unexpected request: %s", r.URL.Path)
@@ -202,8 +193,8 @@ func TestAsyncMemoryImport(t *testing.T) {
 				require.Equal(t, "failed", finish["outcome"])
 			} else {
 				require.Equal(t, "success", finish["outcome"])
-				require.EqualValues(t, 2, finish["fragments"])
-				bytes := len("firstlast")
+				require.EqualValues(t, 1, finish["fragments"])
+				bytes := len(source)
 				decision := "source_match"
 				if tc.stage == "processing_queue" {
 					bytes += len(" (parser rendering)")
@@ -221,6 +212,10 @@ func TestAsyncMemoryImport(t *testing.T) {
 				require.Equal(t, "failed", finish["task_status"])
 				require.EqualValues(t, 1, finish["fragments"])
 			}
+			if tc.name == "unnamed task later renamed" {
+				require.Zero(t, reads.Load())
+				require.Equal(t, []string{"awaiting_destination"}, readsLogged)
+			}
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.Empty(t, uri)
@@ -229,7 +224,7 @@ func TestAsyncMemoryImport(t *testing.T) {
 			require.NoError(t, err)
 			require.True(t, strings.HasPrefix(uri, Root+"/2612/261216/261216-091421-"))
 			require.Equal(t, dest.Load(), uri)
-			require.GreaterOrEqual(t, reads.Load(), int32(2))
+			require.Positive(t, reads.Load())
 			wantPolls := int32(2)
 			if tc.status == "completed" {
 				wantPolls = 3

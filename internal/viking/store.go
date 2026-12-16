@@ -204,9 +204,10 @@ func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, er
 		return "", e
 	}
 	defer os.RemoveAll(dir)
+	parent := Day(day)
 	for range 1296 {
 		name := nextName(day)
-		uri := Day(day) + "/" + name
+		uri := parent + "/" + name
 		_, e = s.client.Stat(ctx, uri)
 		if e == nil {
 			continue
@@ -218,7 +219,7 @@ func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, er
 		if e = os.WriteFile(path, []byte(text), 0600); e != nil {
 			return "", e
 		}
-		if err := s.submitImport(ctx, path, uri, text); err != nil {
+		if err := s.submitImport(ctx, path, parent, uri, text); err != nil {
 			return "", err
 		}
 		return uri, nil

@@ -15,29 +15,24 @@ import (
 
 var errEmptyBody = errors.New("empty memory body")
 
-func (s *Store) importedParts(ctx context.Context, uri string) ([]string, error) {
+// Only new no_split imports use this path. Existing still traverses old trees.
+func (s *Store) importedFile(ctx context.Context, uri string) ([]string, error) {
 	dir, err := s.directory(ctx, uri)
 	if err != nil {
 		return nil, err
 	}
-	if !dir {
-		text, err := s.client.Read(ctx, uri, 0, -1)
-		if err != nil {
-			return nil, err
-		}
-		return []string{text}, nil
+	if dir {
+		return nil, fmt.Errorf("expected a flat memory file, got directory %s", uri)
 	}
-	children, err := s.children(ctx, uri)
+	text, err := s.client.Read(ctx, uri, 0, -1)
 	if err != nil {
 		return nil, err
 	}
-	var parts []string
-	err = s.collect(ctx, children, &parts)
-	return parts, err
+	return []string{text}, nil
 }
 
 // An early receipt may omit root_uri, but must identify the asynchronous task.
-// Only ever read the exact URI we submitted, never a server-supplied alternative.
+// Only ever read the expected URI, never a server-supplied alternative.
 func checkImportRoot(uri string, value any) error {
 	if value == nil || value == "" {
 		return nil
@@ -49,41 +44,50 @@ func checkImportRoot(uri string, value any) error {
 	return nil
 }
 
-func (s *Store) importPublished(ctx context.Context, id, uri string, obs *importObservation) (bool, error) {
+type importProgress struct{ named, published bool }
+
+func (s *Store) importProgress(ctx context.Context, id, uri string, obs *importObservation) (importProgress, error) {
 	task, err := s.client.GetTask(ctx, id)
 	if err != nil {
-		return false, fmt.Errorf("query import %s: %w", id, err)
+		return importProgress{}, fmt.Errorf("query import %s: %w", id, err)
 	}
 	if task == nil {
-		return false, fmt.Errorf("import task %s not found", id)
+		return importProgress{}, fmt.Errorf("import task %s not found", id)
 	}
 	status, _ := task["status"].(string)
 	stage, _ := task["stage"].(string)
 	obs.task(ctx, status, stage)
 	switch status {
 	case "failed", "cancelled", "cancelling":
-		return false, fmt.Errorf("import task %s %s: %v", id, status, task["error"])
+		return importProgress{}, fmt.Errorf("import task %s %s: %v", id, status, task["error"])
 	case "pending", "running", "completed":
 	default:
-		return false, fmt.Errorf("import task %s returned unknown status %q", id, status)
+		return importProgress{}, fmt.Errorf("import task %s returned unknown status %q", id, status)
 	}
+	resourceID, _ := task["resource_id"].(string)
 	if err := checkImportRoot(uri, task["resource_id"]); err != nil {
-		return false, err
+		return importProgress{}, err
 	}
 	result, _ := task["result"].(map[string]any)
 	if err := checkImportRoot(uri, result["root_uri"]); err != nil {
-		return false, err
+		return importProgress{}, err
 	}
 	// The source phase has finished before processing_queue, which may still
 	// be generating directory summaries. A completed task still needs a read.
-	return status == "completed" || task["stage"] == "processing_queue", nil
+	root, _ := result["root_uri"].(string)
+	return importProgress{
+		named:     resourceID != "" || root != "",
+		published: status == "completed" || stage == "processing_queue",
+	}, nil
 }
 
-func (s *Store) submitImport(ctx context.Context, path, uri, source string) error {
+func (s *Store) submitImport(ctx context.Context, path, parent, uri, source string) error {
 	ctx = servicelog.WithFields(ctx, zap.String("uri", uri), zap.Int("source_bytes", len(source)))
 	started := time.Now()
 	servicelog.Debug(ctx, importEvent, zap.String("event", "submit"))
-	receipt, err := s.client.AddResource(ctx, path, &ov.AddResourceOptions{To: uri, CreateParent: new(true)})
+	receipt, err := s.client.AddResource(ctx, path, &ov.AddResourceOptions{
+		Parent: parent, CreateParent: new(true), Args: map[string]any{"parse_mode": "no_split"},
+	})
 	if err != nil {
 		servicelog.Debug(ctx, importEvent, zap.String("event", "finish"), zap.String("outcome", "failed"), zap.String("decision", "submit_error"), zap.Int64("elapsed_ms", time.Since(started).Milliseconds()))
 		return err
@@ -112,30 +116,37 @@ func (s *Store) awaitImport(ctx context.Context, uri, source string, receipt map
 		// A root-only receipt names a destination, not a publication stage.
 		// Without task evidence the body must match the entire source.
 		obs.polls++
-		published := false
+		progress := importProgress{}
 		if id != "" {
 			var err error
-			published, err = s.importPublished(ctx, id, uri, &obs)
+			progress, err = s.importProgress(ctx, id, uri, &obs)
 			if err != nil {
 				obs.decision = "task_error"
 				return err
 			}
 		}
-		parts, err := s.importedParts(ctx, uri)
+		// Parent-based imports can be renamed on collision. A readable file alone
+		// does not prove this task owns it until a receipt names the target.
+		var parts []string
+		var err error
+		named := root != "" || progress.named
+		if named {
+			parts, err = s.importedFile(ctx, uri)
+		}
 		body := strings.Join(parts, "\n\n")
 		state := "partial"
 		switch {
 		case err != nil && Missing(err):
 			state = "not_found"
-		case errors.Is(err, errEmptyBody):
-			state = "empty"
+		case !named:
+			state = "awaiting_destination"
 		case err != nil:
 			state = "read_error"
 		case strings.TrimSpace(body) == "":
 			state = "empty"
 		case strings.Join(strings.Fields(body), " ") == want:
 			state = "source_match"
-		case published:
+		case progress.published:
 			state = "published_readable"
 		}
 		obs.read(ctx, state, parts)
