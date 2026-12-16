@@ -99,7 +99,9 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 	rows, err := store.History(ctx, scopes[0].Scope, 0, 1<<63-1, 10)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
-	assert.False(t, rows[0].MemoryExcluded)
+	// This fixture passes no summary model: chat still persists its turns,
+	// but cannot claim they were eligible for automatic extraction.
+	assert.True(t, rows[0].MemoryExcluded)
 }
 
 func TestOpenStorageHonorsServiceCancellation(t *testing.T) {

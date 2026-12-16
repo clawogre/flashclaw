@@ -24,7 +24,7 @@ func Day(t time.Time) string   { return Month(t) + "/" + t.Format("060102") }
 type Store struct{ client *ov.Client }
 
 func New(url, key string) (*Store, error) {
-	c, e := ov.NewClient(ov.Config{BaseURL: url, APIKey: key})
+	c, e := ov.NewClient(ov.Config{BaseURL: url, APIKey: key, HTTPClient: sdkHTTPClient()})
 	if e != nil {
 		return nil, e
 	}

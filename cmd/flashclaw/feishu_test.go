@@ -16,6 +16,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/feishu"
+	"flashclaw/internal/memory"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
@@ -169,7 +170,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			require.FileExists(t, historyPath)
 			require.NoDirExists(t, filepath.Join(dir, ".flashclaw-feishu"))
 			require.True(t, openAIBaseTools(t, feishuModel).IsNil(), "Feishu model must rely on turn-bound tools")
-			assert.Equal(t, workspace.FeishuPrompt("fixture prompt"), reflect.ValueOf(feishuModel).Elem().FieldByName("prompt").String())
+			assert.Equal(t, workspace.FeishuPrompt("fixture prompt")+"\n\n"+memory.ChatInstructions, reflect.ValueOf(feishuModel).Elem().FieldByName("prompt").String())
 
 			if tc.telegram.Token == "" {
 				require.Zero(t, telegramCalls)
