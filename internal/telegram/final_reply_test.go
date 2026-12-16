@@ -34,10 +34,10 @@ func TestSendFinalReply(t *testing.T) {
 		serverURL = "https://bot-api.invalid"
 		token     = "123:final-reply-test"
 		chatID    = int64(-1001234567890)
-		reply     = "**Results**\n\n| Item | Count |\n| --- | ---: |\n| Apples | 2 |\n"
 		success   = `{"ok":true,"result":{"message_id":900}}`
 		badReply  = `{"ok":false,"error_code":400,"description":"Bad Request: can't parse rich content: private body"}`
 	)
+	reply := "**Results**\n\n| Item | Count |\n| --- | ---: |\n" + strings.Repeat("| Apples 😀 | 2 |\n", 2400) + "完整结束"
 	for _, tc := range []struct {
 		name         string
 		status       int

@@ -764,7 +764,7 @@ func TestFeishuOrdinaryReplyDoesNotAcknowledgeMissingChat(t *testing.T) {
 	require.Equal(t, 1, posts)
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 	require.NoError(t, err)
-	var verdict, completion map[string]any
+	var verdict, failure map[string]any
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -775,16 +775,18 @@ func TestFeishuOrdinaryReplyDoesNotAcknowledgeMissingChat(t *testing.T) {
 			var row map[string]any
 			require.NoError(t, json.Unmarshal([]byte(line), &row))
 			assert.NotEqual(t, "Feishu reply acknowledged", row["msg"])
-			if row["msg"] == "Feishu reply workflow completed" {
-				completion = row
+			assert.NotEqual(t, "Feishu reply workflow completed", row["msg"])
+			if row["msg"] == "Feishu reply failed" {
+				failure = row
 			}
 			if row["msg"] == "Feishu post delivery" && row["outcome"] != "attempted" {
 				verdict = row
 			}
 		}
 	}
-	require.NotEmpty(t, completion["turn_id"])
-	assert.Equal(t, completion["turn_id"], verdict["turn_id"])
+	require.NotEmpty(t, failure["turn_id"])
+	assert.Equal(t, failure["turn_id"], verdict["turn_id"])
+	assert.Equal(t, "final_send_unconfirmed", failure["reason"])
 	assert.Equal(t, "unconfirmed", verdict["outcome"])
 	assert.Equal(t, "receipt_chat_missing", verdict["reason"])
 	assert.Equal(t, "om_reply", verdict["message_id"])

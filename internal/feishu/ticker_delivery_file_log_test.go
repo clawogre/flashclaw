@@ -47,7 +47,7 @@ func TestFeishuTimerFileLogLinksClaimModelAndPostReceipt(t *testing.T) {
 					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 					return tickerFixtureResponse(receipt), nil
 				})))
-			b := bot{cfg: fixtureConfig, storage: channels, model: provider, logger: zap.NewNop(),
+			b := bot{cfg: fixtureConfig, storage: channels, model: provider, logger: daily.Logger(),
 				timerPost: func(ctx context.Context, chat, key, content string) error {
 					return createPost(ctx, api, chat, key, content)
 				}}

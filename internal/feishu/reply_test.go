@@ -207,6 +207,7 @@ func TestOfflineFeishuSmilePost(t *testing.T) {
 }
 
 func TestBotFinalMarkdownPost(t *testing.T) {
+	longReply := strings.Repeat("长文 😀\n", 4500) + "完整结束"
 	for _, tc := range []struct {
 		name       string
 		reply      string
@@ -261,6 +262,7 @@ func TestBotFinalMarkdownPost(t *testing.T) {
 		{"SSH command and bold", "**Clone**\n\n```sh\ngit clone git@example.org:team/repo.git\n```", `{"zh_cn":{"content":[[{"tag":"md","text":"**Clone**\n\n\u0060\u0060\u0060sh\ngit clone git@example.org:team/repo.git\n\u0060\u0060\u0060"}]]}}`, false},
 		{"email", "Email user@example.org.", `{"zh_cn":{"content":[[{"tag":"md","text":"Email user@example.org."}]]}}`, false},
 		{"one line", "One line.", `{"zh_cn":{"content":[[{"tag":"md","text":"One line."}]]}}`, false},
+		{"long reply sent in a single request", longReply, richText(longReply), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			in, accepted := accept(fixtureConfig, fixtureEvent(t))
@@ -358,6 +360,6 @@ func markdownPostFixture(t *testing.T, capture func(map[string]string), reject b
 			if reject {
 				return fixtureResponse(http.StatusBadRequest, `{"code":123456789,"msg":"fixture-secret"}`), nil
 			}
-			return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_markdown"}}`), nil
+			return fixtureResponse(http.StatusOK, fmt.Sprintf(`{"code":0,"data":{"message_id":"om_markdown","chat_id":%q}}`, body["receive_id"])), nil
 		})))
 }
