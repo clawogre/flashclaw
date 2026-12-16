@@ -63,6 +63,23 @@ func (s *Store) Read(ctx context.Context, uri string) (string, error) {
 	return s.client.Read(ctx, uri, 0, -1)
 }
 
+// Search mirrors `ov search --mode context QUERY`: use the CLI's global target
+// and default limit, and prefer the digest over the rendered context. Transport
+// errors are not an empty search result. Query text is never interpreted as flags.
+func (s *Store) Search(ctx context.Context, query string) (string, error) {
+	result, err := s.client.SearchContext(ctx, query, &ov.SearchContextOptions{Limit: ov.Int(10), Extra: map[string]any{"target_uri": ""}})
+	if err != nil {
+		return "", err
+	}
+	if result.Digest != "" {
+		return result.Digest, nil
+	}
+	if result.Rendered != "" {
+		return result.Rendered, nil
+	}
+	return "No context found.", nil
+}
+
 type entry struct {
 	uri string
 	dir bool

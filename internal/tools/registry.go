@@ -79,7 +79,7 @@ func (r *Registry) readPath(path string) string {
 
 func (r *Registry) Definitions() []Definition {
 	if r.memory != nil {
-		return append(slices.Clone(definitions), readMemoryDefinition)
+		return append(slices.Clone(definitions), readMemoryDefinition, searchMemoryDefinition)
 	}
 	return definitions
 }
@@ -91,6 +91,8 @@ func (r *Registry) Execute(ctx context.Context, name, args string) string {
 		return resultJSON(nil, errors.New("tool call canceled"))
 	}
 	switch name {
+	case searchMemoryDefinition.Name:
+		return r.searchMemory(ctx, args)
 	case readMemoryDefinition.Name:
 		return r.readMemory(ctx, args)
 	case readFileDefinition.Name, writeFileDefinition.Name:

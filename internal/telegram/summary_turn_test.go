@@ -212,12 +212,12 @@ func TestServeDisplaysOrderedProgressWithoutPersistingIt(t *testing.T) {
 		}
 	}
 	sent := next()
-	if sent.method != "sendRichMessage" || progressTextWithoutTimestamps(t, sent.text) != "🧠 "+first || sent.topic != "42" {
+	if sent.method != "sendRichMessage" || progressTextWithoutTimestamps(t, sent.text) != "💭 "+first || sent.topic != "42" {
 		t.Fatalf("first send = %+v", sent)
 	}
 	close(release)
-	want := []string{"🧠 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
-		"🛠️ 检查工作区", "🧠 " + second, "📖 加载技能 web-search"}
+	want := []string{"💭 " + first, "🔍 查看 .gitignore", "✏️ 编辑 ../made.txt",
+		"🛠️ 检查工作区", "💭 " + second, "📖 加载技能 web-search"}
 	// Slow tools may let the pacer publish intermediate edits. Each edit must
 	// extend the same ordered message, with all records present before the reply.
 	for seen, previous := 1, sent.text; seen < len(want); {

@@ -177,7 +177,7 @@ func TestServeOpenAIToolRoundTextBeforeBlockedTool(t *testing.T) {
 				t.Fatalf("%s = %v, want progress %q for message %q", method, form, want, id)
 			}
 		}
-		const summary = "🧠 Plan ready"
+		const summary = "💭 Plan ready"
 		const timerActivity = "🗓️ 查询定时器"
 		checkProgress("sendRichMessage", "", summary)
 		checkProgress("editMessageText", "101", summary+"\n💬 "+displayText+"\n"+timerActivity)

@@ -107,7 +107,7 @@ func TestSDKReplyKeysDistinguishProgressQuestionsAndFinal(t *testing.T) {
 		Options: []tools.QuestionOption{{Text: "Alpha"}, {Text: "Beta"}},
 	}}, 0, 0, false)
 	for range 2 {
-		_, err := newProgressCards(api).create(t.Context(), in.chat, in.id, 0, "08:00:00 🧠 合成过程")
+		_, err := newProgressCards(api).create(t.Context(), in.chat, in.id, 0, "08:00:00 💭 合成过程")
 		require.NoError(t, err)
 		for number := 1; number <= 2; number++ {
 			_, err := questionSender(api)(t.Context(), in, number, richText("Choose"), card)

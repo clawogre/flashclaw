@@ -12,7 +12,7 @@ func WithFeishuFileTools(ctx context.Context, registry *Registry, authorize func
 	}
 	defs := []Definition{readFileDefinition, writeFileDefinition}
 	if registry.memory != nil {
-		defs = append(defs, readMemoryDefinition)
+		defs = append(defs, readMemoryDefinition, searchMemoryDefinition)
 	}
 	for _, def := range defs {
 		ctx = withTurnTool(ctx, turnTool{def: def, execute: func(ctx context.Context, args string) TurnResult {
@@ -22,8 +22,8 @@ func WithFeishuFileTools(ctx context.Context, registry *Registry, authorize func
 			if !authorize(ctx) {
 				return TurnResult{Output: resultJSON(nil, errors.New("file tool authorization unavailable in Feishu"))}
 			}
-			if def.Name == readMemoryDefinition.Name {
-				return TurnResult{Output: registry.readMemory(ctx, args)}
+			if def.Name == readMemoryDefinition.Name || def.Name == searchMemoryDefinition.Name {
+				return TurnResult{Output: registry.Execute(ctx, def.Name, args)}
 			}
 			return TurnResult{Output: registry.executeFile(ctx, def.Name, args, false)}
 		}})

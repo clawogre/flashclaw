@@ -212,8 +212,10 @@ func (t *TurnTools) Definitions() []Definition {
 func (t *TurnTools) definitions() []Definition {
 	if t.telegram && t.recoveryOwner == nil {
 		defs := slices.Clone(telegramDefinitions)
-		if t.HasBaseTool(readMemoryDefinition.Name) {
-			defs = append(defs, readMemoryDefinition)
+		for _, def := range []Definition{readMemoryDefinition, searchMemoryDefinition} {
+			if t.HasBaseTool(def.Name) {
+				defs = append(defs, def)
+			}
 		}
 		return defs
 	}

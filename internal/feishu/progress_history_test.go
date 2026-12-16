@@ -57,7 +57,7 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 			if tc.want == "" {
 				assert.Empty(t, creates)
 			} else {
-				assert.Equal(t, []string{"08:00:00 🧠 " + tc.want}, creates)
+				assert.Equal(t, []string{"08:00:00 💭 " + tc.want}, creates)
 			}
 		})
 	}
@@ -66,8 +66,8 @@ func TestFastTurnProgressCardRequiresPublicHistory(t *testing.T) {
 func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 	var history progressHistory
 	first := time.Date(2026, time.December, 6, 13, 43, 7, 0, time.UTC)
-	history.append(first, "🧠 first step", true)
-	history.append(first.Add(5*time.Second), "🧠 second step", true)
+	history.append(first, "💭 first step", true)
+	history.append(first.Add(5*time.Second), "💭 second step", true)
 
 	finishBy := make(chan time.Time, 1)
 	finishBy <- time.Now().Add(turnprogress.FinishTimeout)
@@ -79,7 +79,7 @@ func TestFeishuBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 		},
 	}}
 	b.runProgress(t.Context(), t.Context(), "oc_source", progressSource{messageID: "om_source"}, &history, finishBy, false)
-	assert.Equal(t, []string{"21:43:07 🧠 first step\n21:43:12 🧠 second step"}, creates)
+	assert.Equal(t, []string{"21:43:07 💭 first step\n21:43:12 💭 second step"}, creates)
 }
 
 func TestFeishuEventlessTurnNeverCreatesProgress(t *testing.T) {
@@ -206,7 +206,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	liveA = strings.Replace(liveA, "检查记录 <at id=all>", "[检查记录](https://fixture.invalid) \\<at id=all>", 1)
 	wantLive := map[string]string{
 		"om_Acard": liveA,
-		"om_Bcard": "`08:00:59` 🧠 B 的过程",
+		"om_Bcard": "`08:00:59` 💭 B 的过程",
 	}
 	created := map[string]int{}
 	checkCall := func(call cardCall) {
@@ -254,7 +254,7 @@ func testFeishuPublicProgressHistoryThroughTurn(t *testing.T) {
 	}
 	assert.Equal(t, map[string]string{
 		"om_Acard": liveA + "\n`08:01:00` " + progresstest.Last,
-		"om_Bcard": "`08:00:59` 🧠 B 的过程\n`08:01:00` " + progresstest.Last,
+		"om_Bcard": "`08:00:59` 💭 B 的过程\n`08:01:00` " + progresstest.Last,
 	}, final)
 	assert.Equal(t, map[string]int{"om_Acard": 1, "om_Bcard": 1}, created)
 }
@@ -376,7 +376,7 @@ func TestFeishuProgressCardsFollowPersistedBatches(t *testing.T) {
 		q.workers.Wait()
 
 		assert.Equal(t, []cardRequest{
-			{http.MethodPost, messagesPath, "`08:00:00` 🧠 正在核对 **最新提交** 的 `CI` 结果"},
+			{http.MethodPost, messagesPath, "`08:00:00` 💭 正在核对 **最新提交** 的 `CI` 结果"},
 			{http.MethodPost, messagesPath, "`08:00:02` ↪️ 已接入补充"},
 			{http.MethodPatch, messagesPath + "/om_cardB", "`08:00:02` ↪️ 已接入补充\n`08:00:03` 💬 继续核对 **测试** 的 `结果`"},
 			{http.MethodPost, messagesPath, "`08:00:04` ↪️ 已接入补充"},
@@ -431,6 +431,6 @@ func TestFeishuSummaryPreviewRuneBoundaryOnWire(t *testing.T) {
 	require.False(t, sealed)
 	markdown, ok := checkProgressCardBody(t, progressContent(card.content))
 	require.True(t, ok)
-	assert.Equal(t, "`08:00:00` ↪️ 已接入补充\n`08:00:00` 🧠 "+exact+
-		"\n`08:00:00` 🧠 "+strings.Repeat("山🙂", 49)+"山…", markdown)
+	assert.Equal(t, "`08:00:00` ↪️ 已接入补充\n`08:00:00` 💭 "+exact+
+		"\n`08:00:00` 💭 "+strings.Repeat("山🙂", 49)+"山…", markdown)
 }

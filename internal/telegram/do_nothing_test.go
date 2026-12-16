@@ -23,7 +23,7 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 				method, messageID, prefix := "sendRichMessage", "", ""
 				if existingProgress {
 					input = "foreground request"
-					method, messageID, prefix = "editMessageText", "101", "🧠 working\n"
+					method, messageID, prefix = "editMessageText", "101", "💭 working\n"
 				}
 				queue.enqueue(incoming{messageID: 1, text: input})
 				req := waitTicker(t, ctx, requests)
@@ -31,7 +31,7 @@ func TestTelegramDoNothingInChat(t *testing.T) {
 					t.Fatalf("ordinary chat tools = %v", req.tools)
 				}
 				if existingProgress {
-					checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "🧠 working", "")
+					checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "💭 working", "")
 				}
 				for i, args := range []string{`{}`, `{"reason":""}`, `{"reason":" \t\u2003"}`, `{"reason":42}`, `{"reason":null}`} {
 					id := fmt.Sprintf("invalid-%d", i)

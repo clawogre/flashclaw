@@ -131,3 +131,32 @@ func TestExistingMissingDayVersusFailedSecondPage(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchMatchesOVContextDefaults(t *testing.T) {
+	for _, tc := range []struct{ name, result, want string }{{"digest", `{"digest":"digest text","rendered":"rendered text"}`, "digest text"}, {"rendered", `{"rendered":"rendered text"}`, "rendered text"}, {"empty", `{"entries":[]}`, "No context found."}, {"failure", "", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const query = "项目进展 --limit 500"
+			s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "POST", r.Method)
+				assert.Equal(t, "/api/v1/search/search", r.URL.Path)
+				var payload map[string]any
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload)) {
+					return
+				}
+				assert.Equal(t, map[string]any{"query": query, "mode": "context", "target_uri": "", "limit": float64(10)}, payload)
+				if tc.result == "" {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": json.RawMessage(tc.result)})
+			})
+			got, err := s.Search(t.Context(), query)
+			if tc.result == "" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}

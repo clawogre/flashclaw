@@ -78,8 +78,8 @@ func TestRichProgressKeepsInlineCodeAndEscapesStructuralSyntax(t *testing.T) {
 	}{
 		{
 			name: "matched and unmatched backticks on adjacent lines",
-			text: "08:00:00 🧠 **Review** `line` then `unfinished \t\n08:00:01 💬 ``a ` b`` and `<node>[0]`",
-			want: "> `08:00:00` 🧠 **Review** `line` then \\`unfinished  \n> `08:00:01` 💬 ``a ` b`` and `<node>[0]`",
+			text: "08:00:00 💭 **Review** `line` then `unfinished \t\n08:00:01 💬 ``a ` b`` and `<node>[0]`",
+			want: "> `08:00:00` 💭 **Review** `line` then \\`unfinished  \n> `08:00:01` 💬 ``a ` b`` and `<node>[0]`",
 		},
 		{
 			name: "escaped backtick before real code",
@@ -123,7 +123,7 @@ func TestProgressInlineMarkdownOnWire(t *testing.T) {
 		{
 			name:   "reasoning summary",
 			report: func(p progressSegment) { p.reportSummary(link + " __init__.py") },
-			want:   "🧠 " + link + " __init__.py",
+			want:   "💭 " + link + " __init__.py",
 		},
 		{
 			name:   "tool path",
@@ -155,7 +155,7 @@ func TestProgressInlineMarkdownOnWire(t *testing.T) {
 					require.Equal(t, "815", edit.Get("message_id"))
 					require.Equal(t, want, testProgressMarkdown(t, edit))
 				}
-				want += "  \n> `08:00:00` 🧠 next"
+				want += "  \n> `08:00:00` 💭 next"
 				checkEdit(want)
 
 				shutdown := state.publish(ctx, b, key, []string{shutdownProgressLine}, zap.NewNop())
