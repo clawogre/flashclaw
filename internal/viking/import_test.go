@@ -14,6 +14,47 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestRootOnlyReceiptWaitsForAllFragments(t *testing.T) {
+	const uri = Root + "/2612/261216/example.md"
+	var listings atomic.Int32
+	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+		var result any
+		target := r.URL.Query().Get("uri")
+		switch r.URL.Path {
+		case "/api/v1/fs/stat":
+			assert.Equal(t, uri, target)
+			result = map[string]bool{"isDir": true}
+		case "/api/v1/fs/ls":
+			assert.Equal(t, uri, target)
+			rows := []map[string]any{{"name": "example_1.md", "isDir": false}}
+			if listings.Add(1) > 1 {
+				rows = append(rows, map[string]any{"name": "example_2.md", "isDir": false})
+			}
+			result = rows
+		case "/api/v1/content/read":
+			switch target {
+			case uri + "/example_1.md":
+				result = "first"
+			case uri + "/example_2.md":
+				result = "last"
+			default:
+				t.Errorf("unexpected read %s", target)
+				http.NotFound(w, r)
+				return
+			}
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": result})
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	require.NoError(t, s.awaitImport(ctx, uri, "first\n\nlast", map[string]any{"root_uri": uri}))
+	require.EqualValues(t, 2, listings.Load(), "the first readable fragment must not advance extraction")
+}
+
 func TestAsyncMemoryImport(t *testing.T) {
 	const source = "first\n\nlast"
 	for _, tc := range []struct{ name, status, stage, wantErr string }{

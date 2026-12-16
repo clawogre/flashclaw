@@ -81,7 +81,9 @@ func (s *Store) awaitImport(ctx context.Context, uri, source string, receipt map
 	want := strings.Join(strings.Fields(source), " ")
 	delay := 250 * time.Millisecond
 	for {
-		published := id == ""
+		// A root-only receipt names a destination, not a publication stage.
+		// Without task evidence the body must match the entire source.
+		published := false
 		if id != "" {
 			var err error
 			published, err = s.importPublished(ctx, id, uri)
