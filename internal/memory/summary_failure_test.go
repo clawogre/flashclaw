@@ -79,12 +79,13 @@ func TestDailySummaryValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, output, reason, addition string
 	}{
-		{name: "empty after trim", output: " \r\n\t\u3000", reason: "empty_after_trim"},
+		{name: "empty after trim", output: " \r\n\t\u3000", reason: "expected_json_array_of_markdown_entries"},
 		{name: "large addition", output: large + "x", addition: large + "x"},
-		{name: "embedded marker", output: summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", reason: "reserved_block_marker"},
-		{name: "reserved marker in large addition", output: large + "<!-- flashclaw-memory:fixture -->", reason: "reserved_block_marker"},
+		{name: "embedded marker", output: summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_markdown_entries"},
+		{name: "reserved marker in large addition", output: large + "<!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_markdown_entries"},
 		{name: "trimmed large addition", output: " \n" + large + "\u3000", addition: large},
-		{name: "trimmed no change", output: " \nNO_CHANGE\t"},
+		{name: "empty batch", output: "  [ ]\n"},
+		{name: "old sentinel is invalid", output: " \nNO_CHANGE\t", reason: "expected_json_array_of_markdown_entries"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()

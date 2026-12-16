@@ -47,7 +47,6 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 		if err := store.ClearDaily(ctx, scope, id, *epoch.PendingThrough, *epoch.PendingDay); err != nil {
 			return err
 		}
-
 	}
 	fields := workspaceDailyFields(dayKey, epoch, epoch.StableThrough)
 	if epoch.StableThrough == epoch.MemorizedThrough {
@@ -100,18 +99,18 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	}
 	stage = "summarize"
 	workspaceDailyLog(ctx, scope, id, "extract", stage, "started", fields...)
-	addition, err := w.requestWithImages(ctx, "day", input, summarizeImages, images...)
+	entries, err := w.requestWithImages(ctx, "day", input, summarizeImages, images...)
 	if err != nil {
 		return err
 	}
-	if addition == "" {
+	if len(entries) == 0 {
 		workspaceDailyLog(ctx, scope, id, "extract", stage, "no_change", fields...)
 		stage = "checkpoint"
 		return advanceWorkspaceMemory(ctx, store, scope, epoch, dayKey, "model_no_change")
 	}
 	workspaceDailyLog(ctx, scope, id, "extract", stage, "addition_ready", fields...)
 	stage = "publish_entries"
-	if err := publishEntries(ctx, w.entries, day, addition, func(uri string) {
+	if err := publishEntries(ctx, w.entries, day, entries, func(uri string) {
 		workspaceDailyLog(ctx, scope, id, "extract", "publish_entry", "stored", append(workspaceDailyFields(dayKey, epoch, epoch.StableThrough), zap.String("uri", uri))...)
 	}); err != nil {
 		cause = err

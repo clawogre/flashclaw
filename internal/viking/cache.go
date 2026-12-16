@@ -2,6 +2,7 @@ package viking
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -82,14 +83,7 @@ func (c *Cache) Snapshot(ctx context.Context, now time.Time) []Summary {
 	keys := []summaryKey{{Month(monthStart.AddDate(0, -1, 0)), 0}, {Month(now), 1}, {Day(now.AddDate(0, 0, -1)), 0}, {Day(now), 1}}
 	c.mu.Lock()
 	for k := range c.entries {
-		keep := false
-		for _, live := range keys {
-			if live == k {
-				keep = true
-				break
-			}
-		}
-		if !keep {
+		if !slices.Contains(keys, k) {
 			delete(c.entries, k)
 		}
 	}
@@ -113,7 +107,7 @@ func (c *Cache) Snapshot(ctx context.Context, now time.Time) []Summary {
 func stripGuide(s string) string {
 	var out []string
 	skip := false
-	for _, line := range strings.Split(s, "\n") {
+	for line := range strings.SplitSeq(s, "\n") {
 		if strings.HasPrefix(line, "## ") || strings.HasPrefix(line, "# ") {
 			skip = false
 		}

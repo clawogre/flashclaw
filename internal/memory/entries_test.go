@@ -27,16 +27,23 @@ func TestPartialEntryPublication(t *testing.T) {
 	r := &recordingEntries{failOn: "B"}
 	var reported []string
 	record := func(uri string) { reported = append(reported, uri) }
-	err := publishEntries(t.Context(), r, day, `["A","B","C"]`, record)
+	run := func(response string) error {
+		entries, err := decodeEntries(response)
+		if err != nil {
+			return err
+		}
+		return publishEntries(t.Context(), r, day, entries, record)
+	}
+	err := run(`["A","B","C"]`)
 	require.ErrorContains(t, err, "2/3")
 	require.Equal(t, []string{"A"}, r.entries)
 	require.Len(t, reported, 1)
 	for _, bad := range []string{`null`, `{"items":[]}`, `["uncommitted",null]`, `["uncommitted","  "]`} {
-		require.Error(t, publishEntries(t.Context(), r, day, bad, record))
+		require.Error(t, run(bad))
 		require.Len(t, r.entries, 1)
 	}
-	require.NoError(t, publishEntries(t.Context(), r, day, `[]`, record))
+	require.NoError(t, run(`[]`))
 	r.failOn = ""
-	require.NoError(t, publishEntries(t.Context(), r, day, `["B\n\n- detail","C"]`, record))
+	require.NoError(t, run(`["B\n\n- detail","C"]`))
 	require.Equal(t, []string{"A", "B\n\n- detail", "C"}, r.entries)
 }

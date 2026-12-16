@@ -35,11 +35,7 @@ func decodeEntries(response string) ([]string, error) {
 // A failed batch deliberately leaves completed imports in place. The caller
 // advances the epoch only on success. The next attempt extracts again against
 // that day's actual stored bodies; it does not replay this batch.
-func publishEntries(ctx context.Context, store EntryStore, day time.Time, response string, onStored func(string)) error {
-	entries, e := decodeEntries(response)
-	if e != nil {
-		return e
-	}
+func publishEntries(ctx context.Context, store EntryStore, day time.Time, entries []string, onStored func(string)) error {
 	if store == nil {
 		return errors.New("memory entry store unavailable")
 	}

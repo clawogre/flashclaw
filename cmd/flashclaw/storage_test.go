@@ -158,10 +158,10 @@ func TestRetiredMemoryDirectoryDoesNotBlockChatOrExtraction(t *testing.T) {
 	workspaceDir, dataDir := t.TempDir(), t.TempDir()
 	layout := workspace.Layout{WorkDir: workspaceDir, DataDir: dataDir}
 	cfg := config.Config{
-		Providers: map[string]config.Provider{"sample": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}},
-		Model:     config.Model{Ref: "sample/model"},
+		Providers:  map[string]config.Provider{"sample": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}},
+		Model:      config.Model{Ref: "sample/model"},
+		OpenViking: fixtureViking,
 	}
-	cfg.OpenViking = fixtureViking
 	logger := zap.NewNop()
 	provider, err := modelsFromConfig(cfg, "", nil, logger, layout)
 	require.NoError(t, err)

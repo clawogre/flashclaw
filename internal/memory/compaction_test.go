@@ -147,7 +147,7 @@ func (s countedImageReads) Get(ctx context.Context, id string) (vision.Image, er
 }
 
 func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
-	for _, scenario := range []string{"success", "missing image", "upstream input limit", "send failure", "reserved marker output"} {
+	for _, scenario := range []string{"success", "missing image", "upstream input limit", "send failure", "invalid output"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
@@ -251,8 +251,8 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 					return "", conversation.ErrCompactionInputTooLarge
 				case "send failure":
 					return "", errors.New("synthetic send failure")
-				case "reserved marker output":
-					return blockPrefix + "unexpected -->", nil
+				case "invalid output":
+					return "not a JSON array", nil
 				default:
 					encoded, _ := json.Marshal([]string{addition})
 					return string(encoded), nil

@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"time"
 
 	"go.uber.org/zap"
@@ -19,8 +18,6 @@ import (
 const (
 	pageSize       = 16
 	maxHourlyItems = 512
-	noChange       = "NO_CHANGE"
-	blockPrefix    = "<!-- flashclaw-memory:"
 )
 
 type Summarizer func(context.Context, string, string) (string, error)
@@ -156,37 +153,27 @@ type invalidSummaryError struct{ reason string }
 
 func (*invalidSummaryError) Error() string { return "invalid_summary" }
 
-func (w *Worker) requestWithImages(ctx context.Context, kind string, payload any, summarizeImages func(context.Context, string, []string) (string, error), imageIDs ...string) (string, error) {
+func (w *Worker) requestWithImages(ctx context.Context, kind string, payload any, summarizeImages func(context.Context, string, []string) (string, error), imageIDs ...string) ([]string, error) {
 	b, err := json.Marshal(payload)
 	if err != nil {
-		return "", fmt.Errorf("encode memory input: %w", err)
+		return nil, fmt.Errorf("encode memory input: %w", err)
 	}
 	request, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	var result string
 	if len(imageIDs) != 0 {
 		if summarizeImages == nil {
-			return "", newSummaryRequestError(conversation.ErrImageSummaryUnavailable)
+			return nil, newSummaryRequestError(conversation.ErrImageSummaryUnavailable)
 		}
 		result, err = summarizeImages(request, string(b), imageIDs)
 	} else {
 		result, err = w.summarize(request, kind, string(b))
 	}
 	if err != nil {
-		return "", newSummaryRequestError(err)
-	}
-	result = strings.TrimSpace(result)
-	if result == noChange {
-		return "", nil
-	}
-	switch {
-	case result == "":
-		return "", &invalidSummaryError{reason: "empty_after_trim"}
-	case strings.Contains(result, blockPrefix):
-		return "", &invalidSummaryError{reason: "reserved_block_marker"}
+		return nil, newSummaryRequestError(err)
 	}
 	if err := ctx.Err(); err != nil {
-		return "", err
+		return nil, err
 	}
-	return result, nil
+	return decodeEntries(result)
 }

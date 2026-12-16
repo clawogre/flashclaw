@@ -54,7 +54,7 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 		if input.Turns[0].User == "failure" {
 			return "", context.DeadlineExceeded
 		}
-		return noChange, nil
+		return `[]`, nil
 	}, zap.NewNop())
 	require.NoError(t, err)
 	defer worker.Close()
@@ -134,7 +134,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 		require.Len(t, got.Turns, 3)
 		require.False(t, got.Turns[1].New)
 		require.Equal(t, memoryTurn{ID: added, User: "arrived during request", New: true}, got.Turns[2])
-		return noChange, nil
+		return `[]`, nil
 	}, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
@@ -168,7 +168,7 @@ func TestWorkspaceScanBoundsAndResumesAcrossChannels(t *testing.T) {
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
 		require.Len(t, input.Turns, 1)
 		seen = append(seen, input.Turns[0].User)
-		return noChange, nil
+		return `[]`, nil
 	}, zap.NewNop())
 	require.NoError(t, err)
 	defer w.Close()
@@ -200,4 +200,74 @@ func TestWorkspaceScanBoundsAndResumesAcrossChannels(t *testing.T) {
 	epoch, err = store.ActiveEpoch(ctx, tg)
 	require.NoError(t, err)
 	require.Equal(t, first, epoch.MemorizedThrough)
+}
+
+type secondWriteFails struct {
+	vikingtest.Entries
+	fail bool
+}
+
+func (s *secondWriteFails) Add(ctx context.Context, day time.Time, text string) (string, error) {
+	if s.fail && text == "B" {
+		return "", context.DeadlineExceeded
+	}
+	return s.Entries.Add(ctx, day, text)
+}
+
+func TestPartialBatchRetriesAgainstCurrentDayWithoutCheckpoint(t *testing.T) {
+	for _, crossDay := range []bool{false, true} {
+		name := "same day"
+		if crossDay {
+			name = "next day"
+		}
+		t.Run(name, func(t *testing.T) {
+			ctx := t.Context()
+			dir, db, _, scope := openTestWorkspace(t, "telegram")
+			day := time.Date(2026, 12, 16, 23, 55, 0, 0, time.UTC)
+			end := finishTestTurn(t, db, scope, sqlite.Input{Body: "two decisions"}, "silent", day)
+			epoch, err := db.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
+			entries := &secondWriteFails{fail: true}
+			calls := 0
+			worker, err := Open(dir, entries, nil, func(_ context.Context, _ string, raw string) (string, error) {
+				calls++
+				var input dailyInput
+				require.NoError(t, json.Unmarshal([]byte(raw), &input))
+				if calls == 1 {
+					require.Empty(t, input.ExistingDaily)
+					return `["A","B"]`, nil
+				}
+				if crossDay {
+					require.Empty(t, input.ExistingDaily)
+					return `["A","B"]`, nil
+				}
+				require.Equal(t, "A", input.ExistingDaily)
+				return `["B"]`, nil
+			}, zap.NewNop())
+			require.NoError(t, err)
+			defer worker.Close()
+			worker.loc = time.UTC
+			require.Error(t, worker.ExtractWorkspaceEpoch(ctx, db, scope, epoch.ID, day, nil))
+			saved, err := db.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, err)
+			require.Zero(t, saved.MemorizedThrough)
+			require.Nil(t, saved.PendingDay)
+			body, err := entries.Existing(ctx, day)
+			require.NoError(t, err)
+			require.Equal(t, "A", body)
+			retry := day
+			if crossDay {
+				retry = day.Add(time.Hour)
+			}
+			entries.fail = false
+			require.NoError(t, worker.ExtractWorkspaceEpoch(ctx, db, scope, epoch.ID, retry, nil))
+			saved, err = db.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, err)
+			require.Equal(t, end, saved.MemorizedThrough)
+			body, err = entries.Existing(ctx, retry)
+			require.NoError(t, err)
+			require.Equal(t, "A\n\nB", body)
+			require.Equal(t, 2, calls)
+		})
+	}
 }

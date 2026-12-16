@@ -88,7 +88,7 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 				calls++
 				switch tc.name {
 				case "no change":
-					return noChange, nil
+					return `[]`, nil
 
 				}
 				return `["fixture-daily-addition"]`, nil

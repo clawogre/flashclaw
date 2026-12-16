@@ -6,7 +6,7 @@
 
 从[示例工作区](../examples/workspace/)复制模板。把正式 `flashclaw.yaml` 放在数据目录（默认 `/root/flashclaw/data/`，可用 `--data-dir` 覆盖）。服务和 `login` 只从有效数据目录读取配置，不回退到工作区；帮助和版本命令不读取配置。未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
-Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。Bot 原样保留用户提示，在其后依次追加内置的共用说明 `FLASHCLAW.md` 和对应渠道的补充说明（`FLASHCLAW_TELEGRAM.md` 或 `FLASHCLAW_FEISHU.md`）。现有工作区可直接使用。记忆开启时，Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
+Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。Bot 原样保留用户提示，在其后依次追加内置的共用说明 `FLASHCLAW.md` 和对应渠道的补充说明（`FLASHCLAW_TELEGRAM.md` 或 `FLASHCLAW_FEISHU.md`）。现有工作区可直接使用。Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。`memory/MEMORY.md` 用于长期保存[工作区记忆](workspace-memory.md)。
 
 相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
 
@@ -101,7 +101,7 @@ model:
 
 Telegram 普通文档沿用暂存流程。本地图片与已暂存的图片文档可按服务账号权限导入和查看，见[查看图片文件](telegram-media.md#查看图片文件)。
 
-`memory.enabled` 默认 `true`，无需添加配置；如不需要，在 `flashclaw.yaml` 中将其设为 `false`。开启时，私聊和所有获准群聊共用按日、周、月的增订和 `memory/MEMORY.md`；群回复可能用到私聊沉淀的记忆。这不会合并原始对话历史。配置变更需重启。详见[工作区记忆](workspace-memory.md)。
+`openviking.base_url`、`openviking.api_key` 必填，不读取 `ov` 配置。升级前在活动配置中填写这两项并移除 `memory:` 段。私聊与获准群聊共用记忆，但不合并原始历史。旧自动记忆文件不迁移、不读取。见[工作区记忆](workspace-memory.md)。
 
 ## 模型内容追踪
 
@@ -183,7 +183,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `data/database/` | `flashclaw.sqlite3`、SQLite 边车、同级媒体和 Telegram 重启标记目录 |
 | `data/credentials/codex/` | 默认的 Codex OAuth 状态 |
 | `data/queue/langfuse-observations/` | Langfuse 主队列和重试队列 |
-| `data/memory/` | 自动生成的日、周、月记忆 |
+| `viking://user/default/resources/fc/` | OpenViking 中的自动记忆条目（非本地目录） |
 | `data/log/` | [本机服务日志](service-logs.md) |
 | `data/media/` | Telegram 既有工作区媒体路径 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |
