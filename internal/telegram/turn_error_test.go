@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -28,6 +29,7 @@ import (
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/turnprogress"
 )
 
 const turnErrorHeading = "⚠️ FlashClaw 未完成本轮"
@@ -519,5 +521,58 @@ func TestTelegramProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 				require.NotContains(t, diagnostic, "data:image/png;base64,AA+/BB==")
 			})
 		}
+	}
+}
+
+func TestTurnErrorLogsDiagnosticUploadAndNoticeSeparately(t *testing.T) {
+	for _, fail := range []string{"sendDocument", "sendMessage"} {
+		t.Run(fail, func(t *testing.T) {
+			key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+			const original = "exact diagnostic fixture  \n\t"
+			var calls []string
+			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+				calls = append(calls, method)
+				checkAttachmentTopic(t, method, r, key)
+				w := httptest.NewRecorder()
+				switch method {
+				case "sendDocument":
+					file := testMultipartFile(t, r, "document")
+					assert.Equal(t, turnprogress.TurnErrorFilename, file.name)
+					assert.Equal(t, original, file.content)
+				case "sendMessage":
+					if fail == "sendDocument" {
+						assert.Contains(t, r.FormValue("text"), "未能确认原始错误附件已送达")
+					} else {
+						assert.Contains(t, r.FormValue("text"), "原始错误见附件")
+					}
+				}
+				if method == fail {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"diagnostic part rejected"}`)
+					return w.Result(), nil
+				}
+				telegramOK(w, models.Message{ID: 105, Chat: models.Chat{ID: key.ChatID}, MessageThreadID: key.ThreadID, IsTopicMessage: true,
+					Document: &models.Document{FileID: "diagnostic-file"}})
+				return w.Result(), nil
+			})
+			core, logs := observer.New(zap.InfoLevel)
+			notice := turnprogress.TurnErrorNotice{Text: "diagnostic text", Attachment: original}
+			err := sendTurnErrorDiagnostic(t.Context(), b, key, notice, "diagnostic-fixture", zap.New(core))
+			require.ErrorIs(t, err, bot.ErrorBadRequest)
+			assert.Equal(t, []string{"sendDocument", "sendMessage"}, calls)
+			for part, method := range map[string]string{"attachment": "sendDocument", "notice": "sendMessage"} {
+				entries := logs.FilterMessage("Telegram turn error " + part).All()
+				require.Len(t, entries, 1)
+				fields := entries[0].ContextMap()
+				assert.Equal(t, "diagnostic-fixture", fields["turn_id"])
+				if method == fail {
+					assert.Equal(t, "rejected", fields["outcome"])
+					assert.EqualValues(t, 400, fields["http_status"])
+				} else {
+					assert.Equal(t, "acknowledged", fields["outcome"])
+					assert.EqualValues(t, 105, fields["message_id"])
+				}
+			}
+		})
 	}
 }

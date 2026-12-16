@@ -16,8 +16,7 @@ import (
 	"flashclaw/internal/vision"
 )
 
-// MaxTextUnits is the UTF-16 budget used by reply and display formatting.
-// It does not limit inbound message bodies.
+// MaxTextUnits is a UTF-16 budget for channel UI elements, not conversation text.
 const MaxTextUnits = 4096
 
 type Message struct {
@@ -228,7 +227,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		initial, hasInitial := ctx.Value(initialUserInputKey{}).(initialUserInput)
 		if initial.begin != nil {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = initial.begin(ctx, s.key, initial.input, limit(target))
+			id, err = initial.begin(ctx, s.key, initial.input, boundReplyMetadata(target))
 		} else if len(imageIDs) != 0 {
 			store, ok := s.store.(interface {
 				BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
@@ -241,20 +240,20 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 			if groupStore, ok := s.store.(interface {
 				BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
 			}); groupID != "" && ok {
-				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
+				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs, groupID)
 			} else {
-				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+				id, err = store.BeginImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs)
 			}
 		} else if store, ok := s.store.(interface {
 			BeginUserTurn(context.Context, Key, UserInput, string) (int64, error)
 		}); ok && hasInitial {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = store.BeginUserTurn(ctx, s.key, initial.input, limit(target))
+			id, err = store.BeginUserTurn(ctx, s.key, initial.input, boundReplyMetadata(target))
 		} else if store, ok := s.store.(interface {
 			BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
 		}); ok {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, limit(target))
+			id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, boundReplyMetadata(target))
 		} else {
 			id, err = s.store.BeginTurn(ctx, s.key, storedInput)
 		}
@@ -379,7 +378,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		}
 		return "", nil
 	}
-	reply = limit(NormalizeReplyWhitespace(ctx, reply))
+	reply = NormalizeReplyWhitespace(ctx, reply)
 	if strings.TrimSpace(reply) == "" {
 		err := errors.New("empty model reply")
 		if prepare != nil && id != 0 {
@@ -411,7 +410,8 @@ func logTurnPersistence(ctx context.Context, id int64, stage string, err error) 
 		zap.String("outcome", outcome), zap.Error(err))
 }
 
-func limit(text string) string {
+// boundReplyMetadata preserves the historical quote/provenance budget only.
+func boundReplyMetadata(text string) string {
 	return limitUTF16(text, MaxTextUnits)
 }
 

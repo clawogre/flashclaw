@@ -93,7 +93,7 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	defer finish()
 	// Finish the best-effort card after the formal delivery attempt, or on
 	// silent/error completion. A slow card must not consume its send budget.
-	return b.replyToClaimedShellCompletion(context.WithValue(ctx, resumedArtifactQueueKey{}, queueTurn), mapping, session, id, events[0], generation)
+	return b.replyToClaimedShellCompletion(context.WithValue(ctx, resumedArtifactQueueKey{}, queueTurn), mapping, session, id, events[0], generation, turnID)
 }
 
 func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion) func() {
@@ -116,7 +116,7 @@ func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMap
 	}
 }
 
-func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64) error {
+func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64, turnID string) error {
 	var silent bool
 	modelCtx := tools.WithDoNothing(tools.WithNativeBindingsOnly(ctx), func(string) { silent = true })
 	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
@@ -195,21 +195,36 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 	// independent of inbound message IDs and timer turn IDs.
 	debugTracker(ctx).SetPhase(busyturn.Send)
 	servicelog.Debug(ctx, "shell completion delivery started", zap.String("job_id", event.ID), zap.String("chat_id", mapping.Scope.ChatID))
-	reply = stripArtifactDirectives(reply)
-	if attachments != nil && len(attachments.files) != 0 {
-		if savedFinal && stillCurrent(delivery) {
-			sender := b
-			sender.reply = func(request context.Context, _ incoming, content string) error {
-				if err := verifyScope(request); err != nil {
-					return err
-				}
-				return b.shellPost(request, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, content)
-			}
-			return sender.deliverArtifacts(delivery, source, reply, attachments, func() bool {
-				return stillCurrent(delivery) && verifyScope(delivery) == nil
-			})
-		}
-		reply = appendResumedArtifactHold(reply)
+	delivery = context.WithValue(delivery, finalPostReceiptKey{}, true)
+	postKey := shellCompletionPostPrefix + event.ID
+	authorized := func(request context.Context) bool {
+		return b.matchesAuthorizedScope(request, mapping.Key, mapping.Scope) && verifyScope(request) == nil
 	}
-	return b.shellPost(delivery, mapping.Scope.ChatID, shellCompletionPostPrefix+event.ID, richText(reply))
+	send := func(request context.Context, key, content string) error {
+		if !authorized(request) {
+			return errArtifactRejected
+		}
+		return b.shellPost(request, mapping.Scope.ChatID, key, content)
+	}
+	reply = stripArtifactDirectives(reply)
+	if attachments != nil && len(attachments.files) != 0 && savedFinal && stillCurrent(delivery) {
+		sender := b
+		sender.reply = func(request context.Context, _ incoming, content string) error {
+			return send(request, postKey, content)
+		}
+		err = sender.deliverArtifacts(delivery, source, reply, attachments, func() bool {
+			return stillCurrent(delivery) && authorized(delivery)
+		})
+	} else {
+		if attachments != nil && len(attachments.files) != 0 {
+			reply = appendResumedArtifactHold(reply)
+		}
+		err = send(delivery, postKey, richText(reply))
+	}
+	if err != nil {
+		noticeKey := "shell-error:" + event.ID
+		b.reportReplyDeliveryFailure(delivery, mapping.Scope.ChatID, noticeKey, turnID, err, authorized,
+			func(request context.Context, content string) error { return send(request, noticeKey, content) })
+	}
+	return err
 }

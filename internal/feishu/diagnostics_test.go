@@ -10,12 +10,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/iotest"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/model"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress"
 )
@@ -172,4 +176,175 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFeishuFinalPostRetryDoesNotReuseExpiredCredentialResponse(t *testing.T) {
+	const firstBody = `{"code":99991663,"msg":"expired first credential fixture"}`
+	const chat = "oc_retry_receipt"
+	var posts int
+	transport := imageTestTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+		case "/open-apis/im/v1/messages":
+			posts++
+			if posts == 1 {
+				resp := tickerFixtureResponse(firstBody)
+				resp.StatusCode = http.StatusUnauthorized
+				return resp, nil
+			}
+			return nil, context.DeadlineExceeded
+		default:
+			return nil, fmt.Errorf("unexpected fixture path: %s", req.URL.Path)
+		}
+	})
+	api := lark.NewClient("cli_final_post_retry_fixture", "synthetic",
+		lark.WithOpenBaseUrl("https://retry.test.invalid"), lark.WithLogger(quietSDK{}),
+		lark.WithHttpClient(newImageBoundHTTPClient(transport)))
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(core)
+	ctx := servicelog.WithLogger(context.WithValue(t.Context(), finalPostReceiptKey{}, true), logger)
+	err := createPost(ctx, api, chat, "retry-fixture", richText("fixture final"))
+	require.Equal(t, 2, posts)
+	var failure *turnprogress.ReplyDeliveryError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, "unconfirmed", failure.Outcome)
+	assert.Empty(t, failure.Original)
+	receipts := logs.FilterMessage("Feishu post delivery").FilterField(zap.String("outcome", "unconfirmed")).All()
+	require.Len(t, receipts, 1)
+	assert.EqualValues(t, 0, receipts[0].ContextMap()["http_status"])
+	var notice string
+	b := bot{logger: logger}
+	b.reportReplyDeliveryFailure(ctx, chat, "notice", "turn-fixture", err, func(context.Context) bool { return true },
+		func(_ context.Context, post string) error { notice = post; return nil })
+	assert.Contains(t, notice, "飞书未确认正文送达")
+	assert.NotContains(t, notice, "expired first credential fixture")
+}
+
+func TestFeishuFinalPostRequiresExplicitSuccessCode(t *testing.T) {
+	const data = `"data":{"message_id":"om_fixture","chat_id":"oc_private","body":{"content":"private message receipt fixture"}}`
+	for _, tc := range []struct {
+		name, prefix, reason string
+		status               int
+	}{
+		{name: "missing code", status: 200, reason: "missing_success_code"},
+		{name: "null code", status: 200, prefix: `"code":null,`, reason: "missing_success_code"},
+		{name: "explicit zero", status: 200, prefix: `"code":0,`},
+		{name: "success-shaped gateway receipt", status: 502, prefix: `"code":0,`, reason: "receipt_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_private"}
+			fixture := &artifactFixture{answer: func(_, _ string) (int, string, error) {
+				return tc.status, "{" + tc.prefix + data + "}", nil
+			}}
+			api := fixture.client(t, in.chat)
+			core, logs := observer.New(zap.DebugLevel)
+			ctx := servicelog.WithLogger(t.Context(), zap.New(core))
+			strict := context.WithValue(ctx, finalPostReceiptKey{}, true)
+			err := createPost(strict, api, in.chat, "formal-fixture", richText("test answer"))
+			if tc.reason == "" {
+				require.NoError(t, err)
+				assert.Equal(t, 1, logs.FilterField(zap.String("outcome", "acknowledged")).Len())
+			} else {
+				var failure *turnprogress.ReplyDeliveryError
+				require.ErrorAs(t, err, &failure)
+				assert.Equal(t, "unconfirmed", failure.Outcome)
+				assert.Empty(t, failure.Original)
+				assert.Equal(t, 1, logs.FilterField(zap.String("reason", tc.reason)).Len())
+			}
+			if tc.status == 200 {
+				require.NoError(t, createPost(ctx, api, in.chat, "ordinary-fixture", richText("test notice")))
+				require.Equal(t, []string{"post", "post"}, fixture.kinds())
+			} else {
+				require.Equal(t, []string{"post"}, fixture.kinds())
+			}
+		})
+	}
+}
+
+func TestFeishuFinalPostBoundsGatewayTimeoutReceipt(t *testing.T) {
+	const exact = " gateway timeout fixture\n "
+	for _, tc := range []struct {
+		name       string
+		body       string
+		readErr    error
+		artifact   bool
+		wantRead   int
+		wantOrigin string
+	}{
+		{name: "small", body: exact, wantRead: len(exact), wantOrigin: exact},
+		{name: "oversized", body: exact + strings.Repeat("x", 2*maxMessageBody), wantRead: maxMessageBody + 1},
+		{name: "oversized combined post", body: exact + strings.Repeat("x", 2*maxMessageBody), artifact: true, wantRead: maxMessageBody + 1},
+		{name: "body deadline", body: exact, readErr: context.DeadlineExceeded, wantRead: len(exact)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const chat = "oc_gateway_timeout"
+			responseBody := &feishuCountedReceipt{reader: strings.NewReader(tc.body)}
+			if tc.readErr != nil {
+				responseBody.reader = io.MultiReader(responseBody.reader, iotest.ErrReader(tc.readErr))
+			}
+			var posts int
+			transport := imageTestTransport(func(req *http.Request) (*http.Response, error) {
+				switch req.URL.Path {
+				case "/open-apis/auth/v3/tenant_access_token/internal":
+					return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+				case "/open-apis/im/v1/messages":
+					posts++
+					_, ok := req.Context().Deadline()
+					assert.True(t, ok, "gateway receipt must use the HTTP request deadline")
+					return &http.Response{StatusCode: http.StatusGatewayTimeout, ContentLength: -1, Body: responseBody}, nil
+				default:
+					return nil, fmt.Errorf("unexpected fixture path: %s", req.URL.Path)
+				}
+			})
+			api := lark.NewClient("cli_final_post_504_fixture", "synthetic",
+				lark.WithOpenBaseUrl("https://gateway.test.invalid"), lark.WithLogger(quietSDK{}),
+				lark.WithHttpClient(newImageBoundHTTPClient(transport)))
+			ctx := context.WithValue(t.Context(), finalPostReceiptKey{}, true)
+			var err error
+			if tc.artifact {
+				_, err = publishArtifact(ctx, api, zap.NewNop(), chat, "gateway-fixture", "post", richText("combined answer"))
+			} else {
+				err = createPost(ctx, api, chat, "gateway-fixture", richText("test answer"))
+			}
+			var failure *turnprogress.ReplyDeliveryError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, "unconfirmed", failure.Outcome)
+			assert.Equal(t, tc.wantOrigin, failure.Original)
+			assert.Equal(t, tc.wantRead, responseBody.read)
+			assert.True(t, responseBody.closed)
+			assert.Equal(t, 1, posts)
+			var notices []string
+			b := bot{logger: zap.NewNop()}
+			b.reportReplyDeliveryFailure(ctx, chat, "notice", "turn-fixture", err, func(context.Context) bool { return true },
+				func(_ context.Context, post string) error { notices = append(notices, post); return nil })
+			require.Len(t, notices, 1)
+			nodes, err := decodePostNodes(notices[0])
+			require.NoError(t, err)
+			require.Len(t, nodes, 1)
+			assert.Contains(t, nodes[0].Text, "飞书未确认正文送达")
+			if tc.wantOrigin != "" {
+				assert.Contains(t, nodes[0].Text, "原始错误：\n"+exact+"\n\n发生时间：")
+			} else {
+				assert.NotContains(t, nodes[0].Text, "gateway timeout fixture")
+			}
+		})
+	}
+}
+
+type feishuCountedReceipt struct {
+	reader io.Reader
+	read   int
+	closed bool
+}
+
+func (r *feishuCountedReceipt) Read(p []byte) (int, error) {
+	n, err := r.reader.Read(p)
+	r.read += n
+	return n, err
+}
+
+func (r *feishuCountedReceipt) Close() error {
+	r.closed = true
+	return nil
 }

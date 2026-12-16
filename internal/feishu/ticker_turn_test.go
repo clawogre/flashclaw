@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -71,7 +72,11 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 						assert.NoError(t, json.NewDecoder(req.Body).Decode(&post))
 						mu.Lock()
 						observed.postAttempts++
-						observed.post = post // This request owns the decoded map, which is immutable after publication.
+						if observed.postAttempts == 1 {
+							observed.post = post // Immutable after publication.
+						} else {
+							assert.Contains(t, post["content"], "final_send_unconfirmed")
+						}
 						mu.Unlock()
 						// The server may have delivered the Post despite a missing receipt.
 						return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
@@ -204,7 +209,7 @@ func TestFeishuTickerSetFireAndPost(t *testing.T) {
 				assert.Equal(t, 3, fired.requests)
 				assert.Equal(t, 1, fired.reactions)
 				assert.Equal(t, 1, fired.replies)
-				assert.Equal(t, 1, fired.postAttempts)
+				assert.Equal(t, 2, fired.postAttempts, "one answer attempt and one diagnostic")
 				assert.Equal(t, scope.ChatID, fired.post["receive_id"])
 				assert.Equal(t, "post", fired.post["msg_type"])
 				assert.Equal(t, richText("timer fired"), fired.post["content"])
@@ -564,7 +569,7 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 							return nil, err
 						}
 						assert.Equal(t, scope.ChatID, post["receive_id"])
-						if outcome == "uncertain inference" {
+						if outcome == "uncertain inference" || outcome == "uncertain post" && posts == 2 {
 							assert.Contains(t, post["content"], "排障编号：")
 							assert.NotContains(t, post["content"], "fixture connection lost")
 						} else {
@@ -572,10 +577,10 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 						}
 						assert.Equal(t, "post", post["msg_type"])
 						assert.NotEmpty(t, post["uuid"])
-						if outcome == "uncertain post" {
+						if outcome == "uncertain post" && posts == 1 {
 							return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 						}
-						return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_fixture"}}`), nil
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_fixture","chat_id":%q}}`, scope.ChatID)), nil
 					})))
 				var interrupted error
 				start := func(m conversation.Model) (*inbox, func()) {
@@ -616,7 +621,10 @@ func TestFeishuTickerReopenDispatchBoundary(t *testing.T) {
 				synctest.Wait()
 				closeSecond()
 				assert.Equal(t, 1, requests)
-				const wantPosts = 1
+				wantPosts := 1
+				if outcome == "uncertain post" {
+					wantPosts++
+				}
 				assert.Equal(t, wantPosts, posts)
 				assert.Empty(t, batch())
 				turns := handoffFixtureTurns(t, s, mapping)

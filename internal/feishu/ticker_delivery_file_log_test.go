@@ -47,7 +47,7 @@ func TestFeishuTimerFileLogLinksClaimModelAndPostReceipt(t *testing.T) {
 					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 					return tickerFixtureResponse(receipt), nil
 				})))
-			b := bot{cfg: fixtureConfig, storage: channels, model: provider, logger: zap.NewNop(),
+			b := bot{cfg: fixtureConfig, storage: channels, model: provider, logger: daily.Logger(),
 				timerPost: func(ctx context.Context, chat, key, content string) error {
 					return createPost(ctx, api, chat, key, content)
 				}}
@@ -74,7 +74,13 @@ func TestFeishuTimerFileLogLinksClaimModelAndPostReceipt(t *testing.T) {
 			require.Len(t, claims, 1)
 			require.Len(t, handoffs, 1)
 			require.Len(t, requests, 1)
-			require.Len(t, posts, 2)
+			if outcome == "unconfirmed" {
+				require.Len(t, posts, 4)
+				assert.NotEqual(t, posts[1]["request_uuid"], posts[3]["request_uuid"], "notice must not resend the answer")
+				assert.NotEmpty(t, rows["Feishu final reply error notice failed"])
+			} else {
+				require.Len(t, posts, 2)
+			}
 			assert.Equal(t, true, claims[0]["claimed"])
 			require.NotEmpty(t, claims[0]["event_id"])
 			assert.Equal(t, claims[0]["event_id"], handoffs[0]["event_id"])

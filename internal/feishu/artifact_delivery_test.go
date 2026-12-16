@@ -24,12 +24,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/artifact"
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 type artifactFixtureCall struct {
@@ -486,18 +488,19 @@ func TestFeishuCombinedArtifactReceipts(t *testing.T) {
 		err        error
 		kinds      []string
 		report     string
+		outcome    string
 	}{
 		{name: "combined acknowledged", kinds: []string{"upload_image", "post"}},
 		{name: "confirmed post format only", status: 400, body: `{"code":230001,"msg":"invalid post content"}`,
 			kinds: []string{"upload_image", "post", "post", "image"}},
 		{name: "documented combined post length rejection", status: 400, body: `{"code":230025}`,
-			kinds: []string{"upload_image", "post", "post", "image"}},
+			kinds: []string{"upload_image", "post", "post"}, report: "未发送（飞书拒绝）", outcome: "rejected"},
 		{name: "send still in progress is ambiguous", status: 400, body: `{"code":230049}`,
-			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明"},
+			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明", outcome: "unconfirmed"},
 		{name: "invalid receiver is no format fallback", status: 400, body: `{"code":230001,"msg":"ext=invalid receive_id"}`,
-			kinds: []string{"upload_image", "post", "post"}, report: "未发送（飞书拒绝）"},
+			kinds: []string{"upload_image", "post", "post"}, report: "未发送（飞书拒绝）", outcome: "rejected"},
 		{name: "timeout never repeats the post or image", err: context.DeadlineExceeded,
-			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明"},
+			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明", outcome: "unconfirmed"},
 		{name: "acknowledged text only is ambiguous", status: 200,
 			body:  `{"code":0,"data":{"message_id":"om_onlytext","chat_id":"oc_private","msg_type":"post","body":{"content":"{}"}}}`,
 			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明"},
@@ -519,7 +522,16 @@ func TestFeishuCombinedArtifactReceipts(t *testing.T) {
 			b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
 				return sendPost(ctx, api, in, content)
 			}}
-			require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
+			ctx := context.WithValue(t.Context(), finalPostReceiptKey{}, true)
+			err := b.deliverArtifacts(ctx, in, reply, turn, func() bool { return true })
+			if tc.outcome != "" {
+				var failure *turnprogress.ReplyDeliveryError
+				require.ErrorAs(t, err, &failure)
+				assert.Equal(t, tc.outcome, failure.Outcome)
+				assert.Equal(t, tc.body, failure.Original)
+			} else {
+				require.NoError(t, err)
+			}
 			require.Equal(t, tc.kinds, fixture.kinds())
 			assert.JSONEq(t, fmt.Sprintf(`{"zh_cn":{"content":[`+markdownRow+`,`+imageRow+`]}}`, markdown), fixture.calls[1].content)
 			if tc.kinds[len(tc.kinds)-1] == "image" {
@@ -528,6 +540,7 @@ func TestFeishuCombinedArtifactReceipts(t *testing.T) {
 			}
 			if tc.report != "" {
 				assert.Contains(t, fixture.calls[len(fixture.calls)-1].content, tc.report)
+				assert.NotContains(t, fixture.calls[len(fixture.calls)-1].content, "Fixture result")
 			}
 		})
 	}
@@ -824,6 +837,106 @@ func TestFeishuRichPostArtifactRequestOrigin(t *testing.T) {
 			turn := newArtifactTurn(t.TempDir(), nil, scopeFor(fixtureConfig, in), in)
 			_ = turn.filter(artifactFinal("document", "fixture.pdf"))
 			assert.Equal(t, tc.ownText, len(turn.files) == 1)
+		})
+	}
+}
+
+func TestFeishuCombinedFinalReplySeparatesMessageFromImages(t *testing.T) {
+	const original = `{"code":230020,"msg":"rate limited fixture"}`
+	for _, tc := range []struct {
+		name, body, outcome, report string
+		status                      int
+		exchangeErr                 error
+		reportFails                 bool
+	}{
+		{name: "platform rejects post but status report succeeds", status: 400, body: original, outcome: "rejected", report: "未发送（飞书拒绝）"},
+		{name: "post timed out but status report succeeds", exchangeErr: context.DeadlineExceeded, outcome: "unconfirmed", report: "送达结果不明"},
+		{name: "valid message receipt but no image blocks", status: 200, body: `{"code":0,"data":{"message_id":"om_onlytext","chat_id":"oc_private"}}`, report: "送达结果不明"},
+		{name: "status message fails after acknowledged post", status: 200, body: `{"code":0,"data":{"message_id":"om_onlytext","chat_id":"oc_private"}}`, report: "送达结果不明", reportFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "画一张图"}
+			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+			fixtureArtifactPNG(t, turn.workspace, dir+"/plot.png", 0)
+			reply := turn.filter(artifactFinalText("fixture final", "photo", dir+"/plot.png"))
+			fixture := &artifactFixture{answer: func(kind, content string) (int, string, error) {
+				if kind == "post" && strings.Contains(content, "image_fixture") {
+					return tc.status, tc.body, tc.exchangeErr
+				}
+				if tc.reportFails && kind == "post" {
+					return 400, original, nil
+				}
+				return 0, "", nil
+			}}
+			api := fixture.client(t, in.chat)
+			b := bot{artifactAPI: api, logger: zap.NewNop()}
+			ctx := context.WithValue(t.Context(), finalPostReceiptKey{}, true)
+			err := b.deliverArtifacts(ctx, in, reply, turn, func() bool { return true })
+			require.Equal(t, []string{"upload_image", "post", "post"}, fixture.kinds())
+			assert.Contains(t, fixture.calls[1].content, "fixture final")
+			assert.NotContains(t, fixture.calls[2].content, "fixture final")
+			assert.Contains(t, fixture.calls[2].content, tc.report)
+			if tc.reportFails {
+				var noticeErr *artifactStatusNoticeError
+				require.ErrorAs(t, err, &noticeErr)
+				b.reportReplyDeliveryFailure(ctx, in.chat, "notice", "turn-fixture", err, func(context.Context) bool { return true },
+					func(context.Context, string) error {
+						t.Error("attachment status error misreported as answer failure")
+						return nil
+					})
+				return
+			}
+			if tc.outcome == "" {
+				require.NoError(t, err)
+				return
+			}
+			var failure *turnprogress.ReplyDeliveryError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.outcome, failure.Outcome)
+			assert.Equal(t, tc.body, failure.Original)
+		})
+	}
+}
+
+func TestFeishuFileStatusNoticeFailureIsNotReplyFailure(t *testing.T) {
+	for _, failAt := range []string{"upload_file", "file"} {
+		t.Run(failAt, func(t *testing.T) {
+			const final = "fixture final answer"
+			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "发送报告"}
+			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+			fixtureArtifactPDF(t, turn.workspace, dir+"/report.pdf", 1024)
+			reply := turn.filter(artifactFinalText(final, "document", dir+"/report.pdf"))
+			fixture := &artifactFixture{answer: func(kind, content string) (int, string, error) {
+				if kind == failAt {
+					return 0, "", context.DeadlineExceeded
+				}
+				if kind == "post" && !strings.Contains(content, final) {
+					return 400, `{"code":230020,"msg":"status notice rejected fixture"}`, nil
+				}
+				return 0, "", nil
+			}}
+			api := fixture.client(t, in.chat)
+			core, logs := observer.New(zap.DebugLevel)
+			b := bot{artifactAPI: api, logger: zap.New(core), reply: func(ctx context.Context, in incoming, content string) error {
+				return sendPost(ctx, api, in, content)
+			}}
+			ctx := context.WithValue(t.Context(), finalPostReceiptKey{}, true)
+			err := b.deliverArtifacts(ctx, in, reply, turn, func() bool { return true })
+			var noticeErr *artifactStatusNoticeError
+			require.ErrorAs(t, err, &noticeErr)
+			b.reportReplyDeliveryFailure(ctx, in.chat, "error-notice", "turn-fixture", err, func(context.Context) bool { return true },
+				func(ctx context.Context, post string) error {
+					return createPost(ctx, api, in.chat, "error-notice", post)
+				})
+			want := []string{"post", "upload_file"}
+			if failAt == "file" {
+				want = append(want, "file")
+			}
+			require.Equal(t, append(want, "post"), fixture.kinds())
+			assert.Contains(t, fixture.calls[0].content, final)
+			assert.NotContains(t, fixture.calls[len(fixture.calls)-1].content, final)
+			assert.Equal(t, 1, logs.FilterMessage("Feishu attachment status notice failed").Len())
+			assert.Zero(t, logs.FilterMessage("Feishu reply failed").Len())
 		})
 	}
 }

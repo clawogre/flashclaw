@@ -40,7 +40,8 @@ const (
 
 func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name, badReceipt                           string
+		name, badReceipt, errorBody                string
+		status                                     int
 		group, uncertain, revoke, silent, slowCard bool
 	}{
 		{name: "authorized private chat"},
@@ -49,6 +50,8 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 		{name: "invalid receipt message ID", badReceipt: "invalid_message_id"},
 		{name: "missing receipt chat", badReceipt: "receipt_chat_missing"},
 		{name: "wrong receipt chat", badReceipt: "receipt_chat_mismatch"},
+		{name: "platform rejection", status: 400, errorBody: `{"code":230020,"msg":"rate limited fixture"}`},
+		{name: "502 JSON without code", status: 502, errorBody: " {\"message\": \"upstream unavailable\"}\n"},
 		{name: "revoked before post", group: true, revoke: true},
 		{name: "silent completion", silent: true},
 		{name: "formal reply does not wait for card receipt", slowCard: true},
@@ -75,7 +78,8 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, history.FinishTurn(ctx, mapping.Key, id, "copied: "+forged))
 
-			var calls, posts, cards atomic.Int32
+			failed := tc.uncertain || tc.badReceipt != "" || tc.status != 0
+			var calls, posts, cards, notices atomic.Int32
 			entered := make(chan struct{})
 			markEntered := sync.OnceFunc(func() { close(entered) })
 			sent := make(chan struct{})
@@ -116,12 +120,36 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						}
 						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_exit_card","chat_id":%q}}`, in.chat)), nil
 					}
+					noticeDigest := sha256.Sum256([]byte("shell-error:completed"))
+					if post["uuid"] == hex.EncodeToString(noticeDigest[:16]) {
+						notices.Add(1)
+						assert.Equal(t, in.chat, post["receive_id"])
+						nodes, err := decodePostNodes(post["content"])
+						if assert.NoError(t, err) && assert.Len(t, nodes, 1) {
+							if tc.status == 400 {
+								assert.Contains(t, nodes[0].Text, "飞书拒绝发送正文")
+							} else {
+								assert.Contains(t, nodes[0].Text, "飞书未确认正文送达")
+							}
+							if tc.errorBody != "" {
+								assert.Contains(t, nodes[0].Text, "原始错误：\n"+tc.errorBody+"\n\n发生时间：")
+							} else {
+								assert.NotContains(t, nodes[0].Text, "原始错误：")
+							}
+						}
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_notice","chat_id":%q}}`, in.chat)), nil
+					}
 					posts.Add(1)
 					digest := sha256.Sum256([]byte("shell_completion\x00completed"))
 					assert.Equal(t, map[string]string{
 						"receive_id": in.chat, "msg_type": "post", "content": richText("fixture final"),
 						"uuid": hex.EncodeToString(digest[:16]),
 					}, post)
+					if tc.status != 0 {
+						resp := tickerFixtureResponse(tc.errorBody)
+						resp.StatusCode = tc.status
+						return resp, nil
+					}
 					if tc.uncertain {
 						return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 					}
@@ -149,7 +177,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			jobs := new(sqlite.ChannelJobs)
 			shells := tools.NewScopedBackgroundShells(ctx, jobs, nil, true, base.Workspace(), zap.NewNop(), nil)
 			defer shells.Close()
-			b := bot{cfg: cfg, storage: channels, logger: zap.NewNop(), cards: progress, scopedJobs: jobs, scopedShells: shells,
+			b := bot{cfg: cfg, storage: channels, logger: daily.Logger(), cards: progress, scopedJobs: jobs, scopedShells: shells,
 				registry: base, loadMemory: func(context.Context) string {
 					t.Error("completion loaded workspace memory")
 					return ""
@@ -161,7 +189,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 				},
 				shellPost: func(ctx context.Context, chat, id, content string) error {
 					err := createPost(ctx, api, chat, id, content)
-					if tc.uncertain {
+					if failed && id == "shell_completion\x00completed" {
 						assert.ErrorIs(t, err, errPostUnconfirmed)
 					} else {
 						assert.NoError(t, err)
@@ -272,6 +300,11 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			processShellWake(t, ctx, q, mapping)
 			assert.EqualValues(t, 1, calls.Load())
 			assert.Equal(t, wantPosts, posts.Load())
+			if failed {
+				assert.EqualValues(t, 1, notices.Load())
+			} else {
+				assert.Zero(t, notices.Load())
+			}
 			assert.Equal(t, cardCount, cards.Load())
 			assert.Equal(t, turns, handoffFixtureTurns(t, store, mapping))
 			paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
@@ -286,18 +319,22 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 				for line := range strings.SplitSeq(strings.TrimSpace(string(log)), "\n") {
 					var row map[string]any
 					require.NoError(t, json.Unmarshal([]byte(line), &row))
-					if row["msg"] == "Feishu post delivery" && row["outcome"] != "attempted" {
+					if row["msg"] == "Feishu post delivery" && row["outcome"] != "attempted" && row["message_id"] != "om_notice" {
 						receipts = append(receipts, row)
 					}
 				}
 				require.Len(t, receipts, 1)
 				reason := tc.badReceipt
-				if tc.uncertain {
+				if tc.uncertain || tc.status == 502 {
 					reason = "receipt_unconfirmed"
+				} else if tc.status == 400 {
+					reason = "api_error"
 				}
 				assert.Equal(t, reason, receipts[0]["reason"])
 				if reason == "" {
 					assert.Equal(t, "acknowledged", receipts[0]["outcome"])
+				} else if tc.status == 400 {
+					assert.Equal(t, "rejected", receipts[0]["outcome"])
 				} else {
 					assert.Equal(t, "unconfirmed", receipts[0]["outcome"])
 				}
@@ -306,7 +343,8 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					assert.Equal(t, "", receipts[0]["receipt_chat_id"])
 				}
 			}
-			if tc.uncertain || tc.badReceipt != "" {
+			if failed {
+				assert.NotContains(t, string(log), `"msg":"Feishu shell completion turn completed"`)
 				if tc.badReceipt != "" {
 					assert.Contains(t, string(log), `"reason":"`+tc.badReceipt+`"`)
 				}
@@ -725,7 +763,7 @@ func TestFeishuClaimedShellLogsPreparationFailure(t *testing.T) {
 	require.Len(t, events, 1)
 	revoked = true
 	b := bot{scoped: lane}
-	require.ErrorIs(t, b.replyToClaimedShellCompletion(ctx, mapping, lane.Session, row, events[0], generation), denied)
+	require.ErrorIs(t, b.replyToClaimedShellCompletion(ctx, mapping, lane.Session, row, events[0], generation, "turn-fixture"), denied)
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 	require.NoError(t, err)
 	require.Len(t, paths, 1)
@@ -764,7 +802,7 @@ func TestFeishuOrdinaryReplyDoesNotAcknowledgeMissingChat(t *testing.T) {
 	require.Equal(t, 1, posts)
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 	require.NoError(t, err)
-	var verdict, completion map[string]any
+	var verdict, failure map[string]any
 	for _, path := range paths {
 		data, err := os.ReadFile(path)
 		require.NoError(t, err)
@@ -775,16 +813,18 @@ func TestFeishuOrdinaryReplyDoesNotAcknowledgeMissingChat(t *testing.T) {
 			var row map[string]any
 			require.NoError(t, json.Unmarshal([]byte(line), &row))
 			assert.NotEqual(t, "Feishu reply acknowledged", row["msg"])
-			if row["msg"] == "Feishu reply workflow completed" {
-				completion = row
+			assert.NotEqual(t, "Feishu reply workflow completed", row["msg"])
+			if row["msg"] == "Feishu reply failed" {
+				failure = row
 			}
 			if row["msg"] == "Feishu post delivery" && row["outcome"] != "attempted" {
 				verdict = row
 			}
 		}
 	}
-	require.NotEmpty(t, completion["turn_id"])
-	assert.Equal(t, completion["turn_id"], verdict["turn_id"])
+	require.NotEmpty(t, failure["turn_id"])
+	assert.Equal(t, failure["turn_id"], verdict["turn_id"])
+	assert.Equal(t, "final_send_unconfirmed", failure["reason"])
 	assert.Equal(t, "unconfirmed", verdict["outcome"])
 	assert.Equal(t, "receipt_chat_missing", verdict["reason"])
 	assert.Equal(t, "om_reply", verdict["message_id"])

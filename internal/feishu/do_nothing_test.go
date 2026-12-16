@@ -150,7 +150,8 @@ func TestFeishuDoNothing(t *testing.T) {
 							}
 							assert.Equal(t, "post", body["msg_type"])
 							posts = append(posts, body["content"])
-							response = `{"code":0,"data":{"message_id":"om_answer"}}`
+							data, _ := json.Marshal(map[string]string{"message_id": "om_answer", "chat_id": chat})
+							response = `{"code":0,"data":` + string(data) + `}`
 						default:
 							assert.Fail(t, "unexpected Feishu request", req.URL.Path)
 							return nil, io.ErrUnexpectedEOF
