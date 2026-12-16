@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -13,9 +14,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-telegram/bot"
+	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
@@ -245,6 +248,92 @@ func TestFinalReplyFileLogDistinguishesQueueAndRequestCancellation(t *testing.T)
 				return err
 			})
 			assertCanceledTelegramFileEvents(t, queued, "canceled", rows)
+		})
+	}
+}
+
+func TestFinalReplyRetryUsesLastHTTPAttempt(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+		var calls []string
+		b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+			calls = append(calls, method)
+			checkAttachmentTopic(t, method, r, key)
+			w := httptest.NewRecorder()
+			switch len(calls) {
+			case 1:
+				assert.Equal(t, "sendRichMessage", method)
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"ok":false,"error_code":429,"description":"earlier throttle fixture","parameters":{"retry_after":1}}`)
+			case 2:
+				assert.Equal(t, "sendRichMessage", method)
+				return nil, context.DeadlineExceeded
+			case 3:
+				assert.Equal(t, "sendMessage", method)
+				text := r.FormValue("text")
+				assert.Contains(t, text, "Telegram 未确认正文送达")
+				assert.NotContains(t, text, "earlier throttle fixture")
+				telegramOK(w, models.Message{ID: 101, Chat: models.Chat{ID: key.ChatID}, MessageThreadID: key.ThreadID, IsTopicMessage: true})
+			}
+			return w.Result(), nil
+		})
+		core, logs := observer.New(zap.DebugLevel)
+		logger := zap.New(core)
+		ctx := servicelog.WithLogger(t.Context(), logger)
+		assert.False(t, deliverTurn(ctx, b, key, "answer", finalReply{text: "fixture final"}, nil, "retry-fixture", logger))
+		assert.Equal(t, []string{"sendRichMessage", "sendRichMessage", "sendMessage"}, calls)
+		entries := logs.FilterMessage("Telegram final reply delivery").FilterField(zap.String("delivery_status", "unconfirmed")).All()
+		require.Len(t, entries, 1)
+		assert.EqualValues(t, 2, entries[0].ContextMap()["attempt_count"])
+		assert.NotContains(t, entries[0].ContextMap(), "http_status")
+	})
+}
+
+func TestFinalReplyReportsIndependentAttachmentOutcome(t *testing.T) {
+	for _, kind := range []string{"document", "photo"} {
+		t.Run(kind, func(t *testing.T) {
+			key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+			name, data := "fixture.txt", "fixture document"
+			if kind == "photo" {
+				name = "fixture.png"
+				_, data = testAttachmentPhotos(t)
+			}
+			media := attachmentTestWorkspace(t, map[string]string{name: data})
+			var calls []string
+			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+				calls = append(calls, method)
+				checkAttachmentTopic(t, method, r, key)
+				w := httptest.NewRecorder()
+				if method == "sendRichMessage" && kind == "document" {
+					w.WriteHeader(http.StatusBadRequest)
+					_, _ = io.WriteString(w, `{"ok":false,"error_code":400,"description":"fixture rejected"}`)
+					return w.Result(), nil
+				}
+				if method == "sendMessage" {
+					text := r.FormValue("text")
+					if kind == "document" {
+						assert.Contains(t, text, "Telegram 拒绝发送正文")
+						assert.Contains(t, text, "附件未发送")
+						assert.Contains(t, text, "fixture rejected")
+					} else {
+						assert.Equal(t, attachmentUnconfirmedNotice, text)
+						assert.NotContains(t, text, "正文")
+					}
+				}
+				telegramOK(w, models.Message{ID: 101, Chat: models.Chat{ID: key.ChatID}, MessageThreadID: key.ThreadID, IsTopicMessage: true})
+				return w.Result(), nil
+			})
+			core, logs := observer.New(zap.DebugLevel)
+			logger := zap.New(core)
+			ctx := servicelog.WithLogger(t.Context(), logger)
+			reply := finalReply{text: "fixture final", media: media, attachments: []outboundAttachment{{kind, "media/outbound/" + name, ""}}}
+			assert.False(t, deliverTurn(ctx, b, key, "answer", reply, nil, "attachment-fixture", logger))
+			assert.Equal(t, []string{"sendRichMessage", "sendMessage"}, calls)
+			if kind == "photo" {
+				assert.Equal(t, 1, logs.FilterMessage("Telegram final reply delivery").FilterField(zap.String("outcome", "acknowledged")).Len())
+				assert.Equal(t, 1, logs.FilterMessage("Telegram attachment batch").FilterField(zap.String("reason", "photo_blocks_missing")).Len())
+				assert.Zero(t, logs.FilterMessage("Telegram final reply delivery failed").Len())
+			}
 		})
 	}
 }

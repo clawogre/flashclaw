@@ -97,11 +97,11 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *turn
 			}
 			return id, actualChat, reason, &turnprogress.ReplyDeliveryError{Outcome: "unconfirmed", Cause: errPostUnconfirmed}
 		}
-		if resp.Code != 0 && id == "" && (status >= 200 && status < 300 || status >= 400 && status < 500) {
+		if resp.Code != 0 && resp.Code != 230049 && id == "" && (status >= 200 && status < 300 || status >= 400 && status < 500) {
 			return id, actualChat, "api_error", &turnprogress.ReplyDeliveryError{Outcome: "rejected", Original: original, Cause: errPostUnconfirmed}
 		}
-		if resp.Code == 0 {
-			original = "" // Not an upstream error; do not expose a receipt body.
+		if status >= 200 && status < 300 && resp.Code == 0 {
+			original = "" // A success-shaped receipt is not an upstream error.
 		}
 	}
 	if cause == nil {
@@ -112,6 +112,9 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *turn
 
 func (b bot) reportReplyDeliveryFailure(ctx context.Context, chat, uuidKey, turnID string, err error,
 	authorized func(context.Context) bool, send func(context.Context, string) error) {
+	if _, ok := errors.AsType[*artifactStatusNoticeError](err); ok {
+		return // The formal post was acknowledged; only its attachment notice failed.
+	}
 	outcome, original := "unconfirmed", ""
 	detail := "飞书未确认正文送达。正文可能已送达，不会重发。"
 	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {

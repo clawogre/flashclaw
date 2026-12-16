@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"strings"
+	"sync/atomic"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -65,12 +66,31 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 	return m, err
 }
 
-type finalReplyResponseKey struct{}
+type telegramSendResponseKey struct{}
+
+// A new slot is installed before each actual HTTP attempt, even when there is
+// no response. A previous rate-limit response cannot classify a later attempt.
+type telegramSendResponse struct {
+	method string
+	last   atomic.Pointer[turnprogress.ReplyResponse]
+}
+
+func (c *telegramSendResponse) result() (status int, original string, complete bool) {
+	if last := c.last.Load(); last != nil {
+		return last.Result()
+	}
+	return 0, "", false
+}
+
+func observeTelegramSend(ctx context.Context, method string, onAttempt func(int)) (context.Context, *telegramRequestObservation, *telegramSendResponse) {
+	capture := &telegramSendResponse{method: method}
+	request, observation := observeTelegramRequest(context.WithValue(ctx, telegramSendResponseKey{}, capture), onAttempt)
+	return request, observation, capture
+}
 
 func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt func(int), deliver func(context.Context) (*models.Message, error)) (*models.Message, int, error) {
 	logTelegramReplyReceipt(ctx, k, "rich", "submitted", nil)
-	capture := &turnprogress.ReplyResponse{}
-	request, observation := observeTelegramRequest(context.WithValue(ctx, finalReplyResponseKey{}, capture), func(attempt int) {
+	request, observation, capture := observeTelegramSend(ctx, "sendRichMessage", func(attempt int) {
 		logTelegramReplyReceipt(ctx, k, "rich", "attempted", nil, zap.Int("attempt", attempt))
 		if onAttempt != nil {
 			onAttempt(attempt)
@@ -84,13 +104,26 @@ func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt fun
 		logTelegramReplyReceipt(ctx, k, "rich", "acknowledged", m, fields...)
 		return m, attempts, nil
 	}
-	verdict := "unconfirmed"
-	if attempts == 0 {
-		verdict = "not_attempted"
-	}
-	status, original, complete := capture.Result()
+	status, original, complete := capture.result()
+	verdict, original, code := classifyTelegramSendFailure(err, attempts, status, original, complete)
 	if status != 0 {
 		fields = append(fields, zap.Int("http_status", status))
+	}
+	if code != 0 {
+		fields = append(fields, zap.Int("platform_code", code))
+	}
+	logOutcome := verdict
+	if attempts != 0 && outcome == "canceled" {
+		logOutcome = outcome
+	}
+	logTelegramReplyReceipt(ctx, k, "rich", logOutcome, m, append(fields, zap.String("delivery_status", verdict))...)
+	return m, attempts, &turnprogress.ReplyDeliveryError{Outcome: verdict, Original: original, Cause: err}
+}
+
+func classifyTelegramSendFailure(err error, attempts, status int, original string, complete bool) (verdict, diagnostic string, code int) {
+	verdict = "unconfirmed"
+	if attempts == 0 {
+		return "not_attempted", "", 0
 	}
 	var response struct {
 		OK     *bool           `json:"ok"`
@@ -100,11 +133,11 @@ func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt fun
 	platformError := complete && json.Unmarshal([]byte(original), &response) == nil && response.OK != nil && !*response.OK &&
 		response.Code != 0 && (len(response.Result) == 0 || string(response.Result) == "null")
 	if platformError {
-		fields = append(fields, zap.Int("platform_code", response.Code))
+		code = response.Code
 	}
-	if platformError && status >= http.StatusBadRequest && status < http.StatusInternalServerError && response.Code == status {
+	if platformError && status >= http.StatusBadRequest && status < http.StatusInternalServerError && code == status {
 		verdict = "rejected"
-	} else if status == 0 && outcome == "api_error" {
+	} else if status == 0 && telegramRequestOutcome(err, false, "") == "api_error" {
 		// Callers without the production transport can only expose the SDK error.
 		if errors.Is(err, bot.ErrorBadRequest) || errors.Is(err, bot.ErrorUnauthorized) ||
 			errors.Is(err, bot.ErrorForbidden) || errors.Is(err, bot.ErrorNotFound) {
@@ -114,12 +147,7 @@ func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt fun
 		// Do not expose a successful-looking receipt as an upstream error.
 		original = ""
 	}
-	logOutcome := verdict
-	if attempts != 0 && outcome == "canceled" {
-		logOutcome = outcome
-	}
-	logTelegramReplyReceipt(ctx, k, "rich", logOutcome, m, append(fields, zap.String("delivery_status", verdict))...)
-	return m, attempts, &turnprogress.ReplyDeliveryError{Outcome: verdict, Original: original, Cause: err}
+	return verdict, original, code
 }
 
 func logTelegramReplyReceipt(ctx context.Context, key conversation.Key, format, outcome string, receipt *models.Message, details ...zap.Field) {

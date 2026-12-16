@@ -30,6 +30,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 type artifactFixtureCall struct {
@@ -829,6 +830,63 @@ func TestFeishuRichPostArtifactRequestOrigin(t *testing.T) {
 			turn := newArtifactTurn(t.TempDir(), nil, scopeFor(fixtureConfig, in), in)
 			_ = turn.filter(artifactFinal("document", "fixture.pdf"))
 			assert.Equal(t, tc.ownText, len(turn.files) == 1)
+		})
+	}
+}
+
+func TestFeishuCombinedFinalReplySeparatesMessageFromImages(t *testing.T) {
+	const original = `{"code":230020,"msg":"rate limited fixture"}`
+	for _, tc := range []struct {
+		name, body, outcome, report string
+		status                      int
+		exchangeErr                 error
+		reportFails                 bool
+	}{
+		{name: "platform rejects post but status report succeeds", status: 400, body: original, outcome: "rejected", report: "未发送（飞书拒绝）"},
+		{name: "post timed out but status report succeeds", exchangeErr: context.DeadlineExceeded, outcome: "unconfirmed", report: "送达结果不明"},
+		{name: "valid message receipt but no image blocks", status: 200, body: `{"code":0,"data":{"message_id":"om_onlytext","chat_id":"oc_private"}}`, report: "送达结果不明"},
+		{name: "status message fails after acknowledged post", status: 200, body: `{"code":0,"data":{"message_id":"om_onlytext","chat_id":"oc_private"}}`, report: "送达结果不明", reportFails: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_private", id: "om_fixture", privateAuthorized: true, artifactText: true, text: "画一张图"}
+			turn, dir := fixtureArtifactTurn(t, t.TempDir(), in)
+			fixtureArtifactPNG(t, turn.workspace, dir+"/plot.png", 0)
+			reply := turn.filter(artifactFinalText("fixture final", "photo", dir+"/plot.png"))
+			fixture := &artifactFixture{answer: func(kind, content string) (int, string, error) {
+				if kind == "post" && strings.Contains(content, "image_fixture") {
+					return tc.status, tc.body, tc.exchangeErr
+				}
+				if tc.reportFails && kind == "post" {
+					return 400, original, nil
+				}
+				return 0, "", nil
+			}}
+			api := fixture.client(t, in.chat)
+			b := bot{artifactAPI: api, logger: zap.NewNop()}
+			ctx := context.WithValue(t.Context(), finalPostReceiptKey{}, true)
+			err := b.deliverArtifacts(ctx, in, reply, turn, func() bool { return true })
+			require.Equal(t, []string{"upload_image", "post", "post"}, fixture.kinds())
+			assert.Contains(t, fixture.calls[1].content, "fixture final")
+			assert.NotContains(t, fixture.calls[2].content, "fixture final")
+			assert.Contains(t, fixture.calls[2].content, tc.report)
+			if tc.reportFails {
+				var noticeErr *artifactStatusNoticeError
+				require.ErrorAs(t, err, &noticeErr)
+				b.reportReplyDeliveryFailure(ctx, in.chat, "notice", "turn-fixture", err, func(context.Context) bool { return true },
+					func(context.Context, string) error {
+						t.Error("attachment status error misreported as answer failure")
+						return nil
+					})
+				return
+			}
+			if tc.outcome == "" {
+				require.NoError(t, err)
+				return
+			}
+			var failure *turnprogress.ReplyDeliveryError
+			require.ErrorAs(t, err, &failure)
+			assert.Equal(t, tc.outcome, failure.Outcome)
+			assert.Equal(t, tc.body, failure.Original)
 		})
 	}
 }

@@ -55,7 +55,7 @@ func WithBuildVersion(ctx context.Context, version string) context.Context {
 	return turnprogress.WithBuildVersion(ctx, version)
 }
 
-func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text string) error {
+func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text string) (*models.Message, error) {
 	m, err := sendTelegram(ctx, k.ChatID, outboxSendText, sendTimeout, b.SendMessage, &bot.SendMessageParams{
 		ChatID:          k.ChatID,
 		MessageThreadID: k.ThreadID,
@@ -66,27 +66,49 @@ func sendTurnError(ctx context.Context, b *bot.Bot, k conversation.Key, text str
 	})
 	noteBotMessage(ctx, m, err)
 	// This is already a native Telegram message; never resend an uncertain result.
-	return confirmSend(k, m, err)
+	return m, confirmSend(k, m, err)
 }
 
-func sendTurnErrorDiagnostic(ctx context.Context, b *bot.Bot, k conversation.Key, notice turnprogress.TurnErrorNotice) error {
-	if notice.Attachment == "" {
-		return sendTurnError(ctx, b, k, notice.Text)
+func sendTurnErrorDiagnostic(ctx context.Context, b *bot.Bot, k conversation.Key, notice turnprogress.TurnErrorNotice, turnID string, logger *zap.Logger) error {
+	logResult := func(part string, msg *models.Message, err error, observation *telegramRequestObservation, capture *telegramSendResponse) {
+		status, original, complete := capture.result()
+		attempts := observation.count()
+		outcome, code := "acknowledged", 0
+		if err != nil {
+			outcome, _, code = classifyTelegramSendFailure(err, attempts, status, original, complete)
+		}
+		fields := []zap.Field{zap.String("turn_id", turnID), zap.String("outcome", outcome),
+			zap.String("reason", telegramRequestOutcome(err, err == nil, "acknowledged")), zap.Int("attempt_count", attempts),
+			zap.Int64("chat_id", k.ChatID), zap.Int("thread_id", k.ThreadID), zap.Int("http_status", status), zap.Int("platform_code", code)}
+		if msg != nil {
+			fields = append(fields, zap.Int("message_id", msg.ID), zap.Int64("receipt_chat_id", msg.Chat.ID), zap.Int("receipt_thread_id", msg.MessageThreadID))
+		}
+		logger.Info("Telegram turn error "+part, fields...)
 	}
-	// Make one upload attempt through the same topic outbox as normal files.
-	// Do not claim that the attachment was delivered without a file receipt.
-	msg, uploadErr := queueTelegramMessage(ctx, k.ChatID, outboxSendDocument, sendTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
-		return b.SendDocument(request, &bot.SendDocumentParams{
-			ChatID: k.ChatID, MessageThreadID: k.ThreadID,
-			Document: &models.InputFileUpload{Filename: turnprogress.TurnErrorFilename, Data: strings.NewReader(notice.Attachment)},
+	text := notice.Text
+	var uploadErr error
+	if notice.Attachment != "" {
+		// A message receipt alone does not confirm that the TXT was delivered.
+		request, observation, capture := observeTelegramSend(ctx, "sendDocument", nil)
+		var msg *models.Message
+		msg, uploadErr = queueTelegramMessage(request, k.ChatID, outboxSendDocument, sendTimeout, progressVersion{}, func(request context.Context) (*models.Message, error) {
+			return b.SendDocument(request, &bot.SendDocumentParams{
+				ChatID: k.ChatID, MessageThreadID: k.ThreadID,
+				Document: &models.InputFileUpload{Filename: turnprogress.TurnErrorFilename, Data: strings.NewReader(notice.Attachment)},
+			})
 		})
-	})
-	noteBotMessage(ctx, msg, uploadErr)
-	uploadErr = confirmSend(k, msg, uploadErr)
-	if uploadErr == nil && (msg.Document == nil || msg.Document.FileID == "") {
-		uploadErr = errTelegramUnconfirmed
+		noteBotMessage(ctx, msg, uploadErr)
+		uploadErr = confirmSend(k, msg, uploadErr)
+		if uploadErr == nil && (msg.Document == nil || msg.Document.FileID == "") {
+			uploadErr = errTelegramUnconfirmed
+		}
+		logResult("attachment", msg, uploadErr, observation, capture)
+		text = notice.AfterUpload(uploadErr == nil)
 	}
-	return errors.Join(uploadErr, sendTurnError(ctx, b, k, notice.AfterUpload(uploadErr == nil)))
+	request, observation, capture := observeTelegramSend(ctx, "sendMessage", nil)
+	msg, noticeErr := sendTurnError(request, b, k, text)
+	logResult("notice", msg, noticeErr, observation, capture)
+	return errors.Join(uploadErr, noticeErr)
 }
 
 func logTurnError(logger *zap.Logger, message string, err error, reason string, now time.Time) (diagnostic, timestamp string) {
@@ -95,7 +117,7 @@ func logTurnError(logger *zap.Logger, message string, err error, reason string, 
 	return diagnostic, timestamp
 }
 
-func reportReplyDeliveryFailure(ctx context.Context, b *bot.Bot, k conversation.Key, failure *turnprogress.ReplyDeliveryError, turnID string, logger *zap.Logger) {
+func reportReplyDeliveryFailure(ctx context.Context, b *bot.Bot, k conversation.Key, failure *turnprogress.ReplyDeliveryError, attachmentNotice, turnID string, logger *zap.Logger) {
 	detail := "Telegram 未确认正文送达。正文可能已送达，不会重发。"
 	switch failure.Outcome {
 	case "rejected":
@@ -106,11 +128,13 @@ func reportReplyDeliveryFailure(ctx context.Context, b *bot.Bot, k conversation.
 	reason := "final_send_" + failure.Outcome
 	timestamp := turnprogress.LogTurnError(logger, "Telegram final reply delivery failed", failure.Cause, detail, reason, time.Now())
 	if ctx.Err() != nil {
-		logger.Warn("Telegram final reply error notice", zap.String("outcome", "not_attempted"), zap.String("reason", "context_ended"))
+		logger.Warn("Telegram turn error notice", zap.String("turn_id", turnID), zap.String("outcome", "not_attempted"), zap.String("reason", "context_ended"))
 		return
+	}
+	if attachmentNotice != "" {
+		detail += "\n" + attachmentNotice
 	}
 	notice := turnprogress.PlanTurnError(detail, failure.Original, timestamp, turnID, reason, turnprogress.BuildVersion(ctx),
 		turnProgressMaxUTF16*3, func(text string) bool { return utf16Units(text) <= turnProgressMaxUTF16 })
-	err := sendTurnErrorDiagnostic(ctx, b, k, notice)
-	logger.Info("Telegram final reply error notice", zap.String("outcome", telegramRequestOutcome(err, err == nil, "acknowledged")))
+	_ = sendTurnErrorDiagnostic(ctx, b, k, notice, turnID, logger)
 }

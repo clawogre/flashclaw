@@ -268,6 +268,11 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 		req = req.Clone(req.Context())
 		req.GetBody = nil
 	}
+	var response *turnprogress.ReplyResponse
+	if capture, ok := req.Context().Value(telegramSendResponseKey{}).(*telegramSendResponse); ok && method == capture.method {
+		response = new(turnprogress.ReplyResponse)
+		capture.last.Store(response)
+	}
 	resp, err := c.Client.Do(req)
 	if err != nil {
 		return nil, &telegramTransportError{err}
@@ -275,8 +280,8 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	if attempt != nil {
 		attempt.status = resp.StatusCode
 	}
-	if capture, ok := req.Context().Value(finalReplyResponseKey{}).(*turnprogress.ReplyResponse); ok && method == "sendRichMessage" {
-		resp, err = capture.Capture(resp)
+	if response != nil {
+		resp, err = response.Capture(resp)
 		if err != nil {
 			return nil, &telegramTransportError{err}
 		}

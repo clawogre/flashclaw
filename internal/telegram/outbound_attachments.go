@@ -20,15 +20,20 @@ import (
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
-	"flashclaw/internal/turnprogress"
 )
 
 const (
 	attachmentValidationNotice  = "⚠️ 未发送附件。请检查附件指令中的原始文件路径、文件类型和大小。"
 	attachmentContextNotice     = "⚠️ 未发送附件。请在当前 Telegram 话题中直接提出发送请求。"
-	attachmentNotStartedNotice  = "⚠️ 附件发送未开始。"
+	attachmentNotStartedNotice  = "⚠️ 附件未发送（未发起上传）。"
 	attachmentUnconfirmedNotice = "⚠️ Telegram 未确认附件发送结果。部分或全部附件可能已送达，请先检查当前聊天或话题。"
 )
+
+// The rich message was acknowledged, but its photo blocks were not confirmed.
+type richPhotoReceiptError struct{ cause error }
+
+func (e *richPhotoReceiptError) Error() string { return "Telegram rich photo receipt unconfirmed" }
+func (e *richPhotoReceiptError) Unwrap() error { return e.cause }
 
 // Hosted Bot API sendPhoto limit: https://core.telegram.org/bots/api#sendphoto
 const maxTelegramPhotoBytes = 10_000_000
@@ -111,8 +116,8 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 				outcome, reason = "not_attempted", telegramRequestOutcome(receiptErr, false, "")
 			}
 			logBatch("rich_photo_upload", outcome, append(fields, zap.String("reason", reason))...)
-			if _, ok := errors.AsType[*turnprogress.ReplyDeliveryError](receiptErr); !ok {
-				receiptErr = &turnprogress.ReplyDeliveryError{Outcome: "unconfirmed", Cause: receiptErr}
+			if err == nil {
+				return attachmentUnconfirmedNotice, &richPhotoReceiptError{cause: receiptErr}
 			}
 			return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", receiptErr)
 		}

@@ -32,6 +32,12 @@ var (
 
 type artifactRequestKey struct{}
 
+// The formal message was acknowledged; only the attachment status notice failed.
+type artifactStatusNoticeError struct{ cause error }
+
+func (e *artifactStatusNoticeError) Error() string { return "Feishu attachment status notice failed" }
+func (e *artifactStatusNoticeError) Unwrap() error { return e.cause }
+
 type artifactUploadReader struct {
 	io.Reader
 	name string
@@ -204,6 +210,17 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 				}
 			}
 			if !allConfirmed {
+				if ctx.Value(finalPostReceiptKey{}) != nil {
+					reportErr := report()
+					if err != nil {
+						// A successful attachment status message is not a receipt for the answer.
+						return errors.Join(err, reportErr)
+					}
+					if reportErr != nil {
+						return &artifactStatusNoticeError{cause: reportErr}
+					}
+					return nil
+				}
 				if _, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
 					return err
 				}
@@ -262,14 +279,20 @@ func artifactLiteralFilename(name string) string {
 }
 
 func artifactSendStatus(err error) string {
-	switch err {
-	case nil:
+	if err == nil {
 		return "已送达"
-	case errArtifactRejected:
-		return "未发送（飞书拒绝）"
-	default:
-		return "送达结果不明，请先检查原聊天"
 	}
+	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
+		if failure.Outcome == "rejected" {
+			return "未发送（飞书拒绝）"
+		}
+		if failure.Outcome == "not_attempted" {
+			return "未发送"
+		}
+	} else if errors.Is(err, errArtifactRejected) {
+		return "未发送（飞书拒绝）"
+	}
+	return "送达结果不明，请先检查原聊天"
 }
 
 func (b bot) artifactReceiptLogger(in incoming) *zap.Logger {
@@ -301,7 +324,11 @@ func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, 
 	logger.Debug("Feishu artifact publish request", zap.String("receive_id_type", "chat_id"), zap.String("request_json", string(request)))
 	capture := &artifactResponseCapture{logger: logger}
 	ctx = context.WithValue(ctx, artifactResponseKey{}, capture)
-	resp, err := requestMessage(context.WithValue(ctx, artifactRequestKey{}, true), api, chat, uuidKey, kind, content)
+	ctx = context.WithValue(ctx, artifactRequestKey{}, true)
+	if kind == "post" && ctx.Value(finalPostReceiptKey{}) != nil {
+		return publishCombinedReply(ctx, api, logger, chat, uuidKey, content)
+	}
+	resp, err := requestMessage(ctx, api, chat, uuidKey, kind, content)
 	if err != nil || resp == nil || resp.ApiResp == nil {
 		last := capture.last()
 		outcome, reason := artifactFailureOutcome(last, err)
@@ -348,6 +375,28 @@ func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, 
 	}
 	logger.Debug("Feishu artifact publish result", zap.String("outcome", "unconfirmed"), zap.String("reason", reason))
 	return "", errArtifactUnconfirmed
+}
+
+// Validate the message itself before examining any embedded image receipts.
+func publishCombinedReply(ctx context.Context, api *lark.Client, logger *zap.Logger, chat, uuidKey, content string) (string, error) {
+	var response turnprogress.ReplyResponse
+	resp, cause := requestMessage(context.WithValue(ctx, finalPostResponseKey{}, &response), api, chat, uuidKey, "post", content)
+	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat)
+	outcome := "acknowledged"
+	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
+		outcome = failure.Outcome
+	}
+	logger.Debug("Feishu artifact publish result", zap.String("outcome", outcome), zap.String("reason", reason),
+		zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))
+	if err != nil {
+		return "", err
+	}
+	// A valid message ID and chat establish delivery even if the platform
+	// omitted the post body or its native image nodes from the receipt.
+	if value(resp.Data.MsgType) != "post" || resp.Data.Body == nil {
+		return "", nil
+	}
+	return value(resp.Data.Body.Content), nil
 }
 
 // Capture at the HTTP boundary because the SDK discards the response on decode

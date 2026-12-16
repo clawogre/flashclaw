@@ -1335,7 +1335,7 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		version := turnprogress.BuildVersion(ctx)
 		notice := turnprogress.PlanModelTurnError(err, detail, diagnostic, timestamp, turnID, reason, version,
 			turnProgressMaxUTF16*3, func(text string) bool { return utf16Units(text) <= turnProgressMaxUTF16 })
-		err = sendTurnErrorDiagnostic(ctx, b, k, notice)
+		err = sendTurnErrorDiagnostic(ctx, b, k, notice, turnID, turnLogger)
 	} else if reply.question != nil {
 		deliveryKind = "question"
 		err = reply.question.send(ctx, b)
@@ -1345,8 +1345,8 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		_, err = sendPlainReply(ctx, b, k, reply.text, reply.entities...)
 	}
 	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok && deliveryKind == "answer" {
-		reportReplyDeliveryFailure(ctx, b, k, failure, turnID, turnLogger)
-		notice = "" // The error card replaces the text-only delivery warning.
+		reportReplyDeliveryFailure(ctx, b, k, failure, notice, turnID, turnLogger)
+		notice = "" // The error card carries the independent attachment result.
 	}
 	if notice != "" && ctx.Err() == nil {
 		// Report uncertain delivery with a new text-only message. Do not
@@ -1365,7 +1365,9 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 		turnLogger.Info(message, zap.String("kind", deliveryKind), duration)
 	} else if ctx.Err() == nil {
 		message := "Telegram reply failed"
-		if errors.Is(err, errTelegramUnconfirmed) {
+		if _, ok := errors.AsType[*richPhotoReceiptError](err); ok {
+			message = "Telegram final reply photos unconfirmed"
+		} else if errors.Is(err, errTelegramUnconfirmed) {
 			message = "Telegram reply unconfirmed"
 		}
 		turnLogger.Warn(message, zap.String("kind", deliveryKind), duration,
