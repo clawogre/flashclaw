@@ -139,34 +139,31 @@ func naturalLess(a, b string) bool {
 	}
 	return a < b
 }
-func (s *Store) collect(ctx context.Context, children []entry) ([]string, error) {
-	var parts []string
+func (s *Store) collect(ctx context.Context, children []entry, parts *[]string) error {
 	for _, child := range children {
 		if child.dir {
 			sub, e := s.children(ctx, child.uri)
 			if e != nil {
-				return nil, e
+				return e
 			}
 			if len(sub) == 0 {
-				return nil, fmt.Errorf("%w: %s", errEmptyBody, child.uri)
+				return fmt.Errorf("%w: %s", errEmptyBody, child.uri)
 			}
-			text, e := s.collect(ctx, sub)
-			if e != nil {
-				return nil, e
+			if e := s.collect(ctx, sub, parts); e != nil {
+				return e
 			}
-			parts = append(parts, text...)
 		} else {
 			text, e := s.client.Read(ctx, child.uri, 0, -1)
 			if e != nil {
-				return nil, e
+				return e
 			}
 			if strings.TrimSpace(text) == "" {
-				return nil, fmt.Errorf("%w: %s", errEmptyBody, child.uri)
+				return fmt.Errorf("%w: %s", errEmptyBody, child.uri)
 			}
-			parts = append(parts, text)
+			*parts = append(*parts, text)
 		}
 	}
-	return parts, nil
+	return nil
 }
 func (s *Store) Existing(ctx context.Context, day time.Time) (string, error) {
 	uri := Day(day)
@@ -187,8 +184,11 @@ func (s *Store) Existing(ctx context.Context, day time.Time) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	parts, e := s.collect(ctx, children)
-	return strings.Join(parts, "\n\n"), e
+	var parts []string
+	if err := s.collect(ctx, children, &parts); err != nil {
+		return "", err
+	}
+	return strings.Join(parts, "\n\n"), nil
 }
 
 var sequence atomic.Uint64
@@ -218,11 +218,7 @@ func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, er
 		if e = os.WriteFile(path, []byte(text), 0600); e != nil {
 			return "", e
 		}
-		result, e := s.client.AddResource(ctx, path, &ov.AddResourceOptions{To: uri, CreateParent: new(true)})
-		if e != nil {
-			return "", e
-		}
-		if err := s.awaitImport(ctx, uri, text, result); err != nil {
+		if err := s.submitImport(ctx, path, uri, text); err != nil {
 			return "", err
 		}
 		return uri, nil

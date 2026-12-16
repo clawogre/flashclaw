@@ -2,6 +2,7 @@ package memory
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -9,6 +10,7 @@ import (
 
 	"go.uber.org/zap"
 
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 )
 
@@ -110,7 +112,9 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	}
 	workspaceDailyLog(ctx, scope, id, "extract", stage, "addition_ready", fields...)
 	stage = "publish_entries"
-	if err := publishEntries(ctx, w.entries, day, entries, func(uri string) {
+	ctx = servicelog.WithFields(ctx, zap.String("import_batch_id", rand.Text()))
+	importCtx := servicelog.WithFields(ctx, zap.Int64("conversation_id", scope.ID()), zap.Int64("epoch_id", id))
+	if err := publishEntries(importCtx, w.entries, day, entries, func(uri string) {
 		workspaceDailyLog(ctx, scope, id, "extract", "publish_entry", "stored", append(workspaceDailyFields(dayKey, epoch, epoch.StableThrough), zap.String("uri", uri))...)
 	}); err != nil {
 		cause = err

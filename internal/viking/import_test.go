@@ -12,6 +12,10 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
+
+	"flashclaw/internal/servicelog"
 )
 
 func TestRootOnlyReceiptWaitsForAllFragments(t *testing.T) {
@@ -51,7 +55,7 @@ func TestRootOnlyReceiptWaitsForAllFragments(t *testing.T) {
 	})
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	require.NoError(t, s.awaitImport(ctx, uri, "first\n\nlast", map[string]any{"root_uri": uri}))
+	require.NoError(t, s.awaitImport(ctx, uri, "first\n\nlast", map[string]any{"root_uri": uri}, time.Now()))
 	require.EqualValues(t, 2, listings.Load(), "the first readable fragment must not advance extraction")
 }
 
@@ -68,7 +72,8 @@ func TestAsyncMemoryImport(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			ctx, cancel := context.WithCancel(t.Context())
+			core, logs := observer.New(zap.DebugLevel)
+			ctx, cancel := context.WithCancel(servicelog.WithLogger(t.Context(), zap.New(core).With(zap.Int64("epoch_id", 42))))
 			defer cancel()
 			var posts, polls, reads atomic.Int32
 			var dest atomic.Value
@@ -163,6 +168,59 @@ func TestAsyncMemoryImport(t *testing.T) {
 			})
 			uri, err := s.Add(ctx, time.Date(2026, 12, 16, 9, 14, 21, 0, time.UTC), source)
 			require.EqualValues(t, 1, posts.Load())
+			rows := logs.FilterMessage(importEvent).All()
+			require.NotEmpty(t, rows)
+			var states, readsLogged []string
+			for _, row := range rows {
+				f := row.ContextMap()
+				require.EqualValues(t, 42, f["epoch_id"])
+				require.Equal(t, dest.Load(), f["uri"])
+				require.EqualValues(t, len(source), f["source_bytes"])
+				raw, e := json.Marshal(f)
+				require.NoError(t, e)
+				require.NotContains(t, string(raw), `"first"`)
+				require.NotContains(t, string(raw), `"last"`)
+				require.NotContains(t, string(raw), "parser rendering")
+				require.NotContains(t, string(raw), "fixture")
+				if f["event"] != "submit" {
+					require.Equal(t, "job", f["task_id"])
+				}
+				switch f["event"] {
+				case "task_state":
+					states = append(states, f["task_status"].(string))
+				case "readback":
+					readsLogged = append(readsLogged, f["read_state"].(string))
+				}
+			}
+			require.Equal(t, "submit", rows[0].ContextMap()["event"])
+			require.Equal(t, "receipt", rows[1].ContextMap()["event"])
+			finish := rows[len(rows)-1].ContextMap()
+			require.Equal(t, "finish", finish["event"])
+			require.Contains(t, finish, "elapsed_ms")
+			require.EqualValues(t, polls.Load(), finish["polls"])
+			if tc.wantErr != "" {
+				require.Equal(t, "failed", finish["outcome"])
+			} else {
+				require.Equal(t, "success", finish["outcome"])
+				require.EqualValues(t, 2, finish["fragments"])
+				bytes := len("firstlast")
+				decision := "source_match"
+				if tc.stage == "processing_queue" {
+					bytes += len(" (parser rendering)")
+					decision = "published_readable"
+				}
+				require.EqualValues(t, bytes, finish["read_bytes"])
+				require.Equal(t, decision, finish["decision"])
+			}
+			if tc.status == "completed" && tc.wantErr == "" {
+				require.Equal(t, []string{"running", "completed"}, states)
+				require.Equal(t, []string{"not_found", "source_match"}, readsLogged)
+			}
+			if tc.status == "failed" {
+				require.Equal(t, []string{"partial"}, readsLogged)
+				require.Equal(t, "failed", finish["task_status"])
+				require.EqualValues(t, 1, finish["fragments"])
+			}
 			if tc.wantErr != "" {
 				require.ErrorContains(t, err, tc.wantErr)
 				require.Empty(t, uri)

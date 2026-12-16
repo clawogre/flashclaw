@@ -25,6 +25,7 @@ type dailyLogRecord struct {
 	Stage        string `json:"stage"`
 	Outcome      string `json:"outcome"`
 	Day          string `json:"day"`
+	Batch        string `json:"import_batch_id"`
 	Decision     string `json:"decision"`
 	Error        string `json:"error"`
 	Conversation int64  `json:"conversation_id"`
@@ -107,6 +108,7 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 				assert.Equal(t, 1, calls)
 			}
 			rows := read()
+			var batch string
 			require.Len(t, rows, len(tc.steps))
 			for i, row := range rows {
 				assert.Equal(t, scope.ID(), row.Conversation)
@@ -114,6 +116,13 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 				assert.Equal(t, "extract", row.Operation)
 				assert.Equal(t, "2026-12-07", row.Day)
 				assert.Equal(t, tc.steps[i], row.Stage+":"+row.Outcome)
+				if row.Stage == "publish_entry" {
+					batch = row.Batch
+					require.NotEmpty(t, batch)
+				}
+				if row.Stage == "checkpoint" && tc.name == "publish" {
+					require.Equal(t, batch, row.Batch)
+				}
 				if row.Stage == "checkpoint" {
 					assert.Equal(t, tc.decision, row.Decision)
 					assert.Equal(t, &first, row.After)
