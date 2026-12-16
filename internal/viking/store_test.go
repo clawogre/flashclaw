@@ -36,7 +36,7 @@ func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
 		case "/api/v1/fs/ls":
 			rows := []map[string]any{}
 			if uri == base {
-				rows = append(rows, map[string]any{"name": "a.md", "isDir": true})
+				rows = append(rows, map[string]any{"name": "a.md", "isDir": true}, map[string]any{"name": "b.md", "isDir": false})
 			} else if q.Get("offset") == "" {
 				rows = append(rows, map[string]any{"name": "a.md_10.md", "isDir": false})
 				out["has_more"] = true
@@ -57,7 +57,7 @@ func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
 	})
 	got, e := s.Existing(t.Context(), day)
 	require.NoError(t, e)
-	require.Equal(t, base+"/a.md/a.md_2.md\n\n"+base+"/a.md/a.md_10.md", got)
+	require.Equal(t, base+"/a.md/a.md_2.md\n\n"+base+"/a.md/a.md_10.md\n\n"+base+"/b.md", got)
 }
 func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 	var mode, count atomic.Int32
