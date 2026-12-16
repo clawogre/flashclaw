@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -46,6 +47,7 @@ var definitions = []Definition{
 // Registry is shared across conversations in the same process. Its mutex
 // serializes read-check-replace writes made through these tools.
 type Registry struct {
+	memory    MemoryReader
 	workspace string
 	dataDir   string
 	writeMu   sync.Mutex
@@ -76,6 +78,9 @@ func (r *Registry) readPath(path string) string {
 }
 
 func (r *Registry) Definitions() []Definition {
+	if r.memory != nil {
+		return append(slices.Clone(definitions), readMemoryDefinition)
+	}
 	return definitions
 }
 
@@ -86,6 +91,8 @@ func (r *Registry) Execute(ctx context.Context, name, args string) string {
 		return resultJSON(nil, errors.New("tool call canceled"))
 	}
 	switch name {
+	case readMemoryDefinition.Name:
+		return r.readMemory(ctx, args)
 	case readFileDefinition.Name, writeFileDefinition.Name:
 		return r.executeFile(ctx, name, args, true)
 	case execShellDefinition.Name:
