@@ -36,9 +36,10 @@ model:
 #   image_request_max_bytes: 67108864  # 原生 Gemini 图像摘要会使用
 #   image_tokens_per_image: 0  # 原生 Gemini 图像压缩会使用
 
-# 默认生成和加载记忆，私聊、授权群和话题共用 Markdown 记忆。取消下两行的注释可关闭。
-# memory:
-#   enabled: false
+# 必填，与 ov CLI 的配置独立。服务暂不可达不会阻止聊天。
+openviking:
+  base_url: https://viking.example.invalid
+  api_key: 'YOUR_OPENVIKING_API_KEY'
 
 # 不填则采用系统默认目录。建议使用绝对路径。
 # storage:

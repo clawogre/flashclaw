@@ -27,6 +27,16 @@ func WithLogger(ctx context.Context, logger *zap.Logger) context.Context {
 	return context.WithValue(ctx, logContextKey{}, logger)
 }
 
+// WithFields binds correlation metadata to subsequent diagnostics without
+// installing a logger when the caller has local diagnostics disabled.
+func WithFields(ctx context.Context, fields ...zap.Field) context.Context {
+	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
+	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+		return ctx
+	}
+	return WithLogger(ctx, logger.With(fields...))
+}
+
 // Debug records a local diagnostic with the existing log turn, if available.
 func Debug(ctx context.Context, message string, fields ...zap.Field) {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)

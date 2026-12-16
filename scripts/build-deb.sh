@@ -28,6 +28,7 @@ install -D -m 0755 -- packaging/rpm/init-workspace.sh "$root/usr/libexec/flashcl
 install -D -m 0644 -- examples/workspace/flashclaw.yaml "$shared/templates/flashclaw.yaml.example"
 install -D -m 0644 -- examples/workspace/prompts/DEFAULT.md "$shared/templates/DEFAULT.md"
 install -D -m 0644 -- THIRD_PARTY_NOTICES.txt "$root/usr/share/doc/flashclaw/THIRD_PARTY_NOTICES.txt"
+write_upgrade_guard amd64 "$root/DEBIAN/preinst" "$stage/check"
 for script in postinst prerm postrm; do
     install -m 0755 -- "packaging/deb/$script" "$root/DEBIAN/$script"
 done

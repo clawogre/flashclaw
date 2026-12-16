@@ -26,10 +26,10 @@ func TestSummaryPreview(t *testing.T) {
 	exact := strings.Repeat("山🙂", 50)
 	for _, tc := range []struct{ name, text, want string }{
 		{"blank", " \r\n\t　\u2028", ""},
-		{"title", "\r\n　\u2028检查结果\n后文", "🧠 检查结果"},
-		{"preserve spaces", "\n    检查  \n后文", "🧠     检查  "},
-		{"exactly 100 runes", exact + "\n后文", "🧠 " + exact},
-		{"101 runes", exact + "雪\n后文", "🧠 " + strings.Repeat("山🙂", 49) + "山…"},
+		{"title", "\r\n　\u2028检查结果\n后文", "💭 检查结果"},
+		{"preserve spaces", "\n    检查  \n后文", "💭     检查  "},
+		{"exactly 100 runes", exact + "\n后文", "💭 " + exact},
+		{"101 runes", exact + "雪\n后文", "💭 " + strings.Repeat("山🙂", 49) + "山…"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			require.Equal(t, tc.want, SummaryEntry(tc.text))
@@ -42,4 +42,10 @@ func TestSummaryPreview(t *testing.T) {
 			require.Empty(t, SummaryEntriesWithin(tc.text, width-1))
 		})
 	}
+}
+
+func TestMemoryAndSummaryActivityIcons(t *testing.T) {
+	require.Equal(t, "🧠 读取记忆", ToolActivityLine("read_memory", ""))
+	require.Equal(t, "🧠 搜索记忆", ToolActivityLine("search_memory", ""))
+	require.Equal(t, "💭 示例", SummaryEntry("示例"))
 }

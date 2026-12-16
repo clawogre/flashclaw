@@ -376,7 +376,7 @@ func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
 	l := &lane{waiting: []laneWork{{message: incoming{id: "om_next", text: "supplement", privateAuthorized: true}}}}
 	turn := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1}, lane: l, scope: scope}
 	progress := new(progressHistory)
-	progress.append(time.Unix(0, 0), "🧠 initial progress", true)
+	progress.append(time.Unix(0, 0), "💭 initial progress", true)
 	var reactions sync.WaitGroup
 	b := bot{react: func(context.Context, string) { t.Error("reacted to unsaved input") }}
 	session := conversation.New(modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
@@ -389,7 +389,7 @@ func TestFeishuFollowUpSaveFailureDoesNotAcknowledge(t *testing.T) {
 	}), "initial")
 	reactions.Wait()
 	require.ErrorIs(t, err, conversation.ErrHistory)
-	assert.Equal(t, "08:00:00 🧠 initial progress", progress.snapshot())
+	assert.Equal(t, "08:00:00 💭 initial progress", progress.snapshot())
 	assert.Empty(t, progress.sealed)
 	turns := handoffFixtureTurns(t, store, feishuMapping{Key: key, Scope: scope})
 	require.Len(t, turns, 1)

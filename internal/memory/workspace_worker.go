@@ -25,17 +25,24 @@ type workspaceExtraction struct {
 	epochCursors map[sqlite.Scope]int64
 }
 
-// ActivateWorkspaceMemory configures shared extraction and rollups before Run.
-// The scope provider checks current grants for both extraction and file recovery.
+// ActivateWorkspaceMemory configures hourly extraction before Run.
+// The scope provider checks current grants before extraction.
 func (w *Worker) ActivateWorkspaceMemory(ctx context.Context, store *sqlite.Store, zone string, now time.Time,
 	scopes WorkspaceScopes, images func(sqlite.ScopedIdentity) ScopedImageSummary) error {
 	if scopes == nil {
 		return errors.New("workspace memory requires authorized scope discovery")
 	}
 	extraction := &workspaceExtraction{store: store, scopes: scopes, images: images, epochCursors: make(map[sqlite.Scope]int64)}
-	if err := w.activateWorkspaceRollups(ctx, store, zone, now, func(ctx context.Context) ([]string, error) {
-		return w.recoverWorkspaceDates(ctx, extraction)
-	}); err != nil {
+	loc, err := time.LoadLocation(zone)
+	if err != nil {
+		return err
+	}
+	settings, err := store.ActivateRollups(ctx, now.In(loc).Format(time.DateOnly), zone)
+	if err != nil {
+		return err
+	}
+	w.loc, err = time.LoadLocation(settings.Zone)
+	if err != nil {
 		return err
 	}
 	w.workspaceExtraction = extraction
@@ -83,51 +90,5 @@ func (w *Worker) drainWorkspace(ctx context.Context) {
 			work.epochCursors[scope.Scope] = epoch.ID
 			w.log.Error("Workspace memory extraction failed", memoryFailureFields(err, zap.Int64("epoch_id", epoch.ID))...)
 		}
-	}
-}
-
-func (w *Worker) recoverWorkspaceDates(ctx context.Context, work *workspaceExtraction) ([]string, error) {
-	files, err := w.openPeriods(false)
-	if err != nil {
-		return nil, err
-	}
-	if files != nil {
-		defer files.Close()
-	}
-	const pageSize = 32
-	var blocked []string
-	for cursor := int64(0); ; {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		scopes, next, err := work.scopes(ctx, cursor, pageSize)
-		if err != nil {
-			return nil, err
-		}
-		if next == cursor {
-			return blocked, nil
-		}
-		if next < cursor {
-			return nil, errors.New("invalid workspace recovery cursor")
-		}
-		for _, scope := range scopes {
-			for after := int64(0); ; {
-				epochs, err := work.store.PendingDailyEpochs(ctx, scope.Scope, after, pageSize)
-				if err != nil {
-					return nil, err
-				}
-				for _, epoch := range epochs {
-					if err := RecoverWorkspaceDaily(ctx, files, work.store, scope.Scope, epoch); err != nil {
-						w.log.Error("Workspace daily recovery failed", zap.Int64("epoch_id", epoch.ID))
-						blocked = append(blocked, *epoch.PendingDay)
-					}
-					after = epoch.ID
-				}
-				if len(epochs) < pageSize {
-					break
-				}
-			}
-		}
-		cursor = next
 	}
 }

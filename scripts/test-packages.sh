@@ -29,6 +29,18 @@ build_and_install() {
     commit=$(git rev-parse --verify HEAD)
     git tag "$tag"
     "./scripts/build-$format.sh" "$stage"
+    if [[ $tag == v99.12.2 ]]; then
+        local old old_commit
+        old=$(/usr/bin/flashclaw --version)
+        old_commit=$(cat /usr/share/flashclaw/source.commit)
+        # Missing required configuration must not replace either installed artifact.
+        case "$format" in
+            rpm) rpm -U "$stage/flashclaw-$version-1.x86_64.rpm" && return 1 ;;
+            deb) dpkg -i "$stage/flashclaw_${version}-1_amd64.deb" && return 1 ;;
+        esac
+        [[ $(/usr/bin/flashclaw --version) == "$old" && $(cat /usr/share/flashclaw/source.commit) == "$old_commit" ]]
+        printf '%s\n' "$fixture_config" > /root/flashclaw/data/flashclaw.yaml
+    fi
     case "$format" in
         rpm) dnf -y install "$stage/flashclaw-$version-1.x86_64.rpm" ;;
         deb) apt-get -y install "$stage/flashclaw_${version}-1_amd64.deb" ;;
@@ -53,12 +65,13 @@ git commit --quiet -m 'Package smoke test: first version'
 build_and_install v99.12.1
 [[ -f /usr/share/flashclaw/source/.package-old-only ]]
 printf 'workspace content\n' > /root/flashclaw/workspace/prompts/DEFAULT.md
-printf 'runtime config\n' > /root/flashclaw/data/flashclaw.yaml
+fixture_config='openviking: {base_url: http://127.0.0.1:1, api_key: package-fixture}'
+printf '{}\n' > /root/flashclaw/data/flashclaw.yaml
 printf 'runtime data\n' > /root/flashclaw/data/database/fixture
 
 check_runtime_files() {
     [[ $(cat /root/flashclaw/workspace/prompts/DEFAULT.md) == 'workspace content' ]]
-    [[ $(cat /root/flashclaw/data/flashclaw.yaml) == 'runtime config' ]]
+    [[ $(cat /root/flashclaw/data/flashclaw.yaml) == "$fixture_config" ]]
     [[ $(cat /root/flashclaw/data/database/fixture) == 'runtime data' ]]
 }
 

@@ -16,6 +16,8 @@ Source4:        DEFAULT.md
 Source5:        THIRD_PARTY_NOTICES.txt
 Source6:        source.tar
 Source7:        source.commit
+Source8:        preflight.sh
+Requires(pre):  coreutils, gzip, systemd
 BuildRequires:  systemd-rpm-macros
 Requires:       bash
 Requires:       systemd
@@ -36,6 +38,8 @@ install -D -m 0644 "%{SOURCE5}" "%{buildroot}%{_licensedir}/%{name}/THIRD_PARTY_
 install -D -m 0644 "%{SOURCE7}" "%{buildroot}%{_datadir}/flashclaw/source.commit"
 install -d -m 0755 "%{buildroot}%{_datadir}/flashclaw/source"
 tar -xf "%{SOURCE6}" -C "%{buildroot}%{_datadir}/flashclaw/source"
+
+%pre -f %{SOURCE8}
 
 %post
 # Do not preset, enable or start this service on install. The owner supplies

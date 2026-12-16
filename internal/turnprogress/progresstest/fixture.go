@@ -75,15 +75,15 @@ func Live(t *testing.T) string {
 	return strings.Join([]string{
 		"08:00:59 📂 正在压缩上下文 201k …",
 		"08:00:59 📁 上下文压缩完成 " + after,
-		"08:00:59 🧠 检查记录 <at id=all>",
-		strings.TrimSuffix(strings.Repeat("08:00:59 🧠 重复展示\n", 8), "\n"),
-		"08:00:59 🧠 " + strings.Repeat("雪", 99) + "…",
+		"08:00:59 💭 检查记录 <at id=all>",
+		strings.TrimSuffix(strings.Repeat("08:00:59 💭 重复展示\n", 8), "\n"),
+		"08:00:59 💭 " + strings.Repeat("雪", 99) + "…",
 		"08:00:59 💬 正在检查 文件",
 		"08:00:59 🔍 查看 fixture-file",
 	}, "\n")
 }
 
-const Last = "🧠 收尾检查"
+const Last = "💭 收尾检查"
 
 // TimerDisplayTime is the fixed time at the start of each channel's synctest.
 var TimerDisplayTime = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)

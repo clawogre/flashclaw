@@ -16,6 +16,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/feishu"
+	"flashclaw/internal/memory"
 	"flashclaw/internal/model"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/timers"
@@ -75,7 +76,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			dir := t.TempDir()
 			layout := workspace.Layout{WorkDir: dir}
 			historyPath := filepath.Join(dir, "database", sqlite.Filename)
-			cfg := config.Config{
+			cfg := config.Config{OpenViking: fixtureViking,
 				Feishu:   &config.Feishu{AppID: "cli_fixture", AppSecret: "fixture", UserOpenID: "ou_actor", BotOpenID: "ou_bot"},
 				Telegram: tc.telegram,
 				Storage:  config.Storage{DBPath: historyPath},
@@ -142,7 +143,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				assert.Same(t, recorder, telemetry.Recorder)
 				feishuCalls++
 				feishuModel, feishuRegistry, feishuStorage = chat, skills, storage
-				assert.Nil(t, load)
+				assert.NotNil(t, load)
 				var peer <-chan struct{}
 				if tc.telegram.Token != "" {
 					peer = telegramReady
@@ -169,7 +170,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			require.FileExists(t, historyPath)
 			require.NoDirExists(t, filepath.Join(dir, ".flashclaw-feishu"))
 			require.True(t, openAIBaseTools(t, feishuModel).IsNil(), "Feishu model must rely on turn-bound tools")
-			assert.Equal(t, workspace.FeishuPrompt("fixture prompt"), reflect.ValueOf(feishuModel).Elem().FieldByName("prompt").String())
+			assert.Equal(t, workspace.FeishuPrompt("fixture prompt")+"\n\n"+memory.ChatInstructions, reflect.ValueOf(feishuModel).Elem().FieldByName("prompt").String())
 
 			if tc.telegram.Token == "" {
 				require.Zero(t, telegramCalls)

@@ -110,7 +110,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 			if operation == "daily" {
 				wantPrompt = conversation.MemorySummaryPrompt
 				for _, text := range []string{
-					"只输出可追加到目标记忆的 Markdown 内容；如果没有值得补充的内容，只输出 NO_CHANGE。",
+					"输出一个 JSON 字符串数组，不要加代码围栏。",
 					"只从标记为新增的材料中提取记忆",
 					"区分提出这项要求的原因和当前的实现方式",
 					"追加一条明确的澄清",

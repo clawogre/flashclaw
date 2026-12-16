@@ -6,7 +6,7 @@
 
 从[示例工作区](../examples/workspace/)复制模板。把正式 `flashclaw.yaml` 放在数据目录（默认 `/root/flashclaw/data/`，可用 `--data-dir` 覆盖）。服务和 `login` 只从有效数据目录读取配置，不回退到工作区；帮助和版本命令不读取配置。未知字段、重复字段、多文档或解析失败会阻止启动。不读取 `FLASHCLAW_*` 环境变量，也不对 YAML 做环境变量插值。
 
-Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。Bot 原样保留用户提示，在其后依次追加内置的共用说明 `FLASHCLAW.md` 和对应渠道的补充说明（`FLASHCLAW_TELEGRAM.md` 或 `FLASHCLAW_FEISHU.md`）。现有工作区可直接使用。记忆开启时，Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。启用 `memory.enabled` 时，`memory/` 用于[工作区记忆](workspace-memory.md)。
+Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为非空白的 UTF-8 文本，大小上限为 64 KiB。Bot 原样保留用户提示，在其后依次追加内置的共用说明 `FLASHCLAW.md` 和对应渠道的补充说明（`FLASHCLAW_TELEGRAM.md` 或 `FLASHCLAW_FEISHU.md`）。现有工作区可直接使用。Bot 会追加记忆使用说明。`login` 只读取 YAML。[技能工具](tools.md)只从工作区的 `skills/` 发现和读取技能，不会自动执行脚本；`data/skills/<技能名>/` 用于技能运行数据。`memory/MEMORY.md` 用于长期保存[工作区记忆](workspace-memory.md)。
 
 相对路径以工作区为基准，工作区内外的文件访问均由服务账号的系统权限决定。账号有权限时也可编辑配置、提示和技能文件。配置和提示的改动在下次启动时加载。[文件读写示例](tools.md#文件读写)
 
@@ -101,7 +101,7 @@ model:
 
 Telegram 普通文档沿用暂存流程。本地图片与已暂存的图片文档可按服务账号权限导入和查看，见[查看图片文件](telegram-media.md#查看图片文件)。
 
-`memory.enabled` 默认 `true`，无需添加配置；如不需要，在 `flashclaw.yaml` 中将其设为 `false`。开启时，私聊和所有获准群聊共用按日、周、月的增订和 `memory/MEMORY.md`；群回复可能用到私聊沉淀的记忆。这不会合并原始对话历史。配置变更需重启。详见[工作区记忆](workspace-memory.md)。
+`openviking.base_url`、`openviking.api_key` 必填，不读取 `ov` 配置。升级前在活动配置中填写这两项并移除 `memory:` 段。私聊与获准群聊共用记忆，但不合并原始历史。旧自动记忆文件不迁移、不读取。见[工作区记忆](workspace-memory.md)。
 
 ## 模型内容追踪
 
@@ -141,7 +141,7 @@ Bot 开始处理消息时会在原消息上加 ⚡，处理期间显示「正在
 
 同一页进度通常编辑原消息；超过 Telegram 文本长度上限时移除最旧的普通条目。如果会挤掉已接收的思考摘要，则保留旧页，后续进度另开消息。每段进度用 Telegram 富消息的 Markdown 显示为一个原生引用块。条目首行以行内代码显示北京时间 `HH:mm:ss`，随后是条目的图标。进度依次展示已接收的思考条目、助手在工具调用轮次里的进展文字（💬）和实际调用的工具。工具显示文件短路径、技能名或 Shell 简短描述。没有可展示事件时不发占位。正式回复另发，停服续跑只保存渲染前的进度快照。
 
-Telegram 和飞书都以 🧠 标记思考。公开摘要只预览首个非空行。该行不超过 100 个 Unicode 码点时原样显示，即使有后文也不加省略号；超出时显示前 99 个码点加 `…`。全空白不新增条目。只缩短聊天预览，不改变供应商摘要的接收、去重或追踪。摘要缺失或全白时，只有供应商明确提供可展示的思考文本才取首个非空行，最多 100 个 Unicode 字符。带图请求和取图后的续接适用同样规则。
+Telegram 和飞书都以 💭 标记思考摘要，以 🧠 标记读取和搜索记忆。公开摘要只预览首个非空行。该行不超过 100 个 Unicode 码点时原样显示，即使有后文也不加省略号；超出时显示前 99 个码点加 `…`。全空白不新增条目。只缩短聊天预览，不改变供应商摘要的接收、去重或追踪。摘要缺失或全白时，只有供应商明确提供可展示的思考文本才取首个非空行，最多 100 个 Unicode 字符。带图请求和取图后的续接适用同样规则。
 
 一次推理请求不等于一条摘要：Codex OAuth 和 X-Proxy 可以随流发布多个已完成的公开 part，每次请求最多接收 32 个 part、合计 16 KiB 的摘要文本；超过剩余字节预算的 part 整段跳过。Gemini 和 Copilot Responses 会先汇合符合规则的摘要，再上报。每段回合进度最多接受 24 条逻辑摘要，每条预览占一个进度条目，多个条目仍可按渠道预算换页；每页原始正文最多 4096 个 UTF-16 单元，时间戳和飞书补充标题占用这份额度。进度是尽力投递：Telegram 队列满时可能跳过整条摘要，发送失败或收尾超时也可能留下未投递的续页；飞书收尾超时可能跳过尚未发出的摘要续页。
 
@@ -183,7 +183,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `data/database/` | `flashclaw.sqlite3`、SQLite 边车、同级媒体和 Telegram 重启标记目录 |
 | `data/credentials/codex/` | 默认的 Codex OAuth 状态 |
 | `data/queue/langfuse-observations/` | Langfuse 主队列和重试队列 |
-| `data/memory/` | 自动生成的日、周、月记忆 |
+| `viking://user/default/resources/fc/` | OpenViking 中的自动记忆条目（非本地目录） |
 | `data/log/` | [本机服务日志](service-logs.md) |
 | `data/media/` | Telegram 既有工作区媒体路径 |
 | `data/skills/<技能名>/` | 该技能运行时使用的状态、缓存和临时文件；不作为技能代码来源 |

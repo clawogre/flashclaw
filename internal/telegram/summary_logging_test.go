@@ -165,7 +165,7 @@ func TestServeReasoningSummaryLog(t *testing.T) {
 			}
 
 			if tc.segments > 0 {
-				if got := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage")); progressTextWithoutTimestamps(t, got) != "🧠 "+first {
+				if got := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage")); progressTextWithoutTimestamps(t, got) != "💭 "+first {
 					t.Errorf("initial summary text = %q", got)
 				}
 			}

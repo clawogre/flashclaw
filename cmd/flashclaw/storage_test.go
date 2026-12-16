@@ -24,7 +24,7 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
 	layout := workspace.Layout{WorkDir: dir, DataDir: dir}
-	cfg := config.Config{Telegram: config.Telegram{Token: "fixture", ChatID: 1, UserID: 2}}
+	cfg := config.Config{OpenViking: fixtureViking, Telegram: config.Telegram{Token: "fixture", ChatID: 1, UserID: 2}}
 	path := filepath.Join(dir, "database", sqlite.Filename)
 	legacy := map[string]string{
 		filepath.Join(dir, "database", "history.sqlite3"):     "archived history fixture",
@@ -38,7 +38,7 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 	start := func(ctx context.Context, _ *zap.Logger, _ config.Config, _ workspace.Layout, _ turnModels, storage *sqlite.Channels, receivedPath string, load func(context.Context) string) error {
 		calls++
 		assert.Equal(t, path, receivedPath)
-		assert.Nil(t, load)
+		assert.NotNil(t, load)
 		key := conversation.Key{ChatID: 1}
 		identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}
 		bound, err := storage.Bind(ctx, identity, nil, key, nil, func(context.Context, sqlite.Identity) error { return nil }, false)
@@ -99,6 +99,8 @@ func TestTelegramStartupInitializesMissingStorage(t *testing.T) {
 	rows, err := store.History(ctx, scopes[0].Scope, 0, 1<<63-1, 10)
 	require.NoError(t, err)
 	require.Len(t, rows, 2)
+	// This fixture passes no summary model: chat still persists its turns,
+	// but cannot claim they were eligible for automatic extraction.
 	assert.True(t, rows[0].MemoryExcluded)
 }
 
@@ -153,29 +155,29 @@ func TestOpenStorageRejectsUnpreparedOrOrphanedState(t *testing.T) {
 	}
 }
 
-func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
+func TestRetiredMemoryDirectoryDoesNotBlockChatOrExtraction(t *testing.T) {
 	ctx := t.Context()
 	workspaceDir, dataDir := t.TempDir(), t.TempDir()
 	layout := workspace.Layout{WorkDir: workspaceDir, DataDir: dataDir}
 	cfg := config.Config{
-		Providers: map[string]config.Provider{"sample": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}},
-		Model:     config.Model{Ref: "sample/model"},
+		Providers:  map[string]config.Provider{"sample": {Backend: "openai-compatible", BaseURL: "https://summary.invalid/v1", APIKey: "fixture"}},
+		Model:      config.Model{Ref: "sample/model"},
+		OpenViking: fixtureViking,
 	}
-	cfg.Memory.Enabled = true
 	logger := zap.NewNop()
 	provider, err := modelsFromConfig(cfg, "", nil, logger, layout)
 	require.NoError(t, err)
 	require.NoError(t, os.Mkdir(filepath.Join(workspaceDir, "memory"), 0700))
 	const note = "retained workspace memory fixture"
 	require.NoError(t, os.WriteFile(filepath.Join(workspaceDir, "memory", "MEMORY.md"), []byte(note), 0600))
-	// A regular file where the generated memory directory should be makes the worker unavailable.
+	// A legacy data/memory obstruction must no longer disable extraction.
 	require.NoError(t, os.WriteFile(filepath.Join(dataDir, "memory"), nil, 0600))
 
 	key := conversation.Key{ChatID: 1}
 	identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}
 	authorize := func(context.Context, sqlite.Identity) error { return nil }
 	started := false
-	err = withStorage(ctx, logger, cfg, layout, nil, provider.summaryModel, 1,
+	err = withStorage(ctx, logger, cfg, layout, nil, provider.summaryModel, nil, 1,
 		func(ctx context.Context, storage *sqlite.Channels, _ string, load func(context.Context) string) error {
 			started = true
 			require.NotNil(t, load)
@@ -197,7 +199,7 @@ func TestWorkspaceMemoryStartupFailureKeepsChatAndReadableMemory(t *testing.T) {
 	rows, err := store.History(ctx, scope, 0, 1<<63-1, 10)
 	require.NoError(t, err)
 	require.Len(t, rows, 1)
-	assert.True(t, rows[0].MemoryExcluded)
+	assert.False(t, rows[0].MemoryExcluded)
 }
 
 func TestWorkspaceDiscoveryUsesBothCurrentConnections(t *testing.T) {

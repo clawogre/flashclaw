@@ -39,3 +39,24 @@ archive_release_source() {
     fi
     git -c tar.umask=0022 archive --format=tar "$commit" > "$archive"
 }
+
+# Package pre-install scripts cannot call the new /usr/bin/flashclaw yet. Use
+# precisely the same Go YAML parser as startup, without a system YAML runtime.
+write_upgrade_guard() {
+    local arch=$1 output=$2 checker=$3
+    CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags='-s -w' -o "$checker" ./cmd/flashclaw-preflight
+    {
+        cat packaging/preflight.sh
+        cat <<'BEGIN_CHECKER'
+base64 -d > "$tmp/check.gz" <<'FLASHCLAW_PREFLIGHT'
+BEGIN_CHECKER
+        gzip -nc -- "$checker" | base64
+        cat <<'END_CHECKER'
+FLASHCLAW_PREFLIGHT
+gzip -dc "$tmp/check.gz" > "$tmp/check"
+chmod 0700 "$tmp/check"
+"$tmp/check" "$pid"
+END_CHECKER
+    } > "$output"
+    chmod 0755 "$output"
+}

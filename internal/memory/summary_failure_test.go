@@ -4,9 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"flashclaw/internal/viking/vikingtest"
 	"fmt"
 	"io"
-	"io/fs"
 	"net/http"
 	"reflect"
 	"strings"
@@ -45,7 +45,8 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 			require.NoError(t, err)
 			core, logs := observer.New(zap.ErrorLevel)
 			calls := 0
-			w, err := Open(dir, "", func(_ context.Context, kind, _ string) (string, error) {
+			entries := new(vikingtest.Entries)
+			w, err := Open(dir, entries, nil, func(_ context.Context, kind, _ string) (string, error) {
 				calls++
 				if kind != "day" {
 					t.Fatalf("summarizer got %q, want day", kind)
@@ -63,9 +64,9 @@ func TestExtractionSummaryFailureDiagnostic(t *testing.T) {
 			require.NoError(t, err)
 			require.Zero(t, latest.MemorizedThrough)
 			require.Equal(t, 1, calls, "summarizer calls = %d, want 1", calls)
-			if files, err := listDir(w.files); err != nil || len(files) != 0 {
-				t.Fatalf("failed summary wrote memory files: %v, %v", files, err)
-			}
+			body, err := entries.Existing(ctx, day)
+			require.NoError(t, err)
+			require.Empty(t, body)
 			checkSummaryFailureLog(t, logs.All(), "Workspace memory extraction failed", map[string]any{
 				"epoch_id": epoch.ID, "stage": "summary_request", "reason": tc.reason,
 			})
@@ -78,12 +79,13 @@ func TestDailySummaryValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, output, reason, addition string
 	}{
-		{name: "empty after trim", output: " \r\n\t\u3000", reason: "empty_after_trim"},
+		{name: "empty after trim", output: " \r\n\t\u3000", reason: "expected_json_array_of_markdown_entries"},
 		{name: "large addition", output: large + "x", addition: large + "x"},
-		{name: "embedded marker", output: summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", reason: "reserved_block_marker"},
-		{name: "reserved marker in large addition", output: large + "<!-- flashclaw-memory:fixture -->", reason: "reserved_block_marker"},
+		{name: "embedded marker", output: summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_markdown_entries"},
+		{name: "reserved marker in large addition", output: large + "<!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_markdown_entries"},
 		{name: "trimmed large addition", output: " \n" + large + "\u3000", addition: large},
-		{name: "trimmed no change", output: " \nNO_CHANGE\t"},
+		{name: "empty batch", output: "  [ ]\n"},
+		{name: "old sentinel is invalid", output: " \nNO_CHANGE\t", reason: "expected_json_array_of_markdown_entries"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -96,10 +98,15 @@ func TestDailySummaryValidation(t *testing.T) {
 			require.NoError(t, store.MemorizeNoChange(ctx, scope, epoch.ID, 0, first))
 			core, logs := observer.New(zap.ErrorLevel)
 			calls := 0
-			w, err := Open(dir, "", func(_ context.Context, kind, input string) (string, error) {
+			entries := new(vikingtest.Entries)
+			w, err := Open(dir, entries, nil, func(_ context.Context, kind, input string) (string, error) {
 				calls++
 				require.Equal(t, "day", kind)
 				require.Contains(t, input, summaryPrivateDetail)
+				if tc.addition != "" {
+					b, _ := json.Marshal([]string{tc.addition})
+					return string(b), nil
+				}
 				return tc.output, nil
 			}, zap.New(core))
 			require.NoError(t, err)
@@ -117,11 +124,11 @@ func TestDailySummaryValidation(t *testing.T) {
 			}
 			require.Equal(t, 1, calls)
 
-			files, err := listDir(w.files)
+			content, err := entries.Existing(ctx, day)
 			require.NoError(t, err)
 			if tc.reason != "" {
 				require.Equal(t, first, latest.MemorizedThrough)
-				require.Empty(t, files)
+				require.Empty(t, content)
 				checkSummaryFailureLog(t, logs.All(), "Workspace memory extraction failed", map[string]any{
 					"epoch_id": epoch.ID, "stage": "invalid_summary", "reason": tc.reason,
 				})
@@ -130,97 +137,11 @@ func TestDailySummaryValidation(t *testing.T) {
 			require.Zero(t, logs.Len())
 			require.Equal(t, last, latest.MemorizedThrough)
 			if tc.addition == "" {
-				require.Empty(t, files)
+				require.Empty(t, content)
 				return
 			}
-			require.Len(t, files, 1)
-			content, err := w.files.ReadFile(files[0].Name())
-			require.NoError(t, err)
-			require.Equal(t, "\n\n"+tc.addition+"\n"+markerLine(workspaceDailyMarker(epoch.ID, last))+"\n", string(content))
+			require.Equal(t, tc.addition, content)
 		})
-	}
-}
-
-func TestInvalidRollupSummaryRetries(t *testing.T) {
-	core, logs := observer.New(zap.ErrorLevel)
-	calls := map[string]int{}
-	w, err := Open(t.TempDir(), "", func(_ context.Context, kind, input string) (string, error) {
-		calls[kind]++
-		require.Contains(t, input, summaryPrivateDetail)
-		if calls[kind] == 1 {
-			return summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", nil
-		}
-		return "NO_CHANGE", nil
-	}, zap.New(core))
-	require.NoError(t, err)
-	defer w.Close()
-	store := activateTestRollups(t, w, "2026-11-30")
-	const daily, weekly = "2026-12-07.md", "2026-11-w49.md"
-	for _, source := range []string{daily, weekly} {
-		require.NoError(t, w.files.WriteFile(source, []byte(summaryPrivateDetail), 0600))
-	}
-	targets := []struct{ kind, source, target, message string }{
-		{"week", daily, "2026-12-w50.md", "Memory weekly rollup failed"},
-		{"month", weekly, "2026-11.md", "Memory monthly rollup failed"},
-	}
-	today := time.Date(2026, 12, 14, 0, 0, 0, 0, w.loc)
-	w.rollups(t.Context(), today)
-	require.Len(t, logs.All(), len(targets))
-	for _, target := range targets {
-		checkSummaryFailureLog(t, logs.FilterMessage(target.message).All(), target.message, map[string]any{
-			"period": target.source, "stage": "invalid_summary", "reason": "reserved_block_marker",
-		})
-		_, err := w.files.Lstat(target.target)
-		require.ErrorIs(t, err, fs.ErrNotExist)
-		require.Empty(t, rollupResult(t, store, target.kind, target.source))
-	}
-	w.rollups(t.Context(), today)
-	w.rollups(t.Context(), today)
-	require.Equal(t, map[string]int{"week": 2, "month": 2}, calls)
-	require.Len(t, logs.All(), len(targets))
-	for _, target := range targets {
-		require.Equal(t, "no_change", rollupResult(t, store, target.kind, target.source))
-		_, err := w.files.Lstat(target.target)
-		require.ErrorIs(t, err, fs.ErrNotExist)
-	}
-}
-
-func TestRollupSummaryFailureDiagnostic(t *testing.T) {
-	core, logs := observer.New(zap.ErrorLevel)
-	w, err := Open(t.TempDir(), "", func(_ context.Context, kind, _ string) (string, error) {
-		switch kind {
-		case "week":
-			return "", fmt.Errorf("%s: %w", summaryPrivateDetail, context.DeadlineExceeded)
-		case "month":
-			return "", fmt.Errorf("%s: %w", summaryPrivateDetail, conversation.ErrCompactionInputTooLarge)
-		default:
-			t.Fatalf("unexpected summary kind %q", kind)
-			return "", nil
-		}
-	}, zap.New(core))
-	require.NoError(t, err)
-	defer w.Close()
-	store := activateTestRollups(t, w, "2026-11-30")
-	// The failed daily source and existing closed weekly source belong to
-	// different weeks so the failed daily rollup does not block the monthly one.
-	for _, source := range []string{"2026-12-07.md", "2026-11-w49.md"} {
-		require.NoError(t, w.files.WriteFile(source, []byte(summaryPrivateDetail), 0600))
-	}
-	w.rollups(t.Context(), time.Date(2026, 12, 14, 0, 0, 0, 0, w.loc))
-	checkSummaryFailureLog(t, logs.FilterMessage("Memory weekly rollup failed").All(), "Memory weekly rollup failed", map[string]any{
-		"period": "2026-12-07.md", "stage": "summary_request", "reason": "request_timeout",
-	})
-	checkSummaryFailureLog(t, logs.FilterMessage("Memory monthly rollup failed").All(), "Memory monthly rollup failed", map[string]any{
-		"period": "2026-11-w49.md", "stage": "summary_request", "reason": "input_too_large",
-	})
-	for _, target := range []struct{ name, kind, source string }{
-		{"2026-12-w50.md", "week", "2026-12-07.md"},
-		{"2026-11.md", "month", "2026-11-w49.md"},
-	} {
-		if _, err := w.files.Lstat(target.name); !errors.Is(err, fs.ErrNotExist) {
-			t.Fatalf("failed summary wrote %s: %v", target.name, err)
-		}
-		require.Empty(t, rollupResult(t, store, target.kind, target.source))
 	}
 }
 
@@ -242,7 +163,6 @@ func (f dailyTestTransport) RoundTrip(req *http.Request) (*http.Response, error)
 }
 
 func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
-	const noteName = "2026-12-01.md"
 	note := strings.Repeat("x", (1<<20)+1)
 	large := strings.Repeat("雪", 180_001)
 	for _, tc := range []struct {
@@ -279,10 +199,12 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 			})}
 			p, err := model.NewOpenAI("https://fixture.invalid/v1", "fixture", "synthetic-token", "", client)
 			require.NoError(t, err)
-			w, err := Open(dir, "", p.SummarizeMemory, zap.NewNop())
+			entries := new(vikingtest.Entries)
+			w, err := Open(dir, entries, nil, p.SummarizeMemory, zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
-			require.NoError(t, w.files.WriteFile(noteName, []byte(note), 0600))
+			_, err = entries.Add(ctx, day, note)
+			require.NoError(t, err)
 			extractErr := w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil)
 			var failure *summaryRequestError
 			require.ErrorAs(t, extractErr, &failure)
@@ -291,7 +213,7 @@ func TestDailyUpstreamLimitPreservesNoteAndWatermark(t *testing.T) {
 			latest, err := store.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, err)
 			require.Equal(t, first, latest.MemorizedThrough)
-			if got, err := w.files.ReadFile(noteName); err != nil || string(got) != note {
+			if got, err := entries.Existing(ctx, day); err != nil || string(got) != note {
 				t.Fatalf("daily note changed: %v", err)
 			}
 		})

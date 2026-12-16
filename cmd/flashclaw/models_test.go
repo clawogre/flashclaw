@@ -129,7 +129,7 @@ summary_model:
   image_tokens_per_image: 190000
 `
 	path := filepath.Join(dir, "fixture.yaml")
-	require.NoError(t, os.WriteFile(path, []byte(yamlConfig), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(fixtureVikingYAML+yamlConfig), 0600))
 	cfg, err := config.Load(path)
 	require.NoError(t, err)
 	providers, err := modelsFromConfig(cfg, "", nil, nil)

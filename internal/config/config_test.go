@@ -13,6 +13,13 @@ import (
 
 func configFile(t *testing.T, content string, mode os.FileMode) string {
 	t.Helper()
+	if strings.TrimSpace(content) == "{}" {
+		content = ""
+	}
+	return rawConfigFile(t, "openviking: {base_url: http://viking.test, api_key: test}\n"+content, mode)
+}
+func rawConfigFile(t *testing.T, content string, mode os.FileMode) string {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), DefaultPath)
 	require.NoError(t, os.WriteFile(path, []byte(content), 0600))
 	require.NoError(t, os.Chmod(path, mode))
@@ -31,7 +38,7 @@ func TestLoadAllSettings(t *testing.T) {
 		Telegram:        Telegram{Token: "test:only", ChatID: -1009876543210, UserID: 9876543210},
 		Model:           Model{Ref: "test/test-model"},
 		Providers:       map[string]Provider{"test": {Backend: "openai-compatible", BaseURL: "https://example.test/v1", APIKey: "test-key"}},
-		Memory:          Memory{Enabled: true},
+		OpenViking:      OpenViking{BaseURL: "http://viking.test", APIKey: "test"},
 		Storage:         Storage{DBPath: "/private/test.sqlite3"},
 		Codex:           Codex{StateDir: "/private/codex"},
 		Tracing:         Tracing{CaptureContent: true, Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces", PublicKey: "pk-test", SecretKey: "sk-test"},
@@ -77,22 +84,13 @@ func TestLoadCaptureRawBodies(t *testing.T) {
 	}
 }
 
-func TestLoadMemoryEnabled(t *testing.T) {
-	for _, tt := range []struct {
-		name, content string
-		enabled       bool
-	}{
-		{"omitted", "{}", true},
-		{"empty block", "memory: {}", true},
-		{"enabled", "memory: {enabled: true}", true},
-		{"disabled", "memory: {enabled: false}", false},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg, err := Load(configFile(t, tt.content, 0600))
-			require.NoError(t, err)
-			require.Equal(t, tt.enabled, cfg.Memory.Enabled, "memory.enabled")
-		})
+func TestRequiresOpenVikingConfig(t *testing.T) {
+	for _, spec := range []string{"{}", "openviking: {}", "openviking: {base_url: https://example.test}", "openviking: {base_url: file:///tmp/test, api_key: fixture}"} {
+		_, err := Load(rawConfigFile(t, spec, 0600))
+		require.ErrorContains(t, err, "openviking.")
 	}
+	_, err := Load(configFile(t, "memory: {enabled: false}", 0600))
+	require.ErrorContains(t, err, "invalid YAML")
 }
 
 func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
@@ -112,7 +110,7 @@ func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
 		{"oversized", "# " + strings.Repeat(secret, maxFileSize/len(secret)+1), "64 KiB"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load(configFile(t, tt.content, 0600))
+			_, err := Load(rawConfigFile(t, tt.content, 0600))
 			require.ErrorContains(t, err, tt.message)
 			require.NotContains(t, err.Error(), secret, "load error disclosed a configuration value")
 		})
@@ -129,9 +127,8 @@ func TestLoadChecksPermissionsOnlyForSecrets(t *testing.T) {
 			}
 		}
 	}
-	cfg, err := Load(configFile(t, "providers: {test: {backend: codex-oauth}}\nmodel: {ref: test/test-model}", 0644))
-	require.NoError(t, err)
-	require.False(t, cfg.Tracing.CaptureContent, "content tracing should default to disabled")
+	_, err := Load(configFile(t, "providers: {test: {backend: codex-oauth}}\nmodel: {ref: test/test-model}", 0644))
+	require.ErrorContains(t, err, "0600")
 }
 
 func TestLoadRejectsMissingAndNonRegularFiles(t *testing.T) {
@@ -243,7 +240,7 @@ func TestModelProviderMigration(t *testing.T) {
 	for _, field := range []string{"model", "summary_model"} {
 		t.Run(field, func(t *testing.T) {
 			old := []byte(field + ": {backend: codex-oauth, name: fixture, reasoning_effort: low}\n")
-			path := configFile(t, string(old), 0600)
+			path := rawConfigFile(t, string(old), 0600)
 			_, err := Load(path)
 			require.ErrorContains(t, err, field+" uses the old model configuration")
 			require.ErrorContains(t, err, "migrate flashclaw.yaml manually")

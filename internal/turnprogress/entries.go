@@ -48,7 +48,7 @@ func SingleLine(text string) string {
 	return strings.ReplaceAll(conversation.NormalizeReasoningLines(text), "\n", " ")
 }
 
-const summaryPrefix = "🧠 "
+const summaryPrefix = "💭 "
 
 // SummaryEntry returns the chat preview without changing the provider text.
 func SummaryEntry(text string) string {
@@ -129,6 +129,10 @@ func ToolActivityLine(name, detail string) string {
 		label = "📥 导入"
 	case "get_image":
 		label = "🖼 查看"
+	case "read_memory":
+		return "🧠 读取记忆"
+	case "search_memory":
+		return "🧠 搜索记忆"
 	case "read_file":
 		label = "🔍 查看"
 	case "write_file":

@@ -9,7 +9,6 @@ import (
 	"image/png"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -19,6 +18,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/viking/vikingtest"
 	"flashclaw/internal/vision"
 )
 
@@ -38,10 +38,8 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 		name       string
 		interleave bool
 		unfinished bool
-		removeDir  bool
 	}{
 		{name: "contiguous"},
-		{name: "recreate memory directory", removeDir: true},
 		{name: "interleaved", interleave: true},
 		{name: "interleaved with unfinished tail", interleave: true, unfinished: true},
 	} {
@@ -100,34 +98,21 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 			require.Equal(t, first, state.ThroughID)
 			require.NotEqual(t, old.ID, state.EpochID)
 			var extracted []dailyInput
-			dataDir := ""
-			if tc.removeDir {
-				dataDir = t.TempDir()
-			}
-			w, err := Open(dir, dataDir, func(_ context.Context, kind, input string) (string, error) {
+			entries := new(vikingtest.Entries)
+			w, err := Open(dir, entries, nil, func(_ context.Context, kind, input string) (string, error) {
 				require.Equal(t, "day", kind)
 				var got dailyInput
 				require.NoError(t, json.Unmarshal([]byte(input), &got))
 				extracted = append(extracted, got)
-				return "- sample note", nil
+				return `["- sample note"]`, nil
 			}, zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
 			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
-			if tc.removeDir {
-				sealed, err := store.Epoch(ctx, scope, old.ID)
-				require.NoError(t, err)
-				require.NoError(t, store.PrepareDaily(ctx, scope, sealed.ID, sealed.MemorizedThrough, sealed.StableThrough, day.Format(time.DateOnly)))
-				require.NoError(t, w.files.WriteFile("old.md", []byte("synthetic old note"), 0600))
-				require.NoError(t, os.RemoveAll(filepath.Join(dataDir, "memory")))
-			}
 			for _, id := range []int64{old.ID, state.EpochID} {
 				require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, id, day, nil))
 			}
-			if tc.removeDir {
-				require.FileExists(t, filepath.Join(dataDir, "memory", "2026-12-02.md"))
-				require.NoFileExists(t, filepath.Join(dataDir, "memory", "old.md"))
-			}
+
 			sealed, err := store.Epoch(ctx, scope, old.ID)
 			require.NoError(t, err)
 			require.Equal(t, last, sealed.StableThrough)
@@ -162,7 +147,7 @@ func (s countedImageReads) Get(ctx context.Context, id string) (vision.Image, er
 }
 
 func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
-	for _, scenario := range []string{"success", "missing image", "upstream input limit", "send failure", "reserved marker output"} {
+	for _, scenario := range []string{"success", "missing image", "upstream input limit", "send failure", "invalid output"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx := t.Context()
 			day := time.Date(2026, 12, 2, 12, 0, 0, 0, time.Local)
@@ -234,14 +219,15 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 			require.NoError(t, store.RecordToolResult(ctx, scope, last, round, 1, literal, nil))
 			require.NoError(t, store.RecordToolResult(ctx, scope, last, round, 2, conversation.ImageToolResult(initial), []string{initial}))
 			require.NoError(t, store.FinishTurn(ctx, scope, last, "silent", nil, day))
-			w, err := Open(dir, "", func(context.Context, string, string) (string, error) {
+			entries := new(vikingtest.Entries)
+			w, err := Open(dir, entries, nil, func(context.Context, string, string) (string, error) {
 				t.Fatal("typed attachments reached the text summarizer")
 				return "", nil
 			}, zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
-			const name = "2026-12-02.md"
-			require.NoError(t, w.files.WriteFile(name, []byte(literal), 0600))
+			_, err = entries.Add(ctx, day, literal)
+			require.NoError(t, err)
 
 			calls := 0
 			counted := countedImageReads{Storage: images, reads: make(map[string]int)}
@@ -265,16 +251,17 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 					return "", conversation.ErrCompactionInputTooLarge
 				case "send failure":
 					return "", errors.New("synthetic send failure")
-				case "reserved marker output":
-					return markerLine("unexpected"), nil
+				case "invalid output":
+					return "not a JSON array", nil
 				default:
-					return addition, nil
+					encoded, _ := json.Marshal([]string{addition})
+					return string(encoded), nil
 				}
 			})
 			require.Equal(t, 1, calls)
 			latest, readErr := store.Epoch(ctx, scope, epoch.ID)
 			require.NoError(t, readErr)
-			body, readErr := w.files.ReadFile(name)
+			body, readErr := entries.Existing(ctx, day)
 			require.NoError(t, readErr)
 			if scenario == "success" {
 				require.NoError(t, err)

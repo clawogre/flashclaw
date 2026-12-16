@@ -49,7 +49,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			d := display{method: method, text: testDisplayText(t, r.MultipartForm.Value), topic: r.FormValue("message_thread_id")}
 			assert.Nil(t, r.MultipartForm.Value["reply_parameters"], "%s unexpectedly quoted the user", method)
 			displays <- d
-			if strings.HasSuffix(d.text, " 🧠 before") {
+			if strings.HasSuffix(d.text, " 💭 before") {
 				// Hold up the old progress response until the model has accepted the
 				// supplement. The display transport must not gate model work.
 				select {
@@ -115,7 +115,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 			return display{}
 		}
 	}
-	if got := next(); got.method != "sendRichMessage" || progressTextWithoutTimestamps(t, got.text) != "🧠 before" || got.topic != "42" {
+	if got := next(); got.method != "sendRichMessage" || progressTextWithoutTimestamps(t, got.text) != "💭 before" || got.topic != "42" {
 		t.Fatalf("first progress: %+v", got)
 	}
 	require.Len(t, reactions, 1)
@@ -129,7 +129,7 @@ func TestServeFollowUpsRotateProgressAndSaveOneReply(t *testing.T) {
 	assert.Equal(t, "20", <-reactions)
 	assert.Equal(t, "21", <-reactions)
 	const header = "↪️ 已接入补充"
-	const continued = header + "\n🧠 after"
+	const continued = header + "\n💭 after"
 	body := progressTextWithoutTimestamps(t, got.text)
 	if got.method != "sendRichMessage" || got.topic != "42" || (body != header && body != continued) {
 		t.Fatalf("separate progress in the same topic: %+v", got)

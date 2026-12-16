@@ -28,6 +28,7 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tracing"
+	"flashclaw/internal/viking/vikingtest"
 	"flashclaw/internal/workspace"
 )
 
@@ -91,7 +92,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 			return nil, fmt.Errorf("unrecognized summary input")
 		}
 		requests = append(requests, kind)
-		_, _ = fmt.Fprintf(w, `{"model":"upstream-fixture","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, kind+" result "+secret)
+		_, _ = fmt.Fprintf(w, `{"model":"upstream-fixture","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, `["`+kind+" result "+secret+`"]`)
 		return w.Result(), nil
 	})
 
@@ -162,7 +163,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}, "", nil, zap.NewNop())
 	require.NoError(t, err)
 	_, stop, err := startMemory(ctx,
-		workspace.Layout{WorkDir: dir}, history, channels, provider.summaryModel, zap.NewNop(), recorder)
+		workspace.Layout{WorkDir: dir}, history, channels, provider.summaryModel, zap.NewNop(), recorder, new(vikingtest.Entries), nil)
 	require.NoError(t, err)
 	stopWorker := sync.OnceFunc(stop)
 	defer stopWorker()
@@ -181,16 +182,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	stopWorker()
 	closeRecorder()
 
-	// The failed weekly rollup is retried on the hourly pass. The other
-	// completed or empty sources do not produce additional requests.
-	if got := strings.Join(requests, ","); got != "week,failed,month,day,failed" {
-		t.Fatalf("model requests = %s", got)
-	}
-	for daysAgo, want := range map[int]string{oldestDaysAgo: "appended", 14: "", 7: "no_change"} {
-		got, err := history.RollupResult(ctx, "day_to_week", now.AddDate(0, 0, -daysAgo).Format(time.DateOnly))
-		require.NoError(t, err)
-		require.Equal(t, want, got)
-	}
+	require.Equal(t, []string{"day"}, requests)
 	require.NoDirExists(t, filepath.Join(dir, "data", "queue", "memory-epochs"))
 	if !enabled {
 		require.Empty(t, spans, "disabled tracing produced spans")
@@ -237,7 +229,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 			t.Errorf("missing synthetic %s input or output", kind)
 		}
 	}
-	if len(counts) != 4 || counts["day"] != 1 || counts["week"] != 1 || counts["month"] != 1 || counts["failed"] != 2 {
+	if len(counts) != 1 || counts["day"] != 1 {
 		t.Fatalf("generation counts = %v", counts)
 	}
 }
@@ -252,8 +244,8 @@ func TestMemoryStartupFailureKeepsReadOnlyMarkdown(t *testing.T) {
 	dir, data := t.TempDir(), t.TempDir()
 	layout := workspace.Layout{WorkDir: dir, DataDir: data}
 	cfg := config.Config{
-		Storage: config.Storage{DBPath: filepath.Join(data, sqlite.Filename)},
-		Memory:  config.Memory{Enabled: true},
+		Storage:    config.Storage{DBPath: filepath.Join(data, sqlite.Filename)},
+		OpenViking: fixtureViking,
 	}
 	ctx := t.Context()
 	require.NoError(t, sqlite.CreateFresh(ctx, cfg.Storage.DBPath))
@@ -270,7 +262,7 @@ func TestMemoryStartupFailureKeepsReadOnlyMarkdown(t *testing.T) {
 	badPeriods := filepath.Join(data, "memory")
 	require.NoError(t, os.WriteFile(badPeriods, []byte("fixture obstruction"), 0600))
 	served := false
-	err = withStorage(ctx, zap.NewNop(), cfg, layout, nil, fallbackMemorySummary{}, 1,
+	err = withStorage(ctx, zap.NewNop(), cfg, layout, nil, fallbackMemorySummary{}, nil, 1,
 		func(ctx context.Context, _ *sqlite.Channels, _ string, load func(context.Context) string) error {
 			served = true
 			require.NotNil(t, load)

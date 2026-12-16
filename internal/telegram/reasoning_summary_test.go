@@ -124,8 +124,8 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		report("\r\n \t\n　")
 		noReasoningSummaryCall(t, calls)
 
-		const first = "🧠     先看 **输入** `source.go` 🙂  "
-		const second = "🧠 🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
+		const first = "💭     先看 **输入** `source.go` 🙂  "
+		const second = "💭 🙂甲乙丙丁戊己庚辛壬癸一二三四五六七八九十"
 		report("    先看 **输入** `source.go` 🙂  \r\n    保留第二行\n")
 		sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 		require.Equal(t, "42", sent.Get("message_thread_id"))
@@ -153,7 +153,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 				t.Errorf("edit routing = %v", form)
 			}
 		}
-		want := "> `08:00:00` " + first + "  \n> `23:59:59` " + second + "  \n> `00:00:00` 🧠 检查边界"
+		want := "> `08:00:00` " + first + "  \n> `23:59:59` " + second + "  \n> `00:00:00` 💭 检查边界"
 		checkEdit(edit, want)
 
 		report("末行\u2028继续显示")
@@ -162,7 +162,7 @@ func TestReasoningSummarySingleSendAndCoalescedEdits(t *testing.T) {
 		if time.Since(began) != 0 {
 			t.Error("finish waited for the edit coalescing window")
 		}
-		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"  \n> `00:00:00` 🧠 末行")
+		checkEdit(nextReasoningSummaryCall(t, calls, "editMessageText"), want+"  \n> `00:00:00` 💭 末行")
 		report("after finish")
 		noReasoningSummaryCall(t, calls)
 	})
@@ -202,7 +202,7 @@ func TestTelegramBufferedProgressKeepsBeijingSeconds(t *testing.T) {
 		if len(calls) != 0 {
 			text = testProgressText(t, nextReasoningSummaryCall(t, calls, "editMessageText"))
 		}
-		require.Equal(t, "21:43:07 🧠 first step\n21:43:12 🧠 second step", text)
+		require.Equal(t, "21:43:07 💭 first step\n21:43:12 💭 second step", text)
 		noReasoningSummaryCall(t, calls)
 	})
 }
@@ -233,7 +233,7 @@ func TestReasoningSummaryEmptyAndLineCap(t *testing.T) {
 			t.Fatalf("got %d lines, want %d", len(got), reasoningSummaryMaxLines)
 		}
 		for i, line := range got {
-			if line != "08:00:00 🧠 "+strconv.Itoa(i+1) {
+			if line != "08:00:00 💭 "+strconv.Itoa(i+1) {
 				t.Errorf("line %d = %q", i+1, line)
 			}
 		}
@@ -340,7 +340,7 @@ func TestReasoningSummaryAcceptsSlowTelegramConfirmation(t *testing.T) {
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		report, finish := progress.reportSummary, progress.finish
 		report("**Calculating replay lag**")
-		if text := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage")); text != "08:00:00 🧠 **Calculating replay lag**" {
+		if text := testProgressText(t, nextReasoningSummaryCall(t, calls, "sendRichMessage")); text != "08:00:00 💭 **Calculating replay lag**" {
 			t.Errorf("unexpected progress text %q", text)
 		}
 		if result := finish(); result.send.outcome != "sent" || result.send.elapsed != 850*time.Millisecond || result.finish != "completed" {
@@ -614,7 +614,7 @@ func TestFullProgressSummaryStaysVisibleWhenMoreProgressArrives(t *testing.T) {
 				} else {
 					later := visible[order[1]]
 					require.Contains(t, later, "🔍 查看 fixture.go")
-					require.Greater(t, strings.Index(later, "🧠 next summary"), strings.Index(later, "🔍 查看"))
+					require.Greater(t, strings.Index(later, "💭 next summary"), strings.Index(later, "🔍 查看"))
 				}
 			})
 		})
@@ -628,11 +628,11 @@ func TestProgressSummaryPreviewRuneBoundaryOnWire(t *testing.T) {
 		exact := strings.Repeat("山🙂", 50)
 		progress.reportSummary(" \r\n　\u2028" + exact + "\n未展示的后文")
 		sent := testProgressMarkdown(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
-		require.True(t, strings.HasSuffix(sent, "🧠 "+exact))
+		require.True(t, strings.HasSuffix(sent, "💭 "+exact))
 		progress.reportSummary(exact + "雪\n未展示的后文")
 		progress.finish()
 		edit := testProgressMarkdown(t, nextReasoningSummaryCall(t, calls, "editMessageText"))
-		require.True(t, strings.HasSuffix(edit, "🧠 "+strings.Repeat("山🙂", 49)+"山…"))
+		require.True(t, strings.HasSuffix(edit, "💭 "+strings.Repeat("山🙂", 49)+"山…"))
 		require.NotContains(t, edit, "未展示的后文")
 		noReasoningSummaryCall(t, calls)
 	})

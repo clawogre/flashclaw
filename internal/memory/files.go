@@ -42,10 +42,6 @@ func openExistingDir(root *os.Root, name string, optional bool) (*os.Root, error
 	return child, nil
 }
 
-func listDir(root *os.Root) ([]fs.DirEntry, error) {
-	return fs.ReadDir(root.FS(), ".")
-}
-
 func openMemoryRead(root *os.Root, name string) (*os.File, error) {
 	return root.OpenFile(name, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
 }
@@ -75,22 +71,4 @@ func readMemoryBytes(f *os.File) ([]byte, error) {
 		return nil, errors.New("memory file is not regular")
 	}
 	return io.ReadAll(f)
-}
-
-func markerLine(marker string) string { return blockPrefix + " " + marker + " -->" }
-
-func syncMemoryFile(root *os.Root, f *os.File) error {
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	return syncDir(root)
-}
-
-func syncDir(root *os.Root) error {
-	d, err := root.Open(".")
-	if err != nil {
-		return err
-	}
-	defer d.Close()
-	return d.Sync()
 }

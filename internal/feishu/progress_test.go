@@ -49,7 +49,7 @@ func testProgressCardsStayWithTheirTurns(t *testing.T) {
 		}),
 		cards: &progressCards{
 			create: func(_ context.Context, _, source string, _ int, status string) (string, error) {
-				assert.Equal(t, "08:00:00 🧠 合成过程", status)
+				assert.Equal(t, "08:00:00 💭 合成过程", status)
 				created <- source
 				return "card_" + source, nil
 			},
@@ -148,7 +148,7 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 						if body["msg_type"] == "interactive" {
 							creates++
 							cardUUID = body["uuid"]
-							assert.JSONEq(t, progressContent("08:00:00 🧠 合成过程"), body["content"])
+							assert.JSONEq(t, progressContent("08:00:00 💭 合成过程"), body["content"])
 							data = `{"code":0,"data":{"message_id":"om_card","chat_id":"oc_fixture"}}`
 							if scenario.failCreate {
 								status, data = 400, `{"code":230027,"msg":"fixture-secret"}`
@@ -171,9 +171,9 @@ func TestProgressSDKFailuresAllowFinalPost(t *testing.T) {
 						var body map[string]string
 						assert.NoError(t, json.NewDecoder(req.Body).Decode(&body))
 						assert.Len(t, body, 1)
-						want := "08:00:00 🧠 合成过程\n08:00:01 🧠 继续检查"
+						want := "08:00:00 💭 合成过程\n08:00:01 💭 继续检查"
 						if scenario.emptyPostReceipt && patches == 2 {
-							want += "\n08:00:02 🧠 末尾检查"
+							want += "\n08:00:02 💭 末尾检查"
 						}
 						assert.JSONEq(t, progressContent(want), body["content"])
 						if patches == 1 {
@@ -251,7 +251,7 @@ func testProgressClosesOnCancellation(t *testing.T) {
 		cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(),
 		cards: &progressCards{
 			create: func(_ context.Context, _, _ string, _ int, text string) (string, error) {
-				assert.Equal(t, "08:00:00 🧠 合成过程", text)
+				assert.Equal(t, "08:00:00 💭 合成过程", text)
 				created <- struct{}{}
 				return "om_fixturecard", nil
 			},
@@ -340,7 +340,7 @@ func testProgressCoalescesWhileCardIsBeingCreated(t *testing.T) {
 		defer close(done)
 		b.turn(ctx, incoming{chat: "oc_fixture", id: "om_fixture", text: "synthetic", privateAuthorized: true})
 	}()
-	assert.Equal(t, "08:00:00 🧠 合成过程\n08:00:01 🧠 继续检查", receive(t, statuses))
+	assert.Equal(t, "08:00:00 💭 合成过程\n08:00:01 💭 继续检查", receive(t, statuses))
 	close(releasePost)
 	receive(t, done)
 	assert.Empty(t, statuses)
@@ -381,13 +381,13 @@ func testProgressClosesAfterHTTPErrorOnCancellation(t *testing.T) {
 				patches++
 				switch patches {
 				case 1:
-					assert.JSONEq(t, progressContent("08:00:00 🧠 合成过程\n08:00:01 🧠 继续检查"), body["content"])
+					assert.JSONEq(t, progressContent("08:00:00 💭 合成过程\n08:00:01 💭 继续检查"), body["content"])
 					close(patchStarted)
 					<-req.Context().Done()
 					assert.ErrorIs(t, req.Context().Err(), context.Canceled)
 					status, data = http.StatusBadRequest, `{"code":230027}`
 				case 2:
-					assert.JSONEq(t, progressContent("08:00:00 🧠 合成过程\n08:00:01 🧠 继续检查"), body["content"])
+					assert.JSONEq(t, progressContent("08:00:00 💭 合成过程\n08:00:01 💭 继续检查"), body["content"])
 					assert.NoError(t, req.Context().Err())
 					_, bounded := req.Context().Deadline()
 					assert.True(t, bounded)
@@ -446,7 +446,7 @@ func slowProgressCreate(ctx context.Context, delay time.Duration) (string, error
 // Drive the worker with already laid-out full pages independently of the
 // current preview size/cap. The public report path is covered separately.
 func seedFullSummaryPages(history *progressHistory, count int) {
-	const prefix = "🧠 "
+	const prefix = "💭 "
 	body := prefix + strings.Repeat("甲", turnprogress.MaxUTF16-turnprogress.TimestampWidth-turnprogress.UTF16Units(prefix))
 	for range count {
 		history.append(time.Now(), body, true)
@@ -674,7 +674,7 @@ func TestProgressKeepsFullSummaryBeforeToolActivity(t *testing.T) {
 				assert.Contains(t, creates[0], first)
 				assert.True(t, strings.HasSuffix(creates[0], last))
 				assert.Contains(t, creates[1], "🔍 查看 fixture.go\n")
-				assert.True(t, strings.HasSuffix(creates[1], "🧠 next summary"))
+				assert.True(t, strings.HasSuffix(creates[1], "💭 next summary"))
 			})
 		})
 	}

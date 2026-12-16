@@ -31,6 +31,7 @@ install -m 0644 -- examples/workspace/flashclaw.yaml "$stage/SOURCES/flashclaw.y
 install -m 0644 -- examples/workspace/prompts/DEFAULT.md "$stage/SOURCES/DEFAULT.md"
 install -m 0644 -- THIRD_PARTY_NOTICES.txt "$stage/SOURCES/THIRD_PARTY_NOTICES.txt"
 build_release_binary "$binary" "$go_arch"
+write_upgrade_guard "$go_arch" "$stage/SOURCES/preflight.sh" "$stage/check"
 archive_release_source "$release_commit" "$stage/SOURCES/source.tar"
 printf '%s\n' "$release_commit" > "$stage/SOURCES/source.commit"
 

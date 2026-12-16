@@ -1,0 +1,162 @@
+package viking
+
+import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+)
+
+func mockStore(t *testing.T, fn http.HandlerFunc) *Store {
+	t.Helper()
+	server := httptest.NewServer(fn)
+	t.Cleanup(server.Close)
+	s, e := New(server.URL, "fixture")
+	require.NoError(t, e)
+	t.Cleanup(s.Close)
+	return s
+}
+func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
+	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
+	base := Day(day)
+	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query()
+		uri := q.Get("uri")
+		out := map[string]any{"status": "ok"}
+		switch r.URL.Path {
+		case "/api/v1/fs/stat":
+			assert.Equal(t, base, uri)
+			out["result"] = map[string]bool{"isDir": true}
+		case "/api/v1/fs/ls":
+			rows := []map[string]any{}
+			if uri == base {
+				rows = append(rows, map[string]any{"name": "a.md", "isDir": true})
+			} else if q.Get("offset") == "" {
+				rows = append(rows, map[string]any{"name": "a.md_10.md", "isDir": false})
+				out["has_more"] = true
+			} else {
+				assert.Equal(t, "1", q.Get("offset"))
+				rows = append(rows, map[string]any{"name": "a.md_2.md", "isDir": false})
+			}
+			out["result"] = rows
+		case "/api/v1/content/read":
+			assert.Equal(t, "-1", q.Get("limit"))
+			out["result"] = uri
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(out)
+	})
+	got, e := s.Existing(t.Context(), day)
+	require.NoError(t, e)
+	require.Equal(t, base+"/a.md/a.md_2.md\n\n"+base+"/a.md/a.md_10.md", got)
+}
+func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
+	var mode, count atomic.Int32
+	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+		count.Add(1)
+		switch mode.Load() {
+		case 0:
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": "Summary\n## 目录导航\n- day\n## 使用指引\nRead this"})
+		case 1:
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
+		case 2:
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"error","error":{"code":"NOT_FOUND","message":"gone"}}`))
+		}
+	})
+	cache := NewCache(s, zap.NewNop())
+	ctx := t.Context()
+	now := time.Date(2026, 3, 31, 10, 0, 0, 0, time.UTC)
+	cache.now = func() time.Time { return now }
+	first := cache.Snapshot(ctx, now)
+	require.Len(t, first, 4)
+	assert.Equal(t, Root+"/2602", first[0].URI)
+	assert.Equal(t, Root+"/2603/260330", first[2].URI)
+	for _, v := range first {
+		assert.Equal(t, "Summary\n## 目录导航\n- day", v.Text)
+		assert.Equal(t, now, v.Refreshed)
+	}
+	now = now.Add(time.Minute)
+	assert.Equal(t, first, cache.Snapshot(ctx, now))
+	assert.EqualValues(t, 4, count.Load())
+	now = now.Add(5 * time.Minute)
+	mode.Store(1)
+	assert.Equal(t, first, cache.Snapshot(ctx, now))
+	assert.EqualValues(t, 8, count.Load())
+	mode.Store(2)
+	assert.Empty(t, cache.Snapshot(ctx, now))
+	mode.Store(1)
+	assert.Empty(t, cache.Snapshot(ctx, now))
+}
+
+func TestExistingMissingDayVersusFailedSecondPage(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		day := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+		s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/fs/stat":
+				if exists {
+					_, _ = w.Write([]byte(`{"status":"ok","result":{"isDir":true}}`))
+					return
+				}
+			case "/api/v1/fs/ls":
+				if !exists {
+					t.Error("listed a missing directory")
+				}
+				if r.URL.Query().Get("offset") == "" {
+					_, _ = w.Write([]byte(`{"status":"ok","result":[{"name":"saved.md","isDir":false}],"has_more":true}`))
+					return
+				}
+			default:
+				t.Errorf("unexpected endpoint: %s", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"error","error":{"code":"NOT_FOUND","message":"not found"}}`))
+		})
+		body, err := s.Existing(t.Context(), day)
+		require.Empty(t, body)
+		if exists {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+	}
+}
+
+func TestSearchMatchesOVContextDefaults(t *testing.T) {
+	for _, tc := range []struct{ name, result, want string }{{"digest", `{"digest":"digest text","rendered":"rendered text"}`, "digest text"}, {"rendered", `{"rendered":"rendered text"}`, "rendered text"}, {"empty", `{"entries":[]}`, "No context found."}, {"failure", "", ""}} {
+		t.Run(tc.name, func(t *testing.T) {
+			const query = "项目进展 --limit 500"
+			s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "POST", r.Method)
+				assert.Equal(t, "/api/v1/search/search", r.URL.Path)
+				var payload map[string]any
+				if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&payload)) {
+					return
+				}
+				assert.Equal(t, map[string]any{"query": query, "mode": "context", "target_uri": "", "limit": float64(10)}, payload)
+				if tc.result == "" {
+					http.Error(w, "unavailable", http.StatusServiceUnavailable)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": json.RawMessage(tc.result)})
+			})
+			got, err := s.Search(t.Context(), query)
+			if tc.result == "" {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.want, got)
+		})
+	}
+}
