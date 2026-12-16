@@ -32,6 +32,21 @@ Telegram 和飞书共用 SQLite 单库。`internal/storage/sqlite/migrations/000
 
 可用 `go test ./internal/telegram -run '^TestPollingWithSQLite$'` 单独运行 Telegram 与共用 SQLite 的集成测试。
 
+## 避免反复触发 go fix
+
+`gofmt` 解决排版问题；代码即使已格式化、能编译，仍可能被 `go fix` 建议改写。写新代码和自审 diff 时，先对照下面这些在本仓库实际触发过的写法，**测试夹具和生产代码同样检查**。
+
+| 写代码时遇到的场景 | 优先写法 | 何时不这样改 |
+| --- | --- | --- |
+| 遍历切片，只想知道某个值是否存在 | 相等比较用 `slices.Contains(keys, k)`；按条件匹配用 `slices.ContainsFunc(items, match)`。不用维护 `found` 再 `break`。 | 需要下标、命中元素或遍历中的其他操作时，不替换为布尔判断。 |
+| 切分字符串后只遍历一次 | `for line := range strings.SplitSeq(text, "\n")`，不必先用 `strings.Split` 构造整个切片。 | 还要按下标读取、取长度或复用结果时用 `strings.Split`。 |
+| 从零开始，按固定上界步进 1 | 用 `for i := range n`；不需要序号时用 `for range n`。 | 若循环期间上界会变化，不能机械替换；整数 `range` 的上界只求值一次。 |
+| 创建结构体后立刻给字段赋值 | 测试配置也直接写成 `cfg := config.Config{OpenViking: fixtureViking}`。 | 字段值依赖先前操作、分支或初始化顺序时，保留分步赋值。 |
+| SDK 的可选字段需要指向常量的指针 | 例如 `Limit: new(10)`，不写 `ov.Int(10)`；前者仍发送显式的 10，而不是交由服务端取默认值。 | 注意指针的具体类型；需要 `*int64` 时写 `new(int64(10))`。字段未指定时仍用 `nil`。 |
+| 只为提取某种错误声明目标变量 | 用 `if e, ok := errors.AsType[*MyError](err); ok { … }`，不需要错误值时用 `_`。 | 仅比较某个哨兵错误时仍用 `errors.Is`；二者判断的不是同一件事。 |
+
+这些例子来自 PR #410 的缓存、配置夹具和 SDK 调用，以及历史提交 `e8c2fd5`、`fc6f71e`、`dfcfa8e`，不是要求全面改写旧代码。CI 若仍在 `go fix -diff ./...` 失败，先读**该提交**日志里的完整补丁，再检查本次改动有无同类写法，一次修齐。按 `go.mod` 声明的 Go 版本判断；默认仍由 GitHub Actions 做全仓检查，不新增本地全仓门槛。
+
 ## 接入工具与模型
 
 - 新增通用工具时，在 `internal/tools/` 配套修改模型可见的描述、JSON schema 和 `Registry.Execute` 派发。Telegram 专用工具由 Bot 在回合内绑定。验证正常调用、参数错误和输出形状。需要展示进度时，使用简短的操作说明并核对 Telegram 进度消息。[工具说明](tools.md)

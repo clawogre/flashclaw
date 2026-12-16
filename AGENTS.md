@@ -16,6 +16,8 @@ FlashClaw 是用 Go 编写的 Telegram 和飞书个人助理。`cmd/flashclaw/` 
 
 Go 代码用制表符缩进，包名沿用简短小写风格。用 `goimportsreviser` 格式化改动的 Go 文件。注释使用英文，返回错误时用 `fmt.Errorf` 补充操作上下文，服务日志沿用 Zap。
 
+提交前按[避免反复触发 go fix](docs/development.md#避免反复触发-go-fix)复查本次修改的 Go 实现和测试；格式化不能代替这项自审。
+
 ## 测试
 
 使用标准库 `testing`，测试与实现同目录，文件名为 `*_test.go`，函数名以 `Test` 开头。同一函数的多个场景用 `t.Run` 组织。集成测试使用本地模拟服务和临时 SQLite 数据库。
