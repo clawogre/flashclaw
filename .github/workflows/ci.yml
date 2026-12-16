@@ -36,6 +36,8 @@ jobs:
           shellcheck -- "${scripts[@]}"
       - name: Test RPM initialization
         run: ./scripts/test-rpm-init.sh
+      - name: Test release tag numbering
+        run: ./scripts/test-tag-release.sh
 
       - uses: actions/setup-go@v7
         with:
