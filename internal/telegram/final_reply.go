@@ -127,13 +127,20 @@ func classifyTelegramSendFailure(err error, attempts, status int, original strin
 	}
 	var response struct {
 		OK     *bool           `json:"ok"`
-		Code   int             `json:"error_code"`
+		Code   json.RawMessage `json:"error_code"`
 		Result json.RawMessage `json:"result"`
 	}
-	platformError := complete && json.Unmarshal([]byte(original), &response) == nil && response.OK != nil && !*response.OK &&
-		response.Code != 0 && (len(response.Result) == 0 || string(response.Result) == "null")
+	hasOK := complete && json.Unmarshal([]byte(original), &response) == nil && response.OK != nil
+	if hasOK && *response.OK {
+		// The status can make delivery uncertain, but the receipt is not an
+		// error body and may contain the entire answer and chat metadata.
+		return verdict, "", 0
+	}
+	var platformCode int
+	platformError := hasOK && json.Unmarshal(response.Code, &platformCode) == nil && platformCode != 0 &&
+		(len(response.Result) == 0 || string(response.Result) == "null")
 	if platformError {
-		code = response.Code
+		code = platformCode
 	}
 	if platformError && status >= http.StatusBadRequest && status < http.StatusInternalServerError && code == status {
 		verdict = "rejected"

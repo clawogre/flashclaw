@@ -3,6 +3,7 @@ package feishu
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -93,7 +94,7 @@ func sendWithFinalPostCapture(client *http.Client, req *http.Request) (*http.Res
 	return resp, err
 }
 
-func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *finalPostResponse, chat string) (id, actualChat, reason string, err error) {
+func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *finalPostResponse, chat string, strict bool) (id, actualChat, reason string, err error) {
 	_, original, _ := capture.Result()
 	if resp != nil && resp.ApiResp != nil {
 		status := resp.StatusCode
@@ -105,6 +106,8 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *fina
 		}
 		if cause == nil && status >= 200 && status < 300 && resp.Success() {
 			switch {
+			case strict && !hasExplicitPostSuccessCode(resp.RawBody):
+				reason = "missing_success_code"
 			case id == "":
 				reason = "receipt_unconfirmed"
 			case !messageID.MatchString(id):
@@ -121,14 +124,22 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *fina
 		if resp.Code != 0 && resp.Code != 230049 && id == "" && (status >= 200 && status < 300 || status >= 400 && status < 500) {
 			return id, actualChat, "api_error", &turnprogress.ReplyDeliveryError{Outcome: "rejected", Original: original, Cause: errPostUnconfirmed}
 		}
-		if status >= 200 && status < 300 && resp.Code == 0 {
-			original = "" // A success-shaped receipt is not an upstream error.
+		if resp.Code == 0 && (status >= 200 && status < 300 || strict && id != "" && actualChat != "") {
+			original = "" // A message receipt is not an upstream error.
 		}
 	}
 	if cause == nil {
 		cause = errPostUnconfirmed
 	}
 	return id, actualChat, "receipt_unconfirmed", &turnprogress.ReplyDeliveryError{Outcome: "unconfirmed", Original: original, Cause: errors.Join(errPostUnconfirmed, cause)}
+}
+
+// The SDK's integer field cannot distinguish absent or null code from zero.
+func hasExplicitPostSuccessCode(raw []byte) bool {
+	var envelope struct {
+		Code *int `json:"code"`
+	}
+	return jsonv2.Unmarshal(raw, &envelope) == nil && envelope.Code != nil && *envelope.Code == 0
 }
 
 func (b bot) reportReplyDeliveryFailure(ctx context.Context, chat, uuidKey, turnID string, err error,

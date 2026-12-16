@@ -337,3 +337,53 @@ func TestFinalReplyReportsIndependentAttachmentOutcome(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramBadGatewayDoesNotExposeSuccessfulReceipt(t *testing.T) {
+	const private = "private receipt content fixture"
+	const receiptPrefix = `{"ok":true,"result":{"message_id":900,"chat":{"id":-1001234},"message_thread_id":42,"text":"`
+	const receiptSuffix = `"}}`
+	const gatewayError = "  upstream gateway unavailable fixture\n"
+	for _, tc := range []struct {
+		name, body string
+		wantError  bool
+	}{
+		{name: "success-shaped receipt", body: receiptPrefix + private + receiptSuffix},
+		{name: "success-shaped receipt large enough for TXT", body: receiptPrefix + strings.Repeat(private, 500) + receiptSuffix},
+		{name: "actual gateway error", body: gatewayError, wantError: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+			var calls []string
+			b, err := bot.New(contextTestToken, contextTestOptions(t, func(w http.ResponseWriter, r *http.Request, method string) {
+				calls = append(calls, method)
+				checkAttachmentTopic(t, method, r, key)
+				switch method {
+				case "sendRichMessage":
+					w.WriteHeader(http.StatusBadGateway)
+					_, _ = io.WriteString(w, tc.body)
+				case "sendMessage":
+					text := r.FormValue("text")
+					assert.Contains(t, text, "Telegram 未确认正文送达")
+					assert.NotContains(t, text, private)
+					if tc.wantError {
+						assert.Contains(t, text, "原始错误：\n"+gatewayError+"\n\n发生时间：")
+					} else {
+						assert.NotContains(t, text, "原始错误")
+					}
+					telegramOK(w, json.RawMessage(`{"message_id":901,"chat":{"id":-1001234},"message_thread_id":42}`))
+				default:
+					t.Errorf("unexpected dispatch of diagnostic attachment or replay: %s", method)
+				}
+			})...)
+			require.NoError(t, err)
+			core, logs := observer.New(zap.DebugLevel)
+			logger := zap.New(core)
+			ctx := servicelog.WithLogger(t.Context(), logger)
+			assert.False(t, deliverTurn(ctx, b, key, "answer", finalReply{text: "test answer"}, nil, "turn-fixture", logger))
+			assert.Equal(t, []string{"sendRichMessage", "sendMessage"}, calls)
+			entries := logs.FilterMessage("Telegram final reply delivery").FilterField(zap.String("delivery_status", "unconfirmed")).All()
+			require.Len(t, entries, 1)
+			assert.EqualValues(t, 502, entries[0].ContextMap()["http_status"])
+		})
+	}
+}

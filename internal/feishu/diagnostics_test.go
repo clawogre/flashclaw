@@ -220,3 +220,44 @@ func TestFeishuFinalPostRetryDoesNotReuseExpiredCredentialResponse(t *testing.T)
 	assert.Contains(t, notice, "飞书未确认正文送达")
 	assert.NotContains(t, notice, "expired first credential fixture")
 }
+
+func TestFeishuFinalPostRequiresExplicitSuccessCode(t *testing.T) {
+	const data = `"data":{"message_id":"om_fixture","chat_id":"oc_private","body":{"content":"private message receipt fixture"}}`
+	for _, tc := range []struct {
+		name, prefix, reason string
+		status               int
+	}{
+		{name: "missing code", status: 200, reason: "missing_success_code"},
+		{name: "null code", status: 200, prefix: `"code":null,`, reason: "missing_success_code"},
+		{name: "explicit zero", status: 200, prefix: `"code":0,`},
+		{name: "success-shaped gateway receipt", status: 502, prefix: `"code":0,`, reason: "receipt_unconfirmed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			in := incoming{chat: "oc_private"}
+			fixture := &artifactFixture{answer: func(_, _ string) (int, string, error) {
+				return tc.status, "{" + tc.prefix + data + "}", nil
+			}}
+			api := fixture.client(t, in.chat)
+			core, logs := observer.New(zap.DebugLevel)
+			ctx := servicelog.WithLogger(t.Context(), zap.New(core))
+			strict := context.WithValue(ctx, finalPostReceiptKey{}, true)
+			err := createPost(strict, api, in.chat, "formal-fixture", richText("test answer"))
+			if tc.reason == "" {
+				require.NoError(t, err)
+				assert.Equal(t, 1, logs.FilterField(zap.String("outcome", "acknowledged")).Len())
+			} else {
+				var failure *turnprogress.ReplyDeliveryError
+				require.ErrorAs(t, err, &failure)
+				assert.Equal(t, "unconfirmed", failure.Outcome)
+				assert.Empty(t, failure.Original)
+				assert.Equal(t, 1, logs.FilterField(zap.String("reason", tc.reason)).Len())
+			}
+			if tc.status == 200 {
+				require.NoError(t, createPost(ctx, api, in.chat, "ordinary-fixture", richText("test notice")))
+				require.Equal(t, []string{"post", "post"}, fixture.kinds())
+			} else {
+				require.Equal(t, []string{"post"}, fixture.kinds())
+			}
+		})
+	}
+}

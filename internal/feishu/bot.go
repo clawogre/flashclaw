@@ -991,7 +991,8 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 	var response finalPostResponse
 	request := context.WithValue(ctx, finalPostResponseKey{}, &response)
 	resp, cause := requestMessage(request, api, chat, uuidKey, "post", content)
-	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat)
+	strict := ctx.Value(finalPostReceiptKey{}) != nil
+	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat, strict)
 	outcome := "acknowledged"
 	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
 		outcome = failure.Outcome
@@ -1015,7 +1016,7 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 	}
 	// Non-answer posts retain their existing caller contract. In particular,
 	// startup shell and notice paths have their own receipt handling.
-	if ctx.Value(finalPostReceiptKey{}) == nil && cause == nil && resp != nil && resp.ApiResp != nil &&
+	if !strict && cause == nil && resp != nil && resp.ApiResp != nil &&
 		resp.StatusCode >= 200 && resp.StatusCode < 300 && resp.Success() && id != "" {
 		return nil
 	}

@@ -394,7 +394,7 @@ func isCombinedPostFormatRejection(resp *larkim.CreateMessageResp) bool {
 func publishCombinedReply(ctx context.Context, api *lark.Client, logger *zap.Logger, chat, uuidKey, content string) (string, error) {
 	var response finalPostResponse
 	resp, cause := requestMessage(context.WithValue(ctx, finalPostResponseKey{}, &response), api, chat, uuidKey, "post", content)
-	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat)
+	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat, true)
 	outcome := "acknowledged"
 	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
 		outcome = failure.Outcome
