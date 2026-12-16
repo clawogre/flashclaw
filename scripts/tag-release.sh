@@ -49,22 +49,24 @@ while IFS= read -r tag; do
     die "HEAD already has release tag $tag locally."
 done <<< "$local_tags"
 
-max=0
+versions=()
 remote_tags=$(git ls-remote --tags origin 'refs/tags/v*')
 while read -r oid ref; do
     tag=${ref#refs/tags/}
     tag=${tag%'^{}'}
     [[ $tag =~ $pattern ]] || continue
     [[ $oid != "$head" ]] || die "HEAD already has release tag $tag on origin."
-    [[ ${BASH_REMATCH[1]} == "$year" && $((10#${BASH_REMATCH[2]})) -eq $month ]] || continue
-    n=${BASH_REMATCH[3]}
-    [[ ${#n} -le 9 ]] || die 'Existing release sequence is unreasonably large; refusing to guess.'
-    if (( n > max )); then
-        max=$n
-    fi
+    # Count an annotated tag once, but still check its peeled commit above.
+    [[ $ref == *'^{}' ]] || versions+=("${tag#v}")
 done <<< "$remote_tags"
 
-tag="v$year.$month.$((max + 1))"
+n=0
+if ((${#versions[@]})); then
+    latest=$(printf '%s\n' "${versions[@]}" | LC_ALL=C sort -t . -k1,1n -k2,2n -k3,3n | tail -n 1)
+    n=${latest##*.}
+    [[ ${#n} -le 9 ]] || die 'Existing release sequence is unreasonably large; refusing to guess.'
+fi
+tag="v$year.$month.$((n + 1))"
 ref="refs/tags/$tag"
 if git show-ref --verify --quiet "$ref"; then
     die "Local tag $tag already exists; refusing to move it."
