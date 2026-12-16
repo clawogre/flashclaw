@@ -285,8 +285,8 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 		disabled            bool
 	}{
 		{name: "model failure", reason: "model_error", modelError: true},
-		{name: "230001 without receipt over HTTP 400", reason: "final_send_unconfirmed", finalStatus: http.StatusBadRequest, final: `{"code":230001,"msg":"` + body + `"}`},
-		{name: "230001 without receipt over HTTP 200", reason: "final_send_unconfirmed", final: `{"code":230001,"msg":"` + body + `"}`},
+		{name: "230001 without receipt over HTTP 400", reason: "final_send_rejected", finalStatus: http.StatusBadRequest, final: `{"code":230001,"msg":"` + body + `"}`},
+		{name: "230001 without receipt over HTTP 200", reason: "final_send_rejected", final: `{"code":230001,"msg":"` + body + `"}`},
 		{name: "ambiguous final failure", reason: "final_send_unconfirmed", transportError: true},
 		{name: "missing final receipt", reason: "final_send_unconfirmed", final: `{"code":0,"msg":"` + body + `"}`},
 		{name: "malformed final response", reason: "final_send_unconfirmed", final: body},
@@ -374,7 +374,17 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 			require.NoError(t, q.submit(t.Context(), in))
 			q.workers.Wait()
 			assert.Equal(t, 1, modelCalls, "completed admissions suppress in-process replay")
-			require.Len(t, posts, 1, "send only the answer attempt or the model failure notice")
+			if tc.modelError {
+				require.Len(t, posts, 1)
+			} else {
+				require.Len(t, posts, 2, "one answer attempt and one error notice")
+				assert.Equal(t, in.chat, posts[1].ReceiveID)
+				assert.NotEqual(t, posts[0].UUID, posts[1].UUID)
+				assert.Contains(t, posts[1].Content, "FlashClaw 未完成本轮")
+				if tc.reason == "final_send_rejected" {
+					assert.Contains(t, posts[1].Content, body)
+				}
+			}
 			assert.Equal(t, in.chat, posts[0].ReceiveID)
 			assert.Equal(t, "post", posts[0].Type)
 			assert.NotEmpty(t, posts[0].UUID)
@@ -444,7 +454,7 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 					assert.NotContains(t, fmt.Sprint(entry.ContextMap()), secret)
 				}
 				for _, p := range posts {
-					if tc.modelError && secret == body {
+					if (tc.modelError || tc.reason == "final_send_rejected" && p.UUID == posts[1].UUID) && secret == body {
 						// This upstream fixture belongs in the authorized notice,
 						// but never in the turn log or trace.
 						assert.Contains(t, p.Content, body)

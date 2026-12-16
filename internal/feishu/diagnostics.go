@@ -4,9 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 
+	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 	"go.uber.org/zap"
 
 	"flashclaw/internal/busyturn"
@@ -56,6 +59,93 @@ func (b bot) reportModelFailure(ctx context.Context, in incoming, key conversati
 
 func (b bot) reportFinalFailure(err error) {
 	turnprogress.LogTurnError(b.logger, "Feishu reply failed", err, "无法确认飞书是否已收到答复。", "final_send_unconfirmed", time.Now())
+}
+
+type finalPostResponseKey struct{}
+
+func captureFinalPostResponse(req *http.Request, resp *http.Response, err error) (*http.Response, error) {
+	if capture, ok := req.Context().Value(finalPostResponseKey{}).(*turnprogress.ReplyResponse); ok &&
+		err == nil && resp != nil && req.Method == http.MethodPost && req.URL.Path == "/open-apis/im/v1/messages" {
+		return capture.Capture(resp)
+	}
+	return resp, err
+}
+
+func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *turnprogress.ReplyResponse, chat string) (id, actualChat, reason string, err error) {
+	status, original, _ := capture.Result()
+	if resp != nil && resp.ApiResp != nil {
+		status = resp.StatusCode
+		if utf8.Valid(resp.RawBody) && len(resp.RawBody) != 0 {
+			original = string(resp.RawBody)
+		}
+		if resp.Data != nil {
+			id, actualChat = value(resp.Data.MessageId), value(resp.Data.ChatId)
+		}
+		if cause == nil && status >= 200 && status < 300 && resp.Success() {
+			switch {
+			case !messageID.MatchString(id):
+				reason = "invalid_message_id"
+			case actualChat != "" && actualChat != chat:
+				reason = "receipt_chat_mismatch"
+			default:
+				return id, actualChat, "", nil
+			}
+			return id, actualChat, reason, &turnprogress.ReplyDeliveryError{Outcome: "unconfirmed", Cause: errPostUnconfirmed}
+		}
+		if resp.Code != 0 && id == "" && (status >= 200 && status < 300 || status >= 400 && status < 500) {
+			return id, actualChat, "api_error", &turnprogress.ReplyDeliveryError{Outcome: "rejected", Original: original, Cause: errPostUnconfirmed}
+		}
+		if resp.Code == 0 {
+			original = "" // Not an upstream error; do not expose a receipt body.
+		}
+	}
+	if cause == nil {
+		cause = errPostUnconfirmed
+	}
+	return id, actualChat, "receipt_unconfirmed", &turnprogress.ReplyDeliveryError{Outcome: "unconfirmed", Original: original, Cause: errors.Join(errPostUnconfirmed, cause)}
+}
+
+func (b bot) reportReplyDeliveryFailure(ctx context.Context, chat, uuidKey, turnID string, err error,
+	authorized func(context.Context) bool, send func(context.Context, string) error) {
+	outcome, original := "unconfirmed", ""
+	detail := "飞书未确认正文送达。正文可能已送达，不会重发。"
+	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
+		outcome, original = failure.Outcome, failure.Original
+		if outcome == "rejected" {
+			detail = "飞书拒绝发送正文。"
+		}
+	}
+	reason := "final_send_" + outcome
+	timestamp := turnprogress.LogTurnError(b.logger, "Feishu reply failed", err, detail, reason, time.Now())
+	logNotice := func(result string) { b.logger.Debug("Feishu final reply error notice", zap.String("outcome", result)) }
+	if send == nil || ctx.Err() != nil || !authorized(ctx) {
+		logNotice("not_attempted")
+		return
+	}
+	plan := turnprogress.PlanTurnError(detail, original, timestamp, turnID, reason, b.telemetry.BuildVersion,
+		turnErrorPostBytes, func(text string) bool { return turnErrorPostFits(chat, uuidKey, text) })
+	text := plan.Text
+	if plan.Attachment != "" {
+		confirmed := b.sendTurnErrorFile(ctx, chat, uuidKey+"\x00txt", plan.Attachment, authorized)
+		b.logger.Debug("Feishu final reply error attachment", zap.Bool("confirmed", confirmed))
+		text = plan.AfterUpload(confirmed)
+	}
+	if ctx.Err() != nil || !authorized(ctx) {
+		logNotice("not_attempted")
+		return
+	}
+	request, cancel := context.WithTimeout(ctx, timeoutNoticeLimit)
+	defer cancel()
+	if err := send(request, plainPost(text)); err != nil {
+		result := "unconfirmed"
+		if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
+			result = failure.Outcome
+		}
+		logNotice(result)
+		turnprogress.LogTurnError(b.logger, "Feishu final reply error notice failed", err, "无法确认排障提示已送达。", "notice_send_failed", time.Now())
+		return
+	}
+	logNotice("acknowledged")
 }
 
 func turnErrorPostFits(chat, uuidKey, text string) bool {

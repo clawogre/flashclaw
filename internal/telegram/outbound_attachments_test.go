@@ -18,7 +18,6 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
-	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -138,7 +137,6 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var methods []string
-			photos := 0
 			b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
 				methods = append(methods, method)
 				checkAttachmentTopic(t, method, r, k)
@@ -183,23 +181,8 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 					w.WriteHeader(tc.status)
 					_, _ = io.WriteString(w, tc.body)
 				case "sendMessage":
-					want := prose + "\n\n第 1 至第 2 张照片将另行尝试发送，以实际收到为准。"
-					if tc.uncertain {
-						want = attachmentUnconfirmedNotice
-					}
-					if r.FormValue("text") != want || len(r.MultipartForm.File) != 0 {
-						t.Errorf("unexpected plain message: %v", r.Form)
-					}
-					_, _ = io.WriteString(w, valid)
-				case "sendPhoto":
-					want := []attachmentTestFile{{"one.jpg", testJPEG}, {"two.png", testPNG}}
-					if photos >= len(want) {
-						t.Fatal("resent a photo")
-					}
-					if got := testMultipartFile(t, r, "photo"); got != want[photos] || r.FormValue("caption") != files[photos].caption {
-						t.Errorf("photo %d = %+v, caption = %q", photos, got, r.FormValue("caption"))
-					}
-					photos++
+					assert.Contains(t, r.FormValue("text"), "FlashClaw 未完成本轮")
+					assert.NotContains(t, r.FormValue("text"), prose)
 					_, _ = io.WriteString(w, valid)
 				default:
 					t.Fatalf("unexpected Bot API method %s", method)
@@ -208,105 +191,13 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 			})
 			ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", zap.NewNop())
 			want := []string{"sendRichMessage"}
-			if tc.fallback {
-				want = append(want, "sendMessage", "sendPhoto", "sendPhoto")
-			} else if tc.uncertain {
+			if tc.fallback || tc.uncertain {
 				want = append(want, "sendMessage")
 			}
-			if !slices.Equal(methods, want) || ok == tc.uncertain {
+			if !slices.Equal(methods, want) || ok == (tc.fallback || tc.uncertain) {
 				t.Fatalf("delivery outcome = %t, methods = %v, want %v", ok, methods, want)
 			}
 		})
-	}
-}
-
-func TestGroupPhotoFallbackAttemptsAllAttachments(t *testing.T) {
-	const prose = "Here are the three requested photos."
-	jpg, _ := testAttachmentPhotos(t)
-	media := attachmentTestWorkspace(t, map[string]string{"one.jpg": jpg, "two.jpg": jpg, "three.jpg": jpg})
-	files := []outboundAttachment{
-		{kind: "photo", path: "media/outbound/one.jpg"},
-		{kind: "photo", path: "media/outbound/two.jpg"},
-		{kind: "photo", path: "media/outbound/three.jpg"},
-	}
-	key := conversation.Key{ChatID: -1001234, ThreadID: 42}
-	for _, tc := range []struct {
-		name        string
-		richSuccess bool
-		unconfirmed bool
-	}{
-		{name: "explicit rejection"},
-		{name: "unconfirmed photo is not replayed", unconfirmed: true},
-		{name: "rich success", richSuccess: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				var methods, texts, photos []string
-				b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
-					methods = append(methods, method)
-					checkAttachmentTopic(t, method, r, key)
-					w := httptest.NewRecorder()
-					switch method {
-					case "sendRichMessage":
-						if tc.richSuccess {
-							_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":50,"rich_message":{"blocks":[`+strings.TrimSuffix(strings.Repeat(`{"type":"photo","photo":[{"file_id":"photo"}]},`, 3), ",")+`]}}}`)
-						} else {
-							w.WriteHeader(http.StatusNotFound)
-							_, _ = io.WriteString(w, `{"ok":false,"error_code":404,"description":"Not Found: unknown method"}`)
-						}
-						return w.Result(), nil
-					case "sendMessage":
-						texts = append(texts, r.FormValue("text"))
-
-					case "sendPhoto":
-						photos = append(photos, testMultipartFile(t, r, "photo").name)
-						if tc.unconfirmed {
-							return nil, io.ErrUnexpectedEOF
-						}
-					default:
-						t.Fatalf("unexpected Bot API call %s", method)
-					}
-					_, _ = io.WriteString(w, `{"ok":true,"result":{"message_id":51}}`)
-					return w.Result(), nil
-				})
-				ok := deliverTurn(t.Context(), b, key, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", zap.NewNop())
-				switch {
-				case tc.richSuccess:
-					if !ok || !slices.Equal(methods, []string{"sendRichMessage"}) {
-						t.Fatalf("rich outcome = %t, calls = %v", ok, methods)
-					}
-				case tc.unconfirmed:
-					if ok || !slices.Equal(methods, []string{"sendRichMessage", "sendMessage", "sendPhoto", "sendMessage"}) ||
-						!slices.Equal(photos, []string{"one.jpg"}) || len(texts) != 2 || texts[1] != attachmentUnconfirmedNotice {
-						t.Fatalf("uncertain fallback: outcome = %t, calls = %v, texts = %q, photos = %v", ok, methods, texts, photos)
-					}
-				default:
-					if !ok || !slices.Equal(methods, []string{"sendRichMessage", "sendMessage", "sendPhoto", "sendPhoto", "sendPhoto"}) ||
-						!slices.Equal(texts, []string{prose + "\n\n第 1 至第 3 张照片将另行尝试发送，以实际收到为准。"}) || !slices.Equal(photos, []string{"one.jpg", "two.jpg", "three.jpg"}) {
-						t.Fatalf("photo fallback: outcome = %t, calls = %v, texts = %q, photos = %v", ok, methods, texts, photos)
-					}
-				}
-			})
-		})
-	}
-}
-
-func TestAppendPhotoFallbackNoticeKeepsTextWithinTelegramLimit(t *testing.T) {
-	notice := photoRange(2, 3) + "将另行尝试发送，以实际收到为准。"
-	if got := appendPhotoFallbackNotice(" ", notice); got != notice {
-		t.Fatalf("attachment-only notice = %q", got)
-	}
-	suffix := "\n\n" + notice
-	room := 4096 - len(utf16.Encode([]rune(suffix)))
-	for _, tail := range []string{"x", "🚀"} {
-		text := strings.Repeat("a", room-len(utf16.Encode([]rune(tail)))) + tail
-		if got := appendPhotoFallbackNotice(text, notice); got != text+suffix {
-			t.Fatal("exactly fitting text was cut")
-		}
-		if got := appendPhotoFallbackNotice(text+"🚀", notice); !strings.HasSuffix(got, "…"+suffix) ||
-			len(utf16.Encode([]rune(got))) > 4096 || strings.ContainsRune(got, '\uFFFD') {
-			t.Fatal("truncation split a rune, lost the notice or exceeded the limit")
-		}
 	}
 }
 
@@ -326,8 +217,8 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 	}{
 		{name: "mixed files in order", want: []string{"sendRichMessage", "sendDocument", "sendPhoto", "sendDocument"}},
 		{name: "path replaced after validation", issue: "replace", want: []string{"sendRichMessage", "sendDocument", "sendPhoto", "sendDocument"}},
-		{name: "ordinary rich text fallback", issue: "rich", want: []string{"sendRichMessage", "sendMessage", "sendDocument", "sendPhoto", "sendDocument"}},
-		{name: "unconfirmed prose", issue: "text", notice: attachmentNotStartedNotice, want: []string{"sendRichMessage", "sendMessage"}},
+		{name: "rich text rejection stops uploads", issue: "rich", notice: "FlashClaw 未完成本轮", want: []string{"sendRichMessage", "sendMessage"}},
+		{name: "unconfirmed prose", issue: "text", notice: "FlashClaw 未完成本轮", want: []string{"sendRichMessage", "sendMessage"}},
 		{name: "unconfirmed photo after document", issue: "photo", notice: attachmentUnconfirmedNotice, want: []string{"sendRichMessage", "sendDocument", "sendPhoto", "sendMessage"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -362,7 +253,7 @@ func TestFinalDocumentAttachmentDelivery(t *testing.T) {
 					if want == "" {
 						want = prose
 					}
-					if r.FormValue("text") != want || len(r.MultipartForm.File) != 0 {
+					if !strings.Contains(r.FormValue("text"), want) || len(r.MultipartForm.File) != 0 {
 						t.Errorf("wrong plain reply: %v", r.Form)
 					}
 				case "sendPhoto", "sendDocument":

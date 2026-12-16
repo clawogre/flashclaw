@@ -161,7 +161,9 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 		for i := range files {
 			if !upload(i) {
 				if authorize() && strings.TrimSpace(reply) != "" {
-					_ = b.reply(ctx, in, richText(reply))
+					if err := b.reply(ctx, in, richText(reply)); err != nil {
+						return err
+					}
 				}
 				return report()
 			}
@@ -200,6 +202,9 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 				}
 			}
 			if !allConfirmed {
+				if _, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
+					return err
+				}
 				return report()
 			}
 			return nil
@@ -314,8 +319,8 @@ func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, 
 		resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests)
 	if rejection && kind == "post" {
 		if resp.Code == 230025 {
-			logger.Debug("Feishu artifact publish result", zap.String("outcome", "post_format_rejected"))
-			return "", errArtifactPostFormat
+			logger.Debug("Feishu artifact publish result", zap.String("outcome", "rejected"))
+			return "", &turnprogress.ReplyDeliveryError{Outcome: "rejected", Original: string(resp.RawBody), Cause: errArtifactRejected}
 		}
 		if resp.Code == 230001 {
 			// Only a content-specific rejection licenses another representation.

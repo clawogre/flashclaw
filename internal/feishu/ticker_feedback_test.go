@@ -265,6 +265,8 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 					assert.Equal(t, []string{"model", "card", "notice"}, snapshot())
 				case "canceled", "shutdown", "revoked after claim":
 					assert.Equal(t, []string{"model"}, snapshot())
+				case "final failure":
+					assert.Equal(t, []string{"model", "card", "final", "notice"}, snapshot())
 				default:
 					assert.Equal(t, []string{"model", "card", "final"}, snapshot())
 				}

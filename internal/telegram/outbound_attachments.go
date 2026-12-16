@@ -11,7 +11,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf16"
 
 	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
@@ -21,6 +20,7 @@ import (
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 const (
@@ -84,10 +84,12 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		uploadCtx := context.WithValue(ctx, richPhotoUploadKey{}, true)
 		batch = generatedid.New(generatedid.AttachmentBatch)
 		logBatch("rich_photo_upload", "submitted")
-		uploadCtx, observation := observeTelegramRequest(uploadCtx, func(attempt int) {
+		var attempts int
+		msg, err, attempts = sendLoggedFinalReply(uploadCtx, k, func(attempt int) {
 			logBatch("rich_photo_upload", "attempted", zap.Int("attempt", attempt))
+		}, func(request context.Context) (*models.Message, error) {
+			return sendRichPhotoReply(request, b, k, reply, files, batch)
 		})
-		msg, err = sendRichPhotoReply(uploadCtx, b, k, reply, files, batch)
 		if errors.Is(err, errTelegramAttachmentClaim) {
 			logBatch("rich_photo_upload", "not_attempted", zap.String("reason", "source_unavailable_or_already_registered"), zap.Error(err))
 			_, replyErr := sendFinalReply(ctx, b, k, reply, logger)
@@ -97,53 +99,25 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 			logBatch("rich_photo_upload", "not_attempted", zap.String("reason", "source_changed"))
 			return attachmentResumePaused, nil
 		}
-		if reason := finalReplyFallbackReason(err); reason != "" && ctx.Err() == nil {
-			logBatch("rich_photo_upload", "fallback", zap.String("reason", reason), zap.Int("attempt_count", observation.count()))
-			logger.Warn("Telegram rejected the rich photo reply", zap.String("reason", reason))
-			if k.ChatID < 0 {
-				reply = appendPhotoFallbackNotice(reply, photoRange(1, len(files))+"将另行尝试发送，以实际收到为准。")
-			}
-			logBatch("rich_photo_fallback_text", "submitted")
-			request, observation := observeTelegramRequest(ctx, func(attempt int) {
-				logBatch("rich_photo_fallback_text", "attempted", zap.Int("attempt", attempt))
-			})
-			msg, err = sendPlainReply(request, b, k, reply)
-			attempts := observation.count()
-			outcome := telegramRequestOutcome(err, err == nil, "acknowledged")
-			fields := []zap.Field{zap.Int("attempt_count", attempts)}
-			switch {
-			case attempts == 0:
-				fields = append(fields, zap.String("reason", outcome))
-				outcome = "not_attempted"
-			case errors.Is(err, errTelegramUnconfirmed):
-				fields = append(fields, zap.String("reason", attachmentReceiptMismatch(k, msg)))
-			case err != nil:
-				fields = append(fields, zap.String("reason", outcome))
-			}
-			if msg != nil && msg.ID > 0 {
-				fields = append(fields, zap.Int("message_id", msg.ID), zap.Int64("receipt_chat_id", msg.Chat.ID),
-					zap.Int("receipt_thread_id", msg.MessageThreadID))
-			}
-			logBatch("rich_photo_fallback_text", outcome, fields...)
-		} else {
-			reason, photos, receiptErr := confirmRichPhotos(k, msg, len(files), err)
-			attempts := observation.count()
-			fields := []zap.Field{zap.Int("expected_photo_blocks", len(files)), zap.Int("attempt_count", attempts)}
-			if msg != nil {
-				fields = append(fields, zap.Int("message_id", msg.ID), zap.Int64("receipt_chat_id", msg.Chat.ID),
-					zap.Int("receipt_thread_id", msg.MessageThreadID), zap.Int("confirmed_photo_blocks", photos))
-			}
-			if receiptErr != nil {
-				outcome := "unconfirmed"
-				if attempts == 0 {
-					outcome, reason = "not_attempted", telegramRequestOutcome(receiptErr, false, "")
-				}
-				logBatch("rich_photo_upload", outcome, append(fields, zap.String("reason", reason))...)
-				return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", receiptErr)
-			}
-			logBatch("rich_photo_upload", "acknowledged", fields...)
-			return "", nil
+		reason, photos, receiptErr := confirmRichPhotos(k, msg, len(files), err)
+		fields := []zap.Field{zap.Int("expected_photo_blocks", len(files)), zap.Int("attempt_count", attempts)}
+		if msg != nil {
+			fields = append(fields, zap.Int("message_id", msg.ID), zap.Int64("receipt_chat_id", msg.Chat.ID),
+				zap.Int("receipt_thread_id", msg.MessageThreadID), zap.Int("confirmed_photo_blocks", photos))
 		}
+		if receiptErr != nil {
+			outcome := "unconfirmed"
+			if attempts == 0 {
+				outcome, reason = "not_attempted", telegramRequestOutcome(receiptErr, false, "")
+			}
+			logBatch("rich_photo_upload", outcome, append(fields, zap.String("reason", reason))...)
+			if err == nil {
+				receiptErr = &turnprogress.ReplyDeliveryError{Outcome: "unconfirmed", Cause: receiptErr}
+			}
+			return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", receiptErr)
+		}
+		logBatch("rich_photo_upload", "acknowledged", fields...)
+		return "", nil
 	} else {
 		_, err = sendFinalReply(ctx, b, k, reply, logger)
 	}
@@ -193,33 +167,6 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 	}
 	logDelivery(outcome)
 	return "", nil
-}
-
-func photoRange(first, last int) string {
-	if first == last {
-		return fmt.Sprintf("第 %d 张照片", first)
-	}
-	return fmt.Sprintf("第 %d 至第 %d 张照片", first, last)
-}
-
-func appendPhotoFallbackNotice(reply, notice string) string {
-	if strings.TrimSpace(reply) == "" {
-		return notice
-	}
-	const maxUnits = 4096
-	suffix := "\n\n" + notice
-	room := maxUnits - len(utf16.Encode([]rune(suffix)))
-	units, cut := 0, 0
-	for i, r := range reply {
-		if units < room {
-			cut = i // Leave one UTF-16 unit for an ellipsis if we overflow.
-		}
-		units += utf16.RuneLen(r)
-		if units > room {
-			return reply[:cut] + "…" + suffix
-		}
-	}
-	return reply + suffix
 }
 
 func (m *mediaTransport) readOutboundAttachments(ctx context.Context, dir string, attachments []outboundAttachment) ([]preparedAttachment, error) {

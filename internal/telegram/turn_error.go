@@ -94,3 +94,23 @@ func logTurnError(logger *zap.Logger, message string, err error, reason string, 
 	timestamp = turnprogress.LogTurnError(logger, message, err, diagnostic, reason, now)
 	return diagnostic, timestamp
 }
+
+func reportReplyDeliveryFailure(ctx context.Context, b *bot.Bot, k conversation.Key, failure *turnprogress.ReplyDeliveryError, turnID string, logger *zap.Logger) {
+	detail := "Telegram 未确认正文送达。正文可能已送达，不会重发。"
+	switch failure.Outcome {
+	case "rejected":
+		detail = "Telegram 拒绝发送正文。"
+	case "not_attempted":
+		detail = "正文未发起发送。"
+	}
+	reason := "final_send_" + failure.Outcome
+	timestamp := turnprogress.LogTurnError(logger, "Telegram final reply delivery failed", failure.Cause, detail, reason, time.Now())
+	if ctx.Err() != nil {
+		logger.Warn("Telegram final reply error notice", zap.String("outcome", "not_attempted"), zap.String("reason", "context_ended"))
+		return
+	}
+	notice := turnprogress.PlanTurnError(detail, failure.Original, timestamp, turnID, reason, turnprogress.BuildVersion(ctx),
+		turnProgressMaxUTF16*3, func(text string) bool { return utf16Units(text) <= turnProgressMaxUTF16 })
+	err := sendTurnErrorDiagnostic(ctx, b, k, notice)
+	logger.Info("Telegram final reply error notice", zap.String("outcome", telegramRequestOutcome(err, err == nil, "acknowledged")))
+}

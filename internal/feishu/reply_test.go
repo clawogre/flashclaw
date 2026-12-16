@@ -289,7 +289,7 @@ func TestBotFinalMarkdownPost(t *testing.T) {
 				require.Len(t, entries, 1)
 				assert.Equal(t, "Feishu reply failed", entries[0].Message)
 				fields := entries[0].ContextMap()
-				assert.Equal(t, "final_send_unconfirmed", fields["reason"])
+				assert.Equal(t, "final_send_rejected", fields["reason"])
 				assert.NotContains(t, fmt.Sprint(fields), "fixture-secret")
 			} else {
 				assert.Empty(t, entries)

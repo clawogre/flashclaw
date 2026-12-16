@@ -6,7 +6,6 @@ import (
 	"math"
 	"strings"
 	"time"
-	"unicode/utf16"
 
 	"go.uber.org/zap"
 
@@ -16,8 +15,7 @@ import (
 	"flashclaw/internal/vision"
 )
 
-// MaxTextUnits is the UTF-16 budget used by reply and display formatting.
-// It does not limit inbound message bodies.
+// MaxTextUnits is a UTF-16 budget for channel UI elements, not conversation text.
 const MaxTextUnits = 4096
 
 type Message struct {
@@ -379,7 +377,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		}
 		return "", nil
 	}
-	reply = limit(NormalizeReplyWhitespace(ctx, reply))
+	reply = NormalizeReplyWhitespace(ctx, reply)
 	if strings.TrimSpace(reply) == "" {
 		err := errors.New("empty model reply")
 		if prepare != nil && id != 0 {
@@ -409,25 +407,4 @@ func logTurnPersistence(ctx context.Context, id int64, stage string, err error) 
 	}
 	servicelog.Debug(ctx, "turn persistence", zap.Int64("sqlite_turn_id", id), zap.String("stage", stage),
 		zap.String("outcome", outcome), zap.Error(err))
-}
-
-func limit(text string) string {
-	return limitUTF16(text, MaxTextUnits)
-}
-
-func limitUTF16(text string, maxUnits int) string {
-	units, ellipsis := 0, 0
-	for i, r := range text {
-		units += utf16.RuneLen(r)
-		if units == maxUnits {
-			ellipsis = i
-		}
-		if units > maxUnits {
-			if ellipsis == 0 {
-				ellipsis = i
-			}
-			return text[:ellipsis] + "…"
-		}
-	}
-	return text
 }

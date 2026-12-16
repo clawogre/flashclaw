@@ -16,6 +16,7 @@ import (
 	"github.com/go-telegram/bot/models"
 
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 	"flashclaw/internal/vision"
 )
 
@@ -273,6 +274,12 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	}
 	if attempt != nil {
 		attempt.status = resp.StatusCode
+	}
+	if capture, ok := req.Context().Value(finalReplyResponseKey{}).(*turnprogress.ReplyResponse); ok && method == "sendRichMessage" {
+		resp, err = capture.Capture(resp)
+		if err != nil {
+			return nil, &telegramTransportError{err}
+		}
 	}
 	checkThrottle := attempt != nil && resp.StatusCode == http.StatusTooManyRequests
 	if !upload && method != "getFile" && !checkThrottle {

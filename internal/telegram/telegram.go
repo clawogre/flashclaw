@@ -1344,6 +1344,10 @@ func deliverTurn(ctx context.Context, b *bot.Bot, k conversation.Key, deliveryKi
 	} else {
 		_, err = sendPlainReply(ctx, b, k, reply.text, reply.entities...)
 	}
+	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok && deliveryKind == "answer" {
+		reportReplyDeliveryFailure(ctx, b, k, failure, turnID, turnLogger)
+		notice = "" // The error card replaces the text-only delivery warning.
+	}
 	if notice != "" && ctx.Err() == nil {
 		// Report uncertain delivery with a new text-only message. Do not
 		// replay the final reply or reuse an expired upload context.

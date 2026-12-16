@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"unicode/utf16"
 
 	"github.com/stretchr/testify/require"
 )
@@ -221,17 +220,12 @@ func TestHistoryFailures(t *testing.T) {
 	}
 }
 
-func TestTextLimit(t *testing.T) {
-	for _, input := range []string{strings.Repeat("a", 4096), strings.Repeat("a", 4097), strings.Repeat("a", 4095) + "😀", strings.Repeat("😀", 2100)} {
-		output := limit(input)
-		if n := len(utf16.Encode([]rune(output))); n > MaxTextUnits {
-			t.Fatalf("limit returned %d UTF-16 units", n)
-		}
-		if len(utf16.Encode([]rune(input))) <= MaxTextUnits && output != input {
-			t.Fatal("changed an in-limit message")
-		}
-		if output != input && !strings.HasSuffix(output, "…") {
-			t.Fatal("missing truncation marker")
-		}
+func TestFullFinalReplyIsSaved(t *testing.T) {
+	text := strings.Repeat("表格行 😀\n", 5000) + "\n完整的末项"
+	history := &fakeHistory{}
+	session := New(modelFunc(func(context.Context, []Message) (string, error) { return text, nil }), history, Key{ChatID: 42})
+	got, err := session.Reply(t.Context(), "fixture")
+	if err != nil || got != text || len(history.turns) != 1 || history.turns[0].Assistant != text {
+		t.Fatal("full reply was not both returned and saved", err)
 	}
 }

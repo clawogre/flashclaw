@@ -521,7 +521,21 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		err = errPostUnconfirmed
 	}
 	if err != nil {
-		b.reportFinalFailure(err)
+		outcome = err
+		authorized := func(request context.Context) bool {
+			return b.matchesAuthorizedScope(request, key, scope) && (restart == nil || queueTurn.owns(request, scope))
+		}
+		noticeKey := in.id + "\x00turn_error"
+		var send func(context.Context, string) error
+		if restart == nil && b.notice != nil {
+			send = func(request context.Context, post string) error { return b.notice(request, in, post) }
+		} else if restart != nil && b.timerPost != nil {
+			noticeKey = "restart:" + turnID + "\x00turn_error"
+			send = func(request context.Context, post string) error {
+				return b.timerPost(request, scope.ChatID, noticeKey, post)
+			}
+		}
+		b.reportReplyDeliveryFailure(delivery, scope.ChatID, noticeKey, turnID, err, authorized, send)
 		return
 	}
 	completed = true
@@ -808,7 +822,14 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 		}
 		completed = outcome == nil
 		if outcome != nil {
-			b.reportFinalFailure(outcome)
+			noticeKey := postKey + "\x00turn_error"
+			b.reportReplyDeliveryFailure(delivery, scope.ChatID, noticeKey, turnID, outcome,
+				func(request context.Context) bool {
+					return id > 0 && claimedID.Load() == id && b.matchesAuthorizedScope(request, key, scope)
+				},
+				func(request context.Context, post string) error {
+					return b.timerPost(request, scope.ChatID, noticeKey, post)
+				})
 		}
 	})
 }
@@ -965,24 +986,22 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 	digest := sha256.Sum256([]byte(uuidKey))
 	fields := []zap.Field{zap.String("chat_id", chat), zap.String("request_uuid", hex.EncodeToString(digest[:16]))}
 	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", "attempted"))...)
-	id, actualChat, err := createMessage(ctx, api, chat, uuidKey, "post", content)
-	var reason string
-	switch {
-	case err != nil:
-		reason = "receipt_unconfirmed"
-	case !messageID.MatchString(id):
-		reason = "invalid_message_id"
-	case actualChat == "":
-		reason = "receipt_chat_missing"
-	case actualChat != chat:
-		reason = "receipt_chat_mismatch"
-	}
+	var response turnprogress.ReplyResponse
+	request := context.WithValue(ctx, finalPostResponseKey{}, &response)
+	resp, cause := requestMessage(request, api, chat, uuidKey, "post", content)
+	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat)
 	outcome := "acknowledged"
-	if reason != "" {
-		outcome = "unconfirmed"
+	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
+		outcome = failure.Outcome
+	}
+	status, _, _ := response.Result()
+	if resp != nil && resp.ApiResp != nil {
+		status = resp.StatusCode
+		fields = append(fields, zap.Int("platform_code", resp.Code))
 	}
 	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", outcome), zap.String("reason", reason),
-		zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))...)
+		zap.Int("http_status", status), zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))...)
+
 	if jobID, ok := strings.CutPrefix(uuidKey, shellCompletionPostPrefix); ok {
 		fields := []zap.Field{zap.String("job_id", jobID), zap.String("chat_id", chat), zap.Error(err),
 			zap.String("message_id", id), zap.String("receipt_chat_id", actualChat)}

@@ -491,7 +491,7 @@ func TestFeishuCombinedArtifactReceipts(t *testing.T) {
 		{name: "confirmed post format only", status: 400, body: `{"code":230001,"msg":"invalid post content"}`,
 			kinds: []string{"upload_image", "post", "post", "image"}},
 		{name: "documented combined post length rejection", status: 400, body: `{"code":230025}`,
-			kinds: []string{"upload_image", "post", "post", "image"}},
+			kinds: []string{"upload_image", "post"}},
 		{name: "send still in progress is ambiguous", status: 400, body: `{"code":230049}`,
 			kinds: []string{"upload_image", "post", "post"}, report: "送达结果不明"},
 		{name: "invalid receiver is no format fallback", status: 400, body: `{"code":230001,"msg":"ext=invalid receive_id"}`,
@@ -519,7 +519,12 @@ func TestFeishuCombinedArtifactReceipts(t *testing.T) {
 			b := bot{artifactAPI: api, reply: func(ctx context.Context, in incoming, content string) error {
 				return sendPost(ctx, api, in, content)
 			}}
-			require.NoError(t, b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true }))
+			err := b.deliverArtifacts(t.Context(), in, reply, turn, func() bool { return true })
+			if tc.body == `{"code":230025}` {
+				require.ErrorIs(t, err, errArtifactRejected)
+			} else {
+				require.NoError(t, err)
+			}
 			require.Equal(t, tc.kinds, fixture.kinds())
 			assert.JSONEq(t, fmt.Sprintf(`{"zh_cn":{"content":[`+markdownRow+`,`+imageRow+`]}}`, markdown), fixture.calls[1].content)
 			if tc.kinds[len(tc.kinds)-1] == "image" {
