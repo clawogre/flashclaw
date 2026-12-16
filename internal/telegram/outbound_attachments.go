@@ -85,7 +85,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 		batch = generatedid.New(generatedid.AttachmentBatch)
 		logBatch("rich_photo_upload", "submitted")
 		var attempts int
-		msg, err, attempts = sendLoggedFinalReply(uploadCtx, k, func(attempt int) {
+		msg, attempts, err = sendLoggedFinalReply(uploadCtx, k, func(attempt int) {
 			logBatch("rich_photo_upload", "attempted", zap.Int("attempt", attempt))
 		}, func(request context.Context) (*models.Message, error) {
 			return sendRichPhotoReply(request, b, k, reply, files, batch)

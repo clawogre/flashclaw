@@ -72,9 +72,9 @@ func captureFinalPostResponse(req *http.Request, resp *http.Response, err error)
 }
 
 func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *turnprogress.ReplyResponse, chat string) (id, actualChat, reason string, err error) {
-	status, original, _ := capture.Result()
+	_, original, _ := capture.Result()
 	if resp != nil && resp.ApiResp != nil {
-		status = resp.StatusCode
+		status := resp.StatusCode
 		if utf8.Valid(resp.RawBody) && len(resp.RawBody) != 0 {
 			original = string(resp.RawBody)
 		}

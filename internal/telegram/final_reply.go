@@ -59,7 +59,7 @@ func (reply finalReply) send(ctx context.Context, b *bot.Bot, k conversation.Key
 }
 
 func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply string, _ *zap.Logger) (*models.Message, error) {
-	m, err, _ := sendLoggedFinalReply(ctx, k, nil, func(request context.Context) (*models.Message, error) {
+	m, _, err := sendLoggedFinalReply(ctx, k, nil, func(request context.Context) (*models.Message, error) {
 		return sendRichReply(request, b, k, func() models.InputRichMessage { return models.InputRichMessage{Markdown: reply} })
 	})
 	return m, err
@@ -67,7 +67,7 @@ func sendFinalReply(ctx context.Context, b *bot.Bot, k conversation.Key, reply s
 
 type finalReplyResponseKey struct{}
 
-func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt func(int), deliver func(context.Context) (*models.Message, error)) (*models.Message, error, int) {
+func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt func(int), deliver func(context.Context) (*models.Message, error)) (*models.Message, int, error) {
 	logTelegramReplyReceipt(ctx, k, "rich", "submitted", nil)
 	capture := &turnprogress.ReplyResponse{}
 	request, observation := observeTelegramRequest(context.WithValue(ctx, finalReplyResponseKey{}, capture), func(attempt int) {
@@ -82,7 +82,7 @@ func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt fun
 	fields := []zap.Field{zap.Int("attempt_count", attempts), zap.String("reason", outcome)}
 	if err == nil {
 		logTelegramReplyReceipt(ctx, k, "rich", "acknowledged", m, fields...)
-		return m, nil, attempts
+		return m, attempts, nil
 	}
 	verdict := "unconfirmed"
 	if attempts == 0 {
@@ -115,7 +115,7 @@ func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt fun
 		original = ""
 	}
 	logTelegramReplyReceipt(ctx, k, "rich", verdict, m, fields...)
-	return m, &turnprogress.ReplyDeliveryError{Outcome: verdict, Original: original, Cause: err}, attempts
+	return m, attempts, &turnprogress.ReplyDeliveryError{Outcome: verdict, Original: original, Cause: err}
 }
 
 func logTelegramReplyReceipt(ctx context.Context, key conversation.Key, format, outcome string, receipt *models.Message, details ...zap.Field) {
