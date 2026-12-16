@@ -22,6 +22,10 @@ import (
 	"flashclaw/internal/servicelog"
 )
 
+const fixtureVikingYAML = "openviking: {base_url: http://127.0.0.1:1, api_key: fixture}\n"
+
+var fixtureViking = config.OpenViking{BaseURL: "http://127.0.0.1:1", APIKey: "fixture"}
+
 func TestModelReasoningEffortConfig(t *testing.T) {
 	for _, tc := range []struct{ backend, effort, wantError string }{
 		{"codex-oauth", "xhigh", ""},
@@ -38,7 +42,7 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 				baseURL, key = "https://model.invalid/v1", "fixture"
 			}
 			body := fmt.Sprintf("providers: {test: {backend: %s, base_url: %q, api_key: %q}}\nmodel: {ref: test/test-model, reasoning_effort: %s}\n", tc.backend, baseURL, key, tc.effort)
-			require.NoError(t, os.WriteFile(path, []byte(body), 0600))
+			require.NoError(t, os.WriteFile(path, []byte(fixtureVikingYAML+body), 0600))
 			cfg, err := config.Load(path)
 			require.NoError(t, err)
 			if cfg.Model.ReasoningEffort != tc.effort {
@@ -186,7 +190,7 @@ func quietLogger() *zap.Logger {
 
 func writeConfig(t *testing.T, path, contents string) {
 	t.Helper()
-	require.NoError(t, os.WriteFile(path, []byte(contents), 0600))
+	require.NoError(t, os.WriteFile(path, []byte(fixtureVikingYAML+contents), 0600))
 }
 
 func createPrompt(t *testing.T, dir string) {

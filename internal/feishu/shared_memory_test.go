@@ -4,8 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"os"
-	"path/filepath"
+	"flashclaw/internal/viking/vikingtest"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -68,18 +67,19 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		extracted = append(extracted, raw)
 		switch raw {
 		case privateRaw:
-			return "- " + privateNote, nil
+			return `["` + privateNote + `"]`, nil
 		case groupRaw:
-			return "- " + groupNote, nil
+			return `["` + groupNote + `"]`, nil
 		case telegramRaw:
-			return "- " + telegramNote, nil
+			return `["` + telegramNote + `"]`, nil
 		default:
 			return "", errors.New("unexpected synthetic source turn")
 		}
 	}
 
 	store, channels := storetest.Open(t, dir)
-	worker, err := memory.Open(dir, "", summary, logger)
+	entries := new(vikingtest.Entries)
+	worker, err := memory.Open(dir, entries, entries, summary, logger)
 	require.NoError(t, err)
 	telegramKey := conversation.Key{ChatID: 123}
 	telegramIdentity := storetest.TelegramIdentity(telegramKey)
@@ -167,8 +167,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		wantExtracted = append(wantExtracted, telegramRaw)
 	}
 	require.ElementsMatch(t, wantExtracted, extracted)
-	path := filepath.Join(dir, "memory", time.Now().Format(time.DateOnly)+".md")
-	daily, err := os.ReadFile(path)
+	daily, err := entries.Existing(ctx, time.Now())
 	require.NoError(t, err)
 	assert.Contains(t, string(daily), privateNote)
 	assert.Contains(t, string(daily), groupNote)
@@ -195,7 +194,7 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		stop()
 		_, err := telegramSession().Reply(ctx, telegramRaw)
 		require.NoError(t, err)
-		load = func(ctx context.Context) string { return memory.ReadContext(ctx, dir, "", logger) }
+		load = func(ctx context.Context) string { return memory.ReadContext(ctx, dir, entries, logger) }
 	}
 	_, err = telegramSession().Reply(conversation.WithWorkspaceMemory(ctx, load), "read shared workspace notes")
 	require.NoError(t, err)

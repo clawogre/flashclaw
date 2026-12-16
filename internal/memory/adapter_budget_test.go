@@ -17,110 +17,55 @@ import (
 	"flashclaw/internal/model"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/viking/vikingtest"
 )
 
 func TestLargeMemoryThroughAdaptersAndWriteback(t *testing.T) {
-	const dayName = "2026-12-03.md"
-	const weekName = "2026-11-w49.md"
-	const monthName = "2026-11.md"
-	largeInput := "input head " + strings.Repeat("雪", (2<<20)/3+1) + " input tail"
-	addition := "# Addition\n" + strings.Repeat("雪", (1<<20)/3+1) + "\nend of addition"
+	existing := "input head" + strings.Repeat("雪", (2<<20)/3+1) + " input tail"
+	addition := "# Addition\n" + strings.Repeat("雪", (1<<20)/3+1) + "\nend"
+	encoded, _ := json.Marshal([]string{addition})
 	for _, backend := range []string{"openai", "gemini", "x-proxy"} {
-		for _, kind := range []string{"day", "week", "month"} {
-			t.Run(backend+"/"+kind, func(t *testing.T) {
-				ctx := t.Context()
-				dir, store, _, scope := openTestWorkspace(t, "telegram")
-				day := time.Date(2026, 12, 3, 12, 0, 0, 0, time.Local)
-				var source, target, notes, existing string
-				var latest int64
-				var epoch sqlite.Epoch
-				switch kind {
-				case "day":
-					target, existing = dayName, largeInput
-					latest = finishTestTurn(t, store, scope, sqlite.Input{Body: "last daily turn"}, "silent", day)
-					var err error
-					epoch, err = store.ActiveEpoch(ctx, scope)
-					require.NoError(t, err)
-				case "week":
-					source, target, notes, existing = dayName, weekName, largeInput+" daily source", largeInput+" existing weekly note"
-				case "month":
-					source, target, notes, existing = weekName, monthName, largeInput+" weekly source", largeInput+" existing monthly note"
-				}
-
-				var calls atomic.Int32
-				handle := func(w http.ResponseWriter, r *http.Request) {
-					call := calls.Add(1)
-					transcript := readMemoryAdapterInput(t, r, backend)
-					if kind == "day" {
-						var got dailyInput
-						if assert.NoError(t, json.Unmarshal([]byte(transcript), &got)) {
-							assert.True(t, got.ExistingDaily == existing, "existing daily text changed")
-							if assert.Len(t, got.Turns, 1) {
-								assert.Equal(t, "last daily turn", got.Turns[0].User)
-							}
-						}
-					} else {
-						var got rollupInput
-						if assert.NoError(t, json.Unmarshal([]byte(transcript), &got)) {
-							assert.Equal(t, source, got.Source)
-							assert.Equal(t, target, got.Target)
-							assert.True(t, got.NewNotes == notes, "source text changed")
-							assert.True(t, got.Existing == existing, "existing target text changed")
-						}
+		t.Run(backend, func(t *testing.T) {
+			ctx := t.Context()
+			dir, store, _, scope := openTestWorkspace(t, "telegram")
+			day := time.Now()
+			through := finishTestTurn(t, store, scope, sqlite.Input{Body: "last daily turn"}, "silent", day)
+			epoch, err := store.ActiveEpoch(ctx, scope)
+			require.NoError(t, err)
+			entries := new(vikingtest.Entries)
+			_, err = entries.Add(ctx, day, existing)
+			require.NoError(t, err)
+			var calls atomic.Int32
+			w, err := Open(dir, entries, nil, memoryAdapter(t, backend, func(w http.ResponseWriter, r *http.Request) {
+				var input dailyInput
+				if assert.NoError(t, json.Unmarshal([]byte(readMemoryAdapterInput(t, r, backend)), &input)) {
+					assert.True(t, input.ExistingDaily == existing)
+					if assert.Len(t, input.Turns, 1) {
+						assert.Equal(t, "last daily turn", input.Turns[0].User)
 					}
-					if call == 1 {
-						w.WriteHeader(http.StatusRequestEntityTooLarge)
-						return
-					}
-					writeMemoryAdapterOutput(t, w, backend, addition)
 				}
-				summarize := memoryAdapter(t, backend, handle)
-				worker, err := Open(dir, "", summarize, zap.NewNop())
-				require.NoError(t, err)
-				t.Cleanup(func() { require.NoError(t, worker.Close()) })
-				require.NoError(t, worker.files.WriteFile(target, []byte(existing), 0600))
-				if source != "" {
-					require.NoError(t, worker.files.WriteFile(source, []byte(notes), 0600))
-					require.NoError(t, worker.activateWorkspaceRollups(ctx, store, "UTC", time.Date(2026, 11, 26, 0, 0, 0, 0, time.UTC), noPendingDaily))
+				if calls.Add(1) == 1 {
+					w.WriteHeader(http.StatusRequestEntityTooLarge)
+					return
 				}
-				run := func() error {
-					if kind == "day" {
-						return worker.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil)
-					}
-					return worker.workspaceRollup(ctx, kind, source, target)
-				}
-				require.Error(t, run())
-				require.EqualValues(t, 1, calls.Load())
-				unchanged, err := worker.files.ReadFile(target)
-				require.NoError(t, err)
-				require.True(t, string(unchanged) == existing, "provider rejection changed target")
-				if kind == "day" {
-					rejected, err := store.Epoch(ctx, scope, epoch.ID)
-					require.NoError(t, err)
-					require.Equal(t, epoch.MemorizedThrough, rejected.MemorizedThrough)
-					require.Nil(t, rejected.PendingDay)
-				} else {
-					require.Empty(t, rollupResult(t, store, kind, source))
-				}
-
-				require.NoError(t, run())
-				require.EqualValues(t, 2, calls.Load())
-				marker := kind + " " + source
-				if kind == "day" {
-					saved, err := store.Epoch(ctx, scope, epoch.ID)
-					require.NoError(t, err)
-					require.Equal(t, latest, saved.MemorizedThrough)
-					require.Nil(t, saved.PendingDay)
-					marker = workspaceDailyMarker(epoch.ID, latest)
-				} else {
-					require.Equal(t, "appended", rollupResult(t, store, kind, source))
-				}
-				written, err := worker.files.ReadFile(target)
-				require.NoError(t, err)
-				want := existing + "\n\n" + addition + "\n" + markerLine(marker) + "\n"
-				require.True(t, string(written) == want, "writeback changed input or addition")
-			})
-		}
+				writeMemoryAdapterOutput(t, w, backend, string(encoded))
+			}), zap.NewNop())
+			require.NoError(t, err)
+			defer w.Close()
+			run := func() error { return w.ExtractWorkspaceEpoch(ctx, store, scope, epoch.ID, day, nil) }
+			require.Error(t, run())
+			saved, err := store.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, err)
+			require.Zero(t, saved.MemorizedThrough)
+			require.NoError(t, run())
+			saved, err = store.Epoch(ctx, scope, epoch.ID)
+			require.NoError(t, err)
+			require.Equal(t, through, saved.MemorizedThrough)
+			body, err := entries.Existing(ctx, day)
+			require.NoError(t, err)
+			require.True(t, body == existing+"\n\n"+addition)
+			require.EqualValues(t, 2, calls.Load())
+		})
 	}
 }
 

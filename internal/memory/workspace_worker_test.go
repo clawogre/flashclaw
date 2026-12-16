@@ -12,6 +12,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/storage/sqlite"
+	"flashclaw/internal/viking/vikingtest"
 )
 
 func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
@@ -44,7 +45,7 @@ func TestWorkspaceExtractionContinuesAfterAnotherScopeFails(t *testing.T) {
 	writeTurn(b, "excluded", true)
 	last := writeTurn(b, "eligible", false)
 	var seen []string
-	worker, err := Open(root, "", func(_ context.Context, kind string, payload string) (string, error) {
+	worker, err := Open(root, new(vikingtest.Entries), nil, func(_ context.Context, kind string, payload string) (string, error) {
 		require.Equal(t, "day", kind)
 		var input dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
@@ -116,7 +117,8 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	last := finishTestTurn(t, store, scope, sqlite.Input{Body: "new unfinished decision", Metadata: json.RawMessage(`{"reply_target":"option text"}`)}, "unfinished", day)
 	calls := 0
 	var added int64
-	w, err := Open(dir, "", func(_ context.Context, kind, payload string) (string, error) {
+	entries := new(vikingtest.Entries)
+	w, err := Open(dir, entries, nil, func(_ context.Context, kind, payload string) (string, error) {
 		calls++
 		require.Equal(t, "day", kind)
 		var got dailyInput
@@ -127,7 +129,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 				{ID: last, User: "new unfinished decision", ReplyTarget: "option text", Unfinished: true, New: true},
 			}, got.Turns)
 			added = finishTestTurn(t, store, scope, sqlite.Input{Body: "arrived during request"}, "silent", day)
-			return "- New decision", nil
+			return `["- New decision"]`, nil
 		}
 		require.Len(t, got.Turns, 3)
 		require.False(t, got.Turns[1].New)
@@ -144,7 +146,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
 	require.NoError(t, w.ExtractWorkspaceEpoch(ctx, store, scope, e.ID, day, nil))
 	require.Equal(t, 2, calls)
-	body, err := w.files.ReadFile("2026-12-01.md")
+	body, err := entries.Existing(ctx, day)
 	require.NoError(t, err)
 	require.Contains(t, string(body), "- New decision")
 }
@@ -160,7 +162,8 @@ func TestWorkspaceScanBoundsAndResumesAcrossChannels(t *testing.T) {
 	first := finishTestTurn(t, store, tg, sqlite.Input{Body: "telegram fixture"}, "silent", now)
 	second := finishTestTurn(t, store, fs, sqlite.Input{Body: "feishu fixture"}, "silent", now)
 	var seen []string
-	w, err := Open(dir, "", func(_ context.Context, _ string, payload string) (string, error) {
+	entries := new(vikingtest.Entries)
+	w, err := Open(dir, entries, nil, func(_ context.Context, _ string, payload string) (string, error) {
 		var input dailyInput
 		require.NoError(t, json.Unmarshal([]byte(payload), &input))
 		require.Len(t, input.Turns, 1)

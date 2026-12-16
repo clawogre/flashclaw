@@ -1,4 +1,4 @@
-// Package memory extracts shared conversation history into workspace Markdown.
+// Package memory extracts shared conversation history into OpenViking entries.
 package memory
 
 import (
@@ -26,68 +26,39 @@ const (
 type Summarizer func(context.Context, string, string) (string, error)
 
 type Worker struct {
-	files               *os.Root
-	periodParent        *os.Root
 	longTerm            *os.Root
-	workspaceRollups    *workspaceRollups
+	entries             EntryStore
+	summaries           SummarySource
 	workspaceExtraction *workspaceExtraction
-	firstDay, firstWeek time.Time
 	summarize           Summarizer
 	log                 *zap.Logger
 	loc                 *time.Location
 }
 
-// Open opens the Markdown directories. ActivateWorkspaceMemory configures the
-// shared store and authorized scope discovery before Run.
-func Open(workspace, dataDir string, summarize Summarizer, log *zap.Logger) (_ *Worker, err error) {
+// Open anchors only the user-maintained long-term memory directory. Automatic
+// memory lives exclusively in the configured OpenViking instance.
+func Open(workspace string, entries EntryStore, summaries SummarySource, summarize Summarizer, log *zap.Logger) (*Worker, error) {
+	if entries == nil {
+		return nil, errors.New("OpenViking memory store is required")
+	}
 	root, err := os.OpenRoot(workspace)
 	if err != nil {
 		return nil, err
 	}
-	periodParent := root
-	defer func() {
-		if err != nil || periodParent != root {
-			_ = root.Close()
-		}
-	}()
+	defer root.Close()
 	longTerm, err := openDir(root, "memory", 0700)
 	if err != nil {
 		return nil, err
 	}
-	defer func() {
-		if err != nil {
-			_ = longTerm.Close()
-		}
-	}()
-	files := longTerm
-	if dataDir != "" {
-		data, err := os.OpenRoot(dataDir)
-		if err != nil {
-			return nil, err
-		}
-		defer func() {
-			if err != nil {
-				_ = data.Close()
-			}
-		}()
-		files, err = openDir(data, "memory", 0700)
-		if err != nil {
-			return nil, err
-		}
-		periodParent = data
-	}
-	w := &Worker{files: files, periodParent: periodParent, longTerm: longTerm, summarize: summarize, log: log, loc: time.Local}
-	return w, nil
+	return &Worker{longTerm: longTerm, entries: entries, summaries: summaries, summarize: summarize, log: log, loc: time.Local}, nil
 }
 
-// Run processes workspace rollups and extraction immediately and on each hour.
-// Call Close only after Run has returned.
+// Run extracts immediately and then on each workspace calendar hour.
 func (w *Worker) Run(ctx context.Context) {
 	if w.workspaceExtraction == nil {
 		return
 	}
 	for ctx.Err() == nil {
-		w.rollups(ctx, civilDay(time.Now().In(w.loc)))
 		w.drainWorkspace(ctx)
 		now := time.Now().In(w.loc)
 		next := now.Add(time.Hour - time.Duration(now.Minute())*time.Minute - time.Duration(now.Second())*time.Second - time.Duration(now.Nanosecond()))
@@ -100,22 +71,7 @@ func (w *Worker) Run(ctx context.Context) {
 	}
 }
 
-// Close releases the Markdown directories.
-func (w *Worker) Close() error {
-	var splitErr error
-	if w.files != w.longTerm {
-		splitErr = w.longTerm.Close()
-	}
-	return errors.Join(splitErr, w.files.Close(), w.periodParent.Close())
-}
-
-// openPeriods reopens the generated Markdown directory beneath its anchored parent.
-func (w *Worker) openPeriods(create bool) (*os.Root, error) {
-	if create {
-		return openDir(w.periodParent, "memory", 0700)
-	}
-	return openExistingDir(w.periodParent, "memory", true)
-}
+func (w *Worker) Close() error { return w.longTerm.Close() }
 
 func memoryFailureFields(err error, fields ...zap.Field) []zap.Field {
 	return memoryFailureDetails(err, append(fields, zap.String("stage", err.Error()))...)
@@ -199,10 +155,6 @@ func newSummaryRequestError(err error) *summaryRequestError {
 type invalidSummaryError struct{ reason string }
 
 func (*invalidSummaryError) Error() string { return "invalid_summary" }
-
-func (w *Worker) request(ctx context.Context, kind string, payload any) (string, error) {
-	return w.requestWithImages(ctx, kind, payload, nil)
-}
 
 func (w *Worker) requestWithImages(ctx context.Context, kind string, payload any, summarizeImages func(context.Context, string, []string) (string, error), imageIDs ...string) (string, error) {
 	b, err := json.Marshal(payload)

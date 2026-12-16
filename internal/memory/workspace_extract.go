@@ -16,7 +16,8 @@ import (
 // includes native images supplies an image summarizer bound to this scope.
 func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store, scope sqlite.Scope, id int64, day time.Time,
 	summarizeImages func(context.Context, string, []string) (string, error)) (result error) {
-	dayKey := day.In(w.loc).Format(time.DateOnly)
+	day = day.In(w.loc)
+	dayKey := day.Format(time.DateOnly)
 	stage := "read_epoch"
 	var cause error
 	defer func() {
@@ -38,24 +39,15 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 		return errors.New("read_workspace_epoch")
 	}
 	if epoch.PendingDay != nil {
-		stage = "recover_pending"
-		files, err := w.openPeriods(false)
-		if err != nil {
-			cause = err
-			return errors.New("open_workspace_memory")
+		// Retired local-file preparations are not publication proof in Viking.
+		// Discard only the old intent; never advance its epoch or migrate its file.
+		if epoch.PendingThrough == nil {
+			return errors.New("invalid epoch checkpoint")
 		}
-		if files != nil {
-			defer files.Close()
+		if err := store.ClearDaily(ctx, scope, id, *epoch.PendingThrough, *epoch.PendingDay); err != nil {
+			return err
 		}
-		if err := RecoverWorkspaceDaily(ctx, files, store, scope, epoch); err != nil {
-			return errors.New("recover_workspace_daily")
-		}
-		stage = "reload_epoch"
-		epoch, err = store.Epoch(ctx, scope, id)
-		if err != nil {
-			cause = err
-			return errors.New("reload_workspace_epoch")
-		}
+
 	}
 	fields := workspaceDailyFields(dayKey, epoch, epoch.StableThrough)
 	if epoch.StableThrough == epoch.MemorizedThrough {
@@ -98,24 +90,14 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	if !newContent {
 		workspaceDailyLog(ctx, scope, id, "extract", "summarize", "skipped_no_new_eligible_turns", fields...)
 		stage = "checkpoint"
-		return memorizeWorkspaceNoChange(ctx, store, scope, epoch, dayKey, "no_new_eligible_turns")
+		return advanceWorkspaceMemory(ctx, store, scope, epoch, dayKey, "no_new_eligible_turns")
 	}
-	stage = "read_daily_markdown"
-	files, err := w.openPeriods(false)
+	stage = "read_viking_entries"
+	input.ExistingDaily, err = w.entries.Existing(ctx, day)
 	if err != nil {
 		cause = err
-		return errors.New("open_workspace_memory")
+		return errors.New("read_viking_entries")
 	}
-	var daily string
-	if files != nil {
-		defer files.Close()
-		daily, err = readText(files, dayKey+".md")
-		if err != nil {
-			cause = err
-			return errors.New("read_workspace_daily")
-		}
-	}
-	input.ExistingDaily = daily
 	stage = "summarize"
 	workspaceDailyLog(ctx, scope, id, "extract", stage, "started", fields...)
 	addition, err := w.requestWithImages(ctx, "day", input, summarizeImages, images...)
@@ -125,18 +107,18 @@ func (w *Worker) ExtractWorkspaceEpoch(ctx context.Context, store *sqlite.Store,
 	if addition == "" {
 		workspaceDailyLog(ctx, scope, id, "extract", stage, "no_change", fields...)
 		stage = "checkpoint"
-		return memorizeWorkspaceNoChange(ctx, store, scope, epoch, dayKey, "model_no_change")
+		return advanceWorkspaceMemory(ctx, store, scope, epoch, dayKey, "model_no_change")
 	}
 	workspaceDailyLog(ctx, scope, id, "extract", stage, "addition_ready", fields...)
-	stage = "open_publication_directory"
-	target, err := w.openPeriods(true)
-	if err != nil {
+	stage = "publish_entries"
+	if err := publishEntries(ctx, w.entries, day, addition, func(uri string) {
+		workspaceDailyLog(ctx, scope, id, "extract", "publish_entry", "stored", append(workspaceDailyFields(dayKey, epoch, epoch.StableThrough), zap.String("uri", uri))...)
+	}); err != nil {
 		cause = err
-		return errors.New("open_workspace_memory_for_write")
+		return err
 	}
-	defer target.Close()
-	stage = "publication_or_checkpoint"
-	return PublishWorkspaceDaily(ctx, target, store, scope, epoch, dayKey, daily, addition)
+	stage = "checkpoint"
+	return advanceWorkspaceMemory(ctx, store, scope, epoch, dayKey, "all_entries_stored")
 }
 
 func workspaceMemoryTurn(row sqlite.Turn, epoch sqlite.Epoch, withImages bool) memoryTurn {

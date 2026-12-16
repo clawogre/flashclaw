@@ -75,7 +75,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			dir := t.TempDir()
 			layout := workspace.Layout{WorkDir: dir}
 			historyPath := filepath.Join(dir, "database", sqlite.Filename)
-			cfg := config.Config{
+			cfg := config.Config{OpenViking: fixtureViking,
 				Feishu:   &config.Feishu{AppID: "cli_fixture", AppSecret: "fixture", UserOpenID: "ou_actor", BotOpenID: "ou_bot"},
 				Telegram: tc.telegram,
 				Storage:  config.Storage{DBPath: historyPath},
@@ -142,7 +142,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				assert.Same(t, recorder, telemetry.Recorder)
 				feishuCalls++
 				feishuModel, feishuRegistry, feishuStorage = chat, skills, storage
-				assert.Nil(t, load)
+				assert.NotNil(t, load)
 				var peer <-chan struct{}
 				if tc.telegram.Token != "" {
 					peer = telegramReady

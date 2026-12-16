@@ -34,7 +34,7 @@ func workspaceDailyCheckpoint(ctx context.Context, scope sqlite.Scope, epoch sql
 	return err
 }
 
-func memorizeWorkspaceNoChange(ctx context.Context, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch, day, reason string) error {
+func advanceWorkspaceMemory(ctx context.Context, store *sqlite.Store, scope sqlite.Scope, epoch sqlite.Epoch, day, reason string) error {
 	err := store.MemorizeNoChange(ctx, scope, epoch.ID, epoch.MemorizedThrough, epoch.StableThrough)
 	return workspaceDailyCheckpoint(ctx, scope, epoch, day, epoch.StableThrough, "extract", reason, true, err)
 }

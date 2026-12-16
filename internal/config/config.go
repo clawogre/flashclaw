@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
@@ -26,7 +27,7 @@ type Config struct {
 	Feishu          *Feishu             `yaml:"feishu"`
 	Model           Model               `yaml:"model"`
 	SummaryModel    *Model              `yaml:"summary_model"`
-	Memory          Memory              `yaml:"memory"`
+	OpenViking      OpenViking          `yaml:"openviking"`
 	Storage         Storage             `yaml:"storage"`
 	Codex           Codex               `yaml:"codex"`
 	Tracing         Tracing             `yaml:"tracing"`
@@ -131,8 +132,20 @@ func (limit *byteLimit) UnmarshalYAML(node *yaml.Node) error {
 	return nil
 }
 
-type Memory struct {
-	Enabled bool `yaml:"enabled"`
+type OpenViking struct {
+	BaseURL string `yaml:"base_url"`
+	APIKey  string `yaml:"api_key"`
+}
+
+func (v OpenViking) Validate() error {
+	u, e := url.Parse(v.BaseURL)
+	if e != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || (u.Scheme != "https" && u.Scheme != "http") {
+		return errors.New("openviking.base_url must be an absolute HTTP(S) service URL")
+	}
+	if v.APIKey == "" || strings.TrimSpace(v.APIKey) != v.APIKey || strings.IndexFunc(v.APIKey, func(r rune) bool { return r < 32 || r == 127 }) >= 0 {
+		return errors.New("openviking.api_key must be a non-empty single line")
+	}
+	return nil
 }
 
 type Storage struct {
@@ -206,7 +219,7 @@ func Load(path string) (Config, error) {
 	}
 	decoder := yaml.NewDecoder(bytes.NewReader(data))
 	decoder.KnownFields(true)
-	cfg := &Config{ChatTokenBudget: texttokens.DefaultChatBudget, Memory: Memory{Enabled: true}}
+	cfg := &Config{ChatTokenBudget: texttokens.DefaultChatBudget}
 	if err := decoder.Decode(&cfg); errors.Is(err, io.EOF) || (err == nil && cfg == nil) {
 		return Config{}, errors.New("configuration file must contain a YAML mapping")
 	} else if err != nil {
@@ -247,13 +260,16 @@ func Load(path string) (Config, error) {
 	for _, provider := range cfg.Providers {
 		hasProviderKey = hasProviderKey || provider.APIKey != "" || provider.AccessKeyID != "" || provider.SecretAccessKey != ""
 	}
-	if (hasProviderKey || cfg.Feishu != nil || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
+	if (cfg.OpenViking.APIKey != "" || hasProviderKey || cfg.Feishu != nil || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
 	if cfg.Model.Ref != "" || cfg.SummaryModel != nil || len(cfg.Providers) != 0 {
 		if err := cfg.ValidateModelRefs(); err != nil {
 			return Config{}, err
 		}
+	}
+	if err := cfg.OpenViking.Validate(); err != nil {
+		return Config{}, err
 	}
 	return *cfg, nil
 }

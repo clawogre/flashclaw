@@ -8,6 +8,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/feishu"
+	"flashclaw/internal/memory"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/tracing"
@@ -26,7 +27,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	startFeishu func(context.Context, config.Feishu, *sqlite.Channels, conversation.Model, *zap.Logger, func(context.Context) string, *tools.Registry, feishu.Telemetry) error,
 	startTelegram telegramStartup,
 ) error {
-	promptForFeishu := workspace.FeishuPrompt(prompt)
+	promptForFeishu := workspace.FeishuPrompt(prompt) + "\n\n" + memory.ChatInstructions
 	if err := cfg.Feishu.Validate(); err != nil {
 		return err
 	}
@@ -59,7 +60,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	if withTelegram {
 		platforms++
 	}
-	return withStorage(ctx, logger, cfg, layout, recorder, providers.summaryModel, platforms,
+	return withStorage(ctx, logger, cfg, layout, recorder, providers.summaryModel, registry, platforms,
 		func(ctx context.Context, storage *sqlite.Channels, path string, load func(context.Context) string) error {
 			runFeishu := func(runCtx context.Context) error {
 				return startFeishu(runCtx, *cfg.Feishu, storage, model, logger, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version, ModelMenus: feishuModels})

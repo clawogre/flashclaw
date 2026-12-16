@@ -20,14 +20,17 @@ import (
 )
 
 func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Store, channels *sqlite.Channels, summary summaryModel,
-	logger *zap.Logger, recorder *tracing.Recorder) (_ *memory.Worker, _ func(), err error) {
+	logger *zap.Logger, recorder *tracing.Recorder, entries memory.EntryStore, cache memory.SummarySource) (_ *memory.Worker, _ func(), err error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	zone, err := workspaceCalendar(startup, store)
 	if err != nil {
 		return nil, nil, err
 	}
-	worker, err := memory.Open(layout.WorkDir, layout.DataDir, summary.SummarizeMemory, logger)
+	if summary == nil {
+		return nil, nil, errors.New("workspace extraction requires a summary model")
+	}
+	worker, err := memory.Open(layout.WorkDir, entries, cache, summary.SummarizeMemory, logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace memory: %w", err)
 	}
