@@ -30,6 +30,9 @@ func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
 		uri := q.Get("uri")
 		out := map[string]any{"status": "ok"}
 		switch r.URL.Path {
+		case "/api/v1/fs/stat":
+			assert.Equal(t, base, uri)
+			out["result"] = map[string]bool{"isDir": true}
 		case "/api/v1/fs/ls":
 			rows := []map[string]any{}
 			if uri == base {
@@ -93,4 +96,38 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 	assert.Empty(t, cache.Snapshot(ctx, now))
 	mode.Store(1)
 	assert.Empty(t, cache.Snapshot(ctx, now))
+}
+
+func TestExistingMissingDayVersusFailedSecondPage(t *testing.T) {
+	for _, exists := range []bool{false, true} {
+		day := time.Date(2026, 12, 16, 0, 0, 0, 0, time.UTC)
+		s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/api/v1/fs/stat":
+				if exists {
+					_, _ = w.Write([]byte(`{"status":"ok","result":{"isDir":true}}`))
+					return
+				}
+			case "/api/v1/fs/ls":
+				if !exists {
+					t.Error("listed a missing directory")
+				}
+				if r.URL.Query().Get("offset") == "" {
+					_, _ = w.Write([]byte(`{"status":"ok","result":[{"name":"saved.md","isDir":false}],"has_more":true}`))
+					return
+				}
+			default:
+				t.Errorf("unexpected endpoint: %s", r.URL.Path)
+			}
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"error","error":{"code":"NOT_FOUND","message":"not found"}}`))
+		})
+		body, err := s.Existing(t.Context(), day)
+		require.Empty(t, body)
+		if exists {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+		}
+	}
 }

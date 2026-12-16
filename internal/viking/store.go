@@ -153,10 +153,20 @@ func (s *Store) collect(ctx context.Context, children []entry) ([]string, error)
 }
 func (s *Store) Existing(ctx context.Context, day time.Time) (string, error) {
 	uri := Day(day)
-	children, e := s.children(ctx, uri)
+	// Only an absent day directory means no existing memories. A failed listing
+	// (including NOT_FOUND on a later page) must abort extraction, not silently
+	// turn a partially read directory into an empty day.
+	dir, e := s.directory(ctx, uri)
 	if Missing(e) {
 		return "", nil
 	}
+	if e != nil {
+		return "", e
+	}
+	if !dir {
+		return "", fmt.Errorf("memory day is not a directory: %s", uri)
+	}
+	children, e := s.children(ctx, uri)
 	if e != nil {
 		return "", e
 	}
