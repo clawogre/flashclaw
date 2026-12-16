@@ -29,7 +29,7 @@ func (source *AuthoredInput) Bounded() *AuthoredInput {
 		return nil
 	}
 	// Omit rather than truncate decision text (for example a trailing hold).
-	if strings.TrimSpace(source.Text) == "" || limit(source.Text) != source.Text {
+	if strings.TrimSpace(source.Text) == "" || boundReplyMetadata(source.Text) != source.Text {
 		return nil
 	}
 	return source

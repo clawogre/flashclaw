@@ -6,6 +6,7 @@ import (
 	"math"
 	"strings"
 	"time"
+	"unicode/utf16"
 
 	"go.uber.org/zap"
 
@@ -226,7 +227,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		initial, hasInitial := ctx.Value(initialUserInputKey{}).(initialUserInput)
 		if initial.begin != nil {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = initial.begin(ctx, s.key, initial.input, limit(target))
+			id, err = initial.begin(ctx, s.key, initial.input, boundReplyMetadata(target))
 		} else if len(imageIDs) != 0 {
 			store, ok := s.store.(interface {
 				BeginImageTurn(context.Context, Key, string, string, []string) (int64, error)
@@ -239,20 +240,20 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 			if groupStore, ok := s.store.(interface {
 				BeginGroupImageTurn(context.Context, Key, string, string, []string, string) (int64, error)
 			}); groupID != "" && ok {
-				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, limit(target), imageIDs, groupID)
+				id, err = groupStore.BeginGroupImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs, groupID)
 			} else {
-				id, err = store.BeginImageTurn(ctx, s.key, storedInput, limit(target), imageIDs)
+				id, err = store.BeginImageTurn(ctx, s.key, storedInput, boundReplyMetadata(target), imageIDs)
 			}
 		} else if store, ok := s.store.(interface {
 			BeginUserTurn(context.Context, Key, UserInput, string) (int64, error)
 		}); ok && hasInitial {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = store.BeginUserTurn(ctx, s.key, initial.input, limit(target))
+			id, err = store.BeginUserTurn(ctx, s.key, initial.input, boundReplyMetadata(target))
 		} else if store, ok := s.store.(interface {
 			BeginTurnWithReplyTarget(context.Context, Key, string, string) (int64, error)
 		}); ok {
 			target, _ := ctx.Value(replyTargetKey{}).(string)
-			id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, limit(target))
+			id, err = store.BeginTurnWithReplyTarget(ctx, s.key, storedInput, boundReplyMetadata(target))
 		} else {
 			id, err = s.store.BeginTurn(ctx, s.key, storedInput)
 		}
@@ -407,4 +408,26 @@ func logTurnPersistence(ctx context.Context, id int64, stage string, err error) 
 	}
 	servicelog.Debug(ctx, "turn persistence", zap.Int64("sqlite_turn_id", id), zap.String("stage", stage),
 		zap.String("outcome", outcome), zap.Error(err))
+}
+
+// boundReplyMetadata preserves the historical quote/provenance budget only.
+func boundReplyMetadata(text string) string {
+	return limitUTF16(text, MaxTextUnits)
+}
+
+func limitUTF16(text string, maxUnits int) string {
+	units, ellipsis := 0, 0
+	for i, r := range text {
+		units += utf16.RuneLen(r)
+		if units == maxUnits {
+			ellipsis = i
+		}
+		if units > maxUnits {
+			if ellipsis == 0 {
+				ellipsis = i
+			}
+			return text[:ellipsis] + "…"
+		}
+	}
+	return text
 }
