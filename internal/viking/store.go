@@ -148,7 +148,7 @@ func (s *Store) collect(ctx context.Context, children []entry) ([]string, error)
 				return nil, e
 			}
 			if len(sub) == 0 {
-				return nil, fmt.Errorf("empty memory resource: %s", child.uri)
+				return nil, fmt.Errorf("%w: %s", errEmptyBody, child.uri)
 			}
 			text, e := s.collect(ctx, sub)
 			if e != nil {
@@ -161,7 +161,7 @@ func (s *Store) collect(ctx context.Context, children []entry) ([]string, error)
 				return nil, e
 			}
 			if strings.TrimSpace(text) == "" {
-				return nil, fmt.Errorf("empty memory file: %s", child.uri)
+				return nil, fmt.Errorf("%w: %s", errEmptyBody, child.uri)
 			}
 			parts = append(parts, text)
 		}
@@ -218,38 +218,12 @@ func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, er
 		if e = os.WriteFile(path, []byte(text), 0600); e != nil {
 			return "", e
 		}
-		result, e := s.client.AddResource(ctx, path, &ov.AddResourceOptions{To: uri})
+		result, e := s.client.AddResource(ctx, path, &ov.AddResourceOptions{To: uri, CreateParent: new(true)})
 		if e != nil {
 			return "", e
 		}
-		root, _ := result["root_uri"].(string)
-		if strings.TrimRight(root, "/") != uri {
-			return "", fmt.Errorf("unexpected OpenViking import destination for %s", uri)
-		}
-		isDir, e := s.directory(ctx, uri)
-		if e != nil {
-			return "", e
-		}
-		if isDir {
-			children, e := s.children(ctx, uri)
-			if e != nil {
-				return "", e
-			}
-			parts, e := s.collect(ctx, children)
-			if e != nil {
-				return "", e
-			}
-			if len(parts) == 0 {
-				return "", errors.New("resource accepted without readable contents")
-			}
-		} else {
-			body, e := s.client.Read(ctx, uri, 0, -1)
-			if e != nil {
-				return "", e
-			}
-			if strings.TrimSpace(body) == "" {
-				return "", errors.New("resource has no readable contents")
-			}
+		if err := s.awaitImport(ctx, uri, text, result); err != nil {
+			return "", err
 		}
 		return uri, nil
 	}
