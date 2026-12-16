@@ -137,6 +137,9 @@ func classifyRichPost(cfg config.Feishu, msg *larkim.EventMessage, in incoming) 
 	if !in.image && !in.hasFileCandidate() && in.postNotice == "" {
 		if parent := value(msg.ParentId); messageID.MatchString(parent) {
 			in.nativeReplyID = parent
+			if in.group && mentioned {
+				in.fileParent = parent
+			}
 		}
 	}
 	return in

@@ -186,6 +186,16 @@ func (qs *questions) route(ctx context.Context, scope feishuScope, in *incoming)
 	return true
 }
 
+func (qs *questions) isActiveCard(scope feishuScope, id string) bool {
+	if qs == nil || id == "" {
+		return false
+	}
+	qs.mu.Lock()
+	defer qs.mu.Unlock()
+	q := qs.active[scope.ChatID]
+	return q != nil && q.scope == scope && q.message == id
+}
+
 // separateText keeps text that closes an active question out of follow-ups.
 func (qs *questions) separateText(scope feishuScope, in incoming) bool {
 	if !in.followUpText() {

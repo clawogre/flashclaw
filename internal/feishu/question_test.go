@@ -174,6 +174,7 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
 					if req.Method == http.MethodGet {
+						assert.Equal(t, "multi", tc.answer, "only the quote after closing the card needs a lookup")
 						id := strings.TrimPrefix(req.URL.Path, messages)
 						assert.Equal(t, "om_card", id)
 						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"items":[{"message_id":%q,"chat_id":%q,"msg_type":"interactive"}]}}`, id, chat)), nil

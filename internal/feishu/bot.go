@@ -64,6 +64,10 @@ type bot struct {
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
 	return func(ctx context.Context, evt *larkim.P2MessageReceiveV1) error {
 		in, notice := classifyMessage(b.cfg, evt)
+		if in.sticker {
+			servicelog.Debug(q.ctx, "Feishu unsupported inbound message", zap.String("message_id", in.id), zap.String("chat_id", in.chat), zap.String("message_type", "sticker"))
+			return nil
+		}
 		if in.id != "" {
 			if scopeFor(b.cfg, in) != scopeFor(q.cfg, in) {
 				return nil
@@ -176,7 +180,19 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	var inboundFiles []stagedFeishuFile
 	filesCommitted := false
-	if in.hasFileCandidate() {
+	if in.extended != nil {
+		inboundFiles, err = b.stageExtendedInbound(ctx, in, key, scope)
+		if errors.Is(err, errFileAlreadyReceived) {
+			completed, outcome = true, nil
+			return
+		}
+		if err != nil {
+			b.reportExtendedInboundFailure(ctx, in, err)
+			return
+		}
+		defer func() { releaseExtendedFiles(inboundFiles, filesCommitted) }()
+	}
+	if in.extended == nil && in.hasFileCandidate() {
 		fileBodies := []*string{in.fileBody}
 		if in.hasPostFiles() {
 			fileBodies = in.postMedia.fileBodies
@@ -399,7 +415,23 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 		modelCtx = conversation.WithInitialAuthoredInput(modelCtx, in.authoredInput())
-		if len(inboundFiles) != 0 {
+		if in.extended != nil {
+			var refs []sqlite.MediaPart
+			var notes []string
+			for _, attachment := range inboundFiles {
+				if attachment.ref != "" {
+					refs = append(refs, sqlite.MediaPart{MessageKey: in.id, Part: len(refs), Kind: "document", FileRef: new(attachment.ref)})
+				}
+				notes = append(notes, attachment.text)
+			}
+			input := conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID}
+			reply, err = session.ReplyWithAttachmentInput(modelCtx, input, strings.Join(notes, "\n\n"),
+				func(ctx context.Context, key conversation.Key, input conversation.UserInput, target string) (int64, error) {
+					id, err := b.scoped.BeginFeishuExtendedMediaTurn(ctx, key, input, target, refs)
+					filesCommitted = err == nil
+					return id, err
+				})
+		} else if len(inboundFiles) != 0 {
 			input := conversation.UserInput{Text: in.text, NativeReplyID: in.fileParent}
 			var notes []string
 			for _, attachment := range inboundFiles {
