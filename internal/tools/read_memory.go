@@ -17,22 +17,28 @@ func (r *Registry) WithMemoryReader(reader MemoryReader) *Registry { r.memory = 
 func (r *Registry) readMemory(ctx context.Context, args string) string {
 	return invoke(args, func(a struct {
 		URIs []string `json:"uris"`
-	}) (any, error) { if r.memory == nil || len(a.URIs) == 0 {
-		return nil, errors.New("read_memory requires a configured reader and at least one URI")
-	}; type item struct {
-		URI   string `json:"uri"`
-		Text  string `json:"text,omitempty"`
-		Error string `json:"error,omitempty"`
-	}; out := make([]item, len(a.URIs)); for i, uri := range a.URIs {
-		if err := ctx.Err(); err != nil {
-			return nil, err
+	}) (any, error) {
+		if r.memory == nil || len(a.URIs) == 0 {
+			return nil, errors.New("read_memory requires a configured reader and at least one URI")
 		}
-		out[i].URI = uri
-		t, e := r.memory.Read(ctx, uri)
-		if e != nil {
-			out[i].Error = e.Error()
-		} else {
-			out[i].Text = t
+		type item struct {
+			URI   string `json:"uri"`
+			Text  string `json:"text,omitempty"`
+			Error string `json:"error,omitempty"`
 		}
-	}; return out, nil })
+		out := make([]item, len(a.URIs))
+		for i, uri := range a.URIs {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			out[i].URI = uri
+			t, e := r.memory.Read(ctx, uri)
+			if e != nil {
+				out[i].Error = e.Error()
+			} else {
+				out[i].Text = t
+			}
+		}
+		return out, nil
+	})
 }
