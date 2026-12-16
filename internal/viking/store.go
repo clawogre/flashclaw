@@ -114,7 +114,7 @@ func (s *Store) children(ctx context.Context, uri string) ([]entry, error) {
 			break
 		}
 		if len(page.Result) == 0 {
-			return nil, errors.New("Viking directory pagination did not advance")
+			return nil, errors.New("directory pagination did not advance")
 		}
 		offset += len(page.Result)
 	}

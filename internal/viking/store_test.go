@@ -50,7 +50,7 @@ func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
 			out["result"] = uri
 		default:
 			t.Errorf("unexpected path %s", r.URL.Path)
-			w.WriteHeader(500)
+			w.WriteHeader(http.StatusInternalServerError)
 			return
 		}
 		_ = json.NewEncoder(w).Encode(out)
@@ -67,9 +67,9 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 		case 0:
 			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": "Summary\n## 目录导航\n- day\n## 使用指引\nRead this"})
 		case 1:
-			http.Error(w, "unavailable", 503)
+			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		case 2:
-			w.WriteHeader(404)
+			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"status":"error","error":{"code":"NOT_FOUND","message":"gone"}}`))
 		}
 	})
