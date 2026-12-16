@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"testing/synctest"
@@ -165,6 +166,11 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 						mu.Unlock()
 						assert.NotEmpty(t, progressUUID)
 						assert.NotEqual(t, progressUUID, body["uuid"])
+						if mode == "final failure" && strings.Contains(body["content"], "final_send_unconfirmed") {
+							record("notice")
+							assert.Contains(t, body["content"], "飞书未确认正文送达")
+							return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_notice","chat_id":%q}}`, scope.ChatID)), nil
+						}
 						if isNotice {
 							record("notice")
 							nodes, err := decodePostNodes(body["content"])
@@ -186,7 +192,7 @@ func TestFeishuClaimedTimerFeedback(t *testing.T) {
 								return tickerFixtureResponse(`{"code":0,"data":{}}`), nil
 							}
 						}
-						return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_post"}}`), nil
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_post","chat_id":%q}}`, scope.ChatID)), nil
 					})))
 				b := bot{cfg: cfg, storage: channels, logger: logger, telemetry: telemetry,
 					cards: newProgressCards(api),

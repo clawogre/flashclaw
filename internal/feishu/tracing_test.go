@@ -333,7 +333,7 @@ func TestFeishuFailureCorrelation(t *testing.T) {
 					if tc.noticeUnconfirmed {
 						return fixtureResponse(http.StatusOK, `{"code":0}`), nil
 					}
-					return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_notice"}}`), nil
+					return fixtureResponse(http.StatusOK, fmt.Sprintf(`{"code":0,"data":{"message_id":"om_notice","chat_id":%q}}`, p.ReceiveID)), nil
 				})))
 			modelCalls := 0
 			backend, err := model.NewOpenAI("https://model.example.invalid/v1", "fixture", key, "fixture prompt",

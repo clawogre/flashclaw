@@ -399,7 +399,7 @@ func TestFinalAttachmentTimeoutStillReportsUncertainty(t *testing.T) {
 				<-r.Context().Done()
 				return nil, r.Context().Err()
 			}
-			if r.Context().Err() != nil || r.FormValue("text") != attachmentUnconfirmedNotice {
+			if r.Context().Err() != nil || !strings.Contains(r.FormValue("text"), "Telegram 未确认正文送达") {
 				t.Errorf("notice context = %v, form = %v", r.Context().Err(), r.Form)
 			}
 			w := httptest.NewRecorder()

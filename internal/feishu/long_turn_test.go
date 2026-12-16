@@ -104,7 +104,7 @@ func TestFeishuLongQueuedTurn(t *testing.T) {
 						assert.Equal(t, "oc_private", body["receive_id"])
 						assert.Equal(t, "post", body["msg_type"])
 						assert.JSONEq(t, richText("Long turn answer"), body["content"])
-						return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_long_turn"}}`), nil
+						return fixtureResponse(http.StatusOK, `{"code":0,"data":{"message_id":"om_longturn","chat_id":"oc_private"}}`), nil
 					}))))
 				b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), model: provider,
 					reply: func(ctx context.Context, in incoming, content string) error {

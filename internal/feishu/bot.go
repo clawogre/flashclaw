@@ -483,6 +483,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
 	defer releaseDelivery()
+	delivery = context.WithValue(delivery, finalPostReceiptKey{}, true)
 	if (claimedShell || restart != nil) && !b.matchesAuthorizedScope(delivery, key, scope) {
 		return
 	}
@@ -783,6 +784,7 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	finish(func() {
 		delivery, releaseDelivery := conversation.FinalDelivery(ctx, savedFinal)
 		defer releaseDelivery()
+		delivery = context.WithValue(delivery, finalPostReceiptKey{}, true)
 		if delivery.Err() != nil {
 			return
 		}
@@ -1010,6 +1012,12 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 		} else {
 			servicelog.Debug(ctx, "shell completion delivery acknowledged", fields...)
 		}
+	}
+	// Non-answer posts retain their existing caller contract. In particular,
+	// startup shell and notice paths have their own receipt handling.
+	if ctx.Value(finalPostReceiptKey{}) == nil && cause == nil && resp != nil && resp.ApiResp != nil &&
+		resp.StatusCode >= 200 && resp.StatusCode < 300 && resp.Success() && id != "" {
+		return nil
 	}
 	return err
 }

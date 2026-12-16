@@ -111,7 +111,7 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 				outcome, reason = "not_attempted", telegramRequestOutcome(receiptErr, false, "")
 			}
 			logBatch("rich_photo_upload", outcome, append(fields, zap.String("reason", reason))...)
-			if err == nil {
+			if _, ok := errors.AsType[*turnprogress.ReplyDeliveryError](receiptErr); !ok {
 				receiptErr = &turnprogress.ReplyDeliveryError{Outcome: "unconfirmed", Cause: receiptErr}
 			}
 			return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", receiptErr)

@@ -114,7 +114,11 @@ func sendLoggedFinalReply(ctx context.Context, k conversation.Key, onAttempt fun
 		// Do not expose a successful-looking receipt as an upstream error.
 		original = ""
 	}
-	logTelegramReplyReceipt(ctx, k, "rich", verdict, m, fields...)
+	logOutcome := verdict
+	if attempts != 0 && outcome == "canceled" {
+		logOutcome = outcome
+	}
+	logTelegramReplyReceipt(ctx, k, "rich", logOutcome, m, append(fields, zap.String("delivery_status", verdict))...)
 	return m, attempts, &turnprogress.ReplyDeliveryError{Outcome: verdict, Original: original, Cause: err}
 }
 

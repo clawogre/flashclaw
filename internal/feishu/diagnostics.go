@@ -62,6 +62,7 @@ func (b bot) reportFinalFailure(err error) {
 }
 
 type finalPostResponseKey struct{}
+type finalPostReceiptKey struct{}
 
 func captureFinalPostResponse(req *http.Request, resp *http.Response, err error) (*http.Response, error) {
 	if capture, ok := req.Context().Value(finalPostResponseKey{}).(*turnprogress.ReplyResponse); ok &&
@@ -83,9 +84,13 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *turn
 		}
 		if cause == nil && status >= 200 && status < 300 && resp.Success() {
 			switch {
+			case id == "":
+				reason = "receipt_unconfirmed"
 			case !messageID.MatchString(id):
 				reason = "invalid_message_id"
-			case actualChat != "" && actualChat != chat:
+			case actualChat == "":
+				reason = "receipt_chat_missing"
+			case actualChat != chat:
 				reason = "receipt_chat_mismatch"
 			default:
 				return id, actualChat, "", nil
@@ -136,7 +141,7 @@ func (b bot) reportReplyDeliveryFailure(ctx context.Context, chat, uuidKey, turn
 	}
 	request, cancel := context.WithTimeout(ctx, timeoutNoticeLimit)
 	defer cancel()
-	if err := send(request, plainPost(text)); err != nil {
+	if err := send(context.WithValue(request, finalPostReceiptKey{}, true), plainPost(text)); err != nil {
 		result := "unconfirmed"
 		if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
 			result = failure.Outcome
