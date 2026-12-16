@@ -32,7 +32,7 @@ var (
 
 type artifactRequestKey struct{}
 
-// The formal message was acknowledged; only the attachment status notice failed.
+// Only the attachment status notice failed; this is not a formal reply error.
 type artifactStatusNoticeError struct{ cause error }
 
 func (e *artifactStatusNoticeError) Error() string { return "Feishu attachment status notice failed" }
@@ -142,11 +142,17 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 	for _, file := range files {
 		allImages = allImages && file.kind == "image"
 	}
+	strict := ctx.Value(finalPostReceiptKey{}) != nil
 	report := func() error {
-		if !authorize() {
-			return errArtifactRejected
+		err := errArtifactRejected
+		if authorize() {
+			err = createPost(ctx, b.artifactAPI, in.chat, key+"\x00artifact_status", artifactReport("附件投递结果", files))
 		}
-		return createPost(ctx, b.artifactAPI, in.chat, key+"\x00artifact_status", artifactReport("附件投递结果", files))
+		if strict && err != nil {
+			b.artifactReceiptLogger(in).Debug("Feishu attachment status notice failed", zap.Error(err))
+			return &artifactStatusNoticeError{cause: err}
+		}
+		return err
 	}
 	upload := func(i int) bool {
 		if !authorize() {
@@ -210,16 +216,10 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 				}
 			}
 			if !allConfirmed {
-				if ctx.Value(finalPostReceiptKey{}) != nil {
-					reportErr := report()
-					if err != nil {
-						// A successful attachment status message is not a receipt for the answer.
-						return errors.Join(err, reportErr)
-					}
-					if reportErr != nil {
-						return &artifactStatusNoticeError{cause: reportErr}
-					}
-					return nil
+				if strict && err != nil {
+					// A status notice cannot change the answer's delivery outcome.
+					_ = report()
+					return err
 				}
 				if _, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
 					return err
@@ -234,7 +234,11 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 	}
 	if strings.TrimSpace(reply) != "" {
 		if err := b.reply(ctx, in, richText(reply)); err != nil {
-			return errors.Join(err, report())
+			reportErr := report()
+			if strict {
+				return err
+			}
+			return errors.Join(err, reportErr)
 		}
 	}
 	for i := range files {
@@ -351,13 +355,9 @@ func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, 
 			logger.Debug("Feishu artifact publish result", zap.String("outcome", "rejected"))
 			return "", &turnprogress.ReplyDeliveryError{Outcome: "rejected", Original: string(resp.RawBody), Cause: errArtifactRejected}
 		}
-		if resp.Code == 230001 {
-			// Only a content-specific rejection licenses another representation.
-			switch strings.ToLower(strings.TrimSpace(resp.Msg)) {
-			case "invalid post content", "your request contains an invalid request parameter, ext=invalid post content":
-				logger.Debug("Feishu artifact publish result", zap.String("outcome", "post_format_rejected"))
-				return "", errArtifactPostFormat
-			}
+		if isCombinedPostFormatRejection(resp) {
+			logger.Debug("Feishu artifact publish result", zap.String("outcome", "post_format_rejected"))
+			return "", errArtifactPostFormat
 		}
 	}
 	if rejection {
@@ -377,14 +377,31 @@ func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, 
 	return "", errArtifactUnconfirmed
 }
 
+// Only a confirmed, content-specific format rejection licenses another representation.
+func isCombinedPostFormatRejection(resp *larkim.CreateMessageResp) bool {
+	if resp.Code != 230001 {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(resp.Msg)) {
+	case "invalid post content", "your request contains an invalid request parameter, ext=invalid post content":
+		return true
+	default:
+		return false
+	}
+}
+
 // Validate the message itself before examining any embedded image receipts.
 func publishCombinedReply(ctx context.Context, api *lark.Client, logger *zap.Logger, chat, uuidKey, content string) (string, error) {
-	var response turnprogress.ReplyResponse
+	var response finalPostResponse
 	resp, cause := requestMessage(context.WithValue(ctx, finalPostResponseKey{}, &response), api, chat, uuidKey, "post", content)
 	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat)
 	outcome := "acknowledged"
 	if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](err); ok {
 		outcome = failure.Outcome
+	}
+	if cause == nil && outcome == "rejected" && isCombinedPostFormatRejection(resp) {
+		logger.Debug("Feishu artifact publish result", zap.String("outcome", "post_format_rejected"))
+		return "", errArtifactPostFormat
 	}
 	logger.Debug("Feishu artifact publish result", zap.String("outcome", outcome), zap.String("reason", reason),
 		zap.String("message_id", id), zap.String("receipt_chat_id", actualChat))

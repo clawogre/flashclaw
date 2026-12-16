@@ -988,7 +988,7 @@ func createPost(ctx context.Context, api *lark.Client, chat, uuidKey, content st
 	digest := sha256.Sum256([]byte(uuidKey))
 	fields := []zap.Field{zap.String("chat_id", chat), zap.String("request_uuid", hex.EncodeToString(digest[:16]))}
 	servicelog.Debug(ctx, "Feishu post delivery", append(fields, zap.String("outcome", "attempted"))...)
-	var response turnprogress.ReplyResponse
+	var response finalPostResponse
 	request := context.WithValue(ctx, finalPostResponseKey{}, &response)
 	resp, cause := requestMessage(request, api, chat, uuidKey, "post", content)
 	id, actualChat, reason, err := checkPostReceipt(resp, cause, &response, chat)

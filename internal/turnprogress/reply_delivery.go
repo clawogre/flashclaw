@@ -31,17 +31,23 @@ type ReplyResponse struct {
 func (r *ReplyResponse) Capture(resp *http.Response) (*http.Response, error) {
 	data, err := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	r.mu.Lock()
-	r.status, r.complete, r.body = resp.StatusCode, err == nil && utf8.Valid(data), ""
-	if r.complete {
-		r.body = string(data)
-	}
-	r.mu.Unlock()
+	r.Record(resp.StatusCode, data, err == nil)
 	if err != nil {
 		return nil, err
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(data))
 	return resp, nil
+}
+
+// Record uses bytes already read by the transport. Incomplete data is never
+// kept as the original error.
+func (r *ReplyResponse) Record(status int, data []byte, complete bool) {
+	r.mu.Lock()
+	r.status, r.complete, r.body = status, complete && utf8.Valid(data), ""
+	if r.complete {
+		r.body = string(data)
+	}
+	r.mu.Unlock()
 }
 
 func (r *ReplyResponse) Result() (status int, body string, complete bool) {

@@ -745,3 +745,89 @@ func TestScopedTelegramInboundRecreatesParents(t *testing.T) {
 		})
 	}
 }
+
+func TestTelegramMediaResponseCaptureRespectsReadLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name, method                  string
+		status                        int
+		richPhoto, knownLength, small bool
+	}{
+		{name: "rich photo", method: "sendRichMessage", status: 200, richPhoto: true},
+		{name: "diagnostic file", method: "sendDocument", status: 400},
+		{name: "rate limited rich text", method: "sendRichMessage", status: 429},
+		{name: "declared oversize", method: "sendDocument", status: 400, knownLength: true},
+		{name: "complete in limit", method: "sendDocument", status: 400, small: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const exact = " {\"ok\":false,\"error_code\":400,\"description\":\"fixture\"}\n"
+			body := exact
+			if !tc.small {
+				body += strings.Repeat(" ", 2*maxMediaAPIResponse)
+			}
+			var read int
+			var closed bool
+			length := int64(-1)
+			if tc.knownLength {
+				length = int64(len(body))
+			}
+			attempt := new(outboxAttempt)
+			capture := &telegramSendResponse{method: tc.method}
+			ctx := context.WithValue(t.Context(), outboxAttemptKey{}, attempt)
+			ctx = context.WithValue(ctx, telegramSendResponseKey{}, capture)
+			if tc.richPhoto {
+				ctx = context.WithValue(ctx, richPhotoUploadKey{}, true)
+			}
+			client := mediaAPIClient{&http.Client{Transport: finalReplyTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: tc.status, ContentLength: length,
+					Body: &countedMediaResponse{Reader: strings.NewReader(body), read: &read, closed: &closed}}, nil
+			})}}
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://bot-api.invalid/"+tc.method, http.NoBody)
+			require.NoError(t, err)
+			resp, err := client.Do(req)
+			assert.True(t, closed)
+			status, original, complete := capture.result()
+			assert.Equal(t, tc.status, status)
+			if tc.small {
+				require.NoError(t, err)
+				defer resp.Body.Close()
+				data, err := io.ReadAll(resp.Body)
+				require.NoError(t, err)
+				assert.Equal(t, exact, string(data))
+				assert.Equal(t, len(exact), read)
+				assert.True(t, complete)
+				assert.Equal(t, exact, original)
+				return
+			}
+			require.Error(t, err)
+			assert.Nil(t, resp)
+			assert.False(t, complete)
+			assert.Empty(t, original)
+			assert.False(t, attempt.verified429)
+			outcome, diagnostic, _ := classifyTelegramSendFailure(err, 1, status, original, complete)
+			assert.Equal(t, "unconfirmed", outcome)
+			assert.Empty(t, diagnostic)
+			if tc.knownLength {
+				assert.Zero(t, read)
+			} else {
+				assert.Equal(t, maxMediaAPIResponse+1, read)
+			}
+		})
+	}
+}
+
+type countedMediaResponse struct {
+	io.Reader
+	read   *int
+	closed *bool
+}
+
+func (r *countedMediaResponse) Read(p []byte) (int, error) {
+	n, err := r.Reader.Read(p)
+	*r.read += n
+	return n, err
+}
+
+func (r *countedMediaResponse) Close() error {
+	*r.closed = true
+	return nil
+}

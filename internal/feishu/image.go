@@ -166,8 +166,7 @@ func (c *imageBoundHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	if artifact, _ := req.Context().Value(artifactRequestKey{}).(bool); artifact {
 		client := c.ordinary
 		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		resp, err := client.Do(req)
-		resp, err = captureFinalPostResponse(req, resp, err)
+		resp, err := sendWithFinalPostCapture(&client, req)
 		captureArtifactResponse(req, resp, err)
 		return resp, err
 	}
@@ -179,8 +178,7 @@ func (c *imageBoundHTTPClient) Do(req *http.Request) (*http.Response, error) {
 	case req.Method == http.MethodGet && fileParentPath.MatchString(req.URL.EscapedPath()):
 		limit, unavailable, tooLarge = maxMessageBody*2, errFileUnavailable, errFileDownloadLimit
 	default:
-		resp, err := c.ordinary.Do(req)
-		return captureFinalPostResponse(req, resp, err)
+		return sendWithFinalPostCapture(&c.ordinary, req)
 	}
 	resp, err := c.image.Do(req)
 	if err != nil {

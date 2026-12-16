@@ -11,11 +11,15 @@ import (
 	"strings"
 	"testing"
 
+	lark "github.com/larksuite/oapi-sdk-go/v3"
+	"github.com/stretchr/testify/assert"
+
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/model"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/turnprogress"
 )
@@ -172,4 +176,47 @@ func TestFeishuProviderOriginalThroughOrdinaryAndTimerTurns(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestFeishuFinalPostRetryDoesNotReuseExpiredCredentialResponse(t *testing.T) {
+	const firstBody = `{"code":99991663,"msg":"expired first credential fixture"}`
+	const chat = "oc_retry_receipt"
+	var posts int
+	transport := imageTestTransport(func(req *http.Request) (*http.Response, error) {
+		switch req.URL.Path {
+		case "/open-apis/auth/v3/tenant_access_token/internal":
+			return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
+		case "/open-apis/im/v1/messages":
+			posts++
+			if posts == 1 {
+				resp := tickerFixtureResponse(firstBody)
+				resp.StatusCode = http.StatusUnauthorized
+				return resp, nil
+			}
+			return nil, context.DeadlineExceeded
+		default:
+			return nil, fmt.Errorf("unexpected fixture path: %s", req.URL.Path)
+		}
+	})
+	api := lark.NewClient("cli_final_post_retry_fixture", "synthetic",
+		lark.WithOpenBaseUrl("https://retry.test.invalid"), lark.WithLogger(quietSDK{}),
+		lark.WithHttpClient(newImageBoundHTTPClient(transport)))
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(core)
+	ctx := servicelog.WithLogger(context.WithValue(t.Context(), finalPostReceiptKey{}, true), logger)
+	err := createPost(ctx, api, chat, "retry-fixture", richText("fixture final"))
+	require.Equal(t, 2, posts)
+	var failure *turnprogress.ReplyDeliveryError
+	require.ErrorAs(t, err, &failure)
+	assert.Equal(t, "unconfirmed", failure.Outcome)
+	assert.Empty(t, failure.Original)
+	receipts := logs.FilterMessage("Feishu post delivery").FilterField(zap.String("outcome", "unconfirmed")).All()
+	require.Len(t, receipts, 1)
+	assert.EqualValues(t, 0, receipts[0].ContextMap()["http_status"])
+	var notice string
+	b := bot{logger: logger}
+	b.reportReplyDeliveryFailure(ctx, chat, "notice", "turn-fixture", err, func(context.Context) bool { return true },
+		func(_ context.Context, post string) error { notice = post; return nil })
+	assert.Contains(t, notice, "飞书未确认正文送达")
+	assert.NotContains(t, notice, "expired first credential fixture")
 }

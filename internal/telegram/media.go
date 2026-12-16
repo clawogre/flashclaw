@@ -280,22 +280,29 @@ func (c mediaAPIClient) Do(req *http.Request) (*http.Response, error) {
 	if attempt != nil {
 		attempt.status = resp.StatusCode
 	}
-	if response != nil {
-		resp, err = response.Capture(resp)
-		if err != nil {
-			return nil, &telegramTransportError{err}
-		}
-	}
 	checkThrottle := attempt != nil && resp.StatusCode == http.StatusTooManyRequests
 	if !upload && method != "getFile" && !checkThrottle {
+		if response != nil {
+			resp, err = response.Capture(resp)
+			if err != nil {
+				return nil, &telegramTransportError{err}
+			}
+		}
 		return resp, nil
 	}
 	defer resp.Body.Close()
 	if (resp.StatusCode >= 300 && resp.StatusCode < 400) || resp.ContentLength > maxMediaAPIResponse {
+		if response != nil {
+			response.Record(resp.StatusCode, nil, false)
+		}
 		return nil, errors.New("invalid Telegram media API response")
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxMediaAPIResponse+1))
-	if err != nil || len(data) > maxMediaAPIResponse {
+	complete := err == nil && len(data) <= maxMediaAPIResponse
+	if response != nil {
+		response.Record(resp.StatusCode, data, complete)
+	}
+	if !complete {
 		return nil, errors.New("invalid Telegram media API response")
 	}
 	if checkThrottle {

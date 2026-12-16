@@ -64,15 +64,36 @@ func (b bot) reportFinalFailure(err error) {
 type finalPostResponseKey struct{}
 type finalPostReceiptKey struct{}
 
-func captureFinalPostResponse(req *http.Request, resp *http.Response, err error) (*http.Response, error) {
-	if capture, ok := req.Context().Value(finalPostResponseKey{}).(*turnprogress.ReplyResponse); ok &&
-		err == nil && resp != nil && req.Method == http.MethodPost && req.URL.Path == "/open-apis/im/v1/messages" {
+// The SDK calls Do synchronously, including when retrying a message POST.
+// Each attempt owns its response, and a timeout leaves the last slot empty.
+type finalPostResponse struct{ last *turnprogress.ReplyResponse }
+
+func (r *finalPostResponse) Result() (status int, body string, complete bool) {
+	if r.last == nil {
+		return 0, "", false
+	}
+	return r.last.Result()
+}
+
+func beginFinalPostAttempt(req *http.Request) *turnprogress.ReplyResponse {
+	capture, _ := req.Context().Value(finalPostResponseKey{}).(*finalPostResponse)
+	if capture == nil || req.Method != http.MethodPost || req.URL.Path != "/open-apis/im/v1/messages" {
+		return nil
+	}
+	capture.last = new(turnprogress.ReplyResponse)
+	return capture.last
+}
+
+func sendWithFinalPostCapture(client *http.Client, req *http.Request) (*http.Response, error) {
+	capture := beginFinalPostAttempt(req)
+	resp, err := client.Do(req)
+	if capture != nil && err == nil && resp != nil {
 		return capture.Capture(resp)
 	}
 	return resp, err
 }
 
-func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *turnprogress.ReplyResponse, chat string) (id, actualChat, reason string, err error) {
+func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *finalPostResponse, chat string) (id, actualChat, reason string, err error) {
 	_, original, _ := capture.Result()
 	if resp != nil && resp.ApiResp != nil {
 		status := resp.StatusCode
