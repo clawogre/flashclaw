@@ -2,6 +2,7 @@ package telegram
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"image"
@@ -24,9 +25,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
 
@@ -115,26 +118,25 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 	for _, tc := range []struct {
 		name, body string
 		status     int
-		fallback   bool
-		uncertain  bool
+		outcome    string
 		photoOnly  bool
 	}{
 		{name: "success", status: 200, body: richOK},
-		{name: "explicit rejection", status: 400, body: rejected, fallback: true},
-		{name: "unsupported method", status: 404, body: unavailable, fallback: true},
-		{name: "generic not found", status: 404, body: `{"ok":false,"error_code":404,"description":"Not Found"}`, uncertain: true},
-		{name: "rate limit", status: 429, body: `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":60}}`, uncertain: true},
-		{name: "bad HTTP status with bad request body", status: 500, body: rejected, uncertain: true},
-		{name: "successful HTTP status with bad request body", status: 200, body: rejected, uncertain: true},
-		{name: "no explicit ok", status: 400, body: `{"error_code":400,"description":"Bad Request"}`, uncertain: true},
-		{name: "conflicting ok", status: 400, body: `{"ok":true,"ok":false,"error_code":400,"description":"Bad Request"}`, uncertain: true},
-		{name: "rejection with result", status: 400, body: `{"ok":false,"error_code":400,"description":"Bad Request","result":{"message_id":42}}`, uncertain: true},
-		{name: "success with no message", status: 200, body: `{"ok":true,"result":{}}`, uncertain: true},
-		{name: "successful text without confirmed photos", status: 200, body: valid, uncertain: true, photoOnly: true},
-		{name: "success with wrong topic", status: 200, body: `{"ok":true,"result":{"message_id":50,"message_thread_id":987}}`, uncertain: true},
-		{name: "malformed", status: 400, body: "<html>private transport contents</html>", uncertain: true},
-		{name: "oversized", status: 200, body: strings.Repeat(" ", maxMediaAPIResponse+1), uncertain: true},
-		{name: "connection interrupted", uncertain: true},
+		{name: "explicit rejection", status: 400, body: rejected, outcome: "rejected"},
+		{name: "unsupported method", status: 404, body: unavailable, outcome: "rejected"},
+		{name: "generic not found", status: 404, body: `{"ok":false,"error_code":404,"description":"Not Found"}`, outcome: "rejected"},
+		{name: "rate limit", status: 429, body: `{"ok":false,"error_code":429,"description":"Too Many Requests","parameters":{"retry_after":60}}`, outcome: "rejected"},
+		{name: "bad HTTP status with bad request body", status: 500, body: rejected, outcome: "unconfirmed"},
+		{name: "successful HTTP status with bad request body", status: 200, body: rejected, outcome: "unconfirmed"},
+		{name: "no explicit ok", status: 400, body: `{"error_code":400,"description":"Bad Request"}`, outcome: "unconfirmed"},
+		{name: "conflicting ok", status: 400, body: `{"ok":true,"ok":false,"error_code":400,"description":"Bad Request"}`, outcome: "unconfirmed"},
+		{name: "rejection with result", status: 400, body: `{"ok":false,"error_code":400,"description":"Bad Request","result":{"message_id":42}}`, outcome: "unconfirmed"},
+		{name: "success with no message", status: 200, body: `{"ok":true,"result":{}}`, outcome: "unconfirmed"},
+		{name: "successful text without confirmed photos", status: 200, body: valid, outcome: "unconfirmed", photoOnly: true},
+		{name: "success with wrong topic", status: 200, body: `{"ok":true,"result":{"message_id":50,"message_thread_id":987}}`, outcome: "unconfirmed"},
+		{name: "malformed", status: 400, body: "<html>private transport contents</html>", outcome: "unconfirmed"},
+		{name: "oversized", status: 200, body: strings.Repeat(" ", maxMediaAPIResponse+1), outcome: "unconfirmed"},
+		{name: "request timed out", outcome: "unconfirmed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var methods []string
@@ -177,33 +179,64 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 						t.Errorf("rich Markdown = %q, want %q", rich.Markdown, wantMarkdown)
 					}
 					if tc.status == 0 {
-						return nil, io.ErrUnexpectedEOF
+						return nil, context.DeadlineExceeded
 					}
 					w.WriteHeader(tc.status)
 					_, _ = io.WriteString(w, tc.body)
 				case "sendMessage":
-					if tc.photoOnly {
-						assert.Equal(t, attachmentUnconfirmedNotice, r.FormValue("text"))
-					} else {
-						assert.Contains(t, r.FormValue("text"), "FlashClaw 未完成本轮")
+					text := r.FormValue("text")
+					switch {
+					case tc.photoOnly:
+						assert.Equal(t, attachmentUnconfirmedNotice, text)
+					case tc.outcome == "rejected":
+						assert.Contains(t, text, "Telegram 拒绝发送正文")
+						assert.Contains(t, text, photoAttachmentRejectedNotice)
+						assert.NotContains(t, text, "附件可能已送达")
+					default:
+						assert.Contains(t, text, "Telegram 未确认正文送达")
+						assert.Contains(t, text, attachmentUnconfirmedNotice)
 					}
-					assert.NotContains(t, r.FormValue("text"), prose)
+					assert.NotContains(t, text, prose)
 					_, _ = io.WriteString(w, valid)
 				default:
 					t.Fatalf("unexpected Bot API method %s", method)
 				}
 				return w.Result(), nil
 			})
-			ok := deliverTurn(t.Context(), b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", zap.NewNop())
+			core, logs := observer.New(zap.DebugLevel)
+			logger := zap.New(core)
+			ctx := servicelog.WithLogger(t.Context(), logger)
+			ok := deliverTurn(ctx, b, k, "answer", finalReply{text: prose, media: media, attachments: files}, nil, "", logger)
 			want := []string{"sendRichMessage"}
-			if tc.fallback || tc.uncertain {
+			outcome := tc.outcome
+			if outcome == "" {
+				outcome = "acknowledged"
+			} else {
 				want = append(want, "sendMessage")
 			}
-			if !slices.Equal(methods, want) || ok == (tc.fallback || tc.uncertain) {
-				t.Fatalf("delivery outcome = %t, methods = %v, want %v", ok, methods, want)
-			}
+			assert.Equal(t, want, methods)
+			assert.Equal(t, tc.outcome == "", ok)
+			assert.Equal(t, 1, logs.FilterMessage("Telegram attachment batch").FilterField(zap.String("stage", "rich_photo_upload")).FilterField(zap.String("outcome", outcome)).Len())
 		})
 	}
+}
+
+func TestRichPhotoAttachmentNotAttempted(t *testing.T) {
+	jpeg, _ := testAttachmentPhotos(t)
+	media := attachmentTestWorkspace(t, map[string]string{"one.jpg": jpeg})
+	core, logs := observer.New(zap.DebugLevel)
+	logger := zap.New(core)
+	ctx := servicelog.WithLogger(t.Context(), logger)
+	ctx = context.WithValue(ctx, finalReplyAccessKey{}, func(context.Context) bool { return false })
+	b := attachmentTestBot(t, func(method string, _ *http.Request) (*http.Response, error) {
+		t.Errorf("unexpected request: %s", method)
+		return nil, io.ErrUnexpectedEOF
+	})
+	key := conversation.Key{ChatID: -1001234, ThreadID: 42}
+	notice, err := media.sendFinalAttachments(ctx, b, key, "test answer", []outboundAttachment{{"photo", "media/outbound/one.jpg", ""}}, logger)
+	require.ErrorIs(t, err, errTelegramReplyAccessChanged)
+	assert.Equal(t, attachmentNotStartedNotice, notice)
+	assert.Equal(t, 1, logs.FilterMessage("Telegram attachment batch").FilterField(zap.String("outcome", "not_attempted")).Len())
 }
 
 func TestFinalDocumentAttachmentDelivery(t *testing.T) {

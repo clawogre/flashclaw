@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
 	"strings"
@@ -130,7 +131,7 @@ func classifyTelegramSendFailure(err error, attempts, status int, original strin
 		Code   json.RawMessage `json:"error_code"`
 		Result json.RawMessage `json:"result"`
 	}
-	hasOK := complete && json.Unmarshal([]byte(original), &response) == nil && response.OK != nil
+	hasOK := complete && jsonv2.Unmarshal([]byte(original), &response) == nil && response.OK != nil
 	if hasOK && *response.OK {
 		// The status can make delivery uncertain, but the receipt is not an
 		// error body and may contain the entire answer and chat metadata.

@@ -88,9 +88,10 @@ func beginFinalPostAttempt(req *http.Request) *turnprogress.ReplyResponse {
 func sendWithFinalPostCapture(client *http.Client, req *http.Request) (*http.Response, error) {
 	capture := beginFinalPostAttempt(req)
 	resp, err := client.Do(req)
-	if capture != nil && err == nil && resp != nil {
-		return capture.Capture(resp)
+	if capture != nil && err == nil && resp != nil && resp.StatusCode != http.StatusGatewayTimeout {
+		resp, err = capture.Capture(resp)
 	}
+	captureArtifactResponse(req, resp, err, capture)
 	return resp, err
 }
 

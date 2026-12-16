@@ -561,32 +561,49 @@ func artifactAttemptFields(attempt *artifactHTTPAttempt, reason string) []zap.Fi
 	return fields
 }
 
-func captureArtifactResponse(req *http.Request, resp *http.Response, err error) {
+func captureArtifactResponse(req *http.Request, resp *http.Response, err error, final *turnprogress.ReplyResponse) {
 	capture, _ := req.Context().Value(artifactResponseKey{}).(*artifactResponseCapture)
-	if capture == nil || req.Method != http.MethodPost || req.URL.Path != "/open-apis/im/v1/messages" {
+	if req.Method != http.MethodPost || req.URL.Path != "/open-apis/im/v1/messages" {
 		return
 	}
 	if err != nil || resp == nil {
-		capture.transportError(err)
+		if capture != nil {
+			capture.transportError(err)
+		}
 		return
 	}
-	attempt := capture.beginResponse(resp)
+	var attempt *artifactHTTPAttempt
+	if capture != nil {
+		attempt = capture.beginResponse(resp)
+	}
+	if resp.StatusCode == http.StatusGatewayTimeout && (final != nil || attempt != nil) {
+		// The SDK closes 504 bodies without reading them. Read once under the
+		// HTTP client's deadline, with the same byte limit as artifact logs.
+		var data []byte
+		var readErr error
+		if resp.Body != nil {
+			data, readErr = io.ReadAll(io.LimitReader(resp.Body, maxMessageBody+1))
+			_ = resp.Body.Close()
+			resp.Body = http.NoBody
+		}
+		truncated := len(data) > maxMessageBody
+		if final != nil {
+			final.Record(resp.StatusCode, data, readErr == nil && !truncated)
+		}
+		if attempt != nil {
+			if truncated {
+				data = data[:maxMessageBody]
+			}
+			attempt.finish(data, truncated, readErr)
+			attempt.logResponse(capture.logger)
+		}
+		return
+	}
+	if attempt == nil {
+		return
+	}
 	if resp.Body == nil {
 		attempt.finish(nil, false, nil)
-		attempt.logResponse(capture.logger)
-		return
-	}
-	if resp.StatusCode == http.StatusGatewayTimeout {
-		// The pinned SDK closes 504 bodies without reading them. Consume the
-		// bounded gateway payload at the HTTP boundary before it is discarded.
-		data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxMessageBody+1))
-		truncated := len(data) > maxMessageBody
-		if truncated {
-			data = data[:maxMessageBody]
-		}
-		_ = resp.Body.Close()
-		resp.Body = io.NopCloser(bytes.NewReader(nil))
-		attempt.finish(data, truncated, readErr)
 		attempt.logResponse(capture.logger)
 		return
 	}

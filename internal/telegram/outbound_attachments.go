@@ -20,13 +20,15 @@ import (
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 const (
-	attachmentValidationNotice  = "⚠️ 未发送附件。请检查附件指令中的原始文件路径、文件类型和大小。"
-	attachmentContextNotice     = "⚠️ 未发送附件。请在当前 Telegram 话题中直接提出发送请求。"
-	attachmentNotStartedNotice  = "⚠️ 附件未发送（未发起上传）。"
-	attachmentUnconfirmedNotice = "⚠️ Telegram 未确认附件发送结果。部分或全部附件可能已送达，请先检查当前聊天或话题。"
+	attachmentValidationNotice    = "⚠️ 未发送附件。请检查附件指令中的原始文件路径、文件类型和大小。"
+	attachmentContextNotice       = "⚠️ 未发送附件。请在当前 Telegram 话题中直接提出发送请求。"
+	attachmentNotStartedNotice    = "⚠️ 附件未发送（未发起上传）。"
+	photoAttachmentRejectedNotice = "⚠️ 照片未发送（Telegram 拒绝整条图文消息）。"
+	attachmentUnconfirmedNotice   = "⚠️ Telegram 未确认附件发送结果。部分或全部附件可能已送达，请先检查当前聊天或话题。"
 )
 
 // The rich message was acknowledged, but its photo blocks were not confirmed.
@@ -111,15 +113,21 @@ func (m *mediaTransport) sendFinalAttachments(ctx context.Context, b *bot.Bot, k
 				zap.Int("receipt_thread_id", msg.MessageThreadID), zap.Int("confirmed_photo_blocks", photos))
 		}
 		if receiptErr != nil {
-			outcome := "unconfirmed"
-			if attempts == 0 {
-				outcome, reason = "not_attempted", telegramRequestOutcome(receiptErr, false, "")
+			outcome, notice := "unconfirmed", attachmentUnconfirmedNotice
+			if failure, ok := errors.AsType[*turnprogress.ReplyDeliveryError](receiptErr); ok {
+				switch failure.Outcome {
+				case "rejected":
+					outcome, notice = "rejected", photoAttachmentRejectedNotice
+				case "not_attempted":
+					outcome, notice = "not_attempted", attachmentNotStartedNotice
+					reason = telegramRequestOutcome(receiptErr, false, "")
+				}
 			}
 			logBatch("rich_photo_upload", outcome, append(fields, zap.String("reason", reason))...)
 			if err == nil {
 				return attachmentUnconfirmedNotice, &richPhotoReceiptError{cause: receiptErr}
 			}
-			return attachmentUnconfirmedNotice, fmt.Errorf("send rich photo reply: %w", receiptErr)
+			return notice, fmt.Errorf("send rich photo reply: %w", receiptErr)
 		}
 		logBatch("rich_photo_upload", "acknowledged", fields...)
 		return "", nil
