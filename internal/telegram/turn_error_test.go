@@ -534,11 +534,12 @@ func TestTurnErrorLogsDiagnosticUploadAndNoticeSeparately(t *testing.T) {
 				calls = append(calls, method)
 				checkAttachmentTopic(t, method, r, key)
 				w := httptest.NewRecorder()
-				if method == "sendDocument" {
+				switch method {
+				case "sendDocument":
 					file := testMultipartFile(t, r, "document")
 					assert.Equal(t, turnprogress.TurnErrorFilename, file.name)
 					assert.Equal(t, original, file.content)
-				} else if method == "sendMessage" {
+				case "sendMessage":
 					if fail == "sendDocument" {
 						assert.Contains(t, r.FormValue("text"), "未能确认原始错误附件已送达")
 					} else {
