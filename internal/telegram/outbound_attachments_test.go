@@ -117,6 +117,7 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 		status     int
 		fallback   bool
 		uncertain  bool
+		photoOnly  bool
 	}{
 		{name: "success", status: 200, body: richOK},
 		{name: "explicit rejection", status: 400, body: rejected, fallback: true},
@@ -129,7 +130,7 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 		{name: "conflicting ok", status: 400, body: `{"ok":true,"ok":false,"error_code":400,"description":"Bad Request"}`, uncertain: true},
 		{name: "rejection with result", status: 400, body: `{"ok":false,"error_code":400,"description":"Bad Request","result":{"message_id":42}}`, uncertain: true},
 		{name: "success with no message", status: 200, body: `{"ok":true,"result":{}}`, uncertain: true},
-		{name: "successful text without confirmed photos", status: 200, body: valid, uncertain: true},
+		{name: "successful text without confirmed photos", status: 200, body: valid, uncertain: true, photoOnly: true},
 		{name: "success with wrong topic", status: 200, body: `{"ok":true,"result":{"message_id":50,"message_thread_id":987}}`, uncertain: true},
 		{name: "malformed", status: 400, body: "<html>private transport contents</html>", uncertain: true},
 		{name: "oversized", status: 200, body: strings.Repeat(" ", maxMediaAPIResponse+1), uncertain: true},
@@ -181,7 +182,11 @@ func TestFinalPhotoAttachmentDelivery(t *testing.T) {
 					w.WriteHeader(tc.status)
 					_, _ = io.WriteString(w, tc.body)
 				case "sendMessage":
-					assert.Contains(t, r.FormValue("text"), "FlashClaw 未完成本轮")
+					if tc.photoOnly {
+						assert.Equal(t, attachmentUnconfirmedNotice, r.FormValue("text"))
+					} else {
+						assert.Contains(t, r.FormValue("text"), "FlashClaw 未完成本轮")
+					}
 					assert.NotContains(t, r.FormValue("text"), prose)
 					_, _ = io.WriteString(w, valid)
 				default:

@@ -350,7 +350,10 @@ func confirmRichPhotos(k conversation.Key, msg *models.Message, count int, err e
 		return "request_failed", 0, err
 	}
 	if !acknowledgesTopic(msg, k) {
-		return attachmentReceiptMismatch(k, msg), 0, errTelegramUnconfirmed
+		if err == nil {
+			err = errTelegramUnconfirmed
+		}
+		return attachmentReceiptMismatch(k, msg), 0, err
 	}
 	if err != nil {
 		return "receipt_unconfirmed", 0, err
