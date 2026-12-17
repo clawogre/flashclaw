@@ -36,13 +36,6 @@ func (s *Store) Close() { s.client.CloseIdleConnections() }
 
 func Missing(err error) bool { return ov.IsCode(err, "NOT_FOUND") }
 
-func (s *Store) Summary(ctx context.Context, uri string, level int) (string, error) {
-	if level == 0 {
-		return s.client.Abstract(ctx, uri)
-	}
-	return s.client.Overview(ctx, uri)
-}
-
 func (s *Store) directory(ctx context.Context, uri string) (bool, error) {
 	m, e := s.client.Stat(ctx, uri)
 	if e != nil {
@@ -94,11 +87,20 @@ type entry struct {
 }
 
 func (s *Store) children(ctx context.Context, uri string) ([]entry, error) {
+	return listChildren(uri, func(offset int) (*ov.ListPage, error) { return s.childPage(ctx, uri, offset) })
+}
+
+func (s *Store) childPage(ctx context.Context, uri string, offset int) (*ov.ListPage, error) {
+	off := false
+	return s.client.ListPage(ctx, uri, &ov.ListOptions{Offset: offset, Limit: 128, IncludeAbstract: &off, IncludeOverview: &off})
+}
+
+// Only a complete listing can replace the cached membership.
+func listChildren(uri string, pageAt func(int) (*ov.ListPage, error)) ([]entry, error) {
 	var entries []entry
 	seen := map[string]bool{}
-	off := false
 	for offset := 0; ; {
-		page, e := s.client.ListPage(ctx, uri, &ov.ListOptions{Offset: offset, Limit: 128, IncludeAbstract: &off, IncludeOverview: &off})
+		page, e := pageAt(offset)
 		if e != nil {
 			return nil, e
 		}

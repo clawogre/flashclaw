@@ -2,12 +2,14 @@ package memory
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/xml"
 	"os"
+	"strings"
 	"time"
 
-	"flashclaw/internal/viking"
 	"go.uber.org/zap"
+
+	"flashclaw/internal/viking"
 )
 
 // ChatInstructions describe the explicit editing convention without elevating
@@ -52,29 +54,42 @@ func openOptionalMemory(dir string, log *zap.Logger) *os.Root {
 	return nil
 }
 
-type note struct {
-	File string `json:"file"`
-	Text string `json:"text"`
-}
-
 func readContext(ctx context.Context, longTerm *os.Root, summaries SummarySource, now time.Time, log *zap.Logger) string {
-	var notes []any
+	var notes []viking.Summary
 	if longTerm != nil {
 		text, err := readText(longTerm, "MEMORY.md")
 		if err != nil {
 			log.Error("Read long-term memory failed", zap.Error(err))
 		} else if text != "" {
-			notes = append(notes, note{"MEMORY.md", text})
+			notes = append(notes, viking.Summary{URI: "memory/MEMORY.md", Text: text})
 		}
 	}
 	if summaries != nil && ctx.Err() == nil {
-		for _, s := range summaries.Snapshot(ctx, now) {
-			notes = append(notes, s)
-		}
+		notes = append(notes, summaries.Snapshot(ctx, now)...)
 	}
 	if len(notes) == 0 || ctx.Err() != nil {
 		return ""
 	}
-	b, _ := json.Marshal(notes)
-	return string(b)
+	var out strings.Builder
+	enc := xml.NewEncoder(&out)
+	for i, n := range notes {
+		start := xml.StartElement{Name: xml.Name{Local: "memory"}, Attr: []xml.Attr{{Name: xml.Name{Local: "uri"}, Value: n.URI}}}
+		if n.Detail != "" {
+			start.Attr = append(start.Attr, xml.Attr{Name: xml.Name{Local: "detail"}, Value: n.Detail})
+		}
+		if i > 0 {
+			if err := enc.EncodeToken(xml.CharData("\n")); err != nil {
+				return ""
+			}
+		}
+		for _, token := range []xml.Token{start, xml.CharData("\n" + n.Text + "\n"), start.End()} {
+			if err := enc.EncodeToken(token); err != nil {
+				return ""
+			}
+		}
+	}
+	if err := enc.Close(); err != nil {
+		return ""
+	}
+	return out.String()
 }

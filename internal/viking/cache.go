@@ -2,108 +2,276 @@ package viking
 
 import (
 	"context"
+	"errors"
+	"net/http"
 	"slices"
 	"strings"
 	"sync"
 	"time"
 
+	ov "github.com/volcengine/OpenViking/sdk/go"
 	"go.uber.org/zap"
-	"golang.org/x/sync/singleflight"
 )
 
 type Summary struct {
-	URI       string    `json:"uri"`
-	Level     string    `json:"level"`
-	Text      string    `json:"text"`
-	Refreshed time.Time `json:"refreshed_at"`
+	URI, Detail, Text string
 }
-type summaryKey struct {
-	uri   string
-	level int
+
+const (
+	abstract    = "abstract"
+	overview    = "overview"
+	dayChildren = "children"
+	cacheTTL    = 5 * time.Minute
+	retryDelay  = 30 * time.Second
+)
+
+type summaryKey struct{ uri, detail string }
+
+type snapshotPart struct {
+	notes    []Summary
+	next     time.Time
+	listNext time.Time
+	children []cachedChild
 }
+
+type cachedChild struct {
+	source entry
+	note   Summary
+	next   time.Time
+}
+
 type Cache struct {
 	store   *Store
 	log     *zap.Logger
-	flights singleflight.Group
+	ctx     context.Context
+	cancel  context.CancelFunc
 	mu      sync.Mutex
-	entries map[summaryKey]Summary
+	wg      sync.WaitGroup
+	day     string
+	running context.CancelFunc
+	entries map[summaryKey]snapshotPart
 	now     func() time.Time
+	timeout time.Duration
 }
 
-func NewCache(s *Store, log *zap.Logger) *Cache {
-	return &Cache{store: s, log: log, entries: map[summaryKey]Summary{}, now: time.Now}
-}
-func (c *Cache) get(k summaryKey) Summary { c.mu.Lock(); defer c.mu.Unlock(); return c.entries[k] }
-func (c *Cache) load(ctx context.Context, k summaryKey) Summary {
-	fresh := func(v Summary) bool { return !v.Refreshed.IsZero() && c.now().Sub(v.Refreshed) < 5*time.Minute }
-	old := c.get(k)
-	if fresh(old) {
-		return old
-	}
-	level := []string{"L0", "L1"}[k.level]
-	key := level + ":" + k.uri
-	ch := c.flights.DoChan(key, func() (any, error) {
-		old := c.get(k)
-		if fresh(old) {
-			return old, nil
-		}
-		req, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
-		defer cancel()
-		text, err := c.store.Summary(req, k.uri, k.level)
-		if Missing(err) { // A missing overview does not prove the directory was deleted.
-			_, statErr := c.store.directory(req, k.uri)
-			if Missing(statErr) {
-				c.mu.Lock()
-				delete(c.entries, k)
-				c.mu.Unlock()
-				return Summary{}, nil
-			}
-		}
-		if err != nil {
-			c.log.Warn("Refresh Viking memory failed", zap.String("uri", k.uri), zap.String("level", level), zap.Error(err))
-			return old, nil
-		}
-		v := Summary{k.uri, level, stripGuide(text), c.now()}
-		c.mu.Lock()
-		c.entries[k] = v
-		c.mu.Unlock()
-		return v, nil
-	})
-	select {
-	case r := <-ch:
-		return r.Val.(Summary)
-	case <-ctx.Done():
-		return c.get(k)
-	}
+func NewCache(parent context.Context, s *Store, log *zap.Logger) *Cache {
+	ctx, cancel := context.WithCancel(parent)
+	return &Cache{store: s, log: log, ctx: ctx, cancel: cancel, now: time.Now, timeout: 45 * time.Second}
 }
 
-// Snapshot refreshes all four keys within a shared waiting budget and preserves display order.
-func (c *Cache) Snapshot(ctx context.Context, now time.Time) []Summary {
-	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
-	keys := []summaryKey{{Month(monthStart.AddDate(0, -1, 0)), 0}, {Month(now), 1}, {Day(now.AddDate(0, 0, -1)), 0}, {Day(now), 1}}
+func (c *Cache) Close() {
 	c.mu.Lock()
-	for k := range c.entries {
-		if !slices.Contains(keys, k) {
-			delete(c.entries, k)
-		}
-	}
+	c.cancel()
 	c.mu.Unlock()
-	wait, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	results := make([]Summary, len(keys))
-	var wg sync.WaitGroup
-	for i, k := range keys {
-		wg.Go(func() { results[i] = c.load(wait, k) })
+	c.wg.Wait()
+}
+
+// Snapshot only schedules work. It never waits for OpenViking, including on cold start.
+func (c *Cache) Snapshot(ctx context.Context, turnTime time.Time) []Summary {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if ctx.Err() != nil || c.ctx.Err() != nil {
+		return nil
 	}
-	wg.Wait()
-	out := make([]Summary, 0, 4)
-	for _, v := range results {
-		if v.Text != "" {
-			out = append(out, v)
+	// The caller supplies the workspace zone, not the scheduling instant. A late
+	// pre-midnight turn must not supersede a refresh already running for today.
+	clock := c.now()
+	now := clock.In(turnTime.Location())
+	monthStart := time.Date(now.Year(), now.Month(), 1, 0, 0, 0, 0, now.Location())
+	today := Day(now)
+	keys := []summaryKey{
+		{Month(monthStart.AddDate(0, -1, 0)), abstract}, {Month(now), overview},
+		{Day(now.AddDate(0, 0, -2)), abstract}, {Day(now.AddDate(0, 0, -1)), overview}, {today, dayChildren},
+	}
+	if c.day != today {
+		if c.running != nil {
+			c.running()
+			c.running = nil
 		}
+		c.day = today
+	}
+	var out []Summary
+	var work []summaryKey
+	for _, k := range keys {
+		part := c.entries[k]
+		out = append(out, part.notes...)
+		if !clock.Before(part.next) {
+			work = append(work, k)
+		}
+	}
+	if c.running == nil && len(work) > 0 {
+		run, cancel := context.WithCancel(c.ctx)
+		c.running = cancel
+		old := c.entries
+		c.wg.Go(func() { defer cancel(); c.refreshRound(run, keys, work, old) })
 	}
 	return out
 }
+
+func (c *Cache) refreshRound(ctx context.Context, keys, work []summaryKey, old map[summaryKey]snapshotPart) {
+	// Publish once, never expose the order in which the five remote parts finished.
+	parts := make([]snapshotPart, len(work))
+	var group sync.WaitGroup
+	for i, k := range work {
+		group.Go(func() {
+			parts[i] = c.refresh(ctx, k, old[k])
+		})
+	}
+	group.Wait()
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// A closed cache or a superseded date cannot publish.
+	if ctx.Err() != nil {
+		return
+	}
+	next := make(map[summaryKey]snapshotPart, len(keys))
+	for _, k := range keys {
+		next[k] = old[k]
+	}
+	for i, k := range work {
+		next[k] = parts[i]
+	}
+	c.entries = next
+	c.running = nil
+}
+
+// Give each operation its own deadline. A slow file cannot use the deadline of
+// every file that follows it. Never log response bodies or remote error text.
+func cacheRead[T any](ctx context.Context, c *Cache, uri, stage string, read func(context.Context) (T, error), extra ...zap.Field) (T, error) {
+	req, cancel := context.WithTimeout(ctx, c.timeout)
+	defer cancel()
+	start := time.Now()
+	v, err := read(req)
+	if err == nil {
+		err = req.Err()
+	}
+	if ctx.Err() == nil && err != nil {
+		fields := []zap.Field{zap.String("uri", uri), zap.String("stage", stage), zap.Duration("elapsed", time.Since(start))}
+		fields = append(fields, extra...)
+		api, isAPI := errors.AsType[*ov.Error](err)
+		if isAPI {
+			fields = append(fields, zap.Int("http_status", api.StatusCode))
+		}
+		source := ""
+		switch {
+		case errors.Is(req.Err(), context.DeadlineExceeded) || errors.Is(err, context.DeadlineExceeded):
+			source = "client"
+		case isAPI && (api.StatusCode == http.StatusRequestTimeout || api.StatusCode == http.StatusGatewayTimeout || api.Code == "TIMEOUT" || api.Code == "DEADLINE_EXCEEDED"):
+			source = "upstream"
+		}
+		if source != "" {
+			c.log.Warn("Viking memory refresh timed out", append(fields, zap.String("timeout_source", source), zap.Duration("timeout", c.timeout))...)
+		} else if !Missing(err) {
+			c.log.Warn("Viking memory refresh failed", fields...)
+		}
+	}
+	return v, err
+}
+
+func (c *Cache) refresh(ctx context.Context, k summaryKey, old snapshotPart) snapshotPart {
+	if k.detail == dayChildren {
+		return c.refreshDay(ctx, k.uri, old)
+	}
+	read := c.store.client.Overview
+	if k.detail == abstract {
+		read = c.store.client.Abstract
+	}
+	text, err := cacheRead(ctx, c, k.uri, k.detail, func(req context.Context) (string, error) { return read(req, k.uri) })
+	if err != nil {
+		return c.failedPart(ctx, k.uri, old, err)
+	}
+	part := snapshotPart{next: c.now().Add(cacheTTL)}
+	if text = stripGuide(text); text != "" {
+		part.notes = []Summary{{k.uri, k.detail, text}}
+	}
+	return part
+}
+
+func (c *Cache) failedPart(ctx context.Context, uri string, old snapshotPart, err error) snapshotPart {
+	if Missing(err) { // Missing detail or one failed page does not prove deletion.
+		_, statErr := cacheRead(ctx, c, uri, "stat", func(req context.Context) (bool, error) { return c.store.directory(req, uri) })
+		if Missing(statErr) {
+			return snapshotPart{next: c.now().Add(cacheTTL)}
+		}
+	}
+	old.next = c.now().Add(retryDelay)
+	return old
+}
+
+func (c *Cache) refreshDay(ctx context.Context, uri string, old snapshotPart) snapshotPart {
+	listNext := old.listNext
+	var children []cachedChild
+	if c.now().Before(listNext) {
+		// Published snapshots are immutable, including while readers use them.
+		children = slices.Clone(old.children)
+	} else {
+		rows, err := listChildren(uri, func(offset int) (*ov.ListPage, error) {
+			return cacheRead(ctx, c, uri, "list", func(req context.Context) (*ov.ListPage, error) { return c.store.childPage(req, uri, offset) }, zap.Int("offset", offset))
+		})
+		if err != nil {
+			return c.failedPart(ctx, uri, old, err)
+		}
+		listNext = c.now().Add(cacheTTL)
+		previous := make(map[entry]cachedChild, len(old.children))
+		for _, v := range old.children {
+			previous[v.source] = v
+		}
+		children = make([]cachedChild, len(rows))
+		for i, row := range rows {
+			children[i] = previous[row]
+			children[i].source = row
+		}
+	}
+	c.readChildren(ctx, children)
+	part := snapshotPart{next: listNext, listNext: listNext, children: children}
+	for _, v := range children {
+		if v.note.URI != "" {
+			part.notes = append(part.notes, v.note)
+		}
+		if v.next.Before(part.next) {
+			part.next = v.next
+		}
+	}
+	return part
+}
+
+func (c *Cache) readChildren(ctx context.Context, children []cachedChild) {
+	now := c.now()
+	workers := min(4, len(children))
+	var group sync.WaitGroup
+	for worker := range workers {
+		group.Go(func() {
+			for i := worker; i < len(children) && ctx.Err() == nil; i += workers {
+				child := &children[i]
+				if now.Before(child.next) {
+					continue
+				}
+				src := child.source
+				stage, detail := "read", ""
+				if src.dir {
+					stage, detail = overview, overview
+				}
+				text, err := cacheRead(ctx, c, src.uri, stage, func(req context.Context) (string, error) {
+					if src.dir {
+						return c.store.client.Overview(req, src.uri)
+					}
+					return c.store.client.Read(req, src.uri, 0, -1)
+				})
+				if err != nil {
+					child.next = c.now().Add(retryDelay)
+					continue
+				}
+				if src.dir {
+					text = stripGuide(text)
+				}
+				child.note = Summary{src.uri, detail, text}
+				child.next = c.now().Add(cacheTTL)
+			}
+		})
+	}
+	group.Wait()
+}
+
 func stripGuide(s string) string {
 	var out []string
 	skip := false
