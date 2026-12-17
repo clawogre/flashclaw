@@ -49,7 +49,7 @@ func TestAsyncMemoryImport(t *testing.T) {
 	const (
 		source           = "first\n\nlast"
 		parent           = Root + "/2612/261216"
-		namePattern      = `^261216-0914[0-9a-z]{2}\.md$`
+		namePattern      = `^261216-0914[0-5][0-9]\.md$`
 		occupiedNameCase = "skips occupied filename"
 	)
 	for _, tc := range []struct{ name, status, stage, wantErr string }{

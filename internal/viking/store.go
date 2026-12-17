@@ -204,12 +204,12 @@ func (s *Store) Existing(ctx context.Context, day time.Time) (string, error) {
 	return strings.Join(parts, "\n\n"), nil
 }
 
+const entryNamesPerMinute = 60
+
 var sequence atomic.Uint64
 
-func nextName(day time.Time) string {
-	n := (sequence.Add(1) - 1) % 1296
-	digits := "0123456789abcdefghijklmnopqrstuvwxyz"
-	return fmt.Sprintf("%s-%c%c.md", day.Format("060102-1504"), digits[n/36], digits[n%36])
+func entryName(day time.Time, n uint64) string {
+	return fmt.Sprintf("%s-%02d.md", day.Format("060102-1504"), n%entryNamesPerMinute)
 }
 
 func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, error) {
@@ -219,8 +219,8 @@ func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, er
 	}
 	defer os.RemoveAll(dir)
 	parent := Day(day)
-	for range 1296 {
-		name := nextName(day)
+	for range entryNamesPerMinute {
+		name := entryName(day, sequence.Add(1)-1)
 		uri := parent + "/" + name
 		_, e = s.client.Stat(ctx, uri)
 		if e == nil {
