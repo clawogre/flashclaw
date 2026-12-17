@@ -59,7 +59,7 @@ func (s *Store) PrepareRead(ctx context.Context, uri string) (isDir bool, read f
 		return false, nil, err
 	}
 	if dir {
-		return true, func() (string, error) { return s.client.Overview(ctx, uri) }, nil
+		return true, func() (string, error) { return s.readOverview(ctx, uri) }, nil
 	}
 	return false, func() (string, error) { return s.client.Read(ctx, uri, 0, -1) }, nil
 }
@@ -98,6 +98,10 @@ func (s *Store) childPage(ctx context.Context, uri string, offset int) (*ov.List
 // Only a complete listing can replace the cached membership.
 func listChildren(uri string, pageAt func(int) (*ov.ListPage, error)) ([]entry, error) {
 	var entries []entry
+	prefix := strings.TrimRight(uri, "/") + "/"
+	if prefix == "viking:/" {
+		prefix = "viking://"
+	}
 	seen := map[string]bool{}
 	for offset := 0; ; {
 		page, e := pageAt(offset)
@@ -118,7 +122,7 @@ func listChildren(uri string, pageAt func(int) (*ov.ListPage, error)) ([]entry, 
 				return nil, errors.New("duplicate Viking pagination entry")
 			}
 			seen[name] = true
-			entries = append(entries, entry{uri + "/" + name, dir})
+			entries = append(entries, entry{prefix + name, dir})
 		}
 		if !page.HasMore {
 			break

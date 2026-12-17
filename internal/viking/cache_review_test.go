@@ -18,6 +18,7 @@ import (
 type cacheTransport func(*http.Request) (*http.Response, error)
 
 func (f cacheTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
 func cacheFixture(t *testing.T, fn cacheTransport) (*Cache, *observer.ObservedLogs) {
 	t.Helper()
 	client, err := ov.NewClient(ov.Config{BaseURL: "https://fixture.invalid", HTTPClient: &http.Client{Transport: fn}})
@@ -27,6 +28,7 @@ func cacheFixture(t *testing.T, fn cacheTransport) (*Cache, *observer.ObservedLo
 	t.Cleanup(cache.Close)
 	return cache, logs
 }
+
 func cachedReply(status int, body string) (*http.Response, error) {
 	return &http.Response{StatusCode: status, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 }
@@ -74,9 +76,13 @@ func TestCacheRefreshBoundaries(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			entered, release := make(chan struct{}), make(chan struct{})
 			var listings atomic.Int32
+			today := time.Date(2027, 1, 1, 0, 0, 0, 0, time.FixedZone("workspace", 8*3600))
 			c, _ := cacheFixture(t, func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path != "/api/v1/fs/ls" {
 					return cachedReply(200, `{"status":"ok","result":"summary"}`)
+				}
+				if r.URL.Query().Get("uri") != Day(today) {
+					return cachedReply(200, `{"status":"ok","result":[]}`)
 				}
 				if listings.Add(1) == 1 {
 					close(entered)
@@ -88,7 +94,6 @@ func TestCacheRefreshBoundaries(t *testing.T) {
 				}
 				return cachedReply(200, `{"status":"ok","result":[]}`)
 			})
-			today := time.Date(2027, 1, 1, 0, 0, 0, 0, time.FixedZone("workspace", 8*3600))
 			c.now = func() time.Time { return today.UTC() }
 			require.Empty(t, c.Snapshot(t.Context(), today))
 			<-entered
