@@ -92,7 +92,13 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 				_, _ = w.Write([]byte(`{"status":"ok","result":[]}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": "Summary\n## 目录导航\n- day\n## 使用指引\nRead this"})
+			assert.Equal(t, "/api/v1/content/abstract", r.URL.Path)
+			uri := r.URL.Query().Get("uri")
+			text := "Summary"
+			if uri == Root+"/2602" || uri == Root+"/2603/260329" {
+				text += "\n## 使用指引\nRead this"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": text})
 		case 1:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		case 2:
@@ -108,21 +114,20 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 	require.Empty(t, cache.Snapshot(ctx, now))
 	cache.wg.Wait()
 	first := cache.Snapshot(ctx, now)
-	require.Len(t, first, 4)
-	assert.Equal(t, Root+"/2602", first[0].URI)
-	assert.Equal(t, Root+"/2603/260329", first[2].URI)
-	assert.Equal(t, Root+"/2603/260330", first[3].URI)
-	for _, v := range first {
-		assert.Equal(t, "Summary\n## 目录导航\n- day", v.Text)
-	}
+	require.Equal(t, []Summary{
+		{Root + "/2602", abstract, "Summary"},
+		{Root + "/2603", overview, "# 2603\n\nSummary\n\n## 目录导航"},
+		{Root + "/2603/260329", abstract, "Summary"},
+		{Root + "/2603/260330", overview, "# 260330\n\nSummary\n\n## 目录导航"},
+	}, first)
 	now = now.Add(time.Minute)
 	assert.Equal(t, first, cache.Snapshot(ctx, now))
-	assert.EqualValues(t, 5, count.Load())
+	assert.EqualValues(t, 7, count.Load(), "two overviews each need a listing and an abstract")
 	now = now.Add(5 * time.Minute)
 	mode.Store(1)
 	assert.Equal(t, first, cache.Snapshot(ctx, now))
 	cache.wg.Wait()
-	assert.EqualValues(t, 10, count.Load())
+	assert.EqualValues(t, 12, count.Load(), "each refresh part stops at its first failed request")
 	mode.Store(2)
 	now = now.Add(time.Minute)
 	assert.Equal(t, first, cache.Snapshot(ctx, now))
@@ -197,11 +202,11 @@ func TestSearchMatchesOVContextDefaults(t *testing.T) {
 
 func TestPrepareReadUsesStatForFileAndDirectory(t *testing.T) {
 	for _, tc := range []struct {
-		name, endpoint string
-		isDir          bool
+		name, want string
+		isDir      bool
 	}{
-		{name: "file", endpoint: "/api/v1/content/read"},
-		{name: "directory with file suffix", endpoint: "/api/v1/content/overview", isDir: true},
+		{name: "file", want: "first line\nfull body"},
+		{name: "directory with file suffix", want: "# example.md\n\nabstract\n\n## 目录导航", isDir: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			const uri = "viking://resources/notes/example.md"
@@ -213,9 +218,19 @@ func TestPrepareReadUsesStatForFileAndDirectory(t *testing.T) {
 				case "/api/v1/fs/stat":
 					stats.Add(1)
 					result = map[string]bool{"isDir": tc.isDir}
-				case tc.endpoint:
+				case "/api/v1/fs/ls":
+					assert.True(t, tc.isDir)
 					reads.Add(1)
-					result = "resource text"
+					result = []any{}
+				case "/api/v1/content/abstract":
+					assert.True(t, tc.isDir)
+					reads.Add(1)
+					result = "abstract"
+				case "/api/v1/content/read":
+					assert.False(t, tc.isDir)
+					assert.Equal(t, "-1", r.URL.Query().Get("limit"))
+					reads.Add(1)
+					result = "first line\nfull body"
 				default:
 					t.Errorf("unexpected endpoint: %s", r.URL.Path)
 					w.WriteHeader(http.StatusInternalServerError)
@@ -229,9 +244,13 @@ func TestPrepareReadUsesStatForFileAndDirectory(t *testing.T) {
 			require.Zero(t, reads.Load())
 			text, err := read()
 			require.NoError(t, err)
-			require.Equal(t, "resource text", text)
+			require.Equal(t, tc.want, text)
 			require.EqualValues(t, 1, stats.Load())
-			require.EqualValues(t, 1, reads.Load())
+			wantReads := 1
+			if tc.isDir {
+				wantReads = 2
+			}
+			require.EqualValues(t, wantReads, reads.Load())
 		})
 	}
 }
@@ -248,10 +267,12 @@ func TestSnapshotReadsTodayChildren(t *testing.T) {
 		switch r.URL.Path {
 		case "/api/v1/content/abstract":
 			out["result"] = "abstract"
-		case "/api/v1/content/overview":
-			out["result"] = "overview"
 		case "/api/v1/fs/ls":
-			assert.Equal(t, today, uri)
+			if uri != today {
+				assert.Contains(t, []string{Root + "/2701", Root + "/2612/261231", today + "/b.md"}, uri)
+				out["result"] = []any{}
+				break
+			}
 			if q.Get("offset") == "" {
 				out["result"] = []map[string]any{{"name": "b.md", "isDir": true}}
 				out["has_more"] = true
@@ -278,7 +299,14 @@ func TestSnapshotReadsTodayChildren(t *testing.T) {
 	t.Cleanup(cache.Close)
 	cache.now = func() time.Time { return now }
 	ctx := t.Context()
-	want := []Summary{{Root + "/2612", "abstract", "abstract"}, {Root + "/2701", "overview", "overview"}, {Root + "/2612/261230", "abstract", "abstract"}, {Root + "/2612/261231", "overview", "overview"}, {today + "/a", "", body}, {today + "/b.md", "overview", "overview"}}
+	want := []Summary{
+		{Root + "/2612", "abstract", "abstract"},
+		{Root + "/2701", "overview", "# 2701\n\nabstract\n\n## 目录导航"},
+		{Root + "/2612/261230", "abstract", "abstract"},
+		{Root + "/2612/261231", "overview", "# 261231\n\nabstract\n\n## 目录导航"},
+		{today + "/a", "", body},
+		{today + "/b.md", "overview", "# b.md\n\nabstract\n\n## 目录导航"},
+	}
 	require.Empty(t, cache.Snapshot(ctx, now))
 	cache.wg.Wait()
 	require.Equal(t, want, cache.Snapshot(ctx, now))
@@ -301,6 +329,11 @@ func TestTodayCacheFallsBackOnlyForListedChildrenOfTheSameType(t *testing.T) {
 		var result any
 		switch r.URL.Path {
 		case "/api/v1/fs/ls":
+			if uri != day {
+				assert.Equal(t, day+"/b.md", uri)
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+				return
+			}
 			rows := []map[string]any{{"name": "a.md", "isDir": false}, {"name": "b.md", "isDir": changed.Load()}}
 			if !changed.Load() {
 				rows = append(rows, map[string]any{"name": "removed.md", "isDir": false})
@@ -308,7 +341,7 @@ func TestTodayCacheFallsBackOnlyForListedChildrenOfTheSameType(t *testing.T) {
 				rows = append(rows, map[string]any{"name": "new.md", "isDir": false})
 			}
 			result = rows
-		case "/api/v1/content/read", "/api/v1/content/overview":
+		case "/api/v1/content/read":
 			if changed.Load() && uri != day+"/new.md" {
 				http.Error(w, "unavailable", http.StatusServiceUnavailable)
 				return
@@ -339,8 +372,13 @@ func TestAsyncSnapshotDoesNotWaitForRemote(t *testing.T) {
 	release := make(chan struct{})
 	var once sync.Once
 	var listings atomic.Int32
+	day := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
 	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/api/v1/fs/ls" {
+			if r.URL.Query().Get("uri") != Day(day) {
+				_, _ = w.Write([]byte(`{"status":"ok","result":[]}`))
+				return
+			}
 			listings.Add(1)
 			once.Do(func() { close(entered) })
 			select {
@@ -355,7 +393,7 @@ func TestAsyncSnapshotDoesNotWaitForRemote(t *testing.T) {
 	})
 	cache := NewCache(t.Context(), s, zap.NewNop())
 	t.Cleanup(cache.Close)
-	day := time.Now()
+	cache.now = func() time.Time { return day }
 	turn, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	cold := make(chan []Summary, 1)

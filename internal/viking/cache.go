@@ -32,12 +32,14 @@ type snapshotPart struct {
 	next     time.Time
 	listNext time.Time
 	children []cachedChild
+	overview overviewState
 }
 
 type cachedChild struct {
-	source entry
-	note   Summary
-	next   time.Time
+	source   entry
+	note     Summary
+	overview overviewState
+	next     time.Time
 }
 
 type Cache struct {
@@ -172,16 +174,20 @@ func (c *Cache) refresh(ctx context.Context, k summaryKey, old snapshotPart) sna
 	if k.detail == dayChildren {
 		return c.refreshDay(ctx, k.uri, old)
 	}
-	read := c.store.client.Overview
-	if k.detail == abstract {
-		read = c.store.client.Abstract
+	if k.detail == overview {
+		state, err := c.refreshOverview(ctx, k.uri, old.overview)
+		if err != nil {
+			return c.failedPart(ctx, k.uri, old, err)
+		}
+		return snapshotPart{overview: state, next: state.next(), notes: []Summary{{k.uri, overview, state.render(k.uri)}}}
 	}
-	text, err := cacheRead(ctx, c, k.uri, k.detail, func(req context.Context) (string, error) { return read(req, k.uri) })
+	text, err := cacheRead(ctx, c, k.uri, abstract, func(req context.Context) (string, error) { return c.store.client.Abstract(req, k.uri) })
+	text = stripGuide(text)
 	if err != nil {
 		return c.failedPart(ctx, k.uri, old, err)
 	}
 	part := snapshotPart{next: c.now().Add(cacheTTL)}
-	if text = stripGuide(text); text != "" {
+	if text != "" {
 		part.notes = []Summary{{k.uri, k.detail, text}}
 	}
 	return part
@@ -205,9 +211,7 @@ func (c *Cache) refreshDay(ctx context.Context, uri string, old snapshotPart) sn
 		// Published snapshots are immutable, including while readers use them.
 		children = slices.Clone(old.children)
 	} else {
-		rows, err := listChildren(uri, func(offset int) (*ov.ListPage, error) {
-			return cacheRead(ctx, c, uri, "list", func(req context.Context) (*ov.ListPage, error) { return c.store.childPage(req, uri, offset) }, zap.Int("offset", offset))
-		})
+		rows, err := c.listChildren(ctx, uri)
 		if err != nil {
 			return c.failedPart(ctx, uri, old, err)
 		}
@@ -247,29 +251,46 @@ func (c *Cache) readChildren(ctx context.Context, children []cachedChild) {
 					continue
 				}
 				src := child.source
-				stage, detail := "read", ""
 				if src.dir {
-					stage, detail = overview, overview
-				}
-				text, err := cacheRead(ctx, c, src.uri, stage, func(req context.Context) (string, error) {
-					if src.dir {
-						return c.store.client.Overview(req, src.uri)
+					state, err := c.refreshOverview(ctx, src.uri, child.overview)
+					if err != nil {
+						child.next = c.now().Add(retryDelay)
+						continue
 					}
+					child.overview = state
+					child.note = Summary{src.uri, overview, state.render(src.uri)}
+					child.next = state.next()
+					continue
+				}
+				text, err := cacheRead(ctx, c, src.uri, "read", func(req context.Context) (string, error) {
 					return c.store.client.Read(req, src.uri, 0, -1)
 				})
 				if err != nil {
 					child.next = c.now().Add(retryDelay)
 					continue
 				}
-				if src.dir {
-					text = stripGuide(text)
-				}
-				child.note = Summary{src.uri, detail, text}
+				child.note = Summary{src.uri, "", text}
 				child.next = c.now().Add(cacheTTL)
 			}
 		})
 	}
 	group.Wait()
+}
+
+func (c *Cache) listChildren(ctx context.Context, uri string) ([]entry, error) {
+	return listChildren(uri, func(offset int) (*ov.ListPage, error) {
+		return cacheRead(ctx, c, uri, "list", func(req context.Context) (*ov.ListPage, error) {
+			return c.store.childPage(req, uri, offset)
+		}, zap.Int("offset", offset))
+	})
+}
+
+func (c *Cache) refreshOverview(ctx context.Context, uri string, old overviewState) (overviewState, error) {
+	return refreshOverview(ctx, uri, old, c.now, c.listChildren, func(ctx context.Context, child, detail string) (string, error) {
+		return cacheRead(ctx, c, child, detail, func(req context.Context) (string, error) {
+			return c.store.overviewText(req, child, detail)
+		})
+	})
 }
 
 func stripGuide(s string) string {

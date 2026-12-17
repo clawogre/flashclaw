@@ -19,12 +19,17 @@ type searchTransport struct{ base http.RoundTripper }
 func sdkHTTPClient() *http.Client {
 	return &http.Client{Transport: searchTransport{http.DefaultTransport}, Timeout: 60 * time.Second}
 }
+
 func (t searchTransport) CloseIdleConnections() {
 	if c, ok := t.base.(interface{ CloseIdleConnections() }); ok {
 		c.CloseIdleConnections()
 	}
 }
+
 func (t searchTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodGet && strings.HasSuffix(req.URL.Path, "/api/v1/content/read") && req.Context().Value(previewRequestKey{}) == true {
+		return limitPreviewResponse(t.base.RoundTrip(req))
+	}
 	if req.Method != http.MethodPost || !strings.HasSuffix(req.URL.Path, "/api/v1/search/search") || req.Body == nil {
 		return t.base.RoundTrip(req)
 	}
