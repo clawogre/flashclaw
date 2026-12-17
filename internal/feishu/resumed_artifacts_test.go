@@ -133,7 +133,7 @@ func TestFeishuIndependentShellCompletionDeliversOriginalArtifact(t *testing.T) 
 				final := conversation.FilterFinalReply(ctx, text)
 				return artifact.Marker + ` {"kind":"document","path":"work/never-send.txt"} -->` + "\n\n" + final, nil
 			}), dest.History, mapping.Key)
-			require.NoError(t, b.replyToClaimedShellCompletion(ctx, mapping, completion, row, events[0], generation, "turn-fixture"))
+			require.NoError(t, b.replyToClaimedShellCompletion(ctx, mapping, completion, row, events[0], generation, "turn-fixture", nil))
 			if !tc.referenceOnly && (tc.newer == "" || tc.reviewedUnrelated) && !tc.alreadyTried && !tc.incompleteOrigin {
 				assert.Contains(t, api.kinds(), "upload_file", "visible fallback: %v", status)
 				assert.Contains(t, api.kinds(), "file")

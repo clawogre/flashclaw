@@ -30,6 +30,7 @@ import (
 	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/timers"
 	"flashclaw/internal/tools"
+	"flashclaw/internal/turnprogress"
 )
 
 const (
@@ -40,9 +41,9 @@ const (
 
 func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 	for _, tc := range []struct {
-		name, badReceipt, errorBody                string
-		status                                     int
-		group, uncertain, revoke, silent, slowCard bool
+		name, badReceipt, errorBody, silentReason                 string
+		status                                                    int
+		group, uncertain, revoke, slowCard, visibleCard, overflow bool
 	}{
 		{name: "authorized private chat"},
 		{name: "authorized group", group: true},
@@ -53,7 +54,9 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 		{name: "platform rejection", status: 400, errorBody: `{"code":230020,"msg":"rate limited fixture"}`},
 		{name: "502 JSON without code", status: 502, errorBody: " {\"message\": \"upstream unavailable\"}\n"},
 		{name: "revoked before post", group: true, revoke: true},
-		{name: "silent completion", silent: true},
+		{name: "silent completion", silentReason: "handled"},
+		{name: "silent completion updates visible card", silentReason: "handled", visibleCard: true},
+		{name: "silent completion overflows to a new card", silentReason: strings.Repeat("理", turnprogress.MaxUTF16), visibleCard: true, overflow: true},
 		{name: "formal reply does not wait for card receipt", slowCard: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -79,7 +82,15 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			require.NoError(t, history.FinishTurn(ctx, mapping.Key, id, "copied: "+forged))
 
 			failed := tc.uncertain || tc.badReceipt != "" || tc.status != 0
-			var calls, posts, cards, notices atomic.Int32
+			const exitLine = "🏁 任务结束：「未命名任务」"
+			silent := tc.silentReason != ""
+			terminal := turnprogress.SilentCompletionLine(tc.silentReason)
+			var calls, posts, cards, edits, silentDisplays, notices atomic.Int32
+			checkTerminal := func(markdown string) {
+				if assert.True(t, strings.HasSuffix(markdown, terminal), "missing terminal reason") {
+					silentDisplays.Add(1)
+				}
+			}
 			entered := make(chan struct{})
 			markEntered := sync.OnceFunc(func() { close(entered) })
 			sent := make(chan struct{})
@@ -96,6 +107,20 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					if req.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 						return tickerFixtureResponse(`{"code":0,"tenant_access_token":"synthetic","expire":7200}`), nil
 					}
+					if req.Method == http.MethodPatch {
+						edits.Add(1)
+						assert.True(t, silent && !tc.overflow)
+						assert.Equal(t, "/open-apis/im/v1/messages/om_exit_card", req.URL.Path)
+						var patch map[string]string
+						if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
+							return nil, err
+						}
+						markdown, ok := checkProgressCardBody(t, patch["content"])
+						assert.True(t, ok)
+						assert.Contains(t, markdown, exitLine)
+						checkTerminal(markdown)
+						return tickerFixtureResponse(`{"code":0}`), nil
+					}
 					assert.Equal(t, http.MethodPost, req.Method)
 					assert.Equal(t, "/open-apis/im/v1/messages", req.URL.Path)
 					assert.Equal(t, "chat_id", req.URL.Query().Get("receive_id_type"))
@@ -104,13 +129,25 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						return nil, err
 					}
 					if post["msg_type"] == "interactive" {
-						cards.Add(1)
+						card := cards.Add(1)
 						assert.Equal(t, in.chat, post["receive_id"])
 						markdown, ok := checkProgressCardBody(t, post["content"])
 						assert.True(t, ok)
-						assert.True(t, strings.HasSuffix(markdown, "🏁 任务结束：「未命名任务」"))
+						if card == 1 {
+							assert.Contains(t, markdown, exitLine)
+							if silent && !tc.visibleCard && !strings.HasSuffix(markdown, exitLine) {
+								checkTerminal(markdown)
+							} else {
+								assert.True(t, strings.HasSuffix(markdown, exitLine))
+							}
+						} else {
+							assert.True(t, tc.overflow)
+							assert.NotContains(t, markdown, exitLine)
+							checkTerminal(markdown)
+							return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_terminal_card","chat_id":%q}}`, in.chat)), nil
+						}
+						markCardStarted()
 						if tc.slowCard {
-							markCardStarted()
 							select {
 							case <-cardReceipt:
 							case <-req.Context().Done():
@@ -241,8 +278,12 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 						} else {
 							assert.JSONEq(t, `{"tickers":[]}`, result.Output)
 						}
-						if tc.silent {
-							result := bound.Execute(ctx, "do_nothing", `{"reason":"handled"}`)
+						if silent {
+							args, err := json.Marshal(map[string]string{"reason": tc.silentReason})
+							if !assert.NoError(t, err) {
+								return "", err
+							}
+							result := bound.Execute(ctx, "do_nothing", string(args))
 							assert.NotNil(t, result.Terminal)
 							return "", nil
 						}
@@ -259,7 +300,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			defer shutdown()
 			defer releaseCardReceipt()
 			receive(t, entered)
-			if tc.slowCard {
+			if tc.slowCard || tc.visibleCard {
 				receive(t, cardStarted)
 			}
 			stop()
@@ -279,7 +320,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			}
 			close(release)
 			wantPosts := int32(0)
-			if !tc.revoke && !tc.silent {
+			if !tc.revoke && !silent {
 				receive(t, sent)
 				releaseCardReceipt()
 				wantPosts = 1
@@ -287,7 +328,19 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			q.workers.Wait()
 			assert.Equal(t, wantPosts, posts.Load())
 			if !tc.revoke {
-				assert.EqualValues(t, 1, cards.Load())
+				wantCards := 1
+				if tc.overflow {
+					wantCards = 2
+				}
+				assert.EqualValues(t, wantCards, cards.Load())
+			}
+			if silent {
+				assert.EqualValues(t, 1, silentDisplays.Load())
+			}
+			if !silent || tc.overflow {
+				assert.Zero(t, edits.Load())
+			} else if tc.visibleCard {
+				assert.EqualValues(t, 1, edits.Load())
 			}
 			cardCount := cards.Load()
 			turns := handoffFixtureTurns(t, store, mapping)
@@ -763,7 +816,7 @@ func TestFeishuClaimedShellLogsPreparationFailure(t *testing.T) {
 	require.Len(t, events, 1)
 	revoked = true
 	b := bot{scoped: lane}
-	require.ErrorIs(t, b.replyToClaimedShellCompletion(ctx, mapping, lane.Session, row, events[0], generation, "turn-fixture"), denied)
+	require.ErrorIs(t, b.replyToClaimedShellCompletion(ctx, mapping, lane.Session, row, events[0], generation, "turn-fixture", nil), denied)
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 	require.NoError(t, err)
 	require.Len(t, paths, 1)
