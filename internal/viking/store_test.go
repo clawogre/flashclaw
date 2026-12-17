@@ -27,6 +27,23 @@ func mockStore(t *testing.T, fn http.HandlerFunc) *Store {
 	return s
 }
 
+func TestEntryNameWrapsAfter59(t *testing.T) {
+	day := time.Date(2026, 12, 17, 19, 0, 21, 0, time.UTC)
+	for _, tc := range []struct {
+		n    uint64
+		name string
+	}{
+		{0, "261217-190000.md"},
+		{9, "261217-190009.md"},
+		{10, "261217-190010.md"},
+		{59, "261217-190059.md"},
+		{60, "261217-190000.md"},
+		{61, "261217-190001.md"},
+	} {
+		assert.Equal(t, tc.name, entryName(day, tc.n), "sequence %d", tc.n)
+	}
+}
+
 func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
 	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 	base := Day(day)
