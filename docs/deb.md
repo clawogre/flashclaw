@@ -27,6 +27,10 @@ DEB 安装 `/usr/bin/flashclaw` 和系统服务 `flashclaw.service`。和 [RPM](
 
 下载新版 DEB 后，再次执行 `sudo apt install "./$file"`（`file` 换成新版文件名）。升级替换包内文件，只重启升级前正在运行的 FlashClaw 服务，不改变开机自启状态。`sudo apt remove flashclaw` 移除程序、服务和随包源码。两种操作都保留 `/root/flashclaw/` 内的工作区、配置、记忆、凭据和数据库；若新版有数据库迁移，升级前仍应做一致备份。
 
+## 查看版本变更
+
+通过 GitHub 发布工作流构建的 RPM 和 DEB 都把发布说明安装在 `/usr/share/flashclaw/CHANGELOG.md`。它包含本版及 GitHub 上有正文的历史正式版本，最新在前；没有正文的版本不补写。升级时随包更新，卸载时随包删除。
+
 ## 查看运行版本的源码
 
 RPM 和 DEB 都将发布提交的全部 Git 跟踪文件安装到 `/usr/share/flashclaw/source/`，包括隐藏文件、文档、测试和符号链接。不含 `.git`、历史或本地未提交内容。`/usr/share/flashclaw/source.commit` 标明提交；可与 `flashclaw --version` 核对。这个目录由包管理，不要在其中存放或修改自己的文件。升级会替换包内的源码，移除新版不再包含的旧文件；卸载也会移除包内源码。

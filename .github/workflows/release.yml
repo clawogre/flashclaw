@@ -32,7 +32,7 @@ jobs:
             exit 1
           fi
       - name: Install package build dependencies
-        run: dnf -y install git rpm-build systemd-rpm-macros findutils diffutils gzip tar dpkg gh
+        run: dnf -y install git rpm-build systemd-rpm-macros findutils diffutils gzip tar dpkg gh jq cpio
       - uses: actions/checkout@v7
         with:
           ref: ${{ github.ref }}
@@ -43,8 +43,8 @@ jobs:
           go-version-file: go.mod
       - name: Log Go version
         run: go version
-      - name: Verify release commit and build RPM and DEB
-        id: build
+      - name: Verify release commit
+        id: release
         run: |
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           tag_ref="refs/tags/$RELEASE_TAG"
@@ -61,23 +61,37 @@ jobs:
           fi
 
           output=$(mktemp -d -- "$RUNNER_TEMP/flashclaw-packages.XXXXXXXX")
+          printf 'output_dir=%s\ntag_oid=%s\ncommit=%s\n' "$output" "$tag_oid" "$commit" >> "$GITHUB_OUTPUT"
+      - name: Collect GitHub release notes before packaging
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
+          PACKAGE_DIR: ${{ steps.release.outputs.output_dir }}
+        run: ./scripts/generate-release-changelog.sh "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$RELEASE_COMMIT" "$PACKAGE_DIR"
+      - name: Build and verify RPM and DEB
+        env:
+          PACKAGE_DIR: ${{ steps.release.outputs.output_dir }}
+        run: |
+          export RELEASE_CHANGELOG="$PACKAGE_DIR/CHANGELOG.md"
+          test -s "$RELEASE_CHANGELOG"
           ./scripts/test-rpm-init.sh
-          ./scripts/build-rpm.sh "$output"
-          ./scripts/build-deb.sh "$output"
-          rpm_file="$output/flashclaw-${RELEASE_TAG#v}-1.x86_64.rpm"
-          deb_file="$output/flashclaw_${RELEASE_TAG#v}-1_amd64.deb"
+          ./scripts/build-rpm.sh "$PACKAGE_DIR"
+          ./scripts/build-deb.sh "$PACKAGE_DIR"
+          rpm_file="$PACKAGE_DIR/flashclaw-${RELEASE_TAG#v}-1.x86_64.rpm"
+          deb_file="$PACKAGE_DIR/flashclaw_${RELEASE_TAG#v}-1_amd64.deb"
           rpm -qpl "$rpm_file"
           rpm -qp --scripts "$rpm_file"
           dpkg-deb --info "$deb_file"
-
-          printf 'output_dir=%s\ntag_oid=%s\n' "$output" "$tag_oid" >> "$GITHUB_OUTPUT"
+          changelog=./usr/share/flashclaw/CHANGELOG.md
+          rpm2cpio "$rpm_file" | cpio --extract --to-stdout --quiet "$changelog" | cmp -- "$RELEASE_CHANGELOG" -
+          dpkg-deb --fsys-tarfile "$deb_file" | tar -xOf - "$changelog" | cmp -- "$RELEASE_CHANGELOG" -
       - name: Create release with RPM and DEB
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
-          EXPECTED_TAG_OID: ${{ steps.build.outputs.tag_oid }}
-          PACKAGE_DIR: ${{ steps.build.outputs.output_dir }}
+          EXPECTED_TAG_OID: ${{ steps.release.outputs.tag_oid }}
+          PACKAGE_DIR: ${{ steps.release.outputs.output_dir }}
         run: |
           rpm_file="$PACKAGE_DIR/flashclaw-${RELEASE_TAG#v}-1.x86_64.rpm"
           deb_file="$PACKAGE_DIR/flashclaw_${RELEASE_TAG#v}-1_amd64.deb"
@@ -92,4 +106,6 @@ jobs:
             printf 'Release tag changed since checkout.\n' >&2
             exit 1
           fi
-          gh release create "$RELEASE_TAG" "$rpm_file" "$deb_file" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes
+          notes="$PACKAGE_DIR/release-notes.md"
+          test -s "$notes"
+          gh release create "$RELEASE_TAG" "$rpm_file" "$deb_file" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file "$notes"
