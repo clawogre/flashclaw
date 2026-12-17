@@ -92,7 +92,13 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 				_, _ = w.Write([]byte(`{"status":"ok","result":[]}`))
 				return
 			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": "Summary\n## 目录导航\n- day\n## 使用指引\nRead this"})
+			assert.Equal(t, "/api/v1/content/abstract", r.URL.Path)
+			uri := r.URL.Query().Get("uri")
+			text := "Summary"
+			if uri == Root+"/2602" || uri == Root+"/2603/260329" {
+				text += "\n## 使用指引\nRead this"
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": text})
 		case 1:
 			http.Error(w, "unavailable", http.StatusServiceUnavailable)
 		case 2:
@@ -108,21 +114,20 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 	require.Empty(t, cache.Snapshot(ctx, now))
 	cache.wg.Wait()
 	first := cache.Snapshot(ctx, now)
-	require.Len(t, first, 4)
-	assert.Equal(t, Root+"/2602", first[0].URI)
-	assert.Equal(t, Root+"/2603/260329", first[2].URI)
-	assert.Equal(t, Root+"/2603/260330", first[3].URI)
-	for _, v := range first {
-		assert.Equal(t, "Summary\n## 目录导航\n- day", v.Text)
-	}
+	require.Equal(t, []Summary{
+		{Root + "/2602", abstract, "Summary"},
+		{Root + "/2603", overview, "# 2603\n\nSummary\n\n## 目录导航"},
+		{Root + "/2603/260329", abstract, "Summary"},
+		{Root + "/2603/260330", overview, "# 260330\n\nSummary\n\n## 目录导航"},
+	}, first)
 	now = now.Add(time.Minute)
 	assert.Equal(t, first, cache.Snapshot(ctx, now))
-	assert.EqualValues(t, 5, count.Load())
+	assert.EqualValues(t, 7, count.Load(), "two overviews each need a listing and an abstract")
 	now = now.Add(5 * time.Minute)
 	mode.Store(1)
 	assert.Equal(t, first, cache.Snapshot(ctx, now))
 	cache.wg.Wait()
-	assert.EqualValues(t, 10, count.Load())
+	assert.EqualValues(t, 12, count.Load(), "each refresh part stops at its first failed request")
 	mode.Store(2)
 	now = now.Add(time.Minute)
 	assert.Equal(t, first, cache.Snapshot(ctx, now))
