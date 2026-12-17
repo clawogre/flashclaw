@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -307,14 +308,13 @@ func TestTodayCacheFallsBackOnlyForListedChildrenOfTheSameType(t *testing.T) {
 	t.Cleanup(cache.Close)
 	cache.now = func() time.Time { return now }
 	key := summaryKey{day, dayChildren}
-	first, ok := cache.refresh(t.Context(), key, nil)
-	require.True(t, ok)
-	require.Len(t, first, 3)
+	first := cache.refresh(t.Context(), key, snapshotPart{})
+	require.Len(t, first.notes, 3)
 	changed.Store(true)
 	now = now.Add(5 * time.Minute)
-	next, ok := cache.refresh(t.Context(), key, first)
-	require.False(t, ok)
-	require.Equal(t, []Summary{{day + "/a.md", "", "text: " + day + "/a.md"}, {day + "/new.md", "", "text: " + day + "/new.md"}}, next)
+	next := cache.refresh(t.Context(), key, first)
+	require.Equal(t, now.Add(retryDelay), next.next)
+	require.Equal(t, []Summary{{day + "/a.md", "", "text: " + day + "/a.md"}, {day + "/new.md", "", "text: " + day + "/new.md"}}, next.notes)
 }
 
 func TestAsyncSnapshotDoesNotWaitForRemote(t *testing.T) {
@@ -377,13 +377,15 @@ func TestTimedOutChildDoesNotStarveTail(t *testing.T) {
 	cache := NewCache(t.Context(), s, zap.New(core))
 	defer cache.Close()
 	cache.timeout = 300 * time.Millisecond
-	children := []entry{{day + "/0", false}, {day + "/1", false}, {day + "/2", false}, {day + "/3", false}, {day + "/4", false}}
-	old := []Summary{{day + "/0", "", "previous"}}
-	notes, ok := cache.readChildren(t.Context(), children, old)
-	require.False(t, ok)
-	require.Len(t, notes, 5)
-	require.Equal(t, old[0], notes[0])
-	require.Equal(t, Summary{day + "/4", "", "healthy"}, notes[4])
+	children := make([]cachedChild, 5)
+	for i := range children {
+		children[i].source = entry{day + "/" + strconv.Itoa(i), false}
+	}
+	old := Summary{day + "/0", "", "previous"}
+	children[0].note = old
+	cache.readChildren(t.Context(), children)
+	require.Equal(t, old, children[0].note)
+	require.Equal(t, Summary{day + "/4", "", "healthy"}, children[4].note)
 	timed := logs.FilterMessage("Viking memory refresh timed out").All()
 	require.Len(t, timed, 1)
 	fields := timed[0].ContextMap()
