@@ -82,7 +82,11 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			require.NoError(t, history.FinishTurn(ctx, mapping.Key, id, "copied: "+forged))
 
 			failed := tc.uncertain || tc.badReceipt != "" || tc.status != 0
-			const exitLine = "🏁 任务结束：「未命名任务」"
+			const (
+				exitLine       = "🏁 任务结束：「未命名任务」"
+				exitCardID     = "om_exitcard"
+				terminalCardID = "om_terminalcard"
+			)
 			silent := tc.silentReason != ""
 			terminal := turnprogress.SilentCompletionLine(tc.silentReason)
 			var calls, posts, cards, edits, silentDisplays, notices atomic.Int32
@@ -110,7 +114,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 					if req.Method == http.MethodPatch {
 						edits.Add(1)
 						assert.True(t, silent && !tc.overflow)
-						assert.Equal(t, "/open-apis/im/v1/messages/om_exit_card", req.URL.Path)
+						assert.Equal(t, "/open-apis/im/v1/messages/"+exitCardID, req.URL.Path)
 						var patch map[string]string
 						if err := json.NewDecoder(req.Body).Decode(&patch); err != nil {
 							return nil, err
@@ -144,7 +148,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 							assert.True(t, tc.overflow)
 							assert.NotContains(t, markdown, exitLine)
 							checkTerminal(markdown)
-							return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_terminal_card","chat_id":%q}}`, in.chat)), nil
+							return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":%q,"chat_id":%q}}`, terminalCardID, in.chat)), nil
 						}
 						markCardStarted()
 						if tc.slowCard {
@@ -155,7 +159,7 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 								return nil, req.Context().Err()
 							}
 						}
-						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":"om_exit_card","chat_id":%q}}`, in.chat)), nil
+						return tickerFixtureResponse(fmt.Sprintf(`{"code":0,"data":{"message_id":%q,"chat_id":%q}}`, exitCardID, in.chat)), nil
 					}
 					noticeDigest := sha256.Sum256([]byte("shell-error:completed"))
 					if post["uuid"] == hex.EncodeToString(noticeDigest[:16]) {
@@ -365,6 +369,13 @@ func TestFeishuShellCompletionStartupDelivery(t *testing.T) {
 			require.Len(t, paths, 1)
 			log, err := os.ReadFile(paths[0])
 			require.NoError(t, err)
+			// A request alone is not enough: its card ID must pass receipt validation.
+			if !tc.revoke {
+				assert.Contains(t, string(log), `"message_id":"`+exitCardID+`"`)
+			}
+			if tc.overflow {
+				assert.Contains(t, string(log), `"message_id":"`+terminalCardID+`"`)
+			}
 			assert.Contains(t, string(log), `"job_id":"completed"`)
 			assert.Contains(t, string(log), `"msg":"background shell exit claim finished"`)
 			if wantPosts == 1 {
