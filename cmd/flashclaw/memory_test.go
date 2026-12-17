@@ -92,7 +92,8 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 			return nil, fmt.Errorf("unrecognized summary input")
 		}
 		requests = append(requests, kind)
-		_, _ = fmt.Fprintf(w, `{"model":"upstream-fixture","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, `["`+kind+" result "+secret+`"]`)
+		result := fmt.Sprintf(`[{"type":"事实","title":%q,"body":"","refs":[]}]`, kind+" result "+secret)
+		_, _ = fmt.Fprintf(w, `{"model":"upstream-fixture","choices":[{"finish_reason":"stop","message":{"role":"assistant","content":%q}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`, result)
 		return w.Result(), nil
 	})
 
