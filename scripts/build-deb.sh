@@ -24,7 +24,7 @@ archive_release_source "$release_commit" "$stage/source.tar"
 tar -xf "$stage/source.tar" -C "$shared/source"
 printf '%s\n' "$release_commit" > "$shared/source.commit"
 if [[ -n ${RELEASE_CHANGELOG:-} ]]; then
-    install -m 0644 -- "$RELEASE_CHANGELOG" "$shared/CHANGELOG.md"
+    install_release_changelog "$RELEASE_CHANGELOG" "$shared/changelog"
 fi
 install -D -m 0644 -- packaging/rpm/flashclaw.service "$root/usr/lib/systemd/system/flashclaw.service"
 install -D -m 0755 -- packaging/rpm/init-workspace.sh "$root/usr/libexec/flashclaw/init-workspace"

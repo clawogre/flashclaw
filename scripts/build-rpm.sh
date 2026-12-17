@@ -37,7 +37,8 @@ printf '%s\n' "$release_commit" > "$stage/SOURCES/source.commit"
 
 changelog_args=()
 if [[ -n ${RELEASE_CHANGELOG:-} ]]; then
-    install -m 0644 -- "$RELEASE_CHANGELOG" "$stage/SOURCES/CHANGELOG.md"
+    install_release_changelog "$RELEASE_CHANGELOG" "$stage/changelog"
+    tar -cf "$stage/SOURCES/changelog.tar" -C "$stage/changelog" .
     changelog_args+=(--define 'flashclaw_has_changelog 1')
 fi
 rpmbuild -bb "${changelog_args[@]}" --define "_topdir $stage" --define "flashclaw_version $release_version" \

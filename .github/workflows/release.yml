@@ -72,8 +72,8 @@ jobs:
         env:
           PACKAGE_DIR: ${{ steps.release.outputs.output_dir }}
         run: |
-          export RELEASE_CHANGELOG="$PACKAGE_DIR/CHANGELOG.md"
-          test -s "$RELEASE_CHANGELOG"
+          export RELEASE_CHANGELOG="$PACKAGE_DIR/changelog"
+          test -s "$RELEASE_CHANGELOG/$RELEASE_TAG.md"
           ./scripts/test-rpm-init.sh
           ./scripts/build-rpm.sh "$PACKAGE_DIR"
           ./scripts/build-deb.sh "$PACKAGE_DIR"
@@ -82,9 +82,16 @@ jobs:
           rpm -qpl "$rpm_file"
           rpm -qp --scripts "$rpm_file"
           dpkg-deb --info "$deb_file"
-          changelog=./usr/share/flashclaw/CHANGELOG.md
-          rpm2cpio "$rpm_file" | cpio --extract --to-stdout --quiet "$changelog" | cmp -- "$RELEASE_CHANGELOG" -
-          dpkg-deb --fsys-tarfile "$deb_file" | tar -xOf - "$changelog" | cmp -- "$RELEASE_CHANGELOG" -
+          changelog=./usr/share/flashclaw/changelog
+          verify=$(mktemp -d -- "$PACKAGE_DIR/verify.XXXXXXXX")
+          mkdir -- "$verify/rpm" "$verify/deb"
+          rpm2cpio "$rpm_file" | (
+            cd -- "$verify/rpm"
+            cpio --extract --make-directories --no-absolute-filenames --quiet "$changelog" "$changelog/*"
+          )
+          dpkg-deb --fsys-tarfile "$deb_file" | tar -xf - -C "$verify/deb" "$changelog/"
+          diff -r --no-dereference -- "$RELEASE_CHANGELOG" "$verify/rpm/$changelog"
+          diff -r --no-dereference -- "$RELEASE_CHANGELOG" "$verify/deb/$changelog"
       - name: Create release with RPM and DEB
         shell: bash
         env:
@@ -106,6 +113,6 @@ jobs:
             printf 'Release tag changed since checkout.\n' >&2
             exit 1
           fi
-          notes="$PACKAGE_DIR/release-notes.md"
+          notes="$PACKAGE_DIR/changelog/$RELEASE_TAG.md"
           test -s "$notes"
           gh release create "$RELEASE_TAG" "$rpm_file" "$deb_file" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file "$notes"

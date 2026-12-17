@@ -45,7 +45,7 @@ sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/f
 
 ## 查看版本变更
 
-GitHub 发布的 RPM 和 DEB 一样，安装后可离线查看 [`/usr/share/flashclaw/CHANGELOG.md`](deb.md#查看版本变更)。
+GitHub 发布的 RPM 和 DEB 一样，安装后可离线查看 [`/usr/share/flashclaw/changelog/`](deb.md#查看版本变更)。
 
 ## 升级及验收
 

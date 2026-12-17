@@ -80,6 +80,6 @@ Gitea 已发布到 `v26.12.12`。编号脚本只读取 `origin` 上的 tags。�
 
 脚本按北京时间取年月（月份不补零）。在 `origin` 上把发布 tag 的年、月和序号依次按数字排序，取最后一个 tag 的序号加一；跨月、跨年不归零。只有远端没有任何发布 tag 时，序号才从 `1` 开始。例如 `v26.11.90` 和 `v26.12.47` 中最新的是 `v26.12.47`，次年 1 月发版时下一个 tag 是 `v27.1.48`。工作树必须干净，且 HEAD 等于远端 `main`。同一提交已打过发布 tag 时拒绝重复发布；不覆盖 tag、不推分支。推送后回读标签和提交；如果推送没有确认，保留本地 tag，先核对远端再处理，不要重跑或强推。
 
-推送后，在 GitHub Actions 查看 `Release`，成功后在对应 tag 的 GitHub Release 下载 [Fedora x86_64 RPM](rpm.md#下载-rpm) 和 [Debian／Ubuntu amd64 DEB](deb.md#下载-deb)。构建、校验和发布在同一个 Job 内执行，不再上传和下载中间产物。两个包都构建并校验成功后才创建 Release；它们从相同的发布提交构建，并安装该提交的源码快照。打包前调用 GitHub 生成本版 Release 说明，并与有正文的 GitHub 正式历史 Release 汇成 `CHANGELOG.md`，按版本号从新到旧排列。不查 Gitea，也不根据提交补写；缺正文的历史版本跳过。两个包都安装同一份 `/usr/share/flashclaw/CHANGELOG.md`，与源码快照分开。最终发布直接使用打包前取到的本版说明，不重新生成。GitHub 请求失败时终止发布，不发布不完整的历史。发布 Job 具备 `contents: write`；只在收集说明、创建 Release 两步显式传入 `GH_TOKEN`，不把凭据传给构建脚本。
+推送后，在 GitHub Actions 查看 `Release`，成功后在对应 tag 的 GitHub Release 下载 [Fedora x86_64 RPM](rpm.md#下载-rpm) 和 [Debian／Ubuntu amd64 DEB](deb.md#下载-deb)。构建、校验和发布在同一个 Job 内执行，不再上传和下载中间产物。两个包都构建并校验成功后才创建 Release；它们从相同的发布提交构建，并安装该提交的源码快照。打包前调用 GitHub 生成本版 Release 说明，并从 GitHub 收集有正文的历史正式 Release，每个版本保存一个 `vX.Y.Z.md`。不查 Gitea，也不根据提交补写；缺正文的历史版本跳过。两个包都安装同一份 `/usr/share/flashclaw/changelog/`，与源码快照分开。最终发布直接使用打包前取到的本版说明，不重新生成。GitHub 请求失败时终止发布，不发布不完整的历史。发布 Job 具备 `contents: write`；只在收集说明、创建 Release 两步显式传入 `GH_TOKEN`，不把凭据传给构建脚本。
 
-本地直接运行打包脚本不请求 GitHub；如需随包带上已有 Changelog，给两个脚本设置 `RELEASE_CHANGELOG`，值为该文件的绝对路径。
+本地直接运行打包脚本不请求 GitHub；如需随包带上已有 Changelog，给两个脚本设置 `RELEASE_CHANGELOG`，值为存放这些版本文件的目录绝对路径。

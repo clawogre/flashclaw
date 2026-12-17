@@ -27,10 +27,11 @@ elif [[ $* == 'api repos/example/flashclaw/releases?per_page=100 --paginate --sl
     {"tag_name":"v27.1.13","draft":false,"prerelease":false,"body":"Future version"}
   ],
   [
-    {"tag_name":"v27.1.10","draft":false,"prerelease":false,"body":"Version 10\n\n- **Markdown**"},
+    {"tag_name":"v27.1.10","draft":false,"prerelease":false,"body":"Version 10\n\n- **Markdown**\n\n"},
     {"tag_name":"v27.1.8","draft":true,"prerelease":false,"body":"Draft"},
     {"tag_name":"v27.1.7","draft":false,"prerelease":true,"body":"Prerelease"},
     {"tag_name":"nightly","draft":false,"prerelease":false,"body":"Invalid tag"},
+    {"tag_name":"v27.1.5\n/invalid","draft":false,"prerelease":false,"body":"Invalid multiline tag"},
     {"tag_name":"v27.1.6","draft":false,"prerelease":false,"body":null}
   ]
 ]
@@ -43,48 +44,24 @@ MOCK
 chmod +x -- "$stage/bin/gh"
 
 ./scripts/generate-release-changelog.sh example/flashclaw v27.1.12 "$commit" "$stage/out"
-cat > "$stage/expected-notes" <<'NOTES'
+mkdir -- "$stage/expected"
+cat > "$stage/expected/v27.1.12.md" <<'NOTES'
 ## What’s Changed
 
 - 本版 Markdown：`a & b`
 NOTES
-cmp -- "$stage/expected-notes" "$stage/out/release-notes.md"
-cat > "$stage/expected-changelog" <<'CHANGELOG'
-# [v27.1.12](https://github.com/example/flashclaw/releases/tag/v27.1.12)
-
-## What’s Changed
-
-- 本版 Markdown：`a & b`
-
-
----
-
-# [v27.1.10](https://github.com/example/flashclaw/releases/tag/v27.1.10)
-
-Version 10
-
-- **Markdown**
-
----
-
-# [v27.1.9](https://github.com/example/flashclaw/releases/tag/v27.1.9)
-
-Version 9
-
----
-
-# [v26.12.200](https://github.com/example/flashclaw/releases/tag/v26.12.200)
-
-Last year
-CHANGELOG
-cmp -- "$stage/expected-changelog" "$stage/out/CHANGELOG.md"
+printf 'Version 10\n\n- **Markdown**\n\n' > "$stage/expected/v27.1.10.md"
+printf 'Version 9' > "$stage/expected/v27.1.9.md"
+printf 'Last year' > "$stage/expected/v26.12.200.md"
+diff -r --no-dereference -- "$stage/expected" "$stage/out/changelog"
 
 HISTORY_FIXTURE=empty ./scripts/generate-release-changelog.sh example/flashclaw v27.1.12 "$commit" "$stage/empty"
-cmp -- "$stage/expected-notes" "$stage/empty/release-notes.md"
-[[ $(grep -c '^# \[' "$stage/empty/CHANGELOG.md") == 1 ]]
+mkdir -- "$stage/current-only"
+cp -- "$stage/expected/v27.1.12.md" "$stage/current-only/"
+diff -r --no-dereference -- "$stage/current-only" "$stage/empty/changelog"
 
 if HISTORY_FIXTURE=failed ./scripts/generate-release-changelog.sh example/flashclaw v27.1.12 "$commit" "$stage/fail"; then
     printf 'Expected a failed history fetch to stop generation\n' >&2
     exit 1
 fi
-[[ ! -e $stage/fail/CHANGELOG.md && ! -e $stage/fail/release-notes.md ]]
+[[ ! -e $stage/fail/changelog ]]

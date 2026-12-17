@@ -29,7 +29,7 @@ DEB 安装 `/usr/bin/flashclaw` 和系统服务 `flashclaw.service`。和 [RPM](
 
 ## 查看版本变更
 
-通过 GitHub 发布工作流构建的 RPM 和 DEB 都把发布说明安装在 `/usr/share/flashclaw/CHANGELOG.md`。它包含本版及 GitHub 上有正文的历史正式版本，最新在前；没有正文的版本不补写。升级时随包更新，卸载时随包删除。
+通过 GitHub 发布工作流构建的 RPM 和 DEB 都把发布说明安装在 `/usr/share/flashclaw/changelog/vX.Y.Z.md`，每个版本一个文件。只收录本版和 GitHub 上有正文的历史正式版本；没有正文的版本不补写。升级时随包更新，卸载时随包删除。
 
 ## 查看运行版本的源码
 
