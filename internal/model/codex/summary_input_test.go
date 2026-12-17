@@ -112,6 +112,8 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 				for _, text := range []string{
 					"输出一个 JSON 字符串数组，不要加代码围栏。",
 					"只从标记为新增的材料中提取记忆",
+					"一件事写一条，不是一个细节写一条",
+					"将来通常会分开查找时才拆条",
 					"区分提出这项要求的原因和当前的实现方式",
 					"追加一条明确的澄清",
 				} {
