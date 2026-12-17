@@ -19,7 +19,8 @@ import (
 const Root = "viking://user/default/resources/fc"
 
 func Month(t time.Time) string { return Root + "/" + t.Format("0601") }
-func Day(t time.Time) string   { return Month(t) + "/" + t.Format("060102") }
+
+func Day(t time.Time) string { return Month(t) + "/" + t.Format("060102") }
 
 type Store struct{ client *ov.Client }
 
@@ -30,14 +31,18 @@ func New(url, key string) (*Store, error) {
 	}
 	return &Store{c}, nil
 }
-func (s *Store) Close()      { s.client.CloseIdleConnections() }
+
+func (s *Store) Close() { s.client.CloseIdleConnections() }
+
 func Missing(err error) bool { return ov.IsCode(err, "NOT_FOUND") }
+
 func (s *Store) Summary(ctx context.Context, uri string, level int) (string, error) {
 	if level == 0 {
 		return s.client.Abstract(ctx, uri)
 	}
 	return s.client.Overview(ctx, uri)
 }
+
 func (s *Store) directory(ctx context.Context, uri string) (bool, error) {
 	m, e := s.client.Stat(ctx, uri)
 	if e != nil {
@@ -49,18 +54,21 @@ func (s *Store) directory(ctx context.Context, uri string) (bool, error) {
 	}
 	return dir, nil
 }
-func (s *Store) Read(ctx context.Context, uri string) (string, error) {
+
+// PrepareRead returns the resource type and the read it selects, without
+// fetching the content. The progress label reuses the same stat as the read.
+func (s *Store) PrepareRead(ctx context.Context, uri string) (isDir bool, read func() (string, error), err error) {
 	if !strings.HasPrefix(uri, "viking://") {
-		return "", errors.New("expected a Viking URI")
+		return false, nil, errors.New("expected a Viking URI")
 	}
-	dir, e := s.directory(ctx, uri)
-	if e != nil {
-		return "", e
+	dir, err := s.directory(ctx, uri)
+	if err != nil {
+		return false, nil, err
 	}
 	if dir {
-		return s.client.Overview(ctx, uri)
+		return true, func() (string, error) { return s.client.Overview(ctx, uri) }, nil
 	}
-	return s.client.Read(ctx, uri, 0, -1)
+	return false, func() (string, error) { return s.client.Read(ctx, uri, 0, -1) }, nil
 }
 
 // Search mirrors `ov search --mode context QUERY`: use the CLI's global target
@@ -122,6 +130,7 @@ func (s *Store) children(ctx context.Context, uri string) ([]entry, error) {
 	sort.Slice(entries, func(i, j int) bool { return naturalLess(entries[i].uri, entries[j].uri) })
 	return entries, nil
 }
+
 func naturalLess(a, b string) bool {
 	split := func(s string) (string, int) {
 		p, n, ok := strings.Cut(strings.TrimSuffix(filepath.Base(s), ".md"), "_")
@@ -139,6 +148,7 @@ func naturalLess(a, b string) bool {
 	}
 	return a < b
 }
+
 func (s *Store) collect(ctx context.Context, children []entry, parts *[]string) error {
 	for _, child := range children {
 		if child.dir {
@@ -165,6 +175,7 @@ func (s *Store) collect(ctx context.Context, children []entry, parts *[]string) 
 	}
 	return nil
 }
+
 func (s *Store) Existing(ctx context.Context, day time.Time) (string, error) {
 	uri := Day(day)
 	// Only an absent day directory means no existing memories. A failed listing
@@ -198,6 +209,7 @@ func nextName(day time.Time) string {
 	digits := "0123456789abcdefghijklmnopqrstuvwxyz"
 	return fmt.Sprintf("%s-%c%c.md", day.Format("060102-150405"), digits[n/36], digits[n%36])
 }
+
 func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, error) {
 	dir, e := os.MkdirTemp("", "flashclaw-entry-*")
 	if e != nil {

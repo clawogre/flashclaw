@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"path"
 	"strings"
 )
 
@@ -13,11 +14,12 @@ var searchMemoryDefinition = Definition{"search_memory", "Search OpenViking usin
 
 type MemoryReader interface {
 	Search(context.Context, string) (string, error)
-	Read(context.Context, string) (string, error)
+	PrepareRead(context.Context, string) (isDir bool, read func() (string, error), err error)
 }
 
 // WithMemoryReader installs the process's read-only capability before serving turns.
 func (r *Registry) WithMemoryReader(reader MemoryReader) *Registry { r.memory = reader; return r }
+
 func (r *Registry) readMemory(ctx context.Context, args string) string {
 	return invoke(args, func(a struct {
 		URIs []string `json:"uris"`
@@ -25,23 +27,49 @@ func (r *Registry) readMemory(ctx context.Context, args string) string {
 		if r.memory == nil || len(a.URIs) == 0 {
 			return nil, errors.New("read_memory requires a configured reader and at least one URI")
 		}
-		reportActivity(ctx, readMemoryDefinition.Name, "")
 		type item struct {
 			URI   string `json:"uri"`
 			Text  string `json:"text,omitempty"`
 			Error string `json:"error,omitempty"`
 		}
 		out := make([]item, len(a.URIs))
+		reads := make([]func() (string, error), len(a.URIs))
+		const maxPreviewBytes = 1024
+		var preview strings.Builder
 		for i, uri := range a.URIs {
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
 			out[i].URI = uri
-			t, e := r.memory.Read(ctx, uri)
-			if e != nil {
-				out[i].Error = e.Error()
+			dir, read, err := r.memory.PrepareRead(ctx, uri)
+			if err != nil {
+				out[i].Error = err.Error()
 			} else {
-				out[i].Text = t
+				reads[i] = read
+			}
+			if preview.Len() < maxPreviewBytes {
+				if i != 0 {
+					preview.WriteByte(',')
+				}
+				preview.WriteString(memoryReadLabel(uri, dir || (err != nil && strings.HasSuffix(uri, "/"))))
+				if preview.Len() >= maxPreviewBytes && i+1 < len(a.URIs) {
+					preview.WriteString(",…")
+				}
+			}
+		}
+		reportActivity(ctx, readMemoryDefinition.Name, preview.String())
+		for i, read := range reads {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if read == nil {
+				continue
+			}
+			text, err := read()
+			if err != nil {
+				out[i].Error = err.Error()
+			} else {
+				out[i].Text = text
 			}
 		}
 		return out, nil
@@ -55,7 +83,22 @@ func (r *Registry) searchMemory(ctx context.Context, args string) string {
 		if r.memory == nil || strings.TrimSpace(a.Query) == "" {
 			return nil, errors.New("search_memory requires a configured reader and a nonblank query")
 		}
-		reportActivity(ctx, searchMemoryDefinition.Name, "")
+		reportActivity(ctx, searchMemoryDefinition.Name, activityPreview(strings.Join(strings.Fields(a.Query), " ")))
 		return r.memory.Search(ctx, a.Query)
 	})
+}
+
+func memoryReadLabel(uri string, dir bool) string {
+	name := path.Base(strings.TrimPrefix(uri, "viking://"))
+	if name == "." || name == "/" {
+		if dir {
+			return "/"
+		}
+		return "?"
+	}
+	label := activityPreview(name)
+	if dir {
+		label += "/"
+	}
+	return label
 }

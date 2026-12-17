@@ -81,7 +81,7 @@ func TestRegistryReportsFileAndSkillActivity(t *testing.T) {
 	}
 	want := []activity{
 		{"write_file", "project/nested/fi�xture.txt"},
-		{"read_file", activityPath(filename)},
+		{"read_file", activityPreview(filename)},
 		{"load_skill", "sample-skill"},
 	}
 	if !slices.Equal(got, want) {
@@ -135,8 +135,8 @@ func TestActivityPathIsBoundedAndOneLine(t *testing.T) {
 		{"malformed UTF-8", "nested/fi\xff\xfexture.txt", "nested/fi��xture.txt"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := activityPath(tc.path); got != tc.want {
-				t.Errorf("activityPath(%q) = %q, want %q", tc.path, got, tc.want)
+			if got := activityPreview(tc.path); got != tc.want {
+				t.Errorf("activityPreview(%q) = %q, want %q", tc.path, got, tc.want)
 			}
 		})
 	}

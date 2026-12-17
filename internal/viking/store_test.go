@@ -22,6 +22,7 @@ func mockStore(t *testing.T, fn http.HandlerFunc) *Store {
 	t.Cleanup(s.Close)
 	return s
 }
+
 func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
 	day := time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)
 	base := Day(day)
@@ -59,6 +60,7 @@ func TestExistingReadsPaginatedLeavesInSplitOrder(t *testing.T) {
 	require.NoError(t, e)
 	require.Equal(t, base+"/a.md/a.md_2.md\n\n"+base+"/a.md/a.md_10.md\n\n"+base+"/b.md", got)
 }
+
 func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 	var mode, count atomic.Int32
 	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
@@ -157,6 +159,47 @@ func TestSearchMatchesOVContextDefaults(t *testing.T) {
 				require.NoError(t, err)
 			}
 			require.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestPrepareReadUsesStatForFileAndDirectory(t *testing.T) {
+	for _, tc := range []struct {
+		name, endpoint string
+		isDir          bool
+	}{
+		{name: "file", endpoint: "/api/v1/content/read"},
+		{name: "directory with file suffix", endpoint: "/api/v1/content/overview", isDir: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			const uri = "viking://resources/notes/example.md"
+			var stats, reads atomic.Int32
+			s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, uri, r.URL.Query().Get("uri"))
+				var result any
+				switch r.URL.Path {
+				case "/api/v1/fs/stat":
+					stats.Add(1)
+					result = map[string]bool{"isDir": tc.isDir}
+				case tc.endpoint:
+					reads.Add(1)
+					result = "resource text"
+				default:
+					t.Errorf("unexpected endpoint: %s", r.URL.Path)
+					w.WriteHeader(http.StatusInternalServerError)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": result})
+			})
+			isDir, read, err := s.PrepareRead(t.Context(), uri)
+			require.NoError(t, err)
+			require.Equal(t, tc.isDir, isDir)
+			require.Zero(t, reads.Load())
+			text, err := read()
+			require.NoError(t, err)
+			require.Equal(t, "resource text", text)
+			require.EqualValues(t, 1, stats.Load())
+			require.EqualValues(t, 1, reads.Load())
 		})
 	}
 }
