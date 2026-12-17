@@ -79,13 +79,14 @@ func TestDailySummaryValidation(t *testing.T) {
 	for _, tc := range []struct {
 		name, output, reason, addition string
 	}{
-		{name: "empty after trim", output: " \r\n\t\u3000", reason: "expected_json_array_of_markdown_entries"},
+		{name: "empty after trim", output: " \r\n\t\u3000", reason: "expected_json_array_of_memory_objects"},
 		{name: "large addition", output: large + "x", addition: large + "x"},
-		{name: "embedded marker", output: summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_markdown_entries"},
-		{name: "reserved marker in large addition", output: large + "<!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_markdown_entries"},
+		{name: "embedded marker", output: summaryPrivateDetail + " <!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_memory_objects"},
+		{name: "reserved marker in large addition", output: large + "<!-- flashclaw-memory:fixture -->", reason: "expected_json_array_of_memory_objects"},
 		{name: "trimmed large addition", output: " \n" + large + "\u3000", addition: large},
+		{name: "invalid second title", output: `[{"type":"状态","title":"Valid","refs":[]},{"type":"事实","title":"multi\nline","refs":[]}]`, reason: "invalid_memory_entry"},
 		{name: "empty batch", output: "  [ ]\n"},
-		{name: "old sentinel is invalid", output: " \nNO_CHANGE\t", reason: "expected_json_array_of_markdown_entries"},
+		{name: "old sentinel is invalid", output: " \nNO_CHANGE\t", reason: "expected_json_array_of_memory_objects"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -104,7 +105,7 @@ func TestDailySummaryValidation(t *testing.T) {
 				require.Equal(t, "day", kind)
 				require.Contains(t, input, summaryPrivateDetail)
 				if tc.addition != "" {
-					b, _ := json.Marshal([]string{tc.addition})
+					b, _ := json.Marshal([]memoryEntry{{Type: "事实", Title: "Addition", Body: tc.addition, Refs: []string{}}})
 					return string(b), nil
 				}
 				return tc.output, nil
@@ -140,7 +141,7 @@ func TestDailySummaryValidation(t *testing.T) {
 				require.Empty(t, content)
 				return
 			}
-			require.Equal(t, tc.addition, content)
+			require.Equal(t, "# [事实] Addition\n\n"+tc.addition, content)
 		})
 	}
 }

@@ -22,8 +22,8 @@ import (
 
 func TestLargeMemoryThroughAdaptersAndWriteback(t *testing.T) {
 	existing := "input head" + strings.Repeat("雪", (2<<20)/3+1) + " input tail"
-	addition := "# Addition\n" + strings.Repeat("雪", (1<<20)/3+1) + "\nend"
-	encoded, _ := json.Marshal([]string{addition})
+	addition := strings.Repeat("雪", (1<<20)/3+1) + "\nend"
+	encoded, _ := json.Marshal([]memoryEntry{{Type: "事实", Title: "Addition", Body: addition, Refs: []string{}}})
 	for _, backend := range []string{"openai", "gemini", "x-proxy"} {
 		t.Run(backend, func(t *testing.T) {
 			ctx := t.Context()
@@ -63,7 +63,7 @@ func TestLargeMemoryThroughAdaptersAndWriteback(t *testing.T) {
 			require.Equal(t, through, saved.MemorizedThrough)
 			body, err := entries.Existing(ctx, day)
 			require.NoError(t, err)
-			require.True(t, body == existing+"\n\n"+addition)
+			require.True(t, body == existing+"\n\n# [事实] Addition\n\n"+addition)
 			require.EqualValues(t, 2, calls.Load())
 		})
 	}

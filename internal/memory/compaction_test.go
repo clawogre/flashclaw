@@ -104,7 +104,7 @@ func TestExtractAfterAutomaticCompaction(t *testing.T) {
 				var got dailyInput
 				require.NoError(t, json.Unmarshal([]byte(input), &got))
 				extracted = append(extracted, got)
-				return `["- sample note"]`, nil
+				return `[{"type":"事实","title":"sample note","body":"","refs":[]}]`, nil
 			}, zap.NewNop())
 			require.NoError(t, err)
 			defer w.Close()
@@ -254,7 +254,7 @@ func TestExtractSavedImageLookupsFromSQLite(t *testing.T) {
 				case "invalid output":
 					return "not a JSON array", nil
 				default:
-					encoded, _ := json.Marshal([]string{addition})
+					encoded, _ := json.Marshal([]memoryEntry{{Type: "事实", Title: "Attachment", Body: addition, Refs: []string{}}})
 					return string(encoded), nil
 				}
 			})

@@ -92,7 +92,7 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 					return `[]`, nil
 
 				}
-				return `["fixture-daily-addition"]`, nil
+				return `[{"type":"事实","title":"fixture-daily-addition","body":"","refs":[]}]`, nil
 			}, zap.NewNop())
 			require.NoError(t, err)
 			t.Cleanup(func() { assert.NoError(t, worker.Close()) })

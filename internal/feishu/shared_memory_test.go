@@ -67,11 +67,11 @@ func testSharedWorkspaceMemory(t *testing.T, coexist bool) {
 		extracted = append(extracted, raw)
 		switch raw {
 		case privateRaw:
-			return `["` + privateNote + `"]`, nil
+			return `[{"type":"偏好","title":"` + privateNote + `","body":"","refs":[]}]`, nil
 		case groupRaw:
-			return `["` + groupNote + `"]`, nil
+			return `[{"type":"决定","title":"` + groupNote + `","body":"","refs":[]}]`, nil
 		case telegramRaw:
-			return `["` + telegramNote + `"]`, nil
+			return `[{"type":"事实","title":"` + telegramNote + `","body":"","refs":[]}]`, nil
 		default:
 			return "", errors.New("unexpected synthetic source turn")
 		}
