@@ -2,12 +2,13 @@ package memory
 
 import (
 	"context"
-	"encoding/json"
+	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
-	"unicode/utf8"
+	"unicode"
 )
 
 // EntryStore handles only the complete daily text and individual imports. Chat
@@ -17,19 +18,57 @@ type EntryStore interface {
 	Add(context.Context, time.Time, string) (string, error)
 }
 
-// Parse the entire model response before publishing the first item. A Markdown
-// entry may itself contain headings, lists, code fences and blank lines.
+type memoryEntry struct {
+	Type  string   `json:"type"`
+	Title string   `json:"title"`
+	Body  string   `json:"body"`
+	Refs  []string `json:"refs"`
+}
+
+// Validate the whole batch before a caller can publish its first note.
 func decodeEntries(response string) ([]string, error) {
-	var entries []string
-	if !utf8.ValidString(response) || json.Unmarshal([]byte(response), &entries) != nil || entries == nil {
-		return nil, &invalidSummaryError{reason: "expected_json_array_of_markdown_entries"}
+	var entries []memoryEntry
+	if json.Unmarshal([]byte(response), &entries, json.RejectUnknownMembers(true)) != nil || entries == nil {
+		return nil, &invalidSummaryError{reason: "expected_json_array_of_memory_objects"}
 	}
+	notes := make([]string, 0, len(entries))
 	for _, entry := range entries {
-		if strings.TrimSpace(entry) == "" || strings.ContainsRune(entry, 0) {
+		note, ok := entry.markdown()
+		if !ok {
 			return nil, &invalidSummaryError{reason: "invalid_memory_entry"}
 		}
+		notes = append(notes, note)
 	}
-	return entries, nil
+	return notes, nil
+}
+
+func (e memoryEntry) markdown() (string, bool) {
+	switch e.Type {
+	case "事实", "偏好", "决定", "状态", "经验":
+	default:
+		return "", false
+	}
+	title := strings.TrimSpace(e.Title)
+	if title == "" || strings.ContainsAny(e.Title, "\r\n\v\f\u0085\u2028\u2029\x00") || strings.ContainsRune(e.Body, 0) || e.Refs == nil {
+		return "", false
+	}
+	var note strings.Builder
+	note.WriteString("# [" + e.Type + "] " + title)
+	if strings.TrimSpace(e.Body) != "" {
+		note.WriteString("\n\n")
+		note.WriteString(strings.Trim(e.Body, "\r\n"))
+	}
+	for i, ref := range e.Refs {
+		u, err := url.Parse(ref)
+		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "viking" && u.Scheme != "http" && u.Scheme != "https") || strings.IndexFunc(ref, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+			return "", false
+		}
+		if i == 0 {
+			note.WriteString("\n\n引用：")
+		}
+		note.WriteString("\n- " + ref)
+	}
+	return note.String(), true
 }
 
 // A failed batch deliberately leaves completed imports in place. The caller

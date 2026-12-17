@@ -129,7 +129,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 				{ID: last, User: "new unfinished decision", ReplyTarget: "option text", Unfinished: true, New: true},
 			}, got.Turns)
 			added = finishTestTurn(t, store, scope, sqlite.Input{Body: "arrived during request"}, "silent", day)
-			return `["- New decision"]`, nil
+			return `[{"type":"事实","title":"New decision","body":"","refs":[]}]`, nil
 		}
 		require.Len(t, got.Turns, 3)
 		require.False(t, got.Turns[1].New)
@@ -148,7 +148,7 @@ func TestExtractUsesCoherentVersionAndDeduplicates(t *testing.T) {
 	require.Equal(t, 2, calls)
 	body, err := entries.Existing(ctx, day)
 	require.NoError(t, err)
-	require.Contains(t, string(body), "- New decision")
+	require.Contains(t, string(body), "# [事实] New decision")
 }
 
 func TestWorkspaceScanBoundsAndResumesAcrossChannels(t *testing.T) {
@@ -208,7 +208,7 @@ type secondWriteFails struct {
 }
 
 func (s *secondWriteFails) Add(ctx context.Context, day time.Time, text string) (string, error) {
-	if s.fail && text == "B" {
+	if s.fail && text == "# [事实] B" {
 		return "", context.DeadlineExceeded
 	}
 	return s.Entries.Add(ctx, day, text)
@@ -235,14 +235,14 @@ func TestPartialBatchRetriesAgainstCurrentDayWithoutCheckpoint(t *testing.T) {
 				require.NoError(t, json.Unmarshal([]byte(raw), &input))
 				if calls == 1 {
 					require.Empty(t, input.ExistingDaily)
-					return `["A","B"]`, nil
+					return `[{"type":"事实","title":"A","body":"","refs":[]},{"type":"事实","title":"B","body":"","refs":[]}]`, nil
 				}
 				if crossDay {
 					require.Empty(t, input.ExistingDaily)
-					return `["A","B"]`, nil
+					return `[{"type":"事实","title":"A","body":"","refs":[]},{"type":"事实","title":"B","body":"","refs":[]}]`, nil
 				}
-				require.Equal(t, "A", input.ExistingDaily)
-				return `["B"]`, nil
+				require.Equal(t, "# [事实] A", input.ExistingDaily)
+				return `[{"type":"事实","title":"B","body":"","refs":[]}]`, nil
 			}, zap.NewNop())
 			require.NoError(t, err)
 			defer worker.Close()
@@ -254,7 +254,7 @@ func TestPartialBatchRetriesAgainstCurrentDayWithoutCheckpoint(t *testing.T) {
 			require.Nil(t, saved.PendingDay)
 			body, err := entries.Existing(ctx, day)
 			require.NoError(t, err)
-			require.Equal(t, "A", body)
+			require.Equal(t, "# [事实] A", body)
 			retry := day
 			if crossDay {
 				retry = day.Add(time.Hour)
@@ -266,7 +266,7 @@ func TestPartialBatchRetriesAgainstCurrentDayWithoutCheckpoint(t *testing.T) {
 			require.Equal(t, end, saved.MemorizedThrough)
 			body, err = entries.Existing(ctx, retry)
 			require.NoError(t, err)
-			require.Equal(t, "A\n\nB", body)
+			require.Equal(t, "# [事实] A\n\n# [事实] B", body)
 			require.Equal(t, 2, calls)
 		})
 	}
