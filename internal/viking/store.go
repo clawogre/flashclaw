@@ -209,7 +209,7 @@ const entryNamesPerMinute = 60
 var sequence atomic.Uint64
 
 func entryName(day time.Time, n uint64) string {
-	return fmt.Sprintf("%s-%02d.md", day.Format("060102-1504"), n%entryNamesPerMinute)
+	return fmt.Sprintf("%s%02d.md", day.Format("060102-1504"), n%entryNamesPerMinute)
 }
 
 func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, error) {
