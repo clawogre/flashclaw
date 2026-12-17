@@ -130,9 +130,9 @@ func ToolActivityLine(name, detail string) string {
 	case "get_image":
 		label = "🖼 查看"
 	case "read_memory":
-		return "查看记忆：" + detail
+		return "🧠 查看记忆：" + detail
 	case "search_memory":
-		return "搜索记忆：" + detail
+		return "🧠 搜索记忆：" + detail
 	case "read_file":
 		label = "🔍 查看"
 	case "write_file":
