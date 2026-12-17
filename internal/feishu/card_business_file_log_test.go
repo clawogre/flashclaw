@@ -22,9 +22,8 @@ import (
 	"go.uber.org/zap/zapcore"
 
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/storage/sqlite/storetest"
-
 	"flashclaw/internal/servicelog"
+	"flashclaw/internal/storage/sqlite/storetest"
 	"flashclaw/internal/tools"
 	"flashclaw/internal/turnprogress"
 )
@@ -228,7 +227,7 @@ func TestFeishuShellProgressFileLogSeparatesPreflightAndReceipt(t *testing.T) {
 					return tickerFixtureResponse(`{"code":0,"data":{"message_id":"om_shellcard","chat_id":"oc_fixture"}}`), nil
 				})))
 			b := bot{scoped: session, cards: newProgressCards(api), logger: zap.NewNop()}
-			finish := b.startShellCompletionProgress(ctx, mapping, queuedTurnContext{}, conversation.ShellCompletion{ID: "job-fixture", Name: "fixture", State: conversation.ShellExited})
+			_, finish := b.startShellCompletionProgress(ctx, mapping, queuedTurnContext{}, conversation.ShellCompletion{ID: "job-fixture", Name: "fixture", State: conversation.ShellExited})
 			finish()
 			rows := readCardBusinessEvents(t, dir, "Feishu progress card delivery")
 			if allowed {

@@ -89,26 +89,27 @@ func (b *bot) deliverScopedShellCompletion(ctx context.Context, mapping feishuMa
 	ctx = withDebugTracker(tracker.Begin(ctx, "", turnID), tracker)
 	tracker.ObserveRow(id)
 	tracker.SetPhase(busyturn.Store)
-	finish := b.startShellCompletionProgress(ctx, mapping, queueTurn, events[0])
+	reportSilentCompletion, finish := b.startShellCompletionProgress(ctx, mapping, queueTurn, events[0])
 	defer finish()
 	// Finish the best-effort card after the formal delivery attempt, or on
 	// silent/error completion. A slow card must not consume its send budget.
-	return b.replyToClaimedShellCompletion(context.WithValue(ctx, resumedArtifactQueueKey{}, queueTurn), mapping, session, id, events[0], generation, turnID)
+	return b.replyToClaimedShellCompletion(context.WithValue(ctx, resumedArtifactQueueKey{}, queueTurn), mapping, session, id, events[0], generation, turnID, reportSilentCompletion)
 }
 
-func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion) func() {
+func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMapping, turn queuedTurnContext, event conversation.ShellCompletion) (reportSilentCompletion func(string), finishProgress func()) {
 	if b.cards == nil || b.cards.create == nil || turnprogress.ShellCompletionLine(event) == "" {
-		return func() {}
+		return func(string) {}, func() {}
 	}
 	cards := *b.cards
 	cards.beforeCreate = func(request context.Context) error {
 		return b.scoped.Authorize(request, feishuIdentity(mapping.Scope), mapping.Key)
 	}
+	cards.beforeUpdate = cards.beforeCreate
 	b.cards = &cards
 	progress := new(progressHistory)
 	progress.appendShellCompletion(time.Now(), event)
-	_, _, finish := b.startProgressHistoryFor(ctx, mapping.Scope.ChatID, progressSource{shellJobID: event.ID}, progress, false)
-	return func() {
+	_, reportSilentCompletion, finish := b.startProgressHistoryFor(ctx, mapping.Scope.ChatID, progressSource{shellJobID: event.ID}, progress, false)
+	return reportSilentCompletion, func() {
 		receipt := finish(nil)
 		if turn.recovery != nil && receipt.MessageID != "" {
 			turn.recovery.progress = receipt
@@ -116,9 +117,9 @@ func (b bot) startShellCompletionProgress(ctx context.Context, mapping feishuMap
 	}
 }
 
-func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64, turnID string) error {
-	var silent bool
-	modelCtx := tools.WithDoNothing(tools.WithNativeBindingsOnly(ctx), func(string) { silent = true })
+func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMapping, session *conversation.Session, id int64, event conversation.ShellCompletion, generation int64, turnID string, reportSilentCompletion func(string)) error {
+	var silentReason string
+	modelCtx := tools.WithDoNothing(tools.WithNativeBindingsOnly(ctx), func(reason string) { silentReason = reason })
 	bound, err := b.bindTickers(ctx, mapping.Key, mapping.Scope)
 	if err != nil {
 		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID),
@@ -172,10 +173,12 @@ func (b bot) replyToClaimedShellCompletion(ctx context.Context, mapping feishuMa
 		return prefix + attachments.filter(text)
 	})
 	reply, err := session.ReplyToClaimedShellCompletion(modelCtx, id, event)
-	if err != nil || silent {
+	if err != nil || silentReason != "" {
 		reason := "model_silent"
 		if err != nil {
 			reason = "completion_model_failed"
+		} else if reportSilentCompletion != nil {
+			reportSilentCompletion(silentReason)
 		}
 		servicelog.Debug(ctx, "shell completion delivery skipped", zap.String("job_id", event.ID), zap.String("reason", reason), zap.Error(err))
 		return err
