@@ -267,7 +267,7 @@ func TestMemoryStartupFailureKeepsReadOnlyMarkdown(t *testing.T) {
 		func(ctx context.Context, _ *sqlite.Channels, _ string, load func(context.Context) string) error {
 			served = true
 			require.NotNil(t, load)
-			require.JSONEq(t, `[{"file":"MEMORY.md","text":"fixture preference"}]`, load(ctx))
+			require.Equal(t, "<memory uri=\"memory/MEMORY.md\">\nfixture preference\n</memory>", load(ctx))
 			return nil
 		})
 	require.NoError(t, err)

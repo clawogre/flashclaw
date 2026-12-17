@@ -36,13 +36,6 @@ func (s *Store) Close() { s.client.CloseIdleConnections() }
 
 func Missing(err error) bool { return ov.IsCode(err, "NOT_FOUND") }
 
-func (s *Store) Summary(ctx context.Context, uri string, level int) (string, error) {
-	if level == 0 {
-		return s.client.Abstract(ctx, uri)
-	}
-	return s.client.Overview(ctx, uri)
-}
-
 func (s *Store) directory(ctx context.Context, uri string) (bool, error) {
 	m, e := s.client.Stat(ctx, uri)
 	if e != nil {
