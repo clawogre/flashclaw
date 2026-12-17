@@ -45,6 +45,6 @@ func TestSummaryPreview(t *testing.T) {
 }
 
 func TestMemoryActivityLines(t *testing.T) {
-	require.Equal(t, "查看记忆：xx.md,xx/,yy/,yy.md", ToolActivityLine("read_memory", "xx.md,xx/,yy/,yy.md"))
-	require.Equal(t, "搜索记忆：项目最近的决定", ToolActivityLine("search_memory", "项目最近的决定"))
+	require.Equal(t, "🧠 查看记忆：xx.md,xx/,yy/,yy.md", ToolActivityLine("read_memory", "xx.md,xx/,yy/,yy.md"))
+	require.Equal(t, "🧠 搜索记忆：项目最近的决定", ToolActivityLine("search_memory", "项目最近的决定"))
 }

@@ -85,4 +85,4 @@ Shell 继承进程环境，stdout 和 stderr 分别保留前 16 KiB，输出不�
 
 ## 查询工作区记忆
 
-Telegram 和飞书共用两个固定的只读工具：`read_memory({"uris":["viking://…"]})` 按 URI 读取文件正文或目录概览；`search_memory({"query":"项目最近的决定"})` 等价于 `ov search --mode context "项目最近的决定"`。查询走 FlashClaw 配置的 Viking 身份，不额外限定 `fc/`。进度形如 `搜索记忆：项目最近的决定` 或 `查看记忆：xx.md,xx/,yy/,yy.md`。查看只显示末级名称，目录加 `/`，多项用逗号分隔；过长时只缩短预览，不改变实际工具参数。需要指定范围、条件或使用其他检索方式时，改用 `ov` 技能。
+Telegram 和飞书共用两个固定的只读工具：`read_memory({"uris":["viking://…"]})` 按 URI 读取文件正文或目录概览；`search_memory({"query":"项目最近的决定"})` 等价于 `ov search --mode context "项目最近的决定"`。查询走 FlashClaw 配置的 Viking 身份，不额外限定 `fc/`。进度形如 `🧠 搜索记忆：项目最近的决定` 或 `🧠 查看记忆：xx.md,xx/,yy/,yy.md`。查看只显示末级名称，目录加 `/`，多项用逗号分隔；过长时只缩短预览，不改变实际工具参数。需要指定范围、条件或使用其他检索方式时，改用 `ov` 技能。
