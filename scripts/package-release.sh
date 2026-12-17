@@ -60,3 +60,17 @@ END_CHECKER
     } > "$output"
     chmod 0755 "$output"
 }
+
+# Copy version notes without modifying the Git source snapshot.
+install_release_changelog() {
+    local source=$1 destination=$2 file pattern
+    pattern="^v$(release_version_pattern)\.md$"
+    install -d -m 0755 -- "$destination"
+    for file in "$source"/*.md; do
+        if [[ ! -f $file || -L $file || ! -s $file || ! ${file##*/} =~ $pattern ]]; then
+            printf 'Expected a nonempty release note with a vYY.M.N.md filename: %s\n' "$file" >&2
+            return 1
+        fi
+        install -m 0644 -- "$file" "$destination/"
+    done
+}

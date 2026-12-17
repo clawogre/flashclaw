@@ -17,6 +17,9 @@ Source5:        THIRD_PARTY_NOTICES.txt
 Source6:        source.tar
 Source7:        source.commit
 Source8:        preflight.sh
+%if 0%{?flashclaw_has_changelog}
+Source9:        changelog.tar
+%endif
 Requires(pre):  coreutils, gzip, systemd
 BuildRequires:  systemd-rpm-macros
 Requires:       bash
@@ -38,6 +41,10 @@ install -D -m 0644 "%{SOURCE5}" "%{buildroot}%{_licensedir}/%{name}/THIRD_PARTY_
 install -D -m 0644 "%{SOURCE7}" "%{buildroot}%{_datadir}/flashclaw/source.commit"
 install -d -m 0755 "%{buildroot}%{_datadir}/flashclaw/source"
 tar -xf "%{SOURCE6}" -C "%{buildroot}%{_datadir}/flashclaw/source"
+%if 0%{?flashclaw_has_changelog}
+install -d -m 0755 "%{buildroot}%{_datadir}/flashclaw/changelog"
+tar -xf "%{SOURCE9}" -C "%{buildroot}%{_datadir}/flashclaw/changelog"
+%endif
 
 %pre -f %{SOURCE8}
 
@@ -72,3 +79,6 @@ fi
 %{_datadir}/flashclaw/templates/DEFAULT.md
 %{_datadir}/flashclaw/source
 %{_datadir}/flashclaw/source.commit
+%if 0%{?flashclaw_has_changelog}
+%{_datadir}/flashclaw/changelog
+%endif

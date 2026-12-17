@@ -28,7 +28,13 @@ build_and_install() {
     local tag=$1 version=${1#v} commit expected actual
     commit=$(git rev-parse --verify HEAD)
     git tag "$tag"
-    "./scripts/build-$format.sh" "$stage"
+    local changelog=$stage/changelog-$version
+    mkdir -- "$changelog"
+    printf '# %s\n\nFixture release notes.\n' "$tag" > "$changelog/$tag.md"
+    if [[ $tag == v99.12.1 ]]; then
+        printf 'Historical notes for the first package only.\n' > "$changelog/v99.11.1.md"
+    fi
+    RELEASE_CHANGELOG="$changelog" "./scripts/build-$format.sh" "$stage"
     if [[ $tag == v99.12.2 ]]; then
         local old old_commit
         old=$(/usr/bin/flashclaw --version)
@@ -47,6 +53,7 @@ build_and_install() {
     esac
     [[ $(/usr/bin/flashclaw --version) == "flashclaw $tag (commit $commit)" ]]
     [[ $(cat /usr/share/flashclaw/source.commit) == "$commit" ]]
+    diff -r --no-dereference -- "$changelog" /usr/share/flashclaw/changelog
     expected=$stage/expected-$version
     actual=/usr/share/flashclaw/source
     mkdir -- "$expected"
@@ -89,4 +96,5 @@ case "$format" in
     deb) apt-get -y remove flashclaw ;;
 esac
 [[ ! -e /usr/share/flashclaw/source && ! -e /usr/share/flashclaw/source.commit ]]
+[[ ! -e /usr/share/flashclaw/changelog ]]
 check_runtime_files

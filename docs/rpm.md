@@ -43,6 +43,10 @@ sudo /usr/bin/flashclaw --workspace /root/flashclaw/workspace --data-dir /root/f
 
 如果覆盖过服务的启动配置，以当前实例的系统用户、工作目录和 `ExecStart` 为准：保留原有的 `--workspace`、`--data-dir` 参数，把 `login` 加在末尾。不要为了重新登录把正式配置复制回工作区，也不要分享一次性登录码。早期未设置 `--data-dir` 的实例先参照[配置与启动](configuration.md)核对升级后的数据目录。
 
+## 查看版本变更
+
+GitHub 发布的 RPM 和 DEB 一样，安装后可离线查看 [`/usr/share/flashclaw/changelog/`](deb.md#查看版本变更)。
+
 ## 升级及验收
 
 **从旧双库升级到单库的这一次，不要在服务运行中直接安装。** 先停服并[按空库切换说明备份](sqlite-cutover.md)，安装新版后再启动，新版会建空库，不导入旧数据。后续同一布局下，若目标版本有表结构迁移，先停服备份，再按[单库升级步骤](sqlite-cutover.md#以后升级已启用的单库)安装并启动新版。没有表结构迁移的常规升级按下文操作。

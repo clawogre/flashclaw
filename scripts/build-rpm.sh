@@ -35,7 +35,13 @@ write_upgrade_guard "$go_arch" "$stage/SOURCES/preflight.sh" "$stage/check"
 archive_release_source "$release_commit" "$stage/SOURCES/source.tar"
 printf '%s\n' "$release_commit" > "$stage/SOURCES/source.commit"
 
-rpmbuild -bb --define "_topdir $stage" --define "flashclaw_version $release_version" \
+changelog_args=()
+if [[ -n ${RELEASE_CHANGELOG:-} ]]; then
+    install_release_changelog "$RELEASE_CHANGELOG" "$stage/changelog"
+    tar -cf "$stage/SOURCES/changelog.tar" -C "$stage/changelog" .
+    changelog_args+=(--define 'flashclaw_has_changelog 1')
+fi
+rpmbuild -bb "${changelog_args[@]}" --define "_topdir $stage" --define "flashclaw_version $release_version" \
     "$(pwd -P)/packaging/rpm/flashclaw.spec"
 rpm_file=flashclaw-$release_version-1.$rpm_arch.rpm
 package=$stage/RPMS/$rpm_arch/$rpm_file

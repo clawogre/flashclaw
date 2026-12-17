@@ -38,6 +38,8 @@ jobs:
         run: ./scripts/test-rpm-init.sh
       - name: Test release tag numbering
         run: ./scripts/test-tag-release.sh
+      - name: Test GitHub release changelog
+        run: ./scripts/test-release-changelog.sh
 
       - uses: actions/setup-go@v7
         with:
