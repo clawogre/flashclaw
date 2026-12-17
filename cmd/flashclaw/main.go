@@ -259,7 +259,8 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	if registry != nil {
 		registry.WithMemoryReader(remote)
 	}
-	cache := viking.NewCache(remote, logger)
+	cache := viking.NewCache(ctx, remote, logger)
+	defer cache.Close()
 	channels.SetWorkspaceMemory(platforms)
 	load := func(ctx context.Context) string { return memory.ReadContext(ctx, layout.WorkDir, cache, logger) }
 	worker, stop, err := startMemory(ctx, layout, store, channels, summary, logger, recorder, remote, cache)

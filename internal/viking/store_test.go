@@ -1,9 +1,11 @@
 package viking
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 )
 
 func mockStore(t *testing.T, fn http.HandlerFunc) *Store {
@@ -79,10 +82,13 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 			_, _ = w.Write([]byte(`{"status":"error","error":{"code":"NOT_FOUND","message":"gone"}}`))
 		}
 	})
-	cache := NewCache(s, zap.NewNop())
+	cache := NewCache(t.Context(), s, zap.NewNop())
+	t.Cleanup(cache.Close)
 	ctx := t.Context()
 	now := time.Date(2026, 3, 31, 10, 0, 0, 0, time.UTC)
 	cache.now = func() time.Time { return now }
+	require.Empty(t, cache.Snapshot(ctx, now))
+	cache.wg.Wait()
 	first := cache.Snapshot(ctx, now)
 	require.Len(t, first, 4)
 	assert.Equal(t, Root+"/2602", first[0].URI)
@@ -97,8 +103,12 @@ func TestSummaryCacheStaleFallbackAndDeletion(t *testing.T) {
 	now = now.Add(5 * time.Minute)
 	mode.Store(1)
 	assert.Equal(t, first, cache.Snapshot(ctx, now))
+	cache.wg.Wait()
 	assert.EqualValues(t, 10, count.Load())
 	mode.Store(2)
+	now = now.Add(time.Minute)
+	assert.Equal(t, first, cache.Snapshot(ctx, now))
+	cache.wg.Wait()
 	assert.Empty(t, cache.Snapshot(ctx, now))
 	mode.Store(1)
 	assert.Empty(t, cache.Snapshot(ctx, now))
@@ -246,15 +256,20 @@ func TestSnapshotReadsTodayChildren(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(out)
 	})
-	cache := NewCache(s, zap.NewNop())
+	cache := NewCache(t.Context(), s, zap.NewNop())
+	t.Cleanup(cache.Close)
 	cache.now = func() time.Time { return now }
 	ctx := t.Context()
 	want := []Summary{{Root + "/2612", "abstract", "abstract"}, {Root + "/2701", "overview", "overview"}, {Root + "/2612/261230", "abstract", "abstract"}, {Root + "/2612/261231", "overview", "overview"}, {today + "/a", "", body}, {today + "/b.md", "overview", "overview"}}
+	require.Empty(t, cache.Snapshot(ctx, now))
+	cache.wg.Wait()
 	require.Equal(t, want, cache.Snapshot(ctx, now))
 	updated.Store(true)
 	now = now.Add(4 * time.Minute)
 	require.Equal(t, want, cache.Snapshot(ctx, now))
 	now = now.Add(time.Minute)
+	require.Equal(t, want, cache.Snapshot(ctx, now))
+	cache.wg.Wait()
 	want[4], want[5] = want[5], Summary{today + "/c", "", body}
 	require.Equal(t, want, cache.Snapshot(ctx, now))
 }
@@ -288,11 +303,92 @@ func TestTodayCacheFallsBackOnlyForListedChildrenOfTheSameType(t *testing.T) {
 		}
 		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": result})
 	})
-	cache := NewCache(s, zap.NewNop())
+	cache := NewCache(t.Context(), s, zap.NewNop())
+	t.Cleanup(cache.Close)
 	cache.now = func() time.Time { return now }
 	key := summaryKey{day, dayChildren}
-	require.Len(t, cache.load(t.Context(), key), 3)
+	first, ok := cache.refresh(t.Context(), key, nil)
+	require.True(t, ok)
+	require.Len(t, first, 3)
 	changed.Store(true)
 	now = now.Add(5 * time.Minute)
-	require.Equal(t, []Summary{{day + "/a.md", "", "text: " + day + "/a.md"}, {day + "/new.md", "", "text: " + day + "/new.md"}}, cache.load(t.Context(), key))
+	next, ok := cache.refresh(t.Context(), key, first)
+	require.False(t, ok)
+	require.Equal(t, []Summary{{day + "/a.md", "", "text: " + day + "/a.md"}, {day + "/new.md", "", "text: " + day + "/new.md"}}, next)
+}
+
+func TestAsyncSnapshotDoesNotWaitForRemote(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var once sync.Once
+	var listings atomic.Int32
+	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v1/fs/ls" {
+			listings.Add(1)
+			once.Do(func() { close(entered) })
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return
+			}
+			_, _ = w.Write([]byte(`{"status":"ok","result":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok","result":"summary"}`))
+	})
+	cache := NewCache(t.Context(), s, zap.NewNop())
+	t.Cleanup(cache.Close)
+	day := time.Now()
+	turn, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	cold := make(chan []Summary, 1)
+	go func() { cold <- cache.Snapshot(turn, day) }()
+	select {
+	case got := <-cold:
+		require.Empty(t, got)
+	case <-time.After(2 * time.Second):
+		t.Fatal("chat waited for remote read")
+	}
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background refresh not started")
+	}
+	cancel()
+	for range 4 {
+		require.Empty(t, cache.Snapshot(t.Context(), day))
+	}
+	close(release)
+	cache.wg.Wait()
+	require.Len(t, cache.Snapshot(t.Context(), day), 4)
+	require.EqualValues(t, 1, listings.Load())
+}
+
+func TestTimedOutChildDoesNotStarveTail(t *testing.T) {
+	day := "viking://test/day"
+	s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("uri") == day+"/0" {
+			<-r.Context().Done()
+			return
+		}
+		_, _ = w.Write([]byte(`{"status":"ok","result":"healthy"}`))
+	})
+	core, logs := observer.New(zap.WarnLevel)
+	cache := NewCache(t.Context(), s, zap.New(core))
+	defer cache.Close()
+	cache.timeout = 300 * time.Millisecond
+	children := []entry{{day + "/0", false}, {day + "/1", false}, {day + "/2", false}, {day + "/3", false}, {day + "/4", false}}
+	old := []Summary{{day + "/0", "", "previous"}}
+	notes, ok := cache.readChildren(t.Context(), children, old)
+	require.False(t, ok)
+	require.Len(t, notes, 5)
+	require.Equal(t, old[0], notes[0])
+	require.Equal(t, Summary{day + "/4", "", "healthy"}, notes[4])
+	timed := logs.FilterMessage("Viking memory refresh timed out").All()
+	require.Len(t, timed, 1)
+	fields := timed[0].ContextMap()
+	require.Equal(t, day+"/0", fields["uri"])
+	require.Equal(t, "read", fields["stage"])
+	require.Contains(t, fields, "elapsed")
+	require.Contains(t, fields, "timeout")
 }
