@@ -96,23 +96,34 @@ func TestRequiresOpenVikingConfig(t *testing.T) {
 func TestLoadRejectsInvalidYAMLWithoutDisclosingValues(t *testing.T) {
 	const secret = "never-print-this"
 	for _, tt := range []struct{ name, content, message string }{
-		{"unknown block", secret + ": true\n", "invalid YAML"},
-		{"wrong field", "telegram:\n  tokne: " + secret + "\n", "invalid YAML"},
-		{"wrong memory field", "memory:\n  enable: " + secret + "\n", "invalid YAML"},
-		{"retired trace archive", "tracing: {archive_dir: /fixture/archive, secret_key: " + secret + "}\n", "invalid YAML"},
-		{"wrong type", "telegram:\n  user_id: " + secret + "\n", "invalid YAML"},
-		{"duplicate field", "model:\n  ref: " + secret + "\n  ref: two\n", "invalid YAML"},
-		{"syntax error", "model: [" + secret, "invalid YAML"},
-		{"multiple documents", "{}\n---\nmodel: " + secret + "\n", "exactly one"},
+		{"unknown block", "# comment\n" + secret + ": true\n", "line 2: unknown top-level field"},
+		{"wrong field", "telegram:\n  tokne: " + secret + "\n", "line 2: unknown field in telegram"},
+		{"secret key name", "feishu:\n  " + secret + ": true\n", "line 2: unknown field in feishu"},
+		{"unknown provider field", "providers:\n  " + secret + ": {future_option: true}\n", "line 2: unknown field in a providers entry"},
+		{"wrong memory field", "memory:\n  enable: " + secret + "\n", "line 1: unknown top-level field"},
+		{"retired trace archive", "tracing: {archive_dir: /fixture/archive, secret_key: " + secret + "}\n", "line 1: unknown field in tracing"},
+		{"wrong type", "telegram:\n  user_id: " + secret + "\n", "line 2: invalid value type or range (expected an integer within range)"},
+		{"custom list type", "telegram:\n  group_chat_ids:\n    - " + secret + "\n", "line 3, column 7: telegram.group_chat_ids entries must be integers"},
+		{"duplicate field", "model:\n  " + secret + ": one\n  " + secret + ": two\n", "line 3: duplicate YAML key (first defined at line 2)"},
+		{"syntax error", "model:\n  ref: [" + secret, "line 1: incomplete or malformed YAML value"},
+		{"unknown anchor", "model: *" + secret + "\n", "YAML syntax or structure error"},
+		{"invalid custom tag", "telegram: {user_id: !" + secret + " 1}\n", "line 1: cannot decode YAML value"},
+		{"multiple documents", "{}\n---\nmodel: " + secret + "\n", "exactly one YAML document (second document at line 2)"},
+		{"several errors", "telegram:\n  " + secret + ": true\n  user_id: bogus\n", "line 2: unknown field in telegram; line 3: invalid value type or range"},
 		{"empty", "# only a comment\n", "YAML mapping"},
 		{"null", "null\n", "YAML mapping"},
-		{"sequence", "- " + secret + "\n", "invalid YAML"},
+		{"sequence", "- " + secret + "\n", "line 1: invalid value type or range (expected a YAML mapping)"},
 		{"oversized", "# " + strings.Repeat(secret, maxFileSize/len(secret)+1), "64 KiB"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			_, err := Load(rawConfigFile(t, tt.content, 0600))
+			path := rawConfigFile(t, tt.content, 0600)
+			_, err := Load(path)
 			require.ErrorContains(t, err, tt.message)
-			require.NotContains(t, err.Error(), secret, "load error disclosed a configuration value")
+			if tt.name != "oversized" {
+				assert.ErrorContains(t, err, path)
+			}
+			// yaml.v3 can truncate a secret to its first seven bytes.
+			assert.NotContains(t, err.Error(), secret[:7])
 		})
 	}
 }

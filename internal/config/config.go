@@ -44,20 +44,21 @@ type groupChatIDs []int64
 
 func (ids *groupChatIDs) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.SequenceNode {
-		return errors.New("group chat IDs must be a list")
+		return &yamlValueError{node.Line, node.Column, "telegram.group_chat_ids must be a list"}
 	}
 	decoded := make(groupChatIDs, 0, len(node.Content))
 	for _, entry := range node.Content {
+		line, column := entry.Line, entry.Column
 		if entry.Kind == yaml.AliasNode {
 			entry = entry.Alias
 		}
 		// The YAML decoder can coerce floats to integers and skip null entries.
 		if entry.Kind != yaml.ScalarNode || entry.ShortTag() != "!!int" {
-			return errors.New("group chat IDs must be integers")
+			return &yamlValueError{line, column, "telegram.group_chat_ids entries must be integers"}
 		}
 		var id int64
 		if err := entry.Decode(&id); err != nil {
-			return err
+			return &yamlValueError{line, column, "telegram.group_chat_ids entry must be an integer within range"}
 		}
 		decoded = append(decoded, id)
 	}
@@ -122,11 +123,11 @@ type byteLimit int
 
 func (limit *byteLimit) UnmarshalYAML(node *yaml.Node) error {
 	if node.Kind != yaml.ScalarNode || node.ShortTag() != "!!int" {
-		return errors.New("image request byte limit must be an integer")
+		return &yamlValueError{node.Line, node.Column, "image_request_max_bytes must be an integer"}
 	}
 	var n int
 	if err := node.Decode(&n); err != nil {
-		return err
+		return &yamlValueError{node.Line, node.Column, "image_request_max_bytes must be an integer within range"}
 	}
 	*limit = byteLimit(n)
 	return nil
@@ -221,15 +222,16 @@ func Load(path string) (Config, error) {
 	decoder.KnownFields(true)
 	cfg := &Config{ChatTokenBudget: texttokens.DefaultChatBudget}
 	if err := decoder.Decode(&cfg); errors.Is(err, io.EOF) || (err == nil && cfg == nil) {
-		return Config{}, errors.New("configuration file must contain a YAML mapping")
+		return Config{}, fmt.Errorf("configuration file %q must contain a YAML mapping", path)
 	} else if err != nil {
-		// Parser errors can include raw scalar values or misspelled keys that
-		// contain secrets. Never attach an underlying parser error to a log.
-		return Config{}, errors.New("invalid YAML configuration: check syntax, field names, duplicates and value types")
+		return Config{}, explainYAMLError(path, err)
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); !errors.Is(err, io.EOF) {
-		return Config{}, errors.New("configuration file must contain exactly one YAML document")
+		if err != nil {
+			return Config{}, explainYAMLError(path, err)
+		}
+		return Config{}, fmt.Errorf("configuration file %q must contain exactly one YAML document (second document at line %d)", path, extra.Line)
 	}
 	if cfg.ChatTokenBudget <= 0 {
 		return Config{}, errors.New("chat_token_budget must be positive")
