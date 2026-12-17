@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode"
+
+	"flashclaw/internal/vision"
 )
 
 // EntryStore handles only the complete daily text and individual imports. Chat
@@ -59,8 +61,7 @@ func (e memoryEntry) markdown() (string, bool) {
 		note.WriteString(strings.Trim(e.Body, "\r\n"))
 	}
 	for i, ref := range e.Refs {
-		u, err := url.Parse(ref)
-		if err != nil || u.Hostname() == "" || u.User != nil || (u.Scheme != "viking" && u.Scheme != "http" && u.Scheme != "https") || strings.IndexFunc(ref, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) >= 0 {
+		if !validEntryRef(ref) {
 			return "", false
 		}
 		if i == 0 {
@@ -69,6 +70,29 @@ func (e memoryEntry) markdown() (string, bool) {
 		note.WriteString("\n- " + ref)
 	}
 	return note.String(), true
+}
+
+// validEntryRef checks syntax only. Saving a reference never opens the target.
+func validEntryRef(ref string) bool {
+	if id, ok := strings.CutPrefix(ref, "image://"); ok {
+		return vision.IsID(id)
+	}
+	if strings.ContainsFunc(ref, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
+		return false
+	}
+	u, err := url.Parse(ref)
+	if err != nil || u.User != nil {
+		return false
+	}
+	switch u.Scheme {
+	case "viking", "http", "https":
+		return u.Hostname() != ""
+	case "file":
+		return strings.HasPrefix(ref, "file://") && (u.Host == "" || strings.EqualFold(u.Host, "localhost")) &&
+			strings.HasPrefix(u.Path, "/") && u.Path != "/" && !strings.ContainsRune(u.Path, 0)
+	default:
+		return false
+	}
 }
 
 // A failed batch deliberately leaves completed imports in place. The caller

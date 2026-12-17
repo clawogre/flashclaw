@@ -117,6 +117,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 					"将来通常会分开查找时才拆条",
 					"区分提出这项要求的原因和当前的实现方式",
 					"追加一条明确的澄清",
+					"file:// 或 image:// 完整引用",
 				} {
 					if !strings.Contains(prompt, text) {
 						t.Errorf("daily memory prompt is missing %q", text)
@@ -126,7 +127,7 @@ func testFullSummaryInput(t *testing.T, backend, operation, large string, withIm
 					wantPrompt += conversation.DailyMemoryImagePrompt
 					for _, text := range []string{
 						"先按顺序列出 image_ids 对应的图片，再按顺序列出 retrieved_image_ids 对应的图片",
-						"原样保留该附件的 image:// 引用",
+						"在 refs 中原样保留该附件的 image:// 引用",
 					} {
 						if !strings.Contains(prompt, text) {
 							t.Errorf("daily image prompt is missing %q", text)
