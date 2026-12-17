@@ -209,7 +209,7 @@ var sequence atomic.Uint64
 func nextName(day time.Time) string {
 	n := (sequence.Add(1) - 1) % 1296
 	digits := "0123456789abcdefghijklmnopqrstuvwxyz"
-	return fmt.Sprintf("%s-%c%c.md", day.Format("060102-150405"), digits[n/36], digits[n%36])
+	return fmt.Sprintf("%s-%c%c.md", day.Format("060102-1504"), digits[n/36], digits[n%36])
 }
 
 func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, error) {
@@ -238,5 +238,5 @@ func (s *Store) Add(ctx context.Context, day time.Time, text string) (string, er
 		}
 		return uri, nil
 	}
-	return "", errors.New("all memory entry names occupied for this second")
+	return "", errors.New("all memory entry names occupied for this minute")
 }

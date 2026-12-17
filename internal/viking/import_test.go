@@ -46,9 +46,15 @@ func TestRootOnlyReceiptWaitsForFullFile(t *testing.T) {
 }
 
 func TestAsyncMemoryImport(t *testing.T) {
-	const source = "first\n\nlast"
+	const (
+		source           = "first\n\nlast"
+		parent           = Root + "/2612/261216"
+		namePattern      = `^261216-0914[0-9a-z]{2}\.md$`
+		occupiedNameCase = "skips occupied filename"
+	)
 	for _, tc := range []struct{ name, status, stage, wantErr string }{
 		{"readable before summaries", "running", "processing_queue", ""},
+		{occupiedNameCase, "running", "processing_queue", ""},
 		{"full text during source phase", "running", "source", ""},
 		{"completed but body not yet visible", "completed", "", ""},
 		{"failed after partial visibility", "failed", "", "parser broke"},
@@ -65,7 +71,7 @@ func TestAsyncMemoryImport(t *testing.T) {
 			ctx, cancel := context.WithCancel(servicelog.WithLogger(t.Context(), zap.New(core).With(zap.Int64("epoch_id", 42))))
 			defer cancel()
 			var posts, polls, reads atomic.Int32
-			var dest atomic.Value
+			var dest, occupied atomic.Value
 			s := mockStore(t, func(w http.ResponseWriter, r *http.Request) {
 				result := func(value any) { _ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "result": value}) }
 				missing := func() {
@@ -103,10 +109,15 @@ func TestAsyncMemoryImport(t *testing.T) {
 					assert.True(t, args.CreateParent)
 					assert.Equal(t, "upload", args.Upload)
 					assert.Nil(t, args.To)
-					assert.Equal(t, Root+"/2612/261216", args.Parent)
+					assert.Equal(t, parent, args.Parent)
 					assert.Equal(t, map[string]any{"parse_mode": "no_split"}, args.Args)
-					assert.Regexp(t, `^261216-091421-[0-9a-z]{2}\.md$`, args.Name)
-					dest.Store(args.Parent + "/" + args.Name)
+					assert.Regexp(t, namePattern, args.Name)
+					uri := args.Parent + "/" + args.Name
+					if tc.name == occupiedNameCase {
+						assert.NotNil(t, occupied.Load())
+						assert.NotEqual(t, occupied.Load(), uri)
+					}
+					dest.Store(uri)
 					posts.Add(1)
 					result(map[string]string{"task_id": "job"})
 				case "/api/v1/tasks/job":
@@ -129,6 +140,11 @@ func TestAsyncMemoryImport(t *testing.T) {
 					result(task)
 				case "/api/v1/fs/stat":
 					if target == "" {
+						if tc.name == occupiedNameCase && occupied.CompareAndSwap(nil, uri) {
+							assert.Regexp(t, namePattern, strings.TrimPrefix(uri, parent+"/"))
+							result(map[string]bool{"isDir": false})
+							return
+						}
 						missing()
 						return
 					}
@@ -222,7 +238,7 @@ func TestAsyncMemoryImport(t *testing.T) {
 				return
 			}
 			require.NoError(t, err)
-			require.True(t, strings.HasPrefix(uri, Root+"/2612/261216/261216-091421-"))
+			require.Regexp(t, namePattern, strings.TrimPrefix(uri, parent+"/"))
 			require.Equal(t, dest.Load(), uri)
 			require.Positive(t, reads.Load())
 			wantPolls := int32(2)
