@@ -31,11 +31,11 @@ func invalidActivityRune(r rune) bool {
 	return unicode.IsControl(r) || unicode.In(r, unicode.Zl, unicode.Zp, unicode.Bidi_Control)
 }
 
-func activityPath(path string) string {
-	const maxFullPathRunes = 100
-	detail := path
-	if runes := []rune(path); len(runes) > maxFullPathRunes {
-		const keptRunes = maxFullPathRunes / 2
+func activityPreview(text string) string {
+	const maxFullRunes = 100
+	detail := text
+	if runes := []rune(text); len(runes) > maxFullRunes {
+		const keptRunes = maxFullRunes / 2
 		detail = string(runes[:keptRunes]) + "…" + string(runes[len(runes)-keptRunes:])
 	}
 	return strings.Map(func(r rune) rune {
