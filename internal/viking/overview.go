@@ -2,8 +2,10 @@ package viking
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -12,31 +14,58 @@ import (
 const (
 	overviewEntryLimit         = 100
 	overviewFirstLine          = "first_line"
+	previewPageLines           = 16
 	interactiveOverviewTimeout = 60 * time.Second
 )
+
+type overviewPreview struct {
+	text, unavailable string
+	next              time.Time
+}
+
+type overviewChild struct {
+	source entry
+	overviewPreview
+}
+
+type overviewState struct {
+	parent   overviewPreview
+	children []overviewChild
+	total    int
+	listNext time.Time
+}
 
 // Keep an explicit directory read within the former single-request budget.
 func (s *Store) readOverview(ctx context.Context, uri string) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, interactiveOverviewTimeout)
 	defer cancel()
-	return assembleOverview(ctx, uri, s.children, s.overviewText)
+	uri = overviewURI(uri)
+	state, err := refreshOverview(ctx, uri, overviewState{}, time.Now, s.children, s.overviewText)
+	if err != nil {
+		return "", err
+	}
+	return state.render(uri), nil
 }
 
 func (s *Store) overviewText(ctx context.Context, uri, detail string) (string, error) {
 	if detail == abstract {
 		return s.client.Abstract(ctx, uri)
 	}
-	// OpenViking's Read limit is in lines. Fetch a short prefix in the
-	// common case, but don't mistake a long run of blank lines for EOF.
-	body, err := s.client.Read(ctx, uri, 0, 16)
-	if err != nil {
-		return "", err
+	ctx = context.WithValue(ctx, previewRequestKey{}, true)
+	// An empty page is EOF. Non-empty whitespace pages advance by the
+	// requested line count; no preview ever uses an unbounded read.
+	for offset := 0; ; offset += previewPageLines {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		body, err := s.client.Read(ctx, uri, offset, previewPageLines)
+		if err != nil || body == "" {
+			return "", err
+		}
+		if line := firstLinePreview(body); line != "" {
+			return strings.Clone(line), nil
+		}
 	}
-	if line := firstLinePreview(body); line != "" {
-		return line, nil
-	}
-	body, err = s.client.Read(ctx, uri, 0, -1)
-	return firstLinePreview(body), err
 }
 
 func firstLinePreview(body string) string {
@@ -57,84 +86,124 @@ func firstLinePreview(body string) string {
 	return ""
 }
 
-// assembleOverview reads direct children only. Both interactive reads and the
-// background cache use the same layout, with their own per-request policies.
-func assembleOverview(ctx context.Context, uri string, list func(context.Context, string) ([]entry, error), read func(context.Context, string, string) (string, error)) (string, error) {
+func overviewURI(uri string) string {
 	const scheme = "viking://"
-	resource := strings.Trim(strings.TrimPrefix(uri, scheme), "/")
-	uri = scheme + resource
-	children, err := list(ctx, uri)
-	if err != nil {
-		return "", err
-	}
-	get := func(ctx context.Context, uri, detail string) (string, error) {
-		text, err := read(ctx, uri, detail)
-		if detail == abstract && Missing(err) {
-			// The listed directory can exist before its async abstract does.
-			return "", nil
+	return scheme + strings.Trim(strings.TrimPrefix(uri, scheme), "/")
+}
+
+// A failed listing cannot replace membership. Once listed, each preview has
+// its own expiry and failure state. Never mutate the published slice.
+func refreshOverview(ctx context.Context, uri string, old overviewState, now func() time.Time, list func(context.Context, string) ([]entry, error), read func(context.Context, string, string) (string, error)) (overviewState, error) {
+	state := old
+	start := now()
+	if start.Before(state.listNext) {
+		state.children = slices.Clone(state.children)
+	} else {
+		rows, err := list(ctx, uri)
+		if err != nil {
+			return old, err
 		}
-		if detail == abstract {
-			text = strings.TrimSpace(text)
+		state.listNext = now().Add(cacheTTL)
+		state.total = len(rows)
+		rows = rows[:min(len(rows), overviewEntryLimit)]
+		previous := make(map[entry]overviewPreview, len(old.children))
+		for _, child := range old.children {
+			previous[child.source] = child.overviewPreview
 		}
-		return text, err
+		state.children = make([]overviewChild, len(rows))
+		for i, row := range rows {
+			state.children[i] = overviewChild{row, previous[row]}
+		}
 	}
-	parent, err := get(ctx, uri, abstract)
-	if err != nil {
-		return "", err
+
+	update := func(p *overviewPreview, target, detail string) {
+		if start.Before(p.next) {
+			return
+		}
+		text, err := read(ctx, target, detail)
+		delay := cacheTTL
+		switch {
+		case err == nil:
+			if detail == abstract {
+				text = strings.TrimSpace(text)
+			}
+			p.text, p.unavailable = text, ""
+		case errors.Is(err, errPreviewTooLarge):
+			p.unavailable = "过大"
+		default:
+			p.unavailable = "暂未读到"
+			delay = retryDelay
+		}
+		p.next = now().Add(delay)
 	}
-	total := len(children)
-	children = children[:min(total, overviewEntryLimit)]
-	previews := make([]string, len(children))
-	work, cancel := context.WithCancelCause(ctx)
-	defer cancel(nil)
-	workers := min(4, len(children))
 	var group sync.WaitGroup
+	group.Go(func() { update(&state.parent, uri, abstract) })
+	workers := min(4, len(state.children))
 	for worker := range workers {
 		group.Go(func() {
-			for i := worker; i < len(children) && work.Err() == nil; i += workers {
-				child := children[i]
+			for i := worker; i < len(state.children); i += workers {
+				child := &state.children[i]
 				detail := overviewFirstLine
-				if child.dir {
+				if child.source.dir {
 					detail = abstract
 				}
-				text, err := get(work, child.uri, detail)
-				if err != nil {
-					cancel(err)
-					return
-				}
-				previews[i] = text
+				update(&child.overviewPreview, child.source.uri, detail)
 			}
 		})
 	}
 	group.Wait()
-	if err := context.Cause(work); err != nil {
-		return "", err
-	}
+	return state, nil
+}
 
-	title := path.Base(resource)
-	if resource == "" {
+func (s overviewState) next() time.Time {
+	next := s.listNext
+	if s.parent.next.Before(next) {
+		next = s.parent.next
+	}
+	for _, v := range s.children {
+		if v.next.Before(next) {
+			next = v.next
+		}
+	}
+	return next
+}
+
+func (s overviewState) render(uri string) string {
+	const scheme = "viking://"
+	title := path.Base(strings.TrimPrefix(uri, scheme))
+	if uri == scheme {
 		title = scheme
 	}
 	var out strings.Builder
 	fmt.Fprintf(&out, "# %s\n\n", oneLine(title))
-	if parent != "" {
-		fmt.Fprintf(&out, "%s\n\n", parent)
+	if s.parent.text != "" {
+		fmt.Fprintf(&out, "%s\n\n", s.parent.text)
+	}
+	if s.parent.unavailable != "" {
+		fmt.Fprintf(&out, "（目录 Abstract %s）\n\n", s.parent.unavailable)
 	}
 	out.WriteString("## 目录导航")
-	if len(children) > 0 {
+	if len(s.children) > 0 {
 		out.WriteByte('\n')
 	}
-	for i, child := range children {
-		fmt.Fprintf(&out, "\n- [%s](%s)", linkLabel.Replace(oneLine(path.Base(child.uri))), markdownDestination(child.uri))
-		if text := previews[i]; text != "" {
+	for _, child := range s.children {
+		fmt.Fprintf(&out, "\n- [%s](%s)", linkLabel.Replace(oneLine(path.Base(child.source.uri))), markdownDestination(child.source.uri))
+		if child.text != "" {
 			out.WriteString("：")
-			out.WriteString(strings.ReplaceAll(text, "\n", "\n  "))
+			out.WriteString(strings.ReplaceAll(child.text, "\n", "\n  "))
+		}
+		if child.unavailable != "" {
+			if child.text != "" {
+				out.WriteString("（旧预览，更新失败）")
+			} else {
+				fmt.Fprintf(&out, "：预览%s", child.unavailable)
+			}
 		}
 	}
-	if total > len(children) {
-		fmt.Fprintf(&out, "\n\n另有 %d 条条目。", total-len(children))
+	if s.total > len(s.children) {
+		fmt.Fprintf(&out, "\n\n另有 %d 条条目。", s.total-len(s.children))
 	}
-	return out.String(), nil
+	return out.String()
 }
 
 var (

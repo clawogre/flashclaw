@@ -32,12 +32,14 @@ type snapshotPart struct {
 	next     time.Time
 	listNext time.Time
 	children []cachedChild
+	overview overviewState
 }
 
 type cachedChild struct {
-	source entry
-	note   Summary
-	next   time.Time
+	source   entry
+	note     Summary
+	overview overviewState
+	next     time.Time
 }
 
 type Cache struct {
@@ -172,14 +174,15 @@ func (c *Cache) refresh(ctx context.Context, k summaryKey, old snapshotPart) sna
 	if k.detail == dayChildren {
 		return c.refreshDay(ctx, k.uri, old)
 	}
-	var text string
-	var err error
-	if k.detail == abstract {
-		text, err = cacheRead(ctx, c, k.uri, abstract, func(req context.Context) (string, error) { return c.store.client.Abstract(req, k.uri) })
-		text = stripGuide(text)
-	} else {
-		text, err = c.readOverview(ctx, k.uri)
+	if k.detail == overview {
+		state, err := c.refreshOverview(ctx, k.uri, old.overview)
+		if err != nil {
+			return c.failedPart(ctx, k.uri, old, err)
+		}
+		return snapshotPart{overview: state, next: state.next(), notes: []Summary{{k.uri, overview, state.render(k.uri)}}}
 	}
+	text, err := cacheRead(ctx, c, k.uri, abstract, func(req context.Context) (string, error) { return c.store.client.Abstract(req, k.uri) })
+	text = stripGuide(text)
 	if err != nil {
 		return c.failedPart(ctx, k.uri, old, err)
 	}
@@ -248,22 +251,25 @@ func (c *Cache) readChildren(ctx context.Context, children []cachedChild) {
 					continue
 				}
 				src := child.source
-				detail := ""
-				var text string
-				var err error
 				if src.dir {
-					detail = overview
-					text, err = c.readOverview(ctx, src.uri)
-				} else {
-					text, err = cacheRead(ctx, c, src.uri, "read", func(req context.Context) (string, error) {
-						return c.store.client.Read(req, src.uri, 0, -1)
-					})
+					state, err := c.refreshOverview(ctx, src.uri, child.overview)
+					if err != nil {
+						child.next = c.now().Add(retryDelay)
+						continue
+					}
+					child.overview = state
+					child.note = Summary{src.uri, overview, state.render(src.uri)}
+					child.next = state.next()
+					continue
 				}
+				text, err := cacheRead(ctx, c, src.uri, "read", func(req context.Context) (string, error) {
+					return c.store.client.Read(req, src.uri, 0, -1)
+				})
 				if err != nil {
 					child.next = c.now().Add(retryDelay)
 					continue
 				}
-				child.note = Summary{src.uri, detail, text}
+				child.note = Summary{src.uri, "", text}
 				child.next = c.now().Add(cacheTTL)
 			}
 		})
@@ -279,8 +285,8 @@ func (c *Cache) listChildren(ctx context.Context, uri string) ([]entry, error) {
 	})
 }
 
-func (c *Cache) readOverview(ctx context.Context, uri string) (string, error) {
-	return assembleOverview(ctx, uri, c.listChildren, func(ctx context.Context, child, detail string) (string, error) {
+func (c *Cache) refreshOverview(ctx context.Context, uri string, old overviewState) (overviewState, error) {
+	return refreshOverview(ctx, uri, old, c.now, c.listChildren, func(ctx context.Context, child, detail string) (string, error) {
 		return cacheRead(ctx, c, child, detail, func(req context.Context) (string, error) {
 			return c.store.overviewText(req, child, detail)
 		})
