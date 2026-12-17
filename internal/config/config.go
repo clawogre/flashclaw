@@ -199,11 +199,13 @@ func Load(path string) (Config, error) {
 	var sections map[string]yaml.Node
 	if yaml.Unmarshal(data, &sections) == nil {
 		if budget, ok := sections["chat_token_budget"]; ok {
-			if budget.Kind == yaml.AliasNode {
-				budget = *budget.Alias
+			value := &budget
+			if value.Kind == yaml.AliasNode {
+				value = value.Alias
 			}
-			if budget.Kind != yaml.ScalarNode || budget.ShortTag() != "!!int" {
-				return Config{}, errors.New("chat_token_budget must be a positive integer")
+			var n int64
+			if value == nil || value.Kind != yaml.ScalarNode || value.ShortTag() != "!!int" || value.Decode(&n) != nil {
+				return Config{}, explainYAMLError(path, yamlValueAt(budget, "chat_token_budget must be a positive integer within range"))
 			}
 		}
 		for _, field := range []string{"model", "summary_model"} {
@@ -234,7 +236,7 @@ func Load(path string) (Config, error) {
 		return Config{}, fmt.Errorf("configuration file %q must contain exactly one YAML document (second document at line %d)", path, extra.Line)
 	}
 	if cfg.ChatTokenBudget <= 0 {
-		return Config{}, errors.New("chat_token_budget must be positive")
+		return Config{}, explainYAMLError(path, yamlValueAt(sections["chat_token_budget"], "chat_token_budget must be positive"))
 	}
 	if err := cfg.Telegram.validateGroupChatIDs(); err != nil {
 		return Config{}, err
@@ -244,18 +246,27 @@ func Load(path string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.Model.ImageRequestMaxBytes < 0 {
-		return Config{}, errors.New("model.image_request_max_bytes must be nonnegative")
-	}
-	if cfg.SummaryModel != nil && cfg.SummaryModel.ImageRequestMaxBytes < 0 {
-		return Config{}, errors.New("summary_model.image_request_max_bytes must be nonnegative")
+	for _, section := range []struct {
+		name  string
+		model *Model
+	}{{"model", &cfg.Model}, {"summary_model", cfg.SummaryModel}} {
+		if section.model != nil && section.model.ImageRequestMaxBytes < 0 {
+			node := sections[section.name]
+			var fields map[string]yaml.Node
+			// The typed decode already rejected invalid YAML. This lookup is
+			// only for diagnostics; a missing position does not hide the error.
+			if node.Decode(&fields) != nil {
+				fields = nil
+			}
+			return Config{}, explainYAMLError(path, yamlValueAt(fields["image_request_max_bytes"], section.name+".image_request_max_bytes must be nonnegative"))
+		}
 	}
 	if _, err := cfg.Model.ImageTokenFallback(); err != nil {
-		return Config{}, fmt.Errorf("model.%w", err)
+		return Config{}, explainYAMLError(path, yamlValueAt(cfg.Model.ImageTokensPerImage, "model."+err.Error()))
 	}
 	if cfg.SummaryModel != nil {
 		if _, err := cfg.SummaryModel.ImageTokenFallback(); err != nil {
-			return Config{}, fmt.Errorf("summary_model.%w", err)
+			return Config{}, explainYAMLError(path, yamlValueAt(cfg.SummaryModel.ImageTokensPerImage, "summary_model."+err.Error()))
 		}
 	}
 	hasProviderKey := false

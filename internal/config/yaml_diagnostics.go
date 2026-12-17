@@ -19,7 +19,14 @@ type yamlValueError struct {
 	what   string
 }
 
+func yamlValueAt(node yaml.Node, what string) *yamlValueError {
+	return &yamlValueError{line: node.Line, column: node.Column, what: what}
+}
+
 func (e *yamlValueError) Error() string {
+	if e.line <= 0 {
+		return e.what
+	}
 	return fmt.Sprintf("line %d, column %d: %s", e.line, e.column, e.what)
 }
 
@@ -31,12 +38,10 @@ var (
 )
 
 func explainYAMLError(path string, err error) error {
-	var valueErr *yamlValueError
-	if errors.As(err, &valueErr) {
+	if valueErr, ok := errors.AsType[*yamlValueError](err); ok {
 		return fmt.Errorf("%s in %q: %s", invalidYAML, path, valueErr)
 	}
-	var typeErr *yaml.TypeError
-	if errors.As(err, &typeErr) {
+	if typeErr, ok := errors.AsType[*yaml.TypeError](err); ok {
 		var details []string
 		const maxDetails = 8
 		for i, detail := range typeErr.Errors {
@@ -44,13 +49,17 @@ func explainYAMLError(path string, err error) error {
 				details = append(details, fmt.Sprintf("%d more YAML errors", len(typeErr.Errors)-i))
 				break
 			}
-			location, message := splitYAMLLine(detail)
-			details = append(details, location+describeYAMLTypeError(message))
+			line, message := splitYAMLLine(detail)
+			what := describeYAMLTypeError(message)
+			if line != "" {
+				what = "line " + line + ": " + what
+			}
+			details = append(details, what)
 		}
 		return fmt.Errorf("%s in %q: %s", invalidYAML, path, strings.Join(details, "; "))
 	}
 
-	location, detail := splitYAMLLine(strings.TrimPrefix(err.Error(), "yaml: "))
+	line, detail := splitYAMLLine(strings.TrimPrefix(err.Error(), "yaml: "))
 	// Do not attach the original error, even as a wrapped cause. Some parser
 	// messages and type errors contain input text (including keys and tags).
 	what := "YAML syntax or structure error"
@@ -60,12 +69,16 @@ func explainYAMLError(path string, err error) error {
 	case "did not find expected node content", "did not find expected ',' or ']'", "did not find expected ',' or '}'", "found unexpected end of stream":
 		what = "incomplete or malformed YAML value (check quotes and brackets)"
 	}
-	return fmt.Errorf("%s in %q: %s%s", invalidYAML, path, location, what)
+	// The syntax error's line can describe parser context, not the bad token.
+	if line != "" {
+		what = "near line " + line + ": " + what
+	}
+	return fmt.Errorf("%s in %q: %s", invalidYAML, path, what)
 }
 
-func splitYAMLLine(detail string) (location, message string) {
+func splitYAMLLine(detail string) (line, message string) {
 	if match := yamlLine.FindStringSubmatch(detail); match != nil {
-		return "line " + match[1] + ": ", detail[len(match[0]):]
+		return match[1], detail[len(match[0]):]
 	}
 	return "", detail
 }
