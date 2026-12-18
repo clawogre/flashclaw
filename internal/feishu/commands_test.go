@@ -33,19 +33,30 @@ func TestFeishuCommandClassification(t *testing.T) {
 			for _, tc := range []struct {
 				text string
 				want chatcommands.Name
+				drop bool
 			}{
-				{"/new", chatcommands.New}, {"/compact", chatcommands.Compact}, {"/tickers", chatcommands.Tickers},
-				{"/models", chatcommands.Models}, {"/model", chatcommands.Models}, {"/providers", chatcommands.Providers}, {"/debug", chatcommands.Debug},
-				{"please /new", ""}, {"> /new", ""}, {"“/new”", ""}, {"`/new`", ""}, {"/new now", ""},
-				{"/unknown", ""}, {"/n@_user_1ew", ""},
+				{text: "/new", want: chatcommands.New}, {text: "/compact", want: chatcommands.Compact}, {text: "/tickers", want: chatcommands.Tickers},
+				{text: "/models", want: chatcommands.Models}, {text: "/model", want: chatcommands.Models}, {text: "/providers", want: chatcommands.Providers}, {text: "/debug", want: chatcommands.Debug},
+				{text: "please /new"}, {text: "> /new"}, {text: "“/new”"}, {text: "`/new`"}, {text: "/new now", want: chatcommands.New}, {text: "/models\u3000ignored", want: chatcommands.Models},
+				{text: "/unknown"}, {text: "/tmp/report.png"}, {text: "/models/foo"}, {text: "/n@_user_1ew"},
+				{text: "/debug synthetic secret", want: chatcommands.Debug},
+				{text: "/debug@some_bot synthetic secret", drop: true},
+				{text: "/debug.txt"}, {text: "/debug/foo"},
 			} {
 				t.Run(tc.text, func(t *testing.T) {
 					evt := questionTextEvent(t, group, chat, "om_command", "om_question", tc.text)
 					in, ok := accept(fixtureConfig, evt)
+					if tc.drop {
+						assert.False(t, ok)
+						assert.Empty(t, in.text)
+						return
+					}
 					require.True(t, ok)
 					assert.Equal(t, tc.want, in.command)
 					if tc.want != "" {
 						assert.False(t, in.followUpText())
+						assert.Empty(t, in.text)
+						assert.Empty(t, in.fileParent)
 					}
 					evt.Event.Sender.SenderId.OpenId = new("ou_other")
 					_, ok = accept(fixtureConfig, evt)
@@ -54,16 +65,19 @@ func TestFeishuCommandClassification(t *testing.T) {
 			}
 		})
 	}
-	t.Run("debug arguments are discarded", func(t *testing.T) {
-		for _, group := range []bool{false, true} {
-			chat := "oc_private"
-			if group {
-				chat = "oc_group"
-			}
-			evt := questionTextEvent(t, group, chat, "om_command", "om_question", "/debug synthetic secret")
-			_, ok := accept(fixtureConfig, evt)
-			assert.False(t, ok)
-		}
+	t.Run("private structured mention", func(t *testing.T) {
+		evt := questionTextEvent(t, true, "oc_group", "om_command", "", "/new ignored")
+		msg := evt.Event.Message
+		msg.ChatType, msg.ChatId = new("p2p"), new("oc_private")
+		in, ok := accept(fixtureConfig, evt)
+		require.True(t, ok)
+		assert.Equal(t, chatcommands.New, in.command)
+		assert.Empty(t, in.text)
+		msg.Mentions = nil
+		in, ok = accept(fixtureConfig, evt)
+		require.True(t, ok)
+		assert.Empty(t, in.command)
+		assert.Contains(t, in.text, "@_user_1")
 	})
 	t.Run("group mention policy", func(t *testing.T) {
 		evt := questionTextEvent(t, true, "oc_group", "om_command", "", "/new")

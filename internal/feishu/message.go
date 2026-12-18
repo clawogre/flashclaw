@@ -150,6 +150,9 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	unlisted := false
 	switch value(msg.ChatType) {
 	case "p2p":
+		if mentions, ok := messageMentions(msg.Mentions); ok {
+			commandText = stripCommandMentions(commandText, mentions, cfg.BotOpenID)
+		}
 	case "group":
 		in.group = true
 		mentions, ok := messageMentions(msg.Mentions)
@@ -166,12 +169,7 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 			}
 			return key
 		})
-		commandText = mentionToken.ReplaceAllStringFunc(originalText, func(key string) string {
-			if mentions[key].isBot(cfg.BotOpenID) {
-				return " "
-			}
-			return key
-		})
+		commandText = stripCommandMentions(originalText, mentions, cfg.BotOpenID)
 		unlisted = !slices.Contains(cfg.GroupChatIDs, in.chat)
 		if !mentioned && (unlisted || !slices.Contains(cfg.GroupNoMentionChatIDs, in.chat)) {
 			return incoming{}, messageKey{}
@@ -209,24 +207,32 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 	if unlisted {
 		return incoming{}, messageKey{chat: in.chat, id: in.id}
 	}
-	commandText = strings.TrimSpace(commandText)
-	in.command = chatcommands.Parse(commandText)
-	// Match Telegram's treatment of malformed debug invocations so arguments
-	// that might contain private diagnostics never reach a model or question.
-	if in.command == "" && strings.HasPrefix(commandText, "/"+chatcommands.Debug) {
-		token := strings.Fields(commandText)[0]
-		name, _, _ := strings.Cut(token, "@")
-		if name == "/"+chatcommands.Debug {
+	in.command, _ = chatcommands.Parse(commandText)
+	if in.command == "" {
+		// Feishu bot mentions are structured. Do not expose diagnostic text from
+		// a handwritten /debug@... invocation to the model or a pending question.
+		token, _ := chatcommands.SplitToken(commandText)
+		if strings.HasPrefix(token, "/"+chatcommands.Debug+"@") {
 			return incoming{}, messageKey{}
 		}
-	}
-	if in.command != "" {
-		in.fileParent = ""
+	} else {
+		in.fileParent, in.text = "", ""
+		in.artifactText = false
 	}
 	if parent := value(msg.ParentId); messageID.MatchString(parent) {
 		in.nativeReplyID = parent
 	}
 	return in, messageKey{}
+}
+
+// Use a separator rather than joining text on either side of a mention.
+func stripCommandMentions(text string, mentions map[string]mentionIdentity, botID string) string {
+	return mentionToken.ReplaceAllStringFunc(text, func(key string) string {
+		if botID != "" && mentions[key].isBot(botID) {
+			return " "
+		}
+		return key
+	})
 }
 
 type mentionIdentity struct{ openID, kind string }

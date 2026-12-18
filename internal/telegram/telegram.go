@@ -328,7 +328,8 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			}
 		}
 	}
-	enqueueMessage := func(b *bot.Bot, u *models.Update, command contextCommand) {
+	var me *models.BotFullInfo
+	enqueueMessage := func(b *bot.Bot, u *models.Update) {
 		if intake.Err() != nil {
 			return
 		}
@@ -338,18 +339,15 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		}
 		id := updateIdentity{updateID: u.ID}
 		logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "received")
-		// Addressed commands for another bot, including replies to an active
-		// question, must never fall through to the normal input path.
-		if text := strings.TrimSpace(m.Text); strings.HasPrefix(text, "/"+commandDebug) {
-			name, _, _ := strings.Cut(strings.Fields(text)[0], "@")
-			if name == "/"+commandDebug {
-				logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "debug_handled_separately")
-				return
-			}
+		command, ignored := telegramCommand(m, me)
+		if ignored {
+			logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "not_routable")
+			noteVisible(b, m)
+			return
 		}
 		if !allowedChats[m.Chat.ID] || !humanSender(m) || m.From.ID != userID {
 			logTelegramUpdate(ctx, messageKey(m), id, m.ID, "ingress", "not_authorized")
-			if notice, ok := newAccessNotice(m); ok && intake.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
+			if notice, ok := newAccessNotice(m); ok && command != commandDebug && intake.Err() == nil && u.ID > 0 && !slices.Contains(noticed[:], u.ID) {
 				select {
 				case notices <- notice:
 					noticed[nextNotice] = u.ID
@@ -358,6 +356,21 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 				}
 			}
 			noteVisible(b, m)
+			return
+		}
+		if command == commandDebug {
+			if validDebugMessage(m, userID) {
+				key := messageKey(m)
+				var queue *topicInbox
+				if worker := topic(b, key, false, nil); worker != nil {
+					queue = worker.queue
+				}
+				snapshot := queue.takeDebugSnapshot(key, m.ID)
+				workers.Go(func() {
+					snapshot.log(logger)
+					sendDebugSnapshot(context.WithValue(intake, outboxKey{}, outbox), b, snapshot, logger)
+				})
+			}
 			return
 		}
 		if label := traceNames[m.Chat.ID]; label != nil {
@@ -375,7 +388,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	handleUpdate := func(_ context.Context, b *bot.Bot, u *models.Update) {
 		q := u.CallbackQuery
 		if q == nil {
-			enqueueMessage(b, u, "")
+			enqueueMessage(b, u)
 			return
 		}
 		if q.ID == "" || len(q.ID) > 256 || intake.Err() != nil {
@@ -431,7 +444,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		}
 	}
 	opts = append([]bot.Option{bot.WithHTTPClient(50*time.Second, pollingClient)}, opts...)
-	opts = append(opts, bot.WithWorkers(1), bot.WithNotAsyncHandlers(),
+	opts = append(opts, bot.WithWorkers(1), bot.WithNotAsyncHandlers(), bot.WithSkipGetMe(),
 		bot.WithAllowedUpdates(bot.AllowedUpdates{"message", "callback_query"}),
 		bot.WithDefaultHandler(handleUpdate),
 		// The SDK debug logger can dump entire request and response bodies.
@@ -447,7 +460,14 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 	if err != nil {
 		return errors.New("getMe failed for Telegram; check the test bot token and connectivity")
 	}
-	if b.ID() <= 0 {
+	// Use the same verified identity for connector scope and @mention matching.
+	identityCtx, cancelIdentity := context.WithTimeout(intake, 5*time.Second)
+	me, err = b.GetMe(identityCtx)
+	cancelIdentity()
+	if err != nil {
+		return errors.New("getMe failed for Telegram; check the test bot token and connectivity")
+	}
+	if b.ID() <= 0 || me.ID != b.ID() {
 		return errors.New("missing verified Telegram bot identity")
 	}
 	identity := topicIdentity(b.ID(), userID, conversation.Key{})
@@ -481,24 +501,6 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			recoveryByTopic[key] = true
 		}
 	}
-	registerContextCommands(b, enqueueMessage)
-	b.RegisterHandler(bot.HandlerTypeMessageText, commandDebug, bot.MatchTypeCommandStartOnly,
-		func(_ context.Context, b *bot.Bot, u *models.Update) {
-			m := u.Message
-			if intake.Err() != nil || !validDebugMessage(m, userID) || !allowedChats[m.Chat.ID] {
-				return
-			}
-			key := messageKey(m)
-			var queue *topicInbox
-			if worker := topic(b, key, false, nil); worker != nil {
-				queue = worker.queue
-			}
-			snapshot := queue.takeDebugSnapshot(key, m.ID)
-			workers.Go(func() {
-				snapshot.log(logger)
-				sendDebugSnapshot(context.WithValue(intake, outboxKey{}, outbox), b, snapshot, logger)
-			})
-		})
 	for key := range recoveryByTopic {
 		topic(b, key, true, nil)
 	}
@@ -559,12 +561,9 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 			item.albumKind = "document"
 		}
 	}
-	if (command == commandModel || command == commandProviders) && (a != nil || strings.ContainsAny(m.Text, " \t\r\n") || !standaloneCommand(m)) {
-		return conversation.Key{}, incoming{}, false
-	}
-	if command != "" && a == nil && standaloneCommand(m) {
+	if command != "" && a == nil && item.albumGroup == "" {
 		item.command, item.text = command, ""
-	} else if a == nil && item.albumGroup == "" && (text == "" || strings.HasPrefix(text, "/") && !item.replyTo.marked) {
+	} else if a == nil && item.albumGroup == "" && text == "" {
 		return conversation.Key{}, incoming{}, false
 	}
 	direct := m.Quote == nil && m.ForwardOrigin == nil && !m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline

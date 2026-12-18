@@ -78,25 +78,39 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 		{name: "bare models", text: "/models", command: commandModel, routed: true},
 		{name: "bare providers", text: "/providers", command: commandProviders, routed: true},
 		{name: "bare model", text: "/model", command: commandModel, routed: true},
-		{name: "model arguments", text: "/model provider/model", edit: func(m *models.Message) { m.Entities[0].Length = len("/model") }},
-		{name: "primary username", text: "/new@FlashClaw_Test_Bot", command: commandNew, routed: true},
+		{name: "model arguments", text: "/model provider/model", command: commandModel, routed: true},
+		{name: "primary username", text: "/new@FlashClaw_Test_Bot extra", command: commandNew, routed: true},
 		{name: "active username", text: "/compact@flashclaw_alias_bot", command: commandCompact, routed: true},
+		{name: "leading mention", text: "@FlashClaw_Alias_Bot /providers", command: commandProviders, routed: true},
 		{name: "General ignores a stray thread ID", text: "/new", command: commandNew, routed: true, general: true,
 			edit: func(m *models.Message) { m.IsTopicMessage = false }},
-		{name: "another bot", text: "/new@another_bot"},
+		{name: "another bot", text: "/new@another_bot extra"},
 		{name: "username prefix", text: "/compact@flashclaw_test_bot_two"},
-		{name: "unknown", text: "/start"},
-		{name: "command prefix", text: "/newer"},
-		{name: "arguments", text: "/compact now", edit: func(m *models.Message) { m.Entities[0].Length = len("/compact") }},
-		{name: "trailing space", text: "/new ", edit: func(m *models.Message) { m.Entities[0].Length = len("/new") }},
-		{name: "plain pasted text", text: "/new", edit: func(m *models.Message) { m.Entities = nil }},
+		{name: "unknown", text: "/start", routed: true},
+		{name: "command prefix", text: "/newer", routed: true},
+		{name: "absolute path", text: "/tmp/example.png", routed: true},
+		{name: "command-shaped path", text: "/models/foo", routed: true},
+		{name: "path contains at", text: "/models@flashclaw_test_bot/foo", routed: true},
+		{name: "arguments", text: "/compact\nnow", command: commandCompact, routed: true},
+		{name: "Unicode whitespace", text: " /new\u3000now", command: commandNew, routed: true},
+		{name: "trailing space", text: "/new ", command: commandNew, routed: true},
+		{name: "plain pasted text", text: "/new", command: commandNew, routed: true, edit: func(m *models.Message) { m.Entities = nil }},
+		{name: "linked command label", text: "/new", routed: true, edit: func(m *models.Message) {
+			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeTextLink, Length: len(m.Text), URL: "https://example.invalid/help"}}
+		}},
+		{name: "linked argument", text: "/new help", command: commandNew, routed: true, edit: func(m *models.Message) {
+			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeTextLink, Offset: len("/new "), Length: len("help"), URL: "https://example.invalid/help"}}
+		}},
+		{name: "formatted argument", text: "/new test", command: commandNew, routed: true, edit: func(m *models.Message) {
+			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeCode, Offset: len("/new "), Length: len("test")}}
+		}},
 		{name: "in prose", text: "try /new", routed: true, edit: func(m *models.Message) {
 			m.Entities[0].Offset, m.Entities[0].Length = len("try "), len("/new")
 		}},
-		{name: "formatted quote", text: "/new", edit: func(m *models.Message) {
+		{name: "formatted quote", text: "/new", routed: true, edit: func(m *models.Message) {
 			m.Entities = append(m.Entities, models.MessageEntity{Type: models.MessageEntityTypeBlockquote, Length: len(m.Text)})
 		}},
-		{name: "forwarded command", text: "/new", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }},
+		{name: "forwarded command", text: "/new", routed: true, edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }},
 		{name: "quoted reply", text: "/new", routed: true, edit: func(m *models.Message) {
 			m.Quote = &models.TextQuote{Text: m.Text, Entities: m.Entities}
 			m.Text, m.Entities = "comment on quote", nil
@@ -112,30 +126,24 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 		{name: "anonymous sender", text: "/new", edit: func(m *models.Message) { m.SenderChat = &models.Chat{} }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var got incoming
-			var key conversation.Key
-			var routed bool
-			enqueue := func(b *bot.Bot, u *models.Update, command contextCommand) {
-				key, got, routed = route(u.Message, chatID, userID, b.ID(), command, nil)
-			}
-			opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
-				t.Errorf("unexpected API call %s", method)
-				w.WriteHeader(http.StatusBadRequest)
-			})
-			b, err := bot.New(contextTestToken, append(opts, bot.WithNotAsyncHandlers(),
-				bot.WithDefaultHandler(func(_ context.Context, b *bot.Bot, u *models.Update) { enqueue(b, u, "") }))...)
-			require.NoError(t, err)
-			registerContextCommands(b, enqueue)
 			u := commandUpdate(1, 42, chatID, userID, tc.text)
 			if tc.edit != nil {
 				tc.edit(u.Message)
 			}
-			b.ProcessUpdate(t.Context(), &u)
+			me := &models.BotFullInfo{Username: "flashclaw_test_bot", ActiveUsernames: []string{"flashclaw_alias_bot"}}
+			var got incoming
+			var key conversation.Key
+			var routed bool
+			if command, ignored := telegramCommand(u.Message, me); !ignored {
+				key, got, routed = route(u.Message, chatID, userID, contextTestBotID, command, nil)
+			}
 			if routed != tc.routed || got.command != tc.command || (got.attachment != nil) != tc.attachment {
 				t.Fatalf("routed=%v item=%+v", routed, got)
 			}
-			if got.command != "" && got.text != "" {
-				t.Fatalf("command carried prompt text: %q", got.text)
+			if got.command != "" {
+				require.Empty(t, got.text, "command carried prompt text")
+			} else if routed && !tc.attachment && !slices.ContainsFunc(u.Message.Entities, isArtifactReference) {
+				require.Equal(t, strings.TrimSpace(u.Message.Text), got.text)
 			}
 			wantThread := 42
 			if tc.general {

@@ -145,6 +145,9 @@ func (item incoming) isUserInput() bool {
 }
 
 func previewInput(text, caption string, item incoming) string {
+	if item.command != "" {
+		return "/" + string(item.command)
+	}
 	if text == "" {
 		text = caption
 	}

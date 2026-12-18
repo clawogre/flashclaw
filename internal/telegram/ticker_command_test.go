@@ -11,7 +11,6 @@ import (
 	"time"
 	"unicode/utf16"
 
-	"github.com/go-telegram/bot"
 	"github.com/go-telegram/bot/models"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -35,7 +34,7 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 		{name: "another bot", token: "/tickers@another_bot"},
 		{name: "legacy alias", token: "/ticker"},
 		{name: "legacy set", token: "/ticker", edit: func(m *models.Message) { m.Text += " set report 5m 1h fixture" }},
-		{name: "arguments", token: "/tickers", edit: func(m *models.Message) { m.Text += " remove report" }},
+		{name: "arguments", token: "/tickers", edit: func(m *models.Message) { m.Text += " remove report" }, routed: true},
 		{name: "wrong user", token: "/tickers", edit: func(m *models.Message) { m.From.ID++ }},
 		{name: "forwarded", token: "/tickers", edit: func(m *models.Message) { m.ForwardOrigin = &models.MessageOrigin{} }},
 		{name: "quoted", token: "/tickers", edit: func(m *models.Message) {
@@ -43,26 +42,23 @@ func TestTickerCommandRoutingAndValidation(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
-				t.Errorf("unexpected Telegram method %s", method)
-				w.WriteHeader(http.StatusBadRequest)
-			})
-			b, err := bot.New(contextTestToken, append(opts, bot.WithNotAsyncHandlers())...)
-			require.NoError(t, err)
-			var got incoming
-			var routed bool
-			registerContextCommands(b, func(b *bot.Bot, u *models.Update, cmd contextCommand) {
-				_, got, routed = route(u.Message, tickerTestKey.ChatID, 9, b.ID(), cmd, nil)
-			})
 			u := commandUpdate(21, tickerTestKey.ThreadID, tickerTestKey.ChatID, 9, tc.token)
 			u.Message.Entities[0].Length = len(tc.token)
 			if tc.edit != nil {
 				tc.edit(u.Message)
 			}
-			b.ProcessUpdate(t.Context(), &u)
-			if routed != tc.routed || routed && (got.command != commandTicker || got.text != "") {
-				t.Fatalf("command = %+v, routed = %v", got, routed)
+			me := &models.BotFullInfo{Username: "flashclaw_test_bot", ActiveUsernames: []string{"flashclaw_alias_bot"}}
+			command, ignored := telegramCommand(u.Message, me)
+			routed := false
+			if command != "" && !ignored {
+				_, got, ok := route(u.Message, tickerTestKey.ChatID, 9, contextTestBotID, command, nil)
+				routed = ok
+				if ok {
+					require.Equal(t, commandTicker, got.command)
+					require.Empty(t, got.text)
+				}
 			}
+			require.Equal(t, tc.routed, routed)
 		})
 	}
 

@@ -3,7 +3,6 @@ package telegram
 import (
 	"context"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/go-telegram/bot"
@@ -161,10 +160,10 @@ func debugValue(value, fallback string) string {
 }
 
 func validDebugMessage(m *models.Message, userID int64) bool {
-	return humanSender(m) && m.From.ID == userID && standaloneCommand(m) &&
+	return humanSender(m) && m.From.ID == userID && m.ForwardOrigin == nil &&
 		m.ExternalReply == nil && m.Quote == nil && validDebugReplyTarget(m) &&
 		!m.IsAutomaticForward && m.ViaBot == nil && m.SenderBusinessBot == nil && !m.IsFromOffline &&
-		messageAttachment(m) == nil && !strings.ContainsAny(m.Text, " \t\r\n")
+		messageAttachment(m) == nil
 }
 
 // Bot API can attach the forum topic starter as an implicit reply target. An
