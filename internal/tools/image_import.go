@@ -52,16 +52,17 @@ func importImageResult(ctx context.Context, store vision.Storage, base ToolSet, 
 		return output("invalid_path")
 	}
 	workspace, _ := ctx.Value(imageImportWorkspaceKey{}).(string)
+	path := input.Path
 	if registry, ok := base.(*Registry); ok && registry != nil {
 		if workspace == "" {
 			workspace = registry.workspace
 		}
-		input.Path = registry.readPath(input.Path)
+		path = registry.readPath(path)
 	}
-	if !filepath.IsAbs(input.Path) && workspace == "" {
+	if !filepath.IsAbs(path) && workspace == "" {
 		return output("workspace_unavailable")
 	}
-	path, err := workspaceFilePath(workspace, input.Path)
+	path, err := workspaceFilePath(workspace, path)
 	if err != nil {
 		return output("invalid_path")
 	}
@@ -102,7 +103,7 @@ func importImageResult(ctx context.Context, store vision.Storage, base ToolSet, 
 	case err != nil:
 		return output("image_store_unavailable")
 	}
-	reportActivity(ctx, importImage.Name, id)
+	reportActivity(ctx, importImage.Name, activityPreview(input.Path))
 	return TurnResult{Output: resultJSON(map[string]string{"image_id": id}, nil)}
 }
 
