@@ -368,24 +368,8 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 			break
 		}
 		attempt.StreamFrame(arrived, envelope.Type, data.Len())
-		// TODO: map any Copilot-specific usage extensions once documented or
-		// verified. Until then, only use the fields from the negotiated API.
-		if attempt != nil && (envelope.Type == "message_start" || envelope.Type == "message_delta" ||
-			envelope.Type == "response.completed" || attempt.DebugEnabled()) {
-			var usage struct {
-				Usage   json.RawMessage `json:"usage"`
-				Message struct {
-					Usage json.RawMessage `json:"usage"`
-				} `json:"message"`
-				Response struct {
-					Usage json.RawMessage `json:"usage"`
-				} `json:"response"`
-			}
-			if json.Unmarshal(data.Bytes(), &usage) == nil {
-				attempt.Usage(usage.Usage)
-				attempt.Usage(usage.Message.Usage)
-				attempt.Usage(usage.Response.Usage)
-			}
+		if attempt != nil {
+			c.collectUsage(attempt, envelope.Type, data.Bytes())
 		}
 		generation.FirstEvent()
 		switch envelope.Type {
@@ -415,6 +399,45 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		data.Reset()
 	}
 	return openAIChoice{}, errCopilotStream
+}
+
+// collectUsage reads only the usage locations defined by the selected protocol,
+// independently of frame debug logging.
+func (c *copilotInference) collectUsage(attempt *servicelog.InferenceAttempt, event string, data []byte) {
+	// TODO: map any Copilot-specific extensions once their contract is verified.
+	switch c.endpoint {
+	case copilotResponsesPath:
+		switch event {
+		case "response.created", "response.in_progress", "response.completed", "response.failed", "response.incomplete", "response.cancelled":
+			var frame struct {
+				Response struct {
+					Usage json.RawMessage `json:"usage"`
+				} `json:"response"`
+			}
+			if json.Unmarshal(data, &frame) == nil {
+				attempt.Usage(frame.Response.Usage)
+			}
+		}
+	case copilotMessagesPath:
+		switch event {
+		case "message_start":
+			var frame struct {
+				Message struct {
+					Usage json.RawMessage `json:"usage"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(data, &frame) == nil {
+				attempt.Usage(frame.Message.Usage)
+			}
+		case "message_delta":
+			var frame struct {
+				Usage json.RawMessage `json:"usage"`
+			}
+			if json.Unmarshal(data, &frame) == nil {
+				attempt.Usage(frame.Usage)
+			}
+		}
+	}
 }
 
 func copilotChoice(text string, calls []openAIToolCall) (openAIChoice, error) {

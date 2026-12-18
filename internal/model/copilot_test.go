@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
@@ -261,6 +262,35 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 				assert.Equal(t, 37.5, fields["cache_hit_rate_pct"])
 			}
 			assert.NotEqual(t, usage[0].ContextMap()["request_id"], usage[1].ContextMap()["request_id"])
+		})
+	}
+}
+
+func TestCopilotUsageIndependentOfLogLevel(t *testing.T) {
+	const stream = `data: {"type":"response.in_progress","response":{"usage":{"input_tokens":24000,"input_tokens_details":{"cached_tokens":0}}}}
+
+data: {"type":"response.output_text.delta","delta":"fixture","response":{"usage":{"input_tokens":100,"input_tokens_details":{"cached_tokens":99}}}}
+
+data: {"type":"response.completed","usage":{"total_tokens":99999},"response":{"status":"completed","usage":{"output_tokens":1},"output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"fixture"}]}]}}
+
+`
+	for _, level := range []zapcore.Level{zap.InfoLevel, zap.DebugLevel} {
+		t.Run(level.String(), func(t *testing.T) {
+			core, logs := observer.New(level)
+			ctx := servicelog.WithLogger(t.Context(), zap.New(core))
+			attempt := servicelog.StartInference(ctx, "github-copilot", "model.complete", "fixture", 0, 0)
+			c := copilotInference{endpoint: copilotResponsesPath, token: fixtureCopilotToken}
+			_, err := c.readStream(strings.NewReader(stream), nil, false, attempt)
+			attempt.Finish("", "", err)
+			require.NoError(t, err)
+			entries := logs.FilterMessage("model token usage").All()
+			require.Len(t, entries, 1)
+			assert.Equal(t, zap.WarnLevel, entries[0].Level)
+			fields := entries[0].ContextMap()
+			assert.Equal(t, int64(24001), fields["total_tokens"])
+			assert.Equal(t, int64(24000), fields["cache_miss_tokens"])
+			assert.Equal(t, 0.0, fields["cache_hit_rate_pct"])
+			assert.Equal(t, map[string]int64{"input_tokens": 24000, "input_tokens_details.cached_tokens": 0, "output_tokens": 1}, fields["provider_token_counts"])
 		})
 	}
 }

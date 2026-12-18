@@ -101,6 +101,20 @@ func (u *tokenUsage) first(names ...string) count {
 	return count{}
 }
 
+// agree normalizes aliases only when every reported value agrees.
+func (u *tokenUsage) agree(names ...string) (count, bool) {
+	var result count
+	for _, name := range names {
+		if value, ok := u.counts[name]; ok {
+			if result.known && result.value != value {
+				return count{}, false
+			}
+			result = count{value, true}
+		}
+	}
+	return result, true
+}
+
 func sumCounts(counts ...count) count {
 	result := count{known: true}
 	for _, n := range counts {
@@ -113,26 +127,47 @@ func sumCounts(counts ...count) count {
 }
 
 func (u *tokenUsage) log(logger *zap.Logger, at time.Time) {
-	input := u.first("input_tokens", "prompt_tokens", "promptTokenCount")
-	output := u.first("output_tokens", "completion_tokens", "candidatesTokenCount")
-	total := u.first("total_tokens", "totalTokenCount")
-	cacheWrite := u.first("cache_creation_input_tokens")
-	hit := u.first("input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens", "prompt_cache_hit_tokens", "cachedContentTokenCount")
-	miss := u.first("prompt_cache_miss_tokens")
-	if u.messages {
+	var input, output, total, hit, miss, cacheWrite count
+	inputOK, outputOK := true, true
+	cacheOK := true
+	switch {
+	case u.messages:
+		output = u.first("output_tokens")
+		total = u.first("total_tokens")
+		cacheWrite = u.first("cache_creation_input_tokens")
 		hit = u.first("cache_read_input_tokens")
-		miss = sumCounts(input, cacheWrite)
+		miss = sumCounts(u.first("input_tokens"), cacheWrite)
 		input = sumCounts(miss, hit)
-	} else if !input.known {
-		input = sumCounts(hit, miss)
+	case u.gemini:
+		input = u.first("promptTokenCount")
+		output = u.first("candidatesTokenCount")
+		total = u.first("totalTokenCount")
+		hit = u.first("cachedContentTokenCount")
+	default:
+		input, inputOK = u.agree("input_tokens", "prompt_tokens")
+		output, outputOK = u.agree("output_tokens", "completion_tokens")
+		total = u.first("total_tokens")
+		hit, cacheOK = u.agree("input_tokens_details.cached_tokens", "prompt_tokens_details.cached_tokens", "prompt_cache_hit_tokens")
+		miss = u.first("prompt_cache_miss_tokens")
+		if inputOK && cacheOK && !input.known {
+			input = sumCounts(hit, miss)
+		}
 	}
-	if !total.known && !u.gemini {
-		// Gemini's total can include thoughts and tool-use tokens not in its
-		// prompt and candidate counters. Only use its explicit total.
-		total = sumCounts(input, output)
+	// Gemini's total can include thoughts and tool-use tokens not in its
+	// prompt and candidate counters; do not compare it to input + output.
+	totalOK := inputOK && outputOK
+	if totalOK && !u.gemini && input.known && output.known {
+		sum := sumCounts(input, output)
+		totalOK = sum.known && (!total.known || total.value == sum.value)
+		if totalOK {
+			total = sum
+		}
+	}
+	if !totalOK {
+		total = count{}
 	}
 	cacheState := "unknown"
-	if input.known && (hit.known && hit.value > input.value || miss.known && miss.value > input.value ||
+	if !inputOK || !cacheOK || input.known && (hit.known && hit.value > input.value || miss.known && miss.value > input.value ||
 		hit.known && miss.known && hit.value != input.value-miss.value) {
 		cacheState = "inconsistent"
 		hit, miss = count{}, count{}
@@ -160,6 +195,9 @@ func (u *tokenUsage) log(logger *zap.Logger, at time.Time) {
 		if token.known {
 			fields = append(fields, zap.Int64(token.name, token.value))
 		}
+	}
+	if !totalOK {
+		fields = append(fields, zap.String("total_tokens_status", "inconsistent"))
 	}
 	level := zap.InfoLevel
 	if input.known && input.value > 0 && hit.known {
