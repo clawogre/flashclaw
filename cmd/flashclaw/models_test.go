@@ -22,6 +22,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
@@ -29,6 +30,37 @@ import (
 	"flashclaw/internal/texttokens"
 	"flashclaw/internal/tools"
 )
+
+func TestProviderMenuLabels(t *testing.T) {
+	for _, tc := range []struct {
+		id, backend, label string
+		disclaimer         bool
+	}{
+		{"chatgpt", "codex-oauth", "ChatGPT (chatgpt)", false},
+		{"custom-chat", "codex-oauth", "ChatGPT (custom-chat)", false},
+		{"x-proxy", "x-proxy", "X-Proxy (x-proxy)", false},
+		{"custom-proxy", "x-proxy", "X-Proxy (custom-proxy)", false},
+		{"chatgpt", "openai-compatible", "chatgpt", false},
+		{"ark-agent-plan", "ark-agent-plan", "Ark Agent Plan (ark-agent-plan)", true},
+	} {
+		t.Run(tc.backend+"/"+tc.id, func(t *testing.T) {
+			source := turnModels{providers: map[string]configuredProvider{
+				tc.id: {connection: config.Provider{Backend: tc.backend}, catalog: model.NewCatalog([]string{"fixture"}, nil)},
+			}}
+			for _, kind := range []string{"catalog", "usage"} {
+				assert.Equal(t, []chatcommands.Action{{Label: tc.label, Kind: kind, Value: tc.id}}, chatcommands.ProvidersFor(source, kind))
+			}
+			heading, choices := chatcommands.Catalog(t.Context(), source, tc.id)
+			want := "供应商 " + tc.label
+			if tc.disclaimer {
+				want += "\n目录未验证当前账号或档位能否调用这些模型。"
+			}
+			assert.Equal(t, want, heading)
+			require.Len(t, choices, 1)
+			assert.Equal(t, tc.id+"/fixture", choices[0].Value)
+		})
+	}
+}
 
 func TestSummaryModelRoutesWithoutChatFallback(t *testing.T) {
 	var sequence []string

@@ -86,6 +86,11 @@ func (m turnModels) LiveModelCatalog(id string) bool {
 	return m.providers[id].copilot != nil
 }
 
+func (m turnModels) ModelCatalogNeedsDisclaimer(id string) bool {
+	backend := m.providers[id].connection.Backend
+	return m.ProviderUsesAIStudio(id) || backend == "a-proxy" || backend == "ark-agent-plan"
+}
+
 func (m turnModels) ValidateTopicModelChoice(ctx context.Context, ref string) error {
 	id, name, _ := config.SplitModelRef(ref)
 	p := m.providers[id]
@@ -113,10 +118,14 @@ func (m turnModels) ProviderLabel(id string) string {
 	if m.ProviderUsesAIStudio(id) {
 		return "Google Gemini (" + id + ")"
 	}
-	if m.providers[id].connection.Backend == "a-proxy" {
+	switch m.providers[id].connection.Backend {
+	case "codex-oauth":
+		return "ChatGPT (" + id + ")"
+	case "x-proxy":
+		return "X-Proxy (" + id + ")"
+	case "a-proxy":
 		return "A-Proxy (" + id + ")"
-	}
-	if m.providers[id].connection.Backend == "ark-agent-plan" {
+	case "ark-agent-plan":
 		return "Ark Agent Plan (" + id + ")"
 	}
 	return id
