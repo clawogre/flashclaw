@@ -169,16 +169,18 @@ func (c *imageBoundHTTPClient) Do(req *http.Request) (*http.Response, error) {
 		return sendWithFinalPostCapture(&client, req)
 	}
 	limit, unavailable, tooLarge := int64(maxImageDownload), errImageUnavailable, errImageDownloadLimit
+	client := c.image
 	switch {
 	case req.Method == http.MethodGet && messageResourcePath.MatchString(req.URL.EscapedPath()) && req.URL.Query().Get("type") == "image":
 	case req.Method == http.MethodGet && messageResourcePath.MatchString(req.URL.EscapedPath()) && req.URL.Query().Get("type") == "file":
 		limit, unavailable, tooLarge = maxFileDownload, errFileUnavailable, errFileDownloadLimit
+		client.Timeout = fileDownloadLimit
 	case req.Method == http.MethodGet && fileParentPath.MatchString(req.URL.EscapedPath()):
 		limit, unavailable, tooLarge = maxMessageBody*2, errFileUnavailable, errFileDownloadLimit
 	default:
 		return sendWithFinalPostCapture(&c.ordinary, req)
 	}
-	resp, err := c.image.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}

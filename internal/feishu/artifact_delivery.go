@@ -192,7 +192,7 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 		if content == "" {
 			return report()
 		}
-		received, err := publishArtifact(ctx, b.artifactAPI, b.artifactReceiptLogger(in), in.chat, key+"\x00artifact_post", "post", content)
+		received, err := publishArtifact(ctx, b.artifactAPI, b.artifactReceiptLogger(in), in.chat, key+"\x00artifact_post", "post", content, "")
 		if !errors.Is(err, errArtifactPostFormat) {
 			acknowledged := artifactImageReceipts(received)
 			expected := make(map[string]int)
@@ -247,7 +247,7 @@ func (b bot) deliverArtifacts(ctx context.Context, in incoming, reply string, tu
 			return report()
 		}
 		content, _ := json.Marshal(map[string]string{file.kind + "_key": file.key})
-		_, err := publishArtifact(ctx, b.artifactAPI, b.artifactReceiptLogger(in), in.chat, fmt.Sprintf("%s\x00artifact\x00%d", key, i), file.kind, string(content))
+		_, err := publishArtifact(ctx, b.artifactAPI, b.artifactReceiptLogger(in), in.chat, fmt.Sprintf("%s\x00artifact\x00%d", key, i), file.kind, string(content), file.info.Name())
 		file.status = artifactSendStatus(err)
 		if err != nil {
 			return report()
@@ -313,7 +313,7 @@ func (b bot) artifactReceiptLogger(in incoming) *zap.Logger {
 	return logger
 }
 
-func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, chat, uuidKey, kind, content string) (string, error) {
+func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, chat, uuidKey, kind, content, filename string) (string, error) {
 	body := createMessageBody(chat, uuidKey, kind, content)
 	request, err := json.Marshal(body)
 	if err != nil {
@@ -368,7 +368,7 @@ func publishArtifact(ctx context.Context, api *lark.Client, logger *zap.Logger, 
 			return "", errArtifactRejected
 		}
 	}
-	reason, received := artifactReceipt(resp, chat, kind, content, logger)
+	reason, received := artifactReceipt(resp, chat, kind, content, filename, logger)
 	if reason == "" {
 		logger.Debug("Feishu artifact publish result", zap.String("outcome", "receipt_valid"), zap.String("message_id", value(resp.Data.MessageId)))
 		return received, nil
@@ -646,7 +646,7 @@ func (r *artifactResponseBody) Close() error {
 	return r.ReadCloser.Close()
 }
 
-func artifactReceipt(resp *larkim.CreateMessageResp, chat, kind, content string, logger *zap.Logger) (reason, received string) {
+func artifactReceipt(resp *larkim.CreateMessageResp, chat, kind, content, filename string, logger *zap.Logger) (reason, received string) {
 	switch {
 	case resp.StatusCode < 200 || resp.StatusCode >= 300:
 		return "unexpected_http_status", ""
@@ -676,7 +676,12 @@ func artifactReceipt(resp *larkim.CreateMessageResp, chat, kind, content string,
 	if kind == "post" {
 		return "", received
 	}
-	var want, got map[string]string
+	type attachmentBody struct {
+		FileKey  string `json:"file_key"`
+		FileName string `json:"file_name"`
+		ImageKey string `json:"image_key"`
+	}
+	var want, got attachmentBody
 	if err := json.Unmarshal([]byte(content), &want); err != nil {
 		logger.Debug("Feishu artifact content decode failed", zap.String("side", "request"), zap.Error(err))
 		return "invalid_request_content", ""
@@ -685,9 +690,22 @@ func artifactReceipt(resp *larkim.CreateMessageResp, chat, kind, content string,
 		logger.Debug("Feishu artifact content decode failed", zap.String("side", "receipt"), zap.Error(err))
 		return "invalid_receipt_content", ""
 	}
-	field := kind + "_key"
-	if want[field] == "" || want[field] != got[field] {
-		logArtifactMismatch(logger, field, want[field], got[field])
+	if kind == "file" {
+		if filename != "" && got.FileName != "" && got.FileName != filename {
+			logArtifactMismatch(logger, "file_name", filename, got.FileName)
+			return "artifact_filename_mismatch", ""
+		}
+		// Feishu can allocate a new resource key when creating the message.
+		// Require the uploaded filename to corroborate a different valid key.
+		if fileKeyPattern.MatchString(want.FileKey) && fileKeyPattern.MatchString(got.FileKey) &&
+			(want.FileKey == got.FileKey || (filename != "" && got.FileName == filename)) {
+			return "", received
+		}
+		logArtifactMismatch(logger, "file_key", want.FileKey, got.FileKey)
+		return "artifact_key_mismatch", ""
+	}
+	if kind != "image" || want.ImageKey == "" || want.ImageKey != got.ImageKey {
+		logArtifactMismatch(logger, "image_key", want.ImageKey, got.ImageKey)
 		return "artifact_key_mismatch", ""
 	}
 	return "", received

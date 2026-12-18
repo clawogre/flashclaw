@@ -178,6 +178,16 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			return
 		}
 	}
+	var reactions sync.WaitGroup
+	defer reactions.Wait()
+	fileReactionAttempted := false
+	beforeFileDownload := func() {
+		if restart == nil && in.questionClick == nil && !fileReactionAttempted {
+			fileReactionAttempted = true
+			b.reactToMessage(ctx, &reactions, in.id)
+			reactions.Wait()
+		}
+	}
 	var inboundFiles []stagedFeishuFile
 	filesCommitted := false
 	if in.extended != nil {
@@ -199,14 +209,14 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		fileCtx := ctx
 		if len(fileBodies) > 1 {
-			batch, cancel := context.WithTimeout(ctx, fileRequestLimit)
+			batch, cancel := context.WithTimeout(ctx, fileDownloadLimit)
 			defer cancel()
 			fileCtx = batch
 		}
 		for part, body := range fileBodies {
 			resource := in
 			resource.fileBody = body
-			attachment, fileErr := b.ingestFile(fileCtx, resource, key, scope, part)
+			attachment, fileErr := b.ingestFile(fileCtx, resource, key, scope, part, beforeFileDownload)
 			if errors.Is(fileErr, errFileAlreadyReceived) {
 				completed = true
 				outcome = nil
@@ -273,12 +283,10 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 
 	progress := new(progressHistory)
-	var reactions sync.WaitGroup
-	defer reactions.Wait()
 	progressBot := b
 	sourceID := in.id
 	if restart == nil {
-		if in.questionClick == nil {
+		if in.questionClick == nil && !fileReactionAttempted {
 			b.reactToMessage(ctx, &reactions, in.id)
 		}
 	} else {

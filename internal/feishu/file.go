@@ -16,7 +16,6 @@ import (
 
 	lark "github.com/larksuite/oapi-sdk-go/v3"
 	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
-
 	"go.uber.org/zap"
 
 	"flashclaw/internal/busyturn"
@@ -29,6 +28,7 @@ import (
 const (
 	maxFileDownload   = 1_000_000_000 // 1 GB
 	fileRequestLimit  = 15 * time.Second
+	fileDownloadLimit = 3 * time.Minute
 	fileFailureNotice = "无法读取或保存这份文件。请检查引用并重新发送文件（最大 1 GB）。"
 )
 
@@ -248,7 +248,7 @@ type stagedFeishuFile struct {
 	reused    bool
 }
 
-func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int) (_ stagedFeishuFile, retErr error) {
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int, beforeDownload func()) (_ stagedFeishuFile, retErr error) {
 	fields := []zap.Field{zap.String("chat_id", scope.ChatID), zap.String("message_id", in.id), zap.Int("part", part)}
 	stage, reason := "validate", ""
 	servicelog.Debug(ctx, "Feishu file ingress", append(fields, zap.String("outcome", "started"))...)
@@ -260,7 +260,23 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 		case retErr != nil:
 			outcome = "failed"
 		}
-		servicelog.Debug(ctx, "Feishu file ingress", append(fields, zap.String("stage", stage), zap.String("outcome", outcome), zap.String("reason", reason))...)
+		fields = append(fields, zap.String("stage", stage), zap.String("outcome", outcome), zap.String("reason", reason))
+		if retErr != nil && (stage == "download" || stage == "stage_file") {
+			// Transport and disk errors can embed resource keys or local paths.
+			kind := "other"
+			switch {
+			case errors.Is(retErr, context.DeadlineExceeded):
+				kind = "deadline_exceeded"
+			case errors.Is(retErr, context.Canceled):
+				kind = "context_canceled"
+			case errors.Is(retErr, errFileDownloadLimit):
+				kind = "download_size_limit"
+			case errors.Is(retErr, os.ErrPermission):
+				kind = "permission_denied"
+			}
+			fields = append(fields, zap.String("error_kind", kind))
+		}
+		servicelog.Debug(ctx, "Feishu file ingress", fields...)
 	}()
 	if in.fileErr != nil {
 		stage, reason = "candidate", "candidate_unavailable"
@@ -325,25 +341,32 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 			replaceMissing = true
 		}
 	}
+	if beforeDownload != nil {
+		beforeDownload()
+	}
 	stage = "wait_slot"
 	select {
 	case b.files.slots <- struct{}{}:
 		defer func() { <-b.files.slots }()
 	case <-request.Done():
+	}
+	if err := request.Err(); err != nil {
 		reason = "context_canceled"
-		if errors.Is(request.Err(), context.DeadlineExceeded) {
+		if errors.Is(err, context.DeadlineExceeded) {
 			reason = "deadline_exceeded"
 		}
-		return stagedFeishuFile{}, request.Err()
+		return stagedFeishuFile{}, err
 	}
 	stage = "download"
-	resp, err := b.files.openFile(request, source, body.Key)
+	download, finishDownload := context.WithTimeout(ctx, fileDownloadLimit)
+	defer finishDownload()
+	resp, err := b.files.openFile(download, source, body.Key)
 	if err != nil {
 		reason = "download_failed"
 		return stagedFeishuFile{}, err
 	}
 	defer resp.Body.Close()
-	if err := request.Err(); err != nil {
+	if err := download.Err(); err != nil {
 		reason = "request_ended"
 		return stagedFeishuFile{}, err
 	}
@@ -355,11 +378,11 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	var staged stagedFeishuFile
 	path, err := tools.SaveFeishuInbound(root, b.files.now(), storedName, resp.Body, maxFileDownload, func(ref string) error {
 		var err error
-		staged.release, err = b.scoped.ClaimInbound(request, ref)
+		staged.release, err = b.scoped.ClaimInbound(download, ref)
 		return err
 	}, func(ref string) error {
 		staged.root, staged.ref = root, ref
-		return request.Err()
+		return download.Err()
 	})
 	if err != nil {
 		reason = "staging_failed"

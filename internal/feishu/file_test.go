@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,7 +34,7 @@ func TestFeishuFileIngress(t *testing.T) {
 		group, bareFile, post, unstructured, noMention, deny bool
 		onlyMention, downloadFail, oversized, badDisk        bool
 		wantLookup, wantDownload, wantFile, wantText         bool
-		wantNotice, deleted, stopBeforeInput                 bool
+		wantNotice, deleted, stopBeforeInput, wantReaction   bool
 		removeParent                                         string
 		jsonError, directThenQuote, removeOriginal           bool
 		wantReuse, wantFallback                              bool
@@ -41,7 +42,7 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "private file", chat: "oc_private", wantDownload: true, wantFile: true},
 		{name: "recreate media", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media"},
 		{name: "recreate inbound", chat: "oc_private", wantDownload: true, wantFile: true, removeParent: "media/inbound"},
-		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true},
+		{name: "private ZIP", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"archive.zip"}`, wantDownload: true, wantFile: true, wantReaction: true},
 		{name: "private malformed file", chat: "oc_private", body: `{"file_name":"hello.pdf"}`, wantNotice: true},
 		{name: "private traversal", chat: "oc_private", body: `{"file_key":"file_v3_fixture","file_name":"../hello.pdf"}`, wantNotice: true},
 		{name: "private pure media post", chat: "oc_private", post: true, wantDownload: true, wantFile: true,
@@ -53,7 +54,7 @@ func TestFeishuFileIngress(t *testing.T) {
 		{name: "private foreign principal", chat: "oc_private", deny: true},
 		{name: "bare file in mention-required group", chat: "oc_group", group: true, bareFile: true, wantDownload: true, wantFile: true},
 		{name: "bare file in no-mention group", chat: "oc_group", group: true, bareFile: true, noMention: true, wantDownload: true, wantFile: true},
-		{name: "bare file download failure", chat: "oc_group", group: true, bareFile: true, downloadFail: true, wantDownload: true, wantNotice: true},
+		{name: "bare file download failure", chat: "oc_group", group: true, bareFile: true, downloadFail: true, wantDownload: true, wantNotice: true, wantReaction: true},
 		{name: "bare file in unlisted group", chat: "oc_unlisted", group: true, bareFile: true},
 		{name: "bare file from unauthorized group sender", chat: "oc_group", group: true, bareFile: true, deny: true},
 		{name: "quote after direct receive in the same second", chat: "oc_group", group: true, parent: "om_parent",
@@ -101,6 +102,7 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			const apiPrefix = "/open-apis/im/v1/messages/"
 			var lookups, downloads int
+			var reacted atomic.Int32
 			wantSource := "om_first"
 			if tc.group && !tc.post && !tc.bareFile {
 				wantSource = tc.parent
@@ -149,7 +151,10 @@ func TestFeishuFileIngress(t *testing.T) {
 						assert.Equal(t, http.MethodGet, r.Method)
 						deadline, ok := r.Context().Deadline()
 						assert.True(t, ok)
-						assert.LessOrEqual(t, time.Until(deadline), fileRequestLimit)
+						assert.WithinDuration(t, time.Now().Add(3*time.Minute), deadline, 5*time.Second)
+						if tc.wantReaction {
+							assert.EqualValues(t, 1, reacted.Load(), "reaction must return before download")
+						}
 						assert.True(t, r.Header.Get("Authorization") == "Bearer synthetic-token", "expected the fixture tenant token")
 						assert.Equal(t, "feishu.example.invalid", r.URL.Host)
 						if tc.oversized {
@@ -184,6 +189,20 @@ func TestFeishuFileIngress(t *testing.T) {
 					inputs = append(inputs, messages[len(messages)-1].Content)
 					return "fixture reply", nil
 				}),
+			}
+			if tc.wantReaction {
+				b.react = func(request context.Context, id string) {
+					assert.Equal(t, "om_first", id)
+					deadline, ok := request.Deadline()
+					assert.True(t, ok)
+					assert.LessOrEqual(t, time.Until(deadline), time.Second)
+					if tc.downloadFail {
+						// A failed reaction attempt must not prevent the download.
+						<-request.Done()
+						assert.ErrorIs(t, request.Err(), context.DeadlineExceeded)
+					}
+					reacted.Add(1)
+				}
 			}
 			files.now = func() time.Time { return time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC) }
 			if tc.noMention {
@@ -306,6 +325,9 @@ func TestFeishuFileIngress(t *testing.T) {
 			}
 			assert.Equal(t, wantLookups, lookups)
 			assert.Equal(t, wantDownloads, downloads)
+			if tc.wantReaction {
+				assert.EqualValues(t, 1, reacted.Load(), "never react twice for the same turn")
+			}
 			wantReplies := 0
 			if tc.wantNotice {
 				wantReplies++
@@ -668,6 +690,7 @@ type fileFixtureBody struct {
 }
 
 func (b fileFixtureBody) Read(p []byte) (int, error) { return b.read(p) }
+
 func (b fileFixtureBody) Close() error {
 	close(b.closed)
 	return nil

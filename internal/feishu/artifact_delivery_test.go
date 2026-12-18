@@ -263,7 +263,7 @@ func TestFeishuArtifactBatches(t *testing.T) {
 		names                                 []string
 		sizes                                 []int64
 		rejectUpload, rejectSend, timeoutSend int
-		deny                                  bool
+		deny, rekey                           bool
 		kinds                                 []string
 		report                                []string
 	}{
@@ -271,6 +271,8 @@ func TestFeishuArtifactBatches(t *testing.T) {
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file"}},
 		{name: "four documents", names: []string{"one.pdf", "two.pdf", "three.pdf", "four.pdf"}, sizes: []int64{1_000_000, 1_000_000, 1_000_000, 1_000_000},
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "upload_file", "file", "upload_file", "file"}},
+		{name: "three files with reallocated receipt keys", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rekey: true,
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "upload_file", "file"}},
 		{name: "whole batch fails preflight", names: []string{"one.png", literalName, "large.pdf", "last.pdf"}, sizes: []int64{0, 0, 40_000_000, 1024},
 			kinds: []string{"post"}, report: []string{"整批附件均未发送。", "附件投递结果", "1. one.png：未尝试发送", "2. " + escapedName + "：预检失败（文件缺失、不安全或为空）", "3. large.pdf：预检失败（超过 30 MB 文件上限）", "4. last.pdf：未尝试发送"}},
 		{name: "permission denies upload midway", names: []string{literalName, "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectUpload: 2,
@@ -312,6 +314,14 @@ func TestFeishuArtifactBatches(t *testing.T) {
 				}
 				if kind == "file" {
 					sends++
+					if tc.rekey {
+						content, err := json.Marshal(map[string]string{"file_key": fmt.Sprintf("file_message_%d", sends), "file_name": tc.names[sends-1]})
+						if err != nil {
+							return 0, "", err
+						}
+						return http.StatusOK, fmt.Sprintf(`{"code":0,"data":{"message_id":"om_rekey%d","chat_id":%q,"msg_type":"file","body":{"content":%q}}}`,
+							sends, in.chat, string(content)), nil
+					}
 					if sends == tc.rejectSend {
 						return http.StatusBadRequest, `{"code":230002,"msg":"synthetic route denial"}`, nil
 					}
