@@ -29,12 +29,6 @@ import (
 
 func TestServeFinalAttachmentProvenance(t *testing.T) {
 	const chatID, userID, thread = -1001234, 765, 42
-	t.Run("only an absolute slash path is not routed", func(t *testing.T) {
-		m := update(1, 17, thread, chatID, userID, "/reports/report.txt").Message
-		_, _, ok := route(m, chatID, userID, 100, "", nil)
-		require.False(t, ok, "standalone slash-prefixed path should not route")
-	})
-
 	const prose = "Here is the report."
 	const path = "work/2026-12-03/report.txt"
 	marker := testAttachmentMarker("document", path, "")
@@ -68,6 +62,7 @@ func TestServeFinalAttachmentProvenance(t *testing.T) {
 		{name: "requested daily deliverable", input: "Create today's report.", upload: true},
 		{name: "explicit existing file", input: "Send " + existing + " as a file in this topic.", source: existing, content: "existing fixture", upload: true},
 		{name: "only a relative path", input: path, final: prose},
+		{name: "only an absolute path", input: existing, source: existing, final: prose, modelParts: []string{existing}},
 		{name: "read only", input: "Read " + existing, final: prose},
 		{name: "do not send", input: "Create today's report but do not send it.", final: prose},
 		{name: "cancel", input: "Cancel the report delivery.", final: prose},
