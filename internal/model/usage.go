@@ -17,6 +17,28 @@ type AccountUsage struct {
 	Expires      time.Time
 	Groups       []UsageGroup
 	XProxy       *XProxyUsage
+	AProxy       *AProxyUsage
+}
+
+type SnapshotStatus struct {
+	FileModified      time.Time
+	Fallback, Invalid bool
+}
+
+type AProxyUsage struct {
+	ModelsStatus, QuotaStatus SnapshotStatus
+	Models                    []AProxyModelLoad
+	Monthly                   *AProxyQuota
+}
+
+type AProxyModelLoad struct {
+	Name, Load, Factor string
+}
+
+type AProxyQuota struct {
+	Total, Used, Remaining float64
+	Unit                   string
+	Reset                  time.Time
 }
 
 // XProxyUsage separates the upstream account quota from local process counters.

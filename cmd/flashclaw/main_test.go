@@ -32,7 +32,7 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 		{"codex-oauth", "not-a-level", "must be one of"},
 		{"x-proxy", "low", ""},
 		{"x-proxy", "not-a-level", "must be one of"},
-		{"openai-compatible", "xhigh", "requires the codex-oauth or x-proxy backend"},
+		{"openai-compatible", "xhigh", "requires the codex-oauth, x-proxy or a-proxy backend"},
 	} {
 		t.Run(tc.backend+"/"+tc.effort, func(t *testing.T) {
 			dir := t.TempDir()

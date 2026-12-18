@@ -85,14 +85,14 @@ func newResponsesModel(name, prompt, reasoningEffort string) (*Model, error) {
 
 func (m *Model) provider() string {
 	if m.local != nil {
-		return "x-proxy"
+		return m.local.backend
 	}
 	return "codex-oauth"
 }
 
 func (m *Model) traceTurn(operation string) string {
 	if m.local != nil {
-		return "x-proxy." + operation
+		return m.local.backend + "." + operation
 	}
 	return "codex." + operation
 }
@@ -261,7 +261,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		var followUps []string
 		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts)}
-		// X-Proxy is a passive consumer of the standard Responses summary
+		// A local proxy is a passive source of the standard Responses summary
 		// fields. Do not request summaries from the proxy or read raw reasoning.
 		if reasoning["summary"] != "" || (m.local != nil && conversation.HasReasoningSummarySink(ctx)) {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
@@ -535,6 +535,9 @@ func (m *Model) encodeRequest(req map[string]any, hasImages bool) ([]byte, error
 func (m *Model) completeRound(ctx context.Context, b []byte, options responseOptions, validate func(completion) error) (result completion, err error) {
 	var cred credentials
 	options.local = m.local != nil
+	if options.local {
+		options.proxyBackend = m.local.backend
+	}
 	if !options.local {
 		cred, err = m.session.credentials(ctx)
 		if err != nil {
@@ -559,7 +562,11 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	if options.local {
 		defer func() {
 			if reason := ProtocolReason(err); reason != "" {
-				wrapped := fmt.Errorf("%w: %s", ErrLocalProxyProtocol, reason)
+				protocol := ErrLocalProxyProtocol
+				if options.proxyBackend == aProxyBackend {
+					protocol = ErrAProxyProtocol
+				}
+				wrapped := fmt.Errorf("%w: %s", protocol, reason)
 				if failure, ok := errors.AsType[*localProxyFailure](err); ok {
 					err = &localProxyFailure{cause: wrapped, text: failure.text, limited: failure.limited}
 				} else {
@@ -873,6 +880,7 @@ type turnRouting struct {
 
 type responseOptions struct {
 	local               bool
+	proxyBackend        string
 	routing             *turnRouting
 	imageCount          int
 	operation           string
@@ -945,7 +953,14 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
 		if options.local {
-			return completion{}, fmt.Errorf("x-proxy inference HTTP %d", resp.StatusCode)
+			backend := options.proxyBackend
+			if backend == aProxyBackend && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+				return completion{}, ErrProxyAuthentication
+			}
+			if backend == "" {
+				backend = xProxyBackend
+			}
+			return completion{}, fmt.Errorf("%s inference HTTP %d", backend, resp.StatusCode)
 		}
 		return completion{}, withDiagnostic(fmt.Errorf("Codex inference HTTP %d", resp.StatusCode)) //nolint:staticcheck // Preserve the provider diagnostic prefix.
 	}
