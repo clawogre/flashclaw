@@ -57,12 +57,11 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 	load, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	entries, cached, err := source.ModelCatalog(load, id)
-	name := ProviderLabel(source, id)
-	heading := "供应商 " + LimitLabel(name, 400)
-	live, _ := source.(interface{ LiveModelCatalog(string) bool })
-	if name != id && (live == nil || !live.LiveModelCatalog(id)) {
+	heading := "供应商 " + LimitLabel(ProviderLabel(source, id), 400)
+	if catalog, ok := source.(interface{ ModelCatalogNeedsDisclaimer(string) bool }); ok && catalog.ModelCatalogNeedsDisclaimer(id) {
 		heading += "\n目录未验证当前账号或档位能否调用这些模型。"
 	}
+	live, _ := source.(interface{ LiveModelCatalog(string) bool })
 	if err != nil {
 		if errors.Is(err, codex.ErrProxyAuthentication) || live != nil && live.LiveModelCatalog(id) {
 			_, detail := turnprogress.ModelTurnErrorDetails(err)
