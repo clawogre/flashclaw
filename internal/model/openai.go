@@ -982,6 +982,8 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		}
 		return choice, errors.New("invalid model response")
 	}
+	// TODO: map any plan-specific counters once the plan endpoint documents
+	// them. Standard Chat Completions counters are read when present.
 	attempt.Usage(result.Usage)
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]

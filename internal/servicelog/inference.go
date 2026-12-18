@@ -60,7 +60,7 @@ func InheritLogger(dst, src context.Context) context.Context {
 // WithTurn preserves the turn ID through nested work without requiring tracing.
 func WithTurn(ctx context.Context, id string) context.Context {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
-	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+	if logger == nil {
 		return ctx
 	}
 	if id == "" {
@@ -73,7 +73,7 @@ func WithTurn(ctx context.Context, id string) context.Context {
 // request may reuse the returned context; a new tool round uses a new ID.
 func WithRequest(ctx context.Context) context.Context {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
-	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+	if logger == nil {
 		return ctx
 	}
 	return context.WithValue(ctx, requestLogKey{}, &requestAttempts{id: rand.Text()})
@@ -83,14 +83,20 @@ func WithRequest(ctx context.Context) context.Context {
 // It is owned by the dispatch goroutine. Stream events carry metadata only.
 // JSON body records accept text already checked by the provider boundary.
 type InferenceAttempt struct {
-	log     *zap.Logger
-	frames  int
-	started time.Time
+	log       *zap.Logger
+	frames    int
+	started   time.Time
+	chatUsage *tokenUsage
 }
 
 func StartInference(ctx context.Context, backend, operation, model string, bodyBytes, images int, details ...zap.Field) *InferenceAttempt {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
-	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
+	if logger == nil {
+		return nil
+	}
+	debug := logger.Core().Enabled(zap.DebugLevel)
+	logUsage := operation == "model.complete" && (logger.Core().Enabled(zap.InfoLevel) || logger.Core().Enabled(zap.WarnLevel))
+	if !debug && !logUsage {
 		return nil
 	}
 	request, _ := ctx.Value(requestLogKey{}).(*requestAttempts)
@@ -102,12 +108,21 @@ func StartInference(ctx context.Context, backend, operation, model string, bodyB
 		zap.Uint64("attempt", request.next.Add(1)), zap.String("backend", backend), zap.String("operation", operation), zap.String("model", model)).With(details...)
 	start := time.Now()
 	log.Debug("model request dispatch", zap.Time("event_at", start), zap.Int("request_bytes", bodyBytes), zap.Int("image_count", images))
-	if operation == "model.complete" {
+	if debug && operation == "model.complete" {
 		for _, eventID := range takeTickerDispatch(ctx) {
 			log.Debug("ticker event model handoff", zap.Int64("event_id", eventID), zap.Time("event_at", start))
 		}
 	}
-	return &InferenceAttempt{log: log, started: start}
+	attempt := &InferenceAttempt{log: log, started: start}
+	if logUsage {
+		attempt.chatUsage = &tokenUsage{gemini: backend == "google-gemini"}
+	}
+	return attempt
+}
+
+// DebugEnabled reports whether detailed dispatch diagnostics are enabled.
+func (a *InferenceAttempt) DebugEnabled() bool {
+	return a != nil && a.log.Core().Enabled(zap.DebugLevel)
 }
 
 func (a *InferenceAttempt) HTTP(status int) {
@@ -120,7 +135,7 @@ func (a *InferenceAttempt) HTTP(status int) {
 // network read. Normalize unknown event types to avoid copying arbitrary wire
 // data into log fields which are supposed to be protocol metadata.
 func (a *InferenceAttempt) StreamFrame(at time.Time, kind string, bytes int) {
-	if a == nil {
+	if !a.DebugEnabled() {
 		return
 	}
 	switch {
@@ -143,6 +158,12 @@ func (a *InferenceAttempt) Usage(raw []byte) {
 	}
 	var data map[string]json.RawMessage
 	if json.Unmarshal(raw, &data) != nil {
+		return
+	}
+	if a.chatUsage != nil {
+		a.chatUsage.observe(data)
+	}
+	if !a.DebugEnabled() {
 		return
 	}
 	fields := []zap.Field{zap.Time("event_at", time.Now())}
@@ -171,6 +192,9 @@ func (a *InferenceAttempt) Finish(phase, reason string, err error) {
 		return
 	}
 	at := time.Now()
+	if err == nil && a.chatUsage != nil {
+		a.chatUsage.log(a.log, at)
+	}
 	outcome := "success"
 	switch {
 	case errors.Is(err, context.Canceled):

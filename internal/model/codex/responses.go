@@ -1146,6 +1146,8 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			return completion{}, sseInvalidEvent
 		}
 		options.attempt.StreamFrame(arrived, ev.Type, len(data))
+		// TODO: map any local proxy-specific counters once their wire contract
+		// is verified; standard Responses usage needs no extra mapping.
 		options.attempt.Usage(ev.Response.Usage)
 		capture.event(ev.Type, data)
 		options.generation.ResponseDetails(ev.Response.Model, ev.Response.Usage)

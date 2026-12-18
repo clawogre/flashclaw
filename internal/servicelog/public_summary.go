@@ -21,7 +21,7 @@ func NewPublicSummary(ctx context.Context) PublicSummary {
 }
 
 func (a *InferenceAttempt) PublicSummary(index int) PublicSummary {
-	if a == nil {
+	if !a.DebugEnabled() {
 		return PublicSummary{}
 	}
 	return PublicSummary{a.log.With(zap.String("summary_id", rand.Text()), zap.Int("summary_index", index))}

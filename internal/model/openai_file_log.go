@@ -27,7 +27,7 @@ var (
 )
 
 func logOpenAIJSONBody(attempt *servicelog.InferenceAttempt, direction, contentType string, body []byte, readErr error, oversized bool) {
-	if attempt == nil {
+	if !attempt.DebugEnabled() {
 		return
 	}
 	text, outcome := "", "complete"
@@ -52,7 +52,7 @@ func logOpenAIJSONBody(attempt *servicelog.InferenceAttempt, direction, contentT
 }
 
 func logOpenAIDecodeFailure(attempt *servicelog.InferenceAttempt, body []byte, err error) {
-	if attempt == nil {
+	if !attempt.DebugEnabled() {
 		return
 	}
 	if !json.Valid(body) {
