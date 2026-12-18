@@ -261,12 +261,16 @@ type geminiEvent struct {
 }
 
 type geminiUsage struct {
-	Prompt     *int64 `json:"promptTokenCount"`
-	Candidates *int64 `json:"candidatesTokenCount"`
-	Cached     *int64 `json:"cachedContentTokenCount"`
-	Thoughts   *int64 `json:"thoughtsTokenCount"`
-	ToolPrompt *int64 `json:"toolUsePromptTokenCount"`
-	Total      *int64 `json:"totalTokenCount"`
+	Prompt            *int64           `json:"promptTokenCount"`
+	Candidates        *int64           `json:"candidatesTokenCount"`
+	Cached            *int64           `json:"cachedContentTokenCount"`
+	Thoughts          *int64           `json:"thoughtsTokenCount"`
+	ToolPrompt        *int64           `json:"toolUsePromptTokenCount"`
+	Total             *int64           `json:"totalTokenCount"`
+	PromptDetails     *json.RawMessage `json:"promptTokensDetails"`
+	CacheDetails      *json.RawMessage `json:"cacheTokensDetails"`
+	CandidatesDetails *json.RawMessage `json:"candidatesTokensDetails"`
+	ToolPromptDetails *json.RawMessage `json:"toolUsePromptTokensDetails"`
 }
 
 func (u geminiUsage) trace(generation *tracing.Generation) {

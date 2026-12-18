@@ -14,8 +14,11 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zaptest/observer"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/servicelog"
 )
 
 const (
@@ -140,20 +143,20 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 	responses := fixture{
 		id: "gpt-fixture", path: copilotResponsesPath,
 		firstStream: `{"type":"response.output_text.delta","delta":"working"}
-{"type":"response.completed","response":{"status":"completed","output":[{"type":"reasoning","encrypted_content":"opaque-fixture","thinking":"unverified proxy text","summary":[{"type":"summary_text","text":"fixture summary\nsecond line"},{"type":"other","text":"unverified summary type"}],"status":"completed"},{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}]}}`,
-		finalStream: `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"fixture answer"}]}]}}`,
+{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":24000,"input_tokens_details":{"cached_tokens":9000},"output_tokens":10},"output":[{"type":"reasoning","encrypted_content":"opaque-fixture","thinking":"unverified proxy text","summary":[{"type":"summary_text","text":"fixture summary\nsecond line"},{"type":"other","text":"unverified summary type"}],"status":"completed"},{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}]}}`,
+		finalStream: `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":24000,"input_tokens_details":{"cached_tokens":9000},"output_tokens":10},"output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"fixture answer"}]}]}}`,
 		toolResult:  "function_call_output",
 	}
 	claude := fixture{
 		id: "claude-fixture", path: copilotMessagesPath,
-		firstStream: `{"type":"message_start","message":{"role":"assistant"}}
+		firstStream: `{"type":"message_start","message":{"role":"assistant","usage":{"input_tokens":12000,"cache_read_input_tokens":9000,"cache_creation_input_tokens":3000,"output_tokens":1}}}
 {"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"lookup","input":{}}}
 {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{"}}
 {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"}"}}
 {"type":"content_block_stop","index":0}
-{"type":"message_delta","delta":{"stop_reason":"tool_use"}}
+{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}
 {"type":"message_stop"}`,
-		finalStream: `{"type":"message_start","message":{"role":"assistant"}}
+		finalStream: `{"type":"message_start","message":{"role":"assistant","usage":{"input_tokens":12000,"cache_read_input_tokens":9000,"cache_creation_input_tokens":3000,"output_tokens":1}}}
 {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
 {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"unverified proxy text"}}
 {"type":"content_block_stop","index":0}
@@ -161,7 +164,7 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"fixture "}}
 {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"answer"}}
 {"type":"content_block_stop","index":1}
-{"type":"message_delta","delta":{"stop_reason":"end_turn"}}
+{"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":10}}
 {"type":"message_stop"}`,
 		toolResult: "tool_result",
 	}
@@ -225,6 +228,8 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) {
 				summaries = append(summaries, text)
 			})
+			core, logs := observer.New(zap.InfoLevel)
+			ctx = servicelog.WithLogger(ctx, zap.New(core))
 			reply, err := model.Complete(ctx, []conversation.Message{
 				{Role: "user", Content: "earlier question"},
 				{Role: "assistant", ToolRound: &conversation.ToolRound{Calls: []conversation.RecordedToolCall{
@@ -245,6 +250,17 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			_, err = model.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "retry selected model"}})
 			require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
 			assert.Equal(t, 2, rounds)
+			usage := logs.FilterMessage("model token usage").All()
+			require.Len(t, usage, 2)
+			for _, entry := range usage {
+				assert.Equal(t, zap.WarnLevel, entry.Level)
+				fields := entry.ContextMap()
+				assert.Equal(t, int64(9000), fields["cache_hit_tokens"])
+				assert.Equal(t, int64(15000), fields["cache_miss_tokens"])
+				assert.Equal(t, int64(24010), fields["total_tokens"])
+				assert.Equal(t, 37.5, fields["cache_hit_rate_pct"])
+			}
+			assert.NotEqual(t, usage[0].ContextMap()["request_id"], usage[1].ContextMap()["request_id"])
 		})
 	}
 }

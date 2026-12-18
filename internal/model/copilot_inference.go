@@ -233,6 +233,9 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 	}
 	defer release()
 	attempt = servicelog.StartInference(dispatch, "github-copilot", operation, name, len(body), imageCount, zap.String("protocol", c.endpoint))
+	if c.endpoint == copilotMessagesPath {
+		attempt.UseMessagesUsage()
+	}
 	inference := c.session.inferenceSession()
 	resp, err := inference.doRequest(dispatch, http.MethodPost, c.origin+c.endpoint, "Bearer "+c.token,
 		"text/event-stream", "application/json", bytes.NewReader(body), headers)
@@ -365,7 +368,10 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 			break
 		}
 		attempt.StreamFrame(arrived, envelope.Type, data.Len())
-		if attempt != nil {
+		// TODO: map any Copilot-specific usage extensions once documented or
+		// verified. Until then, only use the fields from the negotiated API.
+		if attempt != nil && (envelope.Type == "message_start" || envelope.Type == "message_delta" ||
+			envelope.Type == "response.completed" || attempt.DebugEnabled()) {
 			var usage struct {
 				Usage   json.RawMessage `json:"usage"`
 				Message struct {
