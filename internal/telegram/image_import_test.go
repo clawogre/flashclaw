@@ -25,12 +25,17 @@ func TestImportImageProgress(t *testing.T) {
 				lane := openTestTopic(t, tickerTestKey)
 				history, images := lane.History, countTestImages(lane.Images)
 				workspace := t.TempDir()
-				path := "image with spaces.png"
+				path := filepath.Join("assets", "image with spaces.png")
 				fixture := filepath.Join(workspace, path)
-				require.NoError(t, os.WriteFile(fixture, []byte(pngData), 0600))
+				displayPath := path
 				if mode == "import then view" {
+					fixture = filepath.Join(workspace, strings.Repeat("图", 55), strings.Repeat("片", 55), path)
 					path = fixture
+					runes := []rune(path)
+					displayPath = string(runes[:50]) + "…" + string(runes[len(runes)-50:])
 				}
+				require.NoError(t, os.MkdirAll(filepath.Dir(fixture), 0700))
+				require.NoError(t, os.WriteFile(fixture, []byte(pngData), 0600))
 				ctx = conversation.WithImageStore(ctx, images)
 				ctx = tools.WithImageImportWorkspace(ctx, workspace)
 				b, calls := newReasoningSummaryTestBot(t, nil)
@@ -60,7 +65,7 @@ func TestImportImageProgress(t *testing.T) {
 				id := idOnly["image_id"]
 				require.NoError(t, images.CheckStored(ctx, id))
 				require.Zero(t, images.readCount(id))
-				importLine := "📥 导入 " + id
+				importLine := "📥 导入 " + displayPath
 				sent := nextReasoningSummaryCall(t, calls, "sendRichMessage")
 				require.Equal(t, strconv.FormatInt(tickerTestKey.ChatID, 10), sent.Get("chat_id"))
 				require.Equal(t, strconv.Itoa(tickerTestKey.ThreadID), sent.Get("message_thread_id"))
