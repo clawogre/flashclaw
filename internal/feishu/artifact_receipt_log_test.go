@@ -39,6 +39,9 @@ func TestArtifactReceiptFileLog(t *testing.T) {
 		{name: "invalid_id", raw: receipt("invalid", chat, kind, content), outcome: "unconfirmed", reason: "invalid_message_id", mismatch: "message_id", actual: "invalid"},
 		{name: "wrong_chat", raw: receipt("om_fixture", "oc_other", kind, content), outcome: "unconfirmed", reason: "chat_id_mismatch", mismatch: "chat_id", actual: "oc_other"},
 		{name: "wrong_type", raw: receipt("om_fixture", chat, "image", content), outcome: "unconfirmed", reason: "msg_type_mismatch", mismatch: "msg_type", actual: "image"},
+		{name: "rekeyed", raw: receipt("om_fixture", chat, kind, `{"file_key":"file_other","file_name":"fixture.pdf","file_size":123}`), outcome: "receipt_valid"},
+		{name: "wrong_name", raw: receipt("om_fixture", chat, kind, `{"file_key":"file_other","file_name":"other.pdf"}`), outcome: "unconfirmed", reason: "artifact_filename_mismatch", mismatch: "file_name", actual: "other.pdf"},
+		{name: "missing_key", raw: receipt("om_fixture", chat, kind, `{"file_name":"fixture.pdf"}`), outcome: "unconfirmed", reason: "artifact_key_mismatch", mismatch: "file_key"},
 		{name: "wrong_key", raw: receipt("om_fixture", chat, kind, `{"file_key":"file_other"}`), outcome: "unconfirmed", reason: "artifact_key_mismatch", mismatch: "file_key", actual: "file_other"},
 		{name: "malformed", raw: `{"code":0,"data":`, outcome: "invalid_response_json"},
 	} {
@@ -68,9 +71,9 @@ func TestArtifactReceiptFileLog(t *testing.T) {
 					}
 					return &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}, "X-Tt-Logid": {"receipt-fixture"}}, Body: io.NopCloser(bytes.NewBufferString(body))}, nil
 				}))))
-			_, publishErr := publishArtifact(ctx, client, logs.Logger().With(zap.String("source_message_id", "om_source")), chat, "fixture-attempt", kind, content)
+			_, publishErr := publishArtifact(ctx, client, logs.Logger().With(zap.String("source_message_id", "om_source")), chat, "fixture-attempt", kind, content, "fixture.pdf")
 			require.NoError(t, logs.Close())
-			if tc.name == "success" {
+			if tc.outcome == "receipt_valid" {
 				assert.NoError(t, publishErr)
 			} else {
 				assert.ErrorIs(t, publishErr, errArtifactUnconfirmed)
@@ -236,7 +239,7 @@ func TestArtifactReceiptDistinguishesTokenFailureAndMessageRetries(t *testing.T)
 			}
 			return nil, errors.New("unexpected HTTP call")
 		}, &artifactTokenCache{fail: errors.New("synthetic token cache unavailable")})
-		_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "token-failure", "file", `{"file_key":"fixture"}`)
+		_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "token-failure", "file", `{"file_key":"fixture"}`, "fixture.pdf")
 		require.ErrorIs(t, publishErr, errArtifactUnconfirmed)
 		require.NoError(t, logs.Close())
 		require.Zero(t, tokenCalls)
@@ -279,7 +282,7 @@ func TestArtifactReceiptDistinguishesTokenFailureAndMessageRetries(t *testing.T)
 				return nil, errors.New("unexpected HTTP call")
 			}
 		}, &artifactTokenCache{values: []string{"stale-token", ""}})
-		_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "token-retry", "file", `{"file_key":"fixture"}`)
+		_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "token-retry", "file", `{"file_key":"fixture"}`, "fixture.pdf")
 		require.ErrorIs(t, publishErr, errArtifactUnconfirmed)
 		require.NoError(t, logs.Close())
 		assert.Equal(t, 1, tokenCalls)
@@ -333,7 +336,7 @@ func TestArtifactReceiptLogsGatewayTimeoutBody(t *testing.T) {
 		header := http.Header{"Content-Type": {"application/json"}, "X-Tt-Logid": {"gateway-timeout-id"}}
 		return &http.Response{StatusCode: http.StatusGatewayTimeout, Header: header, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}, &artifactTokenCache{})
-	_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "gateway-timeout", "file", `{"file_key":"fixture"}`)
+	_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "gateway-timeout", "file", `{"file_key":"fixture"}`, "fixture.pdf")
 	require.ErrorIs(t, publishErr, errArtifactUnconfirmed)
 	require.NoError(t, logs.Close())
 	require.Equal(t, 1, messageCalls)
@@ -381,7 +384,7 @@ func TestArtifactReceiptLongValidBodyIsDeliveredAndLogTruncated(t *testing.T) {
 			"Content-Type": {"application/json"}, "X-Tt-Logid": {"long-receipt-id"},
 		}, Body: io.NopCloser(strings.NewReader(receipt))}, nil
 	}, &artifactTokenCache{})
-	received, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "long-receipt", "file", `{"file_key":"file_fixture"}`)
+	received, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "long-receipt", "file", `{"file_key":"file_fixture"}`, "fixture.pdf")
 	require.NoError(t, publishErr)
 	assert.Equal(t, `{"file_key":"file_fixture"}`, received)
 	require.NoError(t, logs.Close())
@@ -432,7 +435,7 @@ func TestArtifactReceiptLogsEachNoResponseAttemptBeforeRetrySuccess(t *testing.T
 			"Content-Type": {"application/json"}, "X-Tt-Logid": {"retry-success-id"},
 		}, Body: io.NopCloser(strings.NewReader(body))}, nil
 	}, &artifactTokenCache{})
-	received, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "retry-delivery", "file", `{"file_key":"file_fixture"}`)
+	received, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "retry-delivery", "file", `{"file_key":"file_fixture"}`, "fixture.pdf")
 	require.NoError(t, publishErr)
 	assert.Equal(t, `{"file_key":"file_fixture"}`, received)
 	require.NoError(t, logs.Close())
@@ -484,7 +487,7 @@ func TestArtifactReceiptOmitsPlatformCodeWhen504BodyHasNoCode(t *testing.T) {
 					"Content-Type": {"application/json"}, "X-Tt-Logid": {"no-code-id"},
 				}, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
 			}, &artifactTokenCache{})
-			_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "no-code-504", "file", `{"file_key":"file_fixture"}`)
+			_, publishErr := publishArtifact(ctx, client, logs.Logger(), "oc_fixture", "no-code-504", "file", `{"file_key":"file_fixture"}`, "fixture.pdf")
 			require.ErrorIs(t, publishErr, errArtifactUnconfirmed)
 			require.NoError(t, logs.Close())
 

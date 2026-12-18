@@ -303,7 +303,7 @@ func TestFeishuFinalPostBoundsGatewayTimeoutReceipt(t *testing.T) {
 			ctx := context.WithValue(t.Context(), finalPostReceiptKey{}, true)
 			var err error
 			if tc.artifact {
-				_, err = publishArtifact(ctx, api, zap.NewNop(), chat, "gateway-fixture", "post", richText("combined answer"))
+				_, err = publishArtifact(ctx, api, zap.NewNop(), chat, "gateway-fixture", "post", richText("combined answer"), "")
 			} else {
 				err = createPost(ctx, api, chat, "gateway-fixture", richText("test answer"))
 			}

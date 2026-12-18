@@ -63,6 +63,7 @@ func (b bot) reportFinalFailure(err error) {
 }
 
 type finalPostResponseKey struct{}
+
 type finalPostReceiptKey struct{}
 
 // The SDK calls Do synchronously, including when retrying a message POST.
@@ -107,7 +108,7 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *fina
 		}
 		if cause == nil && status >= 200 && status < 300 && resp.Success() {
 			switch {
-			case strict && !hasExplicitPostSuccessCode(resp.RawBody):
+			case strict && !hasExplicitMessageSuccessCode(resp.RawBody):
 				reason = "missing_success_code"
 			case id == "":
 				reason = "receipt_unconfirmed"
@@ -136,7 +137,7 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *fina
 }
 
 // The SDK's integer field cannot distinguish absent or null code from zero.
-func hasExplicitPostSuccessCode(raw []byte) bool {
+func hasExplicitMessageSuccessCode(raw []byte) bool {
 	var envelope struct {
 		Code *int `json:"code"`
 	}
@@ -218,7 +219,7 @@ func (b bot) sendTurnNotice(ctx context.Context, chat, uuidKey string, failure e
 
 // Keep the original in memory and never send it through the artifact logging
 // path or ask the model to reproduce it. The receipt must match the chat and
-// the uploaded file key, not just the HTTP status or a message ID.
+// corroborate the uploaded file, not just the HTTP status or a message ID.
 func (b bot) sendTurnErrorFile(ctx context.Context, chat, uuidKey, original string, authorized func(context.Context) bool) bool {
 	if b.artifactAPI == nil || ctx.Err() != nil || !authorized(ctx) {
 		return false
@@ -239,7 +240,7 @@ func (b bot) sendTurnErrorFile(ctx context.Context, chat, uuidKey, original stri
 	if err != nil || resp == nil || resp.ApiResp == nil {
 		return false
 	}
-	failure, _ := artifactReceipt(resp, chat, "file", string(content), zap.NewNop())
+	failure, _ := artifactReceipt(resp, chat, "file", string(content), turnprogress.TurnErrorFilename, zap.NewNop())
 	return failure == ""
 }
 

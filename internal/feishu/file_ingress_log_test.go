@@ -30,12 +30,12 @@ func TestFeishuFileIngressLogSeparatesSlotDeadlineAndInvalidMetadata(t *testing.
 		b.files.slots <- struct{}{}
 		// Quoted-source ingress skips the replay lookup but retains scope checks.
 		in := incoming{id: "om_slot", fileParent: "om_parent", fileBody: new(`{"file_key":"file_v3_fixture","file_name":"private-fixture.pdf"}`)}
-		_, err := b.ingestFile(ctx, in, bound.Key, scope, 0)
+		_, err := b.ingestFile(ctx, in, bound.Key, scope, 0, nil)
 		require.ErrorIs(t, err, context.DeadlineExceeded)
 		<-b.files.slots
 		in.id = "om_metadata"
 		in.fileBody = new(`{"file_name":"private-fixture.pdf"}`)
-		_, err = b.ingestFile(ctx, in, bound.Key, scope, 0)
+		_, err = b.ingestFile(ctx, in, bound.Key, scope, 0, nil)
 		require.ErrorIs(t, err, errFileUnavailable)
 	})
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
