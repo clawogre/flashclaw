@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -41,21 +40,16 @@ func usageAt(ctx context.Context, dir string, now time.Time) (model.AccountUsage
 		return out, nil
 	}
 	defer unix.Close(fd)
-	var dirStat unix.Stat_t
-	if unix.Fstat(fd, &dirStat) != nil || dirStat.Mode&0022 != 0 {
-		usage.ModelsStatus, usage.QuotaStatus = model.SnapshotStatus{Invalid: true}, model.SnapshotStatus{Invalid: true}
-		return out, nil
-	}
 	date := now.Format("2006-01-02")
-	usage.Models, usage.ModelsStatus = snapshot(ctx, fd, dirStat.Uid, "models."+date+".json", parseModels)
-	usage.Monthly, usage.QuotaStatus = snapshot(ctx, fd, dirStat.Uid, "usage."+date+".json", parseUsage)
+	usage.Models, usage.ModelsStatus = snapshot(ctx, fd, "models."+date+".json", parseModels)
+	usage.Monthly, usage.QuotaStatus = snapshot(ctx, fd, "usage."+date+".json", parseUsage)
 	if err := ctx.Err(); err != nil {
 		return model.AccountUsage{}, err
 	}
 	return out, nil
 }
 
-func snapshot[T any](ctx context.Context, dir int, owner uint32, name string, parse func([]byte) (T, bool)) (T, model.SnapshotStatus) {
+func snapshot[T any](ctx context.Context, dir int, name string, parse func([]byte) (T, bool)) (T, model.SnapshotStatus) {
 	var zero T
 	var status model.SnapshotStatus
 	fd, err := unix.Openat(dir, name, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -66,12 +60,7 @@ func snapshot[T any](ctx context.Context, dir int, owner uint32, name string, pa
 	f := os.NewFile(uintptr(fd), name)
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 {
-		status.Invalid = true
-		return zero, status
-	}
-	st, ok := info.Sys().(*syscall.Stat_t)
-	if !ok || st.Uid != owner || st.Nlink != 1 {
+	if err != nil || !info.Mode().IsRegular() {
 		status.Invalid = true
 		return zero, status
 	}

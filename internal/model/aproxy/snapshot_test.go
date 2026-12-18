@@ -28,6 +28,8 @@ func TestUsageSnapshots(t *testing.T) {
 	}
 	write(modelsPath, strings.Repeat(" ", int(snapshotTailLimit))+"\n"+models+"\n \n{\"ok\":", modelsTime)
 	write(quotaPath, "{\"ok\":false}\n"+quota, quotaTime)
+	require.NoError(t, os.Chmod(dir, 0770))
+	require.NoError(t, os.Chmod(modelsPath, 0660))
 	view, err := usageAt(t.Context(), dir, now)
 	require.NoError(t, err)
 	require.NotNil(t, view.AProxy)
@@ -38,6 +40,13 @@ func TestUsageSnapshots(t *testing.T) {
 	assert.Equal(t, []model.AProxyModelLoad{{Name: "Fixture", Load: "high", Factor: "2.5x"}, {Name: "low", Load: "low", Factor: "8x"}, {Name: "auto"}}, view.AProxy.Models)
 	require.NotNil(t, view.AProxy.Monthly)
 	assert.InDelta(t, 34.9, view.AProxy.Monthly.Remaining, 0.001)
+
+	write(modelsPath, models+"\n"+strings.Repeat("x", int(snapshotTailLimit)+1), modelsTime)
+	view, err = usageAt(t.Context(), dir, now)
+	require.NoError(t, err)
+	assert.True(t, view.AProxy.ModelsStatus.Invalid)
+	assert.False(t, view.AProxy.ModelsStatus.Fallback)
+	require.NotNil(t, view.AProxy.Monthly)
 
 	require.NoError(t, os.Remove(modelsPath))
 	require.NoError(t, os.Symlink(quotaPath, modelsPath))
