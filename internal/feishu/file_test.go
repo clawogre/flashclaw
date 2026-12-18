@@ -525,32 +525,35 @@ func TestFeishuFileHTTPSizeBounds(t *testing.T) {
 }
 
 func TestFeishuFileHTTPBounds(t *testing.T) {
-	for _, path := range []string{
-		"/open-apis/im/v1/messages/om_parent",
-		"/open-apis/im/v1/messages/om_parent/resources/file_v3_fixture?type=file",
+	for _, tc := range []struct {
+		path    string
+		timeout time.Duration
+	}{
+		{"/open-apis/im/v1/messages/om_parent", 15 * time.Second},
+		{"/open-apis/im/v1/messages/om_parent/resources/file_v3_fixture?type=file", 3 * time.Minute},
 	} {
-		t.Run(path, func(t *testing.T) {
+		t.Run(tc.path, func(t *testing.T) {
 			client := newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
 				if r.URL.Path == "/open-apis/auth/v3/tenant_access_token/internal" {
 					return fixtureResponse(http.StatusOK, syntheticImageToken), nil
 				}
 				deadline, ok := r.Context().Deadline()
 				assert.True(t, ok)
-				assert.LessOrEqual(t, time.Until(deadline), sdkRequestTimeout)
+				assert.WithinDuration(t, time.Now().Add(tc.timeout), deadline, 5*time.Second)
 				assert.Equal(t, "feishu.example.invalid", r.URL.Host)
 				w := httptest.NewRecorder()
 				w.Header().Set("Location", "https://redirect.example.invalid")
 				w.WriteHeader(http.StatusFound)
 				return w.Result(), nil
 			}))
-			if strings.Contains(path, "/resources/") {
+			if strings.Contains(tc.path, "/resources/") {
 				files := newFileIngress(fixtureConfig, "https://feishu.example.invalid", client)
 				files.slots <- struct{}{}
 				_, err := files.openFile(t.Context(), "om_parent", "file_v3_fixture")
 				require.ErrorIs(t, err, errFileUnavailable)
 				return
 			}
-			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://feishu.example.invalid"+path, nil)
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://feishu.example.invalid"+tc.path, nil)
 			require.NoError(t, err)
 			_, err = client.Do(req)
 			require.ErrorIs(t, err, errFileUnavailable)
