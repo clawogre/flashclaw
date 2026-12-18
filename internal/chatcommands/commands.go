@@ -3,6 +3,7 @@ package chatcommands
 
 import (
 	"strings"
+	"unicode"
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
@@ -20,17 +21,31 @@ const (
 	ModelAlias      = "model"
 )
 
-func Parse(text string) Name {
-	switch name := Name(strings.TrimPrefix(text, "/")); {
-	case !strings.HasPrefix(text, "/"):
-		return ""
-	case name == ModelAlias:
-		return Models
-	case name == New || name == Compact || name == Tickers || name == Models || name == Providers || name == Debug:
-		return name
-	default:
-		return ""
+// Parse matches a complete slash-command token at the start of the text after
+// channel-specific bot mentions have been handled. Arguments are optional.
+func Parse(text string) (Name, string) {
+	token, args := SplitToken(text)
+	name, ok := strings.CutPrefix(token, "/")
+	if !ok {
+		return "", ""
 	}
+	switch Name(name) {
+	case ModelAlias:
+		return Models, args
+	case New, Compact, Tickers, Models, Providers, Debug:
+		return Name(name), args
+	default:
+		return "", ""
+	}
+}
+
+// SplitToken separates the first whitespace-delimited token from its tail.
+func SplitToken(text string) (string, string) {
+	text = strings.TrimSpace(text)
+	if i := strings.IndexFunc(text, unicode.IsSpace); i >= 0 {
+		return text[:i], strings.TrimSpace(text[i:])
+	}
+	return text, ""
 }
 
 func CompactionReceipt(result conversation.CompactionResult) string {

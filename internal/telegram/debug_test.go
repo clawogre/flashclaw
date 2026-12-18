@@ -210,7 +210,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 		add(group, thread, "/debug", func(m *models.Message) { m.ReplyToMessage = &models.Message{ID: 100} })
 		add(group, thread, "/debug", func(m *models.Message) { m.Quote = &models.TextQuote{Text: "synthetic quote"} })
 		firstAccepted := len(batch)
-		add(group, thread, "/debug@FlashClaw_Test_Bot", withDebugTopicAnchor)
+		add(group, thread, "/debug@FlashClaw_Test_Bot ignored-debug-argument", withDebugTopicAnchor)
 		add(group, thread, "/debug", withDebugTopicAnchor)
 		add(group, thread+1, "/debug", nil)
 		add(private, 0, "/debug", func(m *models.Message) { m.Chat.Type = models.ChatTypePrivate })
@@ -238,6 +238,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 				telegramOK(w, models.Message{ID: 77})
 			case "sendMessage":
 				body := r.FormValue("text")
+				assert.NotContains(t, body, "ignored-debug-argument")
 				if !strings.HasPrefix(body, "时间：") {
 					telegramOK(w, models.Message{ID: 78})
 					return
@@ -313,6 +314,7 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 			assert.Len(t, logs.FilterMessage("Telegram debug snapshot").FilterField(zap.String("debug_id", id)).All(), 1)
 		}
 		assert.NotContains(t, fmt.Sprint(logs.All()), args)
+		assert.NotContains(t, fmt.Sprint(logs.All()), "ignored-debug-argument")
 		close(replyIDs)
 		unique := make(map[string]bool)
 		for id := range replyIDs {

@@ -35,25 +35,46 @@ var contextCommands = []models.BotCommand{
 	{Command: string(commandProviders), Description: "查看供应商套餐和用量"},
 }
 
-func registerContextCommands(b *bot.Bot, enqueue func(*bot.Bot, *models.Update, contextCommand)) {
-	b.RegisterHandler(bot.HandlerTypeMessageText, chatcommands.ModelAlias, bot.MatchTypeCommandStartOnly,
-		func(_ context.Context, b *bot.Bot, u *models.Update) { enqueue(b, u, commandModel) })
-	for _, command := range contextCommands {
-		b.RegisterHandler(bot.HandlerTypeMessageText, command.Command, bot.MatchTypeCommandStartOnly,
-			func(_ context.Context, b *bot.Bot, u *models.Update) {
-				enqueue(b, u, contextCommand(command.Command))
-			})
+// telegramCommand normalizes mentions of this bot without touching the text
+// that may later enter the conversation. The second result says to ignore a
+// known command explicitly addressed to another bot (or a quoted /debug).
+func telegramCommand(m *models.Message, me *models.BotFullInfo) (contextCommand, bool) {
+	isSelf := func(username string) bool {
+		return username != "" && me != nil && (strings.EqualFold(username, me.Username) ||
+			slices.ContainsFunc(me.ActiveUsernames, func(alias string) bool { return strings.EqualFold(username, alias) }))
 	}
-}
-
-// The SDK has already checked the command name and addressed username. Require
-// the entity to cover the entire ASCII command, with no formatting or forward.
-func standaloneCommand(m *models.Message) bool {
-	if m.ForwardOrigin != nil || len(m.Entities) != 1 || !strings.HasPrefix(m.Text, "/") {
-		return false
+	text := strings.TrimSpace(m.Text)
+	token, rest := chatcommands.SplitToken(text)
+	for strings.HasPrefix(token, "@") && isSelf(token[1:]) {
+		text = rest
+		token, rest = chatcommands.SplitToken(text)
 	}
-	entity := m.Entities[0]
-	return entity.Type == models.MessageEntityTypeBotCommand && entity.Offset == 0 && entity.Length == len(m.Text)
+	name, addressed, hasAddress := strings.Cut(token, "@")
+	if hasAddress {
+		// A suffix is a Telegram username, not an arbitrary path component.
+		if addressed == "" || strings.ContainsFunc(addressed, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_')
+		}) {
+			return "", false
+		}
+		text = name + " " + rest
+	}
+	command, _ := chatcommands.Parse(text)
+	if command == "" {
+		return "", false
+	}
+	if hasAddress && !isSelf(addressed) {
+		return "", true
+	}
+	if m.ForwardOrigin != nil || m.IsAutomaticForward || m.ViaBot != nil || m.SenderBusinessBot != nil || m.IsFromOffline {
+		return "", command == commandDebug
+	}
+	// Only the command token matters; formatting of ignored arguments is fine.
+	start := utf16Units(m.Text[:strings.Index(m.Text, token)])
+	if overlapsArtifactReference(m.Entities, start, utf16Units(token)) {
+		return "", command == commandDebug
+	}
+	return command, false
 }
 
 func setContextCommandMenu(ctx context.Context, b *bot.Bot, chatID, userID int64, logger *zap.Logger) {
