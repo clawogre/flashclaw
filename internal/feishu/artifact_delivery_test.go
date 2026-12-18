@@ -263,7 +263,8 @@ func TestFeishuArtifactBatches(t *testing.T) {
 		names                                 []string
 		sizes                                 []int64
 		rejectUpload, rejectSend, timeoutSend int
-		deny, rekey                           bool
+		deny                                  bool
+		rekeyCode                             string
 		kinds                                 []string
 		report                                []string
 	}{
@@ -271,8 +272,12 @@ func TestFeishuArtifactBatches(t *testing.T) {
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file"}},
 		{name: "four documents", names: []string{"one.pdf", "two.pdf", "three.pdf", "four.pdf"}, sizes: []int64{1_000_000, 1_000_000, 1_000_000, 1_000_000},
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "upload_file", "file", "upload_file", "file"}},
-		{name: "three files with reallocated receipt keys", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rekey: true,
+		{name: "three files with reallocated receipt keys", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rekeyCode: "0",
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "upload_file", "file"}},
+		{name: "reallocated receipt without a success code stops the batch", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rekeyCode: "absent",
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"1. one.pdf：已送达", "2. two.pdf：送达结果不明，请先检查原聊天", "3. three.pdf：未尝试发送"}},
+		{name: "reallocated receipt with null code stops the batch", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rekeyCode: "null",
+			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"1. one.pdf：已送达", "2. two.pdf：送达结果不明，请先检查原聊天", "3. three.pdf：未尝试发送"}},
 		{name: "whole batch fails preflight", names: []string{"one.png", literalName, "large.pdf", "last.pdf"}, sizes: []int64{0, 0, 40_000_000, 1024},
 			kinds: []string{"post"}, report: []string{"整批附件均未发送。", "附件投递结果", "1. one.png：未尝试发送", "2. " + escapedName + "：预检失败（文件缺失、不安全或为空）", "3. large.pdf：预检失败（超过 30 MB 文件上限）", "4. last.pdf：未尝试发送"}},
 		{name: "permission denies upload midway", names: []string{literalName, "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectUpload: 2,
@@ -314,13 +319,22 @@ func TestFeishuArtifactBatches(t *testing.T) {
 				}
 				if kind == "file" {
 					sends++
-					if tc.rekey {
+					if tc.rekeyCode != "" {
 						content, err := json.Marshal(map[string]string{"file_key": fmt.Sprintf("file_message_%d", sends), "file_name": tc.names[sends-1]})
 						if err != nil {
 							return 0, "", err
 						}
-						return http.StatusOK, fmt.Sprintf(`{"code":0,"data":{"message_id":"om_rekey%d","chat_id":%q,"msg_type":"file","body":{"content":%q}}}`,
-							sends, in.chat, string(content)), nil
+						code := `"code":0,`
+						if sends == 2 {
+							switch tc.rekeyCode {
+							case "absent":
+								code = ""
+							case "null":
+								code = `"code":null,`
+							}
+						}
+						return http.StatusOK, fmt.Sprintf(`{%s"data":{"message_id":"om_rekey%d","chat_id":%q,"msg_type":"file","body":{"content":%q}}}`,
+							code, sends, in.chat, string(content)), nil
 					}
 					if sends == tc.rejectSend {
 						return http.StatusBadRequest, `{"code":230002,"msg":"synthetic route denial"}`, nil

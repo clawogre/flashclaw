@@ -108,7 +108,7 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *fina
 		}
 		if cause == nil && status >= 200 && status < 300 && resp.Success() {
 			switch {
-			case strict && !hasExplicitPostSuccessCode(resp.RawBody):
+			case strict && !hasExplicitMessageSuccessCode(resp.RawBody):
 				reason = "missing_success_code"
 			case id == "":
 				reason = "receipt_unconfirmed"
@@ -137,7 +137,7 @@ func checkPostReceipt(resp *larkim.CreateMessageResp, cause error, capture *fina
 }
 
 // The SDK's integer field cannot distinguish absent or null code from zero.
-func hasExplicitPostSuccessCode(raw []byte) bool {
+func hasExplicitMessageSuccessCode(raw []byte) bool {
 	var envelope struct {
 		Code *int `json:"code"`
 	}

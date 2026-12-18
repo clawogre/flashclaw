@@ -652,6 +652,8 @@ func artifactReceipt(resp *larkim.CreateMessageResp, chat, kind, content, filena
 		return "unexpected_http_status", ""
 	case !resp.Success():
 		return "platform_error", ""
+	case kind == "file" && !hasExplicitMessageSuccessCode(resp.RawBody):
+		return "missing_success_code", ""
 	case resp.Data == nil:
 		return "missing_receipt_data", ""
 	}
