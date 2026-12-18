@@ -7,14 +7,23 @@ GitHub Release 提供 amd64 DEB。不需要添加 APT 源。私有仓库需要�
 ```bash
 tag='vYY.M.N' # 替换成 Releases 中的实际 tag
 file="flashclaw_${tag#v}-1_amd64.deb"
-gh release download "$tag" --repo clawogre/flashclaw --pattern "$file"
+download_dir=$(mktemp -d) && cd "$download_dir" &&
+  gh release download "$tag" --repo clawogre/flashclaw --pattern "$file" &&
+  gh release download "$tag" --repo clawogre/flashclaw --pattern SHA256SUMS &&
+  checksum=$(awk -v file="$file" '
+    NF == 2 && $2 == file { line = $0; ++n }
+    END { if (n != 1) exit 1; print line }
+  ' SHA256SUMS) &&
+  printf '%s\n' "$checksum" | sha256sum --check --strict
 ```
 
-如果该 Release 提供 `SHA256SUMS`，在同一目录下载并校验安装包：
+每次下载都使用新目录，只校验本次要安装的 `$file`。命令成功并显示该文件 `OK` 后，留在这个目录继续安装；下载失败、缺少该文件的校验记录或校验失败时，不要安装。
+
+只有在确认目标是**未提供 `SHA256SUMS` 的旧 Release** 时，才用下面的命令仅下载安装包（沿用上面设置的 `tag` 和 `file`）：
 
 ```bash
-gh release download "$tag" --repo clawogre/flashclaw --pattern SHA256SUMS
-sha256sum -c --ignore-missing SHA256SUMS
+download_dir=$(mktemp -d) && cd "$download_dir" &&
+  gh release download "$tag" --repo clawogre/flashclaw --pattern "$file"
 ```
 
 ## 安装与初始化
