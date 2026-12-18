@@ -10,6 +10,13 @@ file="flashclaw_${tag#v}-1_amd64.deb"
 gh release download "$tag" --repo clawogre/flashclaw --pattern "$file"
 ```
 
+如果该 Release 提供 `SHA256SUMS`，在同一目录下载并校验安装包：
+
+```bash
+gh release download "$tag" --repo clawogre/flashclaw --pattern SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+```
+
 ## 安装与初始化
 
 在使用 systemd 的 amd64 Debian／Ubuntu 上，在下载目录执行：

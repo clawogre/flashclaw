@@ -68,7 +68,7 @@ jobs:
           RELEASE_COMMIT: ${{ steps.release.outputs.commit }}
           PACKAGE_DIR: ${{ steps.release.outputs.output_dir }}
         run: ./scripts/generate-release-changelog.sh "$GITHUB_REPOSITORY" "$RELEASE_TAG" "$RELEASE_COMMIT" "$PACKAGE_DIR"
-      - name: Build and verify RPM and DEB
+      - name: Build and verify packages and generate SHA256SUMS
         env:
           PACKAGE_DIR: ${{ steps.release.outputs.output_dir }}
         run: |
@@ -92,7 +92,11 @@ jobs:
           dpkg-deb --fsys-tarfile "$deb_file" | tar -xf - -C "$verify/deb" "$changelog/"
           diff -r --no-dereference -- "$RELEASE_CHANGELOG" "$verify/rpm/$changelog"
           diff -r --no-dereference -- "$RELEASE_CHANGELOG" "$verify/deb/$changelog"
-      - name: Create release with RPM and DEB
+          (
+            cd -- "$PACKAGE_DIR" || exit
+            sha256sum -- "${rpm_file##*/}" "${deb_file##*/}" > SHA256SUMS
+          )
+      - name: Create release with packages and SHA256SUMS
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -115,4 +119,6 @@ jobs:
           fi
           notes="$PACKAGE_DIR/changelog/$RELEASE_TAG.md"
           test -s "$notes"
-          gh release create "$RELEASE_TAG" "$rpm_file" "$deb_file" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file "$notes"
+          checksums="$PACKAGE_DIR/SHA256SUMS"
+          test -s "$checksums"
+          gh release create "$RELEASE_TAG" "$rpm_file" "$deb_file" "$checksums" --repo "$GITHUB_REPOSITORY" --verify-tag --notes-file "$notes"
