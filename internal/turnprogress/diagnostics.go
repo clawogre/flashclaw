@@ -75,6 +75,8 @@ func ModelTurnErrorDetails(err error) (reason, detail string) {
 		return "copilot_catalog_unavailable", "无法加载当前账号的 GitHub Copilot 模型目录，请稍后重试。"
 	case errors.Is(err, conversation.ErrTopicModelUnavailable):
 		return "topic_model_unavailable", "所选模型不可用，请使用 /models 重选。"
+	case errors.Is(err, codex.ErrProxyAuthentication):
+		return "proxy_authentication_denied", "A-Proxy 拒绝了认证。请检查该供应商的 api_key。"
 	case errors.Is(err, codex.ErrLoginRequired):
 		return "codex_login_required", "Codex 登录已失效。请让服务管理员用与服务相同的系统用户和工作目录重新登录。\n" +
 			"在 flashclaw 的启动命令末尾加上 login，保留原有的 --workspace 和 --data-dir 参数。\n" +
@@ -86,6 +88,8 @@ func ModelTurnErrorDetails(err error) (reason, detail string) {
 		return "codex_rate_limited", "Codex 请求过于频繁，请稍后再发。"
 	case errors.Is(err, codex.ErrLocalProxyUpstreamModelRateLimited):
 		return "upstream_model_rate_limited", "上游模型限流，请稍后重试。"
+	case errors.Is(err, codex.ErrAProxyProtocol):
+		return "a_proxy_protocol", "未收到可用的 A-Proxy 最终答复。"
 	case errors.Is(err, codex.ErrLocalProxyProtocol):
 		return "x_proxy_protocol", "未收到可用的 X Proxy 最终答复。"
 	case errors.Is(err, codex.ErrProtocol):
@@ -139,7 +143,7 @@ func PlanModelTurnError(err error, detail, localDiagnostic, timestamp, turnID, r
 	if unavailable != "" {
 		return PlanTurnError(detail+"\n未能取得完整原始错误（"+unavailable+"），未发送不完整内容。", "", timestamp, turnID, reason, version, maxInlineBytes, fits)
 	}
-	if errors.Is(err, codex.ErrLocalProxyProtocol) {
+	if errors.Is(err, codex.ErrLocalProxyProtocol) || errors.Is(err, codex.ErrAProxyProtocol) {
 		localDiagnostic = ""
 	}
 	return planTurnError(detail, localDiagnostic, timestamp, turnID, reason, version, false, maxInlineBytes, fits)

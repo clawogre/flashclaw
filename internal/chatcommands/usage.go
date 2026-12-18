@@ -22,6 +22,9 @@ func UsageLines(usage model.AccountUsage, err error) []string {
 		_, detail := turnprogress.ModelTurnErrorDetails(err)
 		return []string{detail}
 	}
+	if usage.AProxy != nil && err == nil {
+		return aProxyUsageLines(*usage.AProxy)
+	}
 	if usage.XProxy != nil && err == nil {
 		return xProxyUsageLines(*usage.XProxy)
 	}
@@ -94,6 +97,59 @@ func usageWindowLine(window model.UsageWindow) string {
 func usageTime(value time.Time) string {
 	return value.UTC().Format("2006-01-02 15:04:05.999999999 UTC")
 }
+
+func aProxyUsageLines(usage model.AProxyUsage) []string {
+	lines := snapshotHeading(nil, "当月用量", usage.QuotaStatus)
+	if q := usage.Monthly; q != nil {
+		used := fmt.Sprintf("已用 %.2f %s", q.Used, q.Unit)
+		if q.Total > 0 {
+			used += fmt.Sprintf("（%.1f%%）", 100*q.Used/q.Total)
+		}
+		lines = append(lines, fmt.Sprintf("订阅窗口：总额 %.2f %s，%s，剩余 %.2f %s，下次重置 %s",
+			q.Total, q.Unit, used, q.Remaining, q.Unit, localSnapshotTime(q.Reset)))
+	} else if !usage.QuotaStatus.Invalid && !usage.QuotaStatus.FileModified.IsZero() {
+		lines = append(lines, "订阅窗口无数据。")
+	}
+	lines = snapshotHeading(lines, "模型负载", usage.ModelsStatus)
+	if len(usage.Models) == 0 && !usage.ModelsStatus.Invalid && !usage.ModelsStatus.FileModified.IsZero() {
+		lines = append(lines, "模型列表无数据。")
+	}
+	for _, entry := range usage.Models {
+		load := "无负载数据"
+		switch entry.Load {
+		case "high":
+			load = "高"
+		case "medium":
+			load = "中"
+		case "low":
+			load = "低"
+		}
+		if entry.Factor != "" {
+			load += "（" + entry.Factor + "）"
+		}
+		lines = append(lines, entry.Name+"："+load)
+	}
+	return lines
+}
+
+func snapshotHeading(lines []string, title string, status model.SnapshotStatus) []string {
+	if !status.FileModified.IsZero() {
+		title += "（文件更新于 " + localSnapshotTime(status.FileModified) + "）"
+	}
+	lines = append(lines, title)
+	switch {
+	case status.Invalid:
+		return append(lines, "今日快照无法读取或没有有效记录。")
+	case status.FileModified.IsZero():
+		return append(lines, "今日快照尚无数据。")
+	case status.Fallback:
+		return append(lines, "最新记录不完整或不可用，已使用上一条有效记录。")
+	default:
+		return lines
+	}
+}
+
+func localSnapshotTime(t time.Time) string { return t.Local().Format("2006-01-02 15:04") }
 
 func xProxyUsageLines(usage model.XProxyUsage) []string {
 	lines := []string{"账号额度"}

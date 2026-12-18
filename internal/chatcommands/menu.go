@@ -9,6 +9,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
+	"flashclaw/internal/model/codex"
 	"flashclaw/internal/turnprogress"
 )
 
@@ -63,7 +64,7 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 		heading += "\n目录未验证当前账号或档位能否调用这些模型。"
 	}
 	if err != nil {
-		if live != nil && live.LiveModelCatalog(id) {
+		if errors.Is(err, codex.ErrProxyAuthentication) || live != nil && live.LiveModelCatalog(id) {
 			_, detail := turnprogress.ModelTurnErrorDetails(err)
 			if detail == "" {
 				detail = "模型暂时没能给出答复。"

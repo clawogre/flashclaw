@@ -12,6 +12,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/model"
+	"flashclaw/internal/model/aproxy"
 	"flashclaw/internal/model/ark"
 	"flashclaw/internal/model/codex"
 	"flashclaw/internal/texttokens"
@@ -39,13 +40,13 @@ type turnModels struct {
 }
 
 type configuredProvider struct {
-	connection config.Provider
-	oauth      *codex.Session
-	xProxy     *codex.LocalProxy
-	copilot    *model.CopilotSession
-	catalog    *model.Catalog
-	gemini     *model.Gemini
-	usage      model.UsageQuery
+	connection     config.Provider
+	oauth          *codex.Session
+	responsesProxy *codex.LocalProxy
+	copilot        *model.CopilotSession
+	catalog        *model.Catalog
+	gemini         *model.Gemini
+	usage          model.UsageQuery
 }
 
 func (m turnModels) TextCounter() texttokens.Counter {
@@ -112,6 +113,9 @@ func (m turnModels) ProviderLabel(id string) string {
 	if m.ProviderUsesAIStudio(id) {
 		return "Google Gemini (" + id + ")"
 	}
+	if m.providers[id].connection.Backend == "a-proxy" {
+		return "A-Proxy (" + id + ")"
+	}
 	if m.providers[id].connection.Backend == "ark-agent-plan" {
 		return "Ark Agent Plan (" + id + ")"
 	}
@@ -140,7 +144,7 @@ func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 		return fixedTurnModel{m}, nil
 	}
 	params := m.chat
-	if p.oauth == nil && p.xProxy == nil {
+	if p.oauth == nil && p.responsesProxy == nil {
 		params.ReasoningEffort = ""
 	}
 	chat, err := p.newModel(name, params, m.prompt, m.registry, m.logger, m.chatTokenBudget)
@@ -191,8 +195,19 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			if err != nil {
 				return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
 			}
-			provider.xProxy = proxy
+			provider.responsesProxy = proxy
 			provider.usage = proxy.Usage
+			provider.catalog = model.NewCatalog(connection.Models, proxy.DiscoverModels)
+		case "a-proxy":
+			if connection.AccessKeyID != "" || connection.SecretAccessKey != "" {
+				return turnModels{}, fmt.Errorf("providers.%s: a-proxy only accepts api_key credentials", id)
+			}
+			proxy, err := codex.NewAProxy(connection.BaseURL, connection.APIKey)
+			if err != nil {
+				return turnModels{}, fmt.Errorf("providers.%s: %w", id, err)
+			}
+			provider.responsesProxy = proxy
+			provider.usage = aproxy.Usage
 			provider.catalog = model.NewCatalog(connection.Models, proxy.DiscoverModels)
 		case "codex-oauth":
 			if connection.BaseURL != "" || connection.APIKey != "" {
@@ -250,7 +265,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			provider.catalog = model.NewCatalog(connection.Models, management.DiscoverModels)
 			provider.usage = management.Usage
 		default:
-			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth, github-copilot, google-gemini, ark-agent-plan or x-proxy", id)
+			return turnModels{}, fmt.Errorf("providers.%s.backend must be openai-compatible, codex-oauth, github-copilot, google-gemini, ark-agent-plan, x-proxy or a-proxy", id)
 		}
 		result.providers[id] = provider
 	}
@@ -287,15 +302,15 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 		}
 		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 	}
-	if p.xProxy != nil {
-		backend, err := p.xProxy.NewModel(name, prompt, params.ReasoningEffort)
+	if p.responsesProxy != nil {
+		backend, err := p.responsesProxy.NewModel(name, prompt, params.ReasoningEffort)
 		if err != nil {
 			return nil, err
 		}
 		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 	}
 	if strings.TrimSpace(params.ReasoningEffort) != "" {
-		return nil, errors.New("reasoning_effort requires the codex-oauth or x-proxy backend")
+		return nil, errors.New("reasoning_effort requires the codex-oauth, x-proxy or a-proxy backend")
 	}
 	if p.copilot != nil {
 		return p.copilot.NewModel(name, prompt).WithTools(registry).WithImageRequestBudget(budget), nil

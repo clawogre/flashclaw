@@ -77,9 +77,25 @@ model:
 
 在 Telegram 或飞书的 `/providers` 中点选该供应商，会按需读取 `GET /v1/usage`。账号额度按额度池显示，共享池只列一次；代理已观测到的模型额度拒绝会另行提示，即使缓存仍显示有剩余。本次代理进程的请求数、错误数和 Token 与账号额度分开显示，代理重启后重新统计。FlashClaw 不轮询或保存用量。
 
+### A-Proxy
+
+`a-proxy` 使用同机的 Responses API。必须设置数字环回地址的 `base_url`（HTTP，路径 `/v1` 或 `/v1/`）。如果设置 `api_key`，目录和推理请求会发送 Bearer 凭据。连接不走环境代理，也不跟随重定向。下面是合成示例：
+
+```yaml
+providers:
+  local-responses:
+    backend: a-proxy
+    base_url: http://127.0.0.1:19000/v1
+    api_key: "example-only"
+model:
+  ref: local-responses/example-model
+```
+
+`/models` 按需发现模型，模型 ID 保留原样；发现失败可使用手填目录或上次成功结果。`/providers` 从当天的本机快照分别显示模型负载和当月用量。文件互不依赖，时间为各自文件的修改时间；末行不可用时，只在文件尾部 512 KiB 内找上一条有效记录；找不到就显示不可用，不读取前一天的文件。FlashClaw 不负责采集或写入这些文件。每个实例使用一套快照。
+
 ## 模型思考等级
 
-`model.reasoning_effort` 适用于 `codex-oauth` 和 `x-proxy` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
+`model.reasoning_effort` 适用于 `codex-oauth`、`x-proxy` 和 `a-proxy` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
 
 ```yaml
 model:
