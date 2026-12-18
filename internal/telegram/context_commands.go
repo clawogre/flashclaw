@@ -53,7 +53,12 @@ func telegramCommand(m *models.Message, me *models.BotFullInfo) (contextCommand,
 	if hasAddress {
 		// A suffix is a Telegram username, not an arbitrary path component.
 		if addressed == "" || strings.ContainsFunc(addressed, func(r rune) bool {
-			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '_')
+			switch {
+			case 'a' <= r && r <= 'z', 'A' <= r && r <= 'Z', '0' <= r && r <= '9', r == '_':
+				return false
+			default:
+				return true
+			}
 		}) {
 			return "", false
 		}
