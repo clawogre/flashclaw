@@ -76,7 +76,11 @@ func telegramCommand(m *models.Message, me *models.BotFullInfo) (contextCommand,
 	}
 	// Only the command token matters; formatting of ignored arguments is fine.
 	start := utf16Units(m.Text[:strings.Index(m.Text, token)])
-	if overlapsArtifactReference(m.Entities, start, utf16Units(token)) {
+	end := start + utf16Units(token)
+	if slices.ContainsFunc(m.Entities, func(e models.MessageEntity) bool {
+		return (e.Type == models.MessageEntityTypeTextLink || isArtifactReference(e)) &&
+			e.Offset < end && e.Offset+e.Length > start
+	}) {
 		return "", command == commandDebug
 	}
 	return command, false

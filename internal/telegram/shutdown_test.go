@@ -167,11 +167,18 @@ func TestShutdownDiscardOrdersSelectedHandoffAndAlbumMembers(t *testing.T) {
 	queue := newTopicInbox()
 	queue.lifetime = lifetime
 	now := time.Now()
+	u := commandUpdate(1, 42, -1002020, 710, "/new diagnostic arguments")
+	command, ignored := telegramCommand(u.Message, nil)
+	require.False(t, ignored)
+	_, queuedCommand, ok := route(u.Message, -1002020, 710, contextTestBotID, command, nil)
+	require.True(t, ok)
+	require.Equal(t, commandNew, queuedCommand.command)
+	queuedCommand.dropPreview = previewInput(u.Message.Text, u.Message.Caption, queuedCommand)
 	items := []incoming{
 		{text: "selected"},
 		{text: "handoff"},
 		{messageID: 99, albumGroup: "fixture", albumKind: "photo", attachment: &attachment{kind: "photo", caption: "😀abcdefg"}},
-		{command: commandNew, dropPreview: "/new"},
+		queuedCommand,
 		{messageID: 81, albumGroup: "fixture", albumKind: "photo", attachment: &attachment{kind: "photo"}},
 		{ticker: &tickerNotice{}},
 		{completion: &shellCompletionNotice{}},

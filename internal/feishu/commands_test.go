@@ -33,16 +33,24 @@ func TestFeishuCommandClassification(t *testing.T) {
 			for _, tc := range []struct {
 				text string
 				want chatcommands.Name
+				drop bool
 			}{
-				{"/new", chatcommands.New}, {"/compact", chatcommands.Compact}, {"/tickers", chatcommands.Tickers},
-				{"/models", chatcommands.Models}, {"/model", chatcommands.Models}, {"/providers", chatcommands.Providers}, {"/debug", chatcommands.Debug},
-				{"please /new", ""}, {"> /new", ""}, {"“/new”", ""}, {"`/new`", ""}, {"/new now", chatcommands.New}, {"/models\u3000ignored", chatcommands.Models},
-				{"/unknown", ""}, {"/tmp/report.png", ""}, {"/models/foo", ""}, {"/n@_user_1ew", ""},
-				{"/debug synthetic secret", chatcommands.Debug},
+				{text: "/new", want: chatcommands.New}, {text: "/compact", want: chatcommands.Compact}, {text: "/tickers", want: chatcommands.Tickers},
+				{text: "/models", want: chatcommands.Models}, {text: "/model", want: chatcommands.Models}, {text: "/providers", want: chatcommands.Providers}, {text: "/debug", want: chatcommands.Debug},
+				{text: "please /new"}, {text: "> /new"}, {text: "“/new”"}, {text: "`/new`"}, {text: "/new now", want: chatcommands.New}, {text: "/models\u3000ignored", want: chatcommands.Models},
+				{text: "/unknown"}, {text: "/tmp/report.png"}, {text: "/models/foo"}, {text: "/n@_user_1ew"},
+				{text: "/debug synthetic secret", want: chatcommands.Debug},
+				{text: "/debug@some_bot synthetic secret", drop: true},
+				{text: "/debug.txt"}, {text: "/debug/foo"},
 			} {
 				t.Run(tc.text, func(t *testing.T) {
 					evt := questionTextEvent(t, group, chat, "om_command", "om_question", tc.text)
 					in, ok := accept(fixtureConfig, evt)
+					if tc.drop {
+						assert.False(t, ok)
+						assert.Empty(t, in.text)
+						return
+					}
 					require.True(t, ok)
 					assert.Equal(t, tc.want, in.command)
 					if tc.want != "" {

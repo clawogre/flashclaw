@@ -95,6 +95,12 @@ func TestTelegramContextCommandRouting(t *testing.T) {
 		{name: "Unicode whitespace", text: " /new\u3000now", command: commandNew, routed: true},
 		{name: "trailing space", text: "/new ", command: commandNew, routed: true},
 		{name: "plain pasted text", text: "/new", command: commandNew, routed: true, edit: func(m *models.Message) { m.Entities = nil }},
+		{name: "linked command label", text: "/new", routed: true, edit: func(m *models.Message) {
+			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeTextLink, Length: len(m.Text), URL: "https://example.invalid/help"}}
+		}},
+		{name: "linked argument", text: "/new help", command: commandNew, routed: true, edit: func(m *models.Message) {
+			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeTextLink, Offset: len("/new "), Length: len("help"), URL: "https://example.invalid/help"}}
+		}},
 		{name: "formatted argument", text: "/new test", command: commandNew, routed: true, edit: func(m *models.Message) {
 			m.Entities = []models.MessageEntity{{Type: models.MessageEntityTypeCode, Offset: len("/new "), Length: len("test")}}
 		}},

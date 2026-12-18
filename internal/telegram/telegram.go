@@ -377,9 +377,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			label.observeMessage(ctx, m)
 		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
-			if item.command == "" {
-				item.dropPreview = previewInput(m.Text, m.Caption, item)
-			}
+			item.dropPreview = previewInput(m.Text, m.Caption, item)
 			logTelegramUpdate(ctx, k, id, m.ID, "ingress", "routed")
 			enqueue(b, k, item, id)
 		} else {

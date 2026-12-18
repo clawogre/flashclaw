@@ -208,7 +208,14 @@ func classifyMessage(cfg config.Feishu, evt *larkim.P2MessageReceiveV1) (incomin
 		return incoming{}, messageKey{chat: in.chat, id: in.id}
 	}
 	in.command, _ = chatcommands.Parse(commandText)
-	if in.command != "" {
+	if in.command == "" {
+		// Feishu bot mentions are structured. Do not expose diagnostic text from
+		// a handwritten /debug@... invocation to the model or a pending question.
+		token, _ := chatcommands.SplitToken(commandText)
+		if strings.HasPrefix(token, "/"+chatcommands.Debug+"@") {
+			return incoming{}, messageKey{}
+		}
+	} else {
 		in.fileParent, in.text = "", ""
 		in.artifactText = false
 	}
