@@ -37,9 +37,21 @@ type attachment struct {
 	size                        int64
 }
 
+// Native audio uses the existing document receipt and album format. Keep the
+// Telegram kind on the attachment for single-message metadata and diagnostics.
+func (a *attachment) receiptKind() string {
+	if a.kind == "audio" {
+		return "document"
+	}
+	return a.kind
+}
+
 func messageAttachment(m *models.Message) *attachment {
 	if d := m.Document; d != nil && d.FileID != "" {
 		return &attachment{kind: "document", id: d.FileID, size: d.FileSize, fileName: d.FileName, caption: m.Caption}
+	}
+	if a := m.Audio; a != nil {
+		return &attachment{kind: "audio", id: a.FileID, size: a.FileSize, fileName: a.FileName, caption: m.Caption}
 	}
 	var best models.PhotoSize
 	bestArea := int64(0)
@@ -144,6 +156,8 @@ func (m *mediaTransport) stage(ctx context.Context, b *bot.Bot, a *attachment, a
 		fileName := a.fileName
 		if a.kind == "voice" {
 			fileName = remotePath
+		} else if a.kind == "audio" && fileName == "" {
+			fileName = filepath.Base(remotePath)
 		} else if isVideoAttachment(a.kind) && fileName == "" {
 			fileName = a.kind + strings.ToLower(filepath.Ext(remotePath))
 		}
