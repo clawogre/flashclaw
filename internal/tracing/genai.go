@@ -91,10 +91,15 @@ func genAIContent(output bool, value string) (string, string) {
 		}
 	}
 	obj, _ := decoded.(map[string]any)
+	// Message attributes alone cannot represent the available tool schemas.
+	if !output && (obj["tools"] != nil || obj["functions"] != nil) {
+		return fallback, value
+	}
 	items, _ := obj["messages"].([]any)
 	if output {
 		items, _ = obj["choices"].([]any)
-		if items == nil && obj["streamed_parts"] == nil && obj["stream_error"] == nil {
+		// A completed message item does not prove that the response completed.
+		if items == nil && obj["status"] == "completed" && obj["incomplete_details"] == nil && obj["error"] == nil && obj["streamed_parts"] == nil && obj["stream_error"] == nil {
 			items, _ = obj["output"].([]any)
 		}
 	} else if items == nil {

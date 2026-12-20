@@ -43,9 +43,9 @@ tracing:
     Authorization: 'Bearer EXAMPLE_ONLY'
 ```
 
-`endpoint` 是完整请求地址，不自动追加路径。`headers` 可省略；值按配置发送，不添加认证前缀，不继承 Langfuse 认证或摄取头，也不跟随重定向。传输层设置 Content-Type、Content-Encoding 等协议头。`otlp` 与 `langfuse` 不能同时启用；任一远端都可以和本地输出配合。
+`endpoint` 是完整请求地址，不自动追加路径。`headers` 可省略；配置了任意请求头时，配置文件权限必须是 `0600`。请求头的值按配置发送，不添加认证前缀，不继承 Langfuse 认证或摄取头，也不跟随重定向。传输层设置 Content-Type、Content-Encoding 等协议头。`otlp` 与 `langfuse` 不能同时启用；任一远端都可以和本地输出配合。
 
-通用远端使用 OpenTelemetry GenAI 属性：`gen_ai.operation.name=chat`、提供方、请求模型、已知响应模型，以及供应商报告的输入和输出 Token 数。可表示为文本消息的内容以 JSON 形式写入 `gen_ai.input.messages` 和 `gen_ai.output.messages`；工具、多模态、错误或其他非文本消息结构保留为 `flashclaw.input` 或 `flashclaw.output`。请求已省略的内容不会为了导出而重新采集。根 span 和模型 span 通过 OTLP 原有 ID 关联。没有后端专用 SDK 或自定义字段映射配置。
+通用远端使用 OpenTelemetry GenAI 属性：`gen_ai.operation.name=chat`、提供方、请求模型、已知响应模型，以及供应商报告的输入和输出 Token 数。可表示为文本消息的内容以 JSON 形式写入 `gen_ai.input.messages` 和 `gen_ai.output.messages`；含工具定义的输入、未确认正常完成的 Responses 输出、多模态、错误或其他非文本消息结构保留为 `flashclaw.input` 或 `flashclaw.output`。请求已省略的内容不会为了导出而重新采集。根 span 和模型 span 通过 OTLP 原有 ID 关联。没有后端专用 SDK 或自定义字段映射配置。
 
 `tracing.capture_raw_bodies` 默认关闭，包括升级前已开启内容追踪的部署。常规 Input、Output 和模型用量继续记录。需要保留适用请求和响应的原始正文字节时，将该选项设为 `true`。关闭 `capture_content` 时不会启用追踪。
 

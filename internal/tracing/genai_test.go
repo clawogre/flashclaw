@@ -90,3 +90,33 @@ func TestGenericOTLPExport(t *testing.T) {
 		assert.NotContains(t, err.Error(), header)
 	}
 }
+
+func TestGenAIContentPreservesEnvelope(t *testing.T) {
+	const tools = `{"messages":[{"role":"user","content":"Hello"}],"tools":[{"type":"function","function":{"name":"fixture_tool","parameters":{"type":"object","properties":{"item":{"type":"string"}}}}}]}`
+	key, value := genAIContent(false, tools)
+	require.Equal(t, "flashclaw.input", key)
+	assert.Equal(t, tools, value)
+	const items = `"output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}]`
+	for _, tc := range []struct {
+		name, fields string
+		normal       bool
+	}{
+		{"complete", `"status":"completed",`, true},
+		{"truncated", `"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},`, false},
+		{"failed", `"status":"failed",`, false},
+		{"item only", "", false},
+		{"conflicting details", `"status":"completed","incomplete_details":{"reason":"max_output_tokens"},`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := "{" + tc.fields + items + "}"
+			key, value := genAIContent(true, original)
+			if !tc.normal {
+				require.Equal(t, "flashclaw.output", key)
+				assert.Equal(t, original, value)
+				return
+			}
+			require.Equal(t, "gen_ai.output.messages", key)
+			assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"Hello"}],"finish_reason":"stop"}]`, value)
+		})
+	}
+}
