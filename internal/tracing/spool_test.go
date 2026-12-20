@@ -18,8 +18,8 @@ import (
 
 func TestTraceSpoolResumesPriorityRowsInDataDir(t *testing.T) {
 	work, data := t.TempDir(), t.TempDir()
-	legacy := filepath.Join(data, ".flashclaw-langfuse")
-	require.NoError(t, os.Mkdir(legacy, 0700))
+	legacy := filepath.Join(data, "queue", "langfuse-observations")
+	require.NoError(t, os.MkdirAll(legacy, 0700))
 	oldFile := filepath.Join(legacy, "observations.diskqueue.meta.dat")
 	require.NoError(t, os.WriteFile(oldFile, []byte("legacy fixture"), 0600))
 	fifo, closeSpool, err := openTraceSpool(work, data, zap.NewNop())
@@ -29,18 +29,18 @@ func TestTraceSpoolResumesPriorityRowsInDataDir(t *testing.T) {
 	closeSpool()
 	require.NoError(t, errRegular)
 	require.NoError(t, errPriority)
-	dir := filepath.Join(data, "queue", "langfuse-observations")
+	dir := filepath.Join(data, "queue", "trace-export")
 	info, err := os.Stat(dir)
 	require.NoError(t, err)
 	assert.Equal(t, os.FileMode(0700), info.Mode().Perm())
-	for _, name := range []string{"langfuse-observations", "langfuse-observations-retry"} {
+	for _, name := range []string{"trace-export", "trace-export-retry"} {
 		for _, suffix := range []string{".diskqueue.000000.dat", ".diskqueue.meta.dat"} {
 			info, err := os.Stat(filepath.Join(dir, name+suffix))
 			require.NoError(t, err)
 			assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
 		}
 	}
-	assert.NoDirExists(t, filepath.Join(data, "queue", "langfuse-observations-retry"))
+	assert.NoDirExists(t, filepath.Join(data, "queue", "trace-export-retry"))
 	assert.NoDirExists(t, filepath.Join(work, "data", "queue"))
 
 	var rows [][]byte
@@ -58,7 +58,8 @@ func TestTraceSpoolResumesPriorityRowsInDataDir(t *testing.T) {
 		rows = append(rows, row)
 		return httptest.NewRecorder().Result(), nil
 	})}
-	recorder, err := NewWithData(config.Tracing{CaptureContent: true, PublicKey: "fixture-public", SecretKey: "fixture-secret"},
+	// A newly selected remote drains the same rows without re-encoding them.
+	recorder, err := NewWithData(config.Tracing{CaptureContent: true, Outputs: []string{"otlp"}, Endpoint: "https://collector.example.invalid/v1/traces"},
 		work, data, "dev", zap.NewNop(), client)
 	require.NoError(t, err)
 	recorder.Close()
@@ -74,13 +75,13 @@ func TestTraceSpoolRejectsUnsafePaths(t *testing.T) {
 			work := t.TempDir()
 			parent := filepath.Join(work, "data", "queue")
 			require.NoError(t, os.MkdirAll(parent, 0700))
-			target := filepath.Join(parent, "langfuse-observations")
+			target := filepath.Join(parent, "trace-export")
 			outside := t.TempDir()
 			if mode == "directory symlink" {
 				require.NoError(t, os.Symlink(outside, target))
 			} else {
 				require.NoError(t, os.Mkdir(target, 0700))
-				spoolFile := filepath.Join(target, "langfuse-observations.diskqueue.000000.dat")
+				spoolFile := filepath.Join(target, "trace-export.diskqueue.000000.dat")
 				switch mode {
 				case "file symlink":
 					require.NoError(t, os.Symlink(filepath.Join(outside, "missing"), spoolFile))

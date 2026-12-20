@@ -153,6 +153,18 @@ func TestLoadChecksPermissionsOnlyForSecrets(t *testing.T) {
 	require.ErrorContains(t, err, "0600")
 }
 
+func TestLoadOTLPHeaderPermissions(t *testing.T) {
+	const spec = "tracing: {outputs: [otlp], headers: {X-Fixture: fixture-value}}"
+	// Do not inject other credentials: the headers alone must trigger this check.
+	_, err := Load(rawConfigFile(t, spec, 0644))
+	require.EqualError(t, err, "configuration file with credentials must have mode 0600 (chmod 600)")
+	_, err = Load(rawConfigFile(t, spec, 0600))
+	require.ErrorContains(t, err, "openviking.base_url") // permission check passed; required section is absent
+	cfg, err := Load(configFile(t, spec, 0600))
+	require.NoError(t, err)
+	assert.Equal(t, "fixture-value", cfg.Tracing.Headers["X-Fixture"])
+}
+
 func TestLoadRejectsMissingAndNonRegularFiles(t *testing.T) {
 	dir := t.TempDir()
 	_, err := Load(filepath.Join(dir, DefaultPath))

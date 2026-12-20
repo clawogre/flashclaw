@@ -158,12 +158,13 @@ type Codex struct {
 }
 
 type Tracing struct {
-	CaptureContent   bool     `yaml:"capture_content"`
-	Outputs          []string `yaml:"outputs"`
-	CaptureRawBodies bool     `yaml:"capture_raw_bodies"`
-	Endpoint         string   `yaml:"endpoint"`
-	PublicKey        string   `yaml:"public_key"`
-	SecretKey        string   `yaml:"secret_key"`
+	Headers          map[string]string `yaml:"headers"`
+	CaptureContent   bool              `yaml:"capture_content"`
+	Outputs          []string          `yaml:"outputs"`
+	CaptureRawBodies bool              `yaml:"capture_raw_bodies"`
+	Endpoint         string            `yaml:"endpoint"`
+	PublicKey        string            `yaml:"public_key"`
+	SecretKey        string            `yaml:"secret_key"`
 }
 
 // Load reads one YAML document. Required fields depend on the selected command
@@ -273,7 +274,7 @@ func Load(path string) (Config, error) {
 	for _, provider := range cfg.Providers {
 		hasProviderKey = hasProviderKey || provider.APIKey != "" || provider.AccessKeyID != "" || provider.SecretAccessKey != ""
 	}
-	if (cfg.OpenViking.APIKey != "" || hasProviderKey || cfg.Feishu != nil || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "") && info.Mode().Perm() != 0600 {
+	if (cfg.OpenViking.APIKey != "" || hasProviderKey || cfg.Feishu != nil || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "" || len(cfg.Tracing.Headers) != 0) && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
 	if cfg.Model.Ref != "" || cfg.SummaryModel != nil || len(cfg.Providers) != 0 {

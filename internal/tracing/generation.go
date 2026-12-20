@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -18,6 +19,8 @@ import (
 )
 
 type Generation struct {
+	streamCounts    map[string]int64
+	messagesUsage   bool
 	span            trace.Span
 	now             func() time.Time
 	queue           *exportQueue
@@ -37,6 +40,7 @@ type Generation struct {
 	start, first    time.Time
 	completion      time.Time
 
+	genericOTLP      bool
 	captureRawBodies bool
 }
 
@@ -52,17 +56,17 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 	}
 	start := turn.now()
 	attempt := turn.attempts.Add(1)
-	_, span := recorder.tracer.Start(trace.ContextWithSpan(ctx, turn.span), operation,
-		trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient),
-		trace.WithAttributes(recorder.deployment...),
-		trace.WithAttributes(
-			attribute.String("langfuse.observation.type", "generation"),
-			attribute.String(traceName, turn.name),
-			attribute.String(metadata+"turn_id", turn.id),
-			attribute.String(metadata+"backend", backend),
-			attribute.String(metadata+"attempt", strconv.FormatInt(attempt, 10)),
-		))
-	g := &Generation{span: span, now: turn.now, queue: recorder.queue, start: start,
+	var attrs []attribute.KeyValue
+	if recorder.genericOTLP {
+		attrs = []attribute.KeyValue{attribute.String("gen_ai.operation.name", "chat"), attribute.String("gen_ai.provider.name", backend), attribute.String("flashclaw.turn_id", turn.id), attribute.Int64("flashclaw.attempt", attempt)}
+		if model != "" && len(model) <= 256 {
+			attrs = append(attrs, attribute.String("gen_ai.request.model", model))
+		}
+	} else {
+		attrs = []attribute.KeyValue{attribute.String("langfuse.observation.type", "generation"), attribute.String(traceName, turn.name), attribute.String(metadata+"turn_id", turn.id), attribute.String(metadata+"backend", backend), attribute.String(metadata+"attempt", strconv.FormatInt(attempt, 10))}
+	}
+	_, span := recorder.tracer.Start(trace.ContextWithSpan(ctx, turn.span), operation, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(recorder.deployment...), trace.WithAttributes(attrs...))
+	g := &Generation{genericOTLP: recorder.genericOTLP, span: span, now: turn.now, queue: recorder.queue, start: start,
 		captureRawBodies: recorder.captureRawBodies, requestModel: model, request: body, turn: turn, dispatched: true}
 	if turn.local != nil {
 		g.local = localEvent{"backend": backend, "attempt": attempt, "parent_span_id": turn.span.SpanContext().SpanID().String()}
@@ -180,6 +184,7 @@ func (g *Generation) ResponseDetails(model string, rawUsage json.RawMessage) {
 	if model != "" {
 		g.responseModel = model
 	}
+	g.GenAIStreamUsage(rawUsage, false)
 	if value, ok := parseJSON(rawUsage); ok {
 		if usage, ok := value.(map[string]any); ok {
 			g.usage = usage
@@ -220,15 +225,15 @@ func (g *Generation) End(phase, reason string) {
 		}
 	}
 	if !g.first.IsZero() {
-		g.span.SetAttributes(attribute.String(metadata+"first_event_ms", strconv.FormatInt(g.first.Sub(g.start).Milliseconds(), 10)))
+		g.setAttr(metadata+"first_event_ms", strconv.FormatInt(g.first.Sub(g.start).Milliseconds(), 10))
 	}
 	if !g.completion.IsZero() {
-		g.span.SetAttributes(attribute.String("langfuse.observation.completion_start_time", g.completion.UTC().Format(time.RFC3339Nano)))
+		g.setAttr("langfuse.observation.completion_start_time", g.completion.UTC().Format(time.RFC3339Nano))
 	}
 	fits := g.recordContent()
 	if !fits {
 		if g.queue != nil {
-			g.queue.logger.Error("Langfuse generation exceeds size limit")
+			g.queue.logger.Error("Trace export generation exceeds size limit")
 		}
 		g.span.SetAttributes(dropGeneration.Bool(true))
 		if g.local == nil {
@@ -252,6 +257,12 @@ func (g *Generation) End(phase, reason string) {
 			model, _ = object["model"].(string)
 		}
 	}
+	if g.genericOTLP {
+		if model != "" && len(model) <= 256 {
+			g.span.SetAttributes(attribute.String("gen_ai.response.model", model))
+		}
+		g.recordGenAIUsage(output)
+	}
 	if model == "" {
 		model = g.requestModel
 	}
@@ -259,7 +270,7 @@ func (g *Generation) End(phase, reason string) {
 		g.setContent("langfuse.observation.model.name", "model", model, model)
 	}
 	if usage := tokenUsage(output); len(usage) != 0 {
-		if fits {
+		if fits && !g.genericOTLP {
 			g.setJSONObject("langfuse.observation.usage_details", usage)
 		}
 		if g.local != nil {
@@ -280,8 +291,24 @@ func (g *Generation) End(phase, reason string) {
 	g.span.End(trace.WithTimestamp(finished))
 }
 
+// Map only verified content from the provider boundary; the local sink and
+// Langfuse keep their original representation. Never re-read an omitted body.
+func (g *Generation) setAttr(key, value string) {
+	if g.genericOTLP {
+		switch key {
+		case "langfuse.observation.model.name", "langfuse.observation.usage_details":
+			return // typed fields recorded separately
+		case "langfuse.observation.input", "langfuse.observation.output":
+			key, value = genAIContent(key == "langfuse.observation.output", value)
+		default:
+			key = "flashclaw." + strings.TrimPrefix(strings.TrimPrefix(key, metadata), "langfuse.observation.")
+		}
+	}
+	g.span.SetAttributes(attribute.String(key, value))
+}
+
 func (g *Generation) setContent(attributeKey, localKey, value string, localValue any) {
-	g.span.SetAttributes(attribute.String(attributeKey, value))
+	g.setAttr(attributeKey, value)
 	if g.local != nil {
 		g.local[localKey] = localValue
 	}
@@ -371,7 +398,7 @@ func (g *Generation) recordContent() bool {
 			g.setContent(metadata+"raw_request_gzip_base64", "raw_request_gzip_base64", rawRequest, rawRequest)
 		}
 		input := string(g.request)
-		g.span.SetAttributes(attribute.String("langfuse.observation.input", input))
+		g.setAttr("langfuse.observation.input", input)
 		if g.local != nil {
 			if utf8.ValidString(input) {
 				g.local["input"] = localBody(input)
@@ -390,7 +417,7 @@ func (g *Generation) recordContent() bool {
 	if rawResponse != "" {
 		g.setContent(metadata+"raw_response_gzip_base64", "raw_response_gzip_base64", rawResponse, rawResponse)
 	}
-	g.span.SetAttributes(attribute.String("langfuse.observation.output", string(wrapped)))
+	g.setAttr("langfuse.observation.output", string(wrapped))
 	if g.local != nil {
 		if localOutput != nil {
 			g.local["output"] = localOutput
@@ -410,7 +437,7 @@ func (g *Generation) recordContent() bool {
 
 func (g *Generation) setJSONObject(key string, object any) {
 	if raw, err := json.Marshal(object); err == nil {
-		g.span.SetAttributes(attribute.String(key, string(raw)))
+		g.setAttr(key, string(raw))
 	}
 }
 

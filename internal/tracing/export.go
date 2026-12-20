@@ -74,11 +74,11 @@ func newExportQueue(fifo *diskfifo.Queue, release func(), upload func(context.Co
 			if err := exporter.ExportSpans(ctx, []sdktrace.ReadOnlySpan{span}); err != nil {
 				switch {
 				case errors.Is(err, errRawTraceFieldTooLarge):
-					logger.Error("Langfuse observation exceeds envelope size limit")
+					logger.Error("Trace export observation exceeds envelope size limit")
 				case errors.Is(err, errSpoolFull):
-					logger.Error("Langfuse observation spool is full")
+					logger.Error("Trace export observation spool is full")
 				default:
-					logger.Error("Langfuse observation spool enqueue failed")
+					logger.Error("Trace export observation spool enqueue failed")
 				}
 			}
 		}
@@ -110,7 +110,7 @@ func (q *exportQueue) OnEnd(span sdktrace.ReadOnlySpan) {
 		default:
 		}
 	}
-	q.logger.Error("Langfuse observation ingress enqueue failed")
+	q.logger.Error("Trace export observation ingress enqueue failed")
 }
 
 func (q *exportQueue) Shutdown(ctx context.Context) error {
