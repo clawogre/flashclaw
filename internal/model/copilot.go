@@ -213,7 +213,7 @@ func (s *CopilotSession) Usage(ctx context.Context) (AccountUsage, error) {
 type copilotCatalogModel struct {
 	ID        string   `json:"id"`
 	Object    string   `json:"object"`
-	Picker    bool     `json:"model_picker_enabled"`
+	Picker    *bool    `json:"model_picker_enabled"`
 	Endpoints []string `json:"supported_endpoints"`
 	Policy    struct {
 		State string `json:"state"`
@@ -234,8 +234,7 @@ type copilotCatalogModel struct {
 var copilotModelID = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$`)
 
 func (m copilotCatalogModel) protocol() string {
-	if !copilotModelID.MatchString(m.ID) || !m.Picker || (m.Object != "" && m.Object != "model") ||
-		(m.Capabilities.Type != "" && m.Capabilities.Type != "chat") ||
+	if (m.Capabilities.Type != "" && m.Capabilities.Type != "chat") ||
 		(m.Policy.State != "" && m.Policy.State != "enabled") ||
 		!m.Capabilities.Supports.Tools || (m.Capabilities.Supports.Stream != nil && !*m.Capabilities.Supports.Stream) {
 		return ""
@@ -293,11 +292,12 @@ func (s *CopilotSession) liveCatalog(ctx context.Context) (copilotAccountAPI, er
 	return api, nil
 }
 
-func (a copilotAccountAPI) selectable() map[string]copilotCatalogModel {
+func (a copilotAccountAPI) visibleModels() map[string]copilotCatalogModel {
 	selected := make(map[string]copilotCatalogModel)
 	seen := make(map[string]bool)
 	for _, entry := range a.models {
-		if !seen[entry.ID] && entry.protocol() != "" && !strings.Contains(entry.ID, a.token) {
+		if !seen[entry.ID] && copilotModelID.MatchString(entry.ID) && !strings.Contains(entry.ID, a.token) &&
+			(entry.Object == "" || entry.Object == "model") && (entry.Picker == nil || *entry.Picker) {
 			selected[entry.ID] = entry
 		} else {
 			delete(selected, entry.ID)
@@ -313,8 +313,8 @@ func (s *CopilotSession) DiscoverModels(ctx context.Context) ([]CatalogEntry, er
 		return nil, err
 	}
 	var entries []CatalogEntry
-	for id := range api.selectable() {
-		entries = append(entries, CatalogEntry{ID: id, Chat: ChatSupported})
+	for id := range api.visibleModels() {
+		entries = append(entries, CatalogEntry{ID: id})
 	}
 	slices.SortFunc(entries, func(a, b CatalogEntry) int { return strings.Compare(a.ID, b.ID) })
 	return entries, nil

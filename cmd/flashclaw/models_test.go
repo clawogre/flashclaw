@@ -34,14 +34,13 @@ import (
 func TestProviderMenuLabels(t *testing.T) {
 	for _, tc := range []struct {
 		id, backend, label string
-		disclaimer         bool
 	}{
-		{"chatgpt", "codex-oauth", "ChatGPT (chatgpt)", false},
-		{"custom-chat", "codex-oauth", "ChatGPT (custom-chat)", false},
-		{"x-proxy", "x-proxy", "X-Proxy (x-proxy)", false},
-		{"custom-proxy", "x-proxy", "X-Proxy (custom-proxy)", false},
-		{"chatgpt", "openai-compatible", "chatgpt", false},
-		{"ark-agent-plan", "ark-agent-plan", "Ark Agent Plan (ark-agent-plan)", true},
+		{"chatgpt", "codex-oauth", "ChatGPT (chatgpt)"},
+		{"custom-chat", "codex-oauth", "ChatGPT (custom-chat)"},
+		{"x-proxy", "x-proxy", "X-Proxy (x-proxy)"},
+		{"custom-proxy", "x-proxy", "X-Proxy (custom-proxy)"},
+		{"chatgpt", "openai-compatible", "chatgpt"},
+		{"ark-agent-plan", "ark-agent-plan", "Ark Agent Plan (ark-agent-plan)"},
 	} {
 		t.Run(tc.backend+"/"+tc.id, func(t *testing.T) {
 			source := turnModels{providers: map[string]configuredProvider{
@@ -52,11 +51,9 @@ func TestProviderMenuLabels(t *testing.T) {
 			}
 			heading, choices := chatcommands.Catalog(t.Context(), source, tc.id)
 			want := "供应商 " + tc.label
-			if tc.disclaimer {
-				want += "\n目录未验证当前账号或档位能否调用这些模型。"
-			}
 			assert.Equal(t, want, heading)
 			require.Len(t, choices, 1)
+			assert.Equal(t, "fixture", choices[0].Label)
 			assert.Equal(t, tc.id+"/fixture", choices[0].Value)
 		})
 	}
@@ -399,10 +396,9 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 	assert.Equal(t, []string{"chatgpt", "compatible"}, models.ModelProviders())
 	entries, _, err := models.ModelCatalog(ctx, "chatgpt")
 	require.NoError(t, err)
-	require.Len(t, entries, 3)
-	assert.Equal(t, "manual", entries[0].ID)
-	assert.Equal(t, "other", entries[1].ID)
-	assert.Equal(t, "shared", entries[2].ID)
+	assert.Equal(t, []model.CatalogEntry{{ID: "hidden"}, {ID: "manual"}, {ID: "other"}, {ID: "shared"}}, entries)
+	_, err = models.ResolveTopicModel("chatgpt/hidden")
+	require.NoError(t, err)
 	assert.Zero(t, aiCalls)
 	assert.Equal(t, 1, catalogCalls)
 	usage, err := models.ProviderUsage(ctx, "chatgpt")
@@ -605,22 +601,19 @@ func TestArkPlanProvider(t *testing.T) {
 	catalogFails = true
 	entries, cached, err := registry.ModelCatalog(ctx, "ark")
 	require.Error(t, err)
-	require.Len(t, entries, 1)
-	assert.Equal(t, "manual", entries[0].ID)
+	assert.Equal(t, []model.CatalogEntry{{ID: "doubao-seedance-fixture"}, {ID: "manual"}}, entries)
 	assert.False(t, cached)
 	catalogFails = false
 	entries, _, err = registry.ModelCatalog(ctx, "ark")
 	require.NoError(t, err)
-	require.Len(t, entries, 2)
-	assert.Equal(t, "discovered", entries[0].ID)
-	assert.Zero(t, entries[0].Chat)
+	assert.Equal(t, []model.CatalogEntry{{ID: "discovered"}, {ID: "doubao-embedding-fixture"}, {ID: "doubao-seedance-fixture"}, {ID: "manual"}}, entries)
+	_, err = registry.ResolveTopicModel("ark/doubao-embedding-fixture")
+	require.NoError(t, err)
 	catalogFails = true
 	entries, cached, err = registry.ModelCatalog(ctx, "ark")
 	require.Error(t, err)
 	assert.True(t, cached)
-	require.Len(t, entries, 2)
-	assert.True(t, entries[0].Stale)
-	assert.False(t, entries[1].Stale)
+	assert.Equal(t, []model.CatalogEntry{{ID: "discovered", Stale: true}, {ID: "doubao-embedding-fixture", Stale: true}, {ID: "doubao-seedance-fixture"}, {ID: "manual"}}, entries)
 
 	usage, err := registry.ProviderUsage(ctx, "ark")
 	require.NoError(t, err)

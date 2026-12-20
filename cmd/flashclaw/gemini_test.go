@@ -25,7 +25,7 @@ func TestGeminiProviderConfiguration(t *testing.T) {
 		{"multiline key", "gemini-3-flash", config.Provider{APIKey: key + "\ninvalid"}},
 		{"custom endpoint", "gemini-3-flash", config.Provider{APIKey: key, BaseURL: "https://fixture.invalid/" + key}},
 		{"foreign credentials", "gemini-3-flash", config.Provider{APIKey: key, AccessKeyID: key}},
-		{"specialized model", "gemini-3-pro-image", config.Provider{APIKey: key}},
+		{"invalid path segment", "bad/model", config.Provider{APIKey: key}},
 		{"credential as model", "gemini-" + key, config.Provider{APIKey: key}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -101,9 +101,9 @@ func TestGeminiTopicRoutingKeepsDefaultAndSummary(t *testing.T) {
 	require.Error(t, err)
 	assert.NotContains(t, err.Error(), fixtureKey)
 	assert.False(t, stale)
-	assert.Equal(t, []model.CatalogEntry{{ID: "gemini-3-flash"}}, entries)
+	assert.Equal(t, []model.CatalogEntry{{ID: "gemini-3-flash"}, {ID: "gemini-3-pro-image"}}, entries)
 	_, err = router.ResolveTopicModel("studio/gemini-3-pro-image")
-	require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
+	require.NoError(t, err)
 	_, err = router.ResolveTopicModel("studio/models/gemini-3-flash")
 	require.NoError(t, err)
 	require.Len(t, paths, 1)

@@ -29,6 +29,7 @@ const (
 		{"id":"gpt-fixture","model_picker_enabled":true,"supported_endpoints":["/responses"],"capabilities":{"supports":{"streaming":true,"tool_calls":true}}},
 		{"id":"claude-fixture","model_picker_enabled":true,"supported_endpoints":["/v1/messages"],"capabilities":{"supports":{"streaming":true,"tool_calls":true},"limits":{"max_output_tokens":4096}}},
 		{"id":"gpt-disabled","model_picker_enabled":true,"policy":{"state":"disabled"},"supported_endpoints":["/responses"],"capabilities":{"supports":{"tool_calls":true}}},
+		{"id":"picker-unspecified"},
 		{"id":"gpt-hidden","model_picker_enabled":false,"supported_endpoints":["/responses"],"capabilities":{"supports":{"tool_calls":true}}},
 		{"id":"gpt-chat-only","model_picker_enabled":true,"supported_endpoints":["/chat/completions"],"capabilities":{"supports":{"tool_calls":true}}},
 		{"id":"gemini-fixture","model_picker_enabled":true,"supported_endpoints":["/responses"],"capabilities":{"supports":{"tool_calls":true}}}
@@ -117,7 +118,7 @@ func TestCopilotDeviceLoginAndAccountState(t *testing.T) {
 				restarted.client.Transport = transport
 				entries, err := restarted.DiscoverModels(t.Context())
 				require.NoError(t, err)
-				assert.Equal(t, []CatalogEntry{{ID: "claude-fixture", Chat: ChatSupported}, {ID: "gpt-fixture", Chat: ChatSupported}}, entries)
+				assert.Equal(t, []CatalogEntry{{ID: "claude-fixture"}, {ID: "gemini-fixture"}, {ID: "gpt-chat-only"}, {ID: "gpt-disabled"}, {ID: "gpt-fixture"}, {ID: "picker-unspecified"}}, entries)
 				account, err := restarted.Usage(t.Context())
 				require.NoError(t, err)
 				assert.Equal(t, "fixture-plan", account.Plan)

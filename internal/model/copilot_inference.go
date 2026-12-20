@@ -42,14 +42,15 @@ func (p *OpenAI) resolveCopilot(ctx context.Context) (*OpenAI, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry, ok := api.selectable()[p.name]
-	if !ok {
+	entry, ok := api.visibleModels()[p.name]
+	endpoint := entry.protocol()
+	if !ok || endpoint == "" {
 		return nil, errors.Join(conversation.ErrTopicModelUnavailable, ErrModelNotFound)
 	}
 	resolved := *p
 	resolved.copilot = nil
 	resolved.copilotInference = &copilotInference{session: p.copilot, origin: api.origin, token: api.token,
-		endpoint: entry.protocol(), maxOutput: entry.Capabilities.Limits.Output, vision: entry.Capabilities.Supports.Vision}
+		endpoint: endpoint, maxOutput: entry.Capabilities.Limits.Output, vision: entry.Capabilities.Supports.Vision}
 	return &resolved, nil
 }
 

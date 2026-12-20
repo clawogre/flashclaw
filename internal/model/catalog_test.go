@@ -15,19 +15,18 @@ func TestCatalogMergesAndKeepsLastSuccessfulDiscovery(t *testing.T) {
 		if failure {
 			return nil, errors.New("fixture discovery failed")
 		}
-		return []CatalogEntry{{ID: "a", Chat: ChatSupported}, {ID: "b"}, {ID: "c"}, {ID: "c"}, {ID: "hidden", Chat: ChatUnsupported}}, nil
+		return []CatalogEntry{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "c"}, {ID: "hidden"}}, nil
 	})
 	entries, cached, err := catalog.List(t.Context())
 	require.NoError(t, err)
 	assert.False(t, cached)
-	assert.Equal(t, []CatalogEntry{{ID: "a", Chat: ChatSupported}, {ID: "b"}, {ID: "c"}}, entries)
-	assert.True(t, catalog.KnownNonChat("hidden"))
+	assert.Equal(t, []CatalogEntry{{ID: "a"}, {ID: "b"}, {ID: "c"}, {ID: "hidden"}}, entries)
 
 	failure = true
 	entries, cached, err = catalog.List(t.Context())
 	require.ErrorContains(t, err, "fixture discovery failed")
 	assert.True(t, cached)
-	assert.Equal(t, []CatalogEntry{{ID: "a", Chat: ChatSupported, Stale: true}, {ID: "b", Stale: true}, {ID: "c", Stale: true}}, entries)
+	assert.Equal(t, []CatalogEntry{{ID: "a", Stale: true}, {ID: "b", Stale: true}, {ID: "c", Stale: true}, {ID: "hidden", Stale: true}}, entries)
 }
 
 func TestCatalogWithOnlyOneSourceOrNoModels(t *testing.T) {

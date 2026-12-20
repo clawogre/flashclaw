@@ -2,14 +2,12 @@ package codex
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/netip"
 	"net/url"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -143,7 +141,9 @@ func (p *LocalProxy) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, 
 	}
 	var list struct {
 		Object string
-		Data   []json.RawMessage
+		Data   []struct {
+			ID string `json:"id"`
+		}
 	}
 	err = decodeJSONBody(resp.Body, &list)
 	if ctx.Err() != nil {
@@ -153,30 +153,11 @@ func (p *LocalProxy) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, 
 		return nil, fmt.Errorf("invalid %s model list", p.backend)
 	}
 	entries := make([]model.CatalogEntry, 0, len(list.Data))
-	for _, raw := range list.Data {
-		var item struct{ ID string }
-		if json.Unmarshal(raw, &item) != nil || item.ID == "" || strings.TrimSpace(item.ID) != item.ID {
+	for _, item := range list.Data {
+		if item.ID == "" || strings.TrimSpace(item.ID) != item.ID {
 			return nil, fmt.Errorf("invalid %s model ID", p.backend)
 		}
-		entry := model.CatalogEntry{ID: item.ID}
-		if p.backend == aProxyBackend && proxyNonChat(raw) {
-			entry.Chat = model.ChatUnsupported
-		}
-		entries = append(entries, entry)
+		entries = append(entries, model.CatalogEntry{ID: item.ID})
 	}
 	return entries, nil
-}
-
-func proxyNonChat(raw json.RawMessage) bool {
-	var item struct {
-		Category string
-		Input    []string `json:"input_modalities"`
-		Output   []string `json:"output_modalities"`
-	}
-	if json.Unmarshal(raw, &item) != nil {
-		return false
-	}
-	return item.Category == "image" || item.Category == "embedding" ||
-		len(item.Input) != 0 && !slices.Contains(item.Input, "text") ||
-		len(item.Output) != 0 && !slices.Contains(item.Output, "text")
 }

@@ -48,15 +48,15 @@ summary_model:
   reasoning_effort: low
 ```
 
-OpenAI-compatible 的目录使用手填 `models`。Codex OAuth 可以省略 `models`，或用手填项补充自动发现结果。两者按模型 ID 取并集。目录读取只请求模型目录，已知不支持对话的模型会隐藏，能力未知的模型会标记。发现失败时会显示手填项，并补充同一进程内上次成功发现的条目，沿用上次发现结果的条目标为「非最新」。
+OpenAI-compatible 的目录使用手填 `models`。Codex OAuth 可以省略 `models`，或用手填项补充自动发现结果。两者按模型 ID 取并集。目录读取只请求模型目录，不按模型名称、用途或对话能力过滤或标注条目。发现失败时会显示手填项，并补充同一进程内上次成功发现的条目，沿用上次发现结果的条目标为「非最新」。
 
-Ark Agent Plan 个人版需要配齐 `api_key`、`access_key_id` 和 `secret_access_key`，配置文件权限须为 `0600`。套餐 Key 只用于北京套餐推理端点 `https://ark.cn-beijing.volces.com/api/plan/v3`。IAM AK/SK 只用于签名发送到北京管理端点的目录、订阅和用量请求。端点由后端固定。目录按个人版发现模型，可用 `models` 补充并按原始 ID 去重。已知非对话模型会隐藏，目录不验证模型是否可由当前档位调用。管理接口暂时失败时，已配置的推理连接仍可使用。
+Ark Agent Plan 个人版需要配齐 `api_key`、`access_key_id` 和 `secret_access_key`，配置文件权限须为 `0600`。套餐 Key 只用于北京套餐推理端点 `https://ark.cn-beijing.volces.com/api/plan/v3`。IAM AK/SK 只用于签名发送到北京管理端点的目录、订阅和用量请求。端点由后端固定。目录按个人版发现模型，可用 `models` 补充并按原始 ID 去重。管理接口暂时失败时，已配置的推理连接仍可使用。
 
 GitHub Copilot 供应商填写 `backend: github-copilot`，通过 CLI 对该供应商完成设备码登录。模型目录与配额来自当前登录账号。见 [GitHub Copilot 配置与登录](github-copilot.md)。
 
 Google Gemini 供应商填写 `backend: google-gemini` 和 AI Studio 签发的 `api_key`，配置文件权限须为 `0600`。后端固定使用 Gemini Developer API，密钥随 `x-goog-api-key` 请求头发送，无需 Vertex AI、ADC、项目或区域配置。
 
-Gemini 目录分页读取支持 `generateContent` 的候选对话模型，隐藏已知的图像生成、音频、嵌入和其他专用模型。可选的手填 `models` 与发现结果合并去重，`models/` 前缀会去除。若发现失败，菜单仍显示可用的手填项和上次成功发现的条目，并提示发现失败。使用 `studio/模型ID` 可显式配置全局对话或摘要模型。
+Gemini 目录分页列出模型 ID，包括图像生成、音频、嵌入等专用模型。可选的手填 `models` 与发现结果合并去重，`models/` 前缀会去除。若发现失败，菜单仍显示可用的手填项和上次成功发现的条目，并提示发现失败。使用 `studio/模型ID` 可显式配置全局对话或摘要模型。
 
 Gemini 使用流式推理、原生图片和现有工具权限。同一轮工具续接按原顺序重放服务返回的签名部件。新轮次沿用可见对话与工具结果记录，已保存的工具轮以历史文本提供给 Gemini。签名仅在当前轮的 Gemini 推理过程中保留。Gemini 原生图片请求同时受配置的字节限制与后端 20,000,000 字节上限约束。
 

@@ -27,7 +27,7 @@ const (
 
 var (
 	geminiKey = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
-	geminiID  = regexp.MustCompile(`^gemini-[a-z0-9][a-z0-9.-]*$`)
+	geminiID  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
 )
 
 // Gemini connects to the fixed Gemini Developer API endpoint.
@@ -48,27 +48,19 @@ func NewGemini(key string, client *http.Client) (*Gemini, error) {
 	return &Gemini{key: key, http: c}, nil
 }
 
-// ChatModelID normalizes the API's resource name and excludes specialized models.
-func (g *Gemini) ChatModelID(name string) string {
+// ModelID normalizes the API's resource name to a single safe path segment.
+func (g *Gemini) ModelID(name string) string {
 	id := strings.TrimPrefix(strings.TrimSpace(name), "models/")
 	if !geminiID.MatchString(id) || strings.Contains(id, g.key) {
 		return ""
-	}
-	for _, marker := range []string{
-		"-embedding", "-embed-", "-image", "-tts", "-audio", "-live", "-robotics",
-		"-computer-use", "-deep-research", "-aqa", "-realtime", "-video", "-vision",
-	} {
-		if strings.Contains(id, marker) {
-			return ""
-		}
 	}
 	return id
 }
 
 func (g *Gemini) NewModel(name, prompt string) (*OpenAI, error) {
-	name = g.ChatModelID(name)
+	name = g.ModelID(name)
 	if name == "" {
-		return nil, errors.New("invalid Gemini chat model ID")
+		return nil, errors.New("invalid Gemini model ID")
 	}
 	return &OpenAI{gemini: g, name: name, prompt: prompt, textCounter: texttokens.Default()}, nil
 }
@@ -94,7 +86,7 @@ func (g *Gemini) request(ctx context.Context, method, path string, body []byte) 
 }
 
 func (g *Gemini) DiscoverModels(ctx context.Context) ([]CatalogEntry, error) {
-	ids := make(map[string]ChatCapability)
+	ids := make(map[string]bool)
 	tokens := make(map[string]bool)
 	var token string
 	for range geminiCatalogPages {
@@ -103,19 +95,15 @@ func (g *Gemini) DiscoverModels(ctx context.Context) ([]CatalogEntry, error) {
 			return nil, err
 		}
 		for _, listed := range page.Models {
-			if id := g.ChatModelID(listed.Name); id != "" {
-				chat := ChatUnsupported
-				if slices.Contains(listed.Methods, "generateContent") {
-					chat = ChatSupported
-				}
-				ids[id] = max(ids[id], chat)
+			if id := g.ModelID(listed.Name); id != "" {
+				ids[id] = true
 			}
 		}
 		token = page.Next
 		if token == "" {
 			entries := make([]CatalogEntry, 0, len(ids))
-			for id, chat := range ids {
-				entries = append(entries, CatalogEntry{ID: id, Chat: chat})
+			for id := range ids {
+				entries = append(entries, CatalogEntry{ID: id})
 			}
 			slices.SortFunc(entries, func(a, b CatalogEntry) int { return strings.Compare(a.ID, b.ID) })
 			return entries, nil
@@ -130,8 +118,7 @@ func (g *Gemini) DiscoverModels(ctx context.Context) ([]CatalogEntry, error) {
 
 type geminiModelPage struct {
 	Models []struct {
-		Name    string   `json:"name"`
-		Methods []string `json:"supportedGenerationMethods"`
+		Name string `json:"name"`
 	} `json:"models"`
 	Next string `json:"nextPageToken"`
 }
