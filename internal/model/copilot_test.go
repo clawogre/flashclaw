@@ -138,6 +138,35 @@ func TestCopilotDeviceLoginAndAccountState(t *testing.T) {
 	}
 }
 
+func TestCopilotDuplicateCatalogIDs(t *testing.T) {
+	m := copilotCatalogModel{ID: "gpt-fixture", Endpoints: []string{copilotResponsesPath}}
+	m.Capabilities.Supports.Tools = true
+	hidden, disabled := m, m
+	hidden.Picker = new(false)
+	disabled.Policy.State = "disabled"
+	for _, tc := range []struct {
+		name              string
+		rows              []copilotCatalogModel
+		visible, callable bool
+	}{
+		{"identical", []copilotCatalogModel{m, m}, true, true},
+		{"hidden first", []copilotCatalogModel{hidden, m}, false, false},
+		{"hidden last", []copilotCatalogModel{m, hidden}, false, false},
+		{"conflicting capability", []copilotCatalogModel{m, disabled}, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			api := copilotAccountAPI{token: fixtureCopilotToken, models: tc.rows}
+			_, visible := api.visibleModels()[m.ID]
+			assert.Equal(t, tc.visible, visible)
+			route := api.inferenceRoute(m.ID)
+			assert.Equal(t, tc.callable, route != nil)
+			if route != nil {
+				assert.Equal(t, copilotResponsesPath, route.endpoint)
+			}
+		})
+	}
+}
+
 func TestCopilotInferenceProtocols(t *testing.T) {
 	type fixture struct {
 		id, path, firstStream, finalStream, toolResult string

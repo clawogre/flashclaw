@@ -292,19 +292,19 @@ func (s *CopilotSession) liveCatalog(ctx context.Context) (copilotAccountAPI, er
 	return api, nil
 }
 
-func (a copilotAccountAPI) visibleModels() map[string]copilotCatalogModel {
-	selected := make(map[string]copilotCatalogModel)
-	seen := make(map[string]bool)
+func (a copilotAccountAPI) visibleModels() map[string][]copilotCatalogModel {
+	groups := make(map[string][]copilotCatalogModel)
 	for _, entry := range a.models {
-		if !seen[entry.ID] && copilotModelID.MatchString(entry.ID) && !strings.Contains(entry.ID, a.token) &&
-			(entry.Object == "" || entry.Object == "model") && (entry.Picker == nil || *entry.Picker) {
-			selected[entry.ID] = entry
-		} else {
-			delete(selected, entry.ID)
+		if !copilotModelID.MatchString(entry.ID) || strings.Contains(entry.ID, a.token) || (entry.Object != "" && entry.Object != "model") {
+			continue
 		}
-		seen[entry.ID] = true
+		groups[entry.ID] = append(groups[entry.ID], entry)
 	}
-	return selected
+	// A duplicate is one menu choice. An explicit hide wins regardless of order.
+	maps.DeleteFunc(groups, func(_ string, rows []copilotCatalogModel) bool {
+		return slices.ContainsFunc(rows, func(m copilotCatalogModel) bool { return m.Picker != nil && !*m.Picker })
+	})
+	return groups
 }
 
 func (s *CopilotSession) DiscoverModels(ctx context.Context) ([]CatalogEntry, error) {

@@ -42,16 +42,28 @@ func (p *OpenAI) resolveCopilot(ctx context.Context) (*OpenAI, error) {
 	if err != nil {
 		return nil, err
 	}
-	entry, ok := api.visibleModels()[p.name]
-	endpoint := entry.protocol()
-	if !ok || endpoint == "" {
+	route := api.inferenceRoute(p.name)
+	if route == nil {
 		return nil, errors.Join(conversation.ErrTopicModelUnavailable, ErrModelNotFound)
 	}
 	resolved := *p
 	resolved.copilot = nil
-	resolved.copilotInference = &copilotInference{session: p.copilot, origin: api.origin, token: api.token,
-		endpoint: endpoint, maxOutput: entry.Capabilities.Limits.Output, vision: entry.Capabilities.Supports.Vision}
+	route.session = p.copilot
+	resolved.copilotInference = route
 	return &resolved, nil
+}
+
+// Resolve duplicate rows only when they agree on the usable wire protocol and its limits.
+func (a copilotAccountAPI) inferenceRoute(id string) *copilotInference {
+	var route *copilotInference
+	for _, m := range a.visibleModels()[id] {
+		next := copilotInference{origin: a.origin, token: a.token, endpoint: m.protocol(), maxOutput: m.Capabilities.Limits.Output, vision: m.Capabilities.Supports.Vision}
+		if next.endpoint == "" || route != nil && *route != next {
+			return nil
+		}
+		route = &next
+	}
+	return route
 }
 
 type copilotObject map[string]any
