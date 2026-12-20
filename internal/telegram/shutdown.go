@@ -177,6 +177,8 @@ func previewInput(text, caption string, item incoming) string {
 		return "视频"
 	case "voice":
 		return "语音"
+	case "audio":
+		return "音频"
 	}
 	if item.callback != nil {
 		return "按钮"

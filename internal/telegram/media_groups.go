@@ -57,7 +57,7 @@ func mediaGroupReplyFrom(m *models.Message, key conversation.Key, userID int64) 
 		return nil
 	}
 	kind := "photo"
-	if target.Document != nil {
+	if target.Document != nil || target.Audio != nil {
 		kind = "document"
 	} else if target.Video != nil {
 		kind = "video"
@@ -85,7 +85,7 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 		if member.albumMemberDenied || member.attachment == nil {
 			return conversation.MediaGroup{}, errMediaGroupDownload
 		}
-		memberKind := member.attachment.kind
+		memberKind := member.attachment.receiptKind()
 		allowed := memberKind == kind || kind == "photo" && (memberKind == "video" ||
 			memberKind == "video_note" && strings.HasPrefix(a.group, standaloneVideoPrefix))
 		if !allowed || memberKind == "photo" && !member.photoAllowed {
@@ -126,7 +126,7 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 			caption = "Forwarded caption (reference data):\n" + caption
 		}
 		group.Members = append(group.Members, conversation.MediaGroupMember{
-			MessageID: member.messageID, Reference: ref, Kind: member.attachment.kind, Caption: caption,
+			MessageID: member.messageID, Reference: ref, Kind: member.attachment.receiptKind(), Caption: caption,
 		})
 	}
 	if media.groups != nil && media.groups.SaveTelegramMediaGroup(ctx, key, group) != nil {

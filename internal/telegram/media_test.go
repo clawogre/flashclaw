@@ -831,3 +831,97 @@ func (r *countedMediaResponse) Close() error {
 	*r.closed = true
 	return nil
 }
+
+func TestTelegramNativeAudioInbound(t *testing.T) {
+	const user, chat, topic = 42, -123, 7
+	const body = "synthetic audio bytes"
+	key := conversation.Key{ChatID: chat, ThreadID: topic}
+	ctx := t.Context()
+	_, channels := storetest.Open(t, t.TempDir())
+	lane := bindTestTopic(t, channels, user, key)
+	calls := 0
+	b := attachmentTestBot(t, func(method string, r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		if method != "getFile" {
+			return nil, fmt.Errorf("unexpected method %s", method)
+		}
+		calls++
+		telegramOK(w, models.File{FilePath: "music/file_12.mp3", FileSize: int64(len(body))})
+		return w.Result(), nil
+	})
+	media := newMediaTransport(t.TempDir(), &http.Client{Transport: finalReplyTransport(func(*http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		_, _ = w.WriteString(body)
+		return w.Result(), nil
+	})})
+	media.dataDir = lane.DataDirectory()
+	groups := scopedMediaGroups{session: lane, userID: user}
+	media.groups = groups
+	message := func(i int, name, caption string) *models.Message {
+		m := update(int64(i), i, topic, chat, user, "").Message
+		m.Audio = &models.Audio{FileID: fmt.Sprint(i), FileSize: int64(len(body)), FileName: name}
+		m.Caption = caption
+		return m
+	}
+	routed := func(m *models.Message) incoming {
+		t.Helper()
+		k, item, ok := route(m, chat, user, 100, "", nil)
+		require.True(t, ok)
+		require.Equal(t, key, k)
+		require.NotNil(t, item.attachment)
+		require.Equal(t, "audio", item.attachment.kind)
+		return item
+	}
+	for i, tc := range []struct{ name, caption, want string }{{"录音.m4a", "", "录音.m4a"}, {"", "请听这段", "file_12.mp3"}} {
+		item := routed(message(i+1, tc.name, tc.caption))
+		text, err := groups.receiveAttachment(ctx, b, media, key, item)
+		require.NoError(t, err)
+		_, raw, ok := strings.Cut(text, "\n")
+		require.True(t, ok)
+		var data struct{ Path, Type, Caption string }
+		require.NoError(t, json.Unmarshal([]byte(raw), &data))
+		assert.Equal(t, "audio", data.Type)
+		assert.Equal(t, tc.caption, data.Caption)
+		assert.Equal(t, tc.want, filepath.Base(data.Path))
+		saved, err := os.ReadFile(data.Path)
+		require.NoError(t, err)
+		assert.Equal(t, body, string(saved))
+		assert.NotContains(t, text, body)
+		again, err := groups.receiveAttachment(ctx, b, media, key, item)
+		require.NoError(t, err)
+		assert.Equal(t, text, again)
+		assert.Equal(t, i+1, calls)
+	}
+	tooLarge := message(3, "large.mp3", "")
+	tooLarge.Audio.FileSize = maxDownloadBytes + 1
+	_, err := groups.receiveAttachment(ctx, b, media, key, routed(tooLarge))
+	require.ErrorIs(t, err, errReceiveMedia)
+	reason, detail := turnErrorDetails(err)
+	assert.Equal(t, "telegram_attachment_unavailable", reason)
+	assert.Contains(t, detail, "20 MiB")
+	assert.Equal(t, 2, calls)
+	q := newTopicInbox()
+	var target *models.Message
+	for _, i := range []int{5, 4} {
+		target = message(i, fmt.Sprintf("%d.mp3", i), fmt.Sprintf("track %d", i))
+		target.MediaGroupID = "audio-group"
+		item := routed(target)
+		require.Equal(t, inboxAccepted, q.admit(item, time.Now().Add(-time.Second)))
+	}
+	album := q.pop().album
+	require.NotNil(t, album)
+	group, err := album.stage(ctx, b, media, key)
+	require.NoError(t, err)
+	require.Len(t, group.Members, 2)
+	assert.Equal(t, "track 4", group.Members[0].Caption)
+	assert.Equal(t, "5.mp3", filepath.Base(group.Members[1].Reference))
+	reply := update(6, 6, topic, chat, user, "比较两段录音").Message
+	reply.ReplyToMessage = target
+	_, item, ok := route(reply, chat, user, 100, "", nil)
+	require.True(t, ok)
+	require.NotNil(t, item.groupReply)
+	restored, err := media.restoreGroup(ctx, key, *item.groupReply)
+	require.NoError(t, err)
+	assert.Equal(t, group, restored)
+	assert.Equal(t, 4, calls)
+}

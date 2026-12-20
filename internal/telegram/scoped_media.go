@@ -150,7 +150,7 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 	}
 	var text string
 	if group.ID != "" {
-		if len(group.Members) != 1 || group.Kind != item.attachment.kind {
+		if len(group.Members) != 1 || group.Kind != item.attachment.receiptKind() {
 			return "", errReceiveMedia
 		}
 		text = attachmentText(group.Members[0].Reference, item.attachment)
@@ -171,8 +171,8 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 		caption, _ := quoteEventInput(item.attachment.caption)
 		stage = "save_receipt"
 		err = s.SaveTelegramMediaGroup(ctx, key, conversation.MediaGroup{
-			ID: standaloneVideoPrefix + strconv.Itoa(item.messageID), Kind: item.attachment.kind, UserID: item.mediaSenderID,
-			Members: []conversation.MediaGroupMember{{MessageID: item.messageID, Kind: item.attachment.kind, Reference: path, Caption: caption}},
+			ID: standaloneVideoPrefix + strconv.Itoa(item.messageID), Kind: item.attachment.receiptKind(), UserID: item.mediaSenderID,
+			Members: []conversation.MediaGroupMember{{MessageID: item.messageID, Kind: item.attachment.receiptKind(), Reference: path, Caption: caption}},
 		})
 		if err != nil {
 			return "", errReceiveMedia

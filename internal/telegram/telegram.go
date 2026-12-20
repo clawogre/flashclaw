@@ -550,14 +550,14 @@ func route(m *models.Message, chatID, userID, botID int64, command contextComman
 	if a != nil && isVideoAttachment(a.kind) {
 		item.albumMemberDenied = !visualMessageSender(m)
 	}
-	if (len(m.Photo) != 0 || m.Video != nil || m.Document != nil) && m.MediaGroupID != "" {
+	if (len(m.Photo) != 0 || m.Video != nil || m.Document != nil || m.Audio != nil) && m.MediaGroupID != "" {
 		if len(m.MediaGroupID) > 128 || strings.HasPrefix(m.MediaGroupID, standaloneVideoPrefix) {
 			return conversation.Key{}, incoming{}, false
 		}
 		item.albumGroup = m.MediaGroupID
 		item.albumKind = "photo"
 		item.albumMemberDenied = !visualMessageSender(m)
-		if m.Document != nil {
+		if m.Document != nil || m.Audio != nil {
 			item.albumKind = "document"
 		}
 	}
@@ -1176,7 +1176,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			}
 		}
 	} else if item.attachment != nil {
-		if groups, ok := media.scopedGroups(); ok && (item.attachment.kind == "document" || item.attachment.kind == "voice") {
+		if groups, ok := media.scopedGroups(); ok && (item.attachment.receiptKind() == "document" || item.attachment.kind == "voice") {
 			item.text, err = groups.receiveAttachment(turnCtx, b, media, k, item)
 		} else {
 			item.text, err = media.receive(turnCtx, b, item.attachment)
