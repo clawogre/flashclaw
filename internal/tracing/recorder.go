@@ -139,7 +139,7 @@ func remoteTarget(cfg config.Tracing, generic bool) (string, http.Header, error)
 	headers := make(http.Header)
 	if !generic {
 		if u.RawPath != "" || !strings.HasSuffix(u.Path, tracesPath) {
-			return "", nil, errors.New("Langfuse tracing.endpoint must end in /api/public/otel/v1/traces")
+			return "", nil, errors.New("tracing.endpoint for Langfuse must end in /api/public/otel/v1/traces")
 		}
 		if !validKey(cfg.PublicKey) || !validKey(cfg.SecretKey) || strings.Contains(cfg.PublicKey, ":") {
 			return "", nil, errors.New("tracing.public_key and tracing.secret_key must be valid single-line Langfuse keys")
