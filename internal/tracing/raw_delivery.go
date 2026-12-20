@@ -42,13 +42,13 @@ func runRawDelivery(ctx context.Context, queue deliveryQueue, upload func(contex
 		if diagnostic.httpStatus != 0 {
 			fields = append(fields, zap.Int("http_status", diagnostic.httpStatus))
 		}
-		log.Error("Langfuse upload retry window expired", fields...)
+		log.Error("Trace export upload retry window expired", fields...)
 	}
 	for ctx.Err() == nil {
 		row, err := queue.Take(ctx)
 		if err != nil {
 			if ctx.Err() == nil && !errors.Is(err, diskfifo.ErrDrained) {
-				log.Error("Langfuse queue read failed", zap.String("reason", "disk_queue_error"))
+				log.Error("Trace export queue read failed", zap.String("reason", "disk_queue_error"))
 			}
 			return
 		}
@@ -72,12 +72,12 @@ func runRawDelivery(ctx context.Context, queue deliveryQueue, upload func(contex
 			delete(retries, key)
 			continue
 		case errors.Is(err, errRawTraceFieldTooLarge):
-			log.Error("Langfuse trace did not fit in one field", zap.String("row_sha256", hex.EncodeToString(key[:])))
+			log.Error("Trace export trace did not fit in one field", zap.String("row_sha256", hex.EncodeToString(key[:])))
 			delete(retries, key)
 			continue
 		case ctx.Err() != nil:
 			if queue.PutBack(row) != nil {
-				log.Error("Langfuse retry enqueue failed")
+				log.Error("Trace export retry enqueue failed")
 			}
 			return
 		}
@@ -91,7 +91,7 @@ func runRawDelivery(ctx context.Context, queue deliveryQueue, upload func(contex
 			continue
 		}
 		if err := queue.PutBack(row); err != nil {
-			log.Error("Langfuse retry enqueue failed", zap.String("row_sha256", hex.EncodeToString(key[:])), zap.String("reason", "disk_queue_error"))
+			log.Error("Trace export retry enqueue failed", zap.String("row_sha256", hex.EncodeToString(key[:])), zap.String("reason", "disk_queue_error"))
 			delete(retries, key)
 			continue
 		}

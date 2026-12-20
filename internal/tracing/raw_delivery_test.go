@@ -84,7 +84,7 @@ func TestRawDeliveryStopsAtFiveMinutesAndKeepsGoing(t *testing.T) {
 			assert.Less(t, time.Since(started), retryWindow)
 			return errors.New("unavailable")
 		}, zap.New(core))
-		require.Equal(t, 1, logs.FilterMessage("Langfuse upload retry window expired").Len())
+		require.Equal(t, 1, logs.FilterMessage("Trace export upload retry window expired").Len())
 		require.Empty(t, q.priority)
 		require.Empty(t, q.regular)
 	})
@@ -96,8 +96,8 @@ func TestRawDeliverySkipsRejectedFieldsAndFailedPutBack(t *testing.T) {
 		upload, put   error
 		putCalls      int
 	}{
-		{"oversize", "Langfuse trace did not fit in one field", errRawTraceFieldTooLarge, nil, 0},
-		{"disk full", "Langfuse retry enqueue failed", errors.New("unavailable"), errors.New("disk full"), 1},
+		{"oversize", "Trace export trace did not fit in one field", errRawTraceFieldTooLarge, nil, 0},
+		{"disk full", "Trace export retry enqueue failed", errors.New("unavailable"), errors.New("disk full"), 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

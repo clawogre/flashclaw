@@ -32,35 +32,35 @@ func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (*diskfifo.Qu
 	}
 	parent, err := filepath.EvalSymlinks(parent)
 	if err != nil {
-		return nil, nil, errors.New("resolve Langfuse spool parent")
+		return nil, nil, errors.New("resolve trace spool parent")
 	}
 	root, err := os.OpenRoot(parent)
 	if err != nil {
-		return nil, nil, errors.New("open Langfuse spool parent")
+		return nil, nil, errors.New("open trace spool parent")
 	}
 	defer root.Close()
 	data := root
 	if dataDir == "" {
 		if err := root.Mkdir("data", 0700); err != nil && !errors.Is(err, os.ErrExist) {
-			return nil, nil, errors.New("create Langfuse data directory")
+			return nil, nil, errors.New("create trace data directory")
 		}
 		handle, err := root.OpenFile("data", syscall.O_DIRECTORY|syscall.O_NOFOLLOW|os.O_RDONLY, 0)
 		if err != nil {
-			return nil, nil, errors.New("open Langfuse data directory")
+			return nil, nil, errors.New("open trace data directory")
 		}
 		defer handle.Close()
 		data, err = root.OpenRoot("data")
 		if err != nil {
-			return nil, nil, errors.New("anchor Langfuse data directory")
+			return nil, nil, errors.New("anchor trace data directory")
 		}
 		defer data.Close()
 		info, statErr := handle.Stat()
 		actual, rootErr := data.Stat(".")
 		if statErr != nil || rootErr != nil || !os.SameFile(info, actual) {
-			return nil, nil, errors.New("detected replacement of Langfuse data directory")
+			return nil, nil, errors.New("detected replacement of trace data directory")
 		}
 	}
-	const queueName = "langfuse-observations"
+	const queueName = "trace-export"
 	fifo, err := diskfifo.Open(data, queueName, diskfifo.Config{
 		MaxBytesPerFile: 1 << 30, MinMessage: 1, MaxMessage: maxExportBytes,
 		SyncEvery: 1, SyncTimeout: time.Second,
@@ -70,12 +70,12 @@ func openTraceSpool(workspace, dataDir string, logger *zap.Logger) (*diskfifo.Qu
 	}
 	return fifo, func() {
 		if fifo.Close() != nil {
-			logger.Error("Langfuse disk queue close failed")
+			logger.Error("trace disk queue close failed")
 		}
 	}, nil
 }
 
-func uploadOTLP(ctx context.Context, client *http.Client, endpoint, auth string, row []byte) error {
+func uploadOTLP(ctx context.Context, client *http.Client, endpoint string, headers http.Header, row []byte) error {
 	var compressed bytes.Buffer
 	writer := gzip.NewWriter(&compressed)
 	_, writeErr := writer.Write(row)
@@ -86,11 +86,10 @@ func uploadOTLP(ctx context.Context, client *http.Client, endpoint, auth string,
 	if err != nil {
 		return err
 	}
+	req.Header = headers.Clone()
 	req.Header.Set("User-Agent", "OTel OTLP Exporter Go/"+otlptrace.Version())
 	req.Header.Set("Content-Type", "application/x-protobuf")
 	req.Header.Set("Content-Encoding", "gzip")
-	req.Header.Set("Authorization", "Basic "+auth)
-	req.Header.Set("X-Langfuse-Ingestion-Version", "4")
 	resp, err := client.Do(req)
 	if err != nil {
 		return err

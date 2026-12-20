@@ -368,8 +368,10 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 			break
 		}
 		attempt.StreamFrame(arrived, envelope.Type, data.Len())
-		if attempt != nil {
-			c.collectUsage(attempt, envelope.Type, data.Bytes())
+		if attempt != nil || generation.GenAIEnabled() {
+			raw := c.frameUsage(envelope.Type, data.Bytes())
+			attempt.Usage(raw)
+			generation.GenAIStreamUsage(raw, c.endpoint == copilotMessagesPath)
 		}
 		generation.FirstEvent()
 		switch envelope.Type {
@@ -401,9 +403,9 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 	return openAIChoice{}, errCopilotStream
 }
 
-// collectUsage reads only the usage locations defined by the selected protocol,
+// frameUsage reads only the usage locations defined by the selected protocol,
 // independently of frame debug logging.
-func (c *copilotInference) collectUsage(attempt *servicelog.InferenceAttempt, event string, data []byte) {
+func (c *copilotInference) frameUsage(event string, data []byte) json.RawMessage {
 	// TODO: map any Copilot-specific extensions once their contract is verified.
 	switch c.endpoint {
 	case copilotResponsesPath:
@@ -415,7 +417,7 @@ func (c *copilotInference) collectUsage(attempt *servicelog.InferenceAttempt, ev
 				} `json:"response"`
 			}
 			if json.Unmarshal(data, &frame) == nil {
-				attempt.Usage(frame.Response.Usage)
+				return frame.Response.Usage
 			}
 		}
 	case copilotMessagesPath:
@@ -427,17 +429,18 @@ func (c *copilotInference) collectUsage(attempt *servicelog.InferenceAttempt, ev
 				} `json:"message"`
 			}
 			if json.Unmarshal(data, &frame) == nil {
-				attempt.Usage(frame.Message.Usage)
+				return frame.Message.Usage
 			}
 		case "message_delta":
 			var frame struct {
 				Usage json.RawMessage `json:"usage"`
 			}
 			if json.Unmarshal(data, &frame) == nil {
-				attempt.Usage(frame.Usage)
+				return frame.Usage
 			}
 		}
 	}
+	return nil
 }
 
 func copilotChoice(text string, calls []openAIToolCall) (openAIChoice, error) {

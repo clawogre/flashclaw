@@ -20,6 +20,7 @@ import (
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/trace"
 	"go.uber.org/zap"
+	"golang.org/x/net/http/httpguts"
 
 	"flashclaw/internal/config"
 	"flashclaw/internal/servicelog"
@@ -33,6 +34,7 @@ const (
 )
 
 type Recorder struct {
+	genericOTLP      bool
 	provider         *sdktrace.TracerProvider
 	tracer           trace.Tracer
 	queue            *exportQueue
@@ -55,9 +57,9 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	if logger == nil {
 		logger = zap.NewNop()
 	}
-	local, langfuse := false, cfg.Outputs == nil
+	local, langfuse, otlp := false, cfg.Outputs == nil, false
 	if cfg.Outputs != nil && len(cfg.Outputs) == 0 {
-		return nil, errors.New("tracing.outputs must contain local or langfuse")
+		return nil, errors.New("tracing.outputs must contain local, langfuse or otlp")
 	}
 	for _, output := range cfg.Outputs {
 		switch output {
@@ -65,11 +67,16 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 			local = true
 		case "langfuse":
 			langfuse = true
+		case "otlp":
+			otlp = true
 		default:
-			return nil, errors.New("tracing.outputs supports only local and langfuse")
+			return nil, errors.New("tracing.outputs supports only local, langfuse and otlp")
 		}
 	}
-	r := &Recorder{captureRawBodies: cfg.CaptureRawBodies}
+	if langfuse && otlp {
+		return nil, errors.New("tracing.outputs selects more than one remote output")
+	}
+	r := &Recorder{genericOTLP: otlp, captureRawBodies: cfg.CaptureRawBodies}
 	options := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
@@ -77,15 +84,17 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 			AttributeValueLengthLimit: -1, AttributeCountLimit: -1, EventCountLimit: -1, AttributePerEventCountLimit: -1,
 		}),
 	}
-	if langfuse {
-		queue, httpClient, err := newLangfuse(cfg, workspace, dataDir, logger, client)
+	if langfuse || otlp {
+		queue, httpClient, err := newRemote(cfg, otlp, workspace, dataDir, logger, client)
 		if err != nil {
 			return nil, err
 		}
 		r.queue, r.client = queue, httpClient
 		options = append(options, sdktrace.WithSpanProcessor(queue))
-		hostname, _ := os.Hostname()
-		r.deployment = deploymentAttributes(buildVersion, hostname)
+		if langfuse {
+			hostname, _ := os.Hostname()
+			r.deployment = deploymentAttributes(buildVersion, hostname)
+		}
 	}
 	if local {
 		r.local = newLocalSink(os.TempDir(), processStartedAt, logger)
@@ -95,20 +104,11 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	return r, nil
 }
 
-func newLangfuse(cfg config.Tracing, workspace, dataDir string, logger *zap.Logger, client *http.Client) (*exportQueue, *http.Client, error) {
-	endpoint := strings.TrimSpace(cfg.Endpoint)
-	if endpoint == "" {
-		endpoint = defaultEndpoint
+func newRemote(cfg config.Tracing, generic bool, workspace, dataDir string, logger *zap.Logger, client *http.Client) (*exportQueue, *http.Client, error) {
+	endpoint, headers, err := remoteTarget(cfg, generic)
+	if err != nil {
+		return nil, nil, err
 	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
-		u.Fragment != "" || u.RawPath != "" || !strings.HasSuffix(u.Path, tracesPath) {
-		return nil, nil, errors.New("tracing.endpoint must be an HTTPS OTLP traces URL ending in /api/public/otel/v1/traces without credentials, query or fragment")
-	}
-	if !validKey(cfg.PublicKey) || !validKey(cfg.SecretKey) || strings.Contains(cfg.PublicKey, ":") {
-		return nil, nil, errors.New("tracing.public_key and tracing.secret_key must be valid single-line Langfuse keys")
-	}
-	auth := base64.StdEncoding.EncodeToString([]byte(cfg.PublicKey + ":" + cfg.SecretKey))
 	transport := &http.Transport{ForceAttemptHTTP2: true, IdleConnTimeout: 30 * time.Second, MaxIdleConnsPerHost: 1, MaxResponseHeaderBytes: 64 << 10}
 	httpClient := http.Client{Transport: transport}
 	if client != nil {
@@ -122,9 +122,47 @@ func newLangfuse(cfg config.Tracing, workspace, dataDir string, logger *zap.Logg
 		return nil, nil, err
 	}
 	queue := newExportQueue(fifo, release, func(ctx context.Context, row []byte) error {
-		return uploadOTLP(ctx, &httpClient, endpoint, auth, row)
+		return uploadOTLP(ctx, &httpClient, endpoint, headers, row)
 	}, logger)
 	return queue, &httpClient, nil
+}
+
+func remoteTarget(cfg config.Tracing, generic bool) (string, http.Header, error) {
+	endpoint := strings.TrimSpace(cfg.Endpoint)
+	if !generic && endpoint == "" {
+		endpoint = defaultEndpoint
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || strings.Contains(endpoint, "#") {
+		return "", nil, errors.New("tracing.endpoint must be a complete HTTPS traces URL without credentials, query or fragment")
+	}
+	headers := make(http.Header)
+	if !generic {
+		if u.RawPath != "" || !strings.HasSuffix(u.Path, tracesPath) {
+			return "", nil, errors.New("Langfuse tracing.endpoint must end in /api/public/otel/v1/traces")
+		}
+		if !validKey(cfg.PublicKey) || !validKey(cfg.SecretKey) || strings.Contains(cfg.PublicKey, ":") {
+			return "", nil, errors.New("tracing.public_key and tracing.secret_key must be valid single-line Langfuse keys")
+		}
+		headers.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(cfg.PublicKey+":"+cfg.SecretKey)))
+		headers.Set("X-Langfuse-Ingestion-Version", "4")
+	} else {
+		for k, v := range cfg.Headers {
+			if !httpguts.ValidHeaderFieldName(k) || !httpguts.ValidHeaderFieldValue(v) {
+				return "", nil, errors.New("invalid OTLP request header")
+			}
+			key := http.CanonicalHeaderKey(k)
+			switch key {
+			case "Content-Type", "Content-Encoding", "Host", "Content-Length", "Transfer-Encoding", "Connection", "Trailer", "Upgrade", "User-Agent":
+				return "", nil, errors.New("OTLP request header conflicts with transport")
+			}
+			if _, exists := headers[key]; exists {
+				return "", nil, errors.New("duplicate OTLP request header")
+			}
+			headers.Set(key, v)
+		}
+	}
+	return endpoint, headers, nil
 }
 
 func validKey(key string) bool {
@@ -151,7 +189,7 @@ func Enabled(ctx context.Context) bool {
 // UsesLangfuse reports whether this context needs Langfuse display labels.
 func UsesLangfuse(ctx context.Context) bool {
 	recorder, _ := ctx.Value(recorderKey{}).(*Recorder)
-	return recorder != nil && recorder.queue != nil
+	return recorder != nil && recorder.queue != nil && !recorder.genericOTLP
 }
 
 // CleanTraceName normalizes and bounds a display label before persisting or exporting it.
@@ -248,7 +286,11 @@ func (recorder *Recorder) startTurn(ctx context.Context, kind, id, name, suffix 
 	} else {
 		name += suffix
 	}
-	span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, name))
+	if recorder.genericOTLP {
+		span.SetAttributes(attribute.String("flashclaw.turn_id", id))
+	} else {
+		span.SetAttributes(attribute.String(metadata+"turn_id", id), attribute.String(traceName, name))
+	}
 	turn := &Turn{span: span, now: now, id: id, name: name, start: start}
 	if recorder.local != nil {
 		turn.local = recorder.local.start(start, id, span.SpanContext(), kind)

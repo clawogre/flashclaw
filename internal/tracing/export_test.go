@@ -148,7 +148,7 @@ func TestOTLPSizeRejectionDoesNotRetry(t *testing.T) {
 	root.End(nil)
 	recorder.Close()
 	assert.Equal(t, 1, calls)
-	assert.Equal(t, 1, logs.FilterMessage("Langfuse trace did not fit in one field").Len())
+	assert.Equal(t, 1, logs.FilterMessage("Trace export trace did not fit in one field").Len())
 }
 
 func TestTracingConfigRejectsCredentialBearingEndpoint(t *testing.T) {
@@ -177,5 +177,5 @@ func TestTraceIngressFullReportsError(t *testing.T) {
 		span.End()
 	}
 	assert.Len(t, q.spans, exportQueueSize)
-	assert.Equal(t, 1, logs.FilterMessage("Langfuse observation ingress enqueue failed").Len())
+	assert.Equal(t, 1, logs.FilterMessage("Trace export observation ingress enqueue failed").Len())
 }

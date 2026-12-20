@@ -123,7 +123,7 @@ Telegram 普通文档沿用暂存流程。本地图片与已暂存的图片文�
 
 ## 模型内容追踪
 
-`tracing.capture_content` 默认关闭。启用后可用 `tracing.outputs: [local]` 在本机临时目录记录模型回合，用 `[langfuse]` 发送到 Langfuse，或用 `[local, langfuse]` 同时输出。省略 `outputs` 时沿用 Langfuse 输出和启动校验。仅本地输出不需要 Langfuse 密钥或端点，也不初始化上传队列。原始正文默认省略，需保留适用后端的原始字节时显式设置 `tracing.capture_raw_bodies: true`。内容追踪也覆盖后台记忆请求。路径、可见数据、权限、保留与故障行为见[模型内容追踪](model-tracing.md)。
+`tracing.capture_content` 默认关闭。启用后可用 `tracing.outputs: [local]` 在本机临时目录记录模型回合，用 `[langfuse]` 或 `[otlp]` 选择一个远端，也可同时启用 `local`。`otlp` 使用完整的 HTTPS `endpoint` 和可选的 `headers`。省略 `outputs` 时沿用 Langfuse 输出和启动校验。仅本地输出不需要 Langfuse 密钥或端点，也不初始化上传队列。原始正文默认省略，需保留适用后端的原始字节时显式设置 `tracing.capture_raw_bodies: true`。内容追踪也覆盖后台记忆请求。路径、可见数据、权限、保留与故障行为见[模型内容追踪](model-tracing.md)。
 
 ## Telegram Bot
 
@@ -200,7 +200,7 @@ Bot 启动时输出一条 `Starting FlashClaw` 事件，包含 `version` 和 `co
 | `data/flashclaw.yaml` | 实际配置与 Telegram、模型、追踪等密钥；权限 `0600`，不进 Git |
 | `data/database/` | `flashclaw.sqlite3`、SQLite 边车、同级媒体和 Telegram 重启标记目录 |
 | `data/credentials/codex/` | 默认的 Codex OAuth 状态 |
-| `data/queue/langfuse-observations/` | Langfuse 主队列和重试队列 |
+| `data/queue/trace-export/` | 远端追踪 主队列和重试队列 |
 | `viking://user/default/resources/fc/` | OpenViking 中的自动记忆条目（非本地目录） |
 | `data/log/` | [本机服务日志](service-logs.md) |
 | `data/media/` | Telegram 既有工作区媒体路径 |
