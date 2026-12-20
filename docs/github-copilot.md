@@ -28,7 +28,7 @@ sudo -u flashclaw -H -- /usr/bin/flashclaw \
 
 ## 模型与用量
 
-- `/models` 按当前账号实时列出模型。首版支持目录明确列出的 GPT Responses（`/responses`）和 Claude Messages（`/v1/messages`），并检查目录中的可见性、策略和工具能力。打开菜单及保存选择只读取目录。目录加载失败时没有可选的缓存条目。
+- `/models` 按当前账号实时列出模型。尊重目录中显式关闭的 `model_picker_enabled`；未提供此字段的模型照常列出。不按对话或工具能力筛选。点选只保存，不重新查询目录或试聊。实际推理仍要求账号授权及已实现的协议（GPT Responses `/responses`、Claude Messages `/v1/messages`），不适用时报告错误，不换模型。目录加载失败时没有可选的缓存条目。
 - 话题切换只更新当前话题。下一轮使用新模型继续处理原有话题的文字历史和工具记录。全局默认与摘要设置沿用原有配置。
 - `/providers` 显示该登录账号返回的套餐和 Premium／Chat 剩余百分比。有明确时区的有效重置时间才显示。缺少比例会显示「无数据」，真实的零额度显示「剩余 0%」。这些指标只反映上游返回的配额快照。GitHub 的账单页面提供 AI Credits 与费用信息。
 

@@ -2,7 +2,6 @@ package telegram
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"time"
@@ -71,14 +70,10 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 		m.render(ctx, b, action.page, logger)
 	case "fixed", "follow":
 		if action.kind == "fixed" {
-			if err := chatcommands.ValidateFixed(ctx, m.source, action.value); err != nil {
+			if _, err := m.source.ResolveTopicModel(action.value); err != nil {
 				servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "telegram"), zap.Int64("chat_id", m.key.ChatID),
 					zap.Int("thread_id", m.key.ThreadID), zap.String("reason", "model_validation_failed"), zap.String("requested_model_ref", action.value))
-				_, detail := turnErrorDetails(err)
-				if errors.Is(err, chatcommands.ErrResolveChoice) {
-					detail = "所选模型不可用，请使用 /models 重选。"
-				}
-				m.send(ctx, b, detail, nil, logger)
+				m.send(ctx, b, "所选模型不可用，请使用 /models 重选。", nil, logger)
 				return
 			}
 		}

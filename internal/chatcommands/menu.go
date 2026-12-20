@@ -58,9 +58,6 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 	defer cancel()
 	entries, cached, err := source.ModelCatalog(load, id)
 	heading := "供应商 " + LimitLabel(ProviderLabel(source, id), 400)
-	if catalog, ok := source.(interface{ ModelCatalogNeedsDisclaimer(string) bool }); ok && catalog.ModelCatalogNeedsDisclaimer(id) {
-		heading += "\n目录未验证当前账号或档位能否调用这些模型。"
-	}
 	live, _ := source.(interface{ LiveModelCatalog(string) bool })
 	if err != nil {
 		if errors.Is(err, codex.ErrProxyAuthentication) || live != nil && live.LiveModelCatalog(id) {
@@ -77,41 +74,17 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 		}
 	}
 	if len(entries) == 0 {
-		heading += "\n此供应商没有可选的对话模型。"
-		if err == nil {
-			heading += "目录为空，或目录中的模型不支持对话。"
-		}
+		heading += "\n此供应商没有可选模型。"
 	}
 	var choices []Action
 	for _, entry := range entries {
 		label := LimitLabel(entry.ID, 48)
-		if entry.Chat == model.ChatUnknown {
-			label += " · 对话能力未知"
-		}
 		if entry.Stale {
 			label += " · 非最新"
 		}
 		choices = append(choices, Action{Label: label, Kind: "fixed", Value: id + "/" + entry.ID})
 	}
 	return heading, choices
-}
-
-var ErrResolveChoice = errors.New("cannot resolve the selected model")
-
-func ValidateFixed(ctx context.Context, source ModelSource, ref string) error {
-	if validator, ok := source.(interface {
-		ValidateTopicModelChoice(context.Context, string) error
-	}); ok {
-		load, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		if err := validator.ValidateTopicModelChoice(load, ref); err != nil {
-			return err
-		}
-	}
-	if _, err := source.ResolveTopicModel(ref); err != nil {
-		return ErrResolveChoice
-	}
-	return nil
 }
 
 func ProviderLabel(source any, id string) string {

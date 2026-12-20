@@ -82,7 +82,7 @@ func TestGeminiCatalog(t *testing.T) {
 		}
 		return w.Result(), nil
 	})
-	manual := g.ChatModelID(" models/gemini-manual ")
+	manual := g.ModelID(" models/gemini-manual ")
 	catalog := NewCatalog([]string{manual, "gemini-catalog-only"}, g.DiscoverModels)
 	fail = true
 	entries, cached, err := catalog.List(t.Context())
@@ -98,21 +98,17 @@ func TestGeminiCatalog(t *testing.T) {
 	require.NoError(t, err)
 	assert.False(t, cached)
 	assert.Equal(t, []string{"", "second+/="}, pages)
-	assert.Equal(t, []CatalogEntry{
-		{ID: "gemini-2.5-flash", Chat: ChatSupported},
-		{ID: "gemini-3-pro", Chat: ChatSupported},
-		{ID: "gemini-manual"},
-	}, entries)
-	assert.True(t, catalog.KnownNonChat("gemini-catalog-only"))
+	want := []CatalogEntry{{ID: "gemini-2.5-flash"}, {ID: "gemini-2.5-flash-native-audio"}, {ID: "gemini-2.5-flash-preview-tts"}, {ID: "gemini-3-pro"}, {ID: "gemini-3-pro-image"}, {ID: "gemini-catalog-only"}, {ID: "gemini-embedding-001"}, {ID: "gemini-manual"}, {ID: "imagen-4"}}
+	assert.Equal(t, want, entries)
 
 	loop = true
 	entries, cached, err = catalog.List(t.Context())
 	require.ErrorContains(t, err, "page token")
 	assert.True(t, cached)
-	require.Len(t, entries, 3)
-	assert.True(t, entries[0].Stale)
-	assert.True(t, entries[1].Stale)
-	assert.False(t, entries[2].Stale)
+	for i := range want {
+		want[i].Stale = want[i].ID != manual
+	}
+	assert.Equal(t, want, entries)
 }
 
 func TestGeminiCatalogAndInferenceRequestTimeouts(t *testing.T) {

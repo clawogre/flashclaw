@@ -19,7 +19,6 @@ import (
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
-	"flashclaw/internal/turnprogress"
 )
 
 const (
@@ -160,14 +159,10 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 		menu.heading = "请选择要查询用量的供应商。"
 	case "fixed", "follow", "providers":
 		if action.Kind == "fixed" {
-			if err := chatcommands.ValidateFixed(ctx, source, action.Value); err != nil {
+			if _, err := source.ResolveTopicModel(action.Value); err != nil {
 				servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "feishu"), zap.String("chat_id", in.chat),
 					zap.String("reason", "model_validation_failed"), zap.String("requested_model_ref", action.Value))
-				_, detail := turnprogress.ModelTurnErrorDetails(err)
-				if detail == "" {
-					detail = "所选模型不可用，请使用 /models 重选。"
-				}
-				return b.commandReply(ctx, in, detail)
+				return b.commandReply(ctx, in, "所选模型不可用，请使用 /models 重选。")
 			}
 		}
 		store := b.scoped.History

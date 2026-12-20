@@ -48,8 +48,7 @@ func (s *Session) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, err
 	}
 	var result struct {
 		Models *[]struct {
-			Slug         string `json:"slug"`
-			SupportsChat *bool  `json:"supports_chat"`
+			Slug string `json:"slug"`
 		} `json:"models"`
 	}
 	body, err := model.ReadProviderErrorBody(resp, maxCatalogBytes)
@@ -62,14 +61,7 @@ func (s *Session) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, err
 			strings.ContainsFunc(item.Slug, func(r rune) bool { return !unicode.IsGraphic(r) || unicode.IsSpace(r) }) {
 			continue
 		}
-		capability := model.ChatUnknown
-		if item.SupportsChat != nil {
-			capability = model.ChatUnsupported
-			if *item.SupportsChat {
-				capability = model.ChatSupported
-			}
-		}
-		entries = append(entries, model.CatalogEntry{ID: item.Slug, Chat: capability})
+		entries = append(entries, model.CatalogEntry{ID: item.Slug})
 	}
 	return entries, nil
 }

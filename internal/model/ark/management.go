@@ -127,13 +127,3 @@ func (m *Management) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, 
 	}
 	return entries, nil
 }
-
-// KnownNonChat recognizes Ark model families with non-chat endpoints.
-func KnownNonChat(id string) bool {
-	for _, prefix := range []string{"doubao-embedding", "doubao-seed-embedding", "doubao-seedream", "doubao-seedance"} {
-		if id == prefix || strings.HasPrefix(id, prefix+"-") {
-			return true
-		}
-	}
-	return false
-}

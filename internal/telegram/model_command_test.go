@@ -38,7 +38,7 @@ func (m *menuTestModel) ModelCatalog(_ context.Context, provider string) ([]mode
 	if provider == "summary" {
 		return []model.CatalogEntry{{ID: menuTestLongModel, Stale: true}}, true, errors.New("offline")
 	}
-	return []model.CatalogEntry{{ID: "shared", Chat: model.ChatSupported}}, false, nil
+	return []model.CatalogEntry{{ID: "shared"}}, false, nil
 }
 
 func TestTelegramTopicModelMenu(t *testing.T) {
@@ -108,7 +108,7 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		assert.Contains(t, catalog.Text, "自动发现失败")
 		require.Len(t, catalog.ReplyMarkup.InlineKeyboard, 2)
 		button := catalog.ReplyMarkup.InlineKeyboard[1][0]
-		assert.Contains(t, button.Text, "对话能力未知")
+		assert.NotContains(t, button.Text, "对话能力未知")
 		assert.Contains(t, button.Text, "非最新")
 		assert.LessOrEqual(t, len(button.CallbackData), 64)
 		assert.False(t, strings.Contains(button.CallbackData, menuTestLongModel))

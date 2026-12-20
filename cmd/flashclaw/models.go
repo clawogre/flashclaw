@@ -75,36 +75,11 @@ func (m turnModels) ModelCatalog(ctx context.Context, id string) ([]model.Catalo
 		entries, err := p.copilot.DiscoverModels(ctx)
 		return entries, false, err
 	}
-	entries, cached, err := p.catalog.List(ctx)
-	if p.connection.Backend == "ark-agent-plan" {
-		entries = slices.DeleteFunc(entries, func(entry model.CatalogEntry) bool { return ark.KnownNonChat(entry.ID) })
-	}
-	return entries, cached, err
+	return p.catalog.List(ctx)
 }
 
 func (m turnModels) LiveModelCatalog(id string) bool {
 	return m.providers[id].copilot != nil
-}
-
-func (m turnModels) ModelCatalogNeedsDisclaimer(id string) bool {
-	backend := m.providers[id].connection.Backend
-	return m.ProviderUsesAIStudio(id) || backend == "a-proxy" || backend == "ark-agent-plan"
-}
-
-func (m turnModels) ValidateTopicModelChoice(ctx context.Context, ref string) error {
-	id, name, _ := config.SplitModelRef(ref)
-	p := m.providers[id]
-	if p.copilot == nil {
-		return nil
-	}
-	entries, err := p.copilot.DiscoverModels(ctx)
-	if err != nil {
-		return err
-	}
-	if !slices.ContainsFunc(entries, func(entry model.CatalogEntry) bool { return entry.ID == name }) {
-		return conversation.ErrTopicModelUnavailable
-	}
-	return nil
 }
 
 func (m turnModels) ProviderUsesAIStudio(id string) bool {
@@ -143,10 +118,10 @@ func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 	id, name, valid := config.SplitModelRef(ref)
 	p, found := m.providers[id]
 	if p.gemini != nil {
-		name = p.gemini.ChatModelID(name)
+		name = p.gemini.ModelID(name)
 		valid = valid && name != ""
 	}
-	if !valid || !found || p.catalog != nil && p.catalog.KnownNonChat(name) || p.connection.Backend == "ark-agent-plan" && ark.KnownNonChat(name) {
+	if !valid || !found {
 		return nil, conversation.ErrTopicModelUnavailable
 	}
 	if ref == m.defaultRef {
@@ -252,7 +227,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			}
 			var manual []string
 			for _, name := range connection.Models {
-				if id := gemini.ChatModelID(name); id != "" {
+				if id := gemini.ModelID(name); id != "" {
 					manual = append(manual, id)
 				}
 			}

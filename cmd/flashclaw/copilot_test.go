@@ -91,7 +91,9 @@ func TestCopilotTopicAndSummaryRouting(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, "fixture-plan", usage.Plan)
 			assert.Equal(t, []string{"Bearer fixture-personal-token"}, usageAuth)
-			require.NoError(t, registry.ValidateTopicModelChoice(t.Context(), copilotRef))
+			_, err = registry.ResolveTopicModel(copilotRef)
+			require.NoError(t, err)
+			assert.Len(t, usageAuth, 1, "saving a choice must not query the account again")
 			assert.Empty(t, inference)
 			if tc.global == baseRef {
 				ctx := t.Context()
