@@ -15,37 +15,6 @@ var (
 // An empty input means no events were available.
 type PrepareTickerBatch func(context.Context, Key, int) (input string, commit func(context.Context) (int64, error), err error)
 
-type tickerRequestAckKey struct{}
-
-type tickerRequestAck struct {
-	acknowledge func(context.Context) error
-}
-
-// OnTickerRequestAccepted registers the durable acknowledgement for a batch
-// already recorded in history. Until then the queue remains replayable.
-func OnTickerRequestAccepted(ctx context.Context, acknowledge func(context.Context) error) bool {
-	if state, _ := ctx.Value(tickerRequestAckKey{}).(*tickerRequestAck); state != nil {
-		state.acknowledge = acknowledge
-		return true
-	}
-	return false
-}
-
-// AcknowledgeTickerRequest runs after a successful provider round.
-func AcknowledgeTickerRequest(ctx context.Context) error {
-	state, _ := ctx.Value(tickerRequestAckKey{}).(*tickerRequestAck)
-	if state == nil || state.acknowledge == nil {
-		return nil
-	}
-	work, release := keepDispatchedWork(ctx)
-	defer release()
-	if err := state.acknowledge(work); err != nil {
-		return &sessionError{ErrHistory, "acknowledge timer request", err}
-	}
-	state.acknowledge = nil
-	return nil
-}
-
 type tickerRequestProbeKey struct{}
 
 // WithTickerRequestProbe supplies a provider's local encoder check for a
@@ -124,7 +93,7 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 		// The recorded store measures complete events, even below the
 		// conservative estimate for one ordinary event.
 		minBatch := 0
-		if ctx.Value(tickerRequestAckKey{}) != nil {
+		if ctx.Value(tickerSourceKey{}) != nil {
 			minBatch = 1
 		}
 		return takeTickerInput(ctx, room, minBatch)

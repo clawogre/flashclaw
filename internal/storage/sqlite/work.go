@@ -264,7 +264,6 @@ type EventTarget struct {
 	MemoryExcluded     bool
 	Now                time.Time
 	ExpectedTickerIDs  []int64
-	RetainUntilAck     bool
 }
 
 func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target EventTarget, limit int) (int64, []TimerEvent, error) {
@@ -317,9 +316,6 @@ func (s *Store) ClaimTickerEvents(ctx context.Context, scope Scope, target Event
 		}
 		if err := appendInput(ctx, q, scope.id, turnID, "ticker", input); err != nil {
 			return err
-		}
-		if target.RetainUntilAck && hasResult {
-			return nil
 		}
 		return deleteTickerEvents(ctx, q, scope.id, events)
 	})

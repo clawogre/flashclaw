@@ -313,9 +313,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		requestLogCtx = servicelog.WithRequest(ctx)
-		if err := conversation.AcknowledgeTickerRequest(ctx); err != nil {
-			return "", err
-		}
 		if len(followUps) != 0 {
 			appendFollowUps(followUps)
 			// Discard the outdated completion and continue on the same turn.

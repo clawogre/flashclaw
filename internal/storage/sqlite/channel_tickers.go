@@ -129,7 +129,7 @@ func (h *TextHistory) ClaimTickerInputs(ctx context.Context, key conversation.Ke
 	if err != nil || len(events) == 0 {
 		return "", err
 	}
-	id, events, err := h.claimTickerBatch(ctx, key, target, events)
+	id, events, err := h.claimTickerBatch(ctx, target, events)
 	if err != nil {
 		return "", err
 	}
@@ -178,7 +178,7 @@ func (h *TextHistory) PrepareTickerTurnForDelivery(claimed func(int64, []convers
 				return 0, err
 			}
 			target.Now = time.Now()
-			id, committed, err := h.claimTickerBatch(ctx, key, target, events)
+			id, committed, err := h.claimTickerBatch(ctx, target, events)
 			if err == nil {
 				if bindDelivery != nil && id > 0 && !slices.ContainsFunc(committed, func(event TimerEvent) bool { return event.OriginTurnID != origin }) {
 					bindDelivery(id)
@@ -203,39 +203,14 @@ func tickerEvidenceFits(ctx context.Context, candidate string) bool {
 	return false
 }
 
-// Keep command batches in the queue until the provider has accepted the
-// request. A crash after saving the history step can replay the same result.
-func (h *TextHistory) claimTickerBatch(ctx context.Context, key conversation.Key, target EventTarget, events []TimerEvent) (int64, []TimerEvent, error) {
+func (h *TextHistory) claimTickerBatch(ctx context.Context, target EventTarget, events []TimerEvent) (int64, []TimerEvent, error) {
 	target.ExpectedTickerIDs = timerIDs(events)
-	if slices.ContainsFunc(events, func(event TimerEvent) bool { return event.Command != nil }) {
-		target.RetainUntilAck = conversation.OnTickerRequestAccepted(ctx, func(ctx context.Context) error {
-			if err := h.check(ctx, key); err != nil {
-				return err
-			}
-			err := h.store.write(ctx, func(q *db.Queries) error {
-				current, err := q.GetGeneration(ctx, h.scope.id)
-				if err != nil {
-					return err
-				}
-				if current != target.Generation {
-					return ErrConflict
-				}
-				return deleteTickerEvents(ctx, q, h.scope.id, events)
-			})
-			for _, event := range events {
-				servicelog.Debug(ctx, "dispatched ticker event cleanup finished", zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
-					zap.Bool("removed", err == nil), zap.Error(err))
-			}
-			return err
-		})
-	}
 	id, committed, err := h.store.ClaimTickerEvents(ctx, h.scope, target, len(events))
 	for _, event := range events {
 		claimed := err == nil && slices.ContainsFunc(committed, func(got TimerEvent) bool { return got.ID == event.ID })
 		servicelog.Debug(ctx, "ticker event claim finished", zap.Int64("conversation_id", h.scope.id), zap.Int64("event_id", event.ID),
 			zap.String("name", event.Name), zap.Time("scheduled_at", time.Unix(0, event.ScheduledAt)), zap.Int64("sqlite_turn_id", id),
-			zap.Int64("generation", target.Generation), zap.Bool("claimed", claimed),
-			zap.Bool("retain_until_ack", target.RetainUntilAck), zap.Error(err))
+			zap.Int64("generation", target.Generation), zap.Bool("claimed", claimed), zap.Error(err))
 		if claimed {
 			servicelog.RecordTickerDispatch(ctx, event.ID)
 		}
