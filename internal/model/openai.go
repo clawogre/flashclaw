@@ -316,9 +316,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		if err != nil {
 			return "", err
 		}
-		if err := conversation.AcknowledgeTickerRequest(ctx); err != nil {
-			return "", err
-		}
 		if len(followUps) != 0 {
 			appendUser(followUps)
 			continue

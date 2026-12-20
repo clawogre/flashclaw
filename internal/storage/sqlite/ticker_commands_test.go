@@ -225,7 +225,6 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 	room := 2112
 	var exactOffset *int
 	interrupted := errors.New("synthetic transport interruption")
-	interrupt := true
 	provider := tickerBoundaryModel(func(ctx context.Context, messages []conversation.Message) (string, error) {
 		encode := func() ([]byte, error) { return json.Marshal(messages) }
 		base, err := encode()
@@ -260,15 +259,11 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 		defer release()
 		events, err = store.TickerEvents(ctx, scope, 1, false)
 		require.NoError(t, err)
-		require.Len(t, events, 1)
-		if interrupt {
-			return "", interrupted
-		}
-		require.NoError(t, conversation.AcknowledgeTickerRequest(ctx))
-		events, err = store.TickerEvents(ctx, scope, 1, false)
+		require.Empty(t, events)
+		announced, err := h.AnnounceTickerEvents(ctx, key, 1)
 		require.NoError(t, err)
-		assert.Empty(t, events)
-		return "fixture response", nil
+		assert.Empty(t, announced, "a background scan must not announce the claimed event")
+		return "", interrupted
 	})
 	session := conversation.New(provider, h, key)
 	_, id, err := session.ReplyToTicker(ctx, h.PrepareTickerTurn(nil))
@@ -296,21 +291,31 @@ func TestTickerCommandWaitsForRequestAndCommitsAtDispatch(t *testing.T) {
 	assert.Positive(t, id)
 	assert.Equal(t, 1, runs)
 
-	// Reopen through the existing schema to check that neither the command
-	// nor its result depended on the original process's prepared request.
+	// The interrupted request leaves a history snapshot but no pending event.
 	store, err = OpenExisting(ctx, path)
 	require.NoError(t, err)
 	defer store.Close()
 	scope = fixtureScope(t, store, "telegram", "root")
 	h = &TextHistory{store: store, scope: scope, key: key, authorize: allowFixture}
 	require.NoError(t, h.Recover(ctx, key))
-	session = conversation.New(provider, h, key)
-	interrupt = false
-	reply, id, err := session.ReplyToTicker(ctx, h.PrepareTickerTurn(nil))
+	pending, err = store.TickerEvents(ctx, scope, 1, false)
 	require.NoError(t, err)
-	assert.Positive(t, id)
-	assert.Equal(t, "fixture response", reply)
-	assert.Equal(t, 1, runs)
+	require.Empty(t, pending)
+	turns, err := store.History(ctx, scope, 0, id, 1)
+	require.NoError(t, err)
+	require.Len(t, turns, 1)
+	require.NotEmpty(t, turns[0].Steps)
+	assert.Contains(t, turns[0].Steps[0].Body, "failed_to_wait")
+
+	// Dequeuing one occurrence does not cancel the next scheduled occurrence.
+	fired, err = store.FireTickers(ctx, scope, fixtureTime.Add(3*time.Minute), 1)
+	require.NoError(t, err)
+	require.Equal(t, 1, fired)
+	pending, err = store.TickerEvents(ctx, scope, 1, false)
+	require.NoError(t, err)
+	require.Len(t, pending, 1)
+	assert.Equal(t, fixtureTime.Add(3*time.Minute).UnixNano(), pending[0].ScheduledAt)
+	assert.Nil(t, pending[0].Result)
 }
 
 func prepareTickerBoundaryRequest(ctx context.Context, messages *[]conversation.Message, limit int, recoverRoom func(func() ([]byte, error)) ([]byte, error)) ([]byte, error) {
@@ -383,11 +388,10 @@ func TestBusyTickerRequestSelectsLongestFittingPrefix(t *testing.T) {
 		assert.Equal(t, full, body)
 		pending, err := store.TickerEvents(ctx, scope, 2, false)
 		require.NoError(t, err)
-		assert.Equal(t, saved, pending)
+		assert.Equal(t, saved[1:], pending)
 		_, release, err := conversation.DispatchModelRequest(ctx)
 		require.NoError(t, err)
 		defer release()
-		require.NoError(t, conversation.AcknowledgeTickerRequest(ctx))
 		return "fixture response", nil
 	})
 	reply, err := conversation.New(provider, h, key).Reply(ctx, "fixture user input")

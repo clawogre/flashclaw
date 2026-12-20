@@ -289,9 +289,6 @@ func takeTickerInput(ctx context.Context, requestRoom, minBatch int) (string, er
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
-	if state, _ := ctx.Value(tickerRequestAckKey{}).(*tickerRequestAck); state != nil && state.acknowledge != nil {
-		return "", nil
-	}
 	limit := max(tickerRequestLimit(requestRoom), minBatch)
 	if source, _ := ctx.Value(tickerSourceKey{}).(tickerSource); source.claim != nil && TickerRequestProbe(ctx) != nil {
 		limit = maxRecordedTickerEvents
