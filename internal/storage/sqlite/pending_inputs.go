@@ -28,7 +28,7 @@ type PendingInput struct {
 	Payload   []byte
 }
 
-// Save returns zero for a duplicate that is already waiting. No payload is
+// Save returns zero for a native key already waiting, dispatched or reset. No payload is
 // returned across conversation boundaries, even for the same native key.
 func (p PendingInbox) Save(ctx context.Context, key string, payload []byte) (int64, error) {
 	if key == "" || len(payload) == 0 {
@@ -104,7 +104,14 @@ func (p PendingInbox) Clear(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return p.channels.store.queries.ClearPendingInputs(ctx, scope.id)
+	// Forget the bodies, but keep the same bounded native-key window as a
+	// dispatched batch. A platform redelivery must not cross a reset.
+	return p.channels.store.write(ctx, func(q *db.Queries) error {
+		if err := q.ClearPendingInputs(ctx, scope.id); err != nil {
+			return err
+		}
+		return q.PruneDispatchedInputs(ctx, scope.id)
+	})
 }
 
 func (c *Channels) PendingInputScopes(ctx context.Context, connection Identity, authorize Authorize) ([]Identity, error) {

@@ -16,7 +16,7 @@ DELETE FROM pending_inputs WHERE pending_inputs.conversation_id=sqlc.arg(convers
      ORDER BY old.id DESC LIMIT 1 OFFSET 4096);
 
 -- name: ClearPendingInputs :exec
-DELETE FROM pending_inputs WHERE conversation_id=?;
+UPDATE pending_inputs SET payload=NULL WHERE conversation_id=? AND payload IS NOT NULL;
 
 -- name: ListPendingInputScopes :many
 SELECT c.id, h.chat_kind, h.external_chat_key, c.external_thread_key

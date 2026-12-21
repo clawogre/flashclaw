@@ -10,7 +10,7 @@ import (
 )
 
 const clearPendingInputs = `-- name: ClearPendingInputs :exec
-DELETE FROM pending_inputs WHERE conversation_id=?
+UPDATE pending_inputs SET payload=NULL WHERE conversation_id=? AND payload IS NOT NULL
 `
 
 func (q *Queries) ClearPendingInputs(ctx context.Context, conversationID int64) error {
