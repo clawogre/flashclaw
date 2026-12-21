@@ -23,6 +23,7 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"flashclaw/internal/config"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
 )
 
@@ -80,6 +81,7 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	options := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
+		sdktrace.WithIDGenerator(traceIDs{}),
 		sdktrace.WithRawSpanLimits(sdktrace.SpanLimits{
 			AttributeValueLengthLimit: -1, AttributeCountLimit: -1, EventCountLimit: -1, AttributePerEventCountLimit: -1,
 		}),
@@ -279,7 +281,8 @@ func (recorder *Recorder) startTurn(ctx context.Context, kind, id, name, suffix 
 	now := func() time.Time { return start.Add(time.Since(start)) }
 	ctx, span := recorder.tracer.Start(ctx, kind, trace.WithNewRoot(), trace.WithTimestamp(start), trace.WithAttributes(recorder.deployment...))
 	if id == "" {
-		id = span.SpanContext().TraceID().String()
+		id = generatedid.New(generatedid.Turn)
+		ctx = servicelog.WithTurn(ctx, id)
 	}
 	if name = cleanTraceName(ctx, name, max(0, 160-len(suffix))); name == "" {
 		name = kind

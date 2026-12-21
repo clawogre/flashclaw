@@ -18,7 +18,7 @@ func TestObjectIDWireFormat(t *testing.T) {
 	require.Equal(t, id[:], raw)
 	require.Equal(t, sample, encode(Job, id))
 	prefixes := map[Kind]bool{}
-	for _, kind := range []Kind{Job, Turn, Debug, Question, Menu, Session, AttachmentBatch, Request, Summary, ImportBatch, TempFile} {
+	for _, kind := range []Kind{Job, Turn, Trace, Debug, Question, Menu, Session, AttachmentBatch, Request, Summary, ImportBatch, TempFile} {
 		require.Regexp(t, `^[a-z]{3}$`, string(kind))
 		require.False(t, prefixes[kind])
 		prefixes[kind] = true
