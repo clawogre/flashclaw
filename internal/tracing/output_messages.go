@@ -117,9 +117,10 @@ func choiceMessages(choices []any) []outputMessage {
 			return nil
 		}
 		finish, _ := c["finish_reason"].(string)
-		if finish == "tool_calls" || finish == "function_call" {
+		switch finish {
+		case "tool_calls", "function_call":
 			finish = "tool_call"
-		} else if finish == "" {
+		case "":
 			finish = "interrupted"
 		}
 		result = append(result, outputMessage{role, parts, finish})
@@ -127,7 +128,10 @@ func choiceMessages(choices []any) []outputMessage {
 	return result
 }
 
-func remainingStreamParts(items, streams []any) [][]outputPart {
+func remainingStreamParts(items, streams []any) map[int][]outputPart {
+	if len(streams) == 0 {
+		return nil
+	}
 	// streamCapture has already removed deltas represented by complete items.
 	// Attach the remaining deltas to the corresponding item rather than moving
 	// all partial content to the end of the message.
@@ -138,7 +142,7 @@ func remainingStreamParts(items, streams []any) [][]outputPart {
 			byID[id] = i
 		}
 	}
-	extras := make([][]outputPart, len(items)+1)
+	extras := make(map[int][]outputPart)
 	for _, v := range streams {
 		m, _ := v.(map[string]any)
 		pos := len(items)

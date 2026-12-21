@@ -42,6 +42,11 @@ func TestOTLPMessageInterop(t *testing.T) {
 		require.Equal(t, "gen_ai.output.messages", key)
 		assert.JSONEq(t, `[{"role":"assistant","finish_reason":"interrupted","parts":[{"type":"reasoning","content":"Public fragment"},{"type":"text","content":"Partial text"}]}]`, data)
 	})
+	t.Run("partial output without completed items", func(t *testing.T) {
+		key, data := genAIContent(true, `{"streamed_parts":[{"kind":"output_text","value":"first"},{"kind":"output_text","value":"second"}]}`)
+		require.Equal(t, "gen_ai.output.messages", key)
+		assert.JSONEq(t, `[{"role":"assistant","finish_reason":"interrupted","parts":[{"type":"text","content":"first"},{"type":"text","content":"second"}]}]`, data)
+	})
 	t.Run("acknowledgement", func(t *testing.T) {
 		for _, rejected := range []int64{0, 3} {
 			r := &collector.ExportTraceServiceResponse{PartialSuccess: &collector.ExportTracePartialSuccess{RejectedSpans: rejected, ErrorMessage: "example diagnostic"}}
