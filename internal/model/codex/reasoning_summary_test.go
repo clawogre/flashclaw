@@ -60,7 +60,8 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 			`{"type":"response.reasoning_summary_part.added","item_id":"rs","summary_index":0,"part":{"type":"summary_text","text":"still partial"}}`,
 			`{"type":"response.reasoning_text.done","item_id":"rs","summary_index":0,"text":"private"}`,
 			`{"type":"response.function_call_arguments.done","item_id":"rs","summary_index":0,"text":"tool arguments"}`,
-			`{"type":"response.output_item.done","item":{"id":"rs","type":"reasoning","summary":[{"type":"summary_text","text":"not a supported event source"}]}}`,
+			`{"type":"response.output_item.done","item":{"id":"item-only","type":"reasoning","status":"completed","summary":[{"type":"summary_text","text":"item-only summary"}]}}`,
+			`{"type":"response.reasoning_summary_text.done","item_id":"item-only","summary_index":0,"text":"duplicate item-only summary"}`,
 			`{"type":"response.reasoning_summary_text.done","item_id":"rs","text":"missing index"}`,
 			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":-1,"text":"negative index"}`,
 			`{"type":"response.reasoning_summary_text.done","summary_index":0,"text":"missing ID"}`,
@@ -118,7 +119,7 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 	for text := range reported {
 		got = append(got, text)
 	}
-	if want := []string{"    public A\n\n    continued\n", "public B", "end-only", "public A"}; !slices.Equal(got, want) {
+	if want := []string{"item-only summary", "    public A\n\n    continued\n", "public B", "end-only", "public A"}; !slices.Equal(got, want) {
 		t.Errorf("summaries = %q, want %q", got, want)
 	}
 	if r.err != nil || r.text != "final answer" {

@@ -1181,6 +1181,16 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
+		case "response.output_item.done":
+			// Some streams attach public summary parts to the completed item
+			// without repeating them in the final response. Reuse the same
+			// (item ID, part index) deduplication as dedicated summary events.
+			if summaries.report != nil && jsontext.Value(data).IsValid() {
+				var event struct{ Item responseItem }
+				if json.Unmarshal([]byte(data), &event) == nil {
+					summaries.readCompletedOutput([]responseItem{event.Item})
+				}
+			}
 		case "response.completed", "response.done":
 			if options.backend != "" && ev.Type != "response.completed" {
 				continue

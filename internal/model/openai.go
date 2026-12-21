@@ -167,6 +167,7 @@ type openAIChoice struct {
 		Content            string          `json:"content"`
 		ToolCalls          json.RawMessage `json:"tool_calls"`
 		LegacyFunctionCall json.RawMessage `json:"function_call"`
+		ReasoningDetails   json.RawMessage `json:"reasoning_details"`
 		Refusal            json.RawMessage `json:"refusal"`
 	} `json:"message"`
 	FinishReason json.RawMessage `json:"finish_reason"`
@@ -963,6 +964,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	attempt.Usage(result.Usage)
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
+		if operation == "model.complete" && choice.Message.Role == "assistant" && conversation.HasReasoningSummarySink(ctx) {
+			choice.publicSummary = chatPublicSummary(choice.Message.ReasoningDetails, p.key)
+		}
 	}
 	phase = "validate_response"
 	if err := requestCtx.Err(); err != nil {
@@ -973,4 +977,31 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		attempt.JSONFailure("validate_response", "response_rejected", errors.New(redactOpenAIString(err.Error(), "content", 0)))
 	}
 	return choice, err
+}
+
+// Some Chat Completions endpoints return explicitly typed public summary
+// details. Unknown, encrypted and non-summary items never enter chat progress.
+func chatPublicSummary(raw json.RawMessage, key string) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var entries []json.RawMessage
+	if jsonv2.Unmarshal(raw, &entries) != nil {
+		return ""
+	}
+	var parts []string
+	for _, entry := range entries {
+		var d struct {
+			Type    string `json:"type"`
+			Summary string `json:"summary"`
+		}
+		if jsonv2.Unmarshal(entry, &d) == nil && d.Type == "reasoning.summary" && strings.TrimSpace(d.Summary) != "" {
+			parts = append(parts, d.Summary)
+		}
+	}
+	text := strings.Join(parts, "\n")
+	if key != "" && strings.Contains(text, key) {
+		return ""
+	}
+	return text
 }

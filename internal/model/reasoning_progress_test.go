@@ -13,10 +13,9 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-func TestChatReasoningProgressIgnoresUnconfirmedProviderFields(t *testing.T) {
+func TestChatReasoningProgressUsesOnlyPublicSummaryDetails(t *testing.T) {
 	const key = "synthetic-inference-key"
-	// A long reasoning_content proves the field is ignored wholesale rather than
-	// truncated: this backend has no confirmed user-displayable summary contract.
+	// A long untyped field must not displace a separately identified public summary.
 	line := strings.Repeat("界", 99) + "🙂"
 
 	var progress []string
@@ -28,10 +27,10 @@ func TestChatReasoningProgressIgnoresUnconfirmedProviderFields(t *testing.T) {
 		switch round {
 		case 1:
 			assert.Equal(t, "/chat/completions", r.URL.Path)
-			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":%q,"summary":"unverified","content":"round text","tool_calls":[{"type":"function","id":"fixture","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "\n \r\n"+line+"多\nsecond")
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":%q,"summary":"unverified","reasoning_details":[{"type":"reasoning.text","text":"not a summary"},{"type":"reasoning.summary","summary":"public fixture"}],"content":"round text","tool_calls":[{"type":"function","id":"fixture","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "\n \r\n"+line+"多\nsecond")
 		case 2:
-			// Only the tool round text is public; no reasoning entry yet.
-			assert.Equal(t, []string{"round text"}, progress)
+			// The summary precedes the tool round text.
+			assert.Equal(t, []string{"public fixture", "round text"}, progress)
 			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":" \n\t","reasoning":"unverified","encrypted_content":"opaque","content":"final answer"},"finish_reason":"stop"}]}`)
 		default:
 			t.Error("unexpected request")
@@ -49,8 +48,7 @@ func TestChatReasoningProgressIgnoresUnconfirmedProviderFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "final answer", reply)
 	assert.Equal(t, []string{"{}"}, tool.calls)
-	// reasoning_content/summary are not a confirmed public contract for
-	// this endpoint, so only the tool round text reaches the display.
-	assert.Equal(t, []string{"round text"}, progress)
+	// Free-form aliases did not produce a second entry.
+	assert.Equal(t, []string{"public fixture", "round text"}, progress)
 	assert.NotContains(t, strings.Join(progress, ""), line)
 }
