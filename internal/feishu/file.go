@@ -249,7 +249,13 @@ type stagedFeishuFile struct {
 	reused    bool
 }
 
-func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int, beforeDownload func()) (_ stagedFeishuFile, retErr error) {
+func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int, beforeDownload func()) (stagedFeishuFile, error) {
+	return b.stageFile(ctx, in, key, scope, part, beforeDownload, false)
+}
+
+// An asynchronous part checked its own durable receipt. A sibling's receipt
+// must not reject the remainder of the same post.
+func (b bot) stageFile(ctx context.Context, in incoming, key conversation.Key, scope feishuScope, part int, beforeDownload func(), partChecked bool) (_ stagedFeishuFile, retErr error) {
 	fields := []zap.Field{zap.String("chat_id", scope.ChatID), zap.String("message_id", in.id), zap.Int("part", part)}
 	stage, reason := "validate", ""
 	servicelog.Debug(ctx, "Feishu file ingress", append(fields, zap.String("outcome", "started"))...)
@@ -295,12 +301,14 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	source, raw := in.id, in.fileBody
 	if in.fileParent != "" {
 		source = in.fileParent
-	} else if err := b.checkFileReplay(request, in.id); err != nil {
-		stage, reason = "dedupe", "receipt_lookup_failed"
-		if errors.Is(err, errFileAlreadyReceived) {
-			reason = "already_received"
+	} else if !partChecked {
+		if err := b.checkFileReplay(request, in.id); err != nil {
+			stage, reason = "dedupe", "receipt_lookup_failed"
+			if errors.Is(err, errFileAlreadyReceived) {
+				reason = "already_received"
+			}
+			return stagedFeishuFile{}, err
 		}
-		return stagedFeishuFile{}, err
 	}
 	stage = "validate"
 	var body struct {

@@ -14,11 +14,10 @@ import (
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
-	"flashclaw/internal/inboundfiles"
 )
 
 type incoming struct {
-	download            *inboundfiles.File
+	download            *downloadBatch
 	fileNote            string
 	pendingID           int64
 	pendingNative       string

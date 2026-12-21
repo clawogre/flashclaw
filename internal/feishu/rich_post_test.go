@@ -3,15 +3,19 @@ package feishu
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -19,6 +23,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 )
 
 func TestFeishuRichPostReceiver(t *testing.T) {
@@ -257,4 +262,115 @@ func TestFeishuPureMediaPostBundle(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestQueuedMixedPostRestoresUndispatchedParts(t *testing.T) {
+	ctx := t.Context()
+	store, channels, _ := openTestStore(t, t.TempDir())
+	var pixels bytes.Buffer
+	require.NoError(t, png.Encode(&pixels, image.NewNRGBA(image.Rect(0, 0, 3, 3))))
+	release := make(chan struct{})
+	finish := sync.OnceFunc(func() { close(release) })
+	var firstFetch, lastFetch atomic.Int32
+	client := newImageBoundHTTPClient(imageTestTransport(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		switch path.Base(r.URL.Path) {
+		case "internal":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, syntheticImageToken)
+		case "img_v3_fixture":
+			w.Header().Set("Content-Type", "image/png")
+			_, _ = w.Write(pixels.Bytes())
+		case "file_part1":
+			firstFetch.Add(1)
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = io.WriteString(w, "first")
+		case "file_part3":
+			lastFetch.Add(1)
+			select {
+			case <-release:
+			case <-r.Context().Done():
+				return nil, r.Context().Err()
+			}
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = io.WriteString(w, "last")
+		default:
+			t.Errorf("unexpected fixture path: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+		return w.Result(), nil
+	}))
+	files := newFileIngress(fixtureConfig, "https://feishu.example.invalid", client)
+	var calls atomic.Int32
+	b := bot{cfg: fixtureConfig, storage: channels, logger: zap.NewNop(), files: files, images: &imageIngress{api: files.api, slots: make(chan struct{}, 1)},
+		model: modelFunc(func(ctx context.Context, history []conversation.Message) (string, error) {
+			calls.Add(1)
+			last := history[len(history)-1]
+			assert.Len(t, last.ImageIDs, 1)
+			_, raw, ok := strings.Cut(last.Content, "）：")
+			assert.True(t, ok)
+			var refs []struct {
+				inboundfiles.Reference
+				Image int `json:"inline_image,omitempty"`
+			}
+			if assert.NoError(t, json.Unmarshal([]byte(raw), &refs)) && assert.Len(t, refs, 3) {
+				assert.True(t, refs[0].Path != "" || refs[0].ID != "")
+				assert.Equal(t, 1, refs[1].Image)
+				assert.NotEmpty(t, refs[2].ID)
+				assert.Empty(t, refs[2].Path)
+			}
+			_, done, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
+			if err != nil {
+				return "", err
+			}
+			defer done()
+			return "read mixed post", nil
+		}), reply: func(context.Context, incoming, string) error { return nil },
+	}
+	evt := fixtureEvent(t)
+	evt.Event.Message.MessageType = new("post")
+	evt.Event.Message.Content = new(`{"content":[[{"tag":"media","file_key":"file_part1","file_name":"same.bin"},` + postImg + `,{"tag":"media","file_key":"file_part3","file_name":"same.bin"}]]}`)
+	in, ok := accept(b.cfg, evt)
+	require.True(t, ok)
+	scope := scopeFor(b.cfg, in)
+	journal := channels.PendingInbox(feishuIdentity(scope), b.authorizeIdentity)
+	raw, err := pendingTextPayload(evt)
+	require.NoError(t, err)
+	_, err = journal.Save(ctx, in.id, raw)
+	require.NoError(t, err)
+	// Model a stop after the first file committed but before inference dispatch.
+	resource := in
+	resource.fileBody = in.postMedia.fileBodies[0]
+	_, err = b.fetchDownload(ctx, scope, resource, 0)
+	require.NoError(t, err)
+	q, stop := b.startInbox(ctx)
+	defer stop()
+	defer finish()
+	require.NoError(t, b.restorePendingInputs(ctx, q))
+	q.workers.Wait()
+	require.EqualValues(t, 1, calls.Load(), "undispatched post must reach inference without waiting for the last file")
+	finish()
+	q.filesFor(scope).Wait()
+	rows, err := journal.Load(ctx)
+	require.NoError(t, err)
+	require.Empty(t, rows)
+	native, err := store.Lookup(ctx, feishuIdentity(scope), b.authorizeIdentity)
+	require.NoError(t, err)
+	parts, err := store.MediaByMessage(ctx, native, in.id)
+	require.NoError(t, err)
+	require.Len(t, parts, 3)
+	for i, kind := range []string{"document", "image", "document"} {
+		assert.Equal(t, i, parts[i].Part)
+		assert.Equal(t, kind, parts[i].Kind)
+	}
+	require.NotNil(t, parts[0].FileRef)
+	require.NotNil(t, parts[2].FileRef)
+	assert.NotEqual(t, *parts[0].FileRef, *parts[2].FileRef)
+	assert.EqualValues(t, 1, firstFetch.Load())
+	assert.EqualValues(t, 1, lastFetch.Load())
+	q2, stop2 := b.startInbox(ctx)
+	defer stop2()
+	require.NoError(t, b.receiver(q2)(ctx, evt))
+	q2.workers.Wait()
+	assert.EqualValues(t, 1, calls.Load())
 }

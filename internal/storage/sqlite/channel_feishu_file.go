@@ -78,10 +78,14 @@ func (s *ChannelSession) beginFeishuMediaTurn(ctx context.Context, key conversat
 	})
 }
 
-// SaveFeishuDownload registers an authorized staged file without starting a
-// second model turn. Intake and dispatch are tracked by the pending inbox.
-func (s *ChannelSession) SaveFeishuDownload(ctx context.Context, message, ref string) error {
-	_, err := s.saveFeishuMedia(ctx, s.Key, []MediaPart{{MessageKey: message, Kind: "document", FileRef: &ref}}, "", nil)
+// SaveFeishuMediaPart registers a single asynchronous part at its original
+// position, independently of other downloads and model dispatch. An existing
+// native part is never overwritten.
+func (s *ChannelSession) SaveFeishuMediaPart(ctx context.Context, part MediaPart) error {
+	if part.Part < 0 || part.Part >= 10 {
+		return ErrNotFound
+	}
+	_, err := s.saveFeishuMedia(ctx, s.Key, []MediaPart{part}, "", nil)
 	return err
 }
 
@@ -100,7 +104,7 @@ func (s *ChannelSession) saveFeishuMedia(ctx context.Context, key conversation.K
 	message := parts[0].MessageKey
 	var ids []string
 	for i, part := range parts {
-		if part.MessageKey != message || part.Part != i {
+		if part.MessageKey != message || (begin != nil && part.Part != i) {
 			return 0, fmt.Errorf("invalid Feishu media part")
 		}
 		switch {
@@ -117,20 +121,20 @@ func (s *ChannelSession) saveFeishuMedia(ctx context.Context, key conversation.K
 	var id int64
 	err = h.store.write(ctx, func(q *db.Queries) error {
 		bundle := "message:" + message
-		exists, err := q.HasMediaBundle(ctx, db.HasMediaBundleParams{ConversationID: h.scope.id, BundleKey: bundle})
-		if err != nil {
-			return err
-		}
-		if exists != 0 {
-			return ErrConflict
-		}
 		if begin != nil {
+			exists, err := q.HasMediaBundle(ctx, db.HasMediaBundleParams{ConversationID: h.scope.id, BundleKey: bundle})
+			if err != nil {
+				return err
+			}
+			if exists != 0 {
+				return ErrConflict
+			}
 			id, err = begin(q, ids)
 			if err != nil {
 				return err
 			}
 		}
-		for i, part := range parts {
+		for _, part := range parts {
 			if part.FileRef != nil {
 				if reuseParent == "" {
 					if err := checkSharedInboundRef(ctx, q, *part.FileRef); err != nil {
@@ -138,7 +142,7 @@ func (s *ChannelSession) saveFeishuMedia(ctx context.Context, key conversation.K
 					}
 				} else {
 					ref, err := q.GetAttachmentRef(ctx, db.GetAttachmentRefParams{
-						ConversationID: h.scope.id, ExternalMessageKey: reuseParent, PartNo: i,
+						ConversationID: h.scope.id, ExternalMessageKey: reuseParent, PartNo: part.Part,
 					})
 					if errors.Is(err, sql.ErrNoRows) || (err == nil && ref != *part.FileRef) {
 						return ErrNotFound
@@ -150,7 +154,7 @@ func (s *ChannelSession) saveFeishuMedia(ctx context.Context, key conversation.K
 			}
 			if err := q.InsertMediaPart(ctx, db.InsertMediaPartParams{
 				ConversationID: h.scope.id, ExternalMessageKey: message, BundleKey: bundle,
-				PartNo: i, BundleOrder: int64(i), MediaKind: part.Kind, FileRef: nullString(part.FileRef), ImageID: nullString(part.ImageID),
+				PartNo: part.Part, BundleOrder: int64(part.Part), MediaKind: part.Kind, FileRef: nullString(part.FileRef), ImageID: nullString(part.ImageID),
 			}); err != nil {
 				return err
 			}

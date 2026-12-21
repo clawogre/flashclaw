@@ -16,7 +16,7 @@ func TestFileReferenceOutlivesFeishuLane(t *testing.T) {
 	q := newInbox(t.Context(), fixtureConfig, func(_ context.Context, in incoming) { seen <- in })
 	defer q.close()
 	q.downloads = make(map[feishuScope]*inboundfiles.Scope)
-	q.fetchFile = func(ctx context.Context, _ feishuScope, _ incoming) (string, error) {
+	q.fetchFile = func(ctx context.Context, _ feishuScope, _ incoming, _ int) (string, error) {
 		select {
 		case <-ctx.Done():
 			return "", ctx.Err()
@@ -29,7 +29,7 @@ func TestFileReferenceOutlivesFeishuLane(t *testing.T) {
 	got := <-seen
 	q.workers.Wait()
 	require.NotNil(t, got.download)
-	id := got.download.Reference().ID
+	id := got.download.parts[0].Reference().ID
 	require.NotEmpty(t, id)
 	assert.Contains(t, got.modelText(), id)
 	assert.Empty(t, q.lanes)

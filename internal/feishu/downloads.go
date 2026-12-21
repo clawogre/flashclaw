@@ -8,16 +8,63 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/inboundfiles"
+	"flashclaw/internal/storage/sqlite"
 )
 
 func (in incoming) asyncFile() bool {
-	return (in.privateAuthorized || in.group) && in.fileParent == "" && (in.fileBody != nil || in.extended != nil && (in.extended.kind == "audio" || in.extended.kind == "media"))
+	return (in.privateAuthorized || in.group) && in.fileParent == "" && (in.hasPostFiles() || in.fileBody != nil || in.extended != nil && (in.extended.kind == "audio" || in.extended.kind == "media"))
 }
-func (in incoming) freezeFile() incoming {
-	if in.download != nil && in.fileNote == "" {
-		data, _ := json.Marshal(in.download.Reference())
-		in.fileNote = "飞书入站文件：" + string(data)
+
+// The part indexes match the native rich post, including synchronous inline images.
+// A nil file slot is an image, not an unfinished transfer.
+type downloadBatch struct{ parts []*inboundfiles.File }
+
+func (q *inbox) startFiles(scope feishuScope, in incoming) *downloadBatch {
+	files := q.filesFor(scope)
+	start := func(part int, item incoming) *inboundfiles.File {
+		return files.Start(func(ctx context.Context) (string, error) { return q.fetchFile(ctx, scope, item, part) })
 	}
+	if !in.hasPostFiles() {
+		return &downloadBatch{[]*inboundfiles.File{start(0, in)}}
+	}
+	parts := make([]*inboundfiles.File, len(in.postMedia.isImage))
+	file := 0
+	for part, image := range in.postMedia.isImage {
+		if !image {
+			item := in
+			item.fileBody = in.postMedia.fileBodies[file]
+			parts[part] = start(part, item)
+			file++
+		}
+	}
+	return &downloadBatch{parts}
+}
+
+func (in incoming) freezeFile() incoming {
+	if in.download == nil || in.fileNote != "" {
+		return in
+	}
+	if !in.hasPostFiles() {
+		data, _ := json.Marshal(in.download.parts[0].Reference())
+		in.fileNote = "飞书入站文件：" + string(data)
+		return in
+	}
+	type part struct {
+		inboundfiles.Reference
+		Image int `json:"inline_image,omitempty"`
+	}
+	ordered := make([]part, len(in.download.parts))
+	image := 0
+	for i, file := range in.download.parts {
+		if file == nil {
+			image++
+			ordered[i].Image = image
+		} else {
+			ordered[i].Reference = file.Reference()
+		}
+	}
+	data, _ := json.Marshal(ordered)
+	in.fileNote = "飞书富文本媒体（按原顺序，inline_image 为正文图片序号）：" + string(data)
 	return in
 }
 func (in incoming) modelText() string {
@@ -45,7 +92,7 @@ func (q *inbox) stopDownloads(scope feishuScope) {
 		q.workers.Go(d.Wait)
 	}
 }
-func (b bot) fetchDownload(ctx context.Context, scope feishuScope, in incoming) (string, error) {
+func (b bot) fetchDownload(ctx context.Context, scope feishuScope, in incoming, part int) (string, error) {
 	if !in.asyncFile() || scopeFor(b.cfg, in) != scope {
 		return "", errFileUnavailable
 	}
@@ -63,18 +110,21 @@ func (b bot) fetchDownload(ctx context.Context, scope feishuScope, in incoming) 
 	if err != nil {
 		return "", err
 	}
-	if len(saved) != 0 {
-		if len(saved) != 1 || saved[0].FileRef == nil || scoped.CheckAttachment(ctx, in.id, saved[0].Part) != nil {
+	for _, existing := range saved {
+		if existing.Part != part {
+			continue
+		}
+		if existing.Kind != "document" || existing.FileRef == nil || scoped.CheckAttachment(ctx, in.id, part) != nil {
 			return "", errFileUnavailable
 		}
-		return filepath.Abs(filepath.Join(root.Name(), filepath.FromSlash(*saved[0].FileRef)))
+		return filepath.Abs(filepath.Join(root.Name(), filepath.FromSlash(*existing.FileRef)))
 	}
 	var files []stagedFeishuFile
 	if in.extended != nil {
 		files, err = b.stageExtendedInbound(ctx, in, scoped.Key, scope)
 	} else {
 		var file stagedFeishuFile
-		file, err = b.ingestFile(ctx, in, scoped.Key, scope, 0, nil)
+		file, err = b.stageFile(ctx, in, scoped.Key, scope, part, nil, true)
 		files = []stagedFeishuFile{file}
 	}
 	if err != nil {
@@ -89,7 +139,7 @@ func (b bot) fetchDownload(ctx context.Context, scope feishuScope, in incoming) 
 	if err != nil {
 		return "", err
 	}
-	if err = scoped.SaveFeishuDownload(ctx, in.id, files[0].ref); err != nil {
+	if err = scoped.SaveFeishuMediaPart(ctx, sqlite.MediaPart{MessageKey: in.id, Part: part, Kind: "document", FileRef: &files[0].ref}); err != nil {
 		return "", err
 	}
 	committed = true

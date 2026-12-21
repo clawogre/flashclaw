@@ -82,7 +82,7 @@ type lane struct {
 
 type inbox struct {
 	downloads    map[feishuScope]*inboundfiles.Scope
-	fetchFile    func(context.Context, feishuScope, incoming) (string, error)
+	fetchFile    func(context.Context, feishuScope, incoming, int) (string, error)
 	journal      func(feishuScope) sqlite.PendingInbox
 	restoreReady <-chan struct{}
 	cfg          config.Feishu
@@ -336,8 +336,7 @@ func (q *inbox) full(l *lane) bool {
 func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	q.pending++
 	if q.fetchFile != nil && work.message.asyncFile() {
-		in := work.message
-		work.message.download = q.filesFor(scope).Start(func(ctx context.Context) (string, error) { return q.fetchFile(ctx, scope, in) })
+		work.message.download = q.startFiles(scope, work.message)
 	}
 	l := q.lanes[scope]
 	if l != nil {
