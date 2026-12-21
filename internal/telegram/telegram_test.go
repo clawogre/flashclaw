@@ -146,6 +146,13 @@ func TestPollingWithSQLite(t *testing.T) {
 	t.Cleanup(srv.Close)
 	release := make(chan struct{})
 	provider := modelFunc(func(ctx context.Context, m []conversation.Message) (string, error) {
+		// This fixture stands in for the HTTP transport. Record the same dispatch
+		// boundary as a real provider, including responses that end in an error.
+		_, release, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
+		if err != nil {
+			return "", err
+		}
+		defer release()
 		current := m[len(m)-1].Content
 		switch current {
 		case "b fail":

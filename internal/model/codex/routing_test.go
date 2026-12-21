@@ -94,7 +94,7 @@ func TestCodexTurnRouting(t *testing.T) {
 		switch i {
 		case 1:
 			followUp <- "continue with new input"
-			emitCompletion(w, followUpTestAnswer("stale reply"))
+			emitCompletion(w, functionCall("during_followup", "read_file", "{}"))
 		case len(rounds) - 1:
 			emitCompletion(w, followUpTestAnswer("finished"))
 		default:
@@ -106,14 +106,14 @@ func TestCodexTurnRouting(t *testing.T) {
 		var cred credentials
 		path := filepath.Join(m.session.state, tokenFile)
 		switch toolsRun {
-		case 2:
+		case 3:
 			if !assert.NoError(t, readPrivate(path, &cred)) {
 				return `{"error":"read test credential"}`
 			}
 			cred.Expires = time.Now().Add(-time.Minute)
-		case 4:
+		case 5:
 			cred = credentials{Account: "other", Access: "other-access", Refresh: "other-refresh", Expires: time.Now().Add(time.Hour)}
-		case 6:
+		case 7:
 			cred = credentials{Account: "other", Access: "replacement-access", Refresh: "replacement-refresh", Expires: time.Now().Add(time.Hour)}
 		default:
 			return "{}"

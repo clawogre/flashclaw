@@ -298,7 +298,8 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					} else {
 						require.Len(t, calls, 2)
 						assert.Contains(t, calls[0].HistoryResult(), "tickers")
-						assert.Contains(t, calls[1].HistoryResult(), "newer user")
+						assert.NotContains(t, calls[1].HistoryResult(), "skipped: newer user input")
+						assert.NotEmpty(t, calls[1].HistoryResult())
 					}
 				})
 			})
