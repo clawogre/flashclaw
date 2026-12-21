@@ -49,13 +49,16 @@ type completedMessage struct {
 }
 
 type laneWork struct {
-	message incoming
-	timer   *tickerWake
-	shell   *feishuMapping
-	restart bool
+	generation uint64
+	message    incoming
+	timer      *tickerWake
+	shell      *feishuMapping
+	restart    bool
 }
 
 type lane struct {
+	generation uint64
+	cancelTurn context.CancelFunc
 	held       bool
 	debug      laneDebug
 	waiting    []laneWork
@@ -154,7 +157,29 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	if in.command == chatcommands.Debug && q.debug != nil {
 		return q.submitDebug(in, key)
 	}
-	if q.full(q.lanes[scope]) {
+	l := q.lanes[scope]
+	reset := in.command == chatcommands.New && (in.privateAuthorized || in.group) && (bot{cfg: q.cfg}).authorizes(scope)
+	if reset && l != nil {
+		l.generation++
+		if l.cancelTurn != nil {
+			l.cancelTurn()
+		}
+		q.pending -= l.waitCount()
+		for _, queued := range l.waiting {
+			if queued.timer != nil {
+				l.timer = nil
+			}
+			if id := queued.message.id; id != "" && queued.message.questionClick == nil {
+				q.complete(admissionKey{scope: scope, id: id})
+			}
+		}
+		clear(l.waiting)
+		l.waiting = l.waiting[:0]
+		if l.shellAhead >= 0 {
+			l.shell = nil
+			l.shellAhead = -1
+		}
+	} else if q.full(l) {
 		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "queue_full"))
 		return errBusy
 	}
@@ -234,6 +259,7 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	q.pending++
 	l := q.lanes[scope]
 	if l != nil {
+		work.generation = l.generation
 		if work.shell != nil {
 			// A wake keeps its turn between workers, not a place in the user input queue.
 			l.shell, l.shellAhead = work.shell, len(l.waiting)
@@ -269,6 +295,11 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 	first := true
 	for {
 		q.mu.Lock()
+		ctx, cancel := context.WithCancel(q.ctx)
+		if work.generation != l.generation {
+			cancel()
+		}
+		l.cancelTurn = cancel
 		l.held = false
 		if first {
 			l.noteDequeued(work.message)
@@ -284,9 +315,8 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		if q.observeStop != nil {
 			q.observeStop()
 		}
-		handled := q.intake.Err() == nil && q.ctx.Err() == nil
+		handled := q.intake.Err() == nil && ctx.Err() == nil
 		if handled {
-			ctx, cancel := context.WithCancel(q.ctx)
 			turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
 			if work.restart {
 				b := *q.restartBot
@@ -317,11 +347,12 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 					q.messageEvent(scope, in.id, "dispatch", "routed_without_handler").write(q.ctx)
 				}
 			}
-			cancel()
 		} else {
 			q.messageEvent(scope, work.message.id, "dispatch", "skipped", zap.String("reason", "intake_or_worker_stopped")).write(q.ctx)
 		}
+		cancel()
 		q.mu.Lock()
+		l.cancelTurn = nil
 		var interruptedRowID int64
 		if state.interrupted {
 			// A second restart belongs to the same original task, not to the
@@ -385,7 +416,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		}
 		switch {
 		case l.shell != nil && l.shellAhead == 0:
-			work = laneWork{shell: l.shell}
+			work = laneWork{shell: l.shell, generation: l.generation}
 			l.shellAhead = -1
 		case len(l.waiting) > 0:
 			work = l.pop()

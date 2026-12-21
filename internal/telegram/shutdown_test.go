@@ -190,7 +190,7 @@ func TestShutdownDiscardOrdersSelectedHandoffAndAlbumMembers(t *testing.T) {
 	queue.pending = queue.next()
 	cancel()
 	assert.False(t, queue.enqueue(incoming{text: "late"}))
-	assert.Empty(t, queue.drainFollowUps(maxFollowUps, nil))
+	assert.Empty(t, queue.drainFollowUps(nil))
 	assert.Equal(t, []string{
 		"🟠 已丢弃消息「selected」",
 		"🟠 已丢弃消息「handoff」",

@@ -32,9 +32,9 @@ import (
 )
 
 const (
-	maxTopics    = 32
-	topicQueue   = 64
-	maxFollowUps = 8
+	maxTopics  = 32
+	topicQueue = 64
+
 	dedupeWindow = 256
 	sendTimeout  = 12 * time.Second
 )
@@ -45,6 +45,7 @@ type incoming struct {
 	messageID         int
 	restart           bool
 	arrival           uint64
+	generation        uint64
 	dropPreview       string
 	text              string
 	directText        bool
@@ -775,7 +776,8 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			case recovery.slots <- struct{}{}:
 			}
 		}
-		recovery.state.Resume(ctx, logger, recovery.authorized, func(ctx context.Context, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
+		recoveryCtx, finish := queue.beginWork(ctx, 0)
+		recovery.state.Resume(recoveryCtx, logger, recovery.authorized, func(ctx context.Context, previous conversation.RecoveryProgress) (conversation.RecoveryProgress, error) {
 			progress, err := announceRestart(ctx, b, k, previous)
 			if err == nil {
 				noteShutdownProgress(ctx, progress)
@@ -788,6 +790,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 				active = sent
 			}
 		})
+		finish()
 		if recovery.slots != nil {
 			<-recovery.slots
 		}
@@ -803,73 +806,83 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			return
 		}
 		selected = incoming{}
-		logTelegramItem(ctx, k, item, "dispatch", "dequeued")
-		if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
-			if err := scopedHistory.UpdateDisplayName(ctx, k, *item.chatName); err != nil {
-				logger.Warn("Telegram group name update failed", zap.Error(err))
-			} else {
-				lastTitle = *item.chatName
+		workCtx, finish := queue.beginWork(ctx, item.generation)
+		func(ctx context.Context) {
+			defer finish()
+			if ctx.Err() != nil {
+				return
 			}
-		}
-		if tickers != nil {
-			tickers.display.noteMessage(item.messageID)
-		}
-		if item.command != "" {
-			if item.command == commandModel {
-				if item.menuClick == nil {
-					providerMenu.id = ""
+			logTelegramItem(ctx, k, item, "dispatch", "dequeued")
+			if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
+				if err := scopedHistory.UpdateDisplayName(ctx, k, *item.chatName); err != nil {
+					logger.Warn("Telegram group name update failed", zap.Error(err))
+				} else {
+					lastTitle = *item.chatName
 				}
-				modelMenu.serve(ctx, b, item.menuClick, logger)
-			} else if item.command == commandProviders {
-				if item.menuClick == nil {
-					modelMenu.id = ""
+			}
+			if tickers != nil {
+				tickers.display.noteMessage(item.messageID)
+			}
+			if item.command != "" {
+				if item.command == commandModel {
+					if item.menuClick == nil {
+						providerMenu.id = ""
+					}
+					modelMenu.serve(ctx, b, item.menuClick, logger)
+				} else if item.command == commandProviders {
+					if item.menuClick == nil {
+						modelMenu.id = ""
+					}
+					providerMenu.serveUsage(ctx, b, item.menuClick, logger)
+				} else if item.command == commandTicker {
+					serveTickerCommand(ctx, b, k, tickers, logger)
+				} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
+					closed := active
+					active = nil
+					if tickers != nil {
+						tickers.reset()
+					}
+					closed.close(ctx, b, 0, logger)
 				}
-				providerMenu.serveUsage(ctx, b, item.menuClick, logger)
-			} else if item.command == commandTicker {
-				serveTickerCommand(ctx, b, k, tickers, logger)
-			} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
-				closed := active
+				return
+			}
+			if item.isQuestionInteraction(active) {
+				var selected uint8
+				if item.callback != nil {
+					selected = active.click(ctx, b, *item.callback, logger)
+					if selected == 0 {
+						return
+					}
+					item.text = selectedOptions(selected, len(active.spec.Options))
+				} else if !item.replyTo.matches(active) || item.attachment != nil {
+					return
+				}
+				if item.text == "" {
+					return
+				}
+				answered := active
 				active = nil
-				if tickers != nil {
-					tickers.reset()
-				}
-				closed.close(ctx, b, 0, logger)
+				item.questionContext = answered.history
+				item.textReply = nil
+				item.nativeReplyID = ""
+				answered.close(ctx, b, selected, logger)
 			}
+			if item.completion != nil {
+				serveShellCompletion(ctx, b, session, queue, item.completion, active, logger, media)
+				preferShell = false
+			} else {
+				var sent *pendingQuestion
+				sent, active = serveTurn(ctx, b, k, session, queue, item, logger, media, active)
+				if sent != nil {
+					issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
+					replaced := active
+					active = sent
+					replaced.close(ctx, b, 0, logger)
+				}
+			}
+		}(workCtx)
+		if item.command != "" {
 			continue
-		}
-		if item.isQuestionInteraction(active) {
-			var selected uint8
-			if item.callback != nil {
-				selected = active.click(ctx, b, *item.callback, logger)
-				if selected == 0 {
-					continue
-				}
-				item.text = selectedOptions(selected, len(active.spec.Options))
-			} else if !item.replyTo.matches(active) || item.attachment != nil {
-				continue
-			}
-			if item.text == "" {
-				continue
-			}
-			answered := active
-			active = nil
-			item.questionContext = answered.history
-			item.textReply = nil
-			item.nativeReplyID = ""
-			answered.close(ctx, b, selected, logger)
-		}
-		if item.completion != nil {
-			serveShellCompletion(ctx, b, session, queue, item.completion, active, logger, media)
-			preferShell = false
-		} else {
-			var sent *pendingQuestion
-			sent, active = serveTurn(ctx, b, k, session, queue, item, logger, media, active)
-			if sent != nil {
-				issued.remember(questionMessageKey{chatID: sent.key.ChatID, messageID: sent.messageID})
-				replaced := active
-				active = sent
-				replaced.close(ctx, b, 0, logger)
-			}
 		}
 		// Alternate queued user work with automatic turns, and give the other
 		// event source priority when both have a backlog.
@@ -959,7 +972,6 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var silentReason string
 	modelCtx = tools.WithTelegramTurn(modelCtx)
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
-	accepted := 0
 	closePendingQuestion := func() {
 		closed := active
 		active = nil
@@ -1007,8 +1019,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { resumedEvaluated = id })
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
-		followUps := queue.drainFollowUps(maxFollowUps-accepted, followUpQuestion)
-		accepted += len(followUps)
+		followUps := queue.drainFollowUps(followUpQuestion)
 		persistableFollowUps = persistableFollowUps[:0]
 		var batch []conversation.UserInput
 		for _, followUp := range followUps {
@@ -1224,7 +1235,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			if item.restart {
 				waitTickers = nil
 			}
-			return queue.waitFor(ctx, waitTickers, accepted < maxFollowUps, followUpQuestion, turnLogger)
+			return queue.waitFor(ctx, waitTickers, true, followUpQuestion, turnLogger)
 		})
 		modelCtx = tools.WithTelegramQuestion(modelCtx, func(spec tools.TelegramQuestion) string {
 			reply.question = newPendingQuestion(k, spec)

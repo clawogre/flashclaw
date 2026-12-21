@@ -599,16 +599,16 @@ func TestAttachmentIsFollowUpBarrier(t *testing.T) {
 	queue.enqueue(incoming{text: "before"})
 	queue.enqueue(incoming{attachment: &attachment{kind: "photo"}})
 	queue.enqueue(incoming{text: "after"})
-	if got := drainFollowUpTexts(queue.drainFollowUps(8, nil)); len(got) != 1 || got[0] != "before" {
+	if got := drainFollowUpTexts(queue.drainFollowUps(nil)); len(got) != 1 || got[0] != "before" {
 		t.Fatalf("first checkpoint = %v", got)
 	}
-	if got := drainFollowUpTexts(queue.drainFollowUps(8, nil)); len(got) != 0 {
+	if got := drainFollowUpTexts(queue.drainFollowUps(nil)); len(got) != 0 {
 		t.Fatalf("passed pending attachment: %v", got)
 	}
 	if got := queue.next(); got.attachment.kind != "photo" {
 		t.Fatalf("unexpected pending item: %+v", got)
 	}
-	if got := drainFollowUpTexts(queue.drainFollowUps(8, nil)); len(got) != 1 || got[0] != "after" {
+	if got := drainFollowUpTexts(queue.drainFollowUps(nil)); len(got) != 1 || got[0] != "after" {
 		t.Fatalf("after attachment: %v", got)
 	}
 }

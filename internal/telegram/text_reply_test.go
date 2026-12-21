@@ -171,7 +171,7 @@ func TestTelegramTextReplyReplayAndReset(t *testing.T) {
 
 	reset := commandUpdate(22, key.ThreadID, key.ChatID, user, "/new")
 	enqueue(reset.Message, commandNew)
-	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "已开启新对话。", "")
+	checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "本会话已重置。", "")
 	reference := send(23, "Use only this old excerpt")
 	reference.ReplyToMessage = send(10, "Full old original outside the new conversation")
 	reference.Quote = &models.TextQuote{Text: "old excerpt"}

@@ -221,20 +221,18 @@ func TestTopicInboxWaitingCapacity(t *testing.T) {
 	assert.Equal(t, incoming{}, queue.next())
 }
 
-func TestDrainFollowUpsLeavesOverflowForNextTurn(t *testing.T) {
-	queue := newTopicInbox()
-	queue.enqueue(incoming{messageID: 19, text: "one"})
-	queue.enqueue(incoming{messageID: 20, text: "two"})
-	queue.enqueue(incoming{messageID: 21, text: "later"})
-	if got := drainFollowUpTexts(queue.drainFollowUps(2, nil)); !slices.Equal(got, []string{"one", "two"}) {
-		t.Fatalf("batch=%v", got)
+func TestDrainAllAvailableFollowUps(t *testing.T) {
+	q := newTopicInbox()
+	var want []string
+	for i := range 13 {
+		text := strconv.Itoa(i)
+		want = append(want, text)
+		require.True(t, q.enqueue(incoming{messageID: i + 1, text: text}))
 	}
-	if got := drainFollowUpTexts(queue.drainFollowUps(0, nil)); len(got) != 0 {
-		t.Fatalf("cap exhausted: batch=%v", got)
-	}
-	if got := queue.next(); got != (incoming{messageID: 21, text: "later"}) {
-		t.Fatalf("next turn message: %+v", got)
-	}
+	first := q.drainFollowUps(nil)
+	require.True(t, q.enqueue(incoming{messageID: 14, text: "next batch"}))
+	assert.Equal(t, want, drainFollowUpTexts(first))
+	assert.Equal(t, []string{"next batch"}, drainFollowUpTexts(q.drainFollowUps(nil)))
 }
 
 func drainFollowUpTexts(items []incoming) []string {

@@ -279,7 +279,7 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			}
 		}
 		wantOrder := []string{"08:00:00 ↪️ 已接入补充", "answer for before command", "start", "complete", "answer for after compact",
-			loggedTurnErrorNotice(t, logs, "模型暂时没能给出答复。", "model_error"), "已开启新对话。", "没有待压缩的原始对话。", "answer for after reset"}
+			loggedTurnErrorNotice(t, logs, "模型暂时没能给出答复。", "model_error"), "本会话已重置。", "没有待压缩的原始对话。", "answer for after reset"}
 		if !slices.Equal(topicOrder, wantOrder) {
 			t.Fatalf("topic output order = %v, want %v", topicOrder, wantOrder)
 		}

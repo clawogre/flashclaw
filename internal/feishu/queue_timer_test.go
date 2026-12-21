@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
 )
@@ -253,4 +254,45 @@ func TestInboxTimerShutdown(t *testing.T) {
 		assert.Empty(t, q.lanes)
 		assert.False(t, q.tryAdmitTimer(ctx, active))
 	})
+}
+
+func TestResetCancelsWorkAndJoinsBeforeDispatch(t *testing.T) {
+	scope := incoming{chat: "oc_private", id: "om_active", text: "active", privateAuthorized: true}
+	started := make(chan struct{})
+	stopping := make(chan struct{})
+	exit := make(chan struct{})
+	handled := make(chan string, 4)
+	q := newInbox(t.Context(), fixtureConfig, func(ctx context.Context, in incoming) {
+		if in.id == scope.id {
+			close(started)
+			<-ctx.Done()
+			close(stopping)
+			<-exit
+			return
+		}
+		handled <- in.id
+	})
+	defer q.close()
+	require.NoError(t, q.submit(t.Context(), scope))
+	<-started
+	submit := func(id, text string, command chatcommands.Name) {
+		in := scope
+		in.id = id
+		in.text = text
+		in.command = command
+		require.NoError(t, q.submit(t.Context(), in))
+	}
+	submit("om_stale", "stale", "")
+	submit("om_reset", "/new", chatcommands.New)
+	<-stopping
+	submit("om_new", "new input", "")
+	assert.Empty(t, handled)
+	close(exit)
+	q.workers.Wait()
+	close(handled)
+	var got []string
+	for id := range handled {
+		got = append(got, id)
+	}
+	assert.Equal(t, []string{"om_reset", "om_new"}, got)
 }

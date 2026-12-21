@@ -484,7 +484,7 @@ func TestPollingAskQuestion(t *testing.T) {
 			reset := f.ask("single", "Reset question")
 			f.updateID++
 			f.push(commandUpdate(f.updateID, questionTestTopic, questionTestChat, questionTestUser, "/new"))
-			if got := f.expect("sendMessage"); got.Text != "已开启新对话。" {
+			if got := f.expect("sendMessage"); got.Text != "本会话已重置。" {
 				t.Fatalf("unexpected reset notice %q", got.Text)
 			}
 			closed = f.closed(reset, false, false)
@@ -766,7 +766,7 @@ func TestPollingAskQuestionFailedResetAndEdit(t *testing.T) {
 		q := f.ask("single", "Rejected edit")
 		f.updateID++
 		f.push(commandUpdate(f.updateID, questionTestTopic, questionTestChat, questionTestUser, "/new"))
-		if got := f.expect("sendMessage"); got.Text == "已开启新对话。" {
+		if got := f.expect("sendMessage"); got.Text == "本会话已重置。" {
 			t.Fatalf("failed reset reported success: %q", got.Text)
 		}
 		f.quiet()

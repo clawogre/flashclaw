@@ -67,7 +67,7 @@ func TestDebugSnapshotTracksHandoffAndConversation(t *testing.T) {
 	q.beginDebugTurn(t.Context(), item.messageID, "synthetic-turn")
 	require.True(t, q.enqueue(incoming{messageID: 101, text: "synthetic supplement"}))
 	require.True(t, q.enqueue(incoming{messageID: 102, text: "synthetic next"}))
-	require.Len(t, q.drainFollowUps(1, nil), 1)
+	require.Len(t, q.drainFollowUps(nil), 1)
 	require.Equal(t, 102, q.holdNext().messageID)
 	q.handoff(incoming{restart: true})
 	s := q.takeDebugSnapshot(key, 103)

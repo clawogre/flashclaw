@@ -16,6 +16,8 @@ import (
 type topicInbox struct {
 	lifetime     context.Context
 	arrival      uint64
+	generation   uint64
+	cancelTurn   context.CancelFunc
 	mu           sync.Mutex
 	items        []incoming
 	albums       map[string]*photoAlbum
@@ -49,6 +51,19 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	if q.lifetime != nil && q.lifetime.Err() != nil {
 		return inboxStopped
 	}
+	if item.command == commandNew {
+		// Cut the generation at admission, even if the old inbox was full.
+		q.generation++
+		if q.cancelTurn != nil {
+			q.cancelTurn()
+		}
+		q.pending = incoming{}
+		clear(q.items)
+		q.items = q.items[:0]
+		q.albums = nil
+		q.recentAlbums = nil
+	}
+	item.generation = q.generation
 	if q.lifetime != nil && item.isUserInput() {
 		q.arrival++
 		item.arrival = q.arrival
@@ -70,6 +85,30 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	default:
 	}
 	return inboxAccepted
+}
+
+// beginWork pairs selection with reset admission. A selected but not yet
+// started item from the previous generation cannot dispatch after a reset.
+func (q *topicInbox) beginWork(parent context.Context, generation uint64) (context.Context, func()) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	ctx, cancel := context.WithCancel(parent)
+	if generation != q.generation {
+		cancel()
+	}
+	q.cancelTurn = cancel
+	return ctx, func() {
+		cancel()
+		q.mu.Lock()
+		q.cancelTurn = nil
+		q.mu.Unlock()
+	}
+}
+
+func (q *topicInbox) epoch() uint64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return q.generation
 }
 
 func (q *topicInbox) pop() incoming { return q.popAt(time.Now()) }
@@ -176,14 +215,14 @@ func (q *topicInbox) followUpHead() incoming {
 }
 
 // Drain only the messages already available at this checkpoint. Messages
-// arriving after the final checkpoint or exceeding the cap start a later turn.
-func (q *topicInbox) drainFollowUps(remaining int, active *pendingQuestion) (items []incoming) {
+// arriving after the snapshot cannot extend the batch.
+func (q *topicInbox) drainFollowUps(active *pendingQuestion) (items []incoming) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	if q.lifetime != nil && q.lifetime.Err() != nil {
 		return nil
 	}
-	for range remaining {
+	for {
 		item := q.followUpHead()
 		if item.blocksFollowUps(active) {
 			break
@@ -219,6 +258,7 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		}
 	}()
 	for ctx.Err() == nil {
+		generation := queue.epoch()
 		item := queue.holdNext()
 		if ctx.Err() != nil {
 			return incoming{}, false
@@ -268,6 +308,7 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 				event.ticker = notice
 			}
 			if event != (incoming{}) {
+				event.generation = generation
 				queue.handoff(event)
 				return event, true
 			}

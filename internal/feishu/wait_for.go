@@ -10,8 +10,6 @@ import (
 	"flashclaw/internal/tools"
 )
 
-const maxFollowUps = 8
-
 func (in incoming) followUpText() bool {
 	return in.command == "" && in.postNotice == "" && !in.image && !in.hasFileCandidate() && in.text != "" && (in.group || in.privateAuthorized)
 }
@@ -81,7 +79,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	}
 	canTake := func() bool {
 		return (opts.claimed == nil || opts.claimed()) &&
-			len(l.consumed) < maxFollowUps && len(l.waiting) != 0
+			len(l.waiting) != 0
 	}
 	commandPending := func() bool {
 		return slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })

@@ -738,7 +738,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 		if result.Err != nil {
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_execution_failed")
-			return nil, nil, result.Err
+			return nil, result.Err
 		}
 		if result.Terminal != nil {
 			terminal = result.Terminal

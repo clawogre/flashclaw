@@ -640,7 +640,7 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	if raced.scope.Generation != 0 {
 		t.Fatalf("recorded racing exit against generation %d", raced.scope.Generation)
 	}
-	if out := waitTicker(t, ctx, outputs); out.method != "sendMessage" || out.form.Get("text") != "已开启新对话。" {
+	if out := waitTicker(t, ctx, outputs); out.method != "sendMessage" || out.form.Get("text") != "本会话已重置。" {
 		t.Fatalf("reset reply = %+v", out)
 	}
 	if threads, err := lane.database.PendingJobExits(ctx, lane.scope, 1, 2); err != nil || len(threads) != 0 {
@@ -910,7 +910,7 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	<-primary.arrived
 	check(query())
 	waitTicker(t, ctx, observing)
-	require.Equal(t, []incoming{queued}, primary.drainFollowUps(maxFollowUps, nil))
+	require.Equal(t, []incoming{queued}, primary.drainFollowUps(nil))
 
 	result := make(chan string, 1)
 	go func() { result <- query() }()
@@ -924,7 +924,7 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	live := incoming{text: "arrived during query"}
 	require.True(t, primary.enqueue(live))
 	check(waitTicker(t, ctx, result))
-	require.Equal(t, []incoming{live}, primary.drainFollowUps(maxFollowUps, nil))
+	require.Equal(t, []incoming{live}, primary.drainFollowUps(nil))
 
 	go func() { result <- query() }()
 	waitTicker(t, ctx, observing)

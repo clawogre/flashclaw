@@ -40,7 +40,7 @@ func recoveryFixture(progress conversation.RecoveryProgress) (*conversation.Reco
 	}, &progress
 }
 
-func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
+func TestRecoveryWorkerAcceptsSupplementAndStopsOnReset(t *testing.T) {
 	for _, tc := range []struct{ backend, version string }{
 		{backend: "openai", version: "v26.12.43"}, // Same-version restart.
 		{backend: "codex", version: "v26.12.44"},  // Cross-version upgrade.
@@ -113,32 +113,21 @@ func TestRecoveryWorkerWaitsForSupplementAndKeepsCommandQueued(t *testing.T) {
 				startWaitFor(t, second, "command", "{}")
 				synctest.Wait()
 				require.True(t, queue.enqueue(incoming{command: commandNew, text: "/new"}))
-				third := waitTicker(t, ctx, requests)
-				want = append(want, tickerTestItem{"call", "command", "wait_for"},
-					tickerTestItem{"result", "command", `{"reason":"command"}`})
-				require.Equal(t, want, third.items)
-				require.True(t, third.tools["manage_ticker"])
-				require.False(t, third.tools["exec_shell"])
-				third.reply <- tickerTestResponse{calls: []tickerTestCall{{"recovery-list", "manage_ticker", `{"action":"list"}`}}}
-				fourth := waitTicker(t, ctx, requests)
-				require.JSONEq(t, `{"tickers":[]}`, shellFixtureToolResult(t, fourth, "recovery-list"))
-				fourth.reply <- tickerTestResponse{text: "recovered answer"}
-
 				var delivered []string
-				for len(delivered) < 2 {
+				for len(delivered) < 1 {
 					out := waitTicker(t, ctx, outputs)
 					switch {
 					case isRichReply(out):
 						delivered = append(delivered, testRichMarkdown(t, out.form.Get("rich_message")))
-					case out.form.Get("text") == "已开启新对话。":
+					case out.form.Get("text") == "本会话已重置。":
 						delivered = append(delivered, out.form.Get("text"))
 					}
 				}
-				assert.Equal(t, []string{"recovered answer", "已开启新对话。"}, delivered)
+				assert.Equal(t, []string{"本会话已重置。"}, delivered)
 				_, rows := loadContextTestTurns(t, store, key)
 				require.Len(t, rows, 2)
 				assert.Equal(t, "Historical FlashClaw restart (platform event).\n\nnew same-topic detail", rows[1].User)
-				assert.Equal(t, "recovered answer", rows[1].Assistant)
+				assert.Empty(t, rows[1].Assistant)
 				assert.Empty(t, requests)
 			})
 		})

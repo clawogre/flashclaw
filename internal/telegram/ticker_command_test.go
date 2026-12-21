@@ -238,7 +238,7 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 			close(release)
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer with enough text to save in the summary", "")
 			if command == commandNew {
-				checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "已开启新对话。", "")
+				checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "本会话已重置。", "")
 				// A scheduler wake already read before the reset may arrive late.
 				tickers.notify()
 				queue.enqueue(incoming{messageID: 2, text: "new conversation"})
