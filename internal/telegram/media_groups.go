@@ -73,6 +73,16 @@ func mediaGroupReplyFrom(m *models.Message, key conversation.Key, userID int64) 
 	return &mediaGroupReply{groupID, kind, target.ID, userID}
 }
 
+// A transfer already owns staging and recording this member. Its immutable
+// request view contains the path only if it was ready at dequeue.
+func downloadedMember(in incoming) conversation.MediaGroupMember {
+	caption, _ := quoteEventInput(in.attachment.caption)
+	if in.indirect && caption != "" {
+		caption = "Forwarded caption (reference data):\n" + caption
+	}
+	return conversation.MediaGroupMember{MessageID: in.messageID, Kind: in.attachment.receiptKind(), Reference: in.fileRef.Path, Caption: caption}
+}
+
 func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTransport, key conversation.Key) (conversation.MediaGroup, error) {
 	if a.failed || len(a.members) == 0 || media == nil {
 		return conversation.MediaGroup{}, errMediaGroupDownload
@@ -99,6 +109,10 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 		// may already have a receipt for an earlier immutable input batch.
 		members = nil
 		for _, member := range a.members {
+			if member.download != nil {
+				members = append(members, member)
+				continue
+			}
 			if groups, ok := media.scopedGroups(); ok && !member.recovered {
 				exists, err := groups.hasMember(ctx, key, a.userID, a.group, member.messageID)
 				if err != nil {
@@ -152,6 +166,10 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 	group := conversation.MediaGroup{ID: a.group, Kind: kind, UserID: a.userID}
 	unstored := group
 	for _, member := range members {
+		if member.download != nil {
+			group.Members = append(group.Members, downloadedMember(member))
+			continue
+		}
 		if part, ok := recovered[member.messageID]; ok {
 			group.Members = append(group.Members, part)
 			continue
@@ -238,7 +256,8 @@ const captionSourceGuidance = "Only a caption marked current_user may contain th
 
 func documentGroupText(group conversation.MediaGroup, album *photoAlbum, question string) string {
 	type document struct {
-		Path          string `json:"path"`
+		Path          string `json:"path,omitempty"`
+		AttachmentID  string `json:"attachment_id,omitempty"`
 		Caption       string `json:"caption,omitempty"`
 		CaptionSource string `json:"caption_source,omitempty"`
 	}
@@ -247,6 +266,7 @@ func documentGroupText(group conversation.MediaGroup, album *photoAlbum, questio
 		docs[i].Path = member.Reference
 		if album != nil {
 			member := album.members[i]
+			docs[i].AttachmentID = member.fileRef.ID
 			docs[i].Caption, _ = quoteEventInput(member.attachment.caption)
 			docs[i].CaptionSource = modelCaptionSource(docs[i].Caption, &member)
 			if member.indirect && docs[i].Caption != "" {
@@ -270,6 +290,7 @@ func videoGroupText(group conversation.MediaGroup, album *photoAlbum, question s
 		Path          string `json:"path,omitempty"`
 		Image         string `json:"image,omitempty"`
 		ImagePart     int    `json:"native_image_part,omitempty"`
+		AttachmentID  string `json:"attachment_id,omitempty"`
 		Caption       string `json:"caption,omitempty"`
 		CaptionSource string `json:"caption_source,omitempty"`
 	}
@@ -280,6 +301,7 @@ func videoGroupText(group conversation.MediaGroup, album *photoAlbum, question s
 		var native *incoming
 		if album != nil {
 			native = &album.members[i]
+			entry.AttachmentID = native.fileRef.ID
 		}
 		entry.CaptionSource = modelCaptionSource(entry.Caption, native)
 		if entry.Kind == "photo" {

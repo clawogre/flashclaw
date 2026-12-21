@@ -44,6 +44,7 @@ type incoming struct {
 	recovered         bool
 	compactBatch      *[]incoming
 	download          *inboundfiles.File
+	fileRef           inboundfiles.Reference
 	pendingID         int64
 	pendingNative     string
 	update            updateIdentity
@@ -82,7 +83,20 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 	return item.callback != nil || item.replyTo.marked || item.replyTo.matches(active)
 }
 
+func (item incoming) includeReceipts(r *conversation.PendingInputReceipts) {
+	if item.album == nil {
+		r.Include(item.pendingID)
+		return
+	}
+	for _, member := range item.album.members {
+		r.Include(member.pendingID)
+	}
+}
+
 func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
+	if item.album.fileOnly() {
+		return item.isQuestionInteraction(active)
+	}
 	return (item.text == "" && item.download == nil) || item.ticker != nil || item.completion != nil ||
 		item.groupReply != nil || item.album != nil || (item.attachment != nil && item.download == nil) || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
 }
@@ -1043,13 +1057,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var pendingReceipts *conversation.PendingInputReceipts
 	if queue.journal != nil {
 		modelCtx, pendingReceipts = conversation.WithPendingInputReceipts(modelCtx, queue.journal.Acknowledge)
-		if item.album == nil {
-			pendingReceipts.Include(item.pendingID)
-		} else {
-			for _, member := range item.album.members {
-				pendingReceipts.Include(member.pendingID)
-			}
-		}
+		item.includeReceipts(pendingReceipts)
 	}
 
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
@@ -1128,7 +1136,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				markCompact()
 				continue
 			}
-			pendingReceipts.Include(followUp.pendingID)
+			followUp.includeReceipts(pendingReceipts)
 			logTelegramItem(ctx, k, followUp, "follow_up", "selected")
 			text, quoted := quoteEventInput(followUp.text)
 			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID, Authored: followUp.authoredInput()})

@@ -287,13 +287,14 @@ func (q *topicInbox) drainLocked(active *pendingQuestion) (items []incoming) {
 		if item.command != commandCompact && item.blocksFollowUps(active) {
 			break
 		}
+		now := time.Now()
 		if q.pending != (incoming{}) {
 			q.pending = incoming{}
 		} else {
-			q.removeHead()
+			item = q.popHead(now)
 		}
-		q.noteDequeued(item, time.Now())
-		items = append(items, item.freezeFile())
+		q.noteDequeued(item, now)
+		items = append(items, item)
 	}
 	return
 }

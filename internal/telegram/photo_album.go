@@ -60,6 +60,7 @@ func (q *topicInbox) addAlbumMember(item incoming) (inboxAdmission, incoming) {
 		if state := q.journalItem(&item); state != inboxAccepted {
 			return state, incoming{}
 		}
+		q.startDownload(&item)
 		album.members = append(album.members, item)
 		return inboxAccepted, incoming{}
 	}
@@ -69,6 +70,7 @@ func (q *topicInbox) addAlbumMember(item incoming) (inboxAdmission, incoming) {
 	if state := q.journalItem(&item); state != inboxAccepted {
 		return state, incoming{}
 	}
+	q.startDownload(&item)
 	album = &photoAlbum{group: group, kind: item.albumKind, userID: item.mediaSenderID, members: []incoming{item}}
 	if q.albums == nil {
 		q.albums = make(map[string]*photoAlbum)

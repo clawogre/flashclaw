@@ -1,8 +1,10 @@
 package telegram
 
 import (
+	"cmp"
 	"context"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -135,6 +137,9 @@ func (s scopedMediaGroups) LoadTelegramMediaGroup(ctx context.Context, key conve
 		}
 		result.Members = append(result.Members, member)
 	}
+	// Concurrent image intake and sequential file downloads can commit in
+	// either order. The platform numbers, not disk completion, order replies.
+	slices.SortFunc(result.Members, func(a, b conversation.MediaGroupMember) int { return cmp.Compare(a.MessageID, b.MessageID) })
 	return result, nil
 }
 
@@ -172,16 +177,34 @@ func (s scopedMediaGroups) receiveAttachmentPath(ctx context.Context, b *bot.Bot
 		}
 		servicelog.Debug(ctx, "Telegram attachment ingress", append(fields, zap.String("outcome", outcome), zap.String("stage", stage))...)
 	}()
-	group, err := s.LoadTelegramMediaGroup(ctx, key, item.mediaSenderID, "", item.messageID)
+	if key != s.session.Key || item.mediaSenderID != s.userID {
+		return "", errReceiveMedia
+	}
+	message := strconv.Itoa(item.messageID)
+	groupID := item.albumGroup
+	bundle := "group:" + groupID
+	if groupID == "" {
+		groupID = standaloneVideoPrefix + message
+		bundle = "message:" + message
+	}
+	saved, parts, err := s.session.MediaBundle(ctx, message, "")
 	if err != nil {
 		return "", errReceiveMedia
 	}
 	var path string
-	if group.ID != "" {
-		if len(group.Members) != 1 || group.Kind != item.attachment.receiptKind() {
+	if len(parts) != 0 {
+		if saved != bundle {
 			return "", errReceiveMedia
 		}
-		path = group.Members[0].Reference
+		for _, part := range parts {
+			if part.MessageKey == message && part.Kind == item.attachment.receiptKind() && part.FileRef != nil {
+				path, err = s.session.TelegramAttachmentPath(ctx, message, part.Part)
+				if err != nil {
+					return "", errReceiveMedia
+				}
+				break
+			}
+		}
 	} else {
 		admit, release := s.claimInbound(ctx)
 		defer release()
@@ -196,9 +219,12 @@ func (s scopedMediaGroups) receiveAttachmentPath(ctx context.Context, b *bot.Bot
 			return "", errReceiveMedia
 		}
 		caption, _ := quoteEventInput(item.attachment.caption)
+		if item.indirect && caption != "" {
+			caption = "Forwarded caption (reference data):\n" + caption
+		}
 		stage = "save_receipt"
 		err = s.SaveTelegramMediaGroup(ctx, key, conversation.MediaGroup{
-			ID: standaloneVideoPrefix + strconv.Itoa(item.messageID), Kind: item.attachment.receiptKind(), UserID: item.mediaSenderID,
+			ID: groupID, Kind: item.attachment.receiptKind(), UserID: item.mediaSenderID,
 			Members: []conversation.MediaGroupMember{{MessageID: item.messageID, Kind: item.attachment.receiptKind(), Reference: path, Caption: caption}},
 		})
 		if err != nil {
