@@ -84,6 +84,9 @@ func PrepareModelRequest(ctx context.Context, maxBytes func() int, appendUser fu
 	if err != nil {
 		return nil, err
 	}
+	if err := applyBatchCompact(ctx); err != nil {
+		return nil, err
+	}
 	appendUser(followUps)
 	body, err := encode()
 	if err != nil {

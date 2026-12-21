@@ -1036,12 +1036,21 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var resumedSavedSources []int64
 	var resumedEvaluated int64
 	modelCtx = conversation.WithSavedFollowUpTurnObserver(modelCtx, func(id int64) { resumedEvaluated = id })
+	modelCtx, markCompact := conversation.WithBatchCompact(modelCtx, func(err error) {
+		if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+			progress.reportLine(progressLine{text: "上下文压缩失败，将尝试使用原历史发送本批消息。", at: time.Now()})
+		}
+	})
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
 		followUps := queue.drainFollowUps(followUpQuestion)
 		persistableFollowUps = persistableFollowUps[:0]
 		var batch []conversation.UserInput
 		for _, followUp := range followUps {
+			if followUp.command == commandCompact {
+				markCompact()
+				continue
+			}
 			logTelegramItem(ctx, k, followUp, "follow_up", "selected")
 			text, quoted := quoteEventInput(followUp.text)
 			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID, Authored: followUp.authoredInput()})

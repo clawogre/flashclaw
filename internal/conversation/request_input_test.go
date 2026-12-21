@@ -91,6 +91,52 @@ func TestPrepareModelRequest(t *testing.T) {
 	}
 }
 
+func TestQueuedCompactKeepsDequeuedBatchFixed(t *testing.T) {
+	for _, fail := range []bool{false, true} {
+		t.Run(fmt.Sprintf("failure=%t", fail), func(t *testing.T) {
+			var reported []error
+			ctx, mark := WithBatchCompact(t.Context(), func(err error) { reported = append(reported, err) })
+			pending := []string{"report", "page three"}
+			drains := 0
+			ctx = WithFollowUpSource(ctx, func() ([]string, error) {
+				drains++
+				batch := pending
+				pending = nil
+				if drains == 1 {
+					mark()
+				}
+				return batch, nil
+			})
+			prefix := "old"
+			failure := errors.New("summary unavailable")
+			ctx = context.WithValue(ctx, requestRecoveryKey{}, requestRecovery{compact: func() ([]Message, error) {
+				// This message arrives after the immutable batch was taken but before transport.
+				pending = append(pending, "during compaction")
+				if fail {
+					return nil, failure
+				}
+				return []Message{{Role: "system", Content: "summary"}}, nil
+			}})
+			ctx = WithPrefixEditor(ctx, func(messages []Message) error { prefix = messages[0].Content; return nil })
+			var got []string
+			body, err := PrepareModelRequest(ctx, func() int { return 1 << 20 }, func(batch []string) { got = append(got, batch...) }, func() ([]byte, error) { return []byte(prefix), nil }, nil)
+			wantPrefix := "summary"
+			var wantErr error
+			if fail {
+				wantPrefix = "old"
+				wantErr = failure
+			}
+			if err != nil || string(body) != wantPrefix || !slices.Equal(got, []string{"report", "page three"}) || drains != 1 || len(reported) != 1 || !errors.Is(reported[0], wantErr) {
+				t.Fatalf("body=%q inputs=%v drains=%d report=%v err=%v", body, got, drains, reported, err)
+			}
+			next, err := TakeFollowUps(ctx)
+			if err != nil || !slices.Equal(next, []string{"during compaction"}) {
+				t.Fatalf("next batch=%v err=%v", next, err)
+			}
+		})
+	}
+}
+
 func TestPreparedTimerDispatchAdmission(t *testing.T) {
 	failure := errors.New("fixture durable gate rejected")
 	for _, scenario := range []string{"unprepared", "canceled", "rejected", "admitted"} {

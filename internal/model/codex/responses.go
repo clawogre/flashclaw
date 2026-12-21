@@ -162,6 +162,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 				imageParts[newBoundary] = parts
 			}
 		}
+		wireBoundary = newBoundary
 		return nil
 	}
 	appendFollowUps := func(followUps []string) {
@@ -247,6 +248,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			return err
 		})
+		requestCtx = conversation.WithPrefixEditor(requestCtx, replacePrefix)
 		body, err := conversation.PrepareModelRequest(requestCtx, func() int {
 			if len(imageParts) != 0 {
 				return m.imageBudget.Limit()

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/tools"
 )
@@ -15,6 +16,7 @@ func (in incoming) followUpText() bool {
 }
 
 type turnInputOptions struct {
+	reportCompact     func(error)
 	bound             *scopedTurnTickers
 	claimed           func() bool
 	report            func([]string)
@@ -135,6 +137,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		work := l.waiting[i]
 		return separate(work.message) || (work.followUpText() && canTake())
 	}
+	ctx, markCompact := conversation.WithBatchCompact(ctx, opts.reportCompact)
 	var batchIDs []string
 	var savedCandidates []incoming
 	logCtx := ctx // Includes the model turn ID, unlike the lane's base context.
@@ -154,6 +157,13 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		savedCandidates = savedCandidates[:0]
 		var batch []conversation.UserInput
 		for turn.Err() == nil {
+			if canTake() && l.waiting[0].message.command == chatcommands.Compact {
+				in := l.pop().message
+				q.pending--
+				l.consumed = append(l.consumed, in.id)
+				markCompact()
+				continue
+			}
 			select {
 			case in := <-fileChecked:
 				clearFileCheck()

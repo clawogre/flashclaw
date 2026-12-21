@@ -221,7 +221,7 @@ func (q *topicInbox) drainFollowUps(active *pendingQuestion) (items []incoming) 
 	}
 	for {
 		item := q.followUpHead()
-		if item.blocksFollowUps(active) {
+		if item.command != commandCompact && item.blocksFollowUps(active) {
 			break
 		}
 		if q.pending != (incoming{}) {

@@ -394,6 +394,11 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return finalSegment.Join(prefix, attachments.filter(text))
 	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+		reportCompact: func(err error) {
+			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
+			}
+		},
 		bound: timerSource, inspectFile: inspectFile,
 		report:            b.followUpReporter(ctx, progress, &reactions),
 		reportFileFailure: b.followUpFileFailureReporter(ctx, &reactions),
@@ -687,6 +692,11 @@ func (b bot) timerTurn(ctx context.Context, wake tickerWake) {
 	var reactions sync.WaitGroup
 	defer reactions.Wait()
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+		reportCompact: func(err error) {
+			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
+				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
+			}
+		},
 		claimed: func() bool { return claimedID.Load() > 0 },
 		inspectFile: func(ctx context.Context, in incoming) incoming {
 			return b.inspectFileCandidate(ctx, in, key, scope)

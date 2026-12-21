@@ -230,6 +230,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			}
 			input.Messages[newBoundary].Content = &text
 		}
+		wireBoundary = newBoundary
 		return nil
 	}
 	encode := func(serialize func() ([]byte, error)) ([]byte, error) {
@@ -267,6 +268,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			}
 			return err
 		})
+		requestCtx = conversation.WithPrefixEditor(requestCtx, replacePrefix)
 		body, err := conversation.PrepareModelRequest(requestCtx, func() int {
 			return input.requestLimit(len(imageParts) != 0)
 		}, appendUser, func() ([]byte, error) {
