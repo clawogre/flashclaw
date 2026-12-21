@@ -221,8 +221,8 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 		return turnModels{}, err
 	}
 	result := turnModels{defaultRef: cfg.Model.Ref, chatTokenBudget: texttokens.ChatBudget(cfg.ChatTokenBudget), chat: cfg.Model, prompt: prompt,
-		registry: registry, logger: logger, providers: make(map[string]configuredProvider)}
-	result.efforts = cfg.ReasoningEfforts
+		registry: registry, logger: logger, providers: make(map[string]configuredProvider),
+		efforts: cfg.ReasoningEfforts}
 	var layout workspace.Layout
 	if len(layouts) != 0 {
 		layout = layouts[0]
