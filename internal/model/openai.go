@@ -278,7 +278,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			return "", err
 		}
 		var calls []openAIToolCall
-		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
+		choice, err := p.chat(conversation.InputTransport(ctx), body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
 			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
 			if enabled {

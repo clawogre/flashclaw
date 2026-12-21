@@ -266,7 +266,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			options.reportPublicSummary = func(text string, ref servicelog.PublicSummary) { conversation.ReportPublicSummary(ctx, text, ref) }
 		}
 		var calls []responseItem
-		completed, err := m.completeRound(requestLogCtx, body, options, func(completed completion) error {
+		completed, err := m.completeRound(conversation.InputTransport(requestLogCtx), body, options, func(completed completion) error {
 			calls = completed.calls()
 			if len(calls) != 0 {
 				for _, item := range completed.output {

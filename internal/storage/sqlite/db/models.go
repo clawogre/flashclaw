@@ -81,6 +81,13 @@ type MemoryRollupSetting struct {
 	CalendarTz string
 }
 
+type PendingInput struct {
+	ID             int64
+	ConversationID int64
+	NativeKey      string
+	Payload        []byte
+}
+
 type RestartRecovery struct {
 	ConversationID        int64
 	MessageID             string

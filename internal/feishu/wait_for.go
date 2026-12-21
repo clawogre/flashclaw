@@ -16,6 +16,7 @@ func (in incoming) followUpText() bool {
 }
 
 type turnInputOptions struct {
+	pendingID         int64
 	reportCompact     func(error)
 	bound             *scopedTurnTickers
 	claimed           func() bool
@@ -45,6 +46,11 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		return ctx
 	}
 	q, l := turn.inbox, turn.lane
+	var pendingReceipts *conversation.PendingInputReceipts
+	if q.journal != nil {
+		ctx, pendingReceipts = conversation.WithPendingInputReceipts(ctx, q.journal(scope).Acknowledge)
+		pendingReceipts.Include(opts.pendingID)
+	}
 	timerReady, timerObserved := false, false
 	if bound := opts.bound; bound != nil {
 		ctx = conversation.WithRecordedFeishuTickerSource(ctx, func(ctx context.Context, key conversation.Key, id int64, limit int) (string, error) {
@@ -189,6 +195,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			if opts.observeSavedInput != nil && strings.TrimSpace(in.text) != "" {
 				savedCandidates = append(savedCandidates, in)
 			}
+			pendingReceipts.Include(in.pendingID)
 			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
 		}
 		return batch, nil

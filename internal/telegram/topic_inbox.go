@@ -10,10 +10,13 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite"
+	"strconv"
 )
 
 // The polling handler enqueues updates. Only the topic worker removes them.
 type topicInbox struct {
+	journal      *sqlite.PendingInbox
 	lifetime     context.Context
 	arrival      uint64
 	generation   uint64
@@ -53,6 +56,9 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		return inboxStopped
 	}
 	if item.command == commandNew {
+		if q.journal != nil && q.journal.Clear(q.lifetime) != nil {
+			return inboxStoreFailed
+		}
 		// Cut the generation at admission, even if the old inbox was full.
 		q.generation++
 		if q.cancelTurn != nil {
@@ -83,8 +89,19 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 			return admission
 		}
 		item = reservation
-	} else if len(q.items) >= topicQueue {
+	} else if item.pendingID == 0 && len(q.items) >= topicQueue {
 		return inboxFull
+	}
+	if item.pendingNative != "" && q.journal != nil {
+		id, err := q.journal.Save(q.lifetime, strconv.Itoa(item.messageID), []byte(item.pendingNative))
+		if err != nil {
+			return inboxStoreFailed
+		}
+		if id == 0 {
+			return inboxDuplicate
+		}
+		item.pendingID = id
+		item.pendingNative = ""
 	}
 	if item != (incoming{}) {
 		q.items = append(q.items, item)

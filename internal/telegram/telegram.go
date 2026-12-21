@@ -40,6 +40,8 @@ const (
 )
 
 type incoming struct {
+	pendingID         int64
+	pendingNative     string
 	update            updateIdentity
 	chatName          *string
 	messageID         int
@@ -183,6 +185,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 
 	pollingClient := &recoveryPollingClient{mediaAPIClient: mediaAPIClient{httpClient}, ready: make(chan struct{})}
 	recoveryByTopic := make(map[conversation.Key]bool)
+	restoredInputs := make(map[conversation.Key][]incoming)
 	recoverySlots := make(chan struct{}, maxTopics)
 	issued := new(questionMessages)
 	topic := func(b *bot.Bot, k conversation.Key, create bool, chatName *string) *topicWorker {
@@ -205,6 +208,12 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		topicCtx := ctx
 		identity := topicIdentity(b.ID(), userID, k)
 		authorize := authorizeTopics(b.ID(), userID, allowedChats)
+		journal := storage.PendingInbox(identity, authorize)
+		worker.queue.journal = &journal
+		for _, in := range restoredInputs[k] {
+			worker.queue.enqueue(in)
+		}
+		delete(restoredInputs, k)
 		recovery := recoveryWork{
 			state: storage.RestartRecovery(identity, authorize),
 			authorized: func(ctx context.Context) bool {
@@ -293,6 +302,10 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 		item.update = id
 		outcome := "enqueued"
 		switch worker.queue.admit(item, time.Now()) {
+		case inboxStoreFailed:
+			admit("store_failed")
+			logger.Warn("Telegram pending input not saved")
+			return
 		case inboxStopped:
 			admit("inbox_stopped")
 			return
@@ -378,6 +391,14 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			label.observeMessage(ctx, m)
 		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
+			if ordinaryPendingText(item) {
+				payload, err := json.Marshal(m)
+				if err != nil {
+					logger.Warn("Telegram pending input encoding failed")
+					return
+				}
+				item.pendingNative = string(payload)
+			}
 			item.dropPreview = previewInput(m.Text, m.Caption, item)
 			logTelegramUpdate(ctx, k, id, m.ID, "ingress", "routed")
 			enqueue(b, k, item, id)
@@ -492,6 +513,32 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			traceNames[chatID] = writer.add(chatID, traceStore)
 		}
 		stopTraceNames = writer.start(ctx)
+	}
+	pendingScopes, err := storage.PendingInputScopes(ctx, identity, authorize)
+	if err != nil {
+		return fmt.Errorf("load Telegram pending inboxes: %w", err)
+	}
+	for _, native := range pendingScopes {
+		key, err := keyForIdentity(native)
+		if err != nil {
+			continue
+		}
+		journal := storage.PendingInbox(native, authorize)
+		rows, err := journal.Load(ctx)
+		if err != nil {
+			return fmt.Errorf("load Telegram pending input: %w", err)
+		}
+		for _, row := range rows {
+			in, ok := restorePendingText(row, key, userID, b.ID(), me, issued)
+			if !ok {
+				logger.Warn("Telegram saved input is not routable")
+				continue
+			}
+			restoredInputs[key] = append(restoredInputs[key], in)
+		}
+		if len(restoredInputs[key]) > 0 {
+			recoveryByTopic[key] = true
+		}
 	}
 	candidates, err := storage.RestartCandidates(ctx, identity, authorize)
 	if err != nil && ctx.Err() == nil {
@@ -982,6 +1029,12 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	progressCtx, stopProgress := context.WithCancel(conversation.ShutdownGrace(ctx))
 	progress := startTurnProgress(progressCtx, b, k)
 	modelCtx := conversation.WithInitialAuthoredInput(progress.observe(turnCtx), item.authoredInput())
+	var pendingReceipts *conversation.PendingInputReceipts
+	if queue.journal != nil {
+		modelCtx, pendingReceipts = conversation.WithPendingInputReceipts(modelCtx, queue.journal.Acknowledge)
+		pendingReceipts.Include(item.pendingID)
+	}
+
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
 	photo := item.photoReply
 	if item.attachment != nil && item.attachment.kind == "photo" {
@@ -1051,6 +1104,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				markCompact()
 				continue
 			}
+			pendingReceipts.Include(followUp.pendingID)
 			logTelegramItem(ctx, k, followUp, "follow_up", "selected")
 			text, quoted := quoteEventInput(followUp.text)
 			batch = append(batch, conversation.UserInput{Text: text, TelegramReply: followUp.textReply, NativeReplyID: followUp.nativeReplyID, Authored: followUp.authoredInput()})

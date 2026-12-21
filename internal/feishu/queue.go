@@ -15,6 +15,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/servicelog"
+	"flashclaw/internal/storage/sqlite"
 )
 
 const (
@@ -70,16 +71,18 @@ type lane struct {
 }
 
 type inbox struct {
-	cfg       config.Feishu
-	ctx       context.Context
-	cancel    context.CancelFunc
-	handle    func(context.Context, incoming)
-	control   func(context.Context, incoming)
-	controls  map[feishuScope][]incoming
-	questions *questions
-	debug     func(context.Context, incoming, debugSnapshot)
-	recent    map[feishuScope]laneDebug
-	debugging map[feishuScope]bool
+	journal      func(feishuScope) sqlite.PendingInbox
+	restoreReady <-chan struct{}
+	cfg          config.Feishu
+	ctx          context.Context
+	cancel       context.CancelFunc
+	handle       func(context.Context, incoming)
+	control      func(context.Context, incoming)
+	controls     map[feishuScope][]incoming
+	questions    *questions
+	debug        func(context.Context, incoming, debugSnapshot)
+	recent       map[feishuScope]laneDebug
+	debugging    map[feishuScope]bool
 	// Set before use. The handler must rebind the exact mapping before claiming.
 	handleTimer func(context.Context, tickerWake)
 	handleShell func(context.Context, feishuMapping)
@@ -177,6 +180,11 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	}
 	l := q.lanes[scope]
 	reset := in.command == chatcommands.New && (in.privateAuthorized || in.group) && (bot{cfg: q.cfg}).authorizes(scope)
+	if reset && q.journal != nil && (l != nil || !q.full(l)) {
+		if err := q.journal(scope).Clear(ctx); err != nil {
+			return err
+		}
+	}
 	if reset && l != nil {
 		l.generation++
 		if l.cancelTurn != nil {
@@ -200,6 +208,17 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	} else if q.full(l) {
 		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "queue_full"))
 		return errBusy
+	}
+	if in.pendingNative != "" && q.journal != nil {
+		id, err := q.journal(scope).Save(ctx, in.id, []byte(in.pendingNative))
+		if err != nil {
+			return err
+		}
+		if id == 0 {
+			return nil
+		}
+		in.pendingID = id
+		in.pendingNative = ""
 	}
 	q.seen[key] = struct{}{} // Keep every queued or running ID pinned.
 	q.enqueue(scope, laneWork{message: in})

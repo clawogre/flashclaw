@@ -63,6 +63,15 @@ type bot struct {
 
 func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1) error {
 	return func(ctx context.Context, evt *larkim.P2MessageReceiveV1) error {
+		if q.restoreReady != nil {
+			select {
+			case <-q.restoreReady:
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-q.ctx.Done():
+				return q.ctx.Err()
+			}
+		}
 		in, notice := classifyMessage(b.cfg, evt)
 		if in.sticker {
 			servicelog.Debug(q.ctx, "Feishu unsupported inbound message", zap.String("message_id", in.id), zap.String("chat_id", in.chat), zap.String("message_type", "sticker"))
@@ -71,6 +80,13 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 		if in.id != "" {
 			if scopeFor(b.cfg, in) != scopeFor(q.cfg, in) {
 				return nil
+			}
+			if q.journal != nil && ordinaryPendingText(in, evt) {
+				snapshot, err := pendingTextPayload(evt)
+				if err != nil {
+					return err
+				}
+				in.pendingNative = string(snapshot)
 			}
 			return q.submit(ctx, in)
 		}
@@ -394,6 +410,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		return finalSegment.Join(prefix, attachments.filter(text))
 	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
+		pendingID: in.pendingID,
 		reportCompact: func(err error) {
 			if err != nil && !errors.Is(err, conversation.ErrRequestPrefixUnchanged) {
 				progress.append(time.Now(), "上下文压缩失败，将尝试使用原历史发送本批消息。", false)
@@ -929,6 +946,8 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 	defer closeService()
 	q, closeInbox := b.startInboxWithIntake(work, ctx, observeStop)
 	ready := make(chan struct{})
+	restored := make(chan struct{})
+	q.restoreReady = restored
 	var readyOnce sync.Once
 	restartCtx, stopRestart := context.WithCancel(ctx)
 	restartDone := make(chan struct{})
@@ -937,6 +956,10 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 		select {
 		case <-restartCtx.Done():
 		case <-ready:
+			if err := b.restorePendingInputs(restartCtx, q); err != nil && restartCtx.Err() == nil {
+				logger.Warn("Load Feishu pending inputs failed", zap.Error(err))
+			}
+			close(restored)
 			b.loadRestartWork(restartCtx, q)
 		}
 	}()
@@ -977,6 +1000,9 @@ func (b bot) startInboxWithIntake(ctx, intake context.Context, observeStop func(
 	q.intake, q.observeStop = intake, observeStop
 	if b.storage != nil {
 		q.restartBot = &b
+		q.journal = func(scope feishuScope) sqlite.PendingInbox {
+			return b.storage.PendingInbox(feishuIdentity(scope), b.authorizeIdentity)
+		}
 	}
 	q.questions = b.questions
 	q.debug = b.debugCommand

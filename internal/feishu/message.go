@@ -17,6 +17,8 @@ import (
 )
 
 type incoming struct {
+	pendingID           int64
+	pendingNative       string
 	extended            *extendedInbound
 	sticker             bool
 	command             chatcommands.Name

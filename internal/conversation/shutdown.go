@@ -100,6 +100,10 @@ func DispatchModelRequest(ctx context.Context) (context.Context, func(), error) 
 		release()
 		return nil, nil, WorkInterruption(ctx, err)
 	}
+	if err := acknowledgeInputTransport(ctx); err != nil {
+		release()
+		return nil, nil, WorkInterruption(ctx, err)
+	}
 	return work, release, nil
 }
 
