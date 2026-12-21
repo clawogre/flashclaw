@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
 )
 
@@ -58,12 +59,13 @@ func TestPublicSummaryFileLogShowsEachDecisionWithoutText(t *testing.T) {
 			}
 			require.NoError(t, json.Unmarshal([]byte(line), &row))
 			if row.Message == "model request dispatch" {
+				require.True(t, generatedid.Valid(generatedid.Request, row.Request))
 				request = row.Request
 			}
 			if row.Message == "public summary" {
 				assert.Equal(t, request, row.Request)
 				assert.Equal(t, 1, row.Attempt)
-				assert.NotEmpty(t, row.ID)
+				assert.True(t, generatedid.Valid(generatedid.Summary, row.ID))
 				steps = append(steps, row.Stage+":"+row.Outcome+":"+row.Reason)
 				if row.Outcome == "accepted" {
 					delivered = append(delivered, row.ID)

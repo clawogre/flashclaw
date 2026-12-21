@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 	"flashclaw/internal/viking/vikingtest"
@@ -118,7 +119,7 @@ func TestWorkspaceExtractionFileLog(t *testing.T) {
 				assert.Equal(t, tc.steps[i], row.Stage+":"+row.Outcome)
 				if row.Stage == "publish_entry" {
 					batch = row.Batch
-					require.NotEmpty(t, batch)
+					require.True(t, generatedid.Valid(generatedid.ImportBatch, batch))
 				}
 				if row.Stage == "checkpoint" && tc.name == "publish" {
 					require.Equal(t, batch, row.Batch)

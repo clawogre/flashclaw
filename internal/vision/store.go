@@ -3,7 +3,6 @@ package vision
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"flashclaw/internal/staging"
 )
 
 var (
@@ -190,12 +191,11 @@ func publishImage(root *os.Root, id string, body []byte) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	temp := filepath.Join(shard, ".tmp-"+rand.Text())
-	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	f, err := staging.Create()
 	if err != nil {
 		return err
 	}
-	defer root.Remove(temp)
+	defer os.Remove(f.Name())
 	_, err = f.Write(body)
 	if err == nil {
 		err = f.Sync()
@@ -206,10 +206,19 @@ func publishImage(root *os.Root, id string, body []byte) error {
 	if err != nil {
 		return err
 	}
-	if err := root.Link(temp, path); err != nil {
+	dir, err := root.OpenRoot(shard)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	published, err := staging.Publish(f.Name(), dir, id, 0600, false)
+	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return confirmExistingImage(root, path, body)
 		}
+		return err
+	}
+	if err := published.Close(); err != nil {
 		return err
 	}
 	return syncImageDirectories(root, shard)
