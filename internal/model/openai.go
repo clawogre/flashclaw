@@ -252,6 +252,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			input.Messages = append(input.Messages, openAIMessage{Role: "user", Content: &text})
 		}
 	}
+	retryUsed := false
 	for ctx.Err() == nil {
 		prompt, err := turnTools.WithSkillCatalog(p.prompt)
 		if err != nil {
@@ -305,6 +306,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			}
 			return nil
 		})
+		if RetryRejected(ctx, err, &retryUsed) {
+			continue
+		}
 		if err != nil {
 			return "", err
 		}
@@ -903,7 +907,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		if tooLarge {
 			return choice, withDiagnostic(fmt.Errorf("%w (HTTP %d)", conversation.ErrCompactionInputTooLarge, resp.StatusCode))
 		}
-		return choice, withDiagnostic(fmt.Errorf("model HTTP status %d", resp.StatusCode))
+		return choice, MarkHTTPRejection(resp, withDiagnostic(fmt.Errorf("model HTTP status %d", resp.StatusCode)))
 	}
 	phase = "read_response"
 	var response io.Reader = resp.Body

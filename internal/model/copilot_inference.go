@@ -272,7 +272,7 @@ func (c *copilotInference) chat(ctx context.Context, body []byte, strict bool, o
 		} else if IsUnboundedSummaryInput(operation) && errors.Is(err, copilotHTTPError(http.StatusRequestEntityTooLarge)) {
 			err = conversation.ErrCompactionInputTooLarge
 		}
-		return openAIChoice{}, err
+		return openAIChoice{}, MarkHTTPRejection(resp, err)
 	}
 	phase, loss = "response", "untrusted_response_body"
 	media, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))

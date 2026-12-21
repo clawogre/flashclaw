@@ -229,6 +229,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 	}
 	firstRequest := true
 	requestLogCtx := servicelog.WithRequest(ctx)
+	retryUsed := false
 	for ctx.Err() == nil {
 		prompt, err := turnTools.WithSkillCatalog(m.prompt)
 		if err != nil {
@@ -280,6 +281,9 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || err != nil ||
 			len(calls) != 0 || completed.finalAssistantText() == "") {
 			return "", ctx.Err()
+		}
+		if model.RetryRejected(ctx, err, &retryUsed) {
+			continue
 		}
 		if firstRequest {
 			firstRequest = false
@@ -615,6 +619,9 @@ func (m *Model) completeRound(ctx context.Context, b []byte, options responseOpt
 	}
 	result, err = readResponse(resp, options)
 	if err != nil {
+		if !errors.Is(err, ErrQuota) {
+			err = model.MarkHTTPRejection(resp, err)
+		}
 		return completion{}, err
 	}
 	phase = "validate_response"
