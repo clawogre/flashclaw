@@ -46,7 +46,7 @@ func decodeEntries(response string) ([]string, error) {
 
 func (e memoryEntry) markdown() (string, bool) {
 	switch e.Type {
-	case "事实", "偏好", "决定", "状态", "经验":
+	case "事实", "偏好", "决定", "状态", "经验", "教训":
 	default:
 		return "", false
 	}
