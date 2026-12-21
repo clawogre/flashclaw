@@ -1036,7 +1036,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			keepTyping(turnCtx, b, k, typingRefresh)
 		}()
 	}
-	progressCtx, stopProgress := context.WithCancel(conversation.ShutdownGrace(ctx))
+	progressCtx, stopProgress := conversation.FinalDelivery(ctx, true)
 	progress := startTurnProgress(progressCtx, b, k)
 	modelCtx := conversation.WithInitialAuthoredInput(progress.observe(turnCtx), item.authoredInput())
 	var pendingReceipts *conversation.PendingInputReceipts
@@ -1405,10 +1405,8 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		completed = true
 		return nil, active
 	}
-	deliveryCtx := ctx
-	if err == nil && savedFinal {
-		deliveryCtx = conversation.ShutdownGrace(ctx)
-	}
+	deliveryCtx, releaseDelivery := conversation.FinalDelivery(ctx, err == nil && savedFinal)
+	defer releaseDelivery()
 	if item.restart && (recovery.authorized == nil || !recovery.authorized(deliveryCtx)) {
 		return nil, active
 	}
