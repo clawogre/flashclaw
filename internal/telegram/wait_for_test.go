@@ -320,7 +320,7 @@ func TestTelegramWaitForPrequeuedInput(t *testing.T) {
 			queue := newTopicInbox()
 			attachment := incoming{attachment: &attachment{kind: "photo"}}
 			text := incoming{text: "after the attachment"}
-			command := incoming{command: commandNew}
+			command := incoming{command: commandCompact}
 			queue.enqueue(attachment)
 			queue.enqueue(text)
 			ctx := bindWaitForTest(t.Context(), queue)
