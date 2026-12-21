@@ -63,7 +63,7 @@ func runFeishuStartup(ctx context.Context, logger *zap.Logger, cfg config.Config
 	return withStorage(ctx, logger, cfg, layout, recorder, providers.memoryModel, registry, platforms,
 		func(ctx context.Context, storage *sqlite.Channels, path string, load func(context.Context) string) error {
 			runFeishu := func(runCtx context.Context) error {
-				return startFeishu(runCtx, *cfg.Feishu, storage, model, logger, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version, ModelMenus: feishuModels})
+				return startFeishu(runCtx, *cfg.Feishu, storage, feishuModels, logger, load, registry, feishu.Telemetry{Recorder: recorder, BuildVersion: version, ModelMenus: feishuModels})
 			}
 			if !withTelegram {
 				return runFeishu(ctx)

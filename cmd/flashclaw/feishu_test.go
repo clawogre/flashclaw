@@ -2,7 +2,11 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"reflect"
 	"testing"
@@ -81,9 +85,11 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 				Telegram: tc.telegram,
 				Storage:  config.Storage{DBPath: historyPath},
 				Providers: map[string]config.Provider{
-					"chat": {Backend: "openai-compatible", BaseURL: "https://fixture.invalid/v1", APIKey: "fixture"},
+					"chat":    {Backend: "openai-compatible", BaseURL: "https://fixture.invalid/v1", APIKey: "fixture"},
+					"compact": {Backend: "openai-compatible", BaseURL: "https://compact.invalid/v1", APIKey: "fixture"},
 				},
-				Model: config.Model{Ref: "chat/fixture"},
+				Model:        config.Model{Ref: "chat/fixture"},
+				SummaryModel: &config.Model{Ref: "compact/summary", ReasoningEffort: "low"},
 			}
 			if tc.telegram.Token != "" {
 				cfg.Feishu.GroupChatIDs = []string{"oc_group", "oc_required"}
@@ -169,8 +175,36 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			require.NoDirExists(t, historyPath+".feishu-images")
 			require.FileExists(t, historyPath)
 			require.NoDirExists(t, filepath.Join(dir, ".flashclaw-feishu"))
-			require.True(t, openAIBaseTools(t, feishuModel).IsNil(), "Feishu model must rely on turn-bound tools")
-			assert.Equal(t, workspace.FeishuPrompt("fixture prompt")+"\n\n"+memory.ChatInstructions, reflect.ValueOf(feishuModel).Elem().FieldByName("prompt").String())
+			// Exercise the model actually passed to the Feishu session, not the menu resolver.
+			old := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = old })
+			var calls []string
+			http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var req struct {
+					Model           string
+					ReasoningEffort string `json:"reasoning_effort"`
+				}
+				err := json.NewDecoder(r.Body).Decode(&req)
+				if err != nil {
+					return nil, err
+				}
+				calls = append(calls, r.URL.Hostname()+":"+req.Model+":"+req.ReasoningEffort)
+				w := httptest.NewRecorder()
+				_, err = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"fixture answer"}}]}`)
+				return w.Result(), err
+			})
+			_, err := feishuModel.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+			require.NoError(t, err)
+			summarizer, ok := feishuModel.(conversation.Summarizer)
+			require.True(t, ok)
+			_, err = summarizer.Summarize(ctx, "compact this fixture")
+			require.NoError(t, err)
+			require.Equal(t, []string{"fixture.invalid:fixture:", "compact.invalid:summary:low"}, calls)
+			bundle, ok := feishuModel.(turnModels)
+			require.True(t, ok)
+			require.True(t, openAIBaseTools(t, bundle.Model).IsNil(), "Feishu model must rely on turn-bound tools")
+			assert.Equal(t, workspace.FeishuPrompt("fixture prompt")+"\n\n"+memory.ChatInstructions, reflect.ValueOf(bundle.Model).Elem().FieldByName("prompt").String())
 
 			if tc.telegram.Token == "" {
 				require.Zero(t, telegramCalls)
@@ -181,7 +215,7 @@ func TestFeishuStartupToolWiring(t *testing.T) {
 			require.Same(t, feishuStorage, telegramStorage)
 			require.Equal(t, historyPath, telegramPath)
 			require.FileExists(t, historyPath)
-			require.NotSame(t, telegramProvider.Model, feishuModel)
+			require.NotSame(t, telegramProvider.Model, bundle.Model)
 			base := openAIBaseTools(t, telegramProvider.Model)
 			require.False(t, base.IsNil())
 			require.Equal(t, reflect.TypeOf(registry), base.Elem().Type())
