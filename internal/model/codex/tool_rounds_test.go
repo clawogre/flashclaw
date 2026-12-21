@@ -211,9 +211,6 @@ func TestCodexFollowUpsAfterLargeBatchPreserveResultsAndDeadline(t *testing.T) {
 		case 2:
 			checkInput(input, "during last tool")
 			add <- "during final answer"
-			emitCompletion(w, followUpTestAnswer("superseded"))
-		case 3:
-			checkInput(input, "during last tool", "during final answer")
 			emitCompletion(w, followUpTestAnswer("final answer"))
 		default:
 			t.Error("unexpected additional request")
@@ -233,10 +230,10 @@ func TestCodexFollowUpsAfterLargeBatchPreserveResultsAndDeadline(t *testing.T) {
 		return args
 	})
 	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "final answer" || requests.Load() != 3 || executions != callCount {
+	if err != nil || got != "final answer" || requests.Load() != 2 || executions != callCount {
 		t.Fatalf("completion = %q, %v; tools = %d, requests = %d", got, err, executions, requests.Load())
 	}
-	if pending, err := conversation.TakeFollowUps(ctx); err != nil || len(pending) != 0 {
+	if pending, err := conversation.TakeFollowUps(ctx); err != nil || len(pending) != 1 || pending[0] != "during final answer" {
 		t.Fatalf("pending follow-ups = %q, err=%v", pending, err)
 	}
 }

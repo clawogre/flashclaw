@@ -258,7 +258,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		if err != nil {
 			return "", err
 		}
-		var followUps []string
 		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts), requestedSummary: reasoning["summary"] != ""}
 		if conversation.HasReasoningSummarySink(ctx) {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
@@ -266,16 +265,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 		}
 		var calls []responseItem
 		completed, err := m.completeRound(requestLogCtx, body, options, func(completed completion) error {
-			var err error
-			if ctx.Err() == nil {
-				followUps, err = conversation.TakeFollowUps(ctx)
-				if err != nil && !conversation.IsShutdown(ctx) {
-					return err
-				}
-				if len(followUps) != 0 {
-					return nil
-				}
-			}
 			calls = completed.calls()
 			if len(calls) != 0 {
 				for _, item := range completed.output {
@@ -286,11 +275,7 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			}
 			return validateCalls(calls, known, seen)
 		})
-		// A validation checkpoint may fail to save input as the context ends.
-		if errors.Is(err, conversation.ErrHistory) {
-			return "", err
-		}
-		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || err != nil || len(followUps) != 0 ||
+		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || err != nil ||
 			len(calls) != 0 || completed.finalAssistantText() == "") {
 			return "", ctx.Err()
 		}
@@ -310,11 +295,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		requestLogCtx = servicelog.WithRequest(ctx)
-		if len(followUps) != 0 {
-			appendFollowUps(followUps)
-			// Discard the outdated completion and continue on the same turn.
-			continue
-		}
 		if len(calls) == 0 {
 			text := completed.text
 			if final := completed.finalAssistantText(); final != "" {
@@ -372,20 +352,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			output := skippedForTerminal
 			var result tools.TurnResult
 			if terminalIndex < 0 || i == terminalIndex {
-				output = `{"error":"tool call not executed due to a newer user message"}`
-				if len(followUps) == 0 {
-					followUps, err = conversation.TakeFollowUps(ctx)
-					if err != nil {
-						conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "follow_up_claim_failed")
-						return "", err
-					}
-				}
-				if len(followUps) == 0 {
-					result = turnTools.ExecuteLogged(ctx, historyCalls[i], i)
-					output, terminal = result.Output, result.Terminal
-				} else {
-					conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "newer_user_input")
-				}
+				result = turnTools.ExecuteLogged(ctx, historyCalls[i], i)
+				output, terminal = result.Output, result.Terminal
 			} else {
 				conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "terminal_peer")
 			}
@@ -418,7 +386,6 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			imageParts[len(input)] = urls
 			input = append(input, userInputWithImages(image.Label(), urls))
 		}
-		appendFollowUps(followUps)
 	}
 	return "", ctx.Err()
 }

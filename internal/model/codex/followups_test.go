@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -73,31 +72,24 @@ func (f followUpTestTool) Execute(ctx context.Context, name, args string) string
 	return f(ctx, name, args)
 }
 
-func TestCodexFollowUpsDiscardStalePlanAndFinal(t *testing.T) {
-	const liveBatches = 2
+func TestCodexFollowUpsPreservePlanAndFinal(t *testing.T) {
 	ctx, add := followUpTestSource(t.Context())
 	add <- "before first request"
 	var requests atomic.Int32
 	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
 		input := followUpTestRequest(t, r, false)
-		n := int(requests.Add(1))
-		switch {
-		case n == 1:
+		switch requests.Add(1) {
+		case 1:
 			checkFollowUpUsers(t, input, "test", "before first request")
-			add <- "during stale tool plan"
-			emitCompletion(w, followUpTestAnswer("stale plan"), functionCall("round_0", "read_file", `{"path":"stale"}`))
-		case n == 2:
-			checkFollowUpUsers(t, input, "test", "before first request", "during stale tool plan")
-			add <- "during stale final"
-			emitCompletion(w, followUpTestAnswer("stale final"))
-		case n <= liveBatches+2:
-			if n == 3 {
-				checkFollowUpUsers(t, input, "test", "before first request", "during stale tool plan", "during stale final")
+			add <- "during inference"
+			emitCompletion(w, functionCall("call_1", "read_file", `{"path":"report"}`))
+		case 2:
+			if assert.Len(t, input, 5) {
+				assert.Equal(t, "function_call_output", input[3].Type)
+				checkFollowUpUsers(t, input[4:], "during inference")
 			}
-			// The first live plan can reuse the ID of the discarded call.
-			emitCompletion(w, functionCall(fmt.Sprintf("round_%d", n-3), "read_file", `{"path":"fresh"}`))
-		case n == liveBatches+3:
-			emitCompletion(w, followUpTestAnswer("fresh final"))
+			add <- "during final"
+			emitCompletion(w, followUpTestAnswer("current answer"))
 		default:
 			t.Error("unexpected additional request")
 			w.WriteHeader(http.StatusInternalServerError)
@@ -106,22 +98,25 @@ func TestCodexFollowUpsDiscardStalePlanAndFinal(t *testing.T) {
 	executions := 0
 	m.tools = followUpTestTool(func(_ context.Context, name, args string) string {
 		executions++
-		if name != "read_file" || args != `{"path":"fresh"}` {
-			t.Errorf("unexpected tool execution: %s %s", name, args)
-		}
+		assert.Equal(t, "read_file", name)
+		assert.Equal(t, `{"path":"report"}`, args)
 		return "{}"
 	})
 	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "fresh final" || executions != liveBatches || requests.Load() != liveBatches+3 {
-		t.Fatalf("completion = %q, %v; tools = %d, requests = %d", got, err, executions, requests.Load())
-	}
+	assert.NoError(t, err)
+	assert.Equal(t, "current answer", got)
+	assert.Equal(t, 1, executions)
+	assert.EqualValues(t, 2, requests.Load())
+	left, err := conversation.TakeFollowUps(ctx)
+	assert.NoError(t, err)
+	assert.Equal(t, []string{"during final"}, left)
 }
 
 func TestCodexFollowUpsAfterToolKeepOutputsBeforeMessages(t *testing.T) {
 	ctx, add := followUpTestSource(t.Context())
 	var requests atomic.Int32
-	callIDs := []string{"first", "second", "skip1", "skip2"}
-	outputs := []string{`{"content":"first result"}`, `{"content":"second result"}`}
+	callIDs := []string{"first", "second", "third", "fourth"}
+	outputs := []string{`{"content":"first result"}`, `{"content":"second result"}`, `{"content":"third result"}`, `{"content":"fourth result"}`}
 	m := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
 		input := followUpTestRequest(t, r, false)
 		switch requests.Add(1) {
@@ -145,16 +140,7 @@ func TestCodexFollowUpsAfterToolKeepOutputsBeforeMessages(t *testing.T) {
 					if out.Type != "function_call_output" || out.CallID != id {
 						t.Errorf("output %d = %+v, want an envelope for %q", i, out, id)
 					}
-					if i < len(outputs) {
-						if out.Output != outputs[i] {
-							t.Errorf("%q actual result = %q, want %q", id, out.Output, outputs[i])
-						}
-					} else {
-						var skipped struct{ Error string }
-						if err := json.Unmarshal([]byte(out.Output), &skipped); err != nil || !strings.Contains(skipped.Error, "not executed due to a newer user message") {
-							t.Errorf("%q skip result = %q, decode error = %v", id, out.Output, err)
-						}
-					}
+					assert.Equal(t, outputs[i], out.Output)
 				}
 				checkFollowUpUsers(t, input[9:], "during second tool", "one more detail")
 			}
@@ -183,7 +169,7 @@ func TestCodexFollowUpsAfterToolKeepOutputsBeforeMessages(t *testing.T) {
 		return outputs[i]
 	})
 	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "fresh final" || executions != 2 || requests.Load() != 2 {
+	if err != nil || got != "fresh final" || executions != len(outputs) || requests.Load() != 2 {
 		t.Fatalf("completion = %q, %v; tools = %d, requests = %d", got, err, executions, requests.Load())
 	}
 }
@@ -208,17 +194,14 @@ func TestCodexFollowUpsAroundSummaryFallback(t *testing.T) {
 		case 2:
 			checkFollowUpUsers(t, input, "test", "before first request", "before fallback")
 			add <- "during fallback"
-			emitCompletion(w, followUpTestAnswer("stale fallback"))
-		case 3:
-			checkFollowUpUsers(t, input, "test", "before first request", "before fallback", "during fallback")
-			emitCompletion(w, followUpTestAnswer("fresh final"))
+			emitCompletion(w, followUpTestAnswer("fallback answer"))
 		default:
 			t.Error("unexpected additional request")
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 	})
 	got, err := summaryTestComplete(ctx, m)
-	if err != nil || got != "fresh final" || requests.Load() != 3 {
+	if err != nil || got != "fallback answer" || requests.Load() != 2 {
 		t.Fatalf("completion = %q, %v; requests = %d", got, err, requests.Load())
 	}
 }
@@ -239,8 +222,8 @@ func TestCodexFollowUpWriteFailureStopsTurn(t *testing.T) {
 		cancelDuringWrite       bool
 	}{
 		{checkpoint: "before request"},
-		{checkpoint: "before accepting final answer", wantRequests: 1, cancelDuringWrite: true},
-		{checkpoint: "between tools", wantRequests: 1, wantTools: 1},
+		{checkpoint: "canceled during initial write", cancelDuringWrite: true},
+		{checkpoint: "before continuation", wantRequests: 1, wantTools: 2},
 	} {
 		t.Run(tc.checkpoint, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())

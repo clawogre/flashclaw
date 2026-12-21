@@ -275,20 +275,10 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		if err != nil {
 			return "", err
 		}
-		var followUps []string
 		var calls []openAIToolCall
 		choice, err := p.chat(ctx, body, enabled, "model.complete", ImagePartCount(imageParts), input.endsWithToolResult(), func(choice openAIChoice) error {
 			conversation.ReportReasoning(ctx, choice.publicSummary, choice.reasoningText)
 			var err error
-			if ctx.Err() == nil {
-				followUps, err = conversation.TakeFollowUps(ctx)
-				if err != nil && !conversation.IsShutdown(ctx) {
-					return err
-				}
-				if len(followUps) != 0 {
-					return nil
-				}
-			}
 			if enabled {
 				calls, err = choice.toolCalls()
 				if err != nil {
@@ -316,15 +306,11 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		if err != nil {
 			return "", err
 		}
-		if len(followUps) != 0 {
-			appendUser(followUps)
-			continue
-		}
 		if ctx.Err() != nil && (!conversation.IsShutdown(ctx) || !choice.isFinalAssistant()) {
 			return "", ctx.Err()
 		}
 		if len(calls) != 0 {
-			batch, terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice, &ids, &imageParts, encode)
+			terminal, err := appendToolRound(ctx, turnTools, &input, choice.Message.Content, calls, choice, &ids, &imageParts, encode)
 			if err != nil {
 				return "", err
 			}
@@ -334,7 +320,6 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 			if terminal != nil {
 				return terminal.Text, nil
 			}
-			appendUser(batch)
 			continue
 		}
 		if choice.isFinalAssistant() {
@@ -665,7 +650,7 @@ func toolAssistantMessage(content string, calls []openAIToolCall) openAIMessage 
 	return assistant
 }
 
-func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, choice openAIChoice, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) ([]string, *tools.TerminalReply, error) {
+func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *openAIRequest, content string, calls []openAIToolCall, choice openAIChoice, ids *conversation.ToolCallIDs, imageParts *map[int][]vision.ModelImage, encode func(func() ([]byte, error)) ([]byte, error)) (*tools.TerminalReply, error) {
 	wireCalls := slices.Clone(calls)
 	for i := range wireCalls {
 		wireCalls[i].ID = ids.Add(wireCalls[i].ID)
@@ -682,7 +667,6 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 	// Reserve space for all result envelopes (and their fallback content)
 	// before executing anything. Bound actual output by its JSON wire size.
 	fallback := `{"error":"tool result exceeds size limit"}`
-	skipped := `{"error":"skipped: newer user input"}`
 	terminalIndex := slices.IndexFunc(calls, func(call openAIToolCall) bool {
 		return turnTools.IsTerminal(call.Function.Name)
 	})
@@ -713,16 +697,15 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		}
 	}
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	firstResult := len(input.Messages) - len(calls)
 	fallbackJSON, _ := json.Marshal(fallback)
 	historyCalls := openAIHistoryCalls(calls)
 	record, err := conversation.RecordToolRound(ctx, content, historyCalls)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	var batch []string
 	var retrieved []*tools.RetrievedImage
 	type boundedResult struct {
 		position int
@@ -736,34 +719,22 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 			conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "terminal_peer")
 			if err := record(i, skippedForTerminal); err != nil {
 				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
-				return nil, nil, err
+				return nil, err
 			}
 			continue
 		}
-		if len(batch) == 0 {
-			batch, err = conversation.TakeFollowUps(ctx)
-			if err != nil {
-				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "follow_up_claim_failed")
-				return nil, nil, err
-			}
-		}
-		if len(batch) != 0 {
-			conversation.LogToolExecution(ctx, historyCalls[i], i, "skipped", "newer_user_input")
-			if err := record(i, skipped); err != nil {
-				conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
-				return nil, nil, err
-			}
-			input.Messages[firstResult+i].Content = &skipped
-			continue
+		if err := ctx.Err(); err != nil {
+			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i, "context_ended")
+			return nil, err
 		}
 		result := turnTools.ExecuteLogged(ctx, historyCalls[i], i)
 		if err := record(i, result.Output); err != nil {
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_result_store_failed")
-			return nil, nil, err
+			return nil, err
 		}
 		if err := ctx.Err(); err != nil {
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "context_ended")
-			return nil, nil, err
+			return nil, err
 		}
 		if result.Err != nil {
 			conversation.LogRemainingToolsSkipped(ctx, historyCalls, i+1, "prior_execution_failed")
@@ -803,7 +774,7 @@ func appendToolRound(ctx context.Context, turnTools *tools.TurnTools, input *ope
 		input.setImages(index, image.Label(), urls)
 		(*imageParts)[index] = urls
 	}
-	return batch, terminal, nil
+	return terminal, nil
 }
 
 func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation string, imageCount int, fromTool bool, validate func(openAIChoice) error) (choice openAIChoice, err error) {
