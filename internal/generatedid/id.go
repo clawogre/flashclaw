@@ -16,6 +16,7 @@ const (
 	Job             Kind = "job"
 	Turn            Kind = "trn"
 	Trace           Kind = "trc"
+	Span            Kind = "spn"
 	Debug           Kind = "dbg"
 	Question        Kind = "ask"
 	Menu            Kind = "mnu"
@@ -51,16 +52,13 @@ func NewTraceID() [16]byte {
 
 // NewSpanID allocates a fresh ObjectID for each span, including the root.
 func NewSpanID() [8]byte {
-	for {
-		if id := spanID(bson.NewObjectID()); id != ([8]byte{}) {
-			return id
-		}
-	}
+	return spanID(bson.NewObjectID())
 }
 
 func spanID(object bson.ObjectID) (wire [8]byte) {
-	// Keep the timestamp, the last process byte and the whole counter, in order.
-	copy(wire[:4], object[:4])
+	// The tag guarantees a non-zero ID. Drop the timestamp and the first
+	// four process bytes; retain the last process byte and full counter.
+	copy(wire[:4], string(Span)+"_")
 	copy(wire[4:], object[8:])
 	return wire
 }

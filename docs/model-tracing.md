@@ -82,7 +82,7 @@ base64 -d < raw_response_gzip_base64.txt | gzip -dc > response.bin
 find '/tmp/flashclaw-traces/<实例标识>' -type f -name 'trn_example.*.jsonl'
 ```
 
-新建 trace 时，`generatedid` 独立分配一个 ID，不复用 `turn_id`。OTLP 的 16 字节由 `trc_` 类型标记和 12 字节原始 ObjectID 组成，对外仍显示为 32 位十六进制。子 span 继承 trace ID，每个 span（含根 span）单独分配一个 ObjectID，取 4 字节时间戳、5 字节进程随机值中的最后 1 字节、完整 3 字节计数器，组成非零的 8 字节 span ID，对外显示为 16 位十六进制。不同 trace 中的 span 不依赖 span ID 全局唯一，定位时同时使用 trace ID。没有传入回合号的根调用另行生成 `trn_…`；旧记录不变。
+新建 trace 时，`generatedid` 独立分配一个 ID，不复用 `turn_id`。OTLP 的 16 字节由 `trc_` 类型标记和 12 字节原始 ObjectID 组成，对外仍显示为 32 位十六进制。子 span 继承 trace ID，每个 span（含根 span）单独分配一个 ObjectID，以 4 字节 `spn_` 类型标记开头，接 5 字节进程随机值中的最后 1 字节及完整 3 字节计数器，不含时间戳，组成非零的 8 字节 span ID，对外显示为 16 位十六进制。不同 trace 中的 span 不依赖 span ID 全局唯一，定位时同时使用 trace ID。没有传入回合号的根调用另行生成 `trn_…`；旧记录不变。
 
 日期取回合开始时的主机本地日期，跨午夜继续追加到原文件。每行的 `at` 使用带时区偏移的 RFC 3339 时间。每条记录包含版本 `v`、`turn_id`、`trace_id` 和 `span_id`。本地文件有三种记录。
 

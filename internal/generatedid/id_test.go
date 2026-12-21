@@ -18,7 +18,7 @@ func TestObjectIDWireFormat(t *testing.T) {
 	require.Equal(t, id[:], raw)
 	require.Equal(t, sample, encode(Job, id))
 	prefixes := map[Kind]bool{}
-	for _, kind := range []Kind{Job, Turn, Trace, Debug, Question, Menu, Session, AttachmentBatch, Request, Summary, ImportBatch, TempFile} {
+	for _, kind := range []Kind{Job, Turn, Trace, Span, Debug, Question, Menu, Session, AttachmentBatch, Request, Summary, ImportBatch, TempFile} {
 		require.Regexp(t, `^[a-z]{3}$`, string(kind))
 		require.False(t, prefixes[kind])
 		prefixes[kind] = true
@@ -44,7 +44,7 @@ func TestObjectIDWireFormat(t *testing.T) {
 
 func TestSpanIDLayout(t *testing.T) {
 	object := bson.ObjectID{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}
-	require.Equal(t, [8]byte{0, 1, 2, 3, 8, 9, 10, 11}, spanID(object))
+	require.Equal(t, [8]byte{'s', 'p', 'n', '_', 8, 9, 10, 11}, spanID(object))
 	require.NotEqual(t, [8]byte{}, NewSpanID())
 	require.NotEqual(t, NewSpanID(), NewSpanID())
 }
