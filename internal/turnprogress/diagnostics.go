@@ -35,7 +35,7 @@ func SharedTurnErrorDetails(err error) (reason, detail string) {
 		}
 		return "model_image_input_unsupported", "配置的主模型端点拒绝接收图片。请改用支持图片输入的主模型。"
 	case errors.Is(err, conversation.ErrCompaction):
-		return "compaction_failed", "上下文压缩失败，本次压缩未生效。"
+		return "compaction_failed", "上下文压缩失败，原历史已保留。"
 	case errors.Is(err, conversation.ErrHistory):
 		return "history_unavailable", "暂时无法读写对话记录。"
 	default:

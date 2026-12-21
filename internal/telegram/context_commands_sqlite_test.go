@@ -374,7 +374,7 @@ func TestTelegramAutomaticCompactionDelivery(t *testing.T) {
 		startLine  = "08:00:00 📂 正在压缩上下文 "
 		finishLine = "08:00:00 📁 上下文压缩完成 "
 		tooLarge   = "上下文压缩请求超出了上下文或请求大小限制，本次压缩未生效。"
-		preCommit  = "上下文压缩失败，本次压缩未生效。"
+		preCommit  = "上下文压缩失败，原历史已保留。"
 		rebuild    = "上下文压缩已保存，本轮暂时无法使用更新后的上下文回复。"
 	)
 	for _, tc := range []struct {

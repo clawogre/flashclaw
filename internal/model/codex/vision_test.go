@@ -688,6 +688,9 @@ func TestUnknownImageTokenRuleAppliesToChat(t *testing.T) {
 					return
 				}
 				if backend == "codex" {
+					if calls >= 6 {
+						_, _ = fmt.Fprint(w, reasoningFrames)
+					}
 					emitCompletion(w, followUpTestAnswer("fixture answer"))
 				} else {
 					if _, err := fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","content":"fixture answer"},"finish_reason":"stop"}]}`); err != nil {

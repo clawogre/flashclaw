@@ -92,25 +92,71 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 	return summary, err
 }
 
-func hasNonTextOutput(typ, data string) bool {
+// Track only open reasoning items, never their text. A reasoning part in a
+// message (or with an unknown owner) is not valid assistant output.
+type compactionItems struct {
+	ids     map[string]bool
+	indexes map[int]string
+}
+
+func (items *compactionItems) hasNonTextOutput(typ, data string) bool {
 	switch typ {
 	case "response.refusal.delta", "response.refusal.done",
 		"response.function_call_arguments.delta", "response.function_call_arguments.done",
 		"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
 		return true
 	case "response.output_item.added", "response.output_item.done":
-		var ev struct{ Item responseItem }
+		var ev struct {
+			Item  responseItem
+			Index *int `json:"output_index"`
+		}
 		if json.Unmarshal([]byte(data), &ev) != nil || (ev.Item.Type != "message" && ev.Item.Type != "reasoning") {
 			return true
 		}
+		if typ == "response.output_item.added" && ev.Item.Type == "reasoning" {
+			if items.ids == nil {
+				items.ids = make(map[string]bool)
+				items.indexes = make(map[int]string)
+			}
+			if ev.Item.ID != "" {
+				items.ids[ev.Item.ID] = true
+			}
+			if ev.Index != nil {
+				items.indexes[*ev.Index] = ev.Item.ID
+			}
+		} else {
+			delete(items.ids, ev.Item.ID)
+			if ev.Index != nil {
+				delete(items.indexes, *ev.Index)
+			}
+		}
 		if typ == "response.output_item.done" {
-			_, err := completedText([]responseItem{ev.Item}, true)
+			_, err := completedText([]responseItem{ev.Item}, validatedText)
 			return err != nil
 		}
 		return false
 	case "response.content_part.added", "response.content_part.done":
-		var ev struct{ Part struct{ Type string } }
-		return json.Unmarshal([]byte(data), &ev) != nil || ev.Part.Type != "output_text"
+		var ev struct {
+			Part   struct{ Type string }
+			ItemID string `json:"item_id"`
+			Index  *int   `json:"output_index"`
+		}
+		if json.Unmarshal([]byte(data), &ev) != nil {
+			return true
+		}
+		if ev.Part.Type == "output_text" {
+			return false
+		}
+		if ev.Part.Type != "reasoning_text" {
+			return true
+		}
+		if ev.Index != nil {
+			owner, ok := items.indexes[*ev.Index]
+			if ok {
+				return ev.ItemID != "" && owner != "" && ev.ItemID != owner
+			}
+		}
+		return !items.ids[ev.ItemID]
 	default:
 		return false
 	}
