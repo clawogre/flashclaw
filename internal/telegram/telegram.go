@@ -920,6 +920,13 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	turnLogger := logger.With(zap.String("turn_id", turnID))
 	ctx, turn := startTelegramTurn(ctx, b, k, "telegram.turn", turnID)
+	if item.isUserInput() {
+		text := item.text
+		if item.attachment != nil && item.attachment.caption != "" {
+			text = item.attachment.caption
+		}
+		tracing.TurnInput(ctx, text)
+	}
 	logTelegramItem(ctx, k, item, "dispatch", "turn_started")
 	queue.debugTrace(ctx)
 	var err error
@@ -1313,6 +1320,11 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	completed = deliverTurn(deliveryCtx, b, k, "answer", reply, err, turnID, turnLogger)
 	if completed && err == nil {
+		if reply.question != nil {
+			tracing.TurnOutput(ctx, reply.question.history)
+		} else {
+			tracing.TurnOutput(ctx, reply.text)
+		}
 		return reply.question, active
 	}
 	return nil, active

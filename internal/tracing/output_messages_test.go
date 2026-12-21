@@ -16,7 +16,7 @@ import (
 
 func TestOTLPMessageInterop(t *testing.T) {
 	t.Run("response parts", func(t *testing.T) {
-		key, data := genAIContent(true, `{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Public summary"}],"encrypted_content":"opaque-fixture"},{"type":"function_call","name":"lookup","call_id":"c1","arguments":"{\"count\":9007199254740993}"},{"type":"addon","nested":{"revision":2}},{"type":"reasoning","summary":[]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]}`)
+		key, data := genAIOutput(`{"status":"completed","output":[{"type":"reasoning","summary":[{"type":"summary_text","text":"Public summary"}],"encrypted_content":"opaque-fixture"},{"type":"function_call","name":"lookup","call_id":"c1","arguments":"{\"count\":9007199254740993}"},{"type":"addon","nested":{"revision":2}},{"type":"reasoning","summary":[]},{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Done"}]}]}`)
 		require.Equal(t, "gen_ai.output.messages", key)
 		var msgs []struct {
 			Parts  []json.RawMessage
@@ -33,28 +33,28 @@ func TestOTLPMessageInterop(t *testing.T) {
 		assert.Contains(t, data, "9007199254740993")
 	})
 	t.Run("tool only", func(t *testing.T) {
-		key, data := genAIContent(true, `{"status":"completed","output":[{"type":"function_call","name":"lookup","call_id":"c1","arguments":"{}"}]}`)
+		key, data := genAIOutput(`{"status":"completed","output":[{"type":"function_call","name":"lookup","call_id":"c1","arguments":"{}"}]}`)
 		require.Equal(t, "gen_ai.output.messages", key)
 		assert.JSONEq(t, `[{"role":"assistant","finish_reason":"tool_call","parts":[{"type":"tool_call","name":"lookup","id":"c1","arguments":{}}]}]`, data)
 	})
 	t.Run("partial output", func(t *testing.T) {
-		key, data := genAIContent(true, `{"output":[{"type":"reasoning","id":"p"},{"type":"message","id":"m"}],"streamed_parts":[{"kind":"reasoning_summary_text","item_id":"p","value":"Public fragment"},{"kind":"output_text","item_id":"m","value":"Partial text"}]}`)
+		key, data := genAIOutput(`{"output":[{"type":"reasoning","id":"p"},{"type":"message","id":"m"}],"streamed_parts":[{"kind":"reasoning_summary_text","item_id":"p","value":"Public fragment"},{"kind":"output_text","item_id":"m","value":"Partial text"}]}`)
 		require.Equal(t, "gen_ai.output.messages", key)
 		assert.JSONEq(t, `[{"role":"assistant","finish_reason":"interrupted","parts":[{"type":"reasoning","content":"Public fragment"},{"type":"text","content":"Partial text"}]}]`, data)
 	})
 	t.Run("partial output without completed items", func(t *testing.T) {
-		key, data := genAIContent(true, `{"streamed_parts":[{"kind":"output_text","value":"first"},{"kind":"output_text","value":"second"}]}`)
+		key, data := genAIOutput(`{"streamed_parts":[{"kind":"output_text","value":"first"},{"kind":"output_text","value":"second"}]}`)
 		require.Equal(t, "gen_ai.output.messages", key)
 		assert.JSONEq(t, `[{"role":"assistant","finish_reason":"interrupted","parts":[{"type":"text","content":"first"},{"type":"text","content":"second"}]}]`, data)
 	})
 	t.Run("terminal status with supplemental text", func(t *testing.T) {
-		key, data := genAIContent(true, `{"status":"completed","streamed_parts":[{"kind":"output_text","value":"from stream"}]}`)
+		key, data := genAIOutput(`{"status":"completed","streamed_parts":[{"kind":"output_text","value":"from stream"}]}`)
 		require.Equal(t, "gen_ai.output.messages", key)
 		assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"from stream"}],"finish_reason":"stop"}]`, data)
 	})
 	t.Run("visible refusal", func(t *testing.T) {
 		for _, c := range []struct{ content, parts string }{{"null", `[{"type":"refusal","content":"Not available"}]`}, {`"Notice"`, `[{"type":"text","content":"Notice"},{"type":"refusal","content":"Not available"}]`}} {
-			key, data := genAIContent(true, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":`+c.content+`,"refusal":"Not available"}}]}`)
+			key, data := genAIOutput(`{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":` + c.content + `,"refusal":"Not available"}}]}`)
 			require.Equal(t, "gen_ai.output.messages", key)
 			assert.JSONEq(t, `[{"role":"assistant","finish_reason":"stop","parts":`+c.parts+`}]`, data)
 		}

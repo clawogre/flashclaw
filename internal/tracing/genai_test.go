@@ -101,10 +101,6 @@ func TestGenericOTLPExport(t *testing.T) {
 }
 
 func TestGenAIContentPreservesEnvelope(t *testing.T) {
-	const tools = `{"messages":[{"role":"user","content":"Hello"}],"tools":[{"type":"function","function":{"name":"fixture_tool","parameters":{"type":"object","properties":{"item":{"type":"string"}}}}}]}`
-	key, value := genAIContent(false, tools)
-	require.Equal(t, "flashclaw.input", key)
-	assert.Equal(t, tools, value)
 	const items = `"output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}]`
 	for _, tc := range []struct {
 		name, fields, finish string
@@ -118,9 +114,24 @@ func TestGenAIContentPreservesEnvelope(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := "{" + tc.fields + items + "}"
-			key, value := genAIContent(true, original)
+			key, value := genAIOutput(original)
 			require.Equal(t, "gen_ai.output.messages", key)
 			assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"Hello"}],"finish_reason":"`+tc.finish+`"}]`, value)
 		})
+	}
+}
+
+func TestStandardInputWithToolHistory(t *testing.T) {
+	for _, raw := range []string{
+		`{"messages":[{"role":"assistant","tool_calls":[{"id":"c1","function":{"name":"lookup","arguments":"{\"n\":7}"}}]},{"role":"tool","tool_call_id":"c1","content":"result"},{"role":"user","content":"next"}],"tools":[{"type":"function","function":{"name":"lookup","parameters":{"type":"object"}}}]}`,
+		`{"messages":[{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"lookup","input":{"n":7}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"result"},{"type":"text","text":"next"}]}],"tools":[{"name":"lookup","input_schema":{"type":"object"}}]}`,
+	} {
+		attrs := map[string]string{}
+		for _, a := range genAIInput(raw) {
+			attrs[string(a.Key)] = a.Value.AsString()
+		}
+		assert.NotContains(t, attrs, "flashclaw.input")
+		assert.JSONEq(t, `[{"type":"function","name":"lookup","parameters":{"type":"object"}}]`, attrs["gen_ai.tool.definitions"])
+		assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"tool_call","id":"c1","name":"lookup","arguments":{"n":7}}]},{"role":"tool","parts":[{"type":"tool_call_response","id":"c1","response":"result"}]},{"role":"user","parts":[{"type":"text","content":"next"}]}]`, attrs["gen_ai.input.messages"])
 	}
 }

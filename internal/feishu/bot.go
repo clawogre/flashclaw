@@ -165,6 +165,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		return
 	}
+	if restart == nil {
+		tracing.TurnInput(ctx, in.text)
+	}
 	tracker.SetPhase(busyturn.Input)
 	inspectFile := func(ctx context.Context, in incoming) incoming {
 		return b.inspectFileCandidate(ctx, in, key, scope)
@@ -317,6 +320,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			number++
 			err := b.questions.ask(ctx, in, number, spec)
 			questionDelivered = err == nil
+			if questionDelivered {
+				tracing.TurnOutput(ctx, spec.HistoryText())
+			}
 			return err
 		})
 	}
@@ -549,6 +555,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	completed = true
 	outcome = nil
+	tracing.TurnOutput(ctx, reply)
 	b.logger.Info("Feishu reply workflow completed")
 }
 

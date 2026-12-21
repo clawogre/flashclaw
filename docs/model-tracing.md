@@ -45,7 +45,7 @@ tracing:
 
 `endpoint` 是完整请求地址，不自动追加路径。`headers` 可省略；配置了任意请求头时，配置文件权限必须是 `0600`。请求头的值按配置发送，不添加认证前缀，不继承 Langfuse 认证或摄取头，也不跟随重定向。传输层设置 Content-Type、Content-Encoding 等协议头。`otlp` 与 `langfuse` 不能同时启用；任一远端都可以和本地输出配合。
 
-通用远端使用 OpenTelemetry GenAI 属性：`gen_ai.operation.name=chat`、提供方、请求模型、已知响应模型，以及供应商报告的输入和输出 Token 数。可表示为文本消息的内容以 JSON 形式写入 `gen_ai.input.messages` 和 `gen_ai.output.messages`；含工具定义的输入或不能表示为消息的响应仍保留在 `flashclaw.input` 或 `flashclaw.output`。Responses 输出在同一条助手消息中按顺序保留公开摘要、`tool_call`（调用 ID、名称和参数）、正文和未知项的结构化字段。存在推理项但没有公开摘要时用 `summary_status=not_returned` 标明，不补写内容。中断时保留已收到的部分，结束原因不会标成正常停止。每次实际执行的工具在同一 trace 下有单独的 `execute_tool` span，携带调用 ID、返回结果或失败状态；未执行的请求不会伪造执行 span。出于供应商内容保护而限制采集的后端只记录工具执行元数据。请求已省略的内容不会为了导出而重新采集。根 span 和模型 span 通过 OTLP 原有 ID 关联。没有后端专用 SDK 或自定义字段映射配置。
+通用远端使用 OpenTelemetry GenAI 属性：`gen_ai.operation.name=chat`、提供方、请求模型、已知响应模型，以及供应商报告的输入和输出 Token 数。可识别的模型输入按实际顺序写入 `gen_ai.input.messages`，其中工具调用与结果用相同调用 ID 关联。独立系统指令另记 `gen_ai.system_instructions`，并作为首条系统消息供只展示消息列表的面板使用。工具定义独立写入 `gen_ai.tool.definitions`，不会导致整段历史回退。Responses 输出在同一条助手消息中按顺序保留公开摘要、`tool_call`（调用 ID、名称和参数）、正文和未知项的结构化字段。存在推理项但没有公开摘要时用 `summary_status=not_returned` 标明，不补写内容。中断时保留已收到的部分，结束原因不会标成正常停止。每次实际执行的工具在同一 trace 下有单独的 `execute_tool` span，携带调用 ID、返回结果或失败状态；未执行的请求不会伪造执行 span。出于供应商内容保护而限制采集的后端只记录工具执行元数据。请求已省略的内容不会为了导出而重新采集。每个聊天回合仍是一条独立 trace，根 span 的 `input.value` 和 `output.value` 是本轮消息和最终答复，不含工具过程。根、模型及工具 span 通过原有 trace ID 关联，并用 `session.id` 对同一会话分组；`/new` 后换组。没有后端专用 SDK 或自定义字段映射配置。
 
 `tracing.capture_raw_bodies` 默认关闭，包括升级前已开启内容追踪的部署。常规 Input、Output 和模型用量继续记录。需要保留适用请求和响应的原始正文字节时，将该选项设为 `true`。关闭 `capture_content` 时不会启用追踪。
 
