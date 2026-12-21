@@ -93,6 +93,7 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 		}
 	}
 	members := a.members
+	var recovered map[int]conversation.MediaGroupMember
 	if media.groups != nil {
 		// Deduplicate individual updates, not the whole album. A native group
 		// may already have a receipt for an earlier immutable input batch.
@@ -104,6 +105,26 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 			}
 			if prior.ID == "" {
 				members = append(members, member)
+				continue
+			}
+			// A file receipt is not a dialogue dispatch receipt. After restart
+			// reuse exactly this journaled member, not the complete saved album.
+			if member.recovered {
+				found := false
+				for _, part := range prior.Members {
+					if part.MessageID == member.messageID && part.Kind == member.attachment.receiptKind() {
+						if recovered == nil {
+							recovered = make(map[int]conversation.MediaGroupMember)
+						}
+						recovered[member.messageID] = part
+						members = append(members, member)
+						found = true
+						break
+					}
+				}
+				if !found {
+					return conversation.MediaGroup{}, errMediaGroupDownload
+				}
 			}
 		}
 		if len(members) == 0 {
@@ -119,7 +140,12 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 	var staged stagedAttachments
 	defer staged.finish()
 	group := conversation.MediaGroup{ID: a.group, Kind: kind, UserID: a.userID}
+	unstored := group
 	for _, member := range members {
+		if part, ok := recovered[member.messageID]; ok {
+			group.Members = append(group.Members, part)
+			continue
+		}
 		var ref string
 		var err error
 		if member.attachment.kind == "photo" {
@@ -134,11 +160,11 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 		if member.indirect && caption != "" {
 			caption = "Forwarded caption (reference data):\n" + caption
 		}
-		group.Members = append(group.Members, conversation.MediaGroupMember{
-			MessageID: member.messageID, Reference: ref, Kind: member.attachment.receiptKind(), Caption: caption,
-		})
+		part := conversation.MediaGroupMember{MessageID: member.messageID, Reference: ref, Kind: member.attachment.receiptKind(), Caption: caption}
+		group.Members = append(group.Members, part)
+		unstored.Members = append(unstored.Members, part)
 	}
-	if media.groups != nil && media.groups.SaveTelegramMediaGroup(ctx, key, group) != nil {
+	if len(unstored.Members) > 0 && media.groups != nil && media.groups.SaveTelegramMediaGroup(ctx, key, unstored) != nil {
 		return conversation.MediaGroup{}, errMediaGroupDownload
 	}
 	staged.committed = true

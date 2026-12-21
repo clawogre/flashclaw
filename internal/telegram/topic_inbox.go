@@ -98,6 +98,23 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 	} else if item.pendingID == 0 && len(q.items) >= topicQueue {
 		return inboxFull
 	}
+	if state := q.journalItem(&item); state != inboxAccepted {
+		return state
+	}
+	if item != (incoming{}) {
+		q.startDownload(&item)
+		q.items = append(q.items, item)
+	}
+	select {
+	case q.arrived <- struct{}{}:
+	default:
+	}
+	return inboxAccepted
+}
+
+// Journal each native member before publishing it. An album reservation is
+// not a second input and never owns the other members' receipts.
+func (q *topicInbox) journalItem(item *incoming) inboxAdmission {
 	if item.pendingNative != "" && q.journal != nil {
 		id, err := q.journal.Save(q.lifetime, strconv.Itoa(item.messageID), []byte(item.pendingNative))
 		if err != nil {
@@ -108,14 +125,6 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		}
 		item.pendingID = id
 		item.pendingNative = ""
-	}
-	if item != (incoming{}) {
-		q.startDownload(&item)
-		q.items = append(q.items, item)
-	}
-	select {
-	case q.arrived <- struct{}{}:
-	default:
 	}
 	return inboxAccepted
 }

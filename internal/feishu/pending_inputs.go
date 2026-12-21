@@ -18,7 +18,7 @@ type pendingText struct {
 }
 
 func journaledInput(in incoming, evt *larkim.P2MessageReceiveV1) bool {
-	return (in.followUpText() || in.asyncFile()) && evt != nil && evt.Event != nil && evt.Event.Message != nil
+	return (in.followUpText() || in.asyncFile() || in.image && !in.hasPostFiles() && in.postNotice == "") && evt != nil && evt.Event != nil && evt.Event.Message != nil
 }
 
 // Retain only the authenticated routing fields and native message data, never

@@ -10,11 +10,11 @@ import (
 	"flashclaw/internal/storage/sqlite"
 )
 
-// A replayed native text passes exactly the same sender, topic, entity and
+// A replayed native input passes exactly the same sender, topic, entity and
 // command classification as live ingress. Never reconstruct control commands
 // or synthetic background events from a journal body.
 func journaledInput(in incoming) bool {
-	return in.command == "" && (in.text != "" && in.attachment == nil || in.asyncFile()) && in.albumGroup == "" && in.photoReply == nil && in.groupReply == nil && !in.replyTo.marked
+	return in.command == "" && !in.replyTo.marked && (in.text != "" || in.attachment != nil || in.albumGroup != "")
 }
 
 func restorePendingInput(row sqlite.PendingInput, key conversation.Key, userID, botID int64, me *models.BotFullInfo, issued *questionMessages) (incoming, bool) {
@@ -30,5 +30,6 @@ func restorePendingInput(row sqlite.PendingInput, key conversation.Key, userID, 
 		return incoming{}, false
 	}
 	in.pendingID = row.ID
+	in.recovered = true
 	return in, true
 }

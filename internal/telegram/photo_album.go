@@ -57,11 +57,17 @@ func (q *topicInbox) addAlbumMember(item incoming) (inboxAdmission, incoming) {
 			album.failed = true
 			return inboxLateAlbum, incoming{}
 		}
+		if state := q.journalItem(&item); state != inboxAccepted {
+			return state, incoming{}
+		}
 		album.members = append(album.members, item)
 		return inboxAccepted, incoming{}
 	}
-	if len(q.items) >= topicQueue {
+	if item.pendingID == 0 && len(q.items) >= topicQueue {
 		return inboxFull, incoming{}
+	}
+	if state := q.journalItem(&item); state != inboxAccepted {
+		return state, incoming{}
 	}
 	album = &photoAlbum{group: group, kind: item.albumKind, userID: item.mediaSenderID, members: []incoming{item}}
 	if q.albums == nil {

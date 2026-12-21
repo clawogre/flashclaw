@@ -41,6 +41,7 @@ const (
 )
 
 type incoming struct {
+	recovered         bool
 	compactBatch      *[]incoming
 	download          *inboundfiles.File
 	pendingID         int64
@@ -1042,7 +1043,13 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	var pendingReceipts *conversation.PendingInputReceipts
 	if queue.journal != nil {
 		modelCtx, pendingReceipts = conversation.WithPendingInputReceipts(modelCtx, queue.journal.Acknowledge)
-		pendingReceipts.Include(item.pendingID)
+		if item.album == nil {
+			pendingReceipts.Include(item.pendingID)
+		} else {
+			for _, member := range item.album.members {
+				pendingReceipts.Include(member.pendingID)
+			}
+		}
 	}
 
 	modelCtx = conversation.WithSavedFinalObserver(modelCtx, func() { savedFinal = true })
