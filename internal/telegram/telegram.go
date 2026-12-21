@@ -41,6 +41,7 @@ const (
 )
 
 type incoming struct {
+	compactBatch      *[]incoming
 	download          *inboundfiles.File
 	pendingID         int64
 	pendingNative     string
@@ -822,17 +823,18 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 				if item.generation != queue.epoch() {
 					continue
 				}
-				if item.command == commandModel {
+				switch item.command {
+				case commandModel:
 					if item.menuClick == nil {
 						providerMenu.id = ""
 					}
 					modelMenu.serve(ctx, b, item.menuClick, logger)
-				} else if item.command == commandProviders {
+				case commandProviders:
 					if item.menuClick == nil {
 						modelMenu.id = ""
 					}
 					providerMenu.serveUsage(ctx, b, item.menuClick, logger)
-				} else if item.command == commandTicker {
+				case commandTicker:
 					serveTickerCommand(ctx, b, k, tickers, logger)
 				}
 			}
@@ -897,6 +899,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 			if ctx.Err() != nil {
 				return
 			}
+			item = queue.foldCompact(item, active)
 			logTelegramItem(ctx, k, item, "dispatch", "dequeued")
 			if scopedHistory != nil && item.chatName != nil && *item.chatName != lastTitle {
 				if err := scopedHistory.UpdateDisplayName(ctx, k, *item.chatName); err != nil {
@@ -1103,7 +1106,14 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	})
 	var persistableFollowUps []incoming
 	modelCtx = conversation.WithUserInputFollowUpSource(modelCtx, func() ([]conversation.UserInput, error) {
-		followUps := queue.drainFollowUps(followUpQuestion)
+		var followUps []incoming
+		if item.compactBatch != nil {
+			markCompact()
+			followUps = *item.compactBatch
+			item.compactBatch = nil
+		} else {
+			followUps = queue.drainCurrent(item.generation, followUpQuestion)
+		}
 		persistableFollowUps = persistableFollowUps[:0]
 		var batch []conversation.UserInput
 		for _, followUp := range followUps {

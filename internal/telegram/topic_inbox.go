@@ -240,6 +240,36 @@ func (q *topicInbox) followUpHead() incoming {
 func (q *topicInbox) drainFollowUps(active *pendingQuestion) (items []incoming) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
+	return q.drainLocked(active)
+}
+
+func (q *topicInbox) drainCurrent(generation uint64, active *pendingQuestion) []incoming {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if q.generation != generation {
+		return nil
+	}
+	return q.drainLocked(active)
+}
+
+// A leading /compact and the ordinary inputs already behind it belong to one
+// request. Freeze the suffix before any compaction, receipt or provider I/O.
+func (q *topicInbox) foldCompact(item incoming, active *pendingQuestion) incoming {
+	if item.command != commandCompact {
+		return item
+	}
+	batch := q.drainCurrent(item.generation, active)
+	for i, in := range batch {
+		if in.command == "" {
+			tail := batch[i+1:]
+			in.compactBatch = &tail
+			return in
+		}
+	}
+	return item
+}
+
+func (q *topicInbox) drainLocked(active *pendingQuestion) (items []incoming) {
 	if q.lifetime != nil && q.lifetime.Err() != nil {
 		return nil
 	}

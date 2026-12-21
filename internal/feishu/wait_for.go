@@ -163,6 +163,26 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		batchIDs = batchIDs[:0]
 		savedCandidates = savedCandidates[:0]
 		var batch []conversation.UserInput
+		appendInput := func(in incoming) {
+			selected = append(selected, q.messageEvent(scope, in.id, "dispatch", "selected_for_follow_up"))
+			batchIDs = append(batchIDs, in.id)
+			if opts.observeFollowUp != nil {
+				opts.observeFollowUp(in)
+			}
+			if opts.observeSavedInput != nil && strings.TrimSpace(in.text) != "" {
+				savedCandidates = append(savedCandidates, in)
+			}
+			pendingReceipts.Include(in.pendingID)
+			batch = append(batch, conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
+		}
+		if turn.compactBatch != nil {
+			markCompact()
+			for _, in := range *turn.compactBatch {
+				appendInput(in)
+			}
+			turn.compactBatch = nil
+			return batch, nil
+		}
 		for turn.Err() == nil {
 			if canTake() && l.waiting[0].message.command == chatcommands.Compact {
 				in := l.pop().message
@@ -188,16 +208,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			in := l.pop().message
 			q.pending--
 			l.consumed = append(l.consumed, in.id)
-			selected = append(selected, q.messageEvent(scope, in.id, "dispatch", "selected_for_follow_up"))
-			batchIDs = append(batchIDs, in.id)
-			if opts.observeFollowUp != nil {
-				opts.observeFollowUp(in)
-			}
-			if opts.observeSavedInput != nil && strings.TrimSpace(in.text) != "" {
-				savedCandidates = append(savedCandidates, in)
-			}
-			pendingReceipts.Include(in.pendingID)
-			batch = append(batch, conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
+			appendInput(in)
 		}
 		return batch, nil
 	})

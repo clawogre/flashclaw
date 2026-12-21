@@ -31,7 +31,8 @@ var errBusy = errors.New("the Feishu message queue is full")
 
 // queuedTurnContext carries lane ownership and recovery state for the turn.
 type queuedTurnContext struct {
-	downloads *inboundfiles.Scope
+	compactBatch *[]incoming
+	downloads    *inboundfiles.Scope
 	context.Context
 	inbox    *inbox
 	lane     *lane
@@ -362,6 +363,39 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	go q.run(scope, l, work)
 }
 
+// Fold a leading compression command into the first ordinary message already
+// present. Pinned IDs and pending capacity are retired exactly once, including
+// coalesced compression markers that do not appear in a model request.
+func (q *inbox) foldCompact(scope feishuScope, l *lane, work laneWork) (laneWork, *[]incoming) {
+	var tail []incoming
+	folded := false
+	for len(l.waiting) > 0 && (l.shell == nil || l.shellAhead != 0) {
+		head := l.waiting[0]
+		in := head.message
+		if in.command != chatcommands.Compact && (!head.followUpText() || in.questionClick != nil || q.questions != nil && q.questions.separateText(scope, in)) {
+			break
+		}
+		in = l.pop().message
+		q.pending--
+		if in.command == chatcommands.Compact {
+			l.consumed = append(l.consumed, in.id)
+			continue
+		}
+		if !folded {
+			l.consumed = append(l.consumed, work.message.id)
+			work.message = in
+			folded = true
+		} else {
+			l.consumed = append(l.consumed, in.id)
+			tail = append(tail, in)
+		}
+	}
+	if !folded {
+		return work, nil
+	}
+	return work, &tail
+}
+
 func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 	defer q.workers.Done()
 	first := true
@@ -373,6 +407,10 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		}
 		l.cancelTurn = cancel
 		downloads := q.filesFor(scope)
+		var compactBatch *[]incoming
+		if ctx.Err() == nil && work.message.command == chatcommands.Compact {
+			work, compactBatch = q.foldCompact(scope, l, work)
+		}
 		work.message = work.message.freezeFile()
 		l.held = false
 		if first {
@@ -391,7 +429,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		}
 		handled := q.intake.Err() == nil && ctx.Err() == nil
 		if handled {
-			turn := queuedTurnContext{downloads: downloads, Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
+			turn := queuedTurnContext{compactBatch: compactBatch, downloads: downloads, Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
 			if work.restart {
 				b := *q.restartBot
 				recovery.Resume(turn, b.logger, func(ctx context.Context) bool {
