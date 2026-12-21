@@ -2,7 +2,6 @@ package tools
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -10,7 +9,6 @@ import (
 	"runtime"
 	"strings"
 	"time"
-	"unicode"
 )
 
 // MaxTelegramUploadBytes is the hosted Bot API sendDocument limit.
@@ -82,143 +80,80 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbac
 	return publishInbound(inbound, at, name, src, maxBytes, expectedBytes, useDocumentName, admit, nil, track)
 }
 
-// OpenTelegramOutbound opens the original file, resolving relative names from
-// base.
-func OpenTelegramOutbound(base, path string) (*os.File, os.FileInfo, error) {
-	f, info, err := OpenOutboundOriginal(base, path, MaxTelegramUploadBytes)
-	if errors.Is(err, errOutboundOriginalUnavailable) || errors.Is(err, ErrOutboundOriginalTooLarge) {
-		return nil, nil, errors.New("outbound file is unavailable, unsafe, empty or larger than 50 MB")
-	}
-	return f, info, err
-}
+var ErrOutboundOriginalTooLarge = errors.New("outbound original exceeds the upload limit")
 
-// OpenOutboundOriginal accepts the same local paths as OpenTelegramOutbound,
-// with a caller-supplied per-file limit.
+// OpenOutboundOriginal opens the requested local original, following links as
+// for other user files. Do not clean away a '..' that comes after a symlink.
 func OpenOutboundOriginal(base, path string, maxBytes int64) (*os.File, os.FileInfo, error) {
-	volume := filepath.VolumeName(path)
-	absolute := filepath.IsAbs(path)
-	rel := path
-	if absolute {
-		rel = strings.TrimPrefix(path[len(volume):], "/")
+	if path == "" {
+		return nil, nil, errors.New("missing attachment path")
 	}
-	if len(path) > 1024 || (volume != "" && (!absolute || len(volume) != 2 || volume[1] != ':')) {
-		return nil, nil, errors.New("use an original local file path without traversal")
+	if strings.HasPrefix(path, "media/outbound/") {
+		if base == "" {
+			return nil, nil, errors.New("attachment data root unavailable")
+		}
+		root, err := os.OpenRoot(base)
+		if err != nil {
+			return nil, nil, err
+		}
+		defer root.Close()
+		return OpenOutboundOriginalAt(root, path, maxBytes)
 	}
-	local, err := validateOutboundPath(rel)
-	if err != nil {
-		return nil, nil, err
+	if rest, ok := strings.CutPrefix(filepath.ToSlash(path), "~/"); ok {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return nil, nil, err
+		}
+		path = home + string(os.PathSeparator) + rest
 	}
-	if !absolute {
+	path = filepath.FromSlash(path)
+	if runtime.GOOS == "windows" && strings.HasPrefix(path, `\\`) {
+		return nil, nil, errors.New("attachment must be a local file")
+	}
+	if !filepath.IsAbs(path) {
 		if base == "" {
 			return nil, nil, errors.New("attachment workspace is unavailable")
 		}
-		base, err = filepath.Abs(base)
-		if err != nil {
-			return nil, nil, fmt.Errorf("resolve attachment workspace: %w", err)
-		}
-		path = filepath.Join(base, local)
-	} else {
-		path = filepath.FromSlash(path)
+		path = base + string(os.PathSeparator) + path
 	}
-	dir, rel := outboundStart(base, path)
-	root, err := os.OpenRoot(dir)
+	return openOutboundOriginal(path, maxBytes, os.Stat, os.OpenFile)
+}
+
+// OpenOutboundOriginalAt keeps managed logical names relative to the supplied
+// data root, even when the path contains links.
+func OpenOutboundOriginalAt(root *os.Root, name string, maxBytes int64) (*os.File, os.FileInfo, error) {
+	return openOutboundOriginal(filepath.FromSlash(name), maxBytes, root.Stat, root.OpenFile)
+}
+
+func openOutboundOriginal(name string, maxBytes int64, stat func(string) (os.FileInfo, error), open func(string, int, os.FileMode) (*os.File, error)) (*os.File, os.FileInfo, error) {
+	expected, err := stat(name)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open attachment root: %w", err)
-	}
-	defer root.Close()
-	return openOutboundOriginal(root, rel, maxBytes)
-}
-
-// The service's work directory may live on another disk. Pin that directory,
-// not an arbitrary parent supplied by an attachment. All remaining components
-// are still opened with the same no-link checks as a volume-relative path.
-func outboundStart(base, path string) (dir, rel string) {
-	dir = filepath.VolumeName(path) + string(filepath.Separator)
-	rel = filepath.ToSlash(path[len(dir):])
-	home, _ := os.UserHomeDir()
-	for _, parent := range []string{base, home} {
-		if !filepath.IsAbs(parent) {
-			continue
-		}
-		work := filepath.Join(parent, "work")
-		sub, err := filepath.Rel(work, path)
-		if err == nil && sub != "." && filepath.IsLocal(sub) && len(work) > len(dir) {
-			dir, rel = work, filepath.ToSlash(sub)
-		}
-	}
-	return dir, rel
-}
-
-// OpenOutboundOriginalAt resolves a relative original against a borrowed root.
-func OpenOutboundOriginalAt(root *os.Root, rel string, maxBytes int64) (*os.File, os.FileInfo, error) {
-	if _, err := validateOutboundPath(rel); err != nil {
 		return nil, nil, err
 	}
-	return openOutboundOriginal(root, rel, maxBytes)
-}
-
-func validateOutboundPath(rel string) (string, error) {
-	if len(rel) > 1024 || rel == "." || !fs.ValidPath(rel) || strings.ContainsAny(rel, "\\:") || strings.ContainsFunc(rel, unicode.IsControl) {
-		return "", errors.New("use an original local file path without traversal")
+	if !expected.Mode().IsRegular() {
+		return nil, nil, errors.New("attachment must be a regular file")
 	}
-	local, err := filepath.Localize(rel)
+	if expected.Size() > maxBytes {
+		return nil, nil, ErrOutboundOriginalTooLarge
+	}
+	f, err := open(name, os.O_RDONLY|nonblockingRead, 0)
 	if err != nil {
-		return "", errors.New("invalid attachment path")
-	}
-	if runtime.GOOS == "windows" {
-		for component := range strings.SplitSeq(rel, "/") {
-			if strings.TrimRight(component, " .") != component {
-				return "", errors.New("attachment path has an ambiguous Windows component")
-			}
-		}
-	}
-	return local, nil
-}
-
-var (
-	errOutboundOriginalUnavailable = errors.New("outbound original is unavailable, unsafe or empty")
-	ErrOutboundOriginalTooLarge    = errors.New("outbound original exceeds the upload limit")
-)
-
-func openOutboundOriginal(root *os.Root, rel string, maxBytes int64) (*os.File, os.FileInfo, error) {
-	var child *os.Root
-	defer func() {
-		if child != nil {
-			_ = child.Close()
-		}
-	}()
-	parts := strings.Split(rel, "/")
-	for _, component := range parts[:len(parts)-1] {
-		next, _, err := openChildDir(root, component)
-		if err != nil {
-			return nil, nil, errors.New("outbound directories must be real directories")
-		}
-		if child != nil {
-			_ = child.Close()
-		}
-		child, root = next, next
-	}
-	f, err := openRootedRegular(root, parts[len(parts)-1], os.O_RDONLY, func(info os.FileInfo) error {
-		if !info.Mode().IsRegular() || info.Size() <= 0 {
-			return errOutboundOriginalUnavailable
-		}
-		if info.Size() > maxBytes {
-			return ErrOutboundOriginalTooLarge
-		}
-		return nil
-	})
-	if errors.Is(err, ErrOutboundOriginalTooLarge) {
 		return nil, nil, err
 	}
+	actual, err := f.Stat()
 	if err != nil {
-		return nil, nil, errOutboundOriginalUnavailable
-	}
-	info, err := f.Stat()
-	if err != nil || !hasOneMediaLink(f, info) {
 		_ = f.Close()
-		return nil, nil, errors.New("outbound file must not be hard-linked")
+		return nil, nil, err
 	}
-	return f, info, nil
+	if !actual.Mode().IsRegular() || !os.SameFile(expected, actual) {
+		_ = f.Close()
+		return nil, nil, errors.New("attachment changed while opening it")
+	}
+	if actual.Size() > maxBytes {
+		_ = f.Close()
+		return nil, nil, ErrOutboundOriginalTooLarge
+	}
+	return f, actual, nil
 }
 
 func openMediaDir(workspace, direction string, create bool) (*os.Root, error) {

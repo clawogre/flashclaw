@@ -223,16 +223,13 @@ func (turn *artifactTurn) snapshot(ctx context.Context, directive artifact.Direc
 	if ctx.Err() != nil {
 		return errors.New("预检已取消")
 	}
-	if strings.ContainsFunc(path.Base(directive.Path), func(r rune) bool { return unicode.Is(unicode.Cf, r) }) {
-		return errors.New("文件名含有不安全字符")
-	}
 	original, info, err := turn.openOriginal(directive.Path)
 	if errors.Is(err, tools.ErrOutboundOriginalTooLarge) {
 		return errors.New("超过 30 MB 文件上限")
 	}
 	if err != nil {
 		// The shared opener may return a filesystem error. Keep it out of messages and logs.
-		return errors.New("文件缺失、不安全或为空")
+		return errors.New("无法打开普通文件")
 	}
 	defer original.Close()
 	snapshot, err := os.OpenFile(file.snapshot, os.O_CREATE|os.O_EXCL|os.O_RDWR, 0o600)

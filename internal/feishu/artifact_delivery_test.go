@@ -279,7 +279,7 @@ func TestFeishuArtifactBatches(t *testing.T) {
 		{name: "reallocated receipt with null code stops the batch", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rekeyCode: "null",
 			kinds: []string{"post", "upload_file", "file", "upload_file", "file", "post"}, report: []string{"1. one.pdf：已送达", "2. two.pdf：送达结果不明，请先检查原聊天", "3. three.pdf：未尝试发送"}},
 		{name: "whole batch fails preflight", names: []string{"one.png", literalName, "large.pdf", "last.pdf"}, sizes: []int64{0, 0, 40_000_000, 1024},
-			kinds: []string{"post"}, report: []string{"整批附件均未发送。", "附件投递结果", "1. one.png：未尝试发送", "2. " + escapedName + "：预检失败（文件缺失、不安全或为空）", "3. large.pdf：预检失败（超过 30 MB 文件上限）", "4. last.pdf：未尝试发送"}},
+			kinds: []string{"post"}, report: []string{"整批附件均未发送。", "附件投递结果", "1. one.png：未尝试发送", "2. " + escapedName + "：预检失败（无法打开普通文件）", "3. large.pdf：预检失败（超过 30 MB 文件上限）", "4. last.pdf：未尝试发送"}},
 		{name: "permission denies upload midway", names: []string{literalName, "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectUpload: 2,
 			kinds: []string{"post", "upload_file", "file", "upload_file", "post"}, report: []string{"1. " + escapedName + "：已送达", "2. two.pdf：未发送（上传未获确认）", "3. three.pdf：未尝试发送"}},
 		{name: "bot removed from group midway", names: []string{"one.pdf", "two.pdf", "three.pdf"}, sizes: []int64{1024, 1024, 1024}, rejectSend: 2,
