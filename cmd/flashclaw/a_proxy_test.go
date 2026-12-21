@@ -27,7 +27,7 @@ func TestAProxyProvider(t *testing.T) {
 			assert.Equal(t, http.MethodGet, r.Method)
 			switch discover.Add(1) {
 			case 1:
-				_, _ = fmt.Fprint(w, `{"object":"list","data":[{"id":"AutoFixture"},{"id":"fixture-chat","input_modalities":["text","image"]},{"id":"fixture-image","input_modalities":["text"],"output_modalities":["image"]}]}`)
+				_, _ = fmt.Fprint(w, `{"object":"list","data":[{"id":"AutoFixture","asi_request_policy":{"reasoning_efforts":["high","persistent"]} ,"reasoning":{"supported_efforts":["low"]}},{"id":"fixture-chat","input_modalities":["text","image"]},{"id":"fixture-image","input_modalities":["text"],"output_modalities":["image"]}]}`)
 			case 2:
 				http.Redirect(w, r, "/v1/unexpected", http.StatusTemporaryRedirect)
 			default:
@@ -71,8 +71,8 @@ func TestAProxyProvider(t *testing.T) {
 	entries, cached, err := router.ModelCatalog(ctx, "loopback")
 	require.NoError(t, err)
 	assert.False(t, cached)
-	assert.Equal(t, []model.CatalogEntry{{ID: "AutoFixture"}, {ID: "fixture-chat"}, {ID: "fixture-image"}, {ID: "manual"}}, entries)
-	_, err = router.ResolveTopicModel("loopback/fixture-image")
+	assert.Equal(t, []model.CatalogEntry{{ID: "AutoFixture", Efforts: []string{"high"}}, {ID: "fixture-chat"}, {ID: "fixture-image"}, {ID: "manual"}}, entries)
+	_, err = router.ResolveTopicModel("loopback/fixture-image", "default")
 	require.NoError(t, err)
 	_, cached, err = router.ModelCatalog(ctx, "loopback")
 	require.ErrorContains(t, err, "HTTP 307")
@@ -80,7 +80,7 @@ func TestAProxyProvider(t *testing.T) {
 	assert.Zero(t, redirected.Load())
 	_, _, err = router.ModelCatalog(ctx, "loopback")
 	require.ErrorIs(t, err, codex.ErrProxyAuthentication)
-	selected, err := router.ResolveTopicModel("loopback/AutoFixture")
+	selected, err := router.ResolveTopicModel("loopback/AutoFixture", "default")
 	require.NoError(t, err)
 	messages := []conversation.Message{{Role: "user", Content: "fixture"}}
 	reply, err := selected.Complete(ctx, messages)

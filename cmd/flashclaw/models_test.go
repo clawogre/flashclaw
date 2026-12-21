@@ -270,8 +270,8 @@ func TestPersistentCompactionCountsLongSummaryWithSelectedConsumer(t *testing.T)
 			_, channels := storetest.Open(t, t.TempDir())
 			key := conversation.Key{ChatID: 42}
 			store := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
-			require.NoError(t, store.SetTopicModel(ctx, key, tc.primary.Ref))
-			selected, err := provider.ResolveTopicModel(tc.primary.Ref)
+			require.NoError(t, store.SetTopicModel(ctx, key, tc.primary.Ref, "default"))
+			selected, err := provider.ResolveTopicModel(tc.primary.Ref, "default")
 			require.NoError(t, err)
 			user := strings.Repeat(phrase, 2400)
 			id, err := store.BeginTurn(ctx, key, user)
@@ -353,7 +353,7 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 			assert.Nil(t, r.Body)
 			assert.Len(t, r.URL.Query(), 1)
 			assert.Equal(t, "0.177.4", r.URL.Query().Get("client_version"))
-			_, _ = io.WriteString(w, `{"models":[{"slug":"shared","supports_chat":true},{"slug":"other"},{"slug":"hidden","supports_chat":false}]}`)
+			_, _ = io.WriteString(w, `{"models":[{"slug":"shared","supports_chat":true,"supported_reasoning_levels":[{"effort":"none"},{"effort":"ultra"}]},{"slug":"other","supported_reasoning_levels":[]},{"slug":"hidden","supports_chat":false}]}`)
 		case "/backend-api/wham/usage":
 			assert.Equal(t, http.MethodGet, r.Method)
 			assert.Nil(t, r.Body)
@@ -365,16 +365,23 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 			aiCalls++
 			defer r.Body.Close()
 			var req struct {
-				Model     string `json:"model"`
-				Reasoning struct {
-					Effort string `json:"effort"`
-				} `json:"reasoning"`
+				Model     string                     `json:"model"`
+				Reasoning map[string]json.RawMessage `json:"reasoning"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				return nil, err
 			}
 			assert.Equal(t, "shared", req.Model)
-			efforts = append(efforts, req.Reasoning.Effort)
+			raw, ok := req.Reasoning["effort"]
+			if !ok {
+				efforts = append(efforts, "<absent>")
+			} else {
+				var v string
+				if err := json.Unmarshal(raw, &v); err != nil {
+					return nil, err
+				}
+				efforts = append(efforts, v)
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture reply"}]}]}}`+"\n\n")
 		default:
@@ -387,17 +394,20 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 			"chatgpt":    {Backend: "codex-oauth", Models: []string{"shared", "manual", "hidden"}},
 			"compatible": {Backend: "openai-compatible", BaseURL: "https://other.invalid/v1", APIKey: "fixture", Models: []string{"shared"}},
 		},
-		Model:        config.Model{Ref: "chatgpt/shared", ReasoningEffort: "high"},
-		SummaryModel: &config.Model{Ref: "chatgpt/shared", ReasoningEffort: "low"},
-		Codex:        config.Codex{StateDir: state},
+		ReasoningEfforts: map[string][]string{"other": {"high"}, "manual": {"high"}},
+		Model:            config.Model{Ref: "chatgpt/shared", ReasoningEffort: "high"},
+		SummaryModel:     &config.Model{Ref: "chatgpt/shared", ReasoningEffort: "low"},
+		Codex:            config.Codex{StateDir: state},
 	}
 	models, err := modelsFromConfig(cfg, "fixture prompt", nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"chatgpt", "compatible"}, models.ModelProviders())
 	entries, _, err := models.ModelCatalog(ctx, "chatgpt")
 	require.NoError(t, err)
-	assert.Equal(t, []model.CatalogEntry{{ID: "hidden"}, {ID: "manual"}, {ID: "other"}, {ID: "shared"}}, entries)
-	_, err = models.ResolveTopicModel("chatgpt/hidden")
+	assert.Equal(t, []model.CatalogEntry{{ID: "hidden"}, {ID: "manual", Efforts: []string{"high"}}, {ID: "other"}, {ID: "shared", Efforts: []string{"ultra"}}}, entries)
+	_, err = models.ResolveTopicModel("chatgpt/other", "high")
+	require.NoError(t, err)
+	_, err = models.ResolveTopicModel("chatgpt/hidden", "default")
 	require.NoError(t, err)
 	assert.Zero(t, aiCalls)
 	assert.Equal(t, 1, catalogCalls)
@@ -426,7 +436,24 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 	_, err = models.SummarizeMemory(ctx, "week", "private memory fixture")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"high", "low", "low"}, efforts)
-	compatible, err := models.ResolveTopicModel("compatible/shared")
+	_, channels := storetest.Open(t, t.TempDir())
+	key := conversation.Key{ChatID: 42}
+	history := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
+	topic := conversation.New(models, history, key)
+	for _, choice := range []struct{ ref, level string }{{cfg.Model.Ref, "default"}, {cfg.Model.Ref, "not-in-directory"}, {"", ""}} {
+		require.NoError(t, history.SetTopicModel(ctx, key, choice.ref, choice.level))
+		_, err = topic.Reply(ctx, "fixture")
+		require.NoError(t, err)
+	}
+	assert.Equal(t, []string{"high", "low", "low", "<absent>", "not-in-directory", "high"}, efforts)
+	assert.Equal(t, 1, catalogCalls)
+	cfg.SummaryModel = nil
+	inherited, err := modelsFromConfig(cfg, "", nil, nil)
+	require.NoError(t, err)
+	_, err = inherited.Summarize(ctx, "fixture")
+	require.NoError(t, err)
+	assert.Equal(t, "high", efforts[len(efforts)-1])
+	compatible, err := models.ResolveTopicModel("compatible/shared", "default")
 	require.NoError(t, err)
 	_, err = compatible.Complete(ctx, []conversation.Message{{Role: "user", Content: "switched provider"}})
 	require.NoError(t, err)
@@ -491,13 +518,13 @@ func TestTopicModelSwitchReplaysHistoryAndImagesWithoutFallback(t *testing.T) {
 	session := conversation.New(models, history, key)
 	_, err = session.ReplyWithImageID(ctx, "earlier caption", imageID, images)
 	require.NoError(t, err)
-	require.NoError(t, history.SetTopicModel(ctx, key, "summary/shared"))
+	require.NoError(t, history.SetTopicModel(ctx, key, "summary/shared", "default"))
 	_, err = session.Reply(ctx, "later turn")
 	require.NoError(t, err)
 	_, err = session.Reply(ctx, "unavailable fixture")
 	require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
 	assert.Equal(t, []string{"chat.invalid", "summary.invalid", "summary.invalid"}, hosts)
-	ref, err := history.TopicModel(ctx, key)
+	ref, _, err := history.TopicModel(ctx, key)
 	require.NoError(t, err)
 	assert.Equal(t, "summary/shared", ref)
 
@@ -533,6 +560,11 @@ func TestArkPlanProvider(t *testing.T) {
 			assert.Equal(t, "Bearer fixture-plan", r.Header.Get("Authorization"))
 			assert.Empty(t, r.Header.Get("X-Date"))
 			assert.Contains(t, string(body), `"model":"`+wantInferenceModel+`"`)
+			if wantInferenceModel == "manual" {
+				assert.Contains(t, string(body), `"reasoning_effort":"max"`)
+			} else {
+				assert.NotContains(t, string(body), "reasoning_effort")
+			}
 			if redirectInference {
 				w.Header().Set("Location", "https://redirect.invalid/")
 				w.WriteHeader(http.StatusTemporaryRedirect)
@@ -577,7 +609,7 @@ func TestArkPlanProvider(t *testing.T) {
 
 	provider := config.Provider{Backend: "ark-agent-plan", APIKey: "fixture-plan", AccessKeyID: "fixture-ak",
 		SecretAccessKey: "fixture-sk", Models: []string{"manual", "doubao-seedance-fixture"}}
-	cfg := config.Config{Providers: map[string]config.Provider{"ark": provider}, Model: config.Model{Ref: "ark/manual"}}
+	cfg := config.Config{Providers: map[string]config.Provider{"ark": provider}, Model: config.Model{Ref: "ark/manual", ReasoningEffort: "max"}}
 	for _, tc := range []struct {
 		name                 string
 		api, ak, sk, baseURL string
@@ -616,7 +648,7 @@ func TestArkPlanProvider(t *testing.T) {
 		require.NoError(t, err)
 		heading, choices = chatcommands.Catalog(ctx, router, "ark")
 		assert.Equal(t, "供应商 Ark Agent Plan (ark)", heading)
-		assert.Equal(t, []chatcommands.Action{{Label: "manual", Kind: "fixed", Value: "ark/manual"}}, choices)
+		assert.Equal(t, []chatcommands.Action{{Label: "manual", Kind: "efforts", Value: "ark/manual"}}, choices)
 		_, err = router.ProviderUsage(ctx, "ark")
 		require.ErrorIs(t, err, model.ErrUsageUnsupported)
 		assert.Equal(t, []string{"未配置 IAM AK/SK，无法查询订阅和用量。"}, chatcommands.ProviderUsageLines(ctx, router, "ark"))
@@ -641,7 +673,7 @@ func TestArkPlanProvider(t *testing.T) {
 	entries, _, err = registry.ModelCatalog(ctx, "ark")
 	require.NoError(t, err)
 	assert.Equal(t, []model.CatalogEntry{{ID: "discovered"}, {ID: "doubao-embedding-fixture"}, {ID: "doubao-seedance-fixture"}, {ID: "manual"}}, entries)
-	_, err = registry.ResolveTopicModel("ark/doubao-embedding-fixture")
+	_, err = registry.ResolveTopicModel("ark/doubao-embedding-fixture", "default")
 	require.NoError(t, err)
 	catalogFails = true
 	entries, cached, err = registry.ModelCatalog(ctx, "ark")
@@ -672,7 +704,7 @@ func TestArkPlanProvider(t *testing.T) {
 	assert.Equal(t, []string{"ListArkAgentPlanModel", "ListArkAgentPlanModel", "ListArkAgentPlanModel",
 		"GetPersonalPlan", "GetAFPUsage", "GetPersonalPlan", "GetAFPUsage"}, calls)
 
-	selected, err := registry.ResolveTopicModel("ark/discovered")
+	selected, err := registry.ResolveTopicModel("ark/discovered", "default")
 	require.NoError(t, err)
 	reply, err := selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture prompt"}})
 	require.NoError(t, err)
@@ -696,7 +728,7 @@ func TestXProxyProviderAssembly(t *testing.T) {
 				return
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, err := fmt.Fprint(w, `{"object":"list","data":[{"id":"Served[Chat]"},{"id":"Served[Chat]"}]}`)
+			_, err := fmt.Fprint(w, `{"object":"list","data":[{"id":"Served[Chat]","reasoning":{"supported_efforts":["high","max","high","minimal"]}},{"id":"Served[Chat]","reasoning":{"supported_efforts":["high","max","high","minimal"]}}]}`)
 			assert.NoError(t, err)
 		case "/v1/responses":
 			assert.Equal(t, http.MethodPost, r.Method)
@@ -726,9 +758,10 @@ func TestXProxyProviderAssembly(t *testing.T) {
 	}))
 	defer server.Close()
 	cfg := config.Config{
-		Providers:    map[string]config.Provider{"local": {Backend: "x-proxy", BaseURL: server.URL + "/v1", Models: []string{"Manual[Chat]"}}},
-		Model:        config.Model{Ref: "local/Manual[Chat]", ReasoningEffort: "low"},
-		SummaryModel: &config.Model{Ref: "local/Local[Summary]", ReasoningEffort: "medium"},
+		ReasoningEfforts: map[string][]string{"manual": {"medium"}, "served": {"low"}},
+		Providers:        map[string]config.Provider{"local": {Backend: "x-proxy", BaseURL: server.URL + "/v1", Models: []string{"Manual[Chat]"}}},
+		Model:            config.Model{Ref: "local/Manual[Chat]", ReasoningEffort: "low"},
+		SummaryModel:     &config.Model{Ref: "local/Local[Summary]", ReasoningEffort: "medium"},
 	}
 	router, err := modelsFromConfig(cfg, "Fixture prompt", nil, nil)
 	require.NoError(t, err)
@@ -748,7 +781,7 @@ func TestXProxyProviderAssembly(t *testing.T) {
 	entries, cached, err = router.ModelCatalog(ctx, "local")
 	require.NoError(t, err)
 	assert.False(t, cached)
-	assert.Equal(t, []model.CatalogEntry{{ID: "Manual[Chat]"}, {ID: discovered}}, entries)
+	assert.Equal(t, []model.CatalogEntry{{ID: "Manual[Chat]", Efforts: []string{"medium"}}, {ID: discovered, Efforts: []string{"high", "max"}}}, entries)
 
 	entries, cached, err = router.ModelCatalog(ctx, "local")
 	require.Error(t, err)
@@ -756,7 +789,7 @@ func TestXProxyProviderAssembly(t *testing.T) {
 	assert.Equal(t, []model.CatalogEntry{{ID: "Manual[Chat]"}, {ID: discovered, Stale: true}}, entries)
 	assert.EqualValues(t, 3, discoveryCalls.Load())
 
-	selected, err := router.ResolveTopicModel("local/" + discovered)
+	selected, err := router.ResolveTopicModel("local/"+discovered, "low")
 	require.NoError(t, err)
 	reply, err := selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
 	require.NoError(t, err)
@@ -801,7 +834,7 @@ func TestChatTokenBudgetComposition(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tc.want, models.ChatTokenBudget())
 			require.Equal(t, tc.want, models.Model.(budgeted).ChatTokenBudget())
-			chosen, err := models.ResolveTopicModel("local/chat")
+			chosen, err := models.ResolveTopicModel("local/chat", "default")
 			require.NoError(t, err)
 			require.Equal(t, tc.want, chosen.(fixedTurnModel).Model.(budgeted).ChatTokenBudget())
 		})

@@ -15,9 +15,11 @@ type fixedModelHistory struct {
 	ref string
 }
 
-func (h *fixedModelHistory) TopicModel(context.Context, Key) (string, error) { return h.ref, nil }
+func (h *fixedModelHistory) TopicModel(context.Context, Key) (string, string, error) {
+	return h.ref, "default", nil
+}
 
-func (h *fixedModelHistory) SetTopicModel(_ context.Context, _ Key, ref string) error {
+func (h *fixedModelHistory) SetTopicModel(_ context.Context, _ Key, ref, _ string) error {
 	h.ref = ref
 	return nil
 }
@@ -27,7 +29,9 @@ type modelResolverFixture struct {
 	selected Model
 }
 
-func (r modelResolverFixture) ResolveTopicModel(string) (Model, error) { return r.selected, nil }
+func (r modelResolverFixture) ResolveTopicModel(string, string) (Model, error) {
+	return r.selected, nil
+}
 
 type countedSummaryFixture struct {
 	summarizingModel

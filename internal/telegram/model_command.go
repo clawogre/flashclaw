@@ -26,10 +26,12 @@ const (
 type modelMenuSource = chatcommands.ModelSource
 
 type modelMenuAction struct {
-	label string
-	kind  string
-	value string
-	page  int
+	efforts []string
+	effort  string
+	label   string
+	kind    string
+	value   string
+	page    int
 }
 
 // Only the topic worker owns a menu and its callback bindings.
@@ -68,16 +70,26 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 		m.showCatalog(ctx, b, action.value, logger)
 	case "page":
 		m.render(ctx, b, action.page, logger)
+	case "efforts":
+		ref, effort, err := m.store.TopicModel(ctx, m.key)
+		if err != nil {
+			logger.Warn("Read Telegram topic model failed", zap.Error(err))
+			m.send(ctx, b, "无法读取此话题的模型选择。", nil, logger)
+			return
+		}
+		heading, choices := chatcommands.EffortMenu(action.value, action.efforts, ref, effort)
+		m.heading, m.choices, m.catalog = heading, telegramChoices(choices), true
+		m.render(ctx, b, 0, logger)
 	case "fixed", "follow":
 		if action.kind == "fixed" {
-			if _, err := m.source.ResolveTopicModel(action.value); err != nil {
+			if _, err := m.source.ResolveTopicModel(action.value, action.effort); err != nil {
 				servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "telegram"), zap.Int64("chat_id", m.key.ChatID),
 					zap.Int("thread_id", m.key.ThreadID), zap.String("reason", "model_validation_failed"), zap.String("requested_model_ref", action.value))
 				m.send(ctx, b, "所选模型不可用，请使用 /models 重选。", nil, logger)
 				return
 			}
 		}
-		if err := m.store.SetTopicModel(conversation.WithModelChoiceDefault(ctx, m.source.DefaultModelRef()), m.key, action.value); err != nil {
+		if err := m.store.SetTopicModel(conversation.WithModelChoiceDefault(ctx, m.source.DefaultModelRef()), m.key, action.value, action.effort); err != nil {
 			logger.Warn("Save Telegram topic model failed", zap.Error(err))
 			m.send(ctx, b, "无法保存此话题的模型选择。", nil, logger)
 			return
@@ -96,13 +108,13 @@ func (m *topicModelMenu) action(click questionCallback) (modelMenuAction, bool) 
 
 func (m *topicModelMenu) showProviders(ctx context.Context, b *bot.Bot, logger *zap.Logger) {
 	m.id = ""
-	ref, err := m.store.TopicModel(ctx, m.key)
+	ref, effort, err := m.store.TopicModel(ctx, m.key)
 	if err != nil {
 		logger.Warn("Read Telegram topic model failed", zap.Error(err))
 		m.send(ctx, b, "无法读取此话题的模型选择。", nil, logger)
 		return
 	}
-	m.heading = chatcommands.CurrentModel(m.source, ref)
+	m.heading = chatcommands.CurrentModel(m.source, ref, effort)
 	m.choices = telegramChoices(chatcommands.ProvidersFor(m.source, "catalog"))
 	m.catalog = false
 	m.render(ctx, b, 0, logger)
@@ -117,7 +129,7 @@ func (m *topicModelMenu) showCatalog(ctx context.Context, b *bot.Bot, id string,
 func telegramChoices(choices []chatcommands.Action) []modelMenuAction {
 	var result []modelMenuAction
 	for _, choice := range choices {
-		result = append(result, modelMenuAction{label: choice.Label, kind: choice.Kind, value: choice.Value})
+		result = append(result, modelMenuAction{label: choice.Label, kind: choice.Kind, value: choice.Value, effort: choice.Effort, efforts: choice.Efforts})
 	}
 	return result
 }

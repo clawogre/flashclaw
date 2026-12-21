@@ -240,7 +240,7 @@ func TestFeishuFileIngress(t *testing.T) {
 				in, _ := classifyMessage(b.cfg, evt)
 				scope := scopeFor(b.cfg, in)
 				bound := bindFeishuFixture(t, b.storage, scope)
-				require.NoError(t, bound.History.SetTopicModel(ctx, bound.Key, "fixture/restart"))
+				require.NoError(t, bound.History.SetTopicModel(ctx, bound.Key, "fixture/restart", "default"))
 				intake, stop := context.WithCancel(ctx)
 				defer stop()
 				work, _, observe, finish := conversation.ServiceShutdown(intake)
@@ -466,7 +466,7 @@ type fileFixtureResolver struct {
 	resolve func(string) (conversation.Model, error)
 }
 
-func (m fileFixtureResolver) ResolveTopicModel(ref string) (conversation.Model, error) {
+func (m fileFixtureResolver) ResolveTopicModel(ref, _ string) (conversation.Model, error) {
 	return m.resolve(ref)
 }
 

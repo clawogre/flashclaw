@@ -11,6 +11,8 @@ import (
 type CatalogEntry struct {
 	ID    string
 	Stale bool
+	// Nil means no capability metadata; a present empty list is authoritative.
+	Efforts []string
 }
 
 type Catalog struct {

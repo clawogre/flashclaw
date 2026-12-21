@@ -36,6 +36,7 @@ type OpenAI struct {
 	// inferred from the generic Ark Chat API, not a confirmed user-displayable
 	// summary contract. Like the local proxy, it is never surfaced as a public
 	// reasoning entry until the endpoint documents such a field.
+	reasoningEffort  string
 	arkPlan          bool
 	gemini           *Gemini
 	copilot          *CopilotSession
@@ -118,7 +119,14 @@ func (p *OpenAI) WithImageRequestBudget(budget ImageRequestBudget) *OpenAI {
 	return p
 }
 
+func (p *OpenAI) WithReasoningEffort(effort string) *OpenAI {
+	copy := *p
+	copy.reasoningEffort = effort
+	return &copy
+}
+
 type openAIRequest struct {
+	ReasoningEffort  string `json:"reasoning_effort,omitempty"`
 	geminiThoughts   bool
 	gemini           bool
 	copilotReasoning map[string][]copilotObject
@@ -202,7 +210,7 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 		return "", err
 	}
 	boundary, recoverPrefix := conversation.ModelPrefixRecovery(ctx, len(messages))
-	input := openAIRequest{geminiThoughts: p.gemini != nil && geminiThoughtSummaries(p.name) && conversation.HasReasoningSummarySink(ctx), gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
+	input := openAIRequest{geminiThoughts: p.gemini != nil && geminiThoughtSummaries(p.name) && conversation.HasReasoningSummarySink(ctx), gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, ReasoningEffort: p.reasoningEffort, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: make([]openAIMessage, 0, len(messages)+1)}
 	input.Messages = append(input.Messages, openAIMessage{Role: "system", Content: &p.prompt})
 	var ids conversation.ToolCallIDs
 	imageParts := make(map[int][]vision.ModelImage)
@@ -389,7 +397,7 @@ func (p *OpenAI) summarize(ctx context.Context, operation, prompt, transcript st
 	}
 	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
-	input := openAIRequest{gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: []openAIMessage{
+	input := openAIRequest{gemini: p.gemini != nil, copilot: p.copilotInference, Model: p.name, ReasoningEffort: p.reasoningEffort, imageBudget: p.imageBudget, textCounter: p.TextCounter(), Messages: []openAIMessage{
 		{Role: "system", Content: &prompt},
 		{Role: "user", Content: &transcript},
 	}}
@@ -621,10 +629,11 @@ func (r openAIRequest) wireRequest(includePixels bool) any {
 			}
 		}
 		request = struct {
-			Model    string       `json:"model"`
-			Messages []any        `json:"messages"`
-			Tools    []openAITool `json:"tools,omitempty"`
-		}{r.Model, messages, r.Tools}
+			Model           string       `json:"model"`
+			Messages        []any        `json:"messages"`
+			Tools           []openAITool `json:"tools,omitempty"`
+			ReasoningEffort string       `json:"reasoning_effort,omitempty"`
+		}{r.Model, messages, r.Tools, r.ReasoningEffort}
 	}
 	return request
 }

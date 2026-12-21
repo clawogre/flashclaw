@@ -21,16 +21,17 @@ const (
 )
 
 type Config struct {
-	ChatTokenBudget int64               `yaml:"chat_token_budget"`
-	Providers       map[string]Provider `yaml:"providers"`
-	Telegram        Telegram            `yaml:"telegram"`
-	Feishu          *Feishu             `yaml:"feishu"`
-	Model           Model               `yaml:"model"`
-	SummaryModel    *Model              `yaml:"summary_model"`
-	OpenViking      OpenViking          `yaml:"openviking"`
-	Storage         Storage             `yaml:"storage"`
-	Codex           Codex               `yaml:"codex"`
-	Tracing         Tracing             `yaml:"tracing"`
+	ReasoningEfforts map[string][]string `yaml:"reasoning_efforts"`
+	ChatTokenBudget  int64               `yaml:"chat_token_budget"`
+	Providers        map[string]Provider `yaml:"providers"`
+	Telegram         Telegram            `yaml:"telegram"`
+	Feishu           *Feishu             `yaml:"feishu"`
+	Model            Model               `yaml:"model"`
+	SummaryModel     *Model              `yaml:"summary_model"`
+	OpenViking       OpenViking          `yaml:"openviking"`
+	Storage          Storage             `yaml:"storage"`
+	Codex            Codex               `yaml:"codex"`
+	Tracing          Tracing             `yaml:"tracing"`
 }
 
 type Telegram struct {

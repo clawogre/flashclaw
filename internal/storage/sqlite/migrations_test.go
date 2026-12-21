@@ -201,9 +201,16 @@ func TestWorkspaceMigrationsKeepRestartUpgradeContiguous(t *testing.T) {
 		assert.Equal(t, "retained progress", progress)
 	}
 	checkRetained()
+	_, err = writer.ExecContext(ctx, `INSERT INTO conversations(chat_id,external_thread_key,model_ref) VALUES (1,'pinned','synthetic/model')`)
+	require.NoError(t, err)
 	require.NoError(t, prepareSchema(ctx, writer, workspaceMigrations, path, false))
 	require.NoError(t, prepareSchema(ctx, writer, workspaceMigrations, path, false))
 	checkRetained()
+	var fixed, following int
+	require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM conversations WHERE model_ref='synthetic/model' AND reasoning_effort='default'`).Scan(&fixed))
+	require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM conversations WHERE model_ref IS NULL AND reasoning_effort='default'`).Scan(&following))
+	assert.Equal(t, 1, fixed)
+	assert.Equal(t, 1, following)
 	var applied int
 	require.NoError(t, writer.QueryRowContext(ctx, `SELECT count(*) FROM goose_db_version WHERE is_applied AND version_id>0`).Scan(&applied))
 	assert.Equal(t, len(entries), applied)

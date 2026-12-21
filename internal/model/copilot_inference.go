@@ -73,6 +73,9 @@ func (c *copilotInference) wire(r openAIRequest, pixels bool) copilotObject {
 	if c.endpoint == copilotMessagesPath {
 		return c.messagesRequest(request, r, pixels)
 	}
+	if r.ReasoningEffort != "" {
+		request["reasoning"] = copilotObject{"effort": r.ReasoningEffort}
+	}
 	request["store"] = false
 	if prompt := r.Messages[0].Content; prompt != nil && *prompt != "" {
 		request["instructions"] = *prompt
@@ -137,6 +140,9 @@ type claudeMessage struct {
 }
 
 func (c *copilotInference) messagesRequest(request copilotObject, r openAIRequest, pixels bool) copilotObject {
+	if r.ReasoningEffort != "" {
+		request["output_config"] = copilotObject{"effort": r.ReasoningEffort}
+	}
 	request["max_tokens"] = c.maxOutput
 	if prompt := r.Messages[0].Content; prompt != nil && *prompt != "" {
 		request["system"] = *prompt

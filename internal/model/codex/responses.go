@@ -38,15 +38,14 @@ const maxCodexRequestBytes = 2 << 20
 
 // Model implements Responses inference with explicit conversation input.
 type Model struct {
-	session          *Session
-	local            *LocalProxy
-	inference        client
-	name             string
-	prompt           string
-	tools            tools.ToolSet
-	reasoningEffort  string
-	compactionEffort bool
-	imageBudget      model.ImageRequestBudget
+	session         *Session
+	local           *LocalProxy
+	inference       client
+	name            string
+	prompt          string
+	tools           tools.ToolSet
+	reasoningEffort string
+	imageBudget     model.ImageRequestBudget
 }
 
 func localInferenceRequestContext(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -74,11 +73,8 @@ func newResponsesModel(name, prompt, reasoningEffort string) (*Model, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("model ID is required")
 	}
-	reasoningEffort = strings.ToLower(strings.TrimSpace(reasoningEffort))
-	switch reasoningEffort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh":
-	default:
-		return nil, errors.New("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, or unset")
+	if reasoningEffort == "default" {
+		reasoningEffort = ""
 	}
 	return &Model{name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
 }

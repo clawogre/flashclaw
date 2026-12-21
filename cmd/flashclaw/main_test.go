@@ -18,7 +18,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/config"
-	"flashclaw/internal/model/codex"
+
 	"flashclaw/internal/servicelog"
 )
 
@@ -27,12 +27,8 @@ const fixtureVikingYAML = "openviking: {base_url: http://127.0.0.1:1, api_key: f
 var fixtureViking = config.OpenViking{BaseURL: "http://127.0.0.1:1", APIKey: "fixture"}
 
 func TestModelReasoningEffortConfig(t *testing.T) {
-	for _, tc := range []struct{ backend, effort, wantError string }{
-		{"codex-oauth", "xhigh", ""},
-		{"codex-oauth", "not-a-level", "must be one of"},
-		{"x-proxy", "low", ""},
-		{"x-proxy", "not-a-level", "must be one of"},
-		{"openai-compatible", "xhigh", "requires the codex-oauth, x-proxy or a-proxy backend"},
+	for _, tc := range []struct{ backend, effort string }{
+		{"codex-oauth", "xhigh"}, {"codex-oauth", "upstream-New"}, {"x-proxy", "none"}, {"x-proxy", "default"}, {"openai-compatible", "xhigh"},
 	} {
 		t.Run(tc.backend+"/"+tc.effort, func(t *testing.T) {
 			dir := t.TempDir()
@@ -49,14 +45,8 @@ func TestModelReasoningEffortConfig(t *testing.T) {
 				t.Fatal("YAML reasoning effort was not loaded")
 			}
 			cfg.Codex.StateDir = filepath.Join(dir, "codex")
-			provider, err := modelsFromConfig(cfg, "Test prompt.", nil, nil)
-			if tc.wantError == "" {
-				if _, ok := provider.Model.(*codex.Model); err != nil || !ok {
-					t.Fatalf("expected a Codex model, got %T: %v", provider, err)
-				}
-			} else if err == nil || !strings.Contains(err.Error(), tc.wantError) || strings.Contains(err.Error(), "not-a-level") {
-				t.Fatalf("unexpected diagnostic: %v", err)
-			}
+			_, err = modelsFromConfig(cfg, "Test prompt.", nil, nil)
+			require.NoError(t, err)
 		})
 	}
 }

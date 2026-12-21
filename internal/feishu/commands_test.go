@@ -150,10 +150,10 @@ type commandModelSource struct {
 func (*commandModelSource) DefaultModelRef() string  { return "fixture/default" }
 func (*commandModelSource) ModelProviders() []string { return []string{"fixture"} }
 func (*commandModelSource) ModelCatalog(context.Context, string) ([]model.CatalogEntry, bool, error) {
-	return []model.CatalogEntry{{ID: "fixed"}}, false, nil
+	return []model.CatalogEntry{{ID: "fixed", Efforts: []string{"high"}}}, false, nil
 }
-func (m *commandModelSource) ResolveTopicModel(ref string) (conversation.Model, error) {
-	if ref == "fixture/fixed" {
+func (m *commandModelSource) ResolveTopicModel(ref, effort string) (conversation.Model, error) {
+	if ref == "fixture/fixed" && effort == "high" {
 		return m.fixed, nil
 	}
 	return nil, conversation.ErrTopicModelUnavailable
@@ -176,7 +176,7 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 			telegramKey := conversation.Key{ChatID: 247}
 			telegramIdentity := storetest.TelegramIdentity(telegramKey)
 			telegram := storetest.Bind(t, channels, telegramIdentity, telegramKey).History
-			require.NoError(t, telegram.SetTopicModel(ctx, telegramKey, "fixture/telegram"))
+			require.NoError(t, telegram.SetTopicModel(ctx, telegramKey, "fixture/telegram", "default"))
 			cards := make(chan testQuestionCard, 10)
 			posts := make(chan string, 16)
 			var modelCalls []string
@@ -245,7 +245,13 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 			assert.Contains(t, catalog.content, "fixed")
 			require.True(t, menus.accept(ctx, q, click(catalog, "1")))
 			q.workers.Wait()
-			assert.Contains(t, next().content, "fixture/fixed")
+			effortMenu := next()
+			assert.Contains(t, effortMenu.content, "请选择思考档位")
+			require.True(t, menus.accept(ctx, q, click(effortMenu, "2")))
+			q.workers.Wait()
+			confirmed := next().content
+			assert.Contains(t, confirmed, "fixture/fixed")
+			assert.Contains(t, confirmed, "思考档位：high")
 
 			send(chat, "om_cmd2", "/providers", group)
 			usage := next()
@@ -288,7 +294,7 @@ func TestFeishuCommandMenusAndModelIsolation(t *testing.T) {
 			assert.Contains(t, next().content, "fixture/default")
 			send(chat, "om_default", "default again", group)
 			assert.Equal(t, []string{"fixed:before", "fixed:after", "default:other", "default:default again"}, modelCalls)
-			telegramRef, err := telegram.TopicModel(ctx, telegramKey)
+			telegramRef, _, err := telegram.TopicModel(ctx, telegramKey)
 			require.NoError(t, err)
 			assert.Equal(t, "fixture/telegram", telegramRef)
 		})

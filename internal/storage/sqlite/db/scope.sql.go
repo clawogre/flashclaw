@@ -114,18 +114,19 @@ func (q *Queries) GetSessionID(ctx context.Context, conversationID int64) (sql.N
 }
 
 const getSettings = `-- name: GetSettings :one
-SELECT model_ref, generation FROM conversations WHERE id=?1
+SELECT model_ref, reasoning_effort, generation FROM conversations WHERE id=?1
 `
 
 type GetSettingsRow struct {
-	ModelRef   sql.NullString
-	Generation int64
+	ModelRef        sql.NullString
+	ReasoningEffort string
+	Generation      int64
 }
 
 func (q *Queries) GetSettings(ctx context.Context, conversationID int64) (GetSettingsRow, error) {
 	row := q.db.QueryRowContext(ctx, getSettings, conversationID)
 	var i GetSettingsRow
-	err := row.Scan(&i.ModelRef, &i.Generation)
+	err := row.Scan(&i.ModelRef, &i.ReasoningEffort, &i.Generation)
 	return i, err
 }
 
@@ -278,16 +279,17 @@ func (q *Queries) SaveGroupDisplayName(ctx context.Context, arg SaveGroupDisplay
 }
 
 const setModel = `-- name: SetModel :exec
-UPDATE conversations SET model_ref=?1 WHERE id=?2
+UPDATE conversations SET model_ref=?1, reasoning_effort=?2 WHERE id=?3
 `
 
 type SetModelParams struct {
-	ModelRef       sql.NullString
-	ConversationID int64
+	ModelRef        sql.NullString
+	ReasoningEffort string
+	ConversationID  int64
 }
 
 func (q *Queries) SetModel(ctx context.Context, arg SetModelParams) error {
-	_, err := q.db.ExecContext(ctx, setModel, arg.ModelRef, arg.ConversationID)
+	_, err := q.db.ExecContext(ctx, setModel, arg.ModelRef, arg.ReasoningEffort, arg.ConversationID)
 	return err
 }
 

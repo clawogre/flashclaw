@@ -48,7 +48,10 @@ func (s *Session) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, err
 	}
 	var result struct {
 		Models *[]struct {
-			Slug string `json:"slug"`
+			Slug   string `json:"slug"`
+			Levels []struct {
+				Effort string `json:"effort"`
+			} `json:"supported_reasoning_levels"`
 		} `json:"models"`
 	}
 	body, err := model.ReadProviderErrorBody(resp, maxCatalogBytes)
@@ -61,7 +64,16 @@ func (s *Session) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, err
 			strings.ContainsFunc(item.Slug, func(r rune) bool { return !unicode.IsGraphic(r) || unicode.IsSpace(r) }) {
 			continue
 		}
-		entries = append(entries, model.CatalogEntry{ID: item.Slug})
+		var efforts []string
+		if item.Levels != nil {
+			efforts = make([]string, 0, len(item.Levels))
+			for _, level := range item.Levels {
+				if model.ProviderLabel(level.Effort, cred.Access, cred.Refresh, cred.Account) != "" {
+					efforts = append(efforts, level.Effort)
+				}
+			}
+		}
+		entries = append(entries, model.CatalogEntry{ID: item.Slug, Efforts: efforts})
 	}
 	return entries, nil
 }

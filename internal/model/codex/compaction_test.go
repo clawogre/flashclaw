@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
 	"flashclaw/internal/conversation"
@@ -94,15 +95,13 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 					r.Header.Get("ChatGPT-Account-Id") != "test-account" || r.Header.Get("Accept") != "text/event-stream" {
 					t.Error("incorrect endpoint or authorization")
 				}
-				wantFields := 5
-				if tc.memory {
-					wantFields++
-				}
+				const wantFields = 6
 				var req map[string]json.RawMessage
 				if err := json.NewDecoder(r.Body).Decode(&req); err != nil || len(req) != wantFields || string(req["model"]) != `"test-model"` ||
 					string(req["store"]) != "false" || string(req["stream"]) != "true" {
 					t.Errorf("unexpected summary request fields: %v", err)
 				}
+				assert.JSONEq(t, `{"effort":"high"}`, string(req["reasoning"]))
 				prompt := conversation.CompactionPrompt
 				if tc.memory {
 					prompt = conversation.MemorySummaryPrompt

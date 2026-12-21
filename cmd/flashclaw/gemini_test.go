@@ -70,6 +70,7 @@ func TestGeminiTopicRoutingKeepsDefaultAndSummary(t *testing.T) {
 			}
 			assert.Contains(t, string(raw), "prior default answer")
 			assert.Contains(t, string(raw), "selected topic")
+			assert.Contains(t, string(raw), `"thinkingLevel":"Custom-Level"`)
 			assert.NotContains(t, string(raw), fixtureKey)
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"Gemini answer\"}]},\"finishReason\":\"STOP\"}]}\n\n")
@@ -102,9 +103,9 @@ func TestGeminiTopicRoutingKeepsDefaultAndSummary(t *testing.T) {
 	assert.NotContains(t, err.Error(), fixtureKey)
 	assert.False(t, stale)
 	assert.Equal(t, []model.CatalogEntry{{ID: "gemini-3-flash"}, {ID: "gemini-3-pro-image"}}, entries)
-	_, err = router.ResolveTopicModel("studio/gemini-3-pro-image")
+	_, err = router.ResolveTopicModel("studio/gemini-3-pro-image", "default")
 	require.NoError(t, err)
-	_, err = router.ResolveTopicModel("studio/models/gemini-3-flash")
+	_, err = router.ResolveTopicModel("studio/models/gemini-3-flash", "default")
 	require.NoError(t, err)
 	require.Len(t, paths, 1)
 
@@ -113,7 +114,7 @@ func TestGeminiTopicRoutingKeepsDefaultAndSummary(t *testing.T) {
 	session := conversation.New(router, store, key)
 	_, err = session.Reply(ctx, "before selection")
 	require.NoError(t, err)
-	require.NoError(t, store.SetTopicModel(ctx, key, "studio/gemini-3-flash"))
+	require.NoError(t, store.SetTopicModel(ctx, key, "studio/gemini-3-flash", "Custom-Level"))
 	assert.Len(t, paths, 2)
 	reply, err := session.Reply(ctx, "selected topic")
 	require.NoError(t, err)

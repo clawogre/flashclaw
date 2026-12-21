@@ -147,6 +147,13 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 	case "catalog":
 		menu.heading, menu.choices = chatcommands.Catalog(ctx, source, action.Value)
 		menu.catalog = true
+	case "efforts":
+		ref, effort, err := b.scoped.History.TopicModel(ctx, key)
+		if err != nil {
+			return b.commandReply(ctx, in, "无法读取此聊天的模型选择。")
+		}
+		menu.heading, menu.choices = chatcommands.EffortMenu(action.Value, action.Efforts, ref, effort)
+		menu.catalog = true
 	case "usage":
 		return b.providerUsage(ctx, in, usage, action.Value)
 	case "usage-list":
@@ -159,7 +166,7 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 		menu.heading = "请选择要查询用量的供应商。"
 	case "fixed", "follow", "providers":
 		if action.Kind == "fixed" {
-			if _, err := source.ResolveTopicModel(action.Value); err != nil {
+			if _, err := source.ResolveTopicModel(action.Value, action.Effort); err != nil {
 				servicelog.Debug(ctx, "topic model selection rejected", zap.String("channel", "feishu"), zap.String("chat_id", in.chat),
 					zap.String("reason", "model_validation_failed"), zap.String("requested_model_ref", action.Value))
 				return b.commandReply(ctx, in, "所选模型不可用，请使用 /models 重选。")
@@ -167,15 +174,15 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 		}
 		store := b.scoped.History
 		if action.Kind != "providers" {
-			if err := store.SetTopicModel(conversation.WithModelChoiceDefault(ctx, source.DefaultModelRef()), key, action.Value); err != nil {
+			if err := store.SetTopicModel(conversation.WithModelChoiceDefault(ctx, source.DefaultModelRef()), key, action.Value, action.Effort); err != nil {
 				return b.commandReply(ctx, in, "无法保存此聊天的模型选择。")
 			}
 		}
-		ref, err := store.TopicModel(ctx, key)
+		ref, effort, err := store.TopicModel(ctx, key)
 		if err != nil {
 			return b.commandReply(ctx, in, "无法读取此聊天的模型选择。")
 		}
-		menu.heading = chatcommands.CurrentModel(source, ref)
+		menu.heading = chatcommands.CurrentModel(source, ref, effort)
 		menu.choices = chatcommands.ProvidersFor(source, "catalog")
 	}
 	return b.menus.show(ctx, &menu, page)

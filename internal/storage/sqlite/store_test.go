@@ -215,7 +215,7 @@ func TestCompactionResetAndDailyCheckpoint(t *testing.T) {
 	ctx := t.Context()
 	scope := fixtureScope(t, store, "feishu", "root")
 	other := fixtureScope(t, store, "telegram", "root")
-	require.NoError(t, store.SetModel(ctx, scope, new("model")))
+	require.NoError(t, store.SetModel(ctx, scope, new("model"), "default"))
 	_, err := store.sessionID(ctx, scope)
 	require.NoError(t, err)
 	first, err := store.StartTurn(ctx, scope, Input{Body: "covered"}, false, fixtureTime)

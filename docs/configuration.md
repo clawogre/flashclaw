@@ -96,17 +96,21 @@ model:
 
 ## 模型思考等级
 
-`model.reasoning_effort` 适用于 `codex-oauth`、`x-proxy` 和 `a-proxy` 后端。不填则不发送 `reasoning.effort`，由上游模型决定默认值。可填写 `none`、`minimal`、`low`、`medium`、`high` 或 `xhigh`（ExtraHigh）；实际可用值取决于所选模型，上游拒绝时不会静默降级。`text.verbosity` 控制的是输出详略，与思考等级无关。
+`model.reasoning_effort` 和 `summary_model.reasoning_effort` 不填或写 `default` 都不发送档位字段，其余手填值按原样使用，不访问目录校验，也不会因档位未知而退出或降级。Codex OAuth、X-Proxy、A-Proxy 发送 `reasoning.effort`；方舟套餐与 OpenAI-compatible 发送 `reasoning_effort`。Gemini 发送 `generationConfig.thinkingConfig.thinkingLevel`；Copilot 的 Responses 和 Messages 请求分别发送 `reasoning.effort` 和 `output_config.effort`。
 
 ```yaml
 model:
-  ref: chatgpt/gpt-6.2-sol
-  reasoning_effort: xhigh
+  ref: team-ark-plan/deepseek-v4.1-flash-1214
+  reasoning_effort: high
+reasoning_efforts:
+  deepseek-v4.1-flash-1214: [low, high, max]
 ```
+
+`reasoning_efforts` 只提供菜单候选，不是手填参数白名单。键用小写模型名，去掉末尾的 `[上下文规格]`；实际请求仍用供应商原始 ID。接口返回的列表优先（空列表也算明确答复）；缺字段才查共享映射，目录请求失败则只提供 `default`，保留手填和缓存的模型列表，不改已保存的选择。目录只决定菜单候选。会话保存的档位即使不再列出，也照常发送，由上游决定是否接受。档位列表的 ✓ 只标记当前会话手动固定的模型和档位；跟随全局时不打勾。菜单始终提供 `default`，不提供 `none`、`minimal`、`persistent`；`ark-code-latest` 只提供 `default`。
 
 ## 摘要模型与工作区记忆
 
-可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的全局默认。话题固定选择只改变对话模型，聊天用途参数继续生效，切到 OpenAI-compatible 时不会发送 Codex 推理等级。显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
+可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的全局模型 ID 和档位，包括手动和自动压缩。话题固定选择仅改变对话模型及其档位，不更改摘要模型或摘要档位。显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
 
 原生图像聊天请求使用 `model.image_request_max_bytes` 限制完整 JSON 请求体（包括 Base64、文本、工具及其他字段）。字段值为字节数，省略或设为 `0` 时使用 64 MiB（67,108,864 字节），负数无效。每个实际发送且超过 16 MiB 的图像请求（包括工具续发请求）记录一次警告，仅包含操作、序列化字节数和图片数量。
 
@@ -146,7 +150,7 @@ telegram:
 
 单独发送 `/tickers` 可只读查询当前话题的定时器。创建、替换或移除定时器时，在同一话题用普通消息向 Bot 提出请求。
 
-使用 `/models`（旧命令 `/model` 仍可使用）查看当前话题的生效模型和选择模式。第一屏列出所有已配置的供应商，包括只作摘要用途的供应商。点供应商打开目录，点模型保存固定选择，点「跟随全局默认」清除固定选择。也可固定为与全局默认相同的引用。固定选择保留在 SQLite 中，重启与 `/new` 后仍生效。确认选择后，下一轮对话会向所选供应商发送现有上下文与图片。点按钮本身只处理目录或选择，不触发推理或压缩。固定选择失效时，请用 `/models` 重选。
+使用 `/models`（旧命令 `/model` 仍可使用）查看当前话题的生效模型和选择模式。第一屏列出所有已配置的供应商，包括只作摘要用途的供应商。依次点供应商、模型、档位；只有最后一步才一起保存模型和档位。点「跟随全局默认」清除固定选择并重新使用全局模型和全局档位。固定同一模型并选 `default` 则不发送档位，和跟随全局不同。升级后旧固定模型按 `default`，未固定的会话继续跟随全局。也可固定为与全局默认相同的引用。固定选择保留在 SQLite 中，重启与 `/new` 后仍生效。确认选择后，下一轮对话会向所选供应商发送现有上下文与图片。点按钮本身只处理目录或选择，不触发推理或压缩。固定选择失效时，请用 `/models` 重选。
 
 使用 `/providers` 查看供应商套餐和用量。打开菜单仅列出配置项。点击 Gemini 时会在原话题发送 [查看 AI Studio 用量和月度支出上限](https://aistudio.google.com/spend) 链接，关闭预览，Bot 无需查询 Google。点击其他支持用量查询的供应商时才发起查询。ChatGPT 使用现有 Codex OAuth 登录，展示 Codex 订阅额度的实际窗口、已用和剩余百分比及重置时间。配置 IAM AK/SK 的 Ark Agent Plan 个人版展示订阅状态和到期时间，以及实际返回的 AFP 窗口、配额、用量、余额及重置时间。查询可展示部分结果，普通 OpenAI-compatible 暂不支持。查询不会调用模型或修改话题选择。群内仅授权用户能发起和点击，查询结果留在同一话题并对群成员可见。
 
