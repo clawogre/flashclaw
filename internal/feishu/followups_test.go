@@ -492,7 +492,7 @@ func TestFeishuFollowUpAfterFinalCheckpointStartsNextTurn(t *testing.T) {
 func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
 	ctx := t.Context()
 	scope := scopeFor(fixtureConfig, incoming{chat: "oc_private"})
-	mapping := feishuMapping{Scope: scope}
+
 	work := func(text string) laneWork {
 		return laneWork{message: incoming{id: text, text: text, privateAuthorized: true}}
 	}
@@ -501,7 +501,6 @@ func TestFeishuFollowUpStopsAtIndependentQueueHead(t *testing.T) {
 		barrier laneWork
 	}{
 		{"image", laneWork{message: incoming{image: true, privateAuthorized: true}}},
-		{"timer", laneWork{timer: &tickerWake{mapping: mapping}}},
 		{"command", laneWork{message: incoming{command: "new"}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -31,6 +31,16 @@ func (work laneWork) followUpText() bool {
 	return work.timer == nil && work.shell == nil && work.message.followUpText()
 }
 
+// pendingTimer excludes the timer currently executing in this lane.
+func (l *lane) pendingTimer() *tickerWake {
+	for _, scheduled := range l.wakes {
+		if scheduled.work.timer != nil {
+			return scheduled.work.timer
+		}
+	}
+	return nil
+}
+
 func (l *lane) leadingSelectionEdits() int {
 	for i, work := range l.waiting {
 		if click := work.message.questionClick; click == nil || click.submits() {
@@ -59,10 +69,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				return "", nil
 			}
 			q.mu.Lock()
-			var wake *tickerWake
-			if len(l.waiting) != 0 {
-				wake = l.waiting[0].timer
-			}
+			wake := l.pendingTimer()
 			q.mu.Unlock()
 			if wake == nil || wake.mapping.Key != key || wake.mapping.Scope != scope {
 				return "", nil
@@ -71,8 +78,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			if err == nil {
 				timerReady = false
 			}
-			// Keep the wake at the head. It can retry an unclaimed batch after the
-			// current turn, and text behind it cannot overtake it.
+			// Keep the standalone wake scheduled in case more events remain.
 			return input, err
 		})
 	}
@@ -138,7 +144,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 			return false
 		}
 		i := l.leadingSelectionEdits()
-		if i == 0 || i == len(l.waiting) || (l.shell != nil && l.shellAhead >= 0 && l.shellAhead <= i) {
+		if i == 0 || i == len(l.waiting) {
 			return false
 		}
 		work := l.waiting[i]
@@ -248,7 +254,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				reason = tools.WaitCommand
 			case !explicit && queuedBehindSelectionEdits():
 				reason = tools.WaitQueuedTurn
-			case opts.bound != nil && !timerObserved && len(l.waiting) != 0 && l.waiting[0].timer != nil:
+			case opts.bound != nil && !timerObserved && l.pendingTimer() != nil:
 				reason = tools.WaitTicker
 			case fileChecked == nil && fileCheckPending() && (explicit || l.waiting[0].message.id != skippedFileCheck):
 				startFileCheck()

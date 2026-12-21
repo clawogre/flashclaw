@@ -60,6 +60,13 @@ type laneWork struct {
 	restart    bool
 }
 
+// A wake preserves its admission order between turns, without occupying a
+// position in the input prefix that the active turn may detach.
+type scheduledWake struct {
+	work  laneWork
+	ahead int
+}
+
 type lane struct {
 	generation uint64
 	cancelTurn context.CancelFunc
@@ -67,7 +74,7 @@ type lane struct {
 	debug      laneDebug
 	waiting    []laneWork
 	shell      *feishuMapping
-	shellAhead int         // Ordinary entries ahead of the standalone wake; -1 while it runs.
+	wakes      []scheduledWake
 	timer      *tickerWake // The lane pins one wake from admission through completion.
 	arrived    chan struct{}
 	consumed   []string // Follow-up IDs stay pinned until the current turn ends.
@@ -197,19 +204,21 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 		}
 		q.pending -= l.waitCount()
 		for _, queued := range l.waiting {
-			if queued.timer != nil {
-				l.timer = nil
-			}
 			if id := queued.message.id; id != "" && queued.message.questionClick == nil {
 				q.complete(admissionKey{scope: scope, id: id})
 			}
 		}
 		clear(l.waiting)
 		l.waiting = l.waiting[:0]
-		if l.shellAhead >= 0 {
-			l.shell = nil
-			l.shellAhead = -1
+		for _, wake := range l.wakes {
+			if wake.work.shell != nil {
+				l.shell = nil
+			}
+			if wake.work.timer != nil {
+				l.timer = nil
+			}
 		}
+		l.wakes = nil
 	} else if q.full(l) {
 		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "queue_full"))
 		return errBusy
@@ -333,19 +342,25 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	l := q.lanes[scope]
 	if l != nil {
 		work.generation = l.generation
-		if work.shell != nil {
-			// A wake keeps its turn between workers, not a place in the user input queue.
-			l.shell, l.shellAhead = work.shell, len(l.waiting)
+		if work.shell != nil || work.timer != nil || work.restart {
+			l.wakes = append(l.wakes, scheduledWake{work, len(l.waiting)})
+			if work.shell != nil {
+				l.shell = work.shell
+			}
+			if work.timer != nil {
+				l.timer = work.timer
+				select {
+				case l.arrived <- struct{}{}:
+				default:
+				}
+			}
 			return
 		}
 		l.waiting = append(l.waiting, work)
-		if work.timer != nil {
-			l.timer = work.timer
-		}
 		firstAfterSelectionEdits := q.questions != nil && len(l.waiting) > 1 &&
 			l.leadingSelectionEdits() == len(l.waiting)-1
 		if work.message.command != "" || firstAfterSelectionEdits || len(l.waiting) == 1 &&
-			(work.timer != nil || work.message.questionClick != nil || work.followUpText() || work.message.pendingFileCheck()) {
+			(work.message.questionClick != nil || work.followUpText() || work.message.pendingFileCheck()) {
 			select {
 			case l.arrived <- struct{}{}:
 			default:
@@ -353,7 +368,7 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 		}
 		return
 	}
-	l = &lane{held: true, debug: q.recent[scope], arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell, shellAhead: -1}
+	l = &lane{held: true, debug: q.recent[scope], arrived: make(chan struct{}, 1), timer: work.timer, shell: work.shell}
 	delete(q.recent, scope)
 	if l.debug.tracker == nil {
 		l.debug.tracker = new(busyturn.Tracker[string])
@@ -369,7 +384,7 @@ func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 func (q *inbox) foldCompact(scope feishuScope, l *lane, work laneWork) (laneWork, *[]incoming) {
 	var tail []incoming
 	folded := false
-	for len(l.waiting) > 0 && (l.shell == nil || l.shellAhead != 0) {
+	for len(l.waiting) > 0 {
 		head := l.waiting[0]
 		in := head.message
 		if in.command != chatcommands.Compact && (!head.followUpText() || in.questionClick != nil || q.questions != nil && q.questions.separateText(scope, in)) {
@@ -527,9 +542,10 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			}
 		}
 		switch {
-		case l.shell != nil && l.shellAhead == 0:
-			work = laneWork{shell: l.shell, generation: l.generation}
-			l.shellAhead = -1
+		case len(l.wakes) > 0 && l.wakes[0].ahead == 0:
+			work = l.wakes[0].work
+			l.wakes[0] = scheduledWake{}
+			l.wakes = l.wakes[1:]
 		case len(l.waiting) > 0:
 			work = l.pop()
 		default:
@@ -545,15 +561,14 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 
 // waitCount, pop and complete run with the admission lock held.
 func (l *lane) waitCount() int {
-	if l.shell != nil && l.shellAhead >= 0 {
-		return len(l.waiting) + 1
-	}
-	return len(l.waiting)
+	return len(l.waiting) + len(l.wakes)
 }
 
 func (l *lane) pop() laneWork {
-	if l.shellAhead > 0 {
-		l.shellAhead--
+	for i := range l.wakes {
+		if l.wakes[i].ahead > 0 {
+			l.wakes[i].ahead--
+		}
 	}
 	work := l.waiting[0]
 	work.message = work.message.freezeFile()

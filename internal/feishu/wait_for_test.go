@@ -631,7 +631,7 @@ func TestFeishuSlowQuoteDoesNotBlockTurn(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				first := incoming{chat: "oc_group", id: "om_initial", text: "start", group: true}
 				quote := incoming{chat: first.chat, id: "om_quote", fileParent: "om_parent", group: true}
-				command := incoming{chat: first.chat, id: "om_command", command: chatcommands.New, group: true}
+				command := incoming{chat: first.chat, id: "om_command", command: chatcommands.Compact, group: true}
 				start, checkpoint := make(chan struct{}), make(chan struct{})
 				lookupStarted := make(chan struct{}, 2)
 				lookupCanceled := make(chan error, 2)

@@ -47,10 +47,10 @@ func TestInboxTimerFIFO(t *testing.T) {
 				}
 				ctx = ctx.(queuedTurnContext).withTurnInput(ctx, wake.mapping.Scope, turnInputOptions{})
 				got := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":1}`)
-				assert.JSONEq(t, `{"reason":"timeout"}`, got.Output)
+				assert.JSONEq(t, `{"reason":"follow_up"}`, got.Output)
 				batch, err := conversation.TakeFollowUps(ctx)
 				assert.NoError(t, err)
-				assert.Empty(t, batch)
+				assert.Equal(t, []string{next.text}, batch)
 			}
 		})
 		q.handleTimer = func(ctx context.Context, got tickerWake) {
@@ -90,7 +90,7 @@ func TestInboxTimerFIFO(t *testing.T) {
 		require.True(t, q.tryAdmitTimer(ctx, wake))
 		close(finishTimer)
 		q.workers.Wait()
-		assert.Equal(t, []string{"first", "timer", "next"}, order)
+		assert.Equal(t, []string{"first", "timer"}, order)
 		assert.Len(t, q.seen, 3)
 		assert.Zero(t, q.pending)
 		assert.Empty(t, q.lanes)
@@ -295,4 +295,46 @@ func TestResetCancelsWorkAndJoinsBeforeDispatch(t *testing.T) {
 		got = append(got, id)
 	}
 	assert.Equal(t, []string{"om_reset", "om_new"}, got)
+}
+
+func TestWaitingInputBypassesScheduledWork(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ctx := t.Context()
+		first := incoming{chat: "oc_private", id: "initial", text: "initial", privateAuthorized: true}
+		wake := inboxTimer(first, -1)
+		var order []string
+		q := newInbox(ctx, fixtureConfig, func(ctx context.Context, in incoming) {
+			order = append(order, in.id)
+			if in != first {
+				return
+			}
+			turn := ctx.(queuedTurnContext)
+			ctx = turn.withTurnInput(ctx, turn.scope, turnInputOptions{})
+			result := tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", `{"seconds":30}`)
+			assert.JSONEq(t, `{"reason":"follow_up"}`, result.Output)
+			batch, err := conversation.TakeFollowUps(ctx)
+			assert.NoError(t, err)
+			assert.Equal(t, []string{"one", "two"}, batch)
+		})
+		defer q.close()
+		q.handleTimer = func(context.Context, tickerWake) { order = append(order, "timer") }
+		q.handleShell = func(context.Context, feishuMapping) { order = append(order, "shell") }
+		require.NoError(t, q.submit(ctx, first))
+		synctest.Wait()
+		require.True(t, q.tryAdmitTimer(ctx, wake))
+		require.True(t, q.tryAdmitShellCompletion(ctx, wake.mapping))
+		synctest.Wait()
+		// Snapshot consecutive admissions under the same lock so the expected
+		// single batch does not depend on which goroutine the scheduler picks.
+		q.mu.Lock()
+		for _, text := range []string{"one", "two"} {
+			in := first
+			in.id, in.text = text, text
+			q.enqueue(wake.mapping.Scope, laneWork{message: in})
+		}
+		q.mu.Unlock()
+		q.workers.Wait()
+		assert.Equal(t, []string{"initial", "timer", "shell"}, order)
+		assert.Zero(t, q.pending)
+	})
 }

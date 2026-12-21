@@ -741,7 +741,7 @@ func TestFeishuShellCompletionQueuedBeforeShutdown(t *testing.T) {
 	require.Equal(t, []feishuMapping{mapping}, accepted)
 	q.mu.Lock()
 	originalLane := q.lanes[mapping.Scope]
-	queued := originalLane != nil && len(originalLane.waiting) == 0 && originalLane.shellAhead == 0 &&
+	queued := originalLane != nil && len(originalLane.waiting) == 0 && len(originalLane.wakes) == 1 && originalLane.wakes[0].ahead == 0 &&
 		originalLane.shell != nil && *originalLane.shell == mapping
 	q.mu.Unlock()
 	require.True(t, queued)

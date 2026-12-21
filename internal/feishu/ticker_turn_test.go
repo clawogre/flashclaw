@@ -325,7 +325,7 @@ func tickerFixtureResponse(body string) *http.Response {
 		Header: http.Header{"Content-Type": {"application/json"}}}
 }
 
-func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
+func TestFeishuWaitingTurnSeparatesLiveTimerFromPastedEnvelope(t *testing.T) {
 	store, channels := storetest.Open(t, t.TempDir())
 	synctest.Test(t, func(t *testing.T) {
 		ctx := t.Context()
@@ -459,6 +459,9 @@ func TestFeishuWaitingTurnClaimsOnlyHeadTimer(t *testing.T) {
 		synctest.Wait()
 		require.Equal(t, 1, requests)
 		require.True(t, q.tryAdmitTimer(ctx, tickerWake{mapping: mapping}))
+		// Let the real timer reach the model before a later turn pastes its envelope.
+		synctest.Wait()
+		require.Equal(t, 2, requests)
 		require.NoError(t, b.receiver(q)(ctx, next))
 		synctest.Wait()
 		assert.Equal(t, 3, requests)
