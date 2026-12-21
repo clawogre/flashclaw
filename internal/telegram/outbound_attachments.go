@@ -187,7 +187,7 @@ func (m *mediaTransport) readOutboundAttachments(ctx context.Context, dir string
 	for i, attachment := range attachments {
 		base := m.workspace
 		// Preserve the old logical name for deployments with a separate data directory.
-		if strings.HasPrefix(attachment.path, "media/outbound/") {
+		if tools.IsManagedOutboundPath(attachment.path) {
 			base = m.mediaRoot()
 		}
 		file, err := readOutboundAttachment(ctx, base, filepath.Join(dir, fmt.Sprint(i)), attachment)

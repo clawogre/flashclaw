@@ -345,23 +345,13 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 	large("fourth", 2)
 	fixtures := []struct{ name, kind, path string }{
 		{"URL", "document", "https://example.invalid/file"},
-		{"absolute traversal", "document", filepath.ToSlash(out) + "/../outbound/ok.txt"},
 		{"directory", "document", filepath.ToSlash(out)},
-		{"traversal", "document", "media/outbound/../outbound/ok.txt"},
 		{"inbound", "document", "media/inbound/ok.txt"},
 		{"missing", "document", "media/outbound/missing.txt"},
-		{"empty", "document", "media/outbound/empty"},
 		{"oversized", "document", "media/outbound/oversized"},
 		{"wrong photo type", "photo", "media/outbound/not-photo.png"},
 		{"mismatched photo extension", "photo", "media/outbound/mismatch.jpg"},
 		{"missing photo extension", "photo", "media/outbound/no-ext"},
-	}
-	if err := os.Symlink(filepath.Join(out, "ok.txt"), filepath.Join(out, "symlink")); err == nil {
-		fixtures = append(fixtures, struct{ name, kind, path string }{"symlink", "document", "media/outbound/symlink"})
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(out, "linked"), []byte("example"), 0o600))
-	if err := os.Link(filepath.Join(out, "linked"), filepath.Join(out, "hardlink")); err == nil {
-		fixtures = append(fixtures, struct{ name, kind, path string }{"hardlink", "document", "media/outbound/hardlink"})
 	}
 	k := conversation.Key{ChatID: 100, ThreadID: 42}
 	reject := func(t *testing.T, files []outboundAttachment) {
@@ -401,6 +391,12 @@ func TestFinalAttachmentValidationBeforeAnyUpload(t *testing.T) {
 			{"document", "media/outbound/ok.txt", ""},
 			{"document", filepath.ToSlash(filepath.Join(out, "ok.txt")), ""},
 		})
+	})
+	t.Run("same file by hard link", func(t *testing.T) {
+		if err := os.Link(filepath.Join(out, "ok.txt"), filepath.Join(out, "other.txt")); err != nil {
+			t.Skip(err)
+		}
+		reject(t, []outboundAttachment{{"document", "media/outbound/ok.txt", ""}, {"document", "media/outbound/other.txt", ""}})
 	})
 	t.Run("above old count and byte limits", func(t *testing.T) {
 		files := []outboundAttachment{{"document", "media/outbound/full-1", ""}, {"document", "media/outbound/full-2", ""},
@@ -451,4 +447,23 @@ func TestFinalAttachmentTimeoutStillReportsUncertainty(t *testing.T) {
 			t.Fatalf("delivery outcome = %t, calls = %v", ok, calls)
 		}
 	})
+}
+
+func TestOutboundPathSpellingSelectsDataDirectory(t *testing.T) {
+	ws, data := t.TempDir(), t.TempDir()
+	for _, item := range []struct{ root, body string }{{ws, "workspace version"}, {data, "data version"}} {
+		dir := filepath.Join(item.root, "media", "outbound")
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "report.txt"), []byte(item.body), 0600))
+	}
+	m := newMediaTransport(ws, nil)
+	m.dataDir = data
+	for _, name := range []string{"media/outbound/report.txt", "./media/outbound/report.txt", ".//media/./outbound//report.txt"} {
+		files, err := m.readOutboundAttachments(t.Context(), t.TempDir(), []outboundAttachment{{kind: "document", path: name}})
+		require.NoError(t, err, name)
+		require.Len(t, files, 1)
+		got, err := os.ReadFile(files[0].snapshot)
+		require.NoError(t, err)
+		require.Equal(t, "data version", string(got), name)
+	}
 }

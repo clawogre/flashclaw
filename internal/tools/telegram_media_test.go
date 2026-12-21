@@ -41,94 +41,17 @@ func openTestDataRoot(t *testing.T, dir string) *os.Root {
 	return root
 }
 
-func TestTelegramMediaRejectsUnsafePaths(t *testing.T) {
-	ws, err := filepath.EvalSymlinks(t.TempDir())
+func TestInboundDirectoryMustNotBeLinked(t *testing.T) {
+	ws, outside := t.TempDir(), t.TempDir()
+	require.NoError(t, os.Mkdir(filepath.Join(ws, "media"), 0700))
+	if err := os.Symlink(outside, filepath.Join(ws, "media", "inbound")); err != nil {
+		t.Skip(err)
+	}
+	_, err := SaveTelegramInbound(ws, time.Now(), "document", "report.txt", "", strings.NewReader("data"), 20, 4, nil, nil)
+	require.Error(t, err)
+	entries, err := os.ReadDir(outside)
 	require.NoError(t, err)
-	outside, err := filepath.EvalSymlinks(t.TempDir())
-	require.NoError(t, err)
-	out := filepath.Join(ws, "media", "outbound")
-	require.NoError(t, os.MkdirAll(filepath.Join(out, "nested"), 0o700))
-	secret := filepath.Join(outside, "secret")
-	require.NoError(t, os.WriteFile(secret, []byte("private"), 0o600))
-	okFile := filepath.Join(out, "nested", "清单.txt")
-	require.NoError(t, os.WriteFile(okFile, []byte("shareable data"), 0o600))
-	f, _, err := OpenTelegramOutbound(ws, "media/outbound/nested/清单.txt")
-	require.NoError(t, err)
-	data, err := io.ReadAll(f)
-	_ = f.Close()
-	if err != nil || string(data) != "shareable data" {
-		t.Fatalf("good file: %q %v", data, err)
-	}
-
-	forbidden := []string{
-		"https://example.com/x",
-		"//example.com/file",
-		"media/outbound/../../secret",
-		"media/outbound/./nested/清单.txt",
-		"media/outbound//nested/清单.txt",
-		"media/outbound/nested",
-		"media/outbound/a\r\nb",
-		"media/outbound/empty",
-		"media/outbound/huge",
-		"media/outbound/C:secret",
-		"media/outbound/a\\b",
-		filepath.ToSlash(out) + "/nested/../nested/清单.txt",
-		filepath.ToSlash(out) + "//nested/清单.txt",
-	}
-	require.NoError(t, os.WriteFile(filepath.Join(out, "empty"), nil, 0o600))
-	huge, err := os.Create(filepath.Join(out, "huge"))
-	require.NoError(t, err)
-	truncateErr := huge.Truncate(MaxTelegramUploadBytes + 1)
-	closeErr := huge.Close()
-	require.NoError(t, truncateErr)
-	require.NoError(t, closeErr)
-
-	for _, path := range forbidden {
-		if f, _, err := OpenTelegramOutbound(ws, path); err == nil {
-			_ = f.Close()
-			t.Errorf("opened forbidden upload path %q", path)
-		}
-	}
-	for _, tc := range []struct {
-		name, target, suffix string
-		link                 func(string, string) error
-	}{
-		{name: "directory symlink", target: outside, suffix: "/secret", link: os.Symlink},
-		{name: "file symlink", target: secret, link: os.Symlink},
-		{name: "hard link", target: secret, link: os.Link},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			const rel = "media/outbound/link"
-			path := filepath.Join(ws, filepath.FromSlash(rel))
-			if err := tc.link(tc.target, path); err != nil {
-				t.Skipf("cannot create link fixture: %v", err)
-			}
-			defer os.Remove(path)
-			for _, candidate := range []string{rel + tc.suffix, filepath.ToSlash(path) + tc.suffix} {
-				f, _, err := OpenTelegramOutbound(ws, candidate)
-				if f != nil {
-					_ = f.Close()
-				}
-				require.Error(t, err, "opened linked path %q", candidate)
-			}
-		})
-	}
-	if os.Symlink(outside, filepath.Join(ws, "media", "inbound")) == nil {
-		if path, err := SaveTelegramInbound(ws, time.Now(), "document", "../report.txt", "", strings.NewReader("data"), 20, 4, nil, nil); err == nil || path != "" {
-			t.Errorf("saved inbound through symlink: %q %v", path, err)
-		}
-		entries, err := os.ReadDir(outside)
-		if err != nil || len(entries) != 1 || entries[0].Name() != "secret" {
-			t.Fatalf("inbound save reached the symlink target: %v, %v", entries, err)
-		}
-	}
-	ws2 := t.TempDir()
-	if os.Symlink(filepath.Join(ws, "media"), filepath.Join(ws2, "media")) == nil {
-		if f, _, err := OpenTelegramOutbound(ws2, "media/outbound/nested/清单.txt"); err == nil {
-			_ = f.Close()
-			t.Error("opened through symlink at media root")
-		}
-	}
+	require.Empty(t, entries)
 }
 
 func TestSplitRegistryResolvesHistoricalInboundButNotSkillData(t *testing.T) {
@@ -160,4 +83,71 @@ func TestSaveTelegramVideoPreservesFirstSameName(t *testing.T) {
 	entries, err := os.ReadDir(filepath.Dir(path))
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
+}
+
+func TestOutboundLocalOriginal(t *testing.T) {
+	workspace, home := t.TempDir(), t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	disk := filepath.Join(home, "daily")
+	require.NoError(t, os.MkdirAll(filepath.Join(disk, "nested"), 0700))
+	doc := filepath.Join(disk, "report.txt")
+	require.NoError(t, os.WriteFile(doc, []byte("original"), 0600))
+	require.NoError(t, os.WriteFile(filepath.Join(workspace, "empty"), nil, 0600))
+	check := func(name string, want string) {
+		t.Helper()
+		f, _, err := OpenOutboundOriginal(workspace, name, 8)
+		require.NoError(t, err, name)
+		defer f.Close()
+		data, err := io.ReadAll(f)
+		require.NoError(t, err)
+		require.Equal(t, want, string(data))
+	}
+	check("empty", "")
+	check("~/daily/report.txt", "original")
+	check(filepath.ToSlash(doc), "original")
+	_, _, err := OpenOutboundOriginal(workspace, doc, 7)
+	require.ErrorIs(t, err, ErrOutboundOriginalTooLarge)
+	_, _, err = OpenOutboundOriginal(workspace, disk, 100)
+	require.Error(t, err)
+	t.Run("links", func(t *testing.T) {
+		if err := os.Symlink(filepath.Join(disk, "nested"), filepath.Join(workspace, "projects")); err != nil {
+			t.Skip(err)
+		}
+		check("./projects//../report.txt", "original")
+		require.NoError(t, os.Symlink(doc, filepath.Join(workspace, "latest.txt")))
+		check("latest.txt", "original")
+		if err := os.Link(doc, filepath.Join(disk, "archive.txt")); err != nil {
+			t.Skip(err)
+		}
+		check("~/daily/archive.txt", "original")
+	})
+	t.Run("long path", func(t *testing.T) {
+		dir := workspace
+		for len(dir)-len(workspace) < 1025 {
+			dir = filepath.Join(dir, strings.Repeat("a", 90))
+		}
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Skip(err)
+		}
+		p := filepath.Join(dir, "report.txt")
+		require.NoError(t, os.WriteFile(p, []byte("original"), 0600))
+		check(p, "original")
+	})
+	t.Run("managed root", func(t *testing.T) {
+		dir := filepath.Join(workspace, "media", "outbound")
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "managed.txt"), []byte("original"), 0600))
+		if err := os.Symlink("managed.txt", filepath.Join(dir, "current")); err != nil {
+			t.Skip(err)
+		}
+		check("media/outbound/current", "original")
+		root := openTestDataRoot(t, workspace)
+		f, _, err := OpenOutboundOriginalAt(root, "media/outbound/current", 8)
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		require.NoError(t, os.Symlink(disk, filepath.Join(dir, "outside")))
+		_, _, err = OpenOutboundOriginalAt(root, "media/outbound/outside/report.txt", 8)
+		require.Error(t, err)
+	})
 }
