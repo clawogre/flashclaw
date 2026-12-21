@@ -83,7 +83,7 @@ func (p PendingInbox) Acknowledge(ctx context.Context, ids []int64) error {
 	}
 	return p.channels.store.write(ctx, func(q *db.Queries) error {
 		for _, id := range ids {
-			count, err := q.DeletePendingInput(ctx, db.DeletePendingInputParams{ConversationID: scope.id, ID: id})
+			count, err := q.DispatchPendingInput(ctx, db.DispatchPendingInputParams{ConversationID: scope.id, ID: id})
 			if err != nil {
 				return fmt.Errorf("acknowledge pending input: %w", err)
 			}
@@ -91,7 +91,7 @@ func (p PendingInbox) Acknowledge(ctx context.Context, ids []int64) error {
 				return ErrConflict
 			}
 		}
-		return nil
+		return q.PruneDispatchedInputs(ctx, scope.id)
 	})
 }
 

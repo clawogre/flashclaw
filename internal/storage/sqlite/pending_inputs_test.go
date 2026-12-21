@@ -44,6 +44,7 @@ func TestPendingInboxSurvivesRestartWithoutReplayingDispatchedInput(t *testing.T
 	defer store.Close()
 	c = NewChannels(store, MediaRoots{})
 	p = c.PendingInbox(one, allow)
+	assert.Zero(t, save(p, "1", "redelivered after restart"))
 	sibling = c.PendingInbox(other, allow)
 	scoped := func(_ context.Context, k Identity) error {
 		if k == one {

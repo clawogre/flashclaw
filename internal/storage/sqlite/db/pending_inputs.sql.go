@@ -18,17 +18,17 @@ func (q *Queries) ClearPendingInputs(ctx context.Context, conversationID int64) 
 	return err
 }
 
-const deletePendingInput = `-- name: DeletePendingInput :execrows
-DELETE FROM pending_inputs WHERE conversation_id=? AND id=?
+const dispatchPendingInput = `-- name: DispatchPendingInput :execrows
+UPDATE pending_inputs SET payload=NULL WHERE conversation_id=? AND id=? AND payload IS NOT NULL
 `
 
-type DeletePendingInputParams struct {
+type DispatchPendingInputParams struct {
 	ConversationID int64
 	ID             int64
 }
 
-func (q *Queries) DeletePendingInput(ctx context.Context, arg DeletePendingInputParams) (int64, error) {
-	result, err := q.db.ExecContext(ctx, deletePendingInput, arg.ConversationID, arg.ID)
+func (q *Queries) DispatchPendingInput(ctx context.Context, arg DispatchPendingInputParams) (int64, error) {
+	result, err := q.db.ExecContext(ctx, dispatchPendingInput, arg.ConversationID, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -39,7 +39,7 @@ const listPendingInputScopes = `-- name: ListPendingInputScopes :many
 SELECT c.id, h.chat_kind, h.external_chat_key, c.external_thread_key
 FROM conversations c JOIN channel_chats h ON h.id=c.chat_id
 WHERE h.channel=? AND h.connector_key=? AND h.principal_key=? AND c.id>?4
-AND EXISTS(SELECT 1 FROM pending_inputs p WHERE p.conversation_id=c.id)
+AND EXISTS(SELECT 1 FROM pending_inputs p WHERE p.conversation_id=c.id AND p.payload IS NOT NULL)
 ORDER BY c.id LIMIT 128
 `
 
@@ -92,7 +92,7 @@ func (q *Queries) ListPendingInputScopes(ctx context.Context, arg ListPendingInp
 
 const listPendingInputs = `-- name: ListPendingInputs :many
 SELECT id, native_key, payload FROM pending_inputs
-WHERE conversation_id=? AND id>?2 ORDER BY id LIMIT 128
+WHERE conversation_id=? AND payload IS NOT NULL AND id>?2 ORDER BY id LIMIT 128
 `
 
 type ListPendingInputsParams struct {
@@ -127,6 +127,17 @@ func (q *Queries) ListPendingInputs(ctx context.Context, arg ListPendingInputsPa
 		return nil, err
 	}
 	return items, nil
+}
+
+const pruneDispatchedInputs = `-- name: PruneDispatchedInputs :exec
+DELETE FROM pending_inputs WHERE pending_inputs.conversation_id=?1 AND pending_inputs.payload IS NULL AND pending_inputs.id<=
+    (SELECT old.id FROM pending_inputs old WHERE old.conversation_id=?1 AND old.payload IS NULL
+     ORDER BY old.id DESC LIMIT 1 OFFSET 4096)
+`
+
+func (q *Queries) PruneDispatchedInputs(ctx context.Context, conversationID int64) error {
+	_, err := q.db.ExecContext(ctx, pruneDispatchedInputs, conversationID)
+	return err
 }
 
 const savePendingInput = `-- name: SavePendingInput :one
