@@ -22,13 +22,9 @@ func outputMessages(obj map[string]any) []outputMessage {
 	}
 	extras := remainingStreamParts(items, streams)
 	finish := "stop"
-	partialItem := false
 	var parts []outputPart
 	for i, v := range items {
 		m, _ := v.(map[string]any)
-		if status, _ := m["status"].(string); status != "" && status != "completed" {
-			partialItem = true
-		}
 		switch m["type"] {
 		case "message":
 			parts = append(parts, messageContent(m["content"])...)
@@ -46,11 +42,18 @@ func outputMessages(obj map[string]any) []outputMessage {
 	if len(parts) == 0 {
 		return nil
 	}
-	if partialItem || obj["status"] != "completed" || obj["incomplete_details"] != nil || obj["error"] != nil || obj["stream_error"] != nil || len(streams) > 0 {
+	// Deltas can supplement a successful terminal envelope. Only the response
+	// status and explicit failure details establish how the call ended.
+	details, _ := obj["incomplete_details"].(map[string]any)
+	switch {
+	case obj["error"] != nil || obj["stream_error"] != nil || obj["status"] == "failed":
+		finish = "error"
+	case obj["status"] == "incomplete" && details["reason"] == "max_output_tokens":
+		finish = "length"
+	case obj["status"] == "incomplete" && details["reason"] == "content_filter":
+		finish = "content_filter"
+	case obj["status"] != "completed" || obj["incomplete_details"] != nil:
 		finish = "interrupted"
-		if obj["status"] == "failed" || obj["error"] != nil || obj["stream_error"] != nil {
-			finish = "error"
-		}
 	}
 	return []outputMessage{{"assistant", parts, finish}}
 }
@@ -100,6 +103,9 @@ func choiceMessages(choices []any) []outputMessage {
 			return nil
 		}
 		parts := messageContent(m["content"])
+		if refusal, ok := m["refusal"].(string); ok && refusal != "" {
+			parts = append(parts, outputPart{"type": "refusal", "content": refusal})
+		}
 		calls, _ := m["tool_calls"].([]any)
 		for _, v := range calls {
 			call, _ := v.(map[string]any)

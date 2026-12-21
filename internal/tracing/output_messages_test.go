@@ -47,6 +47,18 @@ func TestOTLPMessageInterop(t *testing.T) {
 		require.Equal(t, "gen_ai.output.messages", key)
 		assert.JSONEq(t, `[{"role":"assistant","finish_reason":"interrupted","parts":[{"type":"text","content":"first"},{"type":"text","content":"second"}]}]`, data)
 	})
+	t.Run("terminal status with supplemental text", func(t *testing.T) {
+		key, data := genAIContent(true, `{"status":"completed","streamed_parts":[{"kind":"output_text","value":"from stream"}]}`)
+		require.Equal(t, "gen_ai.output.messages", key)
+		assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"from stream"}],"finish_reason":"stop"}]`, data)
+	})
+	t.Run("visible refusal", func(t *testing.T) {
+		for _, c := range []struct{ content, parts string }{{"null", `[{"type":"refusal","content":"Not available"}]`}, {`"Notice"`, `[{"type":"text","content":"Notice"},{"type":"refusal","content":"Not available"}]`}} {
+			key, data := genAIContent(true, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":`+c.content+`,"refusal":"Not available"}}]}`)
+			require.Equal(t, "gen_ai.output.messages", key)
+			assert.JSONEq(t, `[{"role":"assistant","finish_reason":"stop","parts":`+c.parts+`}]`, data)
+		}
+	})
 	t.Run("acknowledgement", func(t *testing.T) {
 		for _, rejected := range []int64{0, 3} {
 			r := &collector.ExportTraceServiceResponse{PartialSuccess: &collector.ExportTracePartialSuccess{RejectedSpans: rejected, ErrorMessage: "example diagnostic"}}

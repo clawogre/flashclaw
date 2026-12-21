@@ -98,29 +98,20 @@ func TestGenAIContentPreservesEnvelope(t *testing.T) {
 	assert.Equal(t, tools, value)
 	const items = `"output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"Hello"}]}]`
 	for _, tc := range []struct {
-		name, fields string
-		normal       bool
+		name, fields, finish string
 	}{
-		{"complete", `"status":"completed",`, true},
-		{"truncated", `"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},`, false},
-		{"failed", `"status":"failed",`, false},
-		{"item only", "", false},
-		{"conflicting details", `"status":"completed","incomplete_details":{"reason":"max_output_tokens"},`, false},
+		{"complete", `"status":"completed",`, "stop"},
+		{"truncated", `"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},`, "length"},
+		{"filtered", `"status":"incomplete","incomplete_details":{"reason":"content_filter"},`, "content_filter"},
+		{"failed", `"status":"failed",`, "error"},
+		{"item only", "", "interrupted"},
+		{"conflicting details", `"status":"completed","incomplete_details":{"reason":"max_output_tokens"},`, "interrupted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			original := "{" + tc.fields + items + "}"
 			key, value := genAIContent(true, original)
-			if !tc.normal {
-				require.Equal(t, "gen_ai.output.messages", key)
-				finish := "interrupted"
-				if tc.name == "failed" {
-					finish = "error"
-				}
-				assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"Hello"}],"finish_reason":"`+finish+`"}]`, value)
-				return
-			}
 			require.Equal(t, "gen_ai.output.messages", key)
-			assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"Hello"}],"finish_reason":"stop"}]`, value)
+			assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"Hello"}],"finish_reason":"`+tc.finish+`"}]`, value)
 		})
 	}
 }
