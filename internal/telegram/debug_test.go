@@ -187,11 +187,11 @@ func TestDebugPollingWhileWaitingAndFull(t *testing.T) {
 			return "", ctx.Err()
 		})
 
-		// The first attachment prevents follow-up admission without waking wait_for.
+		// Inline photos require staging in their own turn. They do not wake the wait.
 		batch := make([]models.Update, 0, topicQueue+10)
 		for i := range topicQueue {
 			u := update(int64(i+2), i+101, thread, group, user, "")
-			u.Message.Document = &models.Document{FileID: "synthetic-file"}
+			u.Message.Photo = []models.PhotoSize{{FileID: "synthetic-photo", Width: 1, Height: 1}}
 			batch = append(batch, u)
 		}
 		add := func(chat int64, topic int, text string, edit func(*models.Message)) {

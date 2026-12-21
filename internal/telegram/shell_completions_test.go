@@ -628,11 +628,7 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	waitTicker(t, ctx, exitObserved)
 	queue.enqueue(incoming{messageID: 2, command: commandNew})
 	req.reply <- tickerTestResponse{calls: []tickerTestCall{shellStatusCall("before-boundary", queued)}}
-	req = waitTicker(t, ctx, requests)
-	checkLiveShellEvents(t, req)
-	shellFixtureJob(t, req, "before-boundary", conversation.ShellExited)
-	req.reply <- tickerTestResponse{text: "Old turn finished"}
-	waitShellFixtureAnswer(t, ctx, outputs, tickerTestKey.ThreadID, "Old turn finished")
+	// Reset cancels the old request and suppresses its tool call and final output.
 	waitTicker(t, ctx, resetCommitted)
 	unblock()
 	raced := waitTicker(t, ctx, probe.exits)

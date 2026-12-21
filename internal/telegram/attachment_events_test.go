@@ -36,7 +36,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 			{name: "completion only", event: "shell", when: "first", only: true},
 			{name: "silent completion", event: "shell", when: "first", only: true, silent: true},
 			{name: "silent timer", event: "timer", when: "first", only: true, silent: true},
-			{name: "superseded reply"},
+			{name: "follow-up during inference"},
 		} {
 			t.Run(backend+"/"+tc.name, func(t *testing.T) {
 				ctx, requests, model := tickerTestModel(t, backend)
@@ -203,19 +203,13 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				switch {
 				case tc.silent:
 					req.reply <- tickerTestResponse{text: final, calls: []tickerTestCall{{"silent", "do_nothing", `{"reason":"Fixture handled"}`}}}
-				case tc.name == "superseded reply":
-					next := update(2, 18, key.ThreadID, key.ChatID, 710, "Cancel the attachment request.").Message
+				case tc.name == "follow-up during inference":
+					next := update(2, 18, key.ThreadID, key.ChatID, 710, "Please summarize it next.").Message
 					_, followUp, ok := route(next, key.ChatID, 710, 100, "", nil)
 					if !ok || !queue.enqueue(followUp) {
-						t.Fatal("did not admit the cancellation")
+						t.Fatal("did not admit the follow-up")
 					}
 					req.reply <- tickerTestResponse{text: final}
-					req = waitTicker(t, ctx, requests)
-					checkRequest(req, "")
-					if last := req.items[len(req.items)-1]; last.kind != "user" || last.text != next.Text {
-						t.Fatalf("newer input was not honored: %+v", last)
-					}
-					req.reply <- tickerTestResponse{text: prose}
 				default:
 					req.reply <- tickerTestResponse{text: final}
 				}
@@ -223,6 +217,9 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 				case <-done:
 				case <-ctx.Done():
 					t.Fatal("turn did not finish")
+				}
+				if tc.name == "follow-up during inference" {
+					require.Equal(t, "Please summarize it next.", queue.next().text)
 				}
 				if item.completion != nil {
 					require.Equal(t, queued, queue.next())
@@ -233,9 +230,7 @@ func TestServeFinalAttachmentEventCheckpoints(t *testing.T) {
 					want = nil
 				case tc.only:
 					want = append(want, "notice")
-				case tc.event != "":
-					want = append(want, "file")
-				case tc.name == "dry checkpoints":
+				default:
 					want = append(want, "file")
 				}
 				if !slices.Equal(deliveries, want) {
