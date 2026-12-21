@@ -65,7 +65,7 @@ func StartGeneration(ctx context.Context, backend, operation, model string, body
 	} else {
 		attrs = []attribute.KeyValue{attribute.String("langfuse.observation.type", "generation"), attribute.String(traceName, turn.name), attribute.String(metadata+"turn_id", turn.id), attribute.String(metadata+"backend", backend), attribute.String(metadata+"attempt", strconv.FormatInt(attempt, 10))}
 	}
-	_, span := recorder.tracer.Start(trace.ContextWithSpan(ctx, turn.span), operation, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(recorder.deployment...), trace.WithAttributes(attrs...))
+	_, span := recorder.tracer.Start(trace.ContextWithSpan(ctx, turn.span), operation, trace.WithTimestamp(start), trace.WithSpanKind(trace.SpanKindClient), trace.WithAttributes(recorder.deployment...), trace.WithAttributes(sessionAttributes(ctx, attrs)...))
 	g := &Generation{genericOTLP: recorder.genericOTLP, span: span, now: turn.now, queue: recorder.queue, start: start,
 		captureRawBodies: recorder.captureRawBodies, requestModel: model, request: body, turn: turn, dispatched: true}
 	if turn.local != nil {
@@ -298,8 +298,11 @@ func (g *Generation) setAttr(key, value string) {
 		switch key {
 		case "langfuse.observation.model.name", "langfuse.observation.usage_details":
 			return // typed fields recorded separately
-		case "langfuse.observation.input", "langfuse.observation.output":
-			key, value = genAIContent(key == "langfuse.observation.output", value)
+		case "langfuse.observation.input":
+			g.span.SetAttributes(genAIInput(value)...)
+			return
+		case "langfuse.observation.output":
+			key, value = genAIOutput(value)
 		default:
 			key = "flashclaw." + strings.TrimPrefix(strings.TrimPrefix(key, metadata), "langfuse.observation.")
 		}

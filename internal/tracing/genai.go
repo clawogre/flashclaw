@@ -66,80 +66,17 @@ func (g *Generation) recordGenAIUsage(body map[string]any) {
 	}
 }
 
-type genAITextPart struct {
-	Type    string `json:"type"`
-	Content string `json:"content"`
-}
-type genAIMessage struct {
-	Role   string          `json:"role"`
-	Parts  []genAITextPart `json:"parts"`
-	Finish string          `json:"finish_reason,omitempty"`
-}
-
-// Convert only the preview supplied by the provider. Input schemas and
-// non-message envelopes still use their application attributes.
-func genAIContent(output bool, value string) (string, string) {
+// Normalize the provider's approved response preview, not its transport body.
+func genAIOutput(value string) (string, string) {
 	decoded, _ := parseJSON([]byte(value))
-	if output {
-		if text, ok := decoded.(string); ok {
-			decoded, _ = parseJSON([]byte(text))
-		}
-		obj, _ := decoded.(map[string]any)
-		if messages := outputMessages(obj); len(messages) != 0 {
-			if data, err := json.Marshal(messages); err == nil && len(data) <= PayloadLimit {
-				return "gen_ai.output.messages", string(data)
-			}
-		}
-		return "flashclaw.output", value
+	if text, ok := decoded.(string); ok {
+		decoded, _ = parseJSON([]byte(text))
 	}
 	obj, _ := decoded.(map[string]any)
-	if obj["tools"] != nil || obj["functions"] != nil || obj["system"] != nil {
-		return "flashclaw.input", value
-	}
-	items, _ := obj["messages"].([]any)
-	if items == nil {
-		items, _ = obj["input"].([]any)
-	}
-	if len(items) == 0 {
-		return "flashclaw.input", value
-	}
-	var messages []genAIMessage
-	if instructions, ok := obj["instructions"].(string); ok && instructions != "" {
-		messages = append(messages, genAIMessage{Role: "system", Parts: []genAITextPart{{"text", instructions}}})
-	}
-	for _, item := range items {
-		msg, _ := item.(map[string]any)
-		role, _ := msg["role"].(string)
-		parts := textParts(msg["content"])
-		if len(parts) == 0 || role == "" || role == "tool" || msg["tool_calls"] != nil || msg["function_call"] != nil || msg["reasoning_content"] != nil {
-			return "flashclaw.input", value
+	if messages := outputMessages(obj); len(messages) != 0 {
+		if data, err := json.Marshal(messages); err == nil && len(data) <= PayloadLimit {
+			return "gen_ai.output.messages", string(data)
 		}
-		messages = append(messages, genAIMessage{Role: role, Parts: parts})
 	}
-	if data, err := json.Marshal(messages); err == nil && len(data) <= PayloadLimit {
-		return "gen_ai.input.messages", string(data)
-	}
-	return "flashclaw.input", value
-}
-
-func textParts(content any) []genAITextPart {
-	if text, ok := content.(string); ok {
-		return []genAITextPart{{"text", text}}
-	}
-	list, _ := content.([]any)
-	var parts []genAITextPart
-	for _, item := range list {
-		obj, _ := item.(map[string]any)
-		text, ok := obj["text"].(string)
-		switch obj["type"] {
-		case "text", "input_text", "output_text":
-		default:
-			return nil
-		}
-		if !ok {
-			return nil
-		}
-		parts = append(parts, genAITextPart{"text", text})
-	}
-	return parts
+	return "flashclaw.output", value
 }

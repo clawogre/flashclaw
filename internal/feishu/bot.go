@@ -165,6 +165,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		return
 	}
+	if restart == nil {
+		tracing.TurnInput(ctx, in.text)
+	}
 	tracker.SetPhase(busyturn.Input)
 	inspectFile := func(ctx context.Context, in incoming) incoming {
 		return b.inspectFileCandidate(ctx, in, key, scope)
@@ -317,6 +320,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 			number++
 			err := b.questions.ask(ctx, in, number, spec)
 			questionDelivered = err == nil
+			if questionDelivered {
+				tracing.TurnOutput(ctx, spec.HistoryText())
+			}
 			return err
 		})
 	}
@@ -361,16 +367,17 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		dataRoot, _ := b.scoped.FeishuDataRoot(ctx)
 		attachments = newArtifactTurn(workspace, dataRoot, scope, in)
 	}
+	var finalSegment tracing.FinalSegment
 	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
 		if text == "" {
 			prefix, _, _ = restartReview.FilterParts(prefix, "")
-			return prefix
+			return finalSegment.Join(prefix, "")
 		}
 		if restart != nil {
 			var permitted bool
 			prefix, text, permitted = restartReview.FilterParts(prefix, text)
 			if !permitted {
-				return prefix + stripArtifactDirectives(text)
+				return finalSegment.Join(prefix, stripArtifactDirectives(text))
 			}
 		}
 		if restart != nil && b.timerPost != nil && len(restartSavedSources) != 0 {
@@ -382,9 +389,9 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 				}, restartEvaluated, restartSavedSources, nil, restartReview)
 		}
 		if attachments == nil {
-			return prefix + stripArtifactDirectives(text)
+			return finalSegment.Join(prefix, stripArtifactDirectives(text))
 		}
-		return prefix + attachments.filter(text)
+		return finalSegment.Join(prefix, attachments.filter(text))
 	})
 	modelCtx = queueTurn.withTurnInput(modelCtx, scope, turnInputOptions{
 		bound: timerSource, inspectFile: inspectFile,
@@ -549,6 +556,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	completed = true
 	outcome = nil
+	tracing.TurnOutput(ctx, stripArtifactDirectives(finalSegment.Text(reply)))
 	b.logger.Info("Feishu reply workflow completed")
 }
 

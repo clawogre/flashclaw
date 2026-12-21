@@ -192,6 +192,7 @@ func (s *Session) ReplyToTicker(ctx context.Context, prepare PrepareTickerBatch)
 func (s *Session) runReply(ctx context.Context, text, storedInput string, image func(context.Context) (vision.Image, error), imageIDs []string, prepare PrepareTickerBatch) (reply string, err error) {
 	ctx = servicelog.WithTickerDispatch(withoutModelImage(ctx))
 	ctx, turn := tracing.StartTurn(ctx, "conversation.reply", "")
+	ctx = tracing.WithConversationSession(s.WithSessionID(ctx), SessionID)
 	defer func() {
 		err = WorkInterruption(ctx, err)
 		turn.End(err)
@@ -331,7 +332,7 @@ func (s *Session) runReply(ctx context.Context, text, storedInput string, image 
 		modelCtx = WithModelImage(modelCtx, img)
 	}
 	endModel := observeTurnPhase(ctx, TurnModel)
-	reply, err = s.model.Complete(s.WithSessionID(modelCtx), request)
+	reply, err = s.model.Complete(modelCtx, request)
 	endModel()
 	if err != nil {
 		if prepare != nil && id != 0 {

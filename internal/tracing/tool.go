@@ -30,7 +30,7 @@ func StartTool(ctx context.Context, name, id string) func(string, bool) {
 	if !minimal && len(id) <= PayloadLimit {
 		attrs = append(attrs, attribute.String("gen_ai.tool.call.id", id))
 	}
-	_, span := r.tracer.Start(trace.ContextWithSpan(ctx, t.span), "execute_tool "+name, trace.WithTimestamp(t.now()), trace.WithAttributes(attrs...))
+	_, span := r.tracer.Start(trace.ContextWithSpan(ctx, t.span), "execute_tool "+name, trace.WithTimestamp(t.now()), trace.WithAttributes(sessionAttributes(ctx, attrs)...))
 	return func(output string, failed bool) {
 		var status struct {
 			Error string `json:"error"`

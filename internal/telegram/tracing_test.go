@@ -64,34 +64,7 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 		"telegram.new":     "telegram.new",
 	}
 	spans := make(chan *tracepb.Span, len(wantTraceNames))
-	exportHTTP := &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
-		defer r.Body.Close()
-		z, err := gzip.NewReader(r.Body)
-		if err != nil {
-			return nil, err
-		}
-		defer z.Close()
-		data, err := io.ReadAll(z)
-		if err != nil {
-			return nil, err
-		}
-		packet := new(collector.ExportTraceServiceRequest)
-		if err := proto.Unmarshal(data, packet); err != nil {
-			return nil, err
-		}
-		for _, resource := range packet.ResourceSpans {
-			for _, scope := range resource.ScopeSpans {
-				for _, span := range scope.Spans {
-					select {
-					case spans <- span:
-					default:
-						t.Error("unexpected additional span")
-					}
-				}
-			}
-		}
-		return httptest.NewRecorder().Result(), nil
-	})}
+	exportHTTP := turnTraceReceiver(t, spans)
 	core, logs := observer.New(zap.InfoLevel)
 	logger := zap.New(core)
 	recorder, err := tracing.New(config.Tracing{CaptureContent: true, PublicKey: "test-public", SecretKey: "test-secret"}, t.TempDir(), logger, exportHTTP)
@@ -153,4 +126,68 @@ func TestTraceTelegramDeliveryCorrelation(t *testing.T) {
 			t.Fatal("root turn is missing its persistence events")
 		}
 	}
+}
+
+func turnTraceReceiver(t *testing.T, spans chan<- *tracepb.Span) *http.Client {
+	t.Helper()
+	return &http.Client{Transport: reasoningSummaryTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		z, err := gzip.NewReader(r.Body)
+		if err != nil {
+			return nil, err
+		}
+		defer z.Close()
+		data, err := io.ReadAll(z)
+		if err != nil {
+			return nil, err
+		}
+		packet := new(collector.ExportTraceServiceRequest)
+		if err := proto.Unmarshal(data, packet); err != nil {
+			return nil, err
+		}
+		for _, resource := range packet.ResourceSpans {
+			for _, scope := range resource.ScopeSpans {
+				for _, span := range scope.Spans {
+					select {
+					case spans <- span:
+					default:
+						t.Error("unexpected additional span")
+					}
+				}
+			}
+		}
+		return httptest.NewRecorder().Result(), nil
+	})}
+}
+
+func TestTurnOverviewExcludesCommentary(t *testing.T) {
+	opts := contextTestOptions(t, func(w http.ResponseWriter, _ *http.Request, method string) {
+		switch method {
+		case "setMessageReaction", "sendChatAction":
+			telegramOK(w, true)
+		default:
+			telegramOK(w, models.Message{ID: 2})
+		}
+	})
+	b, err := bot.New(contextTestToken, opts...)
+	require.NoError(t, err)
+	spans := make(chan *tracepb.Span, 1)
+	r, err := tracing.New(config.Tracing{CaptureContent: true, Outputs: []string{"otlp"}, Endpoint: "https://collector.example.invalid/traces"}, t.TempDir(), zap.NewNop(), turnTraceReceiver(t, spans))
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+	key := conversation.Key{ChatID: 42}
+	store := openTestTopic(t, key).History
+	s := conversation.New(modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+		return conversation.FilterFinalReplyParts(ctx, "Checking. ", "Friday."), nil
+	}), store, key)
+	serveTurn(r.Context(t.Context()), b, key, s, newTopicInbox(), incoming{messageID: 1, text: "When?"}, zap.NewNop(), nil, nil)
+	r.Close()
+	require.Len(t, spans, 1)
+	for _, a := range (<-spans).Attributes {
+		if a.Key == "output.value" {
+			require.Equal(t, "Friday.", a.Value.GetStringValue())
+			return
+		}
+	}
+	t.Fatal("missing root output")
 }
