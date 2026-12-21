@@ -145,9 +145,6 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 			update(101, 101, key.ThreadID, chatID, userID, "before command"),
 			commandUpdate(102, key.ThreadID, chatID, userID+1, "/new"),
 			update(103, 103, key.ThreadID, chatID, userID, "supplement before command"),
-			compact, compact,
-			commandUpdate(105, key.ThreadID, chatID, userID, "/new@someone_else_bot"),
-			update(106, 106, key.ThreadID, chatID, userID, "after compact"),
 		}
 		done := make(chan error, 1)
 		workspace := t.TempDir()
@@ -179,18 +176,21 @@ func TestTelegramContextCommandsWithSQLite(t *testing.T) {
 				}
 			}
 		}
-		takeReplies(2)
+		takeReplies(1)
+		// This fixture exercises standalone platform commands. Submit the next
+		// input after command completion; same-batch compaction has its own tests.
+		submit := func(updates ...models.Update) { batches <- updates; synctest.Wait() }
+		submit(compact, compact, commandUpdate(105, key.ThreadID, chatID, userID, "/new@someone_else_bot"))
+		submit(update(106, 106, key.ThreadID, chatID, userID, "after compact"))
+		takeReplies(1)
 		state, rows := loadContextTestTurns(t, store, key)
 		if len(rows) != len(seed)+2 || state.Summary != summary || state.ThroughID != rows[len(seed)].ID || state.LastID != rows[len(seed)+1].ID {
 			t.Fatalf("context after manual compression = %+v (%d archived turns)", state, len(rows))
 		}
-		batches <- []models.Update{
-			update(107, 107, key.ThreadID, chatID, userID, "with raw tail"),
-			commandUpdate(108, key.ThreadID, chatID, userID, "/new@flashclaw_alias_bot"),
-			commandUpdate(109, key.ThreadID, chatID, userID, "/compact"),
-			update(110, 110, key.ThreadID, chatID, userID, "after reset"),
-			update(111, 111, other.ThreadID, chatID, userID, "other topic"),
-		}
+		submit(update(107, 107, key.ThreadID, chatID, userID, "with raw tail"))
+		submit(commandUpdate(108, key.ThreadID, chatID, userID, "/new@flashclaw_alias_bot"))
+		submit(commandUpdate(109, key.ThreadID, chatID, userID, "/compact"))
+		submit(update(110, 110, key.ThreadID, chatID, userID, "after reset"), update(111, 111, other.ThreadID, chatID, userID, "other topic"))
 		takeReplies(2)
 		synctest.Wait()
 		cancel()
