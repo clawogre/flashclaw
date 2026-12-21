@@ -83,7 +83,7 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbac
 }
 
 // OpenTelegramOutbound opens the original file, resolving relative names from
-// base. Walking from the volume root also checks ancestors of that base.
+// base.
 func OpenTelegramOutbound(base, path string) (*os.File, os.FileInfo, error) {
 	f, info, err := OpenOutboundOriginal(base, path, MaxTelegramUploadBytes)
 	if errors.Is(err, errOutboundOriginalUnavailable) || errors.Is(err, ErrOutboundOriginalTooLarge) {
@@ -112,19 +112,41 @@ func OpenOutboundOriginal(base, path string, maxBytes int64) (*os.File, os.FileI
 		if base == "" {
 			return nil, nil, errors.New("attachment workspace is unavailable")
 		}
-		path, err = filepath.Abs(filepath.Join(base, local))
+		base, err = filepath.Abs(base)
 		if err != nil {
-			return nil, nil, fmt.Errorf("resolve attachment path: %w", err)
+			return nil, nil, fmt.Errorf("resolve attachment workspace: %w", err)
 		}
-		volume = filepath.VolumeName(path)
-		rel = filepath.ToSlash(path[len(volume)+1:])
+		path = filepath.Join(base, local)
+	} else {
+		path = filepath.FromSlash(path)
 	}
-	root, err := os.OpenRoot(volume + string(filepath.Separator))
+	dir, rel := outboundStart(base, path)
+	root, err := os.OpenRoot(dir)
 	if err != nil {
-		return nil, nil, fmt.Errorf("open attachment volume: %w", err)
+		return nil, nil, fmt.Errorf("open attachment root: %w", err)
 	}
-	defer func() { _ = root.Close() }()
+	defer root.Close()
 	return openOutboundOriginal(root, rel, maxBytes)
+}
+
+// The service's work directory may live on another disk. Pin that directory,
+// not an arbitrary parent supplied by an attachment. All remaining components
+// are still opened with the same no-link checks as a volume-relative path.
+func outboundStart(base, path string) (dir, rel string) {
+	dir = filepath.VolumeName(path) + string(filepath.Separator)
+	rel = filepath.ToSlash(path[len(dir):])
+	home, _ := os.UserHomeDir()
+	for _, parent := range []string{base, home} {
+		if !filepath.IsAbs(parent) {
+			continue
+		}
+		work := filepath.Join(parent, "work")
+		sub, err := filepath.Rel(work, path)
+		if err == nil && sub != "." && filepath.IsLocal(sub) && len(work) > len(dir) {
+			dir, rel = work, filepath.ToSlash(sub)
+		}
+	}
+	return dir, rel
 }
 
 // OpenOutboundOriginalAt resolves a relative original against a borrowed root.

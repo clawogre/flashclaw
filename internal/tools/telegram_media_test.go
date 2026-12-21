@@ -161,3 +161,44 @@ func TestSaveTelegramVideoPreservesFirstSameName(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, entries, 1)
 }
+
+func TestOutboundWorkDirectoryAlias(t *testing.T) {
+	layout, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	workspace, home, disk := filepath.Join(layout, "workspace"), filepath.Join(layout, "home"), filepath.Join(layout, "disk")
+	for _, d := range []string{workspace, home, filepath.Join(disk, "day")} {
+		require.NoError(t, os.MkdirAll(d, 0700))
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	document := filepath.Join(disk, "day", "report.txt")
+	require.NoError(t, os.WriteFile(document, []byte("original"), 0600))
+	for _, dir := range []string{workspace, home} {
+		if err := os.Symlink(disk, filepath.Join(dir, "work")); err != nil {
+			t.Skipf("directory symlink unavailable: %v", err)
+		}
+	}
+	for _, name := range []string{"work/day/report.txt", filepath.ToSlash(filepath.Join(workspace, "work", "day", "report.txt")), filepath.ToSlash(filepath.Join(home, "work", "day", "report.txt"))} {
+		f, info, err := OpenOutboundOriginal(workspace, name, 8)
+		require.NoError(t, err)
+		got, err := io.ReadAll(f)
+		require.NoError(t, f.Close())
+		require.NoError(t, err)
+		require.Equal(t, "original", string(got))
+		want, err := os.Stat(document)
+		require.NoError(t, err)
+		require.True(t, os.SameFile(want, info))
+	}
+	_, _, err = OpenOutboundOriginal(workspace, "work/day/report.txt", 7)
+	require.ErrorIs(t, err, ErrOutboundOriginalTooLarge)
+	require.NoError(t, os.Symlink(filepath.Join(disk, "day"), filepath.Join(disk, "alias")))
+	require.NoError(t, os.Symlink(document, filepath.Join(disk, "report-link")))
+	require.NoError(t, os.Symlink(disk, filepath.Join(workspace, "work-copy")))
+	for _, name := range []string{"work/alias/report.txt", "work/report-link", "work-copy/day/report.txt", "work/day/../day/report.txt"} {
+		f, _, err := OpenOutboundOriginal(workspace, name, 8)
+		if f != nil {
+			_ = f.Close()
+		}
+		require.Error(t, err, name)
+	}
+}
