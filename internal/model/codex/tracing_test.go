@@ -305,9 +305,8 @@ func TestTraceCodexAttempts(t *testing.T) {
 			assert.Empty(t, r.Header.Values(turnStateHeader))
 			assert.NotContains(t, request, "prompt_cache_key")
 			w.Header().Set(turnStateHeader, "compaction-routing-token")
-			if request["instructions"] != conversation.CompactionPrompt || request["reasoning"] != nil {
-				t.Error("compaction request has wrong settings")
-			}
+			assert.Equal(t, conversation.CompactionPrompt, request["instructions"])
+			assert.Equal(t, map[string]any{"effort": "xhigh"}, request["reasoning"])
 			responseEvent(w, followUpTestAnswer(compacted))
 		case 2:
 			sessionID = r.Header.Get("session-id")
