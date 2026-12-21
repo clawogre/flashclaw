@@ -13,10 +13,9 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-func TestChatReasoningProgressIgnoresUnconfirmedProviderFields(t *testing.T) {
+func TestChatReasoningProgressPrefersSummaryAndFallsBack(t *testing.T) {
 	const key = "synthetic-inference-key"
-	// A long reasoning_content proves the field is ignored wholesale rather than
-	// truncated: this backend has no confirmed user-displayable summary contract.
+	// One request has both fields; the next has only a long first line.
 	line := strings.Repeat("界", 99) + "🙂"
 
 	var progress []string
@@ -28,11 +27,11 @@ func TestChatReasoningProgressIgnoresUnconfirmedProviderFields(t *testing.T) {
 		switch round {
 		case 1:
 			assert.Equal(t, "/chat/completions", r.URL.Path)
-			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":%q,"summary":"unverified","content":"round text","tool_calls":[{"type":"function","id":"fixture","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "\n \r\n"+line+"多\nsecond")
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":%q,"reasoning_summary":"fixture summary","content":"round text","tool_calls":[{"type":"function","id":"fixture","function":{"name":"lookup","arguments":"{}"}}]},"finish_reason":"tool_calls"}]}`, "\n \r\n"+line+"多\nsecond")
 		case 2:
-			// Only the tool round text is public; no reasoning entry yet.
-			assert.Equal(t, []string{"round text"}, progress)
-			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":" \n\t","reasoning":"unverified","encrypted_content":"opaque","content":"final answer"},"finish_reason":"stop"}]}`)
+			// A summary wins even when reasoning text is also present.
+			assert.Equal(t, []string{"fixture summary", "round text"}, progress)
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","reasoning":%q,"encrypted_content":"opaque","content":"final answer"},"finish_reason":"stop"}]}`, "\n"+line+"后\nnext line")
 		default:
 			t.Error("unexpected request")
 			w.WriteHeader(http.StatusBadRequest)
@@ -49,8 +48,5 @@ func TestChatReasoningProgressIgnoresUnconfirmedProviderFields(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "final answer", reply)
 	assert.Equal(t, []string{"{}"}, tool.calls)
-	// reasoning_content/summary are not a confirmed public contract for
-	// this endpoint, so only the tool round text reaches the display.
-	assert.Equal(t, []string{"round text"}, progress)
-	assert.NotContains(t, strings.Join(progress, ""), line)
+	assert.Equal(t, []string{"fixture summary", "round text", line}, progress)
 }

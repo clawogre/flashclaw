@@ -174,6 +174,8 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 	responses := fixture{
 		id: "gpt-fixture", path: copilotResponsesPath,
 		firstStream: `{"type":"response.output_text.delta","delta":"working"}
+{"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"earlier","summary":[{"type":"summary_text","text":"first summary"},{"type":"summary_text","text":"next part"}]}}
+{"type":"response.reasoning_summary_text.done","item_id":"earlier","summary_index":1,"text":"next part"}
 {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":24000,"input_tokens_details":{"cached_tokens":9000},"output_tokens":10},"output":[{"type":"reasoning","encrypted_content":"opaque-fixture","thinking":"unverified proxy text","summary":[{"type":"summary_text","text":"fixture summary\nsecond line"},{"type":"other","text":"unverified summary type"}],"status":"completed"},{"type":"function_call","status":"completed","call_id":"call_1","name":"lookup","arguments":"{}"}]}}`,
 		finalStream: `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":24000,"input_tokens_details":{"cached_tokens":9000},"output_tokens":10},"output":[{"type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"fixture answer"}]}]}}`,
 		toolResult:  "function_call_output",
@@ -189,7 +191,7 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 {"type":"message_stop"}`,
 		finalStream: `{"type":"message_start","message":{"role":"assistant","usage":{"input_tokens":12000,"cache_read_input_tokens":9000,"cache_creation_input_tokens":3000,"output_tokens":1}}}
 {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
-{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"unverified proxy text"}}
+{"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"fixture preview\nnext line"}}
 {"type":"content_block_stop","index":0}
 {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}
 {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"fixture "}}
@@ -273,9 +275,9 @@ func TestCopilotInferenceProtocols(t *testing.T) {
 			assert.Equal(t, "fixture answer", reply)
 			assert.Equal(t, []string{"{}"}, stub.calls)
 			if fx.path == copilotResponsesPath {
-				assert.Equal(t, []string{"fixture summary\nsecond line"}, summaries)
+				assert.Equal(t, []string{"first summary\nnext part\nfixture summary\nsecond line"}, summaries)
 			} else {
-				assert.Empty(t, summaries)
+				assert.Equal(t, []string{"fixture preview"}, summaries)
 			}
 			available = false
 			_, err = model.Complete(t.Context(), []conversation.Message{{Role: "user", Content: "retry selected model"}})

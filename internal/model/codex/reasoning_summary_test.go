@@ -60,7 +60,7 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 			`{"type":"response.reasoning_summary_part.added","item_id":"rs","summary_index":0,"part":{"type":"summary_text","text":"still partial"}}`,
 			`{"type":"response.reasoning_text.done","item_id":"rs","summary_index":0,"text":"private"}`,
 			`{"type":"response.function_call_arguments.done","item_id":"rs","summary_index":0,"text":"tool arguments"}`,
-			`{"type":"response.output_item.done","item":{"id":"rs","type":"reasoning","summary":[{"type":"summary_text","text":"not a supported event source"}]}}`,
+			`{"type":"response.output_item.done","item":{"id":"item-only","type":"reasoning","summary":[{"type":"summary_text","text":"item-only summary"}]}}`,
 			`{"type":"response.reasoning_summary_text.done","item_id":"rs","text":"missing index"}`,
 			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":-1,"text":"negative index"}`,
 			`{"type":"response.reasoning_summary_text.done","summary_index":0,"text":"missing ID"}`,
@@ -118,7 +118,7 @@ func TestReasoningSummaryStreamsOnlyCompletedPublicParts(t *testing.T) {
 	for text := range reported {
 		got = append(got, text)
 	}
-	if want := []string{"    public A\n\n    continued\n", "public B", "end-only", "public A"}; !slices.Equal(got, want) {
+	if want := []string{"item-only summary", "    public A\n\n    continued\n", "public B", "end-only", "public A"}; !slices.Equal(got, want) {
 		t.Errorf("summaries = %q, want %q", got, want)
 	}
 	if r.err != nil || r.text != "final answer" {
@@ -167,14 +167,20 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 			})
 			m, err := NewModel(fixture.session, "test-model", "Test prompt", " XHIGH ")
 			require.NoError(t, err)
+			var parts []string
 			ctx := t.Context()
 			wantRequests := int32(1)
 			if withSummary {
 				wantRequests++
-				ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { t.Errorf("unexpected summary %q", text) })
+				ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { parts = append(parts, text) })
 			}
 			if got, err := summaryTestComplete(ctx, m); err != nil || got != "final answer" {
 				t.Fatalf("completion = %q, %v", got, err)
+			}
+			if withSummary {
+				require.Equal(t, []string{"unsolicited", "unsolicited"}, parts)
+			} else {
+				require.Empty(t, parts)
 			}
 			if got := requests.Load(); got != wantRequests {
 				t.Fatalf("requests = %d, want %d", got, wantRequests)
@@ -243,7 +249,8 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 				}
 			})
 			m.reasoningEffort = ""
-			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { t.Errorf("unexpected summary %q", text) })
+			var parts []string
+			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { parts = append(parts, text) })
 			got, err := summaryTestComplete(ctx, m)
 			wantRequests := int32(1)
 			if tc.retry {
@@ -253,6 +260,7 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 				t.Errorf("requests = %d, want %d", requests.Load(), wantRequests)
 			}
 			if tc.retry && !tc.failRetry {
+				require.Equal(t, []string{"unsolicited"}, parts)
 				if err != nil || got != "final answer" {
 					t.Fatalf("fallback returned %q, %v", got, err)
 				}
@@ -321,6 +329,51 @@ func TestReasoningSummaryRoundLimitsDoNotChangeFinalText(t *testing.T) {
 			if err != nil || got.text != "final answer" || parts != tc.wantParts || bytes != tc.wantBytes {
 				t.Fatalf("completion = %q, %v; summaries = %d parts and %d bytes", got.text, err, parts, bytes)
 			}
+		})
+	}
+}
+
+func TestResponsesFallbackWaitsForSuccessfulCompletion(t *testing.T) {
+	const delta = `{"type":"response.reasoning_text.delta","delta":"fixture line"}`
+	const message = `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}`
+	const opaque = `{"type":"reasoning","id":"r","summary":[],"encrypted_content":"opaque fixture"}`
+	const end = `{"type":"response.completed","response":{"status":"completed","output":[` + opaque + `,` + message + `]}}`
+	const summary = `{"type":"response.reasoning_summary_text.done","item_id":"r","summary_index":0,"text":"fixture summary"}`
+	const both = `{"type":"response.output_item.done","item":{"type":"reasoning","id":"r","summary":[{"type":"summary_text","text":"A"},{"type":"summary_text","text":"B"}]}}`
+	const extra = `{"type":"response.reasoning_summary_text.done","item_id":"r","summary_index":2,"text":"C"}`
+	const replay = `{"type":"response.reasoning_summary_text.done","item_id":"r","summary_index":1,"text":"B"}`
+	const first = `{"type":"response.reasoning_text.delta","item_id":"one","output_index":0,"content_index":0,"delta":"first line\n"}`
+	const later = `{"type":"response.reasoning_text.done","item_id":"two","output_index":1,"content_index":0,"text":"second line"}`
+	const nextPart = `{"type":"response.reasoning_text.done","item_id":"one","output_index":0,"content_index":1,"text":"second part"}`
+	const partial = `{"type":"response.reasoning_text.delta","item_id":"one","delta":"fir"}`
+	const whole = `{"type":"response.reasoning_text.done","item_id":"one","text":"first line"}`
+	for _, tc := range []struct {
+		name   string
+		events []string
+		want   []string
+		fail   bool
+	}{
+		{"neither", []string{end}, nil, false},
+		{"text only", []string{delta, end}, []string{"fixture line"}, false},
+		{"late summary wins", []string{delta, summary, end}, []string{"fixture summary"}, false},
+		{"interrupted", []string{delta}, nil, true},
+		{"item done publishes every summary part", []string{both, end}, []string{"A", "B"}, false},
+		{"mixed sources preserve parts and drop repeats", []string{both, replay, extra, both, end}, []string{"A", "B", "C"}, false},
+		{"other item cannot replace first line", []string{first, later, end}, []string{"first line"}, false},
+		{"other content part cannot replace first line", []string{first, nextPart, end}, []string{"first line"}, false},
+		{"same part completed text replaces partial once", []string{partial, whole, whole, end}, []string{"first line"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body strings.Builder
+			summaryTestEvents(&body, tc.events...)
+			var got []string
+			_, err := readCompletion(strings.NewReader(body.String()), responseOptions{reportSummary: func(s string) { got = append(got, s) }})
+			if tc.fail {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

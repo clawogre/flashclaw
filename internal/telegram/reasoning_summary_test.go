@@ -20,6 +20,7 @@ import (
 
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/turnprogress"
+	"flashclaw/internal/turnprogress/progresstest"
 )
 
 const reasoningSummaryTestOK = "{\"ok\":true,\"result\":{\"message_id\":815}}"
@@ -626,7 +627,7 @@ func TestProgressSummaryPreviewRuneBoundaryOnWire(t *testing.T) {
 		b, calls := newReasoningSummaryTestBot(t, nil)
 		progress := startTurnProgress(t.Context(), b, reasoningSummaryTestTopic)
 		exact := strings.Repeat("山🙂", 50)
-		progress.reportSummary(" \r\n　\u2028" + exact + "\n未展示的后文")
+		progresstest.ArkTextOnly(t, conversation.WithReasoningSummarySink(t.Context(), progress.reportSummary), exact)
 		sent := testProgressMarkdown(t, nextReasoningSummaryCall(t, calls, "sendRichMessage"))
 		require.True(t, strings.HasSuffix(sent, "💭 "+exact))
 		progress.reportSummary(exact + "雪\n未展示的后文")

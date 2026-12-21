@@ -168,6 +168,10 @@ type openAIChoice struct {
 		ToolCalls          json.RawMessage `json:"tool_calls"`
 		LegacyFunctionCall json.RawMessage `json:"function_call"`
 		Refusal            json.RawMessage `json:"refusal"`
+		Reasoning          json.RawMessage `json:"reasoning"`
+		ReasoningContent   json.RawMessage `json:"reasoning_content"`
+		ReasoningSummary   json.RawMessage `json:"reasoning_summary"`
+		ReasoningDetails   json.RawMessage `json:"reasoning_details"`
 	} `json:"message"`
 	FinishReason json.RawMessage `json:"finish_reason"`
 }
@@ -963,6 +967,10 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	attempt.Usage(result.Usage)
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
+		if operation == "model.complete" && choice.Message.Role == "assistant" && conversation.HasReasoningSummarySink(ctx) {
+			choice.readChatProgress()
+		}
+
 	}
 	phase = "validate_response"
 	if err := requestCtx.Err(); err != nil {
@@ -973,4 +981,29 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		attempt.JSONFailure("validate_response", "response_rejected", errors.New(redactOpenAIString(err.Error(), "content", 0)))
 	}
 	return choice, err
+}
+
+// These are optional provider extensions. A different shape in an optional
+// field must not make an otherwise valid chat reply fail to decode.
+func (c *openAIChoice) readChatProgress() {
+	text := func(raw json.RawMessage) string { var s string; _ = json.Unmarshal(raw, &s); return s }
+	c.publicSummary = text(c.Message.ReasoningSummary)
+	c.reasoningText = text(c.Message.ReasoningContent)
+	if strings.TrimSpace(c.reasoningText) == "" {
+		c.reasoningText = text(c.Message.Reasoning)
+	}
+	var parts []struct{ Type, Summary, Text string }
+	_ = json.Unmarshal(c.Message.ReasoningDetails, &parts)
+	for _, p := range parts {
+		switch p.Type {
+		case "reasoning.summary":
+			if strings.TrimSpace(c.publicSummary) == "" {
+				c.publicSummary = p.Summary
+			}
+		case "reasoning.text":
+			if strings.TrimSpace(c.reasoningText) == "" {
+				c.reasoningText = p.Text
+			}
+		}
+	}
 }
