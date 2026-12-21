@@ -45,7 +45,7 @@ tracing:
 
 `endpoint` 是完整请求地址，不自动追加路径。`headers` 可省略；配置了任意请求头时，配置文件权限必须是 `0600`。请求头的值按配置发送，不添加认证前缀，不继承 Langfuse 认证或摄取头，也不跟随重定向。传输层设置 Content-Type、Content-Encoding 等协议头。`otlp` 与 `langfuse` 不能同时启用；任一远端都可以和本地输出配合。
 
-通用远端使用 OpenTelemetry GenAI 属性：`gen_ai.operation.name=chat`、提供方、请求模型、已知响应模型，以及供应商报告的输入和输出 Token 数。可表示为文本消息的内容以 JSON 形式写入 `gen_ai.input.messages` 和 `gen_ai.output.messages`；含工具定义的输入、未确认正常完成的 Responses 输出、多模态、错误或其他非文本消息结构保留为 `flashclaw.input` 或 `flashclaw.output`。请求已省略的内容不会为了导出而重新采集。根 span 和模型 span 通过 OTLP 原有 ID 关联。没有后端专用 SDK 或自定义字段映射配置。
+通用远端使用 OpenTelemetry GenAI 属性：`gen_ai.operation.name=chat`、提供方、请求模型、已知响应模型，以及供应商报告的输入和输出 Token 数。可表示为文本消息的内容以 JSON 形式写入 `gen_ai.input.messages` 和 `gen_ai.output.messages`；含工具定义的输入或不能表示为消息的响应仍保留在 `flashclaw.input` 或 `flashclaw.output`。Responses 输出在同一条助手消息中按顺序保留公开摘要、`tool_call`（调用 ID、名称和参数）、正文和未知项的结构化字段。存在推理项但没有公开摘要时用 `summary_status=not_returned` 标明，不补写内容。中断时保留已收到的部分，结束原因不会标成正常停止。每次实际执行的工具在同一 trace 下有单独的 `execute_tool` span，携带调用 ID、返回结果或失败状态；未执行的请求不会伪造执行 span。出于供应商内容保护而限制采集的后端只记录工具执行元数据。请求已省略的内容不会为了导出而重新采集。根 span 和模型 span 通过 OTLP 原有 ID 关联。没有后端专用 SDK 或自定义字段映射配置。
 
 `tracing.capture_raw_bodies` 默认关闭，包括升级前已开启内容追踪的部署。常规 Input、Output 和模型用量继续记录。需要保留适用请求和响应的原始正文字节时，将该选项设为 `true`。关闭 `capture_content` 时不会启用追踪。
 
@@ -59,6 +59,7 @@ tracing:
 - 开启原始正文采集时，同一条 Generation 的 `raw_response_gzip_base64` 以 gzip 和标准 Base64 逐字节保存实际读取的 Codex SSE、无法按 UTF-8 表示的响应以及可能被改写为媒体引用的图像响应。非 UTF-8 响应的 Output 会说明原因，并在原始字段可用时指向该字段。读取失败或解析器在确认读完正文之前返回时，Generation 附带 `output_loss`（`read_error` 或 `body_not_fully_read`）。SSE 在终止事件后仍可能有未读取的字节，追踪沿用模型解析器的退出时机。
 - GitHub Copilot 推理沿用追踪的启用设置。请求正文超过采集大小上限时省略 Input 和原始请求正文，并标记 `input_loss=size_limit`。无法确认正文可安全采集时标记 `input_loss=credential_safety`。Output 仅在能安全采集时保存经过验证且有大小上限的回复文本预览。原始 SSE 始终省略并标记 `output_loss=untrusted_sse_wire`，上游 HTTP 错误正文也会省略。
 - 每次尝试记录模型、实际发送的设置、上游 token 用量、HTTP 状态、失败阶段和耗时。缓存和推理 token 采用互斥的用量计数。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及生成内容开始的时间。
+- 启用追踪时，每次创建回合根 span，服务日志立即写一条 INFO `Turn trace started`。按 `turn_id` 查这条日志，即可复制同一行的 `trace_id` 到追踪面板查询。它表示 ID 已分配，不表示远端已收到；同一回合的模型请求和工具执行不重复记录。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.tool_round` 和 `history.tool_result` 记录工具批次和单个结果的写入状态。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。
 
 - 飞书私聊和授权群聊各自开启独立的 `feishu.turn` 根 span，使用固定 Trace Name 和随机 `turn_id`。飞书沿用现有后端的 Input、Output 和原始正文采集规则。飞书事件及消息投递本身不属于模型采集范围。失败时可用编号关联飞书日志、可送达的提示及启用时的追踪。 [飞书回合追踪与故障提示](feishu.md#回合追踪与故障提示153)
@@ -112,4 +113,4 @@ find '/tmp/flashclaw-traces/<实例标识>' -type f -name 'trn_example.*.jsonl'
 
 远端追踪先进入容量为 32 的内存队列，再由后台写入容量为 128 条的磁盘 FIFO。每条记录是一个已经编码的 OTLP envelope。所有远端共用 `<data-dir>/queue/trace-export/`，主队列基名 `trace-export`，重试队列基名 `trace-export-retry`，数据段分别为 1 GiB、16 MiB，优先读重试队列。切换远端后，积压按原编码发往当前配置的远端，不转码，不要求排空。新版不读取、迁移或删除旧的 `langfuse-observations` 队列。目录权限 `0700`，文件权限 `0600`，同一数据目录只交给一个服务进程。
 
-每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、结构化 Output、Output JSON 字符串包装的大小计算。启用原始正文采集时，原始 SSE 正文和 gzip 后的 Base64 字段也适用各自的 1 MiB 限制。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。追踪导出日志只包含固定诊断或状态，不记录导出的 HTTP 正文或认证数据。
+每个内容字段分别限制为 1 MiB，按实际送出的 Input JSON、结构化 Output、Output JSON 字符串包装的大小计算。启用原始正文采集时，原始 SSE 正文和 gzip 后的 Base64 字段也适用各自的 1 MiB 限制。单条未压缩 OTLP envelope 最多 3 MiB。字段超限或服务端拒绝过大的请求时，整条 observation 会丢弃并记录 Error。上传端检查标准 OTLP 回执，也能解开外层 JSON 字符串包装的 protobuf 回执。HTTP 2xx 本身不代表明确拒收的数据已被接受。遇到其他传输故障（包括 OTLP 部分成功但拒收 span），后台按优先队列重试同一条记录，每条最多重试五分钟。重启后，磁盘上的重试记录获得新的重试窗口。队列满、无法写入或重试耗尽会记录 Error。追踪导出日志只包含固定诊断或状态，不记录导出的 HTTP 正文或认证数据。

@@ -192,6 +192,9 @@ func (p *OpenAI) Complete(ctx context.Context, messages []conversation.Message) 
 	if p.gemini != nil {
 		span = "google-gemini.complete"
 	}
+	if p.copilotInference != nil || p.gemini != nil {
+		ctx = tracing.WithToolMetadataOnly(ctx)
+	}
 	ctx, turn := tracing.StartTurn(ctx, span, "")
 	defer func() { turn.End(err) }()
 	ctx, messageImages, err := conversation.TakeModelImages(ctx, messages)
