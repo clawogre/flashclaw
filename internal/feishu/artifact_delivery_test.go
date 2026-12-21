@@ -815,7 +815,7 @@ func TestFeishuArtifactMixedTimerTurn(t *testing.T) {
 	fireHandoffFixture(t, store, mapping)
 	wake := tickerWake{mapping: mapping}
 	queued := queuedTurnContext{Context: ctx, inbox: &inbox{pending: 1},
-		lane: &lane{waiting: []laneWork{{timer: &wake}}}, scope: mapping.Scope}
+		lane: &lane{timer: &wake, wakes: []scheduledWake{{work: laneWork{timer: &wake}}}}, scope: mapping.Scope}
 	fixture := new(artifactFixture)
 	api := fixture.client(t, in.chat)
 	b := bot{cfg: fixtureConfig, storage: channels, registry: tools.New(workspace), logger: zap.NewNop(),

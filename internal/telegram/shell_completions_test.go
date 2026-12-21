@@ -637,7 +637,11 @@ func TestTelegramShellCompletionResetBoundary(t *testing.T) {
 	if raced.scope.Generation != 0 {
 		t.Fatalf("recorded racing exit against generation %d", raced.scope.Generation)
 	}
-	if out := waitTicker(t, ctx, outputs); out.method != "sendMessage" || out.form.Get("text") != "本会话已重置。" {
+	out := waitTicker(t, ctx, outputs)
+	for isProgressRich(out.form.Get("rich_message")) {
+		out = waitTicker(t, ctx, outputs)
+	}
+	if out.method != "sendMessage" || out.form.Get("text") != "本会话已重置。" {
 		t.Fatalf("reset reply = %+v", out)
 	}
 	if threads, err := lane.database.PendingJobExits(ctx, lane.scope, 1, 2); err != nil || len(threads) != 0 {

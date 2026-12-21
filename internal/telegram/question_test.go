@@ -151,6 +151,11 @@ func startQuestionFixture(t *testing.T, key conversation.Key, override conversat
 		}
 	})
 	model := modelFunc(func(ctx context.Context, messages []conversation.Message) (string, error) {
+		_, finish, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
+		if err != nil {
+			return "", err
+		}
+		defer finish()
 		f.requests <- messages
 		input := messages[len(messages)-1].Content
 		if args, ok := strings.CutPrefix(input, "ask:"); ok {
@@ -523,6 +528,7 @@ func TestPollingAskQuestion(t *testing.T) {
 
 			restarted := startQuestionBotTest(t, channels)
 			defer restarted.stop()
+			restarted.updateID = f.updateID // Telegram native IDs do not restart with the bot.
 			press = restarted.click(open, 1)
 			legacy := q
 			legacy.ReplyMarkup = nil

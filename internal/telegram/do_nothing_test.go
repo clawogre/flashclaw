@@ -103,13 +103,12 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			req := waitTicker(t, ctx, requests)
 			require.Len(t, req.items, 1)
 			require.Equal(t, "user", req.items[0].kind)
-			first := req.items[0].text
+			live := req.items[0].text
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"list", "manage_ticker", `{"action":"list"}`}}}
 			req = waitTicker(t, ctx, requests)
-			require.Len(t, req.items, 4)
-			require.Equal(t, "user", req.items[3].kind)
-			second := req.items[3].text
-			live := first + "\n\n" + second
+			require.Len(t, req.items, 3)
+			require.Equal(t, live, req.items[0].text)
+			require.Less(t, strings.Index(live, `"name":"report"`), strings.Index(live, `"name":"second"`))
 			if !strings.Contains(live, `"name":"report"`) || !strings.Contains(live, `"name":"second"`) || !req.tools["manage_ticker"] {
 				t.Fatalf("timer-only input = %q, tools = %v", live, req.tools)
 			}
@@ -132,9 +131,8 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 			// been handled. The next message can now start its own turn.
 			require.True(t, queue.enqueue(incoming{messageID: 1, text: "Next request"}))
 			req = waitTicker(t, ctx, requests)
-			require.Len(t, req.items, 7)
-			require.Equal(t, first, liveTickerHistory(t, req.items[0].text))
-			require.Equal(t, second, liveTickerHistory(t, req.items[3].text))
+			require.Len(t, req.items, 6)
+			require.Equal(t, live, liveTickerHistory(t, req.items[0].text))
 			require.Equal(t, tickerTestItem{kind: "call", id: "list", text: "manage_ticker"}, req.items[1])
 			require.Equal(t, "result", req.items[2].kind)
 			require.Equal(t, "list", req.items[2].id)
@@ -142,7 +140,7 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 				{"call", "done", "do_nothing"},
 				{"result", "done", `{"status":"handled"}`},
 				{kind: "user", text: "Next request"},
-			}, req.items[4:])
+			}, req.items[3:])
 			req.reply <- tickerTestResponse{text: "Next answer"}
 			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Next answer", "")
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
