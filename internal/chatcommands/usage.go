@@ -1,6 +1,7 @@
 package chatcommands
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -13,6 +14,14 @@ import (
 
 const AIStudioLabel = "查看 AI Studio 用量和月度支出上限"
 const AIStudioURL = "https://aistudio.google.com/spend"
+
+func ProviderUsageLines(ctx context.Context, source UsageSource, id string) []string {
+	usage, err := source.ProviderUsage(ctx, id)
+	if errors.Is(err, model.ErrUsageUnsupported) && arkWithoutIAM(source, id) {
+		return []string{"未配置 IAM AK/SK，无法查询订阅和用量。"}
+	}
+	return UsageLines(usage, err)
+}
 
 func UsageLines(usage model.AccountUsage, err error) []string {
 	if errors.Is(err, model.ErrUsageUnsupported) {

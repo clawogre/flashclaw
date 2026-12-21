@@ -86,6 +86,11 @@ func (m turnModels) ProviderUsesAIStudio(id string) bool {
 	return m.providers[id].gemini != nil
 }
 
+func (m turnModels) ArkWithoutIAM(id string) bool {
+	p := m.providers[id].connection
+	return p.Backend == "ark-agent-plan" && p.AccessKeyID == ""
+}
+
 func (m turnModels) ProviderLabel(id string) string {
 	if m.providers[id].copilot != nil {
 		return "GitHub Copilot (" + id + ")"
@@ -234,15 +239,25 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 			provider.gemini = gemini
 			provider.catalog = model.NewCatalog(manual, gemini.DiscoverModels)
 		case "ark-agent-plan":
+			if strings.TrimSpace(connection.APIKey) == "" || strings.ContainsAny(connection.APIKey, "\r\n") {
+				return turnModels{}, fmt.Errorf("providers.%s.api_key must be a non-empty single line", id)
+			}
+			if connection.BaseURL != "" {
+				return turnModels{}, fmt.Errorf("providers.%s.base_url: ark-agent-plan uses built-in endpoints", id)
+			}
+			if connection.AccessKeyID == "" && connection.SecretAccessKey == "" {
+				provider.catalog = model.NewCatalog(connection.Models, nil)
+				break
+			}
+			if connection.AccessKeyID == "" || connection.SecretAccessKey == "" {
+				return turnModels{}, fmt.Errorf("providers.%s: access_key_id and secret_access_key must be configured together", id)
+			}
 			for _, field := range []struct{ name, value string }{
-				{"api_key", connection.APIKey}, {"access_key_id", connection.AccessKeyID}, {"secret_access_key", connection.SecretAccessKey},
+				{"access_key_id", connection.AccessKeyID}, {"secret_access_key", connection.SecretAccessKey},
 			} {
 				if strings.TrimSpace(field.value) == "" || strings.ContainsAny(field.value, "\r\n") {
 					return turnModels{}, fmt.Errorf("providers.%s.%s must be a non-empty single line", id, field.name)
 				}
-			}
-			if connection.BaseURL != "" {
-				return turnModels{}, fmt.Errorf("providers.%s.base_url: ark-agent-plan uses built-in endpoints", id)
 			}
 			management := ark.NewManagement(strings.TrimSpace(connection.AccessKeyID),
 				strings.TrimSpace(connection.SecretAccessKey), strings.TrimSpace(connection.APIKey))

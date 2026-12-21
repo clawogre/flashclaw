@@ -262,8 +262,8 @@ func (b bot) providerUsage(ctx context.Context, in incoming, source chatcommands
 		return b.reply(request, in, post)
 	}
 	load, cancel := context.WithTimeout(ctx, 15*time.Second)
-	usage, err := source.ProviderUsage(load, id)
+	lines := chatcommands.ProviderUsageLines(load, source, id)
 	cancel()
 	heading := "供应商 " + chatcommands.LimitLabel(chatcommands.ProviderLabel(source, id), 100)
-	return b.commandReply(ctx, in, heading+"\n"+strings.Join(chatcommands.UsageLines(usage, err), "\n"))
+	return b.commandReply(ctx, in, heading+"\n"+strings.Join(lines, "\n"))
 }

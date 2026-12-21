@@ -74,7 +74,11 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 		}
 	}
 	if len(entries) == 0 {
-		heading += "\n此供应商没有可选模型。"
+		if arkWithoutIAM(source, id) {
+			heading += "\n未配置 IAM AK/SK，无法自动发现模型。请在 models 中填写模型 ID。"
+		} else {
+			heading += "\n此供应商没有可选模型。"
+		}
 	}
 	var choices []Action
 	for _, entry := range entries {
@@ -85,6 +89,11 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 		choices = append(choices, Action{Label: label, Kind: "fixed", Value: id + "/" + entry.ID})
 	}
 	return heading, choices
+}
+
+func arkWithoutIAM(source any, id string) bool {
+	ark, ok := source.(interface{ ArkWithoutIAM(string) bool })
+	return ok && ark.ArkWithoutIAM(id)
 }
 
 func ProviderLabel(source any, id string) string {
