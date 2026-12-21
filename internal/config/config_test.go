@@ -296,6 +296,14 @@ func TestModelProviderMigration(t *testing.T) {
 	}
 }
 
+func TestMemoryModelInvalidConfig(t *testing.T) {
+	const base = "providers: {p: {backend: codex-oauth}}\nmodel: {ref: p/chat}\nsummary_model: {ref: p/summary}\n"
+	for _, tc := range []struct{ yaml, want string }{{"{}", "memory_model.ref"}, {"{ref: unknown/m}", "memory_model.ref references an undefined provider"}, {"{ref: p/m, image_request_max_bytes: -1}", "memory_model.image_request_max_bytes"}, {"{ref: p/m, image_tokens_per_image: -1}", "memory_model.image_tokens_per_image"}} {
+		_, err := Load(configFile(t, base+"memory_model: "+tc.yaml+"\n", 0600))
+		require.ErrorContains(t, err, tc.want)
+	}
+}
+
 func TestArkIAMFieldsRequirePrivateConfiguration(t *testing.T) {
 	for _, field := range []string{"access_key_id", "secret_access_key"} {
 		t.Run(field, func(t *testing.T) {

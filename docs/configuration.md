@@ -16,7 +16,7 @@ Bot 启动时读取一次 `prompts/DEFAULT.md` 作为系统提示。文件须为
 
 `providers` 以稳定 ID 定义连接和目录。每个供应商填写 `backend`。OpenAI-compatible 供应商还需填写 HTTPS `base_url` 和 `api_key`，程序在根路径下追加 `/chat/completions`。同一个后端类型可以使用不同供应商 ID 指向不同服务。Codex OAuth 供应商使用内置端点和现有 `codex.state_dir` 登录状态。
 
-`model.ref` 和可选的 `summary_model.ref` 填写 `供应商ID/模型ID`。模型 ID 中的斜线属于原模型 ID。引用和话题固定选择都依赖供应商 ID，请在升级和换端点时有意保留或改名。旧内嵌格式须在升级前[手动迁移](model-provider-migration.md)。
+`model.ref` 以及可选的 `summary_model.ref`、`memory_model.ref` 填写 `供应商ID/模型ID`。模型 ID 中的斜线属于原模型 ID。引用和话题固定选择都依赖供应商 ID，请在升级和换端点时有意保留或改名。旧内嵌格式须在升级前[手动迁移](model-provider-migration.md)。
 
 ```yaml
 providers:
@@ -96,7 +96,7 @@ model:
 
 ## 模型思考等级
 
-`model.reasoning_effort` 和 `summary_model.reasoning_effort` 不填或写 `default` 都不发送档位字段，其余手填值按原样使用，不访问目录校验，也不会因档位未知而退出或降级。Codex OAuth、X-Proxy、A-Proxy 发送 `reasoning.effort`；方舟套餐与 OpenAI-compatible 发送 `reasoning_effort`。Gemini 发送 `generationConfig.thinkingConfig.thinkingLevel`；Copilot 的 Responses 和 Messages 请求分别发送 `reasoning.effort` 和 `output_config.effort`。
+`model`、`summary_model`、`memory_model` 的 `reasoning_effort` 不填或写 `default` 都不发送档位字段，其余手填值按原样使用，不访问目录校验，也不会因档位未知而退出或降级。Codex OAuth、X-Proxy、A-Proxy 发送 `reasoning.effort`；方舟套餐与 OpenAI-compatible 发送 `reasoning_effort`。Gemini 发送 `generationConfig.thinkingConfig.thinkingLevel`；Copilot 的 Responses 和 Messages 请求分别发送 `reasoning.effort` 和 `output_config.effort`。
 
 ```yaml
 model:
@@ -110,7 +110,15 @@ reasoning_efforts:
 
 ## 摘要模型与工作区记忆
 
-可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的全局模型 ID 和档位，包括手动和自动压缩。话题固定选择仅改变对话模型及其档位，不更改摘要模型或摘要档位。显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
+三个配置块使用相同的字段。每项任务使用第一个已配置的模型，整份采用其模型 ID、思考档位及图像参数，不逐字段继承：
+
+| 用途 | 选择顺序 |
+|---|---|
+| 对话 | 当前会话固定选择，否则 `model` |
+| 手动 `/compact`、自动上下文压缩 | `summary_model` → `model` |
+| 后台记忆提取（含图片） | `memory_model` → `summary_model` → `model` |
+
+省略 `memory_model` 的旧配置无需改动。话题内 `/models` 只改变对话。上面的顺序仅用于配置缺省；模型调用失败不会改向另一个端点。为压缩或记忆单独选择端点时，相应的对话历史或记忆输入会发到该端点。
 
 原生图像聊天请求使用 `model.image_request_max_bytes` 限制完整 JSON 请求体（包括 Base64、文本、工具及其他字段）。字段值为字节数，省略或设为 `0` 时使用 64 MiB（67,108,864 字节），负数无效。每个实际发送且超过 16 MiB 的图像请求（包括工具续发请求）记录一次警告，仅包含操作、序列化字节数和图片数量。
 

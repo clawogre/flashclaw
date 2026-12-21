@@ -23,6 +23,9 @@ import (
 type summaryModel interface {
 	conversation.Summarizer
 	conversation.ImageSummarizer
+}
+
+type memoryModel interface {
 	SummarizeMemory(context.Context, string, string) (string, error)
 	SummarizeDailyMemoryWithImages(context.Context, string, []string) (string, error)
 }
@@ -30,6 +33,7 @@ type summaryModel interface {
 type turnModels struct {
 	conversation.Model
 	summaryModel
+	memoryModel
 	efforts         map[string][]string
 	defaultRef      string
 	chatTokenBudget int64
@@ -321,16 +325,22 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 	if err != nil {
 		return turnModels{}, fmt.Errorf("model: %w", err)
 	}
-	summary := primary
-	if cfg.SummaryModel != nil {
-		id, name, _ = config.SplitModelRef(cfg.SummaryModel.Ref)
-		summary, err = result.providers[id].newModel(name, *cfg.SummaryModel, "", nil, logger, result.chatTokenBudget)
-		if err != nil {
-			return turnModels{}, fmt.Errorf("summary_model: %w", err)
+	background := func(cfg *config.Model, fallback conversation.Model) (conversation.Model, error) {
+		if cfg == nil {
+			return fallback, nil
 		}
-
+		id, name, _ := config.SplitModelRef(cfg.Ref)
+		return result.providers[id].newModel(name, *cfg, "", nil, logger, result.chatTokenBudget)
 	}
-	result.Model, result.summaryModel = primary, summary.(summaryModel)
+	summary, err := background(cfg.SummaryModel, primary)
+	if err != nil {
+		return turnModels{}, fmt.Errorf("summary_model: %w", err)
+	}
+	extractor, err := background(cfg.MemoryModel, summary)
+	if err != nil {
+		return turnModels{}, fmt.Errorf("memory_model: %w", err)
+	}
+	result.Model, result.summaryModel, result.memoryModel = primary, summary.(summaryModel), extractor.(memoryModel)
 	return result, nil
 }
 

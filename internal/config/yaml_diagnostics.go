@@ -96,7 +96,7 @@ func describeYAMLTypeError(detail string) string {
 		case "config.Provider":
 			return "unknown field in a providers entry"
 		case "config.Model":
-			return "unknown field in model or summary_model"
+			return "unknown field in model, summary_model or memory_model"
 		case "config.OpenViking":
 			return "unknown field in openviking"
 		case "config.Telegram", "config.Feishu", "config.Storage", "config.Codex", "config.Tracing":
