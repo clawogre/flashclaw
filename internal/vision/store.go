@@ -211,7 +211,7 @@ func publishImage(root *os.Root, id string, body []byte) error {
 		return err
 	}
 	defer dir.Close()
-	published, err := staging.Publish(f.Name(), dir, id, false)
+	published, err := staging.Publish(f.Name(), dir, id, 0600, false)
 	if err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return confirmExistingImage(root, path, body)

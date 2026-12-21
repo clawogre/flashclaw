@@ -32,9 +32,10 @@ func Create() (*os.File, error) {
 	return os.OpenFile(filepath.Join(dir, generatedid.New(generatedid.TempFile)), os.O_RDWR|os.O_CREATE|os.O_EXCL, 0600)
 }
 
-// Publish installs the closed, complete source. The returned open file pins the
+// Publish opens the complete private source before applying the final permissions.
+// The returned open file pins the
 // published inode, including when a cross-device copy created a different one.
-func Publish(src string, root *os.Root, name string, replace bool) (*os.File, error) {
+func Publish(src string, root *os.Root, name string, mode fs.FileMode, replace bool) (*os.File, error) {
 	if !filepath.IsLocal(name) || name != filepath.Base(name) || name == "." {
 		return nil, fs.ErrInvalid
 	}
@@ -47,11 +48,7 @@ func Publish(src string, root *os.Root, name string, replace bool) (*os.File, er
 	if err != nil {
 		return nil, err
 	}
-	if replace {
-		err = unix.Renameat(unix.AT_FDCWD, src, int(parent.Fd()), name)
-	} else {
-		err = unix.Linkat(unix.AT_FDCWD, src, int(parent.Fd()), name, 0)
-	}
+	err = publishLocal(f, parent, name, mode, replace)
 	if err == nil {
 		return f, nil
 	}
@@ -59,11 +56,7 @@ func Publish(src string, root *os.Root, name string, replace bool) (*os.File, er
 	if !errors.Is(err, unix.EXDEV) {
 		return nil, err
 	}
-	// On a different mount publish directly, never via a second temporary file.
-	info, err := f.Stat()
-	if err != nil {
-		return nil, err
-	}
+	// On a different mount publish directly; creation inherits the destination group.
 	if replace {
 		if err := unix.Unlinkat(int(parent.Fd()), name, 0); err != nil {
 			return nil, err
@@ -75,7 +68,7 @@ func Publish(src string, root *os.Root, name string, replace bool) (*os.File, er
 	}
 	_, err = io.Copy(out, f)
 	if err == nil {
-		err = out.Chmod(info.Mode().Perm())
+		err = out.Chmod(mode.Perm())
 	}
 	if err == nil {
 		err = out.Sync()
@@ -89,4 +82,36 @@ func Publish(src string, root *os.Root, name string, replace bool) (*os.File, er
 		return nil, err
 	}
 	return out, nil
+}
+
+// Link and rename preserve the source inode, so apply the destination group's
+// inheritance explicitly before publishing it. Cross-device copies do not need this.
+func publishLocal(f, parent *os.File, name string, mode fs.FileMode, replace bool) error {
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	dir, err := parent.Stat()
+	if err != nil {
+		return err
+	}
+	fileStat := info.Sys().(*syscall.Stat_t)
+	dirStat := dir.Sys().(*syscall.Stat_t)
+	if fileStat.Dev != dirStat.Dev {
+		return unix.EXDEV
+	}
+	if dir.Mode()&os.ModeSetgid != 0 && fileStat.Gid != dirStat.Gid {
+		if err := f.Chown(-1, int(dirStat.Gid)); err != nil {
+			return fmt.Errorf("inherit destination directory group: %w", err)
+		}
+	}
+	if info.Mode().Perm() != mode.Perm() {
+		if err := f.Chmod(mode.Perm()); err != nil {
+			return err
+		}
+	}
+	if replace {
+		return unix.Renameat(unix.AT_FDCWD, f.Name(), int(parent.Fd()), name)
+	}
+	return unix.Linkat(unix.AT_FDCWD, f.Name(), int(parent.Fd()), name, 0)
 }

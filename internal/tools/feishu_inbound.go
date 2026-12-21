@@ -99,7 +99,7 @@ func publishInbound(inbound *os.Root, at time.Time, name string, src io.Reader, 
 		}
 	}
 	// Never replace a file from another chat or worker.
-	published, err := staging.Publish(f.Name(), dir, name, false)
+	published, err := staging.Publish(f.Name(), dir, name, 0600, false)
 	if err != nil && !errors.Is(err, fs.ErrExist) && documentFallback && name != inboundDocumentFallback {
 		// The filesystem may impose additional filename restrictions.
 		name = inboundDocumentFallback
@@ -108,7 +108,7 @@ func publishInbound(inbound *os.Root, at time.Time, name string, src io.Reader, 
 				return "", err
 			}
 		}
-		published, err = staging.Publish(f.Name(), dir, name, false)
+		published, err = staging.Publish(f.Name(), dir, name, 0600, false)
 	}
 	if err != nil {
 		return "", fmt.Errorf("publish inbound file: %w", err)

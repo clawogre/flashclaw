@@ -15,6 +15,63 @@ import (
 func TestPublish(t *testing.T) {
 	base := t.TempDir()
 	t.Setenv("TMPDIR", base)
+	t.Run("group-only final mode", func(t *testing.T) {
+		dir := t.TempDir()
+		root, err := os.OpenRoot(dir)
+		require.NoError(t, err)
+		defer root.Close()
+		require.NoError(t, root.WriteFile("final", []byte("before"), 0600))
+		f, err := Create()
+		require.NoError(t, err)
+		defer os.Remove(f.Name())
+		_, err = f.WriteString("after")
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		pin, err := Publish(f.Name(), root, "final", 0060, true)
+		require.NoError(t, err)
+		defer pin.Close()
+		fi, err := root.Stat("final")
+		require.NoError(t, err)
+		require.Equal(t, fs.FileMode(0060), fi.Mode().Perm())
+		buf := make([]byte, 5)
+		_, err = pin.ReadAt(buf, 0)
+		require.NoError(t, err)
+		require.Equal(t, "after", string(buf))
+	})
+	t.Run("setgid destination", func(t *testing.T) {
+		groups, err := os.Getgroups()
+		require.NoError(t, err)
+		if os.Geteuid() == 0 {
+			groups = append(groups, 65534)
+		}
+		f, err := Create()
+		require.NoError(t, err)
+		defer os.Remove(f.Name())
+		source, err := f.Stat()
+		require.NoError(t, err)
+		require.NoError(t, f.Close())
+		for _, gid := range groups {
+			if gid == int(source.Sys().(*syscall.Stat_t).Gid) {
+				continue
+			}
+			dir := t.TempDir()
+			require.NoError(t, os.Chown(dir, -1, gid))
+			require.NoError(t, os.Chmod(dir, os.ModeSetgid|0770))
+			root, err := os.OpenRoot(dir)
+			require.NoError(t, err)
+			defer root.Close()
+			require.NoError(t, root.WriteFile("final", []byte("before"), 0660))
+			pin, err := Publish(f.Name(), root, "final", 0660, true)
+			require.NoError(t, err)
+			defer pin.Close()
+			st, err := root.Stat("final")
+			require.NoError(t, err)
+			require.Equal(t, gid, int(st.Sys().(*syscall.Stat_t).Gid))
+			require.Equal(t, fs.FileMode(0660), st.Mode().Perm())
+			return
+		}
+		t.Skip("requires a second group for the setgid directory")
+	})
 	for _, cross := range []bool{false, true} {
 		label := "same mount"
 		if cross {
@@ -50,15 +107,14 @@ func TestPublish(t *testing.T) {
 				}
 				_, err = f.WriteString(text)
 				require.NoError(t, err)
-				require.NoError(t, f.Chmod(0640))
 				source, err := f.Stat()
 				require.NoError(t, err)
 				require.NoError(t, f.Close())
 				if replace {
-					_, err = Publish(f.Name(), root, "final", false)
+					_, err = Publish(f.Name(), root, "final", 0640, false)
 					require.ErrorIs(t, err, fs.ErrExist)
 				}
-				published, err := Publish(f.Name(), root, "final", replace)
+				published, err := Publish(f.Name(), root, "final", 0640, replace)
 				require.NoError(t, err)
 				defer published.Close()
 				pinned, err := published.Stat()

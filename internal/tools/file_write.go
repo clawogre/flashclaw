@@ -113,9 +113,6 @@ func writeFile(workspace, dataDir string, a WriteArgs) (any, error) {
 	if _, err := io.WriteString(tmp, next); err != nil {
 		return nil, fmt.Errorf("write temporary file: %w", err)
 	}
-	if err := tmp.Chmod(mode); err != nil {
-		return nil, fmt.Errorf("set temporary file permissions: %w", err)
-	}
 	if err := tmp.Sync(); err != nil {
 		return nil, fmt.Errorf("sync temporary file: %w", err)
 	}
@@ -137,7 +134,7 @@ func writeFile(workspace, dataDir string, a WriteArgs) (any, error) {
 	if err := target.recheck(path, parent); err != nil {
 		return nil, fmt.Errorf("write conflict: %w", err)
 	}
-	published, err := staging.Publish(tmp.Name(), parent, target.name, !a.Create)
+	published, err := staging.Publish(tmp.Name(), parent, target.name, mode, !a.Create)
 	if err != nil {
 		if a.Create && errors.Is(err, fs.ErrExist) {
 			return nil, fmt.Errorf("write conflict: path is no longer missing: %w", err)
