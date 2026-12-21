@@ -44,8 +44,8 @@ func Debug(ctx context.Context, message string, fields ...zap.Field) {
 	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
 		return
 	}
-	if id, _ := ctx.Value(turnLogKey{}).(string); id != "" {
-		fields = append(fields, zap.String("turn_id", id))
+	if field, ok := ctx.Value(turnLogKey{}).(zap.Field); ok {
+		fields = append(fields, field)
 	}
 	logger.Debug(message, fields...)
 }
@@ -67,7 +67,14 @@ func WithTurn(ctx context.Context, id string) context.Context {
 	if id == "" {
 		return ctx
 	}
-	return context.WithValue(ctx, turnLogKey{}, id)
+	return context.WithValue(ctx, turnLogKey{}, zap.String("turn_id", id))
+}
+
+func turnField(ctx context.Context) zap.Field {
+	if field, ok := ctx.Value(turnLogKey{}).(zap.Field); ok {
+		return field
+	}
+	return zap.String("turn_id", "")
 }
 
 // WithRequest assigns one ID to a logical request. Only a retry of the same
@@ -104,8 +111,7 @@ func StartInference(ctx context.Context, backend, operation, model string, bodyB
 	if request == nil {
 		request = &requestAttempts{id: generatedid.New(generatedid.Request)}
 	}
-	turnID, _ := ctx.Value(turnLogKey{}).(string)
-	log := logger.With(zap.String("turn_id", turnID), zap.String("request_id", request.id),
+	log := logger.With(turnField(ctx), zap.String("request_id", request.id),
 		zap.Uint64("attempt", request.next.Add(1)), zap.String("backend", backend), zap.String("operation", operation), zap.String("model", model)).With(details...)
 	start := time.Now()
 	log.Debug("model request dispatch", zap.Time("event_at", start), zap.Int("request_bytes", bodyBytes), zap.Int("image_count", images))

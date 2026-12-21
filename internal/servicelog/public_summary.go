@@ -14,11 +14,10 @@ type PublicSummary struct{ log *zap.Logger }
 
 func NewPublicSummary(ctx context.Context) PublicSummary {
 	logger, _ := ctx.Value(logContextKey{}).(*zap.Logger)
-	turn, _ := ctx.Value(turnLogKey{}).(string)
 	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
 		return PublicSummary{}
 	}
-	return PublicSummary{logger.With(zap.String("turn_id", turn), zap.String("summary_id", generatedid.New(generatedid.Summary)))}
+	return PublicSummary{logger.With(turnField(ctx), zap.String("summary_id", generatedid.New(generatedid.Summary)))}
 }
 
 func (a *InferenceAttempt) PublicSummary(index int) PublicSummary {
