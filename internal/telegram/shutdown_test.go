@@ -177,6 +177,7 @@ func TestShutdownDiscardOrdersSelectedHandoffAndAlbumMembers(t *testing.T) {
 	items := []incoming{
 		{text: "selected"},
 		{text: "handoff"},
+		{text: "durable, will resume", pendingID: 7},
 		{messageID: 99, albumGroup: "fixture", albumKind: "photo", attachment: &attachment{kind: "photo", caption: "😀abcdefg"}},
 		queuedCommand,
 		{messageID: 81, albumGroup: "fixture", albumKind: "photo", attachment: &attachment{kind: "photo"}},

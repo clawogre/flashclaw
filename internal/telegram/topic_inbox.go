@@ -411,8 +411,8 @@ func (q *topicInbox) discardStopped(selected incoming) []string {
 	}
 	var previews []dropped
 	add := func(item incoming) {
-		if !item.isUserInput() {
-			return
+		if !item.isUserInput() || item.pendingID != 0 {
+			return // Durable native inputs resume from the journal.
 		}
 		preview := item.dropPreview
 		if preview == "" {

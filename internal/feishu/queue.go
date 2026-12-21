@@ -509,12 +509,12 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		if conversation.IsShutdown(q.ctx) && recovery != nil {
 			dropped := state.dropped
 			if !handled && work.message.id != "" {
-				dropped = append(dropped, feishuDropped(work.message))
+				dropped = appendFeishuDropped(dropped, work.message)
 			}
 			var skipped []queuedMessageEvent
 			for _, next := range l.waiting {
 				if next.message.id != "" {
-					dropped = append(dropped, feishuDropped(next.message))
+					dropped = appendFeishuDropped(dropped, next.message)
 					delete(q.seen, admissionKey{scope: scope, id: next.message.id})
 					skipped = append(skipped, q.messageEvent(scope, next.message.id, "dispatch", "skipped", zap.String("reason", "service_shutdown_while_queued")))
 				}

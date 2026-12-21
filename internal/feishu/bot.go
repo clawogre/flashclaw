@@ -122,7 +122,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	if ctx.Err() != nil {
 		if restart == nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
-			queueTurn.recovery.dropped = []string{feishuDropped(in)}
+			queueTurn.recovery.dropped = appendFeishuDropped(nil, in)
 		} else if restart != nil && queueTurn.recovery != nil && conversation.IsShutdown(ctx) {
 			queueTurn.recovery.interrupted = true
 		}
