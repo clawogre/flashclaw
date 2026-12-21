@@ -210,7 +210,7 @@ func TestFeishuTimerShutdownEditsAcknowledgedProgress(t *testing.T) {
 				if err != nil {
 					return "", err
 				}
-				_, release, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
+				_, release, err := conversation.DispatchModelRequest(ctx)
 				if err != nil {
 					return "", err
 				}
@@ -414,7 +414,7 @@ func TestFeishuShutdownAndRestart(t *testing.T) {
 			started := make(chan struct{})
 			finish := make(chan struct{})
 			b.model = modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
-				dispatched, release, err := conversation.DispatchModelRequest(ctx)
+				dispatched, release, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
 				if err != nil {
 					return "", err
 				}
