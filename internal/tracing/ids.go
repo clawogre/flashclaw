@@ -2,7 +2,6 @@ package tracing
 
 import (
 	"context"
-	"crypto/rand"
 
 	"go.opentelemetry.io/otel/trace"
 
@@ -18,9 +17,5 @@ func (g traceIDs) NewIDs(ctx context.Context) (trace.TraceID, trace.SpanID) {
 }
 
 func (traceIDs) NewSpanID(context.Context, trace.TraceID) trace.SpanID {
-	var id trace.SpanID
-	for !id.IsValid() {
-		_, _ = rand.Read(id[:]) // crypto/rand.Read always fills the buffer.
-	}
-	return id
+	return trace.SpanID(generatedid.NewSpanID())
 }

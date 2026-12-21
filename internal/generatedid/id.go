@@ -49,6 +49,22 @@ func NewTraceID() [16]byte {
 	return wire
 }
 
+// NewSpanID allocates a fresh ObjectID for each span, including the root.
+func NewSpanID() [8]byte {
+	for {
+		if id := spanID(bson.NewObjectID()); id != ([8]byte{}) {
+			return id
+		}
+	}
+}
+
+func spanID(object bson.ObjectID) (wire [8]byte) {
+	// Keep the timestamp, the last process byte and the whole counter, in order.
+	copy(wire[:4], object[:4])
+	copy(wire[4:], object[8:])
+	return wire
+}
+
 func encode(kind Kind, id bson.ObjectID) string {
 	return string(kind) + "_" + base64.RawURLEncoding.EncodeToString(id[:])
 }
