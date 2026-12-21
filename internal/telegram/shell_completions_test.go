@@ -303,7 +303,8 @@ func TestTelegramToolCatalogAcrossTurns(t *testing.T) {
 			checkWire(req)
 			checkTickerEvents(t, req.items[len(req.items)-1].text, 5)
 			require.True(t, queue.enqueue(incoming{messageID: 2, directText: true, text: "Fixture supplement"}))
-			req.reply <- tickerTestResponse{text: "Superseded by the supplement"}
+			req.reply <- tickerTestResponse{text: "Original timer reply"}
+			waitShellFixtureAnswer(t, ctx, outputs, key.ThreadID, "Original timer reply")
 			req = waitTicker(t, ctx, requests)
 			checkWire(req)
 			require.Equal(t, "Fixture supplement", req.items[len(req.items)-1].text)

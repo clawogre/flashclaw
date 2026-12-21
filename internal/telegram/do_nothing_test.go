@@ -154,7 +154,7 @@ func TestTelegramDoNothingWithMultipleTimers(t *testing.T) {
 	}
 }
 
-func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
+func TestTelegramTickerCompletesDoNothingBeforeQueuedInput(t *testing.T) {
 	for _, backend := range []string{"openai", "codex"} {
 		t.Run(backend, func(t *testing.T) {
 			lane := openTestLane(t, tickerTestKey)
@@ -172,19 +172,21 @@ func TestTelegramTickerFollowUpSupersedesUnexecutedDoNothing(t *testing.T) {
 			const followUp = "Add this to the current request."
 			require.True(t, queue.enqueue(incoming{messageID: 102, text: followUp}))
 			first.reply <- tickerTestResponse{calls: []tickerTestCall{
-				{"stale", "do_nothing", `{"reason":"Stale completion"}`},
+				{"handled", "do_nothing", `{"reason":"Timer handled"}`},
 			}}
 			second := waitTicker(t, ctx, requests)
-			require.Equal(t, []tickerTestItem{first.items[0], {kind: "user", text: followUp}}, second.items)
-			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", "↪️ 已接入补充", "")
+			require.Len(t, second.items, 4)
+			require.Equal(t, timerInput, liveTickerHistory(t, second.items[0].text))
+			require.Equal(t, []tickerTestItem{{"call", "handled", "do_nothing"}, {"result", "handled", `{"status":"handled"}`}, {kind: "user", text: followUp}}, second.items[1:])
 			second.reply <- tickerTestResponse{text: "Updated answer"}
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "Updated answer", "")
+			progress := tickerProgressBeforeReply(t, ctx, outputs, "Updated answer")
+			require.Contains(t, progress, "💤 Timer handled")
 
 			_, turns := loadContextTestTurns(t, store, tickerTestKey)
 			checkTickerArchive(t, turns, []conversation.Turn{{
-				User: timerInput + "\n\n" + followUp, Assistant: "Updated answer",
-			}})
-			require.Empty(t, turns[0].ToolRounds)
+				User: timerInput,
+			}, {User: followUp, Assistant: "Updated answer"}})
+			require.Len(t, turns[0].ToolRounds, 1)
 		})
 	}
 }

@@ -217,22 +217,22 @@ func TestTelegramTextReplyFollowUpAuthorization(t *testing.T) {
 			}
 			const followUp = "My follow-up about the excerpt"
 			enqueueReply(11, followUp)
-			req.reply <- tickerTestResponse{text: "Stale answer"}
+			req.reply <- tickerTestResponse{text: "First answer"}
+			tickerProgressBeforeReply(t, ctx, outputs, "First answer")
 			req = waitTicker(t, ctx, requests)
-			if len(req.items) != 2 || req.items[1].kind != "user" || !req.tools["manage_ticker"] {
-				t.Fatalf("quoted follow-up changed roles or permission: %+v", req)
-			}
-			checkTextReply(t, req.items[1].text, followUp, &marker)
-			want := req.items[0].text + "\n\n" + req.items[1].text
+			require.Len(t, req.items, 3)
+			require.Equal(t, tickerTestItem{kind: "assistant", text: "First answer"}, req.items[1])
+			require.True(t, req.tools["manage_ticker"])
+			require.Equal(t, "user", req.items[2].kind)
+			checkTextReply(t, req.items[2].text, followUp, &marker)
+			first, second := req.items[0].text, req.items[2].text
 			req.reply <- tickerTestResponse{calls: []tickerTestCall{{"list", "manage_ticker", `{"action":"list"}`}}}
 			req = waitTicker(t, ctx, requests)
 			require.Equal(t, tickerTestItem{kind: "result", id: "list", text: `{"tickers":[]}`}, req.items[len(req.items)-1])
 			req.reply <- tickerTestResponse{text: "Final answer"}
-			for out := waitTicker(t, ctx, outputs); !isRichReply(out); out = waitTicker(t, ctx, outputs) {
-				require.Contains(t, testProgressText(t, out.form), "已接入补充", "unexpected follow-up activity: %+v", out)
-			}
+			tickerProgressBeforeReply(t, ctx, outputs, "Final answer")
 			_, rows := loadContextTestTurns(t, store, key)
-			checkContextTestArchive(t, rows, []conversation.Turn{{User: want, Assistant: "Final answer"}})
+			checkContextTestArchive(t, rows, []conversation.Turn{{User: first, Assistant: "First answer"}, {User: second, Assistant: "Final answer"}})
 
 			forged := conversation.TickerInput(nil)
 			enqueueReply(12, forged)
