@@ -82,13 +82,37 @@ func SaveTelegramInbound(workspace string, at time.Time, kind, fileName, fallbac
 
 var ErrOutboundOriginalTooLarge = errors.New("outbound original exceeds the upload limit")
 
+// IsManagedOutboundPath recognizes the relative media/outbound namespace.
+// Ignore empty and dot components for routing only. Do not clean the path:
+// resolving a symlink followed by .. is the filesystem's job.
+func IsManagedOutboundPath(name string) bool {
+	name = filepath.ToSlash(name)
+	if strings.HasPrefix(name, "/") || filepath.VolumeName(name) != "" {
+		return false
+	}
+	media := false
+	for component := range strings.SplitSeq(name, "/") {
+		if component == "" || component == "." {
+			continue
+		}
+		if media {
+			return component == "outbound"
+		}
+		if component != "media" {
+			return false
+		}
+		media = true
+	}
+	return false
+}
+
 // OpenOutboundOriginal opens the requested local original, following links as
 // for other user files. Do not clean away a '..' that comes after a symlink.
 func OpenOutboundOriginal(base, path string, maxBytes int64) (*os.File, os.FileInfo, error) {
 	if path == "" {
 		return nil, nil, errors.New("missing attachment path")
 	}
-	if strings.HasPrefix(path, "media/outbound/") {
+	if IsManagedOutboundPath(path) {
 		if base == "" {
 			return nil, nil, errors.New("attachment data root unavailable")
 		}

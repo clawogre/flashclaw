@@ -281,7 +281,7 @@ func (turn *artifactTurn) snapshot(ctx context.Context, directive artifact.Direc
 }
 
 func (turn *artifactTurn) openOriginal(name string) (*os.File, os.FileInfo, error) {
-	if strings.HasPrefix(name, "media/outbound/") {
+	if tools.IsManagedOutboundPath(name) {
 		if turn.dataRoot == nil {
 			return nil, nil, errors.New("attachment data root unavailable")
 		}

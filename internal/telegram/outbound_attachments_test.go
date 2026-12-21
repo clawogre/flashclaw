@@ -448,3 +448,22 @@ func TestFinalAttachmentTimeoutStillReportsUncertainty(t *testing.T) {
 		}
 	})
 }
+
+func TestOutboundPathSpellingSelectsDataDirectory(t *testing.T) {
+	ws, data := t.TempDir(), t.TempDir()
+	for _, item := range []struct{ root, body string }{{ws, "workspace version"}, {data, "data version"}} {
+		dir := filepath.Join(item.root, "media", "outbound")
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "report.txt"), []byte(item.body), 0600))
+	}
+	m := newMediaTransport(ws, nil)
+	m.dataDir = data
+	for _, name := range []string{"media/outbound/report.txt", "./media/outbound/report.txt", ".//media/./outbound//report.txt"} {
+		files, err := m.readOutboundAttachments(t.Context(), t.TempDir(), []outboundAttachment{{kind: "document", path: name}})
+		require.NoError(t, err, name)
+		require.Len(t, files, 1)
+		got, err := os.ReadFile(files[0].snapshot)
+		require.NoError(t, err)
+		require.Equal(t, "data version", string(got), name)
+	}
+}

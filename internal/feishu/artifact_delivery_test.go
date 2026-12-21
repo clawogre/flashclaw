@@ -964,3 +964,24 @@ func TestFeishuFileStatusNoticeFailureIsNotReplyFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestOutboundPathSpellingSelectsDataDirectory(t *testing.T) {
+	ws, data := t.TempDir(), t.TempDir()
+	for _, item := range []struct{ root, body string }{{ws, "workspace version"}, {data, "data version"}} {
+		dir := filepath.Join(item.root, "media", "outbound")
+		require.NoError(t, os.MkdirAll(dir, 0700))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "report.txt"), []byte(item.body), 0600))
+	}
+	root, err := os.OpenRoot(data)
+	require.NoError(t, err)
+	defer root.Close()
+	turn := artifactTurn{workspace: ws, dataRoot: root}
+	for _, name := range []string{"media/outbound/report.txt", "./media/outbound/report.txt", ".//media/./outbound//report.txt"} {
+		f, _, err := turn.openOriginal(name)
+		require.NoError(t, err, name)
+		got, err := io.ReadAll(f)
+		require.NoError(t, f.Close())
+		require.NoError(t, err)
+		require.Equal(t, "data version", string(got), name)
+	}
+}
