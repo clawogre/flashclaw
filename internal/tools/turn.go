@@ -159,7 +159,7 @@ var doNothing = Definition{
 }
 
 var telegramDefinitions = slices.Concat(definitions, []Definition{
-	doNothing, manageTicker, queryShell, telegramWait, telegramQuestion, getImage, importImage,
+	doNothing, manageTicker, queryShell, telegramWait, telegramQuestion, getImage, importImage, queryAttachment,
 })
 
 // WithDoNothing binds silent completion to the current turn.
@@ -213,9 +213,6 @@ func (t *TurnTools) Definitions() []Definition {
 func (t *TurnTools) definitions() []Definition {
 	if t.telegram && t.recoveryOwner == nil {
 		defs := slices.Clone(telegramDefinitions)
-		if slices.ContainsFunc(t.bound, func(tool turnTool) bool { return tool.def.Name == queryAttachment.Name }) {
-			defs = append(defs, queryAttachment)
-		}
 		for _, def := range []Definition{readMemoryDefinition, searchMemoryDefinition} {
 			if t.HasBaseTool(def.Name) {
 				defs = append(defs, def)

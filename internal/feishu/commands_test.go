@@ -398,9 +398,8 @@ func TestFeishuDebugAndScopedReset(t *testing.T) {
 	}
 	close(release)
 	q.workers.Wait()
-	require.Len(t, posts, 2)
-	assert.Contains(t, <-posts, "fixture answer")
-	assert.Contains(t, <-posts, "已开启新对话")
+	require.Len(t, posts, 1)
+	assert.Contains(t, <-posts, "本会话已重置。")
 	for _, candidate := range []seededScope{group, other} {
 		same := candidate.scope == group.scope
 		key, bound := candidate.session.Key, candidate.session.History

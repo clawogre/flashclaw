@@ -63,6 +63,26 @@ func (s scopedMediaGroups) SaveTelegramMediaGroup(ctx context.Context, key conve
 	return err
 }
 
+// Native redelivery checks receipts, not whether an old file is still on disk.
+func (s scopedMediaGroups) hasMember(ctx context.Context, key conversation.Key, userID int64, group string, message int) (bool, error) {
+	if key != s.session.Key || userID != s.userID {
+		return false, sqlite.ErrNotFound
+	}
+	native := strconv.Itoa(message)
+	bundle, parts, err := s.session.MediaBundle(ctx, native, "")
+	if err != nil || len(parts) == 0 {
+		return false, err
+	}
+	want := "group:" + group
+	if strings.HasPrefix(group, standaloneVideoPrefix) {
+		want = "message:" + native
+	}
+	if bundle != want {
+		return false, sqlite.ErrConflict
+	}
+	return true, nil
+}
+
 func (s scopedMediaGroups) LoadTelegramMediaGroup(ctx context.Context, key conversation.Key, userID int64, group string, message int) (conversation.MediaGroup, error) {
 	if key != s.session.Key || userID != s.userID {
 		return conversation.MediaGroup{}, sqlite.ErrNotFound

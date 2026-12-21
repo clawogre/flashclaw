@@ -99,6 +99,16 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 		// may already have a receipt for an earlier immutable input batch.
 		members = nil
 		for _, member := range a.members {
+			if groups, ok := media.scopedGroups(); ok && !member.recovered {
+				exists, err := groups.hasMember(ctx, key, a.userID, a.group, member.messageID)
+				if err != nil {
+					return conversation.MediaGroup{}, errMediaGroupDownload
+				}
+				if !exists {
+					members = append(members, member)
+				}
+				continue
+			}
 			prior, err := media.groups.LoadTelegramMediaGroup(ctx, key, a.userID, a.group, member.messageID)
 			if err != nil {
 				return conversation.MediaGroup{}, errMediaGroupDownload

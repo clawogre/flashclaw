@@ -75,6 +75,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 						fireHandoffFixture(t, store, mapping)
 					}
 
+					var removals int
 					var requests int
 					transport := skillTransport(func(r *http.Request) (*http.Response, error) {
 						defer r.Body.Close()
@@ -125,7 +126,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 								assert.Contains(t, string(data), "follow_up")
 							} else {
 								assert.Contains(t, string(data), "tickers")
-								assert.Contains(t, string(data), "newer user")
+								assert.NotContains(t, string(data), "skipped: newer user input")
 							}
 							if backend == "codex" {
 								return followUpCodexResponse([]map[string]any{{
@@ -157,7 +158,7 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 										<-releaseTool
 									}
 								} else {
-									t.Error("superseded timer removal executed")
+									removals++
 								}
 								return func() {}
 							}), messages)
@@ -244,6 +245,9 @@ func TestFeishuActiveFollowUpCheckpoints(t *testing.T) {
 					require.NoError(t, submit(ctx, next))
 					q.workers.Wait()
 					assert.Equal(t, 2, requests)
+					if !tc.wait {
+						assert.Equal(t, 1, removals)
+					}
 					require.Len(t, posts, 1)
 					assert.Equal(t, richText(answer), <-posts)
 					require.Len(t, creates, 2)

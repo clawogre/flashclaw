@@ -837,7 +837,7 @@ type tickerTestRequest struct {
 
 var telegramToolCatalogNames = []string{
 	"read_file", "write_file", "exec_shell", "load_skill", "do_nothing", "manage_ticker",
-	"query_shell", "wait_for", "ask_question", "get_image", "import_image",
+	"query_shell", "wait_for", "ask_question", "get_image", "import_image", "query_attachment",
 }
 
 func checkTelegramToolCatalog(t *testing.T, req tickerTestRequest) {

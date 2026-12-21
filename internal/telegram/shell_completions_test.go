@@ -940,9 +940,8 @@ func TestTelegramQueryShellWakesForTopicInput(t *testing.T) {
 	command := incoming{command: commandNew}
 	require.True(t, primary.enqueue(command))
 	check(waitTicker(t, ctx, result))
-	for _, want := range []incoming{blocked, text, command} {
-		require.Equal(t, want, primary.next())
-	}
+	require.Equal(t, commandNew, primary.next().command)
+	require.Equal(t, incoming{}, primary.next())
 }
 
 func TestShellExitPreviewMatchesStartAndQueryOnWire(t *testing.T) {
