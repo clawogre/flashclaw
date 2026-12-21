@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"flashclaw/internal/generatedid"
+	"flashclaw/internal/staging"
 )
 
 type WriteArgs struct {
@@ -104,11 +104,11 @@ func writeFile(workspace, dataDir string, a WriteArgs) (any, error) {
 		}
 	}
 
-	tmpName, tmp, err := openWriteTemp(parent)
+	tmp, err := staging.Create()
 	if err != nil {
 		return nil, fmt.Errorf("create temporary write file: %w", err)
 	}
-	defer func() { _ = parent.Remove(tmpName) }()
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	defer func() { _ = tmp.Close() }()
 	if _, err := io.WriteString(tmp, next); err != nil {
 		return nil, fmt.Errorf("write temporary file: %w", err)
@@ -137,17 +137,15 @@ func writeFile(workspace, dataDir string, a WriteArgs) (any, error) {
 	if err := target.recheck(path, parent); err != nil {
 		return nil, fmt.Errorf("write conflict: %w", err)
 	}
-	if a.Create {
-		// Link installs the already-written file without ever replacing an entry
-		// another process may have created since Lstat.
-		if err := parent.Link(tmpName, target.name); err != nil {
-			if errors.Is(err, fs.ErrExist) {
-				return nil, fmt.Errorf("write conflict: path is no longer missing: %w", err)
-			}
-			return nil, fmt.Errorf("install new file: %w", err)
+	published, err := staging.Publish(tmp.Name(), parent, target.name, !a.Create)
+	if err != nil {
+		if a.Create && errors.Is(err, fs.ErrExist) {
+			return nil, fmt.Errorf("write conflict: path is no longer missing: %w", err)
 		}
-	} else if err := parent.Rename(tmpName, target.name); err != nil {
-		return nil, fmt.Errorf("replace file: %w", err)
+		return nil, fmt.Errorf("publish file: %w", err)
+	}
+	if err := published.Close(); err != nil {
+		return nil, err
 	}
 	return writeResult{Version: versionToken(sha256.Sum256([]byte(next))), Created: a.Create}, nil
 }
@@ -258,15 +256,4 @@ func validVersionToken(s string) bool {
 		}
 	}
 	return true
-}
-
-func openWriteTemp(root *os.Root) (string, *os.File, error) {
-	for range 4 {
-		name := generatedid.New(generatedid.TempFile)
-		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if !errors.Is(err, fs.ErrExist) {
-			return name, f, err
-		}
-	}
-	return "", nil, errors.New("could not allocate a temporary file")
 }
