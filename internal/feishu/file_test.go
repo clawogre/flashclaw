@@ -20,6 +20,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/generatedid"
 	"flashclaw/internal/storage/sqlite"
 )
 
@@ -643,9 +644,10 @@ func TestFeishuFileStreamsBeforeEOF(t *testing.T) {
 			}
 
 			pattern := filepath.Join(dir, "media", "inbound", "*")
-			partials, err := filepath.Glob(filepath.Join(pattern, ".partial-*"))
+			partials, err := filepath.Glob(filepath.Join(pattern, "tmp_*"))
 			require.NoError(t, err)
 			require.Len(t, partials, 1)
+			require.True(t, generatedid.Valid(generatedid.TempFile, filepath.Base(partials[0])))
 			bytes, err := os.ReadFile(partials[0])
 			require.NoError(t, err)
 			require.Equal(t, first, string(bytes))

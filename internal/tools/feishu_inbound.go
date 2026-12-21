@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
@@ -10,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"flashclaw/internal/generatedid"
 )
 
 // ValidFeishuInboundName accepts a single filename that can be preserved verbatim.
@@ -75,7 +76,7 @@ func publishInbound(inbound *os.Root, at time.Time, name string, src io.Reader, 
 		}
 	}()
 
-	stage := ".partial-" + rand.Text()
+	stage := generatedid.New(generatedid.TempFile)
 	if strings.EqualFold(stage, name) {
 		return "", errors.New("inbound file staging name collision")
 	}

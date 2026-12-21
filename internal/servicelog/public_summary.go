@@ -2,9 +2,10 @@ package servicelog
 
 import (
 	"context"
-	"crypto/rand"
 
 	"go.uber.org/zap"
+
+	"flashclaw/internal/generatedid"
 )
 
 // PublicSummary is metadata only. It can follow an accepted segment into a
@@ -17,14 +18,14 @@ func NewPublicSummary(ctx context.Context) PublicSummary {
 	if logger == nil || !logger.Core().Enabled(zap.DebugLevel) {
 		return PublicSummary{}
 	}
-	return PublicSummary{logger.With(zap.String("turn_id", turn), zap.String("summary_id", rand.Text()))}
+	return PublicSummary{logger.With(zap.String("turn_id", turn), zap.String("summary_id", generatedid.New(generatedid.Summary)))}
 }
 
 func (a *InferenceAttempt) PublicSummary(index int) PublicSummary {
 	if !a.DebugEnabled() {
 		return PublicSummary{}
 	}
-	return PublicSummary{a.log.With(zap.String("summary_id", rand.Text()), zap.Int("summary_index", index))}
+	return PublicSummary{a.log.With(zap.String("summary_id", generatedid.New(generatedid.Summary)), zap.Int("summary_index", index))}
 }
 
 func (s PublicSummary) Enabled() bool { return s.log != nil }

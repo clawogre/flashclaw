@@ -3,7 +3,6 @@ package vision
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"flashclaw/internal/generatedid"
 )
 
 var (
@@ -190,7 +191,7 @@ func publishImage(root *os.Root, id string, body []byte) error {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	temp := filepath.Join(shard, ".tmp-"+rand.Text())
+	temp := filepath.Join(shard, generatedid.New(generatedid.TempFile))
 	f, err := root.OpenFile(temp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return err

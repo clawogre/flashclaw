@@ -2,7 +2,6 @@ package servicelog
 
 import (
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,8 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+
+	"flashclaw/internal/generatedid"
 )
 
 type logContextKey struct{}
@@ -76,7 +77,7 @@ func WithRequest(ctx context.Context) context.Context {
 	if logger == nil {
 		return ctx
 	}
-	return context.WithValue(ctx, requestLogKey{}, &requestAttempts{id: rand.Text()})
+	return context.WithValue(ctx, requestLogKey{}, &requestAttempts{id: generatedid.New(generatedid.Request)})
 }
 
 // InferenceAttempt describes a single dispatch, including its protocol frames.
@@ -101,7 +102,7 @@ func StartInference(ctx context.Context, backend, operation, model string, bodyB
 	}
 	request, _ := ctx.Value(requestLogKey{}).(*requestAttempts)
 	if request == nil {
-		request = &requestAttempts{id: rand.Text()}
+		request = &requestAttempts{id: generatedid.New(generatedid.Request)}
 	}
 	turnID, _ := ctx.Value(turnLogKey{}).(string)
 	log := logger.With(zap.String("turn_id", turnID), zap.String("request_id", request.id),

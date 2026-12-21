@@ -1,7 +1,6 @@
 package tools
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -10,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"flashclaw/internal/generatedid"
 )
 
 type WriteArgs struct {
@@ -261,7 +262,7 @@ func validVersionToken(s string) bool {
 
 func openWriteTemp(root *os.Root) (string, *os.File, error) {
 	for range 4 {
-		name := ".flashclaw-write-" + rand.Text()
+		name := generatedid.New(generatedid.TempFile)
 		f, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 		if !errors.Is(err, fs.ErrExist) {
 			return name, f, err

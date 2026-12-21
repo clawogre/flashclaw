@@ -20,6 +20,10 @@ const (
 	Menu            Kind = "mnu"
 	Session         Kind = "ses"
 	AttachmentBatch Kind = "atb"
+	Request         Kind = "req"
+	Summary         Kind = "sum"
+	ImportBatch     Kind = "imp"
+	TempFile        Kind = "tmp"
 
 	bodyPattern = `[A-Za-z0-9_-]{16}`
 	JobPattern  = `^(` + string(Job) + `_` + bodyPattern + `|[A-Z2-7]{26,})$`
