@@ -49,7 +49,11 @@ func (b bot) reportModelFailure(ctx context.Context, in incoming, key conversati
 	case errors.Is(ctx.Err(), context.DeadlineExceeded):
 		reason = "deadline_exceeded"
 	}
-	timestamp := turnprogress.LogTurnError(b.logger, "Feishu turn failed", err, modelFailureDiagnostic, reason, time.Now())
+	diagnostic := modelFailureDiagnostic
+	if reason == "compaction_failed" {
+		diagnostic = detail
+	}
+	timestamp := turnprogress.LogTurnError(b.logger, "Feishu turn failed", err, diagnostic, reason, time.Now())
 	if canceled || b.notice == nil {
 		return
 	}

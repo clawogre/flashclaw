@@ -1108,6 +1108,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 	s := model.NewInferenceLines(body, 8192, maxSSEEventBytes, unbounded)
 	var frame, deltas strings.Builder
 	refused := false
+	var items compactionItems
 	for s.Scan() {
 		line := string(s.Bytes())
 		if line != "" {
@@ -1155,7 +1156,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				options.generation.CompletionStarted()
 			}
 		}
-		if options.compaction && hasNonTextOutput(ev.Type, data) {
+		if options.compaction && items.hasNonTextOutput(ev.Type, data) {
 			return completion{}, sseNonTextCompaction
 		}
 		switch ev.Type {

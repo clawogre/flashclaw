@@ -31,6 +31,16 @@ func (f summaryTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	return f(r)
 }
 
+const reasoningFrames = `data: {"type":"response.output_item.added","output_index":0,"item":{"type":"reasoning","id":"r"}}
+
+data: {"type":"response.content_part.added","output_index":0,"item_id":"r","part":{"type":"reasoning_text"}}
+
+data: {"type":"response.content_part.done","output_index":0,"item_id":"r","part":{"type":"reasoning_text","text":"ignored fixture"}}
+
+data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"r","status":"completed"}}
+
+`
+
 func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 	const (
 		transcript = `{"previous_summary":"earlier decision","turns":[{"user":"Review \"<chunk>\"\n雪","assistant":"","unfinished":true}]}`
@@ -53,6 +63,9 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		largeRollup  string
 	}{
 		{name: "complete", events: delta, output: []map[string]any{{"type": "reasoning", "id": "rs_1"}, text}, want: "compact facts"},
+		{name: "reasoning then summary", events: reasoningFrames, output: []map[string]any{text}, want: "compact facts"},
+		{name: "reasoning then memory", memory: true, events: reasoningFrames, output: []map[string]any{text}, want: "compact facts"},
+		{name: "part outside reasoning item", events: strings.Replace(reasoningFrames, `"type":"reasoning","id":"r"`, `"type":"message","role":"assistant","id":"r"`, 1), output: []map[string]any{text}, protocol: true},
 		{name: "incomplete", events: delta + "data: {\"type\":\"response.incomplete\"}\n\n", protocol: true},
 		{name: "HTTP context limit", status: http.StatusBadRequest, events: `{"error":{"code":"context_length_exceeded","message":"private diagnostic"}}`, tooLarge: true},
 		{name: "HTTP request body limit", status: http.StatusRequestEntityTooLarge, events: `private diagnostic`, tooLarge: true},
@@ -273,6 +286,7 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 				}
 				_, answer, _ := strings.Cut(dataURL, ",")
 				if backend == "codex" {
+					_, _ = fmt.Fprint(w, reasoningFrames)
 					emitCompletion(w, followUpTestAnswer(answer))
 				} else {
 					if _, err := fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","content":%q},"finish_reason":"stop"}]}`, answer); err != nil {
@@ -320,4 +334,40 @@ func TestCompactionSendsOnlyTypedImageAttachments(t *testing.T) {
 			require.Equal(t, 1, generations)
 		})
 	}
+}
+
+func TestResponsesAutomaticCompactionWithReasoning(t *testing.T) {
+	ctx := t.Context()
+	key := conversation.Key{ChatID: 42}
+	_, channels := storetest.Open(t, t.TempDir())
+	history := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
+	prior, err := history.BeginTurn(ctx, key, strings.Repeat("雪", 201000))
+	require.NoError(t, err)
+	require.NoError(t, history.FinalizeUnfinishedEpochTurn(ctx, key, prior))
+	compactions := 0
+	p := syntheticCodex(t, false, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Instructions string
+			Input        json.RawMessage
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&body))
+		if body.Instructions == conversation.CompactionPrompt {
+			compactions++
+			_, _ = fmt.Fprint(w, reasoningFrames)
+			emitCompletion(w, followUpTestAnswer("saved facts"))
+			return
+		}
+		require.Contains(t, string(body.Input), "saved facts")
+		emitCompletion(w, followUpTestAnswer("ok"))
+	})
+	sess := conversation.New(p, history, key)
+	for _, msg := range []string{"new question", "next question"} {
+		got, err := sess.Reply(ctx, msg)
+		require.NoError(t, err)
+		require.Equal(t, "ok", got)
+	}
+	state, err := history.LoadContext(ctx, key)
+	require.NoError(t, err)
+	require.Equal(t, "saved facts", state.Summary)
+	require.Equal(t, 1, compactions)
 }
