@@ -367,14 +367,19 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 		}
 		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 	}
+	if p.connection.Backend == "ark-agent-plan" {
+		backend, err := codex.NewArkPlanModel(name, prompt, params.ReasoningEffort, strings.TrimSpace(p.connection.APIKey))
+		if err != nil {
+			return nil, err
+		}
+		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
+	}
 	var backend *model.OpenAI
 	switch {
 	case p.copilot != nil:
 		backend = p.copilot.NewModel(name, prompt)
 	case p.gemini != nil:
 		backend, err = p.gemini.NewModel(name, prompt)
-	case p.connection.Backend == "ark-agent-plan":
-		backend, err = model.NewArkPlanInference(name, strings.TrimSpace(p.connection.APIKey), prompt, nil)
 	default:
 		backend, err = model.NewOpenAI(strings.TrimSpace(p.connection.BaseURL), name, strings.TrimSpace(p.connection.APIKey), prompt, nil)
 	}

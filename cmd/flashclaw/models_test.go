@@ -591,21 +591,22 @@ func TestArkPlanProvider(t *testing.T) {
 		switch r.URL.Host {
 		case "ark.cn-beijing.volces.com":
 			calls = append(calls, "inference")
-			assert.Equal(t, "/api/plan/v3/chat/completions", r.URL.Path)
+			assert.Equal(t, "/api/plan/v3/responses", r.URL.Path)
 			assert.Equal(t, "Bearer fixture-plan", r.Header.Get("Authorization"))
 			assert.Empty(t, r.Header.Get("X-Date"))
 			assert.Contains(t, string(body), `"model":"`+wantInferenceModel+`"`)
 			if wantInferenceModel == "manual" {
-				assert.Contains(t, string(body), `"reasoning_effort":"max"`)
+				assert.Contains(t, string(body), `"reasoning":{"effort":"max"}`)
 			} else {
-				assert.NotContains(t, string(body), "reasoning_effort")
+				assert.NotContains(t, string(body), `"reasoning"`)
 			}
 			if redirectInference {
 				w.Header().Set("Location", "https://redirect.invalid/")
 				w.WriteHeader(http.StatusTemporaryRedirect)
 				break
 			}
-			reply = `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"fixture reply"}}]}`
+			w.Header().Set("Content-Type", "text/event-stream")
+			reply = `data: {"type":"response.completed","response":{"status":"completed","model":"server-alias","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture reply"}]}]}}` + "\n\n"
 		case "ark.cn-beijing.volcengineapi.com":
 			action := r.URL.Query().Get("Action")
 			calls = append(calls, action)
@@ -748,6 +749,77 @@ func TestArkPlanProvider(t *testing.T) {
 	_, err = selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture prompt"}})
 	require.ErrorContains(t, err, "307")
 	assert.Equal(t, []string{"inference", "inference"}, calls[len(calls)-2:])
+}
+
+// Use three distinct model routes. Changing Ark inference must not redirect a
+// separately configured compactor or turn a compatible memory model into Responses.
+func TestMixedArkResponsesAndChatEndpoints(t *testing.T) {
+	const terminal = `data: {"type":"response.completed","response":{"status":"completed","model":"server-alias","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"accepted"}]}]}}` + "\n\n"
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/responses", r.URL.Path)
+		assert.Equal(t, "Bearer synthetic-summary", r.Header.Get("Authorization"))
+		var req struct {
+			Model     string
+			Reasoning map[string]string
+		}
+		if !assert.NoError(t, json.NewDecoder(r.Body).Decode(&req)) {
+			return
+		}
+		assert.Equal(t, "compact", req.Model)
+		assert.Equal(t, "high", req.Reasoning["effort"])
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, err := io.WriteString(w, terminal)
+		assert.NoError(t, err)
+	}))
+	defer proxy.Close()
+	old := http.DefaultTransport
+	t.Cleanup(func() { http.DefaultTransport = old })
+	var paths []string
+	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		var req struct {
+			Model     string
+			Reasoning map[string]string
+			Effort    string `json:"reasoning_effort"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			return nil, err
+		}
+		w := httptest.NewRecorder()
+		paths = append(paths, r.URL.Path)
+		switch r.URL.Hostname() {
+		case "ark.cn-beijing.volces.com":
+			assert.Equal(t, "/api/plan/v3/responses", r.URL.Path)
+			assert.Equal(t, "Bearer synthetic-plan", r.Header.Get("Authorization"))
+			assert.Equal(t, "dialog", req.Model)
+			assert.Equal(t, "max", req.Reasoning["effort"])
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, terminal)
+		case "memory.invalid":
+			assert.Equal(t, "/v1/chat/completions", r.URL.Path)
+			assert.Equal(t, "Bearer synthetic-memory", r.Header.Get("Authorization"))
+			assert.Equal(t, "extract", req.Model)
+			assert.Equal(t, "low", req.Effort)
+			_, _ = io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"memory fixture"}}]}`)
+		default:
+			return nil, fmt.Errorf("unexpected fixture endpoint: %s", r.URL.Hostname())
+		}
+		return w.Result(), nil
+	})
+	cfg := config.Config{Providers: map[string]config.Provider{"plan": {Backend: "ark-agent-plan", APIKey: "synthetic-plan"}, "proxy": {Backend: "a-proxy", BaseURL: proxy.URL + "/v1", APIKey: "synthetic-summary"}, "compat": {Backend: "openai-compatible", BaseURL: "https://memory.invalid/v1", APIKey: "synthetic-memory"}}, Model: config.Model{Ref: "plan/dialog", ReasoningEffort: "max"}, SummaryModel: &config.Model{Ref: "proxy/compact", ReasoningEffort: "high"}, MemoryModel: &config.Model{Ref: "compat/extract", ReasoningEffort: "low"}}
+	models, err := modelsFromConfig(cfg, "", nil, nil)
+	require.NoError(t, err)
+	ctx := t.Context()
+	got, err := models.Complete(ctx, []conversation.Message{{Role: "user", Content: "hello"}})
+	require.NoError(t, err)
+	require.Equal(t, "accepted", got)
+	got, err = models.Summarize(ctx, "fixture")
+	require.NoError(t, err)
+	require.Equal(t, "accepted", got)
+	got, err = models.SummarizeMemory(ctx, "day", "notes")
+	require.NoError(t, err)
+	require.Equal(t, "memory fixture", got)
+	require.Equal(t, []string{"/api/plan/v3/responses", "/v1/chat/completions"}, paths)
 }
 
 func TestXProxyProviderAssembly(t *testing.T) {

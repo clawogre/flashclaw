@@ -13,10 +13,6 @@ func TestProviderInferenceRequestTimeouts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 5*time.Minute, openAI.http.Timeout)
 
-	ark, err := NewArkPlanInference("fixture-model", "fixture-key", "", nil)
-	require.NoError(t, err)
-	assert.Equal(t, 5*time.Minute, ark.http.Timeout)
-
 	gemini, err := NewGemini(geminiFixtureKey, nil)
 	require.NoError(t, err)
 	assert.Equal(t, InferenceRequestTimeout, gemini.http.Timeout)

@@ -1,0 +1,92 @@
+package codex
+
+import (
+	"bytes"
+	"encoding/json"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	"flashclaw/internal/conversation"
+	"flashclaw/internal/storage/sqlite/storetest"
+)
+
+func TestArkResponsesRoundTrip(t *testing.T) {
+	ctx := t.Context()
+	key := conversation.Key{ChatID: 22}
+	_, ch := storetest.Open(t, t.TempDir())
+	images := storetest.Bind(t, ch, storetest.TelegramIdentity(key), key).Images
+	var fixture bytes.Buffer
+	require.NoError(t, png.Encode(&fixture, image.NewGray(image.Rect(0, 0, 4, 4))))
+	id, err := images.Put(ctx, &fixture)
+	require.NoError(t, err)
+	ctx = conversation.WithImageStore(ctx, images)
+	var public []string
+	ctx = conversation.WithReasoningSummarySink(ctx, func(s string) { public = append(public, s) })
+	p, err := NewArkPlanModel("fixture-model", "chat instructions", "max", "fixture-plan-key")
+	require.NoError(t, err)
+	tool := new(countTool)
+	p.tools = tool
+	round := 0
+	p.endpoint.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		round++
+		require.Equal(t, "https://ark.cn-beijing.volces.com/api/plan/v3/responses", r.URL.String())
+		require.Equal(t, "Bearer fixture-plan-key", r.Header.Get("Authorization"))
+		require.Empty(t, r.Header.Get("ChatGPT-Account-Id"))
+		require.Equal(t, "text/event-stream", r.Header.Get("Accept"))
+		var req struct {
+			Model, Instructions string
+			Reasoning           map[string]string
+			Input               json.RawMessage
+			Tools               []json.RawMessage
+			Stream              bool
+			Store               *bool
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		require.Equal(t, "fixture-model", req.Model)
+		require.Equal(t, "max", req.Reasoning["effort"])
+		require.True(t, req.Stream)
+		require.NotNil(t, req.Store)
+		require.False(t, *req.Store)
+		w := httptest.NewRecorder()
+		switch round {
+		case 1:
+			require.NotEmpty(t, req.Tools)
+			require.Contains(t, string(req.Input), "data:image/png;base64,")
+			require.Equal(t, "auto", req.Reasoning["summary"])
+			emitCompletion(w, map[string]any{"type": "reasoning", "id": "r1", "summary": []any{}, "content": []map[string]string{{"type": "reasoning_text", "text": "ignored-fixture"}}, "encrypted_content": "opaque-fixture"}, functionCall("one", "read_file", "{}"))
+		case 2:
+			require.Empty(t, public)
+			require.Contains(t, string(req.Input), `"type":"function_call_output"`)
+			require.Contains(t, string(req.Input), `"call_id":"one"`)
+			require.Contains(t, string(req.Input), "opaque-fixture")
+			require.NotContains(t, string(req.Input), "ignored-fixture")
+			emitCompletion(w, map[string]any{"type": "reasoning", "id": "r2", "summary": []map[string]string{{"type": "summary_text", "text": "public fixture"}}}, followUpTestAnswer("done"))
+		case 3, 4:
+			require.Empty(t, req.Tools)
+			require.Contains(t, string(req.Input), "data:image/png;base64,")
+			require.NotContains(t, req.Reasoning, "summary")
+			emitCompletion(w, followUpTestAnswer("fixture facts"))
+		default:
+			t.Fatalf("unexpected inference request %d", round)
+		}
+		return w.Result(), nil
+	})
+	got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "read fixture", ImageIDs: []string{id}}})
+	require.NoError(t, err)
+	require.Equal(t, "done", got)
+	require.Equal(t, []string{"public fixture"}, public)
+	require.EqualValues(t, 1, tool.invocations.Load())
+	got, err = p.SummarizeWithImages(ctx, "compact", []string{id})
+	require.NoError(t, err)
+	require.Equal(t, "fixture facts", got)
+	got, err = p.SummarizeDailyMemoryWithImages(ctx, "extract", []string{id})
+	require.NoError(t, err)
+	require.Equal(t, "fixture facts", got)
+	require.Equal(t, 4, round)
+}

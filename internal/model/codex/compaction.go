@@ -48,7 +48,7 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 		"instructions": prompt,
 		"input":        []inputItem{userInput(transcript)},
 	}
-	if m.local == nil {
+	if m.endpoint == nil || m.endpoint.backend == arkPlanBackend {
 		req["store"] = false
 	}
 	var imageParts map[int][]vision.ModelImage

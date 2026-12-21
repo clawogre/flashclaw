@@ -27,10 +27,14 @@ const (
 	defaultLocalBaseURL = "http://127.0.0.1:8321/v1"
 	xProxyBackend       = "x-proxy"
 	aProxyBackend       = "a-proxy"
+	arkPlanBackend      = "ark-agent-plan"
 )
 
 // LocalProxy connects to a loopback Responses API.
-type LocalProxy struct {
+type LocalProxy struct{ *responsesEndpoint }
+
+// responsesEndpoint sends Responses requests without Codex OAuth session state.
+type responsesEndpoint struct {
 	baseURL, backend, apiKey string
 	http                     *http.Client
 }
@@ -51,6 +55,19 @@ func NewAProxy(baseURL, apiKey string) (*LocalProxy, error) {
 		return nil, errors.New("a-proxy api_key must not contain spaces")
 	}
 	return newLocalProxy(aProxyBackend, baseURL, apiKey)
+}
+
+// NewArkPlanModel uses only the plan inference key at the fixed HTTPS endpoint.
+// Catalog and usage requests have a separate IAM-authenticated client.
+func NewArkPlanModel(name, prompt, effort, key string) (*Model, error) {
+	if key == "" || strings.ContainsAny(key, "\r\n") {
+		return nil, errors.New("invalid Ark Agent Plan inference key")
+	}
+	p := responsesEndpoint{
+		backend: arkPlanBackend, baseURL: "https://ark.cn-beijing.volces.com/api/plan/v3", apiKey: key,
+		http: &http.Client{Timeout: model.InferenceRequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+	}
+	return p.NewModel(name, prompt, effort)
 }
 
 func newLocalProxy(backend, baseURL, apiKey string) (*LocalProxy, error) {
@@ -82,7 +99,7 @@ func newLocalProxy(backend, baseURL, apiKey string) (*LocalProxy, error) {
 	if u.Host != authority {
 		return nil, invalidURL()
 	}
-	return &LocalProxy{
+	return &LocalProxy{&responsesEndpoint{
 		baseURL: strings.TrimSuffix(u.String(), "/"),
 		backend: backend, apiKey: apiKey,
 		http: &http.Client{
@@ -91,19 +108,19 @@ func newLocalProxy(backend, baseURL, apiKey string) (*LocalProxy, error) {
 				return http.ErrUseLastResponse
 			},
 		},
-	}, nil
+	}}, nil
 }
 
-func (p *LocalProxy) NewModel(name, prompt, reasoningEffort string) (*Model, error) {
+func (p *responsesEndpoint) NewModel(name, prompt, reasoningEffort string) (*Model, error) {
 	m, err := newResponsesModel(name, prompt, reasoningEffort)
 	if err != nil {
 		return nil, err
 	}
-	m.local = p
+	m.endpoint = p
 	return m, nil
 }
 
-func (p *LocalProxy) request(ctx context.Context, method, path, accept string, body io.Reader) (*http.Response, error) {
+func (p *responsesEndpoint) request(ctx context.Context, method, path, accept string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, p.baseURL+path, body)
 	if err != nil {
 		return nil, fmt.Errorf("construct %s request", p.backend)

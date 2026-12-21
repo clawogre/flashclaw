@@ -32,12 +32,7 @@ const (
 
 // OpenAI runs the shared completion and tool loop for Chat Completions and its provider adapters.
 type OpenAI struct {
-	// The Agent Plan dedicated endpoint's reasoning_content semantics are only
-	// inferred from the generic Ark Chat API, not a confirmed user-displayable
-	// summary contract. Like the local proxy, it is never surfaced as a public
-	// reasoning entry until the endpoint documents such a field.
 	reasoningEffort  string
-	arkPlan          bool
 	gemini           *Gemini
 	copilot          *CopilotSession
 	copilotInference *copilotInference
@@ -83,16 +78,6 @@ func NewOpenAI(baseURL, name, key, prompt string, client *http.Client) (*OpenAI,
 	c.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return &OpenAI{endpoint: base.JoinPath("chat", "completions").String(), name: name, key: key, prompt: prompt, http: &c,
 		textCounter: texttokens.ForOpenAI(base, name)}, nil
-}
-
-// NewArkPlanInference connects only to the dedicated Ark Agent Plan inference endpoint.
-func NewArkPlanInference(name, key, prompt string, client *http.Client) (*OpenAI, error) {
-	p, err := NewOpenAI("https://ark.cn-beijing.volces.com/api/plan/v3", name, key, prompt, client)
-	if err != nil {
-		return nil, err
-	}
-	p.arkPlan = true
-	return p, nil
 }
 
 // TextCounter provides the local text counter for this endpoint and model.
@@ -836,10 +821,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.key)
 	compaction := operation == "model.compaction"
-	backend := "openai-compatible"
-	if p.arkPlan {
-		backend = "ark-agent-plan"
-	}
+	const backend = "openai-compatible"
 	var attempt *servicelog.InferenceAttempt
 	generation := tracing.StartGeneration(ctx, backend, operation, p.name, body)
 	phase := "request"
@@ -863,19 +845,15 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	defer cancel(nil)
 	attempt = servicelog.StartInference(dispatch, backend, operation, p.name, len(body), imageCount)
 	req = req.WithContext(requestCtx)
-	if !p.arkPlan {
-		logOpenAIJSONBody(attempt, "request", req.Header.Get("Content-Type"), body, nil, false)
-	}
+	logOpenAIJSONBody(attempt, "request", req.Header.Get("Content-Type"), body, nil, false)
 	resp, err := p.http.Do(req)
 	if err != nil {
-		if !p.arkPlan {
-			outcome := "no_response"
-			if resp != nil {
-				attempt.HTTP(resp.StatusCode)
-				outcome = "response_unavailable"
-			}
-			attempt.JSONFailure("transport", outcome, err)
+		outcome := "no_response"
+		if resp != nil {
+			attempt.HTTP(resp.StatusCode)
+			outcome = "response_unavailable"
 		}
+		attempt.JSONFailure("transport", outcome, err)
 		generation.Interrupted(err)
 		if requestCtx.Err() != nil {
 			return choice, requestCtx.Err()
@@ -895,17 +873,12 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		timer := time.AfterFunc(errorBodyTimeout, func() { cancel(context.DeadlineExceeded) })
 		b, readErr := ReadProviderErrorBody(resp, maxResponseBytes)
 		timer.Stop()
-		if !p.arkPlan {
-			logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, readErr, len(b) > maxResponseBytes)
-		}
+		logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, readErr, len(b) > maxResponseBytes)
 		if readErr != nil {
 			generation.Interrupted(readErr)
 			generation.Interrupted(context.Cause(req.Context()))
 		}
 		withDiagnostic := func(cause error) error {
-			if p.arkPlan {
-				return cause
-			}
 			if readErr != nil || len(b) <= maxResponseBytes {
 				return WithProviderDiagnostic(cause, string(b), readErr, maxResponseBytes)
 			}
@@ -962,9 +935,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		response = io.LimitReader(response, maxResponseBytes+1)
 	}
 	b, err := io.ReadAll(response)
-	if !p.arkPlan {
-		logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, err, !unbounded && len(b) > maxResponseBytes)
-	}
+	logOpenAIJSONBody(attempt, "response", resp.Header.Get("Content-Type"), b, err, !unbounded && len(b) > maxResponseBytes)
 	if err != nil {
 		generation.Interrupted(err)
 		generation.Interrupted(requestCtx.Err())
@@ -986,13 +957,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		err = json.Unmarshal(b, &result)
 	}
 	if err != nil {
-		if !p.arkPlan {
-			logOpenAIDecodeFailure(attempt, b, err)
-		}
+		logOpenAIDecodeFailure(attempt, b, err)
 		return choice, errors.New("invalid model response")
 	}
-	// TODO: map any plan-specific counters once the plan endpoint documents
-	// them. Standard Chat Completions counters are read when present.
 	attempt.Usage(result.Usage)
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
@@ -1002,7 +969,7 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 		return choice, err
 	}
 	err = validate(choice)
-	if err != nil && !p.arkPlan {
+	if err != nil {
 		attempt.JSONFailure("validate_response", "response_rejected", errors.New(redactOpenAIString(err.Error(), "content", 0)))
 	}
 	return choice, err
