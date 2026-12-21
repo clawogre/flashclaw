@@ -96,7 +96,7 @@ func TestFeishuCommandClassification(t *testing.T) {
 	})
 }
 
-func TestFeishuCommandsWakeWaitWithoutChangingOrder(t *testing.T) {
+func TestFeishuResetCancelsWaitAndDropsOldImage(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		first := incoming{chat: "oc_private", id: "om_first", text: "wait", privateAuthorized: true}
 		image := incoming{chat: first.chat, id: "om_image", image: true, privateAuthorized: true}
@@ -114,7 +114,7 @@ func TestFeishuCommandsWakeWaitWithoutChangingOrder(t *testing.T) {
 				ctx = ctx.(queuedTurnContext).withTurnInput(ctx, scopeFor(fixtureConfig, in), turnInputOptions{})
 				result <- tools.ForTurn(ctx, nil).Execute(ctx, "wait_for", "{}").Output
 				batch, err := conversation.TakeFollowUps(ctx)
-				assert.NoError(t, err)
+				assert.ErrorIs(t, err, context.Canceled)
 				assert.Empty(t, batch)
 				select {
 				case <-release:
@@ -132,12 +132,11 @@ func TestFeishuCommandsWakeWaitWithoutChangingOrder(t *testing.T) {
 		require.NoError(t, q.submit(t.Context(), command))
 		synctest.Wait()
 		require.Len(t, result, 1)
-		assert.JSONEq(t, `{"reason":"command"}`, <-result)
-		require.Len(t, order, 1)
+		assert.JSONEq(t, `{"error":"tool call canceled"}`, <-result)
+		require.Len(t, order, 2)
 		close(release)
 		q.workers.Wait()
 		assert.Equal(t, first.id, <-order)
-		assert.Equal(t, image.id, <-order)
 		assert.Equal(t, command.id, <-order)
 	})
 }

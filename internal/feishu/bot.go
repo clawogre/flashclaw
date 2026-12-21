@@ -970,6 +970,7 @@ func (b bot) startInboxWithIntake(ctx, intake context.Context, observeStop func(
 	}
 	q.questions = b.questions
 	q.debug = b.debugCommand
+	q.control = b.turn
 	q.handleTimer = b.timerTurn
 	if b.shellPost != nil {
 		q.handleShell = b.shellCompletionTurn

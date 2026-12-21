@@ -74,6 +74,8 @@ type inbox struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	handle    func(context.Context, incoming)
+	control   func(context.Context, incoming)
+	controls  map[feishuScope][]incoming
 	questions *questions
 	debug     func(context.Context, incoming, debugSnapshot)
 	recent    map[feishuScope]laneDebug
@@ -97,7 +99,7 @@ type inbox struct {
 func newInbox(ctx context.Context, cfg config.Feishu, handle func(context.Context, incoming)) *inbox {
 	ctx, cancel := context.WithCancel(ctx)
 	return &inbox{cfg: cfg, ctx: ctx, intake: ctx, cancel: cancel, handle: handle, capacity: make(chan struct{}, 1),
-		recent: make(map[feishuScope]laneDebug), debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
+		controls: make(map[feishuScope][]incoming), recent: make(map[feishuScope]laneDebug), debugging: make(map[feishuScope]bool), lanes: make(map[feishuScope]*lane), seen: make(map[admissionKey]struct{})}
 }
 
 type queuedMessageEvent struct {
@@ -157,6 +159,22 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	if in.command == chatcommands.Debug && q.debug != nil {
 		return q.submitDebug(in, key)
 	}
+	if in.command.OutOfBand() && q.control != nil {
+		if !(bot{cfg: q.cfg}).authorizes(scope) || (!in.privateAuthorized && !in.group) {
+			return nil
+		}
+		pending, running := q.controls[scope]
+		if len(pending) >= maxPerChat || (!running && len(q.controls) >= maxActiveChats) {
+			return errBusy
+		}
+		q.seen[key] = struct{}{}
+		q.controls[scope] = append(pending, in)
+		event = q.messageEvent(scope, in.id, "admission", "control")
+		if !running {
+			q.workers.Go(func() { q.runControls(scope) })
+		}
+		return nil
+	}
 	l := q.lanes[scope]
 	reset := in.command == chatcommands.New && (in.privateAuthorized || in.group) && (bot{cfg: q.cfg}).authorizes(scope)
 	if reset && l != nil {
@@ -187,6 +205,30 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 	q.enqueue(scope, laneWork{message: in})
 	event = q.messageEvent(scope, in.id, "admission", "enqueued")
 	return nil
+}
+
+// runControls preserves ordering between a menu and its callbacks, independent
+// of the model lane. Admission and worker retirement use the same lock.
+func (q *inbox) runControls(scope feishuScope) {
+	for {
+		q.mu.Lock()
+		pending := q.controls[scope]
+		if len(pending) == 0 {
+			delete(q.controls, scope)
+			q.mu.Unlock()
+			return
+		}
+		in := pending[0]
+		pending[0] = incoming{}
+		q.controls[scope] = pending[1:]
+		q.mu.Unlock()
+		if q.ctx.Err() == nil {
+			q.control(q.ctx, in)
+		}
+		q.mu.Lock()
+		q.complete(admissionKey{scope: scope, id: in.id})
+		q.mu.Unlock()
+	}
 }
 
 func (q *inbox) tryAdmitTimer(ctx context.Context, wake tickerWake) bool {

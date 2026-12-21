@@ -25,7 +25,8 @@ type topicInbox struct {
 	albumRing    [albumRecentSize]string
 	albumNext    int
 	// A coalesced admission signal for the worker or its active wait.
-	arrived chan struct{}
+	arrived  chan struct{}
+	controls chan incoming
 
 	// The worker holds the first item that needs separate handling here.
 	pending incoming
@@ -34,7 +35,7 @@ type topicInbox struct {
 
 func newTopicInbox() *topicInbox {
 	q := &topicInbox{
-		items: make([]incoming, 0, topicQueue), arrived: make(chan struct{}, 1),
+		items: make([]incoming, 0, topicQueue), arrived: make(chan struct{}, 1), controls: make(chan incoming, topicQueue),
 	}
 	q.debugPhase(debugIdle)
 	return q
@@ -64,6 +65,14 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		q.recentAlbums = nil
 	}
 	item.generation = q.generation
+	if item.command.OutOfBand() {
+		select {
+		case q.controls <- item:
+			return inboxAccepted
+		default:
+			return inboxFull
+		}
+	}
 	if q.lifetime != nil && item.isUserInput() {
 		q.arrival++
 		item.arrival = q.arrival

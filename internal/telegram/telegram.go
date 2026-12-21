@@ -754,6 +754,37 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 	var active *pendingQuestion
 	tickers := tickersIn(ctx)
 	completions := shellCompletionsIn(ctx)
+	// Only this worker owns menu state. Slow model calls and tools cannot block
+	// the platform controls, and command callbacks remain ordered per topic.
+	controlCtx, stopControls := context.WithCancel(ctx)
+	controlsDone := make(chan struct{})
+	go func(ctx context.Context) {
+		defer close(controlsDone)
+		for ctx.Err() == nil {
+			select {
+			case <-ctx.Done():
+				return
+			case item := <-queue.controls:
+				if item.generation != queue.epoch() {
+					continue
+				}
+				if item.command == commandModel {
+					if item.menuClick == nil {
+						providerMenu.id = ""
+					}
+					modelMenu.serve(ctx, b, item.menuClick, logger)
+				} else if item.command == commandProviders {
+					if item.menuClick == nil {
+						modelMenu.id = ""
+					}
+					providerMenu.serveUsage(ctx, b, item.menuClick, logger)
+				} else if item.command == commandTicker {
+					serveTickerCommand(ctx, b, k, tickers, logger)
+				}
+			}
+		}
+	}(controlCtx)
+	defer func() { stopControls(); <-controlsDone }()
 	if tickers != nil {
 		announceCtx, cancel := context.WithCancel(ctx)
 		done := make(chan struct{})
@@ -824,19 +855,7 @@ func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *to
 				tickers.display.noteMessage(item.messageID)
 			}
 			if item.command != "" {
-				if item.command == commandModel {
-					if item.menuClick == nil {
-						providerMenu.id = ""
-					}
-					modelMenu.serve(ctx, b, item.menuClick, logger)
-				} else if item.command == commandProviders {
-					if item.menuClick == nil {
-						modelMenu.id = ""
-					}
-					providerMenu.serveUsage(ctx, b, item.menuClick, logger)
-				} else if item.command == commandTicker {
-					serveTickerCommand(ctx, b, k, tickers, logger)
-				} else if serveContextCommand(ctx, b, k, session, item.command, logger) {
+				if serveContextCommand(ctx, b, k, session, item.command, logger) {
 					closed := active
 					active = nil
 					if tickers != nil {

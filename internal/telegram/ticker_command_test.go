@@ -236,7 +236,6 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 			checkTickerProgress(t, waitTicker(t, ctx, outputs), "sendRichMessage", tickerTestTrigger, "")
 			queue.enqueue(incoming{command: command})
 			close(release)
-			checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer with enough text to save in the summary", "")
 			if command == commandNew {
 				checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendMessage", "本会话已重置。", "")
 				// A scheduler wake already read before the reset may arrive late.
@@ -246,6 +245,7 @@ func TestTickerSessionResetAndCompaction(t *testing.T) {
 					t.Fatalf("old timer or history crossed /new: %+v", got)
 				}
 			} else {
+				checkTickerDisplay(t, waitTicker(t, ctx, outputs), "sendRichMessage", "foreground answer with enough text to save in the summary", "")
 				if got := waitTicker(t, ctx, requests); len(got) != 2 || !strings.Contains(got[0].Content, "summary") {
 					t.Fatalf("compacted timer request = %+v", got)
 				} else {
