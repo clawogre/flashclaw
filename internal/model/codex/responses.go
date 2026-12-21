@@ -74,11 +74,8 @@ func newResponsesModel(name, prompt, reasoningEffort string) (*Model, error) {
 	if strings.TrimSpace(name) == "" {
 		return nil, errors.New("model ID is required")
 	}
-	reasoningEffort = strings.ToLower(strings.TrimSpace(reasoningEffort))
-	switch reasoningEffort {
-	case "", "none", "minimal", "low", "medium", "high", "xhigh":
-	default:
-		return nil, errors.New("reasoning_effort must be one of none, minimal, low, medium, high, xhigh, or unset")
+	if reasoningEffort == "default" {
+		reasoningEffort = ""
 	}
 	return &Model{name: name, prompt: prompt, reasoningEffort: reasoningEffort}, nil
 }

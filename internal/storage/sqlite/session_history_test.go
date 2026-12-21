@@ -33,7 +33,7 @@ type selectingHistoryModel struct {
 	resolve func(string) (conversation.Model, error)
 }
 
-func (m selectingHistoryModel) ResolveTopicModel(ref string) (conversation.Model, error) {
+func (m selectingHistoryModel) ResolveTopicModel(ref, _ string) (conversation.Model, error) {
 	return m.resolve(ref)
 }
 
@@ -132,7 +132,7 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	_, err = tg.SaveToolRound(ctx, key, interrupted, "unrecorded tool", calls)
 	require.NoError(t, err)
 	assert.ErrorIs(t, fs.AddTurnInputs(ctx, key, interrupted, "wrong scope"), ErrNotFound)
-	require.NoError(t, tg.SetTopicModel(ctx, key, "provider/model"))
+	require.NoError(t, tg.SetTopicModel(ctx, key, "provider/model", "default"))
 
 	require.NoError(t, store.Close())
 	store = nil
@@ -192,7 +192,7 @@ func TestTextSessionHistoryAcrossChannels(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, state.LastID, reset.ThroughID)
 	assert.Empty(t, reset.Summary)
-	ref, err := tg.TopicModel(ctx, key)
+	ref, _, err := tg.TopicModel(ctx, key)
 	require.NoError(t, err)
 	assert.Equal(t, "provider/model", ref)
 	newID, err := tg.SessionID(ctx, key)

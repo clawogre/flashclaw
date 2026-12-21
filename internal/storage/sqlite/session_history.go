@@ -292,18 +292,18 @@ func (h *TextHistory) ResetContext(ctx context.Context, key conversation.Key) er
 	return h.store.Reset(ctx, h.scope, time.Now())
 }
 
-func (h *TextHistory) TopicModel(ctx context.Context, key conversation.Key) (string, error) {
+func (h *TextHistory) TopicModel(ctx context.Context, key conversation.Key) (string, string, error) {
 	if err := h.check(ctx, key); err != nil {
-		return "", err
+		return "", "", err
 	}
 	settings, err := h.store.Settings(ctx, h.scope)
 	if err != nil || settings.Model == nil {
-		return "", err
+		return "", "", err
 	}
-	return *settings.Model, nil
+	return *settings.Model, settings.Effort, nil
 }
 
-func (h *TextHistory) SetTopicModel(ctx context.Context, key conversation.Key, model string) error {
+func (h *TextHistory) SetTopicModel(ctx context.Context, key conversation.Key, model, effort string) error {
 	if err := h.check(ctx, key); err != nil {
 		return err
 	}
@@ -311,7 +311,7 @@ func (h *TextHistory) SetTopicModel(ctx context.Context, key conversation.Key, m
 	if model != "" {
 		ref = &model
 	}
-	return h.store.SetModel(ctx, h.scope, ref)
+	return h.store.SetModel(ctx, h.scope, ref, effort)
 }
 
 func (h *TextHistory) SessionID(ctx context.Context, key conversation.Key) (string, error) {

@@ -28,10 +28,12 @@ type UsageSource interface {
 const MenuLifetime = 5 * time.Minute
 
 type Action struct {
-	Label string
-	Kind  string
-	Value string
-	Page  int
+	Efforts []string
+	Effort  string
+	Label   string
+	Kind    string
+	Value   string
+	Page    int
 }
 
 func ProvidersFor(source interface{ ModelProviders() []string }, kind string) []Action {
@@ -42,15 +44,21 @@ func ProvidersFor(source interface{ ModelProviders() []string }, kind string) []
 	return choices
 }
 
-func CurrentModel(source ModelSource, ref string) string {
+func CurrentModel(source ModelSource, ref, effort string) string {
 	mode := "固定选择"
 	unavailable := ""
 	if ref == "" {
 		ref, mode = source.DefaultModelRef(), "跟随全局默认"
-	} else if _, err := source.ResolveTopicModel(ref); err != nil {
+		if s, ok := source.(interface{ DefaultReasoningEffort() string }); ok {
+			effort = s.DefaultReasoningEffort()
+		}
+	} else if _, err := source.ResolveTopicModel(ref, effort); err != nil {
 		unavailable = "\n所选模型不可用，请使用 /models 重选。"
 	}
-	return "当前模型（" + mode + "）\n" + LimitLabel(ref, 400) + unavailable
+	if effort == "" {
+		effort = "default"
+	}
+	return "当前模型（" + mode + "）\n" + LimitLabel(ref, 400) + "\n思考档位：" + LimitLabel(effort, 64) + unavailable
 }
 
 func Catalog(ctx context.Context, source ModelSource, id string) (string, []Action) {
@@ -86,9 +94,17 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 		if entry.Stale {
 			label += " · 非最新"
 		}
-		choices = append(choices, Action{Label: label, Kind: "fixed", Value: id + "/" + entry.ID})
+		choices = append(choices, Action{Label: label, Kind: "efforts", Value: id + "/" + entry.ID, Efforts: entry.Efforts})
 	}
 	return heading, choices
+}
+
+func EffortMenu(ref string, levels []string) (string, []Action) {
+	choices := []Action{{Kind: "fixed", Label: "default（使用上游默认值）", Value: ref, Effort: "default"}}
+	for _, v := range levels {
+		choices = append(choices, Action{Kind: "fixed", Label: v, Value: ref, Effort: v})
+	}
+	return "请选择思考档位：" + LimitLabel(ref, 400), choices
 }
 
 func arkWithoutIAM(source any, id string) bool {

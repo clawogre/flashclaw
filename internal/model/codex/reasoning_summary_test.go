@@ -144,7 +144,7 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 			var requests atomic.Int32
 			fixture := fixtureModel(t, func(w http.ResponseWriter, r *http.Request) {
 				firstWithSummary := requests.Add(1) == 1 && withSummary
-				want := map[string]string{"effort": "xhigh"}
+				want := map[string]string{"effort": " XHIGH "}
 				if firstWithSummary {
 					want["summary"] = "auto"
 				}

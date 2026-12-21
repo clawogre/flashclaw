@@ -39,6 +39,7 @@ type Conversation struct {
 	ModelRef          sql.NullString
 	SessionID         sql.NullString
 	Generation        int64
+	ReasoningEffort   string
 }
 
 type Image struct {

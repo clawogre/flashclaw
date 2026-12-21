@@ -23,10 +23,10 @@ INSERT INTO context_epochs (conversation_id) VALUES (sqlc.arg(conversation_id))
 ON CONFLICT(conversation_id) WHERE closed_at IS NULL DO NOTHING;
 
 -- name: GetSettings :one
-SELECT model_ref, generation FROM conversations WHERE id=sqlc.arg(conversation_id);
+SELECT model_ref, reasoning_effort, generation FROM conversations WHERE id=sqlc.arg(conversation_id);
 
 -- name: SetModel :exec
-UPDATE conversations SET model_ref=sqlc.narg(model_ref) WHERE id=sqlc.arg(conversation_id);
+UPDATE conversations SET model_ref=sqlc.narg(model_ref), reasoning_effort=sqlc.arg(reasoning_effort) WHERE id=sqlc.arg(conversation_id);
 
 -- name: ListCandidateConversations :many
 SELECT c.id, h.chat_kind, h.external_chat_key, c.external_thread_key

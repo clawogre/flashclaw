@@ -24,13 +24,13 @@ func TestModelChoiceFileLogShowsCommittedRefAndSaveFailure(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { assert.NoError(t, daily.Close()) }()
 	ctx = conversation.WithModelChoiceDefault(servicelog.WithLogger(ctx, daily.Logger()), "fixture/default")
-	require.NoError(t, store.SetModel(ctx, scope, new("fixture/A")))
-	require.NoError(t, store.SetModel(ctx, scope, new("fixture/B")))
+	require.NoError(t, store.SetModel(ctx, scope, new("fixture/A"), "default"))
+	require.NoError(t, store.SetModel(ctx, scope, new("fixture/B"), "default"))
 	_, err = store.db.ExecContext(ctx, `CREATE TRIGGER reject_model BEFORE UPDATE OF model_ref ON conversations
 		WHEN NEW.model_ref = 'fixture/C' BEGIN SELECT RAISE(ABORT, 'fixture save rejected'); END`)
 	require.NoError(t, err)
-	require.ErrorContains(t, store.SetModel(ctx, scope, new("fixture/C")), "fixture save rejected")
-	require.NoError(t, store.SetModel(ctx, scope, nil))
+	require.ErrorContains(t, store.SetModel(ctx, scope, new("fixture/C"), "default"), "fixture save rejected")
+	require.NoError(t, store.SetModel(ctx, scope, nil, "default"))
 	paths, err := filepath.Glob(filepath.Join(dir, "*.log"))
 	require.NoError(t, err)
 	var rows []map[string]any

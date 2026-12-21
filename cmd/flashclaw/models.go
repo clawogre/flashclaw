@@ -30,6 +30,7 @@ type summaryModel interface {
 type turnModels struct {
 	conversation.Model
 	summaryModel
+	efforts         map[string][]string
 	defaultRef      string
 	chatTokenBudget int64
 	providers       map[string]configuredProvider
@@ -75,8 +76,65 @@ func (m turnModels) ModelCatalog(ctx context.Context, id string) ([]model.Catalo
 		entries, err := p.copilot.DiscoverModels(ctx)
 		return entries, false, err
 	}
-	return p.catalog.List(ctx)
+	entries, cached, err := p.catalog.List(ctx)
+	for i, e := range entries {
+		entries[i].Efforts = nil
+		if err != nil {
+			continue
+		}
+		entries[i].Efforts, _ = m.selectableLevels(p, e.ID, e.Efforts)
+	}
+	return entries, cached, err
 }
+
+func (m turnModels) selectableLevels(p configuredProvider, name string, advertised []string) ([]string, bool) {
+	switch p.connection.Backend {
+	case "ark-agent-plan", "openai-compatible", "codex-oauth", "x-proxy", "a-proxy":
+	default:
+		return nil, true
+	}
+	key := effortModelKey(name)
+	if key == "ark-code-latest" {
+		return nil, true
+	}
+	if advertised == nil {
+		var present bool
+		advertised, present = m.efforts[key]
+		if !present {
+			return nil, false
+		}
+	}
+	return menuLevels(advertised, p.connection.APIKey, p.connection.AccessKeyID, p.connection.SecretAccessKey), true
+}
+
+// Normalize lookup keys only, never the provider's model ID.
+func effortModelKey(id string) string {
+	id = strings.ToLower(strings.TrimSpace(id))
+	if strings.HasSuffix(id, "]") {
+		if i := strings.LastIndexByte(id, '['); i > 0 {
+			id = id[:i]
+		}
+	}
+	return id
+}
+
+func menuLevels(levels []string, secrets ...string) []string {
+	var out []string
+	seen := make(map[string]bool)
+	for _, v := range levels {
+		switch strings.ToLower(strings.TrimSpace(v)) {
+		case "", "default", "none", "minimal", "persistent":
+			continue
+		}
+		if !seen[v] && model.ProviderLabel(v, secrets...) == v {
+			seen[v] = true
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+func (m turnModels) DefaultReasoningEffort() string { return m.chat.ReasoningEffort }
 
 func (m turnModels) LiveModelCatalog(id string) bool {
 	return m.providers[id].copilot != nil
@@ -119,7 +177,7 @@ func (m turnModels) ProviderUsage(ctx context.Context, id string) (model.Account
 	return query(ctx)
 }
 
-func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
+func (m turnModels) ResolveTopicModel(ref, effort string) (conversation.Model, error) {
 	id, name, valid := config.SplitModelRef(ref)
 	p, found := m.providers[id]
 	if p.gemini != nil {
@@ -129,13 +187,17 @@ func (m turnModels) ResolveTopicModel(ref string) (conversation.Model, error) {
 	if !valid || !found {
 		return nil, conversation.ErrTopicModelUnavailable
 	}
-	if ref == m.defaultRef {
-		return fixedTurnModel{m}, nil
+	// Fixed selections may be checked against a known list. Global and summary
+	// configuration bypass this path, and no inference call fetches a catalog.
+	if effort != "" && effort != "default" && p.catalog != nil {
+		if levels, current := p.catalog.LatestEfforts(name); current {
+			if allowed, known := m.selectableLevels(p, name, levels); known && !slices.Contains(allowed, effort) {
+				return nil, fmt.Errorf("%w: %s (%s)", conversation.ErrTopicModelUnavailable, ref, effort)
+			}
+		}
 	}
 	params := m.chat
-	if p.oauth == nil && p.responsesProxy == nil {
-		params.ReasoningEffort = ""
-	}
+	params.ReasoningEffort = effort
 	chat, err := p.newModel(name, params, m.prompt, m.registry, m.logger, m.chatTokenBudget)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", conversation.ErrTopicModelUnavailable, err)
@@ -160,6 +222,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 	}
 	result := turnModels{defaultRef: cfg.Model.Ref, chatTokenBudget: texttokens.ChatBudget(cfg.ChatTokenBudget), chat: cfg.Model, prompt: prompt,
 		registry: registry, logger: logger, providers: make(map[string]configuredProvider)}
+	result.efforts = cfg.ReasoningEfforts
 	var layout workspace.Layout
 	if len(layouts) != 0 {
 		layout = layouts[0]
@@ -294,6 +357,9 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 		return nil, err
 	}
 	budget := model.ImageRequestBudget{ChatTokenBudget: chatTokenBudget, MaxBytes: int(params.ImageRequestMaxBytes), UnknownModelTokensPerImage: fallback, Logger: logger}
+	if params.ReasoningEffort == "default" {
+		params.ReasoningEffort = ""
+	}
 	if p.oauth != nil {
 		backend, err := codex.NewModel(p.oauth, name, prompt, params.ReasoningEffort)
 		if err != nil {
@@ -308,8 +374,8 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 		}
 		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 	}
-	if strings.TrimSpace(params.ReasoningEffort) != "" {
-		return nil, errors.New("reasoning_effort requires the codex-oauth, x-proxy or a-proxy backend")
+	if (p.copilot != nil || p.gemini != nil) && params.ReasoningEffort != "" && logger != nil {
+		logger.Warn("Backend has no reasoning effort parameter", zap.String("backend", p.connection.Backend))
 	}
 	if p.copilot != nil {
 		return p.copilot.NewModel(name, prompt).WithTools(registry).WithImageRequestBudget(budget), nil
@@ -331,5 +397,5 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 	if err != nil {
 		return nil, err
 	}
-	return backend.WithTools(registry).WithImageRequestBudget(budget), nil
+	return backend.WithReasoningEffort(params.ReasoningEffort).WithTools(registry).WithImageRequestBudget(budget), nil
 }

@@ -109,6 +109,7 @@ func (s *Store) resolve(ctx context.Context, key Identity, displayName *string, 
 }
 
 type Settings struct {
+	Effort     string
 	Model      *string
 	Generation int64
 }
@@ -121,12 +122,15 @@ func (s *Store) Settings(ctx context.Context, scope Scope) (Settings, error) {
 	if err != nil {
 		return Settings{}, fmt.Errorf("read conversation settings: %w", err)
 	}
-	return Settings{Model: stringPointer(row.ModelRef), Generation: row.Generation}, nil
+	return Settings{Effort: row.ReasoningEffort, Model: stringPointer(row.ModelRef), Generation: row.Generation}, nil
 }
 
-func (s *Store) SetModel(ctx context.Context, scope Scope, model *string) error {
+func (s *Store) SetModel(ctx context.Context, scope Scope, model *string, effort string) error {
 	if err := s.check(scope); err != nil {
 		return err
+	}
+	if model == nil || effort == "" {
+		effort = "default"
 	}
 	var previous sql.NullString
 	stage := "begin_transaction"
@@ -138,13 +142,13 @@ func (s *Store) SetModel(ctx context.Context, scope Scope, model *string) error 
 		}
 		previous = settings.ModelRef
 		stage = "write_selection"
-		if err := q.SetModel(ctx, db.SetModelParams{ModelRef: nullString(model), ConversationID: scope.id}); err != nil {
+		if err := q.SetModel(ctx, db.SetModelParams{ReasoningEffort: effort, ModelRef: nullString(model), ConversationID: scope.id}); err != nil {
 			return err
 		}
 		stage = "commit"
 		return nil
 	})
-	fields := []zap.Field{zap.Int64("conversation_id", scope.id), zap.String("requested_model_ref", nullString(model).String)}
+	fields := []zap.Field{zap.Int64("conversation_id", scope.id), zap.String("requested_model_ref", nullString(model).String), zap.String("reasoning_effort", effort)}
 	if err != nil {
 		outcome := "failed"
 		if stage == "commit" {

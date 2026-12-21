@@ -24,7 +24,7 @@ type menuTestModel struct {
 
 func (*menuTestModel) DefaultModelRef() string  { return "chat/shared" }
 func (*menuTestModel) ModelProviders() []string { return []string{"chat", "summary"} }
-func (m *menuTestModel) ResolveTopicModel(ref string) (conversation.Model, error) {
+func (m *menuTestModel) ResolveTopicModel(ref, _ string) (conversation.Model, error) {
 	if ref == m.DefaultModelRef() || ref == "summary/"+menuTestLongModel {
 		return m, nil
 	}
@@ -38,7 +38,7 @@ func (m *menuTestModel) ModelCatalog(_ context.Context, provider string) ([]mode
 	if provider == "summary" {
 		return []model.CatalogEntry{{ID: menuTestLongModel, Stale: true}}, true, errors.New("offline")
 	}
-	return []model.CatalogEntry{{ID: "shared"}}, false, nil
+	return []model.CatalogEntry{{ID: "shared", Efforts: []string{"high"}}}, false, nil
 }
 
 func TestTelegramTopicModelMenu(t *testing.T) {
@@ -55,7 +55,7 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
 		selection := func(want string) {
 			t.Helper()
-			got, err := store.TopicModel(t.Context(), key)
+			got, _, err := store.TopicModel(t.Context(), key)
 			require.NoError(t, err)
 			assert.Equal(t, want, got)
 		}
@@ -94,6 +94,10 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		selection("")
 
 		f.push(f.click(catalog, 1))
+		effortMenu := f.expect("sendMessage")
+		assert.Contains(t, effortMenu.Text, "请选择思考档位")
+		selection("")
+		f.push(f.click(effortMenu, 2))
 		fixed := f.expect("sendMessage")
 		assert.Contains(t, fixed.Text, "固定选择")
 		selection("chat/shared")
@@ -101,6 +105,9 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		f.push(commandUpdate(f.updateID, key.ThreadID, key.ChatID, questionTestUser, "/new"))
 		assert.Contains(t, f.expect("sendMessage").Text, "已开启新对话")
 		selection("chat/shared")
+		_, savedEffort, err := store.TopicModel(t.Context(), key)
+		require.NoError(t, err)
+		assert.Equal(t, "high", savedEffort)
 
 		f.push(f.click(fixed, 2))
 		catalog = f.expect("sendMessage")
@@ -113,6 +120,9 @@ func TestTelegramTopicModelMenu(t *testing.T) {
 		assert.LessOrEqual(t, len(button.CallbackData), 64)
 		assert.False(t, strings.Contains(button.CallbackData, menuTestLongModel))
 		f.push(f.click(catalog, 1))
+		effortMenu = f.expect("sendMessage")
+		assert.Contains(t, effortMenu.Text, "请选择思考档位")
+		f.push(f.click(effortMenu, 1))
 		fixed = f.expect("sendMessage")
 		selection("summary/" + menuTestLongModel)
 		f.push(f.click(fixed, 0))
@@ -144,7 +154,7 @@ func TestTelegramProviderUsageMenu(t *testing.T) {
 	_, channels := storetest.Open(t, t.TempDir())
 	store := bindTestTopic(t, channels, questionTestUser, questionTestKey).History
 	key := conversation.Key{ChatID: questionTestChat, ThreadID: questionTestTopic}
-	require.NoError(t, store.SetTopicModel(t.Context(), key, "chat/shared"))
+	require.NoError(t, store.SetTopicModel(t.Context(), key, "chat/shared", "default"))
 	synctest.Test(t, func(t *testing.T) {
 		backend := &usageMenuTestModel{}
 		backend.modelFunc = func(context.Context, []conversation.Message) (string, error) {
@@ -191,7 +201,7 @@ func TestTelegramProviderUsageMenu(t *testing.T) {
 		assert.Contains(t, f.expect("sendMessage").Text, "此供应商暂不支持查询用量")
 		f.stop()
 		assert.Equal(t, []string{"chat", "summary"}, backend.queries)
-		fixed, err := store.TopicModel(t.Context(), key)
+		fixed, _, err := store.TopicModel(t.Context(), key)
 		require.NoError(t, err)
 		assert.Equal(t, "chat/shared", fixed)
 		assert.Empty(t, backend.catalogs)
@@ -235,7 +245,7 @@ func TestTelegramCopilotUsageMenu(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			_, channels := storetest.Open(t, t.TempDir())
 			store := bindTestTopic(t, channels, questionTestUser, tc.key).History
-			require.NoError(t, store.SetTopicModel(t.Context(), tc.key, "chat/shared"))
+			require.NoError(t, store.SetTopicModel(t.Context(), tc.key, "chat/shared", "default"))
 			synctest.Test(t, func(t *testing.T) {
 				backend := &copilotUsageMenuFixture{modelFunc: func(context.Context, []conversation.Message) (string, error) {
 					t.Error("unexpected inference")
@@ -270,7 +280,7 @@ func TestTelegramCopilotUsageMenu(t *testing.T) {
 				assert.NotContains(t, result.Text, "下次重置")
 				f.stop()
 				assert.Equal(t, []string{"copilot"}, backend.queries)
-				fixed, err := store.TopicModel(t.Context(), tc.key)
+				fixed, _, err := store.TopicModel(t.Context(), tc.key)
 				require.NoError(t, err)
 				assert.Equal(t, "chat/shared", fixed)
 			})
@@ -289,7 +299,7 @@ func (*geminiMenuFixture) ModelProviders() []string            { return []string
 func (*geminiMenuFixture) ProviderUsesAIStudio(id string) bool { return id == "studio" }
 func (*geminiMenuFixture) ProviderLabel(string) string         { return "Google Gemini (studio)" }
 
-func (m *geminiMenuFixture) ResolveTopicModel(ref string) (conversation.Model, error) {
+func (m *geminiMenuFixture) ResolveTopicModel(ref, _ string) (conversation.Model, error) {
 	if ref == "studio/gemini-3-flash" {
 		return m, nil
 	}
@@ -348,7 +358,7 @@ func TestTelegramGeminiMenus(t *testing.T) {
 		}}, link.Entities)
 		require.Zero(t, backend.catalogs)
 		require.Zero(t, backend.usageCalls)
-		ref, err := store.TopicModel(t.Context(), f.key)
+		ref, _, err := store.TopicModel(t.Context(), f.key)
 		require.NoError(t, err)
 		assert.Empty(t, ref)
 
@@ -360,8 +370,11 @@ func TestTelegramGeminiMenus(t *testing.T) {
 		require.Len(t, catalog.ReplyMarkup.InlineKeyboard, 2)
 		assert.Contains(t, catalog.ReplyMarkup.InlineKeyboard[1][0].Text, "gemini-3-flash")
 		f.push(f.click(catalog, 1))
+		effortMenu := f.expect("sendMessage")
+		assert.Contains(t, effortMenu.Text, "请选择思考档位")
+		f.push(f.click(effortMenu, 1))
 		assert.Contains(t, f.expect("sendMessage").Text, "固定选择")
-		ref, err = store.TopicModel(t.Context(), f.key)
+		ref, _, err = store.TopicModel(t.Context(), f.key)
 		require.NoError(t, err)
 		assert.Equal(t, "studio/gemini-3-flash", ref)
 		f.stop()

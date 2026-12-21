@@ -142,7 +142,13 @@ func (p *LocalProxy) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, 
 	var list struct {
 		Object string
 		Data   []struct {
-			ID string `json:"id"`
+			ID        string `json:"id"`
+			Reasoning struct {
+				Efforts []string `json:"supported_efforts"`
+			} `json:"reasoning"`
+			Policy struct {
+				Efforts []string `json:"reasoning_efforts"`
+			} `json:"asi_request_policy"`
 		}
 	}
 	err = decodeJSONBody(resp.Body, &list)
@@ -157,7 +163,11 @@ func (p *LocalProxy) DiscoverModels(ctx context.Context) ([]model.CatalogEntry, 
 		if item.ID == "" || strings.TrimSpace(item.ID) != item.ID {
 			return nil, fmt.Errorf("invalid %s model ID", p.backend)
 		}
-		entries = append(entries, model.CatalogEntry{ID: item.ID})
+		efforts := item.Reasoning.Efforts
+		if p.backend == aProxyBackend {
+			efforts = item.Policy.Efforts
+		}
+		entries = append(entries, model.CatalogEntry{ID: item.ID, Efforts: efforts})
 	}
 	return entries, nil
 }
