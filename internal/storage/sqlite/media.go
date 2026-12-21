@@ -166,6 +166,11 @@ func checkSharedInboundRef(ctx context.Context, q *db.Queries, ref string) error
 }
 
 func (s *Store) saveMedia(ctx context.Context, scope Scope, group *string, parts []MediaPart) error {
+	return s.saveMediaParts(ctx, scope, group, parts, false)
+}
+
+// Telegram can deliver additional members after the first part of an album was sent.
+func (s *Store) saveMediaParts(ctx context.Context, scope Scope, group *string, parts []MediaPart, extend bool) error {
 	bundle := "message:" + parts[0].MessageKey
 	if group != nil {
 		if *group == "" || len(*group) > 128 {
@@ -178,8 +183,19 @@ func (s *Store) saveMedia(ctx context.Context, scope Scope, group *string, parts
 		if err != nil {
 			return err
 		}
+		offset := 0
 		if exists != 0 {
-			return ErrConflict
+			if !extend || group == nil {
+				return ErrConflict
+			}
+			prior, err := q.ListMediaBundle(ctx, db.ListMediaBundleParams{ConversationID: scope.id, GroupKey: *group, BundleKey: bundle})
+			if err != nil {
+				return err
+			}
+			offset = len(prior)
+			if offset == 0 || offset+len(parts) > 10 || (prior[0].MediaKind == "document") != (parts[0].Kind == "document") {
+				return ErrConflict
+			}
 		}
 		for order, part := range parts {
 			if part.MessageKey == "" || (group == nil && part.MessageKey != parts[0].MessageKey) {
@@ -207,7 +223,7 @@ func (s *Store) saveMedia(ctx context.Context, scope Scope, group *string, parts
 			}
 			if err := q.InsertMediaPart(ctx, db.InsertMediaPartParams{
 				ConversationID: scope.id, ExternalMessageKey: part.MessageKey, PartNo: part.Part,
-				BundleKey: bundle, BundleOrder: int64(order), MediaKind: part.Kind,
+				BundleKey: bundle, BundleOrder: int64(offset + order), MediaKind: part.Kind,
 				ImageID: nullString(part.ImageID), FileRef: nullString(part.FileRef), Caption: nullString(part.Caption),
 			}); err != nil {
 				return fmt.Errorf("save media member: %w", err)

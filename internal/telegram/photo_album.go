@@ -4,24 +4,19 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 )
 
 const (
-	albumQuietWindow = 700 * time.Millisecond
-	albumHardWindow  = 3 * time.Second
-	albumMaxPhotos   = 10
-	albumRecentSize  = 256
+	albumMaxPhotos  = 10
+	albumRecentSize = 256
 )
 
 type photoAlbum struct {
-	group    string
-	kind     string
-	userID   int64
-	hard     time.Time
-	deadline time.Time
-	members  []incoming
-	failed   bool
+	group   string
+	kind    string
+	userID  int64
+	members []incoming
+	failed  bool
 }
 
 type inboxAdmission uint8
@@ -36,12 +31,14 @@ const (
 
 // addAlbumMember is called with the inbox locked. Only the first member
 // reserves a queue slot. A popped album is immutable.
-func (q *topicInbox) addAlbumMember(item incoming, now time.Time) (inboxAdmission, incoming) {
+func (q *topicInbox) addAlbumMember(item incoming) (inboxAdmission, incoming) {
 	group := item.albumGroup
 	if ids, remembered := q.recentAlbums[group]; remembered {
 		if slices.Contains(ids, item.messageID) {
 			return inboxDuplicate, incoming{}
 		}
+	}
+	if len(q.recentAlbums[group]) >= albumMaxPhotos {
 		return inboxLateAlbum, incoming{}
 	}
 	album := q.albums[group]
@@ -55,22 +52,17 @@ func (q *topicInbox) addAlbumMember(item incoming, now time.Time) (inboxAdmissio
 			album.failed = true
 			return inboxLateAlbum, incoming{}
 		}
-		if !now.Before(album.hard) || len(album.members) >= albumMaxPhotos {
+		if len(album.members)+len(q.recentAlbums[group]) >= albumMaxPhotos {
 			album.failed = true
 			return inboxLateAlbum, incoming{}
 		}
 		album.members = append(album.members, item)
-		album.deadline = minTime(album.hard, now.Add(albumQuietWindow))
-		if len(album.members) == albumMaxPhotos {
-			album.deadline = now
-		}
 		return inboxAccepted, incoming{}
 	}
 	if len(q.items) >= topicQueue {
-		q.rememberAlbum(group, []int{item.messageID})
 		return inboxFull, incoming{}
 	}
-	album = &photoAlbum{group: group, kind: item.albumKind, userID: item.mediaSenderID, hard: now.Add(albumHardWindow), deadline: now.Add(albumQuietWindow), members: []incoming{item}}
+	album = &photoAlbum{group: group, kind: item.albumKind, userID: item.mediaSenderID, members: []incoming{item}}
 	if q.albums == nil {
 		q.albums = make(map[string]*photoAlbum)
 	}
@@ -79,16 +71,13 @@ func (q *topicInbox) addAlbumMember(item incoming, now time.Time) (inboxAdmissio
 	return inboxAccepted, item
 }
 
-func minTime(a, b time.Time) time.Time {
-	if a.Before(b) {
-		return a
-	}
-	return b
-}
-
 func (q *topicInbox) rememberAlbum(group string, ids []int) {
 	if q.recentAlbums == nil {
 		q.recentAlbums = make(map[string][]int)
+	}
+	if previous, exists := q.recentAlbums[group]; exists {
+		q.recentAlbums[group] = append(previous, ids...)
+		return
 	}
 	delete(q.recentAlbums, q.albumRing[q.albumNext])
 	q.albumRing[q.albumNext] = group

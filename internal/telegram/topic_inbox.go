@@ -69,7 +69,7 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		item.arrival = q.arrival
 	}
 	if item.albumGroup != "" {
-		admission, reservation := q.addAlbumMember(item, now)
+		admission, reservation := q.addAlbumMember(item)
 		if admission != inboxAccepted {
 			return admission
 		}
@@ -125,9 +125,6 @@ func (q *topicInbox) popHead(now time.Time) incoming {
 	}
 	item := q.items[0]
 	if album := item.album; album != nil {
-		if now.Before(album.deadline) {
-			return incoming{}
-		}
 		delete(q.albums, album.group)
 		ids := make([]int, len(album.members))
 		for i, member := range album.members {
@@ -145,15 +142,6 @@ func (q *topicInbox) removeHead() {
 	last := copy(q.items, q.items[1:])
 	q.items[last] = incoming{}
 	q.items = q.items[:last]
-}
-
-func (q *topicInbox) nextAlbumDeadline() time.Time {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if len(q.items) != 0 && q.items[0].album != nil {
-		return q.items[0].album.deadline
-	}
-	return time.Time{}
 }
 
 // Hold the candidate while checking automatic events. It remains pending
@@ -320,12 +308,8 @@ func nextTopicItem(ctx context.Context, queue *topicInbox, preferUser, preferShe
 		queue.debugPhase(debugIdle)
 		var timer *time.Timer
 		var retry <-chan time.Time
-		deadline := queue.nextAlbumDeadline()
-		if completions != nil && !completions.retryAt.IsZero() && (deadline.IsZero() || completions.retryAt.Before(deadline)) {
-			deadline = completions.retryAt
-		}
-		if !deadline.IsZero() {
-			timer = time.NewTimer(time.Until(deadline))
+		if completions != nil && !completions.retryAt.IsZero() {
+			timer = time.NewTimer(time.Until(completions.retryAt))
 			retry = timer.C
 		}
 		select {

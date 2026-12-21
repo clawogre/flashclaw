@@ -92,12 +92,21 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 			return conversation.MediaGroup{}, errMediaGroupDownload
 		}
 	}
+	members := a.members
 	if media.groups != nil {
-		prior, err := media.groups.LoadTelegramMediaGroup(ctx, key, a.userID, a.group, 0)
-		if err != nil {
-			return conversation.MediaGroup{}, errMediaGroupDownload
+		// Deduplicate individual updates, not the whole album. A native group
+		// may already have a receipt for an earlier immutable input batch.
+		members = nil
+		for _, member := range a.members {
+			prior, err := media.groups.LoadTelegramMediaGroup(ctx, key, a.userID, a.group, member.messageID)
+			if err != nil {
+				return conversation.MediaGroup{}, errMediaGroupDownload
+			}
+			if prior.ID == "" {
+				members = append(members, member)
+			}
 		}
-		if prior.ID != "" {
+		if len(members) == 0 {
 			return conversation.MediaGroup{}, errAlreadyStagedMediaGroup
 		}
 	}
@@ -110,7 +119,7 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 	var staged stagedAttachments
 	defer staged.finish()
 	group := conversation.MediaGroup{ID: a.group, Kind: kind, UserID: a.userID}
-	for _, member := range a.members {
+	for _, member := range members {
 		var ref string
 		var err error
 		if member.attachment.kind == "photo" {
@@ -133,6 +142,9 @@ func (a *photoAlbum) stage(ctx context.Context, b *bot.Bot, media *mediaTranspor
 		return conversation.MediaGroup{}, errMediaGroupDownload
 	}
 	staged.committed = true
+	// Keep native captions and their provenance aligned with the members submitted
+	// to inference, including batches with a previously staged update.
+	a.members = members
 	return group, nil
 }
 
