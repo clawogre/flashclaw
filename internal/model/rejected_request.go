@@ -7,6 +7,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"flashclaw/internal/conversation"
 )
 
 // A concrete 429 HTTP response is different from a broken connection or an
@@ -48,7 +50,7 @@ func RetryRejected(ctx context.Context, err error, used *bool) bool {
 		*used = false
 		return false
 	}
-	if *used {
+	if *used || !conversation.HasFollowUpSource(ctx) {
 		return false
 	}
 	e, ok := errors.AsType[*rejectedRequest](err)

@@ -21,18 +21,20 @@ func TestRetryOnlyRejectedHTTPRound(t *testing.T) {
 	resp := &http.Response{StatusCode: 429, Header: http.Header{"Retry-After": []string{"0"}}}
 	rejected := MarkHTTPRejection(resp, base)
 	var used bool
-	assert.True(t, RetryRejected(t.Context(), rejected, &used))
-	assert.False(t, RetryRejected(t.Context(), rejected, &used))
-	assert.False(t, RetryRejected(t.Context(), nil, &used))
-	assert.False(t, RetryRejected(t.Context(), base, &used))
+	assert.False(t, RetryRejected(t.Context(), rejected, &used), "standalone call has no inbox")
+	ctx := conversation.WithFollowUpSource(t.Context(), func() ([]string, error) { return nil, nil })
+	assert.True(t, RetryRejected(ctx, rejected, &used))
+	assert.False(t, RetryRejected(ctx, rejected, &used))
+	assert.False(t, RetryRejected(ctx, nil, &used))
+	assert.False(t, RetryRejected(ctx, base, &used))
 	for _, code := range []int{200, 408, 500, 502, 503} {
 		resp.StatusCode = code
-		assert.False(t, RetryRejected(t.Context(), MarkHTTPRejection(resp, base), &used))
+		assert.False(t, RetryRejected(ctx, MarkHTTPRejection(resp, base), &used))
 	}
 	resp.StatusCode = 429
 	resp.Header.Set("Retry-After", "7200")
-	assert.False(t, RetryRejected(t.Context(), MarkHTTPRejection(resp, base), &used))
-	c, stop := context.WithCancel(t.Context())
+	assert.False(t, RetryRejected(ctx, MarkHTTPRejection(resp, base), &used))
+	c, stop := context.WithCancel(ctx)
 	stop()
 	assert.False(t, RetryRejected(c, rejected, &used))
 }

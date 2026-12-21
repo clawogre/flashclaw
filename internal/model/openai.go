@@ -891,6 +891,9 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 				Error InferenceError `json:"error"`
 			}
 			if json.Unmarshal(b, &payload) == nil {
+				if resp.StatusCode == http.StatusTooManyRequests && (payload.Error.Code == "insufficient_quota" || payload.Error.Type == "insufficient_quota") {
+					return choice, withDiagnostic(fmt.Errorf("model HTTP status %d", resp.StatusCode))
+				}
 				if payload.Error.Code == "model_not_found" || payload.Error.Type == "model_not_found" {
 					return choice, withDiagnostic(fmt.Errorf("%w (HTTP %d)", ErrModelNotFound, resp.StatusCode))
 				}
