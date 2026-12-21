@@ -55,12 +55,13 @@ func WithToolRoundTextSink(ctx context.Context, report func(string)) context.Con
 }
 
 type toolHistory struct {
-	session *Session
-	turnID  *int64
+	store  ContextStore
+	key    Key
+	turnID *int64
 }
 
 func (s *Session) withToolHistory(ctx context.Context, turnID *int64) context.Context {
-	return context.WithValue(ctx, toolHistoryKey{}, toolHistory{s, turnID})
+	return context.WithValue(ctx, toolHistoryKey{}, toolHistory{store: s.store, key: s.key, turnID: turnID})
 }
 
 type boundToolOriginKey struct{}
@@ -77,7 +78,7 @@ func WithBoundToolOrigin(ctx, turn context.Context) context.Context {
 	h, ok := turn.Value(toolHistoryKey{}).(toolHistory)
 	var origin boundToolOrigin
 	if ok {
-		origin = boundToolOrigin{key: h.session.key, id: *h.turnID}
+		origin = boundToolOrigin{key: h.key, id: *h.turnID}
 	}
 	return context.WithValue(ctx, boundToolOriginKey{}, origin)
 }
@@ -92,7 +93,7 @@ func PersistedToolTurn(ctx context.Context, key Key) int64 {
 		return origin.id
 	}
 	h, ok := ctx.Value(toolHistoryKey{}).(toolHistory)
-	if !ok || h.session.key != key {
+	if !ok || h.key != key {
 		return 0
 	}
 	return *h.turnID
@@ -139,9 +140,8 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 		return nil
 	}
 	if h, ok := ctx.Value(toolHistoryKey{}).(toolHistory); ok && *h.turnID != 0 {
-		s := h.session
 		done := observeTurnPersistence(ctx)
-		roundID, err := s.store.SaveToolRound(ctx, s.key, *h.turnID, text, calls)
+		roundID, err := h.store.SaveToolRound(ctx, h.key, *h.turnID, text, calls)
 		done()
 		if err != nil {
 			for i, call := range calls {
@@ -162,16 +162,16 @@ func RecordToolRound(ctx context.Context, text string, calls []ToolCall) (func(i
 			defer cancel()
 			defer observeTurnPersistence(ctx)()
 			var err error
-			if store, ok := s.store.(interface {
+			if store, ok := h.store.(interface {
 				SaveToolResultImages(context.Context, Key, int64, int64, int, string, []string) error
 			}); ok && position >= 0 && position < len(calls) {
 				var ids []string
 				if id := (RecordedToolCall{ToolCall: calls[position], Result: &output}).legacyRetrievedImageID(); id != "" {
 					ids = []string{id}
 				}
-				err = store.SaveToolResultImages(writeCtx, s.key, *h.turnID, roundID, position, output, ids)
+				err = store.SaveToolResultImages(writeCtx, h.key, *h.turnID, roundID, position, output, ids)
 			} else {
-				err = s.store.SaveToolResult(writeCtx, s.key, *h.turnID, roundID, position, output)
+				err = h.store.SaveToolResult(writeCtx, h.key, *h.turnID, roundID, position, output)
 			}
 			if position >= 0 && position < len(calls) {
 				outcome := "saved"
