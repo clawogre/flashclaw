@@ -131,7 +131,7 @@ func (items *compactionItems) hasNonTextOutput(typ, data string) bool {
 			}
 		}
 		if typ == "response.output_item.done" {
-			_, err := completedText([]responseItem{ev.Item}, true)
+			_, err := completedText([]responseItem{ev.Item}, validatedText)
 			return err != nil
 		}
 		return false

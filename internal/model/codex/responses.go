@@ -783,7 +783,7 @@ func (c completion) finalAssistantText() string {
 	}
 	// Text assembled from deltas has no final message role. A completed
 	// tool, refusal, or other non-text item cannot supply a trailer.
-	if text, err := completedText(c.output, true); err != nil || text != c.text {
+	if text, err := completedText(c.output, validatedText); err != nil || text != c.text {
 		return ""
 	}
 	for i, item := range slices.Backward(c.output) {
@@ -793,7 +793,7 @@ func (c completion) finalAssistantText() string {
 		if item.Phase != "" && item.Phase != "final_answer" {
 			return ""
 		}
-		text, err := completedText(c.output[i:i+1], true)
+		text, err := completedText(c.output[i:i+1], validatedText)
 		if err == nil {
 			return text
 		}
@@ -1196,7 +1196,11 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			if (options.local || options.operation == "model.compaction") && !result.completed {
 				return completion{}, sseInvalidEvent
 			}
-			text, err := completedText(result.output, options.compaction)
+			mode := chatText
+			if options.compaction {
+				mode = summaryText
+			}
+			text, err := completedText(result.output, mode)
 			if err != nil {
 				return completion{}, err
 			}
@@ -1272,19 +1276,27 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 	return completion{}, sseUnexpectedEOF
 }
 
-func completedText(output []responseItem, compaction bool) (string, error) {
+type textMode uint8
+
+const (
+	chatText      textMode = iota
+	validatedText          // same text, but require valid text-only assistant output
+	summaryText            // validate all items; retain only final or unphased assistant text
+)
+
+func completedText(output []responseItem, mode textMode) (string, error) {
 	var text strings.Builder
 	for _, item := range output {
-		if compaction && item.Status != "" && item.Status != "completed" {
+		if mode != chatText && item.Status != "" && item.Status != "completed" {
 			return "", sseTerminalStatus
 		}
 		if item.Type != "message" {
-			if compaction && item.Type != "reasoning" {
+			if mode != chatText && item.Type != "reasoning" {
 				return "", sseNonTextCompaction
 			}
 			continue
 		}
-		if compaction && item.Role != "assistant" {
+		if mode != chatText && item.Role != "assistant" {
 			return "", sseNonTextCompaction
 		}
 		var parts []struct{ Type, Text string }
@@ -1293,8 +1305,10 @@ func completedText(output []responseItem, compaction bool) (string, error) {
 		}
 		for _, part := range parts {
 			if part.Type == "output_text" {
-				text.WriteString(part.Text)
-			} else if compaction {
+				if mode != summaryText || item.Phase == "" || item.Phase == "final_answer" {
+					text.WriteString(part.Text)
+				}
+			} else if mode != chatText {
 				return "", sseNonTextCompaction
 			}
 		}

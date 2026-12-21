@@ -50,6 +50,10 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		endpoint   = "https://model.invalid/responses"
 	)
 	text := followUpTestAnswer(" compact facts ")
+	commentary := followUpTestAnswer("work in progress")
+	commentary["phase"] = "commentary"
+	final := followUpTestAnswer("compact facts")
+	final["phase"] = "final_answer"
 	longSummary := strings.Repeat("雪", 45_000)
 	longDelta := fmt.Sprintf("data: {\"type\":\"response.output_text.delta\",\"delta\":%q}\n\n", longSummary)
 	for _, tc := range []struct {
@@ -65,6 +69,8 @@ func TestCodexSummarizeUsesTextOnlyRequest(t *testing.T) {
 		{name: "complete", events: delta, output: []map[string]any{{"type": "reasoning", "id": "rs_1"}, text}, want: "compact facts"},
 		{name: "reasoning then summary", events: reasoningFrames, output: []map[string]any{text}, want: "compact facts"},
 		{name: "reasoning then memory", memory: true, events: reasoningFrames, output: []map[string]any{text}, want: "compact facts"},
+		{name: "commentary and final summary", events: reasoningFrames, output: []map[string]any{commentary, final}, want: "compact facts"},
+		{name: "commentary only cannot become memory", memory: true, events: reasoningFrames, output: []map[string]any{commentary}, protocol: true},
 		{name: "part outside reasoning item", events: strings.Replace(reasoningFrames, `"type":"reasoning","id":"r"`, `"type":"message","role":"assistant","id":"r"`, 1), output: []map[string]any{text}, protocol: true},
 		{name: "incomplete", events: delta + "data: {\"type\":\"response.incomplete\"}\n\n", protocol: true},
 		{name: "HTTP context limit", status: http.StatusBadRequest, events: `{"error":{"code":"context_length_exceeded","message":"private diagnostic"}}`, tooLarge: true},
