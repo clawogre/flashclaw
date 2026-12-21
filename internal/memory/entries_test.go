@@ -76,6 +76,20 @@ func TestStructuredMemoryEntries(t *testing.T) {
 	}
 }
 
+func TestStructuredMemoryLesson(t *testing.T) {
+	entries, err := decodeEntries(`[
+		{"type":"教训","title":"未验证前不要宣称交付成功","body":"仅看到构建完成就宣称交付成功。用户指出下载链接还不可用；下次先验证附件能下载，再报告交付完成。","refs":["https://example.com/release"]},
+		{"type":"经验","title":"用合成样本验证展示格式","body":"","refs":[]}
+	]`)
+	require.NoError(t, err)
+	require.Equal(t, []string{`# [教训] 未验证前不要宣称交付成功
+
+仅看到构建完成就宣称交付成功。用户指出下载链接还不可用；下次先验证附件能下载，再报告交付完成。
+
+引用：
+- https://example.com/release`, `# [经验] 用合成样本验证展示格式`}, entries)
+}
+
 func TestStructuredMemoryLocalReferences(t *testing.T) {
 	const imageID = "0123456789abcdef0123456789abcdef01234567.webp"
 	const file = "file:///tmp/flashclaw-memory-fixture/missing%20file.pdf"
