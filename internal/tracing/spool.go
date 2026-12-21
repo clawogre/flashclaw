@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"mime"
@@ -112,9 +113,31 @@ func uploadOTLP(ctx context.Context, client *http.Client, endpoint string, heade
 	if len(body) > maxResponse {
 		return errors.New("trace upload response too large")
 	}
+	return checkExportResponse(resp.Header.Get("Content-Type"), body)
+}
+
+// An HTTP gateway may wrap the binary acknowledgement in a JSON string,
+// without changing its upstream content type. Always check partial success.
+func checkExportResponse(header string, body []byte) error {
+	contentType, _, _ := mime.ParseMediaType(header)
 	var result collector.ExportTraceServiceResponse
-	contentType, _, _ := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if contentType == "application/json" {
+	var err error
+	// Prefer the wrapper only when it consists of one unambiguous body field.
+	// In particular, never discard an outer partialSuccess response.
+	wrapped := false
+	if bytes.HasPrefix(bytes.TrimSpace(body), []byte("{")) {
+		var obj map[string]json.RawMessage
+		if json.Unmarshal(body, &obj) == nil {
+			if raw, ok := obj["body"]; ok {
+				var wire *string
+				if len(obj) != 1 || json.Unmarshal(raw, &wire) != nil || wire == nil {
+					return errors.New("invalid trace acknowledgement wrapper")
+				}
+				body, wrapped = []byte(*wire), true
+			}
+		}
+	}
+	if !wrapped && contentType == "application/json" {
 		err = (protojson.UnmarshalOptions{DiscardUnknown: true}).Unmarshal(body, &result)
 	} else {
 		err = proto.Unmarshal(body, &result)

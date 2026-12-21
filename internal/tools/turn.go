@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/tracing"
 )
 
 // ToolSet is the workspace function-calling surface shared by the providers.
@@ -270,9 +271,17 @@ func (t *TurnTools) Execute(ctx context.Context, name, args string) TurnResult {
 
 // ExecuteLogged ties dispatch decisions to the provider's original call ID.
 func (t *TurnTools) ExecuteLogged(ctx context.Context, call conversation.ToolCall, position int) TurnResult {
-	return t.execute(ctx, call.Name, call.Arguments, func(outcome, reason string) {
+	var finish func(string, bool)
+	result := t.execute(ctx, call.Name, call.Arguments, func(outcome, reason string) {
+		if outcome == "started" {
+			finish = tracing.StartTool(ctx, call.Name, call.ID)
+		}
 		conversation.LogToolExecution(ctx, call, position, outcome, reason)
 	})
+	if finish != nil {
+		finish(result.Output, result.Err != nil)
+	}
+	return result
 }
 
 func (t *TurnTools) execute(ctx context.Context, name, args string, log func(string, string)) TurnResult {

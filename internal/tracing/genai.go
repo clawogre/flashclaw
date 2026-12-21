@@ -76,72 +76,50 @@ type genAIMessage struct {
 	Finish string          `json:"finish_reason,omitempty"`
 }
 
-// Preserve non-message envelopes (tool calls, multimodal input, error bodies,
-// partial SSE previews) as application attributes rather than mislabeling them
-// as standard GenAI messages. Use only one copy of each bounded payload.
+// Convert only the preview supplied by the provider. Input schemas and
+// non-message envelopes still use their application attributes.
 func genAIContent(output bool, value string) (string, string) {
-	fallback, key := "flashclaw.input", "gen_ai.input.messages"
-	if output {
-		fallback, key = "flashclaw.output", "gen_ai.output.messages"
-	}
 	decoded, _ := parseJSON([]byte(value))
 	if output {
 		if text, ok := decoded.(string); ok {
 			decoded, _ = parseJSON([]byte(text))
 		}
+		obj, _ := decoded.(map[string]any)
+		if messages := outputMessages(obj); len(messages) != 0 {
+			if data, err := json.Marshal(messages); err == nil && len(data) <= PayloadLimit {
+				return "gen_ai.output.messages", string(data)
+			}
+		}
+		return "flashclaw.output", value
 	}
 	obj, _ := decoded.(map[string]any)
-	// Message attributes alone cannot represent the available tool schemas.
-	if !output && (obj["tools"] != nil || obj["functions"] != nil) {
-		return fallback, value
+	if obj["tools"] != nil || obj["functions"] != nil || obj["system"] != nil {
+		return "flashclaw.input", value
 	}
 	items, _ := obj["messages"].([]any)
-	if output {
-		items, _ = obj["choices"].([]any)
-		// A completed message item does not prove that the response completed.
-		if items == nil && obj["status"] == "completed" && obj["incomplete_details"] == nil && obj["error"] == nil && obj["streamed_parts"] == nil && obj["stream_error"] == nil {
-			items, _ = obj["output"].([]any)
-		}
-	} else if items == nil {
+	if items == nil {
 		items, _ = obj["input"].([]any)
 	}
-	if len(items) == 0 || obj["system"] != nil {
-		return fallback, value
+	if len(items) == 0 {
+		return "flashclaw.input", value
 	}
 	var messages []genAIMessage
-	if !output {
-		if instructions, ok := obj["instructions"].(string); ok && instructions != "" {
-			messages = append(messages, genAIMessage{Role: "system", Parts: []genAITextPart{{"text", instructions}}})
-		}
+	if instructions, ok := obj["instructions"].(string); ok && instructions != "" {
+		messages = append(messages, genAIMessage{Role: "system", Parts: []genAITextPart{{"text", instructions}}})
 	}
 	for _, item := range items {
 		msg, _ := item.(map[string]any)
-		var finish string
-		if output && obj["choices"] != nil {
-			finish, _ = msg["finish_reason"].(string)
-			msg, _ = msg["message"].(map[string]any)
-			if finish == "" {
-				return fallback, value
-			}
-		}
-		if output && obj["choices"] == nil {
-			if len(items) != 1 || msg["status"] != "completed" || msg["type"] != "message" {
-				return fallback, value
-			}
-			finish = "stop"
-		}
 		role, _ := msg["role"].(string)
 		parts := textParts(msg["content"])
 		if len(parts) == 0 || role == "" || role == "tool" || msg["tool_calls"] != nil || msg["function_call"] != nil || msg["reasoning_content"] != nil {
-			return fallback, value
+			return "flashclaw.input", value
 		}
-		messages = append(messages, genAIMessage{Role: role, Parts: parts, Finish: finish})
+		messages = append(messages, genAIMessage{Role: role, Parts: parts})
 	}
-	data, err := json.Marshal(messages)
-	if err != nil || len(data) > PayloadLimit {
-		return fallback, value
+	if data, err := json.Marshal(messages); err == nil && len(data) <= PayloadLimit {
+		return "gen_ai.input.messages", string(data)
 	}
-	return key, string(data)
+	return "flashclaw.input", value
 }
 
 func textParts(content any) []genAITextPart {

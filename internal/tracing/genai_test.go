@@ -111,8 +111,12 @@ func TestGenAIContentPreservesEnvelope(t *testing.T) {
 			original := "{" + tc.fields + items + "}"
 			key, value := genAIContent(true, original)
 			if !tc.normal {
-				require.Equal(t, "flashclaw.output", key)
-				assert.Equal(t, original, value)
+				require.Equal(t, "gen_ai.output.messages", key)
+				finish := "interrupted"
+				if tc.name == "failed" {
+					finish = "error"
+				}
+				assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"text","content":"Hello"}],"finish_reason":"`+finish+`"}]`, value)
 				return
 			}
 			require.Equal(t, "gen_ai.output.messages", key)
