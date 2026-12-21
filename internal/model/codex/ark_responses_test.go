@@ -7,6 +7,7 @@ import (
 	"image/png"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -31,6 +32,7 @@ func TestArkResponsesRoundTrip(t *testing.T) {
 	require.NoError(t, err)
 	tool := new(countTool)
 	p.tools = tool
+	line := strings.Repeat("山🙂", 50)
 	round := 0
 	p.endpoint.http.Transport = summaryTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
@@ -59,13 +61,14 @@ func TestArkResponsesRoundTrip(t *testing.T) {
 			require.NotEmpty(t, req.Tools)
 			require.Contains(t, string(req.Input), "data:image/png;base64,")
 			require.Equal(t, "auto", req.Reasoning["summary"])
-			emitCompletion(w, map[string]any{"type": "reasoning", "id": "r1", "summary": []any{}, "content": []map[string]string{{"type": "reasoning_text", "text": "ignored-fixture"}}, "encrypted_content": "opaque-fixture"}, functionCall("one", "read_file", "{}"))
+			emitCompletion(w, map[string]any{"type": "reasoning", "id": "r1", "summary": []any{}, "content": []map[string]string{{"type": "reasoning_text", "text": "\n \r\n" + line + "后\n第二行"}}, "encrypted_content": "opaque-fixture"}, functionCall("one", "read_file", "{}"))
 		case 2:
-			require.Empty(t, public)
+			require.Equal(t, []string{line}, public)
 			require.Contains(t, string(req.Input), `"type":"function_call_output"`)
 			require.Contains(t, string(req.Input), `"call_id":"one"`)
 			require.Contains(t, string(req.Input), "opaque-fixture")
-			require.NotContains(t, string(req.Input), "ignored-fixture")
+			require.NotContains(t, string(req.Input), line)
+			summaryTestEvents(w, `{"type":"response.reasoning_text.delta","item_id":"r2","delta":"unused fixture"}`)
 			emitCompletion(w, map[string]any{"type": "reasoning", "id": "r2", "summary": []map[string]string{{"type": "summary_text", "text": "public fixture"}}}, followUpTestAnswer("done"))
 		case 3, 4:
 			require.Empty(t, req.Tools)
@@ -80,7 +83,7 @@ func TestArkResponsesRoundTrip(t *testing.T) {
 	got, err := p.Complete(ctx, []conversation.Message{{Role: "user", Content: "read fixture", ImageIDs: []string{id}}})
 	require.NoError(t, err)
 	require.Equal(t, "done", got)
-	require.Equal(t, []string{"public fixture"}, public)
+	require.Equal(t, []string{line, "public fixture"}, public)
 	require.EqualValues(t, 1, tool.invocations.Load())
 	got, err = p.SummarizeWithImages(ctx, "compact", []string{id})
 	require.NoError(t, err)

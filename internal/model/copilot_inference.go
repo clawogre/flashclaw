@@ -359,6 +359,7 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 	reader := NewInferenceLines(body, 4096, 4<<20, unbounded)
 	var data bytes.Buffer
 	var claude claudeStream
+	var preview ResponsesPreview
 	total := 0
 	for reader.Scan() {
 		line := reader.Bytes()
@@ -412,9 +413,13 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 		} else {
 			switch envelope.Type {
 			case "response.completed", "response.failed", "response.incomplete", "response.cancelled":
-				return readCopilotResponse(data.Bytes(), c.token, envelope.Type, arrived, attempt)
+				return readCopilotResponse(data.Bytes(), c.token, envelope.Type, arrived, attempt, &preview)
 			case "error":
 				return openAIChoice{}, errCopilotStream
+			default:
+				if !unbounded {
+					preview.Event(envelope.Type, data.Bytes())
+				}
 			}
 		}
 		data.Reset()
@@ -481,7 +486,7 @@ func copilotCall(id, name, args string) openAIToolCall {
 	return call
 }
 
-func readCopilotResponse(data []byte, token, kind string, arrived time.Time, attempt *servicelog.InferenceAttempt) (openAIChoice, error) {
+func readCopilotResponse(data []byte, token, kind string, arrived time.Time, attempt *servicelog.InferenceAttempt, preview *ResponsesPreview) (openAIChoice, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -518,6 +523,11 @@ func readCopilotResponse(data []byte, token, kind string, arrived time.Time, att
 		switch item.Type {
 		case "reasoning":
 			if item.Status == "" || item.Status == "completed" {
+				for _, part := range item.Content {
+					if part.Type == "reasoning_text" {
+						preview.Part(part.Type, part.Text)
+					}
+				}
 				var parts []struct {
 					Type string `json:"type"`
 					Text string `json:"text"`
@@ -566,6 +576,10 @@ func readCopilotResponse(data []byte, token, kind string, arrived time.Time, att
 		}
 	}
 	choice, err := copilotChoice(text.String(), calls)
+	choice.reasoningText = preview.Text()
+	if summary.Len() == 0 {
+		summary.WriteString(preview.Summary)
+	}
 	if !strings.Contains(summary.String(), token) {
 		choice.publicSummary = summary.String()
 	}
@@ -582,13 +596,15 @@ type claudeStream struct {
 }
 
 type claudeBlock struct {
-	Type   string          `json:"type"`
-	ID     string          `json:"id"`
-	Name   string          `json:"name"`
-	Text   string          `json:"text"`
-	Input  json.RawMessage `json:"input"`
-	deltas strings.Builder
-	closed bool
+	Thinking string `json:"thinking"`
+	preview  conversation.ReasoningLine
+	Type     string          `json:"type"`
+	ID       string          `json:"id"`
+	Name     string          `json:"name"`
+	Text     string          `json:"text"`
+	Input    json.RawMessage `json:"input"`
+	deltas   strings.Builder
+	closed   bool
 }
 
 func (s *claudeStream) consume(typ string, data []byte) (openAIChoice, bool, error) {
@@ -599,10 +615,11 @@ func (s *claudeStream) consume(typ string, data []byte) (openAIChoice, bool, err
 			Role string `json:"role"`
 		} `json:"message"`
 		Delta struct {
-			Type    string `json:"type"`
-			Text    string `json:"text"`
-			Partial string `json:"partial_json"`
-			Stop    string `json:"stop_reason"`
+			Type     string `json:"type"`
+			Text     string `json:"text"`
+			Thinking string `json:"thinking"`
+			Partial  string `json:"partial_json"`
+			Stop     string `json:"stop_reason"`
 		} `json:"delta"`
 	}
 	if jsonv2.Unmarshal(data, &event) != nil {
@@ -622,6 +639,10 @@ func (s *claudeStream) consume(typ string, data []byte) (openAIChoice, bool, err
 		if !s.started || s.stop != "" || event.Index == nil || *event.Index != len(s.blocks) || event.Block == nil {
 			return openAIChoice{}, false, errCopilotStream
 		}
+		if event.Block.Type == "thinking" {
+			event.Block.preview.Append(event.Block.Thinking)
+			event.Block.Thinking = ""
+		}
 		s.blocks = append(s.blocks, event.Block)
 	case "content_block_delta":
 		if block == nil || block.closed {
@@ -630,6 +651,8 @@ func (s *claudeStream) consume(typ string, data []byte) (openAIChoice, bool, err
 		switch {
 		case block.Type == "text" && event.Delta.Type == "text_delta":
 			block.deltas.WriteString(event.Delta.Text)
+		case block.Type == "thinking" && event.Delta.Type == "thinking_delta":
+			block.preview.Append(event.Delta.Thinking)
 		case block.Type == "tool_use" && event.Delta.Type == "input_json_delta":
 			block.deltas.WriteString(event.Delta.Partial)
 		}
@@ -655,6 +678,7 @@ func (s *claudeStream) consume(typ string, data []byte) (openAIChoice, bool, err
 }
 
 func (s *claudeStream) finish() (openAIChoice, error) {
+	var preview string
 	var text strings.Builder
 	var calls []openAIToolCall
 	for _, block := range s.blocks {
@@ -671,7 +695,11 @@ func (s *claudeStream) finish() (openAIChoice, error) {
 				args = string(block.Input)
 			}
 			calls = append(calls, copilotCall(block.ID, block.Name, args))
-		case "thinking", "redacted_thinking":
+		case "thinking":
+			if preview == "" {
+				preview = block.preview.String()
+			}
+		case "redacted_thinking":
 			continue
 		default:
 			return openAIChoice{}, errCopilotStream
@@ -680,5 +708,7 @@ func (s *claudeStream) finish() (openAIChoice, error) {
 	if !s.started || (s.stop != "end_turn" && s.stop != "tool_use") || (s.stop == "tool_use") != (len(calls) != 0) {
 		return openAIChoice{}, errCopilotStream
 	}
-	return copilotChoice(text.String(), calls)
+	choice, err := copilotChoice(text.String(), calls)
+	choice.reasoningText = preview
+	return choice, err
 }

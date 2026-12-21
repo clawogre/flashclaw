@@ -259,10 +259,8 @@ func (m *Model) Complete(ctx context.Context, messages []conversation.Message) (
 			return "", err
 		}
 		var followUps []string
-		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts)}
-		// A local proxy is a passive source of the standard Responses summary
-		// fields. Do not request summaries from the proxy or read raw reasoning.
-		if reasoning["summary"] != "" || (m.endpoint != nil && conversation.HasReasoningSummarySink(ctx)) {
+		options := responseOptions{routing: routing, imageCount: model.ImagePartCount(imageParts), requestedSummary: reasoning["summary"] != ""}
+		if conversation.HasReasoningSummarySink(ctx) {
 			options.reportSummary = func(text string) { conversation.ReportReasoningSummary(ctx, text) }
 			options.reportPublicSummary = func(text string, ref servicelog.PublicSummary) { conversation.ReportPublicSummary(ctx, text, ref) }
 		}
@@ -885,6 +883,7 @@ type responseOptions struct {
 	routing             *turnRouting
 	imageCount          int
 	operation           string
+	requestedSummary    bool
 	reportSummary       func(string)
 	reportPublicSummary func(string, servicelog.PublicSummary)
 	attempt             *servicelog.InferenceAttempt
@@ -952,7 +951,7 @@ func readResponse(resp *http.Response, options responseOptions) (completion, err
 			cause := &model.ImageInputUnsupportedError{Summary: options.compaction}
 			return completion{}, withDiagnostic(fmt.Errorf("%w (HTTP %d)", cause, resp.StatusCode))
 		}
-		if (options.backend == "" || options.backend == arkPlanBackend) && options.reportSummary != nil && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
+		if (options.backend == "" || options.backend == arkPlanBackend) && options.requestedSummary && mt != "text/event-stream" && decodeErr == nil && payload.Error.Param == "reasoning.summary" &&
 			(resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity) {
 			return completion{}, withDiagnostic(&summaryParameterError{status: resp.StatusCode})
 		}
@@ -999,9 +998,11 @@ type summaryKey struct {
 	index  int
 }
 
-// summaryRound only publishes provider-designated, completed summary parts.
+// summaryRound streams completed summary parts and defers any text fallback.
 // Its deduplication and byte budgets are independent of reply text and tools.
 type summaryRound struct {
+	hadSummary   bool
+	preview      model.ResponsesPreview
 	report       func(string)
 	reportPublic func(string, servicelog.PublicSummary)
 	attempt      *servicelog.InferenceAttempt
@@ -1032,6 +1033,7 @@ func (s *summaryRound) publish(itemID string, index int, text string) {
 	case strings.TrimSpace(text) == "":
 		reason = "empty"
 	case !s.enabled() || len(text) > maxReasoningSummaryBytes-s.bytes:
+		s.hadSummary = true
 		reason = "budget_exceeded"
 	}
 	if reason != "" {
@@ -1043,6 +1045,7 @@ func (s *summaryRound) publish(itemID string, index int, text string) {
 		s.seen = make(map[summaryKey]servicelog.PublicSummary)
 	}
 	s.seen[key] = ref
+	s.hadSummary = true
 	s.bytes += len(text)
 	ref.Log("provider", "accepted")
 	if s.reportPublic != nil {
@@ -1083,8 +1086,16 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 		if s.report == nil || (!s.enabled() && s.attempt == nil) {
 			return
 		}
-		if item.Type != "reasoning" || item.ID == "" || (item.Status != "" && item.Status != "completed") {
+		if item.Type != "reasoning" || (item.Status != "" && item.Status != "completed") {
 			continue
+		}
+		var content []summaryPart
+		if json.Unmarshal(item.Content, &content) == nil {
+			for _, part := range content {
+				if part.Type == "reasoning_text" {
+					s.preview.Part(part.Type, part.Text)
+				}
+			}
 		}
 		var parts []json.RawMessage
 		if json.Unmarshal(item.Summary, &parts) != nil {
@@ -1096,7 +1107,11 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 			}
 			var part summaryPart
 			if json.Unmarshal(raw, &part) == nil && part.Type == "summary_text" {
-				s.publish(item.ID, index, part.Text)
+				if item.ID == "" {
+					s.preview.Part(part.Type, part.Text)
+				} else {
+					s.publish(item.ID, index, part.Text)
+				}
 			}
 		}
 	}
@@ -1179,6 +1194,10 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			if deltas.Len() > 128<<10 {
 				return completion{}, sseTextSizeLimit
 			}
+		case "response.reasoning_text.delta", "response.reasoning_text.done", "response.content_part.done", "response.output_item.done":
+			if summaries.report != nil && len(summaries.seen) == 0 {
+				summaries.preview.Event(ev.Type, []byte(data))
+			}
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
 		case "response.completed", "response.done":
@@ -1221,6 +1240,13 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			}
 			if jsontext.Value(data).IsValid() {
 				summaries.readCompletedOutput(result.output)
+				if result.completed && summaries.report != nil && !summaries.hadSummary {
+					if text := summaries.preview.Summary; text != "" {
+						summaries.publish("completed-item", 0, text)
+					} else if text := summaries.preview.Text(); text != "" {
+						summaries.report(text)
+					}
+				}
 			}
 			return result, nil
 		case "response.failed", "response.incomplete", "response.cancelled", "error":

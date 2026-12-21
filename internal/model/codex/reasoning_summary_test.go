@@ -167,14 +167,20 @@ func TestReasoningEffortWithAndWithoutSummary(t *testing.T) {
 			})
 			m, err := NewModel(fixture.session, "test-model", "Test prompt", " XHIGH ")
 			require.NoError(t, err)
+			var parts []string
 			ctx := t.Context()
 			wantRequests := int32(1)
 			if withSummary {
 				wantRequests++
-				ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { t.Errorf("unexpected summary %q", text) })
+				ctx = conversation.WithReasoningSummarySink(ctx, func(text string) { parts = append(parts, text) })
 			}
 			if got, err := summaryTestComplete(ctx, m); err != nil || got != "final answer" {
 				t.Fatalf("completion = %q, %v", got, err)
+			}
+			if withSummary {
+				require.Equal(t, []string{"unsolicited", "unsolicited"}, parts)
+			} else {
+				require.Empty(t, parts)
 			}
 			if got := requests.Load(); got != wantRequests {
 				t.Fatalf("requests = %d, want %d", got, wantRequests)
@@ -243,7 +249,8 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 				}
 			})
 			m.reasoningEffort = ""
-			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { t.Errorf("unexpected summary %q", text) })
+			var parts []string
+			ctx := conversation.WithReasoningSummarySink(t.Context(), func(text string) { parts = append(parts, text) })
 			got, err := summaryTestComplete(ctx, m)
 			wantRequests := int32(1)
 			if tc.retry {
@@ -253,6 +260,7 @@ func TestReasoningSummaryRetryOnlyForExplicitPreStreamParameterRejection(t *test
 				t.Errorf("requests = %d, want %d", requests.Load(), wantRequests)
 			}
 			if tc.retry && !tc.failRetry {
+				require.Equal(t, []string{"unsolicited"}, parts)
 				if err != nil || got != "final answer" {
 					t.Fatalf("fallback returned %q, %v", got, err)
 				}
@@ -321,6 +329,38 @@ func TestReasoningSummaryRoundLimitsDoNotChangeFinalText(t *testing.T) {
 			if err != nil || got.text != "final answer" || parts != tc.wantParts || bytes != tc.wantBytes {
 				t.Fatalf("completion = %q, %v; summaries = %d parts and %d bytes", got.text, err, parts, bytes)
 			}
+		})
+	}
+}
+
+func TestResponsesFallbackWaitsForSuccessfulCompletion(t *testing.T) {
+	const delta = `{"type":"response.reasoning_text.delta","delta":"fixture line"}`
+	const message = `{"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok"}]}`
+	const opaque = `{"type":"reasoning","id":"r","summary":[],"encrypted_content":"opaque fixture"}`
+	const end = `{"type":"response.completed","response":{"status":"completed","output":[` + opaque + `,` + message + `]}}`
+	const summary = `{"type":"response.reasoning_summary_text.done","item_id":"r","summary_index":0,"text":"fixture summary"}`
+	for _, tc := range []struct {
+		name   string
+		events []string
+		want   []string
+		fail   bool
+	}{
+		{"neither", []string{end}, nil, false},
+		{"text only", []string{delta, end}, []string{"fixture line"}, false},
+		{"late summary wins", []string{delta, summary, end}, []string{"fixture summary"}, false},
+		{"interrupted", []string{delta}, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var body strings.Builder
+			summaryTestEvents(&body, tc.events...)
+			var got []string
+			_, err := readCompletion(strings.NewReader(body.String()), responseOptions{reportSummary: func(s string) { got = append(got, s) }})
+			if tc.fail {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, tc.want, got)
 		})
 	}
 }

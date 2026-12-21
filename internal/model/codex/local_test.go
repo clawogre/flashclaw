@@ -140,7 +140,7 @@ func TestLocalProxyExplicitToolReplay(t *testing.T) {
 	assert.Equal(t, []string{firstSummary, "tool:read_file", nextSummary}, timeline)
 }
 
-func TestLocalProxyDoesNotShowNonSummaryText(t *testing.T) {
+func TestLocalProxyShowsExplicitTextWithoutSummary(t *testing.T) {
 	m := mockLocalModel(t, func(w http.ResponseWriter, r *http.Request) {
 		var req map[string]json.RawMessage
 		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
@@ -149,7 +149,7 @@ func TestLocalProxyDoesNotShowNonSummaryText(t *testing.T) {
 		summaryTestEvents(w,
 			`{"type":"response.reasoning_summary_text.delta","item_id":"rs","summary_index":0,"delta":"unfinished"}`,
 			`{"type":"response.reasoning_summary_text.done","item_id":"rs","summary_index":0,"text":" \n\t"}`,
-			`{"type":"response.reasoning_text.done","item_id":"rs","text":"raw reasoning"}`,
+			`{"type":"response.reasoning_text.done","item_id":"rs","text":"fixture progress"}`,
 			`{"type":"response.reasoning_summary_part.done","item_id":"rs","summary_index":1,"part":{"type":"reasoning_text","text":"not public"}}`,
 			`{"type":"response.function_call_arguments.done","item_id":"tool","arguments":"not a summary"}`,
 		)
@@ -164,7 +164,7 @@ func TestLocalProxyDoesNotShowNonSummaryText(t *testing.T) {
 	reply, err := summaryTestComplete(ctx, m)
 	require.NoError(t, err)
 	assert.Equal(t, "Final reply", reply)
-	assert.Empty(t, summaries)
+	assert.Equal(t, []string{"fixture progress"}, summaries)
 }
 
 func TestLocalProxyStreamRequiresCompletion(t *testing.T) {
