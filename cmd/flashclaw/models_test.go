@@ -514,6 +514,7 @@ func TestArkPlanProvider(t *testing.T) {
 	ctx := t.Context()
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
+	wantInferenceModel := "manual"
 	var catalogFails, planFails, redirectInference bool
 	var calls []string
 	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
@@ -531,7 +532,7 @@ func TestArkPlanProvider(t *testing.T) {
 			assert.Equal(t, "/api/plan/v3/chat/completions", r.URL.Path)
 			assert.Equal(t, "Bearer fixture-plan", r.Header.Get("Authorization"))
 			assert.Empty(t, r.Header.Get("X-Date"))
-			assert.Contains(t, string(body), `"model":"discovered"`)
+			assert.Contains(t, string(body), `"model":"`+wantInferenceModel+`"`)
 			if redirectInference {
 				w.Header().Set("Location", "https://redirect.invalid/")
 				w.WriteHeader(http.StatusTemporaryRedirect)
@@ -577,23 +578,56 @@ func TestArkPlanProvider(t *testing.T) {
 	provider := config.Provider{Backend: "ark-agent-plan", APIKey: "fixture-plan", AccessKeyID: "fixture-ak",
 		SecretAccessKey: "fixture-sk", Models: []string{"manual", "doubao-seedance-fixture"}}
 	cfg := config.Config{Providers: map[string]config.Provider{"ark": provider}, Model: config.Model{Ref: "ark/manual"}}
-	for _, field := range []string{"api_key", "access_key_id", "secret_access_key"} {
-		t.Run(field, func(t *testing.T) {
-			missing := provider
-			switch field {
-			case "api_key":
-				missing.APIKey = ""
-			case "access_key_id":
-				missing.AccessKeyID = ""
-			case "secret_access_key":
-				missing.SecretAccessKey = ""
-			}
-			cfg.Providers["ark"] = missing
+	for _, tc := range []struct {
+		name                 string
+		api, ak, sk, baseURL string
+		want                 string
+	}{
+		{"missing API key", "", "", "", "", "providers.ark.api_key"},
+		{"IAM without API key", "", "ak", "sk", "", "providers.ark.api_key"},
+		{"multiline API key", "fixture-plan\n", "", "", "", "providers.ark.api_key"},
+		{"AK only", "fixture-plan", "ak", "", "", "access_key_id and secret_access_key must be configured together"},
+		{"SK only", "fixture-plan", "", "sk", "", "access_key_id and secret_access_key must be configured together"},
+		{"multiline AK", "fixture-plan", "ak\r", "sk", "", "providers.ark.access_key_id"},
+		{"blank SK", "fixture-plan", "ak", " ", "", "providers.ark.secret_access_key"},
+		{"custom endpoint", "fixture-plan", "", "", "https://fixture.invalid", "providers.ark.base_url"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg.Providers["ark"] = config.Provider{Backend: provider.Backend, APIKey: tc.api,
+				AccessKeyID: tc.ak, SecretAccessKey: tc.sk, BaseURL: tc.baseURL}
 			_, err := modelsFromConfig(cfg, "", nil, nil)
-			require.ErrorContains(t, err, "providers.ark."+field)
+			require.ErrorContains(t, err, tc.want)
 			assert.NotContains(t, err.Error(), "fixture-")
 		})
 	}
+	t.Run("plan key without IAM", func(t *testing.T) {
+		manual := config.Provider{Backend: provider.Backend, APIKey: provider.APIKey}
+		cfg.Providers["ark"] = manual
+		router, err := modelsFromConfig(cfg, "", nil, nil)
+		require.NoError(t, err)
+		heading, choices := chatcommands.Catalog(ctx, router, "ark")
+		assert.Empty(t, choices)
+		assert.Contains(t, heading, "请在 models 中填写模型 ID")
+		assert.NotContains(t, heading, "自动发现失败")
+
+		manual.Models = []string{"manual"}
+		cfg.Providers["ark"] = manual
+		router, err = modelsFromConfig(cfg, "", nil, nil)
+		require.NoError(t, err)
+		heading, choices = chatcommands.Catalog(ctx, router, "ark")
+		assert.Equal(t, "供应商 Ark Agent Plan (ark)", heading)
+		assert.Equal(t, []chatcommands.Action{{Label: "manual", Kind: "fixed", Value: "ark/manual"}}, choices)
+		_, err = router.ProviderUsage(ctx, "ark")
+		require.ErrorIs(t, err, model.ErrUsageUnsupported)
+		assert.Equal(t, []string{"未配置 IAM AK/SK，无法查询订阅和用量。"}, chatcommands.ProviderUsageLines(ctx, router, "ark"))
+		assert.Empty(t, calls)
+		reply, err := router.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture prompt"}})
+		require.NoError(t, err)
+		assert.Equal(t, "fixture reply", reply)
+		assert.Equal(t, []string{"inference"}, calls)
+	})
+	calls = nil
+	wantInferenceModel = "discovered"
 	cfg.Providers["ark"] = provider
 	registry, err := modelsFromConfig(cfg, "", nil, nil)
 	require.NoError(t, err)

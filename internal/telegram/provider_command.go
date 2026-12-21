@@ -47,11 +47,11 @@ func (m *topicModelMenu) serveUsage(ctx context.Context, b *bot.Bot, click *ques
 		return
 	}
 	load, cancel := context.WithTimeout(ctx, 15*time.Second)
-	usage, err := m.usage.ProviderUsage(load, action.value)
+	lines := chatcommands.ProviderUsageLines(load, m.usage, action.value)
 	cancel()
 	heading := "供应商 " + chatcommands.LimitLabel(chatcommands.ProviderLabel(m.usage, action.value), 100)
 	page := heading
-	for _, line := range chatcommands.UsageLines(usage, err) {
+	for _, line := range lines {
 		if len(utf16.Encode([]rune(page+"\n"+line))) > 4000 {
 			if m.send(ctx, b, page, nil, logger) == 0 {
 				return
