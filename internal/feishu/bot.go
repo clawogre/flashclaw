@@ -24,6 +24,7 @@ import (
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
@@ -81,7 +82,7 @@ func (b bot) receiver(q *inbox) func(context.Context, *larkim.P2MessageReceiveV1
 			if scopeFor(b.cfg, in) != scopeFor(q.cfg, in) {
 				return nil
 			}
-			if q.journal != nil && ordinaryPendingText(in, evt) {
+			if q.journal != nil && journaledInput(in, evt) {
 				snapshot, err := pendingTextPayload(evt)
 				if err != nil {
 					return err
@@ -209,7 +210,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 	}
 	var inboundFiles []stagedFeishuFile
 	filesCommitted := false
-	if in.extended != nil {
+	if in.download == nil && in.extended != nil {
 		inboundFiles, err = b.stageExtendedInbound(ctx, in, key, scope)
 		if errors.Is(err, errFileAlreadyReceived) {
 			completed, outcome = true, nil
@@ -221,7 +222,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		defer func() { releaseExtendedFiles(inboundFiles, filesCommitted) }()
 	}
-	if in.extended == nil && in.hasFileCandidate() {
+	if in.download == nil && in.extended == nil && in.hasFileCandidate() {
 		fileBodies := []*string{in.fileBody}
 		if in.hasPostFiles() {
 			fileBodies = in.postMedia.fileBodies
@@ -267,7 +268,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		}
 		return
 	}
-	if restart == nil && in.text == "" && len(inboundFiles) == 0 && !in.image {
+	if restart == nil && in.modelText() == "" && len(inboundFiles) == 0 && !in.image {
 		completed = true
 		outcome = nil
 		return
@@ -452,7 +453,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		modelCtx = queueTurn.withShellCompletions(modelCtx, feishuMapping{Key: key, Scope: scope}, b, &claimedShell, progress)
 		modelCtx = conversation.WithReplyTarget(modelCtx, in.questionContext)
 		modelCtx = conversation.WithInitialAuthoredInput(modelCtx, in.authoredInput())
-		if in.extended != nil {
+		if in.download == nil && in.extended != nil {
 			var refs []sqlite.MediaPart
 			var notes []string
 			for _, attachment := range inboundFiles {
@@ -492,7 +493,7 @@ func (b bot) serveTurn(ctx context.Context, in incoming, restart *feishuScope) {
 		} else if len(imageIDs) != 0 {
 			reply, err = session.ReplyWithImageIDs(modelCtx, in.text, imageIDs, images)
 		} else {
-			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID})
+			reply, err = session.ReplyWithInput(modelCtx, conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID})
 		}
 	}
 	if questionDelivered {
@@ -955,6 +956,7 @@ func RunScoped(ctx context.Context, cfg config.Feishu, storage *sqlite.Channels,
 		defer close(restartDone)
 		select {
 		case <-restartCtx.Done():
+			close(restored)
 		case <-ready:
 			if err := b.restorePendingInputs(restartCtx, q); err != nil && restartCtx.Err() == nil {
 				logger.Warn("Load Feishu pending inputs failed", zap.Error(err))
@@ -1000,6 +1002,10 @@ func (b bot) startInboxWithIntake(ctx, intake context.Context, observeStop func(
 	q.intake, q.observeStop = intake, observeStop
 	if b.storage != nil {
 		q.restartBot = &b
+		if b.files != nil {
+			q.fetchFile = b.fetchDownload
+			q.downloads = make(map[feishuScope]*inboundfiles.Scope)
+		}
 		q.journal = func(scope feishuScope) sqlite.PendingInbox {
 			return b.storage.PendingInbox(feishuIdentity(scope), b.authorizeIdentity)
 		}

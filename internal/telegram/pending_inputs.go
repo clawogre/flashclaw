@@ -13,11 +13,11 @@ import (
 // A replayed native text passes exactly the same sender, topic, entity and
 // command classification as live ingress. Never reconstruct control commands
 // or synthetic background events from a journal body.
-func ordinaryPendingText(in incoming) bool {
-	return in.command == "" && in.text != "" && in.attachment == nil && in.albumGroup == "" && in.photoReply == nil && in.groupReply == nil && !in.replyTo.marked
+func journaledInput(in incoming) bool {
+	return in.command == "" && (in.text != "" && in.attachment == nil || in.asyncFile()) && in.albumGroup == "" && in.photoReply == nil && in.groupReply == nil && !in.replyTo.marked
 }
 
-func restorePendingText(row sqlite.PendingInput, key conversation.Key, userID, botID int64, me *models.BotFullInfo, issued *questionMessages) (incoming, bool) {
+func restorePendingInput(row sqlite.PendingInput, key conversation.Key, userID, botID int64, me *models.BotFullInfo, issued *questionMessages) (incoming, bool) {
 	var message models.Message
 	if json.Unmarshal(row.Payload, &message) != nil || message.ID <= 0 || strconv.Itoa(message.ID) != row.NativeKey || messageKey(&message) != key {
 		return incoming{}, false
@@ -26,7 +26,7 @@ func restorePendingText(row sqlite.PendingInput, key conversation.Key, userID, b
 		return incoming{}, false
 	}
 	actual, in, ok := route(&message, key.ChatID, userID, botID, "", issued)
-	if !ok || actual != key || !ordinaryPendingText(in) {
+	if !ok || actual != key || !journaledInput(in) {
 		return incoming{}, false
 	}
 	in.pendingID = row.ID

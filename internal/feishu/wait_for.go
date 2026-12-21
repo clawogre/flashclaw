@@ -12,7 +12,7 @@ import (
 )
 
 func (in incoming) followUpText() bool {
-	return in.command == "" && in.postNotice == "" && !in.image && !in.hasFileCandidate() && in.text != "" && (in.group || in.privateAuthorized)
+	return in.command == "" && in.postNotice == "" && !in.image && (in.download != nil || !in.hasFileCandidate() && in.text != "") && (in.group || in.privateAuthorized)
 }
 
 type turnInputOptions struct {
@@ -45,6 +45,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 	if turn.inbox == nil || turn.scope != scope {
 		return ctx
 	}
+	ctx = tools.WithAttachmentQuery(ctx, turn.downloads)
 	q, l := turn.inbox, turn.lane
 	var pendingReceipts *conversation.PendingInputReceipts
 	if q.journal != nil {
@@ -93,7 +94,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 		return slices.ContainsFunc(l.waiting, func(work laneWork) bool { return work.message.command != "" })
 	}
 	fileCheckPending := func() bool {
-		return opts.inspectFile != nil && canTake() && l.waiting[0].message.pendingFileCheck() && !headSeparate()
+		return opts.inspectFile != nil && canTake() && l.waiting[0].message.download == nil && l.waiting[0].message.pendingFileCheck() && !headSeparate()
 	}
 	// Only the lane worker commits the lookup result. Admission can only append.
 	// Return true if the head was discarded and the next item needs checking.
@@ -196,7 +197,7 @@ func (turn queuedTurnContext) withTurnInput(ctx context.Context, scope feishuSco
 				savedCandidates = append(savedCandidates, in)
 			}
 			pendingReceipts.Include(in.pendingID)
-			batch = append(batch, conversation.UserInput{Text: in.text, NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
+			batch = append(batch, conversation.UserInput{Text: in.modelText(), NativeReplyID: in.nativeReplyID, Authored: in.authoredInput()})
 		}
 		return batch, nil
 	})

@@ -58,6 +58,34 @@ func (s *ChannelSession) BeginFeishuExtendedMediaTurn(ctx context.Context, key c
 }
 
 func (s *ChannelSession) beginFeishuMediaTurn(ctx context.Context, key conversation.Key, input conversation.UserInput, target string, parts []MediaPart, reuseParent string) (int64, error) {
+	return s.saveFeishuMedia(ctx, key, parts, reuseParent, func(q *db.Queries, ids []string) (int64, error) {
+		h := s.History
+		id, err := startTurn(ctx, q, h.scope.id, h.excluded, time.Now())
+		if err != nil {
+			return 0, err
+		}
+		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}
+		if metadata.Authored == nil {
+			metadata.Authored = conversation.InitialAuthoredInput(ctx)
+		}
+		if metadata.Authored != nil && metadata.Authored.MessageID != parts[0].MessageKey {
+			return 0, fmt.Errorf("media and authored input came from different messages")
+		}
+		if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, metadata, ids)); err != nil {
+			return 0, err
+		}
+		return id, nil
+	})
+}
+
+// SaveFeishuDownload registers an authorized staged file without starting a
+// second model turn. Intake and dispatch are tracked by the pending inbox.
+func (s *ChannelSession) SaveFeishuDownload(ctx context.Context, message, ref string) error {
+	_, err := s.saveFeishuMedia(ctx, s.Key, []MediaPart{{MessageKey: message, Kind: "document", FileRef: &ref}}, "", nil)
+	return err
+}
+
+func (s *ChannelSession) saveFeishuMedia(ctx context.Context, key conversation.Key, parts []MediaPart, reuseParent string, begin func(*db.Queries, []string) (int64, error)) (int64, error) {
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
@@ -96,19 +124,11 @@ func (s *ChannelSession) beginFeishuMediaTurn(ctx context.Context, key conversat
 		if exists != 0 {
 			return ErrConflict
 		}
-		id, err = startTurn(ctx, q, h.scope.id, h.excluded, time.Now())
-		if err != nil {
-			return err
-		}
-		metadata := inputMetadata{ReplyTarget: target, NativeReplyID: input.NativeReplyID, Authored: input.Authored.Provenance()}
-		if metadata.Authored == nil {
-			metadata.Authored = conversation.InitialAuthoredInput(ctx)
-		}
-		if metadata.Authored != nil && metadata.Authored.MessageID != message {
-			return fmt.Errorf("media and authored input came from different messages")
-		}
-		if err := appendInput(ctx, q, h.scope.id, id, "user", sessionInput(input.Text, metadata, ids)); err != nil {
-			return err
+		if begin != nil {
+			id, err = begin(q, ids)
+			if err != nil {
+				return err
+			}
 		}
 		for i, part := range parts {
 			if part.FileRef != nil {

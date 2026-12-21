@@ -4,29 +4,34 @@ import (
 	"cmp"
 	"context"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/storage/sqlite"
-	"strconv"
 )
 
 // The polling handler enqueues updates. Only the topic worker removes them.
 type topicInbox struct {
-	journal      *sqlite.PendingInbox
-	lifetime     context.Context
-	arrival      uint64
-	generation   uint64
-	cancelTurn   context.CancelFunc
-	mu           sync.Mutex
-	items        []incoming
-	albums       map[string]*photoAlbum
-	recentAlbums map[string][]int
-	albumRing    [albumRecentSize]string
-	albumNext    int
+	downloads        *inboundfiles.Scope
+	fetch            func(context.Context, incoming) (string, error)
+	downloadLifetime context.Context
+	retiredDownloads sync.WaitGroup
+	journal          *sqlite.PendingInbox
+	lifetime         context.Context
+	arrival          uint64
+	generation       uint64
+	cancelTurn       context.CancelFunc
+	mu               sync.Mutex
+	items            []incoming
+	albums           map[string]*photoAlbum
+	recentAlbums     map[string][]int
+	albumRing        [albumRecentSize]string
+	albumNext        int
 	// A coalesced admission signal for the worker or its active wait.
 	arrived  chan struct{}
 	controls chan incoming
@@ -61,6 +66,7 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		}
 		// Cut the generation at admission, even if the old inbox was full.
 		q.generation++
+		q.resetDownloads()
 		if q.cancelTurn != nil {
 			q.cancelTurn()
 		}
@@ -104,6 +110,7 @@ func (q *topicInbox) admit(item incoming, now time.Time) inboxAdmission {
 		item.pendingNative = ""
 	}
 	if item != (incoming{}) {
+		q.startDownload(&item)
 		q.items = append(q.items, item)
 	}
 	select {
@@ -161,7 +168,7 @@ func (q *topicInbox) popHead(now time.Time) incoming {
 		item.messageID = album.members[len(album.members)-1].messageID
 	}
 	q.removeHead()
-	return item
+	return item.freezeFile()
 }
 
 func (q *topicInbox) removeHead() {
@@ -247,7 +254,7 @@ func (q *topicInbox) drainFollowUps(active *pendingQuestion) (items []incoming) 
 			q.removeHead()
 		}
 		q.noteDequeued(item, time.Now())
-		items = append(items, item)
+		items = append(items, item.freezeFile())
 	}
 	return
 }

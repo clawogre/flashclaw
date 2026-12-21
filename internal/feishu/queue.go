@@ -14,6 +14,7 @@ import (
 	"flashclaw/internal/chatcommands"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
 )
@@ -30,6 +31,7 @@ var errBusy = errors.New("the Feishu message queue is full")
 
 // queuedTurnContext carries lane ownership and recovery state for the turn.
 type queuedTurnContext struct {
+	downloads *inboundfiles.Scope
 	context.Context
 	inbox    *inbox
 	lane     *lane
@@ -71,6 +73,8 @@ type lane struct {
 }
 
 type inbox struct {
+	downloads    map[feishuScope]*inboundfiles.Scope
+	fetchFile    func(context.Context, feishuScope, incoming) (string, error)
 	journal      func(feishuScope) sqlite.PendingInbox
 	restoreReady <-chan struct{}
 	cfg          config.Feishu
@@ -209,6 +213,9 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 		event = q.messageEvent(scope, in.id, "admission", "rejected", zap.String("reason", "queue_full"))
 		return errBusy
 	}
+	if reset {
+		q.stopDownloads(scope)
+	}
 	if in.pendingNative != "" && q.journal != nil {
 		id, err := q.journal(scope).Save(ctx, in.id, []byte(in.pendingNative))
 		if err != nil {
@@ -318,6 +325,10 @@ func (q *inbox) full(l *lane) bool {
 
 func (q *inbox) enqueue(scope feishuScope, work laneWork) {
 	q.pending++
+	if q.fetchFile != nil && work.message.asyncFile() {
+		in := work.message
+		work.message.download = q.filesFor(scope).Start(func(ctx context.Context) (string, error) { return q.fetchFile(ctx, scope, in) })
+	}
 	l := q.lanes[scope]
 	if l != nil {
 		work.generation = l.generation
@@ -361,6 +372,8 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 			cancel()
 		}
 		l.cancelTurn = cancel
+		downloads := q.filesFor(scope)
+		work.message = work.message.freezeFile()
 		l.held = false
 		if first {
 			l.noteDequeued(work.message)
@@ -378,7 +391,7 @@ func (q *inbox) run(scope feishuScope, l *lane, work laneWork) {
 		}
 		handled := q.intake.Err() == nil && ctx.Err() == nil
 		if handled {
-			turn := queuedTurnContext{Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
+			turn := queuedTurnContext{downloads: downloads, Context: ctx, inbox: q, lane: l, scope: scope, recovery: state}
 			if work.restart {
 				b := *q.restartBot
 				recovery.Resume(turn, b.logger, func(ctx context.Context) bool {
@@ -505,6 +518,7 @@ func (l *lane) pop() laneWork {
 		l.shellAhead--
 	}
 	work := l.waiting[0]
+	work.message = work.message.freezeFile()
 	l.noteDequeued(work.message)
 	l.waiting[0] = laneWork{}
 	l.waiting = l.waiting[1:]
@@ -537,6 +551,9 @@ func (q *inbox) close() {
 	// Serialize cancellation with admission before waiting on the workers.
 	q.mu.Lock()
 	q.cancel()
+	for scope := range q.downloads {
+		q.stopDownloads(scope)
+	}
 	q.mu.Unlock()
 	q.workers.Wait()
 }

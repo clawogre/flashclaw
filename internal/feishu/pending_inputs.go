@@ -17,8 +17,8 @@ type pendingText struct {
 	Data    *larkim.P2MessageReceiveV1Data `json:"event"`
 }
 
-func ordinaryPendingText(in incoming, evt *larkim.P2MessageReceiveV1) bool {
-	return in.followUpText() && evt != nil && evt.Event != nil && evt.Event.Message != nil && value(evt.Event.Message.MessageType) == "text"
+func journaledInput(in incoming, evt *larkim.P2MessageReceiveV1) bool {
+	return (in.followUpText() || in.asyncFile()) && evt != nil && evt.Event != nil && evt.Event.Message != nil
 }
 
 // Retain only the authenticated routing fields and native message data, never
@@ -27,14 +27,14 @@ func pendingTextPayload(evt *larkim.P2MessageReceiveV1) ([]byte, error) {
 	return json.Marshal(pendingText{evt.EventV2Base.Header.AppID, evt.EventV2Base.Header.EventID, evt.Event})
 }
 
-func restorePendingText(cfg config.Feishu, scope feishuScope, row sqlite.PendingInput) (incoming, bool) {
+func restorePendingInput(cfg config.Feishu, scope feishuScope, row sqlite.PendingInput) (incoming, bool) {
 	var saved pendingText
 	if json.Unmarshal(row.Payload, &saved) != nil {
 		return incoming{}, false
 	}
 	evt := &larkim.P2MessageReceiveV1{EventV2Base: &larkevent.EventV2Base{Schema: "2.0", Header: &larkevent.EventHeader{EventID: saved.EventID, AppID: saved.AppID, EventType: "im.message.receive_v1"}}, Event: saved.Data}
 	in, _ := classifyMessage(cfg, evt)
-	if in.id == "" || in.id != row.NativeKey || !ordinaryPendingText(in, evt) || scopeFor(cfg, in) != scope {
+	if in.id == "" || in.id != row.NativeKey || !journaledInput(in, evt) || scopeFor(cfg, in) != scope {
 		return incoming{}, false
 	}
 	in.pendingID = row.ID
@@ -55,7 +55,7 @@ func (b bot) restorePendingInputs(ctx context.Context, q *inbox) error {
 		}
 		var inputs []incoming
 		for _, row := range rows {
-			if in, ok := restorePendingText(b.cfg, scope, row); ok {
+			if in, ok := restorePendingInput(b.cfg, scope, row); ok {
 				inputs = append(inputs, in)
 			}
 		}

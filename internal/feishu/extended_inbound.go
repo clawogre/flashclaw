@@ -16,6 +16,7 @@ import (
 	"go.uber.org/zap"
 
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
@@ -262,7 +263,7 @@ func (b bot) stageExtendedInbound(ctx context.Context, in incoming, key conversa
 	save := func(name string, src io.Reader, expected int64) (string, error) {
 		var item stagedFeishuFile
 		storedName := postFileStoredName(scope, in.id, len(staged), name)
-		path, err := tools.SaveFeishuInboundStream(root, at, storedName, src, expected, func(ref string) error {
+		path, err := tools.SaveFeishuInboundStream(root, at, storedName, inboundfiles.Count(ctx, src, expected), expected, func(ref string) error {
 			var err error
 			item.release, err = b.scoped.ClaimInbound(ctx, ref)
 			return err

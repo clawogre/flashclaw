@@ -22,6 +22,7 @@ import (
 	"flashclaw/internal/artifact"
 	"flashclaw/internal/conversation"
 	"flashclaw/internal/generatedid"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/model"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/storage/sqlite"
@@ -40,6 +41,7 @@ const (
 )
 
 type incoming struct {
+	download          *inboundfiles.File
 	pendingID         int64
 	pendingNative     string
 	update            updateIdentity
@@ -79,8 +81,8 @@ func (item incoming) isQuestionInteraction(active *pendingQuestion) bool {
 }
 
 func (item incoming) blocksFollowUps(active *pendingQuestion) bool {
-	return item.text == "" || item.ticker != nil || item.completion != nil ||
-		item.groupReply != nil || item.album != nil || item.attachment != nil || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
+	return (item.text == "" && item.download == nil) || item.ticker != nil || item.completion != nil ||
+		item.groupReply != nil || item.album != nil || (item.attachment != nil && item.download == nil) || item.photoReply != nil || item.command != "" || item.isQuestionInteraction(active)
 }
 
 type updateIdentity struct {
@@ -391,7 +393,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			label.observeMessage(ctx, m)
 		}
 		if k, item, ok := route(m, m.Chat.ID, userID, b.ID(), command, issued); ok {
-			if ordinaryPendingText(item) {
+			if journaledInput(item) {
 				payload, err := json.Marshal(m)
 				if err != nil {
 					logger.Warn("Telegram pending input encoding failed")
@@ -529,7 +531,7 @@ func RunScoped(ctx context.Context, token string, chatIDs []int64, userID int64,
 			return fmt.Errorf("load Telegram pending input: %w", err)
 		}
 		for _, row := range rows {
-			in, ok := restorePendingText(row, key, userID, b.ID(), me, issued)
+			in, ok := restorePendingInput(row, key, userID, b.ID(), me, issued)
 			if !ok {
 				logger.Warn("Telegram saved input is not routable")
 				continue
@@ -772,6 +774,11 @@ func messageKey(m *models.Message) conversation.Key {
 }
 
 func serveSession(ctx context.Context, b *bot.Bot, k conversation.Key, queue *topicInbox, model conversation.Model, history conversation.ContextStore, session *conversation.Session, logger *zap.Logger, media *mediaTransport, issued *questionMessages) {
+	if groups, ok := media.scopedGroups(); ok {
+		defer queue.bindDownloads(ctx, func(ctx context.Context, in incoming) (string, error) {
+			return groups.receiveAttachmentPath(ctx, b, media, k, in)
+		})()
+	}
 	if media != nil {
 		ctx = conversation.WithImageStore(ctx, media.images)
 	}
@@ -1042,7 +1049,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 	}
 	tickers := tickersIn(ctx)
 	var silentReason string
-	modelCtx = tools.WithTelegramTurn(modelCtx)
+	modelCtx = tools.WithAttachmentQuery(tools.WithTelegramTurn(modelCtx), queue.downloadScope(item.generation))
 	modelCtx = tools.WithDoNothing(modelCtx, func(reason string) { silentReason = reason })
 	closePendingQuestion := func() {
 		closed := active
@@ -1111,7 +1118,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 			if strings.TrimSpace(text) != "" {
 				persistableFollowUps = append(persistableFollowUps, followUp)
 			}
-			allowStandaloneShell = allowStandaloneShell && !quoted && !followUp.indirect
+			allowStandaloneShell = allowStandaloneShell && !quoted && !followUp.indirect && followUp.attachment == nil
 			canAttach = canAttach || (followUp.directText || followUp.artifactText) && !quoted
 			if !allowStandaloneShell {
 				standaloneShell.Store(false)
@@ -1276,7 +1283,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				}
 			}
 		}
-	} else if item.attachment != nil {
+	} else if item.download == nil && item.attachment != nil {
 		if groups, ok := media.scopedGroups(); ok && (item.attachment.receiptKind() == "document" || item.attachment.kind == "voice") {
 			item.text, err = groups.receiveAttachment(turnCtx, b, media, k, item)
 		} else {

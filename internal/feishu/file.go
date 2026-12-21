@@ -21,6 +21,7 @@ import (
 	"flashclaw/internal/busyturn"
 	"flashclaw/internal/config"
 	"flashclaw/internal/conversation"
+	"flashclaw/internal/inboundfiles"
 	"flashclaw/internal/servicelog"
 	"flashclaw/internal/tools"
 )
@@ -376,7 +377,7 @@ func (b bot) ingestFile(ctx context.Context, in incoming, key conversation.Key, 
 	}
 	stage = "stage_file"
 	var staged stagedFeishuFile
-	path, err := tools.SaveFeishuInbound(root, b.files.now(), storedName, resp.Body, maxFileDownload, func(ref string) error {
+	path, err := tools.SaveFeishuInbound(root, b.files.now(), storedName, inboundfiles.Count(download, resp.Body, resp.ContentLength), maxFileDownload, func(ref string) error {
 		var err error
 		staged.release, err = b.scoped.ClaimInbound(download, ref)
 		return err

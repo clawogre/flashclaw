@@ -19,6 +19,7 @@ const (
 	Question        Kind = "ask"
 	Menu            Kind = "mnu"
 	Session         Kind = "ses"
+	Attachment      Kind = "att"
 	AttachmentBatch Kind = "atb"
 	Request         Kind = "req"
 	Summary         Kind = "sum"

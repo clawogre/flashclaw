@@ -135,6 +135,14 @@ func (s scopedMediaGroups) claimInbound(ctx context.Context) (func(string) error
 }
 
 func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, media *mediaTransport, key conversation.Key, item incoming) (_ string, retErr error) {
+	path, err := s.receiveAttachmentPath(ctx, b, media, key, item)
+	if err != nil {
+		return "", err
+	}
+	return attachmentText(path, item.attachment), nil
+}
+
+func (s scopedMediaGroups) receiveAttachmentPath(ctx context.Context, b *bot.Bot, media *mediaTransport, key conversation.Key, item incoming) (_ string, retErr error) {
 	fields := []zap.Field{zap.Int64("chat_id", key.ChatID), zap.Int("thread_id", key.ThreadID), zap.Int("message_id", item.messageID), zap.String("kind", item.attachment.kind)}
 	stage, outcome := "lookup", "reused"
 	servicelog.Debug(ctx, "Telegram attachment ingress", append(fields, zap.String("outcome", "started"))...)
@@ -148,24 +156,23 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 	if err != nil {
 		return "", errReceiveMedia
 	}
-	var text string
+	var path string
 	if group.ID != "" {
 		if len(group.Members) != 1 || group.Kind != item.attachment.receiptKind() {
 			return "", errReceiveMedia
 		}
-		text = attachmentText(group.Members[0].Reference, item.attachment)
+		path = group.Members[0].Reference
 	} else {
 		admit, release := s.claimInbound(ctx)
 		defer release()
 		var staged stagedAttachments
 		defer staged.finish()
 		stage = "download_and_stage"
-		path, err := media.stage(ctx, b, item.attachment, admit, &staged)
+		path, err = media.stage(ctx, b, item.attachment, admit, &staged)
 		if err != nil {
 			return "", err
 		}
-		text = attachmentText(path, item.attachment)
-		if text == "" {
+		if path == "" {
 			return "", errReceiveMedia
 		}
 		caption, _ := quoteEventInput(item.attachment.caption)
@@ -180,8 +187,8 @@ func (s scopedMediaGroups) receiveAttachment(ctx context.Context, b *bot.Bot, me
 		staged.committed = true
 		outcome = "saved"
 	}
-	if text == "" {
+	if path == "" {
 		return "", errReceiveMedia
 	}
-	return text, nil
+	return path, nil
 }
