@@ -237,6 +237,7 @@ func (q *inbox) submit(ctx context.Context, in incoming) error {
 		in.pendingID = id
 		in.pendingNative = ""
 	}
+	q.questions.noteInput(scope, in)
 	q.seen[key] = struct{}{} // Keep every queued or running ID pinned.
 	q.enqueue(scope, laneWork{message: in})
 	event = q.messageEvent(scope, in.id, "admission", "enqueued")

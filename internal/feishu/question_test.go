@@ -399,6 +399,26 @@ func TestFeishuQuestionStartsNewTurn(t *testing.T) {
 	}
 }
 
+func TestFeishuAdmittedTextInvalidatesButtonsWhileLaneIsBusy(t *testing.T) {
+	q := newInbox(t.Context(), fixtureConfig, func(context.Context, incoming) {})
+	defer q.close()
+	q.questions = newQuestions(fixtureConfig, nil, nil, zap.NewNop())
+	text := incoming{chat: "oc_private", id: "om_reply", text: "ordinary reply", privateAuthorized: true}
+	scope := scopeFor(fixtureConfig, text)
+	card := &question{id: "question-fixture", message: "om_card", scope: scope, spec: tools.TelegramQuestion{Mode: tools.QuestionSingle, Options: []tools.QuestionOption{{Text: "yes"}, {Text: "no"}}}}
+	q.questions.active[scope.ChatID] = card
+	q.lanes[scope] = &lane{held: true, arrived: make(chan struct{}, 1)}
+	list := text
+	list.id = "om_tickers"
+	list.command = chatcommands.Tickers
+	require.NoError(t, q.submit(t.Context(), list))
+	assert.False(t, card.textAdmitted)
+	require.NoError(t, q.submit(t.Context(), text))
+	_, reason, _ := q.questions.admitClick(t.Context(), q, scope.ChatID, card.message, card.id, "0", "1")
+	assert.Equal(t, "input_already_admitted", reason)
+	require.Len(t, q.lanes[scope].waiting, 2)
+}
+
 type questionResetStore struct {
 	conversation.ContextStore
 	err error
