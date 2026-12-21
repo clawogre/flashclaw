@@ -1371,9 +1371,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 					}
 				})
 			}
-			reply.text, _, err = session.ReplyToTicker(modelCtx, func(ctx context.Context, key conversation.Key, limit int) (string, func(context.Context) (int64, error), error) {
-				return prepare(ctx, key, min(limit, 1))
-			})
+			reply.text, _, err = session.ReplyToTicker(modelCtx, prepare)
 		} else if item.restart {
 			if recovery.state != nil {
 				recovery.state.LogResumeTurn(ctx, turnID)

@@ -21,7 +21,7 @@ const (
 	maxTickerInterval       = 30 * 24 * time.Hour
 	maxTickerDescription    = 200
 	tickerEnvelopeWireBytes = 512
-	maxRecordedTickerEvents = 8
+	MaxPendingTickerEvents  = 256
 	// The event JSON is itself encoded as a string. The longest escapes
 	// are seven bytes per description character after both encodings.
 	maxTickerEventWireBytes = 7*maxTickerDescription + 200
@@ -291,7 +291,7 @@ func takeTickerInput(ctx context.Context, requestRoom, minBatch int) (string, er
 	}
 	limit := max(tickerRequestLimit(requestRoom), minBatch)
 	if source, _ := ctx.Value(tickerSourceKey{}).(tickerSource); source.claim != nil && TickerRequestProbe(ctx) != nil {
-		limit = maxRecordedTickerEvents
+		limit = MaxPendingTickerEvents
 	}
 	if limit == 0 {
 		return "", nil
@@ -320,7 +320,7 @@ func (s *Session) withPersistedTickerInputs(ctx context.Context, id *int64) cont
 			if *id == 0 {
 				return "", nil
 			}
-			input, err := source.claim(requestCtx, s.key, *id, min(limit, maxRecordedTickerEvents))
+			input, err := source.claim(requestCtx, s.key, *id, min(limit, MaxPendingTickerEvents))
 			if err != nil {
 				tracing.Persistence(requestCtx, "history.claim_ticker_events", "failed")
 				return "", &sessionError{ErrHistory, "claim and save timer events", err}

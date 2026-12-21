@@ -120,7 +120,7 @@ func TestRecordedFeishuTickerInput(t *testing.T) {
 			return want, history.AddTurnInputs(ctx, gotKey, turnID, want)
 		}
 		assert.Equal(t, math.MaxInt, gotRoom)
-		assert.Equal(t, 8, limit)
+		assert.Equal(t, MaxPendingTickerEvents, limit)
 		return "", nil
 	})
 	session := New(modelFunc(func(ctx context.Context, messages []Message) (string, error) {

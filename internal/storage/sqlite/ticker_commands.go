@@ -27,7 +27,7 @@ func tickerEventWireSize(event conversation.TickerEvent) int {
 }
 
 func (h *TextHistory) prepareTickerEvents(ctx context.Context, key conversation.Key, target EventTarget, limit int) ([]TimerEvent, error) {
-	if limit < 1 || limit > 8 {
+	if limit < 1 || limit > maxPendingEvents {
 		return nil, errors.New("invalid ticker claim size")
 	}
 	events, err := h.store.TickerEvents(ctx, h.scope, limit, false)
