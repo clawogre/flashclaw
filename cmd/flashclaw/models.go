@@ -72,39 +72,33 @@ func (m turnModels) ModelCatalog(ctx context.Context, id string) ([]model.Catalo
 	if !ok {
 		return nil, false, conversation.ErrTopicModelUnavailable
 	}
+	var entries []model.CatalogEntry
+	var cached bool
+	var err error
 	if p.copilot != nil {
-		entries, err := p.copilot.DiscoverModels(ctx)
-		return entries, false, err
+		entries, err = p.copilot.DiscoverModels(ctx)
+	} else {
+		entries, cached, err = p.catalog.List(ctx)
 	}
-	entries, cached, err := p.catalog.List(ctx)
 	for i, e := range entries {
 		entries[i].Efforts = nil
 		if err != nil {
 			continue
 		}
-		entries[i].Efforts, _ = m.selectableLevels(p, e.ID, e.Efforts)
+		entries[i].Efforts = m.selectableLevels(p, e.ID, e.Efforts)
 	}
 	return entries, cached, err
 }
 
-func (m turnModels) selectableLevels(p configuredProvider, name string, advertised []string) ([]string, bool) {
-	switch p.connection.Backend {
-	case "ark-agent-plan", "openai-compatible", "codex-oauth", "x-proxy", "a-proxy":
-	default:
-		return nil, true
-	}
+func (m turnModels) selectableLevels(p configuredProvider, name string, advertised []string) []string {
 	key := effortModelKey(name)
 	if key == "ark-code-latest" {
-		return nil, true
+		return nil
 	}
 	if advertised == nil {
-		var present bool
-		advertised, present = m.efforts[key]
-		if !present {
-			return nil, false
-		}
+		advertised = m.efforts[key]
 	}
-	return menuLevels(advertised, p.connection.APIKey, p.connection.AccessKeyID, p.connection.SecretAccessKey), true
+	return menuLevels(advertised, p.connection.APIKey, p.connection.AccessKeyID, p.connection.SecretAccessKey)
 }
 
 // Normalize lookup keys only, never the provider's model ID.
@@ -186,15 +180,6 @@ func (m turnModels) ResolveTopicModel(ref, effort string) (conversation.Model, e
 	}
 	if !valid || !found {
 		return nil, conversation.ErrTopicModelUnavailable
-	}
-	// Fixed selections may be checked against a known list. Global and summary
-	// configuration bypass this path, and no inference call fetches a catalog.
-	if effort != "" && effort != "default" && p.catalog != nil {
-		if levels, current := p.catalog.LatestEfforts(name); current {
-			if allowed, known := m.selectableLevels(p, name, levels); known && !slices.Contains(allowed, effort) {
-				return nil, fmt.Errorf("%w: %s (%s)", conversation.ErrTopicModelUnavailable, ref, effort)
-			}
-		}
 	}
 	params := m.chat
 	params.ReasoningEffort = effort
@@ -343,9 +328,7 @@ func modelsFromConfig(cfg config.Config, prompt string, registry *tools.Registry
 		if err != nil {
 			return turnModels{}, fmt.Errorf("summary_model: %w", err)
 		}
-		if m, ok := summary.(*codex.Model); ok {
-			summary = m.WithCompactionEffort()
-		}
+
 	}
 	result.Model, result.summaryModel = primary, summary.(summaryModel)
 	return result, nil
@@ -374,25 +357,16 @@ func (p configuredProvider) newModel(name string, params config.Model, prompt st
 		}
 		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
 	}
-	if (p.copilot != nil || p.gemini != nil) && params.ReasoningEffort != "" && logger != nil {
-		logger.Warn("Backend has no reasoning effort parameter", zap.String("backend", p.connection.Backend))
-	}
-	if p.copilot != nil {
-		return p.copilot.NewModel(name, prompt).WithTools(registry).WithImageRequestBudget(budget), nil
-	}
-	if p.gemini != nil {
-		backend, err := p.gemini.NewModel(name, prompt)
-		if err != nil {
-			return nil, err
-		}
-		return backend.WithTools(registry).WithImageRequestBudget(budget), nil
-	}
-	key := strings.TrimSpace(p.connection.APIKey)
 	var backend *model.OpenAI
-	if p.connection.Backend == "ark-agent-plan" {
-		backend, err = model.NewArkPlanInference(name, key, prompt, nil)
-	} else {
-		backend, err = model.NewOpenAI(strings.TrimSpace(p.connection.BaseURL), name, key, prompt, nil)
+	switch {
+	case p.copilot != nil:
+		backend = p.copilot.NewModel(name, prompt)
+	case p.gemini != nil:
+		backend, err = p.gemini.NewModel(name, prompt)
+	case p.connection.Backend == "ark-agent-plan":
+		backend, err = model.NewArkPlanInference(name, strings.TrimSpace(p.connection.APIKey), prompt, nil)
+	default:
+		backend, err = model.NewOpenAI(strings.TrimSpace(p.connection.BaseURL), name, strings.TrimSpace(p.connection.APIKey), prompt, nil)
 	}
 	if err != nil {
 		return nil, err

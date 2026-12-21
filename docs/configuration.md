@@ -96,7 +96,7 @@ model:
 
 ## 模型思考等级
 
-`model.reasoning_effort` 和 `summary_model.reasoning_effort` 不填或写 `default` 都不发送档位字段，其余手填值按原样使用，不访问目录校验，也不会因档位未知而退出或降级。Codex OAuth、X-Proxy、A-Proxy 发送 `reasoning.effort`；方舟套餐与 OpenAI-compatible 发送 `reasoning_effort`。原生 Gemini 和 Copilot 适配器不发送此参数，手填非默认值只告警。
+`model.reasoning_effort` 和 `summary_model.reasoning_effort` 不填或写 `default` 都不发送档位字段，其余手填值按原样使用，不访问目录校验，也不会因档位未知而退出或降级。Codex OAuth、X-Proxy、A-Proxy 发送 `reasoning.effort`；方舟套餐与 OpenAI-compatible 发送 `reasoning_effort`。Gemini 发送 `generationConfig.thinkingConfig.thinkingLevel`；Copilot 的 Responses 和 Messages 请求分别发送 `reasoning.effort` 和 `output_config.effort`。
 
 ```yaml
 model:
@@ -106,11 +106,11 @@ reasoning_efforts:
   deepseek-v4.1-flash-1214: [low, high, max]
 ```
 
-`reasoning_efforts` 只提供菜单候选，不是手填参数白名单。键用小写模型名，去掉末尾的 `[上下文规格]`；实际请求仍用供应商原始 ID。接口返回的列表优先（空列表也算明确答复）；缺字段才查共享映射，目录请求失败则只提供 `default`，保留手填和缓存的模型列表，不改已保存的选择。若最新已知列表明确不支持会话固定的档位，会提示重选；这项校验不用于手写的全局和摘要档位。菜单始终提供 `default`，不提供 `none`、`minimal`、`persistent`；`ark-code-latest` 只提供 `default`。
+`reasoning_efforts` 只提供菜单候选，不是手填参数白名单。键用小写模型名，去掉末尾的 `[上下文规格]`；实际请求仍用供应商原始 ID。接口返回的列表优先（空列表也算明确答复）；缺字段才查共享映射，目录请求失败则只提供 `default`，保留手填和缓存的模型列表，不改已保存的选择。目录只决定菜单候选。会话保存的档位即使不再列出，也照常发送，由上游决定是否接受。档位列表的 ✓ 只标记当前会话手动固定的模型和档位；跟随全局时不打勾。菜单始终提供 `default`，不提供 `none`、`minimal`、`persistent`；`ark-code-latest` 只提供 `default`。
 
 ## 摘要模型与工作区记忆
 
-可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的全局默认。话题固定选择仅改变对话模型及其档位，不更改摘要模型或摘要档位。显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
+可选的 `summary_model` 与 `model` 使用相同字段，供手动 `/compact`、自动压缩和后台记忆共用。不配置时使用 `model` 的全局模型 ID 和档位，包括手动和自动压缩。话题固定选择仅改变对话模型及其档位，不更改摘要模型或摘要档位。显式配置的摘要模型失败时不回退。更换摘要端点会把相关对话历史和记忆发送到新的端点。
 
 原生图像聊天请求使用 `model.image_request_max_bytes` 限制完整 JSON 请求体（包括 Base64、文本、工具及其他字段）。字段值为字节数，省略或设为 `0` 时使用 64 MiB（67,108,864 字节），负数无效。每个实际发送且超过 16 MiB 的图像请求（包括工具续发请求）记录一次警告，仅包含操作、序列化字节数和图片数量。
 

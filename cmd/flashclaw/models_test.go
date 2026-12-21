@@ -365,16 +365,23 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 			aiCalls++
 			defer r.Body.Close()
 			var req struct {
-				Model     string `json:"model"`
-				Reasoning struct {
-					Effort string `json:"effort"`
-				} `json:"reasoning"`
+				Model     string                     `json:"model"`
+				Reasoning map[string]json.RawMessage `json:"reasoning"`
 			}
 			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 				return nil, err
 			}
 			assert.Equal(t, "shared", req.Model)
-			efforts = append(efforts, req.Reasoning.Effort)
+			raw, ok := req.Reasoning["effort"]
+			if !ok {
+				efforts = append(efforts, "<absent>")
+			} else {
+				var v string
+				if err := json.Unmarshal(raw, &v); err != nil {
+					return nil, err
+				}
+				efforts = append(efforts, v)
+			}
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"fixture reply"}]}]}}`+"\n\n")
 		default:
@@ -399,7 +406,7 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []model.CatalogEntry{{ID: "hidden"}, {ID: "manual", Efforts: []string{"high"}}, {ID: "other"}, {ID: "shared", Efforts: []string{"ultra"}}}, entries)
 	_, err = models.ResolveTopicModel("chatgpt/other", "high")
-	require.ErrorIs(t, err, conversation.ErrTopicModelUnavailable)
+	require.NoError(t, err)
 	_, err = models.ResolveTopicModel("chatgpt/hidden", "default")
 	require.NoError(t, err)
 	assert.Zero(t, aiCalls)
@@ -429,15 +436,23 @@ func TestCodexProviderCatalogAndSeparateReasoningEffort(t *testing.T) {
 	_, err = models.SummarizeMemory(ctx, "week", "private memory fixture")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"high", "low", "low"}, efforts)
-	for _, level := range []string{"default", "ultra"} {
-		selected, err := models.ResolveTopicModel(cfg.Model.Ref, level)
-		require.NoError(t, err)
-		_, err = selected.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+	_, channels := storetest.Open(t, t.TempDir())
+	key := conversation.Key{ChatID: 42}
+	history := storetest.Bind(t, channels, storetest.TelegramIdentity(key), key).History
+	topic := conversation.New(models, history, key)
+	for _, choice := range []struct{ ref, level string }{{cfg.Model.Ref, "default"}, {cfg.Model.Ref, "not-in-directory"}, {"", ""}} {
+		require.NoError(t, history.SetTopicModel(ctx, key, choice.ref, choice.level))
+		_, err = topic.Reply(ctx, "fixture")
 		require.NoError(t, err)
 	}
-	_, err = models.Complete(ctx, []conversation.Message{{Role: "user", Content: "fixture"}})
+	assert.Equal(t, []string{"high", "low", "low", "<absent>", "not-in-directory", "high"}, efforts)
+	assert.Equal(t, 1, catalogCalls)
+	cfg.SummaryModel = nil
+	inherited, err := modelsFromConfig(cfg, "", nil, nil)
 	require.NoError(t, err)
-	assert.Equal(t, []string{"high", "low", "low", "", "ultra", "high"}, efforts)
+	_, err = inherited.Summarize(ctx, "fixture")
+	require.NoError(t, err)
+	assert.Equal(t, "high", efforts[len(efforts)-1])
 	compatible, err := models.ResolveTopicModel("compatible/shared", "default")
 	require.NoError(t, err)
 	_, err = compatible.Complete(ctx, []conversation.Message{{Role: "user", Content: "switched provider"}})

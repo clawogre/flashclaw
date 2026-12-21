@@ -148,7 +148,11 @@ func (b bot) serveMenu(ctx context.Context, in incoming, key conversation.Key) e
 		menu.heading, menu.choices = chatcommands.Catalog(ctx, source, action.Value)
 		menu.catalog = true
 	case "efforts":
-		menu.heading, menu.choices = chatcommands.EffortMenu(action.Value, action.Efforts)
+		ref, effort, err := b.scoped.History.TopicModel(ctx, key)
+		if err != nil {
+			return b.commandReply(ctx, in, "无法读取此聊天的模型选择。")
+		}
+		menu.heading, menu.choices = chatcommands.EffortMenu(action.Value, action.Efforts, ref, effort)
 		menu.catalog = true
 	case "usage":
 		return b.providerUsage(ctx, in, usage, action.Value)

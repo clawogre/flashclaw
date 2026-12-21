@@ -99,10 +99,17 @@ func Catalog(ctx context.Context, source ModelSource, id string) (string, []Acti
 	return heading, choices
 }
 
-func EffortMenu(ref string, levels []string) (string, []Action) {
+func EffortMenu(ref string, levels []string, fixedRef, fixedEffort string) (string, []Action) {
 	choices := []Action{{Kind: "fixed", Label: "default（使用上游默认值）", Value: ref, Effort: "default"}}
 	for _, v := range levels {
 		choices = append(choices, Action{Kind: "fixed", Label: v, Value: ref, Effort: v})
+	}
+	if ref == fixedRef {
+		for i, c := range choices {
+			if c.Effort == fixedEffort {
+				choices[i].Label = "✓ " + c.Label
+			}
+		}
 	}
 	return "请选择思考档位：" + LimitLabel(ref, 400), choices
 }

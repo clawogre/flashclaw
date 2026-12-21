@@ -24,12 +24,6 @@ func (m *Model) SummarizeWithImages(ctx context.Context, transcript string, imag
 	return m.summarize(ctx, "model.compaction", conversation.CompactionPrompt+conversation.ImageCompactionPrompt(ctx), transcript, imageIDs)
 }
 
-func (m *Model) WithCompactionEffort() *Model {
-	copy := *m
-	copy.compactionEffort = true
-	return &copy
-}
-
 // SummarizeMemory runs a text-only memory consolidation request.
 func (m *Model) SummarizeMemory(ctx context.Context, kind, input string) (string, error) {
 	return m.summarize(ctx, "model.memory."+kind, conversation.MemorySummaryPrompt, input, nil)
@@ -74,7 +68,7 @@ func (m *Model) summarize(ctx context.Context, operation, prompt, transcript str
 	if len(input) != 0 {
 		req["input"] = input
 	}
-	if m.reasoningEffort != "" && (operation != "model.compaction" || m.compactionEffort) {
+	if m.reasoningEffort != "" {
 		req["reasoning"] = map[string]string{"effort": m.reasoningEffort}
 	}
 	imageCount := model.ImagePartCount(imageParts)

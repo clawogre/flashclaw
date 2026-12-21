@@ -12,7 +12,7 @@ providers:
     backend: github-copilot
 ```
 
-保留现有的全局模型即可先体验话题切换。需要将 Copilot 用作全局聊天模型时，将 `model.ref` 改成 `copilot/<账号目录中的模型ID>`，并移除该模型的 `reasoning_effort`。未配置 `summary_model` 时，压缩和后台日记提取也使用这个全局模型。已有的 `summary_model.ref` 继续生效。
+保留现有的全局模型即可先体验话题切换。需要将 Copilot 用作全局聊天模型时，将 `model.ref` 改成 `copilot/<账号目录中的模型ID>`，并按需填写 `reasoning_effort`。未配置 `summary_model` 时，压缩和后台日记提取也使用这个全局模型。已有的 `summary_model.ref` 继续生效。
 
 用运行服务的系统用户登录。下面假设服务用户是 `flashclaw`，工作区为 `/var/lib/flashclaw/workspace`，独立数据目录为 `/var/lib/flashclaw/data`。数据目录需已存在、权限为 `0700`，其中的 `flashclaw.yaml` 是服务实际读取的配置。
 

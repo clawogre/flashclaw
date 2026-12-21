@@ -71,7 +71,13 @@ func (m *topicModelMenu) serve(ctx context.Context, b *bot.Bot, click *questionC
 	case "page":
 		m.render(ctx, b, action.page, logger)
 	case "efforts":
-		heading, choices := chatcommands.EffortMenu(action.value, action.efforts)
+		ref, effort, err := m.store.TopicModel(ctx, m.key)
+		if err != nil {
+			logger.Warn("Read Telegram topic model failed", zap.Error(err))
+			m.send(ctx, b, "无法读取此话题的模型选择。", nil, logger)
+			return
+		}
+		heading, choices := chatcommands.EffortMenu(action.value, action.efforts, ref, effort)
 		m.heading, m.choices, m.catalog = heading, telegramChoices(choices), true
 		m.render(ctx, b, 0, logger)
 	case "fixed", "follow":

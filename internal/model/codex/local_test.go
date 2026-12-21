@@ -266,7 +266,6 @@ func TestLocalProxyImageAndSummaries(t *testing.T) {
 			})
 			m.tools = followUpTestTool(nil)
 			m.reasoningEffort = "medium"
-			m = m.WithCompactionEffort()
 			var result string
 			var err error
 			if kind == "compaction" {

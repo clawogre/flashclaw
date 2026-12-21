@@ -114,3 +114,39 @@ func TestOpenAICanceledContext(t *testing.T) {
 		t.Fatalf("canceled request: err=%v reached server=%v", err, entered.Load())
 	}
 }
+
+func TestNativeEffortWireFields(t *testing.T) {
+	for _, effort := range []string{"", "Custom-Level"} {
+		for _, tc := range []struct {
+			name string
+			r    openAIRequest
+			path []string
+		}{
+			{"Gemini", openAIRequest{gemini: true, geminiThoughts: true}, []string{"generationConfig", "thinkingConfig", "thinkingLevel"}},
+			{"Copilot Messages", openAIRequest{copilot: &copilotInference{endpoint: copilotMessagesPath}}, []string{"output_config", "effort"}},
+			{"Copilot Responses", openAIRequest{copilot: &copilotInference{endpoint: copilotResponsesPath}}, []string{"reasoning", "effort"}},
+		} {
+			t.Run(tc.name+"/"+effort, func(t *testing.T) {
+				r := tc.r
+				r.ReasoningEffort = effort
+				r.Messages = []openAIMessage{{Role: "system", Content: new("prompt")}, {Role: "user", Content: new("fixture")}}
+				body, err := r.marshalWireRequest()
+				require.NoError(t, err)
+				var obj map[string]any
+				require.NoError(t, json.Unmarshal(body, &obj))
+				if r.gemini {
+					require.Contains(t, string(body), `"includeThoughts":true`)
+				}
+				for _, part := range tc.path[:len(tc.path)-1] {
+					obj, _ = obj[part].(map[string]any)
+				}
+				key := tc.path[len(tc.path)-1]
+				if effort == "" {
+					require.NotContains(t, obj, key)
+				} else {
+					require.Equal(t, effort, obj[key])
+				}
+			})
+		}
+	}
+}

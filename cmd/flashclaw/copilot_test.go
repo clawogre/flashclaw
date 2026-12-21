@@ -58,6 +58,7 @@ func TestCopilotTopicAndSummaryRouting(t *testing.T) {
 					if tc.global == baseRef {
 						payload, err := io.ReadAll(r.Body)
 						require.NoError(t, err)
+						assert.Contains(t, string(payload), `"reasoning":{"effort":"Custom-Level"}`)
 						assert.Contains(t, string(payload), "prior topic A")
 						assert.Contains(t, string(payload), "fixture answer")
 						assert.Contains(t, string(payload), "continue topic A")
@@ -105,7 +106,7 @@ func TestCopilotTopicAndSummaryRouting(t *testing.T) {
 				topic := conversation.New(registry, history, a)
 				_, err = topic.Reply(ctx, "prior topic A")
 				require.NoError(t, err)
-				require.NoError(t, history.SetTopicModel(ctx, a, copilotRef, "default"))
+				require.NoError(t, history.SetTopicModel(ctx, a, copilotRef, "Custom-Level"))
 				_, err = topic.Reply(ctx, "continue topic A")
 				require.NoError(t, err)
 				_, err = conversation.New(registry, other, b).Reply(ctx, "topic B")

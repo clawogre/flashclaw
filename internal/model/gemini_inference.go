@@ -71,8 +71,15 @@ func geminiThoughtSummaries(name string) bool {
 
 func (r openAIRequest) geminiWire(pixels bool) geminiRequest {
 	var wire geminiRequest
-	if r.geminiThoughts {
-		wire.GenerationConfig = map[string]any{"thinkingConfig": map[string]bool{"includeThoughts": true}}
+	if r.geminiThoughts || r.ReasoningEffort != "" {
+		thinking := map[string]any{}
+		if r.geminiThoughts {
+			thinking["includeThoughts"] = true
+		}
+		if r.ReasoningEffort != "" {
+			thinking["thinkingLevel"] = r.ReasoningEffort
+		}
+		wire.GenerationConfig = map[string]any{"thinkingConfig": thinking}
 	}
 	var calls map[string]geminiFunction
 	var system []any
