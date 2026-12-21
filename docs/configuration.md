@@ -182,8 +182,8 @@ Telegram 和飞书都以 💭 标记思考摘要。记忆工具进度显示为�
 | `google-gemini` | 对已知思考模型请求 `includeThoughts`；无论是否主动请求，均拼接返回流中标记 `thought: true` 的文本。模型按可用性返回。 [Gemini 思考摘要](https://ai.google.dev/gemini-api/docs/generate-content/thinking#summaries) |
 | `ark-agent-plan` | 套餐推理固定使用 `/api/plan/v3/responses`，不回退到 Chat Completions；目录和用量继续使用 IAM。需要展示时请求公开摘要，仅显示 `summary_text`，不把 `reasoning_text` 当作摘要；上游未提供公开摘要则不展示。 [方舟 Agent Plan Responses 接入](https://docs.volcengine.com/docs/82379/2556054) |
 | `x-proxy` | 被动读取标准 Responses 已完成的摘要事件与完成响应的 `reasoning.summary` 中的 `summary_text`，不改变请求参数。同一请求按条目和 part 索引去重。没有标准公开摘要就不展示；不读取原始推理或代理自定义字段。已用合成流验证，未验证生产代理版本是否返回这些事件。 |
-| `openai-compatible` | 识别响应 `message.reasoning_details` 中类型为 `reasoning.summary` 的公开摘要；没有这种条目时不猜测字段。仍使用 Chat Completions，不探测或切换协议。 |
-| `github-copilot` | Responses 路由被动读取完成响应中标准类型的 `summary_text`，不新增请求参数。Messages 路由及网关自定义字段的可展示性未确认，不展示。 [Anthropic Messages 思考字段](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) |
+| `openai-compatible` | 优先显示 `message.reasoning_details` 中的 `reasoning.summary` 或 `reasoning_summary`；没有摘要时，取返回的 `reasoning.text` 或 `reasoning_content` 的首个非空行，最多 100 个 Unicode 码点。仍使用 Chat Completions，不探测或切换协议。 |
+| `github-copilot` | Responses 路由被动读取完成响应中标准类型的 `summary_text`，不新增请求参数。Messages 路由从可见 `thinking` 块及其 `thinking_delta` 取首个非空行；`redacted_thinking` 和签名不展示。 [Anthropic Messages 思考字段](https://platform.claude.com/docs/en/build-with-claude/extended-thinking) |
 
 同一私聊或 Topic 在处理期间收到的新文本，无需点「回复」，可按顺序补充到当前回合。附件、上下文命令、问答按钮操作和直接回复问题的文本按队列顺序独立处理，从它们开始的后续消息留在队列。正在生成的模型请求、正在执行的工具正常结束。到下一步之前，FlashClaw 先将取到的补充写入当前回合，保存后才使用补充、丢弃过时的答案和未开始的工具计划，并保留本轮已经完成的工具结果。每批保存后，保留上一条进度，并另开引用块从「↪️ 已接入补充」继续。保存失败会结束本轮。详见[回合保存](history.md#回合保存)。
 

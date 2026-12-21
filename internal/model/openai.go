@@ -168,7 +168,10 @@ type openAIChoice struct {
 		ToolCalls          json.RawMessage `json:"tool_calls"`
 		LegacyFunctionCall json.RawMessage `json:"function_call"`
 		ReasoningDetails   json.RawMessage `json:"reasoning_details"`
-		Refusal            json.RawMessage `json:"refusal"`
+		ReasoningContent   json.RawMessage `json:"reasoning_content"`
+		Summary            json.RawMessage `json:"reasoning_summary"`
+
+		Refusal json.RawMessage `json:"refusal"`
 	} `json:"message"`
 	FinishReason json.RawMessage `json:"finish_reason"`
 }
@@ -965,7 +968,16 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	if len(result.Choices) > 0 {
 		choice = result.Choices[0]
 		if operation == "model.complete" && choice.Message.Role == "assistant" && conversation.HasReasoningSummarySink(ctx) {
-			choice.publicSummary = chatPublicSummary(choice.Message.ReasoningDetails, p.key)
+			choice.publicSummary, choice.reasoningText = chatReasoningDetails(choice.Message.ReasoningDetails)
+			readText := func(raw json.RawMessage) string { var text string; _ = json.Unmarshal(raw, &text); return text }
+			choice.publicSummary = firstText(choice.publicSummary, readText(choice.Message.Summary))
+			choice.reasoningText = firstText(choice.reasoningText, readText(choice.Message.ReasoningContent))
+			if p.key != "" && strings.Contains(choice.publicSummary, p.key) {
+				choice.publicSummary = ""
+			}
+			if p.key != "" && strings.Contains(choice.reasoningText, p.key) {
+				choice.reasoningText = ""
+			}
 		}
 	}
 	phase = "validate_response"
@@ -979,29 +991,40 @@ func (p *OpenAI) chat(ctx context.Context, body []byte, strict bool, operation s
 	return choice, err
 }
 
-// Some Chat Completions endpoints return explicitly typed public summary
-// details. Unknown, encrypted and non-summary items never enter chat progress.
-func chatPublicSummary(raw json.RawMessage, key string) string {
-	if len(raw) == 0 {
-		return ""
+func firstText(texts ...string) string {
+	for _, s := range texts {
+		if strings.TrimSpace(s) != "" {
+			return s
+		}
 	}
+	return ""
+}
+
+// Ignore encrypted, redacted, and unrelated details.
+func chatReasoningDetails(raw json.RawMessage) (string, string) {
 	var entries []json.RawMessage
-	if jsonv2.Unmarshal(raw, &entries) != nil {
-		return ""
+	if len(raw) == 0 || jsonv2.Unmarshal(raw, &entries) != nil {
+		return "", ""
 	}
 	var parts []string
+	var fallback string
 	for _, entry := range entries {
 		var d struct {
 			Type    string `json:"type"`
 			Summary string `json:"summary"`
+			Text    string `json:"text"`
 		}
-		if jsonv2.Unmarshal(entry, &d) == nil && d.Type == "reasoning.summary" && strings.TrimSpace(d.Summary) != "" {
-			parts = append(parts, d.Summary)
+		if jsonv2.Unmarshal(entry, &d) != nil {
+			continue
+		}
+		switch d.Type {
+		case "reasoning.summary":
+			if strings.TrimSpace(d.Summary) != "" {
+				parts = append(parts, d.Summary)
+			}
+		case "reasoning.text":
+			fallback = firstText(fallback, d.Text)
 		}
 	}
-	text := strings.Join(parts, "\n")
-	if key != "" && strings.Contains(text, key) {
-		return ""
-	}
-	return text
+	return strings.Join(parts, "\n"), fallback
 }

@@ -13,7 +13,7 @@ import (
 	"flashclaw/internal/conversation"
 )
 
-func TestChatReasoningProgressUsesOnlyPublicSummaryDetails(t *testing.T) {
+func TestChatReasoningProgressSummaryThenTextFallback(t *testing.T) {
 	const key = "synthetic-inference-key"
 	// A long untyped field must not displace a separately identified public summary.
 	line := strings.Repeat("界", 99) + "🙂"
@@ -31,7 +31,7 @@ func TestChatReasoningProgressUsesOnlyPublicSummaryDetails(t *testing.T) {
 		case 2:
 			// The summary precedes the tool round text.
 			assert.Equal(t, []string{"public fixture", "round text"}, progress)
-			_, _ = fmt.Fprint(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":" \n\t","reasoning":"unverified","encrypted_content":"opaque","content":"final answer"},"finish_reason":"stop"}]}`)
+			_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"role":"assistant","reasoning_content":%q,"encrypted_content":"opaque","content":"final answer"},"finish_reason":"stop"}]}`, "\r\n"+line+"多\nsecond")
 		default:
 			t.Error("unexpected request")
 			w.WriteHeader(http.StatusBadRequest)
@@ -48,7 +48,5 @@ func TestChatReasoningProgressUsesOnlyPublicSummaryDetails(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "final answer", reply)
 	assert.Equal(t, []string{"{}"}, tool.calls)
-	// Free-form aliases did not produce a second entry.
-	assert.Equal(t, []string{"public fixture", "round text"}, progress)
-	assert.NotContains(t, strings.Join(progress, ""), line)
+	assert.Equal(t, []string{"public fixture", "round text", line}, progress)
 }

@@ -3,6 +3,7 @@ package conversation
 import (
 	"context"
 	"strings"
+	"unicode"
 
 	"flashclaw/internal/servicelog"
 )
@@ -54,6 +55,45 @@ func NormalizeReasoningLines(text string) string {
 	return reasoningLineBreaks.Replace(text)
 }
 
+// ReasoningLine retains at most the first 100 code points of the first
+// non-blank line of API-provided display text, including across stream deltas.
+// It never accumulates subsequent lines or an entire reasoning stream.
+type ReasoningLine struct {
+	buf   strings.Builder
+	count int
+	done  bool
+}
+
+func (l *ReasoningLine) Append(chunk string) {
+	if l.done {
+		return
+	}
+	for _, r := range chunk {
+		if l.count == 0 && unicode.IsSpace(r) {
+			continue
+		}
+		switch r {
+		case '\r', '\n', '\v', '\f', '\u0085', '\u2028', '\u2029':
+			l.done = true
+			return
+		}
+		l.buf.WriteRune(r)
+		l.count++
+		if l.count == 100 {
+			l.done = true
+			return
+		}
+	}
+}
+func (l *ReasoningLine) String() string { return strings.TrimSpace(l.buf.String()) }
+
+// ReasoningExcerpt selects a bounded fallback for a completed field.
+func ReasoningExcerpt(text string) string {
+	var line ReasoningLine
+	line.Append(text)
+	return line.String()
+}
+
 // ReportReasoning chooses one public entry for a completed model request.
 // reasoning must come from a documented user-displayable provider field.
 func ReportReasoning(ctx context.Context, summary, reasoning string) {
@@ -62,16 +102,7 @@ func ReportReasoning(ctx context.Context, summary, reasoning string) {
 	}
 	text := summary
 	if strings.TrimSpace(text) == "" {
-		text, _, _ = strings.Cut(NormalizeReasoningLines(strings.TrimSpace(reasoning)), "\n")
-		text = strings.TrimSpace(text)
-		count := 0
-		for index := range text {
-			if count == 100 {
-				text = text[:index]
-				break
-			}
-			count++
-		}
+		text = ReasoningExcerpt(reasoning)
 	}
 	if text != "" {
 		ReportReasoningSummary(ctx, text)
