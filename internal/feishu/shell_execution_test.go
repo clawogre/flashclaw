@@ -647,9 +647,13 @@ func TestFeishuQueryShellLeavesLaneWorkForCheckpoints(t *testing.T) {
 						return patchCtx.Err()
 					}
 				}, zap.NewNop())
-				qs.active[scope.ChatID] = card
 				q.questions = qs
 				require.NoError(t, q.submit(ctx, first))
+				// The running turn presents this card after the initiating text
+				// was admitted. Earlier text is not an answer to a future card.
+				qs.mu.Lock()
+				qs.active[scope.ChatID] = card
+				qs.mu.Unlock()
 				displayed := testQuestionCard{chat: first.chat, id: card.message, content: questionContent(card, 0, 0, false)}
 				require.True(t, qs.accept(ctx, q, actionEvent(displayed, questionChoices(t, displayed.content)["2"])))
 			}
