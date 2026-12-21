@@ -33,12 +33,12 @@ type traceTransport func(*http.Request) (*http.Response, error)
 
 func (f traceTransport) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
 
-func traceFixture(t *testing.T, content, raw bool) (*tracing.Recorder, func() []*tracepb.Span) {
+func traceFixture(t *testing.T, content, raw bool, outputs ...string) (*tracing.Recorder, func() []*tracepb.Span) {
 	t.Helper()
 	var mu sync.Mutex
 	var spans []*tracepb.Span
 	recorder, err := tracing.New(config.Tracing{
-		CaptureContent: content, CaptureRawBodies: raw, PublicKey: "fixture-public", SecretKey: "fixture-secret",
+		CaptureContent: content, CaptureRawBodies: raw, Outputs: outputs, PublicKey: "fixture-public", SecretKey: "fixture-secret",
 		Endpoint: "https://traces.example.invalid/api/public/otel/v1/traces",
 	}, t.TempDir(), zap.NewNop(), &http.Client{Transport: traceTransport(func(req *http.Request) (*http.Response, error) {
 		defer req.Body.Close()
@@ -571,4 +571,21 @@ func TestFeishuTurnDoesNotExportInheritedTrace(t *testing.T) {
 	for _, packet := range packets {
 		assert.NotContains(t, string(packet), "feishu-private-")
 	}
+}
+
+func TestTurnOverviewExcludesCommentary(t *testing.T) {
+	r, finish := traceFixture(t, true, false, "otlp")
+	b := bot{cfg: fixtureConfig, storage: testChannels(t), logger: zap.NewNop(), telemetry: Telemetry{Recorder: r}, model: modelFunc(func(ctx context.Context, _ []conversation.Message) (string, error) {
+		return conversation.FilterFinalReplyParts(ctx, "Checking. ", "Friday."), nil
+	}), reply: func(_ context.Context, _ incoming, content string) error {
+		assert.Contains(t, content, "Checking.")
+		assert.Contains(t, content, "Friday.")
+		return nil
+	}}
+	in, ok := accept(b.cfg, fixtureEvent(t))
+	require.True(t, ok)
+	b.turn(t.Context(), in)
+	spans := finish()
+	require.Len(t, spans, 1)
+	require.Equal(t, "Friday.", spanFields(spans[0])["output.value"])
 }

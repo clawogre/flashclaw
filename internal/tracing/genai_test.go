@@ -135,3 +135,44 @@ func TestStandardInputWithToolHistory(t *testing.T) {
 		assert.JSONEq(t, `[{"role":"assistant","parts":[{"type":"tool_call","id":"c1","name":"lookup","arguments":{"n":7}}]},{"role":"tool","parts":[{"type":"tool_call_response","id":"c1","response":"result"}]},{"role":"user","parts":[{"type":"text","content":"next"}]}]`, attrs["gen_ai.input.messages"])
 	}
 }
+
+func TestMessagesImageCaptureBoundary(t *testing.T) {
+	const request = `{"messages":[{"role":"user","content":[{"type":"text","text":"before"},{"type":"image","source":{"type":"base64","media_type":"image/gif","data":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="}},{"type":"text","text":"after"}]}]}`
+	spans := make(chan *tracepb.Span, 3)
+	r, err := New(config.Tracing{CaptureContent: true, Outputs: []string{"otlp"}, Endpoint: "https://collector.example.invalid/traces"}, t.TempDir(), nil, &http.Client{Transport: collectLocalTestSpans(spans)})
+	require.NoError(t, err)
+	t.Cleanup(r.Close)
+	ctx, turn := StartTurn(r.Context(t.Context()), "turn", "fixture")
+	for _, name := range []string{"captured", "omitted"} {
+		g := StartGeneration(ctx, "fixture", name, "model", nil)
+		if name == "captured" {
+			g.CaptureRequest([]byte(request))
+		} else {
+			g.OmitRequest("credential_safety")
+		}
+		g.End("", "")
+	}
+	turn.End(nil)
+	r.Close()
+	require.Len(t, spans, 3)
+	var found, omitted bool
+	for range 3 {
+		sp := <-spans
+		attrs := map[string]string{}
+		for _, a := range sp.Attributes {
+			attrs[a.Key] = a.Value.GetStringValue()
+		}
+		switch sp.Name {
+		case "captured":
+			found = true
+			assert.JSONEq(t, `[{"role":"user","parts":[{"type":"text","content":"before"},{"type":"blob","modality":"image","mime_type":"image/gif","content":"R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw=="},{"type":"text","content":"after"}]}]`, attrs["gen_ai.input.messages"])
+		case "omitted":
+			omitted = true
+			assert.NotContains(t, attrs, "gen_ai.input.messages")
+			assert.NotContains(t, attrs, "flashclaw.input")
+			assert.NotContains(t, sp.String(), "R0lGODlh")
+			assert.Equal(t, "credential_safety", attrs["flashclaw.input_loss"])
+		}
+	}
+	assert.True(t, found && omitted)
+}

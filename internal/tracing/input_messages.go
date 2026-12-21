@@ -160,6 +160,15 @@ func inputParts(v any) []outputPart {
 		case "tool_result":
 			parts = append(parts, responsePart(m["tool_use_id"], m["content"]))
 		case "thinking", "redacted_thinking": // Do not surface private provider state as message text.
+		case "image":
+			source, _ := m["source"].(map[string]any)
+			if mime, ok := source["media_type"].(string); ok && source["type"] == "base64" {
+				if data, ok := source["data"].(string); ok {
+					parts = append(parts, outputPart{"type": "blob", "modality": "image", "mime_type": mime, "content": data})
+					continue
+				}
+			}
+			parts = append(parts, outputPart{"type": "_OTHER", "type_original": "image"})
 		case "input_image", "image_url":
 			url := m["image_url"]
 			if u, ok := url.(map[string]any); ok {

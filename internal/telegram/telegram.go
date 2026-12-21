@@ -1074,16 +1074,17 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		}
 		modelCtx = conversation.WithDeliveryReview(conversation.WithResumedDelivery(modelCtx, inputs), deliveryReview)
 	}
+	var finalSegment tracing.FinalSegment
 	modelCtx = conversation.WithFinalReplyPartsFilter(modelCtx, func(prefix, text string) string {
 		if text == "" {
 			prefix, _, _ = deliveryReview.FilterParts(prefix, "")
-			return prefix
+			return finalSegment.Join(prefix, "")
 		}
 		if item.restart || item.ticker != nil {
 			var permitted bool
 			prefix, text, permitted = deliveryReview.FilterParts(prefix, text)
 			if !permitted {
-				return prefix + reply.prepareAttachments(text, nil)
+				return finalSegment.Join(prefix, reply.prepareAttachments(text, nil))
 			}
 		}
 		// Attached and quoted material and platform events are not sources of
@@ -1096,14 +1097,14 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 				reply.attachmentGuard = refreshTickerGuard(modelCtx)
 			}
 			if reply.attachmentGuard != nil {
-				return prefix + reply.prepareAttachments(text, media)
+				return finalSegment.Join(prefix, reply.prepareAttachments(text, media))
 			}
-			return prefix + reply.prepareAttachments(text, nil)
+			return finalSegment.Join(prefix, reply.prepareAttachments(text, nil))
 		}
 		if (item.restart && reply.attachmentGuard != nil) || (!item.restart && canAttach) {
-			return prefix + reply.prepareAttachments(text, media)
+			return finalSegment.Join(prefix, reply.prepareAttachments(text, media))
 		}
-		return prefix + reply.prepareAttachments(text, nil)
+		return finalSegment.Join(prefix, reply.prepareAttachments(text, nil))
 	})
 	album := item.album
 	if album == nil && item.attachment != nil && isVideoAttachment(item.attachment.kind) {
@@ -1323,7 +1324,7 @@ func serveTurn(ctx context.Context, b *bot.Bot, k conversation.Key, session *con
 		if reply.question != nil {
 			tracing.TurnOutput(ctx, reply.question.history)
 		} else {
-			tracing.TurnOutput(ctx, reply.text)
+			tracing.TurnOutput(ctx, conversation.NormalizeReplyWhitespace(modelCtx, finalSegment.Text(reply.text)))
 		}
 		return reply.question, active
 	}

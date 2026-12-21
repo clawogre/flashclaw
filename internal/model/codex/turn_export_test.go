@@ -43,6 +43,14 @@ func TestOTLPTurnToolRoundTrip(t *testing.T) {
 			emitCompletion(w, functionCall("c1", "read_file", `{"path":"release.txt"}`))
 			return
 		}
+		if count == 2 {
+			pre := followUpTestAnswer("Checking the file. ")
+			pre["phase"] = "commentary"
+			final := followUpTestAnswer("Friday.")
+			final["phase"] = "final_answer"
+			emitCompletion(w, pre, final)
+			return
+		}
 		emitCompletion(w, followUpTestAnswer("Friday."))
 	}).WithTools(tools.New(ws))
 	spans := make(chan *tracepb.Span, 16)
@@ -87,9 +95,15 @@ func TestOTLPTurnToolRoundTrip(t *testing.T) {
 		ctx, turn := tracing.StartTurn(base, "fixture.turn", "")
 		ids = append(ids, tracing.TurnTraceID(ctx))
 		tracing.TurnInput(ctx, q)
+		var segment tracing.FinalSegment
+		ctx = conversation.WithFinalReplyPartsFilter(ctx, segment.Join)
 		reply, err := s.Reply(ctx, q)
 		require.NoError(t, err)
-		tracing.TurnOutput(ctx, reply)
+		if i == 0 {
+			assert.Contains(t, reply, "Checking the file.")
+			assert.Contains(t, reply, "Friday.")
+		}
+		tracing.TurnOutput(ctx, segment.Text(reply))
 		turn.End(nil)
 	}
 	r.Close()
@@ -145,6 +159,9 @@ func TestOTLPTurnToolRoundTrip(t *testing.T) {
 			}
 			if i == 0 && len(messages) >= 4 {
 				replay = true
+				output := attr(sp, "gen_ai.output.messages")
+				assert.Contains(t, output, "Checking the file.")
+				assert.Contains(t, output, "Friday.")
 				last := messages[len(messages)-4:]
 				assert.Equal(t, "system", last[0].Role)
 				assert.Equal(t, "user", last[1].Role)

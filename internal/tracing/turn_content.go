@@ -47,3 +47,23 @@ func turnContent(ctx context.Context, key, text string) {
 	}
 	t.span.SetAttributes(attribute.String(key, text))
 }
+
+// FinalSegment remembers the post-filter final segment without changing the
+// concatenated text delivered by the channel. An observed empty final is
+// different from a provider that did not split its reply at all.
+type FinalSegment struct {
+	text string
+	seen bool
+}
+
+func (s *FinalSegment) Join(prefix, final string) string {
+	s.text, s.seen = final, true
+	return prefix + final
+}
+
+func (s *FinalSegment) Text(unsplit string) string {
+	if s.seen {
+		return s.text
+	}
+	return unsplit
+}
