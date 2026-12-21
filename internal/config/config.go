@@ -28,6 +28,7 @@ type Config struct {
 	Feishu           *Feishu             `yaml:"feishu"`
 	Model            Model               `yaml:"model"`
 	SummaryModel     *Model              `yaml:"summary_model"`
+	MemoryModel      *Model              `yaml:"memory_model"`
 	OpenViking       OpenViking          `yaml:"openviking"`
 	Storage          Storage             `yaml:"storage"`
 	Codex            Codex               `yaml:"codex"`
@@ -251,8 +252,11 @@ func Load(path string) (Config, error) {
 	for _, section := range []struct {
 		name  string
 		model *Model
-	}{{"model", &cfg.Model}, {"summary_model", cfg.SummaryModel}} {
-		if section.model != nil && section.model.ImageRequestMaxBytes < 0 {
+	}{{"model", &cfg.Model}, {"summary_model", cfg.SummaryModel}, {"memory_model", cfg.MemoryModel}} {
+		if section.model == nil {
+			continue
+		}
+		if section.model.ImageRequestMaxBytes < 0 {
 			node := sections[section.name]
 			var fields map[string]yaml.Node
 			// The typed decode already rejected invalid YAML. This lookup is
@@ -262,13 +266,8 @@ func Load(path string) (Config, error) {
 			}
 			return Config{}, explainYAMLError(path, yamlValueAt(fields["image_request_max_bytes"], section.name+".image_request_max_bytes must be nonnegative"))
 		}
-	}
-	if _, err := cfg.Model.ImageTokenFallback(); err != nil {
-		return Config{}, explainYAMLError(path, yamlValueAt(cfg.Model.ImageTokensPerImage, "model."+err.Error()))
-	}
-	if cfg.SummaryModel != nil {
-		if _, err := cfg.SummaryModel.ImageTokenFallback(); err != nil {
-			return Config{}, explainYAMLError(path, yamlValueAt(cfg.SummaryModel.ImageTokensPerImage, "summary_model."+err.Error()))
+		if _, err := section.model.ImageTokenFallback(); err != nil {
+			return Config{}, explainYAMLError(path, yamlValueAt(section.model.ImageTokensPerImage, section.name+"."+err.Error()))
 		}
 	}
 	hasProviderKey := false
@@ -278,7 +277,7 @@ func Load(path string) (Config, error) {
 	if (cfg.OpenViking.APIKey != "" || hasProviderKey || cfg.Feishu != nil || cfg.Telegram.Token != "" || cfg.Tracing.PublicKey != "" || cfg.Tracing.SecretKey != "" || len(cfg.Tracing.Headers) != 0) && info.Mode().Perm() != 0600 {
 		return Config{}, errors.New("configuration file with credentials must have mode 0600 (chmod 600)")
 	}
-	if cfg.Model.Ref != "" || cfg.SummaryModel != nil || len(cfg.Providers) != 0 {
+	if cfg.Model.Ref != "" || cfg.SummaryModel != nil || cfg.MemoryModel != nil || len(cfg.Providers) != 0 {
 		if err := cfg.ValidateModelRefs(); err != nil {
 			return Config{}, err
 		}
@@ -294,7 +293,12 @@ func (c Config) ValidateModelRefs() error {
 		return err
 	}
 	if c.SummaryModel != nil {
-		return c.validateModelRef("summary_model", c.SummaryModel.Ref)
+		if err := c.validateModelRef("summary_model", c.SummaryModel.Ref); err != nil {
+			return err
+		}
+	}
+	if c.MemoryModel != nil {
+		return c.validateModelRef("memory_model", c.MemoryModel.Ref)
 	}
 	return nil
 }

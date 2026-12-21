@@ -177,7 +177,7 @@ func TestRetiredMemoryDirectoryDoesNotBlockChatOrExtraction(t *testing.T) {
 	identity := sqlite.Identity{Channel: "telegram", Connector: "bot:101", Principal: "2", ChatKind: "private", Chat: "1", Thread: "root"}
 	authorize := func(context.Context, sqlite.Identity) error { return nil }
 	started := false
-	err = withStorage(ctx, logger, cfg, layout, nil, provider.summaryModel, nil, 1,
+	err = withStorage(ctx, logger, cfg, layout, nil, provider.memoryModel, nil, 1,
 		func(ctx context.Context, storage *sqlite.Channels, _ string, load func(context.Context) string) error {
 			started = true
 			require.NotNil(t, load)

@@ -134,13 +134,27 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 	id, err := images.Put(ctx, &fixture)
 	require.NoError(t, err)
 	ctx = conversation.WithImageStore(ctx, images)
-	var hosts []string
+	var calls []string
+	var failMemory bool
 	old := http.DefaultTransport
 	t.Cleanup(func() { http.DefaultTransport = old })
 	http.DefaultTransport = dispatchTestTransport(func(r *http.Request) (*http.Response, error) {
 		defer r.Body.Close()
-		hosts = append(hosts, r.URL.Hostname())
+		var req struct {
+			Model           string
+			ReasoningEffort string `json:"reasoning_effort"`
+			Tools           []json.RawMessage
+		}
+		require.NoError(t, json.NewDecoder(r.Body).Decode(&req))
+		calls = append(calls, r.URL.Hostname()+":"+req.Model+":"+req.ReasoningEffort)
+		if r.URL.Hostname() == "memory.invalid" {
+			require.Empty(t, req.Tools)
+		}
 		w := httptest.NewRecorder()
+		if failMemory {
+			w.WriteHeader(http.StatusBadRequest)
+			return w.Result(), nil
+		}
 		if _, err := io.WriteString(w, `{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}`); err != nil {
 			t.Errorf("write fixture response: %v", err)
 		}
@@ -150,10 +164,16 @@ func TestConfiguredImageSummariesUseSelectedEndpoint(t *testing.T) {
 providers:
   chat: {backend: openai-compatible, base_url: "https://chat.invalid/v1", api_key: fixture}
   summary: {backend: openai-compatible, base_url: "https://summary.invalid/v1", api_key: fixture}
+  mem: {backend: openai-compatible, base_url: "https://memory.invalid/v1", api_key: fixture}
 model:
+  reasoning_effort: high
   ref: chat/chat-unknown
   image_tokens_per_image: 100
+memory_model:
+  ref: mem/memory-unknown
+  reasoning_effort: low
 summary_model:
+  reasoning_effort: medium
   ref: summary/summary-unknown
   image_tokens_per_image: 190000
 `
@@ -161,26 +181,41 @@ summary_model:
 	require.NoError(t, os.WriteFile(path, []byte(fixtureVikingYAML+yamlConfig), 0600))
 	cfg, err := config.Load(path)
 	require.NoError(t, err)
-	providers, err := modelsFromConfig(cfg, "", nil, nil)
-	require.NoError(t, err)
-	messages := []conversation.Message{{Role: "user", ImageIDs: []string{id}}}
-	if _, err := providers.Complete(ctx, messages); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := providers.SummarizeWithImages(ctx, "Compact", []string{id}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); err != nil {
-		t.Fatalf("daily summary did not bypass image accounting: %v", err)
-	}
-	cfg.SummaryModel = nil
-	providers, err = modelsFromConfig(cfg, "", nil, nil)
-	require.NoError(t, err)
-	if _, err := providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id}); err != nil {
-		t.Fatalf("daily summary did not use the primary endpoint: %v", err)
-	}
-	if want := []string{"chat.invalid", "summary.invalid", "summary.invalid", "chat.invalid"}; !reflect.DeepEqual(hosts, want) {
-		t.Fatalf("unexpected outbound hosts: %v", hosts)
+	const chat = "chat.invalid:chat-unknown:high"
+	const summary = "summary.invalid:summary-unknown:medium"
+	const mem = "memory.invalid:memory-unknown:low"
+	for _, tc := range []struct {
+		name                    string
+		compact, extract        *config.Model
+		wantCompact, wantMemory string
+	}{
+		{"all configured", cfg.SummaryModel, cfg.MemoryModel, summary, mem},
+		{"memory only", nil, cfg.MemoryModel, chat, mem},
+		{"summary only", cfg.SummaryModel, nil, summary, summary},
+		{"chat only", nil, nil, chat, chat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			local := cfg
+			local.SummaryModel, local.MemoryModel = tc.compact, tc.extract
+			providers, err := modelsFromConfig(local, "", nil, nil)
+			require.NoError(t, err)
+			calls = nil
+			_, err = providers.Complete(ctx, []conversation.Message{{Role: "user", ImageIDs: []string{id}}})
+			require.NoError(t, err)
+			_, err = providers.SummarizeWithImages(ctx, "Compact", []string{id})
+			require.NoError(t, err)
+			_, err = providers.SummarizeDailyMemoryWithImages(ctx, "Daily", []string{id})
+			require.NoError(t, err)
+			_, err = providers.SummarizeMemory(ctx, "day", "Extract")
+			require.NoError(t, err)
+			require.Equal(t, []string{chat, tc.wantCompact, tc.wantMemory, tc.wantMemory}, calls)
+			calls = nil
+			failMemory = true
+			defer func() { failMemory = false }()
+			_, err = providers.SummarizeMemory(ctx, "day", "Extract")
+			require.Error(t, err)
+			require.Equal(t, []string{tc.wantMemory}, calls)
+		})
 	}
 }
 

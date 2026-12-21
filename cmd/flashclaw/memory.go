@@ -19,7 +19,7 @@ import (
 	"flashclaw/internal/workspace"
 )
 
-func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Store, channels *sqlite.Channels, summary summaryModel,
+func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Store, channels *sqlite.Channels, extractor memoryModel,
 	logger *zap.Logger, recorder *tracing.Recorder, entries memory.EntryStore, cache memory.SummarySource) (_ *memory.Worker, _ func(), err error) {
 	startup, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -27,10 +27,10 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Sto
 	if err != nil {
 		return nil, nil, err
 	}
-	if summary == nil {
-		return nil, nil, errors.New("workspace extraction requires a summary model")
+	if extractor == nil {
+		return nil, nil, errors.New("workspace extraction requires a memory model")
 	}
-	worker, err := memory.Open(layout.WorkDir, entries, cache, summary.SummarizeMemory, logger)
+	worker, err := memory.Open(layout.WorkDir, entries, cache, extractor.SummarizeMemory, logger)
 	if err != nil {
 		return nil, nil, fmt.Errorf("open workspace memory: %w", err)
 	}
@@ -48,7 +48,7 @@ func startMemory(ctx context.Context, layout workspace.Layout, store *sqlite.Sto
 			if media != nil {
 				defer media.Close()
 			}
-			return summary.SummarizeDailyMemoryWithImages(conversation.WithImageStore(ctx, images), input, ids)
+			return extractor.SummarizeDailyMemoryWithImages(conversation.WithImageStore(ctx, images), input, ids)
 		}
 	}
 	if err := worker.ActivateWorkspaceMemory(startup, store, zone, time.Now(), channels.WorkspaceScopes, summarize); err != nil {

@@ -29,12 +29,17 @@ model:
   # 不填或填 default 使用上游默认值，其他值原样发送。
   # reasoning_effort: xhigh  # ExtraHigh
 
-# 可选：手动/自动压缩和后台记忆共用，省略时使用 model 的全局默认。
+# 可选：手动/自动上下文压缩，省略时使用全局 model。
 # summary_model:
 #   ref: chatgpt/gpt-6.2-sol  # 或 compatible/your-summary-model
 #   reasoning_effort: low
 #   image_request_max_bytes: 67108864  # 原生 Gemini 图像摘要会使用
 #   image_tokens_per_image: 0  # 原生 Gemini 图像压缩会使用
+
+# 可选：后台记忆提取（含图片）。省略时用 summary_model，再省略则用 model。
+# memory_model:
+#   ref: compatible/your-memory-model
+#   reasoning_effort: low
 
 # 必填，与 ov CLI 的配置独立。服务暂不可达不会阻止聊天。
 openviking:

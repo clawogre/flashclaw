@@ -164,7 +164,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}, "", nil, zap.NewNop())
 	require.NoError(t, err)
 	_, stop, err := startMemory(ctx,
-		workspace.Layout{WorkDir: dir}, history, channels, provider.summaryModel, zap.NewNop(), recorder, new(vikingtest.Entries), nil)
+		workspace.Layout{WorkDir: dir}, history, channels, provider.memoryModel, zap.NewNop(), recorder, new(vikingtest.Entries), nil)
 	require.NoError(t, err)
 	stopWorker := sync.OnceFunc(stop)
 	defer stopWorker()
@@ -235,7 +235,7 @@ func testBackgroundMemoryTracing(t *testing.T, enabled bool) {
 	}
 }
 
-type fallbackMemorySummary struct{ summaryModel }
+type fallbackMemorySummary struct{ memoryModel }
 
 func (fallbackMemorySummary) SummarizeMemory(context.Context, string, string) (string, error) {
 	panic("memory summarizer called after worker initialization failed")

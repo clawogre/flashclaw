@@ -220,14 +220,14 @@ func telegramModels(cfg config.Config, prompt string, registry *tools.Registry, 
 type telegramStartup func(context.Context, *zap.Logger, config.Config, workspace.Layout, turnModels, *sqlite.Channels, string, func(context.Context) string) error
 
 func runTelegram(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder, provider turnModels, start telegramStartup) error {
-	return withStorage(ctx, logger, cfg, layout, recorder, provider.summaryModel, provider.registry, 1,
+	return withStorage(ctx, logger, cfg, layout, recorder, provider.memoryModel, provider.registry, 1,
 		func(ctx context.Context, channels *sqlite.Channels, path string, load func(context.Context) string) error {
 			return start(ctx, logger, cfg, layout, provider, channels, path, load)
 		})
 }
 
 func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, layout workspace.Layout, recorder *tracing.Recorder,
-	summary summaryModel, registry *tools.Registry, platforms int, serve func(context.Context, *sqlite.Channels, string, func(context.Context) string) error) error {
+	extractor memoryModel, registry *tools.Registry, platforms int, serve func(context.Context, *sqlite.Channels, string, func(context.Context) string) error) error {
 	store, root, path, err := openStorage(ctx, cfg.Storage, layout)
 	if err != nil {
 		return err
@@ -263,7 +263,7 @@ func withStorage(ctx context.Context, logger *zap.Logger, cfg config.Config, lay
 	defer cache.Close()
 	channels.SetWorkspaceMemory(platforms)
 	load := func(ctx context.Context) string { return memory.ReadContext(ctx, layout.WorkDir, cache, logger) }
-	worker, stop, err := startMemory(ctx, layout, store, channels, summary, logger, recorder, remote, cache)
+	worker, stop, err := startMemory(ctx, layout, store, channels, extractor, logger, recorder, remote, cache)
 	if err != nil {
 		logger.Error("Start workspace memory worker failed", zap.Error(err))
 		channels.SetWorkspaceMemory(0)
