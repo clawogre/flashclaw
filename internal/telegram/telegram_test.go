@@ -148,11 +148,11 @@ func TestPollingWithSQLite(t *testing.T) {
 	provider := modelFunc(func(ctx context.Context, m []conversation.Message) (string, error) {
 		// This fixture stands in for the HTTP transport. Record the same dispatch
 		// boundary as a real provider, including responses that end in an error.
-		_, release, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
+		transport, finish, err := conversation.DispatchModelRequest(conversation.InputTransport(ctx))
 		if err != nil {
 			return "", err
 		}
-		defer release()
+		defer finish()
 		current := m[len(m)-1].Content
 		switch current {
 		case "b fail":
@@ -177,8 +177,8 @@ func TestPollingWithSQLite(t *testing.T) {
 		case "a first":
 			select {
 			case <-release:
-			case <-ctx.Done():
-				return "", ctx.Err()
+			case <-transport.Done():
+				return "", transport.Err()
 			}
 		}
 		var inputs []string
