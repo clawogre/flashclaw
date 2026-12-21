@@ -1,6 +1,7 @@
 package tracing
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -35,6 +36,12 @@ func TestGenericOTLPExport(t *testing.T) {
 	ctx, turn := StartTurn(recorder.Context(t.Context()), "turn", "test-turn")
 	assert.False(t, UsesLangfuse(ctx))
 	id := TurnTraceID(ctx)
+	entries := logs.FilterMessage("Turn trace started").All()
+	require.Len(t, entries, 1)
+	assert.Equal(t, zap.InfoLevel, entries[0].Level)
+	assert.Equal(t, map[string]any{"turn_id": "test-turn", "trace_id": id}, entries[0].ContextMap())
+	_, nested := StartTurn(ctx, "model.complete", "")
+	require.Nil(t, nested)
 	g := StartGeneration(ctx, "openai-compatible", "model.complete", "fixture-model", []byte(`{"messages":[{"role":"user","content":"Hi"}]}`))
 	g.CaptureResponse(&http.Response{Body: io.NopCloser(strings.NewReader(`{"model":"fixture-response","usage":{"prompt_tokens":10,"completion_tokens":4,"prompt_tokens_details":{"cached_tokens":8}},"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hello"}}]}`)), ContentLength: -1})
 	_, err = io.ReadAll(g.response)
@@ -44,6 +51,8 @@ func TestGenericOTLPExport(t *testing.T) {
 	recorder.Close()
 	require.Len(t, spans, 2)
 	child, parent := <-spans, <-spans
+	assert.Equal(t, hex.EncodeToString(parent.TraceId), id)
+	assert.Equal(t, 1, logs.FilterMessage("Turn trace started").Len())
 	assert.Equal(t, parent.TraceId, child.TraceId)
 	assert.Equal(t, parent.SpanId, child.ParentSpanId)
 	assert.FileExists(t, localTestPath(t, tmp, "test-turn", id))

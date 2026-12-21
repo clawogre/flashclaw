@@ -59,6 +59,7 @@ tracing:
 - 开启原始正文采集时，同一条 Generation 的 `raw_response_gzip_base64` 以 gzip 和标准 Base64 逐字节保存实际读取的 Codex SSE、无法按 UTF-8 表示的响应以及可能被改写为媒体引用的图像响应。非 UTF-8 响应的 Output 会说明原因，并在原始字段可用时指向该字段。读取失败或解析器在确认读完正文之前返回时，Generation 附带 `output_loss`（`read_error` 或 `body_not_fully_read`）。SSE 在终止事件后仍可能有未读取的字节，追踪沿用模型解析器的退出时机。
 - GitHub Copilot 推理沿用追踪的启用设置。请求正文超过采集大小上限时省略 Input 和原始请求正文，并标记 `input_loss=size_limit`。无法确认正文可安全采集时标记 `input_loss=credential_safety`。Output 仅在能安全采集时保存经过验证且有大小上限的回复文本预览。原始 SSE 始终省略并标记 `output_loss=untrusted_sse_wire`，上游 HTTP 错误正文也会省略。
 - 每次尝试记录模型、实际发送的设置、上游 token 用量、HTTP 状态、失败阶段和耗时。缓存和推理 token 采用互斥的用量计数。超时和取消使用固定的 `timeout` 和 `canceled` 标记。Codex SSE 还记录首个数据事件的延迟及生成内容开始的时间。
+- 启用追踪时，每次创建回合根 span，服务日志立即写一条 INFO `Turn trace started`。按 `turn_id` 查这条日志，即可复制同一行的 `trace_id` 到追踪面板查询。它表示 ID 已分配，不表示远端已收到；同一回合的模型请求和工具执行不重复记录。
 - 同一轮的 Generation 共享父 span 和 `turn_id`。回合上的 `history.begin`、`history.add_inputs` 和 `history.finish` 分别记录首条输入、每批补充和正式答案的写入结果。`history.tool_round` 和 `history.tool_result` 记录工具批次和单个结果的写入状态。`history.compaction` 和 `history.reset` 记录上下文操作结果。这些事件的属性只含固定的结果值。使用同一个 `turn_id` 可以在 Telegram 日志中查找进度和最终消息的送达结果。
 
 - 飞书私聊和授权群聊各自开启独立的 `feishu.turn` 根 span，使用固定 Trace Name 和随机 `turn_id`。飞书沿用现有后端的 Input、Output 和原始正文采集规则。飞书事件及消息投递本身不属于模型采集范围。失败时可用编号关联飞书日志、可送达的提示及启用时的追踪。 [飞书回合追踪与故障提示](feishu.md#回合追踪与故障提示153)

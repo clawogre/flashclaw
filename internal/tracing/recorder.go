@@ -34,6 +34,7 @@ const (
 )
 
 type Recorder struct {
+	logger           *zap.Logger
 	genericOTLP      bool
 	provider         *sdktrace.TracerProvider
 	tracer           trace.Tracer
@@ -76,7 +77,7 @@ func NewWithData(cfg config.Tracing, workspace, dataDir, buildVersion string, lo
 	if langfuse && otlp {
 		return nil, errors.New("tracing.outputs selects more than one remote output")
 	}
-	r := &Recorder{genericOTLP: otlp, captureRawBodies: cfg.CaptureRawBodies}
+	r := &Recorder{logger: logger, genericOTLP: otlp, captureRawBodies: cfg.CaptureRawBodies}
 	options := []sdktrace.TracerProviderOption{
 		sdktrace.WithResource(resource.NewSchemaless(attribute.String("service.name", "flashclaw"))),
 		sdktrace.WithSampler(sdktrace.AlwaysSample()),
@@ -278,8 +279,12 @@ func (recorder *Recorder) startTurn(ctx context.Context, kind, id, name, suffix 
 	// elapsed time. A later wall-clock change must not reorder related spans.
 	now := func() time.Time { return start.Add(time.Since(start)) }
 	ctx, span := recorder.tracer.Start(ctx, kind, trace.WithNewRoot(), trace.WithTimestamp(start), trace.WithAttributes(recorder.deployment...))
+	traceID := span.SpanContext().TraceID().String()
 	if id == "" {
-		id = span.SpanContext().TraceID().String()
+		id = traceID
+	}
+	if recorder.logger != nil {
+		recorder.logger.Info("Turn trace started", zap.String("turn_id", id), zap.String("trace_id", traceID))
 	}
 	if name = cleanTraceName(ctx, name, max(0, 160-len(suffix))); name == "" {
 		name = kind
