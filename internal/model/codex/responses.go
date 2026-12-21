@@ -1082,7 +1082,7 @@ func (s *summaryRound) readDoneEvent(typ, data string) {
 }
 
 func (s *summaryRound) readCompletedOutput(output []responseItem) {
-	for _, item := range output {
+	for pos, item := range output {
 		if s.report == nil || (!s.enabled() && s.attempt == nil) {
 			return
 		}
@@ -1091,9 +1091,9 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 		}
 		var content []summaryPart
 		if json.Unmarshal(item.Content, &content) == nil {
-			for _, part := range content {
+			for i, part := range content {
 				if part.Type == "reasoning_text" {
-					s.preview.Part(part.Type, part.Text)
+					s.preview.TextPart(item.ID, pos, i, part.Text, false)
 				}
 			}
 		}
@@ -1107,11 +1107,7 @@ func (s *summaryRound) readCompletedOutput(output []responseItem) {
 			}
 			var part summaryPart
 			if json.Unmarshal(raw, &part) == nil && part.Type == "summary_text" {
-				if item.ID == "" {
-					s.preview.Part(part.Type, part.Text)
-				} else {
-					s.publish(item.ID, index, part.Text)
-				}
+				s.publish(model.ResponsesItemKey(item.ID, pos), index, part.Text)
 			}
 		}
 	}
@@ -1195,8 +1191,8 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 				return completion{}, sseTextSizeLimit
 			}
 		case "response.reasoning_text.delta", "response.reasoning_text.done", "response.content_part.done", "response.output_item.done":
-			if summaries.report != nil && len(summaries.seen) == 0 {
-				summaries.preview.Event(ev.Type, []byte(data))
+			if summaries.report != nil {
+				summaries.preview.Event(ev.Type, []byte(data), summaries.publish)
 			}
 		case "response.reasoning_summary_text.done", "response.reasoning_summary_part.done":
 			summaries.readDoneEvent(ev.Type, data)
@@ -1241,9 +1237,7 @@ func readCompletion(body io.Reader, options responseOptions) (completion, error)
 			if jsontext.Value(data).IsValid() {
 				summaries.readCompletedOutput(result.output)
 				if result.completed && summaries.report != nil && !summaries.hadSummary {
-					if text := summaries.preview.Summary; text != "" {
-						summaries.publish("completed-item", 0, text)
-					} else if text := summaries.preview.Text(); text != "" {
+					if text := summaries.preview.Text(); text != "" {
 						summaries.report(text)
 					}
 				}

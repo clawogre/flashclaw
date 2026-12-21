@@ -361,7 +361,8 @@ func TestTraceCodexAttempts(t *testing.T) {
 		t.Fatalf("compact = %+v, %v", result, err)
 	}
 	turnCtx, turn := tracing.StartTurn(ctx, "fixture.turn", "synthetic-turn-id")
-	turnCtx = conversation.WithReasoningSummarySink(turnCtx, func(string) { t.Error("disabled fallback summary reached presentation") })
+	var shown []string
+	turnCtx = conversation.WithReasoningSummarySink(turnCtx, func(text string) { shown = append(shown, text) })
 	batch := []string{"fixture follow-up"}
 	turnCtx = conversation.WithFollowUpSource(turnCtx, func() ([]string, error) {
 		pending := batch
@@ -370,6 +371,7 @@ func TestTraceCodexAttempts(t *testing.T) {
 	})
 	reply, err := session.Reply(turnCtx, "fixture question "+testBotToken)
 	turn.End(err)
+	assert.Equal(t, []string{"returned summary fixture"}, shown, "a returned summary is shown once even after the request parameter was rejected")
 	if err != nil || reply != "fixture final answer" || stub.arguments != toolArgs || combinedRequests != 5 {
 		t.Fatalf("unexpected reply or request count (%d), err=%v", combinedRequests, err)
 	}

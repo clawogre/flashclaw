@@ -359,7 +359,7 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 	reader := NewInferenceLines(body, 4096, 4<<20, unbounded)
 	var data bytes.Buffer
 	var claude claudeStream
-	var preview ResponsesPreview
+	var preview copilotProgress
 	total := 0
 	for reader.Scan() {
 		line := reader.Bytes()
@@ -418,7 +418,7 @@ func (c *copilotInference) readStream(body io.Reader, generation *tracing.Genera
 				return openAIChoice{}, errCopilotStream
 			default:
 				if !unbounded {
-					preview.Event(envelope.Type, data.Bytes())
+					preview.Event(envelope.Type, data.Bytes(), preview.addSummary)
 				}
 			}
 		}
@@ -486,7 +486,34 @@ func copilotCall(id, name, args string) openAIToolCall {
 	return call
 }
 
-func readCopilotResponse(data []byte, token, kind string, arrived time.Time, attempt *servicelog.InferenceAttempt, preview *ResponsesPreview) (openAIChoice, error) {
+// Copilot reports one joined summary at completion. Preserve arrival order
+// and deduplicate repeats of the same item and summary part across events.
+type copilotSummaryKey struct {
+	item  string
+	index int
+}
+type copilotProgress struct {
+	ResponsesPreview
+	seen  map[copilotSummaryKey]bool
+	parts []string
+}
+
+func (p *copilotProgress) addSummary(item string, index int, text string) {
+	if strings.TrimSpace(text) == "" {
+		return
+	}
+	key := copilotSummaryKey{item, index}
+	if p.seen[key] {
+		return
+	}
+	if p.seen == nil {
+		p.seen = make(map[copilotSummaryKey]bool)
+	}
+	p.seen[key] = true
+	p.parts = append(p.parts, text)
+}
+
+func readCopilotResponse(data []byte, token, kind string, arrived time.Time, attempt *servicelog.InferenceAttempt, preview *copilotProgress) (openAIChoice, error) {
 	var event struct {
 		Response struct {
 			Status string `json:"status"`
@@ -494,6 +521,7 @@ func readCopilotResponse(data []byte, token, kind string, arrived time.Time, att
 				Type      string          `json:"type"`
 				Role      string          `json:"role"`
 				Status    string          `json:"status"`
+				ItemID    string          `json:"id"`
 				ID        string          `json:"call_id"`
 				Name      string          `json:"name"`
 				Args      string          `json:"arguments"`
@@ -519,13 +547,13 @@ func readCopilotResponse(data []byte, token, kind string, arrived time.Time, att
 	var text, summary strings.Builder
 	var calls []openAIToolCall
 	var reasoning []copilotObject
-	for _, item := range event.Response.Output {
+	for pos, item := range event.Response.Output {
 		switch item.Type {
 		case "reasoning":
 			if item.Status == "" || item.Status == "completed" {
-				for _, part := range item.Content {
+				for i, part := range item.Content {
 					if part.Type == "reasoning_text" {
-						preview.Part(part.Type, part.Text)
+						preview.TextPart(item.ItemID, pos, i, part.Text, false)
 					}
 				}
 				var parts []struct {
@@ -533,18 +561,10 @@ func readCopilotResponse(data []byte, token, kind string, arrived time.Time, att
 					Text string `json:"text"`
 				}
 				if jsonv2.Unmarshal(item.Summary, &parts) == nil {
-					// Keep every verified public summary_text part. The whole stream is
-					// already bounded by streamLimit, so a per-summary byte cap would only
-					// drop a legal long part (or every later part) before the display layer
-					// can split it. Credential filtering and the public type gate stay.
-					for _, part := range parts {
-						if part.Type != "summary_text" || strings.TrimSpace(part.Text) == "" || strings.Contains(part.Text, token) {
-							continue
+					for i, part := range parts {
+						if part.Type == "summary_text" {
+							preview.addSummary(ResponsesItemKey(item.ItemID, pos), i, part.Text)
 						}
-						if summary.Len() != 0 {
-							summary.WriteByte('\n')
-						}
-						summary.WriteString(part.Text)
 					}
 				}
 			}
@@ -577,8 +597,14 @@ func readCopilotResponse(data []byte, token, kind string, arrived time.Time, att
 	}
 	choice, err := copilotChoice(text.String(), calls)
 	choice.reasoningText = preview.Text()
-	if summary.Len() == 0 {
-		summary.WriteString(preview.Summary)
+	for _, part := range preview.parts {
+		if strings.Contains(part, token) {
+			continue
+		}
+		if summary.Len() != 0 {
+			summary.WriteByte('\n')
+		}
+		summary.WriteString(part)
 	}
 	if !strings.Contains(summary.String(), token) {
 		choice.publicSummary = summary.String()
